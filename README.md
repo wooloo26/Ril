@@ -17,7 +17,7 @@ Access modes, refinements, and static proofs are all erased at compile time, so 
 
 Throwing this many ideas into one language only works if the syntax stays small. Ril has 26 reserved keywords and folds related concepts cleanly without blurring distinct ones:
 
-- `type` unifies every type declaration (`type A = B` aliases, `type fn` erased type functions, `type new` nominal wrappers, and `type sum` algebraic sums); `meta[...]` attaches metadata and `ffi(...)` declares foreign boundary namespaces. No `class`, `trait`, or macro language.
+- `type` unifies every type declaration (`type A = B` aliases, `type fn` erased type functions, `type nom` nominal wrappers, and `type sum` algebraic sums); `meta[...]` attaches metadata and `ffi(...)` declares foreign boundary namespaces. No `class`, `trait`, or macro language.
 - `recur` handles every loop and tail jump, making terminating loops natural to write. No `for`, `while`, `loop`, `break`, or `continue`.
 - `eff` and `with` handle dependency injection, local state, and resumable control flow. No hidden exceptions or colored functions.
 - `meta` and `<T>` handle compile-time code and type reflection in normal Ril syntax. No macros and no separate type-level language.
@@ -98,11 +98,11 @@ pub fn run_charge() -> (int, []str) {
 
 ## Cleanup and errors
 
-Nothing runs a hidden destructor when a scope ends. Resources that must be closed are marked `linear type new` (or `linear type sum`), so the compiler will not let you forget them, and `defer` puts the cleanup right next to where the resource is opened. Fallible results (`!<T, E>`) cannot be ignored either.
+Nothing runs a hidden destructor when a scope ends. Resources that must be closed are marked `linear type nom` (or `linear type sum`), so the compiler will not let you forget them, and `defer` puts the cleanup right next to where the resource is opened. Fallible results (`!<T, E>`) cannot be ignored either.
 
 ```ril
 sub File {
-    pub linear type(sub) new Handle(.{ id: int })
+    pub linear type(sub) nom Handle(.{ id: int })
 
     pub fn open(id: int) -> Handle { Handle::(.{ id }) }
     pub ref fn read_size(ref h: Handle) -> int { h._.id * 64 }
@@ -177,7 +177,7 @@ pub type fn HasId<T: .{ .. }> -> bool {
     has_field(Meta::fields(<T>), "id")
 }
 
-pub type fn ContainerKey<C> -> Type {
+pub type fn ContainerKey<C> -> type {
     match <C> {
         <[let Key: _]> -> <Key>
         <Set<let Elem>> -> <Elem>

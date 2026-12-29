@@ -113,9 +113,12 @@ impl Checker<'_> {
         let expects_special = param.bound.first().is_some_and(|&bound| {
             matches!(
                 &self.ast(param.name.span.file).ty(bound).value,
+                Type::TypeValue(_)
+            ) || matches!(
+                &self.ast(param.name.span.file).ty(bound).value,
                 Type::Named(path)
                     if path.segments.last().is_some_and(|seg| {
-                        matches!(seg.name.value.as_str(), "Type" | "Slot" | "Access")
+                        matches!(seg.name.value.as_str(), "Slot" | "Access")
                     })
             )
         });
@@ -363,8 +366,10 @@ impl Checker<'_> {
                 }
                 GenericArg::Type(ty) => {
                     let expects_type_value = param.bound.first().is_some_and(|&bound| {
-                        matches!(&self.ast(param.name.span.file).ty(bound).value,
-                            Type::Named(path) if path.segments.last().is_some_and(|seg| seg.name.value == "Type"))
+                        matches!(
+                            &self.ast(param.name.span.file).ty(bound).value,
+                            Type::TypeValue(_)
+                        )
                     });
                     if expects_type_value {
                         Some(Value::Type(Box::new(self.type_expr(env, *ty))))

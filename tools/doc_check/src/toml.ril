@@ -10,7 +10,7 @@ pub type sum Value {
     Table([str: Value])
 }
 
-type new Frame(.{
+type nom Frame(.{
     is_table: bool,
     val_start: int,
     key_start: int,
@@ -21,19 +21,19 @@ type sum ParseStep {
     AfterValue(Value)
 }
 
-type new ScalarEdge(.{
+type nom ScalarEdge(.{
     node: int,
     key: str,
     val: Value,
 })
 
-type new ChildEdge(.{
+type nom ChildEdge(.{
     parent: int,
     key: str,
     child: int,
 })
 
-type new ArrElemEdge(.{
+type nom ArrElemEdge(.{
     parent: int,
     key: str,
     elem: int,

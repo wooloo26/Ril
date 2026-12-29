@@ -55,8 +55,8 @@ meta[Test::Case]
 fn parses_core_declarations_types_effects_and_submodules() -> () {
     let text = lines([
         "use std/array",
-        "pub type new Port(1..=65535)",
-        "pub linear type(sub) new Handle(int)",
+        "pub type nom Port(1..=65535)",
+        "pub linear type(sub) nom Handle(int)",
         "pub type(sub) sum Tree<T> {{",
         "    Leaf(T)",
         "    Node(Tree<T>, Tree<T>)",
@@ -130,7 +130,7 @@ fn parses_expressions_control_flow_handlers_and_interpolation() -> () {
 meta[Test::Case]
 fn parses_type_functions_refinements_and_sized_arrays() -> () {
     let text = lines([
-        "pub type fn Pair<T> -> Type {{ <(T, T)> }}",
+        "pub type fn Pair<T> -> type {{ <(T, T)> }}",
         "pub fn head<T>(xs: [n]T) -> T where (n > 0) {{ xs[0] }}",
         "pub fn clamp(x |> 0..=100) -> int |> (\\v -> v >= 0) {{ x }}",
         "",
@@ -187,27 +187,27 @@ fn parse_with_recovery_collects_multiple_errors_and_continues() -> () {
 
 meta[Test::Case]
 fn rejects_invalid_syntax_with_expected_diagnostic_codes() -> () {
-    Test::assert_eq(parse_err_code(20, "type new Bad(3.14)\n", FileKind::Module), Code::E0318)
-    Test::assert_eq(parse_err_code(21, "type new Bad(@io)\n", FileKind::Module), Code::E0330)
-    Test::assert_eq(parse_err_code(22, "type new Bad(&up)\n", FileKind::Module), Code::E0331)
+    Test::assert_eq(parse_err_code(20, "type nom Bad(3.14)\n", FileKind::Module), Code::E0318)
+    Test::assert_eq(parse_err_code(21, "type nom Bad(@io)\n", FileKind::Module), Code::E0330)
+    Test::assert_eq(parse_err_code(22, "type nom Bad(&up)\n", FileKind::Module), Code::E0331)
     Test::assert_eq(
         parse_err_code(23, "type sum Bad {{\n    A(int) @io\n}}\n", FileKind::Module),
         Code::E0332,
     )
     Test::assert_eq(
-        parse_err_code(24, "type fn F<T> @io -> Type {{ <T> }}\n", FileKind::Module),
+        parse_err_code(24, "type fn F<T> @io -> type {{ <T> }}\n", FileKind::Module),
         Code::E0335,
     )
-    Test::assert_eq(parse_err_code(25, "type new Bad(mut []int)\n", FileKind::Module), Code::E0356)
+    Test::assert_eq(parse_err_code(25, "type nom Bad(mut []int)\n", FileKind::Module), Code::E0356)
     Test::assert_eq(
-        parse_err_code(26, "type fn F<n> -> Type {{ <int> }}\n", FileKind::Module),
+        parse_err_code(26, "type fn F<n> -> type {{ <int> }}\n", FileKind::Module),
         Code::E0544,
     )
     Test::assert_eq(
         parse_err_code(27, "fn f() -> int {{ recur 0 as var i {{ i }} }}\n", FileKind::Module),
         Code::E0120,
     )
-    Test::assert_eq(parse_err_code(28, "type new Bad()\n", FileKind::Module), Code::E0120)
+    Test::assert_eq(parse_err_code(28, "type nom Bad()\n", FileKind::Module), Code::E0120)
     Test::assert_eq(
         parse_err_code(29, "fn f() -> int {{ (1 + 2 }}\n", FileKind::Module),
         Code::E0123,
@@ -298,8 +298,8 @@ fn parses_three_derive_forms_and_rejects_invalid_forms() -> () {
         FileKind::Module,
     )
     Test::assert_eq(len(Arena::items(ast)), 1)
-    Test::assert_eq(parse_err_code(32, "type(sub) new Box\n", FileKind::Module), Code::E0120)
-    let ok_iface = parse_ok(33, "pub type(sub) new Box\n", FileKind::Interface)
+    Test::assert_eq(parse_err_code(32, "type(sub) nom Box\n", FileKind::Module), Code::E0120)
+    let ok_iface = parse_ok(33, "pub type(sub) nom Box\n", FileKind::Interface)
     Test::assert_eq(len(Arena::items(ok_iface)), 1)
     Test::assert_eq(
         parse_err_code(
@@ -414,7 +414,7 @@ meta[Test::Case]
 fn parses_bare_where_and_refinement_predicates_and_rejects_compound_range_lhs() -> () {
     let valid_src = lines([
         "type Box<T> = .{{ v: T }}",
-        "type fn Bounded<n |> Nat> -> Type {{ <int |> \\x -> 0 <= x && x < n> }}",
+        "type fn Bounded<n |> Nat> -> type {{ <int |> \\x -> 0 <= x && x < n> }}",
         "fn demo(a: int, b: int, m: [int |> x < 10: str]) -> int |> \\r -> r >= a",
         "where",
         "    a <= b",

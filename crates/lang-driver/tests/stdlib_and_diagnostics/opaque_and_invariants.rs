@@ -13,15 +13,15 @@ fn opaque_pkg_transparency_sealing_invariants_and_formatter() -> Result<(), Stri
         PathBuf::from("pkg/types.ril"),
         br#"
 pkg type InternalTag = str
-pub type(pkg) new Token(.{ id: int, tag: InternalTag })
-pub type(pkg) new Port(int) |> Between<1, 65535>
+pub type(pkg) nom Token(.{ id: int, tag: InternalTag })
+pub type(pkg) nom Port(int) |> Between<1, 65535>
 pub type(pkg) sum Mode {
     Fast
     Slow(int)
 }
-pub linear type(pkg) new Handle(int)
+pub linear type(pkg) nom Handle(int)
 pub sub StrictSub {
-    pub type(sub) new Sealed(int)
+    pub type(sub) nom Sealed(int)
 }
 "#
         .to_vec(),
@@ -107,7 +107,7 @@ fn main() -> () {
     let mut bad_inv = VirtualPackage::new(Unit::Bin);
     bad_inv.insert(
         PathBuf::from("pkg/types.ril"),
-        b"pub type(pkg) new Port(int) |> Between<1, 65535>\n".to_vec(),
+        b"pub type(pkg) nom Port(int) |> Between<1, 65535>\n".to_vec(),
     );
     bad_inv.insert(
         bad_inv.entry.clone(),
@@ -127,7 +127,7 @@ fn main() -> () {
     let mut bad_coerce = VirtualPackage::new(Unit::Bin);
     bad_coerce.insert(
         PathBuf::from("pkg/types.ril"),
-        b"pub type(pkg) new Port(int) |> Between<1, 65535>\n".to_vec(),
+        b"pub type(pkg) nom Port(int) |> Between<1, 65535>\n".to_vec(),
     );
     bad_coerce.insert(
         bad_coerce.entry.clone(),
@@ -146,12 +146,12 @@ fn main() -> () {
 
     // 3. Cross-package sealing: external package cannot unwrap, construct, match, or reflect opaque(pkg).
     let dep_src = br#"
-pub type(pkg) new Token(.{ id: int })
+pub type(pkg) nom Token(.{ id: int })
 pub type(pkg) sum Mode {
     Fast
     Slow(int)
 }
-pub type new Cursor(.{ data: bytes, sub var pos: int = 0 })
+pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 })
 pub fn make_token(id: int) -> Token { Token::(.{ id }) }
 pub fn make_cursor(data: bytes) -> new Cursor { Cursor::(.{ data }) }
 "#;
@@ -223,7 +223,7 @@ fn main() -> () {
     bad_leak.entry = PathBuf::from("pkg/types.ril");
     bad_leak.insert(
         bad_leak.entry.clone(),
-        b"type FilePrivate = .{ x: int }\npub type(pkg) new Leaked(FilePrivate)\n".to_vec(),
+        b"type FilePrivate = .{ x: int }\npub type(pkg) nom Leaked(FilePrivate)\n".to_vec(),
     );
     let checked = Driver.check(&bad_leak, Stage::Hir);
     assert!(
@@ -240,7 +240,7 @@ fn main() -> () {
     sub_field_ok.entry = PathBuf::from("pkg/types.ril");
     sub_field_ok.insert(
         sub_field_ok.entry.clone(),
-        b"type FilePrivate = .{ x: int }\npub type new Wrapper(.{ id: int, sub hidden: FilePrivate })\n".to_vec(),
+        b"type FilePrivate = .{ x: int }\npub type nom Wrapper(.{ id: int, sub hidden: FilePrivate })\n".to_vec(),
     );
     let checked = Driver.check(&sub_field_ok, Stage::Type);
     assert!(
@@ -251,10 +251,10 @@ fn main() -> () {
 
     // 5. Syntax diagnostics (E0120) and formatter round-trip.
     for bad_syntax in [
-        "pub type(pkg) new Bad\n",
-        "pub type(sub) new Bad(.{ sub x: int })\n",
+        "pub type(pkg) nom Bad\n",
+        "pub type(sub) nom Bad(.{ sub x: int })\n",
         "pub type Bad = .{ sub x: int }\n",
-        "pub type new Bad(.{ var sub x: int })\n",
+        "pub type nom Bad(.{ var sub x: int })\n",
     ] {
         let mut p = VirtualPackage::new(Unit::Lib);
         p.entry = PathBuf::from("pkg/bad.ril");
@@ -271,7 +271,7 @@ fn main() -> () {
         );
     }
 
-    let fmt_src = "pub type(pkg) new Set<T>([T: ()])\npub linear type(pkg) new Handle(int)\npub type new Cursor(.{ data: bytes, sub var pos: int = 0 })\n";
+    let fmt_src = "pub type(pkg) nom Set<T>([T: ()])\npub linear type(pkg) nom Handle(int)\npub type nom Cursor(.{ data: bytes, sub var pos: int = 0 })\n";
     let source = SourceFile::from_bytes(
         FileId(0),
         PathBuf::from("pkg/types.ril"),

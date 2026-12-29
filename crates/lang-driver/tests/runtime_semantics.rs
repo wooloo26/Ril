@@ -49,7 +49,7 @@ eff Log {
 
 use std/io
 
-type(sub) new Res(.{ var id: int })
+type(sub) nom Res(.{ var id: int })
 
 ref fn close_res(ref r: Res) @Log -> () {
     Log::emit("{Log::tag()}:{r.id}")

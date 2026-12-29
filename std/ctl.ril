@@ -13,7 +13,7 @@ pub type fn Signature<F> -> bool {
 -- Must-consume one-shot delimited continuation captured by `with @ctl`.
 -- Consume with `Ctl::resume` or `Ctl::unwind`.
 meta[ThreadPinned, ConsumeOnly]
-pub linear type(sub) new Ctl<F |> Signature>(F)
+pub linear type(sub) nom Ctl<F |> Signature>(F)
 
 -- Resumes continuation `k` with `value` (or `Ctl::resume(k)` for unit `()` operations),
 -- disarming any armed `defer(k) Ctl::unwind(k)`.

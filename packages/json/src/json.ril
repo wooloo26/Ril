@@ -41,7 +41,7 @@ pub use Attr::(Rename, Alias, OmitNone, Skip, Strict)
 meta let BACKSPACE: str = String::from_scalar(8) ?? ""
 meta let FORM_FEED: str = String::from_scalar(12) ?? ""
 
-type new Frame(.{
+type nom Frame(.{
     is_obj: bool,
     val_start: int,
     key_start: int,
@@ -570,7 +570,7 @@ meta fn attr_has_strict(attrs: []Attr) -> bool {
     false
 }
 
-meta fn nominal_allowed_keys<T |> Meta::NominalRecord>(target: Type<T>) -> []str {
+meta fn nominal_allowed_keys<T |> Meta::NominalRecord>(target: type<T>) -> []str {
     let mut allowed: []str = []
     recur in(Meta::fields(target)) as f {
         let attrs = Meta::attributes(<T.[f.key]>, <Attr>)

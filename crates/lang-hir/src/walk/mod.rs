@@ -122,7 +122,7 @@ impl Walk<'_> {
         if matches!(kind, DefinitionKind::Variant(_)) && !is_import {
             return true;
         }
-        if matches!(name.value.as_str(), "Type" | "Super") {
+        if name.value == "Super" {
             self.report(
                 Code::E0203,
                 name.span,

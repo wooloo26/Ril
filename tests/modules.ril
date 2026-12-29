@@ -98,7 +98,7 @@ pub fn leak() -> new Hidden { Hidden.{ value: 1 } }
 
 -- @case opaque_hides_representation compile-pass unit=lib
 type Hidden = .{ value: int }
-pub type(sub) new Wrapper(Hidden)
+pub type(sub) nom Wrapper(Hidden)
 
 -- @case helper_capture_before_initialization compile-fail E0207 unit=lib
 fn count() -> int {
@@ -172,7 +172,7 @@ pub type fn Sig<F> -> bool {
         _ -> false
     }
 }
-pub linear type(sub) new Ctl<F |> Sig>(F)
+pub linear type(sub) nom Ctl<F |> Sig>(F)
 pub fn unwind(x: int) -> ()
 -- ^ E0909
 
@@ -501,8 +501,8 @@ sub Inner {
     }
 }
 pub use Inner::(read_token, step)
-pub linear type(sub) new Token(int)
-pub type new Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <= Len<data>)
+pub linear type(sub) nom Token(int)
+pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <= Len<data>)
 
 -- @case child_sub_mutable_invariant_violation_rejected compile-fail E0323 stage=type unit=lib
 sub Inner {
@@ -511,11 +511,11 @@ sub Inner {
         c.pos = -1
     }
 }
-pub type new Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <= Len<data>)
+pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <= Len<data>)
 
 -- @case parent_cannot_unwrap_child_sub_sealed_type compile-fail E0308 stage=type unit=lib
 pub sub Inner {
-    pub type(sub) new Secret(int)
+    pub type(sub) nom Secret(int)
 }
 pub fn leak(s: Inner::Secret) -> int {
     s._
@@ -524,7 +524,7 @@ pub fn leak(s: Inner::Secret) -> int {
 
 -- @case sibling_cannot_unwrap_sibling_sub_sealed_type compile-fail E0308 stage=type unit=lib
 pub sub A {
-    pub type(sub) new Secret(int)
+    pub type(sub) nom Secret(int)
 }
 pub sub B {
     pub fn leak(s: Super::A::Secret) -> int {

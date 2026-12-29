@@ -6,25 +6,25 @@ use std/float
 use std/string
 
 -- Marks a private zero-argument runtime function as an executable test case.
-pub type new Case
+pub type nom Case
 
 -- Overrides the display name of a test.
-pub type new Name(str)
+pub type nom Name(str)
 
 -- Marks a test as skipped with an optional reason.
-pub type new Skip(str)
+pub type nom Skip(str)
 
 -- Expects a test to panic with an optional required substring.
-pub type new ShouldPanic(str)
+pub type nom ShouldPanic(str)
 
 -- Attaches a filterable tag to a test or enclosing `sub`.
-pub type new Tag(str)
+pub type nom Tag(str)
 
 -- Runs the test under GC stress testing.
-pub type new GcStress
+pub type nom GcStress
 
 -- Sets a custom per-test timeout in milliseconds.
-pub type new TimeoutMs(int)
+pub type nom TimeoutMs(int)
 
 -- Constructs a `Test::Name` metadata attribute.
 pub meta fn name(label: str) -> Name {

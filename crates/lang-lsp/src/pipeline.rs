@@ -1080,15 +1080,12 @@ fn match_ast_first_param(
                 }
                 return Some(30);
             }
-            // Special stdlib types (`Type<T>`, primitives).
-            if name == "Type" {
-                return matches!(lhs_ty, Ty::TypeValue(_)).then_some(95);
-            }
             if ast_type_matches_concrete(file, param_ty, lhs_ty, &typed.hir) {
                 return Some(100);
             }
             None
         }
+        AstType::TypeValue(_) => matches!(lhs_ty, Ty::TypeValue(_)).then_some(95),
         AstType::Array(_, _) => matches!(lhs_ty, Ty::Array(_)).then_some(85),
         AstType::Map(_, _, _) => matches!(lhs_ty, Ty::Map(_, _)).then_some(85),
         AstType::Option(_) => lhs_ty.is_option(&typed.hir).then_some(85),

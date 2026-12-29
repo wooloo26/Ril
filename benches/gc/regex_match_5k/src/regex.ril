@@ -14,7 +14,7 @@ type sum Inst {
 }
 
 -- Compiled linear-time NFA regular expression.
-pub type(sub) new Regex(.{
+pub type(sub) nom Regex(.{
     insts: []Inst,
     ignore_case: bool,
 })

@@ -45,13 +45,13 @@ let x = 1.0e999999
 -- ^ E0326
 
 -- @case nominal_wrappers_are_distinct compile-fail E0305
-type new Left(int)
-type new Right(int)
+type nom Left(int)
+type nom Right(int)
 fn invalid() -> Left { Right::(1) }
 -- ^ E0305
 
 -- @case opaque_converts_inside_scope compile-pass
-type(sub) new Weight(int)
+type(sub) nom Weight(int)
 fn wrap(n: int) -> Weight { Weight::(n) }
 fn unwrap(w: Weight) -> int { w._ }
 
@@ -63,7 +63,7 @@ fn read(item: Vault::Token) -> int { item.code }
 -- @forbid E0301, E0336
 fn main() -> () {}
 -- @file pkg/vault.ril
-pub type(sub) new Token(.{ code: int })
+pub type(sub) nom Token(.{ code: int })
 
 -- @case cyclic_transparent_aliases compile-fail E0313
 type First = Second
@@ -169,7 +169,7 @@ type Structural = .{ field: int = 4 }
 -- ^ E0359
 
 -- @case field_default_cannot_read_later_field compile-fail E0408
-type new Backward(.{ first: int = last, last: int = 4 })
+type nom Backward(.{ first: int = last, last: int = 4 })
 -- ^ E0408
 
 -- @case defaults_are_pure compile-fail E0409
@@ -239,7 +239,7 @@ where
 fn escaped() -> Hidden
 -- ^ E0315
 where
-    type new Hidden(int)
+    type nom Hidden(int)
 {
     Hidden::(1)
 }
@@ -249,7 +249,7 @@ fn escaped() -> int {
     return Hidden::(1)
     -- ^ E0315
 where
-    type new Hidden(int)
+    type nom Hidden(int)
 }
 
 -- @case public_signature_can_desugar_a_local_alias compile-pass unit=lib
@@ -283,7 +283,7 @@ fn copied() -> new fn() -> int {
 }
 
 -- @case clone_rejects_ctl_through_nested_generic_payloads compile-fail E0301
-type new Box<T>(.{ mut item: T })
+type nom Box<T>(.{ mut item: T })
 type sum Message { Empty; Full(Box<Box<Ctl<fn() -> ()>>>) }
 ref fn duplicate(ref value: Message) -> new Message {
     clone(ref value)
@@ -291,7 +291,7 @@ ref fn duplicate(ref value: Message) -> new Message {
 }
 
 -- @case clone_accepts_nested_ordinary_payloads compile-pass
-type new Box<T>(.{ var item: T })
+type nom Box<T>(.{ var item: T })
 type sum Message { Empty; Full(Box<Box<int>>) }
 fn duplicate(value: Message) -> new Message { clone(value) }
 
@@ -302,14 +302,14 @@ fn duplicate<T>(value: T) -> new T {
 }
 
 -- @case clone_requires_proof_for_every_member_of_a_generic_domain compile-fail E0301
-type new Parcel<T>(.{ mut item: T })
+type nom Parcel<T>(.{ mut item: T })
 ref fn duplicate<T: int | Ctl<fn() -> ()>>(ref value: Parcel<T>) -> new Parcel<T> {
     clone(ref value)
     -- ^ E0301
 }
 
 -- @case clone_requires_a_proven_member_type_in_a_generic_graph compile-fail E0301
-type new Parcel<T>(.{ item: T })
+type nom Parcel<T>(.{ item: T })
 fn duplicate<T>(value: Parcel<T>) -> new Parcel<T> {
     clone(value)
     -- ^ E0301
@@ -326,11 +326,11 @@ fn invalid() -> () {
 }
 
 -- @case nominal_empty_parens_is_rejected compile-fail E0120 stage=parse
-type new Empty()
+type nom Empty()
 -- ^ E0120
 
 -- @case nominal_single_element_member_mode_is_rejected compile-fail E0356 stage=parse
-type new BadBox(mut []int)
+type nom BadBox(mut []int)
 -- ^ E0356
 
 -- @case parenthesized_single_type_member_mode_is_rejected compile-fail E0356 stage=parse
@@ -342,14 +342,14 @@ opaque type Handle use(close) (.{ id: int })
 -- ^ E0120
 
 -- @case nominal_record_dot_brace_construction_is_rejected compile-fail E0338
-type new User(.{ id: int })
+type nom User(.{ id: int })
 fn bad() -> User {
     User.{ id: 1 }
     -- ^ E0338
 }
 
 -- @case nominal_record_dot_brace_pattern_is_rejected compile-fail E0120 stage=parse
-type new User(.{ id: int })
+type nom User(.{ id: int })
 fn bad(u: User) -> int {
     let User.{ id } = u
     -- ^ E0120
@@ -365,76 +365,76 @@ fn bad(a: Alias) -> int {
 }
 
 -- @case bare_record_literal_cannot_construct_nominal_record compile-fail E0301
-type new User(.{ id: int })
+type nom User(.{ id: int })
 fn bad() -> () {
     let _: User = .{ id: 1 }
     -- ^ E0301
 }
 
 -- @case zero_cost_value_nominal_forbids_new_return compile-fail E0546 stage=access
-type new UserId(int)
+type nom UserId(int)
 fn next(id: UserId) -> new UserId {
 -- ^ E0546
     UserId::(id._ + 1)
 }
 
 -- @case zero_cost_value_nominal_forbids_ref_mode compile-fail E0401
-type new UserId(int)
+type nom UserId(int)
 ref fn bad(ref id: UserId) -> int {
 -- ^ E0401
     id._
 }
 
 -- @case zero_cost_value_nominal_forbids_clone compile-fail E0301
-type new UserId(int)
+type nom UserId(int)
 fn bad() -> () {
     let _ = clone(UserId::(1))
     -- ^ E0301
 }
 
 -- @case unit_nominal_forbids_clone compile-fail E0301
-type new Marker
+type nom Marker
 fn bad() -> () {
     let _ = clone(Marker)
     -- ^ E0301
 }
 
 -- @case zero_cost_value_nominal_forbids_derive compile-fail E0536
-type new UserId(int)
+type nom UserId(int)
 fn bad() -> () {
     let _ = derive(UserId::(1), _) {}
     -- ^ E0536
 }
 
 -- @case zero_cost_value_nominal_forbids_use_close compile-fail E0120 stage=parse
-type new Bad(int) use(close)
+type nom Bad(int) use(close)
 -- ^ E0120
 fn close(_b: Bad) -> () {}
 
 -- @case unit_nominal_forbids_use_close compile-fail E0120 stage=parse
-type new BadUnit use(close)
+type nom BadUnit use(close)
 -- ^ E0120
 fn close(_b: BadUnit) -> () {}
 
 -- @case direct_nominal_wrapper_cycle_rejected compile-fail E0313
-type new Bad(Bad)
+type nom Bad(Bad)
 -- ^ E0313
 
 -- @case mutual_nominal_wrapper_cycle_rejected compile-fail E0313
-type new A(B)
+type nom A(B)
 -- ^ E0313
-type new B(A)
+type nom B(A)
 
 -- @case growing_generic_nominal_wrapper_cycle_rejected compile-fail E0313
-type new Bad<T>(Bad<[]T>)
+type nom Bad<T>(Bad<[]T>)
 -- ^ E0313
 
 -- @case finite_nested_generic_nominal_wrapper_allowed compile-pass
-type new Wrap<T>(T)
+type nom Wrap<T>(T)
 fn unwrap_twice(x: Wrap<Wrap<int>>) -> int { x._._ }
 
 -- @case nominal_parenthesized_call_without_double_colon_rejected compile-fail E0338
-type new UserId(int)
+type nom UserId(int)
 fn bad() -> UserId {
     UserId(42)
     -- ^ E0338
@@ -447,7 +447,7 @@ fn bad() -> new ?int {
 }
 
 -- @case unit_nominal_with_wrap_syntax_rejected compile-fail E0338
-type new Marker
+type nom Marker
 fn bad() -> Marker {
     Marker::()
     -- ^ E0338
@@ -461,14 +461,14 @@ fn bad() -> Alias {
 }
 
 -- @case nominal_wrap_rejected_as_pipeline_target compile-fail E0338
-type new UserId(int)
+type nom UserId(int)
 fn bad() -> UserId {
     42 |> UserId::()
     -- ^ E0338
 }
 
 -- @case bare_payload_nominal_value_rejected compile-fail E0319
-type new UserId(int)
+type nom UserId(int)
 fn bad() -> () {
     let _ = UserId
     -- ^ E0319
@@ -625,10 +625,10 @@ pub type sum MaybeUnit {
     Absent
     Present()
 }
-pub type new UserId(int)
-pub type new Marker
-pub type new Span(.{ start: int, end: int })
-pub type new LiveBox(.{ var count: int })
+pub type nom UserId(int)
+pub type nom Marker
+pub type nom Span(.{ start: int, end: int })
+pub type nom LiveBox(.{ var count: int })
 pub type sum TagOrArr {
     Empty
     Items([]int)
@@ -695,7 +695,7 @@ pub mut fn bad(mut c: Color) -> Color {
 pub let type Span(.{ start: int, end: int })
 
 -- @case non_writable_forbids_root_clone_and_allows_array_clone compile-fail E0301 unit=lib
-pub type new Span(.{ start: int, end: int })
+pub type nom Span(.{ start: int, end: int })
 pub fn ok_arr(xs: []Span) -> new []Span {
     clone(xs)
 }
@@ -705,27 +705,27 @@ pub fn bad_root(s: Span) -> Span {
 }
 
 -- @case non_writable_forbids_concrete_via_param compile-fail E0550 unit=lib
-pub type new Span(.{ start: int, end: int })
+pub type nom Span(.{ start: int, end: int })
 pub fn bad(via s: Span) -> int {
     --     ^ E0550
     s.start
 }
 
 -- @case non_writable_forbids_mut_param compile-fail E0401 unit=lib
-pub type new Span(.{ start: int, end: int })
+pub type nom Span(.{ start: int, end: int })
 pub mut fn bad(mut s: Span) -> int {
     --     ^ E0401
     s.start
 }
 
 -- @case non_writable_forbids_new_return compile-fail E0546 unit=lib
-pub type new Span(.{ start: int, end: int })
+pub type nom Span(.{ start: int, end: int })
 pub fn bad() -> new Span {
     Span::(.{ start: 0, end: 1 })
 }
 
 -- @case non_composite_user_id_rejects_derive compile-fail E0536 unit=lib
-pub type new UserId(int)
+pub type nom UserId(int)
 pub fn bad(u: UserId) -> UserId {
     derive(u, d) { let _ = d }
 }
@@ -738,7 +738,7 @@ pub fn bad(c: Color) -> Color {
 
 -- @case opaque_composite_rejects_derive compile-fail E0536 unit=lib
 meta[Meta::Opaque]
-pub type new Secret(.{ var count: int })
+pub type nom Secret(.{ var count: int })
 pub fn bad(s: Secret) -> Secret {
     derive(s, d) { d.count += 1 }
 }
@@ -760,7 +760,7 @@ pub fn fresh_res(flag: bool) -> new !<[]int, str> {
 }
 
 -- @case generic_new_strips_non_writable compile-pass unit=lib
-pub type new Span(.{ start: int, end: int })
+pub type nom Span(.{ start: int, end: int })
 pub fn id<T>(new x: T) -> new T { x }
 pub fn use_id(s: Span) -> (int, Span, []int) {
     let n = id(42)
@@ -771,7 +771,7 @@ pub fn use_id(s: Span) -> (int, Span, []int) {
 
 -- @case plain_nominal_derive_broken_invariant_rechecked compile-fail E0323 unit=lib
 pub type fn ValidSpan<s: .{ start: int, end: int }> -> bool { s.start <= s.end }
-pub type new Span(.{ start: int, end: int }) |> ValidSpan
+pub type nom Span(.{ start: int, end: int }) |> ValidSpan
 pub fn bad(s: Span) -> Span {
     derive(s, d) {
     -- ^ E0323
@@ -782,7 +782,7 @@ pub fn bad(s: Span) -> Span {
 
 -- @case plain_nominal_derive_early_return_aborts_draft compile-pass unit=lib
 pub type fn ValidSpan<s: .{ start: int, end: int }> -> bool { s.start <= s.end }
-pub type new Span(.{ start: int, end: int }) |> ValidSpan
+pub type nom Span(.{ start: int, end: int }) |> ValidSpan
 pub fn abort_early(s: Span, flag: bool) -> Span {
     derive(s, d) {
         d.start = 10
@@ -843,7 +843,7 @@ fn bad(p: Pt) -> ?int { p?.x }
 
 -- @case pack_unpack_closure_mut_param_violation_e0323 compile-fail E0323
 sub ClosureBad {
-    pub type new Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
+    pub type nom Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
     mut fn run(mut b: Balanced, f: fn(mut Balanced) -> ()) -> () {
         f(mut b)
     }
@@ -857,7 +857,7 @@ sub ClosureBad {
 
 -- @case pack_unpack_closure_mut_param_restored_compile_pass compile-pass
 sub ClosureOk {
-    pub type new Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
+    pub type nom Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
     mut fn run(mut b: Balanced, f: fn(mut Balanced) -> ()) -> () {
         f(mut b)
     }
@@ -872,7 +872,7 @@ sub ClosureOk {
 
 -- @case pack_unpack_nested_field_invariant_violation_e0323 compile-fail E0323
 sub NestedFieldBad {
-    pub type new Account(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
+    pub type nom Account(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
     pub type State = .{ mut acc: Account }
     pub mut fn bad(mut s: State) -> () {
         s.acc.a -= 5
@@ -881,7 +881,7 @@ sub NestedFieldBad {
 
 -- @case pack_unpack_nested_index_element_invariant_violation_e0323 compile-fail E0323
 sub NestedIndexBad {
-    pub type new NonNegList(.{ sub mut items: []int }) |> (All<items, Nat>)
+    pub type nom NonNegList(.{ sub mut items: []int }) |> (All<items, Nat>)
     pub mut fn bad(mut xs: NonNegList) -> () {
         if len(ref xs.items) > 0 {
             xs.items[0] = -1
@@ -891,7 +891,7 @@ sub NestedIndexBad {
 
 -- @case pack_unpack_sort_by_callback_observes_unpacked_e0323 compile-fail E0323
 sub SortByBad {
-    pub type new Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
+    pub type nom Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
     ref fn read_sum(ref x: Balanced) -> int { x.a + x.b }
     pub mut fn bad(mut b: Balanced, mut nums: []int) -> () {
         b.a += 5
@@ -1018,7 +1018,7 @@ fn run() -> ?Sys::Atomic::Atomic<str> {
 }
 
 -- @case body_only_unconstrained_param_rejected_e0301 compile-fail E0301
-type new FlatBox<T |> Meta::Flat>(T)
+type nom FlatBox<T |> Meta::Flat>(T)
 
 fn bad_body<T>(x: T) -> () {
     let _ = x
@@ -1028,7 +1028,7 @@ fn bad_body<T>(x: T) -> () {
 -- @case missing_explicit_bound_on_newtype_header_e0301 compile-fail E0301
 use std/sys
 
-type new WrapAtomic<T>(Sys::Atomic::Atomic<T>)
+type nom WrapAtomic<T>(Sys::Atomic::Atomic<T>)
 
 -- @case meta_if_is_flat_narrows_size_of_compile_pass compile-pass
 fn size_or_zero<T>() -> int {

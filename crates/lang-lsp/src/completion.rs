@@ -21,7 +21,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("let", "let ${1:name} = $0"),
     ("var", "var ${1:name} = $0"),
     ("type", "type ${1:Name} = $0"),
-    ("type new", "type new ${1:Name}($0)"),
+    ("type nom", "type nom ${1:Name}($0)"),
     ("type sum", "type sum ${1:Name} {\n    $0\n}"),
     ("ffi", "ffi(${1:c}) ${2:Lib} {\n    $0\n}"),
     ("meta[]", "meta[$0]"),
@@ -46,14 +46,14 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("ref", "ref "),
     ("new", "new "),
     ("via", "via "),
-    ("linear", "linear type new "),
+    ("linear", "linear type nom "),
     ("as", "as "),
     ("true", "true"),
     ("false", "false"),
 ];
 
 const PRIMITIVE_TYPES: &[&str] = &[
-    "bool", "int", "f32", "f64", "str", "bytes", "never", "Type", "Super",
+    "bool", "int", "f32", "f64", "str", "bytes", "never", "type", "Super",
 ];
 
 pub(crate) fn complete(state: &mut LspState, params: &Value) -> Value {

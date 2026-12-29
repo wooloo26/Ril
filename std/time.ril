@@ -25,7 +25,7 @@ pub sub Duration {
     use std/core::(Ordering, U62, U62_MAX)
 
     -- Zero-GC duration measured in nanoseconds.
-    pub type(sub) new Duration(U62)
+    pub type(sub) nom Duration(U62)
 
     -- Zero-length duration.
     pub meta let ZERO: Duration = Duration::(0)

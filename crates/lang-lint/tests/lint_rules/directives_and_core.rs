@@ -66,7 +66,7 @@ fn f64_nan_self_comparison_is_exempt_while_int_flags() -> Result<(), String> {
 #[test]
 fn phantom_generic_on_opaque_type_is_exempt_while_alias_flags() -> Result<(), String> {
     let src = concat!(
-        "pub type(sub) new Conn<State>(.{ fd: int })\n",
+        "pub type(sub) nom Conn<State>(.{ fd: int })\n",
         "pub type UnusedAlias<T, U> = T\n",
     );
     let report = run(src, &LintConfig::default())?;
@@ -382,7 +382,7 @@ fn redundant_clone_exempts_live_mut_binding_via_clone() -> Result<(), String> {
 #[test]
 fn non_canonical_fallible_type_ignores_shadowed_option() -> Result<(), String> {
     let src = concat!(
-        "pub type new Option<T>(T)\n",
+        "pub type nom Option<T>(T)\n",
         "pub fn wrap(x: int) -> Option<int> { Option::(x) }\n",
     );
     let mut cfg = LintConfig::default();

@@ -68,10 +68,10 @@ pub type sum FileKind {
 }
 
 -- Directory entry returned by `Fs::read_dir`.
-pub type new DirEntry(.{ name: str, kind: FileKind })
+pub type nom DirEntry(.{ name: str, kind: FileKind })
 
 -- File metadata returned by `Fs::metadata`.
-pub type new Metadata(.{
+pub type nom Metadata(.{
     kind: FileKind,
     size: int,
     read_only: bool,
@@ -316,7 +316,7 @@ pub sub TempDir {
     use std/result
 
     -- Must-consume handle owning a unique temporary directory; consume with `remove`, `cleanup`, or `keep`.
-    pub linear type(sub) new TempDir(str)
+    pub linear type(sub) nom TempDir(str)
 
     -- Creates a unique temporary directory prefixed with `prefix`.
     meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
@@ -415,7 +415,7 @@ pub sub Memory {
     use std/prelude::clone
 
     -- Sealed handle holding in-memory virtual filesystem state.
-    pub type(pkg) new Memory(.{
+    pub type(pkg) nom Memory(.{
         mut store: [str: bytes],
         mut symlinks: [str: str],
         mut modes: [str: U32],

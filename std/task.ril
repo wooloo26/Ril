@@ -17,11 +17,11 @@ pub eff(sub) Task {
 
 -- Lexical structured-concurrency scope handle returned by `Task::scope`.
 meta[Meta::ThreadPinned]
-pub type(sub) new Scope(.{ var id: U64 })
+pub type(sub) nom Scope(.{ var id: U64 })
 
 -- Scope-managed handle for a spawned child fiber.
 meta[Meta::Owns<T>]
-pub type(pkg) new Handle<T>(I64)
+pub type(pkg) nom Handle<T>(I64)
 
 -- Outcome of racing two concurrent tasks via `Task::race`.
 pub type sum Winner<A, B> {
@@ -115,7 +115,7 @@ pub sub Notify {
     use std/core::(I64, Sync)
 
     -- Immutable portable notification handle.
-    pub type(pkg) new Notify(I64)
+    pub type(pkg) nom Notify(I64)
 
     -- Allocates a notification primitive initialized at epoch `0`.
     pub fn create() @gc -> Notify
@@ -145,20 +145,20 @@ pub sub Watch {
 
     -- Immutable portable publisher handle.
     meta[Meta::Owns<T>]
-    pub type(sub) new Sender<T>(.{
+    pub type(sub) nom Sender<T>(.{
         cell: SyncMod::SharedCell<Slot<T>>,
         notify: Super::Notify,
     })
 
     -- Immutable stateless observer handle, freely shared via plain `let`.
     meta[Meta::Owns<T>]
-    pub type(sub) new Receiver<T>(.{
+    pub type(sub) nom Receiver<T>(.{
         cell: SyncMod::SharedCell<Slot<T>>,
         notify: Super::Notify,
     })
 
     -- Monotonically increasing snapshot version token.
-    pub type(sub) new Version(U62)
+    pub type(sub) nom Version(U62)
 
     -- Failure returned by `changed_since` after the publisher closes without a newer value.
     pub type sum ClosedError {

@@ -1,6 +1,6 @@
 -- Inline Markdown scanning helpers: heading slugifier, HTML anchors, and link extraction.
 
-pub type new Link(.{
+pub type nom Link(.{
     target: str,
     line: int,
 })

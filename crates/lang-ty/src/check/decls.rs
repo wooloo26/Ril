@@ -1460,7 +1460,7 @@ impl Checker<'_> {
                                 self.error(
                                     Code::E0625,
                                     decl.name.span,
-                                    "sealed type wrapping a must-consume payload must be declared 'linear type new' or 'linear type sum'",
+                                    "sealed type wrapping a must-consume payload must be declared 'linear type nom' or 'linear type sum'",
                                 );
                             }
                             if matches!(representation.erased_base(), Ty::Record(..)) {
@@ -1549,7 +1549,7 @@ impl Checker<'_> {
                                         self.error(
                                             Code::E0625,
                                             decl.name.span,
-                                            "sealed enum containing a must-consume payload must be declared 'linear enum'",
+                                            "sealed sum containing a must-consume payload must be declared 'linear type sum'",
                                         );
                                     }
                                 }
@@ -1618,7 +1618,7 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0306,
                                 self.ast(local.ctx.file).ty(*ret).span,
-                                "type function must return `Type`, a static predicate `type fn(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
+                                "type function must return `type`, a static predicate `type fn(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
                             );
                         }
                         let ty = self.expr(&mut local, *body, Some(&declared_ret));
@@ -1642,7 +1642,7 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0306,
                                 self.ast(local.ctx.file).expr(*body).span,
-                                "type function must return `Type`, a static predicate `type fn(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
+                                "type function must return `type`, a static predicate `type fn(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
                             );
                         } else if !matches!(decl_norm, Ty::Unknown | Ty::Infer(_)) {
                             self.require(
@@ -3280,6 +3280,9 @@ impl Checker<'_> {
                     .iter()
                     .any(|&t| self.ty_depends_on_static_eval(file, t, seen_aliases))
                     || self.ty_depends_on_static_eval(file, *result, seen_aliases)
+            }
+            syntax::Type::TypeValue(Some(inner)) => {
+                self.ty_depends_on_static_eval(file, *inner, seen_aliases)
             }
             syntax::Type::TypeSet(items) => items
                 .iter()

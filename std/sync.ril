@@ -19,7 +19,7 @@ pub sub Mutex {
 
     -- Must-consume handle to a mutex-guarded value; release with `Sync::Mutex::free`.
     meta[Meta::Owns<T>]
-    pub linear type(pkg) new Mutex<T |> Super::Portable>(I64)
+    pub linear type(pkg) nom Mutex<T |> Super::Portable>(I64)
 
     -- Allocates a heap mutex initialized with `init`.
     pub fn create<T |> Super::Portable>(init: T)
@@ -66,11 +66,11 @@ pub sub Channel {
 
     -- Immutable portable sender handle, freely shared via plain `let`.
     meta[Meta::Owns<T>]
-    pub type(pkg) new Sender<T |> Super::Portable>(I64)
+    pub type(pkg) nom Sender<T |> Super::Portable>(I64)
 
     -- Must-consume portable receiver handle; release with `Sync::Channel::close_receiver`.
     meta[Meta::Owns<T>]
-    pub linear type(pkg) new Receiver<T |> Super::Portable>(I64)
+    pub linear type(pkg) nom Receiver<T |> Super::Portable>(I64)
 
     -- Failure when sending into a closed channel, returning the unsent payload.
     pub type sum SendError<T> {
@@ -152,7 +152,7 @@ pub sub SharedCell {
 
     -- Immutable portable handle to an RCU-guarded snapshot.
     meta[Meta::Owns<T>]
-    pub type(pkg) new SharedCell<T |> Super::Portable>(I64)
+    pub type(pkg) nom SharedCell<T |> Super::Portable>(I64)
 
     -- Allocates a `SharedCell` initialized with immutable snapshot `init`.
     pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> SharedCell<T>

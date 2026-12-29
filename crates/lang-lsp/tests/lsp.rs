@@ -297,7 +297,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     let root_uri = format!("file://{}", repo_root.display());
     let doc_uri = format!("file://{}/pkg/prelude_jump.ril", repo_root.display());
     let source = concat!(
-        "type new Rec(.{ a: int })\n",
+        "type nom Rec(.{ a: int })\n",
         "type S = Rec |> Meta::Composite\n",
         "fn check<T |> HasLen>(via t: T, x: Option<int>, y: Result<int, Panic::Report>) -> int {\n",
         "    let _ = len(ref t)\n",

@@ -1303,7 +1303,7 @@ impl Program {
     }
 
     fn insert(&mut self, scope: ScopeId, name: &Name, entry: Entry) -> Result<(), Diagnostic> {
-        if matches!(name.value.as_str(), "Type" | "Super") {
+        if name.value == "Super" {
             return Err(Diagnostic::error(
                 Code::E0203,
                 name.span,

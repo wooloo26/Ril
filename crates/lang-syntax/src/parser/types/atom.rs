@@ -31,7 +31,37 @@ impl Parser<'_> {
                 Type::Callable(Box::new(self.signature(false, true, false)?))
             }
             "fn" if pattern => self.callable_pattern()?,
-            "type" => self.type_fn_type(pattern)?,
+            "type" if self.next_text() == "fn" => self.type_fn_type(pattern)?,
+            "type" => {
+                self.bump();
+                if self.tight("<") {
+                    self.open("<", ">", Layout::List)?;
+                    self.skip_lines();
+                    if self.at_end(">") {
+                        return Err(self.error(
+                            Code::E0120,
+                            start.join(self.current().span),
+                            "'type<...>' requires a type argument",
+                        ));
+                    }
+                    let inner = self.type_expr(pattern)?;
+                    self.skip_lines();
+                    if self.eat(",") {
+                        self.skip_lines();
+                        if !self.at_end(">") {
+                            return Err(self.error(
+                                Code::E0340,
+                                start.join(self.current().span),
+                                "type takes at most one argument",
+                            ));
+                        }
+                    }
+                    self.close(">")?;
+                    Type::TypeValue(Some(inner))
+                } else {
+                    Type::TypeValue(None)
+                }
+            }
             "!" if self.at_glue(Kind::Bang, Kind::Lt) => {
                 self.open_result_angle()?;
                 let ok = self.type_expr(pattern)?;
@@ -267,14 +297,18 @@ impl Parser<'_> {
                         let prev = (look.pos() > first_pos)
                             .then(|| self.tokens.get(look.pos() - 1))
                             .flatten();
-                        let prev_is_pascal =
-                            prev.is_some_and(|p| matches!(p.kind, Kind::Ident(IdentKind::Pascal)));
+                        let prev_is_pascal_or_type = prev.is_some_and(|p| {
+                            matches!(
+                                p.kind,
+                                Kind::Ident(IdentKind::Pascal) | Kind::Keyword(Kw::Type)
+                            )
+                        });
                         let prev_is_value =
                             prev.is_some_and(|p| matches!(p.kind, Kind::Ident(IdentKind::Value)));
                         let prev_is_bang = prev.is_some_and(|p| p.kind == Kind::Bang);
                         if tok.kind == Kind::Lt
                             && tok.tight_left
-                            && (prev_is_pascal || prev_is_bang)
+                            && (prev_is_pascal_or_type || prev_is_bang)
                         {
                             depth += 1;
                             look.advance();

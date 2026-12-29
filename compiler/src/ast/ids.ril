@@ -3,19 +3,19 @@
 use pkg/spans::(Span)
 
 -- Typed index into `Ast.exprs`.
-pub type new ExprId(int)
+pub type nom ExprId(int)
 
 -- Typed index into `Ast.types`.
-pub type new TypeId(int)
+pub type nom TypeId(int)
 
 -- Typed index into `Ast.patterns`.
-pub type new PatternId(int)
+pub type nom PatternId(int)
 
 -- Typed index into `Ast.statements`.
-pub type new StmtId(int)
+pub type nom StmtId(int)
 
 -- Generic value paired with its source span (nominal record so `Spanned<Expr>` and `Spanned<str>` never alias-cycle).
-pub type new Spanned<T>(.{
+pub type nom Spanned<T>(.{
     value: T,
     span: Span,
 })
@@ -74,7 +74,7 @@ pub type sum LiteralKind {
 }
 
 -- Literal AST payload.
-pub type new Literal(.{
+pub type nom Literal(.{
     kind: LiteralKind,
     text: str,
 })

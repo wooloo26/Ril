@@ -1202,13 +1202,9 @@ fn param_expects_type_value(
         p.name
             .value
             .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-            && p.bound.first().is_some_and(|&bound| {
-                matches!(
-                    &file.ast.ty(bound).value,
-                    Type::Named(bpath)
-                        if bpath.segments.last().is_some_and(|seg| seg.name.value == "Type")
-                )
-            })
+            && p.bound
+                .first()
+                .is_some_and(|&bound| matches!(&file.ast.ty(bound).value, Type::TypeValue(_)))
     };
     // Check direct position; also handle `|>` guard +1 subject shift when present.
     params.get(arg_idx).is_some_and(check_param)
@@ -1300,7 +1296,7 @@ pub(super) fn check_nested_angle_generic_args(ctx: &mut LintContext<'_>, env: Ty
                         .report(
                             &registry::NESTED_ANGLE_GENERIC_ARG,
                             outer,
-                            "nested `<...>` inside generic argument list obscures whether a type or `Type<T>` value is passed",
+                            "nested `<...>` inside generic argument list obscures whether a type or `type<T>` value is passed",
                         )
                         .with_help("bind `meta let TY = <...>` and pass `TY` cleanly");
                 }

@@ -661,6 +661,7 @@ pub enum Type {
         params: Vec<TypeId>,
         result: TypeId,
     },
+    TypeValue(Option<TypeId>),
     CallablePattern {
         any_params: bool,
         params: Vec<(Mode, TypeId)>,

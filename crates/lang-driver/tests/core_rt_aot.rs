@@ -720,9 +720,9 @@ use std/bits
 use std/endian
 use std/sys
 
-type(sub) new Score(f64)
-type(sub) new ByteTag(U8)
-type(sub) new WordId(U64)
+type(sub) nom Score(f64)
+type(sub) nom ByteTag(U8)
+type(sub) nom WordId(U64)
 type PairF64 = .{ x: f64, y: f64 }
 
 ref fn read_pair_field(
@@ -994,7 +994,7 @@ pub meta fn is_rec_explicit<U>() -> bool {
     }
 }
 
-pub meta fn is_rec_inferred<U>(t: Type<U>) -> bool {
+pub meta fn is_rec_inferred<U>(t: type<U>) -> bool {
     meta match t {
         <.{ .. }> -> Meta::is_flat<U>(<U>)
         _ -> false
@@ -2856,7 +2856,7 @@ fn main() -> () {
             r#"
 use std/ffi
 
-type new ResTag
+type nom ResTag
 
 ffi(c) Host {
     fn open_res() @io @no(panic, abort, diverge) -> !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
@@ -2876,7 +2876,7 @@ fn main() @io -> () {
             r#"
 use std/ffi
 
-type new ResTag
+type nom ResTag
 
 ffi(c) Host {
     fn open_res() @io @no(panic, abort, diverge) -> !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
@@ -3685,7 +3685,7 @@ fn main() -> () {
         // 16. Omitting `as` on `with fn` returning a linear value -> E0625
         (
             r#"
-linear type new Tok(int)
+linear type nom Tok(int)
 with fn open_tok() -> Tok { Tok::(1) }
 fn main() -> () {
     with open_tok()

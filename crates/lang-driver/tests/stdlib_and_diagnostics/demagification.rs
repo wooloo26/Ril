@@ -12,11 +12,11 @@ use std/test::assert
         use std/io
         eff Ask { fn value() @ctl -> int }
 
-        type new UserId(int)
+        type nom UserId(int)
         type AliasInt = int
-        type new Marker
-        type new BoxRec(.{ label: str = "def", count: int })
-        type(sub) new SecretTag(str)
+        type nom Marker
+        type nom BoxRec(.{ label: str = "def", count: int })
+        type(sub) nom SecretTag(str)
 
         fn make_secret(s: str) -> SecretTag { SecretTag::(s) }
         fn read_secret(t: SecretTag) -> str { t._ }
@@ -105,7 +105,7 @@ use std/test::assert
 
     // compile_error reports E0832 anchored at caller instantiation site with secondary label.
     let compile_err_src = concat!(
-        "type fn MustBeInt<T> -> Type {\n",
+        "type fn MustBeInt<T> -> type {\n",
         "    match <T> {\n",
         "        <int> -> <int>\n",
         "        _ -> Meta::compile_error(\"expected int type\")\n",
@@ -149,7 +149,7 @@ use std/test::assert
             Code::E0113,
         ),
         (
-            "type new A(int)\ntype new B(int)\nfn main() -> () { let _: B = A::(1) }\n",
+            "type nom A(int)\ntype nom B(int)\nfn main() -> () { let _: B = A::(1) }\n",
             Stage::Type,
             Code::E0305,
         ),
@@ -224,32 +224,32 @@ use std/test::assert
             Code::E0306,
         ),
         (
-            "sub Secret { pub type(sub) new Hidden(int) }\ntype U = Secret::Hidden._\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) nom Hidden(int) }\ntype U = Secret::Hidden._\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
         (
-            "sub Secret { pub type(sub) new Hidden(.{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) nom Hidden(.{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
         (
-            "type(sub) new LocalInt(int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
+            "type(sub) nom LocalInt(int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0832,
         ),
         (
-            "sub Secret { pub type(sub) new Hook(fn() -> ()) }\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) nom Hook(fn() -> ()) }\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "type new Marker\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(Marker) }\n",
+            "type nom Marker\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(Marker) }\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "type new UserId(int)\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
+            "type nom UserId(int)\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -259,12 +259,12 @@ use std/test::assert
             Code::E0301,
         ),
         (
-            "type new PlainRec(.{ x: int })\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(PlainRec::(.{ x: 1 })) }\n",
+            "type nom PlainRec(.{ x: int })\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(PlainRec::(.{ x: 1 })) }\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "type new UserId(int)\nfn f<T |> Meta::Composite>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
+            "type nom UserId(int)\nfn f<T |> Meta::Composite>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -288,17 +288,17 @@ use std/test::assert
 use std/test::assert
         use std/io
 
-        type new UserId(int)
-        type new Box<T>(T)
-        type new Marker
-        type new Node(.{ val: int, next: ?Node })
-        type(sub) new LocalRec(.{ host: str })
+        type nom UserId(int)
+        type nom Box<T>(T)
+        type nom Marker
+        type nom Node(.{ val: int, next: ?Node })
+        type(sub) nom LocalRec(.{ host: str })
         sub Secret {
-            pub type(sub) new HiddenWritable(.{ var n: int })
-            pub type(sub) new HiddenComposite(.{ n: int })
-            pub type(sub) new HiddenValue(int)
-            pub type(sub) new Hook(fn() -> ())
-            pub linear type(sub) new Ticket(int)
+            pub type(sub) nom HiddenWritable(.{ var n: int })
+            pub type(sub) nom HiddenComposite(.{ n: int })
+            pub type(sub) nom HiddenValue(int)
+            pub type(sub) nom Hook(fn() -> ())
+            pub linear type(sub) nom Ticket(int)
         }
         type sum Shape { Circle(f64); Rect(f64, f64); Origin }
 
@@ -327,7 +327,7 @@ use std/test::assert
             }
         }
 
-        type fn AnyRecMode<T> -> Type {
+        type fn AnyRecMode<T> -> type {
             match <T> {
                 <.{ let _ host: str, .. }> -> <str>
                 _ -> <never>
@@ -335,7 +335,7 @@ use std/test::assert
         }
         meta let _ = Meta::assert(<AnyRecMode<.{ var host: str, port: int }>> == <str>)
         meta let _ = Meta::assert(<AnyRecMode<.{ host: str }>> == <str>)
-        type fn IsNonEmptyTuple<T> -> Type {
+        type fn IsNonEmptyTuple<T> -> type {
             match <T> {
                 <(..)> -> <int>
                 _ -> <never>
@@ -344,7 +344,7 @@ use std/test::assert
         meta let _ = Meta::assert(<IsNonEmptyTuple<(int, str)>> == <int>)
         meta let _ = Meta::assert(<IsNonEmptyTuple<()>> == <never>)
 
-        type fn InspectNominal<T> -> Type {
+        type fn InspectNominal<T> -> type {
             match <T> {
                 <let N::(let Payload)> -> <(N, Payload)>
                 _ -> <never>
@@ -358,19 +358,19 @@ use std/test::assert
         meta let _ = Meta::assert(<InspectNominal<Secret::HiddenWritable>> == <never>)
 
         -- Sum type patterns: <_::{ .. }>, <let S::{ ... }>, exact & partial
-        type fn IsSum<T> -> Type {
+        type fn IsSum<T> -> type {
             match <T> {
                 <_::{ .. }> -> <bool>
                 _ -> <never>
             }
         }
-        type fn ExactResult<T> -> Type {
+        type fn ExactResult<T> -> type {
             match <T> {
                 <let S::{ Ok(let V), Err(let E) }> -> <(S, V, E)>
                 _ -> <never>
             }
         }
-        type fn HasCircle<T> -> Type {
+        type fn HasCircle<T> -> type {
             match <T> {
                 <let S::{ Circle(let R), .. }> -> <(S, R)>
                 _ -> <never>
@@ -401,7 +401,7 @@ use std/test::assert
         meta let _ = Meta::assert(Meta::type_kind(<Secret::HiddenValue>) == Meta::TypeKind::Nominal)
         meta let _ = Meta::assert(Meta::type_kind(<Secret::Hook>) == Meta::TypeKind::Nominal)
         meta let _ = Meta::assert(Meta::type_kind(<fn(int) -> int>) == Meta::TypeKind::Fn)
-        meta let _ = Meta::assert(Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
+        meta let _ = Meta::assert(Meta::type_kind(<type<int>>) == Meta::TypeKind::Meta)
 
         meta let _ = Meta::assert(Meta::is_writable(<Secret::HiddenWritable>) && !Meta::is_writable(<Secret::HiddenComposite>) && !Meta::is_writable(<Secret::HiddenValue>))
         meta let _ = Meta::assert(Meta::is_composite(<Secret::HiddenWritable>) && Meta::is_composite(<Secret::HiddenComposite>) && !Meta::is_composite(<Secret::HiddenValue>))
@@ -410,7 +410,7 @@ use std/test::assert
 
         -- Generalized Derived<T> receiver for third-party sealed container
         sub Custom {
-            pub type(sub) new Queue<T>([]T)
+            pub type(sub) nom Queue<T>([]T)
             pub fn empty<T>() -> new Queue<T> { Queue::([]) }
             pub mut fn push<T>(mut q: Queue<T>, item: T) -> () {
                 Array::push(mut q._, item)
@@ -472,7 +472,7 @@ use std/test::assert
         bad_draft_insert.entry.clone(),
         br#"
 sub Custom {
-    pub type(sub) new Bag<T>([mut]T)
+    pub type(sub) nom Bag<T>([mut]T)
     pub fn empty<T>() -> new Bag<T> { Bag::([]) }
     pub mut fn put<T>(mut b: Bag<T>, mut x: T) -> () { Array::push(mut b._, mut x) }
 }

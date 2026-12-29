@@ -37,7 +37,7 @@ pub type fn PowerOfTwo<n: int> -> bool { in(n, 1..=4096) && (n & (n - 1)) == 0 }
 
 -- Memory layout attribute configuring C-ABI field order (`c`), packing (`packed`), and minimum alignment (`align`).
 meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::TypeDecl], unique: true })]
-pub type new Layout(.{
+pub type nom Layout(.{
     c: bool = false,
     packed: bool = false,
     align |> PowerOfTwo = 1,
@@ -45,7 +45,7 @@ pub type new Layout(.{
 
 -- Marks a zero-argument, non-generic, `@no(Effect::Unbounded)` module function as an exported bare-metal interrupt handler.
 meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
-pub type new Interrupt(str)
+pub type nom Interrupt(str)
 
 -- Failure returned by fixed-capacity formatting or ASCII parsing operations.
 pub type sum FormatError {
@@ -72,7 +72,7 @@ pub type sum IoError {
 
 -- Scoped linear token representing the enclosing parent allocation region inside `Sys::Arena` scopes.
 meta[Meta::ThreadPinned]
-pub linear type(pkg) new RegionToken(I64)
+pub linear type(pkg) nom RegionToken(I64)
 
 -- Terminates the process immediately with exit status `code` without touching the GC runtime.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
@@ -390,7 +390,7 @@ pub sub Arena {
 
     -- Must-consume handle to a manually managed bump arena; release with `Sys::Arena::free`.
     meta[Meta::ThreadPinned]
-    pub linear type(pkg) new Arena(I64)
+    pub linear type(pkg) nom Arena(I64)
 
     fn raw_new(size: U62) -> I64
     fn raw_used(handle: I64) -> Nat
@@ -1046,7 +1046,7 @@ pub sub Io {
     )
 
     -- Must-consume handle to an opened OS file descriptor; close with `Sys::Io::close`.
-    pub linear type(sub) new Fd(I32)
+    pub linear type(sub) nom Fd(I32)
 
     -- Open flag: read-only access.
     pub meta let O_RDONLY: int = 0
@@ -1350,7 +1350,7 @@ pub sub Mmap {
     use std/core::(Err, I32, I32_MIN, I64, Len, Ok, Positive, Pre, U8, U62, U64)
 
     -- Must-consume handle to a memory-mapped region; unmap with `Sys::Mmap::unmap`.
-    pub linear type(sub) new Mmap(I64)
+    pub linear type(sub) nom Mmap(I64)
 
     fn raw_map(fd: I32, offset: U64, length: Positive, writable: bool) @io -> I64
     fn raw_unmap(id: I64) @io -> I32
@@ -1453,7 +1453,7 @@ pub sub Atomic {
     }
 
     -- Must-consume portable hardware atomic cell handle; release heap cells with `Sys::Atomic::free`.
-    pub linear type(pkg) new Atomic<T |> Target>(I64)
+    pub linear type(pkg) nom Atomic<T |> Target>(I64)
 
     meta fn load_order_code(o: Order) -> 0..=4 {
         match o {
@@ -1640,10 +1640,10 @@ pub sub Static {
 
     -- Handle to a statically allocated critical-section cell holding flat value `T`.
     meta[Meta::Owns<T>]
-    pub type(pkg) new CriticalCell<T |> Meta::Flat>(I64)
+    pub type(pkg) nom CriticalCell<T |> Meta::Flat>(I64)
 
     -- Handle to a statically allocated IRQ-safe byte ring buffer.
-    pub type(pkg) new IrqRing(I64)
+    pub type(pkg) nom IrqRing(I64)
 
     -- Declares a `.bss` static critical-section cell initialized to compile-time constant `init`.
     meta[Meta::StaticInit]

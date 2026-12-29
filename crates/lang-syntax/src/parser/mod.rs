@@ -1156,17 +1156,17 @@ mod tests {
             "fn f() -> int { with { E::op = \\-> 1\n E::op() } }\n",
             FileKind::Module,
         );
-        must_parse("type(pkg) new Token(int)\n", FileKind::Module);
-        must_parse("type(sub) new Opaque<T>\n", FileKind::Interface);
-        must_fail_parse("type(sub) new Opaque<T>\n", FileKind::Module);
-        must_fail_parse("type new Bad(sub int)\n", FileKind::Module);
-        must_fail_parse("type new(sub) Bad(int)\n", FileKind::Module);
+        must_parse("type(pkg) nom Token(int)\n", FileKind::Module);
+        must_parse("type(sub) nom Opaque<T>\n", FileKind::Interface);
+        must_fail_parse("type(sub) nom Opaque<T>\n", FileKind::Module);
+        must_fail_parse("type nom Bad(sub int)\n", FileKind::Module);
+        must_fail_parse("type nom(sub) Bad(int)\n", FileKind::Module);
         must_fail_parse("type sum(sub) Bad { A }\n", FileKind::Module);
         must_fail_parse("linear type Alias = int\n", FileKind::Module);
         must_fail_parse("type(sub) Alias = int\n", FileKind::Module);
-        must_parse("linear type(sub) new Handle(int)\n", FileKind::Module);
+        must_parse("linear type(sub) nom Handle(int)\n", FileKind::Module);
         must_parse(
-            "meta[Tag] pub type(sub) new Tagged(int)\n",
+            "meta[Tag] pub type(sub) nom Tagged(int)\n",
             FileKind::Module,
         );
         must_parse(
@@ -1257,16 +1257,16 @@ mod tests {
         must_fail_parse("fn f() -> User { derive _ {} }\n", FileKind::Module);
         must_parse("type(sub) sum Secret { A; B(int) }\n", FileKind::Module);
         must_parse(
-            "type new Marker\nsub Helpers { fn f() -> int { 1 } }\n",
+            "type nom Marker\nsub Helpers { fn f() -> int { 1 } }\n",
             FileKind::Module,
         );
         must_parse(
-            "type new Cursor(.{ data: bytes, sub var pos: int = 0 })\n",
+            "type nom Cursor(.{ data: bytes, sub var pos: int = 0 })\n",
             FileKind::Module,
         );
-        must_fail_parse("type(sub) new Bad(.{ sub x: int })\n", FileKind::Module);
+        must_fail_parse("type(sub) nom Bad(.{ sub x: int })\n", FileKind::Module);
         must_fail_parse("type Bad = .{ sub x: int }\n", FileKind::Module);
-        must_fail_parse("type(pkg) new Bad\n", FileKind::Module);
+        must_fail_parse("type(pkg) nom Bad\n", FileKind::Module);
         must_parse("type V2<T1> = T1\n", FileKind::Module);
         must_parse("fn f(a: ?int, b: int) -> int { a??b }\n", FileKind::Module);
         must_parse(

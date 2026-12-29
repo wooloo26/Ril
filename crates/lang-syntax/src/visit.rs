@@ -680,6 +680,11 @@ pub fn walk_ty<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id
             }
             v.visit_ty(ast, *result);
         }
+        Type::TypeValue(inner) => {
+            if let Some(inner) = inner {
+                v.visit_ty(ast, *inner);
+            }
+        }
         Type::CallablePattern {
             any_params: _,
             params,

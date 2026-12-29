@@ -442,8 +442,7 @@ impl Checker<'_> {
                     && param.bound.first().is_some_and(|&bound| {
                         matches!(
                             &self.ast(param.name.span.file).ty(bound).value,
-                            syntax::Type::Named(p)
-                                if p.segments.last().is_some_and(|s| s.name.value == "Type")
+                            syntax::Type::TypeValue(_)
                         )
                     })
                 {

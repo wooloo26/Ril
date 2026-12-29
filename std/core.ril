@@ -70,7 +70,7 @@ pub type Orderable = int | f32 | f64 | str | bytes
 pub type Float = f32 | f64
 
 -- Ordered set of unique keys supporting stable equality.
-pub type new Set<T>
+pub type nom Set<T>
 
 -- Declaration kinds that may carry passive `meta[...]` attributes.
 pub type sum AttributeTarget {
@@ -84,38 +84,38 @@ pub type sum AttributeTarget {
 }
 
 -- Passive attribute specification declaring allowed targets and uniqueness.
-pub type new AttributeSpec(.{
+pub type nom AttributeSpec(.{
     targets: []AttributeTarget,
     unique: bool = false,
 })
 
 -- Marks a nominal or sum type as pinned to its OS thread (not `Meta::Portable`).
 meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true })]
-pub type new ThreadPinned
+pub type nom ThreadPinned
 
 -- Propagates `Meta::is_portable` from owned type parameter `T` through an opaque handle.
 meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: false })]
-pub type new Owns<T>
+pub type nom Owns<T>
 
 -- Marks a sum type as must-handle when discarded.
 meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true })]
-pub type new MustHandle
+pub type nom MustHandle
 
 -- Opts a nominal or sum type out of structural equality, `clone`, and `derive`.
 meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true })]
-pub type new Opaque
+pub type nom Opaque
 
--- Restricts a `linear type new` or `linear type sum` to direct consumption without `ref`/`mut` scoped access.
+-- Restricts a `linear type nom` or `linear type sum` to direct consumption without `ref`/`mut` scoped access.
 meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true })]
-pub type new ConsumeOnly
+pub type nom ConsumeOnly
 
 -- Restricts a static-slot constructor to module-level `let` initializers.
 meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
-pub type new StaticInit
+pub type nom StaticInit
 
 -- Linear handle to a manually managed, zero-GC heap buffer.
 meta[Owns<T>]
-pub linear type(pkg) new Buffer<T>(I64)
+pub linear type(pkg) nom Buffer<T>(I64)
 
 -- Types that support `len` and `Len`.
 pub type fn HasLen<T> -> bool {
@@ -288,7 +288,7 @@ pub sub Effect {
 -- Panic recovery boundary and diagnostic reports.
 pub sub Panic {
     -- Diagnostic report produced when `Panic::recover` catches a panic.
-    pub type(sub) new Report(str)
+    pub type(sub) nom Report(str)
 
     -- Runs `action` inside a panic boundary, unwinding `defer` cleanups into `Err(report)` on panic.
     --

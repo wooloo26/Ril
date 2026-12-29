@@ -147,12 +147,16 @@
           "match": "\\b(?:as|defer|derive|else|if|in|match|recur|return|use|where|with)\\b"
         },
         {
-          "match": "\\b(type)(?:\\((sub|pkg)\\))?\\s+(sum)\\b",
+          "match": "\\b(type)(?:\\((sub|pkg)\\))?\\s+(nom|sum)\\b",
           "captures": {
             "1": { "name": "storage.type.ril" },
             "2": { "name": "storage.modifier.ril" },
             "3": { "name": "storage.modifier.ril" }
           }
+        },
+        {
+          "name": "support.type.primitive.ril",
+          "match": "\\btype(?=<)"
         },
         {
           "name": "storage.type.ril",

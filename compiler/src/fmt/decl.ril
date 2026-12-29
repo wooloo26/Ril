@@ -32,7 +32,7 @@ use pkg/fmt/ty
 use pkg/spans
 use pkg/spans::(Span)
 
-pkg type new EffectSpec(.{
+pkg type nom EffectSpec(.{
     name: Name,
     rep_vis: RepVisibility,
     is_ctl: bool,
@@ -385,8 +385,8 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
     }
     let sub_kw = match td.definition {
         TypeDefinition::Sum(_) -> "sum "
-        TypeDefinition::Unit | TypeDefinition::Sealed -> "new "
-        TypeDefinition::Data(_) -> if td.kind == TypeKind::Nominal { "new " } else { "" }
+        TypeDefinition::Unit | TypeDefinition::Sealed -> "nom "
+        TypeDefinition::Data(_) -> if td.kind == TypeKind::Nominal { "nom " } else { "" }
         TypeDefinition::TypeFunction(..) | TypeDefinition::BuiltinFunction(..) -> "fn "
     }
     Array::push(mut parts, Context::text("{type_prefix}{sub_kw}"))
@@ -840,7 +840,7 @@ pkg fn print_sub(
     Context::concat(ref parts)
 }
 
-pkg type new DeclSpec(.{
+pkg type nom DeclSpec(.{
     name: Name,
     target: []Name,
     module_override: ?(str, Span),

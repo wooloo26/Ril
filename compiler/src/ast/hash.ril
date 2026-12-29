@@ -912,6 +912,10 @@ mut fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
             mix(mut h, 28)
             hash_expr(ast, mut h, e)
         }
+        TypeNode::TypeValue(inner) -> {
+            mix(mut h, 29)
+            hash_opt_ty(ast, mut h, inner)
+        }
     }
 }
 

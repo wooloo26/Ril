@@ -7,13 +7,13 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw)
 
 -- Depth-0 prescan result inside `[...]` type brackets.
-pkg type new BracketScan(.{
+pkg type nom BracketScan(.{
     has_colon: bool = false,
     has_semi: bool = false,
 })
 
 -- Depth-0 prescan result inside `(...)` type parentheses.
-pkg type new ParenScan(.{
+pkg type nom ParenScan(.{
     has_comma: bool,
     has_expr_op: bool,
     has_type_only: bool,
@@ -510,6 +510,7 @@ pkg fn prescan_paren_type(pattern: bool) @Parser -> ParenScan {
                 tok.kind == Kind::Lt || tok.kind == Kind::Gt -> {
                     let prev_k = if idx > first_pos { kind_at(idx - 1) } else { None }
                     let prev_pascal_or_bang = prev_k == Some(Kind::Ident(IdentKind::Pascal)) ||
+                        prev_k == Some(Kind::Keyword(Kw::TypeKw)) ||
                         prev_k == Some(Kind::Bang)
                     if tok.kind == Kind::Lt && tok.tight_left && prev_pascal_or_bang {
                         depth += 1

@@ -36,12 +36,12 @@ type sum PipeStepKind {
     DeriveStep(Name, ExprId)
 }
 
-type new PipeStep(.{
+type nom PipeStep(.{
     kind: PipeStepKind,
     pipe_span: Span,
 })
 
-type new MappedRecSpec(.{
+type nom MappedRecSpec(.{
     name: ?Path,
     storage: Storage,
     pattern: PatternId,

@@ -388,7 +388,7 @@ fn k_iface_no_ctl_params_and_opaque_must_consume_survive_separate_compilation() 
     use lang_source::diag::Code;
 
     let source = br#"
-pub linear type(sub) new Token(.{ k: Ctl<fn() -> ()> })
+pub linear type(sub) nom Token(.{ k: Ctl<fn() -> ()> })
 pub fn make_token(k: Ctl<fn() -> ()>) -> Token { Token::(.{ k }) }
 pub fn consume_token(t: Token) -> () {
     let Token::(.{ k }) = t
@@ -781,12 +781,12 @@ fn sealed_portability_and_flat_layout_survive_separate_compilation() {
 use std/ffi
 use std/meta
 
-pub type(sub) new Leak(Ffi::Handle)
+pub type(sub) nom Leak(Ffi::Handle)
 
 meta[Meta::Owns<T>]
-pub type(sub) new Handle<T>(I64)
+pub type(sub) nom Handle<T>(I64)
 
-pub type(sub) new OpaqueFlat(.{ x |> U32, y |> U32 })
+pub type(sub) nom OpaqueFlat(.{ x |> U32, y |> U32 })
 
 pub fn check_portable<T |> Meta::Portable>(_x: T) -> () {}
 "#;
@@ -1082,11 +1082,11 @@ fn rili_preserves_writable_inherent_live_and_env() {
     let lib_src = br#"
 pub type Box = .{ var n: int }
 pub type Step = fn() &up -> int
-pub type(sub) new Counter(.{ ^mut next: Step })
-pub type(sub) new Holder<T>(.{ mut items: [^mut]T })
-pub type(sub) new LivePlain(.{ f: Step })
-pub type(sub) new LiveItems<T>(.{ items: [^mut]T })
-pub type(sub) new PlainWrap(.{ x: int, tags: []str })
+pub type(sub) nom Counter(.{ ^mut next: Step })
+pub type(sub) nom Holder<T>(.{ mut items: [^mut]T })
+pub type(sub) nom LivePlain(.{ f: Step })
+pub type(sub) nom LiveItems<T>(.{ items: [^mut]T })
+pub type(sub) nom PlainWrap(.{ x: int, tags: []str })
 
 pub fn make_counter() &env -> new Counter {
     var n = 0

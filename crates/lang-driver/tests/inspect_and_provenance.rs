@@ -331,7 +331,7 @@ fn dbm_unsat_preserves_total_behavior_and_is_allowed_in_defer() {
     pkg.insert(
         pkg.entry.clone(),
         br#"
-type new HttpClass(int) |> Between<100, 599>
+type nom HttpClass(int) |> Between<100, 599>
 
 fn total_with_dbm_exhaustiveness(x: int, c: HttpClass) -> int {
     let base = match c._ {
@@ -378,7 +378,7 @@ type sum IntList {
     Cons(int, IntList)
 }
 
-type new MutNode(.{ val: int, var next: ?MutNode })
+type nom MutNode(.{ val: int, var next: ?MutNode })
 
 fn sum_range(n: int) -> int {
     recur 0..n as i..end, 0 as acc {

@@ -422,6 +422,8 @@ fn walk_type(
                 }
             }
         }
+        Type::TypeValue(Some(inner)) => walk_type(ctx, file_id, ast, src, *inner, true),
+        Type::TypeValue(None) => {}
         Type::Tuple(elems) => {
             for (_, t) in elems {
                 walk_type(ctx, file_id, ast, src, *t, false);

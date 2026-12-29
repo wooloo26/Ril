@@ -274,11 +274,11 @@ pub(crate) fn builtin_doc(name: &str) -> Option<BuiltinDoc> {
             kind: 7,
             doc: "Uninhabited bottom type for expressions that never complete normally (`panic`, `Meta::compile_error`, `return`, `recur(...)`, or non-terminating `recur` loops). Coerces to any expected type.",
         },
-        "Type" => BuiltinDoc {
-            signature: "primitive type Type<T>",
-            detail: "static type-value kind / Type<T>",
+        "type" => BuiltinDoc {
+            signature: "primitive type type<T>",
+            detail: "static type-value kind / type<T>",
             kind: 7,
-            doc: "Static-only type value. Bare `Type` is the kind of any type value; `Type<T>` is the exact type of quoted `<T>`. Unquote in type position with `<tv>`. Forbidden in runtime storage (`E0816`).",
+            doc: "Static-only type value. Bare `type` is the return form of a transparent `type fn`; `type<T>` is the exact type of quoted `<T>`. Unquote in type position with `<tv>`. Forbidden in runtime storage (`E0816`).",
         },
         _ => return None,
     })
@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn builtin_doc_covers_all_language_primitives() {
-        for name in ["bool", "int", "f32", "f64", "str", "bytes", "never", "Type"] {
+        for name in ["bool", "int", "f32", "f64", "str", "bytes", "never", "type"] {
             let info =
                 builtin_doc(name).unwrap_or_else(|| panic!("missing builtin_doc for {name}"));
             assert!(!info.signature.is_empty());

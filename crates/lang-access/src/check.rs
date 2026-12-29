@@ -1467,7 +1467,7 @@ mod stdlib_verification_tests {
         );
 
         let unsound_sibling = check_module_access(
-            "pub type new NonEmptyArr([]int) |> NonEmpty\n\
+            "pub type nom NonEmptyArr([]int) |> NonEmpty\n\
              pub fn bad() -> (NonEmptyArr, int) {\n\
              \x20   let mut out: []int = [1]\n\
              \x20   (NonEmptyArr::(out), { let _ = Array::pop(mut out); 0 })\n\

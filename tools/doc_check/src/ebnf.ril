@@ -3,13 +3,13 @@
 use pkg/diag
 use pkg/ebnf_lexer
 
-type new RefUse(.{
+type nom RefUse(.{
     name: str,
     line: int,
     col: int,
 })
 
-type new Production(.{
+type nom Production(.{
     name: str,
     path: str,
     line: int,

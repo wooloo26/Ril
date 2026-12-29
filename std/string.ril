@@ -57,7 +57,7 @@ pub sub Builder {
     use std/array
 
     -- Sealed chunked string builder handle.
-    pub type(sub) new Builder(.{ mut chunks: []str })
+    pub type(sub) nom Builder(.{ mut chunks: []str })
 
     -- Creates an empty string builder.
     pub fn create() @gc -> new Builder {
@@ -88,7 +88,7 @@ pub sub Cursor {
     use std/core::(Len, MAX_SCALAR, Nat, None, Some, U32, U62, UnicodeScalar, WithinLen, len)
 
     -- UTF-8 text cursor holding encoded bytes and a sealed scalar-aligned byte offset.
-    pub type new Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
+    pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
 
     type Decoded = .{
         scalar: U32,

@@ -40,14 +40,14 @@ pub type sum DeclContext {
 }
 
 -- Open delimiter stack frame.
-pub type new Delimiter(.{
+pub type nom Delimiter(.{
     close: str,
     opening: Span,
     layout: Layout,
 })
 
 -- Context flags governing expression parsing.
-pub type new ExprContext(.{
+pub type nom ExprContext(.{
     angle: bool = false,
     stop_at_as: bool = false,
     allow_range: bool = false,
@@ -63,7 +63,7 @@ pub fn default_expr_ctx() -> ExprContext {
 }
 
 -- Saved parser snapshot for speculative rollback.
-pub type new AstCheckpoint(.{
+pub type nom AstCheckpoint(.{
     pos: int,
     last: Span,
     delimiters: int,

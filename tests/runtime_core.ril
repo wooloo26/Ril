@@ -402,8 +402,8 @@ fn main() -> () {
 }
 
 -- @case nominal_raw_preserves_record_payloads run-pass backend=both
-type new Packet<T>(.{ payload: T })
-type new Parcel<T>(T)
+type nom Packet<T>(.{ payload: T })
+type nom Parcel<T>(T)
 fn get() -> !<int, str> { Ok(42) }
 fn packet() -> Packet<!<int, str>> { Packet::(.{ payload: get() }) }
 fn parcel() -> Parcel<!<int, str>> { Parcel::(get()) }
@@ -453,7 +453,7 @@ fn main() -> () {
 }
 
 -- @case loops_can_grow_shared_recursive_data run-pass backend=both
-type new Node(.{ var value: int, var ^mut next: ?Node })
+type nom Node(.{ var value: int, var ^mut next: ?Node })
 mut fn copy(mut target: Node, ref reader: Node) -> () { target.value = reader.value }
 fn read(count: int) -> int {
     let mut tail = Node::(.{ var value: 4, var ^mut next: None })
@@ -483,7 +483,7 @@ fn read(count: int) -> int {
 fn main() -> () { assert(read(80) == 78) }
 
 -- @case callback_forwarded_chain_keeps_the_callers_tail run-pass backend=both
-type new Link(.{ var value: int, var ^mut next: ?Link })
+type nom Link(.{ var value: int, var ^mut next: ?Link })
 ^mut fn build(^mut tail: Link, count: int) -> new(^mut tail) Link {
     var ^mut head = tail
     recur 0..count as i..end {
@@ -518,7 +518,7 @@ fn main() -> () {
 }
 
 -- @case a_cyclic_graph_can_be_cloned_compared_and_inspected run-pass backend=both
-type new Node(.{ var value: int, var ^mut next: ?Node })
+type nom Node(.{ var value: int, var ^mut next: ?Node })
 fn main() -> () {
     let mut first = Node::(.{ var value: 20, var ^mut next: None })
     let mut second = Node::(.{ var value: 22, var ^mut next: None })
@@ -751,13 +751,13 @@ fn main() -> () {
 
 -- @case direct_anonymous_meta_parameters_specialize_the_closure run-pass backend=both
 fn main() -> () {
-    let from_type = (\meta witness: Type<int> -> if witness == <int> { 20 } else { 0 })(<int>)
+    let from_type = (\meta witness: type<int> -> if witness == <int> { 20 } else { 0 })(<int>)
     let from_value = (\meta offset: int = 3, value: int = 19 -> value + offset)()
     assert(from_type + from_value == 42)
 }
 
 -- @case meta_type_values_do_not_enter_native_argument_lists run-pass backend=both
-fn classify<T>(meta witness: Type<T>) -> int {
+fn classify<T>(meta witness: type<T>) -> int {
     if witness == <int> { 42 } else { 0 }
 }
 fn main() -> () {
@@ -990,7 +990,7 @@ fn main() @io -> () {
 -- @case record_defaults_are_evaluated_in_order run-pass backend=both
 -- @expect-stdout 22
 use std/io
-type new Settings(.{ start: int, finish: int = start + 10 })
+type nom Settings(.{ start: int, finish: int = start + 10 })
 fn main() @io -> () {
     with Io::host()
     let settings = Settings::(.{ start: 12 })
@@ -1086,9 +1086,9 @@ fn main() -> () {
 }
 
 -- @case direct_reflection_call_becomes_runtime_snapshot run-pass backend=both
-type new Role(str)
+type nom Role(str)
 meta[Role::("admin")]
-type new Request(.{ email: str })
+type nom Request(.{ email: str })
 fn main() -> () {
     let roles = meta Meta::attributes(<Request>, <Role>)
     assert(len(roles) == 1 && roles[0]._ == "admin")
@@ -1096,8 +1096,8 @@ fn main() -> () {
 
 -- @case tuple_payload_accepts_tuple_or_separate_arguments run-pass backend=both
 type sum Shape { Rect(int, int) }
-type new Dims(int, int)
-type new Empty
+type nom Dims(int, int)
+type nom Empty
 meta let STATIC_RECT = Shape::Rect((9, 2))
 fn main() -> () {
     let pair = (9, 2)
@@ -1108,13 +1108,13 @@ fn main() -> () {
 }
 
 -- @case contextual_opaque_constructor_instantiates_generic_type run-pass backend=both
-type new Open
-type(sub) new Resource<Flag>(.{ value: int })
+type nom Open
+type(sub) nom Resource<Flag>(.{ value: int })
 fn make() -> Resource<Open> { Resource::(.{ value: 42 }) }
 fn main() -> () { assert(make().value == 42) }
 
 -- @case draft_nominal_raw_projects_into_working_copy run-pass backend=both
-type new Bag([]int)
+type nom Bag([]int)
 fn main() -> () {
     let base = Bag::([1, 2])
     let next = base |> derive(draft) {
@@ -1189,7 +1189,7 @@ fn main() -> () {
 
 -- @case inspection_obeys_opaque_boundaries_in_nested_values run-pass backend=both
 -- @file pkg/secret.ril
-pub type(sub) new Token(int)
+pub type(sub) nom Token(int)
 pub type(sub) sum Packet { Hidden(int) }
 pub fn token(value: int) -> Token { Token::(value) }
 pub fn packet() -> Packet { Packet::Hidden(72) }
@@ -1235,7 +1235,7 @@ fn main() -> () {
 }
 
 -- @case generic_call_forwards_specialized_type_values run-pass backend=both
-fn is_integer<T>(meta witness: Type<T>) -> bool { witness == <int> }
+fn is_integer<T>(meta witness: type<T>) -> bool { witness == <int> }
 fn relay<T>() -> bool { is_integer(<T>) }
 fn main() -> () {
     assert(relay<int>() && !relay<str>())
@@ -1346,7 +1346,7 @@ fn main() -> () {
 -- @case recursively_wrapping_a_complete_new_graph_preserves_snapshot_reception run-pass backend=both no-prelude
 use std/test::assert
 type Cell = .{ var count: int }
-type new Node(.{ ^mut value: Cell, mut next: ?Node })
+type nom Node(.{ ^mut value: Cell, mut next: ?Node })
 type sum Out { Frozen(Node) }
 fn freeze(new source: Node) -> new Out { Out::Frozen(source) }
 fn build(depth: int) -> new Node {
@@ -1384,12 +1384,12 @@ fn main() -> () {
 }
 
 -- @case unified_nominal_parenthesized_syntax_and_destructuring run-pass backend=both
-type new Marker
-type new UserId(int)
-type new Point(int, int)
-type new User(.{ id: int, name: str = "anon" })
+type nom Marker
+type nom UserId(int)
+type nom Point(int, int)
+type nom User(.{ id: int, name: str = "anon" })
 type AliasRec = .{ tag: str, count: int }
-type(sub) new Token(.{ var code: int })
+type(sub) nom Token(.{ var code: int })
 ref fn drop_token(ref _t: Token) -> () {}
 fn main() -> () {
     let u1 = User::(.{ id: 1 })
@@ -1443,10 +1443,10 @@ fn main() -> () {
 }
 
 -- @case zero_cost_nominal_opaque_and_qualified_variants_runtime run-pass backend=both
-type new UserId(int)
-type new Point(int, int)
-type new Bag([]int)
-type(sub) new Weight(int)
+type nom UserId(int)
+type nom Point(int, int)
+type nom Bag([]int)
+type(sub) nom Weight(int)
 type sum Shape { Circle(int); Square(int) }
 fn next_id(id: UserId) -> UserId { UserId::(id._ + 1) }
 fn weight_a() -> Weight { Weight::(1) }
@@ -1487,7 +1487,7 @@ fn main() -> () {
 
 -- @case linear_types_scoped_access_and_map_drain_runtime run-pass backend=both
 sub Resources {
-    pub linear type(sub) new File(.{ path: str, var written: int })
+    pub linear type(sub) nom File(.{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> {
         Ok(File::(.{ path: p, var written: 0 }))
     }
@@ -1500,7 +1500,7 @@ sub Resources {
         written
     }
 
-    pub linear type(sub) new Fd(int)
+    pub linear type(sub) nom Fd(int)
     pub fn make_fd(n: int) -> Fd { Fd::(n) }
     pub ref fn raw_fd(ref f: Fd) -> int { f._ }
     pub mut fn touch_fd(mut f: Fd) -> int { f._ + 1 }
@@ -1508,9 +1508,9 @@ sub Resources {
 }
 
 sub Net {
-    pub type new Disconnected
-    pub type new Connected
-    pub linear type(sub) new Conn<S>(.{ id: int, var sent: int })
+    pub type nom Disconnected
+    pub type nom Connected
+    pub linear type(sub) nom Conn<S>(.{ id: int, var sent: int })
     pub fn create(conn_id: int) -> Conn<Disconnected> { Conn::(.{ id: conn_id, var sent: 0 }) }
     pub fn connect(c: Conn<Disconnected>) -> Conn<Connected> {
         let Conn::(.{ id: conn_id, sent }) = c
@@ -1873,7 +1873,7 @@ fn main() -> () {
 }
 
 -- @case phase2_guard_match_and_refinement_patterns_runtime run-pass
-type new Port(1..=65535)
+type nom Port(1..=65535)
 
 fn classify(x: int, opt: ?int) -> str {
     match {
@@ -2190,7 +2190,7 @@ fn main() -> () {
 }
 
 -- @case in_operator_and_dynamic_range_patterns_runtime run-pass
-linear type new Handle(int)
+linear type nom Handle(int)
 type Counter = .{ var n: int }
 
 mut fn bump(mut c: Counter, val: int) -> int {
@@ -2311,7 +2311,7 @@ fn main() -> () {
 }
 
 -- @case range_pattern_and_singleton_bool_narrowing_runtime run-pass backend=both
-type new Port(1..=65535)
+type nom Port(1..=65535)
 fn is_nonzero(n: int) -> NonZero<n> { n != 0 }
 fn div_or_zero(x: int) -> int {
     match {
@@ -2556,9 +2556,9 @@ type sum Color {
     Blue
 }
 
-type new Pos(.{ line: int, col: int })
-type new Span(.{ lo: Pos, hi: Pos })
-type new Config(.{ items: []int, span: Span })
+type nom Pos(.{ line: int, col: int })
+type nom Span(.{ lo: Pos, hi: Pos })
+type nom Config(.{ items: []int, span: Span })
 type sum Tok {
     Eof
     Word(str, Span)
@@ -2639,8 +2639,8 @@ type sum Expr {
     Call(str, int, int, bool)
     Derive(str, int, ?str)
 }
-type new Triple(int, str, bool)
-type new Single(int)
+type nom Triple(int, str, bool)
+type nom Single(int)
 
 meta fn meta_score(e: Expr) -> int {
     match e {
@@ -2736,7 +2736,7 @@ fn main() -> () {
 }
 
 -- @case derive_where_helpers_and_var_capture_runtime run-pass
-type new Counter(.{ total: int, log: []int })
+type nom Counter(.{ total: int, log: []int })
 
 fn run_derive(base: Counter) -> Counter {
     var bonus = 1
@@ -2930,9 +2930,9 @@ fn main() -> () {
 }
 
 -- @case nominal_dot_underscore_optional_and_accessor_runtime run-pass backend=both
-type new UserId(int)
-type new MaybeInt(?int)
-type new User(.{ id: UserId, name: str })
+type nom UserId(int)
+type nom MaybeInt(?int)
+type nom User(.{ id: UserId, name: str })
 type Holder = .{ uid: UserId, opt_uid: ?UserId, opt_maybe: ?MaybeInt }
 
 meta fn static_unwrap_opt(x: ?UserId) -> ?int { x?._ }

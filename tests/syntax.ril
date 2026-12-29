@@ -137,7 +137,7 @@ fn bad() -> () {
 sub Sizes {
     pub meta let SIZE = 3
 }
-type new Box(int)
+type nom Box(int)
 type Rec = .{ x: int }
 meta let MIN = 0
 meta let MAX = 10
@@ -162,7 +162,7 @@ fn generic_type_args(
 ) -> () {
     let _ = (a, b, c, d, e)
 }
-meta fn unquote_in_generic<T>(tv: Type<T>, x: Option<tv>) -> bool {
+meta fn unquote_in_generic<T>(tv: type<T>, x: Option<tv>) -> bool {
     let _ = x
     true
 }
@@ -197,10 +197,10 @@ fn bad() -> () {
 }
 
 -- @case type_decl_forbids_effect_annotation_e0330 compile-fail E0330
-type new BadEff(@io)
+type nom BadEff(@io)
 
 -- @case type_decl_forbids_state_annotation_e0331 compile-fail E0331
-type new BadState(&up)
+type nom BadState(&up)
 
 -- @case sum_variant_forbids_effect_annotation_e0332 compile-fail E0332
 type sum BadSum {
@@ -211,7 +211,7 @@ type sum BadSum {
 fn bad<T: @io>(x: T) -> T { x }
 
 -- @case type_fn_forbids_effect_annotation_e0335 compile-fail E0335
-type fn BadTf<T> @io -> Type { <T> }
+type fn BadTf<T> @io -> type { <T> }
 
 -- @case where_block_forbids_non_helper_stmt_e0702 compile-fail E0702
 fn bad() -> int {
@@ -245,16 +245,16 @@ fn bad_guard_where(x: int) -> int {
 }
 
 -- @case colon_colon_underscore_expr_rejected_e0120 compile-fail E0120
-type new Id(int)
+type nom Id(int)
 fn bad_raw_expr(x: Id) -> int { x::_ }
 
 -- @case colon_colon_underscore_type_rejected_e0101 compile-fail E0101
-type new Id(int)
+type nom Id(int)
 type BadRaw = Id::_
 
 -- @case bare_where_and_refinement_predicates compile-pass
 type Box<T> = .{ v: T }
-type fn Bounded<n |> Nat> -> Type { <int |> \x -> 0 <= x && x < n> }
+type fn Bounded<n |> Nat> -> type { <int |> \x -> 0 <= x && x < n> }
 type BoundedRec = .{ data: []int, pos: int |> 0 <= pos && pos <= Len<data> }
 
 fn bare_where_and_pipe(a: int, b: int, flag: bool, m: [int |> x < 10: str]) -> int |> \r -> r >= a
@@ -431,7 +431,7 @@ fn bad() -> () {
 }
 
 -- @case foreign_use_attrs_rejected_e0708 compile-fail E0708 stage=parse
-type new Tag
+type nom Tag
 meta[Tag]
 -- ^ E0708
 ffi(c) TaggedC {
@@ -477,12 +477,12 @@ pub eff(sub) Yielder {
 pub eff Combined = Token + Yielder
 
 -- @case bare_type_rejected_in_runtime_e0816 compile-fail E0816 stage=type
-fn bad(t: Type) -> () {
+fn bad(t: type) -> () {
     let _ = t
 }
 
 -- @case bare_type_rejected_in_meta_fn_e0816 compile-fail E0816 stage=type
-meta fn bad(t: Type) -> bool {
+meta fn bad(t: type) -> bool {
     let _ = t
     true
 }

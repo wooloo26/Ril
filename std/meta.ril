@@ -64,35 +64,35 @@ pub type sum TypeKind {
 }
 
 -- Returns the structural `TypeKind` of `target`.
-pub meta fn type_kind<T>(target: Type<T>) -> TypeKind
+pub meta fn type_kind<T>(target: type<T>) -> TypeKind
 
 -- Reports whether `target` permits interior mutation or live capture.
-pub meta fn is_writable<T>(target: Type<T>) -> bool
+pub meta fn is_writable<T>(target: type<T>) -> bool
 
 -- Reports whether `target` is a composite data structure eligible for `derive`.
-pub meta fn is_composite<T>(target: Type<T>) -> bool
+pub meta fn is_composite<T>(target: type<T>) -> bool
 
 -- Reports whether `target` is must-consume linear.
-pub meta fn is_linear<T>(target: Type<T>) -> bool
+pub meta fn is_linear<T>(target: type<T>) -> bool
 
 -- Reports whether `target` has a zero-GC flat inline layout.
-pub meta fn is_flat<T>(target: Type<T>) -> bool
+pub meta fn is_flat<T>(target: type<T>) -> bool
 
 -- Accepts types with a zero-GC flat inline layout.
 pub type fn Flat<T> -> bool { is_flat(<T>) }
 
 -- Returns the target-dependent byte size of a flat type.
-pub meta fn size_of<T |> Flat>(target: Type<T>) -> Nat
+pub meta fn size_of<T |> Flat>(target: type<T>) -> Nat
 
 -- Returns the target-dependent byte alignment of a flat type.
-pub meta fn align_of<T |> Flat>(target: Type<T>) -> Positive
+pub meta fn align_of<T |> Flat>(target: type<T>) -> Positive
 
 -- Accepts accessible flat records (or nominal wrappers over them).
 pub type fn FlatRecord<T> -> bool { Record<T> && is_flat(<T>) }
 
 -- Returns the byte offset of field `key` within `target`, respecting `Sys::Layout`.
 pub meta fn offset_of<T |> FlatRecord>(
-    target: Type<T>,
+    target: type<T>,
     meta key: str |> KeyOf<T>,
 ) -> Nat
 
@@ -106,7 +106,7 @@ pub type fn Composite<T> -> bool { is_composite(<T>) }
 pub type fn Linear<T> -> bool { is_linear(<T>) }
 
 -- Reports whether `target` may safely cross OS thread boundaries.
-pub meta fn is_portable<T>(target: Type<T>) -> bool
+pub meta fn is_portable<T>(target: type<T>) -> bool
 
 -- Accepts types safe to send or share across OS threads.
 pub type fn Portable<T> -> bool { is_portable(<T>) }
@@ -160,7 +160,7 @@ pub type fn Sum<T> -> bool {
 }
 
 -- Computes the field coordinate type of `T` (`str` for records, `int` for tuples).
-pub type fn FieldKey<T> -> Type {
+pub type fn FieldKey<T> -> type {
     match <T> {
         <.{ .. }> -> <str>
         <(..)> | <()> -> <int>
@@ -192,32 +192,32 @@ pub type fn KeyOf<key: T |> FieldKey, T> -> bool {
 }
 
 -- Returns the canonical display name of `target`.
-pub meta fn type_name<T>(target: Type<T>) -> str
+pub meta fn type_name<T>(target: type<T>) -> str
 
 -- Lists field names of an accessible record in UTF-8 byte order.
 --
 -- ```ril
--- type new Point(.{ x: int, var y: int })
+-- type nom Point(.{ x: int, var y: int })
 -- meta let KEYS = Meta::field_keys(<Point>)
 -- ```
-pub meta fn field_keys<T |> Record>(target: Type<T>) -> []str {
+pub meta fn field_keys<T |> Record>(target: type<T>) -> []str {
     [in(fields(target)) as f -> f.key]
 }
 
 -- Lists `Field` descriptors of an accessible record in UTF-8 byte order.
 --
 -- ```ril
--- type new Point(.{ x: int, var y: int })
+-- type nom Point(.{ x: int, var y: int })
 -- meta let FIELDS = Meta::fields(<Point>)
 -- ```
-pub meta fn fields<T |> Record>(target: Type<T>) -> []Field
+pub meta fn fields<T |> Record>(target: type<T>) -> []Field
 
 -- Returns the element count of an accessible tuple type (`0` for `()`).
 --
 -- ```ril
 -- meta let ARITY = Meta::tuple_arity(<(int, str, bool)>)
 -- ```
-pub meta fn tuple_arity<T |> Tuple>(target: Type<T>) -> int
+pub meta fn tuple_arity<T |> Tuple>(target: type<T>) -> int
 
 -- Lists deduplicated variant tag names of an accessible sum type in UTF-8 byte order.
 --
@@ -225,7 +225,7 @@ pub meta fn tuple_arity<T |> Tuple>(target: Type<T>) -> int
 -- type sum Shape { Circle(f64); Rect(f64, f64); Origin }
 -- meta let TAGS = Meta::sum_tags(<Shape>)
 -- ```
-pub meta fn sum_tags<T |> Sum>(target: Type<T>) -> []str {
+pub meta fn sum_tags<T |> Sum>(target: type<T>) -> []str {
     [in(sum_cases(target)) as c -> c.tag]
 }
 
@@ -235,7 +235,7 @@ pub meta fn sum_tags<T |> Sum>(target: Type<T>) -> []str {
 -- type sum Shape { Circle(f64); Rect(f64, f64); Origin }
 -- meta let CASES = Meta::sum_cases(<Shape>)
 -- ```
-pub meta fn sum_cases<T |> Sum>(target: Type<T>) -> []SumCase
+pub meta fn sum_cases<T |> Sum>(target: type<T>) -> []SumCase
 
 -- Verifies `tag` is a declared variant tag of sum type `T`.
 pub type fn SumTagOf<tag: str, T |> Sum> -> bool { str_contains(sum_tags(<T>), tag) }
@@ -243,13 +243,13 @@ pub type fn SumTagOf<tag: str, T |> Sum> -> bool { str_contains(sum_tags(<T>), t
 -- Returns metadata attributes of type `A` attached to quoted declaration or member `target` in source order.
 --
 -- ```ril
--- type new Doc(str)
+-- type nom Doc(str)
 -- meta[Doc::("user")]
--- type new User(.{ meta[Doc::("pk")] id: int })
+-- type nom User(.{ meta[Doc::("pk")] id: int })
 -- meta let DOCS = Meta::attributes(<User>, <Doc>)
 -- meta let ID_DOCS = Meta::attributes(<User.id>, <Doc>)
 -- ```
-pub meta fn attributes<E, A>(target: E, attribute: Type<A>) -> []A
+pub meta fn attributes<E, A>(target: E, attribute: type<A>) -> []A
 
 -- Lists declared operation names of quoted effect `<@Eff>` in UTF-8 byte order.
 pub meta fn operations<E>(target: E) -> []str
@@ -259,7 +259,7 @@ pub meta fn functions<S>(target: S) -> []str
 
 -- Reports whether root field `key` on nominal record `target` declares a default value.
 pub meta fn has_default<T |> NominalRecord>(
-    target: Type<T>,
+    target: type<T>,
     meta key: str |> KeyOf<T>,
 ) -> bool {
     let fs = fields(target)
@@ -277,12 +277,12 @@ pub meta fn has_default<T |> NominalRecord>(
 -- Evaluates the default value of root field `key` on nominal record `target`, or `None` if undeclared.
 --
 -- ```ril
--- type new Config(.{ host: str, port: int = 8080 })
+-- type nom Config(.{ host: str, port: int = 8080 })
 -- meta let PORT = Meta::default_value(<Config>, "port")
 -- meta let HOST = Meta::default_value(<Config>, "host")
 -- ```
 pub meta fn default_value<T |> NominalRecord>(
-    target: Type<T>,
+    target: type<T>,
     meta key: str |> KeyOf<T>,
 ) -> ?T.[key]
 

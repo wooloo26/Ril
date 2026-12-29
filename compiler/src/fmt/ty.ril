@@ -33,7 +33,7 @@ use pkg/fmt/tokens
 use pkg/spans::(Span)
 use pkg/spans
 
-type new CallablePatSpec(.{
+type nom CallablePatSpec(.{
     any_params: bool,
     params: [](Mode, TypeId),
     obligations: Obligations,
@@ -139,6 +139,10 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
             params,
             result,
         ) -> print_type_fn(any_params, params, result)
+        TypeNode::TypeValue(inner) -> match inner {
+            Some(t) -> Context::concat([Context::text("type<"), print_type(t), Context::text(">")])
+            None -> Context::text("type")
+        }
         TypeNode::CallablePattern(
             any_params,
             params,

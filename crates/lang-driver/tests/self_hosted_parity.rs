@@ -906,6 +906,10 @@ impl AstHasher {
                 self.mix(28);
                 self.hash_expr(ast, *e);
             }
+            Type::TypeValue(inner) => {
+                self.mix(29);
+                self.hash_opt_ty(ast, *inner);
+            }
         }
     }
 

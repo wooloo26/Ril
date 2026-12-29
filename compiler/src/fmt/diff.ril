@@ -8,7 +8,7 @@ type sum DiffOp {
     Insert(str)
 }
 
-type new Hunk(.{ start: int, end: int })
+type nom Hunk(.{ start: int, end: int })
 
 fn split_rust_lines(text: str) -> new []str {
     if text == "" {

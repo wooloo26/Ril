@@ -5,10 +5,10 @@ use std/meta
 
 -- Generation-checked opaque host object reference; wrap in a sealed nominal or linear type for typed handles.
 meta[Meta::ThreadPinned, Meta::Opaque]
-pub type(sub) new Handle(.{ var slot: U32, var gen: U32 })
+pub type(sub) nom Handle(.{ var slot: U32, var gen: U32 })
 
 -- Must-consume 64-bit register-passed handle for manually managed `ffi(c)` resources.
-pub linear type(pkg) new OwnedHandle<Tag>(U62)
+pub linear type(pkg) nom OwnedHandle<Tag>(U62)
 
 -- Reports whether `a` and `b` reference the same underlying host object.
 pub ref fn same_handle(ref a: Handle, ref b: Handle) -> bool
@@ -25,7 +25,7 @@ pub type sum Fault {
 }
 
 -- Contract violation detail reported when a host value fails boundary validation.
-pub type new Mismatch(.{
+pub type nom Mismatch(.{
     path: str,
     expected: str,
     actual: str,
@@ -42,4 +42,4 @@ pub eff(sub) Async @ctl
 
 -- Overrides the external symbol name bound by an `ffi` declaration or library export.
 meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
-pub type new Symbol(str)
+pub type nom Symbol(str)

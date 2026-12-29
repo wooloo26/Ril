@@ -11,7 +11,7 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Prim, Token, Trivia, TriviaKind)
 
 -- Complete lexing result with tokens, trivia, and accumulated diagnostics.
-pub type new LexOutput(.{
+pub type nom LexOutput(.{
     tokens: []Token,
     trivia: []Trivia,
     diagnostics: []Diagnostic,

@@ -78,7 +78,6 @@ impl Checker<'_> {
         target: &Ty,
         strict_eval: bool,
     ) -> crate::eval::Eval<bool> {
-        use lang_hir::DefinitionKind;
         use lang_syntax::syntax::{FieldTail, GenericArg};
         let target = self.normalize(target);
         let pattern_span = self.ast(env.ctx.file).ty(pattern).span;
@@ -470,6 +469,11 @@ impl Checker<'_> {
                 }
                 Ok(true)
             }
+            (Type::TypeValue(Some(p)), Ty::TypeValue(Some(t))) => {
+                self.match_type_pattern_inner(env, *p, t, strict_eval)
+            }
+            (Type::TypeValue(None), Ty::TypeValue(_)) => Ok(true),
+            (Type::TypeValue(_), _) => Ok(false),
             (Type::Named(path), _)
                 if path
                     .segments
@@ -483,16 +487,6 @@ impl Checker<'_> {
                     .segments
                     .last()
                     .map_or(&[][..], |s| s.arguments.as_slice());
-                if matches!(self.hir.definition(id).kind, DefinitionKind::Primitive(_))
-                    && self.hir.definition(id).name.value == "Type"
-                {
-                    return match (args, &target) {
-                        ([GenericArg::Type(p)], Ty::TypeValue(Some(t))) => {
-                            self.match_type_pattern_inner(env, *p, t, strict_eval)
-                        }
-                        _ => Ok(false),
-                    };
-                }
                 if self.hir.std_type(id) == Some(lang_hir::StdType::Set) {
                     return match (args, &target) {
                         ([GenericArg::Type(p)], Ty::Set(elem)) => {

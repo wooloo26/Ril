@@ -921,9 +921,7 @@ impl Checker<'_> {
         }
         if matches!(
             &self.ast(file).ty(*ret).value,
-            syntax::Type::Named(p)
-                if p.segments.len() == 1
-                    && p.segments.first().is_some_and(|s| s.name.value == "Type")
+            syntax::Type::TypeValue(None)
         ) {
             return true;
         }
@@ -1177,9 +1175,7 @@ impl Checker<'_> {
                 }
                 if matches!(
                     &self.ast(file).ty(*ret).value,
-                    syntax::Type::Named(p)
-                        if p.segments.len() == 1
-                            && p.segments.first().is_some_and(|s| s.name.value == "Type")
+                    syntax::Type::TypeValue(None)
                 ) {
                     return false;
                 }

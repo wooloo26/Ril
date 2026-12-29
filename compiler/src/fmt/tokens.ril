@@ -8,14 +8,14 @@ use pkg/spans
 use pkg/token::(Kind, Kw, Token)
 
 -- Deeply immutable indexed view of non-newline, non-EOF code tokens with precomputed bracket matching.
-pub type(sub) new TokenIndex(.{
+pub type(sub) nom TokenIndex(.{
     code_tokens: []Token,
     starts: []int,
     matching_close: []int,
 })
 
 -- Deeply immutable `meta[...]` attribute group recovered from the token stream.
-pub type new AttrGroup(.{
+pub type nom AttrGroup(.{
     group_start: int,
     group_end: int,
     attrs: []ExprId,

@@ -185,7 +185,7 @@ pub sub Builder {
     use std/core::(Some, U8)
 
     -- Sealed chunked byte builder handle.
-    pub type(sub) new Builder(.{ mut chunks: []bytes })
+    pub type(sub) nom Builder(.{ mut chunks: []bytes })
 
     -- Creates an empty byte builder.
     pub fn create() @gc -> new Builder {
@@ -217,7 +217,7 @@ pub sub Cursor {
     use std/core::(Len, Nat, None, Some, U8, WithinLen, len)
 
     -- Byte cursor holding an immutable buffer and a sealed offset in `0..=Len<data>`.
-    pub type new Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
+    pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
 
     -- Creates a cursor positioned at offset `0` of `data`.
     pub fn create(data: bytes) @gc -> new Cursor {

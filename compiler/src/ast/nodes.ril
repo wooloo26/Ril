@@ -17,7 +17,7 @@ use pkg/ast/ids::(
 use pkg/spans::(Span)
 
 -- Qualified path `A::B<T>::c` (nominal record to break `Path -> Segment -> GenericArg -> Storage -> Path` alias cycles).
-pub type new Path(.{
+pub type nom Path(.{
     segments: []Segment,
     span: Span,
 })
@@ -28,7 +28,7 @@ pub fn make_path(segments: []Segment, span: Span) -> Path {
 }
 
 -- Single path segment with optional generic arguments.
-pub type new Segment(.{
+pub type nom Segment(.{
     name: Name,
     arguments: []GenericArg,
 })
@@ -55,7 +55,7 @@ pub type GenericParam = .{
 }
 
 -- Storage / binding mode descriptor.
-pub type new Storage(.{
+pub type nom Storage(.{
     variable: bool = false,
     mode: Mode = Mode::Plain,
     slot_path: ?Path = None,
@@ -103,7 +103,7 @@ pub type Parameter = .{
 }
 
 -- Effect and state obligation clauses on a callable signature.
-pub type new Obligations(.{
+pub type nom Obligations(.{
     effects: []Path = [],
     effect_spans: []Span = [],
     open_effects: bool = false,
@@ -173,7 +173,7 @@ pub type Signature = .{
 }
 
 -- `where` invariants and helper declarations attached to a `recur` loop.
-pub type new LoopSpec(.{
+pub type nom LoopSpec(.{
     invariants: []WhereProof = [],
     helpers: []StmtId = [],
 })
@@ -308,7 +308,7 @@ pub type sum Member {
     Computed(ExprId)
 }
 
--- Type AST node (28 variants, 1:1 with `lang_syntax::syntax::Type`).
+-- Type AST node (28 variants, 1:1 with `lang_syntax::syntax::type`).
 pub type sum TypeNode {
     PatternBinding(Name)
     PatternWildcard
@@ -326,6 +326,7 @@ pub type sum TypeNode {
     MappedTuple(Storage, PatternId, ExprId, TypeId)
     Callable(Signature)
     TypeFn(bool, []TypeId, TypeId)
+    TypeValue(?TypeId)
     CallablePattern(bool, [](Mode, TypeId), Obligations, ?Mode, TypeId)
     Project(TypeId, Member)
     Raw(TypeId)

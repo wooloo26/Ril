@@ -14,9 +14,9 @@ type sum JsonMode {
     Canary(str, int)
 }
 
-type new JsonUserId(int)
+type nom JsonUserId(int)
 
-type new JsonUser(.{
+type nom JsonUser(.{
     id: JsonUserId,
     meta[Json::Rename("display-name"), Json::Alias("name")]
     display_name: str,
@@ -28,12 +28,12 @@ type new JsonUser(.{
     local_cache: str = "init",
 })
 
-type new JsonPatchDemo(.{
+type nom JsonPatchDemo(.{
     nickname: Json::Patch<str>,
     bio: Json::Patch<str>,
 })
 
-type new JsonEnvelope(.{
+type nom JsonEnvelope(.{
     kind: str,
     payload: Json::Value,
 })

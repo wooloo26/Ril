@@ -30,7 +30,7 @@ version = "0.1.0"
     write_file(
         &root.join("src/lib.ril"),
         r#"
-pub type(pkg) new Token(int)
+pub type(pkg) nom Token(int)
 
 pkg fn secret_double(x: int) -> int {
     x * 2
@@ -209,7 +209,7 @@ fn blackbox_test_cannot_unwrap_opaque_pkg_type() {
     write_file(
         &root.join("src/lib.ril"),
         r#"
-pub type(pkg) new Secret(int)
+pub type(pkg) nom Secret(int)
 pub fn make() -> Secret { Secret::(99) }
 "#,
     );

@@ -25,7 +25,7 @@ impl Checker<'_> {
         callee: bool,
     ) -> Ty {
         match name {
-            "bool" | "int" | "f64" | "str" | "bytes" | "never" | "Type" | "Set" if !callee => {
+            "bool" | "int" | "f64" | "str" | "bytes" | "never" | "Set" if !callee => {
                 self.error(Code::E0319, span, "type value requires angle quotation");
                 Ty::Unknown
             }

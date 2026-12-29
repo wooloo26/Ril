@@ -54,11 +54,11 @@ fn preserves_strings_tight_nominals_and_operators() -> () {
 
     let nominals_src = lines([
         "use Option::(Some, None)",
-        "type new UserId(int)",
-        "type new Point(int, int)",
-        "type new User(.{{ id: int }})",
-        "type(sub) new Conn<S>(.{{ fd: int }})",
-        "type new Cursor(.{{ data: bytes, sub var pos: int = 0 }})",
+        "type nom UserId(int)",
+        "type nom Point(int, int)",
+        "type nom User(.{{ id: int }})",
+        "type(sub) nom Conn<S>(.{{ fd: int }})",
+        "type nom Cursor(.{{ data: bytes, sub var pos: int = 0 }})",
         "type(sub) sum Secret {{",
         "    A",
         "    B(int)",
@@ -183,7 +183,7 @@ fn dependent_types_let_chains_in_and_higher_order_type_fns() -> () {
     Test::assert_eq(fmt_idempotent(in_src), in_src)
 
     let ho_src = lines([
-        "type fn ElemOf<Target> -> Type {{",
+        "type fn ElemOf<Target> -> type {{",
         "    match <Target> {{",
         "        <type fn(let Elem) -> bool> -> <Elem>",
         "        <type fn(..) -> bool> -> <int>",
@@ -779,7 +779,7 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
         "pub sub PureMath {{",
         "    @no(all)",
         "",
-        "    pub linear type(sub) new Fd(int)",
+        "    pub linear type(sub) nom Fd(int)",
         "",
         "    pub eff(pkg) Sync",
         "",

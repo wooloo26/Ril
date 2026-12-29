@@ -702,7 +702,37 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
             Ok(TypeNode::Callable(Decl::parse_signature(false, true)?))
         }
         tok_txt == "fn" && pattern -> parse_callable_pattern()
-        tok_txt == "type" -> parse_type_fn_type(pattern)
+        tok_txt == "type" && State::next_text() == "fn" -> parse_type_fn_type(pattern)
+        tok_txt == "type" -> {
+            let _ = State::bump_span()
+            if State::tight_text("<") {
+                let _ = State::open_delim("<", ">", Layout::List)?
+                State::skip_lines()
+                if State::at_end(">") {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        Spans::join(start, State::cur_span()),
+                        "'type<...>' requires a type argument",
+                    ))
+                }
+                let inner = parse_type_expr(pattern)?
+                State::skip_lines()
+                if State::eat_text(",") {
+                    State::skip_lines()
+                    if !State::at_end(">") {
+                        return Err(Diag::error(
+                            Code::E0340,
+                            Spans::join(start, State::cur_span()),
+                            "type takes at most one argument",
+                        ))
+                    }
+                }
+                State::close_delim(">")?
+                Ok(TypeNode::TypeValue(Some(inner)))
+            } else {
+                Ok(TypeNode::TypeValue(None))
+            }
+        }
         tok_txt == "!" && State::at_glue(Kind::Bang, Kind::Lt) -> {
             let _ = State::open_result_angle()?
             let ok = parse_type_expr(pattern)?

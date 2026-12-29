@@ -650,7 +650,7 @@ fn c_target_sys_buf_flat_record_ring_buffer() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-type new ImuSample(.{ ax: f64, ay: f64, az: f64, ts |> U62 })
+type nom ImuSample(.{ ax: f64, ay: f64, az: f64, ts |> U62 })
 
 mut fn push_imu(
     mut ring: Sys::Buffer<ImuSample>,
@@ -994,9 +994,9 @@ ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
     }
 }
 
-pub type new Vec2(.{ x: f64, y: f64 })
+pub type nom Vec2(.{ x: f64, y: f64 })
 
-pub type(sub) new MotorCtrl(.{ var pos: f64, var ticks |> U32 })
+pub type(sub) nom MotorCtrl(.{ var pos: f64, var ticks |> U32 })
 
 pub fn motor_init(start_pos: f64) -> new MotorCtrl {
     let z |> U32 = 0
@@ -1693,7 +1693,7 @@ pub ^mut fn bad_export(^mut c: Cell) -> () {
 
     // 2. Build v1 plugin (`--unit cdylib`): emits libpolicy.so + policy.h + policy.rili
     let v1_src = r#"
-pub type(sub) new PolicyState(.{ var step_count |> U32, var bias |> I32 })
+pub type(sub) nom PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ var step_count: 0, var bias })
@@ -1717,7 +1717,7 @@ pub ref fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U3
     // 3. Compatible v2 plugin: keeps all v1 exports with compatible proofs (even widens input `0..=200`),
     //    changes implementation (`sensor * 2 + bias`), and adds a new export.
     let v2_src = r#"
-pub type(sub) new PolicyState(.{ var step_count |> U32, var bias |> I32 })
+pub type(sub) nom PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ var step_count: 0, var bias })
@@ -1744,7 +1744,7 @@ pub fn v2_marker() @no(gc, panic, abort, diverge) -> I32 {
 
     // 4. Breaking v3 plugin: narrows `sensor` precondition `0..=100` -> `10..=100` (must fail E0552!).
     let v3_breaking_src = r#"
-pub type(sub) new PolicyState(.{ var step_count |> U32, var bias |> I32 })
+pub type(sub) nom PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ var step_count: 0, var bias })
@@ -2249,7 +2249,7 @@ fn c_target_layout_attrs_offset_of_write_bytes_u64_slices_and_c11_abi_parity() -
 use std/sys
 
 meta[Sys::Layout::(.{ align: 3 })]
-pub type new BadAlign(.{ x |> U32 })
+pub type nom BadAlign(.{ x |> U32 })
 
 pub fn ok(v: BadAlign) -> U32 { v._.x }
 "#;
@@ -2278,13 +2278,13 @@ use std/bits
 use std/sys
 
 meta[Sys::Layout::(.{ c: true })]
-pub type new CPacket(.{ z_tag |> U8, a_val |> U32, m_crc |> U16 })
+pub type nom CPacket(.{ z_tag |> U8, a_val |> U32, m_crc |> U16 })
 
 meta[Sys::Layout::(.{ c: true, align: 64 })]
-pub type new CacheLine(.{ tag |> U32, count |> U32 })
+pub type nom CacheLine(.{ tag |> U32, count |> U32 })
 
 meta[Sys::Layout::(.{ c: true, packed: true })]
-pub type new WireHdr(.{ magic |> U8, length |> U32, crc |> U16 })
+pub type nom WireHdr(.{ magic |> U8, length |> U32, crc |> U16 })
 
 pub fn layout_metrics() -> U32 {
     let s1 = meta Meta::size_of(<CPacket>)
@@ -2477,7 +2477,7 @@ use std/endian
 use std/sys
 
 meta[Sys::Layout::(.{ c: true, align: 16 })]
-pub type new Vertex(.{ pos: [3]f32, pad: f32, uv: [2]f32 })
+pub type nom Vertex(.{ pos: [3]f32, pad: f32, uv: [2]f32 })
 
 meta let VERTEX_SIZE: int = Meta::size_of(<Vertex>)
 meta let VERTEX_ALIGN: int = Meta::align_of(<Vertex>)
@@ -2914,7 +2914,7 @@ use std/ffi
 use std/bits
 use std/sys
 
-type new CounterTag
+type nom CounterTag
 
 ffi(c) Host {
     fn open_counter(init |> U32) @io @no(panic, abort, diverge) -> !<Ffi::OwnedHandle<CounterTag>, Ffi::Fault>

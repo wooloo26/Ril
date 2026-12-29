@@ -760,7 +760,7 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
             return Err(Diag::error(
                 Code::E0120,
                 type_span,
-                "'linear' cannot be applied to 'type fn'; use 'linear type new' or 'linear type sum'",
+                "'linear' cannot be applied to 'type fn'; use 'linear type nom' or 'linear type sum'",
             ))
         }
         if rep_vis != RepVisibility::Transparent {
@@ -772,7 +772,8 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
         }
         return parse_type_fn_decl()
     }
-    if State::eat_text("new") {
+    if State::current().kind == Kind::Ident(IdentKind::Value) && State::text() == "nom" {
+        let _ = State::bump_span()
         return parse_nominal_type_decl(is_linear, rep_vis, rep_vis_start)
     }
     if State::current().kind == Kind::Ident(IdentKind::Value) && State::text() == "sum" {
@@ -783,14 +784,14 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "expected 'new' or 'sum' after 'linear type', e.g. 'linear type new Name(...)' or 'linear type sum Name {{ ... }}'",
+            "expected 'nom' or 'sum' after 'linear type', e.g. 'linear type nom Name(...)' or 'linear type sum Name {{ ... }}'",
         ))
     }
     if rep_vis != RepVisibility::Transparent {
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "expected 'new' or 'sum' after 'type(sub)'/'type(pkg)', e.g. 'type(sub) new Name(...)' or 'type(sub) sum Name {{ ... }}'",
+            "expected 'nom' or 'sum' after 'type(sub)'/'type(pkg)', e.g. 'type(sub) nom Name(...)' or 'type(sub) sum Name {{ ... }}'",
         ))
     }
     let name = State::parse_name(Some(Word::Pascal), false)?
@@ -799,7 +800,7 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "type aliases require '='; use 'type new Name(...)' for nominal types, 'type sum Name {{ ... }}' for sum types, or 'type fn Name<...> -> Ret' for type functions",
+            "type aliases require '='; use 'type nom Name(...)' for nominal types, 'type sum Name {{ ... }}' for sum types, or 'type fn Name<...> -> Ret' for type functions",
         ))
     }
     State::skip_lines()
@@ -811,7 +812,7 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "type aliases cannot carry static invariants; use 'type new Name(T) |> ...'",
+            "type aliases cannot carry static invariants; use 'type nom Name(T) |> ...'",
         ))
     }
     Ok(TypeDecl.{
@@ -871,7 +872,7 @@ fn parse_nominal_type_decl(
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) new Name(...)'",
+            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) nom Name(...)'",
         ))
     }
     let name = State::parse_name(Some(Word::Pascal), false)?
@@ -881,7 +882,7 @@ fn parse_nominal_type_decl(
         cur_t == "sub" || cur_t == "pkg" -> return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) new Name(...)'",
+            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) nom Name(...)'",
         ))
         State::tight_text("(") -> {
             let (k, _, d) = parse_nominal_type_payload(rep_vis, is_linear)?
@@ -919,7 +920,7 @@ fn parse_nominal_type_decl(
         _ -> return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "nominal type representations require tight parentheses, e.g. 'type new Name(Underlying)' or 'type(sub) new Name(.{{ ... }})'",
+            "nominal type representations require tight parentheses, e.g. 'type nom Name(Underlying)' or 'type(sub) nom Name(.{{ ... }})'",
         ))
     }
     Ok(TypeDecl.{ name, kind, rep_vis, is_linear, generics, definition })
@@ -972,7 +973,7 @@ fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) new Name(...)'",
+            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) nom Name(...)'",
         ))
     }
     let elements = State::parse_list(")", \-> {

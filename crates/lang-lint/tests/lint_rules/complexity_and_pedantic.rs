@@ -456,8 +456,8 @@ fn too_many_arguments_routes_single_caller_private_helpers_to_where() -> Result<
 #[test]
 fn anti_pattern_static_type_and_refinement_lints() -> Result<(), String> {
     let src = concat!(
-        "pub type new Port(int) |> 1..=65535\n",
-        "pub type new GoodPort(1..=65535)\n",
+        "pub type nom Port(int) |> 1..=65535\n",
+        "pub type nom GoodPort(1..=65535)\n",
         "pub type fn P1<n: int> -> bool { n >= 0 }\n",
         "pub type fn P2<n: int> -> bool { n <= 100 }\n",
         "pub type fn P3<n: int> -> bool { n != 50 }\n",
@@ -506,7 +506,7 @@ fn anti_pattern_static_type_and_refinement_lints() -> Result<(), String> {
     );
     let fixed = apply_safe_fixes(src, &report);
     assert!(
-        fixed.contains("pub type new Port(1..=65535)"),
+        fixed.contains("pub type nom Port(1..=65535)"),
         "got:\n{fixed}"
     );
     Ok(())

@@ -48,7 +48,7 @@ fn decode_error(raw: (int, str)) -> Error {
 }
 
 -- Structured command configuration passed to `Process::run`, `Process::exec`, and `Process::Child::spawn`.
-pub type new Command(.{
+pub type nom Command(.{
     program: str,
     args: []str = [],
     cwd: ?str = None,
@@ -59,7 +59,7 @@ pub type new Command(.{
 })
 
 -- Captured exit status and output streams of a completed subprocess.
-pub type new Output(.{
+pub type nom Output(.{
     status: int,
     signal: ?int,
     timed_out: bool,
@@ -169,7 +169,7 @@ pub sub Child {
     use std/sys
 
     -- Must-consume handle for a running child process; consume with `wait`, `kill`, or `cleanup`.
-    pub linear type(sub) new Child(int)
+    pub linear type(sub) nom Child(int)
 
     -- Linear bundle pairing a running `Child` with optional streaming pipe descriptors.
     pub type PipedChild = .{

@@ -68,40 +68,40 @@ pub fn message(error: Error) @gc -> str {
 }
 
 -- Host/IP and TCP/UDP port address.
-pub type new SocketAddress(.{ host: str, port: U16 })
+pub type nom SocketAddress(.{ host: str, port: U16 })
 
 -- Received UDP datagram payload paired with the sender's address.
-pub type new UdpPacket(.{ data: bytes, from: SocketAddress })
+pub type nom UdpPacket(.{ data: bytes, from: SocketAddress })
 
 -- Must-consume TCP stream handle; close with `Net::Tcp::close_stream`.
-pub linear type(sub) new TcpStream(U64)
+pub linear type(sub) nom TcpStream(U64)
 
 -- Must-consume TCP listener handle; close with `Net::Tcp::close_listener`.
-pub linear type(sub) new TcpListener(U64)
+pub linear type(sub) nom TcpListener(U64)
 
 -- Must-consume UDP socket handle; close with `Net::Udp::close_socket`.
-pub linear type(sub) new UdpSocket(U64)
+pub linear type(sub) nom UdpSocket(U64)
 
 -- Must-consume Unix domain stream socket handle; close with `Net::Unix::close_stream`.
-pub linear type(sub) new UnixStream(U64)
+pub linear type(sub) nom UnixStream(U64)
 
 -- Must-consume Unix domain listener handle; close with `Net::Unix::close_listener`.
-pub linear type(sub) new UnixListener(U64)
+pub linear type(sub) nom UnixListener(U64)
 
 -- TCP stream socket options applied via `Net::Tcp::set_options`.
-pub type new TcpOptions(.{
+pub type nom TcpOptions(.{
     no_delay: bool = false,
     send_buffer_bytes: ?U32 = None,
     receive_buffer_bytes: ?U32 = None,
 })
 
 -- TCP listener socket options applied prior to binding via `Net::Tcp::listen`.
-pub type new TcpListenOptions(.{
+pub type nom TcpListenOptions(.{
     reuse_address: bool = true,
 })
 
 -- Configuration for the deterministic virtual network simulator (`Net::sim`).
-pub type new SimConfig(.{
+pub type nom SimConfig(.{
     dns: [str: []str] = [:],
     latency_ms: U62 = 0,
     drop_udp_every: Nat = 0,

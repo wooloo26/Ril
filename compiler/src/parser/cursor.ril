@@ -13,7 +13,7 @@ pub type sum FileKind {
 }
 
 -- Mutable token cursor (`Writable`) enforcing `0 <= pos <= Len<tokens>` via Pack/Unpack.
-pub type(sub) new TokenCursor(.{ tokens: []Token, var pos: int = 0 })
+pub type(sub) nom TokenCursor(.{ tokens: []Token, var pos: int = 0 })
     |> 0 <= pos && pos <= Len<tokens>
 
 -- Creates a `TokenCursor` starting at token index `0`.

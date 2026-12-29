@@ -153,7 +153,7 @@ pub type sum SigilModifier {
 }
 
 -- A single semantic token with its byte span and tight-left adjacency flag.
-pub type new Token(.{
+pub type nom Token(.{
     kind: Kind,
     span: Span,
     tight_left: bool,
@@ -166,7 +166,7 @@ pub type sum TriviaKind {
 }
 
 -- A single non-semantic trivia item.
-pub type new Trivia(.{
+pub type nom Trivia(.{
     kind: TriviaKind,
     span: Span,
 })

@@ -453,7 +453,7 @@ pub const NESTED_ANGLE_GENERIC_ARG: LintDescriptor = LintDescriptor {
     category: LintCategory::Style,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Nested `<...>` inside generic argument list obscures whether a type or `Type<T>` value is passed",
+    summary: "Nested `<...>` inside generic argument list obscures whether a type or `type<T>` value is passed",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
     is_pedantic: false,

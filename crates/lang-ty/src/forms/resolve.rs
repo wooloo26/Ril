@@ -305,6 +305,21 @@ impl Checker<'_> {
                     result: Box::new(lowered_result),
                 }
             }
+            Type::TypeValue(inner) => {
+                if let Some(inner_id) = inner {
+                    Ty::TypeValue(Some(Box::new(self.type_expr(env, *inner_id))))
+                } else {
+                    if !env.flags.allow_bare_type {
+                        self.error(
+                            Code::E0816,
+                            node.span,
+                            "bare 'type' is only allowed in 'type fn' signatures and return types",
+                        );
+                        return Ty::Unknown;
+                    }
+                    Ty::TypeValue(None)
+                }
+            }
             Type::Project { base, field } => {
                 let ty = self.type_expr(env, *base);
                 self.project(env, field, &ty, node.span, true)
@@ -702,8 +717,6 @@ impl Checker<'_> {
         let resolved = self.resolve(path.span);
         if let Some(id) = resolved {
             let std_ty = self.hir.std_type(id);
-            let is_prim = matches!(self.hir.definition(id).kind, DefinitionKind::Primitive(_));
-            let prim_name = self.hir.definition(id).name.value.as_str();
             let arg0 = |checker: &mut Self, env: &mut Env| {
                 last.arguments
                     .first()
@@ -786,25 +799,6 @@ impl Checker<'_> {
                         return Ty::Unknown;
                     }
                 }
-            }
-            if is_prim && prim_name == "Type" {
-                if last.arguments.len() > 1 {
-                    self.error(Code::E0340, path.span, "Type takes at most one argument");
-                }
-                let inner = if last.arguments.is_empty() {
-                    if !env.flags.allow_bare_type {
-                        self.error(
-                            Code::E0816,
-                            path.span,
-                            "bare 'Type' is only allowed in 'type fn' signatures and return types",
-                        );
-                        return Ty::Unknown;
-                    }
-                    None
-                } else {
-                    Some(Box::new(arg0(self, env)))
-                };
-                return Ty::TypeValue(inner);
             }
         }
         let Some(id) = resolved else {

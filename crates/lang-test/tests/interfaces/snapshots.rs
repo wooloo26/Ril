@@ -4,7 +4,7 @@ use lang_test::{Stage, Unit, VirtualPackage};
 
 #[test]
 fn hidden_clone_restrictions_survive_separate_compilation() {
-    let source = b"pub linear type(sub) new Parcel(.{ cont: Ctl<fn() -> ()> })";
+    let source = b"pub linear type(sub) nom Parcel(.{ cont: Ctl<fn() -> ()> })";
     let mut library = VirtualPackage::new(Unit::Lib);
     library.entry = "pkg/vault.ril".into();
     library.insert(library.entry.clone(), source.to_vec());
@@ -773,7 +773,7 @@ fn opaque_new_and_omitted_plain_return_sources_survive_separate_compilation() {
     use lang_source::diag::Code;
 
     let source = br#"
-pub type new Boxed(.{ items: []int })
+pub type nom Boxed(.{ items: []int })
 pub type Wrap = .{ var tag: int, items: []int }
 let global_items = [1, 2, 3]
 pub fn wrap_global() -> new Wrap {

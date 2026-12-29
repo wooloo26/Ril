@@ -9,8 +9,8 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
     let source = r#"
 use std/test::assert
         use std/io
-        type new UserId(int)
-        type new Config(.{ host: str = "localhost", port: int = 8080 })
+        type nom UserId(int)
+        type nom Config(.{ host: str = "localhost", port: int = 8080 })
         meta let DEFAULT_CFG = Config::(.{ port: 9000 })
 
         fn writable_only<T |> Meta::Writable>(v: T) -> T { v }
@@ -108,7 +108,7 @@ use std/test::assert
             Code::E0301,
         ),
         (
-            "type new U(.{ id: int })\ntype new V(.{ id: int })\nfn f(u: U) -> int { let V::(.{ id }) = u; id }\nfn main() -> () {}\n",
+            "type nom U(.{ id: int })\ntype nom V(.{ id: int })\nfn f(u: U) -> int { let V::(.{ id }) = u; id }\nfn main() -> () {}\n",
             Code::E0301,
         ),
         (
@@ -255,12 +255,12 @@ fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), Str
     let source = r#"
 use std/test::assert
         use std/io
-                type new Pair(int, str)
-        type new Config(.{ host: str = "localhost", port: int })
-        type new Box<T>(.{ item: T })
+                type nom Pair(int, str)
+        type nom Config(.{ host: str = "localhost", port: int })
+        type nom Box<T>(.{ item: T })
         type sum Shape { Circle(f64); Rect(f64, f64); Unit }
 
-        type fn UnwrapBox<T> -> Type {
+        type fn UnwrapBox<T> -> type {
             match <T> {
                 <Box<let X>> -> <X>
                 <Set<let X>> -> <X>
@@ -268,7 +268,7 @@ use std/test::assert
                 _ -> <int>
             }
         }
-        type fn DropHost<T> -> Type {
+        type fn DropHost<T> -> type {
             match <T> {
                 <.{ host: str, ..let Rest }> -> <Rest>
                 _ -> <.{}>
@@ -312,7 +312,7 @@ use std/test::assert
             assert(meta Meta::is_writable(<Set<int>>))
             assert(meta Meta::type_kind(<Panic::Report>) == Meta::TypeKind::Nominal)
             assert(!meta Meta::is_writable(<Panic::Report>))
-            assert(meta Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
+            assert(meta Meta::type_kind(<type<int>>) == Meta::TypeKind::Meta)
             assert(meta Meta::has_default(<Config>, "host"))
             assert(!meta Meta::has_default(<Config>, "port"))
             assert(meta Meta::default_value(<Config>, "host") == Some("localhost"))
@@ -385,7 +385,7 @@ use std/test::assert
             Code::E0124,
         ),
         (
-            "type fn G<x> -> Type { <int> }\nfn main() -> () {}\n",
+            "type fn G<x> -> type { <int> }\nfn main() -> () {}\n",
             Stage::Parse,
             Code::E0544,
         ),
@@ -415,7 +415,7 @@ use std/test::assert
             Code::E0301,
         ),
         (
-            "type new Cfg(.{ host: str = \"a\" })\nmeta let BAD = Meta::has_default(<Cfg>, \"missing\")\nfn main() -> () {}\n",
+            "type nom Cfg(.{ host: str = \"a\" })\nmeta let BAD = Meta::has_default(<Cfg>, \"missing\")\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0323,
         ),
@@ -460,7 +460,7 @@ use std/test::assert
             Code::E0323,
         ),
         (
-            "sub Secret { pub type(sub) new Hidden(.{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) nom Hidden(.{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),

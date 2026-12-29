@@ -436,7 +436,7 @@ fn tok_slice<'a>(tokens: &[Token], text: &'a str, idx: usize) -> Option<&'a str>
     text.get(tok.span.start..tok.span.end)
 }
 
-/// Classifies contextual `linear` modifier introducing a `type` declaration (`linear type new` / `linear type sum`).
+/// Classifies contextual `linear` modifier introducing a `type` declaration (`linear type nom` / `linear type sum`).
 /// Shared by the parser and LSP semantic tokens so contextual modifier recognition never drifts.
 pub fn contextual_type_modifier_at(
     tokens: &[Token],

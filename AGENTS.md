@@ -2,7 +2,7 @@
 
 ## Project overview
 
-Ril is a statically typed, expression-oriented language with static access modes (`ref`, `mut`, `^mut`, `new`, `via`), a 4-level declaration prefix ladder (`fn` / `ref fn` / `mut fn` / `^mut fn`), modular provenance tracking, one-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, statement-level `with`), LIFO `defer`, must-consume `linear` types (`linear type new` / `linear type sum`), `type(sub)`/`type(pkg)` and `eff(sub)`/`eff(pkg)` visibility, compile-time `meta` evaluation and `meta[...]` metadata, zero-cost erased `type` / `type fn` refinements, `ffi(...)` boundary blocks, and uncolored mixing of automatic GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 formal proofs (`formal/`).
+Ril is a statically typed, expression-oriented language with static access modes (`ref`, `mut`, `^mut`, `new`, `via`), a 4-level declaration prefix ladder (`fn` / `ref fn` / `mut fn` / `^mut fn`), modular provenance tracking, one-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, statement-level `with`), LIFO `defer`, must-consume `linear` types (`linear type nom` / `linear type sum`), `type(sub)`/`type(pkg)` and `eff(sub)`/`eff(pkg)` visibility, compile-time `meta` evaluation and `meta[...]` metadata, zero-cost erased `type` / `type fn` refinements, `ffi(...)` boundary blocks, and uncolored mixing of automatic GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 formal proofs (`formal/`).
 
 ## Repository rules
 
@@ -37,5 +37,5 @@ Do not project Rust's ownership, borrowing, lifetime, move, or affine-`Drop` voc
 
 - **No ownership or lifetimes**: `ref`, `mut`, `^mut`, `new`, and `via` are static **access modes** (never pointer/reference types; no `*x`, no `'a`), `fn`/`ref fn`/`mut fn`/`^mut fn` declare a function's access role, `&up`/`&no(up)`/`&env`/`&detach`/`&..`/`@&` are static **state clauses**, and `-> new(...)`/`ref(...)`/`^mut(...)`/`via(...)` express return provenance (including `-> ref(...)` attenuation on immutable inputs and tuple/variant slot modes).
 - **Snapshots, not moves**: Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`; `!Writable` types are deeply immutable by default without `-> new`; `new` marks unbound newly created `Writable` objects (plus scope-exit promotion, including single-capturer closure exit promotion into `mut` slots), never mid-scope Rust moves.
-- **No hidden `Drop`**: Neither GC nor `@no(gc)` runs destructors on reclamation. Deterministic cleanup uses `defer` paired with must-consume `linear` types (`linear type new` / `linear type sum`, `E0625`).
+- **No hidden `Drop`**: Neither GC nor `@no(gc)` runs destructors on reclamation. Deterministic cleanup uses `defer` paired with must-consume `linear` types (`linear type nom` / `linear type sum`, `E0625`).
 - **Read [`doc/PARADIGMS.md`](doc/PARADIGMS.md) first** for the full Ril-vs-Rust table, core feature cheat sheet, and verified idioms; consult [`doc/SPEC.md`](doc/SPEC.md) for exact rules and error codes.

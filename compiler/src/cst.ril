@@ -13,7 +13,7 @@ pub type sum CstElement {
 }
 
 -- Lossless concrete syntax representation of a Ril source file.
-pub type new CstFile(.{
+pub type nom CstFile(.{
     elements: []CstElement,
     diagnostics: []Diagnostic,
 })

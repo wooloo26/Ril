@@ -5,7 +5,7 @@ use std/io
 use std/path
 use std/process
 
-pkg type new RejectionProbe(.{
+pkg type nom RejectionProbe(.{
     body: str,
     expected: str,
     namespace: str = "AccessModel",

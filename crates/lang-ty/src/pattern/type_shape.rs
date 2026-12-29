@@ -231,6 +231,9 @@ impl Checker<'_> {
                 }
                 self.collect_pattern_type_bindings(file, *result, out);
             }
+            Type::TypeValue(Some(inner)) => {
+                self.collect_pattern_type_bindings(file, *inner, out);
+            }
             Type::CallablePattern { params, result, .. } => {
                 for (_, t) in params {
                     self.collect_pattern_type_bindings(file, *t, out);
@@ -290,6 +293,7 @@ impl Checker<'_> {
                     || params.iter().any(|&p| self.is_pattern_only_type(env, p))
                     || self.is_pattern_only_type(env, *result)
             }
+            Type::TypeValue(Some(inner)) => self.is_pattern_only_type(env, *inner),
             Type::Named(path) => {
                 if let Some(def_id) = self.resolve(path.span)
                     && self.is_key_guard_def(def_id, &mut HashSet::new())
@@ -704,6 +708,9 @@ impl Checker<'_> {
                     self.check_type_pattern_syntax(env, p);
                 }
                 self.check_type_pattern_syntax(env, *result);
+            }
+            Type::TypeValue(Some(inner)) => {
+                self.check_type_pattern_syntax(env, *inner);
             }
             Type::SumPattern { variants, .. } => {
                 for variant in variants {

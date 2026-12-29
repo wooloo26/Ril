@@ -104,14 +104,14 @@ pub fn read_stdin_text() @Input @gc -> !<str, Error> {
 }
 
 -- Captured stdout and stderr produced by `Io::capture` or `Io::captured`.
-pub type new Captured(.{ stdout: str, stderr: str })
+pub type nom Captured(.{ stdout: str, stderr: str })
 
 -- Scoped inspection handle returned by `Io::capture`.
 pub sub Capture {
     use std/string
 
     -- Sealed handle holding captured console output buffers.
-    pub type(pkg) new Capture(.{
+    pub type(pkg) nom Capture(.{
         mut out_buf: String::Builder,
         mut err_buf: String::Builder,
     })

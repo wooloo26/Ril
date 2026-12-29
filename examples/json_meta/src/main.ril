@@ -5,10 +5,10 @@ use std/io
 use std/test
 use json/json
 
-type new Schema(str)
+type nom Schema(str)
 
 meta[Schema::("service.config.v1")]
-type new ServiceConfig(.{
+type nom ServiceConfig(.{
     name: str,
     port: int = 8080,
     tls: bool = true,

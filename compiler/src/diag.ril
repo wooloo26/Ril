@@ -30,6 +30,7 @@ pub type sum Code {
     E0333
     E0334
     E0335
+    E0340
     E0349
     E0356
     E0403
@@ -49,7 +50,7 @@ pub type sum Code {
 }
 
 -- A syntax diagnostic with code, primary span, and message.
-pub type new Diagnostic(.{
+pub type nom Diagnostic(.{
     code: Code,
     span: Span,
     message: str,
@@ -89,6 +90,7 @@ pub fn code_str(code: Code) -> str {
         Code::E0333 -> "E0333"
         Code::E0334 -> "E0334"
         Code::E0335 -> "E0335"
+        Code::E0340 -> "E0340"
         Code::E0349 -> "E0349"
         Code::E0356 -> "E0356"
         Code::E0403 -> "E0403"

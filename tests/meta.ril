@@ -121,7 +121,7 @@ fn ok() -> bool {
 
 -- @case user_opaque_forbids_eq compile-fail E0327
 meta[Meta::Opaque]
-type(sub) new Handle(int)
+type(sub) nom Handle(int)
 fn bad(a: Handle, b: Handle) -> bool {
     a == b
     -- ^ E0327
@@ -129,7 +129,7 @@ fn bad(a: Handle, b: Handle) -> bool {
 
 -- @case user_consume_only_forbids_ref compile-fail E0401
 meta[Meta::ConsumeOnly]
-linear type(sub) new Ticket(int)
+linear type(sub) nom Ticket(int)
 ref fn bad(ref t: Ticket) -> () {
     --     ^ E0401
     let _ = t
@@ -137,7 +137,7 @@ ref fn bad(ref t: Ticket) -> () {
 
 -- @case sealed_phantom_handle_stays_invariant compile-fail E0301
 sub Phantom {
-    pub type(sub) new Boxed<T>(int)
+    pub type(sub) nom Boxed<T>(int)
     pub fn make<T>() -> Boxed<T> { Boxed::(0) }
 }
 fn bad() -> Phantom::Boxed<int> {
@@ -161,15 +161,15 @@ meta fn bad() -> int { meta (1 + 2) }
 -- ^ E0810
 
 -- @case runtime_cannot_hold_type_values compile-fail E0816
-fn bad(t: Type<int>) -> () {}
+fn bad(t: type<int>) -> () {}
 -- ^ E0816
 
 -- @case meta_fn_cannot_return_type_value compile-fail E0812
-meta fn bad() -> Type<int> { <int> }
+meta fn bad() -> type<int> { <int> }
 -- ^ E0812
 
 -- @case type_function_selects_one_result compile-pass
-type fn Choose<T> -> Type {
+type fn Choose<T> -> type {
     match <T> {
         <int> -> <str>
         _ -> <bool>
@@ -180,7 +180,7 @@ meta Meta::assert(<Output> == <str>)
 meta Meta::assert(<Choose<f64>> == <bool>)
 
 -- @case type_identity_uses_f64_bits compile-pass
-type new Fixed<n: f64>(int)
+type nom Fixed<n: f64>(int)
 meta Meta::assert(<Fixed<-0.0>> != <Fixed<0.0>>)
 meta Meta::assert(-0.0 == 0.0)
 
@@ -198,21 +198,21 @@ type Invalid = Buffer<0>
 -- ^ E0323
 
 -- @case static_value_check_rejects_wrong_result_type compile-fail E0306
-type fn Wrong<n: int> -> Type { <str> }
+type fn Wrong<n: int> -> type { <str> }
 type Checked<n: int |> Wrong> = int
 type Invalid = Checked<1>
 -- ^ E0306
 
 -- @case static_type_check_requires_preserving_the_input compile-fail E0301
-type fn Number<T> -> Type { match <T> { <int> -> <T>; _ -> <never> } }
+type fn Number<T> -> type { match <T> { <int> -> <T>; _ -> <never> } }
 type Checked<T |> Number> = .{ item: T }
 type Invalid = Checked<bool>
 -- ^ E0301
 
 -- @case reflection_filters_type_field_and_variant_metadata compile-pass
-type new Role(str)
+type nom Role(str)
 meta[Role::("admin"), "ignored", Role::("writer")]
-type new Request(.{ meta[Role::("private")] email: str })
+type nom Request(.{ meta[Role::("private")] email: str })
 type sum ApiError { meta[Role::("log")] Missing; Unused }
 type sum NestedError { ..ApiError; Bad }
 meta let ROLES = Meta::attributes(<Request>, <Role>)
@@ -227,12 +227,12 @@ meta Meta::assert(DIRECT_VARIANT_ROLES == [Role::("log")])
 meta Meta::assert(VARIANT_ROLES == [Role::("log")])
 
 -- @case metadata_cannot_contain_a_runtime_callable compile-fail E0816
-type new Role(str)
+type nom Role(str)
 meta[(\x: int -> x, 1)]
-type new Request(.{ email: str })
+type nom Request(.{ email: str })
 
 -- @case field_metadata_requires_a_valid_key compile-fail E0323
-type new Request(.{ email: str })
+type nom Request(.{ email: str })
 meta let INVALID = Meta::attributes(<Request.unknown>, <str>)
 -- ^ E0323
 
@@ -265,7 +265,7 @@ fn bad(key: str) -> int { read(.{ size: 2 }, key) }
 meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
     fields |> Array::filter(\f -> Array::contains(keys, f.key))
 }
-type fn Select<T: .{ .. }, keys: []str> -> Type {
+type fn Select<T: .{ .. }, keys: []str> -> type {
     let chosen = select_fields(Meta::fields(<T>), keys)
     <.{ in(chosen) as f -> f.slot f.access (f.key): T.[f.key] }>
 }
@@ -283,7 +283,7 @@ type Invalid = .{ in(["key", "key"]) as key -> (key): int }
 
 -- @case static_inspection_obeys_opaque_boundaries_in_nested_values compile-pass unit=lib
 -- @file pkg/secret.ril
-pub type(sub) new Token(int)
+pub type(sub) nom Token(int)
 pub meta fn token(value: int) -> Token { Token::(value) }
 pub meta fn inside() -> str { String::repr(token(42)) }
 -- @file pkg/main.ril
@@ -342,8 +342,8 @@ fn spin(meta n: int) -> int {
 fn start() -> int { spin(0) }
 
 -- @case inferred_type_values_keep_opaque_declaration_identity compile-fail E0301
-type(sub) new Weight(int)
-fn read(meta kind: Type<Weight>) -> int { if kind == <Weight> { 42 } else { 0 } }
+type(sub) nom Weight(int)
+fn read(meta kind: type<Weight>) -> int { if kind == <Weight> { 42 } else { 0 } }
 fn invalid() -> int { read(<int>) }
 -- ^ E0301
 
@@ -391,7 +391,7 @@ meta let CHECK = Meta::assert(edit(State.{ items: [None, Some(Cell.{ count: 41 }
     State.{ items: [None, Some(Cell.{ count: 42 })] })
 
 -- @case static_draft_raw_updates_nominal_array_payload compile-pass stage=access
-type new Bag([]int)
+type nom Bag([]int)
 meta fn append(base: Bag) -> Bag {
     derive(base, draft) {
         draft._ |> mut Array::push(42)
@@ -415,7 +415,7 @@ meta fn edit(base: Item) -> Item {
 meta let CHECK = Meta::assert(edit(Item::Present(Cell.{ count: 41 })) == Item::Present(Cell.{ count: 7 }))
 
 -- @case static_draft_raw_writes_nominal_tuple_coordinates compile-pass stage=access
-type new Pair(int, int)
+type nom Pair(int, int)
 meta fn edit(base: Pair) -> Pair {
     derive(base, draft) {
         draft._.0 = 41
@@ -431,7 +431,7 @@ meta fn choose(flag: bool) -> int {
 meta Meta::assert(choose(true) == 1 && choose(false) == 2)
 
 -- @case meta_match_in_type_function_is_allowed compile-pass
-type fn Pick<T> -> Type {
+type fn Pick<T> -> type {
     meta match <T> {
         <int> -> <int>
         _ -> <str>
@@ -467,11 +467,11 @@ fn check_buf(b: Buf) -> int {
 meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
     fields |> Array::filter(\f -> Array::contains(keys, f.key))
 }
-type fn Select<T: .{ .. }, keys: []str> -> Type {
+type fn Select<T: .{ .. }, keys: []str> -> type {
     let chosen = select_fields(Meta::fields(<T>), keys)
     <.{ in(chosen) as f -> f.slot f.access (f.key): T.[f.key] }>
 }
-type fn Box<T> -> Type { <.{ value: T }> }
+type fn Box<T> -> type { <.{ value: T }> }
 type Model = .{ id: int, var title: str, mut rows: []int }
 type Patch = Model |> Select<["title", "rows"]>
 type PatchKey = Model |> Select<["title", "rows"]> |> Meta::FieldKey
@@ -492,7 +492,7 @@ fn use_read_piped() -> int {
 }
 
 -- @case type_level_pipe_after_value_refinement_requires_parens compile-fail E0306
-type fn Box<T> -> Type { <.{ value: T }> }
+type fn Box<T> -> type { <.{ value: T }> }
 type Bad = int |> Positive |> Box
 -- ^ E0306
 
@@ -531,7 +531,7 @@ fn bad<T>(x: T) -> int {
 }
 
 -- @case opaque_value_wrapper_and_aliased_variant_ctfe compile-pass
-type(sub) new Weight(int)
+type(sub) nom Weight(int)
 type sum Shape { Circle(int); Square(int) }
 meta fn make_a() -> Weight { Weight::(1) }
 meta fn make_b() -> Weight { Weight::(1) }
@@ -553,21 +553,21 @@ fn main() -> () { assert(OK) }
 -- @case callable_type_patterns_and_named_record_join_out compile-pass
 eff Clock { fn now() -> int }
 
-type fn ReturnOf<F> -> Type {
+type fn ReturnOf<F> -> type {
     match <F> {
         <fn(..) @& -> let R> -> <R>
         _ -> Meta::compile_error("expected fn callable")
     }
 }
 
-type fn ClockReturnOf<F> -> Type {
+type fn ClockReturnOf<F> -> type {
     match <F> {
         <fn(..) @Clock &.. -> let R> -> <R>
         _ -> <()>
     }
 }
 
-type fn FirstParamOf<F> -> Type {
+type fn FirstParamOf<F> -> type {
     match <F> {
         <fn(let A, _) @& -> _> -> <A>
         <fn(let A) @& -> _> -> <A>
@@ -575,47 +575,47 @@ type fn FirstParamOf<F> -> Type {
     }
 }
 
-type fn IsPureThunk<F> -> Type {
+type fn IsPureThunk<F> -> type {
     match <F> {
         <fn() -> _> -> <bool>
         _ -> <()>
     }
 }
 
-type fn IsStatefulThunk<F> -> Type {
+type fn IsStatefulThunk<F> -> type {
     match <F> {
         <fn() &up -> _> -> <bool>
         _ -> <()>
     }
 }
 
-type fn IsReadObsThunk<F> -> Type {
+type fn IsReadObsThunk<F> -> type {
     match <F> {
         <fn() &up(ref) -> _> -> <bool>
         _ -> <()>
     }
 }
 
-type fn IsDirectThunk<F> -> Type {
+type fn IsDirectThunk<F> -> type {
     match <F> {
         <fn() @& @no(ctl) -> _> -> <bool>
         _ -> <()>
     }
 }
 
-type fn JoinOut<T: .{ .. }> -> Type {
+type fn JoinOut<T: .{ .. }> -> type {
     let keys = Meta::field_keys(<T>)
     <.{ in(keys) as k -> (k): ReturnOf<T.[k]> }>
 }
 
-type fn OkOf<F> -> Type {
+type fn OkOf<F> -> type {
     match <F> {
         <fn(..) @& -> !<let OkT, _>> -> <OkT>
         _ -> Meta::compile_error("expected fallible thunk")
     }
 }
 
-type fn TryJoinOut<T: .{ .. }> -> Type {
+type fn TryJoinOut<T: .{ .. }> -> type {
     let keys = Meta::field_keys(<T>)
     <.{ in(keys) as k -> (k): OkOf<T.[k]> }>
 }
@@ -631,14 +631,14 @@ type FallibleTasks = .{
     b: fn() -> !<bool, str>,
 }
 
-type fn MapKeyOf<M> -> Type {
+type fn MapKeyOf<M> -> type {
     match <M> {
         <[let K: _]> -> <K>
         _ -> <()>
     }
 }
 
-type fn PlainOrLiveArray<A> -> Type {
+type fn PlainOrLiveArray<A> -> type {
     match <A> {
         <[]let E> -> <E>
         <[]_> -> <bool>
@@ -646,28 +646,28 @@ type fn PlainOrLiveArray<A> -> Type {
     }
 }
 
-type fn RecordHasId<R> -> Type {
+type fn RecordHasId<R> -> type {
     match <R> {
         <.{ id: _, .. }> -> <bool>
         _ -> <()>
     }
 }
 
-type fn PlainParamOf<F> -> Type {
+type fn PlainParamOf<F> -> type {
     match <F> {
         <fn(let A) @& -> _> -> <A>
         _ -> <()>
     }
 }
 
-type fn AnyModeParamOf<F> -> Type {
+type fn AnyModeParamOf<F> -> type {
     match <F> {
         <fn(via let A) @& -> _> -> <A>
         _ -> <()>
     }
 }
 
-type fn MutParamOf<F> -> Type {
+type fn MutParamOf<F> -> type {
     match <F> {
         <fn(mut let A) @& -> _> -> <A>
         _ -> <()>
@@ -711,7 +711,7 @@ meta Meta::assert(<RecordHasId<.{ var id: int, name: str }>> == <bool>)
 meta Meta::assert(<RecordHasId<.{ mut id: []int }>> == <bool>)
 
 -- @case callable_type_pattern_compile_error_on_non_callable compile-fail E0832
-type fn ReturnOf<F> -> Type {
+type fn ReturnOf<F> -> type {
     match <F> {
         <fn(..) @& -> let R> -> <R>
         _ -> Meta::compile_error("expected fn callable")
@@ -780,11 +780,11 @@ fn check_orderable() -> () {
 }
 
 -- @case closed_type_set_dependent_domain_empty_rejected_e0306 compile-fail E0306
-type new Disconnected
-type new Connected
-type new Closed
+type nom Disconnected
+type nom Connected
+type nom Closed
 type ConnState = Disconnected | Connected | Closed
-type fn NextState<S: ConnState> -> Type {
+type fn NextState<S: ConnState> -> type {
     match <S> {
         <Disconnected> -> <Connected>
         <Connected> -> <Closed>
@@ -798,11 +798,11 @@ fn bad() -> int {
 }
 
 -- @case closed_type_set_invalid_transition_rejected_e0306 compile-fail E0306
-type new Disconnected
-type new Connected
-type new Closed
+type nom Disconnected
+type nom Connected
+type nom Closed
 type ConnState = Disconnected | Connected | Closed
-type fn NextState<S: ConnState> -> Type {
+type fn NextState<S: ConnState> -> type {
     match <S> {
         <Disconnected> -> <Connected>
         <Connected> -> <Closed>
@@ -816,10 +816,10 @@ fn bad() -> int {
 }
 
 -- @case closed_type_set_adt_domain_bound_rejected_e0306 compile-fail E0306
-type new Disconnected
-type new Connected
+type nom Disconnected
+type nom Connected
 type ConnState = Disconnected | Connected
-type new Conn<S: ConnState>(int)
+type nom Conn<S: ConnState>(int)
 type Bad = Conn<int>
 --              ^ E0306
 
@@ -932,8 +932,8 @@ fn bad() -> () {
 }
 
 -- @case generic_inverse_wrap_and_invariant_enforcement run-pass
-type new UserId(int)
-type new Tag(str)
+type nom UserId(int)
+type nom Tag(str)
 
 fn rewrap<T>(x: T) -> T {
     meta match <T> {
@@ -953,7 +953,7 @@ fn main() -> () {
 }
 
 -- @case generic_inverse_wrap_rejects_unverified_invariant_e0323 compile-fail E0323
-type new Port(int) |> Positive
+type nom Port(int) |> Positive
 
 fn bad_wrap<T>(raw_int: int) -> T {
     meta match <T> {
@@ -1278,15 +1278,15 @@ fn bad(x: Option<<int>>) -> () {
 
 -- @case meta_attr_spec_wrong_target_rejected_e0708 compile-fail E0708
 meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
-type new Route(str)
+type nom Route(str)
 
 meta[Route::("/users")]
 --   ^ E0708
-type new User(.{ id: int })
+type nom User(.{ id: int })
 
 -- @case meta_attr_spec_duplicate_unique_rejected_e0708 compile-fail E0708
 meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
-type new Route(str)
+type nom Route(str)
 
 meta[Route::("/a")]
 meta[Route::("/b")]
@@ -1304,7 +1304,7 @@ meta[Meta::AttributeSpec::(.{
     ],
     unique: true,
 })]
-pub type new Route(str)
+pub type nom Route(str)
 
 -- @file pkg/main.ril
 use pkg/defs::Route
@@ -1414,14 +1414,14 @@ meta fn bad() @io -> int { 1 }
 -- @case type_directed_angled_generic_bridge run-pass
 type Point = .{ x: int, y: int }
 type Wrap<T> = ?T
-type fn IsSameType<a: Type, b: Type> -> bool { a == b }
-type fn GuardMatches<T, target: Type> -> bool { <T> == target }
-type fn SigmaQuoteOk<t: Type> -> bool { t == <.{ x: int, y: int }> }
-type fn UnquoteInTypeParam<T> -> Type {
+type fn IsSameType<a: type, b: type> -> bool { a == b }
+type fn GuardMatches<T, target: type> -> bool { <T> == target }
+type fn SigmaQuoteOk<t: type> -> bool { t == <.{ x: int, y: int }> }
+type fn UnquoteInTypeParam<T> -> type {
     let my_ty = <T>
     <Wrap<my_ty>>
 }
-type fn PickType<flag: bool> -> Type { if flag { <int> } else { <str> } }
+type fn PickType<flag: bool> -> type { if flag { <int> } else { <str> } }
 
 meta Meta::assert(IsSameType<<Point>, <Point>>)
 meta Meta::assert(!IsSameType<<Point>, <int>>)
@@ -1463,27 +1463,27 @@ fn main() -> () {
 }
 
 -- @case dependent_type_fn_nominal_and_sum_payloads run-pass
-type new Disconnected
-type new Connected
+type nom Disconnected
+type nom Connected
 type ConnState = Disconnected | Connected
 
-type fn FdFor<S: ConnState> -> Type {
+type fn FdFor<S: ConnState> -> type {
     match <S> {
         <Disconnected> -> <-1>
         <Connected>    -> <Nat>
     }
 }
 
-type fn NumFor<S: ConnState> -> Type {
+type fn NumFor<S: ConnState> -> type {
     match <S> {
         <Disconnected> -> <f64>
         <Connected>    -> <int>
     }
 }
 
-linear type(sub) new Conn<State: ConnState>(.{ fd: FdFor<State> })
-type new FdWrap<State: ConnState>(FdFor<State>)
-type new NumBox<State: ConnState>(.{ val: NumFor<State> })
+linear type(sub) nom Conn<State: ConnState>(.{ fd: FdFor<State> })
+type nom FdWrap<State: ConnState>(FdFor<State>)
+type nom NumBox<State: ConnState>(.{ val: NumFor<State> })
 type sum ConnMsg<State: ConnState> {
     Ready(FdFor<State>)
     Empty
@@ -1526,48 +1526,48 @@ fn main() -> () {
 }
 
 -- @case dependent_type_fn_nominal_disconnected_bad_literal compile-fail E0323
-type new Disconnected
-type new Connected
+type nom Disconnected
+type nom Connected
 type ConnState = Disconnected | Connected
-type fn FdFor<S: ConnState> -> Type {
+type fn FdFor<S: ConnState> -> type {
     match <S> {
         <Disconnected> -> <-1>
         <Connected>    -> <Nat>
     }
 }
-linear type(sub) new Conn<State: ConnState>(.{ fd: FdFor<State> })
+linear type(sub) nom Conn<State: ConnState>(.{ fd: FdFor<State> })
 fn bad_disc() -> Conn<Disconnected> { Conn::(.{ fd: 0 }) }
 fn main() -> () {
     let Conn::(_) = bad_disc()
 }
 
 -- @case dependent_type_fn_nominal_connected_bad_nat compile-fail E0323
-type new Disconnected
-type new Connected
+type nom Disconnected
+type nom Connected
 type ConnState = Disconnected | Connected
-type fn FdFor<S: ConnState> -> Type {
+type fn FdFor<S: ConnState> -> type {
     match <S> {
         <Disconnected> -> <-1>
         <Connected>    -> <Nat>
     }
 }
-linear type(sub) new Conn<State: ConnState>(.{ fd: FdFor<State> })
+linear type(sub) nom Conn<State: ConnState>(.{ fd: FdFor<State> })
 fn bad_conn() -> Conn<Connected> { Conn::(.{ fd: -1 }) }
 fn main() -> () {
     let Conn::(_) = bad_conn()
 }
 
 -- @case dependent_type_fn_nominal_direct_invariant_bad compile-fail E0323
-type new Disconnected
-type new Connected
+type nom Disconnected
+type nom Connected
 type ConnState = Disconnected | Connected
-type fn FdFor<S: ConnState> -> Type {
+type fn FdFor<S: ConnState> -> type {
     match <S> {
         <Disconnected> -> <-1>
         <Connected>    -> <Nat>
     }
 }
-type new FdWrap<State: ConnState>(FdFor<State>)
+type nom FdWrap<State: ConnState>(FdFor<State>)
 fn main() -> () {
     let _: FdWrap<Disconnected> = FdWrap::(0)
 }
@@ -1607,14 +1607,14 @@ meta let OPS = Meta::operations(<@Mixed>)
 use std/ffi
 
 meta[Meta::ThreadPinned]
-type(sub) new MyLocal(I64)
+type(sub) nom MyLocal(I64)
 
 meta[Meta::Owns<T>]
-type(sub) new MyHandle<T>(I64)
+type(sub) nom MyHandle<T>(I64)
 
 sub Secret {
     use std/ffi
-    pub type(sub) new Leak(Ffi::Handle)
+    pub type(sub) nom Leak(Ffi::Handle)
 }
 
 meta Meta::assert(!Meta::is_portable(<MyLocal>))
@@ -1627,7 +1627,7 @@ meta Meta::assert(Meta::size_of(<MyHandle<int>>) == 8)
 -- @case meta_owns_rejects_concrete_type_arg_e0708 compile-fail E0708
 meta[Meta::Owns<int>]
 --   ^ E0708
-type(sub) new BadOwns(I64)
+type(sub) nom BadOwns(I64)
 
 -- @case platform_targets_gates_user_fn_and_prunes_dead_branch compile-pass
 use std/platform
@@ -1675,7 +1675,7 @@ fn take_const_sized(xs: [MAX_LEN]int, ys: Bounded<MAX_LEN>, k |> Between<LO, HI>
 
 -- @case user_static_check_sealed_pattern_emits_e0308 compile-fail E0308
 sub Vault {
-    pub type(sub) new Secret(.{ code: int })
+    pub type(sub) nom Secret(.{ code: int })
 }
 
 type fn HasInnerRecord<T> -> bool {
@@ -1735,7 +1735,7 @@ fn main() -> () {
 }
 
 -- @case match_meta_recur_linear_payload_consumed_ok run-pass
-linear type new Ticket(int)
+linear type nom Ticket(int)
 
 type sum Job {
     Empty
@@ -1765,7 +1765,7 @@ fn main() -> () {
 }
 
 -- @case match_meta_recur_linear_payload_dropped_e0625 compile-fail E0625 stage=access
-linear type new Ticket(int)
+linear type nom Ticket(int)
 
 type sum Job {
     Empty
@@ -1847,10 +1847,10 @@ fn bad() -> () {
 }
 
 -- @case polish_meta_renames_and_unified_attrs_ok run-pass
-type new Tag(str)
+type nom Tag(str)
 
 meta[Tag::("user")]
-type new User(.{
+type nom User(.{
     meta[Tag::("pk")]
     id: int,
     name: str,
@@ -1864,10 +1864,10 @@ type sum Shape {
 }
 
 meta[Meta::ThreadPinned]
-type new LocalHandle(int)
+type nom LocalHandle(int)
 
 meta[Meta::ConsumeOnly]
-linear type new OneShot(int)
+linear type nom OneShot(int)
 
 meta[Meta::MustHandle]
 type sum MustCheck { OkVal(int); ErrVal(str) }
@@ -1901,7 +1901,7 @@ fn main() -> () {
 
 -- @case polish_meta_consume_only_rejects_ref_e0401 compile-fail E0401
 meta[Meta::ConsumeOnly]
-linear type new OneShot(int)
+linear type nom OneShot(int)
 ref fn bad(ref x: OneShot) -> int { x._ }
 
 -- @case polish_meta_must_handle_rejects_discard_e0720 compile-fail E0720 stage=access
@@ -1911,4 +1911,26 @@ fn make() -> MustCheck { MustCheck::OkVal(1) }
 fn bad() -> () {
     make()
     ()
+}
+
+-- @case phase1_type_nom_and_lowercase_type_family_and_user_type_ident run-pass
+type nom Type(int)
+type nom Marker
+meta fn is_int_token<T>(target: (type<T>)) -> bool {
+    target == <int>
+}
+type fn UnwrapToken<X> -> type {
+    match <X> {
+        <type<let T>> -> <T>
+        _ -> <bool>
+    }
+}
+meta Meta::assert(is_int_token(<int>))
+meta Meta::assert(<UnwrapToken<type<str>>> == <str>)
+meta Meta::assert(<UnwrapToken<int>> == <bool>)
+fn main() -> () {
+    let nom = 7
+    let t = Type::(nom)
+    let _m: Marker = Marker
+    assert(t._ == 7)
 }

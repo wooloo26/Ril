@@ -1,6 +1,6 @@
 -- Pure-Ril specification, diagnostic code table, and stdlib doc-comment auditor.
 
-pub type new SpecReport(.{
+pub type nom SpecReport(.{
     codes: []str,
     code_fences: int,
     ebnf_fences: int,

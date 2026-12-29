@@ -12,6 +12,11 @@ impl Walk<'_> {
     pub(super) fn ty(&mut self, id: TypeId) {
         match &self.ast.ty(id).value {
             Type::Named(path) => self.path(path),
+            Type::TypeValue(inner) => {
+                if let Some(inner) = inner {
+                    self.ty(*inner);
+                }
+            }
             Type::PatternBinding(name) => {
                 self.declare(name, DefinitionKind::Generic, None, false);
             }
@@ -356,6 +361,7 @@ impl Walk<'_> {
                 }
                 self.ty_pattern(*result, alias, seen);
             }
+            Type::TypeValue(Some(inner)) => self.ty_pattern(*inner, alias, seen),
             Type::CallablePattern {
                 params,
                 obligations,

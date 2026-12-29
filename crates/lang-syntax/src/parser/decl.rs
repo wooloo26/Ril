@@ -1324,7 +1324,7 @@ impl Parser<'_> {
                 return Err(self.error(
                     Code::E0120,
                     type_span,
-                    "'linear' cannot be applied to 'type fn'; use 'linear type new' or 'linear type sum'",
+                    "'linear' cannot be applied to 'type fn'; use 'linear type nom' or 'linear type sum'",
                 ));
             }
             if rep_vis.is_sealed() {
@@ -1336,7 +1336,8 @@ impl Parser<'_> {
             }
             return self.type_fn_decl();
         }
-        if self.eat("new") {
+        if self.current().kind == Kind::Ident(IdentKind::Value) && self.text() == "nom" {
+            self.bump();
             return self.nominal_type_decl(is_linear, rep_vis, rep_vis_span);
         }
         if self.current().kind == Kind::Ident(IdentKind::Value) && self.text() == "sum" {
@@ -1347,14 +1348,14 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "expected 'new' or 'sum' after 'linear type', e.g. 'linear type new Name(...)' or 'linear type sum Name { ... }'",
+                "expected 'nom' or 'sum' after 'linear type', e.g. 'linear type nom Name(...)' or 'linear type sum Name { ... }'",
             ));
         }
         if rep_vis.is_sealed() {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "expected 'new' or 'sum' after 'type(sub)'/'type(pkg)', e.g. 'type(sub) new Name(...)' or 'type(sub) sum Name { ... }'",
+                "expected 'nom' or 'sum' after 'type(sub)'/'type(pkg)', e.g. 'type(sub) nom Name(...)' or 'type(sub) sum Name { ... }'",
             ));
         }
         let name = self.name(Some(Word::Pascal), false)?;
@@ -1363,7 +1364,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "type aliases require '='; use 'type new Name(...)' for nominal types, 'type sum Name { ... }' for sum types, or 'type fn Name<...> -> Ret' for type functions",
+                "type aliases require '='; use 'type nom Name(...)' for nominal types, 'type sum Name { ... }' for sum types, or 'type fn Name<...> -> Ret' for type functions",
             ));
         }
         self.skip_lines();
@@ -1375,7 +1376,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "type aliases cannot carry static invariants; use 'type new Name(T) |> ...'",
+                "type aliases cannot carry static invariants; use 'type nom Name(T) |> ...'",
             ));
         }
         Ok(TypeDecl {
@@ -1444,7 +1445,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) new Name(...)'",
+                "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) nom Name(...)'",
             ));
         }
         let name = self.name(Some(Word::Pascal), false)?;
@@ -1453,7 +1454,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) new Name(...)'",
+                "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) nom Name(...)'",
             ));
         } else if self.tight("(") {
             let body_start = self.current().span;
@@ -1500,7 +1501,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "nominal type representations require tight parentheses, e.g. 'type new Name(Underlying)' or 'type(sub) new Name(.{ ... })'",
+                "nominal type representations require tight parentheses, e.g. 'type nom Name(Underlying)' or 'type(sub) nom Name(.{ ... })'",
             ));
         };
         Ok(TypeDecl {
@@ -1621,7 +1622,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) new Name(...)'",
+                "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) nom Name(...)'",
             ));
         }
         let mut elements = self.list(")", |p| {
