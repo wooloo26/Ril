@@ -236,7 +236,17 @@ impl Checker<'_> {
             active.remove(&(def_id, param_idx));
             return false;
         };
-        if self.adts.dependent_adts.contains(&def_id) {
+        let is_gadt_ast = matches!(
+            &decl.definition,
+            lang_syntax::syntax::TypeDefinition::Sum(variants)
+                if variants
+                    .iter()
+                    .any(|v| matches!(v, lang_syntax::syntax::Variant::Constructor { result: Some(_), .. }))
+        );
+        if self.adts.dependent_adts.contains(&def_id)
+            || self.adts.gadt_sums.contains(&def_id)
+            || is_gadt_ast
+        {
             active.remove(&(def_id, param_idx));
             return false;
         }

@@ -1647,7 +1647,7 @@ impl Parser<'_> {
         let mut variants = Vec::new();
         self.separators();
         while !self.is("}") {
-            let variant = self.parse_sum_variant()?;
+            let variant = self.parse_sum_variant(true)?;
             variants.push(variant);
             if !self.separators() {
                 break;
@@ -1674,16 +1674,45 @@ impl Parser<'_> {
         })
     }
 
-    pub(in crate::parser) fn parse_sum_variant(&mut self) -> Result<Variant> {
+    pub(in crate::parser) fn parse_sum_variant(&mut self, allow_gadt: bool) -> Result<Variant> {
         let attrs = self.member_attributes()?;
         if self.eat("..") {
             Ok(Variant::Spread(self.ty()?))
         } else {
             let name = self.name(Some(Word::Pascal), false)?;
             let payload = self.parse_sum_variant_payload()?;
+            let result = if allow_gadt {
+                self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
+                if self.eat("->") {
+                    self.skip_lines();
+                    if matches!(
+                        self.current().kind,
+                        Kind::Keyword(Kw::Ref | Kw::Mut | Kw::New | Kw::Via)
+                    ) || self.at_glue(Kind::Caret, Kind::Keyword(Kw::Mut))
+                    {
+                        return Err(self.error(
+                            Code::E0120,
+                            self.current().span,
+                            "GADT variant result cannot carry an access mode",
+                        ));
+                    }
+                    Some(self.ty()?)
+                } else {
+                    None
+                }
+            } else if self.is("->") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "GADT variant result annotations are not allowed inside '<sum { ... }>'",
+                ));
+            } else {
+                None
+            };
             Ok(Variant::Constructor {
                 name,
                 payload,
+                result,
                 attrs,
             })
         }

@@ -557,6 +557,7 @@ impl Checker<'_> {
                     syntax::Variant::Constructor {
                         name,
                         payload,
+                        result: _,
                         attrs,
                     } => {
                         self.check_attr_specs(env, attrs, Some("SumCase"));
@@ -591,6 +592,12 @@ impl Checker<'_> {
                     syntax::Variant::Spread(spread_ty) => {
                         let spread_span = self.ast(env.ctx.file).ty(*spread_ty).span;
                         match self.type_expr(env, *spread_ty) {
+                            Ty::Adt(subset)
+                                if subset.kind == AdtKind::Sum
+                                    && self.adts.gadt_sums.contains(&subset.definition) =>
+                            {
+                                self.error(Code::E0306, spread_span, "GADT sum cannot be spread");
+                            }
                             Ty::Adt(subset)
                                 if subset.kind == AdtKind::Sum && !subset.is_sealed() =>
                             {
@@ -1683,6 +1690,7 @@ impl Checker<'_> {
         &mut self,
         env: &mut Env,
         id: DefinitionId,
+        path: Option<&syntax::Path>,
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
@@ -1700,7 +1708,129 @@ impl Checker<'_> {
         let TypeDefinition::Sum(variants) = &decl.definition else {
             return Ty::Unknown;
         };
-        let adt = if let Some(Ty::Adt(known)) = expected
+        let explicit_parent_adt = if let Some(p) = path
+            && p.segments.len() >= 2
+            && let Some(parent_seg) = p.segments.get(p.segments.len() - 2)
+            && !parent_seg.arguments.is_empty()
+        {
+            let (args, _) =
+                self.type_arguments(env, parent, &decl.generics, &parent_seg.arguments, p.span);
+            Some(self.adt(parent, decl, args))
+        } else {
+            None
+        };
+        let is_gadt = self.adts.gadt_sums.contains(&parent)
+            || variants.iter().any(|v| {
+                matches!(
+                    v,
+                    Variant::Constructor {
+                        result: Some(_),
+                        ..
+                    }
+                )
+            });
+        if is_gadt {
+            let fresh_args: Vec<GenericValue> = decl
+                .generics
+                .iter()
+                .map(|_| GenericValue::Type(self.fresh()))
+                .collect();
+            let fresh_adt = self.adt(parent, decl, fresh_args);
+            let Ty::Adt(fresh_adt_arc) = &fresh_adt else {
+                return Ty::Unknown;
+            };
+            if fresh_adt_arc.kind == AdtKind::Sum
+                && !fresh_adt_arc.is_payload_accessible_in(self.hir, env.ctx.scope)
+            {
+                self.error(Code::E0308, span, "sum constructors are sealed");
+                return Ty::Unknown;
+            }
+            let mut local = self.instantiate_adt(fresh_adt_arc);
+            for variant in variants {
+                if let Variant::Constructor {
+                    name,
+                    payload,
+                    result,
+                    ..
+                } = variant
+                    && name.value == def.name.value
+                {
+                    let result_ty = if let Some(res_ty_id) = result {
+                        self.type_expr(&mut local, *res_ty_id)
+                    } else {
+                        fresh_adt.clone()
+                    };
+                    if let Some(exp_parent) = explicit_parent_adt {
+                        self.require(env, span, &result_ty, &exp_parent);
+                    } else if let Some(exp) = expected {
+                        let norm_exp = self.normalize(exp);
+                        let base_exp = match &norm_exp {
+                            Ty::Refined(inner, _) => inner.as_ref(),
+                            other => other,
+                        };
+                        let norm_res = self.normalize(&result_ty);
+                        if let (Ty::Adt(res_adt), Ty::Adt(exp_adt)) = (&norm_res, base_exp)
+                            && res_adt.definition == exp_adt.definition
+                            && res_adt.arguments.len() == exp_adt.arguments.len()
+                        {
+                            for (ra, ea) in res_adt.arguments.iter().zip(&exp_adt.arguments) {
+                                if let (GenericValue::Type(rt), GenericValue::Type(et)) = (ra, ea)
+                                    && let Ty::Infer(v) = self.normalize(rt)
+                                {
+                                    let _ = self.bind_variable(v, et);
+                                }
+                            }
+                        }
+                    }
+                    let result_ty = self.normalize(&result_ty);
+                    let result_mode = if self.is_non_writable_ty(env, &result_ty) {
+                        Mode::Plain
+                    } else {
+                        Mode::New
+                    };
+                    return if let Some(payload) = payload {
+                        let params = payload
+                            .iter()
+                            .map(|(storage, ty)| {
+                                let member = self.member(&mut local, storage, *ty);
+                                let param_mode = match member.mode.mode {
+                                    Mode::Shared => Mode::Shared,
+                                    Mode::Ref => Mode::Ref,
+                                    Mode::Mut | Mode::New => Mode::New,
+                                    Mode::Via => Mode::Via,
+                                    Mode::Plain => {
+                                        if self.is_non_writable_ty(&local, &member.ty) {
+                                            Mode::Plain
+                                        } else {
+                                            Mode::Via
+                                        }
+                                    }
+                                };
+                                Parameter {
+                                    label: None,
+                                    ty: member.ty,
+                                    mode: param_mode,
+                                    optional: false,
+                                    is_meta: false,
+                                }
+                            })
+                            .collect();
+                        Ty::Callable(Arc::new(Callable {
+                            parameters: params,
+                            result: result_ty,
+                            result_mode,
+                            ..unknown_callable()
+                        }))
+                    } else {
+                        result_ty
+                    };
+                }
+            }
+            return Ty::Unknown;
+        }
+        let adt = if let Some(exp_parent) = explicit_parent_adt {
+            exp_parent
+        } else if let Some(Ty::Adt(known)) = expected
             && known.definition == parent
         {
             Ty::Adt(Arc::clone(known))

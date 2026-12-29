@@ -206,7 +206,7 @@ impl Lowering<'_> {
                     .unwrap_or_else(|| (format!("arg{idx}"), None));
                 let mode = ffi_mode(param.mode);
                 let mut schema =
-                    self.lower_ffi_schema(&param.ty, mode == FfiMode::Shared, &mut HashSet::new());
+                    self.lower_ffi_schema(&param.ty, mode == FfiMode::Shared, &mut Vec::new());
                 if let Some(pid) = pdef
                     && let Some(&(lo, hi)) = self.typed.proofs.param_int_bounds.get(&pid)
                 {
@@ -215,7 +215,7 @@ impl Lowering<'_> {
                 params.push(ForeignParam { name, mode, schema });
             }
 
-            result = self.lower_ffi_schema(&call.result, false, &mut HashSet::new());
+            result = self.lower_ffi_schema(&call.result, false, &mut Vec::new());
             if let Some(proofs) = self.typed.proofs.exported_return_proofs.get(&def_id) {
                 apply_return_proof_bounds(&mut result, proofs);
             }
@@ -365,7 +365,7 @@ impl Lowering<'_> {
                 .unwrap_or_else(|| (format!("arg{idx}"), None));
             let mode = ffi_mode(param.mode);
             let mut schema =
-                self.lower_ffi_schema(&param.ty, mode == FfiMode::Shared, &mut HashSet::new());
+                self.lower_ffi_schema(&param.ty, mode == FfiMode::Shared, &mut Vec::new());
             if let Some(pid) = pdef
                 && let Some(&(lo, hi)) = self.typed.proofs.param_int_bounds.get(&pid)
             {
@@ -373,7 +373,7 @@ impl Lowering<'_> {
             }
             params.push(ForeignParam { name, mode, schema });
         }
-        let mut result = self.lower_ffi_schema(&call.result, false, &mut HashSet::new());
+        let mut result = self.lower_ffi_schema(&call.result, false, &mut Vec::new());
         if let Some(proofs) = self.typed.proofs.exported_return_proofs.get(&def_id) {
             apply_return_proof_bounds(&mut result, proofs);
         }
@@ -424,7 +424,7 @@ impl Lowering<'_> {
         &mut self,
         ty: &Ty,
         shared_cb: bool,
-        active: &mut HashSet<DefinitionId>,
+        active: &mut Vec<(DefinitionId, Vec<GenericValue>)>,
     ) -> FfiSchema {
         match ty {
             Ty::Unit => FfiSchema::Unit,
@@ -624,9 +624,13 @@ impl Lowering<'_> {
                     }
                     _ => {}
                 }
-                if !active.insert(def_id) {
+                let active_key = (def_id, adt.arguments.clone());
+                if active.iter().any(|k| k == &active_key)
+                    || active.iter().filter(|(d, _)| *d == def_id).count() >= 8
+                {
                     return FfiSchema::Opaque { name };
                 }
+                active.push(active_key);
                 let res = match adt.kind {
                     AdtKind::Nominal => {
                         if let Some(layout) = self.typed.nominal_layout(adt) {
@@ -702,7 +706,7 @@ impl Lowering<'_> {
                         }
                     }
                 };
-                active.remove(&def_id);
+                active.pop();
                 res
             }
             _ => FfiSchema::Any,
@@ -732,7 +736,7 @@ impl Lowering<'_> {
         base: &Ty,
         refs: &[TypeRefinement],
         shared_cb: bool,
-        active: &mut HashSet<DefinitionId>,
+        active: &mut Vec<(DefinitionId, Vec<GenericValue>)>,
     ) -> FfiSchema {
         for r in refs {
             if let TypeRefinement::ValueUnion(members) = r {

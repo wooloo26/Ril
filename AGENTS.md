@@ -2,7 +2,7 @@
 
 ## Project overview
 
-Ril is a statically typed, expression-oriented language with static access modes (`ref`, `mut`, `^mut`, `new`, `via`), a 4-level declaration prefix ladder (`fn` / `ref fn` / `mut fn` / `^mut fn`), modular provenance tracking, one-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, statement-level `with`), LIFO `defer`, must-consume `linear` types (`linear type nom` / `linear type sum`), `type(sub)`/`type(pkg)` and `eff(sub)`/`eff(pkg)` visibility, compile-time `meta` evaluation and `meta[...]` metadata, zero-cost erased `type` / `type fn` refinements, `ffi(...)` boundary blocks, and uncolored mixing of automatic GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 formal proofs (`formal/`).
+Ril is a statically typed, expression-oriented language with static access modes (`ref`, `mut`, `^mut`, `new`, `via`), a 4-level declaration prefix ladder (`fn` / `ref fn` / `mut fn` / `^mut fn`), modular provenance tracking, one-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, statement-level `with`), LIFO `defer`, constant-stack `return recur` tail jumps, must-consume `linear` types (`linear type nom` / `linear type sum`), pure GADT type-indexed sums, `type(sub)`/`type(pkg)` and `eff(sub)`/`eff(pkg)` visibility, compile-time `meta` evaluation and `meta[...]` metadata, zero-cost erased `type` / `type fn` refinements (including `-> type nom | sum` and mapped `<sum { ... }>`), `ffi(...)` boundary blocks, and uncolored mixing of automatic GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 formal proofs (`formal/`).
 
 ## Repository rules
 

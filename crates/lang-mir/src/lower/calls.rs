@@ -181,15 +181,19 @@ impl Builder<'_, '_> {
                 let sbuf = self.instruction(Instruction::StackSretBuf(callee_sret));
                 values.push(sbuf);
             }
-            let function = self.global.queue(Work::Named {
-                id,
-                types,
-                captures,
-                statics,
-                alloc_mode,
-                for_addr_taken: false,
-                caller_strict_flat: self.function.mem_policy.is_strict(),
-            });
+            let function = self.global.queue_named_checked(
+                Work::Named {
+                    id,
+                    types,
+                    captures,
+                    statics,
+                    alloc_mode,
+                    for_addr_taken: false,
+                    caller_strict_flat: self.function.mem_policy.is_strict(),
+                },
+                &self.mono_chain,
+                span,
+            )?;
             let target = environment.map_or(Target::Function(function), |environment| {
                 Target::FunctionWithEnv {
                     function,

@@ -1042,3 +1042,118 @@ fn size_or_zero<T>() -> int {
 fn run() -> int {
     size_or_zero<I64>() + size_or_zero<str>()
 }
+
+-- @case phase4_gadt_free_existential_rejected_e0204 compile-fail E0204
+type sum Bad<T> {
+    Hide(U) -> Bad<int>
+}
+
+-- @case phase4_gadt_hidden_existential_param_rejected_e0306 compile-fail E0306
+type sum Bad<T> {
+    Hide(T) -> Bad<int>
+}
+
+-- @case phase4_gadt_nested_param_in_result_rejected_e0306 compile-fail E0306
+type sum Bad<T> {
+    Wrap(T) -> Bad<?T>
+}
+
+-- @case phase4_gadt_refined_index_rejected_e0306 compile-fail E0306
+type sum Bad<T> {
+    Pos(int) -> Bad<Nat>
+}
+
+-- @case phase4_gadt_wrong_result_type_rejected_e0306 compile-fail E0306
+type sum Bad<T> {
+    Lit(int) -> ?int
+}
+
+-- @case phase4_gadt_bound_violation_rejected_e0306 compile-fail E0306
+type sum Num<T: int | f64> {
+    Bad -> Num<str>
+}
+
+-- @case phase4_gadt_invariance_blocks_covariant_exploit_e0301 compile-fail E0301
+type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+    If(Expr<bool>, Expr<T>, Expr<T>) -> Expr<T>
+}
+fn upcast(e: Expr<Nat>) -> Expr<int> { e }
+
+-- @case phase4_gadt_unannotated_match_rejected_e0351 compile-fail E0351
+type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+    LitBool(bool) -> Expr<bool>
+}
+fn bad<T>(e: Expr<T>) -> () {
+    let _ = match e {
+        Expr::LitInt(n) -> n
+        Expr::LitBool(b) -> b
+    }
+}
+
+-- @case phase4_gadt_or_pattern_inconsistent_narrowing_e0301 compile-fail E0301
+type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+    LitBool(bool) -> Expr<bool>
+}
+fn bad<T>(e: Expr<T>) -> T {
+    match e {
+        Expr::LitInt(_) | Expr::LitBool(_) -> 1
+    }
+}
+
+-- @case phase4_gadt_constructor_mismatch_e0301 compile-fail E0301
+type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+    LitBool(bool) -> Expr<bool>
+}
+fn bad() -> Expr<bool> {
+    Expr::LitInt(1)
+}
+
+-- @case phase4_gadt_explicit_parent_arg_mismatch_e0301 compile-fail E0301
+type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+    LitBool(bool) -> Expr<bool>
+}
+fn bad() -> Expr<bool> {
+    Expr<bool>::LitInt(1)
+}
+
+-- @case phase4_gadt_unreachable_variant_pattern_rejected_e0301 compile-fail E0301
+type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+    LitBool(bool) -> Expr<bool>
+}
+fn bad(e: Expr<int>) -> int {
+    match e {
+        Expr::LitInt(n) -> n
+        Expr::LitBool(_) -> 0
+    }
+}
+
+-- @case phase4_gadt_spread_on_gadt_rejected_e0306 compile-fail E0306
+type sum Base { A }
+type sum Bad<T> {
+    LitInt(int) -> Bad<int>
+    ..Base
+}
+
+-- @case phase4_gadt_spread_from_gadt_rejected_e0306 compile-fail E0306
+type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+}
+type sum Wrapper {
+    ..Expr<int>
+}
+
+-- @case phase4_gadt_arrow_in_sum_literal_rejected_e0120 compile-fail E0120 stage=parse
+type fn Bad -> type sum {
+    <sum { A -> int }>
+}
+
+-- @case phase4_gadt_mode_after_arrow_rejected_e0120 compile-fail E0120 stage=parse
+type sum Bad<T> {
+    A -> new Bad<int>
+}

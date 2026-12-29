@@ -143,7 +143,11 @@ impl Checker<'_> {
                 "early exit in 'with fn' leaves declared '@with(...)' effect uninstalled",
             );
         }
-        let target = env.fn_ctx.expected_return.clone();
+        let target = env
+            .fn_ctx
+            .expected_return
+            .as_ref()
+            .map(|t| crate::subst::substitute(t, &env.generics.values));
         let actual = value.map_or(Ty::Unit, |value| self.expr(env, value, target.as_ref()));
         if env.fn_ctx.return_scope.is_some_and(|scope| {
             self.exposes_type(&actual, |id| {

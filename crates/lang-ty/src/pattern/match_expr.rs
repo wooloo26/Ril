@@ -291,6 +291,8 @@ impl Checker<'_> {
                     self.mark_pattern_live_mode(&local, *pattern, match_mode);
                     self.seed_pattern_proofs(&mut local, *pattern, value);
                     self.record_structural_subterms(&mut local, *pattern, value);
+                    let gadt_eqs = self.gadt_arm_equations(&local, *pattern, input);
+                    let has_gadt_narrowing = self.apply_gadt_equations(&mut local, &gadt_eqs);
                     if is_meta || env.ctx.phase != crate::check::Phase::Runtime {
                         self.refine_type_arm(&mut local, *pattern, input, &state.covered);
                     }
@@ -341,8 +343,18 @@ impl Checker<'_> {
                     if check_tail {
                         local.flags.checking_fn_tail = true;
                     }
-                    let mut found = self.expr(&mut local, *body, expected);
-                    if is_meta || env.ctx.phase != crate::check::Phase::Runtime {
+                    let arm_expected_owned = if has_gadt_narrowing {
+                        expected.map(|e| crate::subst::substitute(e, &local.generics.values))
+                    } else {
+                        None
+                    };
+                    let arm_expected = arm_expected_owned.as_ref().or(expected);
+                    let mut found = self.expr(&mut local, *body, arm_expected);
+                    if has_gadt_narrowing {
+                        if let Some(exp) = expected {
+                            found = self.reabstract_refined_ty(env, &local, &found, exp);
+                        }
+                    } else if is_meta || env.ctx.phase != crate::check::Phase::Runtime {
                         if let Some(exp) = expected {
                             found = self.reabstract_refined_ty(env, &local, &found, exp);
                         } else if state.result != Ty::Never {
@@ -550,6 +562,241 @@ impl Checker<'_> {
                             self.diagnostics.push(failure.diagnostic(condition.span));
                         }
                     }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn apply_gadt_equations(
+        &self,
+        local: &mut Env,
+        eqs: &std::collections::BTreeMap<lang_hir::DefinitionId, Ty>,
+    ) -> bool {
+        if eqs.is_empty() {
+            return false;
+        }
+        for (&pid, ty) in eqs {
+            local
+                .generics_mut()
+                .values
+                .insert(pid, crate::GenericValue::Type(ty.clone()));
+            local.generics_mut().pattern_narrowed.insert(pid);
+        }
+        true
+    }
+
+    pub(crate) fn gadt_arm_equations(
+        &mut self,
+        env: &Env,
+        pat: PatternId,
+        scrutinee: &Ty,
+    ) -> std::collections::BTreeMap<lang_hir::DefinitionId, Ty> {
+        let mut out = std::collections::BTreeMap::new();
+        self.collect_gadt_equations(env, pat, scrutinee, &mut out);
+        out
+    }
+
+    fn collect_gadt_equations(
+        &mut self,
+        env: &Env,
+        pat: PatternId,
+        scrutinee: &Ty,
+        out: &mut std::collections::BTreeMap<lang_hir::DefinitionId, Ty>,
+    ) {
+        let mut subst_map = env.generics.values.clone();
+        for (&k, v) in out.iter() {
+            subst_map.insert(k, crate::GenericValue::Type(v.clone()));
+        }
+        let scrut = self.normalize(&crate::subst::substitute(scrutinee, &subst_map));
+        let base_scrut = scrut.base_ty().clone();
+        let ast_pat = self.ast(env.ctx.file).pattern(pat);
+        let pat_span = ast_pat.span;
+        let pat_val = ast_pat.value.clone();
+        match pat_val {
+            Pattern::Constructor(path, payload) => {
+                let Ty::Adt(adt) = base_scrut else {
+                    return;
+                };
+                if adt.kind != AdtKind::Sum || !self.adts.gadt_sums.contains(&adt.definition) {
+                    return;
+                }
+                let variant_name = self
+                    .resolve(path.span)
+                    .map(|id| self.hir.definition(id).name.value.clone())
+                    .or_else(|| path.segments.last().map(|s| s.name.value.clone()));
+                let Some(variant_name) = variant_name else {
+                    return;
+                };
+                self.collect_gadt_variant_equations(
+                    env,
+                    &adt,
+                    &variant_name,
+                    payload.as_deref(),
+                    out,
+                );
+            }
+            Pattern::DynamicConstructor { payload, .. } => {
+                let Ty::Adt(adt) = base_scrut else {
+                    return;
+                };
+                if adt.kind != AdtKind::Sum || !self.adts.gadt_sums.contains(&adt.definition) {
+                    return;
+                }
+                let Some(tag_name) = self.staging.concrete_dynamic_tags.get(&pat_span).cloned()
+                else {
+                    return;
+                };
+                let pats = payload.map(|p| vec![p]);
+                self.collect_gadt_variant_equations(env, &adt, &tag_name, pats.as_deref(), out);
+            }
+            Pattern::Tuple(items) => {
+                if let Ty::Tuple(elems) = base_scrut {
+                    let ast = self.ast(env.ctx.file);
+                    let (before, rest, after_raw) = ast.slice_parts(&items);
+                    let after: Vec<PatternId> = after_raw
+                        .iter()
+                        .copied()
+                        .filter(|&id| !matches!(ast.pattern(id).value, Pattern::Rest(_)))
+                        .collect();
+                    if rest.is_some() {
+                        let tail_start = elems.len().saturating_sub(after.len());
+                        for (&p, m) in before.iter().zip(elems.iter()) {
+                            self.collect_gadt_equations(env, p, &m.ty, out);
+                        }
+                        for (&p, m) in after.iter().zip(elems.get(tail_start..).unwrap_or(&[])) {
+                            self.collect_gadt_equations(env, p, &m.ty, out);
+                        }
+                    } else {
+                        for (&p, m) in items.iter().zip(elems.iter()) {
+                            self.collect_gadt_equations(env, p, &m.ty, out);
+                        }
+                    }
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                if let Ty::Record(rec_fields, _) = base_scrut {
+                    for field in fields {
+                        if let Some(sub_pat) = field.pattern
+                            && let Some(member) = rec_fields.get(&field.name.value)
+                        {
+                            self.collect_gadt_equations(env, sub_pat, &member.ty, out);
+                        }
+                    }
+                }
+            }
+            Pattern::Wrap(_, items) => {
+                if let Ty::Adt(adt) = base_scrut
+                    && adt.kind == AdtKind::Nominal
+                    && let Some(rep) = self.representation(env, &adt)
+                {
+                    let slots: Vec<Ty> = match self.normalize(&rep).erased_base() {
+                        Ty::Tuple(elems) => elems.into_iter().map(|m| m.ty).collect(),
+                        inner => vec![inner],
+                    };
+                    for (&p, slot_ty) in items.iter().zip(slots.iter()) {
+                        self.collect_gadt_equations(env, p, slot_ty, out);
+                    }
+                }
+            }
+            Pattern::Typed { pattern, .. } => {
+                self.collect_gadt_equations(env, pattern, &scrut, out);
+            }
+            Pattern::Or(items) => {
+                let mut iter = items.iter();
+                let Some(&first) = iter.next() else {
+                    return;
+                };
+                let mut common = self.gadt_arm_equations(env, first, &scrut);
+                if common.is_empty() {
+                    return;
+                }
+                for &alt in iter {
+                    let alt_eqs = self.gadt_arm_equations(env, alt, &scrut);
+                    common.retain(|k, v| alt_eqs.get(k) == Some(v));
+                    if common.is_empty() {
+                        return;
+                    }
+                }
+                for (k, v) in common {
+                    out.entry(k).or_insert(v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_gadt_variant_equations(
+        &mut self,
+        env: &Env,
+        adt: &crate::Adt,
+        variant_name: &str,
+        payload_pats: Option<&[PatternId]>,
+        out: &mut std::collections::BTreeMap<lang_hir::DefinitionId, Ty>,
+    ) {
+        let def = self.hir.definition(adt.definition);
+        let Some(stmt) = def.stmt else {
+            return;
+        };
+        let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
+            return;
+        };
+        let decl_param_ids: Vec<lang_hir::DefinitionId> = decl
+            .type_params()
+            .iter()
+            .filter_map(|p| self.resolve(p.name.span))
+            .collect();
+        let result_ty_id = match &decl.definition {
+            TypeDefinition::Sum(variants) => variants.iter().find_map(|v| match v {
+                lang_syntax::syntax::Variant::Constructor { name, result, .. }
+                    if name.value == variant_name =>
+                {
+                    *result
+                }
+                _ => None,
+            }),
+            _ => None,
+        };
+        let v_indices = self.gadt_variant_indices_for(
+            adt.definition,
+            variant_name,
+            result_ty_id,
+            &decl_param_ids,
+        );
+        let Some(unified) = crate::program::unify_gadt_variant(
+            &decl_param_ids,
+            &v_indices,
+            &adt.arguments,
+            Some(&env.generics.domains),
+        ) else {
+            return;
+        };
+        for (pid, ty) in unified.outer_eqs {
+            if decl_param_ids.contains(&pid) {
+                continue;
+            }
+            let already_narrowed = env.generics.values.get(&pid).is_some_and(
+                |v| !matches!(v, crate::GenericValue::Type(Ty::Param(q)) if *q == pid),
+            );
+            if !already_narrowed {
+                out.entry(pid).or_insert(ty);
+            }
+        }
+        if let Some(pats) = payload_pats
+            && !pats.is_empty()
+        {
+            let mut narrowed_subst = env.generics.values.clone();
+            for (&k, v) in out.iter() {
+                narrowed_subst.insert(k, crate::GenericValue::Type(v.clone()));
+            }
+            let narrowed_adt_ty = crate::subst::substitute(
+                &Ty::Adt(std::sync::Arc::new(adt.clone())),
+                &narrowed_subst,
+            );
+            if let Ty::Adt(narrowed_adt) = narrowed_adt_ty
+                && let Some(payload_tys) = self.sum_variants(&narrowed_adt).remove(variant_name)
+            {
+                for (&p, pty) in pats.iter().zip(payload_tys.iter()) {
+                    self.collect_gadt_equations(env, p, pty, out);
                 }
             }
         }

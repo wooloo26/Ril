@@ -171,6 +171,83 @@ impl<'a> Lowering<'a> {
     }
 
     pub(super) fn queue(&mut self, work: Work) -> FunctionId {
+        self.queue_inherited(work, &[])
+    }
+
+    pub(super) fn queue_named_checked(
+        &mut self,
+        work: Work,
+        caller_chain: &[DefinitionId],
+        call_span: Span,
+    ) -> Result<FunctionId> {
+        fn ty_nodes_exceed(ty: &Ty, limit: usize, count: &mut usize) -> bool {
+            *count += 1;
+            if *count > limit {
+                return true;
+            }
+            match ty {
+                Ty::Refined(b, _) | Ty::Set(b) => ty_nodes_exceed(b, limit, count),
+                Ty::Array(m) => ty_nodes_exceed(&m.ty, limit, count),
+                Ty::Map(k, v) => {
+                    ty_nodes_exceed(k, limit, count) || ty_nodes_exceed(&v.ty, limit, count)
+                }
+                Ty::Tuple(ms) => ms.iter().any(|m| ty_nodes_exceed(&m.ty, limit, count)),
+                Ty::Record(fs, _) => fs.values().any(|m| ty_nodes_exceed(&m.ty, limit, count)),
+                Ty::Adt(a) => a.arguments.iter().any(|arg| match arg {
+                    lang_ty::GenericValue::Type(t) => ty_nodes_exceed(t, limit, count),
+                    _ => false,
+                }),
+                Ty::Callable(c) => {
+                    c.parameters
+                        .iter()
+                        .any(|p| ty_nodes_exceed(&p.ty, limit, count))
+                        || ty_nodes_exceed(&c.result, limit, count)
+                }
+                Ty::TypeValue(Some(t)) => ty_nodes_exceed(t, limit, count),
+                _ => false,
+            }
+        }
+        let Work::Named { id, ref types, .. } = work else {
+            return Ok(self.queue_inherited(work, caller_chain));
+        };
+        if let Some(bucket) = self.named_index.get(&id)
+            && let Some(&func) = bucket
+                .iter()
+                .find(|&&f| self.queued.get(f.0) == Some(&work))
+        {
+            return Ok(func);
+        }
+        const MAX_MONO_DEPTH: usize = 64;
+        const MAX_MONO_TYPE_NODES: usize = 256;
+        let depth = caller_chain.iter().filter(|&&d| d == id).count();
+        let type_too_large = depth > 0
+            && types
+                .values()
+                .any(|t| ty_nodes_exceed(t, MAX_MONO_TYPE_NODES, &mut 0));
+        if depth >= MAX_MONO_DEPTH || type_too_large {
+            let name = &self.typed.hir.definition(id).name.value;
+            return Err(Diagnostic::error(
+                lang_source::diag::Code::E0811,
+                call_span,
+                format!(
+                    "monomorphization depth limit ({MAX_MONO_DEPTH}) exceeded while specializing '{name}' (possible infinite polymorphic recursion)"
+                ),
+            ));
+        }
+        let mut next_chain = caller_chain.to_vec();
+        next_chain.push(id);
+        let function = FunctionId(self.queued.len());
+        self.queued.push(work);
+        self.work_mono_chains.push(next_chain);
+        self.named_index.entry(id).or_default().push(function);
+        Ok(function)
+    }
+
+    pub(super) fn queue_inherited(
+        &mut self,
+        work: Work,
+        caller_chain: &[DefinitionId],
+    ) -> FunctionId {
         match &work {
             Work::Constructor(id, arity) => {
                 if let Some(&func) = self.ctor_index.get(&(*id, *arity)) {
@@ -179,6 +256,7 @@ impl<'a> Lowering<'a> {
                 let function = FunctionId(self.queued.len());
                 self.ctor_index.insert((*id, *arity), function);
                 self.queued.push(work);
+                self.work_mono_chains.push(Vec::new());
                 function
             }
             Work::TagConstructor(tag, arity, _) => {
@@ -189,6 +267,7 @@ impl<'a> Lowering<'a> {
                 let function = FunctionId(self.queued.len());
                 self.tag_ctor_index.insert(key, function);
                 self.queued.push(work);
+                self.work_mono_chains.push(Vec::new());
                 function
             }
             Work::Primitive(id, _, _) => {
@@ -198,6 +277,7 @@ impl<'a> Lowering<'a> {
                 let function = FunctionId(self.queued.len());
                 self.prim_index.insert(*id, function);
                 self.queued.push(work);
+                self.work_mono_chains.push(Vec::new());
                 function
             }
             Work::FloatIntrinsic(id, _, is_f32, _) => {
@@ -208,6 +288,7 @@ impl<'a> Lowering<'a> {
                 let function = FunctionId(self.queued.len());
                 self.float_intr_index.insert(key, function);
                 self.queued.push(work);
+                self.work_mono_chains.push(Vec::new());
                 function
             }
             Work::EffectOp { id, label, .. } => {
@@ -218,6 +299,7 @@ impl<'a> Lowering<'a> {
                 let function = FunctionId(self.queued.len());
                 self.effect_op_index.insert(key, function);
                 self.queued.push(work);
+                self.work_mono_chains.push(Vec::new());
                 function
             }
             Work::Named { id, .. } => {
@@ -229,8 +311,11 @@ impl<'a> Lowering<'a> {
                 {
                     return func;
                 }
+                let mut next_chain = caller_chain.to_vec();
+                next_chain.push(id);
                 let function = FunctionId(self.queued.len());
                 self.queued.push(work);
+                self.work_mono_chains.push(next_chain);
                 self.named_index.entry(id).or_default().push(function);
                 function
             }
@@ -245,6 +330,7 @@ impl<'a> Lowering<'a> {
                 }
                 let function = FunctionId(self.queued.len());
                 self.queued.push(work);
+                self.work_mono_chains.push(caller_chain.to_vec());
                 self.closure_index.entry(key).or_default().push(function);
                 function
             }
@@ -259,6 +345,7 @@ impl<'a> Lowering<'a> {
                 }
                 let function = FunctionId(self.queued.len());
                 self.queued.push(work);
+                self.work_mono_chains.push(caller_chain.to_vec());
                 self.defer_index.entry(key).or_default().push(function);
                 function
             }
@@ -273,6 +360,7 @@ impl<'a> Lowering<'a> {
                 }
                 let function = FunctionId(self.queued.len());
                 self.queued.push(work);
+                self.work_mono_chains.push(caller_chain.to_vec());
                 self.stmt_thunk_index.entry(key).or_default().push(function);
                 function
             }
@@ -287,6 +375,7 @@ impl<'a> Lowering<'a> {
                 }
                 let function = FunctionId(self.queued.len());
                 self.queued.push(work);
+                self.work_mono_chains.push(Vec::new());
                 self.adapter_index.insert(key, function);
                 function
             }
@@ -382,7 +471,11 @@ impl<'a> Lowering<'a> {
         Some(id)
     }
 
-    pub(super) fn function(&mut self, work: Work) -> Result<Function> {
+    pub(super) fn function(
+        &mut self,
+        work: Work,
+        mono_chain: Vec<DefinitionId>,
+    ) -> Result<Function> {
         let mut tail_resume_k = None;
         let mut named_def: Option<DefinitionId> = None;
         let mut closure_expr_id: Option<TirExprId> = None;
@@ -794,6 +887,7 @@ impl<'a> Lowering<'a> {
             alloc_mode: fn_alloc_mode,
             sret_param: None,
             flat_var_bufs: HashMap::new(),
+            mono_chain,
         };
         let entry = builder.block(total_arity);
         if par_thunk_sret.is_some()

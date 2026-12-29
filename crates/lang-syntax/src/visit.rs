@@ -276,6 +276,7 @@ pub fn walk_type_decl<'ast, V: AstVisitor<'ast> + ?Sized>(
                     Variant::Constructor {
                         name: _,
                         payload,
+                        result,
                         attrs,
                     } => {
                         for &attr in attrs {
@@ -286,6 +287,9 @@ pub fn walk_type_decl<'ast, V: AstVisitor<'ast> + ?Sized>(
                                 v.visit_storage(ast, storage);
                                 v.visit_ty(ast, *ty);
                             }
+                        }
+                        if let Some(res) = result {
+                            v.visit_ty(ast, *res);
                         }
                     }
                     Variant::Spread(ty) => v.visit_ty(ast, *ty),
@@ -696,6 +700,7 @@ pub fn walk_ty<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id
                         Variant::Constructor {
                             name: _,
                             payload,
+                            result,
                             attrs,
                         } => {
                             for &attr in attrs {
@@ -706,6 +711,9 @@ pub fn walk_ty<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id
                                     v.visit_storage(ast, storage);
                                     v.visit_ty(ast, *ty);
                                 }
+                            }
+                            if let Some(res) = result {
+                                v.visit_ty(ast, *res);
                             }
                         }
                         Variant::Spread(ty) => v.visit_ty(ast, *ty),

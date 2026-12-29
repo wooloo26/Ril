@@ -946,9 +946,17 @@ impl<'a> Builder<'_, 'a> {
                 if *is_meta {
                     return Ok(self.unit());
                 }
+                let val_ty = self.expr_ty(*value);
                 let value_reg = self.expr(*value)?;
                 self.disarm_consumed_expr(*value);
                 if let Some(fallback) = *fallback {
+                    if let Some(ref ty) = val_ty
+                        && !self.pat_is_gadt_reachable(*pattern, ty)
+                    {
+                        self.expr(fallback)?;
+                        self.terminate(Terminator::Unreachable);
+                        return Ok(self.unit());
+                    }
                     let good = self.block(0);
                     let bad = self.block(0);
                     self.test_pattern(*pattern, value_reg, good, bad)?;
@@ -974,13 +982,16 @@ impl<'a> Builder<'_, 'a> {
                     .iter()
                     .map(|id| self.locals.get(id).copied().unwrap_or_else(|| self.unit()))
                     .collect();
-                let function = self.global.queue(Work::DeferThunk {
-                    expr: *defer_expr,
-                    captures,
-                    types: self.types.clone(),
-                    statics: self.statics.clone(),
-                    alloc_mode: self.alloc_mode,
-                });
+                let function = self.global.queue_inherited(
+                    Work::DeferThunk {
+                        expr: *defer_expr,
+                        captures,
+                        types: self.types.clone(),
+                        statics: self.statics.clone(),
+                        alloc_mode: self.alloc_mode,
+                    },
+                    &self.mono_chain,
+                );
                 self.scopes.push(ScopeAction::Defer {
                     function,
                     capture_args,
@@ -1683,15 +1694,19 @@ impl<'a> Builder<'_, 'a> {
                 } else {
                     (super::AllocMode::Gc, false)
                 };
-                let id = self.global.queue(Work::Named {
-                    id: source,
-                    types,
-                    captures,
-                    statics,
-                    alloc_mode,
-                    for_addr_taken: true,
-                    caller_strict_flat,
-                });
+                let id = self.global.queue_named_checked(
+                    Work::Named {
+                        id: source,
+                        types,
+                        captures,
+                        statics,
+                        alloc_mode,
+                        for_addr_taken: true,
+                        caller_strict_flat,
+                    },
+                    &self.mono_chain,
+                    span,
+                )?;
                 let arity = self
                     .global
                     .declaration(source)

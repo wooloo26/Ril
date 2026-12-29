@@ -865,6 +865,7 @@ impl Checker<'_> {
             ref mut tail_checked_inside,
         } = *ctx;
         let saved_defers = env.frame.active_defers.len();
+        let saved_generics = env.generics.clone();
         for &helper in helpers {
             if !matches!(
                 &self.ast(env.ctx.file).stmt(helper).value.kind,
@@ -1082,7 +1083,21 @@ impl Checker<'_> {
                     env.flags.checking_fn_tail = true;
                     *tail_checked_inside = true;
                 }
-                self.expr(env, expr, ctl_answer.as_ref().or(expected))
+                let base_expected = ctl_answer.as_ref().or(expected);
+                let block_gadt_narrowed = env.generics.values != saved_generics.values;
+                let tail_expected_owned = if block_gadt_narrowed {
+                    base_expected.map(|e| crate::subst::substitute(e, &env.generics.values))
+                } else {
+                    None
+                };
+                let mut found =
+                    self.expr(env, expr, tail_expected_owned.as_ref().or(base_expected));
+                if block_gadt_narrowed && let Some(exp) = base_expected {
+                    let mut outer_env = env.clone();
+                    outer_env.generics = saved_generics.clone();
+                    found = self.reabstract_refined_ty(&outer_env, env, &found, exp);
+                }
+                found
             } else {
                 self.statement(env, item, last)
             };
@@ -1205,6 +1220,7 @@ impl Checker<'_> {
             result = Ty::Never;
         }
         env.frame.active_defers.truncate(saved_defers);
+        env.generics = saved_generics;
         for arm_res in ctl_arm_results {
             result = self.join(env, span, result, arm_res);
         }

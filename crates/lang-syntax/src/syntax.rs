@@ -566,6 +566,7 @@ pub enum Variant {
     Constructor {
         name: Name,
         payload: Option<Vec<(Storage, TypeId)>>,
+        result: Option<TypeId>,
         attrs: Vec<ExprId>,
     },
     Spread(TypeId),

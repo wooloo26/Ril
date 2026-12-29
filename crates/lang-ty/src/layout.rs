@@ -4,9 +4,27 @@
 use lang_hir::DefinitionId;
 
 use crate::{
-    AdtKind, BoundExpr, FlatLayoutMeta, LayoutAttrs, Ty, TypeRefinement, TypedProgram, Value,
-    ValueUnionMember,
+    Adt, AdtKind, BoundExpr, FlatLayoutMeta, GenericValue, LayoutAttrs, Ty, TypeRefinement,
+    TypedProgram, Value, ValueUnionMember,
 };
+
+type ActiveLayoutAdts = Vec<(DefinitionId, Vec<GenericValue>)>;
+
+fn is_layout_cycle(active: &[(DefinitionId, Vec<GenericValue>)], adt: &Adt) -> bool {
+    let mut same_def = 0usize;
+    for (def_id, args) in active.iter().rev() {
+        if *def_id == adt.definition {
+            if *args == adt.arguments {
+                return true;
+            }
+            same_def += 1;
+            if same_def >= 8 {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 /// Maximum byte budget for zero-GC stack/`sret` flat composite return and local values.
 pub const MAX_FLAT_SRET_BYTES: u64 = 512;
@@ -200,7 +218,7 @@ impl TypedProgram {
         self.classify_layout_inner(ty, &mut active)
     }
 
-    fn classify_layout_inner(&self, ty: &Ty, active: &mut Vec<DefinitionId>) -> TypeLayout {
+    fn classify_layout_inner(&self, ty: &Ty, active: &mut ActiveLayoutAdts) -> TypeLayout {
         match ty {
             Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => {
                 TypeLayout::Unknown
@@ -269,7 +287,7 @@ impl TypedProgram {
                 }
             }
             Ty::Adt(adt) if adt.kind == AdtKind::Nominal => {
-                if active.contains(&adt.definition) {
+                if is_layout_cycle(active, adt) {
                     return TypeLayout::GcOnly;
                 }
                 if self.hir.unit_constructor(adt.definition) {
@@ -317,7 +335,7 @@ impl TypedProgram {
                         Some(FlatLayoutMeta::NotFlat) | None => TypeLayout::GcOnly,
                     };
                 };
-                active.push(adt.definition);
+                active.push((adt.definition, adt.arguments.clone()));
                 let inner = self.classify_layout_inner(&rep, active);
                 active.pop();
                 inner
@@ -354,7 +372,7 @@ impl TypedProgram {
         int_refinement_bounds(refs).is_some_and(|(lo, hi)| fits_machine_int64(lo, hi))
     }
 
-    fn is_immediate_nogc_scalar_inner(&self, ty: &Ty, active: &mut Vec<DefinitionId>) -> bool {
+    fn is_immediate_nogc_scalar_inner(&self, ty: &Ty, active: &mut ActiveLayoutAdts) -> bool {
         match ty {
             Ty::Bool | Ty::Unit | Ty::Never | Ty::F32 | Ty::F64 => true,
             Ty::Callable(sig) if sig.is_no_up() => true,
@@ -370,7 +388,7 @@ impl TypedProgram {
                 }
             }
             Ty::Adt(adt) => {
-                if active.contains(&adt.definition) {
+                if is_layout_cycle(active, adt) {
                     return false;
                 }
                 match adt.kind {
@@ -379,7 +397,7 @@ impl TypedProgram {
                             return true;
                         }
                         if let Some(rep) = self.nominal_layout(adt) {
-                            active.push(adt.definition);
+                            active.push((adt.definition, adt.arguments.clone()));
                             let ok = self.is_immediate_nogc_scalar_inner(&rep, active);
                             active.pop();
                             ok
@@ -440,7 +458,7 @@ impl TypedProgram {
         &self,
         ty: &Ty,
         allow_unboxed_f64: bool,
-        active: &mut Vec<DefinitionId>,
+        active: &mut ActiveLayoutAdts,
     ) -> Option<u64> {
         match ty {
             Ty::Callable(sig) if sig.is_no_up() => Some(0),
@@ -523,7 +541,7 @@ impl TypedProgram {
                     .checked_add(child_sum)
             }
             Ty::Adt(adt) => {
-                if active.contains(&adt.definition) {
+                if is_layout_cycle(active, adt) {
                     return None;
                 }
                 match adt.kind {
@@ -542,7 +560,7 @@ impl TypedProgram {
                                 Some(FlatLayoutMeta::NotFlat) | None => None,
                             };
                         };
-                        active.push(adt.definition);
+                        active.push((adt.definition, adt.arguments.clone()));
                         let res = self.flat_sret_bytes_inner(&rep, allow_unboxed_f64, active);
                         active.pop();
                         res
@@ -550,13 +568,6 @@ impl TypedProgram {
                     AdtKind::Sum => {
                         if self.is_pure_tag_sum_adt(adt) {
                             return Some(0);
-                        }
-                        if self.sum_variant_modes_ref(adt).is_some_and(|vs| {
-                            vs.values()
-                                .flatten()
-                                .any(|m| m.mode != lang_syntax::syntax::Mode::Plain || m.variable)
-                        }) {
-                            return None;
                         }
                         let Some(variants) = self.sum_variants_instantiated(adt) else {
                             return match self
@@ -569,7 +580,17 @@ impl TypedProgram {
                                 Some(FlatLayoutMeta::NotFlat) | None => None,
                             };
                         };
-                        active.push(adt.definition);
+                        if self.sum_variant_modes_ref(adt).is_some_and(|vs| {
+                            vs.iter().any(|(k, ms)| {
+                                variants.contains_key(k)
+                                    && ms.iter().any(|m| {
+                                        m.mode != lang_syntax::syntax::Mode::Plain || m.variable
+                                    })
+                            })
+                        }) {
+                            return None;
+                        }
+                        active.push((adt.definition, adt.arguments.clone()));
                         let mut max_bytes = 0u64;
                         for payload_tys in variants.values() {
                             if payload_tys.is_empty() {
@@ -624,7 +645,7 @@ impl TypedProgram {
     /// layout, or `Some(None)` if `ty` is non-flat (GC-allocated / dynamic / recursive), or
     /// `None` if `ty` contains unresolved type parameters or inference variables.
     pub fn flat_layout_info(&self, ty: &Ty) -> Option<Option<(u64, u64)>> {
-        let mut active: Vec<DefinitionId> = Vec::new();
+        let mut active: ActiveLayoutAdts = Vec::new();
         self.flat_layout_info_inner(ty, &mut active)
     }
 
@@ -709,7 +730,7 @@ impl TypedProgram {
         &self,
         tys: impl Iterator<Item = &'a Ty>,
         attrs: LayoutAttrs,
-        active: &mut Vec<DefinitionId>,
+        active: &mut ActiveLayoutAdts,
     ) -> Option<Option<(u64, u64)>> {
         let mut size = 0u64;
         let mut max_align = 1u64;
@@ -733,7 +754,7 @@ impl TypedProgram {
     fn flat_layout_info_inner(
         &self,
         ty: &Ty,
-        active: &mut Vec<DefinitionId>,
+        active: &mut ActiveLayoutAdts,
     ) -> Option<Option<(u64, u64)>> {
         match ty {
             Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => None,
@@ -838,7 +859,7 @@ impl TypedProgram {
                 )
             }
             Ty::Adt(adt) => {
-                if active.contains(&adt.definition) {
+                if is_layout_cycle(active, adt) {
                     return Some(None);
                 }
                 let attrs = self.layout_attrs(adt.definition);
@@ -848,7 +869,7 @@ impl TypedProgram {
                             return Some(Self::apply_layout_attrs(0, 1, attrs));
                         }
                         if let Some(rep) = self.nominal_layout(adt) {
-                            active.push(adt.definition);
+                            active.push((adt.definition, adt.arguments.clone()));
                             let res = self.flat_layout_info_inner_nominal_rep(
                                 &rep,
                                 Some(adt.definition),
@@ -877,22 +898,6 @@ impl TypedProgram {
                             let base = if n <= 256 { (1, 1) } else { (2, 2) };
                             return Some(Self::apply_layout_attrs(base.0, base.1, attrs));
                         }
-                        if self
-                            .adts
-                            .sum_variant_member_modes
-                            .get(&adt.definition)
-                            .is_some_and(|vs| {
-                                vs.values().flatten().any(|m| {
-                                    matches!(
-                                        m.mode,
-                                        lang_syntax::syntax::Mode::Ref
-                                            | lang_syntax::syntax::Mode::Shared
-                                    )
-                                })
-                            })
-                        {
-                            return Some(None);
-                        }
                         let Some(variants) = self.sum_variants_instantiated(adt) else {
                             return match self
                                 .imported
@@ -906,7 +911,21 @@ impl TypedProgram {
                                 Some(FlatLayoutMeta::NotFlat) | None => Some(None),
                             };
                         };
-                        active.push(adt.definition);
+                        if self.sum_variant_modes_ref(adt).is_some_and(|vs| {
+                            vs.iter().any(|(k, ms)| {
+                                variants.contains_key(k)
+                                    && ms.iter().any(|m| {
+                                        matches!(
+                                            m.mode,
+                                            lang_syntax::syntax::Mode::Ref
+                                                | lang_syntax::syntax::Mode::Shared
+                                        )
+                                    })
+                            })
+                        }) {
+                            return Some(None);
+                        }
+                        active.push((adt.definition, adt.arguments.clone()));
                         let tag_sz = if variants.len() <= 256 { 1u64 } else { 2u64 };
                         let mut max_payload_sz = 0u64;
                         let mut max_align = if attrs.is_packed { 1 } else { tag_sz };
@@ -946,7 +965,7 @@ impl TypedProgram {
         rep: &Ty,
         adt_def: Option<DefinitionId>,
         attrs: LayoutAttrs,
-        active: &mut Vec<DefinitionId>,
+        active: &mut ActiveLayoutAdts,
     ) -> Option<Option<(u64, u64)>> {
         // Inside a nominal record like `FrameBuf(.{ sub mut data: [256]U8, sub var len: U32 = 0 })`
         // or `Sys::Buf<T>(sub .{ ptr: I64, len: I64 })`, `var` / `mut` on inline flat fields does

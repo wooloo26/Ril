@@ -17,8 +17,8 @@ Access modes, refinements, and static proofs are all erased at compile time, so 
 
 Throwing this many ideas into one language only works if the syntax stays small. Ril has 26 reserved keywords and folds related concepts cleanly without blurring distinct ones:
 
-- `type` unifies every type declaration (`type A = B` aliases, `type fn` erased type functions, `type nom` nominal wrappers, and `type sum` algebraic sums); `meta[...]` attaches metadata and `ffi(...)` declares foreign boundary namespaces. No `class`, `trait`, or macro language.
-- `recur` handles every loop and tail jump, making terminating loops natural to write. No `for`, `while`, `loop`, `break`, or `continue`.
+- `type` unifies every type declaration (`type A = B` aliases, `type fn` erased type functions including generative `-> type nom` / `-> type sum` mapped sums, `type nom` nominal wrappers, and `type sum` algebraic & type-indexed GADT sums); `meta[...]` attaches metadata and `ffi(...)` declares foreign boundary namespaces. No `class`, `trait`, or macro language.
+- `recur` handles every loop and constant-stack tail jump (`return recur target(...)` across `where` siblings or self-recursion), making terminating loops and `@no(abort)` state machines natural to write. No `for`, `while`, `loop`, `break`, or `continue`.
 - `eff` and `with` handle dependency injection, local state, and resumable control flow. No hidden exceptions or colored functions.
 - `meta` and `<T>` handle compile-time code and type reflection in normal Ril syntax. No macros and no separate type-level language.
 

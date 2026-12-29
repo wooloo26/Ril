@@ -973,9 +973,61 @@ impl TypedProgram {
                                         ty.has_unresolved_static_type() || matches!(ty, Ty::Unknown)
                                     });
                                     if !has_unresolved {
+                                        fn ty_nodes_exceed(
+                                            ty: &Ty,
+                                            limit: usize,
+                                            count: &mut usize,
+                                        ) -> bool {
+                                            *count += 1;
+                                            if *count > limit {
+                                                return true;
+                                            }
+                                            match ty {
+                                                Ty::Refined(b, _) | Ty::Set(b) => {
+                                                    ty_nodes_exceed(b, limit, count)
+                                                }
+                                                Ty::Array(m) => {
+                                                    ty_nodes_exceed(&m.ty, limit, count)
+                                                }
+                                                Ty::Map(k, v) => {
+                                                    ty_nodes_exceed(k, limit, count)
+                                                        || ty_nodes_exceed(&v.ty, limit, count)
+                                                }
+                                                Ty::Tuple(ms) => ms
+                                                    .iter()
+                                                    .any(|m| ty_nodes_exceed(&m.ty, limit, count)),
+                                                Ty::Record(fs, _) => fs
+                                                    .values()
+                                                    .any(|m| ty_nodes_exceed(&m.ty, limit, count)),
+                                                Ty::Adt(a) => {
+                                                    a.arguments.iter().any(|arg| match arg {
+                                                        GenericValue::Type(t) => {
+                                                            ty_nodes_exceed(t, limit, count)
+                                                        }
+                                                        _ => false,
+                                                    })
+                                                }
+                                                Ty::Callable(c) => {
+                                                    c.parameters.iter().any(|p| {
+                                                        ty_nodes_exceed(&p.ty, limit, count)
+                                                    }) || ty_nodes_exceed(&c.result, limit, count)
+                                                }
+                                                Ty::TypeValue(Some(t)) => {
+                                                    ty_nodes_exceed(t, limit, count)
+                                                }
+                                                _ => false,
+                                            }
+                                        }
                                         let instances = visited.entry(next_owner).or_default();
                                         if !instances.contains(&next) {
-                                            if depth >= self.staging.static_budget {
+                                            let poly_type_too_large = depth > 0
+                                                && next
+                                                    .types
+                                                    .values()
+                                                    .any(|t| ty_nodes_exceed(t, 256, &mut 0));
+                                            if depth >= self.staging.static_budget
+                                                || poly_type_too_large
+                                            {
                                                 Err(Diagnostic::error(
                                                     Code::E0811,
                                                     span,

@@ -629,8 +629,13 @@ impl Interface {
                                         let mut shape: Vec<_> = variants
                                             .iter()
                                             .map(|variant| match variant {
-                                                Variant::Constructor { name, payload, .. } => {
-                                                    payload.as_ref().map_or_else(
+                                                Variant::Constructor {
+                                                    name,
+                                                    payload,
+                                                    result,
+                                                    ..
+                                                } => {
+                                                    let base = payload.as_ref().map_or_else(
                                                         || name.value.clone(),
                                                         |types| {
                                                             let fields: Vec<_> = types
@@ -653,7 +658,15 @@ impl Interface {
                                                                 fields.join(", ")
                                                             )
                                                         },
-                                                    )
+                                                    );
+                                                    if let Some(res) = result {
+                                                        format!(
+                                                            "{base} -> {}",
+                                                            type_shape(program, ast, *res)
+                                                        )
+                                                    } else {
+                                                        base
+                                                    }
                                                 }
                                                 Variant::Spread(ty) => {
                                                     format!("..{}", type_shape(program, ast, *ty))

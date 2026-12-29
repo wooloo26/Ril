@@ -572,21 +572,24 @@ mut fn print_type_data_def(
 
 fn variant_span(variant: Variant) @Fmt -> Span {
     match variant {
-        Variant::Constructor(name, payload, attrs) -> {
+        Variant::Constructor(name, payload, result, attrs) -> {
             let start = if len(attrs) > 0 {
                 Arena::expr(Fmt::ast(), attrs[0]).span.start
             } else {
                 name.span.start
             }
-            let end = match payload {
-                Some(ps) ->
-                    if len(ps) > 0 {
-                        let (_, last_ty) = ps[len(ps) - 1]
-                        Arena::ty(Fmt::ast(), last_ty).span.end
-                    } else {
-                        name.span.end
-                    }
-                None -> name.span.end
+            let end = match result {
+                Some(ret_ty) -> Arena::ty(Fmt::ast(), ret_ty).span.end
+                None -> match payload {
+                    Some(ps) ->
+                        if len(ps) > 0 {
+                            let (_, last_ty) = ps[len(ps) - 1]
+                            Arena::ty(Fmt::ast(), last_ty).span.end
+                        } else {
+                            name.span.end
+                        }
+                    None -> name.span.end
+                }
             }
             Spans::make_span(name.span.file, start, end)
         }
@@ -600,7 +603,7 @@ fn is_unit_type(t: TypeId) @Fmt -> bool {
 
 pkg fn print_variant(variant: Variant, next_limit: int) @Fmt -> DocId {
     match variant {
-        Variant::Constructor(name, payload, attrs) -> {
+        Variant::Constructor(name, payload, result, attrs) -> {
             let mut parts: []DocId = []
             if len(attrs) > 0 {
                 let attr_start = Tokens::attr_group_start_before(
@@ -611,6 +614,10 @@ pkg fn print_variant(variant: Variant, next_limit: int) @Fmt -> DocId {
                 Array::push(mut parts, Context::hard_line())
             }
             Array::push(mut parts, Context::text(name.value))
+            let payload_limit = match result {
+                Some(ret_ty) -> Arena::ty(Fmt::ast(), ret_ty).span.start
+                None -> next_limit
+            }
             if let Some(types) = payload {
                 let is_empty_unit = len(types) == 1 &&
                     Tokens::variant_has_empty_parens(Fmt::tokens(), name.span.end) &&
@@ -634,10 +641,14 @@ pkg fn print_variant(variant: Variant, next_limit: int) @Fmt -> DocId {
                             "(",
                             ")",
                             ref items,
-                            (name.span.end, next_limit),
+                            (name.span.end, payload_limit),
                         ),
                     )
                 }
+            }
+            if let Some(ret_ty) = result {
+                Array::push(mut parts, Context::text(" -> "))
+                Array::push(mut parts, Ty::print_type(ret_ty))
             }
             Context::concat(ref parts)
         }

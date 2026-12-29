@@ -241,12 +241,263 @@ pub struct PortabilityAttrs {
     pub no_borrow: bool,
 }
 
+pub(crate) struct GadtUnifyResult {
+    pub(crate) decl_subst: HashMap<DefinitionId, GenericValue>,
+    pub(crate) outer_eqs: BTreeMap<DefinitionId, Ty>,
+}
+
+fn resolve_eqs(ty: &Ty, outer_eqs: &BTreeMap<DefinitionId, Ty>) -> Ty {
+    let mut cur = ty.clone();
+    let mut steps = 0usize;
+    while let Ty::Param(p) = cur {
+        let Some(next) = outer_eqs.get(&p) else {
+            break;
+        };
+        if *next == cur || steps >= 16 {
+            break;
+        }
+        cur = next.clone();
+        steps += 1;
+    }
+    cur
+}
+
+fn gadt_ty_compatible(domain_member: &Ty, candidate: &Ty) -> bool {
+    if domain_member == candidate
+        || matches!(domain_member, Ty::Unknown | Ty::Infer(_) | Ty::Param(_))
+        || matches!(candidate, Ty::Unknown | Ty::Infer(_) | Ty::Param(_))
+    {
+        return true;
+    }
+    match (domain_member, candidate) {
+        (Ty::Refined(db, _), Ty::Refined(cb, _)) => gadt_ty_compatible(db, cb),
+        (Ty::Adt(a), Ty::Adt(b)) => {
+            a.definition == b.definition
+                && a.arguments.len() == b.arguments.len()
+                && a.arguments
+                    .iter()
+                    .zip(&b.arguments)
+                    .all(|(x, y)| match (x, y) {
+                        (GenericValue::Type(xt), GenericValue::Type(yt)) => {
+                            gadt_ty_compatible(xt, yt)
+                        }
+                        _ => x == y,
+                    })
+        }
+        (Ty::Tuple(a), Ty::Tuple(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(x, y)| x.mode == y.mode && gadt_ty_compatible(&x.ty, &y.ty))
+        }
+        (Ty::Array(a), Ty::Array(b)) => a.mode == b.mode && gadt_ty_compatible(&a.ty, &b.ty),
+        (Ty::Map(ak, av), Ty::Map(bk, bv)) => {
+            av.mode == bv.mode && gadt_ty_compatible(ak, bk) && gadt_ty_compatible(&av.ty, &bv.ty)
+        }
+        (Ty::Set(a), Ty::Set(b)) => gadt_ty_compatible(a, b),
+        (Ty::Record(a, ao), Ty::Record(b, bo)) => {
+            ao == bo
+                && a.len() == b.len()
+                && a.iter().all(|(k, av)| {
+                    b.get(k)
+                        .is_some_and(|bv| av.mode == bv.mode && gadt_ty_compatible(&av.ty, &bv.ty))
+                })
+        }
+        _ => false,
+    }
+}
+
+fn unify_gadt_ty(
+    r: &Ty,
+    s: &Ty,
+    outer_eqs: &mut BTreeMap<DefinitionId, Ty>,
+    env_domains: Option<&HashMap<DefinitionId, Vec<Ty>>>,
+) -> bool {
+    let r = resolve_eqs(r, outer_eqs);
+    let s = resolve_eqs(s, outer_eqs);
+    if r == s {
+        return true;
+    }
+    if matches!(r, Ty::Infer(_) | Ty::Unknown) || matches!(s, Ty::Infer(_) | Ty::Unknown) {
+        return true;
+    }
+    match (&r, &s) {
+        (Ty::Param(p), Ty::Param(q)) => {
+            // Prefer mapping the right-hand param `q` to `p` so declaration-order params stay canonical.
+            let target = Ty::Param(*p);
+            let mut single = HashMap::new();
+            single.insert(*q, GenericValue::Type(target.clone()));
+            for val in outer_eqs.values_mut() {
+                *val = check::substitute(val, &single);
+            }
+            outer_eqs.insert(*q, target);
+            true
+        }
+        (Ty::Param(p), other) | (other, Ty::Param(p)) => {
+            if check::any_ty(other, &mut |t| matches!(t, Ty::Param(q) if q == p)) {
+                return false;
+            }
+            if let Some(domains) = env_domains
+                && let Some(dom) = domains.get(p)
+                && !dom.is_empty()
+                && !dom.iter().any(|m| gadt_ty_compatible(m, other))
+            {
+                return false;
+            }
+            let mut single = HashMap::new();
+            single.insert(*p, GenericValue::Type(other.clone()));
+            for val in outer_eqs.values_mut() {
+                *val = check::substitute(val, &single);
+            }
+            outer_eqs.insert(*p, other.clone());
+            true
+        }
+        (Ty::Adt(a), Ty::Adt(b)) => {
+            a.definition == b.definition
+                && a.arguments.len() == b.arguments.len()
+                && a.arguments
+                    .iter()
+                    .zip(&b.arguments)
+                    .all(|(aa, ba)| match (aa, ba) {
+                        (GenericValue::Type(at), GenericValue::Type(bt)) => {
+                            unify_gadt_ty(at, bt, outer_eqs, env_domains)
+                        }
+                        _ => aa == ba,
+                    })
+        }
+        (Ty::Array(a), Ty::Array(b)) => {
+            a.mode == b.mode && unify_gadt_ty(&a.ty, &b.ty, outer_eqs, env_domains)
+        }
+        (Ty::Map(ak, av), Ty::Map(bk, bv)) => {
+            av.mode == bv.mode
+                && unify_gadt_ty(ak, bk, outer_eqs, env_domains)
+                && unify_gadt_ty(&av.ty, &bv.ty, outer_eqs, env_domains)
+        }
+        (Ty::Set(a), Ty::Set(b)) => unify_gadt_ty(a, b, outer_eqs, env_domains),
+        (Ty::Tuple(a), Ty::Tuple(b)) => {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(x, y)| {
+                    x.mode == y.mode && unify_gadt_ty(&x.ty, &y.ty, outer_eqs, env_domains)
+                })
+        }
+        (Ty::Record(a, ao), Ty::Record(b, bo)) => {
+            ao == bo
+                && a.len() == b.len()
+                && a.iter().all(|(k, av)| {
+                    b.get(k).is_some_and(|bv| {
+                        av.mode == bv.mode && unify_gadt_ty(&av.ty, &bv.ty, outer_eqs, env_domains)
+                    })
+                })
+        }
+        (Ty::Callable(a), Ty::Callable(b)) => {
+            a.parameters.len() == b.parameters.len()
+                && a.result_mode == b.result_mode
+                && a.parameters.iter().zip(&b.parameters).all(|(x, y)| {
+                    x.mode == y.mode && unify_gadt_ty(&x.ty, &y.ty, outer_eqs, env_domains)
+                })
+                && unify_gadt_ty(&a.result, &b.result, outer_eqs, env_domains)
+        }
+        (Ty::Refined(ab, ar), Ty::Refined(bb, br)) => {
+            ar == br && unify_gadt_ty(ab, bb, outer_eqs, env_domains)
+        }
+        (Ty::Literal(a), Ty::Literal(b)) => a == b,
+        (Ty::TypeValue(Some(a)), Ty::TypeValue(Some(b))) => {
+            unify_gadt_ty(a, b, outer_eqs, env_domains)
+        }
+        _ => false,
+    }
+}
+
+/// Unifies a GADT variant's result index arguments (`variant_indices`, written in terms of
+/// `decl_param_ids`) against a scrutinee ADT's arguments (`scrutinee_args`).
+///
+/// Returns `None` when the variant is statically unreachable for `scrutinee_args`.
+pub(crate) fn unify_gadt_variant(
+    decl_param_ids: &[DefinitionId],
+    variant_indices: &[GenericValue],
+    scrutinee_args: &[GenericValue],
+    env_domains: Option<&HashMap<DefinitionId, Vec<Ty>>>,
+) -> Option<GadtUnifyResult> {
+    if variant_indices.len() != scrutinee_args.len() {
+        return None;
+    }
+    let mut decl_subst: HashMap<DefinitionId, GenericValue> = HashMap::new();
+    let mut outer_eqs: BTreeMap<DefinitionId, Ty> = BTreeMap::new();
+    for (v_arg, s_arg) in variant_indices.iter().zip(scrutinee_args) {
+        if let GenericValue::Type(Ty::Param(pid)) = v_arg
+            && decl_param_ids.contains(pid)
+        {
+            if let Some(existing) = decl_subst.get(pid).cloned() {
+                match (&existing, s_arg) {
+                    (GenericValue::Type(et), GenericValue::Type(st)) => {
+                        if !unify_gadt_ty(et, st, &mut outer_eqs, env_domains) {
+                            return None;
+                        }
+                    }
+                    (e, s) => {
+                        if e != s {
+                            return None;
+                        }
+                    }
+                }
+            } else {
+                decl_subst.insert(*pid, s_arg.clone());
+            }
+            continue;
+        }
+        match (v_arg, s_arg) {
+            (GenericValue::Type(vt), GenericValue::Type(st)) => {
+                if !unify_gadt_ty(vt, st, &mut outer_eqs, env_domains) {
+                    return None;
+                }
+            }
+            (GenericValue::Data(vd), GenericValue::Type(Ty::Literal(sd)))
+            | (GenericValue::Type(Ty::Literal(vd)), GenericValue::Data(sd)) => {
+                if vd != sd {
+                    return None;
+                }
+            }
+            (
+                GenericValue::Data(_),
+                GenericValue::Type(Ty::Param(_) | Ty::Infer(_) | Ty::Unknown),
+            )
+            | (
+                GenericValue::Type(Ty::Param(_) | Ty::Infer(_) | Ty::Unknown),
+                GenericValue::Data(_),
+            ) => {}
+            (a, b) => {
+                if a != b {
+                    return None;
+                }
+            }
+        }
+    }
+    let non_decl_eqs: HashMap<DefinitionId, GenericValue> = outer_eqs
+        .iter()
+        .filter(|(k, _)| !decl_param_ids.contains(k))
+        .map(|(&k, v)| (k, GenericValue::Type(v.clone())))
+        .collect();
+    if !non_decl_eqs.is_empty() {
+        for val in decl_subst.values_mut() {
+            if let GenericValue::Type(ty) = val {
+                *ty = check::substitute(ty, &non_decl_eqs);
+            }
+        }
+    }
+    Some(GadtUnifyResult {
+        decl_subst,
+        outer_eqs,
+    })
+}
+
 /// Nominal/sum/record ADT layout tables.
 #[derive(Default)]
 pub struct AdtTables {
     pub nominal_layouts: HashMap<DefinitionId, Ty>,
     pub sum_variant_payloads: HashMap<DefinitionId, SumVariantMap>,
     pub sum_variant_member_modes: HashMap<DefinitionId, BTreeMap<String, Vec<MemberMode>>>,
+    pub gadt_sums: HashSet<DefinitionId>,
+    pub sum_variant_indices: HashMap<DefinitionId, BTreeMap<String, Vec<GenericValue>>>,
     pub dependent_adts: HashSet<DefinitionId>,
     pub(crate) instantiated_nominal_layouts: HashMap<DefinitionId, InstantiatedNominalLayouts>,
     pub(crate) instantiated_sum_variants: HashMap<DefinitionId, InstantiatedSumVariants>,
@@ -682,24 +933,22 @@ impl TypedProgram {
                     if self.is_pure_tag_sum_adt(adt) {
                         return Some(false);
                     }
-                    if active
-                        .iter()
-                        .rev()
-                        .find(|outer| outer.definition == adt.definition)
-                        .is_some_and(|outer| !nested_type_argument(outer, adt))
-                    {
+                    if crate::is_active_adt_cycle(active, adt) {
                         return Some(false);
                     }
-                    if self.sum_variant_modes_ref(adt).is_some_and(|variants| {
-                        variants
-                            .values()
-                            .flatten()
-                            .any(|m| matches!(m.mode, Mode::Ref | Mode::Shared | Mode::Via))
+                    let variants = self.sum_variants_ref(adt);
+                    if self.sum_variant_modes_ref(adt).is_some_and(|mode_map| {
+                        mode_map.iter().any(|(k, ms)| {
+                            variants.as_ref().is_none_or(|vs| vs.contains_key(k))
+                                && ms
+                                    .iter()
+                                    .any(|m| matches!(m.mode, Mode::Ref | Mode::Shared | Mode::Via))
+                        })
                     }) {
                         return Some(true);
                     }
                     active.push(Arc::clone(adt));
-                    let res = if let Some(variants) = self.sum_variants_ref(adt)
+                    let res = if let Some(variants) = variants
                         && !variants.is_empty()
                     {
                         let mut saw_unknown = false;
@@ -902,21 +1151,20 @@ impl TypedProgram {
                     if self.is_pure_tag_sum_adt(adt) {
                         return Some(false);
                     }
-                    if active
-                        .iter()
-                        .rev()
-                        .find(|outer| outer.definition == adt.definition)
-                        .is_some_and(|outer| !nested_type_argument(outer, adt))
-                    {
+                    if crate::is_active_adt_cycle(active, adt) {
                         return Some(false);
                     }
-                    if self.sum_variant_modes_ref(adt).is_some_and(|variants| {
-                        variants.values().flatten().any(|m| *m != MemberMode::PLAIN)
+                    let variants = self.sum_variants_ref(adt);
+                    if self.sum_variant_modes_ref(adt).is_some_and(|mode_map| {
+                        mode_map.iter().any(|(k, ms)| {
+                            variants.as_ref().is_none_or(|vs| vs.contains_key(k))
+                                && ms.iter().any(|m| *m != MemberMode::PLAIN)
+                        })
                     }) {
                         return Some(true);
                     }
                     active.push(Arc::clone(adt));
-                    let res = if let Some(variants) = self.sum_variants_ref(adt)
+                    let res = if let Some(variants) = variants
                         && !variants.is_empty()
                     {
                         let mut saw_unknown = false;
@@ -1116,12 +1364,7 @@ impl TypedProgram {
                 if adt.arguments.is_empty() && !visited.insert(adt.definition) {
                     return true;
                 }
-                if active
-                    .iter()
-                    .rev()
-                    .find(|outer| outer.definition == adt.definition)
-                    .is_some_and(|outer| !nested_type_argument(outer, adt))
-                {
+                if crate::is_active_adt_cycle(active, adt) {
                     return true;
                 }
                 if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
@@ -1313,7 +1556,11 @@ impl TypedProgram {
         self.is_thread_local_inner(ty, &mut active)
     }
 
-    fn is_thread_local_inner(&self, ty: &Ty, active: &mut Vec<DefinitionId>) -> Option<bool> {
+    fn is_thread_local_inner(
+        &self,
+        ty: &Ty,
+        active: &mut Vec<(DefinitionId, Vec<GenericValue>)>,
+    ) -> Option<bool> {
         match ty {
             Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
             Ty::Unit | Ty::Never | Ty::Bool | Ty::Int | Ty::F32 | Ty::F64 | Ty::Str | Ty::Bytes => {
@@ -1413,10 +1660,14 @@ impl TypedProgram {
                         }
                     }
                 }
-                if active.contains(&adt.definition) {
+                if active
+                    .iter()
+                    .any(|(d, a)| *d == adt.definition && *a == adt.arguments)
+                    || active.iter().filter(|(d, _)| *d == adt.definition).count() >= 8
+                {
                     return if owns_unknown { None } else { Some(false) };
                 }
-                active.push(adt.definition);
+                active.push((adt.definition, adt.arguments.clone()));
                 let res = match adt.kind {
                     AdtKind::Nominal => {
                         if let Some(rep) = self.nominal_layout(adt) {
@@ -1718,12 +1969,7 @@ impl TypedProgram {
                 if adt.arguments.is_empty() && !visited.insert(adt.definition) {
                     return false;
                 }
-                if active
-                    .iter()
-                    .rev()
-                    .find(|outer| outer.definition == adt.definition)
-                    .is_some_and(|outer| !nested_type_argument(outer, adt))
-                {
+                if crate::is_active_adt_cycle(active, adt) {
                     return false;
                 }
                 active.push(Arc::clone(adt));
@@ -1796,14 +2042,45 @@ impl TypedProgram {
         else {
             return None;
         };
-        let arguments = decl
+        let decl_param_ids: Vec<DefinitionId> = decl
             .type_params()
             .iter()
+            .filter_map(|param| self.hir.resolve(param.name.span)?.definition())
+            .collect();
+        if self.adts.gadt_sums.contains(&adt.definition)
+            && let Some(indices_map) = self.adts.sum_variant_indices.get(&adt.definition)
+        {
+            let mut out = BTreeMap::new();
+            for (name, payloads) in variants {
+                let default_indices;
+                let v_indices = match indices_map.get(name) {
+                    Some(idxs) => idxs.as_slice(),
+                    None => {
+                        default_indices = decl_param_ids
+                            .iter()
+                            .map(|&pid| GenericValue::Type(Ty::Param(pid)))
+                            .collect::<Vec<_>>();
+                        default_indices.as_slice()
+                    }
+                };
+                if let Some(unified) =
+                    unify_gadt_variant(&decl_param_ids, v_indices, &adt.arguments, None)
+                {
+                    out.insert(
+                        name.clone(),
+                        payloads
+                            .iter()
+                            .map(|ty| check::substitute(ty, &unified.decl_subst))
+                            .collect(),
+                    );
+                }
+            }
+            return Some(out);
+        }
+        let arguments = decl_param_ids
+            .iter()
             .zip(&adt.arguments)
-            .filter_map(|(param, value)| {
-                let id = self.hir.resolve(param.name.span)?.definition()?;
-                Some((id, value.clone()))
-            })
+            .map(|(&id, value)| (id, value.clone()))
             .collect();
         Some(
             variants

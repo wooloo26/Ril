@@ -104,7 +104,7 @@ impl Checker<'_> {
                 return Ty::Int;
             }
             if matches!(def.kind, DefinitionKind::Variant(_)) {
-                return self.variant(env, id, expected, path.span);
+                return self.variant(env, id, Some(path), expected, path.span);
             }
             if !called
                 && def.kind == DefinitionKind::Type

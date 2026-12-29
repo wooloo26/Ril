@@ -118,7 +118,7 @@ impl<'a> Checker<'a> {
             modes.insert(name.clone(), members.iter().map(|m| m.mode).collect());
             out.insert(name, members.into_iter().map(|m| m.ty).collect());
         }
-        if !is_dependent {
+        if !is_dependent || !crate::check::Checker::has_concrete_args(&adt.arguments) {
             if !self
                 .adts
                 .sum_variant_member_modes
@@ -128,7 +128,7 @@ impl<'a> Checker<'a> {
                     .sum_variant_member_modes
                     .insert(adt.definition, modes);
             }
-        } else if crate::check::Checker::has_concrete_args(&adt.arguments) {
+        } else {
             let norm_args = self.finalize_generic_values(&adt.arguments);
             let mut entries = self
                 .adts
@@ -261,24 +261,68 @@ impl<'a> Checker<'a> {
             return all;
         }
         let variants = self.sum_declaration(adt).unwrap_or_default();
+        let is_gadt = self.adts.gadt_sums.contains(&adt.definition)
+            || variants.iter().any(|v| {
+                matches!(
+                    v,
+                    syntax::Variant::Constructor {
+                        result: Some(_),
+                        ..
+                    }
+                )
+            });
+        let decl_param_ids: Vec<DefinitionId> = if is_gadt
+            && let Some(stmt) = def.stmt
+            && let StmtKind::Type(decl) = &self.ast(local.ctx.file).stmt(stmt).value.kind
+        {
+            decl.type_params()
+                .iter()
+                .filter_map(|p| self.resolve(p.name.span))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut all = BTreeMap::new();
         for variant in variants {
             match variant {
                 syntax::Variant::Constructor {
                     name,
                     payload,
+                    result,
                     attrs,
                 } => {
-                    self.check_attr_specs(&local, attrs, Some("SumCase"));
+                    let mut variant_env_storage;
+                    let variant_env = if is_gadt {
+                        let v_indices = self.gadt_variant_indices_for(
+                            adt.definition,
+                            &name.value,
+                            *result,
+                            &decl_param_ids,
+                        );
+                        let Some(unified) = crate::program::unify_gadt_variant(
+                            &decl_param_ids,
+                            &v_indices,
+                            &adt.arguments,
+                            None,
+                        ) else {
+                            continue;
+                        };
+                        variant_env_storage = Env::new(def.name.span.file, def.scope);
+                        variant_env_storage.generics_mut().values = unified.decl_subst;
+                        &mut variant_env_storage
+                    } else {
+                        &mut local
+                    };
+                    self.check_attr_specs(variant_env, attrs, Some("SumCase"));
                     let payload = payload.as_ref().map(|items| {
                         items
                             .iter()
                             .map(|(storage, ty)| {
-                                let member = self.member(&mut local, storage, *ty);
+                                let member = self.member(variant_env, storage, *ty);
                                 if member.mode.variable {
                                     self.error(
                                         Code::E0356,
-                                        self.ast(local.ctx.file).ty(*ty).span,
+                                        self.ast(variant_env.ctx.file).ty(*ty).span,
                                         "variant payload elements cannot be var",
                                     );
                                 }
@@ -291,6 +335,12 @@ impl<'a> Checker<'a> {
                 syntax::Variant::Spread(ty) => {
                     let span = self.ast(local.ctx.file).ty(*ty).span;
                     match self.type_expr(&mut local, *ty) {
+                        Ty::Adt(subset)
+                            if subset.kind == AdtKind::Sum
+                                && self.adts.gadt_sums.contains(&subset.definition) =>
+                        {
+                            self.error(Code::E0306, span, "GADT sum cannot be spread");
+                        }
                         Ty::Adt(subset) if subset.kind == AdtKind::Sum && !subset.is_sealed() => {
                             for (name, payload) in self.sum_variant_shapes(&subset, active, span) {
                                 self.merge_sum_variant(&mut all, name, payload, span);
@@ -307,6 +357,53 @@ impl<'a> Checker<'a> {
         }
         active.remove(&adt.definition);
         all
+    }
+
+    pub(crate) fn gadt_variant_indices_for(
+        &mut self,
+        sum_id: DefinitionId,
+        variant_name: &str,
+        result: Option<syntax::TypeId>,
+        decl_param_ids: &[DefinitionId],
+    ) -> Vec<crate::GenericValue> {
+        if let Some(cached) = self
+            .adts
+            .sum_variant_indices
+            .get(&sum_id)
+            .and_then(|m| m.get(variant_name))
+        {
+            return cached.clone();
+        }
+        let default_args: Vec<crate::GenericValue> = decl_param_ids
+            .iter()
+            .map(|&pid| crate::GenericValue::Type(Ty::Param(pid)))
+            .collect();
+        let Some(res_ty_id) = result else {
+            return default_args;
+        };
+        let def = self.hir.definition(sum_id);
+        let Some(stmt) = def.stmt else {
+            return default_args;
+        };
+        let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
+            return default_args;
+        };
+        let syntax::Type::Named(path) = &self.ast(def.name.span.file).ty(res_ty_id).value else {
+            return default_args;
+        };
+        if self.resolve(path.span) != Some(sum_id) {
+            return default_args;
+        }
+        let last_args = path
+            .segments
+            .last()
+            .map_or(&[][..], |s| s.arguments.as_slice());
+        let mut check_env = Env::new(def.name.span.file, def.scope);
+        check_env.flags.shadow = true;
+        self.generic_env(&mut check_env, &decl.generics);
+        let (resolved_args, _) =
+            self.type_arguments(&mut check_env, sum_id, &decl.generics, last_args, path.span);
+        resolved_args
     }
 
     fn merge_sum_variant(

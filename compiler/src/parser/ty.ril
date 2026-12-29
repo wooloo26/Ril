@@ -1124,7 +1124,7 @@ fn parse_sum_literal_type() @Parser -> new !<TypeNode, Diagnostic> {
                 let payload = Decl::parse_sum_variant_payload()?
                 SumLiteralItem::MappedItem(pat, iterable, tag, payload)
             } else {
-                SumLiteralItem::StaticItem(Decl::parse_sum_variant()?)
+                SumLiteralItem::StaticItem(Decl::parse_sum_variant(false)?)
             }
             Array::push(mut items, item)
             if State::separators() {

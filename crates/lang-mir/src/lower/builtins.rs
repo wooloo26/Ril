@@ -2070,14 +2070,17 @@ impl Builder<'_, '_> {
                 };
                 let captures = self.collect_captures_in_spans(std::iter::once(side_span));
                 let env = self.scoped_stack_environment(&captures);
-                let fn_id = self.global.queue(super::Work::ParThunk {
-                    expr: expr_id,
-                    captures,
-                    types: self.types.clone(),
-                    statics: self.statics.clone(),
-                    alloc_mode: thunk_alloc,
-                    sret_bytes,
-                });
+                let fn_id = self.global.queue_inherited(
+                    super::Work::ParThunk {
+                        expr: expr_id,
+                        captures,
+                        types: self.types.clone(),
+                        statics: self.statics.clone(),
+                        alloc_mode: thunk_alloc,
+                        sret_bytes,
+                    },
+                    &self.mono_chain,
+                );
                 let fn_addr = self.instruction(Instruction::FunctionAddress(fn_id));
                 let out_buf = self.instruction(Instruction::StackSretBuf(8 + sret_bytes));
                 Ok((fn_addr, env, out_buf, true, sret_bytes))

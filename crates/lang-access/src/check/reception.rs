@@ -1661,6 +1661,12 @@ impl Analyzer<'_> {
             );
         }
         let linear_root_return = self.program.is_linear_root(self.ty(span));
+        let poly_return_non_writable = self
+            .definition(ctx.owner)
+            .and_then(|id| self.program.callables.get(&id))
+            .is_some_and(|c| self.program.is_writable(&c.result).is_none())
+            && self.program.is_writable(self.ty(span)) == Some(false)
+            && !self.program.is_must_consume(self.ty(span));
         match ctx.expected {
             Mode::Plain if linear_root_return => {}
             Mode::Plain => {
@@ -1675,7 +1681,9 @@ impl Analyzer<'_> {
                 }
             }
             Mode::New => {
-                if !value.requires_new && !value.trivially_fresh {
+                if poly_return_non_writable {
+                    // Deeply immutable narrowed GADT arm value in polymorphic `-> new T` return.
+                } else if !value.requires_new && !value.trivially_fresh {
                     self.error(Code::E0546, span, "return does not have new qualification");
                 } else if value.trivially_fresh {
                     value.promote_trivially_fresh();
@@ -1743,7 +1751,13 @@ impl Analyzer<'_> {
                         .iter()
                         .all(|root| root.mode == Access::Immutable);
                 let wrapper_ok = wrapper_roots && (has_declared_member || is_empty_sum_variant);
-                if has_undeclared_live || (!direct_ok && !wrapper_ok) {
+                let poly_immutable_ok = poly_return_non_writable
+                    && value
+                        .roots
+                        .iter()
+                        .all(|root| root.mode == Access::Immutable)
+                    && !has_undeclared_live;
+                if has_undeclared_live || (!direct_ok && !wrapper_ok && !poly_immutable_ok) {
                     self.error(
                         Code::E0545,
                         span,

@@ -224,7 +224,7 @@ pub type sum TypeDefinition {
 
 -- Variant or spread inside a sum type declaration.
 pub type sum Variant {
-    Constructor(Name, ?[](Storage, TypeId), []ExprId)
+    Constructor(Name, ?[](Storage, TypeId), ?TypeId, []ExprId)
     Spread(TypeId)
 }
 

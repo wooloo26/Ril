@@ -1245,6 +1245,10 @@ impl Checker<'_> {
                     inferred.clone()
                 };
                 self.pattern(local, *pattern, &pat_ty);
+                if !*is_meta {
+                    let gadt_eqs = self.gadt_arm_equations(local, *pattern, &pat_ty);
+                    self.apply_gadt_equations(local, &gadt_eqs);
+                }
                 self.seed_binding_proofs(local, *pattern, *value, storage.variable);
                 let norm_inferred = self.normalize(&inferred);
                 let force_live = storage.variable
@@ -1510,41 +1514,218 @@ impl Checker<'_> {
                     }
                     TypeDefinition::Sum(decl_variants) => {
                         if let Some(id) = self.resolve(decl.name.span) {
-                            let args = decl
+                            let decl_param_ids: Vec<DefinitionId> = decl
                                 .generics
                                 .iter()
                                 .filter_map(|p| self.resolve(p.name.span))
-                                .map(|pid| GenericValue::Type(Ty::Param(pid)))
                                 .collect();
+                            let decl_param_set: HashSet<DefinitionId> =
+                                decl_param_ids.iter().copied().collect();
+                            let args: Vec<GenericValue> = decl_param_ids
+                                .iter()
+                                .map(|&pid| GenericValue::Type(Ty::Param(pid)))
+                                .collect();
+                            let has_gadt_result = decl_variants.iter().any(|v| {
+                                matches!(
+                                    v,
+                                    syntax::Variant::Constructor {
+                                        result: Some(_),
+                                        ..
+                                    }
+                                )
+                            });
+                            if has_gadt_result {
+                                self.adts.gadt_sums.insert(id);
+                                self.adts.dependent_adts.insert(id);
+                                let mut indices_map: BTreeMap<String, Vec<GenericValue>> =
+                                    BTreeMap::new();
+                                for v in decl_variants {
+                                    match v {
+                                        syntax::Variant::Spread(t) => {
+                                            let sp = self.ast(local.ctx.file).ty(*t).span;
+                                            self.error(
+                                                Code::E0306,
+                                                sp,
+                                                "sum spread is not supported on GADT sum types",
+                                            );
+                                        }
+                                        syntax::Variant::Constructor {
+                                            name,
+                                            payload,
+                                            result,
+                                            ..
+                                        } => {
+                                            let res_args = if let Some(res_ty_id) = result {
+                                                let res_node =
+                                                    self.ast(local.ctx.file).ty(*res_ty_id);
+                                                let res_span = res_node.span;
+                                                if let syntax::Type::Named(path) = &res_node.value
+                                                    && self.resolve(path.span) == Some(id)
+                                                {
+                                                    let last_args =
+                                                        path.segments.last().map_or(&[][..], |s| {
+                                                            s.arguments.as_slice()
+                                                        });
+                                                    let mut check_env = local.clone();
+                                                    self.generic_env(
+                                                        &mut check_env,
+                                                        &decl.generics,
+                                                    );
+                                                    let (resolved_args, res_env) = self
+                                                        .type_arguments(
+                                                            &mut check_env,
+                                                            id,
+                                                            &decl.generics,
+                                                            last_args,
+                                                            path.span,
+                                                        );
+                                                    if !res_env.generics.sym_values.is_empty() {
+                                                        self.error(
+                                                            Code::E0814,
+                                                            res_span,
+                                                            "GADT variant result arguments cannot contain runtime or symbolic expressions",
+                                                        );
+                                                    }
+                                                    for arg in &resolved_args {
+                                                        if let GenericValue::Type(t) = arg {
+                                                            let norm = self.normalize(t);
+                                                            if any_ty(&norm, &mut |u| {
+                                                                matches!(u, Ty::Refined(..))
+                                                            }) {
+                                                                self.error(
+                                                                    Code::E0306,
+                                                                    res_span,
+                                                                    "GADT variant result indices cannot contain static refinements",
+                                                                );
+                                                            }
+                                                            if any_ty(
+                                                                &norm,
+                                                                &mut |u| matches!(u, Ty::Param(p) if !decl_param_set.contains(p)),
+                                                            ) {
+                                                                self.error(
+                                                                    Code::E0306,
+                                                                    res_span,
+                                                                    "GADT variant result indices can only reference the enclosing sum's own generic parameters",
+                                                                );
+                                                            }
+                                                            let is_bare_decl_param = matches!(
+                                                                norm,
+                                                                Ty::Param(p) if decl_param_set.contains(&p)
+                                                            );
+                                                            if !is_bare_decl_param
+                                                                && any_ty(
+                                                                    &norm,
+                                                                    &mut |u| matches!(u, Ty::Param(p) if decl_param_set.contains(p)),
+                                                                )
+                                                            {
+                                                                self.error(
+                                                                    Code::E0306,
+                                                                    res_span,
+                                                                    "GADT variant result argument cannot nest an enclosing type parameter inside a compound type",
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                    let exposed_params: HashSet<DefinitionId> =
+                                                        resolved_args
+                                                            .iter()
+                                                            .filter_map(|arg| match arg {
+                                                                GenericValue::Type(t) => {
+                                                                    match self.normalize(t) {
+                                                                        Ty::Param(p)
+                                                                            if decl_param_set
+                                                                                .contains(&p) =>
+                                                                        {
+                                                                            Some(p)
+                                                                        }
+                                                                        _ => None,
+                                                                    }
+                                                                }
+                                                                _ => None,
+                                                            })
+                                                            .collect();
+                                                    if let Some(payload_items) = payload {
+                                                        for &(_, pty_id) in payload_items {
+                                                            let pty = self
+                                                                .type_expr(&mut check_env, pty_id);
+                                                            let norm_pty = self.normalize(&pty);
+                                                            if any_ty(&norm_pty, &mut |u| {
+                                                                matches!(
+                                                                    u,
+                                                                    Ty::Param(p)
+                                                                        if decl_param_set.contains(p)
+                                                                            && !exposed_params
+                                                                                .contains(p)
+                                                                )
+                                                            }) {
+                                                                let pspan = self
+                                                                    .ast(local.ctx.file)
+                                                                    .ty(pty_id)
+                                                                    .span;
+                                                                self.error(
+                                                                    Code::E0306,
+                                                                    pspan,
+                                                                    "GADT variant payload references a type parameter not exposed in the variant result (existential types are not supported)",
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                    let res_adt =
+                                                        self.adt(id, decl, resolved_args.clone());
+                                                    self.types.insert(res_span, res_adt);
+                                                    resolved_args
+                                                } else {
+                                                    self.error(
+                                                        Code::E0306,
+                                                        res_span,
+                                                        "GADT variant result must instantiate the enclosing sum type",
+                                                    );
+                                                    args.clone()
+                                                }
+                                            } else {
+                                                args.clone()
+                                            };
+                                            indices_map.insert(name.value.clone(), res_args);
+                                        }
+                                    }
+                                }
+                                self.adts.sum_variant_indices.insert(id, indices_map);
+                            }
                             if let Ty::Adt(adt) = self.adt(id, decl, args) {
                                 let variants = self.sum_variants(&adt);
-                                let is_dependent = !decl.generics.is_empty()
-                                    && (variants.values().flatten().any(|payload| {
-                                        any_ty(payload, &mut |t| matches!(t, Ty::Unknown))
-                                    }) || decl_variants.iter().any(|v| match v {
-                                        syntax::Variant::Constructor {
-                                            payload: Some(tys), ..
-                                        } => tys.iter().any(|&(_, t)| {
-                                            self.ty_depends_on_static_eval(
-                                                local.ctx.file,
-                                                t,
-                                                &mut HashSet::new(),
-                                            )
-                                        }),
-                                        syntax::Variant::Constructor { payload: None, .. } => false,
-                                        syntax::Variant::Spread(t) => self
-                                            .ty_depends_on_static_eval(
-                                                local.ctx.file,
-                                                *t,
-                                                &mut HashSet::new(),
-                                            ),
-                                    }));
+                                let is_dependent = has_gadt_result
+                                    || (!decl.generics.is_empty()
+                                        && (variants.values().flatten().any(|payload| {
+                                            any_ty(payload, &mut |t| matches!(t, Ty::Unknown))
+                                        }) || decl_variants.iter().any(|v| match v {
+                                            syntax::Variant::Constructor {
+                                                payload: Some(tys),
+                                                ..
+                                            } => tys.iter().any(|&(_, t)| {
+                                                self.ty_depends_on_static_eval(
+                                                    local.ctx.file,
+                                                    t,
+                                                    &mut HashSet::new(),
+                                                )
+                                            }),
+                                            syntax::Variant::Constructor {
+                                                payload: None, ..
+                                            } => false,
+                                            syntax::Variant::Spread(t) => self
+                                                .ty_depends_on_static_eval(
+                                                    local.ctx.file,
+                                                    *t,
+                                                    &mut HashSet::new(),
+                                                ),
+                                        })));
                                 self.adts.sum_variant_payloads.insert(id, variants);
                                 if is_dependent {
                                     self.adts.dependent_adts.insert(id);
                                 }
                                 if self.is_must_consume_ty(&local, &Ty::Adt(Arc::clone(&adt))) {
-                                    self.adts.sum_must_consume.insert(id);
+                                    if !has_gadt_result {
+                                        self.adts.sum_must_consume.insert(id);
+                                    }
                                     if decl.rep_vis.is_sealed() && !decl.is_linear {
                                         self.error(
                                             Code::E0625,
@@ -3093,7 +3274,7 @@ impl Checker<'_> {
                 self.guards.constants.remove(&id);
                 self.bindings.get(&id).cloned().unwrap_or(Ty::Unknown)
             }
-            DefinitionKind::Variant(_) => self.variant(env, id, None, span),
+            DefinitionKind::Variant(_) => self.variant(env, id, None, None, span),
             DefinitionKind::Type | DefinitionKind::Sum(_) if callee => Ty::Unknown,
             DefinitionKind::Type | DefinitionKind::Sum(_) => {
                 if let Some(stmt) = def.stmt

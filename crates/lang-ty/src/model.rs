@@ -1041,6 +1041,28 @@ pub fn nested_type_argument(outer: &Adt, inner: &Adt) -> bool {
     })
 }
 
+/// Returns `true` when expanding `adt` would revisit an identical `(DefinitionId, arguments)`
+/// already on `active`, or exceed the polymorphic-recursion depth cap for distinct instantiations
+/// of the same definition (e.g. `Nest<(T, T)>`), while still permitting finite cross-index
+/// recursion in GADTs (`Expr<bool>` -> `Expr<int>`) and shrinking nested type arguments.
+pub fn is_active_adt_cycle(active: &[Arc<Adt>], adt: &Adt) -> bool {
+    let mut same_def_count = 0usize;
+    for outer in active.iter().rev() {
+        if outer.definition == adt.definition {
+            if outer.arguments == adt.arguments {
+                return true;
+            }
+            if !nested_type_argument(outer, adt) {
+                same_def_count += 1;
+                if same_def_count >= 8 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 impl Parameter {
     pub fn is_open_state_callback(&self) -> bool {
         matches!(

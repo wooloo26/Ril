@@ -58,12 +58,20 @@ impl Walk<'_> {
                         }
                         for variant in variants {
                             match variant {
-                                Variant::Constructor { payload, attrs, .. } => {
+                                Variant::Constructor {
+                                    payload,
+                                    result,
+                                    attrs,
+                                    ..
+                                } => {
                                     for &attr in attrs {
                                         self.expr(attr);
                                     }
                                     for &(_, ty) in payload.iter().flatten() {
                                         self.ty(ty);
+                                    }
+                                    if let Some(res) = result {
+                                        self.ty(*res);
                                     }
                                 }
                                 Variant::Spread(ty) => self.ty(*ty),

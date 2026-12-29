@@ -529,6 +529,8 @@ pub(super) struct CheckerAdtTables<'a> {
     pub(super) sum_variant_payloads: CowMap<'a, DefinitionId, BTreeMap<String, Vec<Ty>>>,
     pub(super) sum_variant_member_modes:
         CowMap<'a, DefinitionId, BTreeMap<String, Vec<MemberMode>>>,
+    pub(super) gadt_sums: CowSet<'a, DefinitionId>,
+    pub(super) sum_variant_indices: CowMap<'a, DefinitionId, BTreeMap<String, Vec<GenericValue>>>,
     pub(super) dependent_adts: CowSet<'a, DefinitionId>,
     pub(super) instantiated_nominal_layouts:
         CowMap<'a, DefinitionId, super::program::InstantiatedNominalLayouts>,
@@ -553,6 +555,8 @@ impl<'a> CheckerAdtTables<'a> {
             nominal_layouts: CowMap::borrowed(&src.nominal_layouts),
             sum_variant_payloads: CowMap::borrowed(&src.sum_variant_payloads),
             sum_variant_member_modes: CowMap::borrowed(&src.sum_variant_member_modes),
+            gadt_sums: CowSet::borrowed(&src.gadt_sums),
+            sum_variant_indices: CowMap::borrowed(&src.sum_variant_indices),
             dependent_adts: CowSet::borrowed(&src.dependent_adts),
             instantiated_nominal_layouts: CowMap::borrowed(&src.instantiated_nominal_layouts),
             instantiated_sum_variants: CowMap::borrowed(&src.instantiated_sum_variants),
@@ -570,6 +574,8 @@ impl<'a> CheckerAdtTables<'a> {
             nominal_layouts: self.nominal_layouts.into_owned(),
             sum_variant_payloads: self.sum_variant_payloads.into_owned(),
             sum_variant_member_modes: self.sum_variant_member_modes.into_owned(),
+            gadt_sums: self.gadt_sums.into_owned(),
+            sum_variant_indices: self.sum_variant_indices.into_owned(),
             dependent_adts: self.dependent_adts.into_owned(),
             instantiated_nominal_layouts: self.instantiated_nominal_layouts.into_owned(),
             instantiated_sum_variants: self.instantiated_sum_variants.into_owned(),
@@ -2179,7 +2185,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn flat_layout_info_ty(&mut self, env: &Env, ty: &Ty) -> Option<Option<(u64, u64)>> {
-        let mut active: Vec<DefinitionId> = Vec::new();
+        let mut active: Vec<(DefinitionId, Vec<GenericValue>)> = Vec::new();
         self.flat_layout_info_ty_inner(env, ty, &mut active)
     }
 
@@ -2429,9 +2435,9 @@ impl<'a> Checker<'a> {
                 } else {
                     fields.keys().cloned().collect()
                 };
-                let mut active = Vec::new();
+                let mut active: Vec<(DefinitionId, Vec<GenericValue>)> = Vec::new();
                 if let Some(def_id) = nominal_def {
-                    active.push(def_id);
+                    active.push((def_id, Vec::new()));
                 }
                 let mut size = 0u64;
                 let mut found: Option<u64> = None;
@@ -2474,7 +2480,7 @@ impl<'a> Checker<'a> {
         env: &Env,
         tys: &[Ty],
         attrs: crate::LayoutAttrs,
-        active: &mut Vec<DefinitionId>,
+        active: &mut Vec<(DefinitionId, Vec<GenericValue>)>,
     ) -> Option<Option<(u64, u64)>> {
         let mut size = 0u64;
         let mut max_align = 1u64;
@@ -2501,7 +2507,7 @@ impl<'a> Checker<'a> {
         &mut self,
         env: &Env,
         ty: &Ty,
-        active: &mut Vec<DefinitionId>,
+        active: &mut Vec<(DefinitionId, Vec<GenericValue>)>,
     ) -> Option<Option<(u64, u64)>> {
         let target = self.normalize(ty);
         match &target {
@@ -2672,7 +2678,11 @@ impl<'a> Checker<'a> {
                 self.flat_fields_layout_ty(env, &tys, crate::LayoutAttrs::default(), active)
             }
             Ty::Adt(adt) => {
-                if active.contains(&adt.definition) {
+                if active
+                    .iter()
+                    .any(|(d, a)| *d == adt.definition && *a == adt.arguments)
+                    || active.iter().filter(|(d, _)| *d == adt.definition).count() >= 8
+                {
                     return Some(None);
                 }
                 let attrs = self.adt_layout_attrs(adt.definition);
@@ -2694,7 +2704,7 @@ impl<'a> Checker<'a> {
                                 Some(crate::FlatLayoutMeta::NotFlat) | None => Some(None),
                             };
                         };
-                        active.push(adt.definition);
+                        active.push((adt.definition, adt.arguments.clone()));
                         let rep_norm = self.normalize(&rep);
                         let res = match &rep_norm {
                             Ty::Record(fields, false) => {
@@ -2779,7 +2789,7 @@ impl<'a> Checker<'a> {
                                 Some(crate::FlatLayoutMeta::NotFlat) | None => Some(None),
                             };
                         }
-                        active.push(adt.definition);
+                        active.push((adt.definition, adt.arguments.clone()));
                         let tag_sz = if variants.len() <= 256 { 1u64 } else { 2u64 };
                         let mut max_payload_sz = 0u64;
                         let mut max_align = if attrs.is_packed { 1 } else { tag_sz };
@@ -2926,7 +2936,35 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        fn ty_size_exceeds(ty: &Ty, limit: usize, count: &mut usize) -> bool {
+            *count += 1;
+            if *count > limit {
+                return true;
+            }
+            match ty {
+                Ty::Refined(b, _) | Ty::Set(b) => ty_size_exceeds(b, limit, count),
+                Ty::Array(m) => ty_size_exceeds(&m.ty, limit, count),
+                Ty::Map(k, v) => {
+                    ty_size_exceeds(k, limit, count) || ty_size_exceeds(&v.ty, limit, count)
+                }
+                Ty::Tuple(ms) => ms.iter().any(|m| ty_size_exceeds(&m.ty, limit, count)),
+                Ty::Record(fs, _) => fs.values().any(|m| ty_size_exceeds(&m.ty, limit, count)),
+                Ty::Adt(a) => a.arguments.iter().any(|arg| match arg {
+                    GenericValue::Type(t) => ty_size_exceeds(t, limit, count),
+                    _ => false,
+                }),
+                Ty::Callable(c) => {
+                    c.parameters
+                        .iter()
+                        .any(|p| ty_size_exceeds(&p.ty, limit, count))
+                        || ty_size_exceeds(&c.result, limit, count)
+                }
+                Ty::TypeValue(Some(t)) => ty_size_exceeds(t, limit, count),
+                _ => false,
+            }
+        }
         let mut seen: Vec<(DefinitionId, Vec<GenericValue>)> = Vec::new();
+        let mut per_def_count: HashMap<DefinitionId, usize> = HashMap::new();
         while let Some(ty) = worklist.pop() {
             let mut found = Vec::new();
             any_ty(&ty, &mut |t| {
@@ -2946,6 +2984,16 @@ impl<'a> Checker<'a> {
                 {
                     continue;
                 }
+                let entry_count = per_def_count.entry(adt.definition).or_insert(0);
+                let mut arg_nodes = 0usize;
+                let too_large = norm_args.iter().any(|a| match a {
+                    GenericValue::Type(t) => ty_size_exceeds(t, 256, &mut arg_nodes),
+                    _ => false,
+                });
+                if *entry_count >= 64 || too_large {
+                    continue;
+                }
+                *entry_count += 1;
                 seen.push((adt.definition, norm_args));
                 if adt.kind == AdtKind::Nominal {
                     let def = self.hir.definition(adt.definition);

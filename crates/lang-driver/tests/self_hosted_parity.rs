@@ -494,6 +494,7 @@ impl AstHasher {
             Variant::Constructor {
                 name,
                 payload,
+                result,
                 attrs,
             } => {
                 self.mix(1);
@@ -509,6 +510,7 @@ impl AstHasher {
                     }
                     None => self.mix(0),
                 }
+                self.hash_opt_ty(ast, *result);
                 self.hash_exprs(ast, attrs);
             }
             Variant::Spread(t) => {

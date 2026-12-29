@@ -1721,7 +1721,7 @@ fn parse_sum_variants() @Parser -> new !<[]Variant, Diagnostic> {
     let _ = State::separators()
     recur @diverge {
         if !State::is_text("}}") {
-            let v = parse_sum_variant()?
+            let v = parse_sum_variant(true)?
             Array::push(mut variants, v)
             if State::separators() {
                 recur()
@@ -1731,19 +1731,50 @@ fn parse_sum_variants() @Parser -> new !<[]Variant, Diagnostic> {
     Ok(variants)
 }
 
-pkg fn parse_sum_variant() @Parser -> !<Variant, Diagnostic> {
+pkg fn parse_sum_variant(allow_gadt: bool) @Parser -> !<Variant, Diagnostic> {
     let attrs = ParseStmt::parse_member_attributes()?
     if State::eat_text("..") {
         Ok(Variant::Spread(Ty::parse_ty()?))
     } else {
-        parse_sum_constructor(attrs)
+        parse_sum_constructor(attrs, allow_gadt)
     }
 }
 
-fn parse_sum_constructor(attrs: []ExprId) @Parser -> !<Variant, Diagnostic> {
+fn parse_sum_constructor(attrs: []ExprId, allow_gadt: bool) @Parser -> !<Variant, Diagnostic> {
     let vname = State::parse_name(Some(Word::Pascal), false)?
     let payload = parse_sum_variant_payload()?
-    Ok(Variant::Constructor(vname, payload, attrs))
+    let result: ?TypeId = match {
+        allow_gadt -> {
+            State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
+            if State::eat_text("->") {
+                State::skip_lines()
+                let is_mode = match State::current().kind {
+                    | Kind::Keyword(Kw::Ref)
+                    | Kind::Keyword(Kw::Mut)
+                    | Kind::Keyword(Kw::New)
+                    | Kind::Keyword(Kw::Via) -> true
+                    _ -> State::at_glue(Kind::Caret, Kind::Keyword(Kw::Mut))
+                }
+                if is_mode {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        State::cur_span(),
+                        "GADT variant result cannot carry an access mode",
+                    ))
+                }
+                Some(Ty::parse_ty()?)
+            } else {
+                None
+            }
+        }
+        State::is_text("->") -> return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "GADT variant result annotations are not allowed inside '<sum {{ ... }}>'",
+        ))
+        _ -> None
+    }
+    Ok(Variant::Constructor(vname, payload, result, attrs))
 }
 
 pkg fn parse_sum_variant_payload() @Parser -> !<?[](Storage, TypeId), Diagnostic> {

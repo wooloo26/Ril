@@ -1,6 +1,132 @@
 use super::*;
 
 impl Builder<'_, '_> {
+    /// Returns `false` when `pat_id` matches a GADT sum variant that is statically unreachable
+    /// for the monomorphized concrete scrutinee type `scrut_ty`.
+    pub(super) fn pat_is_gadt_reachable(&self, pat_id: TirPatId, scrut_ty: &Ty) -> bool {
+        let concrete = self.concrete(scrut_ty);
+        let base = concrete.base_ty();
+        let node = self.tir().pat(pat_id);
+        match &node.kind {
+            TirPat::Constructor {
+                tag,
+                is_unit_ctor: false,
+                is_subset: false,
+                packed_tuple,
+                payload,
+                ..
+            } => {
+                if let Ty::Adt(adt) = base
+                    && adt.kind == lang_ty::AdtKind::Sum
+                    && self.global.typed.adts.gadt_sums.contains(&adt.definition)
+                {
+                    let Some(variants) = self.global.typed.sum_variants_ref(adt) else {
+                        return true;
+                    };
+                    let Some(payload_tys) = variants.get(tag) else {
+                        return false;
+                    };
+                    if *packed_tuple || self.lookup_packed_tuple_pattern(node.span) {
+                        if let Some(first_ty) = payload_tys.first()
+                            && let Ty::Tuple(elems) = self.concrete(first_ty).base_ty()
+                        {
+                            return payload
+                                .iter()
+                                .zip(elems)
+                                .all(|(&p, m)| self.pat_is_gadt_reachable(p, &m.ty));
+                        }
+                        return true;
+                    }
+                    return payload
+                        .iter()
+                        .zip(payload_tys)
+                        .all(|(&p, pty)| self.pat_is_gadt_reachable(p, pty));
+                }
+                true
+            }
+            TirPat::DynamicConstructor { payload } => {
+                if let Ty::Adt(adt) = base
+                    && adt.kind == lang_ty::AdtKind::Sum
+                    && self.global.typed.adts.gadt_sums.contains(&adt.definition)
+                    && let Ok((tag, _)) = self.global.typed.eval_dynamic_variant_info(
+                        node.span,
+                        &self.statics,
+                        &self.types,
+                    )
+                {
+                    let Some(variants) = self.global.typed.sum_variants_ref(adt) else {
+                        return true;
+                    };
+                    let Some(payload_tys) = variants.get(&tag) else {
+                        return false;
+                    };
+                    if let Some(pat) = *payload {
+                        return match payload_tys.as_slice() {
+                            [] => true,
+                            [one] => self.pat_is_gadt_reachable(pat, one),
+                            many => {
+                                let tup = Ty::Tuple(
+                                    many.iter().cloned().map(lang_ty::Member::plain).collect(),
+                                );
+                                self.pat_is_gadt_reachable(pat, &tup)
+                            }
+                        };
+                    }
+                }
+                true
+            }
+            TirPat::Tuple(items) => {
+                if let Ty::Tuple(elems) = base {
+                    return items
+                        .iter()
+                        .zip(elems)
+                        .all(|(&p, m)| self.pat_is_gadt_reachable(p, &m.ty));
+                }
+                true
+            }
+            TirPat::Record { fields, .. } => {
+                if let Ty::Record(rec_fields, _) = base {
+                    for (name, _, sub) in fields {
+                        if let Some(p) = *sub
+                            && let Some(m) = rec_fields.get(name)
+                            && !self.pat_is_gadt_reachable(p, &m.ty)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            TirPat::Wrap { before, after, .. } => {
+                if let Ty::Adt(adt) = base
+                    && adt.kind == lang_ty::AdtKind::Nominal
+                    && let Some(rep) = self.global.typed.nominal_layout_ref(adt)
+                {
+                    let slots: Vec<Ty> = match self.concrete(&rep).erased_base() {
+                        Ty::Tuple(elems) => elems.into_iter().map(|m| m.ty).collect(),
+                        inner => vec![inner],
+                    };
+                    for (&p, slot_ty) in before.iter().zip(slots.iter()) {
+                        if !self.pat_is_gadt_reachable(p, slot_ty) {
+                            return false;
+                        }
+                    }
+                    let tail_start = slots.len().saturating_sub(after.len());
+                    for (&p, slot_ty) in after.iter().zip(slots.get(tail_start..).unwrap_or(&[])) {
+                        if !self.pat_is_gadt_reachable(p, slot_ty) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            TirPat::Or(items) => items
+                .iter()
+                .any(|&item| self.pat_is_gadt_reachable(item, &concrete)),
+            _ => true,
+        }
+    }
+
     pub(super) fn test_subset_tags(
         &mut self,
         span: Span,

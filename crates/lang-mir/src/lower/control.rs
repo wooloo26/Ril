@@ -186,11 +186,22 @@ impl Builder<'_, '_> {
                     value,
                     pattern,
                 } => {
+                    let val_ty = self.expr_ty(*value);
                     let val_reg = self.expr(*value)?;
                     if self.current.is_none() {
                         return Ok(());
                     }
                     let after_locals = self.locals.clone();
+                    if let Some(ref ty) = val_ty
+                        && !self.pat_is_gadt_reachable(*pattern, ty)
+                    {
+                        let args: Vec<_> = outer_names
+                            .iter()
+                            .filter_map(|id| after_locals.get(id).copied())
+                            .collect();
+                        self.terminate(Terminator::Jump(no, args));
+                        return Ok(());
+                    }
                     self.test_pattern(*pattern, val_reg, next_block, fail_trampoline)?;
                     self.current = Some(fail_trampoline);
                     let args: Vec<_> = outer_names
@@ -268,6 +279,7 @@ impl Builder<'_, '_> {
             return Err(self.unsupported(span, "unresolved meta match without a selected arm"));
         }
         let value_expr = value;
+        let scrut_ty = self.expr_ty(value_expr);
         let value = self.expr(value_expr)?;
         if mode == lang_syntax::syntax::Mode::Plain {
             self.disarm_consumed_expr(value_expr);
@@ -281,6 +293,7 @@ impl Builder<'_, '_> {
         self.lower_match_arms(
             arms,
             value,
+            scrut_ty.as_ref(),
             &names,
             &scopes,
             end,
@@ -307,6 +320,7 @@ impl Builder<'_, '_> {
         &mut self,
         arms: &[TirMatchArm],
         value: Register,
+        scrut_ty: Option<&Ty>,
         names: &[DefinitionId],
         scopes: &[ScopeAction],
         end: BlockId,
@@ -321,6 +335,11 @@ impl Builder<'_, '_> {
                     body,
                     ..
                 } => {
+                    if let Some(st) = scrut_ty
+                        && !self.pat_is_gadt_reachable(*pattern, st)
+                    {
+                        continue;
+                    }
                     let success = self.block(0);
                     let pat_fail = self.block(0);
                     let failure = self.block(names.len());
@@ -374,6 +393,7 @@ impl Builder<'_, '_> {
                     self.lower_match_arms(
                         branch,
                         value,
+                        scrut_ty,
                         names,
                         scopes,
                         end,
@@ -399,6 +419,7 @@ impl Builder<'_, '_> {
                         let res = self.lower_match_arms(
                             inner,
                             value,
+                            scrut_ty,
                             names,
                             scopes,
                             end,

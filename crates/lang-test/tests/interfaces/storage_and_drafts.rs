@@ -1427,3 +1427,124 @@ pub fn bad() -> () {
         );
     }
 }
+
+#[test]
+fn gadt_sum_survives_separate_compilation_and_abi_hash() {
+    use lang_source::diag::Code;
+
+    let source = br#"
+pub type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+    LitBool(bool) -> Expr<bool>
+    Eq(Expr<int>, Expr<int>) -> Expr<bool>
+    If(Expr<bool>, Expr<T>, Expr<T>) -> Expr<T>
+}
+
+pub fn eval<T>(e: Expr<T>) -> T {
+    match e {
+        Expr::LitInt(n) -> n
+        Expr::LitBool(b) -> b
+        Expr::Eq(a, b) -> eval(a) == eval(b)
+        Expr::If(c, t, f) -> if eval(c) { eval(t) } else { eval(f) }
+    }
+}
+"#;
+    let mut provider = VirtualPackage::new(Unit::Lib);
+    provider.entry = "pkg/gadt_iface.ril".into();
+    provider.insert(provider.entry.clone(), source.to_vec());
+    let iface = Driver.interface(&provider).unwrap();
+    let encoded = iface.encode().unwrap();
+
+    // Changing a GADT variant result index must be detected as a breaking ABI change.
+    let mut revised = VirtualPackage::new(Unit::Lib);
+    revised.entry = "pkg/gadt_iface.ril".into();
+    revised.insert(
+        revised.entry.clone(),
+        br#"
+pub type sum Expr<T> {
+    LitInt(int) -> Expr<bool>
+    LitBool(bool) -> Expr<bool>
+    Eq(Expr<int>, Expr<int>) -> Expr<bool>
+    If(Expr<bool>, Expr<T>, Expr<T>) -> Expr<T>
+}
+
+pub fn eval<T>(e: Expr<T>) -> T {
+    match e {
+        Expr::LitInt(_) -> true
+        Expr::LitBool(b) -> b
+        Expr::Eq(a, b) -> eval(a) == eval(b)
+        Expr::If(c, t, f) -> if eval(c) { eval(t) } else { eval(f) }
+    }
+}
+"#
+        .to_vec(),
+    );
+    let rev_iface = Driver.interface(&revised).unwrap();
+    let cmp_diags = iface.compare(&rev_iface);
+    assert!(
+        !cmp_diags.is_empty(),
+        "expected Interface::compare to flag GADT variant result index change, got no diagnostics"
+    );
+
+    for (mount, bytes) in [
+        ("library/gadt_iface.ril", source.as_slice()),
+        ("library/gadt_iface.rili", encoded.as_slice()),
+    ] {
+        let mut ok_client = VirtualPackage::new(Unit::Lib);
+        ok_client.insert(mount.into(), bytes.to_vec());
+        ok_client.insert(
+            ok_client.entry.clone(),
+            br#"
+use std/meta
+use library/gadt_iface
+
+meta Meta::assert(len(Meta::sum_cases(<GadtIface::Expr<int>>)) == 2)
+
+pub fn eval_int_only(e: GadtIface::Expr<int>) -> int {
+    match e {
+        GadtIface::Expr::LitInt(n) -> n
+        GadtIface::Expr::If(c, t, f) -> if GadtIface::eval(c) {
+            eval_int_only(t)
+        } else {
+            eval_int_only(f)
+        }
+    }
+}
+
+pub fn eval_poly<T>(e: GadtIface::Expr<T>) -> T {
+    match e {
+        GadtIface::Expr::LitInt(n) -> n + 1
+        GadtIface::Expr::LitBool(b) -> !b
+        GadtIface::Expr::Eq(a, b) -> eval_poly(a) == eval_poly(b)
+        GadtIface::Expr::If(c, t, f) -> if eval_poly(c) {
+            eval_poly(t)
+        } else {
+            eval_poly(f)
+        }
+    }
+}
+"#
+            .to_vec(),
+        );
+        if let Err(diags) = Driver.analyze(&ok_client) {
+            panic!("{mount}: valid GADT client failed: {diags:#?}");
+        }
+
+        let mut bad_client = VirtualPackage::new(Unit::Lib);
+        bad_client.insert(mount.into(), bytes.to_vec());
+        bad_client.insert(
+            bad_client.entry.clone(),
+            br#"
+use library/gadt_iface
+
+pub fn bad(e: GadtIface::Expr<Nat>) -> GadtIface::Expr<int> { e }
+"#
+            .to_vec(),
+        );
+        let diags = Driver.analyze(&bad_client).err().unwrap_or_default();
+        assert!(
+            diags.iter().any(|d| d.code == Some(Code::E0301)),
+            "{mount}: expected E0301 for GADT invariance across interface, got {diags:?}"
+        );
+    }
+}

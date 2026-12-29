@@ -164,7 +164,7 @@ impl Builder<'_, '_> {
             tail_resume_k,
             alloc_mode: self.alloc_mode,
         };
-        let function = self.global.queue(work);
+        let function = self.global.queue_inherited(work, &self.mono_chain);
         Ok(self.box_closure(function, arity, environment))
     }
 }

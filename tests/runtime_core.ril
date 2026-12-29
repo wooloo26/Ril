@@ -3577,3 +3577,200 @@ fn bad(opt: ?int, n: int) -> int {
     opt ?? return recur bad(Some(1), n - 1)
 }
 fn main() -> () { let _ = bad(None, 1) }
+
+-- @case phase4_gadt_expr_eval_and_narrowing_run run-pass
+type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+    LitBool(bool) -> Expr<bool>
+    Eq(Expr<int>, Expr<int>) -> Expr<bool>
+    If(Expr<bool>, Expr<T>, Expr<T>) -> Expr<T>
+}
+
+fn eval<T>(e: Expr<T>) -> T {
+    match e {
+        Expr::LitInt(n) -> n
+        Expr::LitBool(b) -> b
+        Expr::Eq(a, b) -> eval(a) == eval(b)
+        Expr::If(c, t, f) -> if eval(c) { eval(t) } else { eval(f) }
+    }
+}
+
+-- Concrete Expr<int> is exhaustive with ONLY LitInt and If (LitBool & Eq pruned!).
+fn eval_int(e: Expr<int>) -> int {
+    match e {
+        Expr::LitInt(n) -> n
+        Expr::If(c, t, f) -> if eval(c) { eval_int(t) } else { eval_int(f) }
+    }
+}
+
+-- Invariant GADT-to-GADT transformation.
+fn bump_ints<T>(e: Expr<T>) -> Expr<T> {
+    match e {
+        Expr::LitInt(n) -> Expr::LitInt(n + 1)
+        Expr::LitBool(b) -> Expr::LitBool(b)
+        Expr::Eq(a, b) -> Expr::Eq(bump_ints(a), bump_ints(b))
+        Expr::If(c, t, f) -> Expr::If(bump_ints(c), bump_ints(t), bump_ints(f))
+    }
+}
+
+-- if let narrowing + re-abstraction.
+fn bump_if_lit<T>(e: Expr<T>, fallback: T) -> T {
+    if let Expr::LitInt(n) = e {
+        n + 100
+    } else {
+        fallback
+    }
+}
+
+-- let ... else narrowing + block-exit re-abstraction.
+fn bump_let_else<T>(e: Expr<T>, fallback: T) -> T {
+    let Expr::LitInt(n) = e else { return fallback }
+    n + 200
+}
+
+-- Pattern::Or intersection narrowing (both LitBool and Eq narrow T = bool).
+fn force_true_if_bool<T>(e: Expr<T>, fallback: T) -> T {
+    match e {
+        Expr::LitBool(_) | Expr::Eq(_, _) -> true
+        _ -> fallback
+    }
+}
+
+-- Leibniz equality GADT.
+type sum Witness<A, B> {
+    Refl -> Witness<A, A>
+    IntStr -> Witness<int, str>
+}
+
+fn cast<X, Y>(w: Witness<X, Y>, x: X, on_int_str: str) -> Y {
+    match w {
+        Witness::Refl -> x
+        Witness::IntStr -> on_int_str
+    }
+}
+
+fn only_int_str(w: Witness<int, str>) -> int {
+    match w {
+        Witness::IntStr -> 77
+    }
+}
+
+-- Polymorphic `-> new T` and `-> ref(...) T` with narrowed deeply immutable arm values.
+type sum BoxExpr<T> {
+    Num(int) -> BoxExpr<int>
+    Arr([]int) -> BoxExpr<[]int>
+}
+
+fn eval_new<T>(e: BoxExpr<T>) -> new T {
+    match e {
+        BoxExpr::Num(n) -> n + 1
+        BoxExpr::Arr(xs) -> clone(xs)
+    }
+}
+
+ref fn eval_ref<T>(ref e: BoxExpr<T>, ref backing: []int) -> ref(e | backing) T {
+    match ref e {
+        BoxExpr::Num(n) -> n
+        BoxExpr::Arr(_) -> ref backing
+    }
+}
+
+fn main() -> () {
+    let e_int = Expr::If(
+        Expr::Eq(Expr::LitInt(3), Expr::LitInt(3)),
+        Expr::LitInt(40),
+        Expr::LitInt(99),
+    )
+    assert(eval(e_int) == 40)
+    assert(eval_int(e_int) == 40)
+    assert(eval(bump_ints(e_int)) == 41)
+    assert(eval(Expr::Eq(Expr::LitInt(2), Expr::LitInt(5))) == false)
+    assert(bump_if_lit(Expr::LitInt(7), 0) == 107)
+    assert(bump_if_lit(Expr::LitBool(true), false) == false)
+    assert(bump_let_else(Expr::LitInt(7), 0) == 207)
+    assert(bump_let_else(Expr::LitBool(false), true) == true)
+    assert(force_true_if_bool(Expr::LitBool(false), false) == true)
+    assert(force_true_if_bool(Expr::Eq(Expr::LitInt(1), Expr::LitInt(2)), false) == true)
+    assert(force_true_if_bool(Expr::LitInt(5), 9) == 9)
+
+    let refl_int: Witness<int, int> = Witness::Refl
+    assert(cast(refl_int, 123, "nope") == 123)
+    assert(cast(Witness::IntStr, 123, "ok") == "ok")
+    assert(only_int_str(Witness::IntStr) == 77)
+
+    assert(eval_new(BoxExpr::Num(5)) == 6)
+    let mut fresh_arr = eval_new(BoxExpr::Arr([1, 2]))
+    Array::push(mut fresh_arr, 3)
+    assert(fresh_arr == [1, 2, 3])
+    let mut backing = [10, 20]
+    Array::push(mut backing, 30)
+    let b_num = BoxExpr::Num(42)
+    assert(eval_ref(b_num, ref backing) == 42)
+    let mut b_arr = BoxExpr::Arr([1])
+    match mut b_arr {
+        BoxExpr::Arr(xs) -> Array::push(mut xs, 2)
+    }
+    let ref viewed = eval_ref(ref b_arr, ref backing)
+    assert(len(ref viewed) == 3)
+}
+
+-- @case phase4_gadt_no_gc_flat_and_meta_sum_cases_run run-pass
+use std/meta
+
+type nom Word(U32)
+
+type sum Packet<T> {
+    IntPkt(Word) -> Packet<Word>
+    PairPkt(Packet<Word>, Word) -> Packet<(Word, Word)>
+}
+
+type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+    LitBool(bool) -> Expr<bool>
+    Eq(Expr<int>, Expr<int>) -> Expr<bool>
+    If(Expr<bool>, Expr<T>, Expr<T>) -> Expr<T>
+}
+
+meta fn count_expr_cases<T>() -> int {
+    len(Meta::sum_cases(<Expr<T>>))
+}
+
+meta Meta::assert(Meta::is_flat(<Packet<Word>>))
+meta Meta::assert(Meta::is_flat(<Packet<(Word, Word)>>))
+meta Meta::assert(count_expr_cases<int>() == 2)
+meta Meta::assert(count_expr_cases<bool>() == 3)
+meta Meta::assert(count_expr_cases<str>() == 1)
+
+fn decode<T>(p: Packet<T>) @no(gc) -> T {
+    match p {
+        Packet::IntPkt(v) -> v
+        Packet::PairPkt(inner, hi) -> (decode(inner), hi)
+    }
+}
+
+fn run_nogc() @no(gc) -> (Word, Word) {
+    let p: Packet<(Word, Word)> = Packet::PairPkt(Packet::IntPkt(Word::(11)), Word::(22))
+    decode(p)
+}
+
+fn main() -> () {
+    let (a, b) = run_nogc()
+    assert(a._ == 11 && b._ == 22)
+}
+
+-- @case phase4_gadt_poly_recursion_depth_guard_e0811 compile-fail E0811 stage=mir
+type sum Nest<T> {
+    Leaf(T) -> Nest<T>
+    More(Nest<(T, T)>) -> Nest<T>
+}
+
+fn depth<T>(n: Nest<T>) -> int {
+    match n {
+        Nest::Leaf(_) -> 0
+        Nest::More(inner) -> 1 + depth(inner)
+    }
+}
+
+fn main() -> () {
+    let _ = depth(Nest::Leaf(1))
+}

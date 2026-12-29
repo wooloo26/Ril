@@ -19,7 +19,7 @@ This specification defines Ril's syntax, static semantics, access modes, state a
 | Provenance & `new` | `new` marks unbound newly constructed `Writable` graphs (plus exiting-scope promotion of pinned `let mut` locals, `new` parameters, and single-capturer closures at block/function exit); `-> new(...)` records contained existing live (`ref`/`^mut`) sources, `-> via(...)` names forwarded `via` sources, while non-writable values return plain `T` |
 | Value vs. shared object | `bool`, `int`, `f32`, `f64`, `str`, `bytes`, `()`, `never`, unit nominals, pure-tag sums, and nominal wrappers over value types copy by value; records, nonempty tuples, collections, payload sums, and wrappers over shared objects have automatically reclaimed object identity (`Writable(T)` distinguishes types capable of mutation from deeply immutable records/nominals) |
 | Records & constructors | Anonymous records and record type aliases attach `.{...}` (`Alias.{ id: 1 }`); sum variants are default-qualified (`Shape::Rect(10.0, 20.0)`; prelude `Ok(42)`, `Some(x)`) with tight `(...)`; payload nominal types wrap via tight `::(...)` (`UserId::(42)`, `User::(.{ id: 1 })`) |
-| Type forms | Transparent aliases (`type A = B`), erased type functions (`type fn F<...> -> Ret { ... }`), and closed type sets (`Orderable`); erased nominal types (`type nom A(B)` / `type nom A`) and sums (`type sum S { ... }`); unified outer `sub`/`pkg` representation visibility (`type(sub) nom A(B)`, `type(sub) sum S { ... }`); must-consume `linear` types (`linear type nom` / `linear type sum`); zero-overhead refinements (`\|>`), ranges (`0..n`), sized arrays (`[n]T`), literal unions, Sigma records, and nominal invariants |
+| Type forms | Transparent aliases (`type A = B`), erased type functions (`type fn F<...> -> Ret { ... }`, including `-> [linear] type[(sub\|pkg)] nom \| sum` and mapped sums `<sum { ... }>`), and closed type sets (`Orderable`); erased nominal types (`type nom A(B)` / `type nom A`) and sums (`type sum S { ... }`, including type-indexed GADT variants `Case(...) -> S<...>`); unified outer `sub`/`pkg` representation visibility (`type(sub) nom A(B)`, `type(sub) sum S { ... }`); must-consume `linear` types (`linear type nom` / `linear type sum`); zero-overhead refinements (`\|>`), ranges (`0..n`), sized arrays (`[n]T`), literal unions, Sigma records, and nominal invariants |
 | Reachable authority use | `var` requires slot replacement, `mut` requires writable use, `^mut` parameters require surviving retention, and named effect/state clauses must be minimal (`E0527`, `E0529`, `E0626`) |
 | `where` & static layer | Two static exits: `meta fn`/`meta let` materialize compile-time constants (`meta expr`/`meta if`/`meta match`/`meta recur`), while erased `type` functions compute types and zero-cost refinement predicates. Braceless `where` hoists local helpers and contract/termination clauses (`where recur(...)`) |
 | Purity, effects & defects | Purity excludes outward effects and non-pure state obligations; `eff` separates direct `fn` ops from one-shot algebraic `@ctl` ops, `with fn` and `@with(...)` compose reusable scoped handlers, `@io` is the built-in system effect, and defects unwind active `defer` statements LIFO |
@@ -457,6 +457,7 @@ TypeAtom              ::= PrimitiveType
                         | MapType
                         | RecordType
                         | MappedRecordType
+                        | SumLiteralType
                         | CallableType
                         | TypeFnType
                         | ParenTypeOrStaticExpr
@@ -638,10 +639,52 @@ SumTypeDecl        ::= { MetaAttr } [ Visibility ] [ "linear" ] "type" [ "(" Rep
 VariantDeclList    ::= VariantDeclItem { Separator VariantDeclItem } [ Separator ]
 VariantDeclItem    ::= VariantSpread | VariantDecl
 VariantSpread      ::= ".." TypeReference
-VariantDecl        ::= { MetaAttr } PascalCase [ "(" [ VariantPayloadType ] ")" ]
+VariantDecl        ::= { MetaAttr } PascalCase [ "(" [ VariantPayloadType ] ")" ] [ "->" TypeExpression ]
 VariantPayloadType ::= VariantSlot { "," VariantSlot } [ "," ]
 VariantSlot        ::= [ ElementAccessMode ] TypeExpression
 ```
+
+#### Type-Indexed Sums (Pure GADT)
+
+A `type sum` variant may optionally annotate its concrete instantiated result type via `-> SumName<Args...>` (omitting `-> ...` defaults to the enclosing sum with its declared generic parameters):
+
+```ril
+pub type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+    LitBool(bool) -> Expr<bool>
+    Eq(Expr<int>, Expr<int>) -> Expr<bool>
+    If(Expr<bool>, Expr<T>, Expr<T>) -> Expr<T>
+}
+
+pub fn eval<T>(e: Expr<T>) -> T {
+    match e {
+        Expr::LitInt(n) -> n
+        Expr::LitBool(b) -> b
+        Expr::Eq(a, b) -> eval(a) == eval(b)
+        Expr::If(c, t, f) -> if eval(c) { eval(t) } else { eval(f) }
+    }
+}
+
+-- Concrete `Expr<int>` prunes unreachable variants (`LitBool` and `Eq`) statically:
+pub fn eval_int(e: Expr<int>) -> int {
+    match e {
+        Expr::LitInt(n) -> n
+        Expr::If(c, t, f) -> if eval(c) { eval_int(t) } else { eval_int(f) }
+    }
+}
+
+let _: bool = eval_int(Expr::If(Expr::Eq(Expr::LitInt(2), Expr::LitInt(2)), Expr::LitInt(9), Expr::LitInt(0))) == 9
+```
+
+- **Pure GADT discipline (`E0204`, `E0306`, `E0814`)**:
+  - Variant result annotations must instantiate the enclosing sum type (`E0306`) and satisfy all explicit generic bounds on the sum header.
+  - Result index arguments cannot contain static refinements (`E0306`), runtime/symbolic expressions (`E0814`), or nested enclosing type parameters (`E0306`); every enclosing type parameter used in a variant's payload must appear directly as a top-level argument in its result (no free or hidden existential type parameters, `E0204`/`E0306`).
+  - Variant spreading (`..Other`) is prohibited both inside a GADT sum and from a GADT sum (`E0306`), and `->` result annotations are prohibited in `<sum { ... }>` literals and forbid return access modes (`E0120`).
+- **Invariance, bidirectional narrowing & reachability (`E0301`, `E0351`, `E0811`)**:
+  - GADT sums are strictly invariant in every type parameter (preventing covariant refinement exploits such as `Expr<Nat>` as `Expr<int>`, `E0301`).
+  - Pattern matching a GADT value in `match`, `if let`, `let ... else`, and `Pattern::Or` (via equation intersection across alternatives) narrows outer generic type parameters locally and re-abstracts arm results bidirectionally under a known expected type (`-> T`, `let r: T = ...`); unannotated matches with incompatible arm types fail `E0351`.
+  - Concrete GADT instantiations prune statically unreachable variants from exhaustiveness checking, pattern matching (`E0301` on impossible variant patterns), flat `@no(gc)` layout calculation, MIR lowering, and `Meta::sum_cases(<Expr<int>>)` (which defers when type arguments are unresolved).
+  - Polymorphic `-> new T` and `-> ref(...) T` returns accept deeply immutable (`!Writable && !Linear`) narrowed arm values; unbounded polymorphic recursion during monomorphization is rejected with `E0811`.
 
 #### Sum Variant Spreading and Subset Conversion
 
@@ -753,14 +796,16 @@ close_conn(dial(open_raw(), 3))
 - **Deeply immutable records and nominals (`!Writable`)**:
   - Records, tuples, sums, and nominals whose payload contains no `var`/`mut`/`^mut`/`ref` fields, mutable collections, or capturing/open callables are deeply immutable by default (`!Meta::Writable`): construction yields an immutable value without `new`, named functions return `-> T` (never `-> new T`, `E0546`), and bindings/parameters/members forbid `mut`, `^mut`, `ref`, `new`, and `via` (`E0401`/`E0402`/`E0411`/`E0550`), while still supporting functional updates via `derive` and copy via `clone` (`Meta::Composite`).
 - **Must-consume `linear` types (`E0625`, `E0549`)**:
-  - Contextual `linear` (`[Visibility] ["linear"] "type" ["(" RepVisibility ")"] ("new" | "sum")`) marks nominal and sum declarations must-consume; wrapping a must-consume payload behind `sub`/`pkg` requires `linear type nom` / `linear type sum` (`E0625`). Phantom type parameters on sums (`type sum Marker<T> { Unit }`) do not confer linearity.
+  - Contextual `linear` (`[Visibility] ["linear"] "type" ["(" RepVisibility ")"] ("nom" | "sum")`) marks nominal and sum declarations must-consume; wrapping a must-consume payload behind `sub`/`pkg` requires `linear type nom` / `linear type sum` (`E0625`). Phantom type parameters on sums (`type sum Marker<T> { Unit }`) do not confer linearity.
   - Admits pinned `let`/`let mut`, call-scoped `ref`/`mut` parameters (including value-backed `linear type(sub) nom Fd(int)`), 1:1 `recur` threading, and plain root consumption; annotating a `linear` type with `meta[Meta::ConsumeOnly]` (such as `Ctl<F>`) forbids scoped `ref`/`mut` access and `let mut` bindings (`E0401`/`E0402`). Direct linear returns omit `-> new` (`-> File`), while `Writable` wrappers keep `-> new` (`-> new []File`).
   - Forbids `var` (`E0532`), `^mut` (`E0401`/`E0510`), `let ref` (`E0402`), `new` (`E0411`/`E0546`), `via` (`E0550`), member modes (`E0356`), `clone` (`E0301`), `derive` (`E0536`), `==`/`!=` (`E0327`), map/set keys (`E0328`), closure/`&up` capture (`E0625`), and `meta` export (`E0816`).
 
 ```ebnf
 TypeDecl           ::= [ Visibility ] "type" PascalCase [ GenericParams ] "=" [ "|" ] ( TypeSetKind | TypeExpression )
-TypeFnDecl         ::= { MetaAttr } [ Visibility ] "type" "fn" PascalCase "<" TypeFnParam { "," TypeFnParam } [ "," ] ">" "->" TypeExpression [ Block ]
-NominalTypeDecl    ::= { MetaAttr } [ Visibility ] [ "linear" ] "type" [ "(" RepVisibility ")" ] "new" PascalCase [ GenericParams ] [ "(" NominalPayloadType ")" { StaticProof } ]
+TypeFnDecl         ::= { MetaAttr } [ Visibility ] "type" "fn" PascalCase "<" TypeFnParam { "," TypeFnParam } [ "," ] ">" "->" TypeFnReturn [ Block ]
+TypeFnReturn       ::= [ "linear" ] "type" [ "(" RepVisibility ")" ] ( "nom" | "sum" )
+                     | TypeExpression
+NominalTypeDecl    ::= { MetaAttr } [ Visibility ] [ "linear" ] "type" [ "(" RepVisibility ")" ] "nom" PascalCase [ GenericParams ] [ "(" NominalPayloadType ")" { StaticProof } ]
 NominalPayloadType ::= TypeExpression { "," TypeExpression } [ "," ]
 LocalTypeDecl      ::= TypeDecl | TypeFnDecl | NominalTypeDecl | SumTypeDecl
 ```
@@ -1355,7 +1400,7 @@ let _: bool = compute_tree() == 23
 
 - **Hoisted `BlockWhereClause` (`E0702`, `E0703`)**: Local `fn`, `meta fn`, `type`, and `eff` declarations belong in the block's trailing `where` clause (`E0703` if placed in `StatementSequence`); value bindings (`let`, `var`), `sub`, or statements inside `BlockWhereClause` fail `E0702`.
 - **Initialization Order (`E0207`)**: All `BlockWhereClause` items form one mutually recursive scope hoisted across the block. Value bindings (`let`, `var`) enter scope strictly after their initializer completes; calling a `where` helper before an outer local it captures is initialized fails `E0207`.
-- **Local Type Confinement (`E0315`)**: Local nominal and sum types declared in `SignatureWhereClause` or `BlockWhereClause` cannot escape in the enclosing signature or outer mutable storage (transparent `type` aliases in `SignatureWhereClause` expand cleanly, and block-local `where type Raw(...)` helper nominals inside `type` functions export under qualified identity `Owner::Raw`).
+- **Local Type Confinement (`E0315`)**: Local nominal and sum types declared in `SignatureWhereClause` or `BlockWhereClause` cannot escape in the enclosing signature or outer mutable storage (transparent `type` aliases in `SignatureWhereClause` expand cleanly; parameterized nominal and sum types are constructed directly via `type fn ... -> [linear] type[(sub|pkg)] nom | sum`).
 - **Local Effects & Visibility (`E0618`, `E0703`, `E0120`)**: Block-local `eff` effects must be handled inside their declaring block (`E0618`), and visibility modifiers (`pub`, `pkg`) are prohibited (`E0703` / `E0120`).
 
 ```ebnf
@@ -1442,7 +1487,10 @@ let _: bool = find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1)
       - Array comprehension `[in(source) as [ref | via] pat -> expr]` allocates a fresh `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative integer ranges), checks `expr` under a multi-iteration fixpoint (catching outer linear double-consumption `E0549` and `mut` aliasing `E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
       - Map comprehension `[in(source) as [ref | via] pat -> key: value]` allocates a fresh `new [K: V]` (with `0 <= Len<out> <= Len<source>`, last-write-wins on duplicate keys, `E0328` key eligibility, `E0625` rejecting must-consume keys or values, and `E0720` forbidding uninspected fallible entries).
   - **Standard traversal combinators**: `Array::{each, try_each, each_indexed, map, filter, partition, fold, ...}` (`std/array`), `Map::{entries, map_entries, each, ...}` (`std/map`), and `Set::{filter, map, any, all, each, ...}` (`std/set`) build directly on `recur` and `in(...) as ...`.
-- **Control Transfers (`E0707`)**: `return [expr]` exits the innermost enclosing `fn` or `\... ->` closure (`return` ≡ `return ()`; escaping a `defer` or nested `ctl`-handling `with` boundary fails `E0707`, while top-level `return`/`?` under a function-level statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary).
+- **Control Transfers & Guaranteed Tail Jumps (`E0707`, `E0604`, `E0625`, `E0720`)**:
+  - `return [expr]` exits the innermost enclosing `fn` or `\... ->` closure (`return` ≡ `return ()`; escaping a `defer` or nested `ctl`-handling `with` boundary fails `E0707`, while top-level `return`/`?` under a function-level statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary).
+  - `return recur target(args...)` performs a **guaranteed constant-stack tail jump** in strict tail position of a named function (`E0707` outside strict tail position, inside closures, inside `defer`, or under active `with` handlers). `target` must be either the enclosing function itself (with identical generic instantiation; polymorphic recursion fails `E0707`) or a sibling function declared in the same `where` block with a matching return type and mode.
+  - Before jumping, arguments are evaluated left-to-right, frame-local `defer` cleanups unwind LIFO, unconsumed `linear` bindings and uninspected `Result`s are checked (`E0625`/`E0720`), and passing a frame-local `ref`/`mut`/`^mut` borrow across the jump fails `E0604`. Pure tail-jump recursion cycles compile to constant-stack CFG jumps across all targets and clear call-stack `@abort` (mixed cycles containing any non-tail recursive call retain `@abort`).
 
 ```ebnf
 IfExpr          ::= [ "meta" ] "if" ConditionChain Block
@@ -1462,7 +1510,8 @@ LoopWhereList   ::= LoopWhereItem { Separator LoopWhereItem } [ Separator ]
 LoopWhereItem   ::= RefinementPred | RecurMeasure | LocalTypeDecl
 RecurJumpExpr   ::= "recur" "(" [ RecurJumpArg { "," RecurJumpArg } [ "," ] ] ")"
 RecurJumpArg    ::= [ ValueName ":" ] [ "mut" | "ref" | "^mut" ] RecurArgExpr
-ControlTransfer ::= "return" [ Expression ]
+ControlTransfer ::= "return" "recur" QualifiedName "(" [ ArgumentList ] ")"
+                  | "return" [ Expression ]
 ```
 
 ### Let-Else Bindings
@@ -1667,7 +1716,7 @@ mut fn check_narrowing(mut cell: Cell, hook: fn() &.. -> (), eff_cb: fn() @.. ->
 | Ordinary `fn` | `[ref \| mut \| ^mut] fn f(...) [@Eff] [&State] -> T { ... }` | Runtime (dual-phase core ops in static eval) | Exact `ref`/`mut`/`^mut` header prefix, explicit `@Eff`, and minimal `&State` (`E0510`, `E0529`, `E0612`, `E0626`) |
 | Scoped handler `with fn` | `with [ref \| mut \| ^mut] fn f(...) [@Eff] [@with(E1, ...)] -> [mode] T { ... }` | Runtime (invoked strictly via `with f(...) [as pat]`) | Installs `@with(...)` handlers and optional scoped capability for the remainder of the caller's block |
 | Compile-time `meta fn` | `meta [ref \| mut \| ^mut] fn f(...) -> T { ... }` | Static (entered from runtime via `meta expr`) | Pure only (`E0813`); type-value/callable/resource-free (`E0812`, `E0816`) |
-| Type function | `type F = \... -> ...` | Static (erased, zero runtime cost) | Pure only (`E0335`); returns `type<U>` or erased scalar (`int`, `bool`, `str`, `bytes`) |
+| Type function | `type fn F<...> -> Ret { ... }` | Static (erased, zero runtime cost) | Pure only (`E0335`); returns `type` (alias), `[linear] type[(sub\|pkg)] nom \| sum` (nominal/sum constructor), or erased scalar (`int`, `bool`, `str`, `bytes`) |
 | Built-in bodyless `fn` | Bodyless `[ref \| mut \| ^mut] fn` in `std/*` stdlib `.ril` | Per built-in specification | Must match registered primitive identity & signature (`E0902`, `E0909`) |
 
 ```ebnf
@@ -3113,14 +3162,14 @@ type fn PaddedBuf<T, xs: []int> -> type {
 -- meta fn bad_tv() -> type<int> { <int> } -- Error [E0812]: 'meta fn' cannot return 'type<T>'
 -- meta fn bad_io() @io -> int { 1 }      -- Error [E0813]: 'meta fn' must be pure
 -- fn rt_tv(t: type<int>) -> () {}        -- Error [E0816]: runtime parameter cannot hold 'type<int>'
--- type Spin = \T -> Spin<T>
+-- type fn Spin<T> -> type { <Spin<T>> }
 -- type Boom = Spin<int>                  -- Error [E0811]: compile-time evaluation budget exceeded
 ```
 
 - **Pure Static Domain (`E0335`, `E0813`)**: `TypeFnDecl`, `meta fn`, and `meta let` permit local `var`/`let mut`, confined closures, `recur` loops, and recursion in ground mode, while forbidding `@Eff` / `&State` annotations (`E0335` on type functions, `E0813` on `meta fn`).
-- **Static Value & Storage Boundaries (`E0812`, `E0816`)**: `meta fn` returns and `meta[...]` attributes cannot expose `type<T>` (`E0812`). `meta fn` returns, `meta let` constants, and `meta[...]` attributes cannot export callables, `Ctl<...>` continuations, erased symbols, or must-consume resources, and runtime values, parameters, storage, and closures cannot hold `type<T>` (and bare `Type` is permitted only inside `type fn` signatures/returns and `type fn(...) -> ...`, `E0816`). `ctl` declarations, `ctl` operations, `ctl` handlers, `Ctl::resume`, and `Ctl::unwind` are prohibited in `TypeEval` and `MetaValue` (`E0810`).
-- **Compiler Root Evaluation Budget (`E0811`)**: Every compile-time root (`type fn` application, refinement check, `meta let`, top-level `meta` statement, `meta[...]`, static value argument, compile-time `meta fn` call) runs under a deterministic step budget (1 unit per call entry and `recur` jump).
-  - Exhausting the budget hard-aborts compilation with uncatchable `E0811` (never folding to `false`/`unsat`; partial type previews in diagnostics are informational only).
+- **Static Value & Storage Boundaries (`E0812`, `E0816`)**: `meta fn` returns and `meta[...]` attributes cannot expose `type<T>` (`E0812`). `meta fn` returns, `meta let` constants, and `meta[...]` attributes cannot export callables, `Ctl<...>` continuations, erased symbols, or must-consume resources, and runtime values, parameters, storage, and closures cannot hold `type<T>` (and bare `type` is permitted only inside `type fn` signatures/returns and `type fn(...) -> ...`, `E0816`). `ctl` declarations, `ctl` operations, `ctl` handlers, `Ctl::resume`, and `Ctl::unwind` are prohibited in `TypeEval` and `MetaValue` (`E0810`).
+- **Compiler Root Evaluation & Monomorphization Budget (`E0811`)**: Every compile-time root (`type fn` application, refinement check, `meta let`, top-level `meta` statement, `meta[...]`, static value argument, compile-time `meta fn` call) runs under a deterministic step budget (1 unit per call entry and `recur` jump), and polymorphic-recursion monomorphization runs under a deterministic depth and type-size guard.
+  - Exhausting either budget hard-aborts compilation with uncatchable `E0811` (never folding to `false`/`unsat`; partial type previews in diagnostics are informational only).
 - **Static Defects (`E0830`, `E0831`)**: Failed `Meta::assert` hard-aborts compilation with `E0830`; static `panic` or arithmetic defects hard-abort compilation with `E0831`.
 
 ```ebnf
@@ -3131,7 +3180,7 @@ MetaFnDecl  ::= { MetaAttr } [ Visibility ] "meta" [ FnWriteMode ] "fn" ValueNam
 
 ### Static Refinements, Termination, and Static Proof Guarantees
 
-`StaticProof` (`|> RefinementPred`) and first-class refinement, range, sized-array, and literal-union types attach zero-cost compile-time verification obligations backed by erased `type` functions (returning `bool`), integer/`f64` ranges, and parenthesized static boolean expressions `(expr)` (`true` accepts, `false` rejects with `E0323`; non-`bool` fails `E0306`). Verification metadata is erased at runtime and applies in type expressions, record fields, generic parameters, function/callable parameters, named return specs, immutable `let` bindings (`let x |> NonZero = 5`), `recur` loop state annotations and invariants, and non-linear nominal invariants (`type Port(1..=65535)` and `sub`-sealed mutable Pack/Unpack invariants).
+`StaticProof` (`|> RefinementPred`) and first-class refinement, range, sized-array, and literal-union types attach zero-cost compile-time verification obligations backed by erased `type` functions (returning `bool`), integer/`f64` ranges, and parenthesized static boolean expressions `(expr)` (`true` accepts, `false` rejects with `E0323`; non-`bool` fails `E0306`). Verification metadata is erased at runtime and applies in type expressions, record fields, generic parameters, function/callable parameters, named return specs, immutable `let` bindings (`let x |> NonZero = 5`), `recur` loop state annotations and invariants, and non-linear nominal invariants (`type nom Port(1..=65535)` and `sub`-sealed mutable Pack/Unpack invariants).
 
 ```ril
 pub type Span = .{ lo: int, hi: int }
@@ -3193,13 +3242,15 @@ test_proofs()
 -- fn bad_untyped(x) -> int { x }                                  -- Error [E0544]: missing parameter type or leading proof
 ```
 
-- **Kind discipline (`E0306`)**: First-class range types (`0..=32`, `0..n`) and pure range aliases (`Nat`, `Positive`, `U8`–`U64`, `I8`–`I64`) have kind `Type` and appear directly after `:` and `->` (`x: U32`, `addr: U64 |> Aligned`, `-> 0..=32`, `-> Positive`, `[Nat]Nat`, `?Nat`). Non-range refinement aliases (`type EvenInt = int |> Even`) and unapplied `bool`-returning `type` functions (`NonZero`, `Between`, `InBounds`) must be introduced via `|>` (`E0306` after `:` or in bare `Type` position).
+- **Kind discipline (`E0306`)**: First-class range types (`0..=32`, `0..n`) and pure range aliases (`Nat`, `Positive`, `U8`–`U64`, `I8`–`I64`) have kind `type` and appear directly after `:` and `->` (`x: U32`, `addr: U64 |> Aligned`, `-> 0..=32`, `-> Positive`, `[Nat]Nat`, `?Nat`). Non-range refinement aliases (`type EvenInt = int |> Even`) and unapplied `bool`-returning `type` functions (`NonZero`, `Between`, `InBounds`) must be introduced via `|>` (`E0306` after `:` or in bare `type` position).
 - **Base-type omission (`E0344`, `E0534`)**: Whenever a leading `|> Pred` uniquely determines a concrete non-domain subject type, the base type may be omitted on generic value parameters (`<cap |> Positive>`), record fields, `type`-function parameters, function/`eff`/callable/closure parameters (`x |> NonZero`, `k |> in(m)`), immutable `let` bindings, and `recur` state annotations. Return types always begin with an explicit type (`-> U32`, `-> 0..=32`, `-> int |> NonZero`, `-> Span |> NonEmptySpan`); generic/domain subjects (`NonEmpty`, `SameLen`) and wrapped returns (`?T`, `!<T, E>`) require an explicit base type (`E0344` on signatures; `let xs |> NonEmpty = [1]` infers from RHS).
 - **Five irreducible erased primitives (`E0810`)**: `std/core` defines five irreducible erased built-in type functions — `Len<xs>`, `Pre<x>`, `pkg KeyIn<key, c>` (exposed via the keyword `in(k, c)` / `k |> in(c)`), `IsTag<x, tag>`, and `All<xs, P>` — atop which standard prelude refinement aliases (`Nat`, `Positive`, `U8`, `UnicodeScalar`, `NonZero`, `Between`, `InBounds`, `Finite`, `NonNaN`, `IsSome`, `IsOk`, etc. in `std/core.ril`) are self-hosted. Calling erased `type` functions at runtime fails `E0810`.
 - **Ground vs. symbolic static evaluation (`E0313`, `E0810`, `E0811`, `E0814`)**:
   - *Ground mode* (all-constant arguments): evaluates concretely under the step budget (`E0811`/`E0830`/`E0831` hard-abort compilation, never folding to `false`/`unsat`).
   - *Symbolic mode* (runtime symbols or `0`-quantity indices): executes in the acyclic total fragment (`E0313` recursion cycles, `E0810` `panic`/`assert`, `E0361` `/`/`%`/`<<`/`>>`, `E0814` non-constant `meta fn` args or runtime-symbol base-type branching). Static `<...>` arguments accept pure static expressions (parenthesize `>`/`>=`/`>>`).
-- **Block-local `where type Raw(...)` (`E0315`, `E0340`)**: `type` functions may declare block-local `where type Raw(...)` helper nominals (exported under qualified identity `Owner::Raw`, exempt from `E0315`), refine them via `|> (\m -> ...)` with product bindings (`let total = r * c`), and construct them via `Owner::(...)` when the expected type supplies instantiation (`E0340` otherwise).
+- **Nominal & mapped sum construction in `type fn` (`-> [linear] type[(sub|pkg)] nom | sum`, `E0308`, `E0318`, `E0625`)**:
+  - `type fn Name<Params...> -> [linear] type[(sub|pkg)] nom { <RepType> }` defines a generative nominal type constructor whose representation type is computed by the body (including dependent refinements such as `type fn Matrix<r: Positive, c: Positive> -> type nom { let total = r * c; <[total]f64> }`), wrapped with `Name<...>::(...)` and unwrapped with `._` under the declared `sub`/`pkg` visibility and optional `linear` discipline.
+  - `type fn Name<Params...> -> [linear] type[(sub|pkg)] sum { <sum { ... }> }` defines a generative algebraic sum type constructor whose variants come from static `<sum { ... }>` literals (combining static cases, spreads, and mapped comprehensions `in(expr) as pat -> ("Tag")(Payload)`). `<sum { ... }>` is permitted solely as the return of a `type fn ... -> type sum` (`E0318` elsewhere), and `->` GADT result annotations are prohibited inside `<sum { ... }>` (`E0120`).
 - **Guaranteed static proof domain (`E0323`, `E0361`, `E0362`)**: Leading generic type parameters of a predicate `type` function deduce automatically from the subject and arguments (`i |> InBounds<xs>`, `k |> in(m)`, `-> new []U |> SameLen<xs>`). Ril guarantees deterministic static verification across the following semantic fragment:
 
   | Proof domain | Statically verified properties |
@@ -3235,11 +3286,11 @@ meta Meta::assert(<int> != <f64>)
 -- let bad_bare = int                  -- Error [E0319]: bare type in value expression; write '<int>'
 ```
 
-- **Quotation boundary (`E0319`, `E0816`)**: Bare `Type` is permitted only in `type fn` signatures/returns and `type fn(...) -> ...` types (`E0816` in runtime/`meta fn` storage); bare type names in value expressions (`let x = int`) fail `E0319` (unit constructors such as `None`/`Disconnected` and payload sum constructors such as `Ok` are values).
+- **Quotation boundary (`E0319`, `E0816`)**: Bare `type` is permitted only in `type fn` signatures/returns and `type fn(...) -> ...` types (`E0816` in runtime/`meta fn` storage); bare type names in value expressions (`let x = int`) fail `E0319` (unit constructors such as `None`/`Disconnected` and payload sum constructors such as `Ok` are values).
 - **Type-function parameters & defaults (`E0316`, `E0320`, `E0544`)**: Trailing defaults are supported (`E0316` if non-trailing; `E0320` on self/forward references). A `ValueName` `TypeFnParam` omitting `: TypeExpression` requires a `|>` constraint (`E0544` otherwise).
 
 ```ebnf
-TypeValueType    ::= "Type" [ "<" TypeExpression ">" ]
+TypeValueType    ::= "type" [ "<" TypeExpression ">" ]
 TypeFnParam      ::= PascalCase [ TypeConstraint ] [ "=" TypeExpression ]
                    | ValueName [ ":" TypeExpression ] { "|>" PipelineConstraint } [ "=" Expression ]
                    | ModeParamDecl
@@ -3428,10 +3479,11 @@ meta Meta::assert(len(Meta::attributes(<Args.query>, <Doc>)) == 1)
   - Record, tuple, and sum introspection are strictly separated and target-constrained (`Meta::Record`, `Meta::NominalRecord`, `Meta::Tuple`, `Meta::NonEmptyTuple`, `Meta::Sum`, `Meta::Declared`, `Meta::SumTagOf`):
     - `Meta::field_keys<T |> Meta::Record>(<T>) -> []str` returns field keys in UTF-8 byte order; `Meta::fields<T |> Meta::Record>(<T>) -> []Meta::Field` returns full field descriptors (requiring full record accessibility, `E0308` if any field is sealed).
     - `Meta::tuple_arity<T |> Meta::Tuple>(<T>) -> int` returns tuple arity (`0` for `()`).
-    - `Meta::sum_tags<T |> Meta::Sum>(<T>) -> []str` (pure-Ril self-hosted over `Meta::sum_cases`) lists deduplicated case tags in UTF-8 byte order; `Meta::sum_cases<T |> Meta::Sum>(<T>) -> []Meta::SumCase` returns `.{ tag: str, arity: int }` descriptors (`E0301` non-sum; `E0308` sealed sum).
-- **Mapped records & tuples (types and values)**:
+    - `Meta::sum_tags<T |> Meta::Sum>(<T>) -> []str` (pure-Ril self-hosted over `Meta::sum_cases`) lists deduplicated case tags in UTF-8 byte order; `Meta::sum_cases<T |> Meta::Sum>(<T>) -> []Meta::SumCase` returns `.{ tag: str, arity: int }` descriptors (`E0301` non-sum; `E0308` sealed sum; for type-indexed GADT sums, returns only statically reachable variants and defers on unresolved type arguments).
+- **Mapped records, tuples & sums**:
   - Record types (`.{ in(expr) as pat -> [ModeModifier] (key): type }`) and value-level mapped record literals (`.{ in(expr) as pat -> [ModeModifier] (key): expr }` / `Alias.{ in(expr) as pat -> [ModeModifier] (key): expr }`) iterate static collections or ranges and evaluate `(key)` in the scope of `pat` (requiring `str` `E0341`, valid non-keyword `FieldLabel` `E0815`, and no duplicates `E0210`).
   - Mapped tuple types (`(in(expr) as pat -> type)`) and values (`(in(expr) as pat -> expr)`) iterate static collections or ranges to synthesize nonempty tuples (`E0312` on single-element tuples; empty comprehension yields `()`; tuple elements have immutable slots, `E0356` on storage modifiers).
+  - Mapped sum types (`<sum { in(expr) as pat -> (tag)[(Payload...)] }>`, returned from `type fn ... -> [linear] type[(sub|pkg)] sum`) iterate static collections or ranges and evaluate `(tag)` as a `PascalCase` variant name (`E0341` non-`str`, `E0815` invalid tag identifier, `E0210` duplicate tag; `E0318` outside `type fn ... -> type sum`).
 - **Generic inverse nominal wrapping, dynamic member reflection & exhaustive sum dispatch (`T::(raw)`, `::[expr]`, `meta recur`)**:
   - Inside a `meta match <T>` arm matching `<_::(let Inner)>`, `T::(raw)` constructs the generic nominal wrapper from an `Inner` value (enforcing `E0308` on sealed types and `E0323` on unverified nominal invariants per concrete instantiation).
   - `S::[tag](args)` constructs or pattern-matches a sum case dynamically from a compile-time `str` tag (`E0301` non-sum, `E0336` unknown case).
@@ -3444,6 +3496,10 @@ MappedRecordType          ::= ".{" MappedComprehensionClause "->" [ ModeModifier
 MappedRecordExpr          ::= [ TypeReference ] ".{" MappedComprehensionClause "->" [ ModeModifier ] "(" Expression ")" ":" Expression "}"
 MappedTupleType           ::= "(" MappedComprehensionClause "->" TypeExpression ")"
 MappedTupleExpr           ::= "(" MappedComprehensionClause "->" Expression ")"
+SumLiteralType            ::= "sum" "{" [ SumLiteralItem { Separator SumLiteralItem } [ Separator ] ] "}"
+SumLiteralItem            ::= MappedComprehensionClause "->" "(" Expression ")" [ "(" [ VariantPayloadType ] ")" ]
+                            | VariantSpread
+                            | VariantDecl
 MappedComprehensionClause ::= "in" "(" ( RangeExpr | Expression ) ")" "as" Pattern
 ModeModifier              ::= RecordFieldMode | MappedModeExpr [ MappedModeExpr ] | "var" MappedModeExpr | MappedModeExpr ( "mut" | "^mut" | "ref" )
 MappedModeExpr            ::= QualifiedName { "." ( FieldLabel | Wildcard ) }
@@ -3860,7 +3916,7 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | Code | Diagnostic and defining rule | Trigger |
 | :---: | :--- | :--- |
 | **`E0810`** | [`CallFamilyViolationError`](#disjoint-call-families-and-branch-pruning) | Cross-phase call violation between runtime `fn`, compile-time `meta fn`, and erased `type` families. |
-| **`E0811`** | [`CompileTimeBudgetExceededError`](#pure-type-functions-and-result-restrictions) | Compile-time `meta` evaluation exceeded its deterministic step budget. |
+| **`E0811`** | [`CompileTimeBudgetExceededError`](#pure-type-functions-and-result-restrictions) | Compile-time `meta` evaluation exceeded its deterministic step budget or polymorphic-recursion monomorphization exceeded its depth/size limit. |
 | **`E0812`** | [`TypeValueReturnProhibitedError`](#pure-type-functions-and-result-restrictions) | Runtime function attempts to return a static `type<T>` value. |
 | **`E0813`** | [`ImpureMetaFnError`](#pure-type-functions-and-result-restrictions) | `meta fn` performs effects, accesses mutable outer state, or invokes runtime operations. |
 | **`E0814`** | [`StaticValueRequiredError`](#generic-parameters-defaults-and-static-kinds) | Static compile-time value required where a runtime expression was supplied. |

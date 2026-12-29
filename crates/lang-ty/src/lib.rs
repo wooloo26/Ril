@@ -38,7 +38,7 @@ pub use model::{
     Adt, AdtKind, BoolSingletonPred, BoundExpr, Callable, CompositeKind, EffectRow, FlatLayoutMeta,
     FloatBound, GenericValue, ImportedTypeMeta, InherentLiveKind, Member, MemberMode, Parameter,
     ProofAstArg, RefinementAtom, StateBinding, StateClause, Ty, TypeRefinement, ValueUnionMember,
-    WritableKind, nested_type_argument,
+    WritableKind, is_active_adt_cycle, nested_type_argument,
 };
 pub use pattern::text_slice_fragment;
 pub use program::{

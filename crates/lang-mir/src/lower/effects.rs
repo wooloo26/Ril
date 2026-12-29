@@ -387,14 +387,17 @@ impl<'a> Builder<'_, 'a> {
             .collect();
         let captures = self.collect_captures_in_spans(body_spans);
         let body_env = self.environment(&captures);
-        let body_fn = self.global.queue(Work::StmtThunk {
-            statements: statements.to_vec(),
-            span,
-            captures,
-            types: self.types.clone(),
-            statics: self.statics.clone(),
-            alloc_mode: self.alloc_mode,
-        });
+        let body_fn = self.global.queue_inherited(
+            Work::StmtThunk {
+                statements: statements.to_vec(),
+                span,
+                captures,
+                types: self.types.clone(),
+                statics: self.statics.clone(),
+                alloc_mode: self.alloc_mode,
+            },
+            &self.mono_chain,
+        );
         let body_thunk = self.box_closure(body_fn, 0, body_env);
         let runtime_fn = if needs_coro_stack {
             RuntimeOp::WithCtl

@@ -547,7 +547,7 @@ mut fn hash_type_fn_return(via ast: Ast, mut h: Hasher, ret: TypeFnReturn) -> ()
 
 mut fn hash_variant(via ast: Ast, mut h: Hasher, v: Variant) -> () {
     match v {
-        Variant::Constructor(n, pl, attrs) -> {
+        Variant::Constructor(n, pl, res, attrs) -> {
             mix(mut h, 1)
             mix_name(mut h, n)
             match pl {
@@ -561,6 +561,7 @@ mut fn hash_variant(via ast: Ast, mut h: Hasher, v: Variant) -> () {
                 }
                 None -> mix(mut h, 0)
             }
+            hash_opt_ty(ast, mut h, res)
             hash_exprs(ast, mut h, attrs)
         }
         Variant::Spread(t) -> {

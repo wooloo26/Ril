@@ -541,7 +541,7 @@ impl Parser<'_> {
                     payload,
                 }
             } else {
-                crate::syntax::SumLiteralItem::Static(self.parse_sum_variant()?)
+                crate::syntax::SumLiteralItem::Static(self.parse_sum_variant(false)?)
             };
             items.push(item);
             if !self.separators() {

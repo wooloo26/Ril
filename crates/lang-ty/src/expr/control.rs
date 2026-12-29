@@ -89,6 +89,8 @@ impl Checker<'_> {
                     no_env.merge_effects_from(yes_env);
                     self.pattern(yes_env, *pattern, &ty);
                     self.mark_pattern_live_mode(yes_env, *pattern, *mode);
+                    let gadt_eqs = self.gadt_arm_equations(yes_env, *pattern, &ty);
+                    self.apply_gadt_equations(yes_env, &gadt_eqs);
                     if yes_env.ctx.phase != Phase::Runtime {
                         self.refine_type_arm(yes_env, *pattern, &ty, &HashSet::new());
                     }
@@ -149,6 +151,8 @@ impl Checker<'_> {
                     });
                     self.pattern(yes_env, *pattern, &ty);
                     self.mark_pattern_live_mode(yes_env, *pattern, *mode);
+                    let gadt_eqs = self.gadt_arm_equations(yes_env, *pattern, &ty);
+                    self.apply_gadt_equations(yes_env, &gadt_eqs);
                     if yes_env.ctx.phase != Phase::Runtime {
                         self.refine_type_arm(yes_env, *pattern, &ty, &HashSet::new());
                     }
@@ -284,7 +288,16 @@ impl Checker<'_> {
             no_env.flags.checking_fn_tail = true;
             *tail_checked_inside = true;
         }
-        let yes = self.expr(&mut yes_env, yes, expected);
+        let has_yes_gadt = yes_env.generics.values != env.generics.values;
+        let yes_expected_owned = if has_yes_gadt {
+            expected.map(|e| crate::subst::substitute(e, &yes_env.generics.values))
+        } else {
+            None
+        };
+        let mut yes = self.expr(&mut yes_env, yes, yes_expected_owned.as_ref().or(expected));
+        if has_yes_gadt && let Some(exp) = expected {
+            yes = self.reabstract_refined_ty(env, &yes_env, &yes, exp);
+        }
         let no = if let Some(no) = no {
             self.expr(&mut no_env, no, expected)
         } else if implicit_else_unsat {

@@ -104,7 +104,12 @@ pub(super) fn lower_with_no(
     }
     let mut functions = Vec::new();
     while let Some(work) = lowering.queued.get(functions.len()).cloned() {
-        functions.push(lowering.function(work)?);
+        let chain = lowering
+            .work_mono_chains
+            .get(functions.len())
+            .cloned()
+            .unwrap_or_default();
+        functions.push(lowering.function(work, chain)?);
     }
     Ok(Program {
         target: lowering.target,
@@ -192,7 +197,12 @@ pub(super) fn lower_library_with_no(
     }
     let mut functions = Vec::new();
     while let Some(work) = lowering.queued.get(functions.len()).cloned() {
-        functions.push(lowering.function(work)?);
+        let chain = lowering
+            .work_mono_chains
+            .get(functions.len())
+            .cloned()
+            .unwrap_or_default();
+        functions.push(lowering.function(work, chain)?);
     }
     let entry = FunctionId(0);
     Ok(Program {
@@ -237,7 +247,12 @@ pub(super) fn lower_tests_with_no(
     }
     let mut functions = Vec::new();
     while let Some(work) = lowering.queued.get(functions.len()).cloned() {
-        functions.push(lowering.function(work)?);
+        let chain = lowering
+            .work_mono_chains
+            .get(functions.len())
+            .cloned()
+            .unwrap_or_default();
+        functions.push(lowering.function(work, chain)?);
     }
     let entry = FunctionId(functions.len());
     functions.push(build_test_dispatch(&test_fns));
@@ -270,6 +285,7 @@ struct Lowering<'a> {
     lowering_plan: Option<&'a lang_ty::LoweringPlan>,
     stack_arrays: std::borrow::Cow<'a, lang_ty::StackArrays>,
     queued: Vec<Work>,
+    work_mono_chains: Vec<Vec<DefinitionId>>,
     named_index: HashMap<DefinitionId, Vec<FunctionId>>,
     ctor_index: HashMap<(DefinitionId, usize), FunctionId>,
     tag_ctor_index: HashMap<(String, usize), FunctionId>,
@@ -325,6 +341,7 @@ impl<'a> Lowering<'a> {
             lowering_plan,
             stack_arrays,
             queued: Vec::new(),
+            work_mono_chains: Vec::new(),
             named_index: HashMap::new(),
             ctor_index: HashMap::new(),
             tag_ctor_index: HashMap::new(),
@@ -811,6 +828,7 @@ struct Builder<'b, 'a> {
     alloc_mode: AllocMode,
     sret_param: Option<Register>,
     flat_var_bufs: HashMap<DefinitionId, (Register, u32)>,
+    mono_chain: Vec<DefinitionId>,
 }
 
 impl<'a> Builder<'_, 'a> {

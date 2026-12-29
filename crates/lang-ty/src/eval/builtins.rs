@@ -713,6 +713,13 @@ impl Checker<'_> {
                             "type representation is sealed",
                         ));
                     }
+                    if self.adts.gadt_sums.contains(&adt.definition)
+                        && adt.arguments.iter().any(|arg| {
+                            matches!(arg, crate::GenericValue::Type(t) if t.has_unresolved_static_type())
+                        })
+                    {
+                        return Err(Signal::Dependent(span));
+                    }
                     Ok(Value::Array(
                         self.sum_variants(&adt)
                             .into_iter()
