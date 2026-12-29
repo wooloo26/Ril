@@ -35,7 +35,7 @@ impl Parser<'_> {
                 self.skip_lines();
                 break;
             }
-            let attrs = self.attributes()?;
+            let attrs = self.member_attributes()?;
             if !pattern && attrs.is_empty() && fields.is_empty() && self.at_in_gen_clause() {
                 let (_, _, pattern, iterable) = self.parse_in_gen_clause(false)?;
                 self.skip_lines();

@@ -1,6 +1,6 @@
 -- Pure-Ril specification, diagnostic code table, and stdlib doc-comment auditor.
 
-pub newtype SpecReport(.{
+pub type new SpecReport(.{
     codes: []str,
     code_fences: int,
     ebnf_fences: int,
@@ -176,7 +176,7 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
         let line_no = li + 1
         let trimmed = String::trim(raw)
         if meta_depth > 0 {
-            let next_depth = paren_delta(trimmed, meta_depth)
+            let next_depth = bracket_delta(trimmed, meta_depth)
             recur(prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
         }
         if String::starts_with(trimmed, "-- lint:") {
@@ -185,8 +185,8 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
         if String::starts_with(trimmed, "--") {
             recur(true, 0)
         }
-        if String::starts_with(trimmed, "attr(") {
-            let next_depth = paren_delta(trimmed, 0)
+        if String::starts_with(trimmed, "meta[") {
+            let next_depth = bracket_delta(trimmed, 0)
             recur(prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
         }
         let is_pub_decl = String::starts_with(trimmed, "pub fn ") ||
@@ -202,14 +202,11 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
             String::starts_with(trimmed, "pub meta mut fn ") ||
             String::starts_with(trimmed, "pub meta ^mut fn ") ||
             String::starts_with(trimmed, "pub type ") ||
-            String::starts_with(trimmed, "pub newtype ") ||
-            String::starts_with(trimmed, "pub newtype(") ||
-            String::starts_with(trimmed, "pub enum ") ||
-            String::starts_with(trimmed, "pub enum(") ||
+            String::starts_with(trimmed, "pub type(") ||
             String::starts_with(trimmed, "pub linear ") ||
             String::starts_with(trimmed, "pub eff ") ||
             String::starts_with(trimmed, "pub eff(") ||
-            String::starts_with(trimmed, "pub extern ") ||
+            String::starts_with(trimmed, "pub ffi(") ||
             String::starts_with(trimmed, "pub sub ") ||
             String::starts_with(trimmed, "pub let ") ||
             String::starts_with(trimmed, "pub meta let ")
@@ -223,13 +220,13 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
     }
     errors
 where
-    fn paren_delta(line: str, init: int) -> int {
+    fn bracket_delta(line: str, init: int) -> int {
         let bs = String::encode_utf8(line)
         var d = init
         recur in(bs) as b {
             match b {
-                '(' -> d += 1
-                ')' -> d -= 1
+                '[' -> d += 1
+                ']' -> d -= 1
                 _ -> ()
             }
         }

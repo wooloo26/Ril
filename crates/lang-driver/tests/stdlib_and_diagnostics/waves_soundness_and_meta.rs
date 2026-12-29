@@ -9,8 +9,8 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
     let source = r#"
 use std/test::assert
         use std/io
-        newtype UserId(int)
-        newtype Config(.{ host: str = "localhost", port: int = 8080 })
+        type new UserId(int)
+        type new Config(.{ host: str = "localhost", port: int = 8080 })
         meta let DEFAULT_CFG = Config::(.{ port: 9000 })
 
         fn writable_only<T |> Meta::Writable>(v: T) -> T { v }
@@ -83,11 +83,11 @@ use std/test::assert
             Code::E0301,
         ),
         (
-            "enum BadKey { Num(f64) }\nfn f(m: [BadKey: int]) -> () { let _ = m }\nfn main() -> () {}\n",
+            "type sum BadKey { Num(f64) }\nfn f(m: [BadKey: int]) -> () { let _ = m }\nfn main() -> () {}\n",
             Code::E0328,
         ),
         (
-            "enum FnSum { Call(fn() -> int) }\nfn f(a: FnSum, b: FnSum) -> bool { a == b }\nfn main() -> () {}\n",
+            "type sum FnSum { Call(fn() -> int) }\nfn f(a: FnSum, b: FnSum) -> bool { a == b }\nfn main() -> () {}\n",
             Code::E0327,
         ),
         (
@@ -104,11 +104,11 @@ use std/test::assert
             Code::E0311,
         ),
         (
-            "enum A { Tag }\nenum B { Tag }\nfn f(a: A) -> () { match a { B::Tag -> ()\n _ -> () } }\nfn main() -> () {}\n",
+            "type sum A { Tag }\ntype sum B { Tag }\nfn f(a: A) -> () { match a { B::Tag -> ()\n _ -> () } }\nfn main() -> () {}\n",
             Code::E0301,
         ),
         (
-            "newtype U(.{ id: int })\nnewtype V(.{ id: int })\nfn f(u: U) -> int { let V::(.{ id }) = u; id }\nfn main() -> () {}\n",
+            "type new U(.{ id: int })\ntype new V(.{ id: int })\nfn f(u: U) -> int { let V::(.{ id }) = u; id }\nfn main() -> () {}\n",
             Code::E0301,
         ),
         (
@@ -255,10 +255,10 @@ fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), Str
     let source = r#"
 use std/test::assert
         use std/io
-                newtype Pair(int, str)
-        newtype Config(.{ host: str = "localhost", port: int })
-        newtype Box<T>(.{ item: T })
-        enum Shape { Circle(f64); Rect(f64, f64); Unit }
+                type new Pair(int, str)
+        type new Config(.{ host: str = "localhost", port: int })
+        type new Box<T>(.{ item: T })
+        type sum Shape { Circle(f64); Rect(f64, f64); Unit }
 
         type fn UnwrapBox<T> -> Type {
             match <T> {
@@ -415,7 +415,7 @@ use std/test::assert
             Code::E0301,
         ),
         (
-            "newtype Cfg(.{ host: str = \"a\" })\nmeta let BAD = Meta::has_default(<Cfg>, \"missing\")\nfn main() -> () {}\n",
+            "type new Cfg(.{ host: str = \"a\" })\nmeta let BAD = Meta::has_default(<Cfg>, \"missing\")\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0323,
         ),
@@ -455,12 +455,12 @@ use std/test::assert
             Code::E0301,
         ),
         (
-            "enum Color { Red; Blue }\nmeta let BAD = Meta::attributes(<Color::[\"Missing\"]>, <str>)\nfn main() -> () {}\n",
+            "type sum Color { Red; Blue }\nmeta let BAD = Meta::attributes(<Color::[\"Missing\"]>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0323,
         ),
         (
-            "sub Secret { pub newtype(sub) Hidden(.{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) new Hidden(.{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),

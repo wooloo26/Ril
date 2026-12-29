@@ -162,9 +162,56 @@ fn is_where_proof_start() @Parser -> bool {
     Lookahead::is_where_proof_start()
 }
 
+fn skip_bracket_group(via toks: []Token, start: int) -> int {
+    let n = len(ref toks)
+    if !in(start, 0..n) {
+        return n
+    }
+    recur in(start..n) as idx, 1 as depth {
+        let next_depth = match toks[idx].kind {
+            Kind::LeftBracket -> depth + 1
+            Kind::RightBracket -> depth - 1
+            _ -> depth
+        }
+        if next_depth == 0 {
+            idx + 1
+        } else {
+            recur(next_depth)
+        }
+    } else {
+        n
+    }
+}
+
 fn is_bodyless_stop_tok() @Parser -> bool {
     let t = State::text()
-    t == "pub" || t == "pkg" || t == "}}"
+    if t == "pub" || t == "pkg" || t == "}}" {
+        return true
+    }
+    let is_meta_attr = t == "meta" &&
+        match State::peek_token(1) {
+            Some(tok) -> tok.kind == Kind::LeftBracket && tok.tight_left
+            None -> false
+        }
+    if !is_meta_attr {
+        return false
+    }
+    let toks = Parser::tokens()
+    let n = len(toks)
+    let end_idx = recur @diverge Parser::pos() as idx {
+        if idx + 1 < n && toks[idx].kind == Kind::Keyword(Kw::Meta) &&
+            toks[idx + 1].kind == Kind::LeftBracket &&
+            toks[idx + 1].tight_left {
+            let after_group = skip_bracket_group(ref toks, idx + 2)
+            recur(State::skip_newlines_from(after_group))
+        } else {
+            idx
+        }
+    }
+    end_idx < n &&
+        (toks[end_idx].kind == Kind::Keyword(Kw::Pub) ||
+            toks[end_idx].kind == Kind::Keyword(Kw::Pkg) ||
+            toks[end_idx].kind == Kind::RightBrace)
 }
 
 fn parse_signature_where_proof(operation: bool) @Parser -> !<WhereProof, Diagnostic> {
@@ -295,9 +342,8 @@ pkg fn parse_signature(
     let mut result_sources: []Name = []
     var result_contained: [](Storage, Path) = []
     match {
-        ((result_mode == Mode::Ref || result_mode == Mode::Shared) &&
-            (!is_with || State::tight_text("("))) ||
-            (result_mode == Mode::Via && State::tight_text("(")) -> {
+        (result_mode == Mode::Ref || result_mode == Mode::Shared || result_mode == Mode::Via) &&
+            State::tight_text("(") -> {
             let _ = State::open_delim("(", ")", Layout::List)?
             recur @diverge {
                 State::skip_lines()
@@ -308,6 +354,14 @@ pkg fn parse_signature(
                 }
             }
             State::close_delim(")")?
+        }
+        (result_mode == Mode::Ref || result_mode == Mode::Shared) && !is_with -> {
+            let mode_kw = if result_mode == Mode::Shared { "^mut" } else { "ref" }
+            return Err(Diag::error(
+                Code::E0120,
+                result_mode_start ?? arrow_span,
+                "return provenance requires tightly attached parentheses, e.g. '-> {mode_kw}(x) T'",
+            ))
         }
         result_mode == Mode::Via && named && !is_with -> return Err(Diag::error(
             Code::E0545,
@@ -497,11 +551,6 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
             if State::text() == "no" && cur_tok.tight_left &&
                 cur_tok.kind == Kind::Ident(IdentKind::Value) {
                 parse_no_clause(at_span, mut forbids)?
-                recur()
-            }
-            if State::is_text("(") && cur_tok.tight_left {
-                let _ = State::open_delim("(", ")", Layout::List)?
-                State::close_delim(")")?
                 recur()
             }
             let is_eff = match cur_tok.kind {
@@ -702,16 +751,46 @@ fn parse_decl_rep_vis(kw: str) @Parser -> !<RepVisibility, Diagnostic> {
     }
 }
 
-pkg fn parse_type_decl() @Parser -> !<TypeDecl, Diagnostic> {
-    State::require_text("type")?
+pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
+    let type_span = State::require_text("type")?
+    let rep_vis_start = State::cur_span()
+    let rep_vis = parse_decl_rep_vis("type")?
     if State::eat_text("fn") {
+        if is_linear {
+            return Err(Diag::error(
+                Code::E0120,
+                type_span,
+                "'linear' cannot be applied to 'type fn'; use 'linear type new' or 'linear type sum'",
+            ))
+        }
+        if rep_vis != RepVisibility::Transparent {
+            return Err(Diag::error(
+                Code::E0120,
+                rep_vis_start,
+                "type functions cannot be sealed with '(sub)' or '(pkg)'",
+            ))
+        }
         return parse_type_fn_decl()
     }
-    if State::tight_text("(") {
+    if State::eat_text("new") {
+        return parse_nominal_type_decl(is_linear, rep_vis, rep_vis_start)
+    }
+    if State::current().kind == Kind::Ident(IdentKind::Value) && State::text() == "sum" {
+        let _ = State::bump_span()
+        return parse_sum_type_decl(is_linear, rep_vis)
+    }
+    if is_linear {
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "sealed representations belong on 'newtype' or 'enum', e.g. 'newtype(sub) Name(...)'",
+            "expected 'new' or 'sum' after 'linear type', e.g. 'linear type new Name(...)' or 'linear type sum Name {{ ... }}'",
+        ))
+    }
+    if rep_vis != RepVisibility::Transparent {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "expected 'new' or 'sum' after 'type(sub)'/'type(pkg)', e.g. 'type(sub) new Name(...)' or 'type(sub) sum Name {{ ... }}'",
         ))
     }
     let name = State::parse_name(Some(Word::Pascal), false)?
@@ -720,7 +799,7 @@ pkg fn parse_type_decl() @Parser -> !<TypeDecl, Diagnostic> {
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "type aliases require '='; use 'newtype Name(...)' for nominal types, 'enum Name {{ ... }}' for sum types, or 'type fn Name<...> -> Ret' for type functions",
+            "type aliases require '='; use 'type new Name(...)' for nominal types, 'type sum Name {{ ... }}' for sum types, or 'type fn Name<...> -> Ret' for type functions",
         ))
     }
     State::skip_lines()
@@ -732,7 +811,7 @@ pkg fn parse_type_decl() @Parser -> !<TypeDecl, Diagnostic> {
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "type aliases cannot carry static invariants; use 'newtype Name(T) |> ...'",
+            "type aliases cannot carry static invariants; use 'type new Name(T) |> ...'",
         ))
     }
     Ok(TypeDecl.{
@@ -783,10 +862,18 @@ fn parse_type_fn_decl() @Parser -> !<TypeDecl, Diagnostic> {
     })
 }
 
-pkg fn parse_newtype_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
-    State::require_text("newtype")?
-    let rep_vis_start = State::cur_span()
-    let rep_vis = parse_decl_rep_vis("newtype")?
+fn parse_nominal_type_decl(
+    is_linear: bool,
+    rep_vis: RepVisibility,
+    rep_vis_start: Span,
+) @Parser -> !<TypeDecl, Diagnostic> {
+    if State::tight_text("(") || State::is_text("sub") || State::is_text("pkg") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) new Name(...)'",
+        ))
+    }
     let name = State::parse_name(Some(Word::Pascal), false)?
     let generics = ParsePath::parse_generics()?
     let cur_t = State::text()
@@ -794,7 +881,7 @@ pkg fn parse_newtype_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
         cur_t == "sub" || cur_t == "pkg" -> return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "place '(sub)'/'(pkg)' right after 'newtype', e.g. 'newtype(sub) Name(...)'",
+            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) new Name(...)'",
         ))
         State::tight_text("(") -> {
             let (k, _, d) = parse_nominal_type_payload(rep_vis, is_linear)?
@@ -817,7 +904,7 @@ pkg fn parse_newtype_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
                     return Err(Diag::error(
                         Code::E0120,
                         rep_vis_start,
-                        "bodyless sealed 'sub' newtype declarations are only permitted in interface files",
+                        "bodyless sealed 'sub' nominal type declarations are only permitted in interface files",
                     ))
                 }
                 (TypeKind::Nominal, TypeDefinition::Sealed)
@@ -826,21 +913,26 @@ pkg fn parse_newtype_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
                 return Err(Diag::error(
                     Code::E0120,
                     rep_vis_start,
-                    "bodyless sealed newtype must use 'sub', not 'pkg'",
+                    "bodyless sealed nominal type must use 'sub', not 'pkg'",
                 ))
         }
         _ -> return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "newtype representations require tight parentheses, e.g. 'newtype Name(Underlying)' or 'newtype(sub) Name(.{{ ... }})'",
+            "nominal type representations require tight parentheses, e.g. 'type new Name(Underlying)' or 'type(sub) new Name(.{{ ... }})'",
         ))
     }
     Ok(TypeDecl.{ name, kind, rep_vis, is_linear, generics, definition })
 }
 
-pkg fn parse_enum_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
-    State::require_text("enum")?
-    let rep_vis = parse_decl_rep_vis("enum")?
+fn parse_sum_type_decl(is_linear: bool, rep_vis: RepVisibility) @Parser -> !<TypeDecl, Diagnostic> {
+    if State::tight_text("(") || State::is_text("sub") || State::is_text("pkg") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) sum Name {{ ... }}'",
+        ))
+    }
     let name = State::parse_name(Some(Word::Pascal), false)?
     let generics = ParsePath::parse_generics()?
     let cur_t = State::text()
@@ -848,7 +940,7 @@ pkg fn parse_enum_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "place '(sub)'/'(pkg)' right after 'enum', e.g. 'enum(sub) Name {{ ... }}'",
+            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) sum Name {{ ... }}'",
         ))
     }
     let _ = State::open_delim("{{", "}}", Layout::Block)?
@@ -880,7 +972,7 @@ fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "place '(sub)'/'(pkg)' right after 'newtype', e.g. 'newtype(sub) Name(...)'",
+            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) new Name(...)'",
         ))
     }
     let elements = State::parse_list(")", \-> {
@@ -1212,7 +1304,7 @@ pkg fn parse_effect() @Parser -> !<StmtKind, Diagnostic> {
                     ))
                 }
                 let start = State::cur_span()
-                let attrs = ParseStmt::parse_attributes()?
+                let attrs = ParseStmt::parse_member_attributes()?
                 let write_mode = parse_fn_write_mode()?
                 let func = parse_function(false, true, false, write_mode)?
                 let stmt = Parser::add_stmt(
@@ -1255,7 +1347,7 @@ fn parse_decl_function() @Parser -> !<Function, Diagnostic> {
         return Err(Diag::error(
             Code::E0904,
             fn_span,
-            "main cannot be declared inside a foreign 'use' block",
+            "main cannot be declared inside an 'ffi' block",
         ))
     }
     let generics = ParsePath::parse_generics()?
@@ -1263,7 +1355,7 @@ fn parse_decl_function() @Parser -> !<Function, Diagnostic> {
         return Err(Diag::error(
             Code::E0120,
             name.span,
-            "generic parameters are not allowed on foreign 'use' functions",
+            "generic parameters are not allowed on 'ffi' functions",
         ))
     }
     let base_sig = parse_signature(true, false)?
@@ -1282,7 +1374,7 @@ fn parse_decl_function() @Parser -> !<Function, Diagnostic> {
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "foreign 'use' functions cannot have a body",
+            "'ffi' functions cannot have a body",
         ))
     }
     Ok(Function.{
@@ -1304,6 +1396,13 @@ fn parse_plain_string_spec(what: str) @Parser -> !<(str, Span), Diagnostic> {
         return Err(Diag::error(
             Code::E0120,
             sp,
+            "{what} must be a plain double-quoted string literal",
+        ))
+    }
+    if k != Kind::StringStart {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
             "{what} must be a plain double-quoted string literal",
         ))
     }
@@ -1336,9 +1435,25 @@ fn parse_plain_string_spec(what: str) @Parser -> !<(str, Span), Diagnostic> {
     Ok(path_raw, path_span)
 }
 
--- Parses an `extern <target> ["mod"] as Name { ... }` foreign declaration block.
-pkg fn parse_extern_block() @Parser -> new !<StmtKind, Diagnostic> {
-    State::require_text("extern")?
+-- Parses an `ffi(<target>[: "mod"]) Name { ... }` foreign declaration block.
+pkg fn parse_ffi_block() @Parser -> new !<StmtKind, Diagnostic> {
+    let ffi_span = State::require_text("ffi")?
+    if !State::tight_text("(") {
+        return Err(Diag::error(
+            Code::E0120,
+            Spans::join(ffi_span, State::cur_span()),
+            "expected tightly attached '(' after 'ffi', e.g. 'ffi(c) Name {{ ... }}' or 'ffi(js: \"./host.mjs\") Name {{ ... }}'",
+        ))
+    }
+    let _ = State::open_delim("(", ")", Layout::List)?
+    State::skip_lines()
+    if State::is_text(")") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "expected foreign target inside 'ffi(...)'",
+        ))
+    }
     let first = parse_decl_target_segment()?
     var target_span = first.span
     let mut target: []Name = [first]
@@ -1358,23 +1473,38 @@ pkg fn parse_extern_block() @Parser -> new !<StmtKind, Diagnostic> {
             recur()
         }
     }
+    State::skip_lines()
     let k = State::current().kind
-    let module_override: ?(str, Span) = if k == Kind::StringStart || k == Kind::RawString ||
-        k == Kind::Bytes ||
-        k == Kind::RawBytes {
-        let (spec, spec_span) = parse_plain_string_spec("foreign module specifier")?
-        if len(ref target) == 1 && target[0].value == "c" {
-            return Err(Diag::error(
-                Code::E0120,
-                spec_span,
-                "target 'c' does not accept a string module specifier",
-            ))
+    let module_override: ?(str, Span) = match {
+        State::eat_text(":") -> {
+            State::skip_lines()
+            let (spec, spec_span) = parse_plain_string_spec("foreign module specifier")?
+            if len(ref target) == 1 && target[0].value == "c" {
+                return Err(Diag::error(
+                    Code::E0120,
+                    spec_span,
+                    "target 'c' does not accept a string module specifier",
+                ))
+            }
+            Some(spec, spec_span)
         }
-        Some(spec, spec_span)
-    } else {
-        None
+        k == Kind::StringStart || k == Kind::RawString || k == Kind::Bytes ||
+            k == Kind::RawBytes -> return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "expected ':' before foreign module specifier, e.g. 'ffi(js: \"./host.mjs\") Name'",
+        ))
+        _ -> None
     }
-    State::require_text("as")?
+    State::skip_lines()
+    State::close_delim(")")?
+    if State::is_text("as") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "unexpected 'as' after 'ffi(...)'; write 'ffi(target) Name {{ ... }}' directly",
+        ))
+    }
     let name = State::parse_name(Some(Word::Pascal), false)?
     let _ = State::open_delim("{{", "}}", Layout::Block)?
     let mut items: []StmtId = []
@@ -1382,19 +1512,19 @@ pkg fn parse_extern_block() @Parser -> new !<StmtKind, Diagnostic> {
     recur @diverge {
         if !State::is_text("}}") {
             let start = State::cur_span()
-            let attrs = ParseStmt::parse_attributes()?
+            let attrs = ParseStmt::parse_member_attributes()?
             if State::eat_text("pub") || State::eat_text("pkg") {
                 return Err(Diag::error(
                     Code::E0120,
                     start,
-                    "visibility modifier belongs on the 'extern' header, not on inner functions",
+                    "visibility modifier belongs on the 'ffi' header, not on inner functions",
                 ))
             }
             if State::is_text("meta") {
                 return Err(Diag::error(
                     Code::E0120,
                     State::cur_span(),
-                    "'meta fn' is not allowed inside an 'extern' block",
+                    "'meta fn' is not allowed inside an 'ffi' block",
                 ))
             }
             let func = parse_decl_function()?
@@ -1514,7 +1644,7 @@ fn parse_sum_variants() @Parser -> new !<[]Variant, Diagnostic> {
     let _ = State::separators()
     recur @diverge {
         if !State::is_text("}}") {
-            let attrs = ParseStmt::parse_attributes()?
+            let attrs = ParseStmt::parse_member_attributes()?
             let v = if State::eat_text("..") {
                 Variant::Spread(Ty::parse_ty()?)
             } else {

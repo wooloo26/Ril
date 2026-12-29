@@ -5,7 +5,7 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Token)
 
 -- Source file syntactic role.
-pub enum FileKind {
+pub type sum FileKind {
     Module
     Interface
     Executable
@@ -13,7 +13,7 @@ pub enum FileKind {
 }
 
 -- Mutable token cursor (`SharedObject`) enforcing `0 <= pos <= Len<tokens>` via Pack/Unpack.
-pub newtype(sub) TokenCursor(.{ tokens: []Token, var pos: int = 0 })
+pub type(sub) new TokenCursor(.{ tokens: []Token, var pos: int = 0 })
     |> 0 <= pos && pos <= Len<tokens>
 
 -- Creates a `TokenCursor` starting at token index `0`.

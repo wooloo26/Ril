@@ -8,14 +8,14 @@ use pkg/spans
 use pkg/token::(Kind, Kw, Token)
 
 -- Deeply immutable indexed view of non-newline, non-EOF code tokens with precomputed bracket matching.
-pub newtype(sub) TokenIndex(.{
+pub type(sub) new TokenIndex(.{
     code_tokens: []Token,
     starts: []int,
     matching_close: []int,
 })
 
 -- Deeply immutable `meta(...)` attribute group recovered from the token stream.
-pub newtype AttrGroup(.{
+pub type new AttrGroup(.{
     group_start: int,
     group_end: int,
     attrs: []ExprId,
@@ -195,7 +195,7 @@ pub fn has_trailing_comma_in(
     }
 }
 
-enum AngleStep {
+type sum AngleStep {
     Done(bool)
     Cont(int, bool)
 }
@@ -418,7 +418,46 @@ fn scan_attr_end(via ast: Ast, via attrs: []ExprId, start_cur: int, group_end: i
     }
 }
 
--- Recovers exact `meta(...)` attribute groupings from `[stmt_start .. limit_end]`.
+-- Recovers the byte offset of the `meta[...]` attribute group enclosing `first_attr_start`.
+pub fn attr_group_start_before(ti: TokenIndex, first_attr_start: int) -> int {
+    let idx = first_at_or_after(ti, first_attr_start)
+    let nt = len(ti._.code_tokens)
+    if idx == 0 || nt == 0 {
+        return first_attr_start
+    }
+    let start_scan = if idx < nt { idx } else { nt - 1 }
+    var depth = 0
+    recur start_scan as cur
+    where
+        0 <= cur && cur <= start_scan
+        recur(cur)
+    {
+        if cur == 0 {
+            return first_attr_start
+        }
+        let i = cur - 1
+        let k = ti._.code_tokens[i].kind
+        match k {
+            Kind::RightBracket -> {
+                depth += 1
+                recur(i)
+            }
+            Kind::LeftBracket ->
+                match {
+                    depth > 0 -> {
+                        depth -= 1
+                        recur(i)
+                    }
+                    i > 0 && ti._.code_tokens[i - 1].kind == Kind::Keyword(Kw::Meta) &&
+                        ti._.code_tokens[i].tight_left -> ti._.code_tokens[i - 1].span.start
+                    _ -> first_attr_start
+                }
+            _ -> recur(i)
+        }
+    }
+}
+
+-- Recovers exact `meta[...]` attribute groupings from `[stmt_start .. limit_end]`.
 pub fn meta_attr_groups(
     ti: TokenIndex,
     via ast: Ast,
@@ -442,8 +481,10 @@ pub fn meta_attr_groups(
             break_with_tail(attr_cursor)
             return groups
         }
-        if tok.kind == Kind::Keyword(Kw::Attr) &&
-            kind(ti, idx + 1) == Some(Kind::LeftParen) &&
+        if tok.kind == Kind::Keyword(Kw::Meta) &&
+            idx + 1 < nt &&
+            ti._.code_tokens[idx + 1].kind == Kind::LeftBracket &&
+            ti._.code_tokens[idx + 1].tight_left &&
             let Some(close_idx) = match_close(ti, idx + 1) &&
             in(close_idx, 0..nt) {
             let group_start = tok.span.start

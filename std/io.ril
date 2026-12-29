@@ -7,7 +7,7 @@ use std/result
 use std/string
 
 -- Error returned by console I/O operations.
-pub enum Error {
+pub type sum Error {
     UnexpectedEof
     BrokenPipe
     Interrupted
@@ -104,14 +104,14 @@ pub fn read_stdin_text() @Input @gc -> !<str, Error> {
 }
 
 -- Captured stdout and stderr produced by `Io::capture` or `Io::captured`.
-pub newtype Captured(.{ stdout: str, stderr: str })
+pub type new Captured(.{ stdout: str, stderr: str })
 
 -- Scoped inspection handle returned by `Io::capture`.
 pub sub Capture {
     use std/string
 
     -- Sealed handle holding captured console output buffers.
-    pub newtype(pkg) Capture(.{
+    pub type(pkg) new Capture(.{
         mut out_buf: String::Builder,
         mut err_buf: String::Builder,
     })
@@ -179,7 +179,7 @@ pub with fn output_host() @io @with(Output) -> () {
 }
 
 -- Bridges `Io::Console` to host stdout, stderr, and stdin.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn host() @io @with(Console) -> () {
     with Output::print = print_raw
     with Output::eprint = eprint_raw

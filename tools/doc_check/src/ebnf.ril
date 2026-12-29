@@ -3,20 +3,20 @@
 use pkg/diag
 use pkg/ebnf_lexer
 
-newtype RefUse(.{
+type new RefUse(.{
     name: str,
     line: int,
     col: int,
 })
 
-newtype Production(.{
+type new Production(.{
     name: str,
     path: str,
     line: int,
     refs: []RefUse,
 })
 
-enum Closer {
+type sum Closer {
     Bracket
     Brace
     Paren

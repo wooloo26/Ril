@@ -8,7 +8,7 @@ use std/endian
 use std/int
 
 -- Failure returned when the host entropy source is unavailable.
-pub enum Error {
+pub type sum Error {
     Unsupported
     OsError(I32)
 }

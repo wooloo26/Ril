@@ -1,14 +1,14 @@
 -- Pure command-line argument parser.
 
 -- Specification of known boolean flags and value-taking options.
-pub newtype Spec(.{
+pub type new Spec(.{
     flags: []str = [],
     options: []str = [],
     multi_options: []str = [],
 })
 
 -- Parsed command-line arguments returned by `Cli::parse`.
-pub newtype Parsed(.{
+pub type new Parsed(.{
     flags: Set<str>,
     options: [str: str],
     multi: [str: []str],

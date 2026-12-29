@@ -3,7 +3,7 @@
 -- Benchmark: CLBG / Hans Boehm Binary Trees GC benchmark (max_depth = 14).
 -- Exercises high-frequency short-lived Sum/Tree allocation, GC throughput, and long-lived retention.
 
-enum Tree {
+type sum Tree {
     Leaf
     Node(Tree, Tree)
 }

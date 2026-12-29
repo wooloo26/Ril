@@ -4,7 +4,7 @@ use std/array
 use std/core::(Nat, None, Some, len)
 
 -- Amortized O(1) double-ended queue.
-pub newtype(sub) Deque<T>(.{
+pub type(sub) new Deque<T>(.{
     mut front: []T,
     mut back: []T,
 })

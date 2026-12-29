@@ -41,7 +41,7 @@ pkg fn member_span(member: Member, fallback: Span) -> Span {
     }
 }
 
-enum Assoc {
+type sum Assoc {
     Left
     Right
     Non
@@ -269,6 +269,13 @@ fn parse_prefix(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     }
     if !context.static_only && State::at_kind(Kind::Keyword(Kw::Meta)) && !next_is_meta_ctrl {
         let tok_sp = State::bump_span()
+        if State::tight_text("[") {
+            return Err(Diag::error(
+                Code::E0120,
+                Spans::join(tok_sp, State::cur_span()),
+                "attributes 'meta[...]' only attach to declarations and members; add a space in 'meta [...]' for a compile-time array literal",
+            ))
+        }
         State::skip_lines()
         let value = parse_expression(PREC_UNARY, context)?
         return Ok(Parser::add_expr(
@@ -525,7 +532,7 @@ pkg fn is_literal_kind(k: Kind) -> bool {
     }
 }
 
-fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
+pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     let start = State::cur_span()
     if context.static_only {
         let k = State::current().kind

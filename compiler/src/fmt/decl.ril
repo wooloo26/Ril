@@ -32,7 +32,7 @@ use pkg/fmt/ty
 use pkg/spans
 use pkg/spans::(Span)
 
-pkg newtype EffectSpec(.{
+pkg type new EffectSpec(.{
     name: Name,
     rep_vis: RepVisibility,
     is_ctl: bool,
@@ -80,8 +80,8 @@ pkg fn print_meta_attrs(
             Array::push(mut items, SpannedDoc::(.{ span: esp, doc: edoc }))
         }
         let list = Context::delimited_list(
-            "attr(",
-            ")",
+            "meta[",
+            "]",
             ref items,
             (g.group_start, g.group_end),
         )
@@ -378,17 +378,18 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
     if td.is_linear {
         Array::push(mut parts, Context::text("linear "))
     }
-    let decl_kw = match td.definition {
-        TypeDefinition::Sum(_) -> "enum"
-        TypeDefinition::Unit | TypeDefinition::Sealed -> "newtype"
-        TypeDefinition::Data(_) -> if td.kind == TypeKind::Nominal { "newtype" } else { "type" }
-        TypeDefinition::TypeFunction(..) | TypeDefinition::BuiltinFunction(..) -> "type fn"
-    }
-    if let Some(vis_str) = Ids::rep_as_str(td.rep_vis) {
-        Array::push(mut parts, Context::text("{decl_kw}({vis_str}) "))
+    let type_prefix = if let Some(vis_str) = Ids::rep_as_str(td.rep_vis) {
+        "type({vis_str}) "
     } else {
-        Array::push(mut parts, Context::text("{decl_kw} "))
+        "type "
     }
+    let sub_kw = match td.definition {
+        TypeDefinition::Sum(_) -> "sum "
+        TypeDefinition::Unit | TypeDefinition::Sealed -> "new "
+        TypeDefinition::Data(_) -> if td.kind == TypeKind::Nominal { "new " } else { "" }
+        TypeDefinition::TypeFunction(..) | TypeDefinition::BuiltinFunction(..) -> "fn "
+    }
+    Array::push(mut parts, Context::text("{type_prefix}{sub_kw}"))
     Array::push(mut parts, Context::text(td.name.value))
     let ng = len(td.generics)
     if ng > 0 {
@@ -582,7 +583,10 @@ fn print_variant(variant: Variant, next_limit: int) @Fmt -> DocId {
         Variant::Constructor(name, payload, attrs) -> {
             let mut parts: []DocId = []
             if len(attrs) > 0 {
-                let attr_start = Context::sat_sub(Arena::expr(Fmt::ast(), attrs[0]).span.start, 5)
+                let attr_start = Tokens::attr_group_start_before(
+                    Fmt::tokens(),
+                    Arena::expr(Fmt::ast(), attrs[0]).span.start,
+                )
                 Array::push(mut parts, print_meta_attrs(attr_start, name.span.start, attrs))
                 Array::push(mut parts, Context::hard_line())
             }
@@ -836,7 +840,7 @@ pkg fn print_sub(
     Context::concat(ref parts)
 }
 
-pkg newtype DeclSpec(.{
+pkg type new DeclSpec(.{
     name: Name,
     target: []Name,
     module_override: ?(str, Span),
@@ -847,7 +851,7 @@ pkg newtype DeclSpec(.{
 pkg fn print_decl(vis: DocId, spec: DeclSpec) @Fmt -> DocId {
     let target = spec.target
     let items = spec.items
-    let mut parts: []DocId = [vis, Context::text("extern ")]
+    let mut parts: []DocId = [vis, Context::text("ffi(")]
     recur in(0..len(target)) as idx {
         if idx > 0 {
             Array::push(mut parts, Context::text("/"))
@@ -861,10 +865,10 @@ pkg fn print_decl(vis: DocId, spec: DeclSpec) @Fmt -> DocId {
         } else {
             "\"{mod_spec}\""
         }
-        Array::push(mut parts, Context::text(" "))
+        Array::push(mut parts, Context::text(": "))
         Array::push(mut parts, Context::text(mod_text))
     }
-    Array::push(mut parts, Context::text(" as "))
+    Array::push(mut parts, Context::text(") "))
     Array::push(mut parts, Context::text(spec.name.value))
     let header_end = spec.name.span.end
     let close_byte = match Tokens::find_bracket_span(

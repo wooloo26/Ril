@@ -181,7 +181,7 @@ fn is_local_decl_context(context: DeclContext) -> bool {
 
 fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
     let start = State::cur_span()
-    let attrs = parse_attributes()?
+    let attrs: []ExprId = if context == DeclContext::Block { [] } else { parse_attributes()? }
     let visibility = match {
         State::eat_text("pub") -> Visibility::Public
         State::eat_text("pkg") -> Visibility::Package
@@ -212,7 +212,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
     )
     let is_linear_type = type_mod == Some(ContextualTypeModifier::Linear)
     let cur_t = State::text()
-    let is_type_decl = cur_t == "type" || cur_t == "newtype" || cur_t == "enum" || is_linear_type
+    let is_type_decl = cur_t == "type" || is_linear_type
     let is_with_fn = cur_t == "with" && Decl::is_fn_decl_start_at(Parser::pos() + 1)
     let is_fn_decl = Decl::is_fn_decl_start_at(Parser::pos())
     let is_decl = is_fn_decl || cur_t == "eff" || cur_t == "sub" || is_type_decl || is_with_fn
@@ -270,16 +270,10 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
             }
             StmtKind::Function(Decl::parse_function(is_meta, false, false, write_mode)?)
         }
-        cur_t == "type" -> StmtKind::TypeDeclStmt(Decl::parse_type_decl()?)
-        cur_t == "newtype" -> StmtKind::TypeDeclStmt(Decl::parse_newtype_decl(false)?)
-        cur_t == "enum" -> StmtKind::TypeDeclStmt(Decl::parse_enum_decl(false)?)
+        cur_t == "type" -> StmtKind::TypeDeclStmt(Decl::parse_type_decl(false)?)
         cur_t == "linear" && is_linear_type -> {
             let _ = State::bump_span()
-            if State::is_text("enum") {
-                StmtKind::TypeDeclStmt(Decl::parse_enum_decl(true)?)
-            } else {
-                StmtKind::TypeDeclStmt(Decl::parse_newtype_decl(true)?)
-            }
+            StmtKind::TypeDeclStmt(Decl::parse_type_decl(true)?)
         }
         cur_t == "sub" -> {
             let _ = State::bump_span()
@@ -329,12 +323,12 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
             StmtKind::ModuleForbids(forbids)
         }
         cur_t == "eff" -> Decl::parse_effect()?
-        cur_t == "extern" -> {
+        cur_t == "ffi" -> {
             if is_meta {
                 return Err(Diag::error(
                     Code::E0120,
                     start,
-                    "meta modifier cannot be applied to an 'extern' block",
+                    "meta modifier cannot be applied to an 'ffi' block",
                 ))
             }
             if context != DeclContext::Module && context != DeclContext::Sub &&
@@ -342,10 +336,10 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                 return Err(Diag::error(
                     Code::E0120,
                     start,
-                    "'extern' declaration is only allowed at module or sub top level",
+                    "'ffi' declaration is only allowed at module or sub top level",
                 ))
             }
-            Decl::parse_extern_block()?
+            Decl::parse_ffi_block()?
         }
         cur_t == "use" -> StmtKind::Import(Decl::parse_import()?)
         cur_t == "let" || cur_t == "var" -> parse_binding(is_meta, top)?
@@ -388,8 +382,32 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                 }
             }
         }
-        cur_t == "meta" && top && visibility == Visibility::Private &&
-            len(attrs) == 0 -> StmtKind::ExprStmt(ParseExpr::parse_expr()?)
+        cur_t == "meta" && (top || context == DeclContext::Snippet) &&
+            visibility == Visibility::Private &&
+            len(attrs) == 0 -> {
+            let next_is_meta_ctrl = match State::peek_token(1) {
+                Some(t) ->
+                    t.kind == Kind::Keyword(Kw::If) || t.kind == Kind::Keyword(Kw::Match) ||
+                        t.kind == Kind::Keyword(Kw::Recur)
+                None -> false
+            }
+            let expr = if next_is_meta_ctrl {
+                ParseExpr::parse_atom(ExprContext::(.{}))?
+            } else {
+                let meta_sp = State::bump_span()
+                if State::tight_text("[") {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        Spans::join(meta_sp, State::cur_span()),
+                        "attributes 'meta[...]' only attach to declarations and members; add a space in 'meta [...]' for a compile-time array literal",
+                    ))
+                }
+                State::skip_lines()
+                let inner = ParseExpr::parse_expr()?
+                Parser::add_expr(State::join_last(meta_sp), Expr::MetaExpr(inner))
+            }
+            StmtKind::ExprStmt(expr)
+        }
         !top && visibility == Visibility::Private && len(attrs) == 0 -> StmtKind::ExprStmt(
             ParseExpr::parse_expr()?,
         )
@@ -401,6 +419,8 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         | StmtKind::ModuleForbids(_)
         | StmtKind::ForeignUse(..)
         | StmtKind::Defer(..)
+        | StmtKind::With(_)
+        | StmtKind::WithCall(..)
         | StmtKind::EffectAlias(..) -> true
         StmtKind::TypeDeclStmt(td) ->
             td.kind == TypeKind::Alias &&
@@ -419,21 +439,34 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
 pkg fn parse_attributes() @Parser -> new !<[]ExprId, Diagnostic> {
     let mut attrs: []ExprId = []
     recur @diverge {
-        if State::is_text("attr") {
-            let attr_span = State::bump_span()
-            if !State::tight_text("(") {
-                return Err(Diag::error(
-                    Code::E0120,
-                    Spans::join(attr_span, State::cur_span()),
-                    "attribute requires tightly attached parentheses, e.g. 'attr(...)'",
-                ))
+        let is_meta_attr = State::is_text("meta") &&
+            match State::peek_token(1) {
+                Some(t) -> t.kind == Kind::LeftBracket && t.tight_left
+                None -> false
             }
-            let _ = State::open_delim("(", ")", Layout::List)?
-            let more = State::parse_list(")", ParseExpr::parse_expr)?
+        if is_meta_attr {
+            let _ = State::bump_span()
+            let _ = State::open_delim("[", "]", Layout::List)?
+            let more = State::parse_list("]", ParseExpr::parse_expr)?
             Array::extend(mut attrs, more)
             State::skip_lines()
             recur()
         }
+    }
+    Ok(attrs)
+}
+
+pkg fn parse_member_attributes() @Parser -> !<[]ExprId, Diagnostic> {
+    let attrs = parse_attributes()?
+    if State::is_text("meta") &&
+        let Some(next_t) = State::peek_token(1) &&
+        next_t.kind == Kind::LeftBracket &&
+        !next_t.tight_left {
+        return Err(Diag::error(
+            Code::E0120,
+            Spans::join(State::cur_span(), next_t.span),
+            "attribute requires tightly attached brackets, e.g. 'meta[...]'",
+        ))
     }
     Ok(attrs)
 }

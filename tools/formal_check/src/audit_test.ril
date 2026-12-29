@@ -6,7 +6,7 @@ use std/process
 use std/test::(Case, assert_contains, assert_eq, expect_err, expect_ok)
 use pkg/audit
 
-attr(Case)
+meta[Case]
 fn extracts_audited_modules_and_verifies_imports() -> () {
     let output = String::join(
         [
@@ -40,7 +40,7 @@ fn extracts_audited_modules_and_verifies_imports() -> () {
     assert_contains(expect_err(res_bad), "AccessModel.Orphan")
 }
 
-attr(Case)
+meta[Case]
 fn run_all_executes_full_audit_pipeline_with_fakes() -> () {
     let init_files: [str: bytes] = ["/formal/AccessModel/Core.lean": bytes"def x := 0"]
     with Fs::memory(init_files) as ref _mem

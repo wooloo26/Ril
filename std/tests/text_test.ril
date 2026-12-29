@@ -3,7 +3,7 @@
 use std/path
 use std/test::(Case, assert_eq, assert_panics)
 
-attr(Case)
+meta[Case]
 fn string_builder_and_utf8_operations() -> () {
     let mut b = String::Builder::create()
     String::Builder::push(mut b, "你好")
@@ -47,7 +47,7 @@ fn string_builder_and_utf8_operations() -> () {
     assert_eq(meta_parsed, Some(255))
 }
 
-attr(Case)
+meta[Case]
 fn bytes_search_and_hex() -> () {
     let raw = bytes"hello-ril"
     assert_eq(Bytes::concat_all([bytes"he", bytes"llo"]), bytes"hello")
@@ -96,7 +96,7 @@ fn bytes_search_and_hex() -> () {
     assert_eq(Bytes::Cursor::is_eof(ref cur2), true)
 }
 
-attr(Case)
+meta[Case]
 fn path_normalization_and_parts() -> () {
     assert_eq(Path::join("a/b", "c.ril"), "a/b/c.ril")
     assert_eq(Path::parent("a/b/c.ril"), Some("a/b"))
@@ -109,7 +109,7 @@ fn path_normalization_and_parts() -> () {
     assert_eq(Path::relative_to("/a/b/c.ril", "/a"), Some("b/c.ril"))
 }
 
-attr(Case)
+meta[Case]
 fn string_numeric_and_multiline_diff_formatting() -> () {
     assert_eq(Float::format_fixed(3.14159, 2), "3.14")
     assert_eq(Float::format_fixed(-0.5, 2), "-0.50")
@@ -124,7 +124,7 @@ fn string_numeric_and_multiline_diff_formatting() -> () {
     assert_panics(\-> assert_eq("a\nB\nc\nd", "a\nb\nc"), "+d")
 }
 
-attr(Case)
+meta[Case]
 fn string_split_n_replace_once_index_from_and_cursor() -> () {
     assert_eq(String::replace_once("a-b-c", "-", ":"), "a:b-c")
     assert_eq(String::replace_once("abc", "-", ":"), "abc")

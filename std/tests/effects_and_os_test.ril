@@ -34,7 +34,7 @@ fn render_banner() @Io::Console @Env::Environment @Time::Clock -> str {
     msg
 }
 
-attr(Case, tag("effects"))
+meta[Case, tag("effects")]
 fn pure_effect_mocks_run_without_io() -> () {
     let vars: [str: str] = ["TEST_USER": "ada"]
     let (res, captured) = Io::captured \-> {
@@ -47,7 +47,7 @@ fn pure_effect_mocks_run_without_io() -> () {
     assert_eq(captured.stderr, "")
 }
 
-attr(Case, tag("effects"))
+meta[Case, tag("effects")]
 fn pure_in_memory_fs_mock_reads_writes_and_lists() -> !<(), str> {
     let initial: [str: bytes] = [
         "/app/a.txt": bytes"alpha",
@@ -66,7 +66,7 @@ fn pure_in_memory_fs_mock_reads_writes_and_lists() -> !<(), str> {
     Ok()
 }
 
-attr(Case, tag("effects"))
+meta[Case, tag("effects")]
 fn with_fn_handlers_compose_flat_without_nesting() -> () {
     let vars: [str: str] = ["TEST_USER": "grace"]
     let initial: [str: bytes] = ["/cfg/name.txt": bytes"ril"]
@@ -84,7 +84,7 @@ fn with_fn_handlers_compose_flat_without_nesting() -> () {
     assert_eq(files?["/cfg/out.txt"], Some(bytes"ril"))
 }
 
-attr(Case, tag("effects"))
+meta[Case, tag("effects")]
 fn pure_fake_process_and_sleep_run_without_io() -> () {
     with Time::sim(1000)
     with Process::fake(
@@ -129,7 +129,7 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
     assert_eq(Process::stdout_text(out), Some("ran:demo"))
 }
 
-attr(Case)
+meta[Case]
 fn panics_helper_captures_immutable_bindings() -> () {
     let expected = "custom-boom"
     assert_panics(
@@ -140,17 +140,17 @@ fn panics_helper_captures_immutable_bindings() -> () {
     )
 }
 
-attr(Case, should_panic("intentional-test-panic"))
+meta[Case, should_panic("intentional-test-panic")]
 fn should_panic_attribute_verifies_panic_message() -> () {
     panic("intentional-test-panic from attribute")
 }
 
-attr(Case, skip("demonstrates skipped test metadata"))
+meta[Case, skip("demonstrates skipped test metadata")]
 fn skipped_test_is_not_run_by_default() -> () {
     fail("skipped test should not execute unless --include-skipped is passed")
 }
 
-attr(Case, tag("os"))
+meta[Case, tag("os")]
 fn temp_dir_and_process_io_integration() @io -> !<(), str> {
     let td = Result::map_error(Fs::TempDir::create("std_fs_test_"), Fs::message)?
     defer Fs::TempDir::cleanup(td)
@@ -178,7 +178,7 @@ fn temp_dir_and_process_io_integration() @io -> !<(), str> {
     Ok()
 }
 
-attr(Case, tag("effects"))
+meta[Case, tag("effects")]
 fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> () {
     -- 1. Pure in-memory atomic OTA: write_atomic, symlink, atomic symlink swap, set_mode.
     with Fs::memory() as ref mem
@@ -217,7 +217,7 @@ fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> () {
     assert_eq(u1, u2)
 }
 
-attr(Case, tag("os"))
+meta[Case, tag("os")]
 fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     let td = Result::map_error(Fs::TempDir::create("ril_b2_ota_"), Fs::message)?
     defer Fs::TempDir::cleanup(td)
@@ -356,7 +356,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     Ok()
 }
 
-attr(Case, tag("effects"))
+meta[Case, tag("effects")]
 fn duration_random_helpers_and_sys_format_bytes_hex() -> () {
     -- Time::Duration
     let d1 = Time::Duration::from_ms(1500)
@@ -409,7 +409,7 @@ meta let META_LOG2_8: f64 = Math::log2(8.0)
 meta let META_HYPOT_34: f64 = Math::hypot(3.0, 4.0)
 meta let META_FMA_VAL: f64 = Math::fma(2.0, 3.0, 4.0)
 
-attr(Case, tag("effects"))
+meta[Case, tag("effects")]
 fn new_math_system_clock_collections_format_and_structured_errors() -> () {
     -- 1. Meta & runtime Math ops (f64 + f32 + domain NaN + exact fma).
     assert_eq(Float::abs(META_ASIN_HALF - (Math::PI / 6.0)) < 1.0e-12, true)
@@ -502,7 +502,7 @@ fn new_math_system_clock_collections_format_and_structured_errors() -> () {
     assert_eq(Process::message(Process::Error::NotFound), "not found")
 }
 
-attr(Case, tag("os"))
+meta[Case, tag("os")]
 fn host_system_clock_and_env_dirs_and_structured_errors() @io -> () {
     with Os::host()
     assert_eq(Time::unix_ms() > 1700000000000, true)

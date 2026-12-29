@@ -12,11 +12,11 @@ use std/test::assert
         use std/io
         eff Ask { fn value() @ctl -> int }
 
-        newtype UserId(int)
+        type new UserId(int)
         type AliasInt = int
-        newtype Marker
-        newtype BoxRec(.{ label: str = "def", count: int })
-        newtype(sub) SecretTag(str)
+        type new Marker
+        type new BoxRec(.{ label: str = "def", count: int })
+        type(sub) new SecretTag(str)
 
         fn make_secret(s: str) -> SecretTag { SecretTag::(s) }
         fn read_secret(t: SecretTag) -> str { t._ }
@@ -149,7 +149,7 @@ use std/test::assert
             Code::E0113,
         ),
         (
-            "newtype A(int)\nnewtype B(int)\nfn main() -> () { let _: B = A::(1) }\n",
+            "type new A(int)\ntype new B(int)\nfn main() -> () { let _: B = A::(1) }\n",
             Stage::Type,
             Code::E0305,
         ),
@@ -174,7 +174,7 @@ use std/test::assert
             Code::E0810,
         ),
         (
-            "attr(1)\nlet X = 1\nfn main() -> () {}\n",
+            "meta[1]\nlet X = 1\nfn main() -> () {}\n",
             Stage::Parse,
             Code::E0708,
         ),
@@ -224,32 +224,32 @@ use std/test::assert
             Code::E0306,
         ),
         (
-            "sub Secret { pub newtype(sub) Hidden(int) }\ntype U = Secret::Hidden._\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) new Hidden(int) }\ntype U = Secret::Hidden._\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
         (
-            "sub Secret { pub newtype(sub) Hidden(.{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) new Hidden(.{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
         (
-            "newtype(sub) LocalInt(int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
+            "type(sub) new LocalInt(int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0832,
         ),
         (
-            "sub Secret { pub newtype(sub) Hook(fn() -> ()) }\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) new Hook(fn() -> ()) }\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "newtype Marker\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(Marker) }\n",
+            "type new Marker\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(Marker) }\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "newtype UserId(int)\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
+            "type new UserId(int)\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -259,12 +259,12 @@ use std/test::assert
             Code::E0301,
         ),
         (
-            "newtype PlainRec(.{ x: int })\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(PlainRec::(.{ x: 1 })) }\n",
+            "type new PlainRec(.{ x: int })\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(PlainRec::(.{ x: 1 })) }\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "newtype UserId(int)\nfn f<T |> Meta::Composite>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
+            "type new UserId(int)\nfn f<T |> Meta::Composite>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -288,19 +288,19 @@ use std/test::assert
 use std/test::assert
         use std/io
 
-        newtype UserId(int)
-        newtype Box<T>(T)
-        newtype Marker
-        newtype Node(.{ val: int, next: ?Node })
-        newtype(sub) LocalRec(.{ host: str })
+        type new UserId(int)
+        type new Box<T>(T)
+        type new Marker
+        type new Node(.{ val: int, next: ?Node })
+        type(sub) new LocalRec(.{ host: str })
         sub Secret {
-            pub newtype(sub) HiddenWritable(.{ var n: int })
-            pub newtype(sub) HiddenComposite(.{ n: int })
-            pub newtype(sub) HiddenValue(int)
-            pub newtype(sub) Hook(fn() -> ())
-            pub linear newtype(sub) Ticket(int)
+            pub type(sub) new HiddenWritable(.{ var n: int })
+            pub type(sub) new HiddenComposite(.{ n: int })
+            pub type(sub) new HiddenValue(int)
+            pub type(sub) new Hook(fn() -> ())
+            pub linear type(sub) new Ticket(int)
         }
-        enum Shape { Circle(f64); Rect(f64, f64); Origin }
+        type sum Shape { Circle(f64); Rect(f64, f64); Origin }
 
         fn unwrap_box<T>(b: Box<T>) -> Box<T>._ { b._ }
         fn check_writable<T |> Meta::Writable>(x: T) -> T { x }
@@ -410,7 +410,7 @@ use std/test::assert
 
         -- Generalized Derived<T> receiver for third-party sealed container
         sub Custom {
-            pub newtype(sub) Queue<T>([]T)
+            pub type(sub) new Queue<T>([]T)
             pub fn empty<T>() -> new Queue<T> { Queue::([]) }
             pub mut fn push<T>(mut q: Queue<T>, item: T) -> () {
                 Array::push(mut q._, item)
@@ -472,7 +472,7 @@ use std/test::assert
         bad_draft_insert.entry.clone(),
         br#"
 sub Custom {
-    pub newtype(sub) Bag<T>([mut]T)
+    pub type(sub) new Bag<T>([mut]T)
     pub fn empty<T>() -> new Bag<T> { Bag::([]) }
     pub mut fn put<T>(mut b: Bag<T>, mut x: T) -> () { Array::push(mut b._, mut x) }
 }

@@ -2,7 +2,7 @@
 
 use pkg/diag
 
-pub enum TokKind {
+pub type sum TokKind {
     Name(str)
     StrLit
     CharClass(str)
@@ -18,7 +18,7 @@ pub enum TokKind {
     Eof
 }
 
-pub newtype Tok(.{
+pub type new Tok(.{
     kind: TokKind,
     line: int,
     col: int,

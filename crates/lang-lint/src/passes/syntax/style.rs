@@ -1775,7 +1775,7 @@ fn has_doc_comment_above(src: &str, decl_start: usize) -> bool {
         if trimmed.is_empty() {
             return false;
         }
-        if is_lint_directive_comment(trimmed) || trimmed.starts_with("attr(") {
+        if is_lint_directive_comment(trimmed) || trimmed.starts_with("meta[") {
             continue;
         }
         return trimmed.starts_with("--");

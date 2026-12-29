@@ -15,7 +15,7 @@ fn make_src(id: int, path: str, text: str) -> Spans::SourceFile {
     Spans::from_str(FileId::(id), path, text)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn lex_with_recovery_collects_multiple_errors_and_preserves_trivia() -> () {
     let src = make_src(
         1,
@@ -45,7 +45,7 @@ fn lex_with_recovery_collects_multiple_errors_and_preserves_trivia() -> () {
     Test::assert(has_ws)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn tight_brace_unary_minus_lexes_as_brace_and_minus() -> () {
     let src = make_src(2, "pkg/neg.ril", "fn neg() -> int {{-1}}\n")
     let tokens = Test::expect_ok(Lexer::lex(src))
@@ -58,7 +58,7 @@ fn tight_brace_unary_minus_lexes_as_brace_and_minus() -> () {
     Test::assert_eq(ref texts, ["fn", "neg", "(", ")", "->", "int", "{{", "-", "1", "}}"])
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn word_kind_and_canonical_casing_classify_pascal_and_constants() -> () {
     let pascals = ["T", "T1", "V2", "A10", "V2Beta", "Sha256", "Point", "AB", "IO", "HTTP"]
     recur in(pascals) as w {
@@ -75,7 +75,7 @@ fn word_kind_and_canonical_casing_classify_pascal_and_constants() -> () {
     Test::assert(!Token::is_canonical_constant("max_len"))
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn bare_cr_is_rejected_with_e0105_and_bom_with_e0104() -> () {
     let src = make_src(3, "pkg/cr.ril", "let a = 1\rlet b = 2\n")
     let err = Test::expect_err(Lexer::lex(src))
@@ -87,7 +87,7 @@ fn bare_cr_is_rejected_with_e0105_and_bom_with_e0104() -> () {
     Test::assert_eq(bom_err.span.end, 3)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn hybrid_atomic_splits_conflict_tokens_and_preserves_unambiguous_ops() -> () {
     let src = make_src(4, "pkg/ops.ril", "<!<int, str>>==<!<int, str>> ^mut &up a??b a?.b\n")
     let tokens = Test::expect_ok(Lexer::lex(src))
@@ -134,7 +134,7 @@ fn hybrid_atomic_splits_conflict_tokens_and_preserves_unambiguous_ops() -> () {
     Test::assert_eq(Token::sigil_modifier_at(tokens, src, 19), Some((SigilModifier::StateUp, 2)))
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn char_literals_and_nested_interpolation_lex_cleanly() -> () {
     let valid = make_src(
         5,
@@ -201,7 +201,7 @@ fn char_literals_and_nested_interpolation_lex_cleanly() -> () {
     let _ = Test::expect_ok(Lexer::lex(interp))
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn directives_and_deterministic_prng_cst_reconstruct_are_lossless() -> () {
     Test::assert(Cst::is_lint_directive_comment("-- lint: allow(unused_binding)"))
     Test::assert(Cst::is_lint_directive_comment("--! lint: allow(missing_doc_comment)"))
@@ -258,7 +258,7 @@ fn directives_and_deterministic_prng_cst_reconstruct_are_lossless() -> () {
     }
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn bounded_lexer_recovers_unterminated_strings_raw_literals_and_escapes() -> () {
     let src = make_src(
         200,

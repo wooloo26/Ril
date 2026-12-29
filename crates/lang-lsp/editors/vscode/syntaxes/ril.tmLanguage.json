@@ -147,12 +147,20 @@
           "match": "\\b(?:as|defer|derive|else|if|in|match|recur|return|use|where|with)\\b"
         },
         {
+          "match": "\\b(type)(?:\\((sub|pkg)\\))?\\s+(sum)\\b",
+          "captures": {
+            "1": { "name": "storage.type.ril" },
+            "2": { "name": "storage.modifier.ril" },
+            "3": { "name": "storage.modifier.ril" }
+          }
+        },
+        {
           "name": "storage.type.ril",
-          "match": "\\b(?:eff|enum|extern|fn|let|newtype|sub|type|var)\\b"
+          "match": "\\b(?:eff|ffi|fn|let|sub|type|var)\\b"
         },
         {
           "name": "storage.modifier.ril",
-          "match": "\\^mut\\b|&(?:detach|env|no|up)\\b|&\\.\\.|\\b(?:attr|meta|mut|new|pkg|pub|ref|via)\\b|\\blinear\\b(?=\\s+(?:newtype|enum|fn)\\b)"
+          "match": "\\^mut\\b|&(?:detach|env|no|up)\\b|&\\.\\.|\\b(?:meta|mut|new|pkg|pub|ref|via)\\b|\\blinear\\b(?=\\s+(?:type|fn)\\b)"
         },
         {
           "name": "constant.language.boolean.ril",

@@ -5,7 +5,7 @@ use std/path
 use pkg/diag
 use pkg/markdown_inline
 
-pub newtype Document(.{
+pub type new Document(.{
     path: str,
     anchors: Set<str>,
     links: []MarkdownInline::Link,

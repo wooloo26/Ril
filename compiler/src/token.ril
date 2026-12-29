@@ -4,7 +4,7 @@ use pkg/spans::(SourceFile, Span)
 use pkg/spans
 
 -- High-level lexical word category.
-pub enum Word {
+pub type sum Word {
     Value
     Pascal
     Wildcard
@@ -13,22 +13,20 @@ pub enum Word {
 }
 
 -- Identifier sub-kind attached to `Kind::Ident`.
-pub enum IdentKind {
+pub type sum IdentKind {
     Value
     Pascal
     Wildcard
 }
 
--- All 29 reserved keywords in Ril v0.1.0.
-pub enum Kw {
+-- All 26 reserved keywords in Ril v0.1.0.
+pub type sum Kw {
     As
-    Attr
     Defer
     Derive
     Eff
     Else
-    Enum
-    Extern
+    Ffi
     Fn
     If
     In
@@ -37,7 +35,6 @@ pub enum Kw {
     Meta
     Mut
     New
-    Newtype
     Pkg
     Pub
     Recur
@@ -53,14 +50,14 @@ pub enum Kw {
 }
 
 -- Semantic role of a keyword.
-pub enum KwSemanticRole {
+pub type sum KwSemanticRole {
     Declaration
     Modifier
     Keyword
 }
 
 -- All 7 built-in primitive type keywords in Ril v0.1.0.
-pub enum Prim {
+pub type sum Prim {
     Bool
     Int
     F32
@@ -71,7 +68,7 @@ pub enum Prim {
 }
 
 -- Hybrid-atomic token kind (60 variants, 1:1 with `lang-syntax`).
-pub enum Kind {
+pub type sum Kind {
     Keyword(Kw)
     Primitive(Prim)
     Ident(IdentKind)
@@ -138,12 +135,12 @@ pub enum Kind {
 }
 
 -- Contextual modifier introducing a `type` declaration (`linear type`).
-pub enum ContextualTypeModifier {
+pub type sum ContextualTypeModifier {
     Linear
 }
 
 -- Multi-token sigil-prefixed modifiers (`^mut`, `&up`, `&no(up)`, `&detach`, `@io`, `@&`).
-pub enum SigilModifier {
+pub type sum SigilModifier {
     SharedMut
     StateUp
     StateNoUp
@@ -156,20 +153,20 @@ pub enum SigilModifier {
 }
 
 -- A single semantic token with its byte span and tight-left adjacency flag.
-pub newtype Token(.{
+pub type new Token(.{
     kind: Kind,
     span: Span,
     tight_left: bool,
 })
 
 -- Trivia kind (whitespace or `--` line comment).
-pub enum TriviaKind {
+pub type sum TriviaKind {
     Whitespace
     LineComment
 }
 
 -- A single non-semantic trivia item.
-pub newtype Trivia(.{
+pub type new Trivia(.{
     kind: TriviaKind,
     span: Span,
 })
@@ -187,13 +184,11 @@ pub fn ident_as_word(ident: IdentKind) -> Word {
 pub fn kw_parse(word: str) -> ?Kw {
     match word {
         "as" -> Some(Kw::As)
-        "attr" -> Some(Kw::Attr)
         "defer" -> Some(Kw::Defer)
         "derive" -> Some(Kw::Derive)
         "eff" -> Some(Kw::Eff)
         "else" -> Some(Kw::Else)
-        "enum" -> Some(Kw::Enum)
-        "extern" -> Some(Kw::Extern)
+        "ffi" -> Some(Kw::Ffi)
         "fn" -> Some(Kw::Fn)
         "if" -> Some(Kw::If)
         "in" -> Some(Kw::In)
@@ -202,7 +197,6 @@ pub fn kw_parse(word: str) -> ?Kw {
         "meta" -> Some(Kw::Meta)
         "mut" -> Some(Kw::Mut)
         "new" -> Some(Kw::New)
-        "newtype" -> Some(Kw::Newtype)
         "pkg" -> Some(Kw::Pkg)
         "pub" -> Some(Kw::Pub)
         "recur" -> Some(Kw::Recur)
@@ -223,13 +217,11 @@ pub fn kw_parse(word: str) -> ?Kw {
 pub fn kw_as_str(kw: Kw) -> str {
     match kw {
         Kw::As -> "as"
-        Kw::Attr -> "attr"
         Kw::Defer -> "defer"
         Kw::Derive -> "derive"
         Kw::Eff -> "eff"
         Kw::Else -> "else"
-        Kw::Enum -> "enum"
-        Kw::Extern -> "extern"
+        Kw::Ffi -> "ffi"
         Kw::Fn -> "fn"
         Kw::If -> "if"
         Kw::In -> "in"
@@ -238,7 +230,6 @@ pub fn kw_as_str(kw: Kw) -> str {
         Kw::Meta -> "meta"
         Kw::Mut -> "mut"
         Kw::New -> "new"
-        Kw::Newtype -> "newtype"
         Kw::Pkg -> "pkg"
         Kw::Pub -> "pub"
         Kw::Recur -> "recur"
@@ -257,16 +248,9 @@ pub fn kw_as_str(kw: Kw) -> str {
 -- Returns the semantic role of a keyword.
 pub fn kw_semantic_role(kw: Kw) -> KwSemanticRole {
     match kw {
-        | Kw::Let
-        | Kw::Var
-        | Kw::Fn
-        | Kw::TypeKw
-        | Kw::Newtype
-        | Kw::Enum
-        | Kw::Extern
-        | Kw::Eff
-        | Kw::Sub -> KwSemanticRole::Declaration
-        Kw::Attr | Kw::Pub | Kw::Pkg | Kw::Meta | Kw::Mut | Kw::Ref | Kw::New | Kw::Via ->
+        Kw::Let | Kw::Var | Kw::Fn | Kw::TypeKw | Kw::Ffi | Kw::Eff | Kw::Sub ->
+            KwSemanticRole::Declaration
+        Kw::Pub | Kw::Pkg | Kw::Meta | Kw::Mut | Kw::Ref | Kw::New | Kw::Via ->
             KwSemanticRole::Modifier
         _ -> KwSemanticRole::Keyword
     }
@@ -440,7 +424,7 @@ pub fn token_text(source: SourceFile, tok: Token) -> str {
     Spans::slice_span(source, tok.span)
 }
 
--- Classifies a contextual `linear` modifier introducing a `newtype` or `enum` declaration at `idx`.
+-- Classifies a contextual `linear` modifier introducing a `type` declaration at `idx`.
 pub fn contextual_type_modifier_at(
     via tokens: []Token,
     source: SourceFile,
@@ -451,7 +435,7 @@ pub fn contextual_type_modifier_at(
         return None
     }
     let next_k = tokens[idx + 1].kind
-    if next_k != Kind::Keyword(Kw::Newtype) && next_k != Kind::Keyword(Kw::Enum) {
+    if next_k != Kind::Keyword(Kw::TypeKw) {
         return None
     }
     let tok = tokens[idx]

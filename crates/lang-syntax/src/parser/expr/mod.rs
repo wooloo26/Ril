@@ -332,6 +332,13 @@ impl Parser<'_> {
             )
         {
             let token = self.bump();
+            if self.tight("[") {
+                return Err(self.error(
+                    Code::E0120,
+                    token.span.join(self.current().span),
+                    "attributes 'meta[...]' only attach to declarations and members; add a space in 'meta [...]' for a compile-time array literal",
+                ));
+            }
             self.skip_lines();
             let value = self.expression(UNARY, context)?;
             return Ok(self

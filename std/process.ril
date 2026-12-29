@@ -11,7 +11,7 @@ use std/task
 use std/time
 
 -- Error returned by subprocess execution and child lifecycle operations.
-pub enum Error {
+pub type sum Error {
     NotFound
     PermissionDenied
     InvalidInput
@@ -48,7 +48,7 @@ fn decode_error(raw: (int, str)) -> Error {
 }
 
 -- Structured command configuration passed to `Process::run`, `Process::exec`, and `Process::Child::spawn`.
-pub newtype Command(.{
+pub type new Command(.{
     program: str,
     args: []str = [],
     cwd: ?str = None,
@@ -59,7 +59,7 @@ pub newtype Command(.{
 })
 
 -- Captured exit status and output streams of a completed subprocess.
-pub newtype Output(.{
+pub type new Output(.{
     status: int,
     signal: ?int,
     timed_out: bool,
@@ -78,7 +78,7 @@ fn run_raw(
 ) @io -> !<(int, ?int, bool, bytes, bytes), (int, str)>
 
 -- Unwinds active `defer` cleanups LIFO and exits the process with status `code`.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub fn exit(code: int) @io @gc -> never
 
 fn spawn_raw(
@@ -169,7 +169,7 @@ pub sub Child {
     use std/sys
 
     -- Must-consume handle for a running child process; consume with `wait`, `kill`, or `cleanup`.
-    pub linear newtype(sub) Child(int)
+    pub linear type(sub) new Child(int)
 
     -- Linear bundle pairing a running `Child` with optional streaming pipe descriptors.
     pub type PipedChild = .{
@@ -180,7 +180,7 @@ pub sub Child {
     }
 
     -- Spawns `cmd` asynchronously and returns a linear `Child` handle.
-    attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
     pub fn spawn(cmd: Super::Command) @io @gc -> !<Child, Super::Error> {
         let id = Result::map_error(
             Super::spawn_raw(
@@ -197,7 +197,7 @@ pub sub Child {
     }
 
     -- Consumes `child` and waits for completion, optionally bounded by `timeout_ms`.
-    attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
     pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> !<Super::Output, Super::Error> {
         let Child::(id) = child
         let raw = Result::map_error(Super::wait_raw(id, timeout_ms), Super::decode_error)?
@@ -205,7 +205,7 @@ pub sub Child {
     }
 
     -- Non-blocking poll on `child`, returning `Some(output)` if exited without consuming `child`.
-    attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
     pub ref fn try_wait(ref child: Child) @io @gc -> !<?Super::Output, Super::Error> {
         match Result::map_error(Super::try_wait_raw(child._), Super::decode_error)? {
             Some(raw) -> Ok(Some(Super::decode_output(raw)))
@@ -214,21 +214,21 @@ pub sub Child {
     }
 
     -- Consumes `child`, forcibly terminating and reaping it if still running.
-    attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
     pub fn kill(child: Child) @io @gc -> !<(), Super::Error> {
         let Child::(id) = child
         Result::map_error(Super::kill_raw(id), Super::decode_error)
     }
 
     -- Consumes `child`, terminating and reaping it while discarding errors for `defer` cleanup.
-    attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
     pub fn cleanup(child: Child) @io @gc -> () {
         let Child::(id) = child
         Result::ignore(Super::kill_raw(id))
     }
 
     -- Spawns `cmd` with selectable streaming `Sys::Io::Fd` pipe endpoints.
-    attr(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
+    meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
     pub fn spawn_piped(
         cmd: Super::Command,
         pipe_stdin: bool = false,
@@ -273,7 +273,7 @@ pub sub Child {
 pub use Child::(Child, PipedChild)
 
 -- Replaces the current process image with `cmd` (Unix `execvp`/`execve`), returning `Err` only on failure.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub fn exec(cmd: Command) @io @gc -> !<never, Error> {
     Result::map_error(
         exec_raw(cmd.program, cmd.args, cmd.cwd, cmd.env, cmd.clear_env),
@@ -282,7 +282,7 @@ pub fn exec(cmd: Command) @io @gc -> !<never, Error> {
 }
 
 -- OS signal kind handled cooperatively via `Process::Signal`.
-pub enum SignalKind {
+pub type sum SignalKind {
     Int
     Term
     Hup
@@ -306,7 +306,7 @@ pub eff Signal {
 }
 
 -- Runs `action` with `Process::Signal` bridged to OS signals via the `@Task` reactor.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub fn signal_host<T, @E>(action: fn() @Signal @E &.. -> via T) @Task @io @E @gc -> via(action) T {
     let tok = signal_host_enter_raw()
     defer signal_host_exit_raw(tok)
@@ -431,7 +431,7 @@ where
 }
 
 -- Bridges `Process::Runner` to host subprocess execution.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn host() @io @with(Runner) -> () {
     with Runner::run = run_host
 }

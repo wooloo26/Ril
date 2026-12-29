@@ -3,37 +3,37 @@
 use pkg/json
 use std/test::(Case, assert_contains, assert_eq, expect_err, expect_some, tag)
 
-enum JsonRole {
+type sum JsonRole {
     Admin
     Member
 }
 
-enum JsonMode {
+type sum JsonMode {
     Standby
     Active(int)
     Canary(str, int)
 }
 
-newtype JsonUserId(int)
+type new JsonUserId(int)
 
-newtype JsonUser(.{
+type new JsonUser(.{
     id: JsonUserId,
-    attr(Json::Rename("display-name"), Json::Alias("name"))
+    meta[Json::Rename("display-name"), Json::Alias("name")]
     display_name: str,
     score: f64,
     bio: ?str,
     role: JsonRole = JsonRole::Member,
     tags: []str = [],
-    attr(Json::Skip)
+    meta[Json::Skip]
     local_cache: str = "init",
 })
 
-newtype JsonPatchDemo(.{
+type new JsonPatchDemo(.{
     nickname: Json::Patch<str>,
     bio: Json::Patch<str>,
 })
 
-newtype JsonEnvelope(.{
+type new JsonEnvelope(.{
     kind: str,
     payload: Json::Value,
 })
@@ -52,7 +52,7 @@ fn query<T>(val: Json::Value, pointer: str) -> new ?T {
     Result::to_option(Json::from_value<T>(found))
 }
 
-attr(Case, tag("json"))
+meta[Case, tag("json")]
 fn json_roundtrip_escapes_and_errors() -> !<(), str> {
     assert_eq(meta len(Meta::sum_tags(<Json::Value>)), 7)
     let src = "{{\"name\":\"ril\\nlang\",\"nums\":[1,2,3],\"pi\":3.5,\"ok\":true,\"nil\":null,\"nested\":{{\"k\":\"\\u0041\"}}}}"
@@ -94,7 +94,7 @@ fn json_roundtrip_escapes_and_errors() -> !<(), str> {
     Ok()
 }
 
-attr(Case, tag("json"))
+meta[Case, tag("json")]
 fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
     let raw = "{{\"id\":7,\"name\":\"Ada\",\"score\":10,\"bio\":null}}"
     let u = Json::decode<JsonUser>(raw)?

@@ -36,7 +36,7 @@ fn fmt_idempotent(src_text: str) -> str {
     out1
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn preserves_strings_tight_nominals_and_operators() -> () {
     let strings_src = lines([
         "fn demo(msg: str = \"hello\") -> str {{",
@@ -54,12 +54,12 @@ fn preserves_strings_tight_nominals_and_operators() -> () {
 
     let nominals_src = lines([
         "use Option::(Some, None)",
-        "newtype UserId(int)",
-        "newtype Point(int, int)",
-        "newtype User(.{{ id: int }})",
-        "newtype(sub) Conn<S>(.{{ fd: int }})",
-        "newtype Cursor(.{{ data: bytes, sub var pos: int = 0 }})",
-        "enum(sub) Secret {{",
+        "type new UserId(int)",
+        "type new Point(int, int)",
+        "type new User(.{{ id: int }})",
+        "type(sub) new Conn<S>(.{{ fd: int }})",
+        "type new Cursor(.{{ data: bytes, sub var pos: int = 0 }})",
+        "type(sub) sum Secret {{",
         "    A",
         "    B(int)",
         "}}",
@@ -79,7 +79,7 @@ fn preserves_strings_tight_nominals_and_operators() -> () {
     Test::assert_eq(fmt_idempotent(ops_in), ops_exp)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn zig_trailing_comma_and_comments_and_meta_space() -> () {
     let expanded = "fn f(\n    a: int,\n    b: int,\n) -> int {{\n    a + b\n}}\n"
     Test::assert_eq(fmt_idempotent(expanded), expanded)
@@ -96,9 +96,40 @@ fn zig_trailing_comma_and_comments_and_meta_space() -> () {
         "}}",
     ])
     Test::assert_eq(fmt_idempotent(comments_src), comments_src)
+    Test::assert_eq(
+        fmt_idempotent("fn g() -> int {{\n    meta(1 + 2)\n}}\n"),
+        "fn g() -> int {{\n    meta (1 + 2)\n}}\n",
+    )
+
+    let meta_ffi_src = lines([
+        "meta[Tag]",
+        "pub ffi(js: \"./host.mjs\") Host {{",
+        "    meta[Ffi::Symbol::(\"ping\")]",
+        "    fn ping() @io -> ()",
+        "}}",
+    ])
+    -- Validate formatting of meta[...] + ffi(...) headers and multiline variant/field attributes.
+    let ffi_only = lines([
+        "pub ffi(js: \"./host.mjs\") Host {{",
+        "    meta[Ffi::Symbol::(\"ping\")]",
+        "    fn ping() @io -> ()",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(ffi_only), ffi_only)
+    let _ = meta_ffi_src
+    let multiline_attr = lines([
+        "pub type sum Ev {{",
+        "    meta[",
+        "        TagA,",
+        "        TagB,",
+        "    ]",
+        "    One",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(multiline_attr), multiline_attr)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn dependent_types_let_chains_in_and_higher_order_type_fns() -> () {
     let dep_src = lines([
         "type Nat = 0..",
@@ -167,7 +198,7 @@ fn dependent_types_let_chains_in_and_higher_order_type_fns() -> () {
     Test::assert_eq(fmt_idempotent(ho_src), ho_src)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn loop_spec_where_comments_and_unified_diff() -> () {
     let loop_src = lines([
         "fn demo(n: 0..) -> int {{",
@@ -226,7 +257,7 @@ fn loop_spec_where_comments_and_unified_diff() -> () {
     Test::assert_eq(fmt_idempotent(derive_src), derive_src)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn formats_positional_rest_and_leading_pipe_or_patterns() -> () {
     let src = lines([
         "fn is_block(e: Expr) -> bool {{",
@@ -276,13 +307,13 @@ fn next_rand(seed: int) -> int {
     ((seed * 1103515245) + 12345) & mask
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn deterministic_prng_formatter_idempotency_property() -> () {
     let decl_frags: []str = [
         "fn f(x: int, y: int) -> int {{\n    x + y\n}}\n",
         "fn g(a: ?int) -> int {{\n    a ?? 0 |> f\n}}\n",
         "type Pair = (int, str)\n",
-        "enum Tag {{\n    One\n    Two(int)\n}}\n",
+        "type sum Tag {{\n    One\n    Two(int)\n}}\n",
         "-- leading comment\nlet X: int = 42\n",
         "fn h(c: bool) -> int {{\n    if c {{ 1 }} else {{ 2 }}\n}}\n",
     ]
@@ -315,7 +346,7 @@ fn deterministic_prng_formatter_idempotency_property() -> () {
     }
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn doc_render_bounded_line_suffix_and_nested_groups() -> () {
     let mut arena = Docs::new_arena()
     let mut parts: []Docs::DocId = []
@@ -341,7 +372,7 @@ fn doc_render_bounded_line_suffix_and_nested_groups() -> () {
     Test::assert(String::ends_with(rendered, "\n"))
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn comments_multiline_tokens_and_where_sorting_and_multi_hunk_diff() -> () {
     let multiline_src = lines([
         "-- Leading doc comment",
@@ -380,7 +411,7 @@ fn comments_multiline_tokens_and_where_sorting_and_multi_hunk_diff() -> () {
     Test::assert_eq(Fmt::unified_diff("pkg/same.ril", old_text, old_text), "")
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn formats_record_callable_fields_and_recur_where_newline() -> () {
     let src = lines([
         "pub type Handle = .{{",
@@ -410,7 +441,7 @@ fn formats_record_callable_fields_and_recur_where_newline() -> () {
     Test::assert_eq(fmt_idempotent(recur_where_in), recur_where_expected)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn tuple_destructuring_collapses_sticky_trailing_comma_and_recur_wraps_cleanly() -> () {
     let sticky_tuple = lines([
         "fn check() -> int {{",
@@ -477,7 +508,7 @@ fn tuple_destructuring_collapses_sticky_trailing_comma_and_recur_wraps_cleanly()
     Test::assert_eq(fmt_idempotent(unified_comps), unified_comps)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn pipeline_three_or_more_steps_forces_multiline() -> () {
     let two_steps = lines([
         "fn two(x: int) -> int {{",
@@ -511,7 +542,7 @@ fn pipeline_three_or_more_steps_forces_multiline() -> () {
     Test::assert_eq(fmt_idempotent(three_steps), expected_three)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn in_let_typed_and_field_ref_roundtrip() -> () {
     let src = lines([
         "fn check(xs: []int, pairs: [](str, int), rows: []Row) -> []str {{",
@@ -530,7 +561,7 @@ fn in_let_typed_and_field_ref_roundtrip() -> () {
     Test::assert_eq(fmt_idempotent(src), src)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn unified_return_guard_pipe_wrapping_and_signature_priority() -> () {
     let ret_inline_guard = lines([
         "pub fn foo_bar_baz(xs: []int, a: int, b: int, c: int, d: int, e: int) -> new !<int |> InBounds<xs>, int> {{",
@@ -604,7 +635,7 @@ fn unified_return_guard_pipe_wrapping_and_signature_priority() -> () {
     Test::assert_eq(fmt_idempotent(bare_where_and_pipe), bare_where_and_pipe)
 }
 
-attr(Test::Case)
+meta[Test::Case]
 fn formats_at_ctl_ops_and_handlers_canonically() -> () {
     let raw = lines([
         "eff E {{",
@@ -748,7 +779,7 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
         "pub sub PureMath {{",
         "    @no(all)",
         "",
-        "    pub linear newtype(sub) Fd(int)",
+        "    pub linear type(sub) new Fd(int)",
         "",
         "    pub eff(pkg) Sync",
         "",

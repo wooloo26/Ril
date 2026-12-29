@@ -25,7 +25,7 @@ pub sub Duration {
     use std/core::(Ordering, U62, U62_MAX)
 
     -- Zero-GC duration measured in nanoseconds.
-    pub newtype(sub) Duration(U62)
+    pub type(sub) new Duration(U62)
 
     -- Zero-length duration.
     pub meta let ZERO: Duration = Duration::(0)
@@ -129,7 +129,7 @@ pub eff Sleep {
 pub eff Timer = Clock + Sleep
 
 -- Result of executing an action under a deadline.
-pub enum Timeout<T> {
+pub type sum Timeout<T> {
     Completed(T)
     TimedOut
 }
@@ -212,7 +212,7 @@ pub with fn system_clock_host() @io @with(SystemClock) -> () {
 }
 
 -- Bridges `Time::Sleep` to host timer suspension.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn sleep_host() @io @with(Sleep) -> () {
     with @ctl Sleep::sleep_ms = \ms, k -> {
         sleep_ms_raw(ms)
@@ -221,7 +221,7 @@ pub with fn sleep_host() @io @with(Sleep) -> () {
 }
 
 -- Bridges `Time::Timer` to the host monotonic clock and timer suspension.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn host() @io @with(Timer) -> () {
     with Clock::now_ms = \-> now_ms_raw()
     with Clock::now_ns = \-> now_ns_raw()

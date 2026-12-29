@@ -918,7 +918,7 @@ pub const IO_IN_UNTAGGED_TEST: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "`attr(Test::Case)` function declares `@io` without a `Test::tag(...)` attribute",
+    summary: "`meta[Test::Case]` function declares `@io` without a `Test::tag(...)` attribute",
     fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: false,

@@ -176,11 +176,8 @@ fn is_top_level_decl_line(trimmed: &str) -> bool {
         || trimmed.starts_with("pub ")
         || trimmed.starts_with("pkg ")
         || trimmed.starts_with("type ")
-        || trimmed.starts_with("newtype ")
-        || trimmed.starts_with("newtype(")
-        || trimmed.starts_with("enum ")
-        || trimmed.starts_with("enum(")
-        || trimmed.starts_with("extern ")
+        || trimmed.starts_with("type(")
+        || trimmed.starts_with("ffi(")
         || trimmed.starts_with("linear ")
         || trimmed.starts_with("eff ")
         || trimmed.starts_with("eff(")
@@ -193,7 +190,7 @@ fn is_top_level_decl_line(trimmed: &str) -> bool {
         || trimmed.starts_with("with mut fn ")
         || trimmed.starts_with("with ^mut fn ")
         || trimmed.starts_with("meta ")
-        || trimmed.starts_with("attr(")
+        || trimmed.starts_with("meta[")
         || trimmed.starts_with("sub ")
 }
 

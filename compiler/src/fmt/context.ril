@@ -43,7 +43,7 @@ pub type PrinterHandle = .{
     ref render: fn(root: DocId) &up(ref) -> str,
 }
 
-pkg newtype SpannedDoc(.{
+pkg type new SpannedDoc(.{
     span: Span,
     doc: DocId,
 })
@@ -206,8 +206,8 @@ pkg ref fn delimited_list(
     let (open_search_start, close_limit) = bounds
     let pad_flat = open == ".{{"
     let open_tok = match open {
-        "meta(" | "&up(" | "&detach(" | "new(" | "recur(" -> "("
-        "str[" -> "["
+        "&up(" | "&detach(" | "new(" | "recur(" -> "("
+        "meta[" | "str[" -> "["
         "!<" -> "<"
         _ -> open
     }

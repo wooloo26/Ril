@@ -977,7 +977,7 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
                 let _ = State::eat_text(",")
                 State::skip_lines()
             } else {
-                let attrs = ParseStmt::parse_attributes()?
+                let attrs = ParseStmt::parse_member_attributes()?
                 if !pattern && len(attrs) == 0 && len(ref fields) == 0 &&
                     Lookahead::at_in_gen_clause() {
                     let (.., pat, iterable) = ParseExpr::parse_in_gen_clause(false)?

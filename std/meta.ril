@@ -20,7 +20,7 @@ pub meta fn assert(condition: bool, message: str = "static assertion failed") ->
 where -> condition
 
 -- Access mode of a record field or collection element.
-pub enum Access {
+pub type sum Access {
     Immutable
     Ref
     Mut
@@ -28,7 +28,7 @@ pub enum Access {
 }
 
 -- Replaceability mode of a record field slot.
-pub enum Slot {
+pub type sum Slot {
     Let
     Var
 }
@@ -48,7 +48,7 @@ pub type SumCase = .{
 }
 
 -- Scope-invariant structural kind of a type after normalizing transparent aliases.
-pub enum TypeKind {
+pub type sum TypeKind {
     Primitive
     Unit
     Never
@@ -197,7 +197,7 @@ pub meta fn type_name<T>(target: Type<T>) -> str
 -- Lists field names of an accessible record in UTF-8 byte order.
 --
 -- ```ril
--- newtype Point(.{ x: int, var y: int })
+-- type new Point(.{ x: int, var y: int })
 -- meta let KEYS = Meta::field_keys(<Point>)
 -- ```
 pub meta fn field_keys<T |> Record>(target: Type<T>) -> []str {
@@ -207,7 +207,7 @@ pub meta fn field_keys<T |> Record>(target: Type<T>) -> []str {
 -- Lists `Field` descriptors of an accessible record in UTF-8 byte order.
 --
 -- ```ril
--- newtype Point(.{ x: int, var y: int })
+-- type new Point(.{ x: int, var y: int })
 -- meta let FIELDS = Meta::fields(<Point>)
 -- ```
 pub meta fn fields<T |> Record>(target: Type<T>) -> []Field
@@ -222,7 +222,7 @@ pub meta fn tuple_arity<T |> Tuple>(target: Type<T>) -> int
 -- Lists deduplicated variant tag names of an accessible sum type in UTF-8 byte order.
 --
 -- ```ril
--- enum Shape { Circle(f64); Rect(f64, f64); Origin }
+-- type sum Shape { Circle(f64); Rect(f64, f64); Origin }
 -- meta let TAGS = Meta::sum_tags(<Shape>)
 -- ```
 pub meta fn sum_tags<T |> Sum>(target: Type<T>) -> []str {
@@ -232,7 +232,7 @@ pub meta fn sum_tags<T |> Sum>(target: Type<T>) -> []str {
 -- Lists `SumCase` descriptors of an accessible sum type in UTF-8 byte order.
 --
 -- ```ril
--- enum Shape { Circle(f64); Rect(f64, f64); Origin }
+-- type sum Shape { Circle(f64); Rect(f64, f64); Origin }
 -- meta let CASES = Meta::sum_cases(<Shape>)
 -- ```
 pub meta fn sum_cases<T |> Sum>(target: Type<T>) -> []SumCase
@@ -243,9 +243,9 @@ pub type fn SumTagOf<tag: str, T |> Sum> -> bool { str_contains(sum_tags(<T>), t
 -- Returns metadata attributes of type `A` attached to quoted declaration or member `target` in source order.
 --
 -- ```ril
--- newtype Doc(str)
--- attr(Doc::("user"))
--- newtype User(.{ attr(Doc::("pk")) id: int })
+-- type new Doc(str)
+-- meta[Doc::("user")]
+-- type new User(.{ meta[Doc::("pk")] id: int })
 -- meta let DOCS = Meta::attributes(<User>, <Doc>)
 -- meta let ID_DOCS = Meta::attributes(<User.id>, <Doc>)
 -- ```
@@ -277,7 +277,7 @@ pub meta fn has_default<T |> NominalRecord>(
 -- Evaluates the default value of root field `key` on nominal record `target`, or `None` if undeclared.
 --
 -- ```ril
--- newtype Config(.{ host: str, port: int = 8080 })
+-- type new Config(.{ host: str, port: int = 8080 })
 -- meta let PORT = Meta::default_value(<Config>, "port")
 -- meta let HOST = Meta::default_value(<Config>, "host")
 -- ```

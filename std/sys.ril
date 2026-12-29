@@ -36,25 +36,25 @@ pkg type RawIoResult = I32_MIN..=U62_MAX
 pub type fn PowerOfTwo<n: int> -> bool { in(n, 1..=4096) && (n & (n - 1)) == 0 }
 
 -- Memory layout attribute configuring C-ABI field order (`c`), packing (`packed`), and minimum alignment (`align`).
-attr(Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::TypeDecl], unique: true }))
-pub newtype Layout(.{
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::TypeDecl], unique: true })]
+pub type new Layout(.{
     c: bool = false,
     packed: bool = false,
     align |> PowerOfTwo = 1,
 })
 
 -- Marks a zero-argument, non-generic, `@no(Effect::Unbounded)` module function as an exported bare-metal interrupt handler.
-attr(Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true }))
-pub newtype Interrupt(str)
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
+pub type new Interrupt(str)
 
 -- Failure returned by fixed-capacity formatting or ASCII parsing operations.
-pub enum FormatError {
+pub type sum FormatError {
     BufferTooSmall
     InvalidNumber
 }
 
 -- Structured zero-GC error for low-level file-descriptor and memory-map I/O.
-pub enum IoError {
+pub type sum IoError {
     NotFound
     PermissionDenied
     AlreadyExists
@@ -71,11 +71,11 @@ pub enum IoError {
 }
 
 -- Scoped linear token representing the enclosing parent allocation region inside `Sys::Arena` scopes.
-attr(Meta::ThreadPinned)
-pub linear newtype(pkg) RegionToken(I64)
+meta[Meta::ThreadPinned]
+pub linear type(pkg) new RegionToken(I64)
 
 -- Terminates the process immediately with exit status `code` without touching the GC runtime.
-attr(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub fn exit(code: I32) @io -> never
 
 -- Manual zero-GC heap buffer operations.
@@ -389,8 +389,8 @@ pub sub Arena {
     use std/meta
 
     -- Must-consume handle to a manually managed bump arena; release with `Sys::Arena::free`.
-    attr(Meta::ThreadPinned)
-    pub linear newtype(pkg) Arena(I64)
+    meta[Meta::ThreadPinned]
+    pub linear type(pkg) new Arena(I64)
 
     fn raw_new(size: U62) -> I64
     fn raw_used(handle: I64) -> Nat
@@ -1026,7 +1026,7 @@ pub sub Format {
 }
 
 -- Zero-GC file-descriptor and typed stdio I/O primitives.
-attr(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub sub Io {
     use std/core::(
         Err,
@@ -1046,7 +1046,7 @@ pub sub Io {
     )
 
     -- Must-consume handle to an opened OS file descriptor; close with `Sys::Io::close`.
-    pub linear newtype(sub) Fd(I32)
+    pub linear type(sub) new Fd(I32)
 
     -- Open flag: read-only access.
     pub meta let O_RDONLY: int = 0
@@ -1345,12 +1345,12 @@ pub sub Io {
 }
 
 -- Zero-allocation memory-mapped file and device regions.
-attr(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub sub Mmap {
     use std/core::(Err, I32, I32_MIN, I64, Len, Ok, Positive, Pre, U8, U62, U64)
 
     -- Must-consume handle to a memory-mapped region; unmap with `Sys::Mmap::unmap`.
-    pub linear newtype(sub) Mmap(I64)
+    pub linear type(sub) new Mmap(I64)
 
     fn raw_map(fd: I32, offset: U64, length: Positive, writable: bool) @io -> I64
     fn raw_unmap(id: I64) @io -> I32
@@ -1428,7 +1428,7 @@ pub sub Atomic {
     use std/meta
 
     -- Memory ordering constraint validated at compile time.
-    pub enum Order {
+    pub type sum Order {
         Relaxed
         Acquire
         Release
@@ -1453,7 +1453,7 @@ pub sub Atomic {
     }
 
     -- Must-consume portable hardware atomic cell handle; release heap cells with `Sys::Atomic::free`.
-    pub linear newtype(pkg) Atomic<T |> Target>(I64)
+    pub linear type(pkg) new Atomic<T |> Target>(I64)
 
     meta fn load_order_code(o: Order) -> 0..=4 {
         match o {
@@ -1512,7 +1512,7 @@ pub sub Atomic {
     fn raw_fence(order: 0..=4) @Sync -> ()
 
     -- Declares an immortal `.bss` static atomic cell initialized to compile-time constant `init`.
-    attr(Meta::StaticInit)
+    meta[Meta::StaticInit]
     pub fn static_cell<T>(meta init: T) -> Atomic<T>
 
     -- Runs `action` with a zero-allocation stack-resident `ref Atomic<T>` initialized to `init`.
@@ -1607,7 +1607,7 @@ pub sub Atomic {
 pub use Atomic::Atomic
 
 -- Volatile memory-mapped peripheral register access with static alignment proofs.
-attr(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub sub Mmio {
     use std/core::(Effect, U8, U16, U32, U64)
     use std/meta
@@ -1633,24 +1633,24 @@ pub sub Mmio {
 }
 
 -- Controlled `.bss` static storage slots and IRQ-safe byte rings.
-attr(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub sub Static {
     use std/core::(Effect, I64, None, Some, Sync, U8, U8_MAX, U62)
     use std/meta
 
     -- Handle to a statically allocated critical-section cell holding flat value `T`.
-    attr(Meta::Owns<T>)
-    pub newtype(pkg) CriticalCell<T |> Meta::Flat>(I64)
+    meta[Meta::Owns<T>]
+    pub type(pkg) new CriticalCell<T |> Meta::Flat>(I64)
 
     -- Handle to a statically allocated IRQ-safe byte ring buffer.
-    pub newtype(pkg) IrqRing(I64)
+    pub type(pkg) new IrqRing(I64)
 
     -- Declares a `.bss` static critical-section cell initialized to compile-time constant `init`.
-    attr(Meta::StaticInit)
+    meta[Meta::StaticInit]
     pub fn critical_cell<T>(meta init: T) -> CriticalCell<T>
 
     -- Declares a `.bss` static IRQ-safe byte ring buffer of capacity `cap` bytes.
-    attr(Meta::StaticInit)
+    meta[Meta::StaticInit]
     pub fn ring_u8(meta cap: 1..=65536) -> IrqRing
 
     -- Runs `body` inside an IRQ-masked or mutex-guarded critical section with exclusive `mut` access.

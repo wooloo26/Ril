@@ -331,7 +331,7 @@ fn dbm_unsat_preserves_total_behavior_and_is_allowed_in_defer() {
     pkg.insert(
         pkg.entry.clone(),
         br#"
-newtype HttpClass(int) |> Between<100, 599>
+type new HttpClass(int) |> Between<100, 599>
 
 fn total_with_dbm_exhaustiveness(x: int, c: HttpClass) -> int {
     let base = match c._ {
@@ -373,12 +373,12 @@ fn main() -> () {
 #[test]
 fn recur_gc_safe_sct_clears_diverge_for_ranges_and_acyclic_adts_and_preserves_cyclic_diverge() {
     let src = r#"
-enum IntList {
+type sum IntList {
     Nil
     Cons(int, IntList)
 }
 
-newtype MutNode(.{ val: int, var next: ?MutNode })
+type new MutNode(.{ val: int, var next: ?MutNode })
 
 fn sum_range(n: int) -> int {
     recur 0..n as i..end, 0 as acc {
@@ -731,7 +731,7 @@ fn main() -> () {
 #[test]
 fn function_level_sct_and_rank_termination() {
     let src = r#"
-enum Tree {
+type sum Tree {
     Leaf(int)
     Node(Tree, Tree)
 }

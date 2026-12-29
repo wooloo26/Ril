@@ -5,7 +5,7 @@
 use std/test::assert
 
 -- @case static_proofs_and_proved_stdlib_runtime run-pass backend=both
-linear newtype Token(int)
+linear type new Token(int)
 fn drop_tok(t: Token) -> int { t._ }
 fn div_shift(a: int, d |> NonZero, k |> 0..=65536) -> int { (a / d) << k }
 fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
@@ -56,7 +56,7 @@ fn main() -> () {
 -- @expect-stdout second
 -- @expect-stdout first
 use std/io
-newtype(sub) Resource(.{ message: str })
+type(sub) new Resource(.{ message: str })
 fn acquire(message: str) -> Resource { Resource::(.{ message }) }
 fn close(resource: Resource) @Io::Console -> () { Io::println(resource.message) }
 fn main() @io -> () {
@@ -70,7 +70,7 @@ fn main() @io -> () {
 -- @case panic_runs_cleanup run-panic "failure" backend=both
 -- @expect-stdout cleanup
 use std/io
-newtype(sub) Resource(.{ id: int })
+type(sub) new Resource(.{ id: int })
 fn close(_resource: Resource) @Io::Console -> () { Io::println("cleanup") }
 fn main() @io -> () {
     with Io::host()
@@ -84,7 +84,7 @@ fn main() @io -> () {
 -- @expect-stdout first
 use std/io
 eff Finalize { fn report(message: str) -> () }
-newtype(sub) Resource(.{ message: str })
+type(sub) new Resource(.{ message: str })
 fn close(resource: Resource) @Finalize -> () { Finalize::report(resource.message) }
 fn main() @io -> () {
     with Io::host()
@@ -282,8 +282,8 @@ fn main() @io -> () {
 -- @case inferred_propagation_returns_widened_error run-pass backend=both
 -- @expect-stdout first
 use std/io
-enum Basic { First }
-enum Extended { ..Basic; Second }
+type sum Basic { First }
+type sum Extended { ..Basic; Second }
 fn first() -> !<int, Basic> { Err(Basic::First) }
 fn second() -> !<int, Extended> { Ok(3) }
 fn main() @io -> () {
@@ -501,7 +501,7 @@ fn main() @io -> () {
 }
 
 -- @case empty_record_and_unit_payload_sums_are_draft_roots run-pass backend=both
-enum Kind { Present(); Empty }
+type sum Kind { Present(); Empty }
 fn main() -> () {
     let empty = derive(.{}, _) {}
     let some = derive(Some(), _) {}
@@ -518,7 +518,7 @@ fn main() -> () {
 -- @expect-stdout 5:8
 use std/io
 eff Report { fn emit(value: int) -> () }
-newtype(sub) Event(.{ value: int })
+type(sub) new Event(.{ value: int })
 fn record(event: Event) @Report -> () { Report::emit(event.value) }
 fn main() @io -> () {
     with Io::host()
@@ -538,7 +538,7 @@ fn main() @io -> () {
 
 -- @case draft_matches_and_updates_active_variant_payload run-pass backend=both
 type Cell = .{ count: int }
-enum Kind { Present(Cell); Empty }
+type sum Kind { Present(Cell); Empty }
 fn main() -> () {
     let base = Kind::Present(Cell.{ count: 7 })
     let updated = derive(base, draft) {
@@ -551,7 +551,7 @@ fn main() -> () {
 }
 
 -- @case mutable_cleanup_changes_the_callers_resource run-pass backend=both
-newtype(sub) Handle(.{ var id: int })
+type(sub) new Handle(.{ var id: int })
 mut fn close(mut handle: Handle) -> () { handle.id = 42 }
 mut fn scope(mut handle: Handle) -> () {
     defer close(mut handle)
@@ -565,7 +565,7 @@ fn main() -> () {
 }
 
 -- @case draft_raw_writes_nominal_tuple_coordinates run-pass backend=both
-newtype Pair(int, int)
+type new Pair(int, int)
 fn main() -> () {
     let base = Pair::(1, 2)
     let updated = derive(base, draft) {
@@ -578,8 +578,8 @@ fn main() -> () {
 -- @case proved_map_invariants_slice_and_unreachable_runtime run-pass backend=both
 type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
 type fn WindowLen<xs: []int, a: int, b: int> -> bool { Len<xs> == b - a }
-newtype Port(int) |> Between<1, 65535>
-newtype Span(.{ lo: int, hi: int }) |> ValidSpan
+type new Port(int) |> Between<1, 65535>
+type new Span(.{ lo: int, hi: int }) |> ValidSpan
 
 fn get_key(m: [str: int], k |> in(m)) -> int { m[k] }
 fn slice_window(xs: []int, a: int, b |> AtLeast<a>) -> new []int |> WindowLen<a, b> {
@@ -620,7 +620,7 @@ eff Stop { fn halt(v: int) @ctl -> () }
 eff Step { fn pause() @ctl -> () }
 eff Log { fn record(msg: str) -> () }
 
-enum Suspended { Done(int); Paused(Ctl<fn() @Fail @Log -> Suspended>) }
+type sum Suspended { Done(int); Paused(Ctl<fn() @Fail @Log -> Suspended>) }
 
 fn main() -> () {
     let mut trace: []str = []
@@ -1031,7 +1031,7 @@ type LedgerHandle = .{
     label: str,
 }
 
-newtype ClockWrap(.{ now_ms: fn() -> int |> Nat })
+type new ClockWrap(.{ now_ms: fn() -> int |> Nat })
 
 fn new_ledger(label: str) &env -> new LedgerHandle {
     let mut state = .{ var total: 0 }

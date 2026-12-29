@@ -1,6 +1,6 @@
 -- Shared diagnostic and fenced code block records for `doc_check`.
 
-pub newtype CodeBlock(.{
+pub type new CodeBlock(.{
     path: str,
     line: int,
     language: str,
@@ -8,7 +8,7 @@ pub newtype CodeBlock(.{
     sections: []str,
 })
 
-pub newtype Diag(.{
+pub type new Diag(.{
     path: str,
     line: int,
     col: int,

@@ -256,11 +256,26 @@ fn collect_lexical_tokens(
                 insert_token(tokens_by_start, text, tok.span, TT_TYPE, MOD_DEFAULT_LIB);
             }
             Kind::Ident(IdentKind::Value) => {
-                // Contextual `linear` modifier before `type`.
-                if matches!(
-                    contextual_type_modifier_at(tokens, text, i),
-                    Some(ContextualTypeModifier::Linear)
-                ) {
+                // Contextual `linear` modifier before `type`, or contextual `sum` after `type[(sub|pkg)]`.
+                let is_contextual_sum = tok_txt == "sum"
+                    && (i >= 1
+                        && tokens
+                            .get(i - 1)
+                            .is_some_and(|t| t.kind == Kind::Keyword(lexer::Kw::Type))
+                        || i >= 4
+                            && tokens
+                                .get(i - 4)
+                                .is_some_and(|t| t.kind == Kind::Keyword(lexer::Kw::Type))
+                            && tokens
+                                .get(i - 3)
+                                .is_some_and(|t| t.kind == Kind::LParen && t.tight_left)
+                            && tokens.get(i - 1).is_some_and(|t| t.kind == Kind::RParen));
+                if is_contextual_sum
+                    || matches!(
+                        contextual_type_modifier_at(tokens, text, i),
+                        Some(ContextualTypeModifier::Linear)
+                    )
+                {
                     insert_token(tokens_by_start, text, tok.span, TT_MODIFIER, 0);
                 }
             }
@@ -824,7 +839,7 @@ mod tests {
             "-- ```ril\n",
             "-- let example = 42\n",
             "-- ```\n",
-            "pub linear newtype(sub) Box(int)\n",
+            "pub linear type(sub) new Box(int)\n",
             "pub ^mut fn f(mut x: int, ^mut y: int) @io &detach &env -> str {\n",
             "    let s = #\"line1\n",
             "line2\"#\n",
@@ -860,17 +875,14 @@ mod tests {
                 .any(|t| t.0 == 2 && t.5.contains("let example")),
             "doc fence body must not be overridden by comment semantic token: {decoded:?}"
         );
-        // 3. Contextual `linear` before `newtype` is a modifier; `newtype` is keyword.
+        // 3. Contextual `linear` before `type` is a modifier; `type` is keyword; `new` is modifier.
         assert!(
             decoded
                 .iter()
                 .any(|t| t.3 == TT_MODIFIER && t.5 == "linear")
         );
-        assert!(
-            decoded
-                .iter()
-                .any(|t| t.3 == TT_KEYWORD && t.5 == "newtype")
-        );
+        assert!(decoded.iter().any(|t| t.3 == TT_KEYWORD && t.5 == "type"));
+        assert!(decoded.iter().any(|t| t.3 == TT_MODIFIER && t.5 == "new"));
         // 4. `^mut`, `@io`, `&detach` are cleanly classified.
         assert!(decoded.iter().any(|t| t.3 == TT_MODIFIER && t.5 == "^mut"));
         assert!(decoded.iter().any(|t| t.3 == TT_MACRO && t.5 == "@io"));
@@ -960,9 +972,11 @@ mod tests {
     #[test]
     fn shared_lexer_helpers_highlight_linear_and_at_amp_up() {
         let text = concat!(
-            "pub linear newtype(pkg) Handle(int)\n",
+            "pub linear type(pkg) new Handle(int)\n",
             "let linear = 1\n",
             "type Cb = fn() @&up -> ()\n",
+            "pub type(sub) sum Flag { A; B }\n",
+            "let sum = 2\n",
         );
         let src = SourceFile::from_bytes(FileId(99), PathBuf::from("pkg/mod.ril"), text.as_bytes())
             .expect("source");
@@ -978,6 +992,17 @@ mod tests {
             !decoded
                 .iter()
                 .any(|t| t.0 == 1 && t.3 == TT_MODIFIER && t.5 == "linear")
+        );
+        // Contextual `sum` after `type(sub)` is a modifier; ordinary `let sum = 2` is not.
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 3 && t.3 == TT_MODIFIER && t.5 == "sum")
+        );
+        assert!(
+            !decoded
+                .iter()
+                .any(|t| t.0 == 4 && t.3 == TT_MODIFIER && t.5 == "sum")
         );
         // `@&up` highlights `@` as macro and `&up` as a single merged modifier.
         assert!(

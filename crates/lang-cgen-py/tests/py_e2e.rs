@@ -140,7 +140,7 @@ fn main() @io -> () {
 fn py_e2e_decl_py_async_zerocopy_bytes_ffi_error_mut_rollback_and_traps() {
     // 1. Verify `^mut` is rejected on `decl py` with E0401.
     let bad_shared = r#"
-extern py as PyBad {
+ffi(py) PyBad {
     ^mut fn hold(^mut xs: []int) @io -> ()
 }
 fn main() @io -> () {
@@ -160,7 +160,7 @@ fn main() @io -> () {
 use std/ffi
 use std/io
 
-extern py as PyAudio {
+ffi(py) PyAudio {
     fn async_echo(data: bytes) @io @Ffi::Async -> bytes
     fn bool_trap() @io -> !<int, Ffi::Error>
     fn surrogate_trap() @io -> !<str, Ffi::Error>
@@ -386,7 +386,7 @@ use std/ffi
 use std/io
 use std/time
 
-extern py as PyHost {
+ffi(py) PyHost {
     fn yield_once() @io @Ffi::Async -> ()
 }
 
@@ -559,7 +559,7 @@ fn main() @io -> () {
     let lib_src = r#"
 use std/ffi
 
-attr(Ffi::Symbol::("py_custom_add"))
+meta[Ffi::Symbol::("py_custom_add")]
 pub fn add_pair(a |> U32, b |> U32) -> int {
     a + b
 }
@@ -1245,7 +1245,7 @@ use std/sys
 
 type Vec2 = .{ x |> I32, y |> I32 }
 
-extern py as AudioPy {
+ffi(py) AudioPy {
     mut fn scale_pcm(mut pcm: Sys::Buffer<f32>, factor: f64) @io -> bool
     ref fn inspect_frame(ref frame: Sys::Buffer<U8>) @io -> int
     mut fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> !<(), Ffi::Error>
@@ -1451,7 +1451,7 @@ fn py_e2e_foreign_use_inline_module_specifier() {
     let source = r#"
 use std/io
 
-extern py "math" as PyMath {
+ffi(py: "math") PyMath {
     fn isqrt(n |> Nat) @no(io) -> Nat
 }
 

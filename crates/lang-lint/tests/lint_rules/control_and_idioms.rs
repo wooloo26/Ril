@@ -99,7 +99,7 @@ fn migrated_style_and_dead_code_lints_fire_by_default() -> Result<(), String> {
         "pub type HTTPServer = .{ port: int }\n",
         "pub type Bad_Server = .{ port: int }\n",
         "meta let max_size = 10\n",
-        "pub linear newtype Token\n",
+        "pub linear type new Token\n",
         "pub fn consume_token(t: Token) -> () {\n",
         "    let Token = t\n",
         "}\n",
@@ -828,12 +828,12 @@ fn redundant_variant_parens_covers_exprs_patterns_and_nested_one_pass_edits() ->
 #[test]
 fn redundant_wildcards_collapses_consecutive_and_adjacent_rest_safely() -> Result<(), String> {
     let src = concat!(
-        "pub enum Node {\n",
+        "pub type sum Node {\n",
         "    Big(int, int, int, int)\n",
         "    Split(int, int, int, int, int)\n",
         "    One(int)\n",
         "}\n",
-        "pub newtype Triple(int, int, int)\n",
+        "pub type new Triple(int, int, int)\n",
         "\n",
         "pub fn demo(n: Node, t: Triple, tup: (int, int, int), r: !<(int, int), str>) -> int {\n",
         "    let (a, _, _) = tup\n",

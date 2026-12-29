@@ -16,20 +16,20 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Token, Word)
 
 -- Generic-argument angle disambiguation mode for path parsing.
-pub enum Angle {
+pub type sum Angle {
     TypeAngle
     ExprAngle
     NoAngle
 }
 
 -- Active delimiter layout mode (`List` skips newlines implicitly; `Block` does not).
-pub enum Layout {
+pub type sum Layout {
     List
     Block
 }
 
 -- Statement sequence parsing context.
-pub enum DeclContext {
+pub type sum DeclContext {
     Module
     Sub
     Snippet
@@ -40,14 +40,14 @@ pub enum DeclContext {
 }
 
 -- Open delimiter stack frame.
-pub newtype Delimiter(.{
+pub type new Delimiter(.{
     close: str,
     opening: Span,
     layout: Layout,
 })
 
 -- Context flags governing expression parsing.
-pub newtype ExprContext(.{
+pub type new ExprContext(.{
     angle: bool = false,
     stop_at_as: bool = false,
     allow_range: bool = false,
@@ -63,7 +63,7 @@ pub fn default_expr_ctx() -> ExprContext {
 }
 
 -- Saved parser snapshot for speculative rollback.
-pub newtype AstCheckpoint(.{
+pub type new AstCheckpoint(.{
     pos: int,
     last: Span,
     delimiters: int,

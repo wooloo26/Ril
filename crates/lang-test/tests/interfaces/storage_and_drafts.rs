@@ -9,7 +9,7 @@ fn observed_storage_targets_survive_separate_compilation() {
     let source = br#"
 pub type Cell = .{ var count: int }
 pub type Shelf = .{ ^mut item: Cell }
-pub enum Out { Frozen(Shelf); Count(int) }
+pub type sum Out { Frozen(Shelf); Count(int) }
 pub type Action = fn(new Shelf) -> new Out
 pub type Slot = .{ var action: Action }
 pub type Holder = .{ var ^mut slot: Slot }
@@ -388,7 +388,7 @@ fn k_iface_no_ctl_params_and_opaque_must_consume_survive_separate_compilation() 
     use lang_source::diag::Code;
 
     let source = br#"
-pub linear newtype(sub) Token(.{ k: Ctl<fn() -> ()> })
+pub linear type(sub) new Token(.{ k: Ctl<fn() -> ()> })
 pub fn make_token(k: Ctl<fn() -> ()>) -> Token { Token::(.{ k }) }
 pub fn consume_token(t: Token) -> () {
     let Token::(.{ k }) = t
@@ -469,7 +469,7 @@ fn clone_replays_callable_constraints_across_interfaces() {
     let source = br#"
 pub type Cell = .{ var count: int }
 pub type Shelf = .{ ^mut item: Cell }
-pub enum Out { Frozen(Shelf); Count(int) }
+pub type sum Out { Frozen(Shelf); Count(int) }
 pub type Action = fn(new Shelf) -> new Out
 pub type Pair = .{ item: Cell, var tag: int }
 pub fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
@@ -579,7 +579,7 @@ fn ordered_draft_updates_survive_separate_compilation() {
     let source = br#"
 pub type Cell = .{ var count: int }
 pub type Shelf = .{ ^mut item: Cell }
-pub enum Out { Frozen(Shelf); Count(int) }
+pub type sum Out { Frozen(Shelf); Count(int) }
 pub type Action = fn(new Shelf) -> new Out
 pub type Pair = .{ left: []Action, right: []Action }
 pub type Update = fn(mut []Action) -> ()
@@ -781,12 +781,12 @@ fn sealed_portability_and_flat_layout_survive_separate_compilation() {
 use std/ffi
 use std/meta
 
-pub newtype(sub) Leak(Ffi::Handle)
+pub type(sub) new Leak(Ffi::Handle)
 
-attr(Meta::Owns<T>)
-pub newtype(sub) Handle<T>(I64)
+meta[Meta::Owns<T>]
+pub type(sub) new Handle<T>(I64)
 
-pub newtype(sub) OpaqueFlat(.{ x |> U32, y |> U32 })
+pub type(sub) new OpaqueFlat(.{ x |> U32, y |> U32 })
 
 pub fn check_portable<T |> Meta::Portable>(_x: T) -> () {}
 "#;
@@ -1082,11 +1082,11 @@ fn rili_preserves_writable_inherent_live_and_env() {
     let lib_src = br#"
 pub type Box = .{ var n: int }
 pub type Step = fn() &up -> int
-pub newtype(sub) Counter(.{ ^mut next: Step })
-pub newtype(sub) Holder<T>(.{ mut items: [^mut]T })
-pub newtype(sub) LivePlain(.{ f: Step })
-pub newtype(sub) LiveItems<T>(.{ items: [^mut]T })
-pub newtype(sub) PlainWrap(.{ x: int, tags: []str })
+pub type(sub) new Counter(.{ ^mut next: Step })
+pub type(sub) new Holder<T>(.{ mut items: [^mut]T })
+pub type(sub) new LivePlain(.{ f: Step })
+pub type(sub) new LiveItems<T>(.{ items: [^mut]T })
+pub type(sub) new PlainWrap(.{ x: int, tags: []str })
 
 pub fn make_counter() &env -> new Counter {
     var n = 0

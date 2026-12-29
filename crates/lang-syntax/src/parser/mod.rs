@@ -1056,7 +1056,7 @@ mod tests {
             "meta let OPEN = #\"{\"#\nfn main() -> () {}\n",
             "meta let OPEN2 = \"{{\"\nfn main() -> () {}\n",
             "fn helper() -> int where type Cb = fn() -> int { 1 }\nfn main() -> () {}\n",
-            "fn helper() -> int where enum S { A; B } { 1 }\nfn main() -> () {}\n",
+            "fn helper() -> int where type sum S { A; B } { 1 }\nfn main() -> () {}\n",
             "meta let W = \"where\"\nfn main() -> () {}\n",
         ] {
             let src =
@@ -1156,10 +1156,60 @@ mod tests {
             "fn f() -> int { with { E::op = \\-> 1\n E::op() } }\n",
             FileKind::Module,
         );
-        must_parse("newtype(pkg) Token(int)\n", FileKind::Module);
-        must_parse("newtype(sub) Opaque<T>\n", FileKind::Interface);
-        must_fail_parse("newtype(sub) Opaque<T>\n", FileKind::Module);
-        must_fail_parse("newtype Bad(sub int)\n", FileKind::Module);
+        must_parse("type(pkg) new Token(int)\n", FileKind::Module);
+        must_parse("type(sub) new Opaque<T>\n", FileKind::Interface);
+        must_fail_parse("type(sub) new Opaque<T>\n", FileKind::Module);
+        must_fail_parse("type new Bad(sub int)\n", FileKind::Module);
+        must_fail_parse("type new(sub) Bad(int)\n", FileKind::Module);
+        must_fail_parse("type sum(sub) Bad { A }\n", FileKind::Module);
+        must_fail_parse("linear type Alias = int\n", FileKind::Module);
+        must_fail_parse("type(sub) Alias = int\n", FileKind::Module);
+        must_parse("linear type(sub) new Handle(int)\n", FileKind::Module);
+        must_parse(
+            "meta[Tag] pub type(sub) new Tagged(int)\n",
+            FileKind::Module,
+        );
+        must_parse(
+            "meta[A, B] pub type sum TaggedSum { A; B(int) }\n",
+            FileKind::Module,
+        );
+        must_fail_parse("fn f() -> () { meta[1, 2] }\n", FileKind::Module);
+        must_parse("fn f() -> []int { meta [1, 2] }\n", FileKind::Module);
+        must_parse(
+            "ffi(c) Libc { fn c_abs(x: int) @no(io) -> int }\n",
+            FileKind::Module,
+        );
+        must_parse(
+            "pub ffi(js: \"./host.mjs\") Host { fn ping() @io -> () }\n",
+            FileKind::Module,
+        );
+        must_parse(
+            "pub ffi(js/node) NodeHost { fn pid() @io -> int }\n",
+            FileKind::Module,
+        );
+        must_fail_parse("ffi (c) Libc {}\n", FileKind::Module);
+        must_fail_parse("ffi(c) as Libc {}\n", FileKind::Module);
+        must_fail_parse("ffi(js \"./host.mjs\") Host {}\n", FileKind::Module);
+        must_fail_parse("ffi(js: ) Host {}\n", FileKind::Module);
+        must_fail_parse("ffi(c: \"libm\") BadC {}\n", FileKind::Module);
+        must_fail_parse("fn f() @() -> () {}\n", FileKind::Module);
+        must_parse(
+            "ref fn f(ref x: Box) -> ref(x) Box { x }\n",
+            FileKind::Module,
+        );
+        must_fail_parse(
+            "ref fn f(ref x: Box) -> ref (x) Box { x }\n",
+            FileKind::Module,
+        );
+        must_fail_parse(
+            "^mut fn f(^mut x: Box) -> ^mut (x) Box { x }\n",
+            FileKind::Module,
+        );
+        must_parse(
+            "with ref fn f() @with(E) -> ref Box { x }\n",
+            FileKind::Module,
+        );
+        must_parse("meta 1 + 2 == 3\n", FileKind::Module);
         must_parse(
             "fn f(u: User) -> User { derive u { u.x = 1 } }\n",
             FileKind::Module,
@@ -1205,18 +1255,18 @@ mod tests {
             FileKind::Module,
         );
         must_fail_parse("fn f() -> User { derive _ {} }\n", FileKind::Module);
-        must_parse("enum(sub) Secret { A; B(int) }\n", FileKind::Module);
+        must_parse("type(sub) sum Secret { A; B(int) }\n", FileKind::Module);
         must_parse(
-            "newtype Marker\nsub Helpers { fn f() -> int { 1 } }\n",
+            "type new Marker\nsub Helpers { fn f() -> int { 1 } }\n",
             FileKind::Module,
         );
         must_parse(
-            "newtype Cursor(.{ data: bytes, sub var pos: int = 0 })\n",
+            "type new Cursor(.{ data: bytes, sub var pos: int = 0 })\n",
             FileKind::Module,
         );
-        must_fail_parse("newtype(sub) Bad(.{ sub x: int })\n", FileKind::Module);
+        must_fail_parse("type(sub) new Bad(.{ sub x: int })\n", FileKind::Module);
         must_fail_parse("type Bad = .{ sub x: int }\n", FileKind::Module);
-        must_fail_parse("newtype(pkg) Bad\n", FileKind::Module);
+        must_fail_parse("type(pkg) new Bad\n", FileKind::Module);
         must_parse("type V2<T1> = T1\n", FileKind::Module);
         must_parse("fn f(a: ?int, b: int) -> int { a??b }\n", FileKind::Module);
         must_parse(

@@ -18,8 +18,8 @@ pub sub Mutex {
     use std/meta
 
     -- Must-consume handle to a mutex-guarded value; release with `Sync::Mutex::free`.
-    attr(Meta::Owns<T>)
-    pub linear newtype(pkg) Mutex<T |> Super::Portable>(I64)
+    meta[Meta::Owns<T>]
+    pub linear type(pkg) new Mutex<T |> Super::Portable>(I64)
 
     -- Allocates a heap mutex initialized with `init`.
     pub fn create<T>(init: T) @alloc @no(Effect::Suspend) &detach(init) -> !<Mutex<T>, AllocError>
@@ -60,31 +60,31 @@ pub sub Channel {
     use std/meta
 
     -- Immutable portable sender handle, freely shared via plain `let`.
-    attr(Meta::Owns<T>)
-    pub newtype(pkg) Sender<T |> Super::Portable>(I64)
+    meta[Meta::Owns<T>]
+    pub type(pkg) new Sender<T |> Super::Portable>(I64)
 
     -- Must-consume portable receiver handle; release with `Sync::Channel::close_receiver`.
-    attr(Meta::Owns<T>)
-    pub linear newtype(pkg) Receiver<T |> Super::Portable>(I64)
+    meta[Meta::Owns<T>]
+    pub linear type(pkg) new Receiver<T |> Super::Portable>(I64)
 
     -- Failure when sending into a closed channel, returning the unsent payload.
-    pub enum SendError<T> {
+    pub type sum SendError<T> {
         Closed(T)
     }
 
     -- Failure from non-blocking `try_send` / `try_send_new`.
-    pub enum TrySendError<T> {
+    pub type sum TrySendError<T> {
         Full(T)
         Closed(T)
     }
 
     -- Failure when receiving from an empty, closed channel.
-    pub enum ReceiveError {
+    pub type sum ReceiveError {
         Closed
     }
 
     -- Failure from non-blocking `try_receive`.
-    pub enum TryReceiveError {
+    pub type sum TryReceiveError {
         Empty
         Closed
     }
@@ -139,8 +139,8 @@ pub sub SharedCell {
     use std/meta
 
     -- Immutable portable handle to an RCU-guarded snapshot.
-    attr(Meta::Owns<T>)
-    pub newtype(pkg) SharedCell<T |> Super::Portable>(I64)
+    meta[Meta::Owns<T>]
+    pub type(pkg) new SharedCell<T |> Super::Portable>(I64)
 
     -- Allocates a `SharedCell` initialized with immutable snapshot `init`.
     pub fn create<T>(init: T) @gc &detach(init) -> SharedCell<T>

@@ -17,7 +17,7 @@ pub eff System =
     + Process::Runner
 
 -- Bridges all standard host-OS capabilities to ambient `@io`.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn host() @io @with(System) -> () {
     with Io::host()
     with Fs::host()

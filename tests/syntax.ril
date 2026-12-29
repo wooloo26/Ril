@@ -137,7 +137,7 @@ fn bad() -> () {
 sub Sizes {
     pub meta let SIZE = 3
 }
-newtype Box(int)
+type new Box(int)
 type Rec = .{ x: int }
 meta let MIN = 0
 meta let MAX = 10
@@ -197,13 +197,13 @@ fn bad() -> () {
 }
 
 -- @case type_decl_forbids_effect_annotation_e0330 compile-fail E0330
-newtype BadEff(@io)
+type new BadEff(@io)
 
 -- @case type_decl_forbids_state_annotation_e0331 compile-fail E0331
-newtype BadState(&up)
+type new BadState(&up)
 
 -- @case sum_variant_forbids_effect_annotation_e0332 compile-fail E0332
-enum BadSum {
+type sum BadSum {
     A(int) @io
 }
 
@@ -245,11 +245,11 @@ fn bad_guard_where(x: int) -> int {
 }
 
 -- @case colon_colon_underscore_expr_rejected_e0120 compile-fail E0120
-newtype Id(int)
+type new Id(int)
 fn bad_raw_expr(x: Id) -> int { x::_ }
 
 -- @case colon_colon_underscore_type_rejected_e0101 compile-fail E0101
-newtype Id(int)
+type new Id(int)
 type BadRaw = Id::_
 
 -- @case bare_where_and_refinement_predicates compile-pass
@@ -407,34 +407,34 @@ fn decl() -> int {
 }
 
 -- @case foreign_use_c_parses_compile_pass compile-pass stage=parse
-extern c as NativeLib {
+ffi(c) NativeLib {
     fn add(a: int, b: int) @no(io) -> int
 }
 
 -- @case foreign_use_js_with_module_spec_parses_compile_pass compile-pass stage=parse
-extern js "./custom.ffi.js" as CustomJs {
+ffi(js: "./custom.ffi.js") CustomJs {
     fn ping() @io -> ()
 }
 
 -- @case foreign_use_c_module_spec_rejected_e0120 compile-fail E0120 stage=parse
-extern c "libm" as BadC {
+ffi(c: "libm") BadC {
     -- ^ E0120
     fn sin(x: f64) @no(io) -> f64
 }
 
 -- @case foreign_use_block_local_rejected_e0120 compile-fail E0120 stage=parse
 fn bad() -> () {
-    extern c as LocalC {
+    ffi(c) LocalC {
     -- ^ E0120
         fn ping() @io -> ()
     }
 }
 
 -- @case foreign_use_attrs_rejected_e0708 compile-fail E0708 stage=parse
-newtype Tag
-attr(Tag)
+type new Tag
+meta[Tag]
 -- ^ E0708
-extern c as TaggedC {
+ffi(c) TaggedC {
     fn ping() @io -> ()
 }
 

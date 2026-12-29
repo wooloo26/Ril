@@ -720,9 +720,9 @@ use std/bits
 use std/endian
 use std/sys
 
-newtype(sub) Score(f64)
-newtype(sub) ByteTag(U8)
-newtype(sub) WordId(U64)
+type(sub) new Score(f64)
+type(sub) new ByteTag(U8)
+type(sub) new WordId(U64)
 type PairF64 = .{ x: f64, y: f64 }
 
 ref fn read_pair_field(
@@ -935,7 +935,7 @@ fn sys_buf_rejects_non_flat_and_nested_elements() {
             r#"
 use std/sys
 
-enum MaybeU8 {{
+type sum MaybeU8 {{
     None
     Some(U8)
 }}
@@ -1030,7 +1030,7 @@ fn native_nogc_aot_safe_decl_c_and_compile_time_guards() -> Result<(), String> {
 use std/ffi
 use std/sys
 
-extern c as Host {
+ffi(c) Host {
     ref fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
     fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> !<0..=100, Ffi::Fault>
     mut fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> !<(), Ffi::Fault>
@@ -1192,7 +1192,7 @@ RilResult_unit host_close_box(RilFfiHandle h) {
     // Verify negative compile-time guards on `decl c`:
     // 1. `@no(panic)` on refined non-Result return is rejected with E0628.
     let bad_no_panic = r#"
-extern c as Bad {
+ffi(c) Bad {
     fn bad() @no(io, panic) -> 0..=100
 }
 fn main() -> () { let _ = Bad::bad() }
@@ -1212,7 +1212,7 @@ fn main() -> () { let _ = Bad::bad() }
     // 2. `@Ffi::Async` on `decl c` is rejected with E0620.
     let bad_async = r#"
 use std/ffi
-extern c as Bad {
+ffi(c) Bad {
     fn bad() @io @Ffi::Async -> ()
 }
 fn main() -> () {}
@@ -2260,7 +2260,7 @@ fn equal_flat_sums_packed_arrays_zero_len_buf_fmt_and_polymorphic_io() -> Result
 use std/meta
 use std/sys
 
-enum Shape {
+type sum Shape {
     Dot
     Circle(f64)
     Rect(f64, f64)
@@ -2839,7 +2839,7 @@ fn native_unit_lib_and_cdylib_with_symbol_owned_handle_and_cfn() -> Result<(), S
             r#"
 use std/ffi
 
-extern c as Host {
+ffi(c) Host {
     fn apply(f: fn(U32) @no(gc, ctl, panic) &no(up) -> U32, x |> U32) @no(io, gc, ctl, panic) -> U32
 }
 
@@ -2856,9 +2856,9 @@ fn main() -> () {
             r#"
 use std/ffi
 
-newtype ResTag
+type new ResTag
 
-extern c as Host {
+ffi(c) Host {
     fn open_res() @io @no(panic, abort, diverge) -> !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
 }
 
@@ -2876,9 +2876,9 @@ fn main() @io -> () {
             r#"
 use std/ffi
 
-newtype ResTag
+type new ResTag
 
-extern c as Host {
+ffi(c) Host {
     fn open_res() @io @no(panic, abort, diverge) -> !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
     fn close_res(h: Ffi::OwnedHandle<ResTag>) @io @no(panic, abort, diverge) -> ()
 }
@@ -2898,7 +2898,7 @@ fn main() @io -> () {
             "bare @no(panic) decl c returning bool rejected",
             Code::E0628,
             r#"
-extern c as Host {
+ffi(c) Host {
     fn bad_flag(x |> U32) @no(io, panic) -> bool
 }
 
@@ -2931,7 +2931,7 @@ fn main() -> () {
 use std/bits
 use std/ffi
 
-attr(Ffi::Symbol::("ril_native_sum_u32"))
+meta[Ffi::Symbol::("ril_native_sum_u32")]
 pub ref fn sum_u32(ref xs: []U32) @no(gc, ctl, panic) -> U32 {
     let n = len(ref xs)
     recur 0..n as i, 0 as acc
@@ -3685,7 +3685,7 @@ fn main() -> () {
         // 16. Omitting `as` on `with fn` returning a linear value -> E0625
         (
             r#"
-linear newtype Tok(int)
+linear type new Tok(int)
 with fn open_tok() -> Tok { Tok::(1) }
 fn main() -> () {
     with open_tok()

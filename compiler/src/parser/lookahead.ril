@@ -7,13 +7,13 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw)
 
 -- Depth-0 prescan result inside `[...]` type brackets.
-pkg newtype BracketScan(.{
+pkg type new BracketScan(.{
     has_colon: bool = false,
     has_semi: bool = false,
 })
 
 -- Depth-0 prescan result inside `(...)` type parentheses.
-pkg newtype ParenScan(.{
+pkg type new ParenScan(.{
     has_comma: bool,
     has_expr_op: bool,
     has_type_only: bool,

@@ -4,7 +4,7 @@ use std/array
 use std/core::(InBounds, Len, Nat, None, Orderable, Pre, Some, len)
 
 -- Binary min-heap (`NaN` sorts last).
-pub newtype(sub) Heap<T: Orderable>(.{ mut items: []T })
+pub type(sub) new Heap<T: Orderable>(.{ mut items: []T })
 
 fn is_less<T: Orderable>(a: T, b: T) -> bool {
     a < b || (a == a && b != b)

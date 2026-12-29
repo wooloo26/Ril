@@ -7,7 +7,7 @@ use std/test::assert
 -- @case appended_callbacks_keep_their_positions_in_arrays_and_drafts run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
@@ -31,7 +31,7 @@ fn main() -> () {
 -- @case slice_and_rest_index_the_selected_callable run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
@@ -57,7 +57,7 @@ fn main() -> () {
 -- @case closure_appends_to_the_current_captured_array_and_reads_the_current_callable run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
@@ -80,7 +80,7 @@ fn main() -> () {
 -- @case returned_closures_share_the_same_captured_slot run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Slot = .{ var action: Action }
 type Writer = fn() &up -> ()
@@ -108,7 +108,7 @@ fn main() -> () {
 -- @case a_direct_store_overwrites_the_previous_callback_store run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Slot = .{ var action: Action }
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
@@ -132,7 +132,7 @@ fn main() -> () {
 -- @case callback_reads_capture_the_value_at_the_read run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Slot = .{ var action: Action }
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
@@ -174,7 +174,7 @@ fn main() -> () {
 -- @case callback_writes_follow_the_object_selected_at_each_read run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 type Slot = .{ var action: fn(new Shelf) -> new Out }
 type Holder = .{ var ^mut slot: Slot }
 type Swap = fn(mut Holder) -> ()
@@ -216,7 +216,7 @@ fn main() -> () {
 -- @case forwarded_drafts_sample_the_committed_graph run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Update = fn(mut []Action) -> ()
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
@@ -242,7 +242,7 @@ fn main() -> () {
 -- @case derive_updates_captured_fields_and_bindings run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Slot = .{ var action: Action }
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
@@ -269,7 +269,7 @@ fn main() -> () {
 -- @case draft_appends_follow_the_current_path_and_preserve_other_occurrences run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Pair = .{ left: []Action, right: []Action }
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
@@ -300,7 +300,7 @@ fn main() -> () {
 -- @case calls_and_captured_writers_keep_append_order run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
@@ -335,7 +335,7 @@ fn main() -> () {
 -- @case consecutive_appends_follow_the_length_of_the_replacement_array run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf); Count(int) }
+type sum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Batch = .{ var ^mut items: []Action }
 type Replace = fn(mut Batch) -> ()
@@ -402,8 +402,8 @@ fn main() -> () {
 }
 
 -- @case nominal_raw_preserves_record_payloads run-pass backend=both
-newtype Packet<T>(.{ payload: T })
-newtype Parcel<T>(T)
+type new Packet<T>(.{ payload: T })
+type new Parcel<T>(T)
 fn get() -> !<int, str> { Ok(42) }
 fn packet() -> Packet<!<int, str>> { Packet::(.{ payload: get() }) }
 fn parcel() -> Parcel<!<int, str>> { Parcel::(get()) }
@@ -435,7 +435,7 @@ fn main() -> () {
 }
 
 -- @case loops_can_grow_recursive_immutable_data run-pass backend=both
-enum Tree { Leaf(int); Fork(Tree, Tree) }
+type sum Tree { Leaf(int); Fork(Tree, Tree) }
 fn grow(count: int) -> Tree {
     recur 0..count as i..end, Tree::Leaf(1) as tree {
         if i < end {
@@ -453,7 +453,7 @@ fn main() -> () {
 }
 
 -- @case loops_can_grow_shared_recursive_data run-pass backend=both
-newtype Node(.{ var value: int, var ^mut next: ?Node })
+type new Node(.{ var value: int, var ^mut next: ?Node })
 mut fn copy(mut target: Node, ref reader: Node) -> () { target.value = reader.value }
 fn read(count: int) -> int {
     let mut tail = Node::(.{ var value: 4, var ^mut next: None })
@@ -483,7 +483,7 @@ fn read(count: int) -> int {
 fn main() -> () { assert(read(80) == 78) }
 
 -- @case callback_forwarded_chain_keeps_the_callers_tail run-pass backend=both
-newtype Link(.{ var value: int, var ^mut next: ?Link })
+type new Link(.{ var value: int, var ^mut next: ?Link })
 ^mut fn build(^mut tail: Link, count: int) -> new(^mut tail) Link {
     var ^mut head = tail
     recur 0..count as i..end {
@@ -518,7 +518,7 @@ fn main() -> () {
 }
 
 -- @case a_cyclic_graph_can_be_cloned_compared_and_inspected run-pass backend=both
-newtype Node(.{ var value: int, var ^mut next: ?Node })
+type new Node(.{ var value: int, var ^mut next: ?Node })
 fn main() -> () {
     let mut first = Node::(.{ var value: 20, var ^mut next: None })
     let mut second = Node::(.{ var value: 22, var ^mut next: None })
@@ -990,7 +990,7 @@ fn main() @io -> () {
 -- @case record_defaults_are_evaluated_in_order run-pass backend=both
 -- @expect-stdout 22
 use std/io
-newtype Settings(.{ start: int, finish: int = start + 10 })
+type new Settings(.{ start: int, finish: int = start + 10 })
 fn main() @io -> () {
     with Io::host()
     let settings = Settings::(.{ start: 12 })
@@ -1069,9 +1069,9 @@ fn main() -> () {
 }
 
 -- @case included_sum_patterns_keep_members_for_the_binder run-pass backend=both
-enum Network { Offline; Timeout(int) }
-enum Account { Invalid }
-enum Failure { ..Network; ..Account; Other }
+type sum Network { Offline; Timeout(int) }
+type sum Account { Invalid }
+type sum Failure { ..Network; ..Account; Other }
 fn status(value: Failure) -> int {
     match value {
         Network as net -> match net { Network::Offline -> 1; Network::Timeout(code) -> code }
@@ -1086,18 +1086,18 @@ fn main() -> () {
 }
 
 -- @case direct_reflection_call_becomes_runtime_snapshot run-pass backend=both
-newtype Role(str)
-attr(Role::("admin"))
-newtype Request(.{ email: str })
+type new Role(str)
+meta[Role::("admin")]
+type new Request(.{ email: str })
 fn main() -> () {
     let roles = meta Meta::attributes(<Request>, <Role>)
     assert(len(roles) == 1 && roles[0]._ == "admin")
 }
 
 -- @case tuple_payload_accepts_tuple_or_separate_arguments run-pass backend=both
-enum Shape { Rect(int, int) }
-newtype Dims(int, int)
-newtype Empty
+type sum Shape { Rect(int, int) }
+type new Dims(int, int)
+type new Empty
 meta let STATIC_RECT = Shape::Rect((9, 2))
 fn main() -> () {
     let pair = (9, 2)
@@ -1108,13 +1108,13 @@ fn main() -> () {
 }
 
 -- @case contextual_opaque_constructor_instantiates_generic_type run-pass backend=both
-newtype Open
-newtype(sub) Resource<Flag>(.{ value: int })
+type new Open
+type(sub) new Resource<Flag>(.{ value: int })
 fn make() -> Resource<Open> { Resource::(.{ value: 42 }) }
 fn main() -> () { assert(make().value == 42) }
 
 -- @case draft_nominal_raw_projects_into_working_copy run-pass backend=both
-newtype Bag([]int)
+type new Bag([]int)
 fn main() -> () {
     let base = Bag::([1, 2])
     let next = base |> derive(draft) {
@@ -1189,8 +1189,8 @@ fn main() -> () {
 
 -- @case inspection_obeys_opaque_boundaries_in_nested_values run-pass backend=both
 -- @file pkg/secret.ril
-pub newtype(sub) Token(int)
-pub enum(sub) Packet { Hidden(int) }
+pub type(sub) new Token(int)
+pub type(sub) sum Packet { Hidden(int) }
 pub fn token(value: int) -> Token { Token::(value) }
 pub fn packet() -> Packet { Packet::Hidden(72) }
 pub fn inside() -> str { String::repr(token(42)) }
@@ -1323,7 +1323,7 @@ fn main() -> () {
 use std/test::assert
 type Cell = .{ var count: int }
 type Holder = .{ var ^mut item: Cell }
-enum Out { Frozen(Holder) }
+type sum Out { Frozen(Holder) }
 
 fn replace(new input: Holder) -> new Out {
     input.item = ^mut Cell.{ var count: 14 }
@@ -1346,8 +1346,8 @@ fn main() -> () {
 -- @case recursively_wrapping_a_complete_new_graph_preserves_snapshot_reception run-pass backend=both no-prelude
 use std/test::assert
 type Cell = .{ var count: int }
-newtype Node(.{ ^mut value: Cell, mut next: ?Node })
-enum Out { Frozen(Node) }
+type new Node(.{ ^mut value: Cell, mut next: ?Node })
+type sum Out { Frozen(Node) }
 fn freeze(new source: Node) -> new Out { Out::Frozen(source) }
 fn build(depth: int) -> new Node {
     if depth == 0 { Node::(.{ ^mut value: Cell.{ var count: 2 }, mut next: None }) }
@@ -1368,7 +1368,7 @@ fn main() -> () {
 use std/test::assert
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-enum Out { Frozen(Shelf) }
+type sum Out { Frozen(Shelf) }
 type Action = fn(new Shelf) -> new Out
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn keep(action: Action) -> Action { action }
@@ -1384,12 +1384,12 @@ fn main() -> () {
 }
 
 -- @case unified_nominal_parenthesized_syntax_and_destructuring run-pass backend=both
-newtype Marker
-newtype UserId(int)
-newtype Point(int, int)
-newtype User(.{ id: int, name: str = "anon" })
+type new Marker
+type new UserId(int)
+type new Point(int, int)
+type new User(.{ id: int, name: str = "anon" })
 type AliasRec = .{ tag: str, count: int }
-newtype(sub) Token(.{ var code: int })
+type(sub) new Token(.{ var code: int })
 ref fn drop_token(ref _t: Token) -> () {}
 fn main() -> () {
     let u1 = User::(.{ id: 1 })
@@ -1443,11 +1443,11 @@ fn main() -> () {
 }
 
 -- @case zero_cost_nominal_opaque_and_qualified_variants_runtime run-pass backend=both
-newtype UserId(int)
-newtype Point(int, int)
-newtype Bag([]int)
-newtype(sub) Weight(int)
-enum Shape { Circle(int); Square(int) }
+type new UserId(int)
+type new Point(int, int)
+type new Bag([]int)
+type(sub) new Weight(int)
+type sum Shape { Circle(int); Square(int) }
 fn next_id(id: UserId) -> UserId { UserId::(id._ + 1) }
 fn weight_a() -> Weight { Weight::(1) }
 fn weight_b() -> Weight { Weight::(1) }
@@ -1487,7 +1487,7 @@ fn main() -> () {
 
 -- @case linear_types_scoped_access_and_map_drain_runtime run-pass backend=both
 sub Resources {
-    pub linear newtype(sub) File(.{ path: str, var written: int })
+    pub linear type(sub) new File(.{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> {
         Ok(File::(.{ path: p, var written: 0 }))
     }
@@ -1500,7 +1500,7 @@ sub Resources {
         written
     }
 
-    pub linear newtype(sub) Fd(int)
+    pub linear type(sub) new Fd(int)
     pub fn make_fd(n: int) -> Fd { Fd::(n) }
     pub ref fn raw_fd(ref f: Fd) -> int { f._ }
     pub mut fn touch_fd(mut f: Fd) -> int { f._ + 1 }
@@ -1508,9 +1508,9 @@ sub Resources {
 }
 
 sub Net {
-    pub newtype Disconnected
-    pub newtype Connected
-    pub linear newtype(sub) Conn<S>(.{ id: int, var sent: int })
+    pub type new Disconnected
+    pub type new Connected
+    pub linear type(sub) new Conn<S>(.{ id: int, var sent: int })
     pub fn create(conn_id: int) -> Conn<Disconnected> { Conn::(.{ id: conn_id, var sent: 0 }) }
     pub fn connect(c: Conn<Disconnected>) -> Conn<Connected> {
         let Conn::(.{ id: conn_id, sent }) = c
@@ -1873,7 +1873,7 @@ fn main() -> () {
 }
 
 -- @case phase2_guard_match_and_refinement_patterns_runtime run-pass
-newtype Port(1..=65535)
+type new Port(1..=65535)
 
 fn classify(x: int, opt: ?int) -> str {
     match {
@@ -2190,7 +2190,7 @@ fn main() -> () {
 }
 
 -- @case in_operator_and_dynamic_range_patterns_runtime run-pass
-linear newtype Handle(int)
+linear type new Handle(int)
 type Counter = .{ var n: int }
 
 mut fn bump(mut c: Counter, val: int) -> int {
@@ -2311,7 +2311,7 @@ fn main() -> () {
 }
 
 -- @case range_pattern_and_singleton_bool_narrowing_runtime run-pass backend=both
-newtype Port(1..=65535)
+type new Port(1..=65535)
 fn is_nonzero(n: int) -> NonZero<n> { n != 0 }
 fn div_or_zero(x: int) -> int {
     match {
@@ -2550,16 +2550,16 @@ fn main() -> () {
 }
 
 -- @case plain_nominal_and_pure_tag_sum_runtime run-pass
-enum Color {
+type sum Color {
     Red
     Green
     Blue
 }
 
-newtype Pos(.{ line: int, col: int })
-newtype Span(.{ lo: Pos, hi: Pos })
-newtype Config(.{ items: []int, span: Span })
-enum Tok {
+type new Pos(.{ line: int, col: int })
+type new Span(.{ lo: Pos, hi: Pos })
+type new Config(.{ items: []int, span: Span })
+type sum Tok {
     Eof
     Word(str, Span)
 }
@@ -2634,13 +2634,13 @@ fn main() -> () {
 }
 
 -- @case positional_rest_patterns_runtime_and_meta run-pass backend=both
-enum Expr {
+type sum Expr {
     Lit(int)
     Call(str, int, int, bool)
     Derive(str, int, ?str)
 }
-newtype Triple(int, str, bool)
-newtype Single(int)
+type new Triple(int, str, bool)
+type new Single(int)
 
 meta fn meta_score(e: Expr) -> int {
     match e {
@@ -2736,7 +2736,7 @@ fn main() -> () {
 }
 
 -- @case derive_where_helpers_and_var_capture_runtime run-pass
-newtype Counter(.{ total: int, log: []int })
+type new Counter(.{ total: int, log: []int })
 
 fn run_derive(base: Counter) -> Counter {
     var bonus = 1
@@ -2765,7 +2765,7 @@ fn main() -> () {
 }
 
 -- @case via_readonly_fn_passed_as_callback_runtime run-pass
-enum Val {
+type sum Val {
     Null
     Str(str)
     Num(int)
@@ -2930,9 +2930,9 @@ fn main() -> () {
 }
 
 -- @case nominal_dot_underscore_optional_and_accessor_runtime run-pass backend=both
-newtype UserId(int)
-newtype MaybeInt(?int)
-newtype User(.{ id: UserId, name: str })
+type new UserId(int)
+type new MaybeInt(?int)
+type new User(.{ id: UserId, name: str })
 type Holder = .{ uid: UserId, opt_uid: ?UserId, opt_maybe: ?MaybeInt }
 
 meta fn static_unwrap_opt(x: ?UserId) -> ?int { x?._ }
@@ -3065,7 +3065,7 @@ fn main() -> () {
 }
 
 -- @case dynamic_constructor_pattern_and_bracket_projection run-pass
-enum Shape {
+type sum Shape {
     Origin
     Circle(int)
     Rect(int, int)

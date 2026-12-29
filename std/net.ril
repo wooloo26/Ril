@@ -28,7 +28,7 @@ use std/sys
 use std/time
 
 -- Zero-GC networking error enum.
-pub enum Error {
+pub type sum Error {
     ConnectionRefused
     ConnectionReset
     BrokenPipe
@@ -68,40 +68,40 @@ pub fn message(error: Error) @gc -> str {
 }
 
 -- Host/IP and TCP/UDP port address.
-pub newtype SocketAddress(.{ host: str, port: U16 })
+pub type new SocketAddress(.{ host: str, port: U16 })
 
 -- Received UDP datagram payload paired with the sender's address.
-pub newtype UdpPacket(.{ data: bytes, from: SocketAddress })
+pub type new UdpPacket(.{ data: bytes, from: SocketAddress })
 
 -- Must-consume TCP stream handle; close with `Net::Tcp::close_stream`.
-pub linear newtype(sub) TcpStream(U64)
+pub linear type(sub) new TcpStream(U64)
 
 -- Must-consume TCP listener handle; close with `Net::Tcp::close_listener`.
-pub linear newtype(sub) TcpListener(U64)
+pub linear type(sub) new TcpListener(U64)
 
 -- Must-consume UDP socket handle; close with `Net::Udp::close_socket`.
-pub linear newtype(sub) UdpSocket(U64)
+pub linear type(sub) new UdpSocket(U64)
 
 -- Must-consume Unix domain stream socket handle; close with `Net::Unix::close_stream`.
-pub linear newtype(sub) UnixStream(U64)
+pub linear type(sub) new UnixStream(U64)
 
 -- Must-consume Unix domain listener handle; close with `Net::Unix::close_listener`.
-pub linear newtype(sub) UnixListener(U64)
+pub linear type(sub) new UnixListener(U64)
 
 -- TCP stream socket options applied via `Net::Tcp::set_options`.
-pub newtype TcpOptions(.{
+pub type new TcpOptions(.{
     no_delay: bool = false,
     send_buffer_bytes: ?U32 = None,
     receive_buffer_bytes: ?U32 = None,
 })
 
 -- TCP listener socket options applied prior to binding via `Net::Tcp::listen`.
-pub newtype TcpListenOptions(.{
+pub type new TcpListenOptions(.{
     reuse_address: bool = true,
 })
 
 -- Configuration for the deterministic virtual network simulator (`Net::sim`).
-pub newtype SimConfig(.{
+pub type new SimConfig(.{
     dns: [str: []str] = [:],
     latency_ms: U62 = 0,
     drop_udp_every: Nat = 0,
@@ -230,7 +230,7 @@ pub eff Network = Dns + Tcp + Udp
 pub use Dns::resolve
 
 -- Transfers a host `TcpStream` into a linear `Sys::Io::Fd`; fails with `Error::Unsupported` on simulated streams.
-attr(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub fn tcp_into_fd(
     stream: TcpStream,
     nonblocking: bool = false,
@@ -248,7 +248,7 @@ pub fn tcp_into_fd(
 }
 
 -- Transfers a host `UnixStream` into a linear `Sys::Io::Fd`; fails with `Error::Unsupported` on simulated streams.
-attr(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub fn unix_into_fd(
     stream: UnixStream,
     nonblocking: bool = false,
@@ -266,7 +266,7 @@ pub fn unix_into_fd(
 }
 
 -- Bridges `Net::Dns` to the host resolver.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn dns_host() @io @with(Dns) -> () {
     with @ctl Dns::resolve = \hostname, k -> {
         let res = match dns_resolve_raw(hostname) {
@@ -278,7 +278,7 @@ pub with fn dns_host() @io @with(Dns) -> () {
 }
 
 -- Bridges `Net::Tcp` to the host TCP stack.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn tcp_host() @io @with(Tcp) -> () {
     with {
         @ctl Tcp::connect = \address, k -> {
@@ -362,7 +362,7 @@ pub with fn tcp_host() @io @with(Tcp) -> () {
 }
 
 -- Bridges `Net::Udp` to the host UDP stack.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn udp_host() @io @with(Udp) -> () {
     with {
         Udp::bind = \address -> {
@@ -405,7 +405,7 @@ pub with fn udp_host() @io @with(Udp) -> () {
 }
 
 -- Bridges `Net::Unix` to the host Unix domain socket stack.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn unix_host() @io @with(Unix) -> () {
     with {
         @ctl Unix::connect = \path, k -> {
@@ -463,7 +463,7 @@ pub with fn unix_host() @io @with(Unix) -> () {
 }
 
 -- Bridges `Net::Network` and `Net::Unix` to the host networking stack.
-attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn host() @io @with(Network, Unix) -> () {
     with dns_host()
     with tcp_host()

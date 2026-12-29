@@ -931,7 +931,9 @@ impl Checker<'_> {
             let eval_target = match &expr_node.value {
                 syntax::Expr::Meta(inner) => Some(*inner),
                 syntax::Expr::If { is_meta: true, .. }
-                | syntax::Expr::Match { is_meta: true, .. } => Some(*expr),
+                | syntax::Expr::Match { is_meta: true, .. }
+                | syntax::Expr::GuardMatch { is_meta: true, .. }
+                | syntax::Expr::RecurLoop { is_meta: true, .. } => Some(*expr),
                 _ => None,
             };
             if let Some(target) = eval_target {
@@ -939,7 +941,9 @@ impl Checker<'_> {
                 local.ctx.phase = Phase::MetaValue;
                 local.flags.static_boundary = Some(expr_span);
                 local.clear_effects_seen();
-                let _ = self.expr(&mut local, target, None);
+                let ty = self.expr(&mut local, target, Some(&Ty::Unit));
+                let norm = self.normalize(&ty);
+                self.types.insert(expr_span, norm.clone());
                 if !env.flags.shadow && local.has_effects_seen() {
                     self.error(
                         Code::E0810,
@@ -947,7 +951,15 @@ impl Checker<'_> {
                         "compile-time meta expression cannot perform runtime effects",
                     );
                 }
-                if !env.flags.shadow {
+                let is_unit_or_never = matches!(norm, Ty::Unit | Ty::Never | Ty::Unknown);
+                if !env.flags.shadow && !is_unit_or_never {
+                    self.error(
+                        Code::E0301,
+                        expr_span,
+                        "top-level 'meta' statement must evaluate to '()' or 'never' (use 'meta let NAME = ...' to bind a compile-time constant)",
+                    );
+                }
+                if !env.flags.shadow && is_unit_or_never {
                     self.stage_static_expr(&local, target, expr_span);
                 }
                 return;
@@ -1461,7 +1473,7 @@ impl Checker<'_> {
                                 self.error(
                                     Code::E0625,
                                     decl.name.span,
-                                    "sealed type wrapping a must-consume payload must be declared 'linear newtype' or 'linear enum'",
+                                    "sealed type wrapping a must-consume payload must be declared 'linear type new' or 'linear type sum'",
                                 );
                             }
                             if matches!(representation.erased_base(), Ty::Record(..)) {

@@ -1,7 +1,7 @@
 -- Pure-Ril TOML parser for `doc_check` configuration manifests.
 
 -- Dynamically typed TOML value.
-pub enum Value {
+pub type sum Value {
     Str(str)
     Int(int)
     Float(f64)
@@ -10,30 +10,30 @@ pub enum Value {
     Table([str: Value])
 }
 
-newtype Frame(.{
+type new Frame(.{
     is_table: bool,
     val_start: int,
     key_start: int,
 })
 
-enum ParseStep {
+type sum ParseStep {
     WantValue
     AfterValue(Value)
 }
 
-newtype ScalarEdge(.{
+type new ScalarEdge(.{
     node: int,
     key: str,
     val: Value,
 })
 
-newtype ChildEdge(.{
+type new ChildEdge(.{
     parent: int,
     key: str,
     child: int,
 })
 
-newtype ArrElemEdge(.{
+type new ArrElemEdge(.{
     parent: int,
     key: str,
     elem: int,

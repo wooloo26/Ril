@@ -614,6 +614,24 @@ fn collect_scoped<'a>(
                 } => {
                     collect_module_items(analyzer, context, ledger, file, sub_items, filter);
                 }
+                StmtKind::Expr(expr_id)
+                    if matches!(
+                        file.ast.expr(*expr_id).value,
+                        Expr::Meta(_)
+                            | Expr::If { is_meta: true, .. }
+                            | Expr::Match { is_meta: true, .. }
+                            | Expr::GuardMatch { is_meta: true, .. }
+                            | Expr::RecurLoop { is_meta: true, .. }
+                    ) =>
+                {
+                    let mut meta_ctx = ContextInner::new(stmt_node.span);
+                    meta_ctx.file = file.id;
+                    meta_ctx.hir_scope = context.hir_scope;
+                    meta_ctx.runtime = false;
+                    let mut meta_ledger = Box::new(Ledger::default());
+                    let _ = analyzer.expr(&mut meta_ctx, &mut meta_ledger, *expr_id);
+                    analyzer.check_linear(&meta_ledger, &BTreeSet::new());
+                }
                 _ => {
                     analyzer.statement(context, ledger, item, false);
                 }
@@ -1449,7 +1467,7 @@ mod stdlib_verification_tests {
         );
 
         let unsound_sibling = check_module_access(
-            "pub newtype NonEmptyArr([]int) |> NonEmpty\n\
+            "pub type new NonEmptyArr([]int) |> NonEmpty\n\
              pub fn bad() -> (NonEmptyArr, int) {\n\
              \x20   let mut out: []int = [1]\n\
              \x20   (NonEmptyArr::(out), { let _ = Array::pop(mut out); 0 })\n\

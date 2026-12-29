@@ -5,17 +5,17 @@ use std/io
 use std/test
 use json/json
 
-newtype Schema(str)
+type new Schema(str)
 
-attr(Schema::("service.config.v1"))
-newtype ServiceConfig(.{
+meta[Schema::("service.config.v1")]
+type new ServiceConfig(.{
     name: str,
     port: int = 8080,
     tls: bool = true,
     tags: []str,
 })
 
-enum Mode {
+type sum Mode {
     Standby
     Active(int)
     Canary(str, int)

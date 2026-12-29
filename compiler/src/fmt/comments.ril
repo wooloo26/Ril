@@ -11,7 +11,7 @@ use pkg/spans
 use pkg/token::(Kind, Token, Trivia, TriviaKind)
 
 -- Deeply immutable `--` line comment with precomputed line and blank-line metadata.
-pub newtype Comment(.{
+pub type new Comment(.{
     span: Span,
     text: str,
     line: int,
@@ -22,7 +22,7 @@ pub newtype Comment(.{
 })
 
 -- Sealed monotonic cursor over all `--` line comments in a source file.
-pub newtype(sub) CommentStore(.{ comments: []Comment, var cursor: int })
+pub type(sub) new CommentStore(.{ comments: []Comment, var cursor: int })
 
 fn trim_end_horiz_ws(s: str) -> str {
     let data = String::encode_utf8(s)

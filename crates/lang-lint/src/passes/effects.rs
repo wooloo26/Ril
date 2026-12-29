@@ -557,7 +557,7 @@ fn check_function_effects(
             ),
         )
         .with_help(
-            "prefer pure capability mocks (`Io::captured`, `Fs::memory`, `Env::fake`) or tag real I/O tests with `attr(Test::Case, Test::tag(\"...\"))`",
+            "prefer pure capability mocks (`Io::captured`, `Fs::memory`, `Env::fake`) or tag real I/O tests with `meta[Test::Case, Test::tag(\"...\")]`",
         );
     }
 

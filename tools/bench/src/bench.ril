@@ -10,7 +10,7 @@ use cli/cli
 use json/json
 use pkg/common
 
-newtype BenchResult(.{
+type new BenchResult(.{
     name: str,
     suite: str,
     compile_ms: f64,
@@ -21,7 +21,7 @@ newtype BenchResult(.{
     gc: ?Common::GcReport,
 })
 
-newtype BenchCfg(.{
+type new BenchCfg(.{
     ril_bin: str,
     build_flags: []str,
     tmp_root: str,

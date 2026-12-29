@@ -4,7 +4,7 @@ use std/test::(Case, assert_eq)
 
 use pkg/spec
 
-attr(Case)
+meta[Case]
 fn extracts_diagnostic_codes_from_spec_and_rust() -> () {
     let codes = Spec::scan_codes("See E0101 and E0323 and E0101 again.")
     assert_eq(codes, ["E0101", "E0323"])
@@ -14,7 +14,7 @@ fn extracts_diagnostic_codes_from_spec_and_rust() -> () {
     assert_eq(rust_codes, ["E0208", "E0905"])
 }
 
-attr(Case)
+meta[Case]
 fn audits_std_doc_comments_for_public_items() -> () {
     let documented = String::join(
         [

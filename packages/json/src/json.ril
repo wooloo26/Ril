@@ -1,7 +1,7 @@
 -- Pure-Ril RFC 8259 JSON parser, serializer, reflection codec, and dynamic navigation helpers.
 
 -- Dynamic JSON value tree.
-pub enum Value {
+pub type sum Value {
     Null
     Bool(bool)
     Int(int)
@@ -12,14 +12,14 @@ pub enum Value {
 }
 
 -- Tri-state field wrapper for JSON PATCH semantics (`Absent`, `Null`, `Set`).
-pub enum Patch<T> {
+pub type sum Patch<T> {
     Absent
     Null
     Set(T)
 }
 
 -- Passive `meta(...)` attribute controlling JSON type, field, and sum-case serialization.
-attr(
+meta[
     Meta::AttributeSpec::(.{
         targets: [
             Meta::AttributeTarget::TypeDecl,
@@ -27,8 +27,8 @@ attr(
             Meta::AttributeTarget::SumCase,
         ],
     }),
-)
-pub enum Attr {
+]
+pub type sum Attr {
     Rename(str)
     Alias(str)
     OmitNone
@@ -41,13 +41,13 @@ pub use Attr::(Rename, Alias, OmitNone, Skip, Strict)
 meta let BACKSPACE: str = String::from_scalar(8) ?? ""
 meta let FORM_FEED: str = String::from_scalar(12) ?? ""
 
-newtype Frame(.{
+type new Frame(.{
     is_obj: bool,
     val_start: int,
     key_start: int,
 })
 
-enum ParseStep {
+type sum ParseStep {
     WantValue
     AfterValue(Value)
 }
@@ -431,7 +431,7 @@ pub fn escape_str(text: str) -> str {
     String::Builder::finish(ref b)
 }
 
-enum WriteFrame {
+type sum WriteFrame {
     ArrayFrame([]Value, int)
     ObjectFrame([](str, Value), int)
 }

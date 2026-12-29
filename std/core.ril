@@ -32,7 +32,7 @@ pub meta let I64_MAX: int = 9223372036854775807
 pub meta let MAX_SCALAR: int = 0x10FFFF
 
 -- Optional value, written with shorthand `?T`.
-pub enum Option<T> {
+pub type sum Option<T> {
     Some(T)
     None
 }
@@ -40,8 +40,8 @@ pub enum Option<T> {
 pub use Option::(Some, None)
 
 -- Must-handle fallible result, written with shorthand `!<T, E>`.
-attr(MustHandle)
-pub enum Result<T, E> {
+meta[MustHandle]
+pub type sum Result<T, E> {
     Ok(T)
     Err(E)
 }
@@ -49,14 +49,14 @@ pub enum Result<T, E> {
 pub use Result::(Ok, Err)
 
 -- Three-way total ordering outcome.
-pub enum Ordering {
+pub type sum Ordering {
     Less
     Equal
     Greater
 }
 
 -- Failure from a manual zero-GC allocation.
-pub enum AllocError {
+pub type sum AllocError {
     -- Host allocator could not satisfy the request.
     OutOfMemory
     -- Requested element or byte count was zero.
@@ -70,10 +70,10 @@ pub type Orderable = int | f32 | f64 | str | bytes
 pub type Float = f32 | f64
 
 -- Ordered set of unique keys supporting stable equality.
-pub newtype Set<T>
+pub type new Set<T>
 
 -- Declaration kinds that may carry passive `meta(...)` attributes.
-pub enum AttributeTarget {
+pub type sum AttributeTarget {
     TypeDecl
     Field
     SumCase
@@ -84,38 +84,38 @@ pub enum AttributeTarget {
 }
 
 -- Passive attribute specification declaring allowed targets and uniqueness.
-pub newtype AttributeSpec(.{
+pub type new AttributeSpec(.{
     targets: []AttributeTarget,
     unique: bool = false,
 })
 
 -- Marks a nominal or sum type as pinned to its OS thread (not `Meta::Portable`).
-attr(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
-pub newtype ThreadPinned
+meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true })]
+pub type new ThreadPinned
 
 -- Propagates `Meta::is_portable` from owned type parameter `T` through an opaque handle.
-attr(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: false }))
-pub newtype Owns<T>
+meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: false })]
+pub type new Owns<T>
 
 -- Marks a sum type as must-handle when discarded.
-attr(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
-pub newtype MustHandle
+meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true })]
+pub type new MustHandle
 
 -- Opts a nominal or sum type out of structural equality, `clone`, and `derive`.
-attr(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
-pub newtype Opaque
+meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true })]
+pub type new Opaque
 
 -- Restricts a `linear type` to direct consumption without `ref`/`mut` scoped access.
-attr(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
-pub newtype ConsumeOnly
+meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true })]
+pub type new ConsumeOnly
 
 -- Restricts a static-slot constructor to module-level `let` initializers.
-attr(AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true }))
-pub newtype StaticInit
+meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
+pub type new StaticInit
 
 -- Linear handle to a manually managed, zero-GC heap buffer.
-attr(Owns<T>)
-pub linear newtype(pkg) Buffer<T>(I64)
+meta[Owns<T>]
+pub linear type(pkg) new Buffer<T>(I64)
 
 -- Types that support `len` and `Len`.
 pub type fn HasLen<T> -> bool {
@@ -288,7 +288,7 @@ pub sub Effect {
 -- Panic recovery boundary and diagnostic reports.
 pub sub Panic {
     -- Diagnostic report produced when `Panic::recover` catches a panic.
-    pub newtype(sub) Report(str)
+    pub type(sub) new Report(str)
 
     -- Runs `action` inside a panic boundary, unwinding `defer` cleanups into `Err(report)` on panic.
     --

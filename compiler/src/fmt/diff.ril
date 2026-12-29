@@ -2,13 +2,13 @@
 
 use std/sys
 
-enum DiffOp {
+type sum DiffOp {
     Equal(str)
     Delete(str)
     Insert(str)
 }
 
-newtype Hunk(.{ start: int, end: int })
+type new Hunk(.{ start: int, end: int })
 
 fn split_rust_lines(text: str) -> new []str {
     if text == "" {

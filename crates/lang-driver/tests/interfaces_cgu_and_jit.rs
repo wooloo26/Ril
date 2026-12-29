@@ -58,12 +58,12 @@ fn binary_rili_roundtrip_and_tamper_detection() -> Result<(), String> {
 #[test]
 fn opaque_type_dual_hash_early_cutoff_and_codegen_invalidation() -> Result<(), String> {
     let v1 = lib_package(
-        "pub newtype(sub) Token(.{ id: int })\n\
+        "pub type(sub) new Token(.{ id: int })\n\
 pub fn make(n: int) -> Token { Token::(.{ id: n }) }\n\
 pub fn read(t: Token) -> int { t.id }\n",
     );
     let v2 = lib_package(
-        "pub newtype(sub) Token(.{ id: int, tag: str })\n\
+        "pub type(sub) new Token(.{ id: int, tag: str })\n\
 pub fn make(n: int) -> Token { Token::(.{ id: n, tag: \"v2\" }) }\n\
 pub fn read(t: Token) -> int { t.id }\n",
     );
@@ -410,8 +410,8 @@ fn type_invariants_check_rili_equivalence_and_opaque_invariants_stay_sealed() ->
 
     let base = build_iface(
         r#"
-pub newtype Port(int) |> Positive
-pub newtype(sub) Token(int) |> Between<1, 100>
+pub type new Port(int) |> Positive
+pub type(sub) new Token(int) |> Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -420,8 +420,8 @@ pub fn make_token() -> Token { Token::(42) }
     // internal invariant must stay compatible, and opaque change alone must not churn `abi_hash`!
     let equiv = build_iface(
         r#"
-pub newtype Port(int) |> AtLeast<1>
-pub newtype(sub) Token(int) |> Between<1, 999>
+pub type new Port(int) |> AtLeast<1>
+pub type(sub) new Token(int) |> Between<1, 999>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -433,8 +433,8 @@ pub fn make_token() -> Token { Token::(42) }
 
     let opaque_only_change = build_iface(
         r#"
-pub newtype Port(int) |> Positive
-pub newtype(sub) Token(int) |> Between<1, 999>
+pub type new Port(int) |> Positive
+pub type(sub) new Token(int) |> Between<1, 999>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -446,8 +446,8 @@ pub fn make_token() -> Token { Token::(42) }
     // Strengthening a non-opaque type invariant (`Positive` -> `AtLeast<2>`) breaks callers constructing `Port::(1)` (`E0552`).
     let stronger = build_iface(
         r#"
-pub newtype Port(int) |> AtLeast<2>
-pub newtype(sub) Token(int) |> Between<1, 100>
+pub type new Port(int) |> AtLeast<2>
+pub type(sub) new Token(int) |> Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -461,8 +461,8 @@ pub fn make_token() -> Token { Token::(42) }
     // Weakening a non-opaque type invariant (`Positive` -> `Nat`) breaks callers unwrapping `p._` (`E0552`).
     let weaker = build_iface(
         r#"
-pub newtype Port(int) |> Nat
-pub newtype(sub) Token(int) |> Between<1, 100>
+pub type new Port(int) |> Nat
+pub type(sub) new Token(int) |> Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -511,7 +511,7 @@ fn first_class_range_refinement_rili_roundtrip_and_compatibility() -> Result<(),
 
     let v1 = build_iface(
         r#"
-pub newtype Port(1..=65535)
+pub type new Port(1..=65535)
 pub fn accept(x |> 1..=10) -> 1..=10 { x }
 "#,
     )?;
@@ -519,7 +519,7 @@ pub fn accept(x |> 1..=10) -> 1..=10 { x }
     // narrowing a return range (`1..=10` -> `1..=5`) is compatible (covariant).
     let compat = build_iface(
         r#"
-pub newtype Port(1..=65535)
+pub type new Port(1..=65535)
 pub fn accept(x |> 0..=20) -> 1..=5 {
     if x >= 1 && x <= 5 { x } else { 1 }
 }
@@ -534,7 +534,7 @@ pub fn accept(x |> 0..=20) -> 1..=5 {
     // Narrowing a parameter range (`1..=10` -> `2..=10`) breaks callers (`E0552`).
     let narrowed_param = build_iface(
         r#"
-pub newtype Port(1..=65535)
+pub type new Port(1..=65535)
 pub fn accept(x |> 2..=10) -> 1..=10 { x }
 "#,
     )?;
@@ -548,7 +548,7 @@ pub fn accept(x |> 2..=10) -> 1..=10 { x }
     // Widening a return range (`1..=10` -> `0..=20`) breaks callers (`E0552`).
     let widened_ret = build_iface(
         r#"
-pub newtype Port(1..=65535)
+pub type new Port(1..=65535)
 pub fn accept(x |> 1..=10) -> 0..=20 { x }
 "#,
     )?;

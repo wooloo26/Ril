@@ -4,7 +4,7 @@ use lang_test::{Stage, Unit, VirtualPackage};
 
 #[test]
 fn hidden_clone_restrictions_survive_separate_compilation() {
-    let source = b"pub linear newtype(sub) Parcel(.{ cont: Ctl<fn() -> ()> })";
+    let source = b"pub linear type(sub) new Parcel(.{ cont: Ctl<fn() -> ()> })";
     let mut library = VirtualPackage::new(Unit::Lib);
     library.entry = "pkg/vault.ril".into();
     library.insert(library.entry.clone(), source.to_vec());
@@ -75,7 +75,7 @@ fn transferred_snapshot_requirements_survive_separate_compilation() {
     let source = br#"
 pub type Cell = .{ var count: int }
 pub type Shelf = .{ var ^mut item: Cell }
-pub enum Out { Frozen(Shelf); Count(int) }
+pub type sum Out { Frozen(Shelf); Count(int) }
 pub fn freeze(new input: Shelf) -> new Out { Out::Frozen(input) }
 pub fn replace(new input: Shelf) -> new Out {
     input.item = ^mut Cell.{ var count: 42 }
@@ -147,7 +147,7 @@ fn snapshot_callback_arguments_survive_separate_compilation() {
     let source = br#"
 pub type Cell = .{ var count: int }
 pub type Shelf = .{ var ref item: Cell }
-pub enum Out { Frozen(Shelf); Count(int) }
+pub type sum Out { Frozen(Shelf); Count(int) }
 pub ref fn apply(action: fn(new Shelf) -> new Out, ref item: Cell) -> int {
     let _ = action(Shelf.{ var ref item })
     0
@@ -246,7 +246,7 @@ fn private_snapshot_providers_survive_nested_callbacks_across_an_interface() {
     let source = br#"
 pub type Cell = .{ var count: int }
 pub type Shelf = .{ ref item: Cell }
-pub enum Out { Frozen(Shelf); Count(int) }
+pub type sum Out { Frozen(Shelf); Count(int) }
 pub type Leaf = fn(new Shelf) -> Out
 pub type Relay = fn(Leaf, ref Cell) -> int
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
@@ -366,7 +366,7 @@ fn callback_snapshot_contracts_can_take_live_inputs_before_constructing_a_graph(
     let source = br#"
 pub type Cell = .{ var count: int }
 pub type View = .{ ref item: Cell }
-pub enum Out { Frozen(View); Count(int) }
+pub type sum Out { Frozen(View); Count(int) }
 pub type Leaf = fn(new View) -> new Out
 fn freeze(new view: View) -> new Out { Out::Frozen(view) }
 fn count(new view: View) -> new Out { Out::Count(view.item.count) }
@@ -417,7 +417,7 @@ fn returned_and_stored_snapshot_callables_survive_separate_compilation() {
     let source = br#"
 pub type Cell = .{ var count: int }
 pub type Shelf = .{ ^mut item: Cell }
-pub enum Out { Frozen(Shelf); Count(int) }
+pub type sum Out { Frozen(Shelf); Count(int) }
 pub type Leaf = fn(new Shelf) -> new Out
 pub type Slot = .{ var action: Leaf }
 pub type Frame = .{ var action: Leaf, stamp: int }
@@ -773,7 +773,7 @@ fn opaque_new_and_omitted_plain_return_sources_survive_separate_compilation() {
     use lang_source::diag::Code;
 
     let source = br#"
-pub newtype Boxed(.{ items: []int })
+pub type new Boxed(.{ items: []int })
 pub type Wrap = .{ var tag: int, items: []int }
 let global_items = [1, 2, 3]
 pub fn wrap_global() -> new Wrap {

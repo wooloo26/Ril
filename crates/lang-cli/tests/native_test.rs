@@ -30,7 +30,7 @@ version = "0.1.0"
     write_file(
         &root.join("src/lib.ril"),
         r#"
-pub newtype(pkg) Token(int)
+pub type(pkg) new Token(int)
 
 pkg fn secret_double(x: int) -> int {
     x * 2
@@ -65,19 +65,19 @@ fn main() @io -> () {
 use pkg/lib
 use std/test::(Case, GcStress, assert_eq, fail, should_panic, skip, tag)
 
-attr(Case, tag("fast"))
+meta[Case, tag("fast")]
 fn whitebox_accesses_pkg_and_opaque_pkg() -> () {
     assert_eq(Lib::secret_double(5), 10)
     let tok = Lib::make_token(7)
     assert_eq(tok._, 14)
 }
 
-attr(Case, GcStress, should_panic("expected boom"))
+meta[Case, GcStress, should_panic("expected boom")]
 fn expected_panic_passes() -> () {
     panic("fatal: expected boom here")
 }
 
-attr(Case, skip("deferred"))
+meta[Case, skip("deferred")]
 fn skipped_case() -> () {
     fail("must not run unless --include-skipped")
 }
@@ -90,7 +90,7 @@ fn skipped_case() -> () {
 use demo/lib
 use std/test::(Case, assert_eq, tag)
 
-attr(Case, tag("integration"))
+meta[Case, tag("integration")]
 fn public_api_roundtrip() -> () {
     let tok = Lib::make_token(9)
     assert_eq(Lib::token_value(tok), 18)
@@ -209,7 +209,7 @@ fn blackbox_test_cannot_unwrap_opaque_pkg_type() {
     write_file(
         &root.join("src/lib.ril"),
         r#"
-pub newtype(pkg) Secret(int)
+pub type(pkg) new Secret(int)
 pub fn make() -> Secret { Secret::(99) }
 "#,
     );
@@ -219,7 +219,7 @@ pub fn make() -> Secret { Secret::(99) }
 use seal/lib
 use std/test::(Case, assert_eq)
 
-attr(Case)
+meta[Case]
 fn tries_to_break_seal() -> () {
     let s = Lib::make()
     assert_eq(s._, 99)
@@ -286,12 +286,12 @@ fn invalid_test_visibility_and_signature_emit_diagnostics() {
         r#"
 use std/test::(Case)
 
-attr(Case)
+meta[Case]
 pub fn must_be_private() -> () {
     ()
 }
 
-attr(Case)
+meta[Case]
 fn must_take_zero_args(x: int) -> () {
     let _ = x
 }
@@ -324,12 +324,12 @@ fn err_return_and_unexpected_panic_report_failures_with_exit_code_1() {
         r#"
 use std/test::(Case, assert_eq)
 
-attr(Case)
+meta[Case]
 fn returns_err() -> !<(), str> {
     Err("custom error message")
 }
 
-attr(Case)
+meta[Case]
 fn assertion_fails() -> () {
     assert_eq(1 + 1, 3)
 }

@@ -54,7 +54,7 @@ use std/io
 use std/test::assert
 
 type Inner = .{ x: f64, y: f64 }
-enum Choice {
+type sum Choice {
     Pair(int |> U32, f64)
     Empty
 }
