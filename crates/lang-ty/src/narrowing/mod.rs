@@ -545,6 +545,77 @@ impl Checker<'_> {
     pub(super) fn relate(&mut self, env: &mut Env, test: ExprId, truth: bool) {
         self.relate_option(env, test, truth);
         self.relate_proofs(env, test, truth);
+        if env.ctx.phase != crate::check::Phase::Runtime {
+            self.relate_type_guards(env, test, truth);
+        }
+    }
+
+    pub(crate) fn relate_type_guards(&mut self, env: &mut Env, test: ExprId, truth: bool) {
+        let expr_val = self.ast(env.ctx.file).expr(test).value.clone();
+        match expr_val {
+            Expr::Unary { op, value } if op.value == "!" => {
+                self.relate_type_guards(env, value, !truth);
+            }
+            Expr::Binary { op, left, right }
+                if (op.value == "&&" && truth) || (op.value == "||" && !truth) =>
+            {
+                self.relate_type_guards(env, left, truth);
+                self.relate_type_guards(env, right, truth);
+            }
+            Expr::Call { callee, args } if truth && args.len() == 1 => {
+                if let Expr::Path(callee_path) = &self.ast(env.ctx.file).expr(callee).value
+                    && let Some(callee_id) = self.resolve(callee_path.span)
+                    && matches!(
+                        self.hir.intrinsic(callee_id),
+                        Some(
+                            lang_hir::Intrinsic::ReflectIsFlat
+                                | lang_hir::Intrinsic::ReflectIsWritable
+                                | lang_hir::Intrinsic::ReflectIsComposite
+                                | lang_hir::Intrinsic::ReflectIsLinear
+                                | lang_hir::Intrinsic::MetaIsPortable
+                        )
+                    )
+                    && let Some(arg) = args.first()
+                    && let Expr::Quote(lang_syntax::syntax::QuoteTarget::Type(ty_id)) =
+                        self.ast(env.ctx.file).expr(arg.value).value
+                    && let lang_syntax::syntax::Type::Named(tpath) =
+                        &self.ast(env.ctx.file).ty(ty_id).value
+                    && let Some(param_id) = self.resolve(tpath.span)
+                    && self.hir.definition(param_id).kind == lang_hir::DefinitionKind::Generic
+                {
+                    let list = env
+                        .generics_mut()
+                        .assumed_guards
+                        .entry(param_id)
+                        .or_default();
+                    if !list.contains(&callee_id) {
+                        list.push(callee_id);
+                    }
+                }
+            }
+            Expr::Path(path) if truth => {
+                if let Some(guard_id) = self.resolve(path.span)
+                    && self.is_type_guard_readonly(guard_id)
+                    && let Some(seg) = path.segments.last()
+                    && let [arg] = seg.arguments.as_slice()
+                    && let Some(ty_id) = arg.as_type_id()
+                    && let lang_syntax::syntax::Type::Named(tpath) =
+                        &self.ast(env.ctx.file).ty(ty_id).value
+                    && let Some(param_id) = self.resolve(tpath.span)
+                    && self.hir.definition(param_id).kind == lang_hir::DefinitionKind::Generic
+                {
+                    let list = env
+                        .generics_mut()
+                        .assumed_guards
+                        .entry(param_id)
+                        .or_default();
+                    if !list.contains(&guard_id) {
+                        list.push(guard_id);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn relate_option(&mut self, env: &mut Env, test: ExprId, truth: bool) {

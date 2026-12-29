@@ -196,7 +196,7 @@ impl Interface {
                     shape,
                     public: def.visibility == Visibility::Public,
                     compile_time: function.is_meta,
-                    generics: generics(program, ast, &function.generics),
+                    generics: fn_generics(program, ast, id, &function.generics),
                     parameter_defaults: function
                         .signature
                         .params
@@ -1294,42 +1294,85 @@ fn path_shape(program: &TypedProgram, path: &lang_syntax::syntax::Path) -> Strin
     }
 }
 
-fn generics(program: &TypedProgram, ast: &Ast, params: &[GenericParam]) -> Vec<Generic> {
+fn fn_generics(
+    program: &TypedProgram,
+    ast: &Ast,
+    fn_id: lang_hir::DefinitionId,
+    params: &[GenericParam],
+) -> Vec<Generic> {
+    let implied_map = program.proofs.implied_bounds.get(&fn_id);
     params
         .iter()
         .map(|param| {
-            let mut bounds = Vec::new();
-            for &ty in &param.bound {
-                match program.types.get(&ast.ty(ty).span) {
-                    Some(Ty::Domain(members)) => {
-                        for m in members {
-                            bounds.push(m.qualified_display(&program.hir).to_string());
-                        }
+            let mut g = single_generic(program, ast, param);
+            if let Some(map) = implied_map
+                && let Some(Resolution::Definition(pid)) = program.hir.resolve(param.name.span)
+                && let Some(implied) = map.get(&pid)
+            {
+                for dom in &implied.domains {
+                    for m in dom {
+                        g.bounds.push(m.qualified_display(&program.hir).to_string());
                     }
-                    Some(Ty::Never) => {}
-                    _ => bounds.push(type_shape(program, ast, ty)),
+                }
+                for ig in &implied.guards {
+                    g.guards.push(program.hir.export_name(ig.guard_def));
+                }
+                g.bounds.sort();
+                g.bounds.dedup();
+                g.guards.sort();
+                g.guards.dedup();
+            }
+            g
+        })
+        .collect()
+}
+
+fn single_generic(program: &TypedProgram, ast: &Ast, param: &GenericParam) -> Generic {
+    let mut bounds = Vec::new();
+    for &ty in &param.bound {
+        let effective_ty = match &ast.ty(ty).value {
+            Type::Refined(None, _) => continue,
+            Type::Refined(Some(base), _) => *base,
+            _ => ty,
+        };
+        match program.types.get(&ast.ty(effective_ty).span) {
+            Some(Ty::Domain(members)) => {
+                for m in members {
+                    bounds.push(m.qualified_display(&program.hir).to_string());
                 }
             }
-            bounds.sort();
-            bounds.dedup();
-            let default = param.default.as_ref().map(|default| match default {
-                GenericArg::Type(ty) => fingerprint(program, ast.ty(*ty).span),
-                GenericArg::Value(expr) => fingerprint(program, ast.expr(*expr).span),
-                GenericArg::Mode(storage) => format!("{:?} {}", storage.mode, storage.variable),
-                GenericArg::Effect(_, span) => fingerprint(program, *span),
-            });
-            Generic {
-                name: param.name.value.clone(),
-                is_effect: param.is_effect,
-                bounds,
-                guards: ast
-                    .generic_param_named_guards(param)
-                    .into_iter()
-                    .map(|guard| path_shape(program, guard))
-                    .collect(),
-                default,
-            }
-        })
+            Some(Ty::Never) => {}
+            _ => bounds.push(type_shape(program, ast, effective_ty)),
+        }
+    }
+    bounds.sort();
+    bounds.dedup();
+    let default = param.default.as_ref().map(|default| match default {
+        GenericArg::Type(ty) => fingerprint(program, ast.ty(*ty).span),
+        GenericArg::Value(expr) => fingerprint(program, ast.expr(*expr).span),
+        GenericArg::Mode(storage) => format!("{:?} {}", storage.mode, storage.variable),
+        GenericArg::Effect(_, span) => fingerprint(program, *span),
+    });
+    let mut guards: Vec<String> = ast
+        .generic_param_named_guards(param)
+        .into_iter()
+        .map(|guard| path_shape(program, guard))
+        .collect();
+    guards.sort();
+    guards.dedup();
+    Generic {
+        name: param.name.value.clone(),
+        is_effect: param.is_effect,
+        bounds,
+        guards,
+        default,
+    }
+}
+
+fn generics(program: &TypedProgram, ast: &Ast, params: &[GenericParam]) -> Vec<Generic> {
+    params
+        .iter()
+        .map(|param| single_generic(program, ast, param))
         .collect()
 }
 

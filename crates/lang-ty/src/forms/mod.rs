@@ -220,6 +220,22 @@ impl Checker<'_> {
             return;
         }
         if !self.domain_allows(caller, &domain, actual) {
+            if let Ty::Param(param_id) = actual.erased_base()
+                && let Some((fn_id, own_params)) = &self.collecting_implied_for
+                && own_params.contains(&param_id)
+            {
+                let entry = self
+                    .proofs
+                    .implied_bounds
+                    .entry(*fn_id)
+                    .or_default()
+                    .entry(param_id)
+                    .or_default();
+                if !entry.domains.contains(&domain) {
+                    entry.domains.push(domain);
+                }
+                return;
+            }
             self.error(
                 Code::E0306,
                 span,
@@ -270,49 +286,70 @@ impl Checker<'_> {
             }
             if let Some(id) = self.resolve(param.name.span)
                 && !env.generics.values.contains_key(&id)
-                && let Some(domain) = self.resolve_domain_bound(env, &param.bound)
             {
-                if domain.iter().any(|ty| matches!(ty, Ty::Unknown)) {
-                    env.generics_mut()
-                        .dependent_bounds
-                        .push((id, param.bound.clone()));
-                    // Compute conservative union over earlier finite-domain parameters so
-                    // downstream ADT bounds (e.g. `Conn<To>` where `To: NextState<From>`)
-                    // know the upper bound of `To`.
-                    let finite_prev: Vec<(DefinitionId, Vec<Ty>)> = env
-                        .generics
-                        .domains
-                        .iter()
-                        .filter(|(_, d)| !d.is_empty() && d.len() <= 16)
-                        .map(|(&k, d)| (k, d.clone()))
-                        .collect();
-                    if let [(prev_id, prev_members)] = finite_prev.as_slice() {
-                        let mut union = Vec::new();
-                        let mut all_resolved = true;
-                        for member in prev_members {
-                            let mut probe = env.clone();
-                            probe
-                                .generics_mut()
-                                .values
-                                .insert(*prev_id, GenericValue::Type(member.clone()));
-                            if let Some(sub) = self.resolve_domain_bound(&mut probe, &param.bound) {
-                                if sub.iter().any(|t| matches!(t, Ty::Unknown)) {
-                                    all_resolved = false;
-                                    break;
-                                }
-                                for item in sub {
-                                    if !union.contains(&item) {
-                                        union.push(item);
+                let param_guards: Vec<syntax::Path> = self
+                    .ast(param.name.span.file)
+                    .generic_param_named_guards(param)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                for guard_path in &param_guards {
+                    let is_unary = guard_path
+                        .segments
+                        .last()
+                        .is_some_and(|seg| seg.arguments.is_empty());
+                    if is_unary && let Some(gdef) = self.resolve(guard_path.span) {
+                        let list = env.generics_mut().assumed_guards.entry(id).or_default();
+                        if !list.contains(&gdef) {
+                            list.push(gdef);
+                        }
+                    }
+                }
+                if let Some(domain) = self.resolve_domain_bound(env, &param.bound) {
+                    if domain.iter().any(|ty| matches!(ty, Ty::Unknown)) {
+                        env.generics_mut()
+                            .dependent_bounds
+                            .push((id, param.bound.clone()));
+                        // Compute conservative union over earlier finite-domain parameters so
+                        // downstream ADT bounds (e.g. `Conn<To>` where `To: NextState<From>`)
+                        // know the upper bound of `To`.
+                        let finite_prev: Vec<(DefinitionId, Vec<Ty>)> = env
+                            .generics
+                            .domains
+                            .iter()
+                            .filter(|(_, d)| !d.is_empty() && d.len() <= 16)
+                            .map(|(&k, d)| (k, d.clone()))
+                            .collect();
+                        if let [(prev_id, prev_members)] = finite_prev.as_slice() {
+                            let mut union = Vec::new();
+                            let mut all_resolved = true;
+                            for member in prev_members {
+                                let mut probe = env.clone();
+                                probe
+                                    .generics_mut()
+                                    .values
+                                    .insert(*prev_id, GenericValue::Type(member.clone()));
+                                if let Some(sub) =
+                                    self.resolve_domain_bound(&mut probe, &param.bound)
+                                {
+                                    if sub.iter().any(|t| matches!(t, Ty::Unknown)) {
+                                        all_resolved = false;
+                                        break;
+                                    }
+                                    for item in sub {
+                                        if !union.contains(&item) {
+                                            union.push(item);
+                                        }
                                     }
                                 }
                             }
+                            if all_resolved {
+                                env.generics_mut().domains.insert(id, union);
+                            }
                         }
-                        if all_resolved {
-                            env.generics_mut().domains.insert(id, union);
-                        }
+                    } else {
+                        env.generics_mut().domains.insert(id, domain);
                     }
-                } else {
-                    env.generics_mut().domains.insert(id, domain);
                 }
             }
         }

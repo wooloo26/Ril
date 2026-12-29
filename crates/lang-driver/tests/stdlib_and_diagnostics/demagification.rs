@@ -174,7 +174,7 @@ use std/test::assert
             Code::E0810,
         ),
         (
-            "meta(1)\nlet X = 1\nfn main() -> () {}\n",
+            "attr(1)\nlet X = 1\nfn main() -> () {}\n",
             Stage::Parse,
             Code::E0708,
         ),
@@ -244,7 +244,7 @@ use std/test::assert
             Code::E0301,
         ),
         (
-            "type Marker\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(Marker) }\n",
+            "newtype Marker\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(Marker) }\n",
             Stage::Type,
             Code::E0301,
         ),

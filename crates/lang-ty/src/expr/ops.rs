@@ -254,6 +254,7 @@ impl Checker<'_> {
                     DefinitionKind::Function | DefinitionKind::Primitive(_)
                 ) {
                     let generic = self.call_argument_types(env, id, &seg.arguments, path.span);
+                    self.validate_generic_uses(env, id, &generic, path.span);
                     return substitute(&ty, &generic);
                 }
             }
@@ -505,6 +506,12 @@ impl Checker<'_> {
             Some(&a)
         };
         let gate_depth = env.frame.staging_gates.len();
+        let saved_assumed_guards = if matches!(name, "&&" | "||") && env.ctx.phase != Phase::Runtime
+        {
+            Some(env.generics.assumed_guards.clone())
+        } else {
+            None
+        };
         let saved_refinements = if matches!(name, "&&" | "||") {
             let saved = env.flow.refinements.clone();
             self.relate(env, left, name == "&&");
@@ -522,6 +529,9 @@ impl Checker<'_> {
         };
         let b = self.expr(env, right, right_expected);
         env.frame.staging_gates.truncate(gate_depth);
+        if let Some(saved_guards) = saved_assumed_guards {
+            env.generics_mut().assumed_guards = saved_guards;
+        }
         if defer_left_float_lit {
             let b_norm = self.normalize(&b);
             let b_base = b_norm.erased_base();

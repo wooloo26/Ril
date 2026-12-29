@@ -935,7 +935,7 @@ fn sys_buf_rejects_non_flat_and_nested_elements() {
             r#"
 use std/sys
 
-type MaybeU8 {{
+enum MaybeU8 {{
     None
     Some(U8)
 }}

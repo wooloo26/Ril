@@ -147,6 +147,8 @@ pub(super) struct GenericEnv {
     pub(super) sym_values: HashMap<DefinitionId, SymVal>,
     pub(super) sym_param_preds: Vec<crate::solver::ProofPred<crate::RefinementAtom>>,
     pub(super) domains: HashMap<DefinitionId, Vec<Ty>>,
+    pub(super) assumed_guards: HashMap<DefinitionId, Vec<DefinitionId>>,
+    pub(super) pattern_narrowed: HashSet<DefinitionId>,
     pub(super) dependent_bounds: Vec<(DefinitionId, Vec<syntax::TypeId>)>,
     pub(super) meta_keys: HashMap<DefinitionId, Ty>,
     /// Maps a generic type parameter refined via `<_::(let Inner)>` to its inner representation type.

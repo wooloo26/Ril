@@ -365,6 +365,7 @@ impl Checker<'_> {
                     }
                     self.narrow_meta_in_domain(&mut yes_env, test, true);
                     self.narrow_meta_in_domain(&mut no_env, test, false);
+                    self.relate_type_guards(&mut yes_env, test, true);
                 }
                 Err(failure) => {
                     let diag = failure.diagnostic(self.ast(env.ctx.file).expr(test).span);
@@ -590,6 +591,13 @@ impl Checker<'_> {
                     let mut arm_env = remaining.clone();
                     let next_remaining =
                         self.check_condition_chain(&remaining, &mut arm_env, condition, true);
+                    if is_meta {
+                        for item in &condition.items {
+                            if let syntax::ConditionItem::Expr(expr_id) = item {
+                                self.relate_type_guards(&mut arm_env, *expr_id, true);
+                            }
+                        }
+                    }
                     self.record_drained_containers(
                         &arm_env.flow.refinements.dbm,
                         self.ast(env.ctx.file).expr(*body).span,

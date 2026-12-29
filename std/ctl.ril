@@ -15,12 +15,16 @@ pub type fn Signature<F> -> bool {
 attr(ThreadPinned, ConsumeOnly)
 pub linear newtype(sub) Ctl<F |> Signature>(F)
 
--- Resumes continuation `k` with `value`, disarming any armed `defer(k) Ctl::unwind(k)`.
+-- Resumes continuation `k` with `value` (or `Ctl::resume(k)` for unit `()` operations),
+-- disarming any armed `defer(k) Ctl::unwind(k)`.
 --
 -- ```ril
 -- eff Ask { fn ask() @ctl -> int }
+-- eff Tick { fn tick() @ctl -> () }
 -- fn run() -> int {
 --     with @ctl Ask::ask = \k -> Ctl::resume(k, 42)
+--     with @ctl Tick::tick = \k -> Ctl::resume(k)
+--     Tick::tick()
 --     Ask::ask()
 -- }
 -- ```

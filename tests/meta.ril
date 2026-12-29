@@ -1669,7 +1669,7 @@ fn bad(s: Vault::Secret) -> () {
 -- @case meta_recur_block_unrolling_and_ctfe run-pass
 type Point = .{ x: int, y: int, label: str }
 
-meta fn count_int_fields<T>() -> int {
+meta fn count_int_fields<T |> Meta::Record>() -> int {
     var n = 0
     meta recur in(Meta::fields(<T>)) as f {
         meta if <T.[f.key]> == <int> {

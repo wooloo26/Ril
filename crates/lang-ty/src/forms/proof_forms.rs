@@ -43,6 +43,9 @@ impl Checker<'_> {
         let mut tf_env = Env::new(def.name.span.file, def.scope);
         tf_env.ctx.phase = Phase::TypeEval;
         tf_env.ctx.caller_scope = Some(env.effective_scope());
+        tf_env.generics_mut().domains = env.generics.domains.clone();
+        tf_env.generics_mut().assumed_guards = env.generics.assumed_guards.clone();
+        tf_env.generics_mut().pattern_narrowed = env.generics.pattern_narrowed.clone();
         if too_many_msg.is_some() {
             tf_env.ctx.error_span = Some(span);
         }
@@ -977,6 +980,8 @@ impl Checker<'_> {
         local.ctx.caller_scope = Some(env.effective_scope());
         local.ctx.error_span = Some(env.ctx.error_span.unwrap_or(path.span));
         local.generics_mut().domains = env.generics.domains.clone();
+        local.generics_mut().assumed_guards = env.generics.assumed_guards.clone();
+        local.generics_mut().pattern_narrowed = env.generics.pattern_narrowed.clone();
         let mut arguments = Vec::with_capacity(params.len());
         let first_val = GenericValue::Type(lhs_ty);
         if let Some(pid) = self.resolve(first_param.name.span) {

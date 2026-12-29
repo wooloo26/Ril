@@ -1207,7 +1207,7 @@ mod tests {
         must_fail_parse("fn f() -> User { derive _ {} }\n", FileKind::Module);
         must_parse("enum(sub) Secret { A; B(int) }\n", FileKind::Module);
         must_parse(
-            "type Marker\nsub Helpers { fn f() -> int { 1 } }\n",
+            "newtype Marker\nsub Helpers { fn f() -> int { 1 } }\n",
             FileKind::Module,
         );
         must_parse(

@@ -1197,3 +1197,86 @@ pub fn bad_new() -> new PolishIface::PlainWrap {
         );
     }
 }
+
+#[test]
+fn implied_generic_bounds_are_rili_compatible_and_enforced_across_interfaces() {
+    use lang_source::diag::Code;
+
+    let explicit_src = br#"
+use std/sys
+
+pub fn pass_atomic<T |> Sys::Atomic::Target>(a: ?Sys::Atomic::Atomic<T>) -> ?Sys::Atomic::Atomic<T> {
+    a
+}
+"#;
+    let implied_src = br#"
+use std/sys
+
+pub fn pass_atomic<T>(a: ?Sys::Atomic::Atomic<T>) -> ?Sys::Atomic::Atomic<T> {
+    a
+}
+"#;
+    let mut lib_explicit = VirtualPackage::new(Unit::Lib);
+    lib_explicit.entry = "pkg/implied_iface.ril".into();
+    lib_explicit.insert(lib_explicit.entry.clone(), explicit_src.to_vec());
+    let iface_explicit = Driver
+        .interface(&lib_explicit)
+        .expect("explicit bound library should compile");
+
+    let mut lib_implied = VirtualPackage::new(Unit::Lib);
+    lib_implied.entry = "pkg/implied_iface.ril".into();
+    lib_implied.insert(lib_implied.entry.clone(), implied_src.to_vec());
+    let iface_implied = Driver
+        .interface(&lib_implied)
+        .expect("implied bound library should compile");
+
+    let compat_diags = iface_explicit.compare(&iface_implied);
+    assert!(
+        compat_diags.is_empty(),
+        "removing redundant explicit bound implied by parameter type must stay .rili compatible: {compat_diags:#?}"
+    );
+
+    let encoded = iface_implied.encode().expect("encode .rili");
+    for (mount, bytes) in [
+        ("library/implied_iface.ril", implied_src.as_slice()),
+        ("library/implied_iface.rili", encoded.as_slice()),
+    ] {
+        let mut ok_client = VirtualPackage::new(Unit::Lib);
+        ok_client.insert(mount.into(), bytes.to_vec());
+        ok_client.insert(
+            ok_client.entry.clone(),
+            br#"
+use std/sys
+use library/implied_iface
+
+pub fn run() -> ?Sys::Atomic::Atomic<I64> {
+    ImpliedIface::pass_atomic<I64>(None)
+}
+"#
+            .to_vec(),
+        );
+        if let Err(diags) = Driver.analyze(&ok_client) {
+            panic!("{mount}: valid implied-bound client failed: {diags:#?}");
+        }
+
+        let mut bad_client = VirtualPackage::new(Unit::Lib);
+        bad_client.insert(mount.into(), bytes.to_vec());
+        bad_client.insert(
+            bad_client.entry.clone(),
+            br#"
+use std/sys
+use library/implied_iface
+
+pub fn run() -> () {
+    let _ = ImpliedIface::pass_atomic<str>(None)
+}
+"#
+            .to_vec(),
+        );
+        let diags = Driver.analyze(&bad_client).err().unwrap_or_default();
+        assert!(
+            diags.iter().any(|d| d.code == Some(Code::E0301)),
+            "{mount}: expected E0301 for violating implied bound across interface, got {diags:?}"
+        );
+    }
+}

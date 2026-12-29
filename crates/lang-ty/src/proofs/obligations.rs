@@ -406,6 +406,9 @@ impl Checker<'_> {
         local.ctx.phase = Phase::TypeEval;
         local.ctx.caller_scope = Some(env.effective_scope());
         local.ctx.error_span = Some(report_span);
+        local.generics_mut().domains = env.generics.domains.clone();
+        local.generics_mut().assumed_guards = env.generics.assumed_guards.clone();
+        local.generics_mut().pattern_narrowed = env.generics.pattern_narrowed.clone();
         let mut subst = HashMap::new();
         let mut type_param_ids = Vec::new();
         for tp in type_params {

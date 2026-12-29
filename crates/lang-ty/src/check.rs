@@ -483,6 +483,8 @@ pub(super) struct CheckerProofTables<'a> {
     pub(super) exported_param_proofs: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
     pub(super) exported_return_proofs: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
     pub(super) exported_type_invariants: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
+    pub(super) implied_bounds:
+        HashMap<DefinitionId, HashMap<DefinitionId, super::ImpliedParamBounds>>,
     pub(super) disjoint_index_pairs: HashSet<(Span, Span)>,
     pub(super) via_non_shared_required: HashMap<DefinitionId, HashSet<DefinitionId>>,
     pub(super) expr_int_bounds: CowMap<'a, Span, (i128, i128)>,
@@ -515,6 +517,7 @@ impl<'a> CheckerProofTables<'a> {
             exported_param_proofs: self.exported_param_proofs,
             exported_return_proofs: self.exported_return_proofs,
             exported_type_invariants: self.exported_type_invariants,
+            implied_bounds: self.implied_bounds,
             disjoint_index_pairs: self.disjoint_index_pairs,
             via_non_shared_required: self.via_non_shared_required,
             expr_int_bounds: self.expr_int_bounds.into_owned(),
@@ -646,6 +649,7 @@ pub(super) struct Checker<'a> {
     pub(super) allowed_static_init_const: Option<DefinitionId>,
     pub(super) allowed_with_call_expr: Option<(FileId, syntax::ExprId)>,
     pub(super) with_fn_body_check: Option<(DefinitionId, Span, Vec<String>, Vec<DefinitionId>)>,
+    pub(super) collecting_implied_for: Option<(DefinitionId, HashSet<DefinitionId>)>,
     pub(super) sealed_type_match_hit: bool,
     pub(super) budget: u64,
 }
@@ -701,6 +705,7 @@ impl<'a> Checker<'a> {
             allowed_static_init_const: None,
             allowed_with_call_expr: None,
             with_fn_body_check: None,
+            collecting_implied_for: None,
             sealed_type_match_hit: false,
             budget: budget.unwrap_or(DEFAULT_BUDGET),
         }
@@ -909,6 +914,7 @@ impl<'a> Checker<'a> {
             allowed_static_init_const: None,
             allowed_with_call_expr: None,
             with_fn_body_check: None,
+            collecting_implied_for: None,
             sealed_type_match_hit: false,
             budget: program.staging.static_budget,
         }
@@ -1872,51 +1878,62 @@ impl<'a> Checker<'a> {
             }
             Ty::Record(..) | Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
             Ty::Tuple(items) => Some(!items.is_empty()),
-            Ty::Adt(adt) => match adt.kind {
-                super::AdtKind::Sum => Some(!crate::program::is_pure_tag_sum_def(
-                    self.hir,
-                    &self.imported.type_meta,
-                    adt.definition,
-                )),
-                super::AdtKind::Nominal => {
-                    let underlying = self.unwrap_wrapper(env, &target);
-                    match &underlying {
-                        Ty::Literal(_) => Some(false),
-                        Ty::Refined(base, _) => self.is_composite_ty(env, base),
-                        Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
-                        Ty::Record(..) | Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
-                        Ty::Tuple(items) => Some(!items.is_empty()),
-                        Ty::Adt(inner) if inner.kind == super::AdtKind::Sum => {
-                            Some(!crate::program::is_pure_tag_sum_def(
-                                self.hir,
-                                &self.imported.type_meta,
-                                inner.definition,
-                            ))
-                        }
-                        Ty::Adt(inner) => {
-                            if let Some(meta) = self.imported.type_meta.get(&inner.definition) {
-                                match meta.composite {
-                                    Some(crate::CompositeKind::No) => Some(false),
-                                    Some(crate::CompositeKind::Yes) => Some(true),
-                                    Some(crate::CompositeKind::Param(idx)) => {
-                                        match inner.arguments.get(idx) {
-                                            Some(GenericValue::Type(arg)) => {
-                                                let arg = arg.clone();
-                                                self.is_composite_ty(env, &arg)
-                                            }
-                                            _ => None,
-                                        }
-                                    }
-                                    None => Some(false),
+            Ty::Adt(adt) => {
+                match adt.kind {
+                    super::AdtKind::Sum => Some(!crate::program::is_pure_tag_sum_def(
+                        self.hir,
+                        &self.imported.type_meta,
+                        adt.definition,
+                    )),
+                    super::AdtKind::Nominal => {
+                        let underlying = self.unwrap_wrapper(env, &target);
+                        match &underlying {
+                            Ty::Literal(_) => Some(false),
+                            Ty::Refined(base, _) => self.is_composite_ty(env, base),
+                            Ty::Param(id) => {
+                                if env.generics.assumed_guards.get(id).is_some_and(|gs| {
+                                    gs.iter().any(|&g| self.is_portable_guard_def(g))
+                                }) {
+                                    Some(false)
+                                } else {
+                                    None
                                 }
-                            } else {
-                                Some(false)
                             }
+                            Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+                            Ty::Record(..) | Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
+                            Ty::Tuple(items) => Some(!items.is_empty()),
+                            Ty::Adt(inner) if inner.kind == super::AdtKind::Sum => {
+                                Some(!crate::program::is_pure_tag_sum_def(
+                                    self.hir,
+                                    &self.imported.type_meta,
+                                    inner.definition,
+                                ))
+                            }
+                            Ty::Adt(inner) => {
+                                if let Some(meta) = self.imported.type_meta.get(&inner.definition) {
+                                    match meta.composite {
+                                        Some(crate::CompositeKind::No) => Some(false),
+                                        Some(crate::CompositeKind::Yes) => Some(true),
+                                        Some(crate::CompositeKind::Param(idx)) => {
+                                            match inner.arguments.get(idx) {
+                                                Some(GenericValue::Type(arg)) => {
+                                                    let arg = arg.clone();
+                                                    self.is_composite_ty(env, &arg)
+                                                }
+                                                _ => None,
+                                            }
+                                        }
+                                        None => Some(false),
+                                    }
+                                } else {
+                                    Some(false)
+                                }
+                            }
+                            _ => Some(false),
                         }
-                        _ => Some(false),
                     }
                 }
-            },
+            }
         }
     }
 
@@ -2198,7 +2215,19 @@ impl<'a> Checker<'a> {
     ) -> Option<bool> {
         let norm = self.normalize(ty);
         match &norm {
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Param(id) => {
+                if env
+                    .generics
+                    .assumed_guards
+                    .get(id)
+                    .is_some_and(|gs| gs.iter().any(|&g| self.is_portable_guard_def(g)))
+                {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
             Ty::Unit
             | Ty::Never
             | Ty::Bool

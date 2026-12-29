@@ -43,7 +43,19 @@ impl Checker<'_> {
             );
         }
         self.generic_env(&mut env, &function.generics);
+        let own_generics: HashSet<DefinitionId> = function
+            .generics
+            .iter()
+            .filter(|p| !p.is_effect && !crate::forms::is_value_generic_param(p))
+            .filter_map(|p| self.resolve(p.name.span))
+            .collect();
+        let prev_collect = if own_generics.is_empty() {
+            self.collecting_implied_for.take()
+        } else {
+            self.collecting_implied_for.replace((id, own_generics))
+        };
         let mut call_val = self.callable(&mut env, &function.signature, true);
+        self.collecting_implied_for = prev_collect;
         call_val.is_with = function.is_with;
         let is_eff_op = self.hir.operation_effect(id).is_some();
         // Inherit `@no(...)` contracts monotonically from file-level `@no(...)` headers and
@@ -457,6 +469,7 @@ impl Checker<'_> {
         }
         self.generic_env(&mut local, &fun.generics);
         let call = self.declare_function(id);
+        self.apply_implied_bounds_to_env(&mut local, id);
         local.flags.mode_scope = Some(call.has_via_inputs() || env.flags.mode_scope == Some(true));
         let span = fun.name.span;
         if fun.is_meta {

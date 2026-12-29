@@ -211,6 +211,8 @@ impl Checker<'_> {
         local.ctx.caller_scope = Some(env.effective_scope());
         local.ctx.error_span = Some(env.ctx.error_span.unwrap_or(span));
         local.generics_mut().domains = env.generics.domains.clone();
+        local.generics_mut().assumed_guards = env.generics.assumed_guards.clone();
+        local.generics_mut().pattern_narrowed = env.generics.pattern_narrowed.clone();
 
         let (type_params, subject_opt, trailing_params) =
             crate::forms::partition_type_fn_params(&tf_params);
@@ -391,6 +393,8 @@ impl Checker<'_> {
         local.ctx.caller_scope = Some(env.effective_scope());
         local.ctx.error_span = Some(env.ctx.error_span.unwrap_or(path.span));
         local.generics_mut().domains = env.generics.domains.clone();
+        local.generics_mut().assumed_guards = env.generics.assumed_guards.clone();
+        local.generics_mut().pattern_narrowed = env.generics.pattern_narrowed.clone();
 
         let (type_params, subject_opt, trailing_params) =
             crate::forms::partition_type_fn_params(&tf_params);

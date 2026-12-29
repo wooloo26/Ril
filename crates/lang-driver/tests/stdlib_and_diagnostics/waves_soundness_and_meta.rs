@@ -380,9 +380,9 @@ use std/test::assert
             Code::E0120,
         ),
         (
-            "type fn F<U> -> Type { <U> }\nfn main() -> () {}\n",
+            "type fn F<U> = <U>\nfn main() -> () {}\n",
             Stage::Parse,
-            Code::E0120,
+            Code::E0124,
         ),
         (
             "type fn G<x> -> Type { <int> }\nfn main() -> () {}\n",

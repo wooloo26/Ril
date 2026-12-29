@@ -5,7 +5,7 @@ use std::{
 };
 
 use lang_hir::{DefinitionId, Program, ScopeId};
-use lang_source::span::Span;
+use lang_source::span::{FileId, Span};
 use lang_syntax::syntax::{Mode, RepVisibility, StmtKind, Type, TypeDefinition, TypeKind, Variant};
 
 use crate::{
@@ -165,6 +165,22 @@ pub struct StagingTables {
     pub embedded_resources: HashMap<Span, (String, Arc<[u8]>)>,
 }
 
+/// A static type guard implied by a parameterized type in a function's signature.
+#[derive(Clone, Debug)]
+pub struct ImpliedGuard {
+    pub guard_def: DefinitionId,
+    pub guard_path: lang_syntax::syntax::Path,
+    pub owner_file: FileId,
+    pub owner_scope: ScopeId,
+}
+
+/// Well-formedness bounds implied for a single generic parameter from a function signature.
+#[derive(Clone, Debug, Default)]
+pub struct ImpliedParamBounds {
+    pub guards: Vec<ImpliedGuard>,
+    pub domains: Vec<Vec<Ty>>,
+}
+
 /// Static proof, narrowing, termination, and exported proof facts.
 #[derive(Default)]
 pub struct ProofTables {
@@ -182,6 +198,7 @@ pub struct ProofTables {
     pub exported_param_proofs: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
     pub exported_return_proofs: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
     pub exported_type_invariants: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
+    pub implied_bounds: HashMap<DefinitionId, HashMap<DefinitionId, ImpliedParamBounds>>,
     pub disjoint_index_pairs: HashSet<(Span, Span)>,
     pub via_non_shared_required: HashMap<DefinitionId, HashSet<DefinitionId>>,
     /// Proven integer interval `(lo, hi)` for runtime `int` expressions, used by `@gc` analysis

@@ -19,15 +19,13 @@ pub sub Mutex {
 
     -- Must-consume handle to a mutex-guarded value; release with `Sync::Mutex::free`.
     attr(Meta::Owns<T>)
-    pub linear newtype(pkg) Mutex<T>(I64)
+    pub linear newtype(pkg) Mutex<T |> Super::Portable>(I64)
 
     -- Allocates a heap mutex initialized with `init`.
-    pub fn create<T |> Super::Portable>(init: T)
-        @alloc @no(Effect::Suspend) &detach(init)
-        -> !<Mutex<T>, AllocError>
+    pub fn create<T>(init: T) @alloc @no(Effect::Suspend) &detach(init) -> !<Mutex<T>, AllocError>
 
     -- Runs `body` with a scoped `ref Mutex<T>`, freeing it automatically on exit.
-    pub fn scoped<T |> Super::Portable, R, @E>(
+    pub fn scoped<T, R, @E>(
         init: T,
         body: fn(ref Mutex<T>) @E @no(ctl) &.. -> via R,
     ) @E @alloc @no(ctl) &detach(init) -> new !<R, AllocError>
@@ -63,11 +61,11 @@ pub sub Channel {
 
     -- Immutable portable sender handle, freely shared via plain `let`.
     attr(Meta::Owns<T>)
-    pub newtype(pkg) Sender<T>(I64)
+    pub newtype(pkg) Sender<T |> Super::Portable>(I64)
 
     -- Must-consume portable receiver handle; release with `Sync::Channel::close_receiver`.
     attr(Meta::Owns<T>)
-    pub linear newtype(pkg) Receiver<T>(I64)
+    pub linear newtype(pkg) Receiver<T |> Super::Portable>(I64)
 
     -- Failure when sending into a closed channel, returning the unsent payload.
     pub enum SendError<T> {
@@ -92,7 +90,7 @@ pub sub Channel {
     }
 
     -- Creates a bounded channel with buffer capacity `capacity >= 1`.
-    pub fn create<T |> Super::Portable>(capacity: Positive)
+    pub fn create<T>(capacity: Positive)
         @alloc @no(Effect::Suspend)
         -> !<(Sender<T>, Receiver<T>), AllocError>
 
@@ -142,10 +140,10 @@ pub sub SharedCell {
 
     -- Immutable portable handle to an RCU-guarded snapshot.
     attr(Meta::Owns<T>)
-    pub newtype(pkg) SharedCell<T>(I64)
+    pub newtype(pkg) SharedCell<T |> Super::Portable>(I64)
 
     -- Allocates a `SharedCell` initialized with immutable snapshot `init`.
-    pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> SharedCell<T>
+    pub fn create<T>(init: T) @gc &detach(init) -> SharedCell<T>
 
     -- Lock-free `Acquire` load of the current snapshot.
     pub fn load<T>(cell: SharedCell<T>) @Sync @gc -> T

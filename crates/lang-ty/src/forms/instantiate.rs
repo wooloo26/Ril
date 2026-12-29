@@ -25,6 +25,8 @@ impl Checker<'_> {
         let def = self.hir.definition(id);
         let mut local = Env::new(def.name.span.file, def.scope);
         local.generics_mut().domains = env.generics.domains.clone();
+        local.generics_mut().assumed_guards = env.generics.assumed_guards.clone();
+        local.generics_mut().pattern_narrowed = env.generics.pattern_narrowed.clone();
         if args.len() > params.len() {
             self.error(Code::E0340, span, "too many generic arguments");
         }
@@ -879,9 +881,13 @@ impl Checker<'_> {
         else {
             return;
         };
+        let _ = self.declare_function(id);
         let mut local = Env::new(def.name.span.file, def.scope);
         local.ctx.caller_scope = Some(caller.effective_scope());
         local.ctx.error_span = Some(caller.ctx.error_span.unwrap_or(span));
+        local.generics_mut().domains = caller.generics.domains.clone();
+        local.generics_mut().assumed_guards = caller.generics.assumed_guards.clone();
+        local.generics_mut().pattern_narrowed = caller.generics.pattern_narrowed.clone();
         local.generics_mut().values.clone_from(supplied);
         for param in &function.generics {
             let Some(definition) = self.resolve(param.name.span) else {
@@ -915,6 +921,561 @@ impl Checker<'_> {
                 }
             }
         }
+        if let Some(implied_map) = self.proofs.implied_bounds.get(&id).cloned() {
+            for param in &function.generics {
+                let Some(definition) = self.resolve(param.name.span) else {
+                    continue;
+                };
+                let Some(implied) = implied_map.get(&definition) else {
+                    continue;
+                };
+                let Some(argument) = supplied.get(&definition) else {
+                    continue;
+                };
+                for ig in &implied.guards {
+                    self.validate_single_static_check(
+                        &mut local,
+                        &ig.guard_path,
+                        argument,
+                        span,
+                        ig.owner_file,
+                        ig.owner_scope,
+                    );
+                }
+                if let GenericValue::Type(actual) = argument {
+                    let actual = self.normalize(actual);
+                    for dom in &implied.domains {
+                        if !self.domain_allows(caller, dom, &actual) {
+                            if let Ty::Param(param_id) = actual.erased_base()
+                                && let Some((caller_fn, own_params)) = &self.collecting_implied_for
+                                && own_params.contains(&param_id)
+                            {
+                                let entry = self
+                                    .proofs
+                                    .implied_bounds
+                                    .entry(*caller_fn)
+                                    .or_default()
+                                    .entry(param_id)
+                                    .or_default();
+                                if !entry.domains.contains(dom) {
+                                    entry.domains.push(dom.clone());
+                                }
+                            } else {
+                                self.error(
+                                    Code::E0306,
+                                    span,
+                                    format!(
+                                        "{} does not satisfy the domain of {}",
+                                        actual.display(self.hir),
+                                        param.name.value
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn apply_implied_bounds_to_env(&mut self, env: &mut Env, fn_id: DefinitionId) {
+        let Some(implied_map) = self.proofs.implied_bounds.get(&fn_id).cloned() else {
+            return;
+        };
+        for (param_def, implied) in implied_map {
+            for ig in &implied.guards {
+                let is_unary = ig
+                    .guard_path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.arguments.is_empty());
+                if is_unary {
+                    let list = env
+                        .generics_mut()
+                        .assumed_guards
+                        .entry(param_def)
+                        .or_default();
+                    if !list.contains(&ig.guard_def) {
+                        list.push(ig.guard_def);
+                    }
+                }
+            }
+            for dom in &implied.domains {
+                if !dom.is_empty() && !env.generics.domains.contains_key(&param_def) {
+                    env.generics_mut().domains.insert(param_def, dom.clone());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn is_portable_guard_def(&self, def_id: DefinitionId) -> bool {
+        if self.hir.intrinsic(def_id) == Some(lang_hir::Intrinsic::MetaIsPortable) {
+            return true;
+        }
+        let def = self.hir.definition(def_id);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        let file = def.name.span.file;
+        let ast = self.ast(file);
+        let StmtKind::Type(decl) = &ast.stmt(stmt).value.kind else {
+            return false;
+        };
+        let TypeDefinition::Function(params, _, body) = &decl.definition else {
+            return false;
+        };
+        if params.len() != 1 {
+            return false;
+        }
+        self.expr_intrinsic_head(file, *body) == Some(lang_hir::Intrinsic::MetaIsPortable)
+    }
+
+    fn peel_single_expr_block(
+        &self,
+        file: lang_source::span::FileId,
+        mut expr: syntax::ExprId,
+    ) -> syntax::ExprId {
+        let ast = self.ast(file);
+        while let syntax::Expr::Block {
+            statements,
+            helpers,
+        } = &ast.expr(expr).value
+        {
+            if helpers.is_empty()
+                && let [only] = statements.as_slice()
+                && let StmtKind::Expr(inner) = ast.stmt(*only).value.kind
+            {
+                expr = inner;
+            } else {
+                break;
+            }
+        }
+        expr
+    }
+
+    fn expr_intrinsic_head(
+        &self,
+        file: lang_source::span::FileId,
+        expr: syntax::ExprId,
+    ) -> Option<lang_hir::Intrinsic> {
+        let inner = self.peel_single_expr_block(file, expr);
+        if let syntax::Expr::Call { callee, .. } = &self.ast(file).expr(inner).value
+            && let syntax::Expr::Path(path) = &self.ast(file).expr(*callee).value
+            && let Some(id) = self.resolve(path.span)
+        {
+            return self.hir.intrinsic(id);
+        }
+        None
+    }
+
+    fn extract_finite_guard_types(&mut self, guard_def: DefinitionId) -> Option<Vec<Ty>> {
+        let def = self.hir.definition(guard_def);
+        let stmt = def.stmt?;
+        let file = def.name.span.file;
+        let ast = self.ast(file);
+        let StmtKind::Type(decl) = &ast.stmt(stmt).value.kind else {
+            return None;
+        };
+        let TypeDefinition::Function(params, _, body) = &decl.definition else {
+            return None;
+        };
+        if params.len() != 1 || super::is_value_generic_param(params.first()?) {
+            return None;
+        }
+        let body = self.peel_single_expr_block(file, *body);
+        let syntax::Expr::Match { value, arms, .. } = &ast.expr(body).value else {
+            return None;
+        };
+        if !matches!(
+            ast.expr(*value).value,
+            syntax::Expr::Quote(syntax::QuoteTarget::Type(_))
+        ) {
+            return None;
+        }
+        let mut arm_ty_ids: Vec<syntax::TypeId> = Vec::new();
+        for arm in arms {
+            let syntax::MatchArm::Case {
+                pattern,
+                guard: None,
+                body: arm_body,
+            } = arm
+            else {
+                return None;
+            };
+            let arm_expr = self.peel_single_expr_block(file, *arm_body);
+            let is_true = matches!(
+                &ast.expr(arm_expr).value,
+                syntax::Expr::Literal(lit) if lit.kind == syntax::LiteralKind::Bool && lit.text == "true"
+            );
+            let is_false = matches!(
+                &ast.expr(arm_expr).value,
+                syntax::Expr::Literal(lit) if lit.kind == syntax::LiteralKind::Bool && lit.text == "false"
+            );
+            if is_false {
+                continue;
+            }
+            if !is_true {
+                return None;
+            }
+            let mut stack = vec![*pattern];
+            while let Some(pat_id) = stack.pop() {
+                match &ast.pattern(pat_id).value {
+                    syntax::Pattern::Or(items) => stack.extend(items.iter().copied()),
+                    syntax::Pattern::Type(ty_id) => arm_ty_ids.push(*ty_id),
+                    _ => return None,
+                }
+            }
+        }
+        if arm_ty_ids.is_empty() || arm_ty_ids.len() > 16 {
+            return None;
+        }
+        let mut guard_env = Env::new(file, def.scope);
+        guard_env.ctx.phase = Phase::TypeEval;
+        guard_env.flags.shadow = true;
+        guard_env.flags.allow_domain = true;
+        let mut out = Vec::new();
+        for ty_id in arm_ty_ids {
+            if self.is_pattern_only_type(&guard_env, ty_id) {
+                return None;
+            }
+            let ty = self.type_expr(&mut guard_env, ty_id);
+            let norm = self.normalize(&ty);
+            match norm {
+                Ty::Domain(members) => {
+                    for m in members {
+                        if matches!(m.erased_base(), Ty::Param(_) | Ty::Infer(_) | Ty::Unknown) {
+                            return None;
+                        }
+                        if !out.contains(&m) {
+                            out.push(m);
+                        }
+                    }
+                }
+                other => {
+                    if matches!(
+                        other.erased_base(),
+                        Ty::Param(_) | Ty::Infer(_) | Ty::Unknown
+                    ) {
+                        return None;
+                    }
+                    if !out.contains(&other) {
+                        out.push(other);
+                    }
+                }
+            }
+        }
+        (!out.is_empty() && out.len() <= 16).then_some(out)
+    }
+
+    fn probe_concrete_satisfies_guard(
+        &mut self,
+        env: &mut Env,
+        check: &syntax::Path,
+        ty: &Ty,
+        span: Span,
+    ) -> bool {
+        let before = self.diagnostics.len();
+        let prev_shadow = env.flags.shadow;
+        env.flags.shadow = false;
+        self.apply_static_check(env, check, &GenericValue::Type(ty.clone()), span);
+        env.flags.shadow = prev_shadow;
+        let ok = self.diagnostics.len() == before;
+        self.diagnostics.truncate(before);
+        ok
+    }
+
+    fn guard_expr_implies(
+        &self,
+        file: lang_source::span::FileId,
+        expr: syntax::ExprId,
+        target_id: DefinitionId,
+        target_intrinsic: Option<lang_hir::Intrinsic>,
+    ) -> bool {
+        let inner = self.peel_single_expr_block(file, expr);
+        match &self.ast(file).expr(inner).value {
+            syntax::Expr::Binary { op, left, right } if op.value == "&&" => {
+                self.guard_expr_implies(file, *left, target_id, target_intrinsic)
+                    || self.guard_expr_implies(file, *right, target_id, target_intrinsic)
+            }
+            syntax::Expr::Path(path) => self.resolve(path.span) == Some(target_id),
+            syntax::Expr::Call { callee, .. } => {
+                if let syntax::Expr::Path(path) = &self.ast(file).expr(*callee).value
+                    && let Some(cid) = self.resolve(path.span)
+                {
+                    return cid == target_id
+                        || (target_intrinsic.is_some()
+                            && self.hir.intrinsic(cid) == target_intrinsic);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn guard_implies(
+        &mut self,
+        env: &mut Env,
+        assumed_id: DefinitionId,
+        target_id: DefinitionId,
+        target_path: &syntax::Path,
+        span: Span,
+    ) -> bool {
+        if assumed_id == target_id {
+            return true;
+        }
+        let target_def = self.hir.definition(target_id);
+        let target_intrinsic = target_def.stmt.and_then(|stmt| {
+            let tf = target_def.name.span.file;
+            let StmtKind::Type(td) = &self.ast(tf).stmt(stmt).value.kind else {
+                return None;
+            };
+            let TypeDefinition::Function(tp, _, tb) = &td.definition else {
+                return None;
+            };
+            (tp.len() == 1)
+                .then(|| self.expr_intrinsic_head(tf, *tb))
+                .flatten()
+        });
+        if target_intrinsic.is_some() && self.hir.intrinsic(assumed_id) == target_intrinsic {
+            return true;
+        }
+        // 1. Finite type-pattern match witnesses (e.g., IntTarget -> Target, Mmio::Target -> Meta::Flat).
+        if let Some(witnesses) = self.extract_finite_guard_types(assumed_id) {
+            return witnesses
+                .iter()
+                .all(|w| self.probe_concrete_satisfies_guard(env, target_path, w, span));
+        }
+        let assumed_def = self.hir.definition(assumed_id);
+        let Some(assumed_stmt) = assumed_def.stmt else {
+            return false;
+        };
+        let assumed_file = assumed_def.name.span.file;
+        let StmtKind::Type(assumed_decl) = &self.ast(assumed_file).stmt(assumed_stmt).value.kind
+        else {
+            return false;
+        };
+        let TypeDefinition::Function(assumed_params, _, assumed_body) = &assumed_decl.definition
+        else {
+            return false;
+        };
+        if assumed_params.len() != 1 {
+            return false;
+        }
+        // 2. Conjunction implication (e.g., FlatRecord = Record<T> && is_flat(<T>)).
+        if self.guard_expr_implies(assumed_file, *assumed_body, target_id, target_intrinsic) {
+            return true;
+        }
+        // 3. Structural nominal-record -> record and non-empty-tuple -> tuple inclusion.
+        let assumed_inner = self.peel_single_expr_block(assumed_file, *assumed_body);
+        if let syntax::Expr::Match { arms, .. } = &self.ast(assumed_file).expr(assumed_inner).value
+            && let Some(syntax::MatchArm::Case {
+                pattern: first_pat,
+                guard: None,
+                ..
+            }) = arms.first()
+            && let syntax::Pattern::Type(pat_ty_id) =
+                &self.ast(assumed_file).pattern(*first_pat).value
+            && let Some(target_stmt) = target_def.stmt
+        {
+            let target_file = target_def.name.span.file;
+            if let StmtKind::Type(target_decl) = &self.ast(target_file).stmt(target_stmt).value.kind
+                && let TypeDefinition::Function(target_params, _, target_body) =
+                    &target_decl.definition
+                && target_params.len() == 1
+            {
+                let target_inner = self.peel_single_expr_block(target_file, *target_body);
+                if let syntax::Expr::Match {
+                    arms: target_arms, ..
+                } = &self.ast(target_file).expr(target_inner).value
+                {
+                    let is_nom_rec = matches!(
+                        &self.ast(assumed_file).ty(*pat_ty_id).value,
+                        Type::NominalPattern { payload, .. }
+                            if matches!(
+                                &self.ast(assumed_file).ty(*payload).value,
+                                Type::Record { fields, tail: Some(syntax::FieldTail::Open) } if fields.is_empty()
+                            )
+                    );
+                    if is_nom_rec && target_arms.len() >= 2 {
+                        let has_open_rec = matches!(
+                            target_arms.first(),
+                            Some(syntax::MatchArm::Case { pattern, .. })
+                                if matches!(
+                                    &self.ast(target_file).pattern(*pattern).value,
+                                    syntax::Pattern::Type(tid)
+                                        if matches!(
+                                            &self.ast(target_file).ty(*tid).value,
+                                            Type::Record { fields, tail: Some(syntax::FieldTail::Open) } if fields.is_empty()
+                                        )
+                                )
+                        );
+                        let has_nom_unwrap = matches!(
+                            target_arms.get(1),
+                            Some(syntax::MatchArm::Case { pattern, .. })
+                                if matches!(
+                                    &self.ast(target_file).pattern(*pattern).value,
+                                    syntax::Pattern::Type(tid)
+                                        if matches!(&self.ast(target_file).ty(*tid).value, Type::NominalPattern { .. })
+                                )
+                        );
+                        if has_open_rec && has_nom_unwrap {
+                            return true;
+                        }
+                    }
+                    let is_nonempty_tuple =
+                        matches!(&self.ast(assumed_file).ty(*pat_ty_id).value, Type::TupleAny);
+                    if is_nonempty_tuple
+                        && let Some(syntax::MatchArm::Case { pattern, .. }) = target_arms.first()
+                    {
+                        let mut stack = vec![*pattern];
+                        while let Some(pid) = stack.pop() {
+                            match &self.ast(target_file).pattern(pid).value {
+                                syntax::Pattern::Or(items) => stack.extend(items.iter().copied()),
+                                syntax::Pattern::Type(tid)
+                                    if matches!(
+                                        &self.ast(target_file).ty(*tid).value,
+                                        Type::TupleAny
+                                    ) =>
+                                {
+                                    return true;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn param_satisfies_guard(
+        &mut self,
+        env: &mut Env,
+        param_id: DefinitionId,
+        check: &syntax::Path,
+        guard_def: Option<DefinitionId>,
+        span: Span,
+    ) -> bool {
+        if env.generics.pattern_narrowed.contains(&param_id) {
+            return true;
+        }
+        let is_unary = check
+            .segments
+            .last()
+            .is_some_and(|seg| seg.arguments.is_empty());
+        if is_unary
+            && let Some(gdef) = guard_def
+            && let Some(assumed) = env.generics.assumed_guards.get(&param_id).cloned()
+        {
+            if assumed.contains(&gdef) {
+                return true;
+            }
+            for assumed_id in assumed {
+                if self.guard_implies(env, assumed_id, gdef, check, span) {
+                    return true;
+                }
+            }
+        }
+        if let Some(domain) = env.generics.domains.get(&param_id).cloned()
+            && !domain.is_empty()
+            && domain.len() <= 16
+            && domain
+                .iter()
+                .all(|m| !matches!(m.erased_base(), Ty::Param(_) | Ty::Infer(_) | Ty::Unknown))
+        {
+            return domain
+                .iter()
+                .all(|m| self.probe_concrete_satisfies_guard(env, check, m, span));
+        }
+        false
+    }
+
+    fn validate_single_static_check(
+        &mut self,
+        env: &mut Env,
+        check: &syntax::Path,
+        value: &GenericValue,
+        span: Span,
+        owner_file: lang_source::span::FileId,
+        owner_scope: lang_hir::ScopeId,
+    ) {
+        if env.flags.shadow {
+            return;
+        }
+        if let GenericValue::Type(ty) = value {
+            match ty.erased_base() {
+                Ty::Infer(_) | Ty::Unknown => return,
+                Ty::Param(param_id) => {
+                    let guard_def = self.resolve(check.span);
+                    if let Some(gdef) = guard_def
+                        && let Some((fn_id, own_params)) = self.collecting_implied_for.clone()
+                        && own_params.contains(&param_id)
+                    {
+                        let is_unary = check
+                            .segments
+                            .last()
+                            .is_some_and(|seg| seg.arguments.is_empty());
+                        let entry = self
+                            .proofs
+                            .implied_bounds
+                            .entry(fn_id)
+                            .or_default()
+                            .entry(param_id)
+                            .or_default();
+                        let already = is_unary
+                            && entry.guards.iter().any(|ig| {
+                                ig.guard_def == gdef
+                                    && ig
+                                        .guard_path
+                                        .segments
+                                        .last()
+                                        .is_some_and(|seg| seg.arguments.is_empty())
+                            });
+                        if !already {
+                            entry.guards.push(crate::ImpliedGuard {
+                                guard_def: gdef,
+                                guard_path: check.clone(),
+                                owner_file,
+                                owner_scope,
+                            });
+                        }
+                        if is_unary {
+                            let list = env
+                                .generics_mut()
+                                .assumed_guards
+                                .entry(param_id)
+                                .or_default();
+                            if !list.contains(&gdef) {
+                                list.push(gdef);
+                            }
+                        }
+                        return;
+                    }
+                    let mut check_env = env.clone();
+                    check_env.ctx.file = owner_file;
+                    check_env.ctx.scope = owner_scope;
+                    if !self.param_satisfies_guard(&mut check_env, param_id, check, guard_def, span)
+                    {
+                        self.error(
+                            Code::E0301,
+                            env.ctx.error_span.unwrap_or(span),
+                            format!(
+                                "type parameter {} does not satisfy static check '{}'",
+                                self.hir.definition(param_id).name.value,
+                                crate::check::path_name(check),
+                            ),
+                        );
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let mut check_env = env.clone();
+        check_env.ctx.file = owner_file;
+        check_env.ctx.scope = owner_scope;
+        self.apply_static_check(&mut check_env, check, value, span);
     }
 
     pub(crate) fn validate_static_checks(
@@ -932,20 +1493,22 @@ impl Checker<'_> {
             || matches!(
                 &value,
                 GenericValue::Type(ty)
-                    if matches!(ty.erased_base(), Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
+                    if matches!(ty.erased_base(), Ty::Infer(_) | Ty::Unknown)
             )
         {
             return;
         }
+        let owner_file = parameter.name.span.file;
+        let owner_scope = env.ctx.scope;
         let param_guards: Vec<syntax::Path> = self
-            .ast(parameter.name.span.file)
+            .ast(owner_file)
             .generic_param_named_guards(parameter)
             .into_iter()
             .cloned()
             .collect();
         let has_explicit_base = parameter.bound.iter().any(|&b| {
             !matches!(
-                self.ast(parameter.name.span.file).ty(b).value,
+                self.ast(owner_file).ty(b).value,
                 syntax::Type::Refined(None, _)
             )
         });
@@ -955,7 +1518,7 @@ impl Checker<'_> {
             0
         };
         for check in param_guards.get(skip..).unwrap_or(&[]) {
-            self.apply_static_check(env, check, &value, span);
+            self.validate_single_static_check(env, check, &value, span, owner_file, owner_scope);
         }
     }
 
@@ -1178,6 +1741,8 @@ impl Checker<'_> {
             local.ctx.caller_scope = Some(env.effective_scope());
             local.ctx.error_span = env.ctx.error_span.or(Some(span));
             local.generics_mut().domains = env.generics.domains.clone();
+            local.generics_mut().assumed_guards = env.generics.assumed_guards.clone();
+            local.generics_mut().pattern_narrowed = env.generics.pattern_narrowed.clone();
             for (idx, param) in generics.iter().enumerate() {
                 if let Some(pid) = self.resolve(param.name.span)
                     && let Some(arg) = arguments.get(idx)
@@ -1213,6 +1778,8 @@ impl Checker<'_> {
         local.ctx.caller_scope = Some(env.effective_scope());
         local.ctx.error_span = Some(call_span);
         local.generics_mut().domains = env.generics.domains.clone();
+        local.generics_mut().assumed_guards = env.generics.assumed_guards.clone();
+        local.generics_mut().pattern_narrowed = env.generics.pattern_narrowed.clone();
 
         if matches!(input, GenericValue::Data(_)) {
             let (type_params, Some(subject), trailing) =

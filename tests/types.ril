@@ -953,3 +953,86 @@ type BadCtl = Ctl<fn(int, int) -> ()>
 
 -- @case ctl_mode_param_callable_rejected_e0301 compile-fail E0301
 type BadCtl = Ctl<fn(mut []int) -> ()>
+
+-- @case implied_bounds_available_in_fn_body_compile_pass compile-pass
+use std/sys
+use std/sync
+
+fn check_atomic_target<T |> Sys::Atomic::Target>() -> () { () }
+fn check_ctl_sig<F |> Ctl::Signature>() -> () { () }
+fn check_portable<T |> Sync::Portable>() -> () { () }
+
+fn from_atomic<T>(a: Sys::Atomic::Atomic<T>) -> Sys::Atomic::Atomic<T> {
+    check_atomic_target<T>()
+    a
+}
+
+fn from_ctl<F>(k: Ctl<F>) -> Ctl<F> {
+    check_ctl_sig<F>()
+    k
+}
+
+fn from_mutex<T>(m: Sync::Mutex::Mutex<T>) -> Sync::Mutex::Mutex<T> {
+    check_portable<T>()
+    m
+}
+
+-- @case implied_bounds_contravariant_bypass_rejected_e0301 compile-fail E0301
+use std/sys
+
+fn contravariant<T>(f: fn(Sys::Atomic::Atomic<T>) -> Sys::Atomic::Atomic<T>) -> () {
+    let _ = f
+}
+
+fn run() -> () {
+    contravariant<str>(\a -> a)
+}
+
+-- @case implied_bounds_optional_bypass_rejected_e0301 compile-fail E0301
+use std/sys
+
+fn opt_atomic<T>(x: ?Sys::Atomic::Atomic<T>) -> ?Sys::Atomic::Atomic<T> {
+    x
+}
+
+fn run() -> ?Sys::Atomic::Atomic<str> {
+    opt_atomic<str>(None)
+}
+
+-- @case implied_bounds_first_class_generic_ref_rejected_e0301 compile-fail E0301
+use std/sys
+
+fn opt_atomic<T>(x: ?Sys::Atomic::Atomic<T>) -> ?Sys::Atomic::Atomic<T> {
+    x
+}
+
+fn run() -> ?Sys::Atomic::Atomic<str> {
+    let f = opt_atomic<str>
+    f(None)
+}
+
+-- @case implied_bounds_body_only_unconstrained_param_rejected_e0301 compile-fail E0301
+newtype FlatBox<T |> Meta::Flat>(T)
+
+fn bad_body<T>(x: T) -> () {
+    let _ = x
+    let _: ?FlatBox<T> = None
+}
+
+-- @case implied_bounds_not_collected_on_newtype_header_e0301 compile-fail E0301
+use std/sys
+
+newtype WrapAtomic<T>(Sys::Atomic::Atomic<T>)
+
+-- @case meta_if_is_flat_narrows_size_of_compile_pass compile-pass
+fn size_or_zero<T>() -> int {
+    meta if Meta::is_flat(<T>) {
+        meta Meta::size_of(<T>)
+    } else {
+        0
+    }
+}
+
+fn run() -> int {
+    size_or_zero<I64>() + size_or_zero<str>()
+}

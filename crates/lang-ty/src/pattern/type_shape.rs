@@ -39,6 +39,10 @@ impl Checker<'_> {
                 expand_type(self, local, *ty)
             }
             Pattern::Type(ty_id) => {
+                local.generics_mut().pattern_narrowed.insert(parameter);
+                let mut bound_pat_defs = Vec::new();
+                self.collect_pattern_type_bindings(local.ctx.file, *ty_id, &mut bound_pat_defs);
+                local.generics_mut().pattern_narrowed.extend(bound_pat_defs);
                 if let Type::TypeFn {
                     any_params: false,
                     params,
@@ -151,6 +155,98 @@ impl Checker<'_> {
                     local.generics_mut().domains.insert(dep_id, dom);
                 }
             }
+        }
+    }
+
+    fn collect_pattern_type_bindings(
+        &self,
+        file: lang_source::span::FileId,
+        id: TypeId,
+        out: &mut Vec<lang_hir::DefinitionId>,
+    ) {
+        use lang_syntax::syntax::GenericArg;
+        match &self.ast(file).ty(id).value {
+            Type::PatternBinding(name) => {
+                if let Some(def_id) = self.resolve(name.span) {
+                    out.push(def_id);
+                }
+            }
+            Type::Option(inner) | Type::Array(_, inner) => {
+                self.collect_pattern_type_bindings(file, *inner, out);
+            }
+            Type::SizedArray { elem, .. } => {
+                self.collect_pattern_type_bindings(file, *elem, out);
+            }
+            Type::Result(ok, err) | Type::Map(ok, _, err) => {
+                self.collect_pattern_type_bindings(file, *ok, out);
+                self.collect_pattern_type_bindings(file, *err, out);
+            }
+            Type::Tuple(items) => {
+                for (_, ty) in items {
+                    self.collect_pattern_type_bindings(file, *ty, out);
+                }
+            }
+            Type::TypeSet(members) => {
+                for &m in members {
+                    self.collect_pattern_type_bindings(file, m, out);
+                }
+            }
+            Type::Record { fields, tail } => {
+                for f in fields {
+                    self.collect_pattern_type_bindings(file, f.ty, out);
+                }
+                if let Some(lang_syntax::syntax::FieldTail::Named(name)) = tail
+                    && let Some(def_id) = self.resolve(name.span)
+                {
+                    out.push(def_id);
+                }
+            }
+            Type::NominalPattern { outer, payload } => {
+                if let Some(name) = outer
+                    && let Some(def_id) = self.resolve(name.span)
+                {
+                    out.push(def_id);
+                }
+                self.collect_pattern_type_bindings(file, *payload, out);
+            }
+            Type::SumPattern {
+                outer, variants, ..
+            } => {
+                if let Some(name) = outer
+                    && let Some(def_id) = self.resolve(name.span)
+                {
+                    out.push(def_id);
+                }
+                for v in variants {
+                    if let Some(payload) = &v.payload {
+                        for &t in payload {
+                            self.collect_pattern_type_bindings(file, t, out);
+                        }
+                    }
+                }
+            }
+            Type::TypeFn { params, result, .. } => {
+                for &p in params {
+                    self.collect_pattern_type_bindings(file, p, out);
+                }
+                self.collect_pattern_type_bindings(file, *result, out);
+            }
+            Type::CallablePattern { params, result, .. } => {
+                for (_, t) in params {
+                    self.collect_pattern_type_bindings(file, *t, out);
+                }
+                self.collect_pattern_type_bindings(file, *result, out);
+            }
+            Type::Named(path) => {
+                for seg in &path.segments {
+                    for arg in &seg.arguments {
+                        if let GenericArg::Type(t) = arg {
+                            self.collect_pattern_type_bindings(file, *t, out);
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
