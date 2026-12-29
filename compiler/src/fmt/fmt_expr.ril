@@ -305,6 +305,13 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
                 None -> Context::text(kw)
             }
         }
+        Expr::TailJump(target, args) -> {
+            let prefix = Context::text("return recur ")
+            let p = Ty::print_path(target)
+            let items = print_arg_items(args)
+            let list = Context::delimited_list("(", ")", items, (target.span.end, sp.end))
+            Context::concat([prefix, p, list])
+        }
         Expr::Hole -> Context::text("...")
     }
 

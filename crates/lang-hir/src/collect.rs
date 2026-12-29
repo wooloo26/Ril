@@ -78,6 +78,7 @@ fn lower_impl(
         erased_indices: BTreeSet::new(),
         signature_implicit_indices: HashMap::new(),
         decl_fns: HashMap::new(),
+        where_fn_siblings: HashMap::new(),
         target,
         target_triple: None,
         entry,

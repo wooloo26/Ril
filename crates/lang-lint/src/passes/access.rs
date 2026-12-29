@@ -797,6 +797,11 @@ fn walk_expr(
         } => {
             walk_expr(ctx, env, *value, in_loop, in_new_fn);
         }
+        Expr::TailJump { args, .. } => {
+            for arg in args {
+                walk_expr(ctx, env, arg.value, in_loop, false);
+            }
+        }
         Expr::Index { base, index, .. } => {
             walk_expr(ctx, env, *base, in_loop, false);
             walk_expr(ctx, env, *index, in_loop, false);

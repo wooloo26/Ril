@@ -764,7 +764,7 @@ impl<'a> Collector<'a> {
                 def.kind,
                 DefinitionKind::Function | DefinitionKind::Primitive(_)
             ) {
-                self.link_named_function_call(ctx, call_span, def_id, args);
+                self.link_named_function_call(ctx, call_span, def_id, args, false);
                 return;
             }
 
@@ -839,7 +839,7 @@ impl<'a> Collector<'a> {
         {
             match target {
                 KnownFieldTarget::Fn(target_id) => {
-                    self.link_named_function_call(ctx, call_span, target_id, args);
+                    self.link_named_function_call(ctx, call_span, target_id, args, false);
                     return;
                 }
                 KnownFieldTarget::Closure(closure_span) => {
@@ -1107,12 +1107,30 @@ impl<'a> Collector<'a> {
         }
     }
 
+    pub(super) fn walk_tail_jump(
+        &mut self,
+        ctx: &mut WalkCtx,
+        call_span: Span,
+        target: &lang_syntax::syntax::Path,
+        args: &[lang_syntax::syntax::Argument],
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        let arg_exprs: Vec<ExprId> = args.iter().map(|a| a.value).collect();
+        for &arg_id in &arg_exprs {
+            self.walk_expr(ctx, arg_id, all_fns);
+        }
+        if let Some(def_id) = self.resolve_def(target.span) {
+            self.link_named_function_call(ctx, call_span, def_id, &arg_exprs, true);
+        }
+    }
+
     fn link_named_function_call(
         &mut self,
         ctx: &mut WalkCtx,
         call_span: Span,
         def_id: DefinitionId,
         args: &[ExprId],
+        is_tail_jump: bool,
     ) {
         let def = self.program.hir.definition(def_id);
         if let Some(caller_fn) = ctx.enclosing_fn
@@ -1121,7 +1139,7 @@ impl<'a> Collector<'a> {
             self.call_edges
                 .entry(caller_fn)
                 .or_default()
-                .insert((def_id, call_span));
+                .insert((def_id, call_span, is_tail_jump));
         }
         let callee_name = display_def_name(&self.program.hir, def_id);
         let is_assert = self

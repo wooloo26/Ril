@@ -50,6 +50,9 @@ pub(super) fn check(program: &mut Program, errors: &mut Vec<Diagnostic>) {
             field_default: false,
             implicit_index_owner: None,
             in_type_expr: false,
+            current_fn: None,
+            current_where_siblings: Vec::new(),
+            in_tail_jump_barrier: 0,
         };
         for &item in &ast.items {
             walk.statement(item);
@@ -90,6 +93,9 @@ struct Walk<'a> {
     field_default: bool,
     implicit_index_owner: Option<Span>,
     in_type_expr: bool,
+    current_fn: Option<DefinitionId>,
+    current_where_siblings: Vec<DefinitionId>,
+    in_tail_jump_barrier: usize,
 }
 
 impl Walk<'_> {

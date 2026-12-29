@@ -692,9 +692,14 @@ impl<'a> Lowering<'a> {
             },
         };
         let initial_arena_depth = usize::from(fn_alloc_mode == AllocMode::Arena);
+        let tail_closure = named_def.map(|id| self.tail_jump_closure(id));
         let mem_policy = if !self.supports_stack_flat() {
             crate::MemPolicy::Managed
         } else {
+            let all_unmanaged = |this: &Self| match &tail_closure {
+                Some((members, true)) => members.iter().all(|&m| this.fn_is_inferred_unmanaged(m)),
+                _ => named_def.is_some_and(|id| this.fn_is_inferred_unmanaged(id)),
+            };
             let def_strict_flat = named_def.is_some_and(|id| self.fn_is_nogc(id, AllocMode::Gc))
                 || named_caller_strict_flat
                 || self.no.is_nogc()
@@ -704,16 +709,14 @@ impl<'a> Lowering<'a> {
                 AllocMode::Arena => {
                     if def_strict_flat {
                         crate::MemPolicy::StrictArena
-                    } else if named_def.is_some_and(|id| self.fn_is_inferred_unmanaged(id)) {
+                    } else if all_unmanaged(self) {
                         crate::MemPolicy::InferredUnmanaged
                     } else {
                         crate::MemPolicy::Managed
                     }
                 }
                 AllocMode::Gc => {
-                    if kind_tag == "ctl_arm"
-                        || named_def.is_some_and(|id| self.fn_is_inferred_unmanaged(id))
-                    {
+                    if kind_tag == "ctl_arm" || all_unmanaged(self) {
                         crate::MemPolicy::InferredUnmanaged
                     } else {
                         crate::MemPolicy::Managed
@@ -781,6 +784,7 @@ impl<'a> Lowering<'a> {
             pads: HashMap::new(),
             traps: Vec::new(),
             recurs: Vec::new(),
+            tail_targets: HashMap::new(),
             types,
             statics,
             tail_resume_k,
@@ -828,76 +832,197 @@ impl<'a> Lowering<'a> {
                 builder.locals.insert(id, value);
             }
         }
-        for (param, value) in params.iter().zip(builder.params(entry)) {
-            let param_def = param.def.or_else(|| {
-                let pat = param.pattern?;
-                match &builder.tir().pat(pat).kind {
-                    lang_ty::tir::TirPat::Binding { def, .. } => *def,
-                    _ => None,
+        if let Some(entry_id) = named_def
+            && let Some((tail_members, true)) = tail_closure
+            && matches!(body, NativeBody::Expression(_))
+        {
+            let base_locals = builder.locals.clone();
+            for &member_id in &tail_members {
+                let member_fn = builder.global.declaration(member_id).ok_or_else(|| {
+                    Diagnostic::unsupported("missing tail-jump clique member definition")
+                })?;
+                let member_params: Vec<_> =
+                    member_fn.params.iter().filter(|p| !p.is_meta).collect();
+                let m_entry = builder.block(member_params.len());
+                let callable_params = builder
+                    .global
+                    .typed
+                    .callables
+                    .get(&member_id)
+                    .map(|c| {
+                        c.parameters
+                            .iter()
+                            .filter(|p| !p.is_meta)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let mut flat_bufs = Vec::with_capacity(member_params.len());
+                for idx in 0..member_params.len() {
+                    let buf = if builder.use_stack_flat()
+                        && let Some(cp) = callable_params.get(idx)
+                        && matches!(
+                            cp.mode,
+                            lang_syntax::syntax::Mode::Plain | lang_syntax::syntax::Mode::New
+                        )
+                        && let concrete_ty = builder.concrete(&cp.ty)
+                        && let Some(b) = builder.global.typed.flat_sret_bytes(&concrete_ty)
+                        && b > 0
+                    {
+                        let b32 = b as u32;
+                        let reg = builder.instruction_at(entry, Instruction::StackSretBuf(b32));
+                        Some((reg, b32))
+                    } else {
+                        None
+                    };
+                    flat_bufs.push(buf);
                 }
-            });
-            if let Some(def) = param_def {
-                builder.mark_def_small_int(def, value);
+                builder.tail_targets.insert(
+                    member_id,
+                    TailJumpTarget {
+                        entry: m_entry,
+                        flat_bufs,
+                    },
+                );
             }
-            if let Some(pattern) = param.pattern {
-                if let lang_ty::tir::TirPat::Binding { def: Some(def), .. } =
-                    &builder.tir().pat(pattern).kind
+            let entry_tinfo = builder
+                .tail_targets
+                .get(&entry_id)
+                .cloned()
+                .unwrap_or_else(|| lang_source::ice!("missing entry tail target"));
+            let mut initial_args: Vec<Register> =
+                builder.params(entry).into_iter().take(arity).collect();
+            for (idx, buf_opt) in entry_tinfo.flat_bufs.iter().enumerate() {
+                if let Some((canon_buf, _)) = *buf_opt
+                    && let Some(&val) = initial_args.get(idx)
                 {
-                    builder.bind_param_def(*def, value);
-                } else {
-                    builder.bind(pattern, value)?;
+                    let copied = builder.runtime(RuntimeOp::SretCopy, vec![canon_buf, val]);
+                    if let Some(cell) = initial_args.get_mut(idx) {
+                        *cell = copied;
+                    }
                 }
-            } else if let Some(def) = param.def {
-                builder.bind_param_def(def, value);
             }
-        }
-        let result = match body {
-            NativeBody::Expression(body) => builder.expr(body)?,
-            NativeBody::Statements(statements) => builder.lower_statements(&statements)?,
-            NativeBody::CtlArmAdapter {
-                op_arity,
-                abort_k_first,
-                omit_k,
-            } => {
-                let entry_params = builder.params(entry);
-                let args_tuple = entry_params
-                    .first()
-                    .copied()
-                    .unwrap_or_else(|| builder.unit());
-                let k = entry_params
-                    .get(1)
-                    .copied()
-                    .unwrap_or_else(|| builder.unit());
-                let env = builder.instruction(Instruction::Environment);
-                let zero = builder.integer("0");
-                let handler = builder.runtime(RuntimeOp::Load, vec![env, zero]);
-                let mut call_args = Vec::with_capacity(op_arity + usize::from(!omit_k));
-                for index in 0..op_arity {
-                    let idx = builder.integer(&index.to_string());
-                    call_args.push(builder.runtime(RuntimeOp::Load, vec![args_tuple, idx]));
+            builder.terminate(Terminator::Jump(entry_tinfo.entry, initial_args));
+
+            for &member_id in &tail_members {
+                let member_fn = builder.global.declaration(member_id).ok_or_else(|| {
+                    Diagnostic::unsupported("missing tail-jump clique member definition")
+                })?;
+                let member_body = member_fn.body.ok_or_else(|| {
+                    Diagnostic::unsupported("tail-jump clique member requires a body")
+                })?;
+                let member_params: Vec<_> =
+                    member_fn.params.iter().filter(|p| !p.is_meta).collect();
+                let m_entry = builder
+                    .tail_targets
+                    .get(&member_id)
+                    .map(|t| t.entry)
+                    .unwrap_or_else(|| lang_source::ice!("missing member tail entry"));
+                builder.locals = base_locals.clone();
+                builder.scopes.clear();
+                builder.recurs.clear();
+                builder.flat_var_bufs.clear();
+                builder.current = Some(m_entry);
+                for (param, value) in member_params.iter().zip(builder.params(m_entry)) {
+                    let param_def = param.def.or_else(|| {
+                        let pat = param.pattern?;
+                        match &builder.tir().pat(pat).kind {
+                            lang_ty::tir::TirPat::Binding { def, .. } => *def,
+                            _ => None,
+                        }
+                    });
+                    if let Some(def) = param_def {
+                        builder.mark_def_small_int(def, value);
+                    }
+                    if let Some(pattern) = param.pattern {
+                        if let lang_ty::tir::TirPat::Binding { def: Some(def), .. } =
+                            &builder.tir().pat(pattern).kind
+                        {
+                            builder.bind_param_def(*def, value);
+                        } else {
+                            builder.bind(pattern, value)?;
+                        }
+                    } else if let Some(def) = param.def {
+                        builder.bind_param_def(def, value);
+                    }
                 }
-                if !omit_k {
-                    call_args.push(if abort_k_first { builder.unit() } else { k });
+                let result = builder.expr(member_body)?;
+                if builder.current.is_some() {
+                    builder.return_value(result)?;
                 }
-                builder.invoke_closure(handler, call_args)
             }
-            NativeBody::Accessor(path) => {
-                let value = builder.result_param(entry);
-                builder.project_path(path, value)?
+        } else {
+            for (param, value) in params.iter().zip(builder.params(entry)) {
+                let param_def = param.def.or_else(|| {
+                    let pat = param.pattern?;
+                    match &builder.tir().pat(pat).kind {
+                        lang_ty::tir::TirPat::Binding { def, .. } => *def,
+                        _ => None,
+                    }
+                });
+                if let Some(def) = param_def {
+                    builder.mark_def_small_int(def, value);
+                }
+                if let Some(pattern) = param.pattern {
+                    if let lang_ty::tir::TirPat::Binding { def: Some(def), .. } =
+                        &builder.tir().pat(pattern).kind
+                    {
+                        builder.bind_param_def(*def, value);
+                    } else {
+                        builder.bind(pattern, value)?;
+                    }
+                } else if let Some(def) = param.def {
+                    builder.bind_param_def(def, value);
+                }
             }
-            NativeBody::Constructor(tag, _) => builder.tag(tag, builder.params(entry)),
-            NativeBody::TagConstructor(ref tag, _) => builder.tag(tag, builder.params(entry)),
-            NativeBody::Primitive(symbol, _) => builder.runtime(symbol, builder.params(entry)),
-            NativeBody::FloatIntrinsic(intr, is_f32, _) => {
-                let args = builder.params(entry);
-                builder.emit_float_intrinsic(intr, is_f32, &args)
+            let result = match body {
+                NativeBody::Expression(body) => builder.expr(body)?,
+                NativeBody::Statements(statements) => builder.lower_statements(&statements)?,
+                NativeBody::CtlArmAdapter {
+                    op_arity,
+                    abort_k_first,
+                    omit_k,
+                } => {
+                    let entry_params = builder.params(entry);
+                    let args_tuple = entry_params
+                        .first()
+                        .copied()
+                        .unwrap_or_else(|| builder.unit());
+                    let k = entry_params
+                        .get(1)
+                        .copied()
+                        .unwrap_or_else(|| builder.unit());
+                    let env = builder.instruction(Instruction::Environment);
+                    let zero = builder.integer("0");
+                    let handler = builder.runtime(RuntimeOp::Load, vec![env, zero]);
+                    let mut call_args = Vec::with_capacity(op_arity + usize::from(!omit_k));
+                    for index in 0..op_arity {
+                        let idx = builder.integer(&index.to_string());
+                        call_args.push(builder.runtime(RuntimeOp::Load, vec![args_tuple, idx]));
+                    }
+                    if !omit_k {
+                        call_args.push(if abort_k_first { builder.unit() } else { k });
+                    }
+                    builder.invoke_closure(handler, call_args)
+                }
+                NativeBody::Accessor(path) => {
+                    let value = builder.result_param(entry);
+                    builder.project_path(path, value)?
+                }
+                NativeBody::Constructor(tag, _) => builder.tag(tag, builder.params(entry)),
+                NativeBody::TagConstructor(ref tag, _) => builder.tag(tag, builder.params(entry)),
+                NativeBody::Primitive(symbol, _) => builder.runtime(symbol, builder.params(entry)),
+                NativeBody::FloatIntrinsic(intr, is_f32, _) => {
+                    let args = builder.params(entry);
+                    builder.emit_float_intrinsic(intr, is_f32, &args)
+                }
+                NativeBody::EffectOp(id, ref label, _) => {
+                    builder.perform_effect_op(id, label, builder.params(entry))
+                }
+            };
+            if builder.current.is_some() {
+                builder.return_value(result)?;
             }
-            NativeBody::EffectOp(id, ref label, _) => {
-                builder.perform_effect_op(id, label, builder.params(entry))
-            }
-        };
-        if builder.current.is_some() {
-            builder.return_value(result)?;
         }
         if let Some(def_id) = named_def
             && let Some(call) = builder.global.typed.callables.get(&def_id)

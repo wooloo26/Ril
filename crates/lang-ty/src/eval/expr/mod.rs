@@ -1150,6 +1150,7 @@ impl Checker<'_> {
             } else {
                 Value::Unit
             })),
+            Expr::TailJump { .. } => Err(nonstatic(span)),
             Expr::Closure { .. } | Expr::Accessor(_) => Ok(Value::Closure(Box::new(
                 crate::value::StaticCallable::Closure {
                     file: env.ctx.file,

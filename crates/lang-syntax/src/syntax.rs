@@ -1143,6 +1143,10 @@ pub enum Expr {
         kind: Transfer,
         value: Option<ExprId>,
     },
+    TailJump {
+        target: Path,
+        args: Vec<Argument>,
+    },
     Hole,
 }
 

@@ -9,6 +9,127 @@ use super::super::{Angle, Layout, Parser, Result};
 use super::{ExprContext, RANGE};
 
 impl Parser<'_> {
+    fn skip_balanced_angle_at(&self, mut idx: usize) -> Option<usize> {
+        let mut depth = 1usize;
+        idx += 1;
+        while let Some(tok) = self.tokens.get(idx) {
+            match tok.kind {
+                Kind::Eof | Kind::Semi | Kind::LBrace | Kind::RBrace => return None,
+                Kind::Lt => depth += 1,
+                Kind::Gt => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(idx + 1);
+                    }
+                }
+                _ => {}
+            }
+            idx += 1;
+        }
+        None
+    }
+
+    fn skip_balanced_parens_at(&self, mut idx: usize) -> Option<usize> {
+        let mut depth = 1usize;
+        idx += 1;
+        while let Some(tok) = self.tokens.get(idx) {
+            match tok.kind {
+                Kind::Eof => return None,
+                Kind::LParen => depth += 1,
+                Kind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(idx + 1);
+                    }
+                }
+                _ => {}
+            }
+            idx += 1;
+        }
+        None
+    }
+
+    fn looks_like_tail_jump(&self) -> bool {
+        if self.current().kind != Kind::Keyword(Kw::Recur) {
+            return false;
+        }
+        let mut idx = self.pos + 1;
+        let Some(first) = self.tokens.get(idx) else {
+            return false;
+        };
+        let mut last_is_value = match first.kind {
+            Kind::Ident(IdentKind::Value) => true,
+            Kind::Ident(IdentKind::Pascal) => false,
+            _ => return false,
+        };
+        idx += 1;
+        loop {
+            if let Some(tok) = self.tokens.get(idx)
+                && tok.kind == Kind::Lt
+                && tok.tight_left
+            {
+                let Some(next_idx) = self.skip_balanced_angle_at(idx) else {
+                    return false;
+                };
+                idx = next_idx;
+            }
+            if let Some(cc) = self.tokens.get(idx)
+                && cc.kind == Kind::ColonColon
+                && let Some(seg) = self.tokens.get(idx + 1)
+            {
+                match seg.kind {
+                    Kind::Ident(IdentKind::Value) => last_is_value = true,
+                    Kind::Ident(IdentKind::Pascal) => last_is_value = false,
+                    _ => return false,
+                }
+                idx += 2;
+            } else {
+                break;
+            }
+        }
+        if !last_is_value {
+            return false;
+        }
+        let Some(lp) = self.tokens.get(idx) else {
+            return false;
+        };
+        if lp.kind != Kind::LParen || !lp.tight_left {
+            return false;
+        }
+        let Some(after) = self.skip_balanced_parens_at(idx) else {
+            return false;
+        };
+        let Some(next) = self.tokens.get(after) else {
+            return true;
+        };
+        match next.kind {
+            Kind::Eof | Kind::Semi | Kind::Comma | Kind::RParen | Kind::RBracket | Kind::RBrace => {
+                true
+            }
+            Kind::Newline => {
+                let mut k = after;
+                while self.tokens.get(k).is_some_and(|t| t.kind == Kind::Newline) {
+                    k += 1;
+                }
+                let Some(tok) = self.tokens.get(k) else {
+                    return true;
+                };
+                if matches!(
+                    tok.kind,
+                    Kind::Keyword(Kw::As | Kw::Where) | Kind::LBrace | Kind::PipeGt
+                ) {
+                    return false;
+                }
+                !(tok.kind == Kind::Question
+                    && self
+                        .tokens
+                        .get(k + 1)
+                        .is_some_and(|t2| t2.kind == Kind::Question && t2.tight_left))
+            }
+            _ => false,
+        }
+    }
+
     pub(in crate::parser) fn atom(&mut self, context: ExprContext) -> Result<ExprId> {
         let start = self.current().span;
         if context.static_only {
@@ -79,16 +200,24 @@ impl Parser<'_> {
             }
             "return" => {
                 self.bump();
-                let value = if !matches!(self.current().kind, Kind::Newline | Kind::Eof)
-                    && !matches!(self.text(), ";" | "," | ")" | "]" | "}")
-                {
-                    Some(self.expression(1, context)?)
+                if self.looks_like_tail_jump() {
+                    self.bump();
+                    let target = self.path(Angle::Expression, true)?;
+                    self.open("(", ")", Layout::List)?;
+                    let args = self.list(")", Self::argument)?;
+                    Expr::TailJump { target, args }
                 } else {
-                    None
-                };
-                Expr::Transfer {
-                    kind: Transfer::Return,
-                    value,
+                    let value = if !matches!(self.current().kind, Kind::Newline | Kind::Eof)
+                        && !matches!(self.text(), ";" | "," | ")" | "]" | "}")
+                    {
+                        Some(self.expression(1, context)?)
+                    } else {
+                        None
+                    };
+                    Expr::Transfer {
+                        kind: Transfer::Return,
+                        value,
+                    }
                 }
             }
             "(" => {

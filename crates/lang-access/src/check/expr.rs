@@ -642,6 +642,10 @@ impl Analyzer<'_> {
                 ledger.no_continuation = true;
                 Datum::default()
             }
+            Expr::TailJump { target, args } => {
+                self.tail_jump(ctx, ledger, target, args, span);
+                Datum::default()
+            }
             Expr::Closure { .. } => self.closure(ctx, ledger, id, false),
             Expr::Cast { value, .. } => self.expr(ctx, ledger, *value),
             Expr::Interpolated(parts) => {

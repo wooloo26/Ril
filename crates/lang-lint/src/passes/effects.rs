@@ -1034,6 +1034,11 @@ fn collect_ctl_handlers_expr(
             collect_ctl_handlers_expr(typed, ast, *value, out);
         }
         Expr::Transfer { value: Some(v), .. } => collect_ctl_handlers_expr(typed, ast, *v, out),
+        Expr::TailJump { args, .. } => {
+            for a in args {
+                collect_ctl_handlers_expr(typed, ast, a.value, out);
+            }
+        }
         _ => {}
     }
 }

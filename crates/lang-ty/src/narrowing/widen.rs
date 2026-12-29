@@ -428,6 +428,13 @@ impl Checker<'_> {
                 cur.unsat = true;
                 Some(())
             }
+            Expr::TailJump { args, .. } => {
+                for a in args {
+                    self.widen_step_expr(wctx, cur, a.value, st)?;
+                }
+                cur.unsat = true;
+                Some(())
+            }
             Expr::RecurLoop {
                 inits,
                 body: inner,

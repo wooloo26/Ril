@@ -23,7 +23,10 @@ impl Walk<'_> {
             }
         }
         match &stmt.value.kind {
-            StmtKind::Function(fun) => self.function(fun),
+            StmtKind::Function(fun) => {
+                let fn_id = self.definition_at(fun.name.span);
+                self.function(fun, fn_id);
+            }
             StmtKind::Type(decl) => {
                 self.frames.push(Frame::default());
                 self.generics(&decl.generics);
@@ -114,7 +117,7 @@ impl Walk<'_> {
                             self.expr(attr);
                         }
                         if let StmtKind::Function(fun) = &op_stmt.value.kind {
-                            self.function(fun);
+                            self.function(fun, None);
                         }
                     }
                     self.frames.pop();
@@ -156,7 +159,7 @@ impl Walk<'_> {
                         self.expr(attr);
                     }
                     if let StmtKind::Function(fun) = &decl_stmt.value.kind {
-                        self.function(fun);
+                        self.function(fun, None);
                     }
                 }
             }
@@ -181,7 +184,9 @@ impl Walk<'_> {
                 let prev_recurs = std::mem::take(&mut self.recurs);
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 self.in_barrier += 1;
+                self.in_tail_jump_barrier += 1;
                 self.expr(*body);
+                self.in_tail_jump_barrier -= 1;
                 self.in_barrier -= 1;
                 self.fn_top_block = prev_top;
                 self.recurs = prev_recurs;
@@ -189,10 +194,12 @@ impl Walk<'_> {
             }
             StmtKind::With(handlers) => {
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                self.in_tail_jump_barrier += 1;
                 for handler in handlers {
                     self.resolve_handler_operation(&handler.operation);
                     self.expr(handler.value);
                 }
+                self.in_tail_jump_barrier -= 1;
                 self.fn_top_block = prev_top;
             }
             StmtKind::WithCall { call, binding } => {
@@ -212,9 +219,16 @@ impl Walk<'_> {
         self.exposure = previous;
     }
 
-    pub(super) fn function(&mut self, function: &Function) {
+    pub(super) fn function(&mut self, function: &Function, fn_id: Option<crate::DefinitionId>) {
         let previous_recurs = std::mem::take(&mut self.recurs);
         let previous_barrier = self.signature.take();
+        let prev_fn = self
+            .current_fn
+            .replace(fn_id.unwrap_or(crate::DefinitionId(usize::MAX)));
+        let prev_has_fn = fn_id.is_some();
+        if !prev_has_fn {
+            self.current_fn = None;
+        }
         let mut below = HashSet::new();
         if let Some(body) = function.body
             && let Expr::Block { helpers, .. } = &self.ast.expr(body).value
@@ -233,6 +247,7 @@ impl Walk<'_> {
             names: below.clone(),
             code: Code::E0705,
         });
+        let prev_sig_siblings = std::mem::take(&mut self.current_where_siblings);
         for &item in &function.helpers {
             if let Some(name) = self.declaration_name(item)
                 && below.contains(&name.value)
@@ -245,6 +260,7 @@ impl Walk<'_> {
             }
             self.statement(item);
         }
+        self.current_where_siblings = prev_sig_siblings;
         self.signature = Some(SignatureBarrier {
             names: below,
             code: Code::E0706,
@@ -260,12 +276,18 @@ impl Walk<'_> {
         if let Some(body) = function.body {
             let prev_top = std::mem::replace(&mut self.fn_top_block, true);
             let prev_barrier = std::mem::take(&mut self.in_barrier);
+            let prev_tail_barrier = std::mem::replace(
+                &mut self.in_tail_jump_barrier,
+                usize::from(function.is_meta || function.is_with),
+            );
             self.expr(body);
+            self.in_tail_jump_barrier = prev_tail_barrier;
             self.in_barrier = prev_barrier;
             self.fn_top_block = prev_top;
         }
         self.frames.pop();
         self.funcs -= 1;
+        self.current_fn = prev_fn;
         self.recurs = previous_recurs;
     }
 
@@ -605,10 +627,25 @@ impl Walk<'_> {
             }
         }
         if !helpers.is_empty() {
+            let sibling_fns: Vec<crate::DefinitionId> = helpers
+                .iter()
+                .filter_map(|&item| match &self.ast.stmt(item).value.kind {
+                    StmtKind::Function(fun) if !fun.is_meta && !fun.is_with => {
+                        self.definition_at(fun.name.span)
+                    }
+                    _ => None,
+                })
+                .collect();
+            for &sid in &sibling_fns {
+                self.program
+                    .where_fn_siblings
+                    .insert(sid, sibling_fns.clone());
+            }
             let mut available = self.frames.last().cloned().unwrap_or_default();
             available.bound.append(&mut available.future);
             let saved = self.frames.pop();
             self.frames.push(available);
+            let prev_siblings = std::mem::replace(&mut self.current_where_siblings, sibling_fns);
             for &item in helpers {
                 let prev = self.helper;
                 self.helper = self
@@ -617,6 +654,7 @@ impl Walk<'_> {
                 self.statement(item);
                 self.helper = prev;
             }
+            self.current_where_siblings = prev_siblings;
             self.frames.pop();
             if let Some(saved) = saved {
                 self.frames.push(saved);
@@ -625,8 +663,14 @@ impl Walk<'_> {
         let saved_funcs = self.funcs;
         let saved_recurs = self.recurs.clone();
         let saved_barrier = self.in_barrier;
+        let saved_tail_barrier = self.in_tail_jump_barrier;
         let mut entered_nested_ctl = false;
+        let mut entered_with = false;
         for &item in statements {
+            let is_with_stmt = matches!(
+                &self.ast.stmt(item).value.kind,
+                StmtKind::With(_) | StmtKind::WithCall { .. }
+            );
             if !is_fn_top
                 && !entered_nested_ctl
                 && matches!(
@@ -639,13 +683,22 @@ impl Walk<'_> {
                 self.recurs.clear();
                 self.in_barrier += 1;
                 entered_nested_ctl = true;
+                if !entered_with {
+                    self.in_tail_jump_barrier += 1;
+                    entered_with = true;
+                }
             } else {
                 self.statement(item);
+                if is_with_stmt && !entered_with {
+                    self.in_tail_jump_barrier += 1;
+                    entered_with = true;
+                }
             }
         }
         self.funcs = saved_funcs;
         self.recurs = saved_recurs;
         self.in_barrier = saved_barrier;
+        self.in_tail_jump_barrier = saved_tail_barrier;
         self.frames.pop();
     }
 }

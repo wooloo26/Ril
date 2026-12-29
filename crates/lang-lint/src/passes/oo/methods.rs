@@ -76,6 +76,20 @@ pub(super) fn collect_direct_calls(hir: &Program, index: &FileIndex, ast: &Ast) 
                     }
                     walk_expr(self, ast, id);
                 }
+                Expr::TailJump { target, args } => {
+                    if let Some(def_id) = self.index.ref_at(target.span)
+                        && self.hir.definition(def_id).kind == DefinitionKind::Function
+                    {
+                        self.out.push(DirectCall {
+                            expr_span: node.span,
+                            callee_def: def_id,
+                            callee_span: target.span,
+                            args: args.clone(),
+                            in_closure_or_ctl: self.in_closure_or_ctl,
+                        });
+                    }
+                    walk_expr(self, ast, id);
+                }
                 Expr::Block {
                     statements,
                     helpers,

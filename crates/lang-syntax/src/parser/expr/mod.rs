@@ -291,7 +291,10 @@ impl Parser<'_> {
                         context,
                     )?;
                     if op.value == "??"
-                        && matches!(self.ast.expr(right).value, Expr::Transfer { .. })
+                        && matches!(
+                            self.ast.expr(right).value,
+                            Expr::Transfer { .. } | Expr::TailJump { .. }
+                        )
                     {
                         return Err(self.error(
                             Code::E0120,

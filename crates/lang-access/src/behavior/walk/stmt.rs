@@ -834,7 +834,7 @@ fn condition_contains_transfer(ast: &Ast, condition: &Condition) -> bool {
 
 pub(super) fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
     match &ast.expr(expr_id).value {
-        Expr::Transfer { .. } => true,
+        Expr::Transfer { .. } | Expr::TailJump { .. } => true,
         Expr::Path(_)
         | Expr::Unit
         | Expr::Literal(_)

@@ -229,7 +229,7 @@ pkg fn parse_expr_tail(
                 if op_str == "??" {
                     let rnode = Parser::expr(right)
                     match rnode.value {
-                        Expr::TransferExpr(..) ->
+                        Expr::TransferExpr(..) | Expr::TailJump(..) ->
                             return Err(Diag::error(
                                 Code::E0120,
                                 rnode.span,
@@ -594,15 +594,23 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
         ))
         tok_txt == "return" -> {
             let _ = State::bump_span()
-            let ck = State::current().kind
-            let ct = State::text()
-            let at_stop = ck == Kind::Newline || ck == Kind::Eof ||
-                match ct {
-                    ";" | "," | ")" | "]" | "}}" -> true
-                    _ -> false
-                }
-            let val = if !at_stop { Some(parse_expression(1, context)?) } else { None }
-            Expr::TransferExpr(Transfer::Return, val)
+            if looks_like_tail_jump() {
+                let _ = State::bump_span()
+                let target = ParsePath::parse_path(Angle::ExprAngle, true)?
+                let _ = State::open_delim("(", ")", Layout::List)?
+                let args = State::parse_list(")", parse_argument)?
+                Expr::TailJump(target, args)
+            } else {
+                let ck = State::current().kind
+                let ct = State::text()
+                let at_stop = ck == Kind::Newline || ck == Kind::Eof ||
+                    match ct {
+                        ";" | "," | ")" | "]" | "}}" -> true
+                        _ -> false
+                    }
+                let val = if !at_stop { Some(parse_expression(1, context)?) } else { None }
+                Expr::TransferExpr(Transfer::Return, val)
+            }
         }
         tok_txt == "(" -> {
             let _ = State::open_delim("(", ")", Layout::List)?
@@ -646,6 +654,112 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
         _ -> parse_atom_fallback()?
     }
     Ok(Parser::add_expr(State::join_last(start), expr))
+}
+
+fn skip_balanced_angle_at(toks: []Token::Token, start: Nat) -> ?Nat {
+    let total = len(toks)
+    recur in((start + 1)..total) as idx, 1 as depth {
+        match toks[idx].kind {
+            Kind::Eof | Kind::Semi | Kind::LeftBrace | Kind::RightBrace -> None
+            Kind::Lt -> recur(depth + 1)
+            Kind::Gt -> if depth == 1 { Some(idx + 1) } else { recur(depth - 1) }
+            _ -> recur(depth)
+        }
+    } else {
+        None
+    }
+}
+
+fn skip_balanced_parens_at(toks: []Token::Token, start: Nat) -> ?Nat {
+    let total = len(toks)
+    recur in((start + 1)..total) as idx, 1 as depth {
+        match toks[idx].kind {
+            Kind::Eof -> None
+            Kind::LeftParen -> recur(depth + 1)
+            Kind::RightParen -> if depth == 1 { Some(idx + 1) } else { recur(depth - 1) }
+            _ -> recur(depth)
+        }
+    } else {
+        None
+    }
+}
+
+fn tail_jump_after_ok(toks: []Token::Token, after: Nat) -> bool {
+    let total = len(toks)
+    if after >= total {
+        return true
+    }
+    match toks[after].kind {
+        | Kind::Eof
+        | Kind::Semi
+        | Kind::Comma
+        | Kind::RightParen
+        | Kind::RightBracket
+        | Kind::RightBrace -> true
+        Kind::Newline -> {
+            let k: Nat = recur @diverge after as idx: Nat {
+                if idx < total && toks[idx].kind == Kind::Newline {
+                    recur(idx + 1)
+                } else {
+                    idx
+                }
+            }
+            if k >= total {
+                return true
+            }
+            match toks[k].kind {
+                Kind::Keyword(Kw::As) | Kind::Keyword(Kw::Where) | Kind::LeftBrace | Kind::PipeGt ->
+                    false
+                Kind::Question ->
+                    !(k + 1 < total && toks[k + 1].kind == Kind::Question && toks[k + 1].tight_left)
+                _ -> true
+            }
+        }
+        _ -> false
+    }
+}
+
+fn looks_like_tail_jump() @Parser -> bool {
+    if !State::at_kind(Kind::Keyword(Kw::Recur)) {
+        return false
+    }
+    let toks = Parser::tokens()
+    let total = len(toks)
+    let first_idx: Nat = Parser::pos() + 1
+    if first_idx >= total {
+        return false
+    }
+    let init_is_val = match toks[first_idx].kind {
+        Kind::Ident(IdentKind::Value) -> true
+        Kind::Ident(IdentKind::Pascal) -> false
+        _ -> return false
+    }
+    let (idx, last_is_value) = recur @diverge first_idx + 1 as i: Nat, init_is_val as is_val {
+        let i2: Nat = if i < total && toks[i].kind == Kind::Lt && toks[i].tight_left {
+            let Some(next_i) = skip_balanced_angle_at(toks, i) else {
+                return false
+            }
+            next_i
+        } else {
+            i
+        }
+        if i2 + 1 < total && toks[i2].kind == Kind::ColonColon {
+            match toks[i2 + 1].kind {
+                Kind::Ident(IdentKind::Value) -> recur(i2 + 2, true)
+                Kind::Ident(IdentKind::Pascal) -> recur(i2 + 2, false)
+                _ -> return false
+            }
+        }
+        (i2, is_val)
+    }
+    if !last_is_value || idx >= total || toks[idx].kind != Kind::LeftParen ||
+        !toks[idx].tight_left {
+        return false
+    }
+    let Some(after) = skip_balanced_parens_at(toks, idx) else {
+        return false
+    }
+    tail_jump_after_ok(toks, after)
 }
 
 fn has_top_level_quote_dynamic_member() @Parser -> bool {

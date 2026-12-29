@@ -382,6 +382,269 @@ impl<'a> Lowering<'a> {
                 .is_some_and(|plan| plan.inferred_unmanaged_fns.contains(&id))
     }
 
+    pub(super) fn tail_jump_closure(&self, entry: DefinitionId) -> (Vec<DefinitionId>, bool) {
+        let mut seen = BTreeSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        let mut has_tail_jump = false;
+        seen.insert(entry);
+        queue.push_back(entry);
+        while let Some(cur) = queue.pop_front() {
+            let Some(fun) = self.tir.function(cur) else {
+                continue;
+            };
+            let Some(body) = fun.body else {
+                continue;
+            };
+            let mut targets = Vec::new();
+            self.collect_tir_tail_jumps(body, &mut targets);
+            if !targets.is_empty() {
+                has_tail_jump = true;
+            }
+            for t in targets {
+                if seen.insert(t) {
+                    queue.push_back(t);
+                }
+            }
+        }
+        (seen.into_iter().collect(), has_tail_jump)
+    }
+
+    fn collect_tir_tail_jumps(&self, expr: TirExprId, out: &mut Vec<DefinitionId>) {
+        match &self.tir.expr(expr).kind {
+            TirExpr::TailJump { target, args, .. } => {
+                if let Some(t) = target {
+                    out.push(*t);
+                }
+                for a in args {
+                    self.collect_tir_tail_jumps(a.value, out);
+                }
+            }
+            TirExpr::Closure { .. } | TirExpr::Accessor(_) | TirExpr::Quote(_) => {}
+            TirExpr::Block { stmts, .. } => {
+                for &s in stmts {
+                    self.collect_tir_stmt_tail_jumps(s, out);
+                }
+            }
+            TirExpr::Derive { base, body, .. } => {
+                self.collect_tir_tail_jumps(*base, out);
+                self.collect_tir_tail_jumps(*body, out);
+            }
+            TirExpr::Transparent(v)
+            | TirExpr::Unary { value: v, .. }
+            | TirExpr::MetaRecur { body: v }
+            | TirExpr::MappedRecord { value: v, .. }
+            | TirExpr::MappedTuple { value: v } => self.collect_tir_tail_jumps(*v, out),
+            TirExpr::Binary { left, right, .. } => {
+                self.collect_tir_tail_jumps(*left, out);
+                self.collect_tir_tail_jumps(*right, out);
+            }
+            TirExpr::Assign { target, value, .. } => {
+                self.collect_tir_tail_jumps(*target, out);
+                self.collect_tir_tail_jumps(*value, out);
+            }
+            TirExpr::InRange {
+                value, start, end, ..
+            } => {
+                self.collect_tir_tail_jumps(*value, out);
+                if let Some(s) = start {
+                    self.collect_tir_tail_jumps(*s, out);
+                }
+                if let Some(e) = end {
+                    self.collect_tir_tail_jumps(*e, out);
+                }
+            }
+            TirExpr::InExpr { value, target } => {
+                self.collect_tir_tail_jumps(*value, out);
+                self.collect_tir_tail_jumps(*target, out);
+            }
+            TirExpr::Call { callee, args } => {
+                self.collect_tir_tail_jumps(*callee, out);
+                for a in args {
+                    self.collect_tir_tail_jumps(a.value, out);
+                }
+            }
+            TirExpr::Wrap { args } => {
+                for &a in args {
+                    self.collect_tir_tail_jumps(a, out);
+                }
+            }
+            TirExpr::If { cond, yes, no, .. } => {
+                for c in cond {
+                    let e = match c {
+                        TirCondItem::Expr(e) | TirCondItem::Let { value: e, .. } => *e,
+                    };
+                    self.collect_tir_tail_jumps(e, out);
+                }
+                self.collect_tir_tail_jumps(*yes, out);
+                if let Some(n) = no {
+                    self.collect_tir_tail_jumps(*n, out);
+                }
+            }
+            TirExpr::RecurLoop {
+                inits, body, exit, ..
+            } => {
+                for init in inits {
+                    self.collect_tir_tail_jumps(init.value, out);
+                }
+                self.collect_tir_tail_jumps(*body, out);
+                if let Some(e) = exit {
+                    self.collect_tir_tail_jumps(*e, out);
+                }
+            }
+            TirExpr::RecurJump { args } => {
+                for a in args {
+                    self.collect_tir_tail_jumps(a.value, out);
+                }
+            }
+            TirExpr::Match { value, arms, .. } => {
+                self.collect_tir_tail_jumps(*value, out);
+                self.collect_tir_match_arms_tail_jumps(arms, out);
+            }
+            TirExpr::GuardMatch { arms, .. } => {
+                for arm in arms {
+                    match arm {
+                        TirGuardArm::Wildcard(b) => self.collect_tir_tail_jumps(*b, out),
+                        TirGuardArm::Cond { cond, body, .. } => {
+                            for c in cond {
+                                let e = match c {
+                                    TirCondItem::Expr(e) | TirCondItem::Let { value: e, .. } => *e,
+                                };
+                                self.collect_tir_tail_jumps(e, out);
+                            }
+                            self.collect_tir_tail_jumps(*body, out);
+                        }
+                    }
+                }
+            }
+            TirExpr::Return(v) => {
+                if let Some(e) = v {
+                    self.collect_tir_tail_jumps(*e, out);
+                }
+            }
+            TirExpr::Record { fields, spread, .. } => {
+                for f in fields {
+                    self.collect_tir_tail_jumps(f.value, out);
+                }
+                if let Some(s) = spread {
+                    self.collect_tir_tail_jumps(*s, out);
+                }
+            }
+            TirExpr::Tuple(items) | TirExpr::Array(items) => {
+                for &it in items {
+                    self.collect_tir_tail_jumps(it, out);
+                }
+            }
+            TirExpr::ArrayComp { body, .. } => self.collect_tir_tail_jumps(*body, out),
+            TirExpr::MapComp { key, value, .. } => {
+                self.collect_tir_tail_jumps(*key, out);
+                self.collect_tir_tail_jumps(*value, out);
+            }
+            TirExpr::Map(entries) => {
+                for &(k, v) in entries {
+                    self.collect_tir_tail_jumps(k, out);
+                    self.collect_tir_tail_jumps(v, out);
+                }
+            }
+            TirExpr::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.collect_tir_tail_jumps(*s, out);
+                }
+                if let Some(e) = end {
+                    self.collect_tir_tail_jumps(*e, out);
+                }
+            }
+            TirExpr::Member { base, member } => {
+                self.collect_tir_tail_jumps(*base, out);
+                if let TirMember::Computed(e) = member {
+                    self.collect_tir_tail_jumps(*e, out);
+                }
+            }
+            TirExpr::DynamicMember { args } => {
+                for a in args.iter().flatten() {
+                    self.collect_tir_tail_jumps(*a, out);
+                }
+            }
+            TirExpr::Index { base, index } => {
+                self.collect_tir_tail_jumps(*base, out);
+                self.collect_tir_tail_jumps(*index, out);
+            }
+            TirExpr::Slice {
+                base, start, end, ..
+            } => {
+                self.collect_tir_tail_jumps(*base, out);
+                if let Some(s) = start {
+                    self.collect_tir_tail_jumps(*s, out);
+                }
+                if let Some(e) = end {
+                    self.collect_tir_tail_jumps(*e, out);
+                }
+            }
+            TirExpr::Navigate { base, steps } => {
+                self.collect_tir_tail_jumps(*base, out);
+                for st in steps {
+                    if let TirNavStep::Index { index, .. } = st {
+                        self.collect_tir_tail_jumps(*index, out);
+                    } else if let TirNavStep::Member {
+                        member: TirMember::Computed(e),
+                        ..
+                    } = st
+                    {
+                        self.collect_tir_tail_jumps(*e, out);
+                    }
+                }
+            }
+            TirExpr::Interpolated(parts) => {
+                for p in parts {
+                    if let TirStringPart::Interpolation(e) = p {
+                        self.collect_tir_tail_jumps(*e, out);
+                    }
+                }
+            }
+            TirExpr::Unit | TirExpr::Lit(_) | TirExpr::Path { .. } | TirExpr::Unsupported => {}
+        }
+    }
+
+    fn collect_tir_match_arms_tail_jumps(&self, arms: &[TirMatchArm], out: &mut Vec<DefinitionId>) {
+        for arm in arms {
+            match arm {
+                TirMatchArm::Case { guard, body, .. } => {
+                    if let Some(g) = guard {
+                        for c in g {
+                            let e = match c {
+                                TirCondItem::Expr(e) | TirCondItem::Let { value: e, .. } => *e,
+                            };
+                            self.collect_tir_tail_jumps(e, out);
+                        }
+                    }
+                    self.collect_tir_tail_jumps(*body, out);
+                }
+                TirMatchArm::MetaRecur { arms, .. } => {
+                    self.collect_tir_match_arms_tail_jumps(arms, out);
+                }
+                TirMatchArm::MetaIf { yes, no, .. } => {
+                    self.collect_tir_match_arms_tail_jumps(yes, out);
+                    self.collect_tir_match_arms_tail_jumps(no, out);
+                }
+            }
+        }
+    }
+
+    fn collect_tir_stmt_tail_jumps(&self, stmt: TirStmtId, out: &mut Vec<DefinitionId>) {
+        match &self.tir.stmt(stmt).kind {
+            TirStmt::Binding {
+                value, fallback, ..
+            } => {
+                self.collect_tir_tail_jumps(*value, out);
+                if let Some(fb) = fallback {
+                    self.collect_tir_tail_jumps(*fb, out);
+                }
+            }
+            TirStmt::Expr(e) => self.collect_tir_tail_jumps(*e, out),
+            TirStmt::Defer { .. } | TirStmt::With(_) | TirStmt::WithCall { .. } | TirStmt::Noop => {
+            }
+        }
+    }
+
     pub(super) fn named_sret_bytes(
         &self,
         id: DefinitionId,
@@ -523,6 +786,12 @@ struct RecurFrame {
     scopes: usize,
 }
 
+#[derive(Clone)]
+pub(super) struct TailJumpTarget {
+    pub(super) entry: BlockId,
+    pub(super) flat_bufs: Vec<Option<(Register, u32)>>,
+}
+
 struct Builder<'b, 'a> {
     global: &'b mut Lowering<'a>,
     function: Function,
@@ -532,6 +801,7 @@ struct Builder<'b, 'a> {
     pads: HashMap<(BlockId, Vec<ScopeAction>), BlockId>,
     traps: Vec<(usize, BlockId)>,
     recurs: Vec<RecurFrame>,
+    tail_targets: HashMap<DefinitionId, TailJumpTarget>,
     types: BTreeMap<DefinitionId, Ty>,
     statics: BTreeMap<DefinitionId, Value>,
     tail_resume_k: Option<DefinitionId>,

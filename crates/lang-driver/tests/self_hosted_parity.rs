@@ -1310,6 +1310,11 @@ impl AstHasher {
                 });
                 self.hash_opt_expr(ast, *value);
             }
+            Expr::TailJump { target, args } => {
+                self.mix(41);
+                self.hash_path(ast, target);
+                self.hash_args(ast, args);
+            }
             Expr::Hole => self.mix(37),
             Expr::ArrayComp {
                 mode,

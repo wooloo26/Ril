@@ -367,6 +367,10 @@ impl<'a> Builder<'_, 'a> {
                 self.return_value(reg)?;
                 Ok(self.register())
             }
+            TirExpr::TailJump { target, args, .. } => {
+                self.lower_tail_jump(*target, args, span)?;
+                Ok(self.register())
+            }
             TirExpr::Record {
                 defaults_def,
                 fields,
@@ -1671,7 +1675,7 @@ impl<'a> Builder<'_, 'a> {
                 Ok(self.box_closure(id, arity, environment))
             }
             DefinitionKind::Function if self.global.declaration(source).is_some() => {
-                let captures = self.named_captures(source);
+                let captures = self.named_tail_captures(source);
                 let environment = self.environment(&captures);
                 let (types, statics) = self.project_callee_env(source, span, BTreeMap::new());
                 let (alloc_mode, caller_strict_flat) = if self.function.mem_policy.is_strict() {
@@ -1757,6 +1761,51 @@ impl<'a> Builder<'_, 'a> {
             }
             _ => Err(self.unsupported(span, "first-class callable or uninitialized local")),
         }
+    }
+
+    pub(super) fn lower_tail_jump(
+        &mut self,
+        target: Option<DefinitionId>,
+        args: &[lang_ty::tir::TirArg],
+        span: Span,
+    ) -> Result<()> {
+        let tid = target.ok_or_else(|| self.unsupported(span, "unresolved tail jump"))?;
+        let tinfo = self
+            .tail_targets
+            .get(&tid)
+            .cloned()
+            .ok_or_else(|| self.unsupported(span, "tail jump target outside clique"))?;
+        let target_fn = self
+            .global
+            .declaration(tid)
+            .ok_or_else(|| self.unsupported(span, "missing tail jump target declaration"))?;
+        let mut values = self.arguments(&target_fn.params, args, &BTreeMap::new(), span)?;
+        if self.current.is_none() {
+            return Ok(());
+        }
+        self.disarm_consumed_args(args);
+        self.unwind_scopes_to(0);
+        if self.current.is_none() {
+            return Ok(());
+        }
+        let mut staged = Vec::new();
+        for (idx, buf_opt) in tinfo.flat_bufs.iter().enumerate() {
+            if let Some((canon_buf, b)) = *buf_opt
+                && let Some(&val) = values.get(idx)
+            {
+                let tmp = self.instruction_at(BlockId(0), Instruction::StackSretBuf(b));
+                let tmp_val = self.runtime(RuntimeOp::SretCopy, vec![tmp, val]);
+                staged.push((idx, canon_buf, tmp_val));
+            }
+        }
+        for (idx, canon_buf, tmp_val) in staged {
+            let final_val = self.runtime(RuntimeOp::SretCopy, vec![canon_buf, tmp_val]);
+            if let Some(cell) = values.get_mut(idx) {
+                *cell = final_val;
+            }
+        }
+        self.terminate(Terminator::Jump(tinfo.entry, values));
+        Ok(())
     }
 
     pub(super) fn member_key(&mut self, member: &TirMember) -> Result<Register> {

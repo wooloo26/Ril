@@ -323,6 +323,11 @@ fn collect_where_helper_groups_expr(
         Expr::Transfer { value: Some(v), .. } => {
             collect_where_helper_groups_expr(index, ast, *v, visible_locals, out);
         }
+        Expr::TailJump { args, .. } => {
+            for a in args {
+                collect_where_helper_groups_expr(index, ast, a.value, visible_locals, out);
+            }
+        }
         Expr::RecurJump { args } => {
             for a in args {
                 collect_where_helper_groups_expr(index, ast, a.value, visible_locals, out);

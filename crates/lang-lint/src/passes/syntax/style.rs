@@ -1194,6 +1194,11 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             check_redundant_parens_on(ctx, file_id, ast, src, *v, "return expression");
             walk_expr(ctx, env, *v, nesting);
         }
+        Expr::TailJump { args, .. } => {
+            for arg in args {
+                walk_expr(ctx, env, arg.value, nesting);
+            }
+        }
         Expr::Record { fields, .. } => {
             for f in fields {
                 if let Some(val_id) = f.value {

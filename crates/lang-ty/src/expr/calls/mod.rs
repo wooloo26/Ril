@@ -179,6 +179,210 @@ impl Checker<'_> {
         self.verify_fn_return_proofs(env, value, span);
     }
 
+    pub(in crate::expr) fn check_tail_jump(
+        &mut self,
+        env: &mut Env,
+        jump_expr: ExprId,
+        target: &lang_syntax::syntax::Path,
+        args: &[Argument],
+        span: Span,
+    ) {
+        if !env.flags.shadow
+            && (!env.fn_ctx.remaining_with_effects.is_empty()
+                || !env.fn_ctx.remaining_with_effect_vars.is_empty())
+        {
+            self.error(
+                Code::E0626,
+                span,
+                "early exit in 'with fn' leaves declared '@with(...)' effect uninstalled",
+            );
+        }
+        let Some(target_id) = self.resolve(target.span) else {
+            for arg in args {
+                self.expr(env, arg.value, None);
+            }
+            return;
+        };
+        let def = self.hir.definition(target_id);
+        if def.kind != DefinitionKind::Function {
+            for arg in args {
+                self.expr(env, arg.value, None);
+            }
+            return;
+        }
+        let Some(call) = self.callables.get(&target_id).cloned() else {
+            for arg in args {
+                self.expr(env, arg.value, None);
+            }
+            return;
+        };
+        if call.parameters.iter().any(|p| p.is_meta) {
+            self.error(
+                Code::E0707,
+                target.span,
+                "'return recur' cannot target a function with 'meta' parameters",
+            );
+            for arg in args {
+                self.expr(env, arg.value, None);
+            }
+            return;
+        }
+        let fun_generics: Vec<lang_syntax::syntax::GenericParam> = def
+            .stmt
+            .and_then(
+                |stmt| match &self.ast(def.name.span.file).stmt(stmt).value.kind {
+                    lang_syntax::syntax::StmtKind::Function(fun) => Some(fun.generics.clone()),
+                    _ => None,
+                },
+            )
+            .unwrap_or_default();
+        let explicit_args = target
+            .segments
+            .last()
+            .map_or(&[][..], |seg| seg.arguments.as_slice());
+        let mut generics: HashMap<DefinitionId, crate::GenericValue> = HashMap::new();
+        if !fun_generics.is_empty() || !explicit_args.is_empty() {
+            let is_self = env.fn_ctx.current_fn == Some(target_id);
+            if !is_self {
+                self.error(
+                    Code::E0707,
+                    target.span,
+                    "generic 'where' function cannot be a 'return recur' target",
+                );
+                for arg in args {
+                    self.expr(env, arg.value, None);
+                }
+                return;
+            }
+            if explicit_args.is_empty() {
+                for gp in &fun_generics {
+                    if let Some(pid) = self.resolve(gp.name.span) {
+                        if gp.is_effect {
+                            generics.insert(
+                                pid,
+                                crate::GenericValue::Effects(crate::EffectRow {
+                                    concrete: Vec::new(),
+                                    vars: vec![pid],
+                                    infers: Vec::new(),
+                                    open: false,
+                                }),
+                            );
+                        } else if !super::super::forms::is_value_generic_param(gp) {
+                            generics.insert(pid, crate::GenericValue::Type(Ty::Param(pid)));
+                        }
+                    }
+                }
+            } else {
+                let (vals, _) =
+                    self.type_arguments(env, target_id, &fun_generics, explicit_args, target.span);
+                let mut poly_rec = false;
+                for (gp, val) in fun_generics.iter().zip(vals) {
+                    if let Some(pid) = self.resolve(gp.name.span) {
+                        let is_identity = match &val {
+                            crate::GenericValue::Type(ty) => {
+                                matches!(self.normalize(ty), Ty::Param(p) if p == pid)
+                            }
+                            crate::GenericValue::Effects(row) => {
+                                row.concrete.is_empty() && !row.open && row.vars == [pid]
+                            }
+                            crate::GenericValue::Data(_) => false,
+                        };
+                        if !is_identity {
+                            poly_rec = true;
+                        }
+                        generics.insert(pid, val);
+                    }
+                }
+                if poly_rec {
+                    self.error(
+                        Code::E0707,
+                        target.span,
+                        "polymorphic recursion is not allowed in 'return recur'",
+                    );
+                }
+            }
+        }
+        self.types
+            .insert(target.span, Ty::Callable(Arc::clone(&call)));
+        let mut result = substitute(&call.result, &generics);
+        let expected_ret = env.fn_ctx.expected_return.clone();
+        if let Some(expect) = &expected_ret {
+            self.fits(env, &result, expect);
+        }
+        let bound = self.check_call_arguments(env, &call, &generics, Some(target_id), args, span);
+        if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
+            let mut exit_env = env.clone();
+            let defers = exit_env.frame.active_defers.clone();
+            for defer_expr in defers {
+                self.invalidate_loop_mutations(&mut exit_env, defer_expr);
+            }
+            self.repack_all_unpacked(
+                &mut exit_env,
+                span,
+                "mutable invariant not restored before 'return recur'",
+            );
+            env.flow.refinements.unpacked.clear();
+        }
+        self.check_call_preconditions(
+            env,
+            &call,
+            &generics,
+            Some(target_id),
+            &bound.arg_by_formal,
+            span,
+        );
+        if !env.flags.shadow {
+            self.record_disjoint_index_pairs(env, args);
+            if let Some(subst_ret) = self.seed_call_return_proofs(
+                env,
+                target_id,
+                &generics,
+                &bound.arg_by_formal,
+                jump_expr,
+            ) {
+                result = subst_ret;
+            }
+        }
+        if result.has_via_members()
+            && let Some(actual_mode) =
+                self.infer_call_via_member_mode(env, &call, &bound.arg_by_formal)
+        {
+            result = Self::instantiate_via_member_modes(&result, actual_mode);
+        }
+        self.record_call_effects_and_constraints(
+            env,
+            CallEffectSite {
+                call: &call,
+                generics: &generics,
+                def_id: Some(target_id),
+                result: &result,
+            },
+            args,
+            &bound.arg_by_formal,
+            span,
+        );
+        if !env.flags.shadow && !generics.is_empty() {
+            self.generic_arguments.insert(span, generics);
+        }
+        let actual = self.finalize(&result);
+        if env.fn_ctx.return_scope.is_some_and(|scope| {
+            self.exposes_type(&actual, |id| {
+                let name = self.hir.definition(id).name.span;
+                name.file == scope.file && scope.start <= name.start && name.end <= scope.end
+            })
+        }) {
+            self.error(
+                Code::E0315,
+                span,
+                "return exposes a type declared inside the callable",
+            );
+        } else if let Some(target_ret) = expected_ret {
+            self.require(env, span, &actual, &target_ret);
+        }
+        self.types.insert(span, actual);
+        self.verify_fn_return_proofs(env, Some(jump_expr), span);
+    }
+
     pub(crate) fn verify_draft_param_invariants(
         &mut self,
         env: &mut Env,

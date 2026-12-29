@@ -191,7 +191,7 @@ impl TypedProgram {
                 self.scan_expr_for_stack_arrays(file, *base, out);
                 self.scan_expr_for_stack_arrays(file, *index, out);
             }
-            Expr::Wrap { args, .. } => {
+            Expr::Wrap { args, .. } | Expr::TailJump { args, .. } => {
                 for a in args {
                     self.scan_expr_for_stack_arrays(file, a.value, out);
                 }
@@ -699,7 +699,7 @@ impl TypedProgram {
                     )
                 }) && spread.is_none_or(|s| self.expr_stays_local(ast, s, aliases, true))
             }
-            Expr::Wrap { args, .. } => args
+            Expr::Wrap { args, .. } | Expr::TailJump { args, .. } => args
                 .iter()
                 .all(|a| self.expr_stays_local(ast, a.value, aliases, true)),
             Expr::RecurJump { args } => args

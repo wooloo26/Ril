@@ -1002,6 +1002,11 @@ impl UsageScan {
                 }
             }
             Expr::Transfer { value: Some(v), .. } => self.visit_expr(typed, ast, *v, false),
+            Expr::TailJump { args, .. } => {
+                for a in args {
+                    self.visit_expr(typed, ast, a.value, false);
+                }
+            }
             _ => {}
         }
     }

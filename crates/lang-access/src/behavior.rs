@@ -448,7 +448,7 @@ struct Collector<'a> {
     imports: &'a crate::ImportedAccess,
     rules: Vec<horn::Rule<BFact>>,
     origins: Vec<RuleOrigin>,
-    call_edges: BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span)>>,
+    call_edges: BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span, bool)>>,
     defer_invoked: BTreeMap<DefinitionId, BTreeSet<usize>>,
     defer_effects: BTreeMap<DefinitionId, BTreeSet<String>>,
     call_site_handlers: Vec<CallSiteHandlers>,

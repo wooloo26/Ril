@@ -156,8 +156,8 @@ impl<'a> Collector<'a> {
     }
 
     pub(super) fn seed_recursion(&mut self) {
-        let recursive = find_recursive_functions(&self.call_edges);
-        for (fn_id, call_span) in recursive {
+        let (diverging, aborting) = find_recursive_functions(&self.call_edges);
+        for (fn_id, call_span) in diverging {
             let name = display_def_name(&self.program.hir, fn_id);
             if !self.program.proofs.proved_terminating_fns.contains(&fn_id) {
                 self.seed(
@@ -179,6 +179,9 @@ impl<'a> Collector<'a> {
                     explicit: false,
                 });
             }
+        }
+        for (fn_id, call_span) in aborting {
+            let name = display_def_name(&self.program.hir, fn_id);
             self.seed(
                 Owner::Fn(fn_id),
                 BKind::Abort,
@@ -366,11 +369,13 @@ impl<'a> Collector<'a> {
     }
 }
 
+type RecursiveSeedSets = (Vec<(DefinitionId, Span)>, Vec<(DefinitionId, Span)>);
+
 fn find_recursive_functions(
-    edges: &BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span)>>,
-) -> Vec<(DefinitionId, Span)> {
+    edges: &BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span, bool)>>,
+) -> RecursiveSeedSets {
     struct Tarjan<'a> {
-        edges: &'a BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span)>>,
+        edges: &'a BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span, bool)>>,
         index: usize,
         indices: BTreeMap<DefinitionId, usize>,
         lowlink: BTreeMap<DefinitionId, usize>,
@@ -389,7 +394,7 @@ fn find_recursive_functions(
             self.on_stack.insert(v);
 
             if let Some(neighbors) = self.edges.get(&v) {
-                let targets: Vec<DefinitionId> = neighbors.iter().map(|(w, _)| *w).collect();
+                let targets: Vec<DefinitionId> = neighbors.iter().map(|(w, _, _)| *w).collect();
                 for w in targets {
                     if !self.indices.contains_key(&w) {
                         self.visit(w);
@@ -423,7 +428,7 @@ fn find_recursive_functions(
 
     let mut nodes: BTreeSet<DefinitionId> = edges.keys().copied().collect();
     for targets in edges.values() {
-        for &(t, _) in targets {
+        for &(t, _, _) in targets {
             nodes.insert(t);
         }
     }
@@ -442,26 +447,36 @@ fn find_recursive_functions(
         }
     }
 
-    let mut recursive = Vec::new();
+    let mut diverging = Vec::new();
+    let mut aborting = Vec::new();
     for comp in tarjan.sccs {
         let member_set: BTreeSet<DefinitionId> = comp.iter().copied().collect();
         if comp.len() > 1 {
             for fn_id in comp {
-                if let Some((_, span)) = edges
-                    .get(&fn_id)
-                    .and_then(|ns| ns.iter().find(|(t, _)| member_set.contains(t)))
-                {
-                    recursive.push((fn_id, *span));
+                if let Some(ns) = edges.get(&fn_id) {
+                    if let Some((_, span, _)) = ns.iter().find(|(t, _, _)| member_set.contains(t)) {
+                        diverging.push((fn_id, *span));
+                    }
+                    if let Some((_, span, _)) = ns
+                        .iter()
+                        .find(|(t, _, is_tail)| !is_tail && member_set.contains(t))
+                    {
+                        aborting.push((fn_id, *span));
+                    }
                 }
             }
         } else if let Some(&fn_id) = comp.first()
-            && let Some((_, span)) = edges
-                .get(&fn_id)
-                .and_then(|ns| ns.iter().find(|(t, _)| *t == fn_id))
+            && let Some(ns) = edges.get(&fn_id)
         {
-            recursive.push((fn_id, *span));
+            if let Some((_, span, _)) = ns.iter().find(|(t, _, _)| *t == fn_id) {
+                diverging.push((fn_id, *span));
+            }
+            if let Some((_, span, _)) = ns.iter().find(|(t, _, is_tail)| !is_tail && *t == fn_id) {
+                aborting.push((fn_id, *span));
+            }
         }
     }
-    recursive.sort_by_key(|(id, _)| *id);
-    recursive
+    diverging.sort_by_key(|(id, _)| *id);
+    aborting.sort_by_key(|(id, _)| *id);
+    (diverging, aborting)
 }

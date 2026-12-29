@@ -331,6 +331,11 @@ pub enum TirExpr {
         arms: Vec<TirGuardArm>,
     },
     Return(Option<TirExprId>),
+    TailJump {
+        target: Option<DefinitionId>,
+        target_span: Span,
+        args: Vec<TirArg>,
+    },
     Record {
         defaults_def: Option<DefinitionId>,
         fields: Vec<TirRecordField>,

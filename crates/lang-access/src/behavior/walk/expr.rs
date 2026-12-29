@@ -804,6 +804,9 @@ impl<'a> Collector<'a> {
                     }
                 }
             }
+            Expr::TailJump { target, args } => {
+                self.walk_tail_jump(ctx, span, target, args, all_fns);
+            }
             Expr::DynamicMember { member, args, .. } => {
                 self.walk_expr(ctx, *member, all_fns);
                 for arg in args.iter().flatten() {

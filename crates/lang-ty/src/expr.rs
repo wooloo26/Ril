@@ -546,6 +546,10 @@ impl Checker<'_> {
                 self.check_return(env, *value, span);
                 Ty::Never
             }
+            Expr::TailJump { target, args } => {
+                self.check_tail_jump(env, id, target, args, span);
+                Ty::Never
+            }
             Expr::Hole => {
                 self.error(Code::E0360, span, "unfinished expression hole");
                 Ty::Never

@@ -453,6 +453,7 @@ pub type sum Expr {
     Closure([]Parameter, Obligations, ExprId)
     Accessor([](bool, AccessorStep))
     TransferExpr(Transfer, ?ExprId)
+    TailJump(Path, []Argument)
     Hole
 }
 

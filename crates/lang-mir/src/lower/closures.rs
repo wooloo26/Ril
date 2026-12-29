@@ -18,6 +18,18 @@ impl Builder<'_, '_> {
             .unwrap_or_default()
     }
 
+    pub(super) fn named_tail_captures(&self, id: DefinitionId) -> Vec<DefinitionId> {
+        let (members, has_tail_jump) = self.global.tail_jump_closure(id);
+        if !has_tail_jump || members.len() <= 1 {
+            return self.named_captures(id);
+        }
+        let mut cap_set = BTreeSet::new();
+        for m in members {
+            cap_set.extend(self.named_captures(m));
+        }
+        cap_set.into_iter().collect()
+    }
+
     pub(super) fn environment(&mut self, captures: &[DefinitionId]) -> Register {
         if captures.is_empty() {
             return self.unit();
@@ -108,7 +120,7 @@ impl Builder<'_, '_> {
             } else if visited_fns.insert(def) {
                 let info = self.global.typed.hir.definition(def);
                 if matches!(info.kind, lang_hir::DefinitionKind::Function) {
-                    for up_def in self.named_captures(def) {
+                    for up_def in self.named_tail_captures(def) {
                         referenced.push(up_def);
                     }
                 }

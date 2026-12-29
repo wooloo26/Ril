@@ -400,7 +400,10 @@ impl Analyzer<'_> {
         }
         fn expr_has_transfer_or_recur(ast: &Ast, id: ExprId) -> bool {
             match &ast.expr(id).value {
-                Expr::RecurJump { .. } | Expr::Transfer { .. } | Expr::RecurLoop { .. } => true,
+                Expr::RecurJump { .. }
+                | Expr::Transfer { .. }
+                | Expr::TailJump { .. }
+                | Expr::RecurLoop { .. } => true,
                 Expr::Block { statements, .. } => statements
                     .iter()
                     .any(|&s| stmt_has_transfer_or_recur(ast, s)),

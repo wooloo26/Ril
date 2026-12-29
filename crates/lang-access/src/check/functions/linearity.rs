@@ -515,6 +515,11 @@ impl GenericLinearityWalker<'_> {
             } => {
                 merge_read_sum(&mut reads, self.walk_expr(*expr));
             }
+            Expr::TailJump { args, .. } => {
+                for arg in args {
+                    merge_read_sum(&mut reads, self.walk_expr(arg.value));
+                }
+            }
             Expr::In { value, target, .. } => {
                 merge_read_sum(&mut reads, self.walk_expr(*value));
                 match target {

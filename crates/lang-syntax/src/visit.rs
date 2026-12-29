@@ -430,7 +430,7 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_argument(ast, arg);
             }
         }
-        Expr::Wrap { path, args } => {
+        Expr::Wrap { path, args } | Expr::TailJump { target: path, args } => {
             v.visit_path(ast, path);
             for arg in args {
                 v.visit_argument(ast, arg);

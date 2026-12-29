@@ -167,7 +167,7 @@ impl Builder<'_, '_> {
         }
         if function.body.is_some() {
             let (types, statics) = self.project_callee_env(id, span, metadata);
-            let captures = self.named_captures(id);
+            let captures = self.named_tail_captures(id);
             let environment = (!captures.is_empty()).then(|| self.environment(&captures));
             let alloc_mode = if self.arena_depth > 0 {
                 super::AllocMode::Arena

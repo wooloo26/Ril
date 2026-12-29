@@ -895,6 +895,18 @@ impl<'a> TirLowerer<'a> {
                 kind: Transfer::Return,
                 value,
             } => TirExpr::Return(value.map(|v| self.lower_expr(file, v))),
+            Expr::TailJump { target, args } => TirExpr::TailJump {
+                target: self.resolve(target.span),
+                target_span: target.span,
+                args: args
+                    .iter()
+                    .map(|a| TirArg {
+                        name: a.name.as_ref().map(|n| n.value.clone()),
+                        mode: a.mode,
+                        value: self.lower_expr(file, a.value),
+                    })
+                    .collect(),
+            },
             Expr::Record {
                 name,
                 fields,

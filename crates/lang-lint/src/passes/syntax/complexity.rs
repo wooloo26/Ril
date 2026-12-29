@@ -156,6 +156,11 @@ pub(super) fn check_deep_nesting_expr(
         } => {
             check_deep_nesting_expr(ctx, ast, *value, depth, stack);
         }
+        Expr::TailJump { args, .. } => {
+            for a in args {
+                check_deep_nesting_expr(ctx, ast, a.value, depth, stack);
+            }
+        }
         Expr::Index { base, index, .. } => {
             check_deep_nesting_expr(ctx, ast, *base, depth, stack);
             check_deep_nesting_expr(ctx, ast, *index, depth, stack);
@@ -507,6 +512,11 @@ fn collect_cognitive(
             value: Some(value), ..
         } => {
             collect_cognitive(ast, src, *value, nesting, total, hotspots);
+        }
+        Expr::TailJump { args, .. } => {
+            for a in args {
+                collect_cognitive(ast, src, a.value, nesting, total, hotspots);
+            }
         }
         Expr::Index { base, index, .. } => {
             collect_cognitive(ast, src, *base, nesting, total, hotspots);

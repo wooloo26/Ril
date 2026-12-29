@@ -632,6 +632,7 @@ pub struct Program {
     erased_indices: BTreeSet<DefinitionId>,
     signature_implicit_indices: HashMap<Span, Vec<DefinitionId>>,
     decl_fns: HashMap<DefinitionId, DeclFnInfo>,
+    where_fn_siblings: HashMap<DefinitionId, Vec<DefinitionId>>,
     pub target: CompileTarget,
     pub target_triple: Option<String>,
     pub entry: FileId,
@@ -706,6 +707,10 @@ impl Program {
 
     pub fn decl_info(&self, id: DefinitionId) -> Option<&DeclFnInfo> {
         self.decl_fns.get(&id)
+    }
+
+    pub fn where_fn_siblings(&self, id: DefinitionId) -> &[DefinitionId] {
+        self.where_fn_siblings.get(&id).map_or(&[], Vec::as_slice)
     }
 
     pub fn is_decl_fn(&self, id: DefinitionId) -> bool {

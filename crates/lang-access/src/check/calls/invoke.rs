@@ -1972,6 +1972,133 @@ impl<'p> Analyzer<'p> {
         }
         self.snapshot_value(span)
     }
+
+    pub(in crate::check) fn tail_jump(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        target: &lang_syntax::syntax::Path,
+        args: &[Argument],
+        span: Span,
+    ) {
+        let id = self.definition(target.span);
+        let def = id.map(|id| self.program.hir.definition(id));
+        let name = def.map_or("", |def| def.name.value.as_str());
+        let sig = id.and_then(|id| self.program.callables.get(&id).map(|s| s.as_ref()));
+        let syntax = id.and_then(|id| self.function_syntax(id));
+        let EvaluatedCallArgs {
+            mut values,
+            value_spans,
+            arg_fresh: _,
+            arg_was_shared: _,
+            choices,
+        } = self.evaluate_call_arguments(
+            ctx,
+            ledger,
+            &CallTargetMeta {
+                id,
+                def,
+                name,
+                primitive: false,
+                sig,
+                syntax,
+                has_via_closures: false,
+                all_aliases_known: false,
+                indirect_template: false,
+                is_constructor: false,
+            },
+            args,
+            false,
+            span,
+        );
+        for (_, _, value) in &mut values {
+            *value = ledger.snapshot(value);
+        }
+        self.check_capture_overlap(
+            ctx,
+            syntax,
+            None,
+            &CallEntry {
+                arguments: &values,
+                spans: &value_spans,
+                ledger,
+                span,
+                invocation: &[],
+                environment: None,
+            },
+        );
+        self.check_argument_authority_conflicts(ctx, ledger, &values, &value_spans);
+        if let Some(sig) = sig {
+            self.check_detach_call_arguments(ctx, ledger, sig, &values, &value_spans, span);
+        }
+        if !choices.is_empty()
+            && let Some(callee) = id
+        {
+            self.mode_uses.push(ModeUse {
+                span,
+                callee,
+                choices,
+            });
+        }
+        let prior_slots = ctx.caller_slots.clone();
+        if ctx.reachable {
+            let mut outer_sources: BTreeSet<Span> = prior_slots.clone();
+            for formal in ctx.formals.iter().flatten() {
+                outer_sources.insert(*formal);
+            }
+            for (decl, slot) in &ledger.slots {
+                if prior_slots.contains(decl) || ctx.formals.contains(&Some(*decl)) {
+                    for origin in slot.value.origins() {
+                        outer_sources.insert(origin.region.source);
+                    }
+                }
+            }
+            for ((_, mode, val), &arg_span) in values.iter().zip(&value_spans) {
+                if matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared | Mode::Via) {
+                    let borrows_local = val.origins().any(|origin| {
+                        origin.mode != Access::Immutable
+                            && !outer_sources.contains(&origin.region.source)
+                    });
+                    if borrows_local {
+                        self.error(
+                            Code::E0604,
+                            arg_span,
+                            "tail-jump argument cannot borrow a local binding from the exiting function frame",
+                        );
+                    }
+                }
+            }
+            {
+                let arg_refs: Vec<&Datum> = values.iter().map(|(_, _, v)| v).collect();
+                self.run_defers_with_escaping(ctx, ledger, 0, &arg_refs);
+            }
+            for ((_, _, v), &arg_span) in values.iter().zip(&value_spans) {
+                self.check_live(
+                    ctx,
+                    ledger,
+                    v,
+                    arg_span,
+                    "tail-jump argument was consumed by defer",
+                );
+            }
+            ledger.holds.clear();
+            for (_, _, v) in &mut values {
+                self.try_promote_exit_new(ctx, ledger, v, &prior_slots, 0, true);
+            }
+            let ret_val = if let Some(fun) = syntax {
+                self.named_call(ctx, ledger, fun, sig, (&values, &value_spans), (span, &[]))
+            } else {
+                Datum::default()
+            };
+            if ctx.reachable {
+                self.record_via_callable_coercion(ctx, span, &ret_val);
+                self.returned(ctx, ledger, ret_val, span);
+                self.check_results(ledger, &BTreeSet::new());
+                self.check_linear(ledger, &BTreeSet::new());
+            }
+        }
+        ledger.no_continuation = true;
+    }
 }
 
 struct CallTargetMeta<'a> {

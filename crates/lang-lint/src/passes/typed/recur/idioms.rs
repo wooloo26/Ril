@@ -401,6 +401,7 @@ fn expr_has_recur_jump_or_return(ast: &Ast, expr_id: ExprId) -> bool {
         }
         match &ast.expr(expr_id).value {
             Expr::RecurJump { .. }
+            | Expr::TailJump { .. }
             | Expr::Transfer {
                 kind: Transfer::Return,
                 ..

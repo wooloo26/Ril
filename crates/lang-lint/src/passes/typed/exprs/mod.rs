@@ -1136,6 +1136,11 @@ pub(in crate::passes::typed) fn walk_expr(
         } => {
             walk_expr(ctx, env, *value, clean_flags);
         }
+        Expr::TailJump { args, .. } => {
+            for arg in args {
+                walk_expr(ctx, env, arg.value, clean_flags);
+            }
+        }
         Expr::Pipeline { value, target, .. } => {
             walk_expr(ctx, env, *value, clean_flags);
             walk_expr(ctx, env, *target, clean_flags);

@@ -72,10 +72,12 @@ impl Walk<'_> {
                 self.expr(*base);
                 self.frames.push(Frame::default());
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                self.in_tail_jump_barrier += 1;
                 if draft.value != "_" {
                     self.declare_derive_draft(draft, *shorthand);
                 }
                 self.expr(*body);
+                self.in_tail_jump_barrier -= 1;
                 self.fn_top_block = prev_top;
                 self.frames.pop();
             }
@@ -241,7 +243,9 @@ impl Walk<'_> {
                 let prev_recurs = std::mem::take(&mut self.recurs);
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 self.in_barrier += 1;
+                self.in_tail_jump_barrier += 1;
                 self.expr(*inner);
+                self.in_tail_jump_barrier -= 1;
                 self.in_barrier -= 1;
                 self.fn_top_block = prev_top;
                 self.recurs = prev_recurs;
@@ -407,6 +411,8 @@ impl Walk<'_> {
                 body,
             } => {
                 let recurs = std::mem::take(&mut self.recurs);
+                let prev_fn = self.current_fn.take();
+                self.in_tail_jump_barrier += 1;
                 self.funcs += 1;
                 self.frames.push(Frame::default());
                 for parameter in params {
@@ -421,6 +427,8 @@ impl Walk<'_> {
                 self.expr(*body);
                 self.frames.pop();
                 self.funcs -= 1;
+                self.in_tail_jump_barrier -= 1;
+                self.current_fn = prev_fn;
                 self.recurs = recurs;
             }
             Expr::Accessor(path) => {
@@ -439,6 +447,48 @@ impl Walk<'_> {
                 }
                 if let Some(value) = value {
                     self.expr(*value);
+                }
+            }
+            Expr::TailJump { target, args } => {
+                self.path(target);
+                for arg in args {
+                    self.expr(arg.value);
+                }
+                let Some(cur_fn) = self.current_fn else {
+                    self.report(
+                        Code::E0707,
+                        node.span,
+                        "'return recur' requires an enclosing named function",
+                    );
+                    return;
+                };
+                if self.in_tail_jump_barrier > 0 {
+                    self.report(
+                        Code::E0707,
+                        node.span,
+                        "'return recur' is not allowed inside closures, 'defer', 'derive', 'with', 'meta fn', or 'with fn'",
+                    );
+                    return;
+                }
+                let Some(target_id) = self.definition_at(target.span) else {
+                    return;
+                };
+                let target_def = self.program.definition(target_id);
+                let target_is_regular_fn = target_def.kind == DefinitionKind::Function
+                    && target_def.stmt.is_some_and(|stmt| {
+                        matches!(
+                            &self.program.file(target_def.name.span.file).ast.stmt(stmt).value.kind,
+                            StmtKind::Function(fun) if !fun.is_meta && !fun.is_with
+                        )
+                    });
+                let allowed_target = target_is_regular_fn
+                    && (target_id == cur_fn || self.current_where_siblings.contains(&target_id));
+                if !allowed_target {
+                    self.report(
+                        Code::E0707,
+                        target.span,
+                        "'return recur' target must be the enclosing function or a sibling 'where' function",
+                    );
                 }
             }
             Expr::Literal(_) | Expr::Unit | Expr::Hole => {}
@@ -532,6 +582,11 @@ impl Walk<'_> {
                                 "recur(...) is only allowed in tail position of its enclosing recur loop",
                             ));
                         }
+                        for arg in args {
+                            self.visit_non_tail(ast, arg.value);
+                        }
+                    }
+                    Expr::TailJump { args, .. } => {
                         for arg in args {
                             self.visit_non_tail(ast, arg.value);
                         }

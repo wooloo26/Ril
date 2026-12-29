@@ -1374,6 +1374,9 @@ impl Checker<'_> {
             | Expr::Transfer {
                 value: Some(value), ..
             } => self.var_only_nonneg_literal_adds(env, *value, target),
+            Expr::TailJump { args, .. } => args
+                .iter()
+                .all(|a| self.var_only_nonneg_literal_adds(env, a.value, target)),
             Expr::Index { base, index, .. } => {
                 self.var_only_nonneg_literal_adds(env, *base, target)
                     && self.var_only_nonneg_literal_adds(env, *index, target)

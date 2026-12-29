@@ -1262,6 +1262,11 @@ mut fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             )
             hash_opt_expr(ast, mut h, val)
         }
+        Expr::TailJump(target, args) -> {
+            mix(mut h, 41)
+            hash_path(ast, mut h, target)
+            hash_args(ast, mut h, args)
+        }
         Expr::Hole -> mix(mut h, 37)
     }
 }

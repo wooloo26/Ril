@@ -1278,6 +1278,11 @@ fn walk_expr(
         } => {
             walk_expr(ctx, env, *value, referenced_defs, outer_live);
         }
+        Expr::TailJump { args, .. } => {
+            for arg in args {
+                walk_expr(ctx, env, arg.value, referenced_defs, outer_live);
+            }
+        }
         Expr::Index { base, index, .. } => {
             walk_expr(ctx, env, *base, referenced_defs, outer_live);
             walk_expr(ctx, env, *index, referenced_defs, outer_live);

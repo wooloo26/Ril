@@ -3335,3 +3335,245 @@ fn main() -> () {
     Map::each(ref via_map, \k, ref v -> { seen_sum += len(k) + v.n })
     assert(seen_sum == 12)
 }
+
+-- @case phase3_tail_jump_where_state_machine_no_abort_run run-pass
+mut fn run_machine(mut evs: []int) @no(abort) -> bool {
+    idle()
+where
+    mut fn idle() &up(mut evs) @no(abort) -> bool {
+        let Some(_) = Array::pop(mut evs) else { return false }
+        return recur verify("alice", 0)
+    }
+
+    mut fn verify(user: str, n: int) &up(mut evs) @no(abort) -> bool {
+        let Some(ev) = Array::pop(mut evs) else { return false }
+        match {
+            ev == 1 -> return recur active(user)
+            n < 3 -> return recur verify(user, n + 1)
+            _ -> false
+        }
+    }
+
+    mut fn active(user: str) &up(mut evs) @no(abort) -> bool {
+        recur @diverge {
+            let Some(ev) = Array::pop(mut evs) else { return false }
+            match {
+                ev == 0 -> return len(user) == 5
+                ev == 9 -> return recur verify(user, 0)
+                _ -> recur()
+            }
+        }
+    }
+}
+
+fn main() -> () {
+    -- Array::pop pops from the end, so push in reverse order:
+    -- idle consumes 99 -> verify(0) consumes 2 -> verify(1) consumes 1 -> active consumes 7, 9 -> verify(0) consumes 1 -> active consumes 0 -> true
+    let mut evs = [0, 1, 9, 7, 1, 2, 99]
+    assert(run_machine(mut evs))
+    let mut bad = [2, 2, 2, 2, 99]
+    assert(!run_machine(mut bad))
+}
+
+-- @case phase3_tail_jump_self_constant_stack_no_gc_abort_run run-pass
+fn count_tail(n: 0..=200000, acc: 0..=200000) @no(gc, abort, diverge) -> 0..=200000
+where
+    (acc + n <= 200000)
+{
+    if n == 0 {
+        acc
+    } else {
+        return recur count_tail(n - 1, acc + 1)
+    }
+}
+
+fn main() -> () {
+    assert(count_tail(200000, 0) == 200000)
+}
+
+-- @case phase3_tail_jump_flat_composite_swap_no_gc_abort_run run-pass
+type Pair = .{ a: f64, b: f64 }
+
+fn swap_steps(p: Pair, q: Pair, n: U64) @no(gc, abort) -> Pair {
+    ping(p, q, n)
+where
+    fn ping(x: Pair, y: Pair, k: U64) @no(gc, abort) -> Pair {
+        if k == 0 {
+            x
+        } else {
+            return recur pong(y, Pair.{ a: x.a + 1.0, b: x.b + 2.0 }, k - 1)
+        }
+    }
+
+    fn pong(x: Pair, y: Pair, k: U64) @no(gc, abort) -> Pair {
+        if k == 0 {
+            x
+        } else {
+            return recur ping(y, Pair.{ a: x.a + 10.0, b: x.b + 20.0 }, k - 1)
+        }
+    }
+}
+
+fn main() -> () {
+    let r = swap_steps(Pair.{ a: 1.0, b: 2.0 }, Pair.{ a: 100.0, b: 200.0 }, 4)
+    assert(r.a == 3.0 && r.b == 6.0)
+    let r2 = swap_steps(Pair.{ a: 1.0, b: 2.0 }, Pair.{ a: 100.0, b: 200.0 }, 3)
+    assert(r2.a == 110.0 && r2.b == 220.0)
+}
+
+-- @case phase3_tail_jump_defer_lifo_and_linear_handoff_run run-pass
+linear type nom Token(int)
+
+mut fn consume_token(t: Token, mut log: []int) -> int {
+    let Token::(v) = t
+    Array::push(mut log, v * 100)
+    v
+}
+
+mut fn walk_linear(t: Token, steps: int, mut log: []int) @no(abort) -> int {
+    step_a(t, steps)
+where
+    mut fn step_a(tok: Token, n: int) &up(mut log) @no(abort) -> int {
+        defer(tok) { let _ = consume_token(tok, mut log) }
+        defer { Array::push(mut log, n) }
+        if n <= 0 {
+            consume_token(tok, mut log)
+        } else {
+            return recur step_b(tok, n - 1)
+        }
+    }
+
+    mut fn step_b(tok: Token, n: int) &up(mut log) @no(abort) -> int {
+        defer(tok) { let _ = consume_token(tok, mut log) }
+        defer { Array::push(mut log, -n) }
+        if n <= 0 {
+            consume_token(tok, mut log)
+        } else {
+            return recur step_a(tok, n - 1)
+        }
+    }
+}
+
+fn main() -> () {
+    let mut log: []int = []
+    let out = walk_linear(Token::(7), 3, mut log)
+    assert(out == 7)
+    -- step_a(3) defer pushes 3 -> step_b(2) defer pushes -2 -> step_a(1) defer pushes 1 -> step_b(0) consumes 700, defer pushes 0
+    assert(log == [3, -2, 1, 700, 0])
+}
+
+-- @case phase3_tail_jump_asymmetric_where_dag_and_addr_taken_run run-pass
+fn compute(seed: int) -> int {
+    let early = seed + 1
+    let r1 = a(3)
+    let f = a
+    let r2 = f(2)
+    let late = r1 + r2
+    r1 + r2 + c(late)
+where
+    fn a(n: int) -> int {
+        if n <= 0 { early } else { return recur b(n - 1) }
+    }
+
+    fn b(n: int) -> int {
+        if n <= 0 { early + 10 } else { return recur a(n - 1) }
+    }
+
+    fn c(x: int) -> int {
+        x + late
+    }
+}
+
+fn main() -> () {
+    -- early = 6; a(3)->b(2)->a(1)->b(0)=16; a(2)->b(1)->a(0)=6; late=22; c(22)=44; total=16+6+44=66
+    assert(compute(5) == 66)
+}
+
+-- @case phase3_tail_jump_return_recur_loop_not_confused_run run-pass
+fn init_val(x: int) -> int { x + 1 }
+
+fn test_loop(n: int) -> int {
+    return recur init_val(n) as acc {
+        if acc >= 10 {
+            acc
+        } else {
+            recur(acc + 2)
+        }
+    }
+}
+
+fn main() -> () {
+    assert(test_loop(3) == 10)
+}
+
+-- @case phase3_tail_jump_mixed_nontail_cycle_keeps_abort_e0628 compile-fail E0628 stage=access
+fn mixed(n: int) @no(abort) -> int {
+    a(n)
+where
+    fn a(x: int) @no(abort) -> int {
+        if x <= 0 { 0 } else { return recur b(x - 1) }
+    }
+
+    fn b(x: int) @no(abort) -> int {
+        if x <= 0 { 1 } else { a(x - 1) + 1 }
+    }
+}
+fn main() -> () { let _ = mixed(3) }
+
+-- @case phase3_tail_jump_borrowing_local_rejected_e0604 compile-fail E0604 stage=access
+mut fn bad(mut xs: []int, n: int) -> int {
+    Array::push(mut xs, n)
+    if n <= 0 {
+        len(ref xs)
+    } else {
+        let mut local = [1, 2]
+        Array::push(mut local, n)
+        return recur bad(mut local, n - 1)
+    }
+}
+fn main() -> () {
+    let mut xs = [1]
+    let _ = bad(mut xs, 1)
+}
+
+-- @case phase3_tail_jump_unconsumed_linear_rejected_e0625 compile-fail E0625 stage=access
+linear type nom Tok(int)
+fn bad(n: int) -> int {
+    let _t = Tok::(1)
+    if n <= 0 { 0 } else { return recur bad(n - 1) }
+}
+fn main() -> () { let _ = bad(1) }
+
+-- @case phase3_tail_jump_inside_with_rejected_e0707 compile-fail E0707
+eff Log { fn emit(x: int) -> () }
+fn bad(n: int) -> int {
+    with Log::emit = \_ -> ()
+    if n <= 0 { 0 } else { return recur bad(n - 1) }
+}
+fn main() -> () { let _ = bad(1) }
+
+-- @case phase3_tail_jump_inside_closure_rejected_e0707 compile-fail E0707
+fn bad(n: int) -> int {
+    let f = \x: int -> return recur bad(x)
+    f(n)
+}
+fn main() -> () { let _ = bad(1) }
+
+-- @case phase3_tail_jump_outside_target_rejected_e0707 compile-fail E0707
+fn other(n: int) -> int { n }
+fn bad(n: int) -> int {
+    return recur other(n)
+}
+fn main() -> () { let _ = bad(1) }
+
+-- @case phase3_tail_jump_poly_recursion_rejected_e0707 compile-fail E0707
+fn bad<T>(x: T, n: int) -> int {
+    if n <= 0 { 0 } else { return recur bad<?T>(Some(x), n - 1) }
+}
+fn main() -> () { let _ = bad(1, 2) }
+
+-- @case phase3_tail_jump_in_coalesce_rejected_e0120 compile-fail E0120
+fn bad(opt: ?int, n: int) -> int {
+    opt ?? return recur bad(Some(1), n - 1)
+}
+fn main() -> () { let _ = bad(None, 1) }

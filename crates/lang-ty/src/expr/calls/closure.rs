@@ -1428,6 +1428,18 @@ impl Checker<'_> {
                     borrowed_out,
                 );
             }
+            syntax::Expr::TailJump { args, .. } => {
+                for a in args {
+                    self.collect_closure_linear_uses(
+                        env,
+                        a.value,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
             syntax::Expr::Unit
             | syntax::Expr::Literal(_)
             | syntax::Expr::Quote(_)
