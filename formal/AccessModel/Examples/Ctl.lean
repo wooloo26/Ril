@@ -31,7 +31,7 @@ def examples : List (String × Bool) :=
   [("ctl: unconsumed continuation blocks scope exit (E0625)", !canExitLinearScope singleCont),
    ("ctl: direct root consumption discharges continuation and enables exit",
       (consumeLinear singleCont 1 false).isSome && canExitLinearScope afterConsume),
-   ("ctl: projected invocation on ctl continuation rejected (E0548)",
+   ("ctl: projected invocation on ctl continuation rejected (E0553)",
       (consumeLinear singleCont 1 true).isNone),
    ("ctl: double invocation on ctl continuation rejected (E0549)",
       (consumeLinear afterConsume 1 false).isNone),

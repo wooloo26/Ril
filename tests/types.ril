@@ -44,11 +44,11 @@ fn invalid(x: int) -> int { x >> -1 }
 let x = 1.0e999999
 -- ^ E0326
 
--- @case nominal_wrappers_are_distinct compile-fail E0305
+-- @case nominal_wrappers_are_distinct compile-fail E0301
 type nom Left(int)
 type nom Right(int)
 fn invalid() -> Left { Right::(1) }
--- ^ E0305
+-- ^ E0301
 
 -- @case opaque_converts_inside_scope compile-pass
 type(sub) nom Weight(int)
@@ -84,10 +84,10 @@ let r1 = add(1)
 let r2 = add(b: 1, a: 2)
 let r3 = add(1, b: 2)
 
--- @case duplicate_argument compile-fail E0325
+-- @case duplicate_argument compile-fail E0339
 fn add(a: int, b: int = 1) -> int { a + b }
 let r1 = add(1, a: 1)
--- ^ E0325
+-- ^ E0339
 
 -- @case unknown_argument compile-fail E0339
 fn add(a: int, b: int = 1) -> int { a + b }
@@ -139,47 +139,47 @@ fn broken() -> int {
 }
 -- @forbid E0301, E0327
 
--- @case open_state_call_invalidates_live_fact compile-fail E0533
+-- @case open_state_call_invalidates_live_fact compile-fail E0310
 type Box = .{ var item: ?int }
 ^mut fn broken(^mut box: Box, hook: fn() &.. -> ()) -> int {
     if box.item == None { return 0 }
     hook()
     box.item + 1
-    -- ^ E0533
+    -- ^ E0310
 }
 
 -- @case required_generic_after_default compile-fail E0316
 type Invalid<T = int, U> = (T, U)
 -- ^ E0316
 
--- @case forward_generic_default compile-fail E0320
+-- @case forward_generic_default compile-fail E0316
 type Invalid<T = U, U = int> = (T, U)
--- ^ E0320
+-- ^ E0316
 
--- @case function_generic_default compile-fail E0317
+-- @case function_generic_default compile-fail E0316
 fn invalid<T = int>(x: T) -> T { x }
--- ^ E0317
+-- ^ E0316
 
--- @case structural_tail_has_no_duplicate_fields compile-fail E0212
+-- @case structural_tail_has_no_duplicate_fields compile-fail E0210
 type WithId<R: .{ .. }> = .{ id: int, ..R }
 type Repeated = WithId<.{ id: int }>
 
--- @case structural_field_default_is_prohibited compile-fail E0359
+-- @case structural_field_default_is_prohibited compile-fail E0404
 type Structural = .{ field: int = 4 }
--- ^ E0359
+-- ^ E0404
 
--- @case field_default_cannot_read_later_field compile-fail E0408
+-- @case field_default_cannot_read_later_field compile-fail E0404
 type nom Backward(.{ first: int = last, last: int = 4 })
--- ^ E0408
+-- ^ E0404
 
 -- @case defaults_are_pure compile-fail E0409
 use std/io
 fn invalid(x: int = { Io::println("effect"); 1 }) -> int { x }
 -- ^ E0409
 
--- @case defaults_cannot_read_later_parameter compile-fail E0408
+-- @case defaults_cannot_read_later_parameter compile-fail E0404
 fn invalid(x: int = y, y: int = 2) -> int { x + y }
--- ^ E0408
+-- ^ E0404
 
 -- @case inferred_propagation_joins_error_sums compile-pass
 type sum Basic { First }
@@ -208,7 +208,7 @@ fn combine() -> () {
     }
     let _ = sum
 }
--- @forbid E0713
+-- @forbid E0712
 
 -- @case contextual_error_sum_handles_incomparable_sources compile-pass
 type sum Left { LeftError }
@@ -275,19 +275,19 @@ fn read(values: [str: int]) -> int { values["key"] }
 -- @case map_compound_assignment_is_rejected compile-fail E0362
 mut fn update(mut values: [str: int]) -> () { values["key"] += 1 }
 
--- @case clone_rejects_a_callable_root compile-fail E0301
+-- @case clone_rejects_a_callable_root compile-fail E0530
 fn count() -> int { 42 }
 fn copied() -> new fn() -> int {
     clone(count)
-    -- ^ E0301
+    -- ^ E0530
 }
 
--- @case clone_rejects_ctl_through_nested_generic_payloads compile-fail E0301
+-- @case clone_rejects_ctl_through_nested_generic_payloads compile-fail E0530
 type nom Box<T>(.{ mut item: T })
 type sum Message { Empty; Full(Box<Box<Ctl<fn() -> ()>>>) }
 ref fn duplicate(ref value: Message) -> new Message {
     clone(ref value)
-    -- ^ E0301
+    -- ^ E0530
 }
 
 -- @case clone_accepts_nested_ordinary_payloads compile-pass
@@ -295,32 +295,32 @@ type nom Box<T>(.{ var item: T })
 type sum Message { Empty; Full(Box<Box<int>>) }
 fn duplicate(value: Message) -> new Message { clone(value) }
 
--- @case clone_requires_a_proven_root_in_an_unconstrained_generic compile-fail E0301
+-- @case clone_requires_a_proven_root_in_an_unconstrained_generic compile-fail E0530
 fn duplicate<T>(value: T) -> new T {
     clone(value)
-    -- ^ E0301
+    -- ^ E0530
 }
 
--- @case clone_requires_proof_for_every_member_of_a_generic_domain compile-fail E0301
+-- @case clone_requires_proof_for_every_member_of_a_generic_domain compile-fail E0530
 type nom Parcel<T>(.{ mut item: T })
 ref fn duplicate<T: int | Ctl<fn() -> ()>>(ref value: Parcel<T>) -> new Parcel<T> {
     clone(ref value)
-    -- ^ E0301
+    -- ^ E0530
 }
 
--- @case clone_requires_a_proven_member_type_in_a_generic_graph compile-fail E0301
+-- @case clone_requires_a_proven_member_type_in_a_generic_graph compile-fail E0530
 type nom Parcel<T>(.{ item: T })
 fn duplicate<T>(value: Parcel<T>) -> new Parcel<T> {
     clone(value)
-    -- ^ E0301
+    -- ^ E0530
 }
 
--- @case inferred_clone_cannot_generalize_an_unconstrained_operand compile-fail E0301
+-- @case inferred_clone_cannot_generalize_an_unconstrained_operand compile-fail E0530
 fn count() -> int { 42 }
 fn invalid() -> () {
     let duplicate = \value -> {
         clone(value)
-        -- ^ E0301
+        -- ^ E0530
     }
     let _ = duplicate(count)
 }
@@ -385,18 +385,18 @@ ref fn bad(ref id: UserId) -> int {
     id._
 }
 
--- @case zero_cost_value_nominal_forbids_clone compile-fail E0301
+-- @case zero_cost_value_nominal_forbids_clone compile-fail E0530
 type nom UserId(int)
 fn bad() -> () {
     let _ = clone(UserId::(1))
-    -- ^ E0301
+    -- ^ E0530
 }
 
--- @case unit_nominal_forbids_clone compile-fail E0301
+-- @case unit_nominal_forbids_clone compile-fail E0530
 type nom Marker
 fn bad() -> () {
     let _ = clone(Marker)
-    -- ^ E0301
+    -- ^ E0530
 }
 
 -- @case zero_cost_value_nominal_forbids_derive compile-fail E0536
@@ -515,14 +515,19 @@ fn check(o: Ordering, s: Meta::Slot, a: Meta::Access) -> bool {
     ok_ord && ok_slot && ok_acc
 }
 
--- @case e0311_impossible_narrowing compile-fail E0311 unit=lib
+-- @case contradictory_none_narrowing_allowed_compile_pass compile-pass unit=lib
 pub fn f(x: ?int) -> () {
     if x == None {
         if x != None {
-        -- ^ E0311
             ()
         }
     }
+}
+
+-- @case e0124_refinement_lambda_missing_arrow compile-fail E0124 unit=lib
+pub fn f(x: int |> \v v > 0) -> int {
+--                    ^ E0124
+    x
 }
 
 -- @case e0340_wrong_generic_arity compile-fail E0340 unit=lib
@@ -545,11 +550,11 @@ pub fn f() -> () {
     -- ^ E0301
 }
 
--- @case e0323_map_inner_key_no_wrapper_collision compile-fail E0323 unit=lib
+-- @case e0323_map_inner_key_no_wrapper_collision compile-fail E0364 unit=lib
 pub fn f(m: [str: []int]) -> () {
     if "#inner" |> in(m) {
         let _: []int |> SameLen<m> = m["#inner"]
-        -- ^ E0323
+        -- ^ E0364
     }
 }
 
@@ -671,14 +676,14 @@ pub fn pick(flag: bool) -> Color {
     if flag { Color::Red } else { Color::Blue }
 }
 
--- @case pure_tag_sum_rejects_clone compile-fail E0301 unit=lib
+-- @case pure_tag_sum_rejects_clone compile-fail E0530 unit=lib
 pub type sum Color {
     Red
     Green
 }
 pub fn bad() -> Color {
     clone(Color::Red)
-    -- ^ E0301
+    -- ^ E0530
 }
 
 -- @case pure_tag_sum_rejects_mut_param compile-fail E0401 unit=lib
@@ -694,14 +699,14 @@ pub mut fn bad(mut c: Color) -> Color {
 -- @case let_type_modifier_rejected compile-fail E0113 unit=lib
 pub let type Span(.{ start: int, end: int })
 
--- @case non_writable_forbids_root_clone_and_allows_array_clone compile-fail E0301 unit=lib
+-- @case non_writable_forbids_root_clone_and_allows_array_clone compile-fail E0530 unit=lib
 pub type nom Span(.{ start: int, end: int })
 pub fn ok_arr(xs: []Span) -> new []Span {
     clone(xs)
 }
 pub fn bad_root(s: Span) -> Span {
     clone(s)
-    -- ^ E0301
+    -- ^ E0530
 }
 
 -- @case non_writable_forbids_concrete_via_param compile-fail E0550 unit=lib
@@ -769,12 +774,12 @@ pub fn use_id(s: Span) -> (int, Span, []int) {
     (n, s2, xs)
 }
 
--- @case plain_nominal_derive_broken_invariant_rechecked compile-fail E0323 unit=lib
+-- @case plain_nominal_derive_broken_invariant_rechecked compile-fail E0364 unit=lib
 pub type fn ValidSpan<s: .{ start: int, end: int }> -> bool { s.start <= s.end }
 pub type nom Span(.{ start: int, end: int }) |> ValidSpan
 pub fn bad(s: Span) -> Span {
     derive(s, d) {
-    -- ^ E0323
+    -- ^ E0364
         d.start = 10
         d.end = 5
     }
@@ -805,17 +810,17 @@ fn ok_left(x: int, k |> 0..=65536) -> int { x << k }
 fn ok_lit() -> int { 1 << 65536 }
 fn ok_right(x: int, k |> Nat) -> int { x >> k }
 
--- @case question_mark_outside_function_e0205 compile-fail E0205 unit=lib
+-- @case question_mark_outside_function_e0205 compile-fail E0707 unit=lib
 let bad = Ok(1)?
 
--- @case unexpected_record_field_e0302 compile-fail E0302
+-- @case unexpected_record_field_e0302 compile-fail E0336
 type Pt = .{ x: int }
 fn bad() -> Pt { Pt.{ x: 1, y: 2 } }
 
 -- @case wildcard_in_value_expression_e0322 compile-fail E0322
 fn bad() -> int { _ }
 
--- @case non_bool_condition_and_logic_e0350 compile-fail E0350
+-- @case non_bool_condition_and_logic_e0350 compile-fail E0301
 fn bad() -> int {
     if 1 { 1 } else { 2 }
 }
@@ -837,11 +842,11 @@ fn bad() -> new !<int, str> {
 -- @case coalesce_on_non_option_e0714 compile-fail E0714
 fn bad() -> int { 1 ?? 2 }
 
--- @case safe_member_on_non_option_e0715 compile-fail E0715
+-- @case safe_member_on_non_option_e0715 compile-fail E0714
 type Pt = .{ x: int }
 fn bad(p: Pt) -> ?int { p?.x }
 
--- @case pack_unpack_closure_mut_param_violation_e0323 compile-fail E0323
+-- @case pack_unpack_closure_mut_param_violation_e0323 compile-fail E0364
 sub ClosureBad {
     pub type nom Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
     mut fn run(mut b: Balanced, f: fn(mut Balanced) -> ()) -> () {
@@ -870,7 +875,7 @@ sub ClosureOk {
     }
 }
 
--- @case pack_unpack_nested_field_invariant_violation_e0323 compile-fail E0323
+-- @case pack_unpack_nested_field_invariant_violation_e0323 compile-fail E0364
 sub NestedFieldBad {
     pub type nom Account(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
     pub type State = .{ mut acc: Account }
@@ -879,7 +884,7 @@ sub NestedFieldBad {
     }
 }
 
--- @case pack_unpack_nested_index_element_invariant_violation_e0323 compile-fail E0323
+-- @case pack_unpack_nested_index_element_invariant_violation_e0323 compile-fail E0364
 sub NestedIndexBad {
     pub type nom NonNegList(.{ sub mut items: []int }) |> (All<items, Nat>)
     pub mut fn bad(mut xs: NonNegList) -> () {
@@ -889,7 +894,7 @@ sub NestedIndexBad {
     }
 }
 
--- @case pack_unpack_sort_by_callback_observes_unpacked_e0323 compile-fail E0323
+-- @case pack_unpack_sort_by_callback_observes_unpacked_e0323 compile-fail E0364
 sub SortByBad {
     pub type nom Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
     ref fn read_sum(ref x: Balanced) -> int { x.a + x.b }
@@ -1048,22 +1053,22 @@ type sum Bad<T> {
     Hide(U) -> Bad<int>
 }
 
--- @case phase4_gadt_hidden_existential_param_rejected_e0306 compile-fail E0306
+-- @case phase4_gadt_hidden_existential_param_rejected_e0306 compile-fail E0366
 type sum Bad<T> {
     Hide(T) -> Bad<int>
 }
 
--- @case phase4_gadt_nested_param_in_result_rejected_e0306 compile-fail E0306
+-- @case phase4_gadt_nested_param_in_result_rejected_e0306 compile-fail E0366
 type sum Bad<T> {
     Wrap(T) -> Bad<?T>
 }
 
--- @case phase4_gadt_refined_index_rejected_e0306 compile-fail E0306
+-- @case phase4_gadt_refined_index_rejected_e0306 compile-fail E0366
 type sum Bad<T> {
     Pos(int) -> Bad<Nat>
 }
 
--- @case phase4_gadt_wrong_result_type_rejected_e0306 compile-fail E0306
+-- @case phase4_gadt_wrong_result_type_rejected_e0306 compile-fail E0366
 type sum Bad<T> {
     Lit(int) -> ?int
 }
@@ -1080,7 +1085,7 @@ type sum Expr<T> {
 }
 fn upcast(e: Expr<Nat>) -> Expr<int> { e }
 
--- @case phase4_gadt_unannotated_match_rejected_e0351 compile-fail E0351
+-- @case phase4_gadt_unannotated_match_rejected_e0351 compile-fail E0301
 type sum Expr<T> {
     LitInt(int) -> Expr<int>
     LitBool(bool) -> Expr<bool>
@@ -1133,14 +1138,14 @@ fn bad(e: Expr<int>) -> int {
     }
 }
 
--- @case phase4_gadt_spread_on_gadt_rejected_e0306 compile-fail E0306
+-- @case phase4_gadt_spread_on_gadt_rejected_e0306 compile-fail E0366
 type sum Base { A }
 type sum Bad<T> {
     LitInt(int) -> Bad<int>
     ..Base
 }
 
--- @case phase4_gadt_spread_from_gadt_rejected_e0306 compile-fail E0306
+-- @case phase4_gadt_spread_from_gadt_rejected_e0306 compile-fail E0366
 type sum Expr<T> {
     LitInt(int) -> Expr<int>
 }

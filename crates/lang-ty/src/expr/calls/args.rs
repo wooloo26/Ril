@@ -67,7 +67,7 @@ impl Checker<'_> {
                 continue;
             };
             if used.get(index) == Some(&true) {
-                self.error(Code::E0325, arg_span, "parameter was already supplied");
+                self.error(Code::E0339, arg_span, "parameter was already supplied");
             }
             if let Some(used) = used.get_mut(index) {
                 *used = true;
@@ -218,7 +218,7 @@ impl Checker<'_> {
                 {
                     let norm_actual = self.normalize(&actual_ty);
                     self.error(
-                        Code::E0306,
+                        Code::E0301,
                         arg_span,
                         format!(
                             "mutable argument type '{}' must match parameter type '{}' invariantly",
@@ -627,7 +627,7 @@ impl Checker<'_> {
                 && is_no_borrow
             {
                 self.error(
-                    Code::E0401,
+                    Code::E0553,
                     arg_span,
                     "consume-only linear type cannot carry live authority",
                 );
@@ -635,14 +635,14 @@ impl Checker<'_> {
             } else if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref) {
                 if is_no_borrow {
                     self.error(
-                        Code::E0401,
+                        Code::E0553,
                         arg_span,
                         "consume-only linear type cannot carry live authority",
                     );
                     emitted_non_writable_e0401 = true;
                 } else if is_user_linear && arg.mode == Mode::Shared {
                     self.error(
-                        Code::E0401,
+                        Code::E0553,
                         arg_span,
                         "linear type cannot carry shared ^mut authority",
                     );
@@ -834,7 +834,7 @@ impl Checker<'_> {
                                 report_span: arg_span,
                                 guard_span,
                                 msg_prefix: "callback argument does not satisfy static proof",
-                                failure_code: Code::E0323,
+                                failure_code: Code::E0364,
                             },
                         );
                     }
@@ -1035,7 +1035,7 @@ impl Checker<'_> {
                 && !any_shared_arg;
             self.invalidate_live_effect_call(
                 env,
-                Code::E0533,
+                Code::E0310,
                 span,
                 crate::NarrowDropCause::OpenStateCall,
                 allow_mut_params,
@@ -1311,7 +1311,7 @@ impl Checker<'_> {
                         }
                     } else if self.is_no_borrow_ty(env, &first) {
                         self.error(
-                            Code::E0401,
+                            Code::E0553,
                             arg_span,
                             "consume-only value cannot carry live authority",
                         );

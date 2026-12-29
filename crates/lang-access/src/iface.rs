@@ -1175,6 +1175,14 @@ fn declaration_source(
                 }
                 StmtKind::ForeignUse { .. } => stmt.value.visibility != Visibility::Public,
                 StmtKind::Function(f)
+                    if !f.is_meta
+                        && stmt.value.visibility == Visibility::Private
+                        && hir.operation_effect(def_id).is_none()
+                        && (stmt.span.start < body_span.start || stmt.span.end > body_span.end) =>
+                {
+                    true
+                }
+                StmtKind::Function(f)
                     if f.is_meta && stmt.value.visibility != Visibility::Public =>
                 {
                     embedded_resources.keys().any(|s| {

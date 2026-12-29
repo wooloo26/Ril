@@ -258,7 +258,7 @@ impl Checker<'_> {
                                 let next_atom = self.expr_to_atom(env.dbm_ctx(), &mut arg_dbm, arg);
                                 if !arg_dbm.entails_le(&cur_atom, &next_atom, 0) {
                                     self.error(
-                                        Code::E0323,
+                                        Code::E0364,
                                         arg_span,
                                         "recur range cursor may move backward below loop invariant",
                                     );
@@ -326,7 +326,7 @@ impl Checker<'_> {
                                         if !arg_dbm.entails_le(&lo_atom, &s_atom, 0) {
                                             non_expanding = false;
                                             self.error(
-                                                Code::E0323,
+                                                Code::E0364,
                                                 s_span,
                                                 "recur range lower bound may expand below loop invariant",
                                             );
@@ -346,7 +346,7 @@ impl Checker<'_> {
                                         if !arg_dbm.entails_le(&e_atom, &hi_atom, 0) {
                                             non_expanding = false;
                                             self.error(
-                                                Code::E0323,
+                                                Code::E0364,
                                                 e_span,
                                                 "recur range upper bound may expand above loop invariant",
                                             );
@@ -631,7 +631,7 @@ impl Checker<'_> {
                     } else {
                         "recur(...) jump does not strictly decrease termination measure"
                     };
-                    let mut diag = lang_source::diag::Diagnostic::error(Code::E0323, span, msg);
+                    let mut diag = lang_source::diag::Diagnostic::error(Code::E0710, span, msg);
                     if !self.hir.is_stdlib_file(rspan.file) {
                         diag =
                             diag.with_label(*rspan, "required by this 'where recur(...)' clause");

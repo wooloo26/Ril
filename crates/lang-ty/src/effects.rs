@@ -149,9 +149,9 @@ impl Checker<'_> {
                 || ForbiddenBehavior::from_name(&seg.name.value).is_some())
         {
             let code = if for_handler {
-                Code::E0621
+                Code::E0620
             } else {
-                Code::E0301
+                Code::E0818
             };
             self.error(
                 code,
@@ -226,9 +226,9 @@ impl Checker<'_> {
             }
             _ => {
                 let code = if for_handler {
-                    Code::E0621
+                    Code::E0620
                 } else {
-                    Code::E0301
+                    Code::E0818
                 };
                 self.error(
                     code,
@@ -392,7 +392,7 @@ impl Checker<'_> {
                 Ok(())
             }
             _ => Err(crate::eval::Signal::Error(
-                Code::E0301,
+                Code::E0818,
                 span,
                 "Meta::ops requires a declared effect or effect alias target",
             )),
@@ -415,14 +415,14 @@ impl Checker<'_> {
                 || ForbiddenBehavior::from_name(&seg.name.value).is_some())
         {
             return Err(crate::eval::Signal::Error(
-                Code::E0301,
+                Code::E0818,
                 span,
                 "Meta::ops target includes a non-user effect or behavior",
             ));
         }
         let Some(id) = self.resolve(path.span) else {
             return Err(crate::eval::Signal::Error(
-                Code::E0301,
+                Code::E0818,
                 span,
                 "Meta::ops requires a declared effect or effect alias target",
             ));

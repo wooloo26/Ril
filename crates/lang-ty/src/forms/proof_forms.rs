@@ -318,7 +318,7 @@ impl Checker<'_> {
             syntax::Expr::Range { start, end, .. } => {
                 if start.is_none() && end.is_none() {
                     self.error(
-                        Code::E0120,
+                        Code::E0365,
                         node.span,
                         "bare '..' is not a valid range in static proof",
                     );
@@ -355,7 +355,7 @@ impl Checker<'_> {
                 };
                 if !callee_ok {
                     self.error(
-                        Code::E0306,
+                        Code::E0365,
                         callee_expr.span,
                         "only meta fn may be called in static proof arguments",
                     );
@@ -377,7 +377,7 @@ impl Checker<'_> {
             syntax::Expr::Quote(_) => true,
             _ => {
                 self.error(
-                    Code::E0306,
+                    Code::E0365,
                     node.span,
                     "static proof arguments in `<...>` must be pure expressions (literals, paths, projections, arithmetic, type functions, or meta fn calls)",
                 );
@@ -434,7 +434,7 @@ impl Checker<'_> {
         let def_file = def.name.span.file;
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
             self.error(
-                Code::E0306,
+                Code::E0365,
                 span,
                 "static proof requires a predicate type function",
             );
@@ -463,7 +463,7 @@ impl Checker<'_> {
             TypeDefinition::BuiltinFunction(params, _) => (params.clone(), None),
             _ => {
                 self.error(
-                    Code::E0306,
+                    Code::E0365,
                     span,
                     "static proof requires a predicate type function",
                 );
@@ -472,7 +472,7 @@ impl Checker<'_> {
         };
         if !self.is_bool_proof_tf(id) {
             self.error(
-                Code::E0306,
+                Code::E0365,
                 span,
                 "static value proof requires a boolean-returning type function",
             );
@@ -482,7 +482,7 @@ impl Checker<'_> {
             partition_type_fn_params(&tf_params)
         else {
             self.error(
-                Code::E0306,
+                Code::E0365,
                 span,
                 "static value proof requires a type function with a value subject parameter",
             );
@@ -572,7 +572,7 @@ impl Checker<'_> {
     pub(crate) fn check_where_proof(&mut self, env: &mut Env, path: &syntax::Path) {
         let Some(id) = self.hir.resolve_static_proof_guard(path) else {
             self.error(
-                Code::E0306,
+                Code::E0365,
                 path.span,
                 "signature where proof requires a static proof type function",
             );
@@ -584,7 +584,7 @@ impl Checker<'_> {
         let def_file = def.name.span.file;
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
             self.error(
-                Code::E0306,
+                Code::E0365,
                 span,
                 "static proof requires a predicate type function",
             );
@@ -615,7 +615,7 @@ impl Checker<'_> {
                 self.expect(&mut arg_env, *expr, &target_base);
             } else {
                 self.error(
-                    Code::E0306,
+                    Code::E0365,
                     span,
                     "range or refinement alias argument must be a value",
                 );
@@ -627,7 +627,7 @@ impl Checker<'_> {
             TypeDefinition::BuiltinFunction(params, _) => (params.clone(), None),
             _ => {
                 self.error(
-                    Code::E0306,
+                    Code::E0365,
                     span,
                     "static proof requires a predicate type function",
                 );
@@ -636,7 +636,7 @@ impl Checker<'_> {
         };
         if !self.is_bool_proof_tf(id) {
             self.error(
-                Code::E0306,
+                Code::E0365,
                 span,
                 "static value proof requires a boolean-returning type function",
             );
@@ -646,7 +646,7 @@ impl Checker<'_> {
             partition_type_fn_params(&tf_params)
         else {
             self.error(
-                Code::E0306,
+                Code::E0365,
                 span,
                 "static value proof requires a type function with a value parameter",
             );
@@ -1323,7 +1323,7 @@ impl Checker<'_> {
             Some(Ty::Bool | Ty::Never | Ty::Unknown) => {}
             _ => {
                 self.error(
-                    Code::E0306,
+                    Code::E0365,
                     report_span,
                     "static value proof must return `bool`",
                 );

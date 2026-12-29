@@ -483,7 +483,7 @@ impl<'program> Analyzer<'program> {
                                 obligation: Obligation::AllocIntoMut(formal),
                             }],
                             Diagnostic::error(
-                                Code::E0607,
+                                Code::E0608,
                                 span,
                                 "cannot grow outer collection inside inner Arena scope without `Arena::in_region`",
                             ),

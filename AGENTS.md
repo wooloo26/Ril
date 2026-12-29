@@ -18,7 +18,7 @@ Ril is a statically typed, expression-oriented language with static access modes
 
 ## Repository structure
 
-- `doc/` — [`doc/PARADIGMS.md`](doc/PARADIGMS.md) (concise Ril guide, Rust contrasts, core cheat sheet, state paradigms, and stdlib map), [`doc/SPEC.md`](doc/SPEC.md) (canonical language specification, targets/manifest, and 171-code diagnostic summary), [`doc/STD_GUIDELINES.md`](doc/STD_GUIDELINES.md) (normative standard-library design rules), and `doc/doc_check.toml`.
+- `doc/` — [`doc/PARADIGMS.md`](doc/PARADIGMS.md) (concise Ril guide, Rust contrasts, core cheat sheet, state paradigms, and stdlib map), [`doc/SPEC.md`](doc/SPEC.md) (canonical language specification, targets/manifest, and 143-code diagnostic summary), [`doc/STD_GUIDELINES.md`](doc/STD_GUIDELINES.md) (normative standard-library design rules), and `doc/doc_check.toml`.
 - `std/` — embedded standard library (35 modules in a strict acyclic DAG, plus `std/tests/`):
   - **Layer 0 (zero imports)**: `core`, `ctl`, `platform`.
   - **Prelude-reexported (13 modules → `prelude`)**: `core`, `ctl`, `meta`, `array`, `bytes`, `float`, `int`, `map`, `math`, `option`, `result`, `set`, `string` (`prelude` also defines `clone`).

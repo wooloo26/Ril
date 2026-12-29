@@ -154,18 +154,16 @@ impl Walk<'_> {
             return true;
         }
         let is_local_var = !is_import && kind == DefinitionKind::Local;
-        // Check enclosing frames.
+        // Outer non-local, import, module, and prelude shadowing is permitted by lexical
+        // resolution and recorded for the `shadowed_declaration` lint.
+        let mut shadowed_reason: Option<&'static str> = None;
         for outer in self.frames.iter().rev().skip(1) {
             if outer.synthetic_labels {
                 continue;
             }
             if outer.imported.contains_key(&name.value) {
-                self.report(
-                    Code::E0203,
-                    name.span,
-                    format!("name {} shadows an outer import", name.value),
-                );
-                return false;
+                shadowed_reason = Some("an outer import");
+                break;
             }
             if let Some(&id) = outer
                 .bound
@@ -174,38 +172,35 @@ impl Walk<'_> {
             {
                 let outer_is_local = self.program.definition(id).kind == DefinitionKind::Local;
                 if !(is_local_var && outer_is_local) {
-                    self.report(
-                        Code::E0203,
-                        name.span,
-                        format!("name {} shadows an outer declaration", name.value),
-                    );
-                    return false;
+                    shadowed_reason = Some("an outer declaration");
+                    break;
                 }
             }
         }
-        // Check enclosing module/`sub` scope.
-        if self
-            .program
-            .scope(self.scope)
-            .names
-            .contains_key(&name.value)
+        if shadowed_reason.is_none()
+            && self
+                .program
+                .scope(self.scope)
+                .names
+                .contains_key(&name.value)
         {
-            self.report(
-                Code::E0203,
-                name.span,
-                format!("name {} shadows a module declaration", name.value),
-            );
-            return false;
+            shadowed_reason = Some("a module declaration");
         }
-        // Check ambient prelude for non-stdlib files.
         let file = self.program.scope(self.scope).file;
-        if !self.program.is_stdlib_file(file) && self.program.is_prelude_public_name(&name.value) {
-            self.report(
-                Code::E0203,
-                name.span,
-                format!("name {} shadows a prelude binding", name.value),
-            );
-            return false;
+        if shadowed_reason.is_none()
+            && !self.program.is_stdlib_file(file)
+            && self.program.is_prelude_public_name(&name.value)
+        {
+            shadowed_reason = Some("a prelude binding");
+        }
+        if let Some(reason) = shadowed_reason {
+            self.program
+                .shadowed_declarations
+                .push(crate::ShadowedDeclaration {
+                    span: name.span,
+                    name: name.value.clone(),
+                    reason,
+                });
         }
         true
     }
@@ -449,7 +444,7 @@ impl Walk<'_> {
         if namespace == self.scope
             || (import.file.is_some() && self.program.is_same_or_ancestor(namespace, self.scope))
         {
-            self.report(Code::E0208, import_span, "module cannot import itself");
+            self.report(Code::E0211, import_span, "module cannot import itself");
             return;
         }
         self.program
@@ -482,7 +477,7 @@ impl Walk<'_> {
                     {
                         Ok(target) => {
                             if self.program.namespace(target) == Some(self.scope) {
-                                self.report(Code::E0208, name.span, "module cannot import itself");
+                                self.report(Code::E0211, name.span, "module cannot import itself");
                                 continue;
                             }
                             self.program.resolutions.insert(name.span, target.into());
@@ -602,7 +597,7 @@ impl Walk<'_> {
         } else if uninitialized.is_some() {
             self.report(
                 if self.field_default {
-                    Code::E0408
+                    Code::E0404
                 } else {
                     Code::E0207
                 },

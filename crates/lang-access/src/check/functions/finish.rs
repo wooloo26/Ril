@@ -353,13 +353,8 @@ impl Analyzer<'_> {
                 continue;
             };
             if !decl_var && up_replaced.contains(&span) {
-                let code = if decl_mode == Mode::Plain {
-                    Code::E0501
-                } else {
-                    Code::E0502
-                };
                 self.error(
-                    code,
+                    Code::E0501,
                     name,
                     format!(
                         "captured binding '{binding_name}' cannot be reassigned without 'var' in '&up(...)'"

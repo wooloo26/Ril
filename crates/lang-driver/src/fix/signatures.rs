@@ -636,7 +636,7 @@ fn functions_needing_new_return(
     for diag in &partial.diagnostics {
         if !matches!(
             diag.code,
-            Some(Code::E0520 | Code::E0522 | Code::E0544 | Code::E0546 | Code::E0548)
+            Some(Code::E0510 | Code::E0520 | Code::E0522 | Code::E0544 | Code::E0546 | Code::E0548)
         ) {
             continue;
         }
@@ -649,8 +649,11 @@ fn functions_needing_new_return(
                 out.insert(def_id);
             }
         }
-        // Also check enclosing function for E0544/E0546/E0548.
-        if matches!(diag.code, Some(Code::E0544 | Code::E0546 | Code::E0548)) {
+        // Also check enclosing function for E0510/E0544/E0546/E0548.
+        if matches!(
+            diag.code,
+            Some(Code::E0510 | Code::E0544 | Code::E0546 | Code::E0548)
+        ) {
             for &def_id in typed.callables.keys() {
                 let def = typed.hir.definition(def_id);
                 if def.name.span.file == span.file
@@ -690,7 +693,7 @@ fn format_effect_for_scope(
     }
     if eff_label.contains('#') {
         return EffectSpelling::Blocked(
-            "local block effect cannot escape into function signature (E0618)".into(),
+            "local block effect cannot escape into function signature (E0612)".into(),
         );
     }
     let Some(eff_def_id) = typed.hir.effect_by_label(eff_label) else {

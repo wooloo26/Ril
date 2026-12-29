@@ -1,7 +1,7 @@
 import AccessModel.Access.Scoped
 
 /-! One-shot algebraic `ctl(...)` continuations, must-consume linearity (`E0625`),
-projected/double invocation rejection (`E0548` / `E0549`), `^mut` downgrade
+projected/double invocation rejection (`E0553` / `E0549`), `^mut` downgrade
 prohibition across unhandled effects (`E0523` / `E0524`), and `K-IFACE`
 `no_ctl_params` (`E0616`). -/
 namespace AccessModel.CoreCtl
@@ -25,7 +25,7 @@ structure LinearState where
   deriving Repr, DecidableEq
 
 /-- Direct root consumption of a linear value (`k(...)`, `abort(new k)`, or
-`close(new h)`). Projected paths (`obj.k()`) are rejected (`E0548`), and
+`close(new h)`). Projected paths (`obj.k()`) are rejected (`E0553`), and
 already-consumed entries cannot be used a second time (`E0549`). -/
 def consumeLinear (st : LinearState) (targetId : Nat) (projected : Bool) : Option LinearState :=
   if projected then none

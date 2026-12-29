@@ -609,6 +609,16 @@ impl From<Target> for Resolution {
     }
 }
 
+/// A non-duplicate shadowing site recorded during HIR lowering for the
+/// `shadowed_declaration` lint (outer non-local declaration, outer import,
+/// module/`sub` declaration, or prelude binding).
+#[derive(Clone, Debug)]
+pub struct ShadowedDeclaration {
+    pub span: Span,
+    pub name: String,
+    pub reason: &'static str,
+}
+
 pub struct Program {
     files: BTreeMap<u32, File>,
     modules: BTreeMap<PathBuf, ScopeId>,
@@ -633,6 +643,7 @@ pub struct Program {
     signature_implicit_indices: HashMap<Span, Vec<DefinitionId>>,
     decl_fns: HashMap<DefinitionId, DeclFnInfo>,
     where_fn_siblings: HashMap<DefinitionId, Vec<DefinitionId>>,
+    shadowed_declarations: Vec<ShadowedDeclaration>,
     pub target: CompileTarget,
     pub target_triple: Option<String>,
     pub entry: FileId,
@@ -641,6 +652,10 @@ pub struct Program {
 }
 
 impl Program {
+    pub fn shadowed_declarations(&self) -> &[ShadowedDeclaration] {
+        &self.shadowed_declarations
+    }
+
     pub fn def_by_name_span(&self, span: Span) -> Option<DefinitionId> {
         self.defs_by_name_span.get(&span).copied()
     }

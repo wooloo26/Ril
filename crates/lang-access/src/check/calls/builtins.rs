@@ -248,7 +248,7 @@ impl Analyzer<'_> {
                             }
                             if arena_escape {
                                 self.error(
-                                    Code::E0607,
+                                    Code::E0608,
                                     span,
                                     format!("arena-allocated value cannot escape {boundary_name}"),
                                 );
@@ -266,7 +266,7 @@ impl Analyzer<'_> {
                             }
                         } else if !can_evacuate_flat && callback.result_fresh {
                             self.error(
-                                Code::E0607,
+                                Code::E0608,
                                 span,
                                 format!("arena-allocated value cannot escape {boundary_name}"),
                             );

@@ -45,7 +45,7 @@ impl Checker<'_> {
                     report_span,
                     guard_span,
                     msg_prefix,
-                    failure_code: Code::E0323,
+                    failure_code: Code::E0364,
                 },
             )
         })
@@ -89,7 +89,7 @@ impl Checker<'_> {
             Ok(g) => g,
             Err(err) => {
                 let diag = Diagnostic::error(
-                    Code::E0306,
+                    Code::E0365,
                     report_span,
                     format!(
                         "static proof '{}' cannot be checked on a runtime value: {}",

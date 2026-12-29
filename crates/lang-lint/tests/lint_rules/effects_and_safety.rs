@@ -652,9 +652,9 @@ fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
         clean_report.diagnostics
     );
 
-    // 3. `explicit_forbid_implicit_behavior` and `explicit_forbid_alloc_gc` default to Warn,
-    //    require `-- <reason>` on allow directives, expand behavior aliases, and exempt
-    //    callback parameter types and `@no(ctl|block|ctl, block)`.
+    // 3. `explicit_forbid_implicit_behavior` defaults to Warn, while `explicit_forbid_alloc_gc`
+    //    is opt-in (`Allow` by default, `deny` in `std/ril.toml`), requires `-- <reason>` on allow
+    //    directives, expands behavior aliases, and exempts callback parameter types and `@no(ctl|block)`.
     let forbid_src = concat!(
         "eff Unbounded = alloc + ctl + block + panic + abort + diverge\n",
         "eff Suspend = ctl + block\n",
@@ -669,7 +669,18 @@ fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
         "    f()\n",
         "}\n",
     );
-    let forbid_report = run(forbid_src, &LintConfig::default())?;
+    let default_forbid_report = run(forbid_src, &LintConfig::default())?;
+    assert!(
+        default_forbid_report
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "explicit_forbid_alloc_gc"),
+        "explicit_forbid_alloc_gc must stay silent by default, got: {:?}",
+        default_forbid_report.diagnostics
+    );
+    let mut forbid_cfg = LintConfig::default();
+    forbid_cfg.insert_manifest_entry("explicit_forbid_alloc_gc", "warn")?;
+    let forbid_report = run(forbid_src, &forbid_cfg)?;
     let gc_forbid_hits: Vec<_> = forbid_report
         .diagnostics
         .iter()

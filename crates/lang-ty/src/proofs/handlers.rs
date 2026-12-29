@@ -188,7 +188,7 @@ impl Checker<'_> {
                 }
             }
             if !ok {
-                let mut diag = Diagnostic::error(Code::E0323, report_span, message);
+                let mut diag = Diagnostic::error(Code::E0364, report_span, message);
                 diag =
                     diag.with_label(guard_span, "required by this effect operation static proof");
                 self.diagnostics.push(diag);
@@ -203,7 +203,7 @@ impl Checker<'_> {
                     report_span,
                     guard_span,
                     msg_prefix: message,
-                    failure_code: Code::E0323,
+                    failure_code: Code::E0364,
                 },
             );
         }
@@ -226,7 +226,7 @@ impl Checker<'_> {
                 }
             }
             if !ok {
-                let mut diag = Diagnostic::error(Code::E0323, report_span, message);
+                let mut diag = Diagnostic::error(Code::E0364, report_span, message);
                 diag =
                     diag.with_label(guard_span, "required by this effect operation static proof");
                 self.diagnostics.push(diag);
@@ -241,7 +241,7 @@ impl Checker<'_> {
                     report_span,
                     guard_span,
                     msg_prefix: message,
-                    failure_code: Code::E0323,
+                    failure_code: Code::E0364,
                 },
             );
         }
@@ -299,7 +299,7 @@ impl Checker<'_> {
                 && !export_proofs_entail(&op_param_proofs, &fn_param_proofs)
             {
                 self.error(
-                    Code::E0323,
+                    Code::E0364,
                     handler_span,
                     "effect operation parameters do not satisfy handler static proof",
                 );
@@ -313,7 +313,7 @@ impl Checker<'_> {
                     .unwrap_or_default();
                 if !export_proofs_entail(&fn_ret_proofs, &op_ret_proofs) {
                     self.error(
-                        Code::E0323,
+                        Code::E0364,
                         handler_span,
                         "handler function does not satisfy effect operation return static proof",
                     );
@@ -321,7 +321,7 @@ impl Checker<'_> {
             }
             if is_ctl && !op_ret_proofs.is_empty() {
                 self.error(
-                    Code::E0323,
+                    Code::E0364,
                     handler_span,
                     "ctl effect operation with return static proof requires an inline handler closure",
                 );
@@ -330,7 +330,7 @@ impl Checker<'_> {
         }
         if !op_ret_proofs.is_empty() {
             self.error(
-                Code::E0323,
+                Code::E0364,
                 handler_span,
                 "handler expression does not satisfy effect operation return static proof",
             );

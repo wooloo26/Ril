@@ -27,7 +27,7 @@ impl Checker<'_> {
                     let ty = self.expr(env, *value, Some(&Ty::Bool));
                     if !self.fits(env, &ty, &Ty::Bool) {
                         self.error(
-                            Code::E0350,
+                            Code::E0301,
                             self.ast(env.ctx.file).expr(*value).span,
                             "condition must be bool",
                         );
@@ -54,7 +54,7 @@ impl Checker<'_> {
                     let ty = self.expr(yes_env, *expr, Some(&Ty::Bool));
                     if !self.fits(yes_env, &ty, &Ty::Bool) {
                         self.error(
-                            Code::E0350,
+                            Code::E0301,
                             self.ast(yes_env.ctx.file).expr(*expr).span,
                             "condition must be bool",
                         );
@@ -110,7 +110,7 @@ impl Checker<'_> {
                     let ty = self.expr(yes_env, *expr, Some(&Ty::Bool));
                     if !self.fits(yes_env, &ty, &Ty::Bool) {
                         self.error(
-                            Code::E0350,
+                            Code::E0301,
                             self.ast(yes_env.ctx.file).expr(*expr).span,
                             "condition must be bool",
                         );
@@ -553,7 +553,7 @@ impl Checker<'_> {
             if !dependent {
                 if !env.flags.shadow {
                     self.error(
-                        Code::E0351,
+                        Code::E0303,
                         span,
                         "non-exhaustive meta guard match; add a '_ -> ...' arm or cover all reachable cases",
                     );
@@ -646,7 +646,7 @@ impl Checker<'_> {
         }
         if !exhausted && !remaining.flow.refinements.dbm.unsat && !env.flags.shadow {
             self.error(
-                Code::E0351,
+                Code::E0303,
                 span,
                 "non-exhaustive guard match; add a '_ -> ...' arm or cover all reachable cases",
             );

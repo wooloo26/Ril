@@ -194,7 +194,7 @@ impl Checker<'_> {
                     if let Some(default) = field.default {
                         if !nominal {
                             self.error(
-                                Code::E0359,
+                                Code::E0404,
                                 field.name.span,
                                 "default requires a nominal root field",
                             );
@@ -244,7 +244,7 @@ impl Checker<'_> {
                                     slot.insert(member.clone());
                                 } else {
                                     self.error(
-                                        Code::E0212,
+                                        Code::E0210,
                                         name.span,
                                         format!("record tail repeats field {field}"),
                                     );
@@ -596,7 +596,7 @@ impl Checker<'_> {
                                 if subset.kind == AdtKind::Sum
                                     && self.adts.gadt_sums.contains(&subset.definition) =>
                             {
-                                self.error(Code::E0306, spread_span, "GADT sum cannot be spread");
+                                self.error(Code::E0366, spread_span, "GADT sum cannot be spread");
                             }
                             Ty::Adt(subset)
                                 if subset.kind == AdtKind::Sum && !subset.is_sealed() =>
@@ -873,13 +873,13 @@ impl Checker<'_> {
             if self.is_must_consume_ty(env, &typed) {
                 if mode.variable {
                     self.error(
-                        Code::E0532,
+                        Code::E0553,
                         span,
                         "must-consume member cannot be stored in a reassignable var slot",
                     );
                 } else if mode.mode != Mode::Plain {
                     self.error(
-                        Code::E0356,
+                        Code::E0553,
                         span,
                         "must-consume member cannot carry a member access mode",
                     );
@@ -888,7 +888,7 @@ impl Checker<'_> {
                 && self.is_no_borrow_ty(env, &typed)
             {
                 self.error(
-                    Code::E0402,
+                    Code::E0553,
                     span,
                     "consume-only linear member cannot carry live access",
                 );
@@ -896,7 +896,7 @@ impl Checker<'_> {
                 && self.is_non_writable_ty(env, &typed)
             {
                 self.error(
-                    Code::E0402,
+                    Code::E0401,
                     span,
                     "non-writable members cannot carry live access",
                 );
@@ -1186,7 +1186,7 @@ impl Checker<'_> {
                 .collect::<Vec<_>>()
                 .join("::");
             self.error(
-                Code::E0306,
+                Code::E0365,
                 path.span,
                 format!(
                     "static proof '{full_name}' cannot be used as a type; attach it with '|> {full_name}'"
@@ -2547,7 +2547,7 @@ impl Checker<'_> {
                 }
                 syntax::RefinementPred::Expr(expr) => {
                     self.error(
-                        Code::E0306,
+                        Code::E0365,
                         self.ast(env.ctx.file).expr(*expr).span,
                         "inline refinement expression requires an explicit base type",
                     );
@@ -2555,7 +2555,7 @@ impl Checker<'_> {
                 }
                 syntax::RefinementPred::Lambda { span, .. } => {
                     self.error(
-                        Code::E0306,
+                        Code::E0365,
                         *span,
                         "refinement lambda '(\\x -> ...)' requires an explicit base type",
                     );
@@ -2587,7 +2587,7 @@ impl Checker<'_> {
                         if self.is_type_transformer(tf_id) {
                             if has_value_refinement {
                                 self.error(
-                                    Code::E0306,
+                                    Code::E0365,
                                     path.span,
                                     "cannot pipe a value-refined type into a type transformer without parentheses; wrap the refined type in '(...)'",
                                 );
@@ -2631,7 +2631,7 @@ impl Checker<'_> {
                                     && !self.fits(env, &cur, &alias_base)
                                 {
                                     self.error(
-                                        Code::E0306,
+                                        Code::E0365,
                                         path.span,
                                         "refinement alias base type does not match subject type",
                                     );
@@ -2664,7 +2664,7 @@ impl Checker<'_> {
                         );
                     } else {
                         self.error(
-                            Code::E0306,
+                            Code::E0365,
                             path.span,
                             "refinement predicate must be a boolean type function or range alias",
                         );
@@ -2692,7 +2692,7 @@ impl Checker<'_> {
                     } else {
                         if !matches!(erased_base, Ty::Int | Ty::Unknown | Ty::Infer(_)) {
                             self.error(
-                                Code::E0306,
+                                Code::E0365,
                                 *span,
                                 "range refinement applies only to 'int', 'f32', or 'f64'",
                             );
@@ -2729,7 +2729,7 @@ impl Checker<'_> {
                     };
                     if let Some(fn_span) = is_bare_fn_path {
                         self.error(
-                            Code::E0306,
+                            Code::E0365,
                             fn_span,
                             "runtime function cannot be used as a static refinement predicate; declare a 'type' predicate or boolean expression",
                         );
@@ -2796,7 +2796,7 @@ impl Checker<'_> {
                         cur = Ty::with_refinement(cur, TypeRefinement::Pred(pred));
                     } else if !env.flags.shadow {
                         self.error(
-                            Code::E0306,
+                            Code::E0365,
                             *span,
                             "refinement lambda predicate is outside the decidable static proof fragment",
                         );
@@ -2825,7 +2825,7 @@ impl Checker<'_> {
                         } else {
                             if !matches!(erased_base, Ty::Int | Ty::Unknown | Ty::Infer(_)) {
                                 self.error(
-                                    Code::E0306,
+                                    Code::E0365,
                                     *rspan,
                                     "range refinement applies only to 'int', 'f32', or 'f64'",
                                 );
@@ -2908,7 +2908,7 @@ impl Checker<'_> {
                                     && !self.fits(env, &cur, &pty)
                                 {
                                     self.error(
-                                        Code::E0306,
+                                        Code::E0365,
                                         target_span,
                                         "predicate parameter type does not match subject type",
                                     );
@@ -2936,7 +2936,7 @@ impl Checker<'_> {
                                 cur = Ty::with_refinement(cur, TypeRefinement::Pred(pred));
                             } else if !env.flags.shadow {
                                 self.error(
-                                    Code::E0306,
+                                    Code::E0365,
                                     *span,
                                     "refinement predicate is outside the decidable static proof fragment",
                                 );

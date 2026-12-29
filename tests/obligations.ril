@@ -128,14 +128,14 @@ fn invalid() -> () {
     Clock::reset()
 }
 
--- @case local_effect_must_be_handled_in_declaring_block compile-fail E0618
+-- @case local_effect_must_be_handled_in_declaring_block compile-fail E0612
 fn invalid() -> () {
     Notice::emit()
-    -- ^ E0618
+    -- ^ E0612
 where
     eff Notice { fn emit() -> () }
 }
--- @forbid E0612, E0204
+-- @forbid E0204
 
 -- @case handler_must_implement_operation_signature compile-fail E0534 stage=type
 eff Convert { fn digit(input: int) -> int }
@@ -870,10 +870,10 @@ fn bad(xs: []int, lo: int, hi: int) -> []int {
     -- ^ E0362
 }
 
--- @case unproved_array_insert_rejected_e0323 compile-fail E0323
+-- @case unproved_array_insert_rejected_e0323 compile-fail E0364
 mut fn bad(mut xs: []int, idx: int) -> () {
     Array::insert(mut xs, idx, 1)
-    -- ^ E0323
+    -- ^ E0364
 }
 
 -- @case defer_allows_io_println_and_safe_ops compile-pass
@@ -977,24 +977,24 @@ fn head_or_zero(xs: []int) -> int {
     }
 }
 
--- @case static_proof_unproved_call_arg_is_e0323 compile-fail E0323
+-- @case static_proof_unproved_call_arg_is_e0323 compile-fail E0364
 fn div_nz(a: int, b |> NonZero) -> int { a / b }
 fn bad(a: int, b: int) -> int {
     div_nz(a, b)
-    -- ^ E0323
+    -- ^ E0364
 }
 
--- @case static_proof_unproved_return_is_e0323 compile-fail E0323
+-- @case static_proof_unproved_return_is_e0323 compile-fail E0364
 fn bad_nat(x: int) -> int |> Nat {
     x
-    -- ^ E0323
+    -- ^ E0364
 }
 
--- @case static_proof_defer_mutation_invalidates_return_proof compile-fail E0323
+-- @case static_proof_defer_mutation_invalidates_return_proof compile-fail E0364
 mut fn bad_defer(mut xs: []int |> NonEmpty) -> int |> InBounds<xs> {
     defer Array::clear(mut xs)
     0
-    -- ^ E0323
+    -- ^ E0364
 }
 
 -- @case static_proof_param_fn_unrefined_target_is_e0534 compile-fail E0534
@@ -1019,10 +1019,10 @@ type fn PrivateNz<n: int> -> bool { n != 0 }
 pub fn leaked(a: int, b |> PrivateNz) -> int { a / b }
 -- ^ E0910
 
--- @case static_proof_bounds_intrinsic_unproved_is_e0323 compile-fail E0323
+-- @case static_proof_bounds_intrinsic_unproved_is_e0323 compile-fail E0364
 mut fn bad_swap(mut xs: []int, i: int) -> () {
     Array::swap(mut xs, i, 0)
-    -- ^ E0323
+    -- ^ E0364
 }
 
 -- @case proved_map_in_and_direct_indexing compile-pass
@@ -1107,13 +1107,13 @@ mut fn bad_pop(mut m: [str: int]) -> int {
     -- ^ E0362
 }
 
--- @case set_remove_invalidates_in_proof compile-fail E0323
+-- @case set_remove_invalidates_in_proof compile-fail E0364
 fn need_in(s: Set<str>, x: str |> in(s)) -> bool { in(x, s) }
 mut fn bad_set(mut s: Set<str>, x: str) -> bool {
     Set::insert(mut s, x)
     let _ = Set::remove(mut s, x)
     need_in(clone(ref s), x)
-    -- ^ E0323
+    -- ^ E0364
 }
 
 -- @case dbm_unsat_match_if_block_and_let_irrefutable compile-pass
@@ -1163,10 +1163,10 @@ fn bitwise_and_shift_bounds(v |> Between<0, 65535>, raw: bytes) -> int |> Betwee
     }
 }
 
--- @case dbm_f64_nan_not_exhaustive_is_e0351 compile-fail E0351
+-- @case dbm_f64_nan_not_exhaustive_is_e0351 compile-fail E0303
 fn nan_guard(x: f64) -> int {
     match {
-    -- ^ E0351
+    -- ^ E0303
         x < 0.0 -> -1
         x >= 0.0 -> 1
     }
@@ -1215,11 +1215,11 @@ fn bad_else_negation(x: int) -> int {
     }
 }
 
--- @case iff_unproved_false_branch_is_e0323 compile-fail E0323
+-- @case iff_unproved_false_branch_is_e0323 compile-fail E0364
 type fn ExactPos<ok: bool, x: int> -> bool { ok == (x > 0) }
 fn bad_iff(x: int) -> bool |> ExactPos<x> {
     x > 10
-    -- ^ E0323
+    -- ^ E0364
 }
 
 -- @case user_defined_bool_proof_combinator_when_false compile-pass
@@ -1237,7 +1237,7 @@ fn use_when_false(x: int) -> int {
     }
 }
 
--- @case exit_where_proof_on_fallible_return_must_hold_on_none_e0323 compile-fail E0323
+-- @case exit_where_proof_on_fallible_return_must_hold_on_none_e0323 compile-fail E0364
 fn bad_exit_where_on_none(xs: []int) -> new ?int
 where
     -> NonEmpty<xs>
@@ -1246,7 +1246,7 @@ where
         Some(xs[0])
     } else {
         None
-        -- ^ E0323
+        -- ^ E0364
     }
 }
 
@@ -1290,10 +1290,10 @@ fn add_same_len(xs: []int, ys: []int |> SameLen<xs>) -> new []int |> SameLen<xs>
     map_indexed(xs, \i, x -> x + ys[i])
 }
 
--- @case hof_callback_unproved_call_is_e0323 compile-fail E0323
+-- @case hof_callback_unproved_call_is_e0323 compile-fail E0364
 fn bad_hof(xs: []int, f: fn(i |> InBounds<xs>) -> int) -> int {
     f(0)
-    -- ^ E0323
+    -- ^ E0364
 }
 
 -- @case exact_slice_length_conservation compile-pass
@@ -1365,27 +1365,27 @@ fn replace_whole_span_in_derive(h: Holder) -> Holder {
     }
 }
 
--- @case type_invariant_const_violation_is_e0323 compile-fail E0323
+-- @case type_invariant_const_violation_is_e0323 compile-fail E0364
 type nom Port(int) |> Between<1, 65535>
 fn bad() -> Port {
     Port::(0)
-    -- ^ E0323
+    -- ^ E0364
 }
 
--- @case type_invariant_record_violation_is_e0323 compile-fail E0323
+-- @case type_invariant_record_violation_is_e0323 compile-fail E0364
 type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
 type nom Span(.{ lo: int, hi: int }) |> ValidSpan
 fn bad() -> Span {
     Span::(.{ lo: 10, hi: 5 })
-    -- ^ E0323
+    -- ^ E0364
 }
 
--- @case type_invariant_tuple_violation_is_e0323 compile-fail E0323
+-- @case type_invariant_tuple_violation_is_e0323 compile-fail E0364
 type fn Ordered<p: (int, int)> -> bool { p.0 <= p.1 }
 type nom Pair(int, int) |> Ordered
 fn bad() -> Pair {
     Pair::(9, 2)
-    -- ^ E0323
+    -- ^ E0364
 }
 
 -- @case type_invariant_opaque_no_implicit_bypass compile-fail E0301
@@ -1405,12 +1405,12 @@ fn widen(s: Span) -> Span {
     derive(s, d) { d.hi += 1 }
 }
 
--- @case type_invariant_derive_recheck_violation_is_e0323 compile-fail E0323
+-- @case type_invariant_derive_recheck_violation_is_e0323 compile-fail E0364
 type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
 type nom Span(.{ lo: int, hi: int }) |> ValidSpan
 fn bad(s: Span) -> Span {
     derive(s, d) { d.lo = 100 }
-    -- ^ E0323
+    -- ^ E0364
 }
 
 -- @case type_invariant_derive_dirty_draft_ref_is_e0536 compile-fail E0536
@@ -1484,13 +1484,13 @@ fn bad() -> () {
     x = 0
 }
 
--- @case soundness_map_insert_updates_length compile-fail E0323
+-- @case soundness_map_insert_updates_length compile-fail E0364
 fn needs_len1(m: [str: int] |> LenEq<1>) -> int { len(m) }
 fn bad() -> int {
     let mut m: [str: int] = ["a": 1]
     m["b"] = 2
     needs_len1(clone(ref m))
-    -- ^ E0323
+    -- ^ E0364
 }
 
 -- @case angle_bracket_proof_style_and_comparisons compile-pass
@@ -1530,21 +1530,21 @@ fn bad_paren_proof(xs: []int, i: int |> InBounds(xs)) -> int {
     xs[i]
 }
 
--- @case effect_fn_handler_violating_return_proof_rejected_e0323 compile-fail E0323
+-- @case effect_fn_handler_violating_return_proof_rejected_e0323 compile-fail E0364
 type fn Below<x: int, hi: int> -> bool { 0 <= x && x < hi }
 eff Rand { fn next_below(hi |> Positive) -> int |> Below<hi> }
 fn bad() -> int {
     with Rand::next_below = \_hi -> -1
-    --                              ^ E0323
+    --                              ^ E0364
     Rand::next_below(5)
 }
 
--- @case effect_ctl_handler_violating_resume_proof_rejected_e0323 compile-fail E0323
+-- @case effect_ctl_handler_violating_resume_proof_rejected_e0323 compile-fail E0364
 type fn Below<x: int, hi: int> -> bool { 0 <= x && x < hi }
 eff Ask { fn below(hi |> Positive) @ctl -> int |> Below<hi> }
 fn bad() -> int {
     with @ctl Ask::below = \hi, k -> Ctl::resume(k, hi)
-    --                                              ^ E0323
+    --                                              ^ E0364
     Ask::below(5)
 }
 
@@ -1692,10 +1692,10 @@ fn ok_paren_cmp(x: int) -> bool |> Flag<(x > 0)> {
     x > 0
 }
 
--- @case angle_proof_arg_forbids_runtime_fn_call_is_e0306 compile-fail E0306
+-- @case angle_proof_arg_forbids_runtime_fn_call_is_e0306 compile-fail E0365
 fn runtime_helper(x: int) -> int { x + 1 }
 fn bad(hi: int, x |> Between<0, runtime_helper(hi)>) -> int {
-    --                          ^ E0306
+    --                          ^ E0365
     x
 }
 
@@ -1712,10 +1712,10 @@ fn ok(xs: []int) -> int {
     }
 }
 
--- @case let_binding_static_proof_violation_is_e0323 compile-fail E0323
+-- @case let_binding_static_proof_violation_is_e0323 compile-fail E0364
 fn bad() -> int {
     let n |> Nat = -1
-    --             ^ E0323
+    --             ^ E0364
     n
 }
 
@@ -1742,30 +1742,30 @@ fn bad(xs: []int |> NonEmpty) -> int {
     r[0]
 }
 
--- @case proof_in_param_colon_type_is_e0306 compile-fail E0306
+-- @case proof_in_param_colon_type_is_e0306 compile-fail E0365
 fn bad(n: NonZero) -> int { n }
---        ^ E0306
+--        ^ E0365
 
--- @case proof_in_let_colon_type_is_e0306 compile-fail E0306
+-- @case proof_in_let_colon_type_is_e0306 compile-fail E0365
 fn bad() -> int {
     let n: NonZero = 5
-    --     ^ E0306
+    --     ^ E0365
     n
 }
 
--- @case proof_in_callable_return_shorthand_is_e0306 compile-fail E0306
+-- @case proof_in_callable_return_shorthand_is_e0306 compile-fail E0365
 fn bad(f: fn() -> NonZero) -> int { f() }
---                ^ E0306
+--                ^ E0365
 
 -- @case proof_in_callable_return_guard_compile_pass compile-pass
 fn ok(f: fn() -> int |> Positive) -> int { 100 / f() }
 
--- @case mode_a_tf_param_guard_checked_is_e0323 compile-fail E0323
+-- @case mode_a_tf_param_guard_checked_is_e0323 compile-fail E0364
 type fn BoundedPos<n: int |> Positive, hi: int> -> bool { n <= hi }
 fn need(meta n: int |> BoundedPos<10>) -> int { n }
 fn bad() -> int {
     need(0)
-    --   ^ E0323
+    --   ^ E0364
 }
 
 -- @case return_proof_with_member_arg_compile_pass compile-pass
@@ -1868,9 +1868,9 @@ fn check_unified(xs: []int, ys: []int |> AtLeastLen<xs>) -> int {
     non_empty[0] + sp.hi + q + len(ys) - len(xs)
 }
 
--- @case bare_proof_in_named_return_is_e0306 compile-fail E0306
+-- @case bare_proof_in_named_return_is_e0306 compile-fail E0365
 fn bad() -> NonZero { 1 }
---          ^ E0306
+--          ^ E0365
 
 -- @case orphan_return_pipe_is_e0120 compile-fail E0120
 fn bad() -> new |> NonEmpty { [1] }
@@ -1939,11 +1939,11 @@ where
     }
 }
 
--- @case where_proof_outer_up_env_unproved_is_e0323 compile-fail E0323
+-- @case where_proof_outer_up_env_unproved_is_e0323 compile-fail E0364
 fn bad_env_proof() -> int {
     let xs: []int = []
     read_first()
-    -- ^ E0323
+    -- ^ E0364
 where
     fn read_first() -> int
     where
@@ -2038,12 +2038,12 @@ fn use_where_exits() -> int {
     a + q + xs[0] + p[0] + r[0]
 }
 
--- @case where_exit_proof_unproved_is_e0323 compile-fail E0323
+-- @case where_exit_proof_unproved_is_e0323 compile-fail E0364
 mut fn bad_ensure(mut m: [str: int], k: str) -> ()
 where
     -> in(k, m)
 {
-    -- ^ E0323
+    -- ^ E0364
     let _ = (ref m, k)
 }
 
@@ -2114,11 +2114,11 @@ fn sum_with_inv(xs: []int) -> int {
     }
 }
 
--- @case loop_invariant_entry_violation_is_e0323 compile-fail E0323
+-- @case loop_invariant_entry_violation_is_e0323 compile-fail E0364
 fn bad_entry(n |> Nat) -> () {
     let mut out = [1]
     recur 0..n as i..end where LenEq<out, i> {
-        -- ^ E0323
+        -- ^ E0364
         if i < end {
             Array::push(mut out, i)
             recur((i + 1)..end)
@@ -2216,14 +2216,14 @@ fn safe_blend(a: f64, b: f64, t: f64) -> f64 {
     }
 }
 
--- @case f64_unit_interval_violation_is_e0323 compile-fail E0323
+-- @case f64_unit_interval_violation_is_e0323 compile-fail E0364
 fn need_unit(t: f64 |> UnitInterval) -> f64 {
     t
 }
 
 fn bad_unit(x: f64 |> Finite) -> f64 {
     need_unit(x)
-    --        ^ E0323
+    --        ^ E0364
 }
 
 -- @case runtime_len_in_proof_type_is_e0810 compile-fail E0810
@@ -2285,21 +2285,21 @@ fn use_ranges(raw: int, xs: [3]int) -> int {
     }
 }
 
--- @case phase2_port_range_violation_is_e0323 compile-fail E0323
+-- @case phase2_port_range_violation_is_e0323 compile-fail E0364
 type nom Port(1..=65535)
 fn bad_port() -> Port {
     Port::(0)
-    -- ^ E0323
+    -- ^ E0364
 }
 
--- @case phase2_sized_array_len_mismatch_is_e0323 compile-fail E0323
+-- @case phase2_sized_array_len_mismatch_is_e0323 compile-fail E0364
 fn dot(a: [n]int, b: [n]int) -> int {
     let _ = (a, b)
     0
 }
 fn bad_dot() -> int {
     dot([1, 2], [1, 2, 3])
-    --          ^ E0323
+    --          ^ E0364
 }
 
 -- @case phase2_value_literal_and_homogeneous_union_compile_pass compile-pass
@@ -2330,14 +2330,14 @@ fn bad_union(x: "GET" | 200) -> int {
     0
 }
 
--- @case phase2_mutable_refinement_invariance_is_e0306 compile-fail E0306
+-- @case phase2_mutable_refinement_invariance_is_e0306 compile-fail E0301
 mut fn grow(mut xs: []int) -> () {
     Array::push(mut xs, 1)
 }
 fn bad_mut_array() -> () {
     let mut fixed: [2]int = [1, 2]
     grow(mut fixed)
-    --       ^ E0306
+    --       ^ E0301
 }
 
 -- @case phase2_erased_index_runtime_use_is_e0817 compile-fail E0817
@@ -2416,11 +2416,11 @@ fn ok_colon_ranges(n: Nat, x: 0..=10, addr: U64 |> NonZero) -> U64 {
     addr
 }
 
--- @case phase2_colon_non_range_refinement_alias_is_e0306 compile-fail E0306
+-- @case phase2_colon_non_range_refinement_alias_is_e0306 compile-fail E0365
 type fn Even<n: int> -> bool { n % 2 == 0 }
 type EvenInt = int |> Even
 fn bad_colon_refinement_alias(n: EvenInt) -> int {
-    --                           ^ E0306
+    --                           ^ E0365
     n
 }
 
@@ -2472,7 +2472,7 @@ fn sum_range(xs: []int) -> int {
     }
 }
 
--- @case phase3_recur_range_expansion_is_e0323 compile-fail E0323
+-- @case phase3_recur_range_expansion_is_e0323 compile-fail E0364
 fn bad_expand(xs: [n]int) -> int {
     let _ = xs
     recur 0..len(xs) as lo..hi {
@@ -2480,7 +2480,7 @@ fn bad_expand(xs: [n]int) -> int {
             0
         } else {
             recur((lo - 1)..hi)
-            --     ^ E0323
+            --     ^ E0364
         }
     }
 }
@@ -2613,11 +2613,11 @@ fn bad_else_without_single_cursor() -> int {
     }
 }
 
--- @case recur_single_cursor_backward_is_e0323 compile-fail E0323
+-- @case recur_single_cursor_backward_is_e0323 compile-fail E0364
 fn bad_single_cursor_backward() -> () {
     recur 0..5 as i {
         recur(i - 1)
-        --    ^ E0323
+        --    ^ E0364
     }
 }
 
@@ -2808,7 +2808,7 @@ mut fn bad_pop_in_range(mut xs: []int) -> int {
     }
 }
 
--- @case recur_soundness_collection_invariant_rechecked_is_e0323 compile-fail E0323
+-- @case recur_soundness_collection_invariant_rechecked_is_e0323 compile-fail E0364
 fn bad_coll_invariant(xs: []int) -> int {
     recur 0 as i, xs as cur
     where
@@ -2816,7 +2816,7 @@ fn bad_coll_invariant(xs: []int) -> int {
     {
         if i < 3 {
             recur(i + 1, [])
-            -- ^ E0323
+            -- ^ E0364
         } else {
             len(cur)
         }
@@ -2853,7 +2853,7 @@ fn ok(flag: bool) -> !<int, str> {
     Ok(v)
 }
 
--- @case with_stmt_rejects_regular_fn_e0534 compile-fail E0534
+-- @case with_stmt_rejects_regular_fn_e0534 compile-fail E0624
 eff Ping { fn ping() -> int }
 fn run_ping(action: fn() @Ping -> int) -> int {
     with Ping::ping = \-> 1
@@ -2861,7 +2861,7 @@ fn run_ping(action: fn() @Ping -> int) -> int {
 }
 fn bad() -> int {
     with run_ping(\-> 1)
-    --   ^ E0534
+    --   ^ E0624
     0
 }
 
@@ -3039,19 +3039,19 @@ fn map_and_set_in_narrowing(m: [str: int], s: Set<str>, k: str) -> int {
     a + b
 }
 
--- @case higher_order_in_not_violation_const_e0323 compile-fail E0323
+-- @case higher_order_in_not_violation_const_e0323 compile-fail E0364
 fn need_outside(x |> Not<0..10>) -> int { x }
 fn bad_const() -> int {
     need_outside(5)
-    --           ^ E0323
+    --           ^ E0364
 }
 
--- @case higher_order_in_named_predicate_violation_e0323 compile-fail E0323
+-- @case higher_order_in_named_predicate_violation_e0323 compile-fail E0364
 type fn Small<n: int> -> bool { n < 10 }
 fn need_small(x |> in(Small)) -> int { x }
 fn bad_small() -> int {
     need_small(20)
-    --         ^ E0323
+    --         ^ E0364
 }
 
 -- @case higher_order_in_invalid_target_e0301 compile-fail E0301
@@ -3120,7 +3120,7 @@ type fn Pos<n: int> -> bool { n > 0 }
 fn take_pos_map(m: [int: int |> Pos]) -> int { len(m) }
 fn pass_pos_map(m: [int: int |> Pos]) -> int { take_pos_map(m) }
 
--- @case cross_file_named_guard_enforced_and_seeded compile-fail E0323 unit=lib
+-- @case cross_file_named_guard_enforced_and_seeded compile-fail E0364 unit=lib
 -- @file pkg/defs.ril
 pub type fn Pos<n: int> -> bool { n > 0 }
 pub type PosVal = int |> Pos
@@ -3129,7 +3129,7 @@ pub fn use_pos(x: PosVal) -> int { 10 / x }
 use pkg/defs
 pub fn ok_call() -> int { Defs::use_pos(5) }
 pub fn bad_call() -> int { Defs::use_pos(0) }
---                                       ^ E0323
+--                                       ^ E0364
 
 -- @case range_pattern_and_singleton_bool_narrowing_compile_pass compile-pass
 type nom Port(1..=65535)
@@ -3172,11 +3172,11 @@ fn port_in_guard(raw: int) -> int {
     p._
 }
 
--- @case nested_tuple_refinement_verified_at_call compile-fail E0323
+-- @case nested_tuple_refinement_verified_at_call compile-fail E0364
 fn take_pair(p: (0..10, 0..10)) -> int { p.0 + p.1 }
 fn bad_pair() -> int {
     take_pair((5, 20))
-    --            ^ E0323
+    --            ^ E0364
 }
 
 -- @case float_range_refinements_and_relational_facts_compile_pass compile-pass
@@ -3197,11 +3197,11 @@ fn match_float_range(x: f64) -> f64 |> 0.0..=1.0 {
     }
 }
 
--- @case float_range_out_of_bounds_rejected_e0323 compile-fail E0323
+-- @case float_range_out_of_bounds_rejected_e0323 compile-fail E0364
 fn take_unit(x |> 0.0..=1.0) -> f64 { x }
 fn bad_unit() -> f64 {
     take_unit(1.5)
-    --        ^ E0323
+    --        ^ E0364
 }
 
 -- @case float_singleton_still_rejected_e0318 compile-fail E0318
@@ -3265,34 +3265,34 @@ type nom MutBox<T>(.{ var value: T })
 fn bad_widen(b: MutBox<0..10>) -> MutBox<int> { b }
 --                                              ^ E0301
 
--- @case compound_assign_refined_array_element_rejects_overflow compile-fail E0323
+-- @case compound_assign_refined_array_element_rejects_overflow compile-fail E0364
 fn bad() -> () {
     let mut xs: [](0..10) = [9]
     xs[0] += 5
-    --       ^ E0323
+    --       ^ E0364
 }
 
--- @case generic_array_push_checks_substituted_element_refinement compile-fail E0323
+-- @case generic_array_push_checks_substituted_element_refinement compile-fail E0364
 fn bad() -> () {
     let mut xs: [](0..10) = []
     Array::push(mut xs, 999)
-    --                  ^ E0323
+    --                  ^ E0364
 }
 
--- @case shorthand_record_field_checks_refinement compile-fail E0323
+-- @case shorthand_record_field_checks_refinement compile-fail E0364
 fn bad() -> int {
     let x = 99
     let r: .{ x: 0..10 } = .{ x }
-    --                        ^ E0323
+    --                        ^ E0364
     r.x
 }
 
--- @case non_literal_tuple_argument_checks_nested_refinement compile-fail E0323
+-- @case non_literal_tuple_argument_checks_nested_refinement compile-fail E0364
 fn take(p: (int, 0..10)) -> int { p.1 }
 fn bad() -> int {
     let p = (1, 99)
     take(p)
-    --   ^ E0323
+    --   ^ E0364
 }
 
 -- @case callable_mutable_param_refinement_invariance compile-fail E0534
@@ -3337,36 +3337,36 @@ fn use_counter() -> int {
     Buf::get(ref c)
 }
 
--- @case sub_sealed_mutable_invariant_unpacked_exit_rejected compile-fail E0323
+-- @case sub_sealed_mutable_invariant_unpacked_exit_rejected compile-fail E0364
 sub BadBuf {
     pub type nom Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
 
     pub mut fn bad_inc(mut c: Counter) -> () {
-        -- ^ E0323
+        -- ^ E0364
         c.value += 1
     }
 }
 
--- @case sub_sealed_mutable_invariant_unpacked_reentry_rejected compile-fail E0323
+-- @case sub_sealed_mutable_invariant_unpacked_reentry_rejected compile-fail E0364
 sub ReenterBuf {
     pub type nom Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
 
     pub mut fn bad_reenter(mut c: Counter, cb: fn() -> ()) -> () {
         c.value = -1
         cb()
-        -- ^ E0323
+        -- ^ E0364
         c.value = 0
     }
 }
 
--- @case sub_sealed_mutable_invariant_unpacked_propagate_rejected compile-fail E0323
+-- @case sub_sealed_mutable_invariant_unpacked_propagate_rejected compile-fail E0364
 sub PropBuf {
     pub type nom Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
 
     pub mut fn bad_prop(mut c: Counter, opt: ?int) -> new ?int {
         c.value = -1
         let v = opt?
-        --         ^ E0323
+        --         ^ E0364
         c.value = 0
         Some(v)
     }
@@ -3426,14 +3426,14 @@ fn exercise(x: int, opt: ?int, res: !<int, str>) -> int {
     a + b + c + d + e + f + g
 }
 
--- @case unicode_scalar_rejects_surrogate compile-fail E0323
+-- @case unicode_scalar_rejects_surrogate compile-fail E0364
 fn take_scalar(cp |> UnicodeScalar) -> int { cp }
 fn bad() -> int {
     take_scalar(0xD800)
-    --          ^ E0323
+    --          ^ E0364
 }
 
--- @case is_some_rejects_none compile-fail E0323
+-- @case is_some_rejects_none compile-fail E0364
 fn require_some(x: ?int) -> int
 where
     IsSome<x>
@@ -3445,7 +3445,7 @@ where
 fn bad() -> int {
     let x: ?int = None
     require_some(x)
-    -- ^ E0323
+    -- ^ E0364
 }
 
 -- @case recur_measure_and_lexicographic_fn_pass compile-pass
@@ -3488,25 +3488,25 @@ where
     if n == 0 { false } else { is_even(n - 1) }
 }
 
--- @case recur_measure_non_decreasing_fn_rejected compile-fail E0323
+-- @case recur_measure_non_decreasing_fn_rejected compile-fail E0710
 fn bad_rec(n |> Nat) -> int
 where
     recur(n)
 {
     if n == 0 { 0 } else { bad_rec(n) }
-    --                     ^ E0323
+    --                     ^ E0710
 }
 
--- @case recur_measure_negative_entry_rejected compile-fail E0323
+-- @case recur_measure_negative_entry_rejected compile-fail E0710
 fn bad_entry(n: int) -> int
 where
     recur(n)
-    --    ^ E0323
+    --    ^ E0710
 {
     n
 }
 
--- @case recur_measure_non_decreasing_recur_rejected compile-fail E0323
+-- @case recur_measure_non_decreasing_recur_rejected compile-fail E0710
 fn bad_loop(n |> Nat) -> int {
     recur n as k
     where
@@ -3515,7 +3515,7 @@ fn bad_loop(n |> Nat) -> int {
     {
         if k > 0 {
             recur(k)
-            -- ^ E0323
+            -- ^ E0710
         } else {
             0
         }
@@ -3605,11 +3605,11 @@ fn bounded_f64(n |> Between<0, 100>) -> f64 |> Finite {
     Float::abs(r)
 }
 
--- @case stage2_f64_overflow_not_finite_rejected compile-fail E0323
+-- @case stage2_f64_overflow_not_finite_rejected compile-fail E0364
 fn overflow_sum() -> f64 |> Finite {
     let huge = 1.0e308
     huge + huge
-    -- ^ E0323
+    -- ^ E0364
 }
 
 -- @case stage2_euf_mccarthy_row_and_map_cardinality compile-pass
@@ -3686,14 +3686,14 @@ fn use_covariant(bs: []U8, idxs: [](0..10)) -> int {
     sum_all(bs) + sum_all(idxs)
 }
 
--- @case stage3_mutable_array_element_refinement_invariance_is_e0306 compile-fail E0306
+-- @case stage3_mutable_array_element_refinement_invariance_is_e0306 compile-fail E0301
 mut fn push_neg(mut xs: []int) -> () {
     Array::push(mut xs, -5)
 }
 
 mut fn bad_mut_elem(mut bs: []U8) -> () {
     push_neg(mut bs)
-    --           ^ E0306
+    --           ^ E0301
 }
 
 -- @case stage3_sigma_slice_record_positive_and_runtime run-pass
@@ -3729,7 +3729,7 @@ fn main() -> () {
     assert(slice_sum(s2) == 0)
 }
 
--- @case stage3_sigma_slice_violation_is_e0323 compile-fail E0323
+-- @case stage3_sigma_slice_violation_is_e0323 compile-fail E0364
 type Slice<T> = .{ data: []T, lo |> 0..=Len<data>, hi |> lo..=Len<data> }
 fn bad() -> new Slice<int> {
     Slice<int>.{ data: [1, 2], lo: 2, hi: 1 }
@@ -3745,7 +3745,7 @@ fn bad() -> () {
     Array::clear(mut s.data)
 }
 
--- @case stage3_sigma_derive_violation_rejected_e0323 compile-fail E0323
+-- @case stage3_sigma_derive_violation_rejected_e0323 compile-fail E0364
 type Slice<T> = .{ data: []T, lo |> 0..=Len<data>, hi |> lo..=Len<data> }
 fn bad(s: Slice<int>) -> Slice<int> {
     derive(s, d) {
@@ -3794,7 +3794,7 @@ fn main() -> () {
     assert(z.rows == 2 && z.cols == 4 && len(z.data) == 8)
 }
 
--- @case stage3_matrix_dimension_mismatch_rejected_e0323 compile-fail E0323
+-- @case stage3_matrix_dimension_mismatch_rejected_e0323 compile-fail E0364
 type fn Matrix<r |> Nat, c |> Nat> -> type nom {
     let total = r * c
     <.{ rows: int, cols: int, data: []f64 } |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
@@ -4162,13 +4162,13 @@ fn bad() @Yield -> () {
     Log::emit()
 }
 
--- @case with_handler_rejects_non_effect_target_e0621 compile-fail E0621
+-- @case with_handler_rejects_non_effect_target_e0621 compile-fail E0620
 sub S {
     pub fn f() -> () { () }
 }
 fn bad() -> () {
     with S::f = \-> ()
-    --   ^ E0621
+    --   ^ E0620
     ()
 }
 
@@ -4764,12 +4764,12 @@ fn bad() -> () {
     ()
 }
 
--- @case effect_alias_with_behavior_rejected_in_record_handler_e0621 compile-fail E0621
+-- @case effect_alias_with_behavior_rejected_in_record_handler_e0621 compile-fail E0620
 eff Log { fn emit(x: int) -> () }
 eff LogGc = Log + gc
 fn bad() -> () {
     with LogGc = .{ emit: \_ -> () }
-    --   ^ E0621
+    --   ^ E0620
     Log::emit(1)
 }
 
@@ -4995,86 +4995,86 @@ with fn bad() @with(Bail) -> () {
     -- ^ E0616
 }
 
--- @case with_fn_rejects_undeclared_effect_e0612 compile-fail E0612 stage=type
+-- @case with_fn_rejects_undeclared_effect_e0612 compile-fail E0624 stage=type
 eff A { fn ping() -> () }
 eff B { fn pong() -> () }
 with fn bad() @with(A) -> () {
--- ^ E0612
+-- ^ E0624
     with A::ping = \-> ()
     with B::pong = \-> ()
 }
 
--- @case with_fn_rejects_partial_effect_handler_e0612 compile-fail E0612 stage=type
+-- @case with_fn_rejects_partial_effect_handler_e0612 compile-fail E0624 stage=type
 eff Pair {
     fn left() -> int
     fn right() -> int
 }
 with fn bad() @with(Pair) -> () {
     with Pair::left = \-> 1
-    -- ^ E0612
+    -- ^ E0624
 }
 
--- @case with_fn_rejects_uninstalled_declared_effect_e0626 compile-fail E0626 stage=type
+-- @case with_fn_rejects_uninstalled_declared_effect_e0626 compile-fail E0624 stage=type
 eff A { fn ping() -> () }
 with fn bad() @with(A) -> () {
-    -- ^ E0626
+    -- ^ E0624
     ()
 }
 
--- @case with_fn_rejects_early_return_before_with_install_e0626 compile-fail E0626 stage=type
+-- @case with_fn_rejects_early_return_before_with_install_e0626 compile-fail E0624 stage=type
 eff A { fn ping() -> () }
 with fn bad(flag: bool) @with(A) -> () {
     if flag {
         return ()
-        -- ^ E0626
+        -- ^ E0624
     }
     with A::ping = \-> ()
 }
 
--- @case with_fn_rejects_early_try_before_with_install_e0626 compile-fail E0626 stage=type
+-- @case with_fn_rejects_early_try_before_with_install_e0626 compile-fail E0624 stage=type
 eff A { fn ping() -> () }
 with fn bad(r: !<int, str>) @with(A) -> !<int, str> {
     let v = r?
-    -- ^ E0626
+    -- ^ E0624
     with A::ping = \-> ()
     Ok(v)
 }
 
--- @case with_fn_rejects_non_with_call_e0534 compile-fail E0534 stage=type
+-- @case with_fn_rejects_non_with_call_e0534 compile-fail E0624 stage=type
 eff A { fn ping() -> () }
 with fn install() @with(A) -> () {
     with A::ping = \-> ()
 }
 fn bad() -> () {
     install()
-    -- ^ E0534
+    -- ^ E0624
 }
 
--- @case with_fn_rejects_first_class_value_e0534 compile-fail E0534 stage=type
+-- @case with_fn_rejects_first_class_value_e0534 compile-fail E0624 stage=type
 eff A { fn ping() -> () }
 with fn install() @with(A) -> () {
     with A::ping = \-> ()
 }
 fn bad() -> () {
     let _ = install
-    -- ^ E0534
+    -- ^ E0624
 }
 
--- @case with_fn_rejects_recursion_e0534 compile-fail E0534 stage=type
+-- @case with_fn_rejects_recursion_e0534 compile-fail E0624 stage=type
 eff A { fn ping() -> () }
 with fn bad(n: int) @with(A) -> () {
--- ^ E0534
+-- ^ E0624
     if n > 0 {
         with bad(n - 1)
     }
     with A::ping = \-> ()
 }
 
--- @case with_call_stmt_rejects_regular_fn_e0534 compile-fail E0534 stage=type
+-- @case with_call_stmt_rejects_regular_fn_e0534 compile-fail E0624 stage=type
 fn regular() -> int { 1 }
 fn bad() -> () {
     with regular()
-    -- ^ E0534
+    -- ^ E0624
     ()
 }
 

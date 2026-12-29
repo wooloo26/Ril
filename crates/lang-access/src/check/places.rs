@@ -27,7 +27,7 @@ impl<'a> Analyzer<'a> {
             .find(|root| root.mode == Access::Ref || root.call_scoped_access)
         {
             self.error(
-                Code::E0528,
+                Code::E0553,
                 root.region.source,
                 "cannot consume a linear value through call-scoped ref or mut access",
             );
@@ -106,13 +106,8 @@ impl<'a> Analyzer<'a> {
                     .map(|slot| (slot.decl, slot.mode, slot.variable))
             {
                 if !variable {
-                    let code = if mode == Mode::Plain {
-                        Code::E0501
-                    } else {
-                        Code::E0502
-                    };
                     let mut diag =
-                        Diagnostic::error(code, node.span, "binding cannot be reassigned");
+                        Diagnostic::error(Code::E0501, node.span, "binding cannot be reassigned");
                     if decl != node.span {
                         diag = diag.with_label(decl, "binding declared here without `var`");
                     }
@@ -141,7 +136,7 @@ impl<'a> Analyzer<'a> {
                         .any(|origin| !ctx.region_dominates_decl(origin.alloc_region, decl))
                 {
                     self.error(
-                        Code::E0607,
+                        Code::E0608,
                         span,
                         "arena-allocated value cannot escape its Arena scope",
                     );
@@ -285,7 +280,7 @@ impl<'a> Analyzer<'a> {
             }
             if region_escape {
                 self.error(
-                    Code::E0607,
+                    Code::E0608,
                     span,
                     "arena-allocated value cannot be stored in an outer region without `Arena::in_region`",
                 );

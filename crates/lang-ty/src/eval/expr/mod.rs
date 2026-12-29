@@ -285,14 +285,14 @@ impl Checker<'_> {
                                 }
                                 let Ty::Adt(adt) = norm else {
                                     return Err(Signal::Error(
-                                        lang_source::diag::Code::E0301,
+                                        lang_source::diag::Code::E0818,
                                         span,
                                         "dynamic sum case quotation requires a sum type",
                                     ));
                                 };
                                 if adt.kind != crate::AdtKind::Sum {
                                     return Err(Signal::Error(
-                                        lang_source::diag::Code::E0301,
+                                        lang_source::diag::Code::E0818,
                                         span,
                                         "dynamic sum case quotation requires a sum type",
                                     ));
@@ -309,7 +309,7 @@ impl Checker<'_> {
                                     .is_none()
                                 {
                                     return Err(Signal::Error(
-                                        lang_source::diag::Code::E0323,
+                                        lang_source::diag::Code::E0818,
                                         span,
                                         "invalid metadata coordinate",
                                     ));
@@ -394,7 +394,7 @@ impl Checker<'_> {
                                     }
                                 }
                                 Err(Signal::Error(
-                                    lang_source::diag::Code::E0202,
+                                    lang_source::diag::Code::E0209,
                                     span,
                                     "unknown or invisible sub function",
                                 ))

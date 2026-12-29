@@ -1653,7 +1653,7 @@ impl Analyzer<'_> {
             if let Some(elem_ty) = source_ty.as_set(&self.program.hir).cloned() {
                 if self.program.is_must_consume(&elem_ty) {
                     self.error(
-                        Code::E0548,
+                        Code::E0553,
                         source_span,
                         "cannot iterate over a container of must-consume values; use destructive extraction",
                     );
@@ -1670,7 +1670,7 @@ impl Analyzer<'_> {
                     Ty::Array(member) => {
                         if self.program.is_must_consume(&member.ty) {
                             self.error(
-                                Code::E0548,
+                                Code::E0553,
                                 source_span,
                                 "cannot iterate over a container of must-consume values; use destructive extraction",
                             );
@@ -1687,7 +1687,7 @@ impl Analyzer<'_> {
                     Ty::Map(k, v) => {
                         if self.program.is_must_consume(&v.ty) || self.program.is_must_consume(k) {
                             self.error(
-                                Code::E0548,
+                                Code::E0553,
                                 source_span,
                                 "cannot iterate over a container of must-consume values; use destructive extraction",
                             );

@@ -100,7 +100,7 @@ impl Checker<'_> {
             if let Some((storage, name, ann_ty_id)) = single_cursor_binding {
                 if storage.mode != Mode::Plain {
                     self.error(
-                        Code::E0410,
+                        Code::E0401,
                         storage.mode_span.unwrap_or(pat_node.span),
                         "access modes are not valid on integer recur range cursor",
                     );
@@ -285,7 +285,7 @@ impl Checker<'_> {
                             }
                             if self.is_non_writable_ty(env, &norm_ann) {
                                 self.error(
-                                    Code::E0410,
+                                    Code::E0401,
                                     self.ast(env.ctx.file).pattern(*inner).span,
                                     "access modes require a writable type",
                                 );
@@ -344,7 +344,7 @@ impl Checker<'_> {
                             }
                             if self.is_non_writable_ty(env, &state_ty) {
                                 self.error(
-                                    Code::E0410,
+                                    Code::E0401,
                                     pat_node.span,
                                     "access modes require a writable type",
                                 );
@@ -434,7 +434,7 @@ impl Checker<'_> {
                             entry_rank_invalid = true;
                             let m_span = self.ast(env.ctx.file).expr(m_expr).span;
                             let mut diag = lang_source::diag::Diagnostic::error(
-                                Code::E0323,
+                                Code::E0710,
                                 m_span,
                                 "recur termination measure must be non-negative on entry",
                             );
@@ -970,7 +970,7 @@ impl Checker<'_> {
                                 );
                             } else {
                                 self.error(
-                                    Code::E0410,
+                                    Code::E0401,
                                     storage.mode_span.unwrap_or(name.span),
                                     "access modes require a writable type",
                                 );
@@ -1032,7 +1032,7 @@ impl Checker<'_> {
                                     );
                                 } else {
                                     self.error(
-                                        Code::E0410,
+                                        Code::E0401,
                                         field.storage.mode_span.unwrap_or(field.name.span),
                                         "access modes require a writable type",
                                     );
@@ -1090,7 +1090,7 @@ impl Checker<'_> {
         };
         if mode == Mode::Ref && self.is_non_writable_ty(env, &effective_ty) {
             self.error(
-                Code::E0410,
+                Code::E0401,
                 mode_span.unwrap_or(pat_span),
                 "access modes require a writable type",
             );
@@ -1222,7 +1222,7 @@ impl Checker<'_> {
                     report_span: pat_span,
                     guard_span,
                     msg_prefix: "'in(...) as ...' element does not satisfy annotated refinement",
-                    failure_code: Code::E0323,
+                    failure_code: Code::E0364,
                 },
             );
         }

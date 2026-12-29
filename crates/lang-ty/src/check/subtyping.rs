@@ -1420,15 +1420,8 @@ impl Checker<'_> {
             self.diagnostics.push(diag);
             return false;
         }
-        let code = if matches!((&actual, &expected), (Ty::Adt(a), Ty::Adt(b)) if a.definition != b.definition
-            && a.kind == AdtKind::Nominal && b.kind == AdtKind::Nominal)
-        {
-            Code::E0305
-        } else {
-            Code::E0301
-        };
         self.error(
-            code,
+            Code::E0301,
             span,
             format!(
                 "expected {}, found {}",
@@ -1478,7 +1471,7 @@ impl Checker<'_> {
                     Mode::Via => "via",
                 };
                 return Diagnostic::error(
-                    Code::E0407,
+                    Code::E0534,
                     span,
                     format!(
                         "callable parameter {} mode mismatch: expected '{}' mode, found '{}'",
@@ -1787,7 +1780,7 @@ impl Checker<'_> {
             joined_int
         } else {
             self.error(
-                Code::E0351,
+                Code::E0301,
                 span,
                 format!(
                     "branch types {} and {} cannot join",

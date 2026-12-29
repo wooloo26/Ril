@@ -578,7 +578,7 @@ impl Checker<'_> {
                 ],
             ) => Ok(args.pop().unwrap_or(Value::Unit)),
             (Clone, [_]) => Err(Signal::Error(
-                Code::E0301,
+                Code::E0530,
                 span,
                 "clone requires a clonable shared object",
             )),
@@ -662,7 +662,7 @@ impl Checker<'_> {
                 match self.flat_layout_info_ty(env, &target) {
                     Some(Some((size, _))) => Ok(Value::Int(BigInt::from(size))),
                     Some(None) => Err(Signal::Error(
-                        Code::E0301,
+                        Code::E0818,
                         span,
                         "Meta::size_of requires a flat zero-GC type",
                     )),
@@ -674,7 +674,7 @@ impl Checker<'_> {
                 match self.flat_layout_info_ty(env, &target) {
                     Some(Some((_, align))) => Ok(Value::Int(BigInt::from(align))),
                     Some(None) => Err(Signal::Error(
-                        Code::E0301,
+                        Code::E0818,
                         span,
                         "Meta::align_of requires a flat zero-GC type",
                     )),
@@ -686,7 +686,7 @@ impl Checker<'_> {
                 match self.field_offset_of_ty(env, &target, key, span) {
                     Ok(Some(Some(off))) => Ok(Value::Int(BigInt::from(off))),
                     Ok(Some(None)) => Err(Signal::Error(
-                        Code::E0301,
+                        Code::E0818,
                         span,
                         "Meta::offset_of requires a flat zero-GC record type",
                     )),
@@ -701,7 +701,7 @@ impl Checker<'_> {
                 Ty::Adt(adt) => {
                     if adt.kind != AdtKind::Sum {
                         return Err(Signal::Error(
-                            Code::E0301,
+                            Code::E0818,
                             span,
                             "sum_cases requires a sum type",
                         ));
@@ -733,7 +733,7 @@ impl Checker<'_> {
                     ))
                 }
                 _ => Err(Signal::Error(
-                    Code::E0301,
+                    Code::E0818,
                     span,
                     "sum_cases requires a sum type",
                 )),
@@ -820,7 +820,7 @@ impl Checker<'_> {
                 let norm = self.normalize(target);
                 let Ty::Adt(adt) = norm else {
                     return Err(Signal::Error(
-                        Code::E0301,
+                        Code::E0818,
                         span,
                         "Meta::attrs requires a declared type, member, function, effect, effect operation, or sub target",
                     ));
@@ -853,7 +853,7 @@ impl Checker<'_> {
                         let def = self.hir.definition(adt.definition);
                         let Some(stmt) = def.stmt else {
                             return Err(Signal::Error(
-                                Code::E0323,
+                                Code::E0818,
                                 span,
                                 "invalid metadata coordinate",
                             ));
@@ -878,14 +878,14 @@ impl Checker<'_> {
                                             field.attrs.clone()
                                         } else {
                                             return Err(Signal::Error(
-                                                Code::E0323,
+                                                Code::E0818,
                                                 span,
                                                 "invalid metadata coordinate",
                                             ));
                                         }
                                     } else {
                                         return Err(Signal::Error(
-                                            Code::E0301,
+                                            Code::E0818,
                                             span,
                                             "Meta::attrs field target requires a nominal record type",
                                         ));
@@ -893,7 +893,7 @@ impl Checker<'_> {
                                 }
                                 _ => {
                                     return Err(Signal::Error(
-                                        Code::E0301,
+                                        Code::E0818,
                                         span,
                                         "Meta::attrs field target requires a nominal record type",
                                     ));
@@ -901,7 +901,7 @@ impl Checker<'_> {
                             },
                             _ => {
                                 return Err(Signal::Error(
-                                    Code::E0301,
+                                    Code::E0818,
                                     span,
                                     "Meta::attrs field target requires a nominal record type",
                                 ));
@@ -921,7 +921,7 @@ impl Checker<'_> {
                             self.variant_metadata(adt, tag, &mut Default::default())
                         else {
                             return Err(Signal::Error(
-                                Code::E0323,
+                                Code::E0818,
                                 span,
                                 "invalid metadata coordinate",
                             ));
@@ -931,7 +931,7 @@ impl Checker<'_> {
                 }
             }
             (Intrinsic::ReflectAttrs, _) => Err(Signal::Error(
-                Code::E0301,
+                Code::E0818,
                 span,
                 "Meta::attrs requires a quoted declaration or member target and attribute type <A>",
             )),
@@ -951,7 +951,7 @@ impl Checker<'_> {
                 Ok(Value::Array(names.into_iter().map(Value::Str).collect()))
             }
             (Intrinsic::ReflectOps, _) => Err(Signal::Error(
-                Code::E0301,
+                Code::E0818,
                 span,
                 "Meta::ops requires a quoted effect '<@Eff>' target",
             )),
@@ -966,7 +966,7 @@ impl Checker<'_> {
                 };
                 let Some(scope) = scope else {
                     return Err(Signal::Error(
-                        Code::E0301,
+                        Code::E0818,
                         span,
                         "Meta::fns requires a quoted sub or module target",
                     ));
@@ -990,7 +990,7 @@ impl Checker<'_> {
                 Ok(Value::Array(names.into_iter().map(Value::Str).collect()))
             }
             (Intrinsic::ReflectFns, _) => Err(Signal::Error(
-                Code::E0301,
+                Code::E0818,
                 span,
                 "Meta::fns requires a quoted sub or module target",
             )),
@@ -1090,7 +1090,7 @@ impl Checker<'_> {
         }
         let Ty::Adt(adt) = base_ty else {
             return Err(Signal::Error(
-                Code::E0301,
+                Code::E0818,
                 span,
                 "Meta::attrs field target requires a nominal record type",
             ));
@@ -1100,7 +1100,7 @@ impl Checker<'_> {
             lang_syntax::syntax::Member::Computed(expr) => {
                 let Value::Str(s) = self.evaluate(env, slots, *expr, fuel)? else {
                     return Err(Signal::Error(
-                        Code::E0323,
+                        Code::E0818,
                         span,
                         "invalid metadata coordinate",
                     ));
@@ -1109,7 +1109,7 @@ impl Checker<'_> {
             }
             lang_syntax::syntax::Member::Index(_) => {
                 return Err(Signal::Error(
-                    Code::E0301,
+                    Code::E0818,
                     span,
                     "Meta::attrs field target requires a nominal record type",
                 ));
@@ -1216,7 +1216,7 @@ impl Checker<'_> {
                     .collect(),
             )),
             _ => Err(Signal::Error(
-                Code::E0301,
+                Code::E0818,
                 span,
                 "fields requires an accessible record type",
             )),
@@ -1232,7 +1232,7 @@ impl Checker<'_> {
             Ty::Tuple(items) => Ok(integer(items.len())),
             Ty::Unit => Ok(integer(0)),
             _ => Err(Signal::Error(
-                Code::E0301,
+                Code::E0818,
                 span,
                 "tuple_len requires an accessible tuple type",
             )),
@@ -1265,7 +1265,7 @@ impl Checker<'_> {
         let norm = self.normalize(target);
         let Ty::Adt(adt) = &norm else {
             return Err(Signal::Error(
-                Code::E0301,
+                Code::E0818,
                 span,
                 "default_value requires an accessible nominal record type",
             ));
@@ -1291,7 +1291,7 @@ impl Checker<'_> {
                     if let Type::Record { fields, .. } = &ast.ty(peeled).value {
                         let Some(field) = fields.iter().find(|f| f.name.value == *key) else {
                             return Err(Signal::Error(
-                                Code::E0323,
+                                Code::E0336,
                                 span,
                                 "unknown record field key",
                             ));
@@ -1299,7 +1299,7 @@ impl Checker<'_> {
                         field.default
                     } else {
                         return Err(Signal::Error(
-                            Code::E0301,
+                            Code::E0818,
                             span,
                             "default_value requires an accessible nominal record type",
                         ));
@@ -1307,7 +1307,7 @@ impl Checker<'_> {
                 }
                 _ => {
                     return Err(Signal::Error(
-                        Code::E0301,
+                        Code::E0818,
                         span,
                         "default_value requires an accessible nominal record type",
                     ));

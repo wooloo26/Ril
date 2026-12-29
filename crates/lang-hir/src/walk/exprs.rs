@@ -28,7 +28,7 @@ impl Walk<'_> {
                         );
                     } else {
                         self.report(
-                            Code::E0205,
+                            Code::E0707,
                             op.span,
                             "propagation requires an enclosing function",
                         );
@@ -456,7 +456,7 @@ impl Walk<'_> {
                 }
                 let Some(cur_fn) = self.current_fn else {
                     self.report(
-                        Code::E0707,
+                        Code::E0711,
                         node.span,
                         "'return recur' requires an enclosing named function",
                     );
@@ -464,7 +464,7 @@ impl Walk<'_> {
                 };
                 if self.in_tail_jump_barrier > 0 {
                     self.report(
-                        Code::E0707,
+                        Code::E0711,
                         node.span,
                         "'return recur' is not allowed inside closures, 'defer', 'derive', 'with', 'meta fn', or 'with fn'",
                     );
@@ -494,7 +494,7 @@ impl Walk<'_> {
                         || same_module_top_level);
                 if !allowed_target {
                     self.report(
-                        Code::E0707,
+                        Code::E0711,
                         target.span,
                         "'return recur' target must be the enclosing function, a sibling 'where' function, or a top-level function in the same module",
                     );

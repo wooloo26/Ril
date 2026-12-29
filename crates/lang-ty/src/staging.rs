@@ -481,7 +481,7 @@ impl TypedProgram {
                 });
         let Some((member_id, vis)) = found else {
             return Err(Diagnostic::error(
-                Code::E0202,
+                Code::E0209,
                 span,
                 format!("unknown member '{member_name}'"),
             ));
@@ -907,7 +907,7 @@ impl TypedProgram {
                                     ))
                                 } else if self.has_type_invariants(adt.definition) {
                                     Err(Diagnostic::error(
-                                        Code::E0323,
+                                        Code::E0364,
                                         plan.span,
                                         "cannot generically wrap a nominal type with unverified static invariants",
                                     ))
@@ -1025,9 +1025,13 @@ impl TypedProgram {
                                                     .types
                                                     .values()
                                                     .any(|t| ty_nodes_exceed(t, 256, &mut 0));
-                                            if depth >= self.staging.static_budget
-                                                || poly_type_too_large
-                                            {
+                                            if poly_type_too_large {
+                                                Err(Diagnostic::error(
+                                                    Code::E0819,
+                                                    span,
+                                                    "monomorphization depth limit exceeded (possible infinite polymorphic recursion)",
+                                                ))
+                                            } else if depth >= self.staging.static_budget {
                                                 Err(Diagnostic::error(
                                                     Code::E0811,
                                                     span,

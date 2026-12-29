@@ -29,7 +29,7 @@ pub mut fn read(via c: Cell) -> int { c.count += 1; c.count }
 -- @baseline
 pub fn read(via c: Cell) -> int { c.count }
 -- @revision
-pub fn read(via c: Cell) -> int { c.count + 0 }
+pub fn read(via c: Cell) -> int { let n = c.count; n }
 
 -- @case plain_reception_restricts_a_via_mode_in_each_snapshot_context compile-fail E0550
 fn plain(value: Cell) -> Cell { value }
@@ -467,11 +467,11 @@ fn invalid() -> () {
     -- ^ E0520
 }
 
--- @case first_class_via_binding_still_rejects_fixed_writer compile-fail E0407
+-- @case first_class_via_binding_still_rejects_fixed_writer compile-fail E0534
 mut fn change(mut cell: Cell) -> () { cell.count += 1 }
 fn invalid() -> () {
     let _: fn(via Cell) -> () = change
-    -- ^ E0407
+    -- ^ E0534
 }
 
 -- @case concrete_callback_subsumption_at_hof_call_site compile-pass
@@ -1835,7 +1835,7 @@ fn bad() -> () {
     }
 }
 
--- @case std_options_filter_rejects_new_consuming_predicate_e0407 compile-fail E0407
+-- @case std_options_filter_rejects_new_consuming_predicate_e0407 compile-fail E0534
 type Box = .{ var n: int }
 fn bad() -> () {
     let mut saved: [mut]Box = []

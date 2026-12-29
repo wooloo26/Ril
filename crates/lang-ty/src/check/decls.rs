@@ -37,7 +37,7 @@ impl Checker<'_> {
             .find(|param| param.default.is_some())
         {
             self.error(
-                Code::E0317,
+                Code::E0316,
                 parameter.name.span,
                 "function generic parameters cannot have defaults",
             );
@@ -468,7 +468,7 @@ impl Checker<'_> {
                 );
             }
             if call.result.contains_type_value() {
-                self.error(Code::E0812, span, "meta fn cannot return a type value");
+                self.error(Code::E0816, span, "meta fn cannot return a type value");
             }
             if !self.meta_exportable(&local, &call.result, &mut HashSet::new()) {
                 self.error(
@@ -575,7 +575,7 @@ impl Checker<'_> {
                     {
                         if position >= index {
                             self.error(
-                                Code::E0408,
+                                Code::E0404,
                                 span,
                                 "default reads its own or a subsequent parameter",
                             );
@@ -685,7 +685,7 @@ impl Checker<'_> {
                                 self.proof_scratch.fn_rank_invalid.insert(id);
                                 let m_span = self.ast(local.ctx.file).expr(m_expr).span;
                                 let mut diag = lang_source::diag::Diagnostic::error(
-                                    Code::E0323,
+                                    Code::E0710,
                                     m_span,
                                     "function termination measure must be non-negative on entry",
                                 );
@@ -731,7 +731,7 @@ impl Checker<'_> {
             {
                 for eff in &decl_effs {
                     self.error(
-                        Code::E0626,
+                        Code::E0624,
                         with_fn_span,
                         format!(
                             "with fn declares '@with({eff})' but does not install a handler for it"
@@ -741,7 +741,7 @@ impl Checker<'_> {
                 for &var in &decl_vars {
                     let vname = &self.hir.definition(var).name.value;
                     self.error(
-                        Code::E0626,
+                        Code::E0624,
                         with_fn_span,
                         format!("with fn declares '@with({vname})' but does not install a handler for it"),
                     );
@@ -1544,7 +1544,7 @@ impl Checker<'_> {
                                         syntax::Variant::Spread(t) => {
                                             let sp = self.ast(local.ctx.file).ty(*t).span;
                                             self.error(
-                                                Code::E0306,
+                                                Code::E0366,
                                                 sp,
                                                 "sum spread is not supported on GADT sum types",
                                             );
@@ -1593,7 +1593,7 @@ impl Checker<'_> {
                                                                 matches!(u, Ty::Refined(..))
                                                             }) {
                                                                 self.error(
-                                                                    Code::E0306,
+                                                                    Code::E0366,
                                                                     res_span,
                                                                     "GADT variant result indices cannot contain static refinements",
                                                                 );
@@ -1603,7 +1603,7 @@ impl Checker<'_> {
                                                                 &mut |u| matches!(u, Ty::Param(p) if !decl_param_set.contains(p)),
                                                             ) {
                                                                 self.error(
-                                                                    Code::E0306,
+                                                                    Code::E0366,
                                                                     res_span,
                                                                     "GADT variant result indices can only reference the enclosing sum's own generic parameters",
                                                                 );
@@ -1619,7 +1619,7 @@ impl Checker<'_> {
                                                                 )
                                                             {
                                                                 self.error(
-                                                                    Code::E0306,
+                                                                    Code::E0366,
                                                                     res_span,
                                                                     "GADT variant result argument cannot nest an enclosing type parameter inside a compound type",
                                                                 );
@@ -1663,7 +1663,7 @@ impl Checker<'_> {
                                                                     .ty(pty_id)
                                                                     .span;
                                                                 self.error(
-                                                                    Code::E0306,
+                                                                    Code::E0366,
                                                                     pspan,
                                                                     "GADT variant payload references a type parameter not exposed in the variant result (existential types are not supported)",
                                                                 );
@@ -1676,7 +1676,7 @@ impl Checker<'_> {
                                                     resolved_args
                                                 } else {
                                                     self.error(
-                                                        Code::E0306,
+                                                        Code::E0366,
                                                         res_span,
                                                         "GADT variant result must instantiate the enclosing sum type",
                                                     );
@@ -2067,7 +2067,7 @@ impl Checker<'_> {
             {
                 if !caps.allows_async {
                     self.error(
-                        Code::E0620,
+                        Code::E0912,
                         eff.span,
                         format!("ffi({target_name}) function forbids '@Ffi::Async'"),
                     );
@@ -2076,7 +2076,7 @@ impl Checker<'_> {
                 }
             } else {
                 self.error(
-                    Code::E0620,
+                    Code::E0912,
                     eff.span,
                     "ffi function only admits '@io' and '@Ffi::Async' effects",
                 );
@@ -2084,7 +2084,7 @@ impl Checker<'_> {
         }
         if obl.open_effects || obl.open_state {
             self.error(
-                Code::E0547,
+                Code::E0912,
                 fun.name.span,
                 "open effect or state annotations are prohibited on ffi functions",
             );
@@ -2094,7 +2094,7 @@ impl Checker<'_> {
         for clause in &obl.state {
             if clause.kind == syntax::StateKind::Environment {
                 self.error(
-                    Code::E0538,
+                    Code::E0912,
                     clause.span,
                     "'&up' clauses are prohibited on ffi functions",
                 );
@@ -2102,21 +2102,21 @@ impl Checker<'_> {
         }
         if sig.result_mode == Mode::Via {
             self.error(
-                Code::E0412,
+                Code::E0912,
                 sig.result_mode_span.unwrap_or(sig.arrow_span),
                 "'via' return mode is prohibited on ffi functions",
             );
         }
         if !caps.allows_shared_mut && sig.result_mode == Mode::Shared {
             self.error(
-                Code::E0546,
+                Code::E0912,
                 sig.result_mode_span.unwrap_or(sig.arrow_span),
                 format!("ffi({target_name}) function forbids '^mut' shared return mode"),
             );
         }
         if has_async && matches!(sig.result_mode, Mode::Ref | Mode::Shared) {
             self.error(
-                Code::E0546,
+                Code::E0912,
                 sig.result_mode_span.unwrap_or(sig.arrow_span),
                 "async ffi function cannot return a 'ref(...)' or '^mut(...)' root view",
             );
@@ -2124,21 +2124,21 @@ impl Checker<'_> {
         for param in &sig.params {
             if param.mode == Mode::Via {
                 self.error(
-                    Code::E0412,
+                    Code::E0912,
                     param.mode_span.unwrap_or(fun.name.span),
                     "'via' parameter mode is prohibited on ffi functions",
                 );
             }
             if !caps.allows_shared_mut && param.mode == Mode::Shared {
                 self.error(
-                    Code::E0401,
+                    Code::E0912,
                     param.mode_span.unwrap_or(fun.name.span),
                     format!("ffi({target_name}) function forbids '^mut' shared parameters"),
                 );
             }
             if has_async && matches!(param.mode, Mode::Ref | Mode::Mut) {
                 self.error(
-                    Code::E0401,
+                    Code::E0912,
                     param.mode_span.unwrap_or(fun.name.span),
                     "async ffi function forbids call-scoped 'ref' and 'mut' parameters",
                 );
@@ -2155,7 +2155,7 @@ impl Checker<'_> {
                 callable.forbid_all_effects || callable.forbid_effects.iter().any(|e| e == "io");
             if !has_io && !forbids_io {
                 self.error(
-                    Code::E0620,
+                    Code::E0912,
                     fun.name.span,
                     "ffi function must explicitly declare '@io' (or '@no(io)' for pure foreign helpers)",
                 );
@@ -2174,7 +2174,7 @@ impl Checker<'_> {
                     });
                     if !return_total || !mut_params_total {
                         self.error(
-                            Code::E0628,
+                            Code::E0912,
                             fun.name.span,
                             "ffi function with '@no(panic)' must return '!<T, Ffi::Fault>' (or '!<T, Ffi::Error>') or use only total unrefined C boundary types",
                         );
@@ -2202,7 +2202,7 @@ impl Checker<'_> {
                 {
                     if cb.open_effects || !cb.effects.is_empty() || !cb.effect_vars.is_empty() {
                         self.error(
-                            Code::E0616,
+                            Code::E0912,
                             param_span,
                             "zero-capture C callback '&no(up)' must have an empty effect set (use '@no(Eff::Managed)')",
                         );
@@ -2212,7 +2212,7 @@ impl Checker<'_> {
                         || !cb.forbids_behavior(syntax::ForbiddenBehavior::Panic)
                     {
                         self.error(
-                            Code::E0628,
+                            Code::E0912,
                             param_span,
                             "zero-capture C callback '&no(up)' must declare '@no(Eff::Managed)' (forbidding gc, ctl, and panic)",
                         );
@@ -2221,7 +2221,7 @@ impl Checker<'_> {
                         || cb.result_mode == Mode::Shared
                     {
                         self.error(
-                            Code::E0401,
+                            Code::E0912,
                             param_span,
                             "zero-capture C callback '&no(up)' forbids '^mut' shared modes",
                         );
@@ -2230,13 +2230,13 @@ impl Checker<'_> {
                 }
                 if !caps.allows_callables && has_any_callable(&param.ty) {
                     self.error(
-                        Code::E0301,
+                        Code::E0912,
                         param_span,
                         format!("ffi({target_name}) does not support callable/closure parameters"),
                     );
                 } else if has_ctl_ty(&param.ty) {
                     self.error(
-                        Code::E0301,
+                        Code::E0912,
                         param_span,
                         "Ctl<F> continuations cannot cross an ffi boundary",
                     );
@@ -2246,7 +2246,7 @@ impl Checker<'_> {
                 {
                     if cb.is_unrestricted_open() {
                         self.error(
-                            Code::E0547,
+                            Code::E0912,
                             param_span,
                             "ffi callback parameters must not carry open ctl effects (use '@.. @no(ctl)' or closed direct effects)",
                         );
@@ -2257,7 +2257,7 @@ impl Checker<'_> {
                         })
                     }) {
                         self.error(
-                            Code::E0616,
+                            Code::E0912,
                             param_span,
                             "ffi callback parameters cannot carry user ctl effects across a foreign stack frame",
                         );
@@ -2265,7 +2265,7 @@ impl Checker<'_> {
                     if is_c_decl {
                         if !cb.forbids_behavior(syntax::ForbiddenBehavior::Panic) {
                             self.error(
-                                Code::E0628,
+                                Code::E0912,
                                 param_span,
                                 "ffi(c) callback parameter must declare '@no(panic)' (panics cannot unwind across C stack frames)",
                             );
@@ -2276,7 +2276,7 @@ impl Checker<'_> {
                                 .is_some_and(|eid| self.hir.is_ffi_async_effect(eid))
                         }) {
                             self.error(
-                                Code::E0620,
+                                Code::E0912,
                                 param_span,
                                 "ffi(c) callback parameter forbids '@Ffi::Async'",
                             );
@@ -2285,7 +2285,7 @@ impl Checker<'_> {
                             || cb.result_mode == Mode::Shared
                         {
                             self.error(
-                                Code::E0401,
+                                Code::E0912,
                                 param_span,
                                 "ffi(c) callback parameter forbids '^mut' shared modes",
                             );
@@ -2295,13 +2295,13 @@ impl Checker<'_> {
             }
             if (!caps.allows_callables || is_c_decl) && has_any_callable(&callable.result) {
                 self.error(
-                    Code::E0301,
+                    Code::E0912,
                     sig.arrow_span,
                     format!("ffi({target_name}) does not support returning callables/closures"),
                 );
             } else if has_ctl_ty(&callable.result) {
                 self.error(
-                    Code::E0301,
+                    Code::E0912,
                     sig.arrow_span,
                     "Ctl<F> continuations cannot be returned from an ffi boundary",
                 );
@@ -2902,7 +2902,7 @@ impl Checker<'_> {
         let ty = self.normalize(&ty);
         let invalid = any_ty(&ty, &mut |part| matches!(part, Ty::Callable(_)));
         let result = if ty.contains_type_value() {
-            self.error(Code::E0812, span, "type value in metadata");
+            self.error(Code::E0816, span, "type value in metadata");
             None
         } else if invalid {
             self.error(Code::E0816, span, "invalid static metadata value");
@@ -3226,7 +3226,7 @@ impl Checker<'_> {
                 let mut call = self.declare_function(id);
                 if !callee && self.hir.is_with_fn(id) {
                     self.error(
-                        Code::E0534,
+                        Code::E0624,
                         span,
                         format!(
                             "'with fn {}' cannot be used as a value; invoke it in a 'with' statement",

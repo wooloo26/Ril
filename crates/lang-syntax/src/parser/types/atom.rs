@@ -388,7 +388,7 @@ impl Parser<'_> {
             let ty = p.type_expr(pattern)?;
             if matches!(p.text(), "@" | "&") {
                 return Err(p.error(
-                    Code::E0333,
+                    Code::E0613,
                     p.current().span,
                     "element effect/state belongs on a callable type",
                 ));

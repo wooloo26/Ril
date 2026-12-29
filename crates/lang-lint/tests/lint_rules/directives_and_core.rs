@@ -647,3 +647,88 @@ fn redundant_parens_flags_where_and_pipe_predicates_but_exempts_angle_gt_and_rec
     );
     Ok(())
 }
+
+#[test]
+fn phase3_migrated_lints_shadowed_declaration_exec_unreachable_pub_and_contradictory_none()
+-> Result<(), String> {
+    // 1. shadowed_declaration: local shadowing top-level fn & prelude name
+    let shadow_src = concat!(
+        "fn helper() -> int { 1 }\n",
+        "pub fn demo() -> int {\n",
+        "    let helper = 2\n",
+        "    let len = 3\n",
+        "    helper + len\n",
+        "}\n",
+    );
+    let shadow_report = run(shadow_src, &LintConfig::default())?;
+    let shadows: Vec<_> = shadow_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "shadowed_declaration")
+        .collect();
+    assert_eq!(
+        shadows.len(),
+        2,
+        "expected 2 shadowed_declaration warnings (helper + len), got: {shadows:?}"
+    );
+
+    // 2. unreachable_pub on executable root with Safe fix stripping pub/pkg
+    let exec_src = concat!(
+        "pub fn helper() -> int { 1 }\n",
+        "pkg type Num = int\n",
+        "fn main() -> () {\n",
+        "    let _: Num = helper()\n",
+        "}\n",
+    );
+    let exec_report = super::run_exec(exec_src, &LintConfig::default())?;
+    let unreach: Vec<_> = exec_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "unreachable_pub")
+        .collect();
+    assert_eq!(
+        unreach.len(),
+        2,
+        "expected 2 unreachable_pub warnings on executable root, got: {unreach:?}"
+    );
+    let fixed_exec = super::apply_safe_fixes(exec_src, &exec_report);
+    assert!(
+        fixed_exec.contains("fn helper() -> int { 1 }\n")
+            && fixed_exec.contains("type Num = int\n"),
+        "expected Safe fix to strip pub/pkg on executable root:\n{fixed_exec}"
+    );
+    let after_exec = super::run_exec(&fixed_exec, &LintConfig::default())?;
+    let rem_unreach: Vec<_> = after_exec
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "unreachable_pub")
+        .collect();
+    assert!(
+        rem_unreach.is_empty(),
+        "expected 0 unreachable_pub after fix, got: {rem_unreach:?}"
+    );
+
+    // 3. redundant_bounds_check catches contradictory None narrowing (formerly E0311)
+    let none_src = concat!(
+        "pub fn check(x: ?int) -> int {\n",
+        "    if x == None {\n",
+        "        if x != None {\n",
+        "            return 1\n",
+        "        }\n",
+        "    }\n",
+        "    0\n",
+        "}\n",
+    );
+    let none_report = run(none_src, &LintConfig::default())?;
+    let bounds: Vec<_> = none_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_bounds_check")
+        .collect();
+    assert_eq!(
+        bounds.len(),
+        1,
+        "expected redundant_bounds_check on contradictory `x != None`, got: {bounds:?}"
+    );
+    Ok(())
+}

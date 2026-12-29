@@ -83,7 +83,7 @@ impl Checker<'_> {
                                 Some(Value::Str(s)) => Some(s),
                                 Some(_) => {
                                     self.error(
-                                        Code::E0324,
+                                        Code::E0337,
                                         span,
                                         "sum variant projection requires a string variant name",
                                     );
@@ -155,7 +155,7 @@ impl Checker<'_> {
                 Ty::Unknown
             }
             (Ty::Record(..) | Ty::Tuple(_), None) => {
-                self.error(Code::E0324, span, "projection coordinate must be static");
+                self.error(Code::E0337, span, "projection coordinate must be static");
                 Ty::Unknown
             }
             (Ty::Param(_), _) if env.flags.checking_mapped_dependent => Ty::Unknown,

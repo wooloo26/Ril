@@ -186,7 +186,7 @@ impl Checker<'_> {
 
         if has_cycle(self, root_id, root_id, &mut HashSet::new()) {
             self.error(
-                Code::E0534,
+                Code::E0624,
                 span,
                 format!(
                     "recursive 'with fn {}' is prohibited",
@@ -316,7 +316,7 @@ impl Checker<'_> {
         self.allowed_with_call_expr = prev_allowed;
         if !callee_is_with_fn && !env.flags.shadow {
             self.error(
-                Code::E0534,
+                Code::E0624,
                 target_span,
                 "'with' statement only accepts effect handlers or 'with fn' calls; use a trailing closure '\\... -> { ... }' for closure-taking functions",
             );
@@ -973,7 +973,7 @@ impl Checker<'_> {
                 for eff in &decl_effs {
                     if !installed_concrete.contains(eff) {
                         self.error(
-                            Code::E0626,
+                            Code::E0624,
                             with_fn_span,
                             format!(
                                 "with fn declares '@with({eff})' but does not install a handler for it"
@@ -985,7 +985,7 @@ impl Checker<'_> {
                     if !installed_vars.contains(&var) {
                         let vname = &self.hir.definition(var).name.value;
                         self.error(
-                            Code::E0626,
+                            Code::E0624,
                             with_fn_span,
                             format!(
                                 "with fn declares '@with({vname})' but does not install a handler for it"
@@ -996,7 +996,7 @@ impl Checker<'_> {
                 for eff in &installed_concrete {
                     if !decl_effs.contains(eff) {
                         self.error(
-                            Code::E0612,
+                            Code::E0624,
                             with_fn_span,
                             format!(
                                 "with fn installs handler for '@{eff}' which is not declared in '@with(...)'"
@@ -1008,7 +1008,7 @@ impl Checker<'_> {
                     if !decl_vars.contains(&var) {
                         let vname = &self.hir.definition(var).name.value;
                         self.error(
-                            Code::E0612,
+                            Code::E0624,
                             with_fn_span,
                             format!(
                                 "with fn installs handler for '@{vname}' which is not declared in '@with(...)'"
@@ -1031,7 +1031,7 @@ impl Checker<'_> {
                             && reported_partial.insert(lbl.clone())
                         {
                             self.error(
-                                Code::E0612,
+                                Code::E0624,
                                 handler.operation.span,
                                 format!(
                                     "with fn installs partial handler for '@{lbl}'; handle all operations of '@{lbl}' and declare '@with({lbl})'"

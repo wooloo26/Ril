@@ -119,13 +119,25 @@ impl Analyzer<'_> {
                 self.program.is_writable(ty) == Some(false) && !is_live_closure && !is_draft;
             let is_borrowable_linear =
                 binding_is_must_consume && !binding_is_no_borrow && mode == Mode::Ref;
-            if is_non_writable
+            if binding_is_no_borrow && variable {
+                self.error(
+                    Code::E0553,
+                    name.span,
+                    "consume-only linear value cannot be stored in a reassignable slot",
+                );
+            } else if binding_is_no_borrow && mode != Mode::Plain {
+                self.error(
+                    Code::E0553,
+                    name.span,
+                    "consume-only linear value cannot carry an access mode",
+                );
+            } else if is_non_writable
                 && !binding_is_user_linear
                 && !is_borrowable_linear
                 && matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref)
             {
                 self.error(
-                    Code::E0402,
+                    Code::E0401,
                     name.span,
                     "non-writable binding cannot carry live access",
                 );
@@ -134,18 +146,6 @@ impl Analyzer<'_> {
                     Code::E0550,
                     name.span,
                     "via is invalid on a non-writable binding",
-                );
-            } else if binding_is_no_borrow && variable {
-                self.error(
-                    Code::E0532,
-                    name.span,
-                    "consume-only linear value cannot be stored in a reassignable slot",
-                );
-            } else if binding_is_no_borrow && mode != Mode::Plain {
-                self.error(
-                    Code::E0402,
-                    name.span,
-                    "consume-only linear value cannot carry an access mode",
                 );
             } else if binding_is_must_consume
                 && !ctx.in_function
@@ -158,22 +158,22 @@ impl Analyzer<'_> {
                 );
             } else if binding_is_must_consume && variable {
                 self.error(
-                    Code::E0532,
+                    Code::E0553,
                     name.span,
                     "must-consume value cannot be stored in a reassignable slot",
                 );
             } else if binding_is_must_consume && mode == Mode::Shared {
                 self.error(
-                    Code::E0510,
+                    Code::E0553,
                     name.span,
                     "must-consume value cannot be shared",
                 );
             } else if binding_is_user_linear && mode == Mode::Ref && !is_scoped_linear_borrow {
                 self.error(
-                            Code::E0402,
-                            name.span,
-                            "linear type cannot be bound with let ref; pass ref to a function parameter instead",
-                        );
+                    Code::E0553,
+                    name.span,
+                    "linear type cannot be bound with let ref; pass ref to a function parameter instead",
+                );
             } else if binding_is_user_linear && mode == Mode::Via {
                 self.error(Code::E0550, name.span, "linear value cannot use via");
             }

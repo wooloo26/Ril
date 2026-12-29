@@ -4,10 +4,10 @@
 -- @prelude
 use std/test::assert
 
--- @case static_clone_requires_a_proven_root_in_an_unconstrained_generic compile-fail E0301
+-- @case static_clone_requires_a_proven_root_in_an_unconstrained_generic compile-fail E0530
 meta fn duplicate<T>(value: T) -> T {
     clone(value)
-    -- ^ E0301
+    -- ^ E0530
 }
 
 -- @case anonymous_meta_callable_cannot_decay_to_runtime_value compile-fail E0810
@@ -127,11 +127,11 @@ fn bad(a: Handle, b: Handle) -> bool {
     -- ^ E0327
 }
 
--- @case user_consume_only_forbids_ref compile-fail E0401
+-- @case user_consume_only_forbids_ref compile-fail E0553
 meta[Meta::ConsumeOnly]
 linear type(sub) nom Ticket(int)
 ref fn bad(ref t: Ticket) -> () {
-    --     ^ E0401
+    --     ^ E0553
     let _ = t
 }
 
@@ -164,9 +164,9 @@ meta fn bad() -> int { meta (1 + 2) }
 fn bad(t: type<int>) -> () {}
 -- ^ E0816
 
--- @case meta_fn_cannot_return_type_value compile-fail E0812
+-- @case meta_fn_cannot_return_type_value compile-fail E0816
 meta fn bad() -> type<int> { <int> }
--- ^ E0812
+-- ^ E0816
 
 -- @case type_function_selects_one_result compile-pass
 type fn Choose<T> -> type {
@@ -192,16 +192,16 @@ type Buffer<capacity: int |> Positive |> AtLeast<4> = 8> = .{ size: int }
 type Explicit = Buffer<4>
 type Default = Buffer<>
 
--- @case static_value_check_rejects_invalid_argument compile-fail E0323
+-- @case static_value_check_rejects_invalid_argument compile-fail E0364
 type Buffer<capacity: int |> Positive> = .{ size: int }
 type Invalid = Buffer<0>
--- ^ E0323
+-- ^ E0364
 
--- @case static_value_check_rejects_wrong_result_type compile-fail E0306
+-- @case static_value_check_rejects_wrong_result_type compile-fail E0365
 type fn Wrong<n: int> -> type { <str> }
 type Checked<n: int |> Wrong> = int
 type Invalid = Checked<1>
--- ^ E0306
+-- ^ E0365
 
 -- @case static_type_check_requires_preserving_the_input compile-fail E0301
 type fn Number<T> -> type { match <T> { <int> -> <T>; _ -> <never> } }
@@ -231,10 +231,10 @@ type nom Role(str)
 meta[(\x: int -> x, 1)]
 type nom Request(.{ email: str })
 
--- @case field_metadata_requires_a_valid_key compile-fail E0323
+-- @case field_metadata_requires_a_valid_key compile-fail E0818
 type nom Request(.{ email: str })
 meta let INVALID = Meta::attributes(<Request.unknown>, <str>)
--- ^ E0323
+-- ^ E0818
 
 -- @case static_map_updates_use_structural_keys_and_ordered_operands compile-pass
 meta fn evaluate() -> int {
@@ -247,12 +247,12 @@ meta fn evaluate() -> int {
 }
 meta Meta::assert(evaluate() == 12)
 
--- @case meta_key_specializes_projection_and_rejects_unknown_coordinate compile-fail E0323
+-- @case meta_key_specializes_projection_and_rejects_unknown_coordinate compile-fail E0364
 fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> via(item) T.[key] {
     item.[key]
 }
 fn bad() -> int { read(.{ size: 2 }, "missing") }
--- ^ E0323
+-- ^ E0364
 
 -- @case projection_meta_argument_must_be_static compile-fail E0814
 fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> via(item) T.[key] {
@@ -317,11 +317,11 @@ meta fn check_payloads() -> bool {
 }
 meta let CHECK = Meta::assert(check_payloads())
 
--- @case forwarded_static_guard_fails_at_type_checking compile-fail E0323
+-- @case forwarded_static_guard_fails_at_type_checking compile-fail E0364
 fn positive(meta n: int |> Positive) -> int { n }
 fn relay(meta n: int) -> int {
     positive(n - 1)
-    -- ^ E0323
+    -- ^ E0364
 }
 fn use_relay() -> int { relay(1) }
 
@@ -491,10 +491,10 @@ fn use_read_piped() -> int {
     read_piped(p, "id")
 }
 
--- @case type_level_pipe_after_value_refinement_requires_parens compile-fail E0306
+-- @case type_level_pipe_after_value_refinement_requires_parens compile-fail E0365
 type fn Box<T> -> type { <.{ value: T }> }
 type Bad = int |> Positive |> Box
--- ^ E0306
+-- ^ E0365
 
 -- @case meta_if_requires_static_condition compile-fail E0814
 fn bad(flag: bool) -> int {
@@ -952,7 +952,7 @@ fn main() -> () {
     assert(tag._ == "ok")
 }
 
--- @case generic_inverse_wrap_rejects_unverified_invariant_e0323 compile-fail E0323
+-- @case generic_inverse_wrap_rejects_unverified_invariant_e0323 compile-fail E0364
 type nom Port(int) |> Positive
 
 fn bad_wrap<T>(raw_int: int) -> T {
@@ -960,7 +960,7 @@ fn bad_wrap<T>(raw_int: int) -> T {
         <_::(let Inner)> -> {
             meta match <Inner> {
                 <int> -> T::(raw_int)
-                --       ^ E0323
+                --       ^ E0364
                 _ -> panic("unreachable")
             }
         }
@@ -1525,7 +1525,7 @@ fn main() -> () {
     assert(b_f64.val == 2.5 && b_int.val == 10)
 }
 
--- @case dependent_type_fn_nominal_disconnected_bad_literal compile-fail E0323
+-- @case dependent_type_fn_nominal_disconnected_bad_literal compile-fail E0364
 type nom Disconnected
 type nom Connected
 type ConnState = Disconnected | Connected
@@ -1541,7 +1541,7 @@ fn main() -> () {
     let Conn::(_) = bad_disc()
 }
 
--- @case dependent_type_fn_nominal_connected_bad_nat compile-fail E0323
+-- @case dependent_type_fn_nominal_connected_bad_nat compile-fail E0364
 type nom Disconnected
 type nom Connected
 type ConnState = Disconnected | Connected
@@ -1557,7 +1557,7 @@ fn main() -> () {
     let Conn::(_) = bad_conn()
 }
 
--- @case dependent_type_fn_nominal_direct_invariant_bad compile-fail E0323
+-- @case dependent_type_fn_nominal_direct_invariant_bad compile-fail E0364
 type nom Disconnected
 type nom Connected
 type ConnState = Disconnected | Connected
@@ -1899,7 +1899,7 @@ fn main() -> () {
     assert(check_must() == 42)
 }
 
--- @case polish_meta_consume_only_rejects_ref_e0401 compile-fail E0401
+-- @case polish_meta_consume_only_rejects_ref_e0401 compile-fail E0553
 meta[Meta::ConsumeOnly]
 linear type nom OneShot(int)
 ref fn bad(ref x: OneShot) -> int { x._ }

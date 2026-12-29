@@ -111,7 +111,7 @@ impl Checker<'_> {
                             if !entailed {
                                 let tf_name = self.hir.definition(tf_id).name.value.clone();
                                 let mut diag = Diagnostic::error(
-                                    Code::E0323,
+                                    Code::E0364,
                                     report_span,
                                     format!(
                                         "function exit does not satisfy static proof '{tf_name}'"
@@ -170,8 +170,20 @@ impl Checker<'_> {
         expr: ExprId,
     ) -> FalliblePayload {
         let ast = self.ast(env.ctx.file);
+        let is_std_variant = |path: &syntax::Path, expected_std: lang_hir::StdType| {
+            self.resolve(path.span).is_some_and(|def_id| {
+                matches!(
+                    self.hir.definition(def_id).kind,
+                    lang_hir::DefinitionKind::Variant(parent)
+                        if self.hir.std_type(parent) == Some(expected_std)
+                )
+            })
+        };
         match &ast.expr(expr).value {
-            Expr::Path(path) if path.segments.last().is_some_and(|s| s.name.value == "None") => {
+            Expr::Path(path)
+                if path.segments.last().is_some_and(|s| s.name.value == "None")
+                    && is_std_variant(path, lang_hir::StdType::Option) =>
+            {
                 FalliblePayload::Vacuous
             }
             Expr::Call { callee, args } => {
@@ -179,8 +191,15 @@ impl Checker<'_> {
                     && let Some(seg) = path.segments.last()
                 {
                     match seg.name.value.as_str() {
-                        "Err" => return FalliblePayload::Vacuous,
-                        "Some" | "Ok" => {
+                        "Err" if is_std_variant(path, lang_hir::StdType::Result) => {
+                            return FalliblePayload::Vacuous;
+                        }
+                        "Some" if is_std_variant(path, lang_hir::StdType::Option) => {
+                            if let [arg] = args.as_slice() {
+                                return FalliblePayload::Payload(arg.value);
+                            }
+                        }
+                        "Ok" if is_std_variant(path, lang_hir::StdType::Result) => {
                             if let [arg] = args.as_slice() {
                                 return FalliblePayload::Payload(arg.value);
                             }
@@ -245,7 +264,7 @@ impl Checker<'_> {
             }
         }
 
-        let failure_code = Code::E0323;
+        let failure_code = Code::E0364;
         let mut all_ok = true;
         let mut had_static_proof = false;
         let mut checked_param_guards: HashSet<Span> = HashSet::new();
@@ -764,7 +783,7 @@ impl Checker<'_> {
             if caller_id == callee_id && rank_rel != SctRel::Lt {
                 self.proof_scratch.fn_rank_invalid.insert(caller_id);
                 let mut diag = Diagnostic::error(
-                    Code::E0323,
+                    Code::E0710,
                     call_span,
                     "recursive call does not strictly decrease non-negative termination measure",
                 );
@@ -776,7 +795,7 @@ impl Checker<'_> {
             } else if caller_id != callee_id && rank_rel == SctRel::None {
                 self.proof_scratch.fn_rank_invalid.insert(caller_id);
                 let mut diag = Diagnostic::error(
-                    Code::E0323,
+                    Code::E0710,
                     call_span,
                     "mutually recursive call does not preserve non-negative termination measure",
                 );

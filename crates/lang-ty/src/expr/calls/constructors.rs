@@ -167,7 +167,7 @@ impl Checker<'_> {
                         }
                         return member_ty;
                     }
-                    self.error(Code::E0202, span, format!("unknown member '{member_name}'"));
+                    self.error(Code::E0209, span, format!("unknown member '{member_name}'"));
                     return Ty::Unknown;
                 }
                 Err(crate::eval::Signal::Dependent(_)) => {
@@ -403,7 +403,7 @@ impl Checker<'_> {
                             pred,
                             span,
                             "constructed value does not satisfy refined type",
-                            Code::E0323,
+                            Code::E0364,
                         );
                     }
                 }
@@ -627,13 +627,13 @@ impl Checker<'_> {
                     }
                 } else if is_no_borrow {
                     self.error(
-                        Code::E0401,
+                        Code::E0553,
                         arg_span,
                         "consume-only linear type cannot carry live authority",
                     );
                 } else if is_user_linear && arg.mode == Mode::Shared {
                     self.error(
-                        Code::E0401,
+                        Code::E0553,
                         arg_span,
                         "linear type cannot carry shared ^mut authority",
                     );
@@ -817,7 +817,7 @@ impl Checker<'_> {
                                 }
                                 DefinitionKind::Effect(_) | DefinitionKind::EffectAlias => {
                                     self.error(
-                                        Code::E0301,
+                                        Code::E0818,
                                         span,
                                         "effect quotation requires '@' prefix: write '<@Eff>'",
                                     );
@@ -843,7 +843,7 @@ impl Checker<'_> {
                         || ForbiddenBehavior::from_name(&seg.name.value).is_some())
                 {
                     self.error(
-                        Code::E0301,
+                        Code::E0818,
                         span,
                         "cannot quote built-in behavior or '@io' as a declared effect",
                     );
@@ -858,7 +858,7 @@ impl Checker<'_> {
                     Ty::Entity(Some(QuotedEntity::Def(id)))
                 } else {
                     self.error(
-                        Code::E0301,
+                        Code::E0818,
                         span,
                         "effect quotation requires a declared effect or effect alias",
                     );
@@ -903,7 +903,7 @@ impl Checker<'_> {
                 };
                 if !valid {
                     self.error(
-                        Code::E0301,
+                        Code::E0818,
                         path.span,
                         if *is_effect {
                             "dynamic effect quotation requires a declared effect or effect alias"
@@ -933,7 +933,7 @@ impl Checker<'_> {
                         Ty::Param(_) | Ty::Infer(_) | Ty::Unknown => {}
                         _ => {
                             self.error(
-                                Code::E0301,
+                                Code::E0818,
                                 path.span,
                                 "dynamic declaration quotation requires an effect, sum type, sub, or module namespace",
                             );
@@ -988,7 +988,7 @@ impl Checker<'_> {
             }
             lang_syntax::syntax::Member::Index(_) => {
                 self.error(
-                    Code::E0301,
+                    Code::E0818,
                     span,
                     "Meta::attrs field target requires a nominal record type",
                 );
@@ -1002,7 +1002,7 @@ impl Checker<'_> {
                     Ty::Entity(None)
                 } else if !self.is_nominal_record(env, &adt) {
                     self.error(
-                        Code::E0301,
+                        Code::E0818,
                         span,
                         "Meta::attrs field target requires a nominal record type",
                     );
@@ -1010,7 +1010,7 @@ impl Checker<'_> {
                 } else if let Some(key) = static_key {
                     let has_field = self.nominal_record_has_field(env, &adt, &key);
                     if !has_field {
-                        self.error(Code::E0323, span, "invalid metadata coordinate");
+                        self.error(Code::E0818, span, "invalid metadata coordinate");
                         Ty::Entity(None)
                     } else {
                         Ty::Entity(Some(QuotedEntity::Field(adt, key)))
@@ -1022,7 +1022,7 @@ impl Checker<'_> {
             Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => Ty::Entity(None),
             _ => {
                 self.error(
-                    Code::E0301,
+                    Code::E0818,
                     span,
                     "Meta::attrs field target requires a nominal record type",
                 );
@@ -1074,7 +1074,7 @@ impl Checker<'_> {
                         Ty::Adt(_) | Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown
                     ) {
                         self.error(
-                            Code::E0301,
+                            Code::E0818,
                             target_span,
                             "Meta::attrs requires a declared type, member, function, effect, effect operation, or sub target",
                         );
@@ -1082,7 +1082,7 @@ impl Checker<'_> {
                 }
                 _ => {
                     self.error(
-                        Code::E0301,
+                        Code::E0818,
                         target_span,
                         "Meta::attrs requires a quoted declaration or member target",
                     );
@@ -1099,7 +1099,7 @@ impl Checker<'_> {
                 Ty::Entity(None) | Ty::Param(_) | Ty::Infer(_) | Ty::Unknown => {}
                 _ => {
                     self.error(
-                        Code::E0301,
+                        Code::E0818,
                         target_span,
                         "Meta::ops requires a quoted effect '<@Eff>' target",
                     );
@@ -1118,7 +1118,7 @@ impl Checker<'_> {
                     ) => {}
                 _ => {
                     self.error(
-                        Code::E0301,
+                        Code::E0818,
                         target_span,
                         "Meta::fns requires a quoted sub or module target",
                     );

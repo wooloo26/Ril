@@ -98,7 +98,7 @@ impl Checker<'_> {
         self.invalidate_loop_mutations(env, body);
         self.invalidate_live(
             env,
-            Code::E0533,
+            Code::E0310,
             span,
             crate::NarrowDropCause::OpenStateCall,
         );
@@ -187,7 +187,7 @@ impl Checker<'_> {
     pub(crate) fn check_clone(&mut self, env: &Env, ty: &Ty, span: Span, can_defer: bool) {
         let mut proof = CloneProof::default();
         if self.nonclonable(env, ty, true, &mut proof) || proof.unresolved && !can_defer {
-            self.error(Code::E0301, span, "clone requires a clonable shared object");
+            self.error(Code::E0530, span, "clone requires a clonable shared object");
         } else if proof.unresolved {
             self.pending_clone_checks
                 .push((env.clone(), ty.clone(), span));
@@ -389,7 +389,7 @@ impl Checker<'_> {
                 }
                 self.invalidate_live(
                     env,
-                    Code::E0533,
+                    Code::E0310,
                     span,
                     crate::NarrowDropCause::OpenStateCall,
                 );

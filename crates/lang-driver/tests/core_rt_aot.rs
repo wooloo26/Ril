@@ -619,8 +619,8 @@ fn main() @io -> () { bad_escape() }
             .result
             .diagnostics
             .iter()
-            .any(|d| d.code == Some(Code::E0607)),
-        "expected E0607 for arena escape, got: {:?}",
+            .any(|d| d.code == Some(Code::E0608)),
+        "expected E0608 for arena escape, got: {:?}",
         checked.result.diagnostics
     );
 
@@ -1190,7 +1190,7 @@ RilResult_unit host_close_box(RilFfiHandle h) {
     assert_eq!(out.stdout, b"255\n");
 
     // Verify negative compile-time guards on `decl c`:
-    // 1. `@no(panic)` on refined non-Result return is rejected with E0628.
+    // 1. `@no(panic)` on refined non-Result return is rejected with E0912.
     let bad_no_panic = r#"
 ffi(c) Bad {
     fn bad() @no(io, panic) -> 0..=100
@@ -1204,12 +1204,12 @@ fn main() -> () { let _ = Bad::bad() }
         chk.result
             .diagnostics
             .iter()
-            .any(|d| d.code == Some(Code::E0628)),
-        "expected E0628 for @no(panic) on refined non-Result decl c, got: {:?}",
+            .any(|d| d.code == Some(Code::E0912)),
+        "expected E0912 for @no(panic) on refined non-Result decl c, got: {:?}",
         chk.result.diagnostics
     );
 
-    // 2. `@Ffi::Async` on `decl c` is rejected with E0620.
+    // 2. `@Ffi::Async` on `decl c` is rejected with E0912.
     let bad_async = r#"
 use std/ffi
 ffi(c) Bad {
@@ -1224,8 +1224,8 @@ fn main() -> () {}
         chk2.result
             .diagnostics
             .iter()
-            .any(|d| d.code == Some(Code::E0620)),
-        "expected E0620 for @Ffi::Async on decl c, got: {:?}",
+            .any(|d| d.code == Some(Code::E0912)),
+        "expected E0912 for @Ffi::Async on decl c, got: {:?}",
         chk2.result.diagnostics
     );
     Ok(())
@@ -2686,7 +2686,7 @@ fn arena_horn_region_escape_and_invalid_usages_rejected() {
     let cases = [
         (
             "direct push to outer array inside inner arena without in_region",
-            Code::E0607,
+            Code::E0608,
             r#"
 use std/sys
 
@@ -2705,7 +2705,7 @@ fn main() -> () {
         ),
         (
             "helper alloc_into_mut push to outer array without in_region",
-            Code::E0607,
+            Code::E0608,
             r#"
 use std/sys
 
@@ -2728,7 +2728,7 @@ fn main() -> () {
         ),
         (
             "region_to_return via plain let param leaks inner slice into outer",
-            Code::E0607,
+            Code::E0608,
             r#"
 use std/sys
 
@@ -2756,7 +2756,7 @@ fn main() -> () {
         ),
         (
             "returning inner arena slice directly from Arena::scoped",
-            Code::E0607,
+            Code::E0608,
             r#"
 use std/sys
 
@@ -2896,7 +2896,7 @@ fn main() @io -> () {
         ),
         (
             "bare @no(panic) decl c returning bool rejected",
-            Code::E0628,
+            Code::E0912,
             r#"
 ffi(c) Host {
     fn bad_flag(x |> U32) @no(io, panic) -> bool
@@ -3359,7 +3359,7 @@ fn main() -> () {
             Code::E0523,
             NoProfile::NONE,
         ),
-        // 2. Parallel::join capturing thread-local `Sys::Region` -> E0301
+        // 2. Parallel::join capturing thread-local `Sys::Region` -> E0534
         (
             r#"
 use std/parallel
@@ -3375,10 +3375,10 @@ fn main() -> () {
     }
 }
 "#,
-            Code::E0301,
+            Code::E0534,
             NoProfile::NONE,
         ),
-        // 3. Parallel::join capturing `^mut` -> E0301
+        // 3. Parallel::join capturing `^mut` -> E0534
         (
             r#"
 use std/parallel
@@ -3389,7 +3389,7 @@ type Cell = .{ var v: int }
 }
 fn main() -> () { () }
 "#,
-            Code::E0301,
+            Code::E0534,
             NoProfile::NONE,
         ),
         // 4. Parallel::join allocating inside outer `Sys::Arena::fixed` without own Arena -> E0628
@@ -3442,7 +3442,7 @@ fn main() @io -> () {
             Code::E0534,
             NoProfile::NONE,
         ),
-        // 6. Array::split_mut forbids resizing split slice view -> E0306 (fixed length view!)
+        // 6. Array::split_mut forbids resizing split slice view -> E0301 (fixed length view!)
         (
             r#"
 fn main() -> () {
@@ -3453,10 +3453,10 @@ fn main() -> () {
     })
 }
 "#,
-            Code::E0306,
+            Code::E0301,
             NoProfile::NONE,
         ),
-        // 6b. Sys::Buffer::split_mut on Sys::Buffer<T> forbids Sys::Buffer::resize on split view -> E0306
+        // 6b. Sys::Buffer::split_mut on Sys::Buffer<T> forbids Sys::Buffer::resize on split view -> E0301
         (
             r#"
 use std/sys
@@ -3469,10 +3469,10 @@ fn main() @io -> () {
     })
 }
 "#,
-            Code::E0306,
+            Code::E0301,
             NoProfile::NONE,
         ),
-        // 6c. Sys::Buffer::split_mut on Sys::Buffer<T> forbids freeing borrowed split view -> E0528
+        // 6c. Sys::Buffer::split_mut on Sys::Buffer<T> forbids freeing borrowed split view -> E0553
         (
             r#"
 use std/sys
@@ -3485,7 +3485,7 @@ fn main() @io -> () {
     })
 }
 "#,
-            Code::E0528,
+            Code::E0553,
             NoProfile::NONE,
         ),
         // 6d. Sys::Buffer<U8> cannot coerce to resizable `mut []U8` -> E0301
@@ -3549,7 +3549,7 @@ fn main() -> () {
             Code::E0523,
             NoProfile::NONE,
         ),
-        // 8. Sys::Atomic::scoped handle escape -> E0528
+        // 8. Sys::Atomic::scoped handle escape -> E0553
         (
             r#"
 use std/sys
@@ -3558,7 +3558,7 @@ fn main() -> () {
     ()
 }
 "#,
-            Code::E0528,
+            Code::E0553,
             NoProfile::NONE,
         ),
         // 9. Sys::Atomic invalid compile-time ordering -> E0832
@@ -3577,7 +3577,7 @@ fn main() @io -> () {
             Code::E0832,
             NoProfile::NONE,
         ),
-        // 10. Sync::Mutex::scoped handle escape -> E0528
+        // 10. Sync::Mutex::scoped handle escape -> E0553
         (
             r#"
 use std/sync
@@ -3586,7 +3586,7 @@ fn main() -> () {
     ()
 }
 "#,
-            Code::E0528,
+            Code::E0553,
             NoProfile::NONE,
         ),
         // 11. Sync::Mutex::lock panicking body rejected (`@no(Suspend, panic)`) -> E0534
@@ -3612,7 +3612,7 @@ fn main() @io -> () { run_bad(true) }
             Code::E0534,
             NoProfile::NONE,
         ),
-        // 12. Local-arena dynamic array cannot enter Mutex/Channel -> E0607
+        // 12. Local-arena dynamic array cannot enter Mutex/Channel -> E0608
         (
             r#"
 @no(gc)
@@ -3637,7 +3637,7 @@ fn main() @io @no(gc) -> () {
     }
 }
 "#,
-            Code::E0607,
+            Code::E0608,
             NoProfile::NOGC,
         ),
         // 13. Unconsumed `Channel::Rx<T>` linear leak -> E0625
@@ -3695,7 +3695,7 @@ fn main() -> () {
             Code::E0625,
             NoProfile::NONE,
         ),
-        // 17. Consuming immortal `.bss` `Sys::Atomic::static_cell` via `Sys::Atomic::free` rejected -> E0528
+        // 17. Consuming immortal `.bss` `Sys::Atomic::static_cell` via `Sys::Atomic::free` rejected -> E0553
         (
             r#"
 use std/sync
@@ -3706,7 +3706,7 @@ fn main() @io -> () {
     Sys::Atomic::free(g)
 }
 "#,
-            Code::E0528,
+            Code::E0553,
             NoProfile::NONE,
         ),
         // 18. Omitting `ref` on immortal `.bss` `Sys::Atomic::static_cell` -> E0405

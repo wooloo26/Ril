@@ -68,7 +68,7 @@ impl Checker<'_> {
                 || !env.fn_ctx.remaining_with_effect_vars.is_empty())
         {
             self.error(
-                Code::E0626,
+                Code::E0624,
                 span,
                 "early exit in 'with fn' leaves declared '@with(...)' effect uninstalled",
             );
@@ -91,7 +91,7 @@ impl Checker<'_> {
                 })
             {
                 self.error(
-                    Code::E0713,
+                    Code::E0712,
                     span,
                     "enclosing function cannot propagate this error type",
                 );
@@ -111,7 +111,7 @@ impl Checker<'_> {
                 .is_some_and(|ty| ty.is_option(self.hir))
             {
                 self.error(
-                    Code::E0713,
+                    Code::E0712,
                     span,
                     "enclosing function cannot propagate None",
                 );
@@ -138,7 +138,7 @@ impl Checker<'_> {
                 || !env.fn_ctx.remaining_with_effect_vars.is_empty())
         {
             self.error(
-                Code::E0626,
+                Code::E0624,
                 span,
                 "early exit in 'with fn' leaves declared '@with(...)' effect uninstalled",
             );
@@ -196,7 +196,7 @@ impl Checker<'_> {
                 || !env.fn_ctx.remaining_with_effect_vars.is_empty())
         {
             self.error(
-                Code::E0626,
+                Code::E0624,
                 span,
                 "early exit in 'with fn' leaves declared '@with(...)' effect uninstalled",
             );
@@ -227,7 +227,7 @@ impl Checker<'_> {
                 .is_some_and(|cur| self.interrupt_fns.contains_key(&cur))
         {
             self.error(
-                Code::E0707,
+                Code::E0711,
                 target.span,
                 "'return recur' is not allowed on interrupt handlers",
             );
@@ -238,7 +238,7 @@ impl Checker<'_> {
         }
         if call.parameters.iter().any(|p| p.is_meta) {
             self.error(
-                Code::E0707,
+                Code::E0711,
                 target.span,
                 "'return recur' cannot target a function with 'meta' parameters",
             );
@@ -311,7 +311,7 @@ impl Checker<'_> {
                     }
                     if poly_rec {
                         self.error(
-                            Code::E0707,
+                            Code::E0711,
                             target.span,
                             "polymorphic recursion is not allowed in 'return recur'",
                         );
@@ -378,7 +378,7 @@ impl Checker<'_> {
             generics = resolved_generics;
             if poly_rec && !env.flags.shadow {
                 self.error(
-                    Code::E0707,
+                    Code::E0711,
                     target.span,
                     "polymorphic recursion is not allowed in 'return recur'",
                 );
@@ -497,7 +497,7 @@ impl Checker<'_> {
                                 report_span: span,
                                 guard_span: span,
                                 msg_prefix: "derive exit violates dependent record field refinement",
-                                failure_code: Code::E0323,
+                                failure_code: Code::E0364,
                             },
                         );
                     }
@@ -537,7 +537,7 @@ impl Checker<'_> {
         {
             if !env.flags.shadow && self.allowed_with_call_expr != Some((env.ctx.file, call_expr)) {
                 self.error(
-                    Code::E0534,
+                    Code::E0624,
                     span,
                     format!(
                         "'with fn {}' must be invoked in a 'with' statement",

@@ -183,7 +183,7 @@ impl<'p> Analyzer<'p> {
                     && self.program.is_thread_local(ty) == Some(true)
                 {
                     self.error(
-                        Code::E0301,
+                        Code::E0534,
                         span,
                         "detached callable cannot capture thread-local value",
                     );
@@ -217,7 +217,7 @@ impl<'p> Analyzer<'p> {
                 .any(|o| matches!(o.alloc_region, AllocRegion::Local { .. }))
             {
                 self.error(
-                    Code::E0607,
+                    Code::E0608,
                     err_span,
                     "detached callable cannot capture arena-allocated value",
                 );
@@ -238,7 +238,7 @@ impl<'p> Analyzer<'p> {
             for (_, mode) in &caps {
                 if *mode == Mode::Shared {
                     self.error(
-                        Code::E0301,
+                        Code::E0534,
                         span,
                         "&up(mut) callable cannot capture ^mut shared-mutable binding",
                     );
@@ -252,7 +252,7 @@ impl<'p> Analyzer<'p> {
             .any(|o| o.mode == Access::Shared)
         {
             self.error(
-                Code::E0301,
+                Code::E0534,
                 err_span,
                 "&up(mut) callable cannot capture ^mut shared-mutable state",
             );
@@ -270,7 +270,7 @@ impl<'p> Analyzer<'p> {
             })
         {
             self.error(
-                Code::E0607,
+                Code::E0608,
                 val_span,
                 "arena-allocated value cannot escape across &detach boundary",
             );
@@ -1639,7 +1639,7 @@ impl<'p> Analyzer<'p> {
             });
             if growth_escape {
                 self.error(
-                    Code::E0607,
+                    Code::E0608,
                     span,
                     "cannot grow outer collection inside inner Arena scope without `Arena::in_region`",
                 );
@@ -2063,7 +2063,7 @@ impl<'p> Analyzer<'p> {
                         self.error(
                             Code::E0604,
                             arg_span,
-                            "tail-jump argument cannot borrow a local binding from the exiting function frame",
+                            "tail-jump argument cannot reference a local binding from the exiting function frame",
                         );
                     }
                 }

@@ -138,7 +138,7 @@ fn main() @io -> () {
 
 #[test]
 fn py_e2e_decl_py_async_zerocopy_bytes_ffi_error_mut_rollback_and_traps() {
-    // 1. Verify `^mut` is rejected on `decl py` with E0401.
+    // 1. Verify `^mut` is rejected on `decl py` with E0912.
     let bad_shared = r#"
 ffi(py) PyBad {
     ^mut fn hold(^mut xs: []int) @io -> ()
@@ -149,10 +149,10 @@ fn main() @io -> () {
 }
 "#;
     let err = compile_ril_to_py(bad_shared, Unit::Bin, "bad.ril")
-        .expect_err("decl py must reject ^mut with E0401");
+        .expect_err("decl py must reject ^mut with E0912");
     assert!(
-        err.iter().any(|d| d.code == Some(Code::E0401)),
-        "expected E0401, got: {err:#?}"
+        err.iter().any(|d| d.code == Some(Code::E0912)),
+        "expected E0912, got: {err:#?}"
     );
 
     // 2. Full async + zero-copy bytes + Ffi::Error + bool-as-int trap + surrogate trap + mut rollback.

@@ -83,14 +83,14 @@ fn bad() -> () {
     Yield::step()
 }
 
--- @case ctl_continuation_forbids_projected_invocation compile-fail E0548
+-- @case ctl_continuation_forbids_projected_invocation compile-fail E0553
 eff Yield { fn emit() @ctl -> () }
 type Holder = .{ k: Ctl<fn() -> ()> }
 fn bad() -> () {
     with @ctl Yield::emit = \k -> {
         let h = Holder.{ k }
         Ctl::resume(h.k)
-        -- ^ E0548
+        -- ^ E0553
     }
     Yield::emit()
 }
@@ -398,7 +398,7 @@ fn bad(work: fn() &up(mut) &detach -> int) -> int {
     -- ^ E0523
 }
 
--- @case user_detach_value_rejects_local_arena_e0607 compile-fail E0607
+-- @case user_detach_value_rejects_local_arena_e0607 compile-fail E0608
 use std/sys
 fn user_send<T>(x: T) &detach(x) -> () { let _ = x }
 fn bad() @io -> !<(), Sys::AllocError> {
@@ -409,7 +409,7 @@ fn bad() @io -> !<(), Sys::AllocError> {
     Sys::Arena::frame(mut arena, \ref _ -> {
         let local_arr = [1, 2, 3]
         user_send(local_arr)
-        --        ^ E0607
+        --        ^ E0608
         ()
     })
 }

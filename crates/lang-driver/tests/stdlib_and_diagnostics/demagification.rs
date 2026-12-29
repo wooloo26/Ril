@@ -151,7 +151,7 @@ use std/test::assert
         (
             "type nom A(int)\ntype nom B(int)\nfn main() -> () { let _: B = A::(1) }\n",
             Stage::Type,
-            Code::E0305,
+            Code::E0301,
         ),
         (
             "type BadRaw = int._\nfn main() -> () {}\n",
@@ -161,7 +161,7 @@ use std/test::assert
         (
             "fn main() -> () { let _ = meta Meta::fields(<int>) }\n",
             Stage::Type,
-            Code::E0301,
+            Code::E0818,
         ),
         (
             "fn main() -> () { let _ = Meta::fields(<int>) }\n",

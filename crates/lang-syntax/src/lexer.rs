@@ -1141,7 +1141,7 @@ impl Lexer<'_> {
                     .flatten();
                 self.pos += digits;
                 if !self.take("}") || value.and_then(char::from_u32).is_none() {
-                    return Err(self.error(Code::E0109, start, "invalid Unicode scalar escape"));
+                    return Err(self.error(Code::E0108, start, "invalid Unicode scalar escape"));
                 }
                 Ok(())
             }
@@ -1346,7 +1346,7 @@ mod tests {
             ("let x = 'ab'\n", Code::E0107),
             ("let x = 'a\n", Code::E0107),
             ("let x = '\\q'\n", Code::E0108),
-            ("let x = '\\u{D800}'\n", Code::E0109),
+            ("let x = '\\u{D800}'\n", Code::E0108),
             ("let x = \"don\\'t\"\n", Code::E0108),
             ("let x = '\x07'\n", Code::E0105),
         ] {

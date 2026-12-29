@@ -44,7 +44,7 @@ impl Analyzer<'_> {
                 }
             } else {
                 self.error(
-                    Code::E0621,
+                    Code::E0620,
                     span,
                     "handler must target a user effect or effect operation",
                 );
@@ -223,7 +223,7 @@ impl Analyzer<'_> {
             && self.program.is_must_consume(&record_ty)
         {
             self.error(
-                Code::E0510,
+                Code::E0553,
                 rhs_span,
                 "must-consume linear record cannot be held by a lexical handler",
             );
@@ -609,7 +609,11 @@ impl Analyzer<'_> {
                 }
                 if p.mode == Mode::New && (is_non_writable || is_linear_root) {
                     self.error(
-                        Code::E0411,
+                        if is_linear_root {
+                            Code::E0553
+                        } else {
+                            Code::E0401
+                        },
                         name.span,
                         "new parameter requires a non-linear writable type",
                     );
@@ -756,7 +760,7 @@ impl Analyzer<'_> {
                     .any(|root| root.mode == Access::Ref || root.call_scoped_access)
             {
                 self.error(
-                    Code::E0528,
+                    Code::E0553,
                     body_span,
                     "cannot return a linear value through call-scoped ref or mut access",
                 );
@@ -1037,7 +1041,7 @@ impl Analyzer<'_> {
                     );
                 } else if !is_must_consume {
                     self.error(
-                        Code::E0548,
+                        Code::E0553,
                         node.span,
                         "closure cannot consume a captured binding",
                     );

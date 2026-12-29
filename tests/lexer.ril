@@ -30,9 +30,9 @@ let msg = ##"wrong closer"#
 let msg = "\q"
 -- ^ E0108
 
--- @case invalid_scalar compile-fail E0109
+-- @case invalid_scalar compile-fail E0108
 let msg = "\u{D800}"
--- ^ E0109
+-- ^ E0108
 
 -- @case non_ascii_bytes compile-fail E0110
 let msg = bytes#"λ"#
@@ -78,9 +78,9 @@ let bad = 'ab'
 let bad = '\q'
 -- ^ E0108
 
--- @case char_literal_surrogate compile-fail E0109
+-- @case char_literal_surrogate compile-fail E0108
 let bad = '\u{D800}'
--- ^ E0109
+-- ^ E0108
 
 -- @case string_rejects_single_quote_escape compile-fail E0108
 let bad = "don\'t"

@@ -1519,31 +1519,22 @@ enum Outcome {
         items: usize,
         ast_hash: String,
     },
-    EncErr(String),
-    LexErr(String),
-    ParseErr(String),
+    EncErr,
+    LexErr,
+    ParseErr,
 }
 
 fn run_rust_frontend(label: &str, bytes: &[u8], kind: Option<FileKind>) -> Outcome {
-    let source = match SourceFile::from_bytes(
+    let Ok(source) = SourceFile::from_bytes(
         FileId::from_path(Path::new(label)),
         PathBuf::from(label),
         bytes,
-    ) {
-        Ok(s) => s,
-        Err(diag) => {
-            let code = diag
-                .code
-                .map_or_else(|| "E0104".to_owned(), |c| c.to_string());
-            return Outcome::EncErr(code);
-        }
+    ) else {
+        return Outcome::EncErr;
     };
     let lexed = lexer::lex_with_recovery(&source);
-    if let Some(first) = lexed.diagnostics.first() {
-        let code = first
-            .code
-            .map_or_else(|| "E0101".to_owned(), |c| c.to_string());
-        return Outcome::LexErr(code);
+    if !lexed.diagnostics.is_empty() {
+        return Outcome::LexErr;
     }
     let resolved_kind = kind.unwrap_or_else(|| parser::infer_file_kind(&source, &lexed.tokens));
     match parser::parse(&source, &lexed.tokens, resolved_kind) {
@@ -1552,12 +1543,7 @@ fn run_rust_frontend(label: &str, bytes: &[u8], kind: Option<FileKind>) -> Outco
             items: ast.items.len(),
             ast_hash: hash_ast(&ast),
         },
-        Err(diag) => {
-            let code = diag
-                .code
-                .map_or_else(|| "E0120".to_owned(), |c| c.to_string());
-            Outcome::ParseErr(code)
-        }
+        Err(_) => Outcome::ParseErr,
     }
 }
 
@@ -1612,15 +1598,9 @@ fn run_self_hosted_parity_batch(items: &[(String, Option<FileKind>, Vec<u8>)]) -
                     items: parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
                     ast_hash: parts.get(3).copied().unwrap_or_default().to_owned(),
                 },
-                Some("ENC_ERR") => {
-                    Outcome::EncErr(parts.get(1).copied().unwrap_or_default().to_owned())
-                }
-                Some("LEX_ERR") => {
-                    Outcome::LexErr(parts.get(1).copied().unwrap_or_default().to_owned())
-                }
-                Some("PARSE_ERR") => {
-                    Outcome::ParseErr(parts.get(1).copied().unwrap_or_default().to_owned())
-                }
+                Some("ENC_ERR") => Outcome::EncErr,
+                Some("LEX_ERR") => Outcome::LexErr,
+                Some("PARSE_ERR") => Outcome::ParseErr,
                 other => panic!("unexpected parity-check line `{line}` ({other:?})"),
             }
         })

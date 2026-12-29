@@ -98,7 +98,7 @@ impl Checker<'_> {
                     Ty::Int | Ty::Unknown | Ty::Never | Ty::Infer(_) => Ty::Int,
                     _ => {
                         self.error(
-                            Code::E0348,
+                            Code::E0349,
                             node.span,
                             "range patterns require int, f32, or f64",
                         );
@@ -143,7 +143,7 @@ impl Checker<'_> {
                     if let (Some(Value::Int(a)), Some(Value::Int(b))) = (lo_const, hi_const)
                         && (a > b || (a == b && !inclusive))
                     {
-                        self.error(Code::E0348, node.span, "range pattern is empty");
+                        self.error(Code::E0349, node.span, "range pattern is empty");
                     }
                 }
                 self.require(env, node.span, &elem_ty, &normalized);

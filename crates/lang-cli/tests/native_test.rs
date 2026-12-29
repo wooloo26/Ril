@@ -309,8 +309,11 @@ fn must_take_zero_args(x: int) -> () {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(combined.contains("E0905"), "{combined}");
     assert!(combined.contains("E0904"), "{combined}");
+    assert!(
+        combined.contains("test function must be private"),
+        "{combined}"
+    );
 }
 
 #[test]

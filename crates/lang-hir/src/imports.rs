@@ -141,7 +141,7 @@ impl Program {
                         Some(Color::Visiting) => {
                             if reported.insert((node.to_owned(), next.clone())) {
                                 errors.push(Diagnostic::error(
-                                    Code::E0208,
+                                    Code::E0211,
                                     *span,
                                     format!(
                                         "cyclic package dependency involving {node} and {next}"
@@ -268,7 +268,7 @@ impl Program {
                                 let from_dir = dir_key(&program.file(node).path);
                                 let to_dir = dir_key(&program.file(next).path);
                                 errors.push(Diagnostic::error(
-                                    Code::E0208,
+                                    Code::E0211,
                                     span,
                                     format!(
                                         "cyclic cross-directory module dependency involving {} and {}",
@@ -444,7 +444,7 @@ impl Program {
             || (import.file.is_some() && self.is_same_or_ancestor(namespace, scope))
         {
             return Err(Diagnostic::error(
-                Code::E0208,
+                Code::E0211,
                 self.import_span(import),
                 "module cannot import itself",
             ));
@@ -482,7 +482,7 @@ impl Program {
                     }
                     if self.namespace(target) == Some(scope) {
                         return Err(Diagnostic::error(
-                            Code::E0208,
+                            Code::E0211,
                             name.span,
                             "module cannot import itself",
                         ));

@@ -1127,7 +1127,23 @@ impl Checker<'_> {
     }
 
     pub(crate) fn is_none_in(&self, file: FileId, id: ExprId) -> bool {
-        matches!(&self.ast(file).expr(id).value, Expr::Path(path) if path.segments.last().is_some_and(|part| part.name.value == "None"))
+        let Expr::Path(path) = &self.ast(file).expr(id).value else {
+            return false;
+        };
+        if !path
+            .segments
+            .last()
+            .is_some_and(|part| part.name.value == "None")
+        {
+            return false;
+        }
+        self.resolve(path.span).is_some_and(|def_id| {
+            matches!(
+                self.hir.definition(def_id).kind,
+                lang_hir::DefinitionKind::Variant(parent)
+                    if self.hir.std_type(parent) == Some(lang_hir::StdType::Option)
+            )
+        })
     }
 
     pub(super) fn is_none(&self, env: &Env, id: ExprId) -> bool {

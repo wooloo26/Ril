@@ -29,7 +29,7 @@ fn hidden_clone_restrictions_survive_separate_compilation() {
         );
         assert_eq!(
             checked.result.diagnostics[0].code,
-            Some(lang_source::diag::Code::E0301),
+            Some(lang_source::diag::Code::E0530),
             "{mount}"
         );
     }

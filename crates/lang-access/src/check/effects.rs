@@ -266,7 +266,7 @@ impl Analyzer<'_> {
             });
         let error = if local_effect {
             Some((
-                Code::E0618,
+                Code::E0612,
                 "effect must be handled in its declaring block".into(),
             ))
         } else if !ctx.in_function {

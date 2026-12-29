@@ -190,7 +190,7 @@ impl TestCollector<'_> {
                     let mut valid = true;
                     if stmt.value.visibility != Visibility::Private {
                         diagnostics.push(Diagnostic::error(
-                            Code::E0905,
+                            Code::E0904,
                             fun.name.span,
                             "test function must be private (remove `pub` or `pkg`)",
                         ));

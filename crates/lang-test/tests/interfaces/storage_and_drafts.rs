@@ -953,8 +953,8 @@ fn bad() @io -> !<(), Sys::AllocError> {
         );
         let d2 = Driver.analyze(&client2).err().unwrap_or_default();
         assert!(
-            d2.iter().any(|d| d.code == Some(Code::E0607)),
-            "{mount}: expected E0607 for local arena into imported &detach(x), got {d2:?}"
+            d2.iter().any(|d| d.code == Some(Code::E0608)),
+            "{mount}: expected E0608 for local arena into imported &detach(x), got {d2:?}"
         );
     }
 }
@@ -1033,7 +1033,7 @@ fn run() -> int {
             panic!("{mount}: valid with_fn client failed: {diags:#?}");
         }
 
-        // 2. Calling imported `pub with fn` outside `with` is rejected with E0534.
+        // 2. Calling imported `pub with fn` outside `with` is rejected with E0624.
         let mut bad_call = VirtualPackage::new(Unit::Lib);
         bad_call.insert(mount.into(), bytes.to_vec());
         bad_call.insert(
@@ -1049,8 +1049,8 @@ fn bad() -> () {
         );
         let d_call = Driver.analyze(&bad_call).err().unwrap_or_default();
         assert!(
-            d_call.iter().any(|d| d.code == Some(Code::E0534)),
-            "{mount}: expected E0534 for calling with fn outside with, got {d_call:?}"
+            d_call.iter().any(|d| d.code == Some(Code::E0624)),
+            "{mount}: expected E0624 for calling with fn outside with, got {d_call:?}"
         );
 
         // 3. Escaping `mut Scope` returned by imported `pub with fn` is rejected with E0528.

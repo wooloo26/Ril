@@ -210,7 +210,7 @@ impl Parser<'_> {
             self.skip_lines();
             if !self.eat("->") {
                 return Err(self.error(
-                    Code::E0101,
+                    Code::E0124,
                     self.current().span,
                     "expected '->' in refinement lambda",
                 ));
@@ -237,7 +237,7 @@ impl Parser<'_> {
                 self.skip_lines();
                 if !self.eat("->") {
                     return Err(self.error(
-                        Code::E0101,
+                        Code::E0124,
                         self.current().span,
                         "expected '->' in refinement lambda",
                     ));

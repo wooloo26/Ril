@@ -206,12 +206,12 @@ fn update() -> () {
     -- ^ E0520
 }
 
--- @case scalar_member_cannot_anchor_a_ref_view compile-fail E0402
+-- @case scalar_member_cannot_anchor_a_ref_view compile-fail E0401
 fn observe() -> () {
     let mut cell = Cell.{ count: 1 }
     cell.count += 1
     let ref view = ref cell.count
-    -- ^ E0402
+    -- ^ E0401
 }
 
 -- @case nested_writable_member_can_replace_a_scalar_slot compile-pass
@@ -240,12 +240,12 @@ fn update() -> int {
     saved.count
 }
 
--- @case scalar_member_cannot_supply_a_mutable_object compile-fail E0402
+-- @case scalar_member_cannot_supply_a_mutable_object compile-fail E0401
 fn update() -> () {
     let mut cell = Cell.{ var count: 1 }
     cell.count += 1
     let mut item = cell.count
-    -- ^ E0402
+    -- ^ E0401
 }
 
 -- @case immutable_member_cannot_supply_a_shared_writer compile-fail E0527
@@ -388,9 +388,9 @@ mut fn bad_amp_mut(mut cell: Cell) &mut -> () { cell.count = 2 }
 -- @case mut_param_without_amp_mut_compiles compile-pass
 mut fn ok_mut(mut cell: Cell) -> () { cell.count = 2 }
 
--- @case returning_fresh_requires_new_annotation compile-fail E0544
+-- @case returning_fresh_requires_new_annotation compile-fail E0510
 fn create() -> Cell { Cell.{ var count: 0 } }
--- ^ E0544
+-- ^ E0510
 
 -- @case named_construction compile-pass
 fn create() -> new Cell { Cell.{ var count: 0 } }
@@ -739,10 +739,10 @@ ref fn run(ref item: Cell) -> () {
     -- ^ E0406
 }
 
--- @case mutable_formal_is_a_fixed_slot compile-fail E0502
+-- @case mutable_formal_is_a_fixed_slot compile-fail E0501
 mut fn reset(mut item: Cell) -> () {
     item = Cell.{ var count: 0 }
-    -- ^ E0502
+    -- ^ E0501
     item.count += 1
 }
 
@@ -2152,19 +2152,19 @@ fn edit(cell: Cell) -> int {
     writable.fresh[0].value
 }
 
--- @case destructuring_cannot_upgrade_immutable_field compile-fail E0521 no-prelude
+-- @case destructuring_cannot_upgrade_immutable_field compile-fail E0551 no-prelude
 type Box = .{ fixed: []int }
 fn invalid() -> () {
     let .{ mut fixed } = Box.{ fixed: [1, 2] }
-    -- ^ E0521
+    -- ^ E0551
     Array::push(mut fixed, 3)
 }
 
--- @case snapshot_blocks_writable_destructuring_even_on_mutable_schema compile-fail E0521 no-prelude
+-- @case snapshot_blocks_writable_destructuring_even_on_mutable_schema compile-fail E0551 no-prelude
 type Box = .{ mut field: []int }
 fn invalid(snapshot: Box) -> () {
     let .{ mut field } = snapshot
-    -- ^ E0521
+    -- ^ E0551
     Array::push(mut field, 3)
 }
 
@@ -2478,12 +2478,12 @@ fn update() -> () {
     -- ^ E0520
 }
 
--- @case a_shared_marker_requires_a_shared_binding compile-fail E0527
+-- @case a_shared_marker_requires_a_shared_binding compile-fail E0531
 fn inspect() -> int {
     let mut state = Cell.{ var count: 41 }
     state.count += 1
     let ref view = ^mut state
-    -- ^ E0527
+    -- ^ E0531
     view.count
 }
 
@@ -2505,10 +2505,10 @@ fn inspect() -> int {
     view.count
 }
 
--- @case a_ref_marker_cannot_anchor_a_fresh_temporary compile-fail E0543
+-- @case a_ref_marker_cannot_anchor_a_fresh_temporary compile-fail E0531
 fn inspect() -> int {
     let ref view = ref Cell.{ var count: 42 }
-    -- ^ E0543
+    -- ^ E0531
     view.count
 }
 
@@ -3299,11 +3299,11 @@ fn bad() -> () {
     }
 }
 
--- @case wrap_with_ref_of_fresh_record_triggers_e0543 compile-fail E0543
+-- @case wrap_with_ref_of_fresh_record_triggers_e0543 compile-fail E0531
 type nom User(.{ var id: int })
 fn bad() -> int {
     let ref u = User::(ref .{ var id: 1 })
-    -- ^ E0543
+    -- ^ E0531
     u.id
 }
 
@@ -3392,29 +3392,29 @@ fn bad() -> new []int {
     xs
 }
 
--- @case option_i_ctl_forbids_access_modes_and_var compile-fail E0402
+-- @case option_i_ctl_forbids_access_modes_and_var compile-fail E0553
 eff Yield { fn pause() @ctl -> () }
 fn bad() -> () {
     with @ctl Yield::pause = \k -> {
         let ref _r = k
-        -- ^ E0402
+        -- ^ E0553
         Ctl::unwind(k)
     }
     Yield::pause()
 }
 
--- @case option_i_ctl_forbids_var_slot compile-fail E0532
+-- @case option_i_ctl_forbids_var_slot compile-fail E0553
 eff Yield { fn pause() @ctl -> () }
 fn bad() -> () {
     with @ctl Yield::pause = \k -> {
         var holder = k
-        -- ^ E0532
+        -- ^ E0553
         Ctl::unwind(holder)
     }
     Yield::pause()
 }
 
--- @case option_i_ctl_container_forbids_indexing_and_for compile-fail E0548
+-- @case option_i_ctl_container_forbids_indexing_and_for compile-fail E0553
 eff Yield { fn pause() @ctl -> () }
 type sum Step { Done; Yielded(Ctl<fn() -> Step>) }
 fn run_step() -> Step {
@@ -3430,7 +3430,7 @@ fn bad() -> () {
     }
     if len(ref ready) > 0 {
         let _ = ready[0]
-        -- ^ E0548
+        -- ^ E0553
     }
     recur {
         if let Some(k) = Array::pop(mut ready) {
@@ -3685,79 +3685,79 @@ fn bad() @Yield -> int {
     close_fd(f)
 }
 
--- @case linear_consume_through_ref_param_rejected compile-fail E0528
+-- @case linear_consume_through_ref_param_rejected compile-fail E0553
 linear type nom Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 ref fn bad(ref t: Ticket) -> int {
--- ^ E0528
+-- ^ E0553
     spend(t)
 }
 
--- @case linear_consume_through_mut_param_rejected compile-fail E0528
+-- @case linear_consume_through_mut_param_rejected compile-fail E0553
 linear type(sub) nom File(.{ var n: int })
 fn close(f: File) -> int { f._.n }
 mut fn bad(mut f: File) -> int {
--- ^ E0528
+-- ^ E0553
     f._.n = 1
     close(f)
 }
 
--- @case linear_return_through_ref_param_rejected compile-fail E0528
+-- @case linear_return_through_ref_param_rejected compile-fail E0553
 linear type nom Ticket(int)
 ref fn bad(ref t: Ticket) -> Ticket {
--- ^ E0528
+-- ^ E0553
     t
 }
 
--- @case linear_var_slot_rejected compile-fail E0532
+-- @case linear_var_slot_rejected compile-fail E0553
 linear type nom Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 fn bad() -> int {
     var t = Ticket::(1)
-    -- ^ E0532
+    -- ^ E0553
     spend(t)
 }
 
--- @case linear_let_ref_rejected compile-fail E0402
+-- @case linear_let_ref_rejected compile-fail E0553
 linear type nom Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 fn bad() -> int {
     let t = Ticket::(1)
     let ref r = t
-    -- ^ E0402
+    -- ^ E0553
     spend(t)
 }
 
--- @case linear_shared_param_rejected compile-fail E0401
+-- @case linear_shared_param_rejected compile-fail E0553
 linear type nom Ticket(int)
 ^mut fn bad(^mut t: Ticket) -> () { () }
--- ^ E0401
+-- ^ E0553
 
--- @case linear_new_param_rejected compile-fail E0411
+-- @case linear_new_param_rejected compile-fail E0553
 linear type nom Ticket(int)
 fn bad(new t: Ticket) -> int { t._ }
--- ^ E0411
+-- ^ E0553
 
--- @case linear_direct_new_return_rejected compile-fail E0546
+-- @case linear_direct_new_return_rejected compile-fail E0553
 linear type nom Ticket(int)
 fn bad() -> new Ticket { Ticket::(1) }
--- ^ E0546
+-- ^ E0553
 
 -- @case linear_via_param_rejected compile-fail E0550
 linear type nom Ticket(int)
 fn bad(via t: Ticket) -> int { t._ }
 -- ^ E0550
 
--- @case linear_member_mode_rejected compile-fail E0356
+-- @case linear_member_mode_rejected compile-fail E0553
 linear type nom Ticket(int)
 type Bag = [mut]Ticket
--- ^ E0356
+-- ^ E0553
 
--- @case linear_clone_rejected compile-fail E0301
+-- @case linear_clone_rejected compile-fail E0530
 linear type(sub) nom Boxed(.{ n: int })
 ref fn bad(ref b: Boxed) -> Boxed {
     clone(ref b)
-    -- ^ E0301
+    -- ^ E0530
 }
 
 -- @case linear_derive_rejected compile-fail E0536
@@ -3797,7 +3797,7 @@ fn bad() -> int {
     -- ^ E0625
 }
 
--- @case linear_plain_index_in_recur_rejected compile-fail E0548
+-- @case linear_plain_index_in_recur_rejected compile-fail E0553
 linear type nom Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 fn bad() -> () {
@@ -3805,7 +3805,7 @@ fn bad() -> () {
     recur 0..len(ref xs) as i..end {
         if i < end {
             let t = xs[i]
-            -- ^ E0548
+            -- ^ E0553
             let _ = spend(t)
             recur((i + 1)..end)
         }
@@ -3831,7 +3831,7 @@ fn bad() -> () {
     -- ^ E0625
 }
 
--- @case linear_generic_while_dup_rejected compile-fail E0548
+-- @case linear_generic_while_dup_rejected compile-fail E0553
 linear type nom Ticket(int)
 fn loop_use<T>(n: int, x: T) -> () {
     recur 0..n as i..end {
@@ -3845,7 +3845,7 @@ fn loop_use<T>(n: int, x: T) -> () {
 fn bad() -> () {
     let t = Ticket::(1)
     loop_use(2, t)
-    -- ^ E0548
+    -- ^ E0553
 }
 
 -- @case recur_collection_traversal_with_in_range_guard compile-pass
@@ -3956,7 +3956,7 @@ fn main() -> () {
     assert(u[0] == 0 && u[1] == 2 && u[2] == 4 && u[3] == 6)
 }
 
--- @case fixed_len_mut_array_unproved_len_rejected compile-fail E0323
+-- @case fixed_len_mut_array_unproved_len_rejected compile-fail E0364
 mut fn fill_fixed(n |> Nat, mut out: [n]int) -> () {
     recur 0..n as i {
         out[i] = i
@@ -3967,7 +3967,7 @@ mut fn bad(mut u: []int) -> () {
     fill_fixed(4, mut u)
 }
 
--- @case fixed_len_shared_mut_array_rejected compile-fail E0306
+-- @case fixed_len_shared_mut_array_rejected compile-fail E0301
 ^mut fn fill_shared(n |> Nat, ^mut out: [n]int) -> () {
     if n > 0 {
         out[0] = 1
@@ -3980,7 +3980,7 @@ fn bad() -> () {
     fill_shared(4, ^mut u)
 }
 
--- @case fixed_len_mut_array_reverse_widening_rejected compile-fail E0306
+-- @case fixed_len_mut_array_reverse_widening_rejected compile-fail E0301
 mut fn grow(mut xs: []int) -> () {
     Array::push(mut xs, 1)
 }
@@ -4088,12 +4088,12 @@ fn make() -> Box {
     Box::(.{ items: xs })
 }
 
--- @case non_writable_clone_projection_cannot_bind_mut compile-fail E0402
+-- @case non_writable_clone_projection_cannot_bind_mut compile-fail E0401
 type nom Cfg(.{ items: []int })
 type State = .{ var tag: int, cfg: Cfg }
 fn bad(s: State) -> int {
     let mut c = clone(s).cfg
-    --  ^ E0402
+    --  ^ E0401
     len(c.items)
 }
 
@@ -4520,7 +4520,7 @@ fn bad(h: Holder) -> Holder {
     out
 }
 
--- @case derive_where_helper_invalidates_dbm_facts compile-fail E0323
+-- @case derive_where_helper_invalidates_dbm_facts compile-fail E0364
 type Box = .{ var n: int }
 fn take_pos(x: int |> (\v -> v > 0)) -> int { x }
 fn bad(b: Box) -> Box {
@@ -4528,7 +4528,7 @@ fn bad(b: Box) -> Box {
         d.n = 5
         reset()
         let _ = take_pos(d.n)
-        --               ^ E0323
+        --               ^ E0364
     where
         mut fn reset() &up(mut d) -> () { d.n = 0 }
     }
@@ -4897,11 +4897,11 @@ mut fn bad(mut xs: []int |> (\a -> len(a) > 0)) -> () {
     }
 }
 
--- @case recur_in_linear_container_rejected_e0548 compile-fail E0548
+-- @case recur_in_linear_container_rejected_e0548 compile-fail E0553
 linear type nom Handle(int)
 fn bad(xs: []Handle) -> []Handle {
     recur in(xs) as _h {
-    --               ^ E0548
+    --               ^ E0553
         ()
     }
     xs
@@ -4940,14 +4940,14 @@ fn bad() -> new [int: Token] {
     -- ^ E0625
 }
 
--- @case map_comp_rejects_generic_linear_value_e0548 compile-fail E0548
+-- @case map_comp_rejects_generic_linear_value_e0548 compile-fail E0553
 linear type nom Token(int)
 fn build_map<V>(n: int, make: fn(int) -> V) -> new [int: V] {
     [in(0..n) as i -> i % 2: make(i)]
 }
 fn bad() -> new [int: Token] {
     build_map(3, \i -> Token::(i))
-    -- ^ E0548
+    -- ^ E0553
 }
 
 -- @case map_comp_forbids_mutation_during_iteration_e0537 compile-fail E0537
@@ -4988,7 +4988,7 @@ fn bad(via xs: []int) -> () {
     }
 }
 
--- @case in_let_field_ref_on_value_rejected_e0410 compile-fail E0410
+-- @case in_let_field_ref_on_value_rejected_e0410 compile-fail E0401
 type Row = .{ id: int, items: []int }
 fn bad(rows: []Row) -> () {
     recur in(rows) as .{ ref id, items } {
@@ -5002,7 +5002,7 @@ fn bad(rows: []Row) -> new [][]int {
     [in(rows) as .{ id: _, ref items } -> items]
 }
 
--- @case in_let_unproved_guard_rejected_e0323 compile-fail E0323
+-- @case in_let_unproved_guard_rejected_e0323 compile-fail E0364
 fn bad() -> int {
     var acc = 0
     recur in(0..5) as x |> Positive {
@@ -5228,7 +5228,7 @@ fn bad() @Task::Task -> () {
     let _ = Task::await(t)
 }
 
--- @case shared_cell_rejects_local_arena_e0607 compile-fail E0607
+-- @case shared_cell_rejects_local_arena_e0607 compile-fail E0608
 use std/sync
 use std/sys
 
@@ -6077,7 +6077,7 @@ fn bad() -> int {
     v.item.count
 }
 
--- @case record_ref_field_rejects_shared_marker_e0527 compile-fail E0527
+-- @case record_ref_field_rejects_shared_marker_e0527 compile-fail E0531
 type View = .{ ref item: Cell }
 fn bad() -> int {
     let mut c = Cell.{ var count: 1 }

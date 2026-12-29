@@ -271,7 +271,7 @@ impl Walk<'_> {
         self.current_where_siblings = prev_sig_siblings;
         self.signature = Some(SignatureBarrier {
             names: below,
-            code: Code::E0706,
+            code: Code::E0705,
         });
         for parameter in &function.signature.params {
             if let Some(name) = &parameter.name {

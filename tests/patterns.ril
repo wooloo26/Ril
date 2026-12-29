@@ -69,10 +69,10 @@ fn read(val: (bool, int)) -> int {
     }
 }
 
--- @case invalid_range compile-fail E0348
+-- @case invalid_range compile-fail E0349
 fn hit(n: int) -> bool {
     match n { 4 .. 3 -> true; _ -> false }
-    -- ^ E0348
+    -- ^ E0349
 }
 
 -- @case let_else_must_exit compile-fail E0321
@@ -213,10 +213,10 @@ fn bad(value: Failure) -> int {
     }
 }
 
--- @case sum_spread_rejects_conflicting_payload compile-fail E0213
+-- @case sum_spread_rejects_conflicting_payload compile-fail E0210
 type sum Before { Read }
 type sum After { ..Before; Read() }
--- ^ E0213
+-- ^ E0210
 
 -- @case sum_spread_resolves_without_recursive_expansion compile-fail E0313
 type sum First { ..Second }
@@ -346,7 +346,7 @@ fn good() -> int {
     }
 }
 
--- @case record_rest_linear_from_ref_rejected compile-fail E0528 stage=access
+-- @case record_rest_linear_from_ref_rejected compile-fail E0553 stage=access
 linear type nom Tok(int)
 ref fn bad(ref r: .{ tok: Tok, x: int }) -> int {
     let ref .{ x, ..rest } = ref r

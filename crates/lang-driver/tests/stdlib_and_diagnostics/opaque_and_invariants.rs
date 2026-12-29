@@ -119,8 +119,8 @@ fn main() -> () {
             .result
             .diagnostics
             .iter()
-            .any(|d| d.code == Some(Code::E0323)),
-        "expected E0323 on invalid opaque(pkg) invariant construction, got {:?}",
+            .any(|d| d.code == Some(Code::E0364)),
+        "expected E0364 on invalid opaque(pkg) invariant construction, got {:?}",
         checked.result.diagnostics
     );
 

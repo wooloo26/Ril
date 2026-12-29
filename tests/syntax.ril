@@ -77,9 +77,9 @@ let Some(USER_ID) = Some(1)
 let Some(MAX) = Some(1)
 -- ^ E0103
 
--- @case chained_assignment compile-fail E0701
+-- @case chained_assignment compile-fail E0120
 let impossible = a = b = c
--- ^ E0701
+-- ^ E0120
 
 -- @case fallback_transfer_rejected_at_parse compile-fail E0120 stage=parse
 fn test(x: ?int) -> int { x ?? return 0 }
@@ -174,7 +174,7 @@ where
     fn main() -> int { 42 }
 }
 
--- @case signature_where_runtime_fn_rejected_e0704 compile-fail E0704
+-- @case signature_where_runtime_fn_rejected_e0704 compile-fail E0702
 pub fn bad() -> int
 where
     fn helper() -> int { 1 }
@@ -196,21 +196,21 @@ fn bad() -> () {
     }
 }
 
--- @case type_decl_forbids_effect_annotation_e0330 compile-fail E0330
+-- @case type_decl_forbids_effect_annotation_e0330 compile-fail E0613
 type nom BadEff(@io)
 
--- @case type_decl_forbids_state_annotation_e0331 compile-fail E0331
+-- @case type_decl_forbids_state_annotation_e0331 compile-fail E0613
 type nom BadState(&up)
 
--- @case sum_variant_forbids_effect_annotation_e0332 compile-fail E0332
+-- @case sum_variant_forbids_effect_annotation_e0332 compile-fail E0613
 type sum BadSum {
     A(int) @io
 }
 
--- @case generic_bound_forbids_effect_annotation_e0334 compile-fail E0334
+-- @case generic_bound_forbids_effect_annotation_e0334 compile-fail E0613
 fn bad<T: @io>(x: T) -> T { x }
 
--- @case type_fn_forbids_effect_annotation_e0335 compile-fail E0335
+-- @case type_fn_forbids_effect_annotation_e0335 compile-fail E0613
 type fn BadTf<T> @io -> type { <T> }
 
 -- @case where_block_forbids_non_helper_stmt_e0702 compile-fail E0702
@@ -220,13 +220,13 @@ where
     let x = 2
 }
 
--- @case block_body_forbids_sequential_fn_decl_e0703 compile-fail E0703
+-- @case block_body_forbids_sequential_fn_decl_e0703 compile-fail E0702
 fn bad() -> int {
     fn inner() -> int { 1 }
     inner()
 }
 
--- @case signature_where_forbids_non_type_decl_e0704 compile-fail E0704
+-- @case signature_where_forbids_non_type_decl_e0704 compile-fail E0702
 fn bad(x: int) -> int
 where
     let y = 1

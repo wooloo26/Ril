@@ -79,6 +79,7 @@ fn lower_impl(
         signature_implicit_indices: HashMap::new(),
         decl_fns: HashMap::new(),
         where_fn_siblings: HashMap::new(),
+        shadowed_declarations: Vec::new(),
         target,
         target_triple: None,
         entry,
@@ -151,7 +152,7 @@ fn lower_impl(
     }
     program.attach_stdlib(&mut imports, &mut errors);
     program.load_imports(imports, &mut errors);
-    program.check_prelude_collisions(&mut errors);
+    program.record_prelude_shadowings();
     if errors.is_empty() || partial {
         walk::check(&mut program, &mut errors);
         program.check_package_cycles(&mut errors);
@@ -652,7 +653,8 @@ impl Program {
                     && !signature.obligations.open_state
                     && signature.obligations.state.is_empty()
                     && signature.where_proofs.is_empty();
-                !fun.is_meta
+                def.visibility == Visibility::Private
+                    && !fun.is_meta
                     && fun.generics.is_empty()
                     && signature.params.is_empty()
                     && result_ok
@@ -669,7 +671,8 @@ impl Program {
         }
     }
 
-    pub(super) fn check_prelude_collisions(&self, errors: &mut Vec<Diagnostic>) {
+    pub(super) fn record_prelude_shadowings(&mut self) {
+        let mut recorded = Vec::new();
         for (idx, scope) in self.scopes.iter().enumerate() {
             let scope_id = ScopeId(idx);
             let is_module_or_sub = self.roots.values().any(|&r| r == scope_id)
@@ -706,13 +709,14 @@ impl Program {
                     Target::Module(target_scope) => Span::new(scope.file, 0, 0)
                         .min_or(self.scope(target_scope).file, scope.file),
                 };
-                errors.push(Diagnostic::error(
-                    Code::E0203,
+                recorded.push(crate::ShadowedDeclaration {
                     span,
-                    format!("name {name} shadows a prelude binding"),
-                ));
+                    name: name.clone(),
+                    reason: "a prelude binding",
+                });
             }
         }
+        self.shadowed_declarations.extend(recorded);
     }
 }
 

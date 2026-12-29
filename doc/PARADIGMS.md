@@ -1,6 +1,6 @@
 # Ril Guide and Paradigms
 
-A concise, code-first guide to Ril's mental model, core features, state paradigms, and standard library. For formal grammar, complete static rules, package targets, and all 171 diagnostic codes, see [SPEC.md](SPEC.md).
+A concise, code-first guide to Ril's mental model, core features, state paradigms, and standard library. For formal grammar, complete static rules, package targets, and all 143 diagnostic codes, see [SPEC.md](SPEC.md).
 
 ---
 

@@ -629,7 +629,7 @@ impl Analyzer<'_> {
             && let Some(rest_name) = rest_binding
         {
             self.error(
-                Code::E0528,
+                Code::E0553,
                 rest_name.span,
                 "cannot extract linear fields into rest pattern through ref or mut access",
             );
@@ -684,7 +684,7 @@ impl Analyzer<'_> {
                         || child.origins().any(|origin| origin.draft.is_some())))
             {
                 self.error(
-                    Code::E0521,
+                    Code::E0551,
                     field.name.span,
                     "pattern field cannot receive writable authority",
                 );

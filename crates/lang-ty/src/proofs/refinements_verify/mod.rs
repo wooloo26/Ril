@@ -30,7 +30,7 @@ impl Checker<'_> {
         if let Some(pred) = self.lower_expr_to_pred(env, &mut scratch, pred_expr)
             && !scratch.entails(&pred)
         {
-            let mut diag = Diagnostic::error(Code::E0323, report_span, msg_prefix.to_owned());
+            let mut diag = Diagnostic::error(Code::E0364, report_span, msg_prefix.to_owned());
             if !self.hir.is_stdlib_file(guard_span.file) {
                 diag = diag.with_label(guard_span, "required by this refinement predicate");
             }
@@ -53,7 +53,7 @@ impl Checker<'_> {
             expected_ty,
             report_span,
             msg_prefix,
-            Code::E0323,
+            Code::E0364,
         );
     }
 

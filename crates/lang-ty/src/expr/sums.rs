@@ -339,7 +339,7 @@ impl<'a> Checker<'a> {
                             if subset.kind == AdtKind::Sum
                                 && self.adts.gadt_sums.contains(&subset.definition) =>
                         {
-                            self.error(Code::E0306, span, "GADT sum cannot be spread");
+                            self.error(Code::E0366, span, "GADT sum cannot be spread");
                         }
                         Ty::Adt(subset) if subset.kind == AdtKind::Sum && !subset.is_sealed() => {
                             for (name, payload) in self.sum_variant_shapes(&subset, active, span) {
@@ -418,7 +418,7 @@ impl<'a> Checker<'a> {
                 if previous.get() != &payload =>
             {
                 self.error(
-                    Code::E0213,
+                    Code::E0210,
                     span,
                     format!("conflicting payload for {}", previous.key()),
                 );

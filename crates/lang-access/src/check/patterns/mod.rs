@@ -105,7 +105,7 @@ impl Analyzer<'_> {
                 }
                 if ledger.linear_consumed.len() > consumed_before {
                     self.error(
-                        Code::E0548,
+                        Code::E0553,
                         node.span,
                         "range pattern bound cannot consume a must-consume value",
                     );

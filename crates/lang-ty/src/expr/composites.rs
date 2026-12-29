@@ -52,7 +52,7 @@ impl Checker<'_> {
                             Ty::Unknown
                         } else {
                             self.error(
-                                Code::E0715,
+                                Code::E0714,
                                 node.span,
                                 "safe member access requires an option",
                             );
@@ -73,7 +73,7 @@ impl Checker<'_> {
                             Ty::Unknown
                         } else {
                             self.error(
-                                Code::E0715,
+                                Code::E0714,
                                 node.span,
                                 "safe unwrap '._' requires an option",
                             );
@@ -154,7 +154,7 @@ impl Checker<'_> {
         if is_record {
             let _ = self.expr(env, index, None);
             self.error(
-                Code::E0324,
+                Code::E0337,
                 span,
                 "record projection requires a static coordinate",
             );
@@ -512,7 +512,7 @@ impl Checker<'_> {
             let found = required.get_mut(&field.name.value);
             if found.is_none() {
                 if !open {
-                    self.error(Code::E0302, field.name.span, "unexpected record field");
+                    self.error(Code::E0336, field.name.span, "unexpected record field");
                 }
                 let mode = self.member_mode(env, &field.storage);
                 let ty = self.field_expr(env, field, None);
@@ -588,7 +588,7 @@ impl Checker<'_> {
                                 report_span: field.name.span,
                                 guard_span: field.name.span,
                                 msg_prefix: "field value does not satisfy refined type",
-                                failure_code: Code::E0323,
+                                failure_code: Code::E0364,
                             },
                         );
                     }
@@ -613,7 +613,7 @@ impl Checker<'_> {
                 if found.is_none() {
                     if !open {
                         self.error(
-                            Code::E0302,
+                            Code::E0336,
                             spread_span,
                             format!("unexpected record field {fname} from spread"),
                         );
@@ -649,7 +649,7 @@ impl Checker<'_> {
                                 report_span: spread_span,
                                 guard_span: spread_span,
                                 msg_prefix: "spread field value does not satisfy refined type",
-                                failure_code: Code::E0323,
+                                failure_code: Code::E0364,
                             },
                         );
                     }
@@ -707,7 +707,7 @@ impl Checker<'_> {
                         report_span: field_span,
                         guard_span: field_span,
                         msg_prefix: "dependent record field does not satisfy refined type",
-                        failure_code: Code::E0323,
+                        failure_code: Code::E0364,
                     },
                 );
             }
@@ -1016,7 +1016,7 @@ impl Checker<'_> {
                     Some(m.ty.clone())
                 } else {
                     if !open {
-                        self.error(Code::E0302, span, format!("unexpected record field {key}"));
+                        self.error(Code::E0336, span, format!("unexpected record field {key}"));
                     }
                     None
                 }

@@ -156,16 +156,6 @@ impl Parser<'_> {
                 "visibility modifier is not allowed in local scope",
             ));
         }
-        if context == Context::Module
-            && self.kind == FileKind::Executable
-            && visibility != Visibility::Private
-        {
-            return Err(self.error(
-                Code::E0905,
-                start,
-                "executable root declarations are private",
-            ));
-        }
         let meta = self.is("meta")
             && (self.next_text() == "let" || self.is_fn_decl_start_at(self.pos + 1));
         if meta {
@@ -180,7 +170,7 @@ impl Parser<'_> {
             is_fn_decl || matches!(self.text(), "eff" | "sub") || is_type_decl || is_with_fn;
         if context == Context::Block && declaration {
             return Err(self.error(
-                Code::E0703,
+                Code::E0702,
                 start,
                 "local declaration belongs in a trailing where clause",
             ));
@@ -199,14 +189,14 @@ impl Parser<'_> {
                 || is_with_fn)
         {
             return Err(self.error(
-                Code::E0704,
+                Code::E0702,
                 start,
                 "invalid declaration in signature where clause",
             ));
         }
         if context == Context::LoopWhere && !is_type_decl {
             return Err(self.error(
-                Code::E0704,
+                Code::E0702,
                 start,
                 "loop where clause only admits static invariants and local type declarations",
             ));
@@ -1396,7 +1386,7 @@ impl Parser<'_> {
         let params = self.generics()?;
         for param in &params {
             if param.is_effect {
-                return Err(self.error(Code::E0335, param.name.span, "type functions are pure"));
+                return Err(self.error(Code::E0613, param.name.span, "type functions are pure"));
             }
             if param
                 .name
@@ -1412,7 +1402,7 @@ impl Parser<'_> {
             }
         }
         if matches!(self.text(), "@" | "&") {
-            return Err(self.error(Code::E0335, self.current().span, "type functions are pure"));
+            return Err(self.error(Code::E0613, self.current().span, "type functions are pure"));
         }
         self.require("->")?;
         self.skip_lines();
@@ -1741,7 +1731,7 @@ impl Parser<'_> {
         };
         if matches!(self.text(), "@" | "&") {
             return Err(self.error(
-                Code::E0332,
+                Code::E0613,
                 self.current().span,
                 "variant payload cannot have effect or state clauses",
             ));
@@ -1772,7 +1762,7 @@ impl Parser<'_> {
         let mut elements = self.list(")", |p| {
             if matches!(p.text(), "@" | "&") {
                 return Err(p.error(
-                    if p.is("@") { Code::E0330 } else { Code::E0331 },
+                    Code::E0613,
                     p.current().span,
                     "effect and state clauses cannot be used as data representations",
                 ));
@@ -1789,7 +1779,7 @@ impl Parser<'_> {
             let ty = ty_res?;
             if matches!(p.text(), "@" | "&") {
                 return Err(p.error(
-                    Code::E0333,
+                    Code::E0613,
                     p.current().span,
                     "element effect/state belongs on a callable type",
                 ));
@@ -1876,11 +1866,7 @@ impl Parser<'_> {
     fn data_type_definition(&mut self) -> Result<TypeDefinition> {
         if matches!(self.text(), "@" | "&") {
             return Err(self.error(
-                if self.is("@") {
-                    Code::E0330
-                } else {
-                    Code::E0331
-                },
+                Code::E0613,
                 self.current().span,
                 "effect and state clauses cannot be used as data aliases",
             ));

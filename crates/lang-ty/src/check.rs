@@ -2395,7 +2395,7 @@ impl<'a> Checker<'a> {
             }
             if adt.kind != super::AdtKind::Nominal {
                 return Err((
-                    Code::E0301,
+                    Code::E0818,
                     span,
                     "Meta::offset_of requires an accessible flat record type",
                 ));
@@ -2424,7 +2424,7 @@ impl<'a> Checker<'a> {
                     return Ok(Some(None));
                 }
                 if !fields.contains_key(key) {
-                    return Err((Code::E0323, span, "unknown record field key"));
+                    return Err((Code::E0336, span, "unknown record field key"));
                 }
                 let ordered_keys: Vec<String> = if attrs.is_c
                     && let Some(def_id) = nominal_def
@@ -2468,7 +2468,7 @@ impl<'a> Checker<'a> {
                 Ok(Some(found))
             }
             _ => Err((
-                Code::E0301,
+                Code::E0818,
                 span,
                 "Meta::offset_of requires an accessible flat record type",
             )),

@@ -62,7 +62,7 @@ use std/test::assert
         ("fn main() -> () { let _ = bytes\"abc\"[5] }\n", Code::E0362),
         (
             "fn main() -> () { let r = .{ a: 1 }; let i = 0; let _ = r[i] }\n",
-            Code::E0324,
+            Code::E0337,
         ),
         (
             "fn f(x: int<str>) -> int { x }\nfn main() -> () {}\n",
@@ -99,10 +99,6 @@ use std/test::assert
             Code::E0345,
         ),
         ("fn main() -> () { recur { 42 } }\n", Code::E0301),
-        (
-            "fn f(x: ?int) -> () { if x == None { if x != None { () } } }\nfn main() -> () {}\n",
-            Code::E0311,
-        ),
         (
             "type sum A { Tag }\ntype sum B { Tag }\nfn f(a: A) -> () { match a { B::Tag -> ()\n _ -> () } }\nfn main() -> () {}\n",
             Code::E0301,
@@ -196,7 +192,7 @@ use std/test::assert
         (
             "fn in_range(v: int, lo: int, hi: int) -> ?() { if v >= lo && v <= hi { Some(()) } else { None } }\nfn f(x: int |> in_range) -> ?int { Some(x) }\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0306,
+            Code::E0365,
         ),
         (
             "fn main() -> () { let _ = Panic::recover(42) }\n",
@@ -342,7 +338,7 @@ use std/test::assert
         (
             "fn f(x: (int @io, str)) -> () { let _ = x }\nfn main() -> () {}\n",
             Stage::Parse,
-            Code::E0333,
+            Code::E0613,
         ),
         (
             "type Bad = int @io\nfn main() -> () {}\n",
@@ -392,7 +388,7 @@ use std/test::assert
         (
             "fn f(x: .{ mut n: int }) -> () { let _ = x }\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0402,
+            Code::E0401,
         ),
         (
             "fn f(x: (var []int, int)) -> () { let _ = x }\nfn main() -> () {}\n",
@@ -412,52 +408,52 @@ use std/test::assert
         (
             "meta let BAD = Meta::sum_tags(<int>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0301,
+            Code::E0818,
         ),
         (
             "type nom Cfg(.{ host: str = \"a\" })\nmeta let BAD = Meta::has_default(<Cfg>, \"missing\")\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0323,
+            Code::E0364,
         ),
         (
             "meta let BAD = Meta::attributes(<int>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0301,
+            Code::E0818,
         ),
         (
             "meta let BAD = Meta::attributes(<.{ a: int }>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0301,
+            Code::E0818,
         ),
         (
             "meta let BAD = Meta::attributes(<.{ a: int }.a>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0301,
+            Code::E0818,
         ),
         (
             "meta let BAD = Meta::default_value(<.{ a: int }>, \"a\")\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0301,
+            Code::E0818,
         ),
         (
             "meta let BAD = Meta::fields(<(int, str)>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0301,
+            Code::E0818,
         ),
         (
             "meta let BAD = Meta::field_keys(<int>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0301,
+            Code::E0818,
         ),
         (
             "meta let BAD = Meta::tuple_arity(<.{ a: int }>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0301,
+            Code::E0818,
         ),
         (
             "type sum Color { Red; Blue }\nmeta let BAD = Meta::attributes(<Color::[\"Missing\"]>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0323,
+            Code::E0818,
         ),
         (
             "sub Secret { pub type(sub) nom Hidden(.{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",

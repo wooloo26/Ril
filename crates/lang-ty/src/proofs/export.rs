@@ -478,7 +478,7 @@ impl Checker<'_> {
                     {
                         all_ok = false;
                         let mut diag =
-                            Diagnostic::error(Code::E0323, report_span, msg_prefix.to_owned());
+                            Diagnostic::error(Code::E0364, report_span, msg_prefix.to_owned());
                         if !self.hir.is_stdlib_file(guard_span.file) {
                             diag = diag.with_label(*guard_span, "required by this type invariant");
                         }
@@ -555,7 +555,7 @@ impl Checker<'_> {
                                                 report_span,
                                                 guard_span: span,
                                                 msg_prefix,
-                                                failure_code: Code::E0323,
+                                                failure_code: Code::E0364,
                                             },
                                         )
                                     });
@@ -612,7 +612,7 @@ impl Checker<'_> {
                                                 report_span,
                                                 guard_span: span,
                                                 msg_prefix,
-                                                failure_code: Code::E0323,
+                                                failure_code: Code::E0364,
                                             },
                                         )
                                     });
@@ -1185,7 +1185,7 @@ impl Checker<'_> {
                 && !scratch.entails(&goal)
             {
                 self.error(
-                    Code::E0323,
+                    Code::E0364,
                     call_span,
                     "call arguments do not satisfy callable static precondition",
                 );
@@ -1400,7 +1400,7 @@ impl Checker<'_> {
                 && !scratch.entails(&goal)
             {
                 self.error(
-                    Code::E0323,
+                    Code::E0364,
                     body_span,
                     "closure result does not satisfy expected callable static postcondition",
                 );
@@ -1605,7 +1605,7 @@ impl Checker<'_> {
                 .clone()
                 .with_note(format!("known here: {}", known.join(", ")));
         }
-        if diag.code == Some(lang_source::diag::Code::E0323) && diag.help().is_empty() {
+        if diag.code == Some(lang_source::diag::Code::E0364) && diag.help().is_empty() {
             *diag = diag.clone().with_help(
                 "strengthen parameter refinements or signature `where` preconditions instead of inserting ad-hoc fallback branches",
             );

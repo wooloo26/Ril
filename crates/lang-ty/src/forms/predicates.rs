@@ -40,21 +40,21 @@ impl Checker<'_> {
             }
             syntax::RefinementPred::Range { span, .. } => {
                 self.error(
-                    Code::E0306,
+                    Code::E0365,
                     *span,
                     "range refinement requires a subject value (write 'x |> lo..hi')",
                 );
             }
             syntax::RefinementPred::Lambda { span, .. } => {
                 self.error(
-                    Code::E0306,
+                    Code::E0365,
                     *span,
                     "refinement lambda requires a subject type (write 'T |> \\x -> ...')",
                 );
             }
             syntax::RefinementPred::In { span, .. } => {
                 self.error(
-                    Code::E0306,
+                    Code::E0365,
                     *span,
                     "'in(target)' requires a subject value (write 'in(x, target)' or 'x |> in(target)')",
                 );
@@ -96,7 +96,7 @@ impl Checker<'_> {
                 Type::Range { .. } => return,
                 Type::Refined(..) => {
                     self.error(
-                        Code::E0306,
+                        Code::E0365,
                         node.span,
                         "refinement alias belongs after '|>' instead of ':'",
                     );

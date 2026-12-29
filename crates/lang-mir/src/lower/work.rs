@@ -227,7 +227,7 @@ impl<'a> Lowering<'a> {
         if depth >= MAX_MONO_DEPTH || type_too_large {
             let name = &self.typed.hir.definition(id).name.value;
             return Err(Diagnostic::error(
-                lang_source::diag::Code::E0811,
+                lang_source::diag::Code::E0819,
                 call_span,
                 format!(
                     "monomorphization depth limit ({MAX_MONO_DEPTH}) exceeded while specializing '{name}' (possible infinite polymorphic recursion)"

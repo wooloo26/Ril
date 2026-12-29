@@ -1060,7 +1060,7 @@ fn analyze_with_mode_inner(
             }
             if summary.forbids_linear_dup.contains(&idx) {
                 analyzer.error(
-                    Code::E0548,
+                    Code::E0553,
                     call_span,
                     "cannot instantiate generic parameter with must-consume type where value may be duplicated or projected",
                 );
@@ -1068,7 +1068,7 @@ fn analyze_with_mode_inner(
                 analyzer.error(
                     Code::E0625,
                     call_span,
-                    "cannot instantiate generic parameter with must-consume type where value may be dropped",
+                    "cannot instantiate generic parameter with must-consume type where value may go unconsumed",
                 );
             } else if summary.forbids_linear_suspend.contains(&idx) {
                 analyzer.error(

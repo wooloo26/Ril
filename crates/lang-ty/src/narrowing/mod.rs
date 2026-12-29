@@ -313,16 +313,6 @@ impl Checker<'_> {
         ty
     }
 
-    pub(super) fn is_known_none(&self, env: &Env, expr: ExprId) -> bool {
-        self.place(env, expr).is_some_and(|place| {
-            env.flow
-                .refinements
-                .options
-                .get(&place)
-                .is_some_and(|fact| fact.invalidated.is_none() && fact.is_none)
-        })
-    }
-
     pub(super) fn assumption_item(
         &mut self,
         env: &mut Env,

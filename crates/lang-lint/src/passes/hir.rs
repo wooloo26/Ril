@@ -41,6 +41,18 @@ pub fn run(ctx: &mut LintContext<'_>) {
             .push((span, res));
     }
 
+    if ctx.may_fire(&registry::SHADOWED_DECLARATION) {
+        for shadowed in hir.shadowed_declarations() {
+            if ctx.is_target_file(shadowed.span.file) {
+                ctx.report(
+                    &registry::SHADOWED_DECLARATION,
+                    shadowed.span,
+                    format!("name `{}` shadows {}", shadowed.name, shadowed.reason),
+                );
+            }
+        }
+    }
+
     let file_ids: Vec<FileId> = ctx.target_files.iter().copied().collect();
     for file_id in file_ids {
         let Some(file) = hir.files().find(|f| f.id == file_id) else {
@@ -461,11 +473,46 @@ fn walk_stmt(
     let spanned = ast.stmt(stmt_id);
     let stmt = &spanned.value;
 
-    // `unreachable_pub`: `pub` item inside a private `sub` that is not re-exported at a public facade.
+    // `unreachable_pub`:
+    // 1. `pub` / `pkg` declaration at an executable root cannot be imported externally.
+    // 2. `pub` item inside a private `sub` that is not re-exported at a public facade.
     let reexported_via_facade = stmt_decl_name_span(stmt)
         .and_then(|sp| find_def_at(hir, sp))
         .is_some_and(|def_id| reexported_pub_defs.contains(&def_id));
-    if inside_private_sub
+    if is_executable
+        && !inside_private_sub
+        && stmt.visibility != Visibility::Private
+        && ctx.may_fire(&registry::UNREACHABLE_PUB)
+    {
+        let kw = if stmt.visibility == Visibility::Public {
+            "pub"
+        } else {
+            "pkg"
+        };
+        let prefix = format!("{kw} ");
+        if src
+            .get(spanned.span.start..spanned.span.start.saturating_add(4))
+            .is_some_and(|s| s == prefix)
+        {
+            let kw_span = Span::new(file_id, spanned.span.start, spanned.span.start + 4);
+            let fix = Fix {
+                id: format!("unreachable_pub:{}:{}", file_id.0, kw_span.start),
+                title: format!("Remove unreachable `{kw}` modifier"),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(kw_span, "")],
+                delta: None,
+            };
+            ctx.report(
+                &registry::UNREACHABLE_PUB,
+                Span::new(file_id, spanned.span.start, spanned.span.start + 3),
+                format!("`{kw}` declaration in an executable root is unreachable externally"),
+            )
+            .with_fix(fix);
+        }
+    } else if inside_private_sub
         && stmt.visibility == Visibility::Public
         && !reexported_via_facade
         && ctx.may_fire(&registry::UNREACHABLE_PUB)

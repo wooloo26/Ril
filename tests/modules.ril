@@ -121,9 +121,9 @@ where
     type Lower = ()
 }
 
--- @case signature_cannot_see_block_where compile-fail E0706 unit=lib
+-- @case signature_cannot_see_block_where compile-fail E0705 unit=lib
 fn f() -> Lower {
--- ^ E0706
+-- ^ E0705
     ()
 where
     type Lower = ()
@@ -136,9 +136,9 @@ fn helper() -> int { 1 }
 fn main() -> int { 1 }
 -- ^ E0904
 
--- @case executable_root_is_private compile-fail E0905 unit=bin
+-- @case executable_root_pub_main_is_invalid_entry compile-fail E0904 unit=bin
 pub fn main() -> () {}
--- ^ E0905
+--     ^ E0904
 
 -- @case no_top_level_var compile-fail E0906 unit=lib
 var value = 1
@@ -196,39 +196,39 @@ use std/core
 pub fn panic(message: int) -> never
 -- ^ E0909
 
--- @case module_cannot_import_itself compile-fail E0208 unit=lib
+-- @case module_cannot_import_itself compile-fail E0211 unit=lib
 -- @file pkg/foo.ril
 use pkg/foo
--- ^ E0208
+-- ^ E0211
 pub fn value() -> int { 1 }
 
--- @case sub_cannot_import_itself compile-fail E0208 unit=lib
+-- @case sub_cannot_import_itself compile-fail E0211 unit=lib
 -- @file pkg/foo.ril
 pub sub Inner {
     use Super::Inner
-    -- ^ E0208
+    -- ^ E0211
     pub fn value() -> int { 1 }
 }
 
--- @case sub_cannot_import_enclosing_file_by_path compile-fail E0208 unit=lib
+-- @case sub_cannot_import_enclosing_file_by_path compile-fail E0211 unit=lib
 -- @file pkg/foo.ril
 pub fn outer() -> int { 1 }
 pub sub Inner {
     use pkg/foo
-    -- ^ E0208
+    -- ^ E0211
     pub fn value() -> int { 2 }
 }
 
--- @case local_block_cannot_import_enclosing_module compile-fail E0208 unit=lib
+-- @case local_block_cannot_import_enclosing_module compile-fail E0211 unit=lib
 -- @file pkg/foo.ril
 pub fn helper() -> int { 1 }
 pub fn work() -> int {
     use pkg/foo
-    -- ^ E0208
+    -- ^ E0211
     helper()
 }
 
--- @case cross_directory_mutual_module_imports_rejected compile-fail E0208 unit=lib
+-- @case cross_directory_mutual_module_imports_rejected compile-fail E0211 unit=lib
 -- @file pkg/main.ril
 use pkg/a/even
 pub fn check(n: int) -> bool { Even::is_even(n) }
@@ -239,7 +239,7 @@ pub fn is_even(n: int) -> bool {
 }
 -- @file pkg/b/odd.ril
 use pkg/a/even
--- ^ E0208
+-- ^ E0211
 pub fn is_odd(n: int) -> bool {
     if n == 0 { false } else { Even::is_even(n - 1) }
 }
@@ -269,14 +269,12 @@ pub fn bad() -> new []int {
     out
 }
 
--- @case top_level_shadowing_prelude_is_e0203 compile-fail E0203 unit=lib
+-- @case top_level_shadowing_prelude_compile_pass compile-pass unit=lib
 pub fn len(x: int) -> int { x }
---     ^ E0203
 
--- @case local_shadowing_prelude_is_e0203 compile-fail E0203 unit=lib
-pub fn bad() -> int {
+-- @case local_shadowing_prelude_compile_pass compile-pass unit=lib
+pub fn ok_shadow() -> int {
     let len = 1
-    --  ^ E0203
     len
 }
 
@@ -344,7 +342,7 @@ pub fn fa() -> int { 1 }
 pub use pkg/a::*
 pub fn fb() -> int { 2 }
 
--- @case three_directory_cycle_rejected compile-fail E0208 unit=lib
+-- @case three_directory_cycle_rejected compile-fail E0211 unit=lib
 -- @file pkg/main.ril
 use pkg/d1/x
 pub fn run() -> int { X::f() }
@@ -360,7 +358,7 @@ use pkg/d1/x2
 pub fn h() -> int { X2::k() }
 -- @file pkg/d1/x2.ril
 use pkg/d1/x
--- ^ E0208
+-- ^ E0211
 pub fn k() -> int { X::base() }
 
 -- @case directory_named_entry_resolves_and_allows_same_dir_cycle compile-pass unit=lib
@@ -409,13 +407,13 @@ pub fn val() -> int { 1 }
 pub fn val() -> int { 2 }
 -- ^ E0203
 
--- @case directory_named_entry_self_import_rejected compile-fail E0208 unit=lib
+-- @case directory_named_entry_self_import_rejected compile-fail E0211 unit=lib
 -- @file pkg/parser/parser.ril
 use pkg/parser
--- ^ E0208
+-- ^ E0211
 pub fn val() -> int { 1 }
 
--- @case directory_named_entry_cross_dir_cycle_rejected compile-fail E0208 unit=lib
+-- @case directory_named_entry_cross_dir_cycle_rejected compile-fail E0211 unit=lib
 -- @file pkg/main.ril
 use pkg/outer
 pub fn run() -> int { Outer::f() }
@@ -425,7 +423,7 @@ pub fn f() -> int { Parser::g() }
 pub fn base() -> int { 1 }
 -- @file pkg/parser/parser.ril
 use pkg/outer
--- ^ E0208
+-- ^ E0211
 pub fn g() -> int { Outer::base() }
 
 -- @case private_sub_pub_item_reexport_works compile-pass unit=lib
@@ -504,10 +502,10 @@ pub use Inner::(read_token, step)
 pub linear type(sub) nom Token(int)
 pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <= Len<data>)
 
--- @case child_sub_mutable_invariant_violation_rejected compile-fail E0323 stage=type unit=lib
+-- @case child_sub_mutable_invariant_violation_rejected compile-fail E0364 stage=type unit=lib
 sub Inner {
     pub mut fn break_inv(mut c: Super::Cursor) -> () {
-    --                                           ^ E0323
+    --                                           ^ E0364
         c.pos = -1
     }
 }

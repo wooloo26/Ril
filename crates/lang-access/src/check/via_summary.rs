@@ -355,7 +355,7 @@ impl Analyzer<'_> {
                         .any(|r| r.mode == Access::Ref || r.call_scoped_access)
                 {
                     self.error(
-                        Code::E0548,
+                        Code::E0553,
                         step.span,
                         "cannot unwrap a must-consume payload through ref or mut access",
                     );

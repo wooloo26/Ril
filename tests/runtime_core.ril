@@ -3544,7 +3544,7 @@ fn bad(n: int) -> int {
 }
 fn main() -> () { let _ = bad(1) }
 
--- @case phase3_tail_jump_inside_with_rejected_e0707 compile-fail E0707
+-- @case phase3_tail_jump_inside_with_rejected_e0707 compile-fail E0711
 eff Log { fn emit(x: int) -> () }
 fn bad(n: int) -> int {
     with Log::emit = \_ -> ()
@@ -3552,14 +3552,14 @@ fn bad(n: int) -> int {
 }
 fn main() -> () { let _ = bad(1) }
 
--- @case phase3_tail_jump_inside_closure_rejected_e0707 compile-fail E0707
+-- @case phase3_tail_jump_inside_closure_rejected_e0707 compile-fail E0711
 fn bad(n: int) -> int {
     let f = \x: int -> return recur bad(x)
     f(n)
 }
 fn main() -> () { let _ = bad(1) }
 
--- @case phase3_tail_jump_outside_target_rejected_e0707 compile-fail E0707
+-- @case phase3_tail_jump_outside_target_rejected_e0707 compile-fail E0711
 fn outer(n: int) -> int { n }
 fn bad(n: int) -> int {
     helper(n)
@@ -3619,7 +3619,7 @@ fn main() -> () {
     assert(dag_start(7) == 24)
 }
 
--- @case phase2_top_level_mutual_tail_jump_poly_rejected_e0707 compile-fail E0707
+-- @case phase2_top_level_mutual_tail_jump_poly_rejected_e0707 compile-fail E0711
 fn a<T>(x: T, n: int) -> int {
     if n <= 0 { 0 } else { return recur b<?T>(Some(x), n - 1) }
 }
@@ -3628,7 +3628,7 @@ fn b<U>(y: U, n: int) -> int {
 }
 fn main() -> () { let _ = a(1, 2) }
 
--- @case phase3_tail_jump_poly_recursion_rejected_e0707 compile-fail E0707
+-- @case phase3_tail_jump_poly_recursion_rejected_e0707 compile-fail E0711
 fn bad<T>(x: T, n: int) -> int {
     if n <= 0 { 0 } else { return recur bad<?T>(Some(x), n - 1) }
 }
@@ -3820,7 +3820,7 @@ fn main() -> () {
     assert(a._ == 11 && b._ == 22)
 }
 
--- @case phase4_gadt_poly_recursion_depth_guard_e0811 compile-fail E0811 stage=mir
+-- @case phase4_gadt_poly_recursion_depth_guard_e0819 compile-fail E0819 stage=mir
 type sum Nest<T> {
     Leaf(T) -> Nest<T>
     More(Nest<(T, T)>) -> Nest<T>

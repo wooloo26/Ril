@@ -311,12 +311,16 @@ impl Analyzer<'_> {
                     self.error(Code::E0550, span, "via is redundant on an unused parameter");
                 }
             }
+            let is_linear_root = self.program.is_linear_root(&param.ty);
             if param.mode == Mode::New
-                && (self.program.is_writable(&param.ty) == Some(false)
-                    || self.program.is_linear_root(&param.ty))
+                && (self.program.is_writable(&param.ty) == Some(false) || is_linear_root)
             {
                 self.error(
-                    Code::E0411,
+                    if is_linear_root {
+                        Code::E0553
+                    } else {
+                        Code::E0401
+                    },
                     span,
                     "new parameter requires a non-linear writable type",
                 );
@@ -576,7 +580,7 @@ impl Analyzer<'_> {
             && ctx.return_values.iter().any(|value| value.requires_new)
         {
             self.error(
-                Code::E0544,
+                Code::E0510,
                 ctx.owner,
                 "fresh writable return must declare -> new",
             );

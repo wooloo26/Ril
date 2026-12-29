@@ -84,7 +84,7 @@ impl Checker<'_> {
                     .any(|id| refs.contains(&id))
                 {
                     self.error(
-                        Code::E0320,
+                        Code::E0316,
                         span,
                         "default refers to itself or a subsequent generic parameter",
                     );
@@ -544,7 +544,11 @@ impl Checker<'_> {
                 {
                     let span = param.name.as_ref().map_or(result_span, |name| name.span);
                     self.error(
-                        Code::E0401,
+                        if is_no_borrow || is_user_linear {
+                            Code::E0553
+                        } else {
+                            Code::E0401
+                        },
                         span,
                         if is_no_borrow {
                             "consume-only linear type cannot carry an access mode"
@@ -558,7 +562,11 @@ impl Checker<'_> {
                 if param.mode == Mode::New && (is_linear_root || is_non_writable) {
                     let span = param.name.as_ref().map_or(result_span, |name| name.span);
                     self.error(
-                        Code::E0411,
+                        if is_linear_root {
+                            Code::E0553
+                        } else {
+                            Code::E0401
+                        },
                         span,
                         if is_no_borrow {
                             "consume-only linear type does not use new mode"
@@ -773,7 +781,7 @@ impl Checker<'_> {
             && self.is_linear_root_ty(env, &result)
         {
             self.error(
-                Code::E0546,
+                Code::E0553,
                 result_span,
                 "linear type cannot carry a return access mode",
             );
@@ -790,7 +798,7 @@ impl Checker<'_> {
             let is_user_linear = self.is_linear_root_ty(env, &result) && !is_no_borrow;
             if is_no_borrow {
                 self.error(
-                    Code::E0546,
+                    Code::E0553,
                     result_span,
                     "consume-only linear type cannot carry a return access mode",
                 );

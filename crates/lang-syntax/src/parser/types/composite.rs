@@ -103,7 +103,7 @@ impl Parser<'_> {
             self.skip_lines();
             if matches!(self.text(), "@" | "&") {
                 return Err(self.error(
-                    Code::E0333,
+                    Code::E0613,
                     self.current().span,
                     "field effect/state belongs on a callable type",
                 ));
@@ -627,7 +627,7 @@ impl Parser<'_> {
         if self.eat(":") {
             if matches!(self.text(), "@" | "&") {
                 return Err(self.error(
-                    Code::E0334,
+                    Code::E0613,
                     self.current().span,
                     "effect or state cannot be a generic bound",
                 ));

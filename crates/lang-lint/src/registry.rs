@@ -570,6 +570,16 @@ pub const SHADOWED_LIVE_BINDING: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const SHADOWED_DECLARATION: LintDescriptor = LintDescriptor {
+    id: "shadowed_declaration",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Hir,
+    summary: "Declaration or binding shadows an outer declaration, import, module item, or prelude binding",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
 pub const GLOB_IMPORT: LintDescriptor = LintDescriptor {
     id: "glob_import",
     category: LintCategory::Style,
@@ -633,7 +643,7 @@ pub const EXPLICIT_FORBID_IMPLICIT_BEHAVIOR: LintDescriptor = LintDescriptor {
 pub const EXPLICIT_FORBID_ALLOC_GC: LintDescriptor = LintDescriptor {
     id: "explicit_forbid_alloc_gc",
     category: LintCategory::Style,
-    default_level: LintLevel::Warn,
+    default_level: LintLevel::Allow,
     stage: LintStage::Typed,
     summary: "Writing `@no(gc)` / `@no(alloc)` on named functions or file/sub `@no(...)` requires an explicit justification",
     fix_safety: None,
@@ -1368,6 +1378,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &REDUNDANT_WILDCARDS,
     &REDUNDANT_PARENS,
     &SHADOWED_LIVE_BINDING,
+    &SHADOWED_DECLARATION,
     &GLOB_IMPORT,
     &MISSING_DOC_COMMENT,
     &NON_CANONICAL_FALLIBLE_TYPE,

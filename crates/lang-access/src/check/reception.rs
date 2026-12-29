@@ -134,7 +134,7 @@ impl Analyzer<'_> {
                 }
                 if value.roots.iter().any(|root| root.explicit_share) {
                     self.error(
-                        Code::E0527,
+                        Code::E0531,
                         span,
                         "a ref field does not use a '^mut' marker",
                     );
@@ -337,7 +337,7 @@ impl Analyzer<'_> {
             value.creates_environment() && value.origins().any(|origin| origin.mode.writes());
         if !value.writers() && !closure_with_writer {
             self.error(
-                Code::E0527,
+                Code::E0520,
                 span,
                 "shared binding requires a writable source",
             );
@@ -377,7 +377,7 @@ impl Analyzer<'_> {
     pub(super) fn check_ref_binding(&mut self, span: Span, value: &Datum, variable: bool) {
         if value.roots.iter().any(|root| root.explicit_share) {
             self.error(
-                Code::E0527,
+                Code::E0531,
                 span,
                 "a ref binding does not use a '^mut' marker",
             );
@@ -402,7 +402,7 @@ impl Analyzer<'_> {
                     .any(|source| source.mode == Access::Ref && !source.new))
         {
             self.error(
-                Code::E0543,
+                Code::E0531,
                 span,
                 "temporary has no live ref source to anchor the binding",
             );
@@ -1631,7 +1631,7 @@ impl Analyzer<'_> {
                 .any(|root| root.mode == Access::Ref || root.call_scoped_access)
         {
             self.error(
-                Code::E0528,
+                Code::E0553,
                 span,
                 "cannot return a linear value through call-scoped ref or mut access",
             );

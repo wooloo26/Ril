@@ -239,7 +239,7 @@ impl Analyzer<'_> {
                                     self.expr(&mut local_ctx, &mut inside, *expr);
                                     if inside.linear_consumed.len() > consumed_before {
                                         self.error(
-                                            Code::E0548,
+                                            Code::E0553,
                                             ast.expr(*expr).span,
                                             "match guard cannot consume a must-consume value",
                                         );
@@ -266,7 +266,7 @@ impl Analyzer<'_> {
                                     let val = self.expr(&mut local_ctx, &mut inside, *value);
                                     if inside.linear_consumed.len() > consumed_before {
                                         self.error(
-                                            Code::E0548,
+                                            Code::E0553,
                                             ast.expr(*value).span,
                                             "match guard cannot consume a must-consume value",
                                         );

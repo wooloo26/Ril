@@ -140,7 +140,7 @@ def examples : List (String × Bool) :=
    ("scoped: use mut permits interior writes and block-scoped holds", accepted scopedMutBlockUseAndAccess),
    ("scoped: use mut permits call-scoped ref and mut access inside declaring scope", accepted scopedCallRefAndMutAccess),
    ("scoped: plain use forbids mutation (E0520)", !accepted scopedReadOnlyRejectsWrite),
-   ("scoped: reassigning use binding rejected (E0532)", !accepted scopedReassignRejected),
+   ("scoped: reassigning use binding rejected (E0553)", !accepted scopedReassignRejected),
    ("scoped: handing off use binding via new handoff rejected (E0604)", !accepted scopedHandoffEscapeRejected),
    ("scoped: rebinding use binding to local alias rejected (E0604)", !accepted scopedRebindEscapeRejected),
    ("scoped: retaining use binding rejected (E0604)", !accepted scopedRetainEscapeRejected),

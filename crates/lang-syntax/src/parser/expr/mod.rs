@@ -195,12 +195,11 @@ impl Parser<'_> {
                 break;
             }
             if previous_nonassoc == Some(power) {
-                let code = if power == 1 { Code::E0701 } else { Code::E0120 };
                 let end_span = self
                     .peek_token(op_count - 1)
                     .map_or(self.current().span, |t| t.span);
                 return Err(self.error(
-                    code,
+                    Code::E0120,
                     self.current().span.join(end_span),
                     "non-associative operators require parentheses",
                 ));

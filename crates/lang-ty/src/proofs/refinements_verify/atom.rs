@@ -449,7 +449,7 @@ impl Checker<'_> {
                 report_span,
                 guard_span: report_span,
                 msg_prefix: "assigned value does not satisfy refined type",
-                failure_code: Code::E0323,
+                failure_code: Code::E0364,
             },
         );
     }

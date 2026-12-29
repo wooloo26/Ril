@@ -420,7 +420,7 @@ impl Checker<'_> {
         match op.value.as_str() {
             "!" => {
                 if !self.fits(env, &ty, &Ty::Bool) {
-                    self.error(Code::E0350, op.span, "logical negation requires bool");
+                    self.error(Code::E0301, op.span, "logical negation requires bool");
                 }
                 Ty::Bool
             }
@@ -443,7 +443,7 @@ impl Checker<'_> {
                         && !self.is_no_borrow_ty(env, &ty)) =>
             {
                 self.error(
-                    Code::E0402,
+                    Code::E0401,
                     op.span,
                     "non-writable types do not have live access modes",
                 );
@@ -628,7 +628,7 @@ impl Checker<'_> {
             let valid = self.fits(env, &a, &Ty::Bool) && self.fits(env, &b, &Ty::Bool);
             if !valid {
                 self.error(
-                    Code::E0350,
+                    Code::E0301,
                     op.span,
                     "logical operators require bool operands",
                 );
@@ -636,27 +636,6 @@ impl Checker<'_> {
             return Ty::Bool;
         }
         let comparison = matches!(name, "==" | "!=" | "<" | ">" | "<=" | ">=");
-        if matches!(name, "==" | "!=") && [left, right].iter().any(|&expr| self.is_none(env, expr))
-        {
-            for (id, ty) in [(left, &a), (right, &b)] {
-                if self.is_none(env, id) {
-                    continue;
-                }
-                let span = ast.expr(id).span;
-                if (self.proofs.narrowings.contains_key(&span)
-                    && !ty.is_option(self.hir)
-                    && !matches!(ty, Ty::Unknown))
-                    || self.is_known_none(env, id)
-                {
-                    self.error(
-                        Code::E0311,
-                        span,
-                        "None test contradicts the current narrowing",
-                    );
-                    return Ty::Bool;
-                }
-            }
-        }
         let base = if assignment {
             name.strip_suffix('=').unwrap_or_default()
         } else {

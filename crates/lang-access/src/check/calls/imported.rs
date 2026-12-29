@@ -301,7 +301,7 @@ impl<'program> Analyzer<'program> {
                     });
                     if growth_escape {
                         self.error(
-                            Code::E0607,
+                            Code::E0608,
                             span,
                             "cannot grow outer collection inside inner Arena scope without `Arena::in_region`",
                         );

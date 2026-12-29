@@ -1580,7 +1580,7 @@ impl Checker<'_> {
         let file = def.name.span.file;
         let StmtKind::Type(declaration) = &self.ast(file).stmt(stmt).value.kind else {
             self.error(
-                Code::E0306,
+                Code::E0365,
                 path.span,
                 "static check requires a type function",
             );
@@ -1620,7 +1620,7 @@ impl Checker<'_> {
                     .is_none_or(|hi| if *inclusive { val <= &hi } else { val < &hi });
                 if !(lo_ok && hi_ok) {
                     self.error(
-                        Code::E0323,
+                        Code::E0364,
                         call_span,
                         format!(
                             "static value {} does not satisfy range check '{}'",
@@ -1630,7 +1630,7 @@ impl Checker<'_> {
                 }
             } else {
                 self.error(
-                    Code::E0306,
+                    Code::E0365,
                     call_span,
                     "range static check requires an integer value",
                 );
@@ -1670,7 +1670,7 @@ impl Checker<'_> {
         }
         let TypeDefinition::Function(parameters, _, body) = &declaration.definition else {
             self.error(
-                Code::E0306,
+                Code::E0365,
                 path.span,
                 "static check requires a type function",
             );
@@ -1872,16 +1872,16 @@ impl Checker<'_> {
             }
             (GenericValue::Type(_), _) => {
                 self.error(
-                    Code::E0306,
+                    Code::E0365,
                     span,
                     "static type check must return a type value or bool",
                 );
             }
             (_, Value::Bool(true)) => {}
             (_, Value::Bool(false)) => {
-                self.error(Code::E0323, span, "value rejected by static check");
+                self.error(Code::E0364, span, "value rejected by static check");
             }
-            _ => self.error(Code::E0306, span, "static value check must return `bool`"),
+            _ => self.error(Code::E0365, span, "static value check must return `bool`"),
         }
     }
 

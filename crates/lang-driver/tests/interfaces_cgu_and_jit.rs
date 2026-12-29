@@ -516,8 +516,8 @@ pub fn make_token() -> Token { Token::(42) }
             .result
             .diagnostics
             .iter()
-            .any(|d| d.code == Some(lang_source::diag::Code::E0323)),
-        "expected E0323 for invalid imported type invariant construction, got {:?}",
+            .any(|d| d.code == Some(lang_source::diag::Code::E0364)),
+        "expected E0364 for invalid imported type invariant construction, got {:?}",
         checked_bad.result.diagnostics
     );
     Ok(())
@@ -600,8 +600,8 @@ pub fn accept(x |> 1..=10) -> 0..=20 { x }
         bad.result
             .diagnostics
             .iter()
-            .any(|d| d.code == Some(lang_source::diag::Code::E0323)),
-        "expected E0323 for out-of-range arg across .rili, got {:?}",
+            .any(|d| d.code == Some(lang_source::diag::Code::E0364)),
+        "expected E0364 for out-of-range arg across .rili, got {:?}",
         bad.result.diagnostics
     );
     Ok(())
@@ -652,8 +652,8 @@ fn main() -> () {
         bad.result
             .diagnostics
             .iter()
-            .any(|d| d.code == Some(lang_source::diag::Code::E0323)),
-        "expected E0323 for Not<0..10> violation across .rili, got {:?}",
+            .any(|d| d.code == Some(lang_source::diag::Code::E0364)),
+        "expected E0364 for Not<0..10> violation across .rili, got {:?}",
         bad.result.diagnostics
     );
     Ok(())

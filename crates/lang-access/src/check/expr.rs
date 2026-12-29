@@ -177,7 +177,7 @@ impl Analyzer<'_> {
                                     self.error(
                                         Code::E0625,
                                         guard_name.span,
-                                        "defer guard must name an owned must-consume linear binding",
+                                        "defer guard must name a live must-consume linear binding",
                                     );
                                 } else if guard_occs
                                     .iter()
@@ -255,7 +255,7 @@ impl Analyzer<'_> {
                                 self.error(
                                     Code::E0625,
                                     guard_name.span,
-                                    "defer guard must name an owned must-consume linear binding",
+                                    "defer guard must name a live must-consume linear binding",
                                 );
                             }
                         }
@@ -421,7 +421,7 @@ impl Analyzer<'_> {
                         .any(|r| r.mode == Access::Ref || r.call_scoped_access)
                 {
                     self.error(
-                        Code::E0548,
+                        Code::E0553,
                         span,
                         "cannot unwrap a must-consume payload through ref or mut access",
                     );
@@ -438,7 +438,7 @@ impl Analyzer<'_> {
                 let value = self.expr(ctx, ledger, *base);
                 if self.program.is_must_consume(self.ty(span)) {
                     self.error(
-                        Code::E0548,
+                        Code::E0553,
                         span,
                         "must-consume field cannot be projected directly; destructure its container",
                     );
@@ -474,7 +474,7 @@ impl Analyzer<'_> {
                 };
                 if elem_linear {
                     self.error(
-                        Code::E0548,
+                        Code::E0553,
                         span,
                         "cannot index or slice a container of must-consume values; use destructive extraction",
                     );

@@ -1254,7 +1254,7 @@ int32_t native_led_c_led_value(int32_t v) {
 
 #[test]
 fn native_decl_c_gc_types_payload_sum_callbacks_and_zerocopy_views() -> Result<(), String> {
-    // 1. Verify omitting `@no(panic)` on a `decl c` callback is rejected with E0628.
+    // 1. Verify omitting `@no(panic)` on a `decl c` callback is rejected with E0912.
     let bad_cb_src = r#"
 ffi(c) BadCb {
     fn invoke(cb: fn(int) -> int) @io -> int
@@ -1271,8 +1271,8 @@ fn main() @io -> () {
             .result
             .diagnostics
             .iter()
-            .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
-        "decl c callback without @no(panic) must fail E0628, got: {:#?}",
+            .any(|d| d.code == Some(lang_source::diag::Code::E0912)),
+        "decl c callback without @no(panic) must fail E0912, got: {:#?}",
         checked.result.diagnostics
     );
 
@@ -2263,8 +2263,8 @@ pub fn ok(v: BadAlign) -> U32 { v._.x }
             .result
             .diagnostics
             .iter()
-            .any(|d| d.code == Some(lang_source::diag::Code::E0323)),
-        "expected E0323 for non-power-of-two Layout::(.{{ align: 3 }}), got: {:#?}",
+            .any(|d| d.code == Some(lang_source::diag::Code::E0364)),
+        "expected E0364 for non-power-of-two Layout::(.{{ align: 3 }}), got: {:#?}",
         bad_res.result.diagnostics
     );
 
@@ -4268,7 +4268,7 @@ int main(void) {
 
     // Compile-fail MCU safety guards:
     let bad_cases: &[(&str, lang_source::diag::Code)] = &[
-        // 1. Misaligned MMIO u32 read (base + 1) -> E0323
+        // 1. Misaligned MMIO u32 read (base + 1) -> E0364
         (
             r#"
 use std/sys
@@ -4276,9 +4276,9 @@ pub fn bad_mmio32(base |> U64 |> Sys::Mmio::Aligned<U32>) @io -> U32 {
     if base < 100000 { Sys::Mmio::read<U32>(base + 1) } else { 0 }
 }
 "#,
-            lang_source::diag::Code::E0323,
+            lang_source::diag::Code::E0364,
         ),
-        // 2. Misaligned MMIO u16 read (base + 1) -> E0323
+        // 2. Misaligned MMIO u16 read (base + 1) -> E0364
         (
             r#"
 use std/sys
@@ -4286,7 +4286,7 @@ pub fn bad_mmio16(base |> U64 |> Sys::Mmio::Aligned<U16>) @io -> U16 {
     if base < 100000 { Sys::Mmio::read<U16>(base + 1) } else { 0 }
 }
 "#,
-            lang_source::diag::Code::E0323,
+            lang_source::diag::Code::E0364,
         ),
         // 3. `Sys::Atomic::static_cell` inside a function -> E0906
         (
