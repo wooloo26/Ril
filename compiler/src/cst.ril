@@ -7,13 +7,13 @@ use pkg/spans
 use pkg/token::(Kind, Token, Trivia)
 
 -- A single concrete element in source order: either a semantic `Token` or `Trivia`.
-pub type CstElement {
+pub enum CstElement {
     Tok(Token)
     Triv(Trivia)
 }
 
 -- Lossless concrete syntax representation of a Ril source file.
-pub type CstFile(.{
+pub newtype CstFile(.{
     elements: []CstElement,
     diagnostics: []Diagnostic,
 })

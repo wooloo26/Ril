@@ -429,7 +429,7 @@ fn ok() -> new []int {
 }
 
 -- @case user_non_escaping_hof_allows_scoped_linear_ref compile-pass
-linear type(sub) Handle(int)
+linear newtype(sub) Handle(int)
 fn close_h(h: Handle) -> () { let Handle::(_) = h }
 ref fn read_h(ref h: Handle) -> int { h._ }
 mut fn with_counter<T>(mut c: .{ var n: int }, body: fn() &.. -> T) -> T {
@@ -444,7 +444,7 @@ fn ok() -> int {
 }
 
 -- @case user_escaping_mut_callback_store_rejects_linear_e0534 compile-fail E0534
-linear type(sub) Handle(int)
+linear newtype(sub) Handle(int)
 fn close_h(h: Handle) -> () { let Handle::(_) = h }
 ref fn read_h(ref h: Handle) -> int { h._ }
 mut fn register(mut cbs: []fn() -> int, cb: fn() -> int) -> () {
@@ -459,10 +459,10 @@ fn bad() -> () {
 }
 
 -- @case user_detach_with_mut_scope_rejects_linear_e0534 compile-fail E0534
-linear type(sub) Handle(int)
+linear newtype(sub) Handle(int)
 fn close_h(h: Handle) -> () { let Handle::(_) = h }
 ref fn read_h(ref h: Handle) -> int { h._ }
-type(sub) MyScope(.{ var id: int })
+newtype(sub) MyScope(.{ var id: int })
 mut fn user_spawn(mut s: MyScope, task: fn() &detach -> int) -> () {
     s._.id += 1
     let _ = task()

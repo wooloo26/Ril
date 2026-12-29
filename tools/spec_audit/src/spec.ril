@@ -1,6 +1,6 @@
 -- Pure-Ril specification, diagnostic code table, and stdlib doc-comment auditor.
 
-pub type SpecReport(.{
+pub newtype SpecReport(.{
     codes: []str,
     code_fences: int,
     ebnf_fences: int,
@@ -185,7 +185,7 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
         if String::starts_with(trimmed, "--") {
             recur(true, 0)
         }
-        if String::starts_with(trimmed, "meta(") {
+        if String::starts_with(trimmed, "attr(") {
             let next_depth = paren_delta(trimmed, 0)
             recur(prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
         }
@@ -202,10 +202,14 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
             String::starts_with(trimmed, "pub meta mut fn ") ||
             String::starts_with(trimmed, "pub meta ^mut fn ") ||
             String::starts_with(trimmed, "pub type ") ||
-            String::starts_with(trimmed, "pub type(") ||
+            String::starts_with(trimmed, "pub newtype ") ||
+            String::starts_with(trimmed, "pub newtype(") ||
+            String::starts_with(trimmed, "pub enum ") ||
+            String::starts_with(trimmed, "pub enum(") ||
             String::starts_with(trimmed, "pub linear ") ||
             String::starts_with(trimmed, "pub eff ") ||
             String::starts_with(trimmed, "pub eff(") ||
+            String::starts_with(trimmed, "pub extern ") ||
             String::starts_with(trimmed, "pub sub ") ||
             String::starts_with(trimmed, "pub let ") ||
             String::starts_with(trimmed, "pub meta let ")

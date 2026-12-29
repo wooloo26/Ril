@@ -16,15 +16,15 @@ pub eff(sub) Task {
 }
 
 -- Lexical structured-concurrency scope handle returned by `Task::scope`.
-meta(Meta::ThreadPinned)
-pub type(sub) Scope(.{ var id: U64 })
+attr(Meta::ThreadPinned)
+pub newtype(sub) Scope(.{ var id: U64 })
 
 -- Scope-managed handle for a spawned child fiber.
-meta(Meta::Owns<T>)
-pub type(pkg) Handle<T>(I64)
+attr(Meta::Owns<T>)
+pub newtype(pkg) Handle<T>(I64)
 
 -- Outcome of racing two concurrent tasks via `Task::race`.
-pub type Winner<A, B> {
+pub enum Winner<A, B> {
     First(A)
     Second(B)
 }
@@ -101,7 +101,7 @@ pub fn timeout<T |> Portable, @E>(
 
 -- Suspends the current fiber until OS file descriptor `fd` is ready for `events`.
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Task` reactor
-meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
+attr(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub ref fn wait_fd(ref fd: Sys::Io::Fd, events: I32) @Task @io @gc -> !<U32, Sys::IoError> {
     let raw = wait_fd_raw(Sys::Io::raw_fd(ref fd), events)
     if raw >= 0 { Ok(raw) } else { Err(Sys::Io::decode_io_error(raw)) }
@@ -115,7 +115,7 @@ pub sub Notify {
     use std/core::(I64, Sync)
 
     -- Immutable portable notification handle.
-    pub type(pkg) Notify(I64)
+    pub newtype(pkg) Notify(I64)
 
     -- Allocates a notification primitive initialized at epoch `0`.
     pub fn create() @gc -> Notify
@@ -144,24 +144,24 @@ pub sub Watch {
     type Slot<T> = .{ value: T, version: U62, closed: bool }
 
     -- Immutable portable publisher handle.
-    meta(Meta::Owns<T>)
-    pub type(sub) Sender<T>(.{
+    attr(Meta::Owns<T>)
+    pub newtype(sub) Sender<T>(.{
         cell: SyncMod::SharedCell<Slot<T>>,
         notify: Super::Notify,
     })
 
     -- Immutable stateless observer handle, freely shared via plain `let`.
-    meta(Meta::Owns<T>)
-    pub type(sub) Receiver<T>(.{
+    attr(Meta::Owns<T>)
+    pub newtype(sub) Receiver<T>(.{
         cell: SyncMod::SharedCell<Slot<T>>,
         notify: Super::Notify,
     })
 
     -- Monotonically increasing snapshot version token.
-    pub type(sub) Version(U62)
+    pub newtype(sub) Version(U62)
 
     -- Failure returned by `changed_since` after the publisher closes without a newer value.
-    pub type ClosedError {
+    pub enum ClosedError {
         Closed
     }
 

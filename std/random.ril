@@ -6,7 +6,7 @@ use std/core::(Err, I32, I32_MAX, Len, Nat, Ok, Pre, U8, U8_MAX, U64, len, panic
 use std/endian
 
 -- Failure returned when the host entropy source is unavailable.
-pub type Error {
+pub enum Error {
     Unsupported
     OsError(I32)
 }

@@ -11,7 +11,7 @@ use pkg/bench
 use pkg/common
 use pkg/compare
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_summarize_samples_and_gc_parse() -> () {
     let mut odd = [3000000, 1000000, 2000000]
     let s1 = Common::summarize_samples(mut odd)
@@ -32,7 +32,7 @@ more"#
     Test::assert_eq(gc.peak_live, 12)
 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_load_baseline_both_schemas() -> () {
     let files: [str: bytes] = [
         "/base_compare.json": String::encode_utf8(
@@ -50,7 +50,7 @@ fn test_load_baseline_both_schemas() -> () {
     Test::assert_eq(b2?["sieve"], Some((5.0, 9.5)))
 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_compare_end_to_end_with_fakes() -> () {
     let init_files: [str: bytes] = [
         "/repo/target/release/ril": bytes"bin",
@@ -129,7 +129,7 @@ where
     }
 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_compare_missing_compilers_and_ril_only() -> () {
     let init_files: [str: bytes] = [
         "/repo/target/release/ril": bytes"bin",
@@ -183,7 +183,7 @@ where
     }
 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_bench_cli_end_to_end_with_fakes() -> () {
     let init_files: [str: bytes] = [
         "/repo/target/release/ril": bytes"bin",

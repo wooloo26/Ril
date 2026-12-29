@@ -236,7 +236,7 @@ fn main() @io -> () {
     );
 
     let bad_decl = r#"
-use js/node as NodeHost {
+extern js/node as NodeHost {
     fn host_only() @io -> ()
 }
 fn main() @io -> () {
@@ -287,7 +287,7 @@ use std/io
 type Config = .{ var score: int |> 0..=100, name: str }
 type Counter = .{ var n: int }
 
-use js/node as Host {
+extern js/node as Host {
     fn try_mutate_let(cfg: Config) @io -> bool
     ref fn escape_ref(ref cfg: Config) @io -> ()
     fn probe_escaped_ref() @io -> bool
@@ -465,7 +465,7 @@ fn js_e2e_ffi_callback_pending_unwind_cannot_be_swallowed() {
     let ril_src = r#"
 use std/io
 
-use js/node as Host {
+extern js/node as Host {
     fn run_cb_and_swallow(cb: fn(int) -> int) @io -> ()
 }
 
@@ -537,11 +537,11 @@ use std/fs
 use std/io
 use std/platform
 
-use c as NativeMod {
+extern c as NativeMod {
     fn c_magic(x |> I32) @no(io) -> I32
 }
 
-use js/browser as WebMod {
+extern js/browser as WebMod {
     fn web_magic(x |> I32) @io -> I32
     fn web_fallback() @io -> str
 }
@@ -721,7 +721,7 @@ fn main() @io -> () {
     let lib_src = r#"
 use std/ffi
 
-meta(Ffi::Symbol::("jsCustomAdd"))
+attr(Ffi::Symbol::("jsCustomAdd"))
 pub fn add_pair(a |> U32, b |> U32) -> int {
     a + b
 }
@@ -1491,7 +1491,7 @@ use std/sys
 
 type Vec2 = .{ x |> I32, y |> I32 }
 
-use js as AudioJs {
+extern js as AudioJs {
     mut fn scale_pcm(mut pcm: Sys::Buffer<f32>, factor: f64) @io -> bool
     ref fn inspect_frame(ref frame: Sys::Buffer<U8>) @io -> int
     mut fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> !<(), Ffi::Error>
@@ -1685,7 +1685,7 @@ fn js_e2e_foreign_use_inline_module_specifier() {
     let source = r#"
 use std/io
 
-use js "./custom_host.mjs" as CustomHost {
+extern js "./custom_host.mjs" as CustomHost {
     fn triple(x |> I32) @no(io) -> I32
 }
 

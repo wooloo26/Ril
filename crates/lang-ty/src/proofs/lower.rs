@@ -30,7 +30,7 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
             return false;
         };
-        let TypeDefinition::Function(params, body) = &decl.definition else {
+        let TypeDefinition::Function(params, _, body) = &decl.definition else {
             return false;
         };
         let has_tf_param = params.iter().any(|p| {
@@ -458,7 +458,7 @@ impl Checker<'_> {
                     reason: "expected a type function declaration",
                 });
             };
-            let TypeDefinition::Function(params, body) = &decl.definition else {
+            let TypeDefinition::Function(params, _, body) = &decl.definition else {
                 return Err(LowerError {
                     span,
                     reason: "expected a type function",
@@ -928,7 +928,7 @@ impl Checker<'_> {
                     reason: "builtin type function is not a boolean proof predicate",
                 });
             }
-            let TypeDefinition::Function(params, body) = &decl.definition else {
+            let TypeDefinition::Function(params, _, body) = &decl.definition else {
                 return Err(LowerError {
                     span,
                     reason: "expected a type function",

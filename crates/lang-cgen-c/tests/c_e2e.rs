@@ -313,7 +313,7 @@ fn c_target_safe_decl_c_boundary_guards_rollback_and_handle_table() -> Result<()
 use std/ffi
 use std/sys
 
-use c as Host {
+extern c as Host {
     ref fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
     fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> !<0..=100, Ffi::Fault>
     fn checked_float(bad: bool) @no(io, panic, abort, diverge) -> !<f64 |> Finite, Ffi::Fault>
@@ -650,7 +650,7 @@ fn c_target_sys_buf_flat_record_ring_buffer() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-type ImuSample(.{ ax: f64, ay: f64, az: f64, ts |> U62 })
+newtype ImuSample(.{ ax: f64, ay: f64, az: f64, ts |> U62 })
 
 mut fn push_imu(
     mut ring: Sys::Buffer<ImuSample>,
@@ -994,9 +994,9 @@ ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
     }
 }
 
-pub type Vec2(.{ x: f64, y: f64 })
+pub newtype Vec2(.{ x: f64, y: f64 })
 
-pub type(sub) MotorCtrl(.{ var pos: f64, var ticks |> U32 })
+pub newtype(sub) MotorCtrl(.{ var pos: f64, var ticks |> U32 })
 
 pub fn motor_init(start_pos: f64) -> new MotorCtrl {
     let z |> U32 = 0
@@ -1172,11 +1172,11 @@ fn multi_target_meta_if_prunes_inactive_decls_on_c_target() -> Result<(), String
 use std/platform
 use std/sys
 
-use c as NativeLed {
+extern c as NativeLed {
     fn c_led_value(v |> I32) @no(io) -> I32
 }
 
-use js/browser as WebLed {
+extern js/browser as WebLed {
     fn js_led_value(v |> I32) @io -> I32
 }
 
@@ -1256,7 +1256,7 @@ int32_t native_led_c_led_value(int32_t v) {
 fn native_decl_c_gc_types_payload_sum_callbacks_and_zerocopy_views() -> Result<(), String> {
     // 1. Verify omitting `@no(panic)` on a `decl c` callback is rejected with E0628.
     let bad_cb_src = r#"
-use c as BadCb {
+extern c as BadCb {
     fn invoke(cb: fn(int) -> int) @io -> int
 }
 fn main() @io -> () {
@@ -1300,12 +1300,12 @@ ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
     }
 }
 
-type SensorEvent {
+enum SensorEvent {
     Idle
     Reading(I32, f64)
 }
 
-use c as NativeBridge {
+extern c as NativeBridge {
     fn greet(name: str) @io -> !<str, Ffi::Fault>
     fn bad_utf8() @io -> !<str, Ffi::Fault>
     fn xor_bytes(data: bytes) @io -> bytes
@@ -1693,7 +1693,7 @@ pub ^mut fn bad_export(^mut c: Cell) -> () {
 
     // 2. Build v1 plugin (`--unit cdylib`): emits libpolicy.so + policy.h + policy.rili
     let v1_src = r#"
-pub type(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
+pub newtype(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ var step_count: 0, var bias })
@@ -1717,7 +1717,7 @@ pub ref fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U3
     // 3. Compatible v2 plugin: keeps all v1 exports with compatible proofs (even widens input `0..=200`),
     //    changes implementation (`sensor * 2 + bias`), and adds a new export.
     let v2_src = r#"
-pub type(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
+pub newtype(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ var step_count: 0, var bias })
@@ -1744,7 +1744,7 @@ pub fn v2_marker() @no(gc, panic, abort, diverge) -> I32 {
 
     // 4. Breaking v3 plugin: narrows `sensor` precondition `0..=100` -> `10..=100` (must fail E0552!).
     let v3_breaking_src = r#"
-pub type(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
+pub newtype(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ var step_count: 0, var bias })
@@ -2248,8 +2248,8 @@ fn c_target_layout_attrs_offset_of_write_bytes_u64_slices_and_c11_abi_parity() -
     let bad_align_src = r#"
 use std/sys
 
-meta(Sys::Layout::(.{ align: 3 }))
-pub type BadAlign(.{ x |> U32 })
+attr(Sys::Layout::(.{ align: 3 }))
+pub newtype BadAlign(.{ x |> U32 })
 
 pub fn ok(v: BadAlign) -> U32 { v._.x }
 "#;
@@ -2277,14 +2277,14 @@ use std/meta
 use std/bits
 use std/sys
 
-meta(Sys::Layout::(.{ c: true }))
-pub type CPacket(.{ z_tag |> U8, a_val |> U32, m_crc |> U16 })
+attr(Sys::Layout::(.{ c: true }))
+pub newtype CPacket(.{ z_tag |> U8, a_val |> U32, m_crc |> U16 })
 
-meta(Sys::Layout::(.{ c: true, align: 64 }))
-pub type CacheLine(.{ tag |> U32, count |> U32 })
+attr(Sys::Layout::(.{ c: true, align: 64 }))
+pub newtype CacheLine(.{ tag |> U32, count |> U32 })
 
-meta(Sys::Layout::(.{ c: true, packed: true }))
-pub type WireHdr(.{ magic |> U8, length |> U32, crc |> U16 })
+attr(Sys::Layout::(.{ c: true, packed: true }))
+pub newtype WireHdr(.{ magic |> U8, length |> U32, crc |> U16 })
 
 pub fn layout_metrics() -> U32 {
     let s1 = meta Meta::size_of(<CPacket>)
@@ -2476,8 +2476,8 @@ fn c_target_f32_vertex_layout_buffer_math_and_c11_abi_parity() -> Result<(), Str
 use std/endian
 use std/sys
 
-meta(Sys::Layout::(.{ c: true, align: 16 }))
-pub type Vertex(.{ pos: [3]f32, pad: f32, uv: [2]f32 })
+attr(Sys::Layout::(.{ c: true, align: 16 }))
+pub newtype Vertex(.{ pos: [3]f32, pad: f32, uv: [2]f32 })
 
 meta let VERTEX_SIZE: int = Meta::size_of(<Vertex>)
 meta let VERTEX_ALIGN: int = Meta::align_of(<Vertex>)
@@ -2914,9 +2914,9 @@ use std/ffi
 use std/bits
 use std/sys
 
-type CounterTag
+newtype CounterTag
 
-use c as Host {
+extern c as Host {
     fn open_counter(init |> U32) @io @no(panic, abort, diverge) -> !<Ffi::OwnedHandle<CounterTag>, Ffi::Fault>
     ref fn read_counter(ref h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> U32
     fn close_counter(h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> ()
@@ -3046,7 +3046,7 @@ use std/ffi
 use std/bits
 use std/sys
 
-meta(Ffi::Symbol::("custom_c_sum"))
+attr(Ffi::Symbol::("custom_c_sum"))
 pub ref fn sum_words(ref xs: []U32) @no(io, panic, abort, diverge) -> !<U32, Ffi::Fault> {
     let n = len(ref xs)
     let s = recur 0..n as i, 0 as acc
@@ -3979,7 +3979,7 @@ let cfg_cell = Sys::Static::critical_cell<Cfg>(Cfg.{ var kp: 10, var kd: 3 })
 let bias_cell = Sys::Static::critical_cell<I32>(-5)
 let uart_rx = Sys::Static::ring_u8(4)
 
-meta(Sys::Interrupt::("TIM2_IRQHandler"))
+attr(Sys::Interrupt::("TIM2_IRQHandler"))
 fn tim2_isr() @Sync @no(alloc, ctl, block, panic, abort, diverge) -> () {
     let _ = Sys::Atomic::fetch_add(ref tick_cnt, 1)
     let _ = Sys::Atomic::fetch_add(ref flag_u8, 3)
@@ -4313,7 +4313,7 @@ pub fn bad_atomic_ty() -> () {
         (
             r#"
 use std/sys
-meta(Sys::Interrupt::("BAD_PANIC_ISR"))
+attr(Sys::Interrupt::("BAD_PANIC_ISR"))
 fn bad_panic_isr() -> () {
     panic("no panic in isr")
 }
@@ -4324,7 +4324,7 @@ fn bad_panic_isr() -> () {
         (
             r#"
 use std/sys
-meta(Sys::Interrupt::("main"))
+attr(Sys::Interrupt::("main"))
 fn bad_main_isr() -> () { () }
 "#,
             lang_source::diag::Code::E0708,
@@ -4333,9 +4333,9 @@ fn bad_main_isr() -> () { () }
         (
             r#"
 use std/sys
-meta(Sys::Interrupt::("DUP_ISR"))
+attr(Sys::Interrupt::("DUP_ISR"))
 fn isr_a() -> () { () }
-meta(Sys::Interrupt::("DUP_ISR"))
+attr(Sys::Interrupt::("DUP_ISR"))
 fn isr_b() -> () { () }
 "#,
             lang_source::diag::Code::E0708,
@@ -4344,7 +4344,7 @@ fn isr_b() -> () { () }
         (
             r#"
 use std/sys
-meta(Sys::Interrupt::("PARAM_ISR"))
+attr(Sys::Interrupt::("PARAM_ISR"))
 fn isr_param(x: int) -> () { let _ = x; () }
 "#,
             lang_source::diag::Code::E0708,

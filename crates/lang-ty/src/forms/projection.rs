@@ -224,8 +224,20 @@ impl Checker<'_> {
                 }),
                 _ => false,
             },
-            syntax::TypeDefinition::Function(_, body) => {
-                if let syntax::Expr::Path(inner_path) = &self.ast(file).expr(*body).value
+            syntax::TypeDefinition::Function(_, _, body) => {
+                let ast = self.ast(file);
+                let mut cur = *body;
+                while let syntax::Expr::Block {
+                    statements,
+                    helpers,
+                } = &ast.expr(cur).value
+                    && helpers.is_empty()
+                    && let [only] = statements.as_slice()
+                    && let syntax::StmtKind::Expr(inner) = ast.stmt(*only).value.kind
+                {
+                    cur = inner;
+                }
+                if let syntax::Expr::Path(inner_path) = &ast.expr(cur).value
                     && let Some(inner_id) = self.resolve(inner_path.span)
                 {
                     return self.is_key_guard_def(inner_id, visited);
@@ -357,8 +369,19 @@ impl Checker<'_> {
                 };
                 Some(crate::check::substitute(&owner, &local.generics.values))
             }
-            syntax::TypeDefinition::Function(params, body) => {
-                let syntax::Expr::Path(inner_path) = self.ast(def_file).expr(body).value.clone()
+            syntax::TypeDefinition::Function(params, _, body) => {
+                let mut cur = body;
+                while let syntax::Expr::Block {
+                    statements,
+                    helpers,
+                } = &self.ast(def_file).expr(cur).value
+                    && helpers.is_empty()
+                    && let [only] = statements.as_slice()
+                    && let syntax::StmtKind::Expr(inner) = self.ast(def_file).stmt(*only).value.kind
+                {
+                    cur = inner;
+                }
+                let syntax::Expr::Path(inner_path) = self.ast(def_file).expr(cur).value.clone()
                 else {
                     return None;
                 };

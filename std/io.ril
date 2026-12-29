@@ -52,7 +52,7 @@ pub fn read_stdin_text() @Input @gc -> !<str, str> {
 }
 
 -- Captured stdout and stderr produced by `Io::capture` or `Io::captured`.
-pub type Captured(.{ stdout: str, stderr: str })
+pub newtype Captured(.{ stdout: str, stderr: str })
 
 -- Stateful in-memory handler record for `Io::Console`.
 pub type ConsoleCapture = .{
@@ -121,7 +121,7 @@ pub with fn output_host() @io @with(Output) -> () {
 }
 
 -- Bridges `Io::Console` to host stdout, stderr, and stdin.
-meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn host() @io @with(Console) -> () {
     with Output::print = print_raw
     with Output::eprint = eprint_raw

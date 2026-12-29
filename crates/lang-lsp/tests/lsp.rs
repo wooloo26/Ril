@@ -297,7 +297,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     let root_uri = format!("file://{}", repo_root.display());
     let doc_uri = format!("file://{}/pkg/prelude_jump.ril", repo_root.display());
     let source = concat!(
-        "type Rec(.{ a: int })\n",
+        "newtype Rec(.{ a: int })\n",
         "type S = Rec |> Meta::Composite\n",
         "fn check<T |> HasLen>(via t: T, x: Option<int>, y: Result<int, Panic::Report>) -> int {\n",
         "    let _ = len(ref t)\n",
@@ -1780,7 +1780,7 @@ fn lsp_parse_only_document_symbols_and_workspace_wide_symbol_search() -> Result<
     let extra_path = root.join("src/unopened_helper.ril");
     std::fs::write(
         &extra_path,
-        "pub type UnopenedTag {\n    Alpha\n    Beta\n}\npub fn unopened_magic_fn() -> int { 7 }\n",
+        "pub enum UnopenedTag {\n    Alpha\n    Beta\n}\npub fn unopened_magic_fn() -> int { 7 }\n",
     )
     .map_err(|e| e.to_string())?;
 
@@ -1894,7 +1894,7 @@ fn lsp_covers_modern_sigil_modifiers_effect_aliases_and_foreign_use()
     let source = concat!(
         "eff BaseEff { fn ping() -> () }\n",
         "eff AliasEff = BaseEff\n",
-        "use c as LibC {\n",
+        "extern c as LibC {\n",
         "    fn puts(s: str) @io -> int\n",
         "}\n",
         "fn runner(f: fn() @alloc &detach &no(up) -> ()) @ -> () {\n",
@@ -1935,14 +1935,14 @@ fn lsp_covers_modern_sigil_modifiers_effect_aliases_and_foreign_use()
             "position": { "line": 5, "character": 49 }
         }
     })));
-    // id 4: hover on `LibC` ForeignUse declaration on line 2 (`use c as LibC {`)
+    // id 4: hover on `LibC` ForeignUse declaration on line 2 (`extern c as LibC {`)
     input.extend(frame_lsp(&json!({
         "jsonrpc": "2.0",
         "id": 4,
         "method": "textDocument/hover",
         "params": {
             "textDocument": { "uri": uri },
-            "position": { "line": 2, "character": 10 }
+            "position": { "line": 2, "character": 13 }
         }
     })));
     // id 5: workspace/symbol query for `LibC`
@@ -2010,8 +2010,8 @@ fn lsp_covers_modern_sigil_modifiers_effect_aliases_and_foreign_use()
         .and_then(Value::as_str)
         .ok_or("missing hover contents for LibC")?;
     assert!(
-        hover_val.contains("use c as LibC"),
-        "expected `use c as LibC` in hover, got: {hover_val}"
+        hover_val.contains("extern c as LibC"),
+        "expected `extern c as LibC` in hover, got: {hover_val}"
     );
 
     // 4. workspace/symbol finds `LibC`

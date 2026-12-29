@@ -99,7 +99,7 @@ fn migrated_style_and_dead_code_lints_fire_by_default() -> Result<(), String> {
         "pub type HTTPServer = .{ port: int }\n",
         "pub type Bad_Server = .{ port: int }\n",
         "meta let max_size = 10\n",
-        "pub linear type Token\n",
+        "pub linear newtype Token\n",
         "pub fn consume_token(t: Token) -> () {\n",
         "    let Token = t\n",
         "}\n",
@@ -828,12 +828,12 @@ fn redundant_variant_parens_covers_exprs_patterns_and_nested_one_pass_edits() ->
 #[test]
 fn redundant_wildcards_collapses_consecutive_and_adjacent_rest_safely() -> Result<(), String> {
     let src = concat!(
-        "pub type Node {\n",
+        "pub enum Node {\n",
         "    Big(int, int, int, int)\n",
         "    Split(int, int, int, int, int)\n",
         "    One(int)\n",
         "}\n",
-        "pub type Triple(int, int, int)\n",
+        "pub newtype Triple(int, int, int)\n",
         "\n",
         "pub fn demo(n: Node, t: Triple, tup: (int, int, int), r: !<(int, int), str>) -> int {\n",
         "    let (a, _, _) = tup\n",
@@ -907,9 +907,9 @@ fn redundant_wildcards_collapses_consecutive_and_adjacent_rest_safely() -> Resul
 fn nested_angle_generic_arg_lint() -> Result<(), String> {
     let src = concat!(
         "pub type Point = .{ x: int, y: int }\n",
-        "pub type SameTy = \\a: Type, b: Type -> a == b\n",
+        "pub type fn SameTy<a: Type, b: Type> -> bool { a == b }\n",
         "pub meta let CHECK_QUOTE = SameTy<<int>, <Point>>\n",
-        "pub type DirectTypeVar = \\T -> {\n",
+        "pub type fn DirectTypeVar<T> -> Type {\n",
         "    let tv = <T>\n",
         "    <Option<tv>>\n",
         "}\n",
@@ -1106,17 +1106,17 @@ fn prefer_precondition_over_panic_guard_rules_and_exclusions() -> Result<(), Str
 fn redundant_type_fn_generic_lint_and_autofix() -> Result<(), String> {
     let src = concat!(
         "-- 1. Private single redundant generic: safe autofix\n",
-        "type MyNonNaN = \\x: F, F: Float -> x == x\n",
+        "type fn MyNonNaN<x: F, F: Float> -> bool { x == x }\n",
         "-- 2. Private multi redundant generics + inline union: non-overlapping safe autofix\n",
-        "type BothOk = \\x: F, y: G, F: Float, G: int | f64 -> x == x && y == y\n",
+        "type fn BothOk<x: F, y: G, F: Float, G: int | f64> -> bool { x == x && y == y }\n",
         "-- 3. Public redundant generic: Assist autofix (NOT applied by apply_safe_fixes)\n",
-        "pub type PubNonZeroF = \\x: F, F: Float -> x != 0.0\n",
+        "pub type fn PubNonZeroF<x: F, F: Float> -> bool { x != 0.0 }\n",
         "-- 4. Shared generic tying two value params: MUST NOT warn\n",
-        "pub type OrderedPair = \\a: T, b: T, T: Orderable -> a <= b\n",
+        "pub type fn OrderedPair<a: T, b: T, T: Orderable> -> bool { a <= b }\n",
         "-- 5. Generic referenced in body: MUST NOT warn\n",
-        "pub type IsF32 = \\x: F, F: Float -> <F> == <f32> && x == x\n",
+        "pub type fn IsF32<x: F, F: Float> -> bool { <F> == <f32> && x == x }\n",
         "-- 6. Already clean direct closed type set: MUST NOT warn\n",
-        "pub type CleanFloat = \\x: Float -> x == x\n",
+        "pub type fn CleanFloat<x: Float> -> bool { x == x }\n",
         "pub meta let KEEP = MyNonNaN<1.0> && BothOk<1.0, 2> && PubNonZeroF<1.0>\n",
     );
     let report = run(src, &LintConfig::default())?;
@@ -1142,15 +1142,15 @@ fn redundant_type_fn_generic_lint_and_autofix() -> Result<(), String> {
 
     let fixed = super::apply_safe_fixes(src, &report);
     assert!(
-        fixed.contains("type MyNonNaN = \\x: Float -> x == x"),
+        fixed.contains("type fn MyNonNaN<x: Float> -> bool { x == x }"),
         "expected MyNonNaN fixed:\n{fixed}"
     );
     assert!(
-        fixed.contains("type BothOk = \\x: Float, y: int | f64 -> x == x && y == y"),
+        fixed.contains("type fn BothOk<x: Float, y: int | f64> -> bool { x == x && y == y }"),
         "expected BothOk multi-param fixed cleanly:\n{fixed}"
     );
     assert!(
-        fixed.contains("pub type PubNonZeroF = \\x: F, F: Float -> x != 0.0"),
+        fixed.contains("pub type fn PubNonZeroF<x: F, F: Float> -> bool { x != 0.0 }"),
         "expected pub type fn NOT modified by safe-only fix:\n{fixed}"
     );
 

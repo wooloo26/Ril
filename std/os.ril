@@ -11,7 +11,7 @@ use std/time
 pub eff System = Io::Console + Fs::FileSystem + Env::Environment + Time::Timer + Process::Runner
 
 -- Bridges all standard host-OS capabilities to ambient `@io`.
-meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn host() @io @with(System) -> () {
     with Io::host()
     with Fs::host()

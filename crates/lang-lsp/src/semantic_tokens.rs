@@ -824,7 +824,7 @@ mod tests {
             "-- ```ril\n",
             "-- let example = 42\n",
             "-- ```\n",
-            "pub linear type(sub) Box(int)\n",
+            "pub linear newtype(sub) Box(int)\n",
             "pub ^mut fn f(mut x: int, ^mut y: int) @io &detach &env -> str {\n",
             "    let s = #\"line1\n",
             "line2\"#\n",
@@ -860,13 +860,17 @@ mod tests {
                 .any(|t| t.0 == 2 && t.5.contains("let example")),
             "doc fence body must not be overridden by comment semantic token: {decoded:?}"
         );
-        // 3. Contextual `linear` before `type` is a modifier; `type` is keyword.
+        // 3. Contextual `linear` before `newtype` is a modifier; `newtype` is keyword.
         assert!(
             decoded
                 .iter()
                 .any(|t| t.3 == TT_MODIFIER && t.5 == "linear")
         );
-        assert!(decoded.iter().any(|t| t.3 == TT_KEYWORD && t.5 == "type"));
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.3 == TT_KEYWORD && t.5 == "newtype")
+        );
         // 4. `^mut`, `@io`, `&detach` are cleanly classified.
         assert!(decoded.iter().any(|t| t.3 == TT_MODIFIER && t.5 == "^mut"));
         assert!(decoded.iter().any(|t| t.3 == TT_MACRO && t.5 == "@io"));
@@ -956,7 +960,7 @@ mod tests {
     #[test]
     fn shared_lexer_helpers_highlight_linear_and_at_amp_up() {
         let text = concat!(
-            "pub linear type(pkg) Handle(int)\n",
+            "pub linear newtype(pkg) Handle(int)\n",
             "let linear = 1\n",
             "type Cb = fn() @&up -> ()\n",
         );

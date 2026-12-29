@@ -13,14 +13,14 @@ Access modes, refinements, and static proofs are all erased at compile time, so 
 | `@no(gc)` (native / C11) | ~1x to 2x |
 | GC (native) | ~1x to 5x |
 
-## 25 keywords
+## 29 keywords
 
-Throwing this many ideas into one language only works if the syntax stays small. Ril has 25 reserved keywords and folds a lot of separate concepts together:
+Throwing this many ideas into one language only works if the syntax stays small. Ril has 29 reserved keywords and folds related concepts cleanly without blurring distinct ones:
 
-- `type` handles aliases, nominals, records, sums, refinements, and type functions. No `struct`, `enum`, `class`, or `trait`.
+- `type` / `type fn` handle transparent aliases, refinements, and erased type functions; `newtype` and `enum` declare nominal wrappers and algebraic sums; `attr(...)` attaches metadata and `extern` declares FFI bindings. No `class`, `trait`, or macro language.
 - `recur` handles every loop and tail jump, making terminating loops natural to write. No `for`, `while`, `loop`, `break`, or `continue`.
 - `eff` and `with` handle dependency injection, local state, and resumable control flow. No hidden exceptions or colored functions.
-- `meta` and `<T>` handle both compile-time code and type-level programming. No macros and no separate type-level language.
+- `meta` and `<T>` handle compile-time code and type reflection in normal Ril syntax. No macros and no separate type-level language.
 
 ## Mutation, aliasing, and `derive`
 
@@ -98,11 +98,11 @@ pub fn run_charge() -> (int, []str) {
 
 ## Cleanup and errors
 
-Nothing runs a hidden destructor when a scope ends. Resources that must be closed are marked `linear type`, so the compiler will not let you forget them, and `defer` puts the cleanup right next to where the resource is opened. Fallible results (`!<T, E>`) cannot be ignored either.
+Nothing runs a hidden destructor when a scope ends. Resources that must be closed are marked `linear newtype` (or `linear enum`), so the compiler will not let you forget them, and `defer` puts the cleanup right next to where the resource is opened. Fallible results (`!<T, E>`) cannot be ignored either.
 
 ```ril
 sub File {
-    pub linear type(sub) Handle(.{ id: int })
+    pub linear newtype(sub) Handle(.{ id: int })
 
     pub fn open(id: int) -> Handle { Handle::(.{ id }) }
     pub ref fn read_size(ref h: Handle) -> int { h._.id * 64 }
@@ -122,13 +122,13 @@ pub fn inspect_file(id: int) -> !<int, str> {
 
 ## Refinements, proofs, and loops
 
-Value rules live in types (`|>`) and are proved at compile time with zero runtime cost. You write custom refinement types as plain `type` predicates and state preconditions, postconditions, or loop invariants with `where`, and the built-in solver checks them without tactic scripts. Indexing `xs[i]` requires a static bounds proof (unchecked indexing uses `xs?[i]` and returns `?T`), so off-by-one bugs get caught before running anything. Loops (`recur`) are built so terminating loops come naturally, and the compiler checks termination by default. If a loop is meant to run forever, you have to write `recur @diverge`.
+Value rules live in types (`|>`) and are proved at compile time with zero runtime cost. You write custom refinement predicates as erased `type fn`s and state preconditions, postconditions, or loop invariants with `where`, and the built-in solver checks them without tactic scripts. Indexing `xs[i]` requires a static bounds proof (unchecked indexing uses `xs?[i]` and returns `?T`), so off-by-one bugs get caught before running anything. Loops (`recur`) are built so terminating loops come naturally, and the compiler checks termination by default. If a loop is meant to run forever, you have to write `recur @diverge`.
 
 ```ril
 pub type Span = .{ lo: int, hi: int }
-pub type ValidSpan = \s: Span -> s.lo < s.hi
+pub type fn ValidSpan<s: Span> -> bool { s.lo < s.hi }
 
--- Custom refinement predicates and preconditions are plain `type` and `where` expressions
+-- Custom refinement predicates and preconditions are plain `type fn` and `where` expressions
 pub fn make_span(lo: int, hi: int) -> Span |> ValidSpan where lo < hi {
     Span.{ lo, hi }
 }
@@ -156,7 +156,7 @@ pub fn sum_prefix(xs: []int, n: 0..=Len<xs>) -> int {
 
 ## Type-level and `meta` programming
 
-There are no macros, no trait boilerplate, and no separate language for type gymnastics. `meta fn` and `type` share one compile-time layer: `meta fn` computes compile-time values (constants, field lists, static checks), and `type` computes erased types, constraints, and associated types in the same Ril syntax, calling `meta fn` directly. Even integer widths like `U8` are plain `type` definitions, and runtime code enters this layer with `meta` expressions or `meta match <T>`.
+There are no macros, no trait boilerplate, and no separate language for type gymnastics. `meta fn` and `type fn` share one compile-time layer: `meta fn` computes compile-time values (constants, field lists, static checks), and `type fn` computes erased types, constraints, and associated types in the same Ril syntax, calling `meta fn` directly. Even integer widths like `U8` are plain `type` definitions, and runtime code enters this layer with `meta` expressions or `meta match <T>`.
 
 ```ril
 -- Integer widths are plain range types (`std/core` defines `pub type U8 = 0..=255` this way)
@@ -172,13 +172,17 @@ pub meta fn has_field(fields: []Meta::Field, name: str) -> bool {
     false
 }
 
--- `type` calls `meta fn` directly for zero-cost constraints and associated types
-pub type HasId = \T: .{ .. } -> has_field(Meta::fields(<T>), "id")
+-- `type fn` calls `meta fn` directly for zero-cost constraints and associated types
+pub type fn HasId<T: .{ .. }> -> bool {
+    has_field(Meta::fields(<T>), "id")
+}
 
-pub type ContainerKey = \C -> match <C> {
-    <[let Key: _]> -> <Key>
-    <Set<let Elem>> -> <Elem>
-    _ -> Meta::compile_error("expected a map or Set")
+pub type fn ContainerKey<C> -> Type {
+    match <C> {
+        <[let Key: _]> -> <Key>
+        <Set<let Elem>> -> <Elem>
+        _ -> Meta::compile_error("expected a map or Set")
+    }
 }
 
 -- Runtime code enters the same static layer with `meta match <T>`

@@ -34,10 +34,13 @@ impl IdentKind {
 #[repr(u8)]
 pub enum Kw {
     As,
+    Attr,
     Defer,
     Derive,
     Eff,
     Else,
+    Enum,
+    Extern,
     Fn,
     If,
     In,
@@ -46,6 +49,7 @@ pub enum Kw {
     Meta,
     Mut,
     New,
+    Newtype,
     Pkg,
     Pub,
     Recur,
@@ -71,10 +75,13 @@ impl Kw {
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "as" => Some(Self::As),
+            "attr" => Some(Self::Attr),
             "defer" => Some(Self::Defer),
             "derive" => Some(Self::Derive),
             "eff" => Some(Self::Eff),
             "else" => Some(Self::Else),
+            "enum" => Some(Self::Enum),
+            "extern" => Some(Self::Extern),
             "fn" => Some(Self::Fn),
             "if" => Some(Self::If),
             "in" => Some(Self::In),
@@ -83,6 +90,7 @@ impl Kw {
             "meta" => Some(Self::Meta),
             "mut" => Some(Self::Mut),
             "new" => Some(Self::New),
+            "newtype" => Some(Self::Newtype),
             "pkg" => Some(Self::Pkg),
             "pub" => Some(Self::Pub),
             "recur" => Some(Self::Recur),
@@ -102,10 +110,13 @@ impl Kw {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::As => "as",
+            Self::Attr => "attr",
             Self::Defer => "defer",
             Self::Derive => "derive",
             Self::Eff => "eff",
             Self::Else => "else",
+            Self::Enum => "enum",
+            Self::Extern => "extern",
             Self::Fn => "fn",
             Self::If => "if",
             Self::In => "in",
@@ -114,6 +125,7 @@ impl Kw {
             Self::Meta => "meta",
             Self::Mut => "mut",
             Self::New => "new",
+            Self::Newtype => "newtype",
             Self::Pkg => "pkg",
             Self::Pub => "pub",
             Self::Recur => "recur",
@@ -131,12 +143,23 @@ impl Kw {
 
     pub const fn semantic_role(self) -> KwSemanticRole {
         match self {
-            Self::Eff | Self::Fn | Self::Let | Self::Sub | Self::Type | Self::Var => {
-                KwSemanticRole::Declaration
-            }
-            Self::Pub | Self::Pkg | Self::Meta | Self::Mut | Self::Ref | Self::New | Self::Via => {
-                KwSemanticRole::Modifier
-            }
+            Self::Eff
+            | Self::Enum
+            | Self::Extern
+            | Self::Fn
+            | Self::Let
+            | Self::Newtype
+            | Self::Sub
+            | Self::Type
+            | Self::Var => KwSemanticRole::Declaration,
+            Self::Attr
+            | Self::Pub
+            | Self::Pkg
+            | Self::Meta
+            | Self::Mut
+            | Self::Ref
+            | Self::New
+            | Self::Via => KwSemanticRole::Modifier,
             Self::As
             | Self::Defer
             | Self::Derive
@@ -193,8 +216,9 @@ impl Prim {
 }
 
 pub const KEYWORDS: &[&str] = &[
-    "as", "defer", "derive", "eff", "else", "fn", "if", "in", "let", "match", "meta", "mut", "new",
-    "pkg", "pub", "recur", "ref", "return", "sub", "type", "use", "var", "via", "where", "with",
+    "as", "attr", "defer", "derive", "eff", "else", "enum", "extern", "fn", "if", "in", "let",
+    "match", "meta", "mut", "new", "newtype", "pkg", "pub", "recur", "ref", "return", "sub",
+    "type", "use", "var", "via", "where", "with",
 ];
 
 pub const PRIMITIVES: &[&str] = &["bool", "int", "f32", "f64", "str", "bytes", "never"];
@@ -432,7 +456,7 @@ fn tok_slice<'a>(tokens: &[Token], text: &'a str, idx: usize) -> Option<&'a str>
     text.get(tok.span.start..tok.span.end)
 }
 
-/// Classifies contextual `linear` modifier introducing a `type` declaration.
+/// Classifies contextual `linear` modifier introducing a `newtype` or `enum` declaration.
 /// Shared by the parser and LSP semantic tokens so contextual modifier recognition never drifts.
 pub fn contextual_type_modifier_at(
     tokens: &[Token],
@@ -440,10 +464,10 @@ pub fn contextual_type_modifier_at(
     idx: usize,
 ) -> Option<ContextualTypeModifier> {
     let tok = tokens.get(idx)?;
-    let next_is_type = tokens
+    let next_is_nominal_decl = tokens
         .get(idx + 1)
-        .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type));
-    if !next_is_type {
+        .is_some_and(|t| matches!(t.kind, Kind::Keyword(Kw::Newtype | Kw::Enum)));
+    if !next_is_nominal_decl {
         return None;
     }
     if tok.kind == Kind::Ident(IdentKind::Value) && tok_slice(tokens, text, idx) == Some("linear") {

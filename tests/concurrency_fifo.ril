@@ -16,13 +16,13 @@ eff Scheduler {
     fn spawn(work: fn() @Scheduler @Io::Console -> ()) @ctl -> ()
 }
 
-type Step {
+enum Step {
     Done
     Yielded(Ctl<fn() @Io::Console -> Step>)
     Spawned(.{ child: fn() @Scheduler @Io::Console -> (), cont: Ctl<fn() @Io::Console -> Step> })
 }
 
-type TaskItem {
+enum TaskItem {
     Fresh(fn() @Scheduler @Io::Console -> ())
     Cont(Ctl<fn() @Io::Console -> Step>)
 }
@@ -278,7 +278,7 @@ eff Yield {
     fn pause() @ctl -> ()
 }
 
-type Step {
+enum Step {
     Done
     Paused(Ctl<fn() @Io::Console -> Step>)
 }

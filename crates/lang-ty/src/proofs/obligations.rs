@@ -394,7 +394,7 @@ impl Checker<'_> {
                 _ => true,
             };
         }
-        let TypeDefinition::Function(params, body) = &decl.definition else {
+        let TypeDefinition::Function(params, _, body) = &decl.definition else {
             return true;
         };
         let params = params.clone();

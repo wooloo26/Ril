@@ -508,9 +508,10 @@ impl AstHasher {
                         self.mix(1);
                         self.hash_ty(ast, *t);
                     }
-                    TypeDefinition::Function(ps, body) => {
+                    TypeDefinition::Function(ps, ret, body) => {
                         self.mix(2);
                         self.hash_generic_params(ast, ps);
+                        self.hash_ty(ast, *ret);
                         self.hash_expr(ast, *body);
                     }
                     TypeDefinition::BuiltinFunction(ps, ret) => {

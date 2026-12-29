@@ -143,6 +143,7 @@ impl Parser<'_> {
 
     pub(super) fn type_fn_type(&mut self, pattern: bool) -> Result<Type> {
         self.bump(); // consume `type`
+        self.require("fn")?;
         self.open("(", ")", Layout::List)?;
         self.skip_lines();
         let mut any_params = false;

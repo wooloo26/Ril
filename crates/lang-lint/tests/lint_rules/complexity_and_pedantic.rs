@@ -456,14 +456,14 @@ fn too_many_arguments_routes_single_caller_private_helpers_to_where() -> Result<
 #[test]
 fn anti_pattern_static_type_and_refinement_lints() -> Result<(), String> {
     let src = concat!(
-        "pub type Port(int) |> 1..=65535\n",
-        "pub type GoodPort(1..=65535)\n",
-        "pub type P1 = \\n: int -> n >= 0\n",
-        "pub type P2 = \\n: int -> n <= 100\n",
-        "pub type P3 = \\n: int -> n != 50\n",
-        "pub type P4 = \\n: int -> n != 75\n",
-        "pub type OkSecondOrder = \\x: int, f: type(type(int) -> bool) -> bool, p: type(int) -> bool -> f<p> && p<x>\n",
-        "pub type TooDeep = \\g: type(type(type(int) -> bool) -> bool) -> bool -> true\n",
+        "pub newtype Port(int) |> 1..=65535\n",
+        "pub newtype GoodPort(1..=65535)\n",
+        "pub type fn P1<n: int> -> bool { n >= 0 }\n",
+        "pub type fn P2<n: int> -> bool { n <= 100 }\n",
+        "pub type fn P3<n: int> -> bool { n != 50 }\n",
+        "pub type fn P4<n: int> -> bool { n != 75 }\n",
+        "pub type fn OkSecondOrder<x: int, f: type fn(type fn(int) -> bool) -> bool, p: type fn(int) -> bool> -> bool { f<p> && p<x> }\n",
+        "pub type fn TooDeep<g: type fn(type fn(type fn(int) -> bool) -> bool) -> bool> -> bool { true }\n",
         "pub fn bad_inline_and_chain(\n",
         "    a: int |> in(\\n: int -> n > 0),\n",
         "    b: int |> P1 |> P2 |> P3 |> P4,\n",
@@ -505,7 +505,10 @@ fn anti_pattern_static_type_and_refinement_lints() -> Result<(), String> {
         report.diagnostics
     );
     let fixed = apply_safe_fixes(src, &report);
-    assert!(fixed.contains("pub type Port(1..=65535)"), "got:\n{fixed}");
+    assert!(
+        fixed.contains("pub newtype Port(1..=65535)"),
+        "got:\n{fixed}"
+    );
     Ok(())
 }
 

@@ -1466,7 +1466,7 @@ fn run() -> () {
 }
 
 -- @case returned_nominal_field_keeps_its_result_obligation compile-fail E0720
-type Packet(.{ payload: !<int, str> })
+newtype Packet(.{ payload: !<int, str> })
 fn get() -> !<int, str> { Ok(1) }
 fn packet() -> Packet { Packet::(.{ payload: get() }) }
 fn run() -> () {
@@ -1476,8 +1476,8 @@ fn run() -> () {
 }
 
 -- @case specialized_nominal_layout_exposes_the_result_to_raw compile-pass
-type Packet<T>(.{ payload: T })
-type Parcel<T>(T)
+newtype Packet<T>(.{ payload: T })
+newtype Parcel<T>(T)
 fn get() -> !<int, str> { Ok(1) }
 fn packet() -> Packet<!<int, str>> { Packet::(.{ payload: get() }) }
 fn parcel() -> Parcel<!<int, str>> { Parcel::(get()) }
@@ -2176,7 +2176,7 @@ fn invalid() -> () {
 }
 
 -- @case variant_fixed_subslots_cannot_decompose_as_mut compile-fail E0551 no-prelude
-type Shape { Rect([]int, []int) }
+enum Shape { Rect([]int, []int) }
 fn invalid() -> () {
     let s = Shape::Rect([1], [2])
     match s {
@@ -2349,7 +2349,7 @@ fn observe() -> int {
 
 -- @case snapshot_of_new_parameter_checks_call_entry_sources compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf) }
+enum Out { Frozen(Shelf) }
 fn freeze(new input: Shelf) -> new Out {
     Out::Frozen(input)
 }
@@ -2372,7 +2372,7 @@ mut fn freeze(mut source: Cell) -> Cell {
 
 -- @case an_indirect_freeze_checks_retained_authority_in_the_actual_argument compile-fail E0535
 type Shelf = .{ ref item: Cell }
-type Out { Frozen(Shelf) }
+enum Out { Frozen(Shelf) }
 fn freeze(new source: Shelf) -> new Out { Out::Frozen(source) }
 ref fn apply(action: fn(new Shelf) -> new Out, ref live: Cell) -> int {
     match action(Shelf.{ ref item: ref live }) {
@@ -2390,7 +2390,7 @@ fn observe() -> int {
 
 -- @case passing_a_freezing_callback_accepts_a_complete_new_argument compile-pass
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf) }
+enum Out { Frozen(Shelf) }
 fn freeze(new source: Shelf) -> new Out { Out::Frozen(source) }
 fn apply(action: fn(new Shelf) -> new Out) -> new Out {
     action(Shelf.{ ^mut item: ^mut Cell.{ var count: 42 } })
@@ -2402,7 +2402,7 @@ fn observe() -> int {
 
 -- @case conditional_store_keeps_the_original_snapshot_requirement compile-fail E0535
 type Shelf = .{ var ^mut item: Cell }
-type Out { Frozen(Shelf) }
+enum Out { Frozen(Shelf) }
 fn freeze(new input: Shelf, replace: bool) -> new Out {
     if replace { input.item = ^mut Cell.{ var count: 7 } }
     Out::Frozen(input)
@@ -2702,7 +2702,7 @@ fn update(swap: bool) -> () {
 }
 
 -- @case cyclic_arguments_share_a_reachable_descendant compile-fail E0523
-type Node(.{ var count: int, var ^mut next: ?Node })
+newtype Node(.{ var count: int, var ^mut next: ?Node })
 mut fn edit(mut left: Node, mut right: Node) -> () {
     left.count += 1
     right.count += 1
@@ -2848,7 +2848,7 @@ fn update(again: bool, swap: bool) -> () {
 
 -- @case shared_chain_keeps_deep_aliases_after_the_loop compile-fail E0524
 -- @forbid E0531
-type Node(.{ var value: int, var ^mut next: ?Node })
+newtype Node(.{ var value: int, var ^mut next: ?Node })
 mut fn copy(mut target: Node, ref reader: Node) -> () {
     target.value = reader.value
 }
@@ -2882,8 +2882,8 @@ fn run(count: int) -> int {
 -- @case snapshot_checks_follow_callback_receivers_in_recursive_data compile-fail E0535 no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ref item: Cell }
-type Out { Frozen(Shelf); Count(int) }
-type Node(.{ action: fn(new Shelf) -> new Out, next: ?Node })
+enum Out { Frozen(Shelf); Count(int) }
+newtype Node(.{ action: fn(new Shelf) -> new Out, next: ?Node })
 fn freeze(new source: Shelf) -> new Out { Out::Frozen(source) }
 fn count(new source: Shelf) -> new Out { Out::Count(source.item.count) }
 ref fn visit(node: Node, ref live: Cell) -> int {
@@ -2906,8 +2906,8 @@ fn observe() -> () {
 
 -- @case snapshot_checks_converge_when_recursive_calls_wrap_an_argument compile-fail E0535 no-prelude
 type Cell = .{ var count: int }
-type Node(.{ ^mut value: Cell, mut next: ?Node })
-type Out { Frozen(Node) }
+newtype Node(.{ ^mut value: Cell, mut next: ?Node })
+enum Out { Frozen(Node) }
 fn freeze(new source: Node) -> new Out { Out::Frozen(source) }
 ^mut fn build(^mut live: Cell, depth: int) -> new(^mut live) Node {
     if depth == 0 { Node::(.{ ^mut value: live, mut next: None }) }
@@ -2927,9 +2927,9 @@ fn observe() -> () {
 -- @case recursively_wrapping_a_callback_in_plain_data_preserves_reception compile-pass no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 type Leaf = fn(new Shelf) -> new Out
-type Node(.{ action: Leaf, next: ?Node })
+newtype Node(.{ action: Leaf, next: ?Node })
 fn count(new input: Shelf) -> new Out { Out::Count(input.item.count) }
 fn apply(action: fn(Node) -> int, node: Node, depth: int) -> int {
     if depth == 0 { action(node) } else { apply(action, Node::(.{ action: count, next: Some(node) }), depth - 1) }
@@ -2944,7 +2944,7 @@ fn run() -> int {
 
 -- @case appended_callable_keeps_its_snapshot_requirement compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run(flag: bool, index: int) -> int {
@@ -2963,7 +2963,7 @@ fn run(flag: bool, index: int) -> int {
 
 -- @case appending_preserves_exact_callable_slots compile-pass
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
@@ -2982,7 +2982,7 @@ fn run() -> int {
 
 -- @case array_slice_keeps_callback_snapshot_requirements compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run(index: int) -> int {
@@ -3002,7 +3002,7 @@ fn run(index: int) -> int {
 
 -- @case array_rest_pattern_keeps_callback_snapshot_requirements compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
@@ -3017,7 +3017,7 @@ fn run() -> int {
 
 -- @case safe_array_slice_keeps_callback_snapshot_requirements compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
@@ -3039,7 +3039,7 @@ fn run() -> int {
 
 -- @case array_slices_select_only_the_requested_callback_positions compile-pass
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
@@ -3152,7 +3152,7 @@ fn run() -> int {
 -- @case clone_keeps_the_snapshot_requirement_of_a_contained_callable compile-fail E0535 no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf) }
+enum Out { Frozen(Shelf) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn run() -> int {
     let mut live = Cell.{ var count: 1 }
@@ -3166,7 +3166,7 @@ fn run() -> int {
 -- @case forwarded_clones_keep_callable_constraints compile-fail E0535 no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf) }
+enum Out { Frozen(Shelf) }
 type Action = fn(new Shelf) -> new Out
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn duplicate(actions: []Action) -> new []Action { clone(actions) }
@@ -3184,7 +3184,7 @@ fn run() -> int {
 
 -- @case captured_array_appends_update_the_call_site compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
@@ -3204,7 +3204,7 @@ fn run() -> int {
 
 -- @case appending_a_captured_variable_reads_its_current_callable compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
@@ -3225,7 +3225,7 @@ fn run() -> int {
 
 -- @case local_named_function_replays_a_nested_captured_array_append compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Holder = .{ mut actions: []Action }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
@@ -3247,7 +3247,7 @@ fn run() -> int {
 
 -- @case returned_closure_replays_an_append_to_its_captured_array compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Append = fn() &up -> ()
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
@@ -3270,7 +3270,7 @@ fn run() -> int {
 }
 
 -- @case raw_cannot_mutate_immutable_wrapped_snapshot compile-fail E0520
-type Bag([]int)
+newtype Bag([]int)
 fn bad(xs: []int) -> () {
     let mut b = Bag::(xs)
     -- ^ E0520
@@ -3278,7 +3278,7 @@ fn bad(xs: []int) -> () {
 }
 
 -- @case wrap_with_ref_clamps_mut_access compile-fail E0520
-type User(.{ var id: int })
+newtype User(.{ var id: int })
 fn bad() -> () {
     let mut r = .{ var id: 1 }
     r.id += 1
@@ -3300,7 +3300,7 @@ fn bad() -> () {
 }
 
 -- @case wrap_with_ref_of_fresh_record_triggers_e0543 compile-fail E0543
-type User(.{ var id: int })
+newtype User(.{ var id: int })
 fn bad() -> int {
     let ref u = User::(ref .{ var id: 1 })
     -- ^ E0543
@@ -3308,7 +3308,7 @@ fn bad() -> int {
 }
 
 -- @case opaque_result_wrapper_enforces_e0720_in_defining_scope compile-fail E0720
-type(sub) Resp(!<int, str>)
+newtype(sub) Resp(!<int, str>)
 fn fetch() -> Resp { Resp::(Ok(1)) }
 fn bad() -> () {
     let r = fetch()
@@ -3318,7 +3318,7 @@ fn bad() -> () {
 
 -- @case opaque_result_wrapper_does_not_force_e0720_outside_defining_scope compile-pass
 -- @file pkg/secret.ril
-pub type(sub) Resp(!<int, str>)
+pub newtype(sub) Resp(!<int, str>)
 pub fn fetch() -> Resp { Resp::(Ok(1)) }
 -- @file pkg/main.ril
 use pkg/secret
@@ -3328,7 +3328,7 @@ fn main() -> () {
 }
 
 -- @case option_i_exiting_scope_new_promotion_variants compile-pass
-type Wrap([]int)
+newtype Wrap([]int)
 fn direct_return() -> new []int {
     let mut xs: []int = []
     Array::push(mut xs, 1)
@@ -3416,7 +3416,7 @@ fn bad() -> () {
 
 -- @case option_i_ctl_container_forbids_indexing_and_for compile-fail E0548
 eff Yield { fn pause() @ctl -> () }
-type Step { Done; Yielded(Ctl<fn() -> Step>) }
+enum Step { Done; Yielded(Ctl<fn() -> Step>) }
 fn run_step() -> Step {
     with @ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
@@ -3442,7 +3442,7 @@ fn bad() -> () {
 
 -- @case option_i_ctl_container_forbids_clear compile-fail E0625
 eff Yield { fn pause() @ctl -> () }
-type Step { Done; Yielded(Ctl<fn() -> Step>) }
+enum Step { Done; Yielded(Ctl<fn() -> Step>) }
 fn run_step() -> Step {
     with @ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
@@ -3460,7 +3460,7 @@ fn bad() -> () {
 
 -- @case option_i_map_insert_overwriting_ctl_is_rejected compile-fail E0625
 eff Yield { fn pause() @ctl -> () }
-type Step { Done; Yielded(Ctl<fn() -> Step>) }
+enum Step { Done; Yielded(Ctl<fn() -> Step>) }
 fn run_step() -> Step {
     with @ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
@@ -3480,7 +3480,7 @@ fn bad() -> () {
 
 -- @case option_i_map_replace_on_ctl_returns_old_for_consumption compile-pass
 eff Yield { fn pause() @ctl -> () }
-type Step { Done; Yielded(Ctl<fn() -> Step>) }
+enum Step { Done; Yielded(Ctl<fn() -> Step>) }
 fn run_step() -> Step {
     with @ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
@@ -3531,16 +3531,16 @@ linear type Alias = int
 -- ^ E0120
 
 -- @case field_visibility_reversed_order_rejected compile-fail E0120
-type Bad(.{ var sub x: int })
+newtype Bad(.{ var sub x: int })
 --              ^ E0120
 
 -- @case opaque_wrapping_ctl_without_linear_rejected compile-fail E0625
-type(sub) Bad(.{ k: Ctl<fn() -> ()> })
+newtype(sub) Bad(.{ k: Ctl<fn() -> ()> })
 -- ^ E0625
 
 -- @case linear_scoped_access_file_and_typestate_pool compile-pass
 sub Fs {
-    pub linear type(sub) File(.{ path: str, var written: int })
+    pub linear newtype(sub) File(.{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> {
         Ok(File::(.{ path: p, var written: 0 }))
     }
@@ -3555,9 +3555,9 @@ sub Fs {
 }
 
 sub Net {
-    pub type Disconnected
-    pub type Connected
-    pub linear type(sub) Conn<S>(.{ id: int, var sent: int })
+    pub newtype Disconnected
+    pub newtype Connected
+    pub linear newtype(sub) Conn<S>(.{ id: int, var sent: int })
     pub fn create(conn_id: int) -> Conn<Disconnected> {
         Conn::(.{ id: conn_id, var sent: 0 })
     }
@@ -3634,14 +3634,14 @@ fn use_pool() -> int {
 }
 
 -- @case linear_unconsumed_on_exit_rejected compile-fail E0625
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn bad() -> () {
     let t = Ticket::(1)
     -- ^ E0625
 }
 
 -- @case linear_value_backed_double_consume_rejected compile-fail E0549
-linear type(sub) Fd(int)
+linear newtype(sub) Fd(int)
 fn close_fd(f: Fd) -> int { f._ }
 fn bad() -> int {
     let f = Fd::(7)
@@ -3652,7 +3652,7 @@ fn bad() -> int {
 }
 
 -- @case linear_use_after_consume_rejected compile-fail E0549
-linear type(sub) Fd(int)
+linear newtype(sub) Fd(int)
 ref fn raw_fd(ref f: Fd) -> int { f._ }
 fn close_fd(f: Fd) -> int { f._ }
 fn bad() -> int {
@@ -3663,7 +3663,7 @@ fn bad() -> int {
 }
 
 -- @case linear_return_after_defer_consume_rejected compile-fail E0549
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 fn bad() -> Ticket {
 -- ^ E0549
@@ -3674,7 +3674,7 @@ fn bad() -> Ticket {
 
 -- @case linear_non_consuming_defer_does_not_arm_across_ctl compile-fail E0625
 eff Yield { fn pause() @ctl -> () }
-linear type(sub) Fd(int)
+linear newtype(sub) Fd(int)
 ref fn peek(ref f: Fd) -> int { f._ }
 fn close_fd(f: Fd) -> int { f._ }
 fn bad() @Yield -> int {
@@ -3686,7 +3686,7 @@ fn bad() @Yield -> int {
 }
 
 -- @case linear_consume_through_ref_param_rejected compile-fail E0528
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 ref fn bad(ref t: Ticket) -> int {
 -- ^ E0528
@@ -3694,7 +3694,7 @@ ref fn bad(ref t: Ticket) -> int {
 }
 
 -- @case linear_consume_through_mut_param_rejected compile-fail E0528
-linear type(sub) File(.{ var n: int })
+linear newtype(sub) File(.{ var n: int })
 fn close(f: File) -> int { f._.n }
 mut fn bad(mut f: File) -> int {
 -- ^ E0528
@@ -3703,14 +3703,14 @@ mut fn bad(mut f: File) -> int {
 }
 
 -- @case linear_return_through_ref_param_rejected compile-fail E0528
-linear type Ticket(int)
+linear newtype Ticket(int)
 ref fn bad(ref t: Ticket) -> Ticket {
 -- ^ E0528
     t
 }
 
 -- @case linear_var_slot_rejected compile-fail E0532
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 fn bad() -> int {
     var t = Ticket::(1)
@@ -3719,7 +3719,7 @@ fn bad() -> int {
 }
 
 -- @case linear_let_ref_rejected compile-fail E0402
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 fn bad() -> int {
     let t = Ticket::(1)
@@ -3729,53 +3729,53 @@ fn bad() -> int {
 }
 
 -- @case linear_shared_param_rejected compile-fail E0401
-linear type Ticket(int)
+linear newtype Ticket(int)
 ^mut fn bad(^mut t: Ticket) -> () { () }
 -- ^ E0401
 
 -- @case linear_new_param_rejected compile-fail E0411
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn bad(new t: Ticket) -> int { t._ }
 -- ^ E0411
 
 -- @case linear_direct_new_return_rejected compile-fail E0546
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn bad() -> new Ticket { Ticket::(1) }
 -- ^ E0546
 
 -- @case linear_via_param_rejected compile-fail E0550
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn bad(via t: Ticket) -> int { t._ }
 -- ^ E0550
 
 -- @case linear_member_mode_rejected compile-fail E0356
-linear type Ticket(int)
+linear newtype Ticket(int)
 type Bag = [mut]Ticket
 -- ^ E0356
 
 -- @case linear_clone_rejected compile-fail E0301
-linear type(sub) Boxed(.{ n: int })
+linear newtype(sub) Boxed(.{ n: int })
 ref fn bad(ref b: Boxed) -> Boxed {
     clone(ref b)
     -- ^ E0301
 }
 
 -- @case linear_derive_rejected compile-fail E0536
-linear type(sub) Boxed(.{ n: int })
+linear newtype(sub) Boxed(.{ n: int })
 fn bad(b: Boxed) -> Boxed {
     derive(b, _) {}
     -- ^ E0536
 }
 
 -- @case linear_equality_rejected compile-fail E0327
-linear type Ticket(int)
+linear newtype Ticket(int)
 ref fn bad(ref a: Ticket, ref b: Ticket) -> bool {
     a == b
     -- ^ E0327
 }
 
 -- @case linear_plain_inspect_rejected compile-fail E0405
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 fn bad() -> str {
     let t = Ticket::(1)
@@ -3786,7 +3786,7 @@ fn bad() -> str {
 }
 
 -- @case linear_named_up_capture_rejected compile-fail E0625
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 fn bad() -> int {
     let t = Ticket::(1)
@@ -3798,7 +3798,7 @@ fn bad() -> int {
 }
 
 -- @case linear_plain_index_in_recur_rejected compile-fail E0548
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 fn bad() -> () {
     let mut xs: []Ticket = [Ticket::(1)]
@@ -3819,7 +3819,7 @@ fn bad() -> () {
 }
 
 -- @case linear_generic_if_drop_rejected compile-fail E0625
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn maybe_use<T>(cond: bool, x: T) -> () {
     if cond {
         let _ = x
@@ -3832,7 +3832,7 @@ fn bad() -> () {
 }
 
 -- @case linear_generic_while_dup_rejected compile-fail E0548
-linear type Ticket(int)
+linear newtype Ticket(int)
 fn loop_use<T>(n: int, x: T) -> () {
     recur 0..n as i..end {
         if i < end {
@@ -3874,7 +3874,7 @@ where
 }
 
 -- @case user_sum_wrapping_result_requires_inspection compile-fail E0720
-type Outcome<T> {
+enum Outcome<T> {
     Done(T)
     Pending
 }
@@ -4042,9 +4042,9 @@ where
 }
 
 -- @case plain_nominal_detaches_from_live_containers_without_return_clause compile-pass
-type Pos(.{ line: int, col: int })
-type Span(.{ lo: Pos, hi: Pos })
-type Tok {
+newtype Pos(.{ line: int, col: int })
+newtype Span(.{ lo: Pos, hi: Pos })
+enum Tok {
     Eof
     Num(int, Span)
 }
@@ -4070,7 +4070,7 @@ fn make_from_exit_local() -> Span {
 }
 
 -- @case plain_nominal_wrap_rejects_live_mut_array compile-fail E0535
-type Box(.{ items: []int })
+newtype Box(.{ items: []int })
 fn bad() -> int {
     let mut xs = [1, 2]
     Array::push(mut xs, 3)
@@ -4081,7 +4081,7 @@ fn bad() -> int {
 }
 
 -- @case plain_nominal_wrap_promotes_exiting_mut_local compile-pass
-type Box(.{ items: []int })
+newtype Box(.{ items: []int })
 fn make() -> Box {
     let mut xs = [1, 2]
     Array::push(mut xs, 3)
@@ -4089,7 +4089,7 @@ fn make() -> Box {
 }
 
 -- @case non_writable_clone_projection_cannot_bind_mut compile-fail E0402
-type Cfg(.{ items: []int })
+newtype Cfg(.{ items: []int })
 type State = .{ var tag: int, cfg: Cfg }
 fn bad(s: State) -> int {
     let mut c = clone(s).cfg
@@ -4098,7 +4098,7 @@ fn bad(s: State) -> int {
 }
 
 -- @case plain_nominal_non_pure_result_box_preserves_e0720 compile-fail E0720
-type Box<T>(.{ val: T })
+newtype Box<T>(.{ val: T })
 ref fn bad(ref xs: []Box<!<int, str>>) -> int {
     if len(ref xs) > 0 {
         let _b = xs[0]
@@ -4107,8 +4107,8 @@ ref fn bad(ref xs: []Box<!<int, str>>) -> int {
 }
 
 -- @case plain_nominal_derive_allows_nested_mutation_and_blocks_escape compile-fail E0607
-type Pos(.{ line: int, col: int })
-type Span(.{ lo: Pos, hi: Pos })
+newtype Pos(.{ line: int, col: int })
+newtype Span(.{ lo: Pos, hi: Pos })
 fn bad(s: Span) -> Pos {
     var escaped = s.hi
     let _ = derive(s, d) {
@@ -4120,7 +4120,7 @@ fn bad(s: Span) -> Pos {
 }
 
 -- @case plain_nominal_works_with_ctl_handler compile-pass
-type Span(.{ start: int, end: int })
+newtype Span(.{ start: int, end: int })
 eff Pick {
     fn pick() @ctl -> int
 }
@@ -4214,7 +4214,7 @@ fn bad() -> int {
 }
 
 -- @case generic_array_extend_and_map_pruning_for_value_and_plain_nominal compile-pass
-type Span(.{ start: int, end: int })
+newtype Span(.{ start: int, end: int })
 ref fn copy_ints(ref src: []int) -> new []int {
     let mut dst: []int = []
     Array::extend(mut dst, ref src)
@@ -4233,9 +4233,9 @@ ref fn map_keys_and_get_or(ref m: [Span: Span], fallback: Span) -> ([]Span, [](S
 }
 
 -- @case detached_plain_nominal_update_does_not_overlap_return_alloc compile-pass
-type Span(.{ s: int, e: int })
+newtype Span(.{ s: int, e: int })
 type State = .{ var last: Span, var n: int }
-type Wrap { Mk([]int) }
+enum Wrap { Mk([]int) }
 mut fn make_and_touch<T>(mut st: State, f: fn(mut State) @& -> !<T, str>) -> new !<[]T, str> {
     st.last = Span::(.{ s: 1, e: 2 })
     let mut out: []T = []
@@ -4384,7 +4384,7 @@ fn bad(b: Box) -> fn() -> int {
 }
 
 -- @case derive_where_helper_mut_and_ref_capture compile-pass
-type Doc(.{ total: int, items: []int })
+newtype Doc(.{ total: int, items: []int })
 fn build(base: Doc) -> Doc {
     base |> derive(d) {
         add(10)
@@ -4477,8 +4477,8 @@ fn bad(b: Box) -> Box {
 }
 
 -- @case derive_where_helper_invariant_adt_draft_rejected compile-fail E0536
-type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
-type Span(.{ lo: int, hi: int }) |> ValidSpan
+type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
+newtype Span(.{ lo: int, hi: int }) |> ValidSpan
 fn bad(x: Span) -> Span {
     derive(x, d) {
         bump()
@@ -4666,7 +4666,7 @@ type MutStep = .{
     mut step: fn(delta: int) &up -> (),
 }
 
-type SealedMethods(.{
+newtype SealedMethods(.{
     sub ref hidden: fn(x: int) &up(ref) -> int,
     ^mut bump: fn(delta: int) &up -> (),
 })
@@ -4898,7 +4898,7 @@ mut fn bad(mut xs: []int |> (\a -> len(a) > 0)) -> () {
 }
 
 -- @case recur_in_linear_container_rejected_e0548 compile-fail E0548
-linear type Handle(int)
+linear newtype Handle(int)
 fn bad(xs: []Handle) -> []Handle {
     recur in(xs) as _h {
     --               ^ E0548
@@ -4908,7 +4908,7 @@ fn bad(xs: []Handle) -> []Handle {
 }
 
 -- @case array_comp_linear_early_exit_rejected_e0625 compile-fail E0625
-linear type Token(int)
+linear newtype Token(int)
 fn make_tok(n: int) -> Token { Token::(n) }
 fn bad(flag: bool) -> new !<[]Token, str> {
     let out = [in(0..3) as i -> {
@@ -4934,14 +4934,14 @@ type BadTuple = (in(0..3) as _ -> mut int)
 --                                      ^ E0356
 
 -- @case map_comp_rejects_linear_value_e0625 compile-fail E0625
-linear type Token(int)
+linear newtype Token(int)
 fn bad() -> new [int: Token] {
     [in(0..3) as i -> i % 2: Token::(i)]
     -- ^ E0625
 }
 
 -- @case map_comp_rejects_generic_linear_value_e0548 compile-fail E0548
-linear type Token(int)
+linear newtype Token(int)
 fn build_map<V>(n: int, make: fn(int) -> V) -> new [int: V] {
     [in(0..n) as i -> i % 2: make(i)]
 }
@@ -5016,7 +5016,7 @@ eff Trace {
     fn emit(v: int) -> ()
 }
 
-linear type(sub) Handle(int)
+linear newtype(sub) Handle(int)
 
 fn close_handle(h: Handle) @Trace -> () {
     let Handle::(v) = h
@@ -5103,7 +5103,7 @@ fn main() -> () {
 }
 
 -- @case single_linear_defer_mixed_branch_disarm_e0625 compile-fail E0625
-linear type(sub) Handle(int)
+linear newtype(sub) Handle(int)
 fn close_handle(h: Handle) -> () { let Handle::(_) = h }
 fn bad(cond: bool) -> () {
     let h = Handle::(1)
@@ -5114,7 +5114,7 @@ fn bad(cond: bool) -> () {
 }
 
 -- @case multi_stmt_linear_defer_still_rejects_return_e0549 compile-fail E0549
-linear type(sub) Handle(int)
+linear newtype(sub) Handle(int)
 fn close_handle(h: Handle) -> () { let Handle::(_) = h }
 mut fn bad(mut log: []int) -> Handle {
     let h = Handle::(1)
@@ -5138,7 +5138,7 @@ fn bad() -> () {
 }
 
 -- @case ctl_op_ref_immutable_value_linear_ok run-pass
-linear type(sub) Sock(int)
+linear newtype(sub) Sock(int)
 
 eff NetOp {
     ref fn read(ref s: Sock) @ctl -> int
@@ -5175,14 +5175,14 @@ fn main() -> () {
 }
 
 -- @case ctl_op_mut_linear_rejected_e0401 compile-fail E0401
-linear type(sub) Sock(int)
+linear newtype(sub) Sock(int)
 
 eff BadNet {
     mut fn write(mut s: Sock) @ctl -> ()
 }
 
 -- @case ctl_op_ref_shared_object_linear_rejected_e0401 compile-fail E0401
-linear type(sub) Boxed(.{ var x: int })
+linear newtype(sub) Boxed(.{ var x: int })
 
 eff BadBox {
     ref fn inspect(ref b: Boxed) @ctl -> int
@@ -5194,7 +5194,7 @@ eff BadPlain {
 }
 
 -- @case ctl_op_unarmed_linear_across_ctl_e0625 compile-fail E0625
-linear type(sub) Sock(int)
+linear newtype(sub) Sock(int)
 
 eff NetOp {
     ref fn read(ref s: Sock) @ctl -> int
@@ -5296,8 +5296,8 @@ fn bad(xs: []int) -> int {
 
 -- @case polish_is_writable_inherent_live_ok run-pass
 type Box = .{ var n: int }
-type Counter(.{ ^mut next: fn() &up -> int })
-type Holder(.{ mut items: [^mut; 1]Box })
+newtype Counter(.{ ^mut next: fn() &up -> int })
+newtype Holder(.{ mut items: [^mut; 1]Box })
 type PlainFieldLiveCall = .{ next: fn() &up -> int }
 type PlainFieldLiveItems = .{ items: [^mut]Box }
 type PlainPair = .{ a: int, b: str }
@@ -5501,7 +5501,7 @@ fn bad(via b: Box) -> () { bump(mut b) }
 
 -- @case polish_call_site_ref_precision_ok run-pass
 type Comment = .{ body: str }
-type Store(.{ var count: int, comments: []Comment })
+newtype Store(.{ var count: int, comments: []Comment })
 type Obs = fn() &up(ref) -> int
 
 ref fn call_obs(ref f: Obs) -> int { f() }
@@ -5690,7 +5690,7 @@ fn bad() -> () {
 -- @case tuple_and_variant_slot_modes_and_pop_entry_ok run-pass
 type Box = .{ var n: int }
 
-type Entry {
+enum Entry {
     Own(str, mut Box)
     Shared(str, ^mut Box)
     View(str, ref Box)
@@ -5790,7 +5790,7 @@ type Bad = (mut Box)
 
 -- @case variant_var_slot_rejected_e0356 compile-fail E0356
 type Box = .{ var n: int }
-type Bad { Mk(int, var Box) }
+enum Bad { Mk(int, var Box) }
 
 -- @case tuple_ref_slot_cannot_decompose_mut_e0551 compile-fail E0551
 type Box = .{ var n: int }
@@ -5803,7 +5803,7 @@ fn bad() -> () {
 
 -- @case variant_mut_slot_on_immutable_value_rejected_e0520 compile-fail E0520
 type Box = .{ var n: int }
-type Entry { Own(str, mut Box) }
+enum Entry { Own(str, mut Box) }
 fn make_own() -> new Entry { Entry::Own("a", Box.{ var n: 1 }) }
 fn bad() -> () {
     let e: Entry = make_own()
@@ -5832,8 +5832,8 @@ fn bad() -> () {
 
 -- @case closure_exit_promotion_single_capturer_ok run-pass
 type Box = .{ var x: int }
-type Counter(.{ mut next: fn() &up(mut) -> int })
-type Stepper {
+newtype Counter(.{ mut next: fn() &up(mut) -> int })
+enum Stepper {
     On(str, mut fn() &up(mut) -> int)
     Off
 }
@@ -5904,7 +5904,7 @@ fn bad() &env -> new (ref fn() &up(ref) -> int, mut fn() &up(mut) -> int) {
 }
 
 -- @case closure_exit_promotion_outer_var_rejected_e0510 compile-fail E0510
-type Counter(.{ mut next: fn() &up(mut) -> int })
+newtype Counter(.{ mut next: fn() &up(mut) -> int })
 fn bad() -> () {
     var n = 0
     let mut c = {
@@ -5915,7 +5915,7 @@ fn bad() -> () {
 }
 
 -- @case closure_exit_promotion_defer_ref_rejected_e0510 compile-fail E0510
-type Counter(.{ mut next: fn() &up(mut) -> int })
+newtype Counter(.{ mut next: fn() &up(mut) -> int })
 fn bad() &env -> new Counter {
     var n = 0
     defer { n += 1 }
@@ -5923,7 +5923,7 @@ fn bad() &env -> new Counter {
 }
 
 -- @case closure_exit_promotion_mid_scope_rejected_e0510 compile-fail E0510
-type Counter(.{ mut next: fn() &up(mut) -> int })
+newtype Counter(.{ mut next: fn() &up(mut) -> int })
 fn bad() &env -> new Counter {
     var n = 0
     let mut c = Counter::(.{ mut next: \-> { n += 1; n } })
@@ -5932,7 +5932,7 @@ fn bad() &env -> new Counter {
 }
 
 -- @case closure_exit_promotion_local_binding_rejected_e0510 compile-fail E0510
-type Counter(.{ mut next: fn() &up(mut) -> int })
+newtype Counter(.{ mut next: fn() &up(mut) -> int })
 fn bad() &env -> new Counter {
     var n = 0
     let mut step = \-> { n += 1; n }
@@ -5944,7 +5944,7 @@ fn bad() &env -> new Counter {
 eff Store {
     ^mut fn save(^mut f: fn() &up -> int) -> ()
 }
-type Counter(.{ mut next: fn() &up(mut) -> int })
+newtype Counter(.{ mut next: fn() &up(mut) -> int })
 fn bad() @Store &env -> new Counter {
     var n = 0
     let ^mut f: fn() &up -> int = \-> { n += 1; n }
@@ -5953,7 +5953,7 @@ fn bad() @Store &env -> new Counter {
 }
 
 -- @case closure_exit_promotion_variant_mid_scope_rejected_e0510 compile-fail E0510
-type Stepper {
+enum Stepper {
     On(str, mut fn() &up(mut) -> int)
     Off
 }
@@ -6021,7 +6021,7 @@ fn bad() -> new Entry {
 }
 
 -- @case nominal_record_requires_explicit_mut_storage_e0357 compile-fail E0357
-type Box(.{ mut buf: []int })
+newtype Box(.{ mut buf: []int })
 fn bad() -> new Box {
     Box::(.{ buf: [] })
 }
@@ -6110,7 +6110,7 @@ fn bad() -> new .{ mut buf: []int } {
 
 -- @case scheme_3b_named_nominal_anon_and_redundant_rhs_pass compile-pass
 type Entry = .{ var x: int, mut buf: []int }
-type Boxed(.{ var count: int, mut buf: []int })
+newtype Boxed(.{ var count: int, mut buf: []int })
 type View = .{ ref item: Cell }
 type Holder = .{ ^mut item: Cell }
 type Shelf = .{ var ref view: Cell, var ^mut target: Cell }

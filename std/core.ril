@@ -32,7 +32,7 @@ pub meta let I64_MAX: int = 9223372036854775807
 pub meta let MAX_SCALAR: int = 0x10FFFF
 
 -- Optional value, written with shorthand `?T`.
-pub type Option<T> {
+pub enum Option<T> {
     Some(T)
     None
 }
@@ -40,8 +40,8 @@ pub type Option<T> {
 pub use Option::(Some, None)
 
 -- Must-handle fallible result, written with shorthand `!<T, E>`.
-meta(MustHandle)
-pub type Result<T, E> {
+attr(MustHandle)
+pub enum Result<T, E> {
     Ok(T)
     Err(E)
 }
@@ -49,14 +49,14 @@ pub type Result<T, E> {
 pub use Result::(Ok, Err)
 
 -- Three-way total ordering outcome.
-pub type Ordering {
+pub enum Ordering {
     Less
     Equal
     Greater
 }
 
 -- Failure from a manual zero-GC allocation.
-pub type AllocError {
+pub enum AllocError {
     -- Host allocator could not satisfy the request.
     OutOfMemory
     -- Requested element or byte count was zero.
@@ -70,10 +70,10 @@ pub type Orderable = int | f32 | f64 | str | bytes
 pub type Float = f32 | f64
 
 -- Ordered set of unique keys supporting stable equality.
-pub type Set<T>
+pub newtype Set<T>
 
 -- Declaration kinds that may carry passive `meta(...)` attributes.
-pub type AttributeTarget {
+pub enum AttributeTarget {
     TypeDecl
     Field
     SumCase
@@ -84,87 +84,90 @@ pub type AttributeTarget {
 }
 
 -- Passive attribute specification declaring allowed targets and uniqueness.
-pub type AttributeSpec(.{
+pub newtype AttributeSpec(.{
     targets: []AttributeTarget,
     unique: bool = false,
 })
 
 -- Marks a nominal or sum type as pinned to its OS thread (not `Meta::Portable`).
-meta(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
-pub type ThreadPinned
+attr(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
+pub newtype ThreadPinned
 
 -- Propagates `Meta::is_portable` from owned type parameter `T` through an opaque handle.
-meta(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: false }))
-pub type Owns<T>
+attr(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: false }))
+pub newtype Owns<T>
 
 -- Marks a sum type as must-handle when discarded.
-meta(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
-pub type MustHandle
+attr(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
+pub newtype MustHandle
 
 -- Opts a nominal or sum type out of structural equality, `clone`, and `derive`.
-meta(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
-pub type Opaque
+attr(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
+pub newtype Opaque
 
 -- Restricts a `linear type` to direct consumption without `ref`/`mut` scoped access.
-meta(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
-pub type ConsumeOnly
+attr(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
+pub newtype ConsumeOnly
 
 -- Restricts a static-slot constructor to module-level `let` initializers.
-meta(AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true }))
-pub type StaticInit
+attr(AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true }))
+pub newtype StaticInit
 
 -- Linear handle to a manually managed, zero-GC heap buffer.
-meta(Owns<T>)
-pub linear type(pkg) Buffer<T>(I64)
+attr(Owns<T>)
+pub linear newtype(pkg) Buffer<T>(I64)
 
 -- Types that support `len` and `Len`.
-pub type HasLen = \T -> match <T> {
-    <str> | <bytes> | <Set<_>> | <Buffer<_>> -> true
-    <[]_> -> true
-    <[_: _]> -> true
-    _ -> false
+pub type fn HasLen<T> -> bool {
+    match <T> {
+        <str> | <bytes> | <Set<_>> | <Buffer<_>> -> true
+        <[]_> -> true
+        <[_: _]> -> true
+        _ -> false
+    }
 }
 
 -- Erased symbolic length of a `HasLen` value.
-pub type Len<xs: T, T |> HasLen> -> int
+pub type fn Len<xs: T, T |> HasLen> -> int
 
 -- Erased parameter value at call entry in postconditions.
-pub type Pre<x: T, T> -> T
+pub type fn Pre<x: T, T> -> T
 
 -- Erased predicate asserting sum value `x` holds constructor `tag`.
-pub type IsTag<x: T, tag: str, T> -> bool
+pub type fn IsTag<x: T, tag: str, T> -> bool
 
 -- Erased universal predicate asserting every element of `xs` satisfies `p`.
-pub type All<xs: []T, p: type(T) -> bool, T> -> bool
+pub type fn All<xs: []T, p: type fn(T) -> bool, T> -> bool
 
 -- Asserts `x` is `Some(...)`.
-pub type IsSome = \x: Option<T>, T -> IsTag<x, "Some">
+pub type fn IsSome<x: Option<T>, T> -> bool { IsTag<x, "Some"> }
 
 -- Postcondition relating a pop outcome to collection length before and after removal.
-pub type PopResult = \res: Option<E>, xs: C, E, C |> HasLen ->
+pub type fn PopResult<res: Option<E>, xs: C, E, C |> HasLen> -> bool {
     (!IsSome<res> && Len<Pre<xs>> == 0 && Len<xs> == 0) ||
         (IsSome<res> && Len<Pre<xs>> >= 1 && Len<xs> == Len<Pre<xs>> - 1)
+}
 
 -- Asserts `x` is `Ok(...)`.
-pub type IsOk = \x: Result<T, E>, T, E -> IsTag<x, "Ok">
+pub type fn IsOk<x: Result<T, E>, T, E> -> bool { IsTag<x, "Ok"> }
 
 -- Predicate negation.
-pub type Not = \x: T, p: type(T) -> bool, T -> !p<x>
+pub type fn Not<x: T, p: type fn(T) -> bool, T> -> bool { !p<x> }
 
 -- Predicate conjunction.
-pub type And = \x: T, p: type(T) -> bool, q: type(T) -> bool, T -> p<x> && q<x>
+pub type fn And<x: T, p: type fn(T) -> bool, q: type fn(T) -> bool, T> -> bool { p<x> && q<x> }
 
 -- Predicate disjunction.
-pub type Or = \x: T, p: type(T) -> bool, q: type(T) -> bool, T -> p<x> || q<x>
+pub type fn Or<x: T, p: type fn(T) -> bool, q: type fn(T) -> bool, T> -> bool { p<x> || q<x> }
 
 -- Logical implication (`p` implies `q`).
-pub type Implies = \p: bool, q: bool -> !p || q
+pub type fn Implies<p: bool, q: bool> -> bool { !p || q }
 
 -- Membership postcondition (`ok == in(k, c)`).
-pub type IffIn = \ok: bool, k: K, c: C, K, C -> if ok { in(k, c) } else { !in(k, c) }
+pub type fn IffIn<ok: bool, k: K, c: C, K, C> -> bool { if ok { in(k, c) } else { !in(k, c) } }
 
 -- Non-zero integer predicate.
-pub type NonZero = \n: int -> n != 0
+pub type fn NonZero<n: int> -> bool { n != 0 }
 
 -- Non-negative integer.
 pub type Nat = 0..
@@ -203,62 +206,63 @@ pub type I64 = I64_MIN..=I64_MAX
 pub type UnicodeScalar = int |> Or<0..=0xD7FF, 0xE000..=MAX_SCALAR>
 
 -- Integer lower bound predicate (`n >= lo`).
-pub type AtLeast = \n: int, lo: int -> n >= lo
+pub type fn AtLeast<n: int, lo: int> -> bool { n >= lo }
 
 -- Integer upper bound predicate (`n <= hi`).
-pub type AtMost = \n: int, hi: int -> n <= hi
+pub type fn AtMost<n: int, hi: int> -> bool { n <= hi }
 
 -- Closed integer interval predicate (`lo <= n <= hi`).
-pub type Between = \n: int, lo: int, hi: int -> in(n, lo..=hi)
+pub type fn Between<n: int, lo: int, hi: int> -> bool { in(n, lo..=hi) }
 
 -- Non-empty container predicate.
-pub type NonEmpty = \xs: T, T |> HasLen -> Len<xs> > 0
+pub type fn NonEmpty<xs: T, T |> HasLen> -> bool { Len<xs> > 0 }
 
 -- Exact container length predicate.
-pub type LenEq = \xs: T, n: int, T |> HasLen -> Len<xs> == n
+pub type fn LenEq<xs: T, n: int, T |> HasLen> -> bool { Len<xs> == n }
 
 -- Equal length predicate across two containers.
-pub type SameLen = \xs: A, ys: B, A |> HasLen, B |> HasLen -> Len<xs> == Len<ys>
+pub type fn SameLen<xs: A, ys: B, A |> HasLen, B |> HasLen> -> bool { Len<xs> == Len<ys> }
 
 -- Valid 0-based element index (`0 <= i < Len<xs>`).
-pub type InBounds = \i: int, xs: T, T |> HasLen -> in(i, 0..Len<xs>)
+pub type fn InBounds<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..Len<xs>) }
 
 -- Valid cursor or slice boundary (`0 <= i <= Len<xs>`).
-pub type WithinLen = \i: int, xs: T, T |> HasLen -> in(i, 0..=Len<xs>)
+pub type fn WithinLen<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..=Len<xs>) }
 
 -- Non-NaN floating-point predicate.
-pub type NonNaN = \x: Float -> x == x
+pub type fn NonNaN<x: Float> -> bool { x == x }
 
 -- Finite floating-point predicate (neither NaN nor infinite).
-pub type Finite = \x: Float -> (x - x) == 0.0
+pub type fn Finite<x: Float> -> bool { (x - x) == 0.0 }
 
 -- Finiteness biconditional postcondition.
-pub type IffFinite = \ok: bool, x: Float -> if ok { Finite<x> } else { !Finite<x> }
+pub type fn IffFinite<ok: bool, x: Float> -> bool { if ok { Finite<x> } else { !Finite<x> } }
 
 -- NaN biconditional postcondition.
-pub type IffNaN = \ok: bool, x: Float -> if ok { !NonNaN<x> } else { NonNaN<x> }
+pub type fn IffNaN<ok: bool, x: Float> -> bool { if ok { !NonNaN<x> } else { NonNaN<x> } }
 
 -- Non-NaN, non-zero floating-point predicate.
-pub type NonZeroFloat = \x: Float -> NonNaN<x> && x != 0.0
+pub type fn NonZeroFloat<x: Float> -> bool { NonNaN<x> && x != 0.0 }
 
 -- Finite strictly positive floating-point predicate.
-pub type PositiveFloat = \x: Float -> Finite<x> && x > 0.0
+pub type fn PositiveFloat<x: Float> -> bool { Finite<x> && x > 0.0 }
 
 -- Finite non-negative floating-point predicate.
-pub type NonNegativeFloat = \x: Float -> Finite<x> && x >= 0.0
+pub type fn NonNegativeFloat<x: Float> -> bool { Finite<x> && x >= 0.0 }
 
 -- Finite closed floating-point interval predicate.
-pub type BetweenFloat = \x: F, lo: F, hi: F, F: Float -> in(x, lo..=hi)
+pub type fn BetweenFloat<x: F, lo: F, hi: F, F: Float> -> bool { in(x, lo..=hi) }
 
 -- Finite floating-point value in `[0.0, 1.0]`.
-pub type UnitInterval = \x: Float -> Finite<x> && 0.0 <= x && x <= 1.0
+pub type fn UnitInterval<x: Float> -> bool { Finite<x> && 0.0 <= x && x <= 1.0 }
 
 -- Length comparison predicate (`Len<a> >= Len<b>`).
-pub type AtLeastLen = \a: A, b: B, A |> HasLen, B |> HasLen -> Len<a> >= Len<b>
+pub type fn AtLeastLen<a: A, b: B, A |> HasLen, B |> HasLen> -> bool { Len<a> >= Len<b> }
 
 -- Implies `Len<a> >= Len<b>` whenever the boolean result is `true`.
-pub type ImpliesAtLeastLen = \ok: bool, a: A, b: B, A |> HasLen, B |> HasLen ->
+pub type fn ImpliesAtLeastLen<ok: bool, a: A, b: B, A |> HasLen, B |> HasLen> -> bool {
     if ok { AtLeastLen<a, b> } else { true }
+}
 
 -- Returns scalar count for `str`, byte count for `bytes`, or element count for collections and buffers.
 pub ref fn len<T |> HasLen>(ref item: T) -> int
@@ -284,7 +288,7 @@ pub sub Effect {
 -- Panic recovery boundary and diagnostic reports.
 pub sub Panic {
     -- Diagnostic report produced when `Panic::recover` catches a panic.
-    pub type(sub) Report(str)
+    pub newtype(sub) Report(str)
 
     -- Runs `action` inside a panic boundary, unwinding `defer` cleanups into `Err(report)` on panic.
     --

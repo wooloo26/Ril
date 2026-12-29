@@ -464,7 +464,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0810,
                     span,
-                    "type function type 'type(...) -> ...' is only valid in the static type layer",
+                    "type function type 'type fn(...) -> ...' is only valid in the static type layer",
                 );
             }
             if call.result.contains_type_value() {
@@ -489,7 +489,7 @@ impl Checker<'_> {
             self.error(
                 Code::E0810,
                 span,
-                "type function type 'type(...) -> ...' is only valid in the static type layer",
+                "type function type 'type fn(...) -> ...' is only valid in the static type layer",
             );
         } else if call.result.contains_type_value() {
             self.error(
@@ -1202,7 +1202,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0810,
                         node.span,
-                        "type function type 'type(...) -> ...' is only valid in the static type layer",
+                        "type function type 'type fn(...) -> ...' is only valid in the static type layer",
                     );
                 } else if inferred.contains_type_value()
                     && (*is_meta || local.ctx.phase == Phase::Runtime)
@@ -1448,7 +1448,7 @@ impl Checker<'_> {
                                 self.error(
                                     Code::E0625,
                                     decl.name.span,
-                                    "sealed type wrapping a must-consume payload must be declared 'linear type'",
+                                    "sealed type wrapping a must-consume payload must be declared 'linear newtype' or 'linear enum'",
                                 );
                             }
                             if matches!(representation.erased_base(), Ty::Record(..)) {
@@ -1537,14 +1537,14 @@ impl Checker<'_> {
                                         self.error(
                                             Code::E0625,
                                             decl.name.span,
-                                            "sealed sum containing a must-consume payload must be declared 'linear type'",
+                                            "sealed enum containing a must-consume payload must be declared 'linear enum'",
                                         );
                                     }
                                 }
                             }
                         }
                     }
-                    TypeDefinition::Function(params, body) => {
+                    TypeDefinition::Function(params, ret, body) => {
                         local.ctx.phase = Phase::TypeEval;
                         local.flags.checking_type_template = true;
                         // Style A well-formedness: if a type function starts with a value
@@ -1582,8 +1582,34 @@ impl Checker<'_> {
                             }
                         }
                         self.validate_defaults(&local, params);
+                        local.flags.allow_bare_type = true;
                         self.generic_env(&mut local, params);
-                        let ty = self.expr(&mut local, *body, None);
+                        let declared_ret = self.type_expr(&mut local, *ret);
+                        local.flags.allow_bare_type = false;
+                        let decl_norm = self.normalize(&declared_ret).erased_base();
+                        if !matches!(
+                            decl_norm,
+                            Ty::TypeValue(_)
+                                | Ty::TypeFn { .. }
+                                | Ty::Bool
+                                | Ty::Int
+                                | Ty::F32
+                                | Ty::F64
+                                | Ty::Str
+                                | Ty::Bytes
+                                | Ty::Param(_)
+                                | Ty::Never
+                                | Ty::Unknown
+                                | Ty::Infer(_)
+                        ) && !self.is_float_scalar_in(&local.generics, &decl_norm)
+                        {
+                            self.error(
+                                Code::E0306,
+                                self.ast(local.ctx.file).ty(*ret).span,
+                                "type function must return `Type`, a static predicate `type fn(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
+                            );
+                        }
+                        let ty = self.expr(&mut local, *body, Some(&declared_ret));
                         let norm = self.normalize(&ty).erased_base();
                         if !matches!(
                             norm,
@@ -1595,6 +1621,7 @@ impl Checker<'_> {
                                 | Ty::F64
                                 | Ty::Str
                                 | Ty::Bytes
+                                | Ty::Param(_)
                                 | Ty::Never
                                 | Ty::Unknown
                                 | Ty::Infer(_)
@@ -1603,7 +1630,14 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0306,
                                 self.ast(local.ctx.file).expr(*body).span,
-                                "type function must return a type value `<T>`, a static predicate `type(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
+                                "type function must return `Type`, a static predicate `type fn(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
+                            );
+                        } else if !matches!(decl_norm, Ty::Unknown | Ty::Infer(_)) {
+                            self.require(
+                                &local,
+                                self.ast(local.ctx.file).expr(*body).span,
+                                &ty,
+                                &declared_ret,
                             );
                         }
                     }
@@ -1611,8 +1645,10 @@ impl Checker<'_> {
                         local.ctx.phase = Phase::TypeEval;
                         local.flags.checking_type_template = true;
                         self.validate_defaults(&local, params);
+                        local.flags.allow_bare_type = true;
                         self.generic_env(&mut local, params);
                         let _ = self.type_expr(&mut local, *ret);
+                        local.flags.allow_bare_type = false;
                     }
                     TypeDefinition::Unit => {
                         if let Some(id) = self.resolve(decl.name.span) {

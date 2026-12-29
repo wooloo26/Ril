@@ -253,10 +253,11 @@ pub fn walk_type_decl<'ast, V: AstVisitor<'ast> + ?Sized>(
     }
     match &decl.definition {
         TypeDefinition::Data(ty) => v.visit_ty(ast, *ty),
-        TypeDefinition::Function(params, body) => {
+        TypeDefinition::Function(params, result, body) => {
             for param in params {
                 v.visit_generic_param(ast, param);
             }
+            v.visit_ty(ast, *result);
             v.visit_expr(ast, *body);
         }
         TypeDefinition::BuiltinFunction(params, result) => {

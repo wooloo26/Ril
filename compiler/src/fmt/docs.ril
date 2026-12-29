@@ -16,13 +16,13 @@ pub meta let MAX_WIDTH: int = 100
 pub meta let INDENT_WIDTH: int = 4
 
 -- Dense index into `DocArena`.
-pub type DocId(int)
+pub newtype DocId(int)
 
 -- Canonical empty document handle (`DocId::(0)`).
 pub meta let EMPTY: DocId = DocId::(0)
 
 -- Layout IR node stored in `DocArena`.
-pub type Doc {
+pub enum Doc {
     Empty
     Text(str)
     RawText(str)
@@ -39,7 +39,7 @@ pub type Doc {
 }
 
 -- Append-only, bottom-up `Doc` arena guaranteeing acyclic layout trees by construction.
-pub type(sub) DocArena(.{ mut nodes: []Doc, mut items: []DocId })
+pub newtype(sub) DocArena(.{ mut nodes: []Doc, mut items: []DocId })
 
 -- Creates a new `DocArena` initialized with `Doc::Empty` at index `0`.
 pub fn new_arena() -> new DocArena {

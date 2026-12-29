@@ -71,7 +71,7 @@ fn use_number() -> () { use number = 0 }
 
 -- @case synchronous_cleanup compile-pass
 use std/io
-type(sub) Handle(.{ var id: int })
+newtype(sub) Handle(.{ var id: int })
 ref fn close(ref _resource: Handle) @Io::Console -> () { Io::println("closed") }
 fn acquire() -> new Handle { Handle::(.{ var id: 42 }) }
 fn scoped() @Io::Console -> int {
@@ -81,7 +81,7 @@ fn scoped() @Io::Console -> int {
 }
 
 -- @case synchronous_cleanup_may_diverge compile-pass
-type(sub) Handle(.{ var id: int })
+newtype(sub) Handle(.{ var id: int })
 ref fn close(ref _resource: Handle) -> () { recur @diverge { recur() } }
 fn scoped() -> () {
     let handle = Handle::(.{ var id: 1 })
@@ -91,7 +91,7 @@ fn scoped() -> () {
 -- @case a_cleanup_handler_write_exercises_mut_parameter compile-pass
 type Cell = .{ var count: int }
 eff Finalize { fn record(id: int) -> () }
-type(sub) Handle(.{ var id: int })
+newtype(sub) Handle(.{ var id: int })
 ref fn close(ref resource: Handle) @Finalize -> () { Finalize::record(resource.id) }
 mut fn scoped(mut target: Cell) -> () {
     with Finalize::record = \id: int -> { target.count += id }
@@ -100,7 +100,7 @@ mut fn scoped(mut target: Cell) -> () {
 }
 
 -- @case defer_blocks_exit_constructor_promotion_while_referenced compile-fail E0535
-type(sub) Handle(.{ var id: int })
+newtype(sub) Handle(.{ var id: int })
 mut fn close(mut h: Handle) -> () { h.id = 0 }
 fn scoped() -> new ?Handle {
     let mut handle = Handle::(.{ var id: 42 })
@@ -111,7 +111,7 @@ fn scoped() -> new ?Handle {
 
 -- @case cleanup_cannot_perform_unhandled_ctl compile-fail E0616
 eff Yield { fn step() @ctl -> () }
-type(sub) Handle(.{ var id: int })
+newtype(sub) Handle(.{ var id: int })
 ref fn close(ref _resource: Handle) @Yield -> () { Yield::step() }
 fn acquire() -> new Handle { Handle::(.{ var id: 42 }) }
 fn scoped() @Yield -> int {
@@ -259,7 +259,7 @@ fn read() -> int {
 
 -- @case defer_requires_covering_handler_before_defer compile-fail E0612
 eff Notify { fn stop() -> () }
-type(sub) Handle(.{ var id: int })
+newtype(sub) Handle(.{ var id: int })
 ref fn close(ref _resource: Handle) @Notify -> () { Notify::stop() }
 fn acquire() -> new Handle { Handle::(.{ var id: 42 }) }
 fn read() -> int {
@@ -271,7 +271,7 @@ fn read() -> int {
 
 -- @case derive_cannot_open_a_sealed_root compile-fail E0308
 -- @file pkg/secret.ril
-pub type(sub) Secret(.{ value: int })
+pub newtype(sub) Secret(.{ value: int })
 pub let hidden: Secret = Secret::(.{ value: 42 })
 -- @file pkg/main.ril
 use pkg/secret
@@ -283,7 +283,7 @@ fn update() -> Secret::Secret {
 }
 
 -- @case derive_rejects_an_opaque_value_representation compile-fail E0536
-type(sub) Scalar(int)
+newtype(sub) Scalar(int)
 fn update(value: Scalar) -> Scalar {
     derive(value, _) {}
     -- ^ E0536
@@ -419,7 +419,7 @@ fn update() -> []int {
 }
 
 -- @case defer_resource_can_be_observed_and_mutated_by_helpers compile-pass
-type(sub) Handle(.{ var id: int })
+newtype(sub) Handle(.{ var id: int })
 mut fn close(mut handle: Handle) -> () { handle.id = 0 }
 ref fn observe(ref handle: Handle) -> int { handle.id }
 mut fn update(mut handle: Handle) -> () { handle.id += 1 }
@@ -431,7 +431,7 @@ fn work() -> int {
 }
 
 -- @case defer_mutation_satisfies_mut_use compile-pass
-type(sub) Handle(.{ var id: int })
+newtype(sub) Handle(.{ var id: int })
 mut fn close(mut handle: Handle) -> () { handle.id = 0 }
 fn work() -> () {
     let mut handle = Handle::(.{ var id: 42 })
@@ -439,7 +439,7 @@ fn work() -> () {
 }
 
 -- @case defer_read_only_binding_cannot_write compile-fail E0520
-type(sub) Handle(.{ var id: int })
+newtype(sub) Handle(.{ var id: int })
 ref fn close(ref _handle: Handle) -> () {}
 fn work() -> () {
     let handle = Handle::(.{ var id: 42 })
@@ -490,7 +490,7 @@ fn bad() -> () {
 }
 
 -- @case defer_guard_rejects_var_binding compile-fail E0625
-linear type Tok(int)
+linear newtype Tok(int)
 fn close(t: Tok) -> () { let Tok::(_) = t }
 fn bad() -> () {
     var t = Tok::(1)
@@ -499,7 +499,7 @@ fn bad() -> () {
 }
 
 -- @case defer_guard_requires_body_to_consume_target compile-fail E0625
-linear type Tok(int)
+linear newtype Tok(int)
 fn close(t: Tok) -> () { let Tok::(_) = t }
 fn bad() -> () {
     let t = Tok::(1)
@@ -509,7 +509,7 @@ fn bad() -> () {
 }
 
 -- @case defer_guard_forbids_consuming_other_linear_binding compile-fail E0625
-linear type Tok(int)
+linear newtype Tok(int)
 fn close(t: Tok) -> () { let Tok::(_) = t }
 fn bad() -> () {
     let a = Tok::(1)
@@ -520,7 +520,7 @@ fn bad() -> () {
 }
 
 -- @case defer_guard_rejects_duplicate_guard_on_same_binding compile-fail E0625
-linear type Tok(int)
+linear newtype Tok(int)
 fn close(t: Tok) -> () { let Tok::(_) = t }
 fn bad() -> () {
     let a = Tok::(1)
@@ -555,7 +555,7 @@ fn work() -> () {
 }
 
 -- @case defer_mutation_requires_writable_binding compile-fail E0520
-type(sub) Handle(.{ var id: int })
+newtype(sub) Handle(.{ var id: int })
 mut fn close(mut handle: Handle) -> () { handle.id = 42 }
 fn work() -> () {
     let frozen = Handle::(.{ var id: 41 })
@@ -566,7 +566,7 @@ fn work() -> () {
 -- @case deriving_without_replacing_a_callable_preserves_its_snapshot_contract compile-fail E0535 no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Holder = .{ var action: Action, var stamp: int }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
@@ -584,7 +584,7 @@ fn run() -> int {
 -- @case replacing_a_callable_in_a_draft_changes_only_the_derived_snapshot compile-pass no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Holder = .{ var action: Action, stamp: int }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
@@ -606,7 +606,7 @@ fn run() -> int {
 -- @case a_draft_child_update_targets_the_replaced_parent compile-fail E0535 no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Leaf = .{ action: Action }
 type Holder = .{ leaf: Leaf }
@@ -629,7 +629,7 @@ fn run() -> int {
 -- @case replacing_a_draft_parent_discards_older_child_updates compile-pass no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Leaf = .{ action: Action }
 type Holder = .{ leaf: Leaf }
@@ -651,7 +651,7 @@ fn run() -> int {
 -- @case draft_callable_updates_distinguish_paths_to_shared_snapshots compile-pass no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Leaf = .{ action: Action }
 type Holder = .{ left: Leaf, right: Leaf }
@@ -671,7 +671,7 @@ fn run() -> int {
 -- @case a_draft_callback_alternative_preserves_an_unmodified_entry_callback compile-fail E0535 no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
 type Holder = .{ var action: Action, var stamp: int }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
@@ -698,7 +698,7 @@ fn run(flag: bool) -> int {
 -- @case draft_array_append_preserves_callable_snapshot_requirements compile-fail E0535 no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
@@ -717,7 +717,7 @@ fn run() -> int {
 -- @case draft_array_append_keeps_existing_callable_positions compile-pass no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
@@ -735,7 +735,7 @@ fn run() -> int {
 -- @case derive_applies_a_store_to_an_outer_mutable_field compile-fail E0535 no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 type Slot = .{ var action: fn(new Shelf) -> new Out }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
@@ -755,7 +755,7 @@ fn run() -> int {
 -- @case branching_between_draft_appends_and_literals_preserves_callable_alternatives compile-fail E0535 no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run(flag: bool) -> int {
@@ -775,7 +775,7 @@ fn run(flag: bool) -> int {
 -- @case effect_handler_append_updates_its_captured_array compile-fail E0535 no-prelude
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf); Count(int) }
+enum Out { Frozen(Shelf); Count(int) }
 eff Append { fn push() -> () }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
@@ -1015,7 +1015,7 @@ fn bad() -> fn(int) -> int {
 }
 
 -- @case static_proof_private_type_fn_leak_is_e0910 compile-fail E0910
-type PrivateNz = \n: int -> n != 0
+type fn PrivateNz<n: int> -> bool { n != 0 }
 pub fn leaked(a: int, b |> PrivateNz) -> int { a / b }
 -- ^ E0910
 
@@ -1117,7 +1117,7 @@ mut fn bad_set(mut s: Set<str>, x: str) -> bool {
 }
 
 -- @case dbm_unsat_match_if_block_and_let_irrefutable compile-pass
-type HttpClass(int) |> Between<100, 599>
+newtype HttpClass(int) |> Between<100, 599>
 
 fn classify_http(c: HttpClass) -> str {
     match c._ {
@@ -1173,9 +1173,8 @@ fn nan_guard(x: f64) -> int {
 }
 
 -- @case named_bool_proof_predicates_compile_pass compile-pass
-type ValidSliceFlag = \ok: bool, lo: int, hi: int, xs: []int ->
-    ok == (lo >= 0 && lo <= hi && hi <= Len<xs>)
-type ImpliesPos = \ok: bool, x: int -> !ok || x > 0
+type fn ValidSliceFlag<ok: bool, lo: int, hi: int, xs: []int> -> bool { ok == (lo >= 0 && lo <= hi && hi <= Len<xs>) }
+type fn ImpliesPos<ok: bool, x: int> -> bool { !ok || x > 0 }
 
 fn is_valid_slice(lo: int, hi: int, xs: []int) -> bool |> ValidSliceFlag<lo, hi, xs> {
     lo >= 0 && lo <= hi && hi <= len(xs)
@@ -1203,7 +1202,7 @@ mut fn use_combinators(xs: []int, a: int, b: int, x: int, mut m: [str: int], k: 
 }
 
 -- @case implies_false_branch_not_negated_is_e0361 compile-fail E0361
-type ImpliesZero = \ok: bool, x: int -> !ok || x == 0
+type fn ImpliesZero<ok: bool, x: int> -> bool { !ok || x == 0 }
 fn conservative_zero(x: int) -> bool |> ImpliesZero<x> {
     false
 }
@@ -1217,14 +1216,14 @@ fn bad_else_negation(x: int) -> int {
 }
 
 -- @case iff_unproved_false_branch_is_e0323 compile-fail E0323
-type ExactPos = \ok: bool, x: int -> ok == (x > 0)
+type fn ExactPos<ok: bool, x: int> -> bool { ok == (x > 0) }
 fn bad_iff(x: int) -> bool |> ExactPos<x> {
     x > 10
     -- ^ E0323
 }
 
 -- @case user_defined_bool_proof_combinator_when_false compile-pass
-type PosWhenFalse = \res: bool, x: int -> res || x > 0
+type fn PosWhenFalse<res: bool, x: int> -> bool { res || x > 0 }
 
 fn is_zero_or_neg(x: int) -> bool |> PosWhenFalse<x> {
     x <= 0
@@ -1298,7 +1297,7 @@ fn bad_hof(xs: []int, f: fn(i |> InBounds<xs>) -> int) -> int {
 }
 
 -- @case exact_slice_length_conservation compile-pass
-type DiffLen = \s: []int, a: int, b: int -> Len<s> == b - a
+type fn DiffLen<s: []int, a: int, b: int> -> bool { Len<s> == b - a }
 
 fn takes_len(xs: []int, n: int, s: []int |> LenEq<n>) -> int {
     len(xs) + len(s)
@@ -1333,14 +1332,14 @@ fn slice_conservation(xs: []int, ys: []int |> SameLen<xs>, a: int, b: int) -> in
 }
 
 -- @case immutable_type_invariants_full_workflow compile-pass
-type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
-type Ordered = \p: (int, int) -> p.0 <= p.1
+type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
+type fn Ordered<p: (int, int)> -> bool { p.0 <= p.1 }
 
-type Port(int) |> Between<1, 65535>
-type Span(.{ lo: int, hi: int }) |> ValidSpan
-type Pair(int, int) |> Ordered
-type NonEmptyList<T>([]T) |> NonEmpty
-type(sub) NonZeroId(int) |> NonZero
+newtype Port(int) |> Between<1, 65535>
+newtype Span(.{ lo: int, hi: int }) |> ValidSpan
+newtype Pair(int, int) |> Ordered
+newtype NonEmptyList<T>([]T) |> NonEmpty
+newtype(sub) NonZeroId(int) |> NonZero
 
 fn make_nz(x: int) -> ?NonZeroId {
     if x != 0 { Some(NonZeroId::(x)) } else { None }
@@ -1358,7 +1357,7 @@ fn use_invariants(p: Port, sp: Span, pr: Pair, xs: NonEmptyList<int>, nz: NonZer
     a + b + c + d + e + p_const._ + sp_const.lo + pr_const.0
 }
 
-type Holder(.{ span: Span })
+newtype Holder(.{ span: Span })
 fn replace_whole_span_in_derive(h: Holder) -> Holder {
     derive(h, d) {
         let _ = d.span.lo
@@ -1367,56 +1366,56 @@ fn replace_whole_span_in_derive(h: Holder) -> Holder {
 }
 
 -- @case type_invariant_const_violation_is_e0323 compile-fail E0323
-type Port(int) |> Between<1, 65535>
+newtype Port(int) |> Between<1, 65535>
 fn bad() -> Port {
     Port::(0)
     -- ^ E0323
 }
 
 -- @case type_invariant_record_violation_is_e0323 compile-fail E0323
-type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
-type Span(.{ lo: int, hi: int }) |> ValidSpan
+type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
+newtype Span(.{ lo: int, hi: int }) |> ValidSpan
 fn bad() -> Span {
     Span::(.{ lo: 10, hi: 5 })
     -- ^ E0323
 }
 
 -- @case type_invariant_tuple_violation_is_e0323 compile-fail E0323
-type Ordered = \p: (int, int) -> p.0 <= p.1
-type Pair(int, int) |> Ordered
+type fn Ordered<p: (int, int)> -> bool { p.0 <= p.1 }
+newtype Pair(int, int) |> Ordered
 fn bad() -> Pair {
     Pair::(9, 2)
     -- ^ E0323
 }
 
 -- @case type_invariant_opaque_no_implicit_bypass compile-fail E0301
-type(sub) Port(int) |> Between<1, 65535>
+newtype(sub) Port(int) |> Between<1, 65535>
 fn forge(x: int) -> Port { x }
 -- ^ E0301
 
 -- @case type_invariant_forbids_mutable_payload_is_e0356 compile-fail E0356
-type Valid = \s: .{ var x: int } -> s.x > 0
-type Bad(.{ var x: int }) |> Valid
+type fn Valid<s: .{ var x: int }> -> bool { s.x > 0 }
+newtype Bad(.{ var x: int }) |> Valid
 -- ^ E0356
 
 -- @case type_invariant_derive_recheck_pass_compile_pass compile-pass
-type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
-type Span(.{ lo: int, hi: int }) |> ValidSpan
+type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
+newtype Span(.{ lo: int, hi: int }) |> ValidSpan
 fn widen(s: Span) -> Span {
     derive(s, d) { d.hi += 1 }
 }
 
 -- @case type_invariant_derive_recheck_violation_is_e0323 compile-fail E0323
-type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
-type Span(.{ lo: int, hi: int }) |> ValidSpan
+type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
+newtype Span(.{ lo: int, hi: int }) |> ValidSpan
 fn bad(s: Span) -> Span {
     derive(s, d) { d.lo = 100 }
     -- ^ E0323
 }
 
 -- @case type_invariant_derive_dirty_draft_ref_is_e0536 compile-fail E0536
-type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
-type Span(.{ lo: int, hi: int }) |> ValidSpan
+type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
+newtype Span(.{ lo: int, hi: int }) |> ValidSpan
 ref fn read_span(ref s: Span) -> int { s.hi - s.lo }
 fn bad(s: Span) -> Span {
     derive(s, d) {
@@ -1428,9 +1427,9 @@ fn bad(s: Span) -> Span {
 }
 
 -- @case type_invariant_forbids_nested_derive_mutation_is_e0536 compile-fail E0536
-type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
-type Span(.{ lo: int, hi: int }) |> ValidSpan
-type Holder(.{ span: Span })
+type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
+newtype Span(.{ lo: int, hi: int }) |> ValidSpan
+newtype Holder(.{ span: Span })
 fn bad(h: Holder) -> Holder {
     derive(h, d) {
         d.span.lo = 100
@@ -1439,7 +1438,7 @@ fn bad(h: Holder) -> Holder {
 }
 
 -- @case type_invariant_forbids_raw_mut_is_e0406 compile-fail E0406
-type NonEmptyList([]int) |> NonEmpty
+newtype NonEmptyList([]int) |> NonEmpty
 mut fn bad(mut xs: NonEmptyList) -> () {
     let _ = Array::pop(mut xs._)
     -- ^ E0406
@@ -1452,7 +1451,7 @@ fn use_pos_alias(x |> PosAlias) -> int {
 }
 
 -- @case type_invariant_on_linear_is_e0120 compile-fail E0120
-linear type BadLinear(int) |> Positive
+linear newtype BadLinear(int) |> Positive
 -- ^ E0120
 
 -- @case soundness_short_circuit_rhs_mutation_invalidates_div compile-fail E0361
@@ -1495,7 +1494,7 @@ fn bad() -> int {
 }
 
 -- @case angle_bracket_proof_style_and_comparisons compile-pass
-type InRangeFlag = \ok: bool, x: int, lo: int, hi: int -> ok == (x >= lo && x <= hi)
+type fn InRangeFlag<ok: bool, x: int, lo: int, hi: int> -> bool { ok == (x >= lo && x <= hi) }
 
 fn get_explicit(xs: []int, i |> InBounds<xs, []int>) -> int { xs[i] }
 fn lookup_explicit(m: [str: int], k |> in(m)) -> int { m[k] }
@@ -1532,7 +1531,7 @@ fn bad_paren_proof(xs: []int, i: int |> InBounds(xs)) -> int {
 }
 
 -- @case effect_fn_handler_violating_return_proof_rejected_e0323 compile-fail E0323
-type Below = \x: int, hi: int -> 0 <= x && x < hi
+type fn Below<x: int, hi: int> -> bool { 0 <= x && x < hi }
 eff Rand { fn next_below(hi |> Positive) -> int |> Below<hi> }
 fn bad() -> int {
     with Rand::next_below = \_hi -> -1
@@ -1541,7 +1540,7 @@ fn bad() -> int {
 }
 
 -- @case effect_ctl_handler_violating_resume_proof_rejected_e0323 compile-fail E0323
-type Below = \x: int, hi: int -> 0 <= x && x < hi
+type fn Below<x: int, hi: int> -> bool { 0 <= x && x < hi }
 eff Ask { fn below(hi |> Positive) @ctl -> int |> Below<hi> }
 fn bad() -> int {
     with @ctl Ask::below = \hi, k -> Ctl::resume(k, hi)
@@ -1564,7 +1563,7 @@ fn bad() -> () {
 -- @case escaping_ctl_continuation_retains_residual_effects_e0534 compile-fail E0534
 eff Clock { fn now() -> int }
 eff Yield { fn emit() @ctl -> () }
-type PureStep { Done; Paused(Ctl<fn() -> new PureStep>) }
+enum PureStep { Done; Paused(Ctl<fn() -> new PureStep>) }
 fn bad() @Clock -> new PureStep {
     with @ctl Yield::emit = \k -> PureStep::Paused(k)
     --                                             ^ E0534
@@ -1659,9 +1658,9 @@ fn bad<@E>(_cb: fn() @E -> ()) @E -> () {}
 -- ^ E0626
 
 -- @case nested_bool_proof_tf_composition_compile_pass compile-pass
-type PosAtMost = \n: int, hi: int -> Positive<n> && n <= hi
-type Absent = \k: str, m: [str: int] -> !in(k, m)
-type MatchPos = \n: int -> match Positive<n> { true -> n <= 10; false -> false }
+type fn PosAtMost<n: int, hi: int> -> bool { Positive<n> && n <= hi }
+type fn Absent<k: str, m: [str: int]> -> bool { !in(k, m) }
+type fn MatchPos<n: int> -> bool { match Positive<n> { true -> n <= 10; false -> false } }
 
 fn take_pos_at_most(x |> PosAtMost<10>) -> int { 100 / x }
 fn take_match_pos(x |> MatchPos) -> int { 100 / x }
@@ -1678,7 +1677,7 @@ mut fn caller(mut m: [str: int]) -> int {
 }
 
 -- @case angle_proof_arg_allows_pure_expressions_compile_pass compile-pass
-type Flag = \ok: bool, c: bool -> ok == c
+type fn Flag<ok: bool, c: bool> -> bool { ok == c }
 meta fn max_idx() -> int { 10 }
 fn ok_len_sub(xs: []int, i |> Between<0, Len<xs> - 1>) -> int {
     xs[i]
@@ -1762,7 +1761,7 @@ fn bad(f: fn() -> NonZero) -> int { f() }
 fn ok(f: fn() -> int |> Positive) -> int { 100 / f() }
 
 -- @case mode_a_tf_param_guard_checked_is_e0323 compile-fail E0323
-type BoundedPos = \n: int |> Positive, hi: int -> n <= hi
+type fn BoundedPos<n: int |> Positive, hi: int> -> bool { n <= hi }
 fn need(meta n: int |> BoundedPos<10>) -> int { n }
 fn bad() -> int {
     need(0)
@@ -1771,7 +1770,7 @@ fn bad() -> int {
 
 -- @case return_proof_with_member_arg_compile_pass compile-pass
 type Bounds = .{ hi: int }
-type Below = \x: int, hi: int -> 0 <= x && x < hi
+type fn Below<x: int, hi: int> -> bool { 0 <= x && x < hi }
 fn pick(b: Bounds) -> ?(int |> Below<b.hi>) {
     if b.hi > 0 { Some(0) } else { None }
 }
@@ -1785,39 +1784,41 @@ fn caller(xs: []int) -> int {
 }
 
 -- @case sum_phantom_generic_not_must_consume_compile_pass compile-pass
-linear type Handle(int)
-type Marker<T> { Unit }
+linear newtype Handle(int)
+enum Marker<T> { Unit }
 fn ok() -> () {
     let _ = Marker<Handle>::Unit
 }
 
 -- @case nested_option_linear_is_must_consume_e0625 compile-fail E0625
-linear type Handle(int)
+linear newtype Handle(int)
 fn bad() -> () {
     let _h: ?(?Handle) = Some(Some(Handle::(1)))
     -- ^ E0625
 }
 
 -- @case nested_box_linear_is_must_consume_e0625 compile-fail E0625
-linear type Handle(int)
-type Box<T>(T)
+linear newtype Handle(int)
+newtype Box<T>(T)
 fn bad() -> () {
     let _b = Box<Box<Handle>>::(Box<Handle>::(Handle::(1)))
     -- ^ E0625
 }
 
 -- @case typestate_linear_sum_and_transitions_compile_pass compile-pass
-type Disconnected
-type Connected
-type Closed
+newtype Disconnected
+newtype Connected
+newtype Closed
 type ConnState = Disconnected | Connected | Closed
-type NextState = \S: ConnState -> match <S> {
-    <Disconnected> -> <Connected | Closed>
-    <Connected> -> <Closed>
-    <Closed> -> <never>
+type fn NextState<S: ConnState> -> Type {
+    match <S> {
+        <Disconnected> -> <Connected | Closed>
+        <Connected> -> <Closed>
+        <Closed> -> <never>
+    }
 }
-linear type(sub) Conn<S: ConnState>(int)
-linear type AnyConn {
+linear newtype(sub) Conn<S: ConnState>(int)
+linear enum AnyConn {
     Pending(Conn<Disconnected>)
     Live(Conn<Connected>)
 }
@@ -1840,9 +1841,9 @@ fn workflow() -> int {
 
 -- @case unified_proof_base_type_omission_compile_pass compile-pass
 type Span = .{ lo: int, hi: int }
-type NonEmptySpan = \s: Span -> s.lo < s.hi
-type Below = \x: int, hi: int -> 0 <= x && x < hi
-type BoundedPos = \n |> Positive, hi: int -> n <= hi
+type fn NonEmptySpan<s: Span> -> bool { s.lo < s.hi }
+type fn Below<x: int, hi: int> -> bool { 0 <= x && x < hi }
+type fn BoundedPos<n |> Positive, hi: int> -> bool { n <= hi }
 type Chunk<cap |> Positive = 64> = .{ size: int }
 
 fn make_span(lo |> Below<hi>, hi: Positive) -> Span |> NonEmptySpan {
@@ -1876,7 +1877,7 @@ fn bad() -> new |> NonEmpty { [1] }
 --              ^ E0120
 
 -- @case orphan_return_pipe_without_mode_is_e0120 compile-fail E0120
-type OrdAny = \x: T, T: Orderable -> true
+type fn OrdAny<x: T, T: Orderable> -> bool { true }
 fn bad() -> |> OrdAny { 1 }
 --          ^ E0120
 
@@ -2102,7 +2103,7 @@ fn build_doubled(n |> Nat) -> new []int |> LenEq<n> {
 fn sum_with_inv(xs: []int) -> int {
     recur 0 as i, 0 as acc
     where
-        type IdxInv = \k: int, a: []int -> 0 <= k && k <= Len<a>
+        type fn IdxInv<k: int, a: []int> -> bool { 0 <= k && k <= Len<a> }
         IdxInv<i, xs>
     {
         if i < len(xs) {
@@ -2126,9 +2127,9 @@ fn bad_entry(n |> Nat) -> () {
 }
 
 -- @case dual_simplex_lia_general_linear_proofs_compile_pass compile-pass
-type HeapChildren = \i: int, xs: []int -> 0 <= i && 2 * i + 2 < Len<xs>
-type SumLe = \a: int, b: int, c: int -> a + b <= c
-type ExactMid = \lo: int, hi: int, mid: int -> lo + hi == 2 * mid
+type fn HeapChildren<i: int, xs: []int> -> bool { 0 <= i && 2 * i + 2 < Len<xs> }
+type fn SumLe<a: int, b: int, c: int> -> bool { a + b <= c }
+type fn ExactMid<lo: int, hi: int, mid: int> -> bool { lo + hi == 2 * mid }
 
 fn heap_children_sum(xs: []int, i: int) -> int
 where
@@ -2163,8 +2164,7 @@ fn unreachable_mid() -> never {
 }
 
 -- @case engineering_2d_stride_all_in_bounds_and_f64_proofs_compile_pass compile-pass
-type ImageBuf = \buf: []int, w: int, h: int, stride: int ->
-    0 <= w && w <= stride && 0 <= h && h * stride <= Len<buf>
+type fn ImageBuf<buf: []int, w: int, h: int, stride: int> -> bool { 0 <= w && w <= stride && 0 <= h && h * stride <= Len<buf> }
 
 fn sample_image(buf: []int, w: int, h: int, stride: int) -> int
 where
@@ -2227,15 +2227,15 @@ fn bad_unit(x: f64 |> Finite) -> f64 {
 }
 
 -- @case runtime_len_in_proof_type_is_e0810 compile-fail E0810
-type BadLen = \xs: []int -> len(xs) > 0
+type fn BadLen<xs: []int> -> bool { len(xs) > 0 }
 --                          ^ E0810
 
 -- @case runtime_array_contains_in_proof_type_is_e0810 compile-fail E0810
-type BadHas = \xs: []int, k: int -> Array::contains(xs, k)
+type fn BadHas<xs: []int, k: int> -> bool { Array::contains(xs, k) }
 --                                  ^ E0810
 
 -- @case phase2_first_class_ranges_and_sized_arrays_compile_pass compile-pass
-type Port(1..=65535)
+newtype Port(1..=65535)
 
 fn safe_div_pos(a: int, b |> Positive) -> int {
     a / b
@@ -2253,7 +2253,7 @@ fn perm_get(xs: [n]int, perm: [n](0..n), i |> 0..n) -> int {
     xs[perm[i]]
 }
 
-type ServerCfg(.{
+newtype ServerCfg(.{
     host: str,
     port |> Between<1, 65535> = 8080,
     retries |> Nat = 3,
@@ -2286,7 +2286,7 @@ fn use_ranges(raw: int, xs: [3]int) -> int {
 }
 
 -- @case phase2_port_range_violation_is_e0323 compile-fail E0323
-type Port(1..=65535)
+newtype Port(1..=65535)
 fn bad_port() -> Port {
     Port::(0)
     -- ^ E0323
@@ -2372,7 +2372,7 @@ fn sign(x: int) -> int {
 }
 
 -- @case phase2_range_pattern_and_in_narrowing_compile_pass compile-pass
-type Port(1..=65535)
+newtype Port(1..=65535)
 
 fn parse_port(raw: int) -> int {
     if !in(raw, 1..=65535) {
@@ -2417,7 +2417,7 @@ fn ok_colon_ranges(n: Nat, x: 0..=10, addr: U64 |> NonZero) -> U64 {
 }
 
 -- @case phase2_colon_non_range_refinement_alias_is_e0306 compile-fail E0306
-type Even = \n: int -> n % 2 == 0
+type fn Even<n: int> -> bool { n % 2 == 0 }
 type EvenInt = int |> Even
 fn bad_colon_refinement_alias(n: EvenInt) -> int {
     --                           ^ E0306
@@ -2438,7 +2438,7 @@ fn take_slice(xs: []int, lo: int, hi: int) -> new []int {
 }
 
 -- @case phase2_let_else_static_refinement_is_e0810 compile-fail E0810
-type Even = \n: int -> n % 2 == 0
+type fn Even<n: int> -> bool { n % 2 == 0 }
 fn bad_let_else_refinement(raw: int) -> int {
     let x |> Even = raw else {
         --   ^ E0810
@@ -2523,7 +2523,7 @@ fn bad_ctl(n: int) -> int {
 }
 
 -- @case phase3_recur_let_else_and_structural_sct_compile_pass compile-pass
-type IntList {
+enum IntList {
     Nil
     Cons(int, IntList)
 }
@@ -2768,7 +2768,7 @@ fn bad_non_new_mut_slot() -> int {
 }
 
 -- @case recur_dbm_linear_drain_compile_pass compile-pass
-linear type Ticket(int)
+linear newtype Ticket(int)
 
 fn close_ticket(t: Ticket) -> int {
     let Ticket::(id) = t
@@ -2884,7 +2884,7 @@ fn bad() -> () {
 }
 
 -- @case let_chain_linear_leak_on_partial_failure compile-fail E0625
-linear type Token(int)
+linear newtype Token(int)
 
 fn consume(t: Token) -> int {
     let Token::(n) = t
@@ -2984,13 +2984,15 @@ fn bad_impure(x: int) @Tick -> int {
 }
 
 -- @case higher_order_typefn_selfhosted_in_and_combinators_compile_pass compile-pass
-type Small = \n: int -> n < 100
-type Large = \n: int -> n >= 100
-type InRange = \x: int, p: type(int) -> bool -> in(x, p)
+type fn Small<n: int> -> bool { n < 100 }
+type fn Large<n: int> -> bool { n >= 100 }
+type fn InRange<x: int, p: type fn(int) -> bool> -> bool { in(x, p) }
 
-type ExtractElem = \Target -> match <Target> {
-    <type(let Elem) -> bool> -> <Elem>
-    _ -> <()>
+type fn ExtractElem<Target> -> Type {
+    match <Target> {
+        <type fn(let Elem) -> bool> -> <Elem>
+        _ -> <()>
+    }
 }
 
 fn check_in_named_and_range(
@@ -3003,7 +3005,7 @@ fn check_in_named_and_range(
     g |> Or<Small, Large>,
     h |> InRange<1..=5>,
 ) -> int {
-    let _: ExtractElem<type(int) -> bool> = a
+    let _: ExtractElem<type fn(int) -> bool> = a
     let q = 100 / b
     let r = 100 / f
     let s = if e < 0 { -e } else { e - 10 }
@@ -3045,7 +3047,7 @@ fn bad_const() -> int {
 }
 
 -- @case higher_order_in_named_predicate_violation_e0323 compile-fail E0323
-type Small = \n: int -> n < 10
+type fn Small<n: int> -> bool { n < 10 }
 fn need_small(x |> in(Small)) -> int { x }
 fn bad_small() -> int {
     need_small(20)
@@ -3059,19 +3061,19 @@ fn bad_target(x: int |> in(42)) -> int {
 }
 
 -- @case typefn_type_in_runtime_param_e0810 compile-fail E0810
-fn bad_param(p: type(int) -> bool) -> () {
+fn bad_param(p: type fn(int) -> bool) -> () {
     --          ^ E0810
     let _ = p
 }
 
 -- @case typefn_type_in_runtime_return_e0810 compile-fail E0810
-fn bad_ret() -> type(int) -> bool {
+fn bad_ret() -> type fn(int) -> bool {
     --          ^ E0810
     panic("unreachable")
 }
 
 -- @case runtime_in_predicate_tf_rejected_e0810 compile-fail E0810
-type Small = \n: int -> n < 10
+type fn Small<n: int> -> bool { n < 10 }
 fn bad_runtime_in(x: int) -> bool {
     in(x, Small)
     --    ^ E0810
@@ -3107,20 +3109,20 @@ fn sum_piped(xs: []int) -> int {
 }
 
 -- @case mixed_refinement_chains_and_ctl_guards_compile_pass compile-pass
-type Port(int) |> 1..=65535
+newtype Port(int) |> 1..=65535
 fn mixed_named_and_expr(x: int |> Nat |> (x < 10)) -> 0..10 { x }
 fn guard_only_mixed(x |> Nat |> (x < 10)) -> 0..10 { x }
 fn generic_range_bound<n: int |> 1..10>() -> int { n }
 fn ctl_return_guard(k: Ctl<fn(int) -> int |> Nat>) -> int { Ctl::resume(k, 1) }
 
 -- @case semantic_refined_type_equiv_across_spans_compile_pass compile-pass
-type Pos = \n: int -> n > 0
+type fn Pos<n: int> -> bool { n > 0 }
 fn take_pos_map(m: [int: int |> Pos]) -> int { len(m) }
 fn pass_pos_map(m: [int: int |> Pos]) -> int { take_pos_map(m) }
 
 -- @case cross_file_named_guard_enforced_and_seeded compile-fail E0323 unit=lib
 -- @file pkg/defs.ril
-pub type Pos = \n: int -> n > 0
+pub type fn Pos<n: int> -> bool { n > 0 }
 pub type PosVal = int |> Pos
 pub fn use_pos(x: PosVal) -> int { 10 / x }
 -- @file pkg/main.ril
@@ -3130,7 +3132,7 @@ pub fn bad_call() -> int { Defs::use_pos(0) }
 --                                       ^ E0323
 
 -- @case range_pattern_and_singleton_bool_narrowing_compile_pass compile-pass
-type Port(1..=65535)
+newtype Port(1..=65535)
 fn is_nonzero(n: int) -> NonZero<n> { n != 0 }
 fn safe_div(x: int) -> int {
     match {
@@ -3209,8 +3211,8 @@ fn bad_float_singleton(x: 1.5) -> f64 { x }
 -- @case disjunctive_clauses_and_higher_order_closure_preds_compile_pass compile-pass
 meta let MAX_PORT = 65535
 type ValidPort = 1..=MAX_PORT
-type HigherPred = \x: int, f: type(type(int) -> bool) -> bool, p: type(int) -> bool -> f<p> && p<x>
-type PairPos = \p: (int, int) -> {
+type fn HigherPred<x: int, f: type fn(type fn(int) -> bool) -> bool, p: type fn(int) -> bool> -> bool { f<p> && p<x> }
+type fn PairPos<p: (int, int)> -> bool {
     let (a, b) = p
     a > 0 && b > 0
 }
@@ -3250,16 +3252,16 @@ fn call_inline_pred_and_const_range() -> int {
 }
 
 -- @case structural_generic_adt_covariance_compile_pass compile-pass
-type Either<A, B> {
+enum Either<A, B> {
     Left(A)
     Right(B)
 }
-type Boxed<T>(.{ value: T })
+newtype Boxed<T>(.{ value: T })
 fn widen_either(e: Either<0..10, str>) -> Either<int, str> { e }
 fn widen_boxed(b: Boxed<0..10>) -> Boxed<int> { b }
 
 -- @case mutable_generic_adt_remains_invariant_e0301 compile-fail E0301
-type MutBox<T>(.{ var value: T })
+newtype MutBox<T>(.{ var value: T })
 fn bad_widen(b: MutBox<0..10>) -> MutBox<int> { b }
 --                                              ^ E0301
 
@@ -3307,7 +3309,7 @@ mut fn caller(mut xs: [1]int) -> () {
 
 -- @case sub_sealed_mutable_invariant_pack_unpack_pass compile-pass
 sub Buf {
-    pub type Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
+    pub newtype Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
 
     pub fn make(limit |> Nat) -> new Counter {
         Counter::(.{ limit })
@@ -3337,7 +3339,7 @@ fn use_counter() -> int {
 
 -- @case sub_sealed_mutable_invariant_unpacked_exit_rejected compile-fail E0323
 sub BadBuf {
-    pub type Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
+    pub newtype Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
 
     pub mut fn bad_inc(mut c: Counter) -> () {
         -- ^ E0323
@@ -3347,7 +3349,7 @@ sub BadBuf {
 
 -- @case sub_sealed_mutable_invariant_unpacked_reentry_rejected compile-fail E0323
 sub ReenterBuf {
-    pub type Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
+    pub newtype Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
 
     pub mut fn bad_reenter(mut c: Counter, cb: fn() -> ()) -> () {
         c.value = -1
@@ -3359,7 +3361,7 @@ sub ReenterBuf {
 
 -- @case sub_sealed_mutable_invariant_unpacked_propagate_rejected compile-fail E0323
 sub PropBuf {
-    pub type Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
+    pub newtype Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
 
     pub mut fn bad_prop(mut c: Counter, opt: ?int) -> new ?int {
         c.value = -1
@@ -3371,11 +3373,11 @@ sub PropBuf {
 }
 
 -- @case transparent_mutable_invariant_rejected_e0356 compile-fail E0356
-type BadMutable(.{ var x: int }) |> (x >= 0)
+newtype BadMutable(.{ var x: int }) |> (x >= 0)
 --   ^ E0356
 
 -- @case byte_unicode_scalar_implies_is_tag_pass compile-pass
-type ImpliesPos = \ok: bool, x: int -> Implies<ok, (x > 0)>
+type fn ImpliesPos<ok: bool, x: int> -> bool { Implies<ok, (x > 0)> }
 
 fn check_pos(x: int) -> bool |> ImpliesPos<x> {
     x > 0
@@ -3752,11 +3754,11 @@ fn bad(s: Slice<int>) -> Slice<int> {
 }
 
 -- @case stage3_matrix_type_fn_zeros_matmul_and_runtime run-pass
-type Matrix = \r |> Nat, c |> Nat -> {
+type fn Matrix<r |> Nat, c |> Nat> -> Type {
     let total = r * c
     <Raw |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
 where
-    type Raw(.{ rows: int, cols: int, data: []f64 })
+    newtype Raw(.{ rows: int, cols: int, data: []f64 })
 }
 
 fn zeros(r |> Nat, c |> Nat) -> Matrix<r, c> {
@@ -3795,11 +3797,11 @@ fn main() -> () {
 }
 
 -- @case stage3_matrix_dimension_mismatch_rejected_e0323 compile-fail E0323
-type Matrix = \r |> Nat, c |> Nat -> {
+type fn Matrix<r |> Nat, c |> Nat> -> Type {
     let total = r * c
     <Raw |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
 where
-    type Raw(.{ rows: int, cols: int, data: []f64 })
+    newtype Raw(.{ rows: int, cols: int, data: []f64 })
 }
 
 fn zeros(r |> Nat, c |> Nat) -> new Matrix<r, c> {
@@ -3815,11 +3817,11 @@ fn bad() -> new Matrix<2, 5> {
 }
 
 -- @case stage3_matrix_constructor_without_expected_type_rejected_e0340 compile-fail E0340
-type Matrix = \r |> Nat, c |> Nat -> {
+type fn Matrix<r |> Nat, c |> Nat> -> Type {
     let total = r * c
     <Raw |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
 where
-    type Raw(.{ rows: int, cols: int, data: []f64 })
+    newtype Raw(.{ rows: int, cols: int, data: []f64 })
 }
 
 fn bad() -> () {
@@ -3827,7 +3829,7 @@ fn bad() -> () {
 }
 
 -- @case stage3_inequality_only_type_fn_rejected_e0344 compile-fail E0344
-type Bounded = \n |> Nat -> <int |> (\x -> 0 <= x && x < n)>
+type fn Bounded<n |> Nat> -> Type { <int |> (\x -> 0 <= x && x < n)> }
 fn bad(x: Bounded<n>) -> int
 where
     (n >= 0)
@@ -3836,7 +3838,7 @@ where
 }
 
 -- @case stage3_symbolic_layout_branching_rejected_e0814 compile-fail E0814
-type BadLayout = \n: int -> if n > 0 { <int> } else { <str> }
+type fn BadLayout<n: int> -> Type { if n > 0 { <int> } else { <str> } }
 fn bad(n: int, x: BadLayout<n>) -> int {
     let _ = (n, x)
     0
@@ -3905,7 +3907,7 @@ fn bad_double(n |> Nat) -> () {
 }
 
 -- @case recur_diverge_in_type_fn_rejected_e0810 compile-fail E0810
-type BadTypeLoop = \n: int -> {
+type fn BadTypeLoop<n: int> -> Type {
     recur @diverge 0 as i {
         if i < n { recur(i + 1) }
     }
@@ -4093,7 +4095,7 @@ fn bad() -> int {
 eff Clock {
     fn now() -> int
 }
-type ClockWrap(.{ now: fn() -> int })
+newtype ClockWrap(.{ now: fn() -> int })
 fn bad(w: ClockWrap) -> int {
     with Clock = w
     --           ^ E0301
@@ -4177,14 +4179,16 @@ fn bad() -> () {
 }
 
 -- @case dependent_type_fn_linear_conn_unconsumed compile-fail E0625
-type Disconnected
-type Connected
+newtype Disconnected
+newtype Connected
 type ConnState = Disconnected | Connected
-type FdFor = \S: ConnState -> match <S> {
-    <Disconnected> -> <-1>
-    <Connected>    -> <Nat>
+type fn FdFor<S: ConnState> -> Type {
+    match <S> {
+        <Disconnected> -> <-1>
+        <Connected>    -> <Nat>
+    }
 }
-linear type(sub) Conn<State: ConnState>(.{ fd: FdFor<State> })
+linear newtype(sub) Conn<State: ConnState>(.{ fd: FdFor<State> })
 fn open_raw() -> Conn<Disconnected> { Conn::(.{ fd: -1 }) }
 fn main() -> () {
     let _c = open_raw()
@@ -4328,7 +4332,7 @@ fn bad() @no(gc) -> int |> U32 {
 }
 
 -- @case meta_is_flat_and_size_of_work compile-pass
-type Pair(.{ a: int |> U32, b: int |> U32 })
+newtype Pair(.{ a: int |> U32, b: int |> U32 })
 meta let _ = Meta::assert(Meta::is_flat(<U8>))
 meta let _ = Meta::assert(Meta::is_flat(<Pair>))
 meta let _ = Meta::assert(Meta::is_flat(<[4]U8>))

@@ -791,6 +791,7 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
 
 fn parse_type_fn_type(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
     let _ = State::bump_span()
+    State::require_text("fn")?
     let _ = State::open_delim("(", ")", Layout::List)?
     State::skip_lines()
     let (any_params, params): (bool, []TypeId) = if pattern && State::eat_text("..") {

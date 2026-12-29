@@ -11,18 +11,18 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Prim, Token, Trivia, TriviaKind)
 
 -- Complete lexing result with tokens, trivia, and accumulated diagnostics.
-pub type LexOutput(.{
+pub newtype LexOutput(.{
     tokens: []Token,
     trivia: []Trivia,
     diagnostics: []Diagnostic,
 })
 
-type LexMode {
+enum LexMode {
     String(int)
     Interpolation(int, int, bool)
 }
 
-type EscapeKind {
+enum EscapeKind {
     String
     Bytes
     Char
@@ -698,7 +698,9 @@ fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> int {
             }
         4 ->
             match {
+                eq4('a', 't', 't', 'r') -> 1
                 eq4('e', 'l', 's', 'e') -> 5
+                eq4('e', 'n', 'u', 'm') -> 9
                 eq4('m', 'e', 't', 'a') -> 12
                 eq4('t', 'y', 'p', 'e') -> 21
                 eq4('w', 'i', 't', 'h') -> 26
@@ -720,7 +722,13 @@ fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> int {
         6 ->
             match {
                 eq4('d', 'e', 'r', 'i') && eq_at4('v') && eq_at5('e') -> 3
+                eq4('e', 'x', 't', 'e') && eq_at4('r') && eq_at5('n') -> 27
                 eq4('r', 'e', 't', 'u') && eq_at4('r') && eq_at5('n') -> 19
+                _ -> -1
+            }
+        7 ->
+            match {
+                eq4('n', 'e', 'w', 't') && eq_at4('y') && eq_at5('p') && eq_at6('e') -> 28
                 _ -> -1
             }
         _ -> -1
@@ -748,6 +756,10 @@ where
         n >= 6 && in(s, 0..=n - 6) && data[s + 5] == c
     }
 
+    fn eq_at6(c: int) @no(gc) -> bool {
+        n >= 7 && in(s, 0..=n - 7) && data[s + 6] == c
+    }
+
     fn eq2(c0: int, c1: int) @no(gc) -> bool {
         n >= 2 && in(s, 0..=n - 2) && data[s] == c0 && data[s + 1] == c1
     }
@@ -765,6 +777,7 @@ where
 fn word_tag_to_kind(tag: int) -> Kind {
     match tag {
         0 -> Kind::Keyword(Kw::As)
+        1 -> Kind::Keyword(Kw::Attr)
         2 -> Kind::Keyword(Kw::Defer)
         3 -> Kind::Keyword(Kw::Derive)
         4 -> Kind::Keyword(Kw::Eff)
@@ -772,6 +785,7 @@ fn word_tag_to_kind(tag: int) -> Kind {
         6 -> Kind::Keyword(Kw::Fn)
         7 -> Kind::Keyword(Kw::If)
         8 -> Kind::Keyword(Kw::In)
+        9 -> Kind::Keyword(Kw::Enum)
         10 -> Kind::Keyword(Kw::Let)
         11 -> Kind::Keyword(Kw::Match)
         12 -> Kind::Keyword(Kw::Meta)
@@ -789,6 +803,8 @@ fn word_tag_to_kind(tag: int) -> Kind {
         24 -> Kind::Keyword(Kw::Via)
         25 -> Kind::Keyword(Kw::Where)
         26 -> Kind::Keyword(Kw::With)
+        27 -> Kind::Keyword(Kw::Extern)
+        28 -> Kind::Keyword(Kw::Newtype)
         30 -> Kind::Primitive(Prim::Bool)
         31 -> Kind::Primitive(Prim::Int)
         32 -> Kind::Primitive(Prim::F64)

@@ -456,7 +456,7 @@ impl Checker<'_> {
             return;
         }
         let (tf_params, tf_body_opt) = match &decl.definition {
-            TypeDefinition::Function(params, body) => (params.clone(), Some(*body)),
+            TypeDefinition::Function(params, _, body) => (params.clone(), Some(*body)),
             TypeDefinition::BuiltinFunction(params, _) => (params.clone(), None),
             _ => {
                 self.error(
@@ -620,7 +620,7 @@ impl Checker<'_> {
             return;
         }
         let (tf_params, tf_body_opt) = match &decl.definition {
-            TypeDefinition::Function(params, body) => (params.clone(), Some(*body)),
+            TypeDefinition::Function(params, _, body) => (params.clone(), Some(*body)),
             TypeDefinition::BuiltinFunction(params, _) => (params.clone(), None),
             _ => {
                 self.error(
@@ -731,7 +731,7 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
             return;
         };
-        let TypeDefinition::Function(_, body) = decl.definition else {
+        let TypeDefinition::Function(_, _, body) = decl.definition else {
             return;
         };
         let body_span = self.ast(file).expr(body).span;
@@ -817,18 +817,19 @@ impl Checker<'_> {
                     None
                 }
             }
-            TypeDefinition::Function(params, body) => {
+            TypeDefinition::Function(params, ret, _body) => {
                 if !self.is_value_type_fn(tf_id) {
                     return None;
                 }
                 let params = params.clone();
-                let body = *body;
+                let ret = *ret;
                 let (type_params, Some(subject), trailing) = partition_type_fn_params(&params)
                 else {
                     return None;
                 };
                 let mut tf_env = Env::new(def_file, def.scope);
                 tf_env.ctx.phase = Phase::TypeEval;
+                tf_env.flags.allow_bare_type = true;
                 tf_env.ctx.caller_scope = Some(env.effective_scope());
                 for tp in type_params {
                     if let Some(pid) = self.resolve(tp.name.span) {
@@ -849,18 +850,7 @@ impl Checker<'_> {
                             .unwrap_or(Ty::Unknown),
                     );
                 }
-                let body_span = self.ast(def_file).expr(body).span;
-                let result = self
-                    .types
-                    .get(&body_span)
-                    .map(|t| self.normalize(t))
-                    .unwrap_or_else(|| {
-                        if self.is_bool_proof_tf_readonly(tf_id) {
-                            Ty::Bool
-                        } else {
-                            Ty::Unknown
-                        }
-                    });
+                let result = self.type_expr(&mut tf_env, ret);
                 Some(Ty::TypeFn {
                     params: param_tys,
                     result: Box::new(result),
@@ -875,6 +865,7 @@ impl Checker<'_> {
                 };
                 let mut tf_env = Env::new(def_file, def.scope);
                 tf_env.ctx.phase = Phase::TypeEval;
+                tf_env.flags.allow_bare_type = true;
                 tf_env.ctx.caller_scope = Some(env.effective_scope());
                 for tp in type_params {
                     if let Some(pid) = self.resolve(tp.name.span) {
@@ -919,11 +910,19 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
             return false;
         };
-        let TypeDefinition::Function(params, body) = &decl.definition else {
+        let TypeDefinition::Function(params, ret, body) = &decl.definition else {
             return false;
         };
         if partition_type_fn_params(params).1.is_some() || params.is_empty() {
             return false;
+        }
+        if matches!(
+            &self.ast(file).ty(*ret).value,
+            syntax::Type::Named(p)
+                if p.segments.len() == 1
+                    && p.segments.first().is_some_and(|s| s.name.value == "Type")
+        ) {
+            return true;
         }
         let body_span = self.ast(file).expr(*body).span;
         if let Some(ty) = self.types.get(&body_span) {
@@ -947,7 +946,7 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
             return Ty::Unknown;
         };
-        let TypeDefinition::Function(params, body) = &decl.definition else {
+        let TypeDefinition::Function(params, _, body) = &decl.definition else {
             return Ty::Unknown;
         };
         let params = params.clone();
@@ -1129,11 +1128,19 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
             return false;
         };
-        let TypeDefinition::Function(params, body) = &decl.definition else {
+        let TypeDefinition::Function(params, ret, body) = &decl.definition else {
             return false;
         };
         if partition_type_fn_params(params).1.is_some() {
             return false;
+        }
+        if matches!(
+            &self.ast(file).ty(*ret).value,
+            syntax::Type::Named(p)
+                if p.segments.len() == 1
+                    && p.segments.first().is_some_and(|s| s.name.value == "bool")
+        ) {
+            return true;
         }
         let body_span = self.ast(file).expr(*body).span;
         if let Some(ty) = self.types.get(&body_span) {
@@ -1159,8 +1166,16 @@ impl Checker<'_> {
                 true
             }
             TypeDefinition::BuiltinFunction(_, _) => true,
-            TypeDefinition::Function(params, body) => {
+            TypeDefinition::Function(params, ret, body) => {
                 if partition_type_fn_params(params).1.is_none() {
+                    return false;
+                }
+                if matches!(
+                    &self.ast(file).ty(*ret).value,
+                    syntax::Type::Named(p)
+                        if p.segments.len() == 1
+                            && p.segments.first().is_some_and(|s| s.name.value == "Type")
+                ) {
                     return false;
                 }
                 let body_span = self.ast(file).expr(*body).span;
@@ -1212,9 +1227,17 @@ impl Checker<'_> {
                     if p.segments.len() == 1
                         && p.segments.first().is_some_and(|s| s.name.value == "bool")
             ),
-            TypeDefinition::Function(params, body) => {
+            TypeDefinition::Function(params, ret, body) => {
                 if partition_type_fn_params(params).1.is_none() {
                     return false;
+                }
+                if matches!(
+                    &self.ast(file).ty(*ret).value,
+                    syntax::Type::Named(p)
+                        if p.segments.len() == 1
+                            && p.segments.first().is_some_and(|s| s.name.value == "bool")
+                ) {
+                    return true;
                 }
                 let body_span = self.ast(file).expr(*body).span;
                 if let Some(ty) = self.types.get(&body_span) {
@@ -1289,8 +1312,12 @@ impl Checker<'_> {
             return None;
         }
         let prev = env.flags.allow_domain;
+        let prev_bare = env.flags.allow_bare_type;
         if allow_domain {
             env.flags.allow_domain = true;
+        }
+        if env.ctx.phase == Phase::TypeEval {
+            env.flags.allow_bare_type = true;
         }
         let res = if bound.len() == 1 {
             bound.first().map(|&id| self.type_expr(env, id))
@@ -1327,6 +1354,7 @@ impl Checker<'_> {
             Some(Ty::Unknown)
         };
         env.flags.allow_domain = prev;
+        env.flags.allow_bare_type = prev_bare;
         res
     }
 
@@ -1389,7 +1417,7 @@ impl Checker<'_> {
                 return Some(resolved.erased_base());
             }
             let tf_params = match &decl.definition {
-                TypeDefinition::Function(tf_params, _)
+                TypeDefinition::Function(tf_params, _, _)
                 | TypeDefinition::BuiltinFunction(tf_params, _) => tf_params.clone(),
                 _ => return None,
             };

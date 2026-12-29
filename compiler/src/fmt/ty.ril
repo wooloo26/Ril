@@ -33,7 +33,7 @@ use pkg/fmt/tokens
 use pkg/spans::(Span)
 use pkg/spans
 
-type CallablePatSpec(.{
+newtype CallablePatSpec(.{
     any_params: bool,
     params: [](Mode, TypeId),
     obligations: Obligations,
@@ -543,7 +543,7 @@ fn print_tuple_type(via elems: [](Storage, TypeId), sp: Span) @Fmt -> DocId {
 }
 
 fn print_type_fn(any_params: bool, via params: []TypeId, result: TypeId) @Fmt -> DocId {
-    let mut parts: []DocId = [Context::text("type(")]
+    let mut parts: []DocId = [Context::text("type fn(")]
     if any_params {
         Array::push(mut parts, Context::text(".."))
     } else {

@@ -587,9 +587,10 @@ mut fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
                     mix(mut h, 1)
                     hash_ty(ast, mut h, t)
                 }
-                TypeDefinition::TypeFunction(ps, body) -> {
+                TypeDefinition::TypeFunction(ps, ret, body) -> {
                     mix(mut h, 2)
                     hash_generic_params(ast, mut h, ps)
+                    hash_ty(ast, mut h, ret)
                     hash_expr(ast, mut h, body)
                 }
                 TypeDefinition::BuiltinFunction(ps, ret) -> {

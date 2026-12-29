@@ -277,7 +277,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0810,
                         node.span,
-                        "type function type 'type(...) -> ...' is only valid in the static type layer",
+                        "type function type 'type fn(...) -> ...' is only valid in the static type layer",
                     );
                     return Ty::Unknown;
                 }
@@ -285,11 +285,12 @@ impl Checker<'_> {
                     self.error(
                         Code::E0306,
                         node.span,
-                        "'type(..) -> ...' wildcard parameter list is only valid inside a type pattern",
+                        "'type fn(..) -> ...' wildcard parameter list is only valid inside a type pattern",
                     );
                     return Ty::Unknown;
                 }
                 let prev_domain = std::mem::replace(&mut env.flags.allow_domain, true);
+                let prev_bare = std::mem::replace(&mut env.flags.allow_bare_type, true);
                 let mut lowered_params = Vec::with_capacity(params.len());
                 for &p in params {
                     let pt = self.type_expr(env, p);
@@ -298,6 +299,7 @@ impl Checker<'_> {
                 env.flags.allow_domain = false;
                 let lowered_result = self.type_expr(env, *result);
                 env.flags.allow_domain = prev_domain;
+                env.flags.allow_bare_type = prev_bare;
                 Ty::TypeFn {
                     params: lowered_params,
                     result: Box::new(lowered_result),
@@ -790,6 +792,14 @@ impl Checker<'_> {
                     self.error(Code::E0340, path.span, "Type takes at most one argument");
                 }
                 let inner = if last.arguments.is_empty() {
+                    if !env.flags.allow_bare_type {
+                        self.error(
+                            Code::E0816,
+                            path.span,
+                            "bare 'Type' is only allowed in 'type fn' signatures and return types",
+                        );
+                        return Ty::Unknown;
+                    }
                     None
                 } else {
                     Some(Box::new(arg0(self, env)))
@@ -896,11 +906,11 @@ impl Checker<'_> {
         };
         if matches!(
             decl.definition,
-            TypeDefinition::Function(_, _) | TypeDefinition::BuiltinFunction(_, _)
+            TypeDefinition::Function(_, _, _) | TypeDefinition::BuiltinFunction(_, _)
         ) && self.is_value_type_fn(id)
         {
             let value_param_count = match &decl.definition {
-                TypeDefinition::Function(ps, _) | TypeDefinition::BuiltinFunction(ps, _) => ps
+                TypeDefinition::Function(ps, _, _) | TypeDefinition::BuiltinFunction(ps, _) => ps
                     .iter()
                     .filter(|p| super::is_value_generic_param(p))
                     .count(),
@@ -975,7 +985,7 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
             return Ty::Unknown;
         };
-        let params = if let TypeDefinition::Function(params, _) = &decl.definition {
+        let params = if let TypeDefinition::Function(params, _, _) = &decl.definition {
             params.as_slice()
         } else {
             decl.generics.as_slice()
@@ -1001,7 +1011,7 @@ impl Checker<'_> {
                 }
                 ty
             }
-            TypeDefinition::Function(_, body) => {
+            TypeDefinition::Function(_, _, body) => {
                 if !local.generics.sym_values.is_empty() {
                     if self.type_stack_exceeded() {
                         self.error(
@@ -1612,7 +1622,7 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
             return None;
         };
-        let TypeDefinition::Function(params, body) = &decl.definition else {
+        let TypeDefinition::Function(params, _, body) = &decl.definition else {
             return None;
         };
         let mut bindings: std::collections::HashMap<DefinitionId, BoundExpr> =
@@ -1646,6 +1656,18 @@ impl Checker<'_> {
         }
         let node = self.ast(file).expr(expr);
         match &node.value {
+            syntax::Expr::Block {
+                statements,
+                helpers,
+            } if helpers.is_empty() => {
+                let [only] = statements.as_slice() else {
+                    return None;
+                };
+                let syntax::StmtKind::Expr(inner) = self.ast(file).stmt(*only).value.kind else {
+                    return None;
+                };
+                self.lower_tf_int_expr(file, inner, bindings, depth + 1)
+            }
             syntax::Expr::Literal(lit) => {
                 let Ok(Value::Int(n)) = super::super::literal(lit) else {
                     return None;

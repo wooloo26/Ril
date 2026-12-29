@@ -4,7 +4,7 @@ use std/test::(Case, assert_eq, assert_none, expect_some)
 
 use pkg/math as HelloMath
 
-meta(Case)
+attr(Case)
 fn square_and_safe_ratio_cover_normal_and_zero_cases() -> () {
     assert_eq(HelloMath::square(0), 0)
     assert_eq(HelloMath::square(-7), 49)

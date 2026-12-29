@@ -66,7 +66,7 @@ fn f64_nan_self_comparison_is_exempt_while_int_flags() -> Result<(), String> {
 #[test]
 fn phantom_generic_on_opaque_type_is_exempt_while_alias_flags() -> Result<(), String> {
     let src = concat!(
-        "pub type(sub) Conn<State>(.{ fd: int })\n",
+        "pub newtype(sub) Conn<State>(.{ fd: int })\n",
         "pub type UnusedAlias<T, U> = T\n",
     );
     let report = run(src, &LintConfig::default())?;
@@ -331,7 +331,7 @@ fn meta_param_redundant_proof_base_type_flags_variant_of_but_not_key_of() -> Res
 #[test]
 fn redundant_proof_base_type_covers_let_generics_and_type_fn() -> Result<(), String> {
     let src = concat!(
-        "pub type PositivePair = \\n: int |> Positive -> n > 0\n",
+        "pub type fn PositivePair<n: int |> Positive> -> bool { n > 0 }\n",
         "pub fn demo<cap: int |> Positive>() -> int {\n",
         "    let x: int |> Nat = cap\n",
         "    x\n",
@@ -382,7 +382,7 @@ fn redundant_clone_exempts_live_mut_binding_via_clone() -> Result<(), String> {
 #[test]
 fn non_canonical_fallible_type_ignores_shadowed_option() -> Result<(), String> {
     let src = concat!(
-        "pub type Option<T>(T)\n",
+        "pub newtype Option<T>(T)\n",
         "pub fn wrap(x: int) -> Option<int> { Option::(x) }\n",
     );
     let mut cfg = LintConfig::default();

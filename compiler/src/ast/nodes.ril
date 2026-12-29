@@ -17,7 +17,7 @@ use pkg/ast/ids::(
 use pkg/spans::(Span)
 
 -- Qualified path `A::B<T>::c` (nominal record to break `Path -> Segment -> GenericArg -> Storage -> Path` alias cycles).
-pub type Path(.{
+pub newtype Path(.{
     segments: []Segment,
     span: Span,
 })
@@ -28,7 +28,7 @@ pub fn make_path(segments: []Segment, span: Span) -> Path {
 }
 
 -- Single path segment with optional generic arguments.
-pub type Segment(.{
+pub newtype Segment(.{
     name: Name,
     arguments: []GenericArg,
 })
@@ -39,7 +39,7 @@ pub fn make_segment(name: Name, arguments: []GenericArg) -> Segment {
 }
 
 -- Generic argument inside `<...>`.
-pub type GenericArg {
+pub enum GenericArg {
     TypeArg(TypeId)
     ValueArg(ExprId)
     ModeArg(Storage)
@@ -55,7 +55,7 @@ pub type GenericParam = .{
 }
 
 -- Storage / binding mode descriptor.
-pub type Storage(.{
+pub newtype Storage(.{
     variable: bool = false,
     mode: Mode = Mode::Plain,
     slot_path: ?Path = None,
@@ -103,7 +103,7 @@ pub type Parameter = .{
 }
 
 -- Effect and state obligation clauses on a callable signature.
-pub type Obligations(.{
+pub newtype Obligations(.{
     effects: []Path = [],
     effect_spans: []Span = [],
     open_effects: bool = false,
@@ -127,7 +127,7 @@ pub type StateClause = .{
 }
 
 -- Predicate inside `|>` refinement or `where` proof.
-pub type RefinementPred {
+pub enum RefinementPred {
     Named(Path)
     ExprPred(ExprId)
     Lambda(Name, ExprId, Span)
@@ -136,7 +136,7 @@ pub type RefinementPred {
 }
 
 -- Length expression or pattern inside `[len]T`.
-pub type ArrayLen {
+pub enum ArrayLen {
     ExprLen(ExprId)
     RangeLen(?ExprId, ?ExprId, bool)
     PatternBinding(Name)
@@ -144,7 +144,7 @@ pub type ArrayLen {
 }
 
 -- Kind of `where` proof or termination clause.
-pub type WhereProofKind {
+pub enum WhereProofKind {
     Entry(RefinementPred)
     Exit(RefinementPred)
     Recur([]ExprId)
@@ -173,7 +173,7 @@ pub type Signature = .{
 }
 
 -- `where` invariants and helper declarations attached to a `recur` loop.
-pub type LoopSpec(.{
+pub newtype LoopSpec(.{
     invariants: []WhereProof = [],
     helpers: []StmtId = [],
 })
@@ -206,9 +206,9 @@ pub type TypeDecl = .{
 }
 
 -- Right-hand side of a `type` declaration.
-pub type TypeDefinition {
+pub enum TypeDefinition {
     Data(TypeId)
-    TypeFunction([]GenericParam, ExprId)
+    TypeFunction([]GenericParam, TypeId, ExprId)
     BuiltinFunction([]GenericParam, TypeId)
     Sum([]Variant)
     Unit
@@ -216,7 +216,7 @@ pub type TypeDefinition {
 }
 
 -- Variant or spread inside a sum type declaration.
-pub type Variant {
+pub enum Variant {
     Constructor(Name, ?[](Storage, TypeId), []ExprId)
     Spread(TypeId)
 }
@@ -229,7 +229,7 @@ pub type Import = .{
 }
 
 -- Target clause of a `use` declaration.
-pub type ImportTarget {
+pub enum ImportTarget {
     Module(?Name)
     Items([](Name, ?Name))
     Glob
@@ -262,7 +262,7 @@ pub type Binding = .{
 }
 
 -- Statement payload (14 variants).
-pub type StmtKind {
+pub enum StmtKind {
     Function(Function)
     TypeDeclStmt(TypeDecl)
     Effect(Name, RepVisibility, bool, []GenericParam, []StmtId)
@@ -290,7 +290,7 @@ pub type TypeField = .{
 }
 
 -- Open or named rest tail in a record type pattern (`..` or `..R`).
-pub type FieldTail {
+pub enum FieldTail {
     Open
     Named(Name)
 }
@@ -302,14 +302,14 @@ pub type SumVariantPattern = .{
 }
 
 -- Member projection target (`.field`, `.0`, `.(expr)`).
-pub type Member {
+pub enum Member {
     Name(Name)
     Index(Name)
     Computed(ExprId)
 }
 
 -- Type AST node (28 variants, 1:1 with `lang_syntax::syntax::Type`).
-pub type TypeNode {
+pub enum TypeNode {
     PatternBinding(Name)
     PatternWildcard
     PatternLiteral(Literal)
@@ -340,20 +340,20 @@ pub type TypeNode {
 }
 
 -- Segment of an interpolated string literal.
-pub type StringPart {
+pub enum StringPart {
     Text(str)
     Interpolation(ExprId)
 }
 
 -- Arm of a value `match` expression.
-pub type MatchArm {
+pub enum MatchArm {
     Case(PatternId, ?Condition, ExprId)
     MetaRecur(PatternId, ExprId, []MatchArm, Span)
     MetaIf(Condition, []MatchArm, []MatchArm, Span)
 }
 
 -- Arm of a guard `match { ... }` expression.
-pub type GuardArm {
+pub enum GuardArm {
     Wildcard(ExprId)
     Cond(Condition, ExprId)
 }
@@ -376,7 +376,7 @@ pub type RecurArg = .{
 }
 
 -- Element of an `if` / `match` guard condition chain (`cond && let pat = val`).
-pub type ConditionItem {
+pub enum ConditionItem {
     ExprCond(ExprId)
     LetCond(Mode, PatternId, ExprId, Span)
 }
@@ -388,7 +388,7 @@ pub type Condition = .{
 }
 
 -- Right-hand target of `in(x, target)`.
-pub type InTarget {
+pub enum InTarget {
     RangeTarget(?ExprId, ?ExprId, bool, Span)
     ExprTarget(ExprId)
 }
@@ -401,7 +401,7 @@ pub type ValueField = .{
 }
 
 -- Expression AST node (33 variants, 1:1 with `lang_syntax::syntax::Expr`).
-pub type Expr {
+pub enum Expr {
     PathExpr(Path)
     Unit
     LiteralExpr(Literal)
@@ -442,14 +442,14 @@ pub type Expr {
 }
 
 -- Quoted static target inside `<...>`.
-pub type QuoteTarget {
+pub enum QuoteTarget {
     TypeTarget(TypeId)
     EffectTarget(Path)
     DynamicMemberTarget(bool, Path, ExprId)
 }
 
 -- Step inside an accessor closure (`\.a`, `\._`, `\?._`).
-pub type AccessorStep {
+pub enum AccessorStep {
     MemberStep(Member)
     RawStep
 }
@@ -462,14 +462,14 @@ pub type PatternField = .{
 }
 
 -- Rest tail of a record pattern (`..` or `..rest`).
-pub type RecordRest {
+pub enum RecordRest {
     Absent
     Ignore
     Bind(Name)
 }
 
 -- Pattern AST node (18 variants, 1:1 with `lang_syntax::syntax::Pattern`).
-pub type Pattern {
+pub enum Pattern {
     Wildcard
     Unit
     Binding(Storage, Name)

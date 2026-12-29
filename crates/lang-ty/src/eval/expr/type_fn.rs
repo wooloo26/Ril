@@ -201,7 +201,7 @@ impl Checker<'_> {
             let intrinsic = self.hir.intrinsic(id).ok_or_else(|| nonstatic(span))?;
             return self.eval_primitive(env, intrinsic, values.to_vec(), span);
         }
-        let syntax::TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
+        let syntax::TypeDefinition::Function(tf_params, _, tf_body) = &decl.definition else {
             return Err(nonstatic(span));
         };
         let tf_params = tf_params.clone();
@@ -381,7 +381,7 @@ impl Checker<'_> {
             let intrinsic = self.hir.intrinsic(id).ok_or_else(|| nonstatic(path.span))?;
             return self.eval_primitive(env, intrinsic, vals, path.span);
         }
-        let syntax::TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
+        let syntax::TypeDefinition::Function(tf_params, _, tf_body) = &decl.definition else {
             return Err(nonstatic(path.span));
         };
         let tf_params = tf_params.clone();

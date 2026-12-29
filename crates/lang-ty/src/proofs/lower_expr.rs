@@ -166,7 +166,7 @@ impl Checker<'_> {
                             StmtKind::Type(decl)
                                 if matches!(
                                     decl.definition,
-                                    TypeDefinition::Function(_, _)
+                                    TypeDefinition::Function(_, _, _)
                                         | TypeDefinition::BuiltinFunction(_, _)
                                 ) || matches!(
                                     decl.definition,

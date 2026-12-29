@@ -150,7 +150,7 @@ pub(super) fn walk_stmt(
                     }
                     walk_type(ctx, file_id, ast, src, *t, false);
                 }
-                lang_syntax::syntax::TypeDefinition::Function(params, e) => {
+                lang_syntax::syntax::TypeDefinition::Function(params, ret, e) => {
                     for g in params {
                         if g.name.value != "_" {
                             let expected = if word_kind(&g.name.value) == Some(Word::Value) {
@@ -164,6 +164,7 @@ pub(super) fn walk_stmt(
                             walk_type(ctx, file_id, ast, src, b, false);
                         }
                     }
+                    walk_type(ctx, file_id, ast, src, *ret, false);
                     walk_expr(ctx, env, *e, 0);
                 }
                 lang_syntax::syntax::TypeDefinition::Sum(variants) => {
@@ -482,7 +483,7 @@ fn walk_type(
                 ctx.report(
                     &registry::EXCESSIVE_HIGHER_ORDER_TYPE_FN,
                     span,
-                    "higher-order `type(...) -> ...` signature nests beyond 2nd order",
+                    "higher-order `type fn(...) -> ...` signature nests beyond 2nd order",
                 )
                 .with_help("flatten the static abstraction or extract named `type` aliases");
                 // Do not emit duplicate warnings on nested sub-TypeFn nodes.
@@ -526,7 +527,7 @@ fn walk_type(
                                 ast.expr(*expr_id).span,
                                 "inline anonymous lambda predicate inside static proof reduces readability and reuse",
                             )
-                            .with_help("extract a named `type Pred = \\... -> ...` predicate or use a direct range");
+                            .with_help("extract a named `type fn Pred<...> -> bool { ... }` predicate or use a direct range");
                         }
                     }
                     _ => {
@@ -1774,7 +1775,7 @@ fn has_doc_comment_above(src: &str, decl_start: usize) -> bool {
         if trimmed.is_empty() {
             return false;
         }
-        if is_lint_directive_comment(trimmed) || trimmed.starts_with("meta(") {
+        if is_lint_directive_comment(trimmed) || trimmed.starts_with("attr(") {
             continue;
         }
         return trimmed.starts_with("--");

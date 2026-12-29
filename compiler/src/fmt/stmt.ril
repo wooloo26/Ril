@@ -28,7 +28,7 @@ use pkg/fmt/ty
 use pkg/spans
 use pkg/spans::(Span)
 
-type WhereEntry {
+enum WhereEntry {
     StmtEntry(StmtId, Span)
     ProofEntry(WhereProof)
 }

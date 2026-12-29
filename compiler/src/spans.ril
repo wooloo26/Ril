@@ -1,29 +1,29 @@
 -- Source spans, locations, file identifiers, and UTF-8 normalized source buffers.
 
 -- Opaque numeric identifier for a source file.
-pub type FileId(int)
+pub newtype FileId(int)
 
 -- Half-open byte span `[start, end)` within `file`.
-pub type Span(.{
+pub newtype Span(.{
     file: FileId,
     start: int,
     end: int,
 })
 
 -- 1-based line and Unicode scalar column inside a source file.
-pub type Location(.{
+pub newtype Location(.{
     line: int,
     column: int,
 })
 
 -- Source encoding failure returned by `from_bytes` (`E0104`).
-pub type SourceError(.{
+pub newtype SourceError(.{
     span: Span,
     message: str,
 })
 
 -- Normalized UTF-8 source file with precomputed byte line starts.
-pub type SourceFile(.{
+pub newtype SourceFile(.{
     id: FileId,
     path: str,
     text: str,

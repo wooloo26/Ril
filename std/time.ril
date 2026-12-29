@@ -38,7 +38,7 @@ pub eff Sleep {
 pub eff Timer = Clock + Sleep
 
 -- Result of executing an action under a deadline.
-pub type Timeout<T> {
+pub enum Timeout<T> {
     Completed(T)
     TimedOut
 }
@@ -114,7 +114,7 @@ pub with fn clock_host() @io @with(Clock) -> () {
 }
 
 -- Bridges `Time::Sleep` to host timer suspension.
-meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn sleep_host() @io @with(Sleep) -> () {
     with @ctl Sleep::sleep_ms = \ms, k -> {
         sleep_ms_raw(ms)
@@ -123,7 +123,7 @@ pub with fn sleep_host() @io @with(Sleep) -> () {
 }
 
 -- Bridges `Time::Timer` to the host monotonic clock and timer suspension.
-meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn host() @io @with(Timer) -> () {
     with Clock::now_ms = \-> now_ms_raw()
     with Clock::now_ns = \-> now_ns_raw()

@@ -32,7 +32,7 @@ impl Checker<'_> {
         {
             return Some(Vec::new());
         }
-        let (TypeDefinition::Function(tf_params, _)
+        let (TypeDefinition::Function(tf_params, _, _)
         | TypeDefinition::BuiltinFunction(tf_params, _)) = &decl.definition
         else {
             return None;
@@ -127,7 +127,7 @@ impl Checker<'_> {
             };
             return Some((tf_id, vec![arg0]));
         }
-        let (TypeDefinition::Function(tf_params, _)
+        let (TypeDefinition::Function(tf_params, _, _)
         | TypeDefinition::BuiltinFunction(tf_params, _)) = &decl.definition
         else {
             return None;

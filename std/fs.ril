@@ -12,7 +12,7 @@ use std/set::Set
 use std/string
 
 -- Coarse filesystem entry kind.
-pub type FileKind {
+pub enum FileKind {
     File
     Dir
     Symlink
@@ -20,10 +20,10 @@ pub type FileKind {
 }
 
 -- Directory entry returned by `Fs::read_dir`.
-pub type DirEntry(.{ name: str, kind: FileKind })
+pub newtype DirEntry(.{ name: str, kind: FileKind })
 
 -- File metadata returned by `Fs::metadata`.
-pub type Metadata(.{
+pub newtype Metadata(.{
     kind: FileKind,
     size: int,
     read_only: bool,
@@ -224,10 +224,10 @@ pub sub TempDir {
     use std/result
 
     -- Must-consume handle owning a unique temporary directory; consume with `remove`, `cleanup`, or `keep`.
-    pub linear type(sub) TempDir(str)
+    pub linear newtype(sub) TempDir(str)
 
     -- Creates a unique temporary directory prefixed with `prefix`.
-    meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
     pub fn create(prefix: str = "tmp-") @io @gc -> !<TempDir, str> {
         let dir = Super::make_temp_dir(prefix)?
         Ok(TempDir::(dir))
@@ -245,14 +245,14 @@ pub sub TempDir {
     }
 
     -- Consumes `d` and removes its directory tree, returning any I/O error.
-    meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
     pub fn remove(d: TempDir) @io @gc -> !<(), str> {
         let TempDir::(p) = d
         Super::remove_dir_all_raw(p)
     }
 
     -- Consumes `d` and removes its directory tree, discarding errors for `defer` cleanup.
-    meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
     pub fn cleanup(d: TempDir) @io @gc -> () {
         let TempDir::(p) = d
         Result::ignore(Super::remove_dir_all_raw(p))
@@ -262,7 +262,7 @@ pub sub TempDir {
 pub use TempDir::TempDir
 
 -- Bridges `Fs::Read` to the host filesystem.
-meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn read_host() @io @with(Read) -> () {
     with {
         Read::read_bytes = read_bytes_raw
@@ -274,7 +274,7 @@ pub with fn read_host() @io @with(Read) -> () {
 }
 
 -- Bridges `Fs::FileSystem` to the host filesystem.
-meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn host() @io @with(FileSystem) -> () {
     with {
         Read::read_bytes = read_bytes_raw

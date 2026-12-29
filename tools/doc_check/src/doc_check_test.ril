@@ -7,7 +7,7 @@ use pkg/ebnf
 use pkg/markdown
 use pkg/toml
 
-meta(Case)
+attr(Case)
 fn markdown_parses_headings_anchors_and_code_blocks() -> () {
     let src = String::join(
         [
@@ -34,7 +34,7 @@ fn markdown_parses_headings_anchors_and_code_blocks() -> () {
     assert_eq(len(doc.links), 2)
 }
 
-meta(Case)
+attr(Case)
 fn ebnf_accepts_valid_grammar_and_detects_undefined_and_duplicate_rules() -> () {
     let good = String::join(
         [
@@ -72,7 +72,7 @@ fn ebnf_accepts_valid_grammar_and_detects_undefined_and_duplicate_rules() -> () 
     assert_eq(Array::any(bad_diags, \d -> d.code == "EBNF004"), true)
 }
 
-meta(Case)
+attr(Case)
 fn toml_tables_arrays_and_errors() -> !<(), str> {
     let src = String::join(
         [

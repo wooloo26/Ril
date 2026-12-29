@@ -155,12 +155,13 @@ pub(super) fn walk_stmt(
             }
         }
         StmtKind::Type(decl) => {
-            if let TypeDefinition::Function(params, body) = &decl.definition {
+            if let TypeDefinition::Function(params, ret, body) = &decl.definition {
                 proofs::check_redundant_type_fn_generic(
                     ctx,
                     env,
                     spanned.value.visibility,
                     params,
+                    *ret,
                     *body,
                 );
             }

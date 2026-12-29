@@ -49,7 +49,9 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
                 brace_depth = brace_depth.saturating_sub(1);
                 prev_was_meta = false;
             }
-            Kind::Keyword(Kw::Meta | Kw::With | Kw::Mut) | Kind::Caret if at_top => {
+            Kind::Keyword(Kw::Meta | Kw::With | Kw::Mut | Kw::Ref | Kw::Type) | Kind::Caret
+                if at_top =>
+            {
                 prev_was_meta = true;
             }
             Kind::Keyword(Kw::Fn) if at_top && !prev_was_meta => {
@@ -1054,7 +1056,7 @@ mod tests {
             "meta let OPEN = #\"{\"#\nfn main() -> () {}\n",
             "meta let OPEN2 = \"{{\"\nfn main() -> () {}\n",
             "fn helper() -> int where type Cb = fn() -> int { 1 }\nfn main() -> () {}\n",
-            "fn helper() -> int where type S { A; B } { 1 }\nfn main() -> () {}\n",
+            "fn helper() -> int where enum S { A; B } { 1 }\nfn main() -> () {}\n",
             "meta let W = \"where\"\nfn main() -> () {}\n",
         ] {
             let src =
@@ -1154,10 +1156,10 @@ mod tests {
             "fn f() -> int { with { E::op = \\-> 1\n E::op() } }\n",
             FileKind::Module,
         );
-        must_parse("type(pkg) Token(int)\n", FileKind::Module);
-        must_parse("type(sub) Opaque<T>\n", FileKind::Interface);
-        must_fail_parse("type(sub) Opaque<T>\n", FileKind::Module);
-        must_fail_parse("type Bad(sub int)\n", FileKind::Module);
+        must_parse("newtype(pkg) Token(int)\n", FileKind::Module);
+        must_parse("newtype(sub) Opaque<T>\n", FileKind::Interface);
+        must_fail_parse("newtype(sub) Opaque<T>\n", FileKind::Module);
+        must_fail_parse("newtype Bad(sub int)\n", FileKind::Module);
         must_parse(
             "fn f(u: User) -> User { derive u { u.x = 1 } }\n",
             FileKind::Module,
@@ -1203,18 +1205,18 @@ mod tests {
             FileKind::Module,
         );
         must_fail_parse("fn f() -> User { derive _ {} }\n", FileKind::Module);
-        must_parse("type(sub) Secret { A; B(int) }\n", FileKind::Module);
+        must_parse("enum(sub) Secret { A; B(int) }\n", FileKind::Module);
         must_parse(
             "type Marker\nsub Helpers { fn f() -> int { 1 } }\n",
             FileKind::Module,
         );
         must_parse(
-            "type Cursor(.{ data: bytes, sub var pos: int = 0 })\n",
+            "newtype Cursor(.{ data: bytes, sub var pos: int = 0 })\n",
             FileKind::Module,
         );
-        must_fail_parse("type(sub) Bad(.{ sub x: int })\n", FileKind::Module);
+        must_fail_parse("newtype(sub) Bad(.{ sub x: int })\n", FileKind::Module);
         must_fail_parse("type Bad = .{ sub x: int }\n", FileKind::Module);
-        must_fail_parse("type(pkg) Bad\n", FileKind::Module);
+        must_fail_parse("newtype(pkg) Bad\n", FileKind::Module);
         must_parse("type V2<T1> = T1\n", FileKind::Module);
         must_parse("fn f(a: ?int, b: int) -> int { a??b }\n", FileKind::Module);
         must_parse(

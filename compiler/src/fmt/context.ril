@@ -43,7 +43,7 @@ pub type PrinterHandle = .{
     ref render: fn(root: DocId) &up(ref) -> str,
 }
 
-pkg type SpannedDoc(.{
+pkg newtype SpannedDoc(.{
     span: Span,
     doc: DocId,
 })

@@ -38,7 +38,7 @@ pub fn relay(action: fn(via Cell, via Cell) -> (), via left: Cell, via right: Ce
     if again { relay(action, left, right, false) }
     else { forward(action, left, right) }
 }
-pub type Node(.{ action: fn(via Cell, via Cell) -> (), next: ?Node })
+pub newtype Node(.{ action: fn(via Cell, via Cell) -> (), next: ?Node })
 pub fn observe(via left: Cell, via right: Cell) -> () { if left.count != right.count { panic("mismatch") } }
 pub fn visit(node: Node) -> int {
     let mut cell = Cell.{ var count: 1 }
@@ -286,7 +286,7 @@ fn compound_result_obligations_survive_an_interface_only_boundary() {
 
     let provider_source = br#"
 fn get(value: int) -> !<int, str> { Ok(value) }
-pub type Packet<T>(.{ payload: T })
+pub newtype Packet<T>(.{ payload: T })
 pub fn packet() -> Packet<!<int, str>> { Packet::(.{ payload: get(1) }) }
 pub fn batch() -> new []!<int, str> { [get(1), get(2)] }
 pub fn varying_batch(flag: bool) -> new []!<int, str> {
@@ -422,7 +422,7 @@ fn recursive_allocation_graphs_survive_interface_replay() {
     use lang_source::diag::Code;
 
     let provider_source = br#"
-pub type Node(.{ var value: int, var ^mut next: ?Node })
+pub newtype Node(.{ var value: int, var ^mut next: ?Node })
 pub type Shelf = .{ var mut head: Node }
 pub type Pair = .{ var ^mut left: Node, var ^mut right: Node }
 pub ^mut fn build(^mut tail: Node, count: int) -> new(^mut tail) Node {
@@ -688,7 +688,7 @@ pub eff Extended = Meter + Extra
 pub fn read_extended() @Extended -> int { Extra::record(); Meter::read() }
 pub eff(sub) SealedTok
 pub fn use_sealed(cb: fn() @SealedTok -> int) @SealedTok -> int { cb() }
-pub type(sub) Handle(.{ id: int })
+pub newtype(sub) Handle(.{ id: int })
 pub fn open() -> Handle { Handle::(.{ id: 1 }) }
 pub fn close(_handle: Handle) @Meter -> () { let _ = Meter::read() }
 pub fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via(action) Cell { action(cell) }

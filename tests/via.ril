@@ -71,11 +71,11 @@ pub fn update(via box: .{ via item: Cell, var stamp: int }) -> Cell {
 -- @case adding_a_snapshot_requirement_on_new_input_breaks_compatibility compat-fail E0552
 -- @baseline
 pub type Box = .{ ^mut item: Cell }
-pub type Out { Frozen(Box); Count(int) }
+pub enum Out { Frozen(Box); Count(int) }
 pub fn read(new input: Box) -> new Out { Out::Count(input.item.count) }
 -- @revision
 pub type Box = .{ ^mut item: Cell }
-pub type Out { Frozen(Box); Count(int) }
+pub enum Out { Frozen(Box); Count(int) }
 pub fn read(new input: Box) -> new Out {
 -- ^ E0552
     Out::Frozen(input)
@@ -84,7 +84,7 @@ pub fn read(new input: Box) -> new Out {
 -- @case freezing_only_a_child_relaxes_the_snapshot_contract compat-pass
 -- @baseline
 pub type Pair = .{ mut item: Cell, ^mut other: Cell }
-pub type Out { Frozen(Pair); FrozenItem(Cell) }
+pub enum Out { Frozen(Pair); FrozenItem(Cell) }
 pub fn read(new input: Pair) -> new Out {
     if input.item.count == 0 {
         return Out::Frozen(input)
@@ -93,7 +93,7 @@ pub fn read(new input: Pair) -> new Out {
 }
 -- @revision
 pub type Pair = .{ mut item: Cell, ^mut other: Cell }
-pub type Out { Frozen(Pair); FrozenItem(Cell) }
+pub enum Out { Frozen(Pair); FrozenItem(Cell) }
 pub fn read(new input: Pair) -> new Out {
     Out::FrozenItem(input.item)
 }
@@ -101,13 +101,13 @@ pub fn read(new input: Pair) -> new Out {
 -- @case passing_new_live_boundaries_to_an_existing_callback_breaks_compatibility compat-fail E0552
 -- @baseline
 pub type Box = .{ ref item: Cell }
-pub type Out { Frozen(Box); Count(int) }
+pub enum Out { Frozen(Box); Count(int) }
 pub ref fn apply(action: fn(new Box) -> new Out, ref _input: Cell) -> new Out {
     action(.{ ref item: Cell.{ var count: 0 } })
 }
 -- @revision
 pub type Box = .{ ref item: Cell }
-pub type Out { Frozen(Box); Count(int) }
+pub enum Out { Frozen(Box); Count(int) }
 pub ref fn apply(action: fn(new Box) -> new Out, ref input: Cell) -> new Out {
 -- ^ E0552
     action(.{ ref item: input })
@@ -116,7 +116,7 @@ pub ref fn apply(action: fn(new Box) -> new Out, ref input: Cell) -> new Out {
 -- @case strengthening_a_private_callback_snapshot_contract_breaks_compatibility compat-fail E0552
 -- @baseline
 pub type Shelf = .{ ref item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Leaf = fn(new Shelf) -> new Out
 fn selected(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 pub ref fn supply(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int {
@@ -124,7 +124,7 @@ pub ref fn supply(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int {
 }
 -- @revision
 pub type Shelf = .{ ref item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Leaf = fn(new Shelf) -> new Out
 fn selected(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 pub ref fn supply(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int {
@@ -135,7 +135,7 @@ pub ref fn supply(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int {
 -- @case relaxing_a_renamed_private_callback_snapshot_contract_preserves_compatibility compat-pass
 -- @baseline
 pub type Shelf = .{ ref item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Leaf = fn(new Shelf) -> new Out
 fn selected(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 pub ref fn supply(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int {
@@ -143,7 +143,7 @@ pub ref fn supply(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int {
 }
 -- @revision
 pub type Shelf = .{ ref item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Leaf = fn(new Shelf) -> new Out
 fn unrelated() -> int { 0 }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
@@ -154,13 +154,13 @@ pub ref fn supply(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int {
 -- @case strengthening_a_returned_callback_snapshot_contract_breaks_compatibility compat-fail E0552
 -- @baseline
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Leaf = fn(new Shelf) -> new Out
 fn selected(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 pub fn make() -> Leaf { selected }
 -- @revision
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Leaf = fn(new Shelf) -> new Out
 fn selected(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 pub fn make() -> Leaf { selected }
@@ -169,20 +169,20 @@ pub fn make() -> Leaf { selected }
 -- @case relaxing_a_stored_callback_snapshot_contract_is_compatible compat-pass
 -- @baseline
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Slot = .{ var action: fn(new Shelf) -> new Out }
 fn selected(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 pub mut fn install(mut slot: Slot) -> () { slot.action = selected }
 -- @revision
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Slot = .{ var action: fn(new Shelf) -> new Out }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 pub mut fn install(mut slot: Slot) -> () { slot.action = count }
 
 -- @case freezing_through_nested_new_calls_preserves_existing_sources compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
-type Out { Frozen(Shelf) }
+enum Out { Frozen(Shelf) }
 fn freeze(new input: Shelf) -> new Out { Out::Frozen(input) }
 fn observe() -> int {
     let mut live = Cell.{ var count: 1 }
@@ -195,7 +195,7 @@ fn observe() -> int {
 
 -- @case freezing_through_a_local_new_closure_checks_live_sources compile-fail E0535
 type Shelf = .{ ref item: Cell }
-type Out { Frozen(Shelf) }
+enum Out { Frozen(Shelf) }
 fn observe() -> int {
     let freeze = \new input: Shelf -> Out::Frozen(input)
     let mut live = Cell.{ var count: 1 }
@@ -599,7 +599,7 @@ fn run() -> int {
 }
 
 -- @case higher_order_callback_in_a_recursive_member_checks_the_mode_pair compile-fail E0520
-type Node(.{ action: fn(via Cell, via Cell) -> (), next: ?Node })
+newtype Node(.{ action: fn(via Cell, via Cell) -> (), next: ?Node })
 mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
 fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
 fn observe(via left: Cell, via right: Cell) -> () { assert(left.count == right.count) }
@@ -897,9 +897,9 @@ pub fn pack(input: Cell) -> new []Cell { [Cell.{ var count: 0 }, input] }
 
 -- @case changed_exported_member_mode_breaks_compatibility compat-fail E0552 no-prelude
 -- @baseline
-pub type Endpoint(.{ port: int })
+pub newtype Endpoint(.{ port: int })
 -- @revision
-pub type Endpoint(.{ var port: int })
+pub newtype Endpoint(.{ var port: int })
 -- ^ E0552
 
 -- @case narrower_generic_domain_breaks_compatibility compat-fail E0552 no-prelude
@@ -1171,12 +1171,12 @@ pub fn report() @Io::Console -> () { Io::println("message") }
 -- @case tightening_an_appended_callable_snapshot_contract_breaks_compatibility compat-fail E0552
 -- @baseline
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 fn read(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 pub mut fn append(mut actions: []fn(new Shelf) -> new Out) -> () { Array::push(mut actions, read) }
 -- @revision
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 pub mut fn append(mut actions: []fn(new Shelf) -> new Out) -> () { Array::push(mut actions, freeze) }
 -- ^ E0552
@@ -1184,7 +1184,7 @@ pub mut fn append(mut actions: []fn(new Shelf) -> new Out) -> () { Array::push(m
 -- @case tightening_a_returned_closures_storage_contract_breaks_compatibility compat-fail E0552
 -- @baseline
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Action = fn(new Shelf) -> new Out
 pub type Append = fn() &up -> ()
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
@@ -1193,7 +1193,7 @@ pub ^mut fn appender(^mut actions: []Action) &env -> new(^mut actions) Append {
 }
 -- @revision
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Action = fn(new Shelf) -> new Out
 pub type Append = fn() &up -> ()
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
@@ -1238,7 +1238,7 @@ pub mut fn read(mut slot: Slot, install: fn(mut Slot) -> ()) -> fn() -> int {
 -- @case tightening_a_store_through_an_observed_target_breaks_compatibility compat-fail E0552
 -- @baseline
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Slot = .{ var action: fn(new Shelf) -> new Out }
 pub type Holder = .{ var ^mut slot: Slot }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
@@ -1248,7 +1248,7 @@ pub mut fn write_after(mut holder: Holder, replace: fn(mut Holder) -> ()) -> () 
 }
 -- @revision
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 pub type Slot = .{ var action: fn(new Shelf) -> new Out }
 pub type Holder = .{ var ^mut slot: Slot }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
@@ -1261,7 +1261,7 @@ pub mut fn write_after(mut holder: Holder, replace: fn(mut Holder) -> ()) -> () 
 -- @case exchanging_two_appends_changes_the_callable_at_each_position compat-fail E0552
 -- @baseline
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 pub mut fn extend(mut actions: []fn(new Shelf) -> new Out) -> () {
@@ -1270,7 +1270,7 @@ pub mut fn extend(mut actions: []fn(new Shelf) -> new Out) -> () {
 }
 -- @revision
 pub type Shelf = .{ ^mut item: Cell }
-pub type Out { Frozen(Shelf); Count(int) }
+pub enum Out { Frozen(Shelf); Count(int) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 pub mut fn extend(mut actions: []fn(new Shelf) -> new Out) -> () {
@@ -1348,33 +1348,33 @@ fn pick_match(via box: .{ via first: Cell, tag: int }, via fallback: Cell) -> vi
 }
 
 -- @case via_on_value_backed_nominal_rejected compile-fail E0550
-type UserId(int)
+newtype UserId(int)
 fn bad(via x: UserId) -> UserId { x }
 -- ^ E0550
 
 -- @case via_on_value_only_nominal_union_rejected compile-fail E0550
-type UserId(int)
+newtype UserId(int)
 fn bad<T: int | UserId>(via x: T) -> T { x }
 -- ^ E0550
 
 -- @case opaque_value_to_shared_breaks_compatibility compat-fail E0552
 -- @baseline
-pub type(sub) Token(int)
+pub newtype(sub) Token(int)
 pub fn make(x: int) -> Token { Token::(x) }
 -- @revision
-pub type(sub) Token(.{ id: int })
+pub newtype(sub) Token(.{ id: int })
 pub fn make(x: int) -> Token { Token::(.{ id: x }) }
 
 -- @case opaque_value_to_value_preserves_compatibility compat-pass
 -- @baseline
-pub type(sub) Token(int)
+pub newtype(sub) Token(int)
 pub fn make() -> Token { Token::(1) }
 -- @revision
-pub type(sub) Token(str)
+pub newtype(sub) Token(str)
 pub fn make() -> Token { Token::("one") }
 
 -- @case via_readonly_fn_coerced_to_plain_and_ref_callbacks compile-pass
-type Val {
+enum Val {
     Str(str)
     Arr([]Val)
 }
@@ -1440,7 +1440,7 @@ fn bad(fs: []fn(via Cell) -> int) -> int {
 }
 
 -- @case c2_plain_subtypes_ref_live_only_call_site_ok compile-pass
-linear type(sub) Handle(int)
+linear newtype(sub) Handle(int)
 fn close_h(h: Handle) -> () { let Handle::(_) = h }
 ref fn read_h(ref h: Handle) -> int { h._ }
 ref fn read_cell(ref c: Cell) -> int { c.count }
@@ -1577,7 +1577,7 @@ meta Meta::assert(Meta::is_linear(<linear fn() -> int>))
 meta Meta::assert(!Meta::is_linear(<fn() -> int>))
 meta Meta::assert(Meta::is_linear(<Option<linear fn() -> ()>>))
 
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn run_once(f: linear fn() -> int) -> int { f() }
 fn pure_seven() -> int { 7 }
@@ -1595,7 +1595,7 @@ fn ok() -> int {
 }
 
 -- @case c3_linear_fn_rejected_by_reusable_fn_e0625 compile-fail E0625
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn run_any(f: fn() -> int) -> int { f() }
 fn bad() -> int {
@@ -1605,7 +1605,7 @@ fn bad() -> int {
 }
 
 -- @case c3_linear_fn_unconsumed_rejected_e0625 compile-fail E0625
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn bad() -> () {
     let t = Ticket::(1)
@@ -1615,7 +1615,7 @@ fn bad() -> () {
 }
 
 -- @case c3_linear_fn_double_call_rejected_e0549 compile-fail E0549
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn bad() -> int {
     let t = Ticket::(1)
@@ -1627,7 +1627,7 @@ fn bad() -> int {
 }
 
 -- @case c3_linear_fn_partial_branch_consumption_rejected_e0625 compile-fail E0625
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn bad(cond: bool) -> int {
     let t = Ticket::(1)
@@ -1637,7 +1637,7 @@ fn bad(cond: bool) -> int {
 }
 
 -- @case c3_linear_fn_outer_use_after_capture_rejected_e0549 compile-fail E0549
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn bad() -> int {
     let t = Ticket::(1)
@@ -1649,7 +1649,7 @@ fn bad() -> int {
 
 -- @case c3_linear_fn_par_join_consumes_portable_handles_ok compile-pass
 use std/parallel
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn ok() -> int {
     let t1 = Ticket::(10)
@@ -1660,7 +1660,7 @@ fn ok() -> int {
 
 -- @case c3_linear_fn_par_join_double_consume_rejected_e0549 compile-fail E0549
 use std/parallel
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn bad() -> (int, int) {
     let t = Ticket::(10)
@@ -1670,7 +1670,7 @@ fn bad() -> (int, int) {
 
 -- @case c3_linear_fn_split_mut_and_mutex_lock_ok compile-pass
 use std/sync
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn ok() @Sync -> int {
     let mut xs = [1, 2, 3, 4]
@@ -1692,7 +1692,7 @@ fn ok() @Sync -> int {
 
 -- @case c3_linear_fn_try_lock_rejects_consuming_linear_e0625 compile-fail E0625
 use std/sync
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn bad() @Sync -> int {
     let Ok(m) = Sync::Mutex::create([1]) else { return 0 }
@@ -1704,7 +1704,7 @@ fn bad() @Sync -> int {
 }
 
 -- @case c3_linear_fn_panic_recover_rejects_consuming_linear_e0625 compile-fail E0625
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn bad() -> int {
     let t = Ticket::(5)
@@ -1717,7 +1717,7 @@ fn bad() -> int {
 
 -- @case c3_linear_fn_arena_frame_ok compile-pass
 use std/sys
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn ok() -> int {
     let Ok(mut arena) = Sys::Arena::create(1024) else { return 0 }
@@ -1731,7 +1731,7 @@ fn ok() -> int {
 
 -- @case c3_linear_fn_arena_scoped_rejects_e0625 compile-fail E0625
 use std/sys
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn bad() -> int {
     let t = Ticket::(5)
@@ -1743,7 +1743,7 @@ fn bad() -> int {
 }
 
 -- @case c3_linear_borrow_in_reusable_open_cb_ok compile-pass
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 ref fn peek(ref t: Ticket) -> int { t._ }
 fn ok() -> int {
@@ -1755,7 +1755,7 @@ fn ok() -> int {
 }
 
 -- @case c3_linear_borrow_revoked_before_call_e0549 compile-fail E0549
-linear type(sub) Ticket(int)
+linear newtype(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 ref fn peek(ref t: Ticket) -> int { t._ }
 fn bad() -> int {

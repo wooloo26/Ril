@@ -30,18 +30,18 @@ use pkg/fmt/ty
 use pkg/spans::(Span)
 use pkg/spans
 
-type PipeStepKind {
+enum PipeStepKind {
     CallStep(Mode, ExprId, bool)
     InStep(InTarget)
     DeriveStep(Name, ExprId)
 }
 
-type PipeStep(.{
+newtype PipeStep(.{
     kind: PipeStepKind,
     pipe_span: Span,
 })
 
-type MappedRecSpec(.{
+newtype MappedRecSpec(.{
     name: ?Path,
     storage: Storage,
     pattern: PatternId,

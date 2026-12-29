@@ -582,7 +582,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0810,
                         span,
-                        "type function type 'type(...) -> ...' is only valid in the static type layer",
+                        "type function type 'type fn(...) -> ...' is only valid in the static type layer",
                     );
                 }
                 if named

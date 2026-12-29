@@ -2,7 +2,7 @@
 
 type CharRange = .{ lo: int, hi: int }
 
-type Inst {
+enum Inst {
     Byte(int)
     Any
     Class(bool, []CharRange)
@@ -14,12 +14,12 @@ type Inst {
 }
 
 -- Compiled linear-time NFA regular expression.
-pub type(sub) Regex(.{
+pub newtype(sub) Regex(.{
     insts: []Inst,
     ignore_case: bool,
 })
 
-type Node {
+enum Node {
     Empty
     Lit(int)
     Dot
@@ -33,7 +33,7 @@ type Node {
     Quest(int)
 }
 
-type EmitOp {
+enum EmitOp {
     Visit(int)
     AltBranch(int, int)
     AltNext(int, int, int)

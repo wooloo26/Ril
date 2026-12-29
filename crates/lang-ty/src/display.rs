@@ -229,7 +229,7 @@ impl fmt::Display for Display<'_> {
                 write!(f, "{}", show(&call.result))
             }
             Ty::TypeFn { params, result } => {
-                f.write_str("type(")?;
+                f.write_str("type fn(")?;
                 for (index, p) in params.iter().enumerate() {
                     comma(f, index)?;
                     write!(f, "{}", show(p))?;

@@ -5,7 +5,7 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Token)
 
 -- Source file syntactic role.
-pub type FileKind {
+pub enum FileKind {
     Module
     Interface
     Executable
@@ -13,7 +13,8 @@ pub type FileKind {
 }
 
 -- Mutable token cursor (`SharedObject`) enforcing `0 <= pos <= Len<tokens>` via Pack/Unpack.
-pub type(sub) TokenCursor(.{ tokens: []Token, var pos: int = 0 }) |> 0 <= pos && pos <= Len<tokens>
+pub newtype(sub) TokenCursor(.{ tokens: []Token, var pos: int = 0 })
+    |> 0 <= pos && pos <= Len<tokens>
 
 -- Creates a `TokenCursor` starting at token index `0`.
 pub fn make_cursor(tokens: []Token) -> new TokenCursor {
@@ -106,6 +107,8 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
             | Kind::Keyword(Kw::Meta)
             | Kind::Keyword(Kw::With)
             | Kind::Keyword(Kw::Mut)
+            | Kind::Keyword(Kw::Ref)
+            | Kind::Keyword(Kw::TypeKw)
             | Kind::Caret if at_top -> {
                 prev_was_meta = true
             }

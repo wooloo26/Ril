@@ -3,7 +3,7 @@
 use pkg/cli
 use std/test::(Case, assert_contains, assert_eq, expect_err, expect_ok)
 
-meta(Case)
+attr(Case)
 fn cli_flag_option_and_error_parsing() -> () {
     let spec = Cli::Spec::(.{
         flags: ["verbose", "v"],

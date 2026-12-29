@@ -3,19 +3,19 @@
 use pkg/spans::(Span)
 
 -- Typed index into `Ast.exprs`.
-pub type ExprId(int)
+pub newtype ExprId(int)
 
 -- Typed index into `Ast.types`.
-pub type TypeId(int)
+pub newtype TypeId(int)
 
 -- Typed index into `Ast.patterns`.
-pub type PatternId(int)
+pub newtype PatternId(int)
 
 -- Typed index into `Ast.statements`.
-pub type StmtId(int)
+pub newtype StmtId(int)
 
 -- Generic value paired with its source span (nominal record so `Spanned<Expr>` and `Spanned<str>` never alias-cycle).
-pub type Spanned<T>(.{
+pub newtype Spanned<T>(.{
     value: T,
     span: Span,
 })
@@ -24,21 +24,21 @@ pub type Spanned<T>(.{
 pub type Name = Spanned<str>
 
 -- Declaration visibility modifier.
-pub type Visibility {
+pub enum Visibility {
     Private
     Package
     Public
 }
 
 -- Representation visibility modifier (`sub` / `pkg` / transparent).
-pub type RepVisibility {
+pub enum RepVisibility {
     Transparent
     Package
     Sub
 }
 
 -- Access mode modifier.
-pub type Mode {
+pub enum Mode {
     Plain
     Ref
     Mut
@@ -48,7 +48,7 @@ pub type Mode {
 }
 
 -- State/provenance clause kind (`&up`, `&no(up)`, `&detach`, `&env`).
-pub type StateKind {
+pub enum StateKind {
     Environment
     NoUp
     Detach
@@ -56,13 +56,13 @@ pub type StateKind {
 }
 
 -- Type declaration flavor (alias vs nominal).
-pub type TypeKind {
+pub enum TypeKind {
     Alias
     Nominal
 }
 
 -- Literal token category.
-pub type LiteralKind {
+pub enum LiteralKind {
     Bool
     Int
     Char
@@ -74,13 +74,13 @@ pub type LiteralKind {
 }
 
 -- Literal AST payload.
-pub type Literal(.{
+pub newtype Literal(.{
     kind: LiteralKind,
     text: str,
 })
 
 -- Control-flow transfer keyword (`return`).
-pub type Transfer {
+pub enum Transfer {
     Return
 }
 

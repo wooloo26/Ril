@@ -3,14 +3,19 @@
 use std/core::(Finite, Float, Implies, NonNaN)
 
 -- Postcondition for `sqrt`: finite non-negative input yields finite non-negative output.
-pub type SqrtPost = \res: Float, x: Float ->
+pub type fn SqrtPost<res: Float, x: Float> -> bool {
     Implies<(Finite<x> && x >= 0.0), (Finite<res> && res >= 0.0)>
+}
 
 -- Postcondition for bounded trig functions (`sin`, `cos`) on finite inputs.
-pub type UnitTrigPost = \res: Float, x: Float -> Implies<Finite<x>, (-1.0 <= res && res <= 1.0)>
+pub type fn UnitTrigPost<res: Float, x: Float> -> bool {
+    Implies<Finite<x>, (-1.0 <= res && res <= 1.0)>
+}
 
 -- Postcondition for `exp`: non-NaN input yields non-NaN non-negative output.
-pub type ExpPost = \res: Float, x: Float -> Implies<NonNaN<x>, (NonNaN<res> && res >= 0.0)>
+pub type fn ExpPost<res: Float, x: Float> -> bool {
+    Implies<NonNaN<x>, (NonNaN<res> && res >= 0.0)>
+}
 
 -- Circle circumference-to-diameter ratio (π).
 pub meta let PI: f64 = 3.141592653589793

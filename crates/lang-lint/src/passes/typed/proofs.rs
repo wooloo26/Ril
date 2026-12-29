@@ -33,7 +33,7 @@ fn static_proof_uniquely_determines_subject(typed: &TypedProgram, tf_id: Definit
     {
         return true;
     }
-    let TypeDefinition::Function(params, _) = &decl.definition else {
+    let TypeDefinition::Function(params, _, _) = &decl.definition else {
         return false;
     };
     let v = params
@@ -129,7 +129,7 @@ fn is_type_first_type_fn(typed: &TypedProgram, path: &lang_syntax::syntax::Path)
     let StmtKind::Type(decl) = &def_file.ast.stmt(stmt).value.kind else {
         return false;
     };
-    let TypeDefinition::Function(params, _) = &decl.definition else {
+    let TypeDefinition::Function(params, _, _) = &decl.definition else {
         return false;
     };
     let Some(first) = params.first() else {
@@ -737,7 +737,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                             &decl.generics,
                             &mut self.handled_types,
                         );
-                        if let TypeDefinition::Function(params, _) = &decl.definition {
+                        if let TypeDefinition::Function(params, _, _) = &decl.definition {
                             check_redundant_generic_proof_base_types(
                                 self.ctx,
                                 self.env,
@@ -1191,7 +1191,7 @@ fn param_expects_type_value(
     };
     let params = match &file.ast.stmt(stmt).value.kind {
         StmtKind::Type(decl) => match &decl.definition {
-            TypeDefinition::Function(params, _) => params.as_slice(),
+            TypeDefinition::Function(params, _, _) => params.as_slice(),
             _ => decl.generics.as_slice(),
         },
         StmtKind::Function(fun) => fun.generics.as_slice(),
@@ -1596,6 +1596,7 @@ pub(super) fn check_redundant_type_fn_generic(
     env: TypedEnv<'_>,
     visibility: Visibility,
     params: &[GenericParam],
+    ret: TypeId,
     body: ExprId,
 ) {
     if !ctx.may_fire(&registry::REDUNDANT_TYPE_FN_GENERIC) {
@@ -1664,6 +1665,7 @@ pub(super) fn check_redundant_type_fn_generic(
                 }
             }
         }
+        collect_refs_in_span(typed, ast.ty(ret).span, tp_def_id, &mut refs);
         collect_refs_in_span(typed, body_span, tp_def_id, &mut refs);
         if refs.len() != 1 {
             continue;

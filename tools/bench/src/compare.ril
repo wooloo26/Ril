@@ -11,13 +11,13 @@ use cli/cli
 use json/json
 use pkg/common
 
-type ToolAvailability(.{
+newtype ToolAvailability(.{
     has_gcc: bool,
     has_rustc: bool,
     has_python: bool,
 })
 
-type CompareCfg(.{
+newtype CompareCfg(.{
     root: str,
     ril_bin: str,
     build_flags: []str,
@@ -29,7 +29,7 @@ type CompareCfg(.{
     tools: ToolAvailability,
 })
 
-pkg type CompareRecord(.{
+pkg newtype CompareRecord(.{
     name: str,
     suite: str,
     compile_ms: f64,
@@ -64,7 +64,7 @@ fn detect_tools(ril_only: bool) @Process::Runner -> ToolAvailability {
     })
 }
 
-type RefSpec(.{
+newtype RefSpec(.{
     available: bool,
     src: str,
     exe: str,

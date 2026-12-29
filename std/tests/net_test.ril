@@ -10,7 +10,7 @@ use std/sys
 use std/test
 use std/time
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
     let cfg = Net::SimConfig::(.{
         dns: ["wei.local": ["127.0.0.1"]],
@@ -166,7 +166,7 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
     }
 }
 
-meta(Test::Case, Test::tag("io"))
+attr(Test::Case, Test::tag("io"))
 fn test_net_host_loopback_tcp_and_udp() @io -> () {
     with Net::host()
     let listener = match Net::Tcp::listen(Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })) {
@@ -225,7 +225,7 @@ fn test_net_host_loopback_tcp_and_udp() @io -> () {
     Test::assert_eq(String::decode_utf8(pkt.data), Some("udp_ok"))
 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_net_sim_unix_tcp_options_and_into_fd_rejects_sim() -> () {
     with Time::sim(100)
     Net::sim(Net::SimConfig::(.{ latency_ms: 5 }), \-> {
@@ -282,7 +282,7 @@ fn test_net_sim_unix_tcp_options_and_into_fd_rejects_sim() -> () {
     })
 }
 
-meta(Test::Case, Test::tag("io"))
+attr(Test::Case, Test::tag("io"))
 fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
     -- Verify simulated handles are rejected by `tcp_into_fd` / `unix_into_fd` via host bit-60 tag!
     {

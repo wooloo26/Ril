@@ -9,8 +9,8 @@ pub use std/sys::IoError
 use std/time
 
 -- Must-consume handle owning an in-flight zero-copy async I/O buffer; finish with `finish` or cancel via `defer`.
-meta(Meta::ThreadPinned)
-pub linear type(sub) Operation(U64)
+attr(Meta::ThreadPinned)
+pub linear newtype(sub) Operation(U64)
 
 -- Successful async I/O completion returning byte count transferred and the reclaimed buffer.
 pub type Completion = .{ count: U62, buffer: Sys::Buffer<U8> }

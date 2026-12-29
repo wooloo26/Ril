@@ -16,7 +16,7 @@ use std/test::(
     expect_some,
 )
 
-meta(Case)
+attr(Case)
 fn array_combinators_and_mutations() -> () {
     let base = [3, 1, 4, 1, 5]
     assert_eq(Array::first(base), Some(3))
@@ -34,7 +34,7 @@ fn array_combinators_and_mutations() -> () {
     assert_none(Array::first(ref xs))
 }
 
-meta(Case, GcStress)
+attr(Case, GcStress)
 fn map_and_set_operations_under_gc_stress() -> () {
     let mut m: [str: int] = ["a": 1, "b": 2]
     assert_eq(m?["a"] ?? 0, 1)
@@ -57,7 +57,7 @@ fn map_and_set_operations_under_gc_stress() -> () {
     assert_eq(in("alpha", s), false)
 }
 
-meta(Case)
+attr(Case)
 fn numeric_and_math_helpers() -> () {
     collect_checks \-> {
         check_eq(Int::parse("42"), Some(42), "pos")
@@ -85,7 +85,7 @@ fn numeric_and_math_helpers() -> () {
     assert_eq(Float::is_finite(3.25), true)
 }
 
-meta(Case)
+attr(Case)
 fn options_and_results_unwrappers() -> () {
     let good: !<int, str> = Ok(42)
     let bad: !<int, str> = Err("nope")
@@ -102,7 +102,7 @@ fn options_and_results_unwrappers() -> () {
     assert_none(empty)
 }
 
-meta(Case)
+attr(Case)
 fn array_pipeline_combinators() -> () {
     let indexed = ["a", "b", "c"] |> Array::map_indexed(\i, s -> "{i}:{s}")
     assert_eq(indexed, ["0:a", "1:b", "2:c"])
@@ -124,7 +124,7 @@ fn array_pipeline_combinators() -> () {
     assert_none([10, 20] |> Array::find_index(\x -> x > 50))
 }
 
-meta(Case)
+attr(Case)
 fn set_map_and_array_gap_fill_combinators() -> () {
     let (evens, odds) = [1, 2, 3, 4, 5] |> Array::partition(\x -> x % 2 == 0)
     assert_eq(evens, [2, 4])
@@ -178,7 +178,7 @@ fn min_ord_test<T: Orderable>(a: T, b: T) -> T {
 meta let F32_META_BITS: int = Float::to_bits_u32(1.5)
 meta let F32_META_ROUNDTRIP: f32 = Float::from_bits_u32(0x3FC00000)
 
-meta(Case)
+attr(Case)
 fn f32_literals_math_endian_packed_and_meta_eval() -> () {
     -- Contextual float literal inference (annotations, unary -, symmetric binary, comparisons)
     let a: f32 = 0.5

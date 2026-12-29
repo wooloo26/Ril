@@ -33,7 +33,7 @@ fn render_banner() @Io::Console @Env::Environment @Time::Clock -> str {
     msg
 }
 
-meta(Case, tag("effects"))
+attr(Case, tag("effects"))
 fn pure_effect_mocks_run_without_io() -> () {
     let vars: [str: str] = ["TEST_USER": "ada"]
     let (res, captured) = Io::captured \-> {
@@ -46,7 +46,7 @@ fn pure_effect_mocks_run_without_io() -> () {
     assert_eq(captured.stderr, "")
 }
 
-meta(Case, tag("effects"))
+attr(Case, tag("effects"))
 fn pure_in_memory_fs_mock_reads_writes_and_lists() -> !<(), str> {
     let initial: [str: bytes] = [
         "/app/a.txt": bytes"alpha",
@@ -66,7 +66,7 @@ fn pure_in_memory_fs_mock_reads_writes_and_lists() -> !<(), str> {
     Ok()
 }
 
-meta(Case, tag("effects"))
+attr(Case, tag("effects"))
 fn direct_record_handler_constructors_compose_without_nesting() -> !<(), str> {
     let vars: [str: str] = ["TEST_USER": "grace"]
     let initial: [str: bytes] = ["/cfg/name.txt": bytes"ril"]
@@ -92,7 +92,7 @@ fn direct_record_handler_constructors_compose_without_nesting() -> !<(), str> {
     Ok()
 }
 
-meta(Case, tag("effects"))
+attr(Case, tag("effects"))
 fn pure_fake_process_and_sleep_run_without_io() -> () {
     with Time::sim(1000)
     Process::fake(
@@ -139,7 +139,7 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
     )
 }
 
-meta(Case)
+attr(Case)
 fn panics_helper_captures_immutable_bindings() -> () {
     let expected = "custom-boom"
     assert_panics(
@@ -150,17 +150,17 @@ fn panics_helper_captures_immutable_bindings() -> () {
     )
 }
 
-meta(Case, should_panic("intentional-test-panic"))
+attr(Case, should_panic("intentional-test-panic"))
 fn should_panic_attribute_verifies_panic_message() -> () {
     panic("intentional-test-panic from attribute")
 }
 
-meta(Case, skip("demonstrates skipped test metadata"))
+attr(Case, skip("demonstrates skipped test metadata"))
 fn skipped_test_is_not_run_by_default() -> () {
     fail("skipped test should not execute unless --include-skipped is passed")
 }
 
-meta(Case, tag("os"))
+attr(Case, tag("os"))
 fn temp_dir_and_process_io_integration() @io -> !<(), str> {
     let td = Fs::TempDir::create("std_fs_test_")?
     defer Fs::TempDir::cleanup(td)
@@ -185,7 +185,7 @@ fn temp_dir_and_process_io_integration() @io -> !<(), str> {
     Ok()
 }
 
-meta(Case, tag("effects"))
+attr(Case, tag("effects"))
 fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> !<(), str> {
     -- 1. Pure in-memory atomic OTA: write_atomic, symlink, atomic symlink swap, set_mode.
     let (read_after_swap, final_files) = Fs::memory([:]) \-> {
@@ -225,7 +225,7 @@ fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> !<(), str> {
     Ok()
 }
 
-meta(Case, tag("os"))
+attr(Case, tag("os"))
 fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     let td = Fs::TempDir::create("ril_b2_ota_")?
     defer Fs::TempDir::cleanup(td)

@@ -300,9 +300,9 @@ pub(crate) fn render_definition_hover(
                     .collect::<Vec<_>>()
                     .join("/");
                 if let Some((spec, _)) = module_override {
-                    format!("use {target_name} \"{spec}\" as {}", def.name.value)
+                    format!("extern {target_name} \"{spec}\" as {}", def.name.value)
                 } else {
-                    format!("use {target_name} as {}", def.name.value)
+                    format!("extern {target_name} as {}", def.name.value)
                 }
             }
             _ => def.name.value.clone(),

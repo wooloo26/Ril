@@ -509,7 +509,7 @@ pub struct TypeDecl {
 #[derive(Clone, Debug)]
 pub enum TypeDefinition {
     Data(TypeId),
-    Function(Vec<GenericParam>, ExprId),
+    Function(Vec<GenericParam>, TypeId, ExprId),
     BuiltinFunction(Vec<GenericParam>, TypeId),
     Sum(Vec<Variant>),
     Unit,

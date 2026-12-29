@@ -203,7 +203,7 @@ fn main() -> () {
 }
 
 -- @case ctfe_runtime_sums_options_results_and_ranges run-pass backend=both
-type Expr {
+enum Expr {
     Lit(int)
     Add(Expr, Expr)
     Neg(Expr)

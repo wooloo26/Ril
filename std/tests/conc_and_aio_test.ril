@@ -28,7 +28,7 @@ fn alloc_gc_batch(start: int, n: 0..=4096) -> new []BoxedItem {
     out
 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_par_join_multicore_gc_tlab_alloc_and_merge() -> () {
     -- Allocate heavy GC records, strings, and arrays concurrently across OS threads
     -- (exceeding per-core 64 KiB TLABs) and verify every object survives merge intact.
@@ -57,7 +57,7 @@ fn test_par_join_multicore_gc_tlab_alloc_and_merge() -> () {
     Test::assert_eq(last_d.tag, "item_3599")
 }
 
-meta(Test::Case, Test::tag("io"))
+attr(Test::Case, Test::tag("io"))
 fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
     with Sync::host()
     let cell = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
@@ -116,7 +116,7 @@ fn push_event(cell: Sync::SharedCell<CounterSnap>, code: int) @Sync -> () {
     })
 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
     -- Zero `@io`: deterministic `Task::sim` + `Net::sim` + `Task::race` + `Task::scope`.
     Task::sim(2026, 0, \-> {
@@ -245,7 +245,7 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
     })
 }
 
-meta(Test::Case, Test::tag("io"))
+attr(Test::Case, Test::tag("io"))
 fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
     Task::host(\-> {
         with Net::host()
@@ -390,7 +390,7 @@ fn open_path(text: bytes, flags: I32, mode: U32) @io -> !<Sys::Io::Fd, Sys::IoEr
     Sys::Io::open(ref path, flags, mode)
 }
 
-meta(Test::Case, Test::tag("io"))
+attr(Test::Case, Test::tag("io"))
 fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
     with Time::sim(0)
 
@@ -453,7 +453,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
     Test::assert_eq(Time::now_ms(), 60)
 }
 
-meta(Test::Case, Test::tag("io"))
+attr(Test::Case, Test::tag("io"))
 fn test_ring_with_host_real_file_write_and_read() @io -> () {
     let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
     with AsyncIo::host()
@@ -516,7 +516,7 @@ fn stacked_mutex_helper() @Sync -> !<int, Sys::AllocError> {
     })?
 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_with_as_parameterized_and_fallible_sugar() -> () {
     Task::sim(1, 0, \-> {
         let mut xs: [4]int = [1, 2, 3, 4]
@@ -566,7 +566,7 @@ mut fn inc_u32_seq(mut xs: [k]U32) -> () {
     }
 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_seq_mut_seq_and_split_mut_on_sys_buffer() -> () {
     let mut arr: [4]U32 = [1, 2, 3, 4]
     inc_u32_seq(mut arr)
@@ -590,14 +590,14 @@ fn par_tree_sum(depth: 0..=9) -> int where recur(depth) {
     }
 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_deep_par_join_thread_cap_and_inline_fallback() -> () {
     -- Depth 9 spawns 511 recursive Parallel::join calls (far above the active worker cap)
     -- and exercises both parallel TLAB workers and deterministic inline fallback.
     Test::assert_eq(par_tree_sum(9), 512)
 }
 
-meta(Test::Case, Test::tag("io"))
+attr(Test::Case, Test::tag("io"))
 fn test_ring_with_host_cooperative_in_conc() @io -> () {
     Task::host(\-> {
         with AsyncIo::host()
@@ -639,7 +639,7 @@ fn test_ring_with_host_cooperative_in_conc() @io -> () {
 
 type MsgBox = .{ var id: int, label: str }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
     -- Zero `@io`: `Task::sim` bridges `@Sync` automatically!
     Task::sim(2026, 0, \-> {
@@ -811,7 +811,7 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
     })
 }
 
-meta(Test::Case, Test::tag("io"))
+attr(Test::Case, Test::tag("io"))
 fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
     Task::host(\-> {
         -- 1. `Process::spawn_piped` + `Sys::Io::set_nonblocking` + `Task::wait_fd` + `Task::timeout` + `poll_fds`.
@@ -920,7 +920,7 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
     })
 }
 
-meta(Test::Case, Test::tag("io"))
+attr(Test::Case, Test::tag("io"))
 fn test_sync_channel_and_watch_cross_pool_host_interop() @io -> () {
     Task::host(\-> {
         -- Pool 3 (`Task::blocking` OS thread) <-> Pool 1 (`Task::host` cooperative fiber) on ONE `Sync::Channel`
@@ -967,11 +967,11 @@ fn test_sync_channel_and_watch_cross_pool_host_interop() @io -> () {
 
 type FloatPair = .{ x: f64, y: f64 }
 
-type(sub) NominalFloatPair(.{ x: f64, y: f64 })
+newtype(sub) NominalFloatPair(.{ x: f64, y: f64 })
 
 type MixedFloat32Rec = .{ f: f32, n: U32 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_sys_buf_equal_ieee754_float_records() -> () {
     let nan = 0.0 / 0.0
     let neg_zero = -0.0
@@ -1043,7 +1043,7 @@ fn test_sys_buf_equal_ieee754_float_records() -> () {
     Test::assert_eq(Sys::Buffer::equal(ref mn, ref mn), false)
 }
 
-meta(Test::Case)
+attr(Test::Case)
 fn test_channel_stale_tx_close_tx_wake_and_watch_post_close_send() -> () {
     Task::sim(7, 0, \-> {
         -- 1. Dropping/closing rx without close_tx: stale tx copy returns Closed cleanly (no UAF/leak).

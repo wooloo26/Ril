@@ -3,15 +3,17 @@
 use std/core::(ConsumeOnly, ThreadPinned)
 
 -- Accepts zero- or single-parameter plain-mode function types eligible for `Ctl<F>`.
-pub type Signature = \F -> match <F> {
-    <fn() @& -> _> | <fn(_) @& -> _> -> true
-    _ -> false
+pub type fn Signature<F> -> bool {
+    match <F> {
+        <fn() @& -> _> | <fn(_) @& -> _> -> true
+        _ -> false
+    }
 }
 
 -- Must-consume one-shot delimited continuation captured by `with @ctl`.
 -- Consume with `Ctl::resume` or `Ctl::unwind`.
-meta(ThreadPinned, ConsumeOnly)
-pub linear type(sub) Ctl<F |> Signature>(F)
+attr(ThreadPinned, ConsumeOnly)
+pub linear newtype(sub) Ctl<F |> Signature>(F)
 
 -- Resumes continuation `k` with `value`, disarming any armed `defer(k) Ctl::unwind(k)`.
 --

@@ -603,7 +603,7 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     fs::write(prov.join("ril.toml"), "[package]\nname = \"provider\"\n").unwrap();
     fs::write(
         prov.join("src/token.ril"),
-        "pub type(pkg) Token(.{ id: int })\npub fn make(id: int) -> Token { Token::(.{ id }) }\n",
+        "pub newtype(pkg) Token(.{ id: int })\npub fn make(id: int) -> Token { Token::(.{ id }) }\n",
     )
     .unwrap();
     fs::write(
@@ -667,10 +667,10 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     fs::write(
         p_dir.join("src/lib.ril"),
         "pub type Counter = .{ var value: int }\n\
-         pub type Port(int) |> Between<1, 65535>\n\
-         pub mut fn bump(mut c: Counter, delta: int |> Positive) -> () { c.value += delta }\n\
-         pub fn peek(via c: Counter) -> int { c.value }\n\
-         pub fn make_port(n: int |> Between<1, 65535>) -> Port { Port::(n) }\n",
+pub newtype Port(int) |> Between<1, 65535>\n\
+pub mut fn bump(mut c: Counter, delta: int |> Positive) -> () { c.value += delta }\n\
+pub fn peek(via c: Counter) -> int { c.value }\n\
+pub fn make_port(n: int |> Between<1, 65535>) -> Port { Port::(n) }\n",
     )
     .unwrap();
     fs::write(
@@ -855,7 +855,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         core_dir.join("src/lib_test.ril"),
-        "use std/test::(Case, assert_eq)\nuse pkg/lib\n\nmeta(Case)\nfn core_clamp_works() -> () {\n    assert_eq(Lib::clamp_u16(-5), 0)\n    assert_eq(Lib::clamp_u16(42), 42)\n    assert_eq(Lib::clamp_u16(70000), 65535)\n}\n",
+        "use std/test::(Case, assert_eq)\nuse pkg/lib\n\nattr(Case)\nfn core_clamp_works() -> () {\n    assert_eq(Lib::clamp_u16(-5), 0)\n    assert_eq(Lib::clamp_u16(42), 42)\n    assert_eq(Lib::clamp_u16(70000), 65535)\n}\n",
     )
     .unwrap();
 
@@ -874,7 +874,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         sim_dir.join("src/sim_test.ril"),
-        "use std/test::(Case, assert_eq)\nuse core/lib\n\nmeta(Case)\nfn sim_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(123), 123)\n}\n",
+        "use std/test::(Case, assert_eq)\nuse core/lib\n\nattr(Case)\nfn sim_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(123), 123)\n}\n",
     )
     .unwrap();
 
@@ -893,7 +893,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         cloud_dir.join("src/cloud_test.ril"),
-        "use std/test::(Case, assert_eq)\nuse core/lib\n\nmeta(Case)\nfn cloud_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(456), 456)\n}\n",
+        "use std/test::(Case, assert_eq)\nuse core/lib\n\nattr(Case)\nfn cloud_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(456), 456)\n}\n",
     )
     .unwrap();
 
@@ -912,7 +912,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         edge_dir.join("src/edge_test.ril"),
-        "use std/test::(Case, assert_eq)\nuse core/lib\n\nmeta(Case)\nfn edge_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(789), 789)\n}\n",
+        "use std/test::(Case, assert_eq)\nuse core/lib\n\nattr(Case)\nfn edge_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(789), 789)\n}\n",
     )
     .unwrap();
 
@@ -931,7 +931,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         fw_dir.join("src/fw_test.ril"),
-        "use std/test::(Case)\nuse core/lib\n\nmeta(Case)\nfn fw_no_alloc_check() -> () {\n    if Lib::clamp_u16(99999) != 65535 {\n        panic(\"clamp failed\")\n    }\n}\n",
+        "use std/test::(Case)\nuse core/lib\n\nattr(Case)\nfn fw_no_alloc_check() -> () {\n    if Lib::clamp_u16(99999) != 65535 {\n        panic(\"clamp failed\")\n    }\n}\n",
     )
     .unwrap();
 

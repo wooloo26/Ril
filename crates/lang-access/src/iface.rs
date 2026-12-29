@@ -588,8 +588,9 @@ impl Interface {
                                     }
                                     TypeDefinition::Unit => "unit".into(),
                                     TypeDefinition::Sealed => "sealed".into(),
-                                    TypeDefinition::Function(_, body) => format!(
-                                        "type function {}",
+                                    TypeDefinition::Function(_, ret, body) => format!(
+                                        "type function {} {}",
+                                        type_shape(program, ast, *ret),
                                         fingerprint(program, ast.expr(*body).span)
                                     ),
                                     TypeDefinition::BuiltinFunction(_, ret) => format!(
@@ -637,7 +638,7 @@ impl Interface {
                                 }
                             };
                             let parameters = match &decl.definition {
-                                TypeDefinition::Function(params, _) => params.as_slice(),
+                                TypeDefinition::Function(params, _, _) => params.as_slice(),
                                 _ => decl.generics.as_slice(),
                             };
                             let invariants = if is_sealed_any {
@@ -760,7 +761,11 @@ impl Interface {
                     TypeDefinition::Data(ty) => type_shape(program, ast, *ty),
                     TypeDefinition::Unit => "unit".into(),
                     TypeDefinition::Sealed => "foreign".into(),
-                    TypeDefinition::Function(_, body) => fingerprint(program, ast.expr(*body).span),
+                    TypeDefinition::Function(_, ret, body) => format!(
+                        "{}:{}",
+                        type_shape(program, ast, *ret),
+                        fingerprint(program, ast.expr(*body).span)
+                    ),
                     TypeDefinition::BuiltinFunction(_, ret) => type_shape(program, ast, *ret),
                     TypeDefinition::Sum(variants) => format!("sum:{}", variants.len()),
                 };

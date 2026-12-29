@@ -6,7 +6,7 @@ use pkg/ast/nodes::(Expr, Pattern, RefinementPred, Stmt, TypeNode)
 use pkg/spans::(Span)
 
 -- Saved arena lengths for speculative parser rollback (`checkpoint` / `rollback`).
-pub type AstLen(.{
+pub newtype AstLen(.{
     exprs: int,
     types: int,
     patterns: int,
@@ -15,7 +15,7 @@ pub type AstLen(.{
 })
 
 -- Arena-allocated syntax tree for a single Ril source file (`sub`-sealed for encapsulated mutation).
-pub type(sub) Ast(.{
+pub newtype(sub) Ast(.{
     mut exprs: []Spanned<Expr>,
     mut types: []Spanned<TypeNode>,
     mut patterns: []Spanned<Pattern>,

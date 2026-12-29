@@ -56,7 +56,7 @@ pub sub Builder {
     use std/array
 
     -- Sealed chunked string builder handle.
-    pub type(sub) Builder(.{ mut chunks: []str })
+    pub newtype(sub) Builder(.{ mut chunks: []str })
 
     -- Creates an empty string builder.
     pub fn create() @gc -> new Builder {
@@ -172,10 +172,13 @@ pub fn starts_with(text: str, prefix: str) -> bool |> ImpliesAtLeastLen<text, pr
 pub fn ends_with(text: str, suffix: str) -> bool |> ImpliesAtLeastLen<text, suffix>
 
 -- Postcondition asserting `idx` is a scalar index where `needle` fits in `text`.
-pub type SliceFitAt = \idx: int, text: str, needle: str ->
+pub type fn SliceFitAt<idx: int, text: str, needle: str> -> bool {
     0 <= idx && idx + Len<needle> <= Len<text>
+}
 
-type RawSliceFit = \idx: int, text: str, needle: str -> idx == -1 || SliceFitAt<idx, text, needle>
+type fn RawSliceFit<idx: int, text: str, needle: str> -> bool {
+    idx == -1 || SliceFitAt<idx, text, needle>
+}
 
 fn index_of_raw(text: str, needle: str) -> (-1..=U62_MAX) |> RawSliceFit<text, needle>
 fn last_index_of_raw(text: str, needle: str) -> (-1..=U62_MAX) |> RawSliceFit<text, needle>

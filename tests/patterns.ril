@@ -2,7 +2,7 @@
 -- @default_stage type
 
 -- @case alternative_patterns_require_consistent_binding_types compile-fail E0301
-type Value { Number(int); Text(str) }
+enum Value { Number(int); Text(str) }
 fn bad(input: Value) -> () {
     match input { Value::Number(item) | Value::Text(item) -> () }
     -- ^ E0301
@@ -17,7 +17,7 @@ fn f(value: []int) -> bool { match value { [..left, ..right] -> true; _ -> false
 -- ^ E0349
 
 -- @case standalone_dots_in_sum_rejected compile-fail E0120 stage=parse
-pub type Color { Amber; Green; .. }
+pub enum Color { Amber; Green; .. }
 --                                ^ E0120
 
 -- @case option_pattern compile-pass
@@ -29,7 +29,7 @@ fn describe(value: ?str) -> str {
 }
 
 -- @case distinct_sum_variants compile-pass
-type Message { Number(int); Reset }
+enum Message { Number(int); Reset }
 fn value(message: Message) -> int {
     match message {
         Message::Number(n) -> n
@@ -114,10 +114,10 @@ fn get(val: ?int) -> int {
 }
 
 -- @case included_sum_patterns_cover_all_variants compile-pass
-type Network { Offline; Timeout(int) }
-type Account { Invalid }
+enum Network { Offline; Timeout(int) }
+enum Account { Invalid }
 type AliasAccount = Account
-type Failure { ..Network; ..Account; Other }
+enum Failure { ..Network; ..Account; Other }
 fn status(value: Failure) -> int {
     match value {
         Network as net -> match net { Network::Offline -> 1; Network::Timeout(code) -> code }
@@ -142,8 +142,8 @@ fn status_nested(res: !<int, Failure>) -> int {
 meta let _ = Meta::assert(match Account::Invalid as Failure { Account -> true; _ -> false })
 
 -- @case dotdot_subset_pattern_is_syntax_error compile-fail E0120
-type Account { Invalid }
-type Failure { ..Account; Other }
+enum Account { Invalid }
+enum Failure { ..Account; Other }
 fn bad(value: Failure) -> int {
     match value {
         ..Account -> 1
@@ -153,9 +153,9 @@ fn bad(value: Failure) -> int {
 }
 
 -- @case bare_subset_linear_payload_cannot_drop compile-fail E0625 stage=access
-linear type Handle(int)
-type Sub { Got(Handle) }
-type Sup { ..Sub; Empty }
+linear newtype Handle(int)
+enum Sub { Got(Handle) }
+enum Sup { ..Sub; Empty }
 fn bad(x: Sup) -> int {
     match x {
         Sub -> 1
@@ -165,9 +165,9 @@ fn bad(x: Sup) -> int {
 }
 
 -- @case subset_as_binding_linear_payload_cannot_drop compile-fail E0625 stage=access
-linear type Handle(int)
-type Sub { Got(Handle) }
-type Sup { ..Sub; Empty }
+linear newtype Handle(int)
+enum Sub { Got(Handle) }
+enum Sup { ..Sub; Empty }
 fn bad(x: Sup) -> int {
     match x {
         Sub as s -> 1
@@ -177,9 +177,9 @@ fn bad(x: Sup) -> int {
 }
 
 -- @case bare_subset_non_linear_branch_of_linear_sum compile-pass stage=access
-linear type Handle(int)
-type PlainSub { A; B }
-type Sup { ..PlainSub; Got(Handle) }
+linear newtype Handle(int)
+enum PlainSub { A; B }
+enum Sup { ..PlainSub; Got(Handle) }
 fn ok(x: Sup) -> int {
     match x {
         PlainSub -> 0
@@ -188,23 +188,23 @@ fn ok(x: Sup) -> int {
 }
 
 -- @case bare_subset_let_refutable_is_e0345 compile-fail E0345
-type Account { Invalid }
-type Failure { ..Account; Other }
+enum Account { Invalid }
+enum Failure { ..Account; Other }
 fn bad(value: Failure) -> () {
     let Account = value
     -- ^ E0345
 }
 
 -- @case bare_subset_let_exact_compiles compile-pass
-type Account { Invalid }
+enum Account { Invalid }
 fn ok(value: Account) -> () {
     let Account = value
 }
 
 -- @case bare_subset_non_included_sum_is_e0301 compile-fail E0301
-type Account { Invalid }
-type OtherSum { Nope }
-type Failure { ..Account; Other }
+enum Account { Invalid }
+enum OtherSum { Nope }
+enum Failure { ..Account; Other }
 fn bad(value: Failure) -> int {
     match value {
         OtherSum -> 1
@@ -214,13 +214,13 @@ fn bad(value: Failure) -> int {
 }
 
 -- @case sum_spread_rejects_conflicting_payload compile-fail E0213
-type Before { Read }
-type After { ..Before; Read() }
+enum Before { Read }
+enum After { ..Before; Read() }
 -- ^ E0213
 
 -- @case sum_spread_resolves_without_recursive_expansion compile-fail E0313
-type First { ..Second }
-type Second { ..First }
+enum First { ..Second }
+enum Second { ..First }
 
 -- @case duplicate_pattern_binder_in_tuple_rejected compile-fail E0347
 -- @forbid E0203
@@ -241,7 +241,7 @@ fn bad(pair: (int, int)) -> int {
 }
 
 -- @case nominal_pattern_without_double_colon_rejected compile-fail E0349
-type UserId(int)
+newtype UserId(int)
 fn bad(u: UserId) -> int {
     let UserId(n) = u
     -- ^ E0349
@@ -258,14 +258,14 @@ fn bad(o: ?int) -> int {
 }
 
 -- @case unit_nominal_wrap_pattern_rejected compile-fail E0349
-type Marker
+newtype Marker
 fn bad(m: Marker) -> () {
     let Marker::() = m
     -- ^ E0349
 }
 
 -- @case local_block_use_sum_variants_and_alias_exhaustive compile-pass
-type Shape { Circle(int); Square(int) }
+enum Shape { Circle(int); Square(int) }
 fn area(s: Shape) -> int {
     use Shape::Circle as C
     use Shape::Square
@@ -296,7 +296,7 @@ fn main() -> () {
 }
 
 -- @case record_spread_linear_transfer_and_reuse_rejected compile-fail E0549 stage=access
-linear type Tok(int)
+linear newtype Tok(int)
 fn drop_tok(t: Tok) -> int {
     let Tok::(n) = t
     n
@@ -309,7 +309,7 @@ fn bad() -> int {
 }
 
 -- @case record_spread_linear_overwrite_rejected compile-fail E0625 stage=access
-linear type Tok(int)
+linear newtype Tok(int)
 fn drop_tok(t: Tok) -> int {
     let Tok::(n) = t
     n
@@ -347,7 +347,7 @@ fn good() -> int {
 }
 
 -- @case record_rest_linear_from_ref_rejected compile-fail E0528 stage=access
-linear type Tok(int)
+linear newtype Tok(int)
 ref fn bad(ref r: .{ tok: Tok, x: int }) -> int {
     let ref .{ x, ..rest } = ref r
     let _ = rest
@@ -356,7 +356,7 @@ ref fn bad(ref r: .{ tok: Tok, x: int }) -> int {
 
 -- @case record_rest_sealed_field_rejected compile-fail E0308
 sub Inner {
-    pub type Account(.{ id: int, sub secret: int })
+    pub newtype Account(.{ id: int, sub secret: int })
     pub fn make() -> Account { Account::(.{ id: 1, secret: 99 }) }
 }
 fn bad() -> int {
@@ -367,7 +367,7 @@ fn bad() -> int {
 }
 
 -- @case positional_rest_unit_variant_rejected compile-fail E0314
-type Flag { On; Off }
+enum Flag { On; Off }
 fn bad(f: Flag) -> int {
     match f {
         Flag::On(..) -> 1
@@ -400,15 +400,15 @@ fn bad() -> int {
 }
 
 -- @case positional_rest_linear_tuple_skip_rejected compile-fail E0625 stage=access
-linear type Tok(int)
+linear newtype Tok(int)
 fn bad(t: (int, Tok, int)) -> int {
     let (a, .., c) = t
     a + c
 }
 
 -- @case positional_rest_linear_ctor_skip_rejected compile-fail E0625 stage=access
-linear type Tok(int)
-type Wrap { Both(int, Tok) }
+linear newtype Tok(int)
+enum Wrap { Both(int, Tok) }
 fn bad(w: Wrap) -> int {
     match w {
         Wrap::Both(a, ..) -> a
@@ -416,8 +416,8 @@ fn bad(w: Wrap) -> int {
 }
 
 -- @case positional_rest_linear_wrap_skip_rejected compile-fail E0625 stage=access
-linear type Tok(int)
-type Box(Tok)
+linear newtype Tok(int)
+newtype Box(Tok)
 fn bad(b: Box) -> int {
     let Box::(..) = b
     0
@@ -432,7 +432,7 @@ fn bad() -> int {
 }
 
 -- @case positional_rest_generic_linear_skip_rejected compile-fail E0625 stage=access
-linear type Tok(int)
+linear newtype Tok(int)
 fn first<T>(pair: (int, T)) -> int {
     let (a, ..) = pair
     a
@@ -443,7 +443,7 @@ fn bad(t: Tok) -> int {
 
 -- @case positional_rest_mut_suffix_slot_rejected compile-fail E0551 stage=access
 type Counter = .{ var n: int }
-type Triple { Pack(int, int, Counter) }
+enum Triple { Pack(int, int, Counter) }
 mut fn bump(mut t: Triple) -> int {
     match mut t {
         Triple::Pack(.., mut c) -> {
@@ -455,7 +455,7 @@ mut fn bump(mut t: Triple) -> int {
 
 -- @case positional_rest_via_suffix_slot_works compile-pass stage=access
 type Counter = .{ var n: int }
-type Triple { Pack(int, int, Counter) }
+enum Triple { Pack(int, int, Counter) }
 fn peek_last(via t: Triple) -> int {
     match t {
         Triple::Pack(.., c) -> c.n
@@ -463,7 +463,7 @@ fn peek_last(via t: Triple) -> int {
 }
 
 -- @case positional_rest_ref_linear_allowed compile-pass stage=access
-linear type Tok(int)
+linear newtype Tok(int)
 ref fn peek(ref pair: (int, Tok)) -> int {
     match ref pair {
         (a, ..) -> a
@@ -474,7 +474,7 @@ ref fn peek(ref pair: (int, Tok)) -> int {
 type Method =
     | "GET"
     | "POST"
-type Kind { A(int); B(int, int); C(int, int, int); D }
+enum Kind { A(int); B(int, int); C(int, int, int); D }
 fn classify(k: Kind, m: Method) -> bool {
     let is_get = m == "GET"
     match k {

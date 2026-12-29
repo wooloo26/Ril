@@ -41,7 +41,7 @@ pkg fn member_span(member: Member, fallback: Span) -> Span {
     }
 }
 
-type Assoc {
+enum Assoc {
     Left
     Right
     Non

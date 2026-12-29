@@ -15,12 +15,19 @@ use std/core::(
 )
 
 -- Postcondition asserting `needle` fits in `data` starting at `offset` when `ok` is `true`.
-pub type ImpliesSliceFit = \ok: bool, data: A, offset: int, needle: B, A |> HasLen, B |> HasLen ->
-    Implies<ok, (0 <= offset && offset + Len<needle> <= Len<data>)>
+pub type fn ImpliesSliceFit<
+    ok: bool,
+    data: A,
+    offset: int,
+    needle: B,
+    A |> HasLen,
+    B |> HasLen,
+> -> bool { Implies<ok, (0 <= offset && offset + Len<needle> <= Len<data>)> }
 
 -- Postcondition asserting `idx` is a valid starting index where `needle` fits in `data`.
-pub type SliceFitAt = \idx: int, data: A, needle: B, A |> HasLen, B |> HasLen ->
+pub type fn SliceFitAt<idx: int, data: A, needle: B, A |> HasLen, B |> HasLen> -> bool {
     0 <= idx && idx + Len<needle> <= Len<data>
+}
 
 -- Lexicographic ordering on `bytes`.
 pub fn compare(a: bytes, b: bytes) -> Ordering {
@@ -178,7 +185,7 @@ pub sub Builder {
     use std/core::(Some, U8)
 
     -- Sealed chunked byte builder handle.
-    pub type(sub) Builder(.{ mut chunks: []bytes })
+    pub newtype(sub) Builder(.{ mut chunks: []bytes })
 
     -- Creates an empty byte builder.
     pub fn create() @gc -> new Builder {
@@ -210,7 +217,7 @@ pub sub Cursor {
     use std/core::(Len, Nat, None, Some, U8, WithinLen, len)
 
     -- Byte cursor holding an immutable buffer and a sealed offset in `0..=Len<data>`.
-    pub type Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
+    pub newtype Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
 
     -- Creates a cursor positioned at offset `0` of `data`.
     pub fn create(data: bytes) @gc -> new Cursor {

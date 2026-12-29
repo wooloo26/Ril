@@ -148,11 +148,11 @@
         },
         {
           "name": "storage.type.ril",
-          "match": "\\b(?:eff|fn|let|sub|type|var)\\b"
+          "match": "\\b(?:eff|enum|extern|fn|let|newtype|sub|type|var)\\b"
         },
         {
           "name": "storage.modifier.ril",
-          "match": "\\^mut\\b|&(?:detach|env|no|up)\\b|&\\.\\.|\\b(?:meta|mut|new|pkg|pub|ref|via)\\b|\\blinear\\b(?=\\s+(?:type|fn)\\b)"
+          "match": "\\^mut\\b|&(?:detach|env|no|up)\\b|&\\.\\.|\\b(?:attr|meta|mut|new|pkg|pub|ref|via)\\b|\\blinear\\b(?=\\s+(?:newtype|enum|fn)\\b)"
         },
         {
           "name": "constant.language.boolean.ril",

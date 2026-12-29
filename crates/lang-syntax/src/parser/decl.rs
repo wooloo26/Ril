@@ -132,13 +132,7 @@ impl Parser<'_> {
 
     fn statement(&mut self, context: Context) -> Result<StmtId> {
         let start = self.current().span;
-        let attrs = match context {
-            Context::Block => Vec::new(),
-            Context::Module | Context::Sub | Context::Snippet => self.tight_attributes()?,
-            Context::BlockWhere | Context::SignatureWhere | Context::LoopWhere => {
-                self.attributes()?
-            }
-        };
+        let attrs = self.attributes()?;
         let visibility = if self.eat("pub") {
             Visibility::Public
         } else if self.eat("pkg") {
@@ -175,7 +169,7 @@ impl Parser<'_> {
         }
         let type_modifier = contextual_type_modifier_at(self.tokens, self.file.text(), self.pos);
         let is_linear_type = type_modifier == Some(ContextualTypeModifier::Linear);
-        let is_type_decl = self.is("type") || is_linear_type;
+        let is_type_decl = matches!(self.text(), "type" | "newtype" | "enum") || is_linear_type;
         let is_with_fn = self.is("with") && self.is_fn_decl_start_at(self.pos + 1);
         let is_fn_decl = self.is_fn_decl_start_at(self.pos);
         let declaration =
@@ -249,10 +243,16 @@ impl Parser<'_> {
                 }
                 StmtKind::Function(Box::new(self.function(meta, false, false, write_mode)?))
             }
-            "type" => StmtKind::Type(Box::new(self.type_decl(false)?)),
+            "type" => StmtKind::Type(Box::new(self.type_decl()?)),
+            "newtype" => StmtKind::Type(Box::new(self.newtype_decl(false)?)),
+            "enum" => StmtKind::Type(Box::new(self.enum_decl(false)?)),
             "linear" if is_linear_type => {
                 self.bump();
-                StmtKind::Type(Box::new(self.type_decl(true)?))
+                if self.is("enum") {
+                    StmtKind::Type(Box::new(self.enum_decl(true)?))
+                } else {
+                    StmtKind::Type(Box::new(self.newtype_decl(true)?))
+                }
             }
             "sub" => {
                 self.bump();
@@ -298,27 +298,24 @@ impl Parser<'_> {
                 StmtKind::ModuleForbids(forbids)
             }
             "eff" => self.effect()?,
-            "use" => {
-                if self.is_foreign_use_block() {
-                    if meta {
-                        return Err(self.error(
-                            Code::E0120,
-                            start,
-                            "meta modifier cannot be applied to a foreign 'use' block",
-                        ));
-                    }
-                    if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
-                        return Err(self.error(
-                            Code::E0120,
-                            start,
-                            "foreign 'use' declaration is only allowed at module or sub top level",
-                        ));
-                    }
-                    self.decl_block()?
-                } else {
-                    StmtKind::Import(self.import()?)
+            "extern" => {
+                if meta {
+                    return Err(self.error(
+                        Code::E0120,
+                        start,
+                        "meta modifier cannot be applied to an 'extern' block",
+                    ));
                 }
+                if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
+                    return Err(self.error(
+                        Code::E0120,
+                        start,
+                        "'extern' declaration is only allowed at module or sub top level",
+                    ));
+                }
+                self.extern_block()?
             }
+            "use" => StmtKind::Import(self.import()?),
             "let" | "var" => self.binding(meta, top)?,
             "defer" if !top => {
                 self.bump();
@@ -450,28 +447,16 @@ impl Parser<'_> {
         ))
     }
 
-    fn tight_attributes(&mut self) -> Result<Vec<ExprId>> {
-        let mut attrs = Vec::new();
-        while self.is("meta")
-            && self
-                .tokens
-                .get(self.pos + 1)
-                .is_some_and(|tok| tok.tight_left && tok.text(self.file) == "(")
-        {
-            self.bump();
-            self.open("(", ")", Layout::List)?;
-            attrs.extend(self.list(")", Self::expr)?);
-            self.skip_lines();
-        }
-        Ok(attrs)
-    }
-
     pub(super) fn attributes(&mut self) -> Result<Vec<ExprId>> {
         let mut attrs = Vec::new();
-        while self.is("meta") && self.next_text() == "(" {
-            self.bump();
+        while self.is("attr") {
+            let attr_span = self.bump().span;
             if !self.tight("(") {
-                return Err(self.unexpected("metadata requires tightly attached parentheses"));
+                return Err(self.error(
+                    Code::E0120,
+                    attr_span.join(self.current().span),
+                    "attribute requires tightly attached parentheses, e.g. 'attr(...)'",
+                ));
             }
             self.open("(", ")", Layout::List)?;
             attrs.extend(self.list(")", Self::expr)?);
@@ -714,20 +699,7 @@ impl Parser<'_> {
             | Kind::RawBytes
             | Kind::Ident(IdentKind::Pascal) => true,
             Kind::Ident(IdentKind::Value) => {
-                if contextual_type_modifier_at(self.tokens, self.file.text(), self.pos).is_some() {
-                    return false;
-                }
-                if self.text() == "linear"
-                    && self
-                        .peek_token(1)
-                        .is_some_and(|t| t.kind == Kind::Keyword(Kw::Let))
-                    && self
-                        .peek_token(2)
-                        .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
-                {
-                    return false;
-                }
-                true
+                contextual_type_modifier_at(self.tokens, self.file.text(), self.pos).is_none()
             }
             _ => false,
         }
@@ -1260,169 +1232,106 @@ impl Parser<'_> {
         }
     }
 
-    fn type_decl(&mut self, is_linear: bool) -> Result<TypeDecl> {
+    fn type_decl(&mut self) -> Result<TypeDecl> {
         self.require("type")?;
-        let (rep_vis, rep_vis_span) = self.parse_decl_rep_vis("type")?;
+        if self.eat("fn") {
+            return self.type_fn_decl();
+        }
+        if self.tight("(") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "sealed representations belong on 'newtype' or 'enum', e.g. 'newtype(sub) Name(...)'",
+            ));
+        }
         let name = self.name(Some(Word::Pascal), false)?;
-        let mut generics = self.generics()?;
-        let (kind, definition, body_span) = if !is_linear && self.eat("->") {
-            if rep_vis.is_sealed() {
-                return Err(self.error(
-                    Code::E0120,
-                    rep_vis_span.unwrap_or(self.last),
-                    "type functions cannot be sealed with 'sub' or 'pkg'",
-                ));
-            }
-            self.skip_lines();
-            let ret = self.ty()?;
-            let params = std::mem::take(&mut generics);
-            (
-                TypeKind::Alias,
-                TypeDefinition::BuiltinFunction(params, ret),
-                None,
-            )
-        } else if is_linear && self.is("->") {
+        let generics = self.generics()?;
+        if !self.eat("=") {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "linear type cannot declare a builtin type function",
+                "type aliases require '='; use 'newtype Name(...)' for nominal types, 'enum Name { ... }' for sum types, or 'type fn Name<...> -> Ret' for type functions",
             ));
-        } else if self.eat("=") {
-            if is_linear {
-                return Err(self.error(
-                    Code::E0120,
-                    self.last,
-                    "linear type does not use '='; write 'linear type Name(Underlying)' or 'linear type Name { ... }'",
-                ));
-            }
-            if rep_vis.is_sealed() {
-                return Err(self.error(
-                    Code::E0120,
-                    rep_vis_span.unwrap_or(self.last),
-                    "type aliases cannot be sealed with 'sub' or 'pkg'; use a nominal or sum type",
-                ));
-            }
+        }
+        self.skip_lines();
+        if self.eat("|") {
             self.skip_lines();
-            let definition = if self.eat("\\") {
-                if !generics.is_empty() {
-                    return Err(self.error(
-                        Code::E0120,
-                        self.last,
-                        "type function cannot also declare angle generic parameters",
-                    ));
-                }
-                let mut params = Vec::new();
-                loop {
-                    let param = self.generic_param()?;
-                    if param
-                        .name
-                        .value
-                        .starts_with(|c: char| c.is_ascii_lowercase())
-                        && param.bound.is_empty()
-                    {
-                        return Err(self.error(
-                            Code::E0544,
-                            param.name.span,
-                            "value type-function parameter requires a type or guard",
-                        ));
-                    }
-                    params.push(param);
-                    if matches!(self.text(), "@" | "&") {
-                        return Err(self.error(
-                            Code::E0335,
-                            self.current().span,
-                            "type functions are pure",
-                        ));
-                    }
-                    if !self.eat(",") || self.is("->") {
-                        break;
-                    }
-                }
-                self.require("->")?;
-                self.skip_lines();
-                TypeDefinition::Function(params, self.expr()?)
-            } else {
-                if self.eat("|") {
-                    self.skip_lines();
-                }
-                let def = self.data_type_definition()?;
-                if self.is("|>") {
-                    return Err(self.error(
-                        Code::E0120,
-                        self.current().span,
-                        "type aliases cannot carry static invariants; use a nominal type 'type Name(T) |> ...'",
-                    ));
-                }
-                def
-            };
-            (TypeKind::Alias, definition, None)
-        } else if matches!(self.text(), "sub" | "pkg") {
+        }
+        let definition = self.data_type_definition()?;
+        if self.is("|>") {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) Name(...)' or 'type(sub) Name { ... }'",
+                "type aliases cannot carry static invariants; use 'newtype Name(T) |> ...'",
             ));
-        } else if self.is("{") {
-            let body_start = self.current().span;
-            self.open("{", "}", Layout::Block)?;
-            let mut variants = Vec::new();
-            self.separators();
-            while !self.is("}") {
-                let attrs = self.attributes()?;
-                let variant = if self.eat("..") {
-                    Variant::Spread(self.ty()?)
-                } else {
-                    let name = self.name(Some(Word::Pascal), false)?;
-                    let payload = if self.tight("(") {
-                        let opening = self.open("(", ")", Layout::List)?;
-                        let mut fields = self.list(")", |p| {
-                            let storage = p.storage(false)?;
-                            let ty = p.ty()?;
-                            Ok((storage, ty))
-                        })?;
-                        if fields.is_empty() {
-                            fields.push((
-                                Storage::default(),
-                                self.ast
-                                    .add_ty(opening.join(self.last), crate::syntax::Type::Unit),
-                            ));
-                        }
-                        Some(fields)
-                    } else {
-                        None
-                    };
-                    if matches!(self.text(), "@" | "&") {
-                        return Err(self.error(
-                            Code::E0332,
-                            self.current().span,
-                            "variant payload cannot have effect or state clauses",
-                        ));
-                    }
-                    Variant::Constructor {
-                        name,
-                        payload,
-                        attrs,
-                    }
-                };
-                variants.push(variant);
-                if !self.separators() {
-                    break;
-                }
+        }
+        Ok(TypeDecl {
+            name,
+            kind: TypeKind::Alias,
+            rep_vis: crate::syntax::RepVisibility::Transparent,
+            rep_vis_span: None,
+            is_linear: false,
+            generics,
+            definition,
+            body_span: None,
+        })
+    }
+
+    fn type_fn_decl(&mut self) -> Result<TypeDecl> {
+        let name = self.name(Some(Word::Pascal), false)?;
+        let params = self.generics()?;
+        for param in &params {
+            if param.is_effect {
+                return Err(self.error(Code::E0335, param.name.span, "type functions are pure"));
             }
-            self.close("}")?;
-            let sum_body_span = body_start.join(self.last);
-            if self.is("|>") {
+            if param
+                .name
+                .value
+                .starts_with(|c: char| c.is_ascii_lowercase())
+                && param.bound.is_empty()
+            {
                 return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "sum types cannot carry static invariants",
+                    Code::E0544,
+                    param.name.span,
+                    "value type-function parameter requires a type or guard",
                 ));
             }
-            (
-                TypeKind::Alias,
-                TypeDefinition::Sum(variants),
-                Some(sum_body_span),
-            )
+        }
+        if matches!(self.text(), "@" | "&") {
+            return Err(self.error(Code::E0335, self.current().span, "type functions are pure"));
+        }
+        self.require("->")?;
+        self.skip_lines();
+        let ret = self.ty()?;
+        let definition = if self.is("{") {
+            let body = self.block()?;
+            TypeDefinition::Function(params, ret, body)
+        } else {
+            TypeDefinition::BuiltinFunction(params, ret)
+        };
+        Ok(TypeDecl {
+            name,
+            kind: TypeKind::Alias,
+            rep_vis: crate::syntax::RepVisibility::Transparent,
+            rep_vis_span: None,
+            is_linear: false,
+            generics: Vec::new(),
+            definition,
+            body_span: None,
+        })
+    }
+
+    fn newtype_decl(&mut self, is_linear: bool) -> Result<TypeDecl> {
+        self.require("newtype")?;
+        let (rep_vis, rep_vis_span) = self.parse_decl_rep_vis("newtype")?;
+        let name = self.name(Some(Word::Pascal), false)?;
+        let generics = self.generics()?;
+        let (kind, definition, body_span) = if matches!(self.text(), "sub" | "pkg") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "place '(sub)'/'(pkg)' right after 'newtype', e.g. 'newtype(sub) Name(...)'",
+            ));
         } else if self.tight("(") {
             let body_start = self.current().span;
             let (kind, _, def, bspan) =
@@ -1451,7 +1360,7 @@ impl Parser<'_> {
                         return Err(self.error(
                             Code::E0120,
                             full_span,
-                            "bodyless sealed 'sub' type declarations are only permitted in interface files",
+                            "bodyless sealed 'sub' newtype declarations are only permitted in interface files",
                         ));
                     }
                     (TypeKind::Nominal, TypeDefinition::Sealed, Some(full_span))
@@ -1460,7 +1369,7 @@ impl Parser<'_> {
                     return Err(self.error(
                         Code::E0120,
                         rep_vis_span.unwrap_or(name.span),
-                        "bodyless sealed type must use 'sub', not 'pkg'",
+                        "bodyless sealed newtype must use 'sub', not 'pkg'",
                     ));
                 }
             }
@@ -1468,7 +1377,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type(sub) Name(.{ ... })'",
+                "newtype representations require tight parentheses, e.g. 'newtype Name(Underlying)' or 'newtype(sub) Name(.{ ... })'",
             ));
         };
         Ok(TypeDecl {
@@ -1480,6 +1389,85 @@ impl Parser<'_> {
             generics,
             definition,
             body_span,
+        })
+    }
+
+    fn enum_decl(&mut self, is_linear: bool) -> Result<TypeDecl> {
+        self.require("enum")?;
+        let (rep_vis, rep_vis_span) = self.parse_decl_rep_vis("enum")?;
+        let name = self.name(Some(Word::Pascal), false)?;
+        let generics = self.generics()?;
+        if matches!(self.text(), "sub" | "pkg") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "place '(sub)'/'(pkg)' right after 'enum', e.g. 'enum(sub) Name { ... }'",
+            ));
+        }
+        let body_start = self.current().span;
+        self.open("{", "}", Layout::Block)?;
+        let mut variants = Vec::new();
+        self.separators();
+        while !self.is("}") {
+            let attrs = self.attributes()?;
+            let variant = if self.eat("..") {
+                Variant::Spread(self.ty()?)
+            } else {
+                let name = self.name(Some(Word::Pascal), false)?;
+                let payload = if self.tight("(") {
+                    let opening = self.open("(", ")", Layout::List)?;
+                    let mut fields = self.list(")", |p| {
+                        let storage = p.storage(false)?;
+                        let ty = p.ty()?;
+                        Ok((storage, ty))
+                    })?;
+                    if fields.is_empty() {
+                        fields.push((
+                            Storage::default(),
+                            self.ast
+                                .add_ty(opening.join(self.last), crate::syntax::Type::Unit),
+                        ));
+                    }
+                    Some(fields)
+                } else {
+                    None
+                };
+                if matches!(self.text(), "@" | "&") {
+                    return Err(self.error(
+                        Code::E0332,
+                        self.current().span,
+                        "variant payload cannot have effect or state clauses",
+                    ));
+                }
+                Variant::Constructor {
+                    name,
+                    payload,
+                    attrs,
+                }
+            };
+            variants.push(variant);
+            if !self.separators() {
+                break;
+            }
+        }
+        self.close("}")?;
+        let sum_body_span = body_start.join(self.last);
+        if self.is("|>") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "sum types cannot carry static invariants",
+            ));
+        }
+        Ok(TypeDecl {
+            name,
+            kind: TypeKind::Alias,
+            rep_vis,
+            rep_vis_span,
+            is_linear,
+            generics,
+            definition: TypeDefinition::Sum(variants),
+            body_span: Some(sum_body_span),
         })
     }
 
@@ -1500,7 +1488,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "place 'sub'/'pkg' right after 'type', e.g. 'type(sub) Name(...)'",
+                "place '(sub)'/'(pkg)' right after 'newtype', e.g. 'newtype(sub) Name(...)'",
             ));
         }
         let mut elements = self.list(")", |p| {
@@ -1884,38 +1872,6 @@ impl Parser<'_> {
         })
     }
 
-    fn is_foreign_use_block(&self) -> bool {
-        let mut i = self.pos + 1;
-        if !matches!(
-            self.tokens.get(i).map(|t| t.kind),
-            Some(Kind::Ident(IdentKind::Value))
-        ) {
-            return false;
-        }
-        i += 1;
-        while self
-            .tokens
-            .get(i)
-            .is_some_and(|t| t.kind == Kind::Slash && t.tight_left)
-            && self
-                .tokens
-                .get(i + 1)
-                .is_some_and(|t| t.kind == Kind::Ident(IdentKind::Value) && t.tight_left)
-        {
-            i += 2;
-        }
-        match self.tokens.get(i).map(|t| t.kind) {
-            Some(Kind::StringStart | Kind::RawString | Kind::Bytes | Kind::RawBytes) => true,
-            Some(Kind::Keyword(Kw::As)) => {
-                matches!(
-                    self.tokens.get(i + 1).map(|t| t.kind),
-                    Some(Kind::Ident(IdentKind::Pascal))
-                ) && matches!(self.tokens.get(i + 2).map(|t| t.kind), Some(Kind::LBrace))
-            }
-            _ => false,
-        }
-    }
-
     fn parse_plain_string_spec(&mut self, what: &str) -> Result<(String, Span)> {
         if matches!(
             self.current().kind,
@@ -1958,8 +1914,8 @@ impl Parser<'_> {
         Ok((path_raw, path_span))
     }
 
-    fn decl_block(&mut self) -> Result<StmtKind> {
-        self.require("use")?;
+    fn extern_block(&mut self) -> Result<StmtKind> {
+        self.require("extern")?;
         let first = self.decl_target_segment()?;
         let mut target_span = first.span;
         let mut target = vec![first];
@@ -2004,14 +1960,14 @@ impl Parser<'_> {
                 return Err(self.error(
                     Code::E0120,
                     start,
-                    "visibility modifier belongs on the foreign 'use' header, not on inner functions",
+                    "visibility modifier belongs on the 'extern' header, not on inner functions",
                 ));
             }
             if self.is("meta") {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "'meta fn' is not allowed inside a foreign 'use' block",
+                    "'meta fn' is not allowed inside an 'extern' block",
                 ));
             }
             let function = self.decl_function()?;

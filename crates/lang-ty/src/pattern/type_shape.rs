@@ -331,7 +331,10 @@ impl Checker<'_> {
                         .collect::<Vec<_>>()
                         .join(", ")
                 };
-                format!("type({p}) -> {}", self.type_pattern_shape_key(env, *result))
+                format!(
+                    "type fn({p}) -> {}",
+                    self.type_pattern_shape_key(env, *result)
+                )
             }
             Type::CallablePattern {
                 any_params,

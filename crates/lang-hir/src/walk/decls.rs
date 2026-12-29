@@ -67,8 +67,9 @@ impl Walk<'_> {
                             }
                         }
                     }
-                    TypeDefinition::Function(params, expr) => {
+                    TypeDefinition::Function(params, ret, expr) => {
                         self.generics(params);
+                        self.ty(*ret);
                         self.expr(*expr);
                         if let Some(owner_id) = self.definition_at(decl.name.span)
                             && let Expr::Block { helpers, .. } = &self.ast.expr(*expr).value

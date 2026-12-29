@@ -4,7 +4,7 @@ use std/bits
 use std/endian
 use std/test
 
-meta(Test::Case)
+attr(Test::Case)
 fn bits_and_endian_64_bit_operations() -> () {
     let hi: U64 = 0xFFFFFFFFFFFFFFFF
     let v: U64 = 0x0123456789ABCDEF

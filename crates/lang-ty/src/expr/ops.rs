@@ -304,9 +304,9 @@ impl Checker<'_> {
             return Ty::Bool;
         }
         let (tf_params, builtin_ret, body_span) = match &decl.definition {
-            syntax::TypeDefinition::Function(params, body) => (
+            syntax::TypeDefinition::Function(params, ret, body) => (
                 params.clone(),
-                None,
+                Some(*ret),
                 Some(self.ast(def_file).expr(*body).span),
             ),
             syntax::TypeDefinition::BuiltinFunction(params, ret) => {

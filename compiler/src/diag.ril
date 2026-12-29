@@ -3,7 +3,7 @@
 use pkg/spans::(Span)
 
 -- Diagnostic error codes emitted by source loading, lexing, and parsing.
-pub type Code {
+pub enum Code {
     E0101
     E0102
     E0103
@@ -49,7 +49,7 @@ pub type Code {
 }
 
 -- A syntax diagnostic with code, primary span, and message.
-pub type Diagnostic(.{
+pub newtype Diagnostic(.{
     code: Code,
     span: Span,
     message: str,

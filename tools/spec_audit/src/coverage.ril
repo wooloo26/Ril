@@ -3,7 +3,7 @@
 use std/fs
 use pkg/spec
 
-pub type TraceReport(.{
+pub newtype TraceReport(.{
     spec_code_count: int,
     rust_code_count: int,
     covered_code_count: int,

@@ -59,8 +59,9 @@ pub fn clamp(x: int, lo: int, hi |> AtLeast<lo>) -> int |> Between<lo, hi> {
 }
 
 -- Exact integer absolute-value postcondition.
-pub type AbsOf = \res: int, x: int ->
+pub type fn AbsOf<res: int, x: int> -> bool {
     res >= 0 && Implies<(x >= 0), res == x> && Implies<(x < 0), res == -x>
+}
 
 -- Returns the non-negative absolute value of `x`.
 pub fn abs(x: int) @gc -> int |> AbsOf<x> {

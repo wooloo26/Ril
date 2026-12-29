@@ -31,15 +31,17 @@ impl Checker<'_> {
         let is_type_fn = def.stmt.is_some_and(|stmt| {
             matches!(
                 &self.ast(def.name.span.file).stmt(stmt).value.kind,
-                StmtKind::Type(decl) if matches!(decl.definition, TypeDefinition::Function(_, _))
+                StmtKind::Type(decl) if matches!(decl.definition, TypeDefinition::Function(_, _, _))
             )
         });
         let prev_domain = env.flags.allow_domain;
         let prev_phase = env.ctx.phase;
         let prev_sym = env.flags.allow_symbolic_type_arg;
+        let prev_bare = env.flags.allow_bare_type;
         if is_type_fn {
             env.ctx.phase = Phase::TypeEval;
             env.flags.allow_symbolic_type_arg = true;
+            env.flags.allow_bare_type = true;
         } else {
             env.flags.allow_domain = false;
         }
@@ -88,6 +90,7 @@ impl Checker<'_> {
         env.flags.allow_domain = prev_domain;
         env.ctx.phase = prev_phase;
         env.flags.allow_symbolic_type_arg = prev_sym;
+        env.flags.allow_bare_type = prev_bare;
         (values, local)
     }
 
@@ -1190,7 +1193,7 @@ impl Checker<'_> {
             }
             return;
         }
-        let TypeDefinition::Function(parameters, body) = &declaration.definition else {
+        let TypeDefinition::Function(parameters, _, body) = &declaration.definition else {
             self.error(
                 Code::E0306,
                 path.span,

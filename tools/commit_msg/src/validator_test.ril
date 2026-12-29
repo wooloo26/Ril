@@ -7,7 +7,7 @@ use std/test::(Case, assert_contains, assert_eq, expect_err, expect_ok)
 
 use pkg/validator
 
-meta(Case)
+attr(Case)
 fn accepts_valid_uppercase_message_and_strips_git_comments() -> () {
     let msg = String::join(
         [
@@ -23,7 +23,7 @@ fn accepts_valid_uppercase_message_and_strips_git_comments() -> () {
     expect_ok(Validator::validate(msg, true))
 }
 
-meta(Case)
+attr(Case)
 fn rejects_lowercase_colons_and_empty_messages() -> () {
     let e_lower = expect_err(Validator::validate("add feature", true))
     assert_contains(e_lower, "uppercase")
@@ -39,7 +39,7 @@ fn rejects_lowercase_colons_and_empty_messages() -> () {
     assert_contains(e_raw, "uppercase")
 }
 
-meta(Case)
+attr(Case)
 fn cli_runner_executes_purely_with_memory_fs_and_fake_env() -> () {
     let files: [str: bytes] = [
         "/tmp/ok.msg": bytes"Implement native test system\n",

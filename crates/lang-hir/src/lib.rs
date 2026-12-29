@@ -1424,7 +1424,7 @@ impl Program {
             && let StmtKind::Type(decl) = &self.file(def.name.span.file).ast.stmt(stmt).value.kind
             && (matches!(
                 decl.definition,
-                lang_syntax::syntax::TypeDefinition::Function(_, _)
+                lang_syntax::syntax::TypeDefinition::Function(_, _, _)
                     | lang_syntax::syntax::TypeDefinition::BuiltinFunction(_, _)
             ) || matches!(
                 decl.definition,
