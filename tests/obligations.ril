@@ -5167,3 +5167,43 @@ fn bad(n: Nat) -> int {
         }
     }
 }
+
+-- @case phase4a_widen_recur_in_jump_advances_iter_soundness_e0362 compile-fail E0362 stage=type
+fn bad(xs: []int, limit: 3..=100) -> int {
+    recur in(2..limit) as p {
+        if p == 2 {
+            recur()
+        } else {
+            -- If widening failed to advance `p`, `p == 2` would falsely hold here.
+            return xs[p - 2]
+        }
+    } else {
+        0
+    }
+}
+
+-- @case phase4a_affine_step_ratio_and_bitwise_and_var_sct_and_private_summary_pass compile-pass
+fn private_inc(n: Nat) -> int {
+    n + 1
+}
+
+fn ok(buf: []U8, n: 1..=1000, x: U8) -> int where len(buf) == 4 * n {
+    let low: 0..=7 = x & 7
+    let hi: 0..=15 = x >> 4
+    let inc: 1.. = private_inc(low)
+    var sum = 0
+    recur 0..n as i, 0 as off {
+        sum += buf[off] + buf[off + 3]
+        recur(i + 1, off + 4)
+    } else {
+        ()
+    }
+    var k = 0
+    recur {
+        if k >= n {
+            return sum + low + hi + inc
+        }
+        k += 1
+        recur()
+    }
+}

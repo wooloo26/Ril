@@ -402,9 +402,15 @@ impl Checker<'_> {
         let data = if let Some(path) = name {
             Some(self.constructor_type(env, path, expected))
         } else {
-            // Anonymous record literal `.{ ... }` only adopts structural `Ty::Record` expectations,
-            // never silently constructing a nominal/opaque ADT.
-            expected.filter(|ty| matches!(ty, Ty::Record(..))).cloned()
+            // Anonymous record literal `.{ ... }` only adopts structural `Ty::Record` expectations
+            // (unwrapping `Ty::Refined` only, never silently constructing a nominal/opaque ADT).
+            expected.and_then(|ty| {
+                let mut cur = self.normalize(ty);
+                while let Ty::Refined(base, _) = cur {
+                    cur = self.normalize(&base);
+                }
+                matches!(cur, Ty::Record(..)).then_some(cur)
+            })
         };
         if let Some(Ty::Adt(adt)) = &data {
             if !self.is_fully_accessible_in(adt, env.ctx.scope) {

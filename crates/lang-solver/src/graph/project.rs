@@ -379,8 +379,9 @@ impl<R: RootId> Dbm<R> {
         }
     }
 
-    /// Atom<R>ic update `target := rhs(pre_state)`:
-    /// constrains a fresh `Temp` against the pre-update DBM, forgets `target`, then copies `Temp -> target`.
+    /// Atomic update `target := rhs(pre_state)`:
+    /// constrains a fresh `Temp` against the pre-update DBM, projects out `target` (preserving
+    /// exact linear/product substitutions onto surviving aliases), then copies `Temp -> target`.
     pub fn assign_via_temp<F>(&mut self, target: Atom<R>, build: F)
     where
         F: FnOnce(&mut Dbm<R>, &Atom<R>),
@@ -394,7 +395,9 @@ impl<R: RootId> Dbm<R> {
             return;
         }
         build(self, &temp);
-        self.forget(&target);
+        self.project_out(|a| {
+            *a == target || Self::same_container_atom(a, &target) || Self::same_len_atom(a, &target)
+        });
         self.add_eq(target, temp.clone(), 0);
         self.project_out(|a| *a == temp);
     }

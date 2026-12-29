@@ -381,7 +381,22 @@ impl<R: RootId> Dbm<R> {
             }
         }
         for clause in &a.clauses {
-            if b.clauses.contains(clause) && out.clauses.len() < MAX_CLAUSES {
+            if out.clauses.len() >= MAX_CLAUSES {
+                break;
+            }
+            if (b.clauses.contains(clause) || clause.iter().any(|d| b.entails_direct(d)))
+                && !out.clauses.contains(clause)
+            {
+                out.clauses.push(clause.clone());
+            }
+        }
+        for clause in &b.clauses {
+            if out.clauses.len() >= MAX_CLAUSES {
+                break;
+            }
+            if (a.clauses.contains(clause) || clause.iter().any(|d| a.entails_direct(d)))
+                && !out.clauses.contains(clause)
+            {
                 out.clauses.push(clause.clone());
             }
         }
@@ -601,13 +616,28 @@ impl<R: RootId> Dbm<R> {
                 return false;
             }
         }
+        for (a, b) in sup.euf.atom_eq_pairs() {
+            if !sub.euf.entails_eq(&a, &b) && !sub.atom_same_key(&a, &b) {
+                return false;
+            }
+        }
         true
     }
 
     /// Standard Cousot–Cousot DBM widening (`prev ∇ next`, where `prev ⊑ next`):
-    /// retains only bounds and relations that stabilized (`d_next <= d_prev`) and widens drifting
-    /// bounds to `+∞`. Callers MUST verify `Dbm::subsumes(&w, &s0) && Dbm::subsumes(&w, &f(w))`.
+    /// retains stabilized bounds/relations and widens unbounded drifts to `+∞`.
+    /// Callers MUST verify `Dbm::subsumes(&w, &s0) && Dbm::subsumes(&w, &f(w))`.
     pub fn widen(prev: &Dbm<R>, next: &Dbm<R>) -> Dbm<R> {
+        Self::widen_impl(prev, next, &[])
+    }
+
+    /// Widening with explicit sorted integer thresholds for drifting constant bounds.
+    /// Soundness is enforced by the caller's post-fixpoint `subsumes` check + shrinking retries.
+    pub fn widen_with_thresholds(prev: &Dbm<R>, next: &Dbm<R>, thresholds: &[i128]) -> Dbm<R> {
+        Self::widen_impl(prev, next, thresholds)
+    }
+
+    fn widen_impl(prev: &Dbm<R>, next: &Dbm<R>, thresholds: &[i128]) -> Dbm<R> {
         if prev.unsat {
             return next.clone();
         }
@@ -653,10 +683,16 @@ impl<R: RootId> Dbm<R> {
                         }
                     } else if let (Some(xp), Some(xn)) =
                         (dp.get(pj).copied().flatten(), dn.get(nj).copied().flatten())
-                        && xn <= xp
                         && let Some(cell) = row.get_mut(j)
                     {
-                        *cell = Some(xp);
+                        if xn <= xp {
+                            *cell = Some(xp);
+                        } else if !thresholds.is_empty()
+                            && (i == 0 || j == 0)
+                            && let Some(&t) = thresholds.iter().find(|&&t| xn <= t)
+                        {
+                            *cell = Some(t);
+                        }
                     }
                 }
             }
@@ -827,6 +863,35 @@ impl<R: RootId> Dbm<R> {
                 out.tnum.insert(at.clone(), tp);
             }
         }
+        for (terms, rhs) in &prev.lin_le {
+            let mut atom_terms = Vec::with_capacity(terms.len());
+            let mut out_terms = Vec::with_capacity(terms.len());
+            let mut ok = true;
+            for &(pi, coeff) in terms {
+                if let Some(at) = prev.atoms.get(pi)
+                    && let Some(&oi) = out.index.get(at)
+                {
+                    atom_terms.push((at.clone(), coeff));
+                    out_terms.push((oi, coeff));
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok
+                && let Some(pred) = ProofPred::try_lin_le(atom_terms, *rhs)
+                && next.entails(&pred)
+            {
+                let (canon, crhs) = crate::simplex::canonicalize_lin_le(out_terms, *rhs);
+                if !canon.is_empty()
+                    && out.lin_le.len() < 128
+                    && !out.lin_le.contains(&(canon.clone(), crhs))
+                {
+                    out.lin_le.push((canon, crhs));
+                }
+            }
+        }
+        out.euf = EufTable::join(&prev.euf, &next.euf);
         for f in &prev.foralls {
             if next.entails_forall(&f.container, &f.lo, &f.hi, &f.pred) {
                 out.add_forall(
@@ -845,7 +910,7 @@ impl<R: RootId> Dbm<R> {
         if step_out.unsat {
             return candidate.clone();
         }
-        Self::widen(candidate, &Self::join(candidate, step_out))
+        Self::widen_impl(candidate, &Self::join(candidate, step_out), &[])
     }
 
     /// Conjoins verified facts from `other` (e.g. a post-fixpoint-checked widened loop invariant)
@@ -887,9 +952,124 @@ impl<R: RootId> Dbm<R> {
                 }
             }
         }
+        for &(t, hi, lo, bonus) in &other.diff_eq {
+            if let (Some(at_t), Some(at_hi), Some(at_lo)) =
+                (other.atoms.get(t), other.atoms.get(hi), other.atoms.get(lo))
+            {
+                self.add_diff_eq(at_t.clone(), at_hi.clone(), at_lo.clone(), bonus);
+                if self.unsat {
+                    return;
+                }
+            }
+        }
+        for (terms, rhs) in &other.lin_le {
+            let mut atom_terms = Vec::with_capacity(terms.len());
+            let mut ok = true;
+            for &(v, coeff) in terms {
+                if let Some(at) = other.atoms.get(v) {
+                    atom_terms.push((at.clone(), coeff));
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && !atom_terms.is_empty() {
+                self.add_lin_le(&atom_terms, *rhs);
+                if self.unsat {
+                    return;
+                }
+            }
+        }
+        for (pf, pr) in &other.mul_le {
+            let mut at_f = Vec::with_capacity(pf.len());
+            let mut ok = true;
+            for &pi in pf {
+                if let Some(at) = other.atoms.get(pi) {
+                    at_f.push(at.clone());
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && let Some(ar) = other.atoms.get(*pr) {
+                self.add_mul_le_n(&at_f, ar.clone());
+            }
+        }
+        for (k, (a, b)) in &other.prod_eq {
+            self.prod_eq
+                .entry(k.clone())
+                .or_insert_with(|| (a.clone(), b.clone()));
+        }
+        for (c, k) in &other.contains {
+            self.add_contains(c.clone(), k.clone());
+            if self.unsat {
+                return;
+            }
+        }
+        for (c, k) in &other.not_contains {
+            self.add_not_contains(c.clone(), k.clone());
+            if self.unsat {
+                return;
+            }
+        }
+        for (at, &val) in &other.bool_facts {
+            self.add_bool_atom(at.clone(), val);
+            if self.unsat {
+                return;
+            }
+        }
+        for (at, &tag) in &other.tag_eq {
+            self.add_is_tag(at.clone(), tag);
+            if self.unsat {
+                return;
+            }
+        }
+        for (at, tag) in &other.tag_ne {
+            self.add_not_tag(at.clone(), *tag);
+            if self.unsat {
+                return;
+            }
+        }
+        for (at, f) in &other.float_facts {
+            if *f != FloatFacts::default() {
+                self.add_float_facts(at.clone(), f.clone());
+                if self.unsat {
+                    return;
+                }
+            }
+        }
+        for (lo, hi, strict) in &other.float_rel {
+            let c = if *strict {
+                FloatConstraint::Lt
+            } else {
+                FloatConstraint::Le
+            };
+            self.add_float_bound(lo.clone(), c, Some(hi), false);
+            if self.unsat {
+                return;
+            }
+        }
         for (at, &t) in &other.tnum {
             if !t.is_top() {
                 self.add_tnum(at.clone(), t);
+                if self.unsat {
+                    return;
+                }
+            }
+        }
+        for (a, b) in other.euf.atom_eq_pairs() {
+            self.record_euf_before_mut();
+            let discovered = self.euf.add_eq(a, b);
+            if !discovered.is_empty() {
+                self.mirror_euf_equalities(discovered);
+                if self.unsat {
+                    return;
+                }
+            }
+        }
+        for clause in &other.clauses {
+            if clause.len() >= 2 && self.clauses.len() < MAX_CLAUSES {
+                self.assume(&ProofPred::or(clause.clone()));
                 if self.unsat {
                     return;
                 }

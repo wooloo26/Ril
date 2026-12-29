@@ -247,6 +247,20 @@ impl Checker<'_> {
             return true;
         }
         match actual.erased_base() {
+            Ty::Infer(id) if self.is_float_infer(id) => {
+                let float_members: Vec<Ty> = domain
+                    .iter()
+                    .filter(|ok| matches!(self.normalize(ok).erased_base(), Ty::F32 | Ty::F64))
+                    .cloned()
+                    .collect();
+                if float_members.len() == 1
+                    && let Some(only) = float_members.first()
+                {
+                    let base = self.normalize(only).erased_base();
+                    self.bind_variable(id, &base);
+                }
+                !float_members.is_empty()
+            }
             Ty::Infer(_) | Ty::Unknown => true,
             Ty::Param(id) => caller
                 .generics

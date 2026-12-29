@@ -416,7 +416,12 @@ impl Checker<'_> {
             "ref" | "^mut" | "new" | "-" => expected,
             _ => None,
         };
+        let prev_live_arg = env.flags.in_live_arg;
+        if matches!(op.value.as_str(), "ref" | "^mut") {
+            env.flags.in_live_arg = true;
+        }
         let ty = self.expr(env, value, inner_expected);
+        env.flags.in_live_arg = prev_live_arg;
         match op.value.as_str() {
             "!" => {
                 if !self.fits(env, &ty, &Ty::Bool) {
@@ -477,37 +482,23 @@ impl Checker<'_> {
         if name == "=" {
             env.flags.map_store = Some(ast.expr(left).span);
         }
-        let defer_left_float_lit = !assignment
-            && expected.is_none_or(|e| {
-                let eb = self.normalize(e).erased_base();
-                eb != Ty::F32
-                    && !(matches!(eb, Ty::Param(_)) && self.is_float_scalar_in(&env.generics, &eb))
-            })
-            && matches!(
-                name,
-                "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | ">" | "<=" | ">="
-            )
-            && self.is_float_literal_expr(env.ctx.file, left)
-            && !self.is_float_literal_expr(env.ctx.file, right);
-        let mut a = if defer_left_float_lit {
-            Ty::F64
+        let left_expected_owned = if name == "??" {
+            expected
+                .filter(|e| !matches!(self.normalize(e), Ty::Unknown | Ty::Never))
+                .map(|e| self.make_option(e.clone()))
         } else {
-            self.expr(
-                env,
-                left,
-                if name == "??" {
-                    None
-                } else {
-                    expected.filter(|_| matches!(name, "+" | "-" | "*" | "/" | "%"))
-                },
-            )
+            None
         };
+        let left_expected = if name == "??" {
+            left_expected_owned.as_ref()
+        } else {
+            expected.filter(|_| matches!(name, "+" | "-" | "*" | "/" | "%"))
+        };
+        let a = self.expr(env, left, left_expected);
         env.flags.unrefined = previous;
         env.flags.map_store = previous_map_store;
-        a = self.normalize(&a);
-        let right_expected = if defer_left_float_lit {
-            None
-        } else if name == "??" {
+        let a = self.normalize(&a);
+        let right_expected = if name == "??" {
             a.as_option(self.hir)
         } else if matches!(name, "<<" | ">>") {
             None
@@ -540,20 +531,6 @@ impl Checker<'_> {
         env.frame.staging_gates.truncate(gate_depth);
         if let Some(saved_guards) = saved_assumed_guards {
             env.generics_mut().assumed_guards = saved_guards;
-        }
-        if defer_left_float_lit {
-            let b_norm = self.normalize(&b);
-            let b_base = b_norm.erased_base();
-            let left_exp = if b_base == Ty::F32
-                || (matches!(b_base, Ty::Param(_))
-                    && self.is_float_scalar_in(&env.generics, &b_base))
-            {
-                Some(&b_base)
-            } else {
-                None
-            };
-            a = self.expr(env, left, left_exp);
-            a = self.normalize(&a);
         }
         if let Some(saved) = saved_refinements {
             let mut merged_call_proofs = saved.call_proofs.clone();
@@ -783,6 +760,23 @@ impl Checker<'_> {
             {
                 self.proofs.expr_int_bounds.insert(span, bounds);
             }
+            if name == "=" {
+                match &self.ast(env.ctx.file).expr(left).value {
+                    syntax::Expr::Index {
+                        base, safe: false, ..
+                    } => {
+                        if let Some(local_id) = self.resolve_local_in(env.ctx.file, *base) {
+                            self.record_deferred_container_write(env, local_id, right);
+                        }
+                    }
+                    syntax::Expr::Path(path) => {
+                        if let Some(local_id) = self.resolve(path.span) {
+                            self.taint_deferred_container(local_id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             self.assign_place(env, name, left, right, ast.expr(left).span);
             if name == "="
                 && let Some(place) = self.resolve_place(env, left)
@@ -881,7 +875,7 @@ impl Checker<'_> {
                 !domain.is_empty() && domain.iter().all(|item| valid.contains(item))
             }
             Ty::Unknown | Ty::Never => true,
-            Ty::Infer(_) => false,
+            Ty::Infer(id) => self.is_float_infer(*id) && valid.contains(&Ty::F64),
             _ => valid.contains(&current),
         };
         if !valid_type {
@@ -908,6 +902,7 @@ impl Checker<'_> {
                     Ty::Int => Ty::Int,
                     Ty::F32 => Ty::F32,
                     Ty::F64 => Ty::F64,
+                    Ty::Infer(id) if self.is_float_infer(id) => val_base,
                     Ty::Param(_) if self.is_float_scalar_in(&env.generics, &val_base) => val_base,
                     Ty::Unknown | Ty::Never | Ty::Infer(_) => {
                         let inferred = start
@@ -917,6 +912,7 @@ impl Checker<'_> {
                         let chosen = match inferred {
                             Some(Ty::F32) => Ty::F32,
                             Some(Ty::F64) => Ty::F64,
+                            Some(Ty::Infer(id)) if self.is_float_infer(id) => Ty::Infer(id),
                             _ => Ty::Int,
                         };
                         self.require(

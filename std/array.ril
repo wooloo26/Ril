@@ -96,12 +96,7 @@ where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> + 1 {
 pub mut fn remove<T>(mut xs: [via]T, index |> InBounds<xs>) @gc -> via(xs) T
 where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> - 1 {
     let end_idx = len(ref xs) - 1
-    recur index as i
-    where
-        i >= 0
-        i <= end_idx
-        Core::Len<xs> == end_idx + 1
-    {
+    recur index as i {
         if i < end_idx {
             swap(mut xs, i, i + 1)
             recur(i + 1)
@@ -131,10 +126,7 @@ pub mut fn retain<T>(mut xs: [via]T, pred: fn(via T) @& -> bool) -> ()
 where -> Core::Len<xs> <= Core::Len<Core::Pre<xs>> {
     let n = len(ref xs)
     recur 0..n as read_idx, 0 as w
-    where
-        0 <= w && w <= read_idx
-        Core::Len<xs> == n
-    {
+    where 0 <= w && w <= read_idx {
         let next_w = if pred(xs[read_idx]) {
             if w != read_idx {
                 swap(mut xs, w, read_idx)
@@ -157,10 +149,7 @@ where -> Core::Len<xs> <= Core::Len<Core::Pre<xs>> {
         return
     }
     recur 1..n as read_idx, 1 as w
-    where
-        1 <= w && w <= read_idx
-        Core::Len<xs> == n
-    {
+    where 1 <= w && w <= read_idx {
         let next_w = if !same_bucket(xs[w - 1], xs[read_idx]) {
             if w != read_idx {
                 swap(mut xs, w, read_idx)

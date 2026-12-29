@@ -48,6 +48,79 @@ pub(super) fn is_pure_syntactic(ast: &Ast, id: ExprId) -> bool {
     }
 }
 
+/// Strictly pure and non-panicking condition check for safe `if` branch simplification.
+pub(super) fn is_pure_non_panicking_cond(typed: &TypedProgram, ast: &Ast, id: ExprId) -> bool {
+    match &ast.expr(id).value {
+        Expr::Path(_) | Expr::Literal(_) | Expr::Unit => true,
+        Expr::Member {
+            base, safe: false, ..
+        }
+        | Expr::Raw { base, safe: false } => is_pure_non_panicking_cond(typed, ast, *base),
+        Expr::Unary { op, value } => {
+            matches!(op.value.as_str(), "!" | "-") && is_pure_non_panicking_cond(typed, ast, *value)
+        }
+        Expr::Binary { op, left, right } => {
+            matches!(
+                op.value.as_str(),
+                "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "+" | "-" | "*"
+            ) && is_pure_non_panicking_cond(typed, ast, *left)
+                && is_pure_non_panicking_cond(typed, ast, *right)
+        }
+        Expr::In { value, target, .. } => {
+            is_pure_non_panicking_cond(typed, ast, *value)
+                && match target {
+                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                        start.is_none_or(|e| is_pure_non_panicking_cond(typed, ast, e))
+                            && end.is_none_or(|e| is_pure_non_panicking_cond(typed, ast, e))
+                    }
+                    lang_syntax::syntax::InTarget::Expr(t) => is_pure_syntactic(ast, *t),
+                }
+        }
+        Expr::Call { callee, args } if args.len() == 1 => {
+            if let Expr::Path(p) = &ast.expr(*callee).value
+                && let Some(def_id) = typed.hir.resolve(p.span).and_then(|r| r.definition())
+                && typed.hir.intrinsic(def_id) == Some(lang_hir::Intrinsic::Len)
+                && let Some(arg0) = args.first()
+            {
+                is_pure_non_panicking_cond(typed, ast, arg0.value)
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Computes the source span covering `: Type` (including spaces before `:`) for safe removal,
+/// returning `None` if a comment sits inside the removed range or `:` cannot be located.
+pub(super) fn colon_type_removal_span(
+    src: &str,
+    file_id: FileId,
+    ty_span: lang_source::span::Span,
+) -> Option<lang_source::span::Span> {
+    let bytes = src.as_bytes();
+    let mut pos = ty_span.start;
+    while pos > 0 && matches!(bytes.get(pos - 1), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+        pos -= 1;
+    }
+    if pos == 0 || bytes.get(pos - 1) != Some(&b':') {
+        return None;
+    }
+    let mut colon_start = pos - 1;
+    while colon_start > 0 && matches!(bytes.get(colon_start - 1), Some(b' ' | b'\t')) {
+        colon_start -= 1;
+    }
+    let removed = src.get(colon_start..ty_span.end)?;
+    if removed.contains("--") {
+        return None;
+    }
+    Some(lang_source::span::Span::new(
+        file_id,
+        colon_start,
+        ty_span.end,
+    ))
+}
+
 pub(super) fn is_zero_int(ast: &Ast, id: ExprId) -> bool {
     matches!(&ast.expr(id).value, Expr::Literal(l) if l.kind == LiteralKind::Int && l.text == "0")
 }

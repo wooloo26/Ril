@@ -6196,3 +6196,46 @@ fn bad(target: int) -> int {
         target
     }
 }
+
+-- @case phase4b_closure_return_mode_new_and_via_pass compile-pass
+fn make_with(f: fn() -> new Cell) -> new Cell {
+    f()
+}
+
+fn via_with(f: fn() @& -> via Cell) -> via(f) Cell {
+    f()
+}
+
+fn ok() -> int {
+    let mut a = make_with(\-> Cell.{ var count: 10 })
+    a.count += 1
+    let mut base = Cell.{ var count: 30 }
+    let ^mut shared = ^mut base
+    let ^mut out = via_with(\-> ^mut shared)
+    out.count += 1
+    shared.count += 1
+    a.count + out.count
+}
+
+-- @case phase4b_closure_return_mode_new_rejects_existing_e0546 compile-fail E0546
+fn make_with(f: fn() -> new Cell) -> new Cell {
+    f()
+}
+
+fn bad() -> int {
+    let existing = Cell.{ var count: 1 }
+    let mut a = make_with(\-> existing)
+    a.count += 1
+    a.count
+}
+
+-- @case phase4b_closure_param_mode_stays_explicit_e0534 compile-fail E0534
+mut fn run_mut(mut c: Cell, f: fn(mut Cell) -> ()) -> () {
+    f(mut c)
+}
+
+mut fn bad(mut c: Cell) -> () {
+    run_mut(mut c, \x -> {
+        x.count += 1
+    })
+}

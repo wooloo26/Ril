@@ -190,6 +190,22 @@ pub struct ProofTables {
     /// Proven entry integer interval `(lo, hi)` for runtime `int` parameters after seeding
     /// parameter `|>` refinements and signature `where` invariants.
     pub param_int_bounds: HashMap<DefinitionId, (i128, i128)>,
+    /// `Expr::Cast` spans whose inner value relied on `Some(&target)` expected type propagation.
+    pub cast_relied_on_expected: HashSet<Span>,
+    /// Loop `where` invariant clause spans provably redundant (entailed by unseeded widening).
+    pub redundant_loop_invariants: HashSet<Span>,
+    /// `where recur(...)` measure spans redundant because automatic SCT already proves termination.
+    pub redundant_recur_measures: HashSet<Span>,
+    /// Entry `where` precondition spans redundant because parameter types/prior clauses entail them.
+    pub redundant_where_clauses: HashSet<Span>,
+    /// Local `let x: T = rhs` type annotation spans unambiguously identical to `rhs`.
+    pub redundant_local_annotations: HashSet<Span>,
+    /// Call/wrap explicit generic argument spans inferable from value arguments.
+    pub redundant_generic_args: HashSet<Span>,
+    /// Closure parameter `: Type` annotation spans inferable from contextual callable type.
+    pub redundant_closure_param_tys: HashSet<Span>,
+    /// Private helper `where ->` postcondition spans entailed by automatic summary.
+    pub redundant_private_postconditions: HashSet<Span>,
 }
 
 /// Flattened operation binding recorded for a whole-effect handler (`with Eff = record`).

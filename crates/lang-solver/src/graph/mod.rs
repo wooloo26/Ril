@@ -83,6 +83,8 @@ pub struct Dbm<R> {
     pub(crate) clauses: Vec<Vec<ProofPred<Atom<R>>>>,
     pub unsat: bool,
     pub(crate) next_temp: u32,
+    pub(crate) in_euf_mirror: bool,
+    pub(crate) in_lin_clause_prop: bool,
     pub(crate) trail: trail::TrailSlot<R>,
 }
 
@@ -144,12 +146,29 @@ impl<R: RootId> Dbm<R> {
             clauses: Vec::new(),
             unsat: false,
             next_temp: 0,
+            in_euf_mirror: false,
+            in_lin_clause_prop: false,
             trail: trail::TrailSlot::default(),
         }
     }
 
     pub fn atom_count(&self) -> usize {
         self.atoms.len()
+    }
+
+    #[inline]
+    pub fn has_tnum(&self) -> bool {
+        !self.tnum.is_empty()
+    }
+
+    #[inline]
+    pub fn has_mul_le(&self) -> bool {
+        !self.mul_le.is_empty()
+    }
+
+    #[inline]
+    pub fn has_forall_for(&self, container: &crate::path::Place<R>) -> bool {
+        self.foralls.iter().any(|f| &f.container == container)
     }
 
     #[inline]
@@ -330,6 +349,11 @@ impl<R: RootId> Dbm<R> {
     pub fn fresh_iter_len(&mut self) -> (u32, Atom<R>) {
         let id = self.fresh_temp_id();
         (id, Atom::IterLen(id))
+    }
+
+    pub fn fresh_iter_val(&mut self) -> (u32, Atom<R>) {
+        let id = self.fresh_temp_id();
+        (id, Atom::IterVal(id))
     }
 
     pub fn fresh_pop_pre_len(&mut self) -> (u32, Atom<R>) {

@@ -473,8 +473,8 @@ pub const REDUNDANT_CHECKED_ACCESS: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Allow,
     stage: LintStage::Typed,
-    summary: "Checked `?[i]`/`?[k]` where Ril's DBM prover already proves bounds/membership",
-    fix_safety: None,
+    summary: "Checked `?[i]`/`?[k]` (or `?[i]?`) where Ril's DBM prover already proves bounds/membership",
+    fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
     is_pedantic: false,
 };
@@ -1061,7 +1061,7 @@ pub const REDUNDANT_BOUNDS_CHECK: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Branch condition is already statically proved always true or always false by the proof solver",
-    fix_safety: None,
+    fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
     is_pedantic: false,
 };
@@ -1325,6 +1325,96 @@ pub const REDUNDANT_RECUR_UNIT_ELSE: LintDescriptor = LintDescriptor {
     tags: UNNECESSARY,
     is_pedantic: false,
 };
+pub const REDUNDANT_LOOP_INVARIANT: LintDescriptor = LintDescriptor {
+    id: "redundant_loop_invariant",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Explicit `recur` loop invariant is already automatically inferred by the proof solver",
+    fix_safety: None,
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_WHERE_RECUR_MEASURE: LintDescriptor = LintDescriptor {
+    id: "redundant_where_recur_measure",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Explicit `where recur(...)` termination measure is redundant because size-change termination already proves termination",
+    fix_safety: None,
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_RECUR_DIVERGE: LintDescriptor = LintDescriptor {
+    id: "redundant_recur_diverge",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`recur @diverge` annotation is unnecessary because the loop is already statically proved to terminate",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_WHERE_CLAUSE: LintDescriptor = LintDescriptor {
+    id: "redundant_where_clause",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Function `where` precondition is already directly entailed by parameter types or earlier `where` clauses",
+    fix_safety: None,
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_LOCAL_TYPE_ANNOTATION: LintDescriptor = LintDescriptor {
+    id: "redundant_local_type_annotation",
+    category: LintCategory::Style,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "Local `let` binding type annotation exactly duplicates the inferred initializer type",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: true,
+};
+pub const REDUNDANT_GENERIC_ARGS: LintDescriptor = LintDescriptor {
+    id: "redundant_generic_args",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Explicit call-site generic type arguments are uniquely determined by the value arguments",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_CLOSURE_ANNOTATION: LintDescriptor = LintDescriptor {
+    id: "redundant_closure_annotation",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Closure parameter type annotation duplicates the expected callback parameter type",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_CAST: LintDescriptor = LintDescriptor {
+    id: "redundant_cast",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`as T` cast targets the exact type the expression already has without relying on expected-type propagation",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_PRIVATE_POSTCONDITION: LintDescriptor = LintDescriptor {
+    id: "redundant_private_postcondition",
+    category: LintCategory::Style,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "Private function `where -> ...` postcondition is already automatically inferred by the private exit summary",
+    fix_safety: None,
+    tags: UNNECESSARY,
+    is_pedantic: true,
+};
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
@@ -1454,6 +1544,15 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &REDUNDANT_IN_WILDCARD,
     &REDUNDANT_UNIT_RETURN,
     &REDUNDANT_RECUR_UNIT_ELSE,
+    &REDUNDANT_LOOP_INVARIANT,
+    &REDUNDANT_WHERE_RECUR_MEASURE,
+    &REDUNDANT_RECUR_DIVERGE,
+    &REDUNDANT_WHERE_CLAUSE,
+    &REDUNDANT_LOCAL_TYPE_ANNOTATION,
+    &REDUNDANT_GENERIC_ARGS,
+    &REDUNDANT_CLOSURE_ANNOTATION,
+    &REDUNDANT_CAST,
+    &REDUNDANT_PRIVATE_POSTCONDITION,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

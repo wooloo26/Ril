@@ -58,8 +58,7 @@ mut fn skip_inline_ws(mut c: Bytes::Cursor) -> () {
 fn skip_to_newline(data: bytes, start |> WithinLen<data>)
     -> int |> AtLeast<start> |> WithinLen<data> {
     let n = len(data)
-    recur start..n as pos..hi
-    where pos <= hi {
+    recur start..n as pos..hi {
         if pos < hi && data[pos] != '\n' {
             recur((pos + 1)..hi)
         } else {
@@ -121,8 +120,7 @@ mut fn parse_multiline_quoted(mut c: Bytes::Cursor, delim: bytes, err_msg: str) 
         let _ = Bytes::Cursor::consume_byte(mut c, '\n')
     }
     let body_start = Bytes::Cursor::position(ref c)
-    recur body_start as cur
-    where 0 <= cur && cur <= n {
+    recur body_start as cur {
         if cur + 2 < n {
             if Bytes::matches_at(data, cur, delim) {
                 Bytes::Cursor::set_position(mut c, cur + 3)
@@ -198,8 +196,7 @@ mut fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, str> {
     let n = len(data)
     Bytes::Cursor::advance(mut c)
     let start = Bytes::Cursor::position(ref c)
-    recur start as cur
-    where 0 <= cur && cur <= n {
+    recur start as cur {
         if cur < n {
             match data[cur] {
                 '\'' -> {

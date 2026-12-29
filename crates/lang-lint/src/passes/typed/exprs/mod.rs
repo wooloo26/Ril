@@ -16,9 +16,9 @@ use crate::{LintContext, passes::util::TypedEnv, registry};
 use super::{
     WalkFlags,
     util::{
-        extract_accessor_chain, fn_is_meta_or_has_proofs, format_condition_for_chain, is_bool_lit,
-        is_pure_syntactic, is_simple_place, is_zero_int, may_contain_f64, single_block_expr,
-        unwrap_refined_ty,
+        colon_type_removal_span, extract_accessor_chain, fn_is_meta_or_has_proofs,
+        format_condition_for_chain, is_bool_lit, is_pure_non_panicking_cond, is_pure_syntactic,
+        is_simple_place, is_zero_int, may_contain_f64, single_block_expr, unwrap_refined_ty,
     },
 };
 
@@ -370,12 +370,43 @@ pub(in crate::passes::typed) fn walk_expr(
                 } else {
                     "this check is already proved unreachable; simplify to the `else` branch or remove"
                 };
-                ctx.report(
-                    &registry::REDUNDANT_BOUNDS_CHECK,
-                    cond_span,
-                    format!("condition is statically proved {verdict}"),
-                )
-                .with_help(help);
+                let mut builder = ctx
+                    .report(
+                        &registry::REDUNDANT_BOUNDS_CHECK,
+                        cond_span,
+                        format!("condition is statically proved {verdict}"),
+                    )
+                    .with_help(help);
+                let chosen = if always { Some(*yes) } else { *no };
+                if let Some(chosen_id) = chosen
+                    && is_pure_non_panicking_cond(typed, ast, cond_expr)
+                    && src
+                        .get(span.start..span.end)
+                        .is_some_and(|s| !s.contains("--"))
+                {
+                    let repl_span = if let Some(inner) = single_block_expr(ast, chosen_id) {
+                        ast.expr(inner).span
+                    } else {
+                        ast.expr(chosen_id).span
+                    };
+                    if let Some(repl) = src.get(repl_span.start..repl_span.end) {
+                        builder = builder.with_fix(Fix {
+                            id: format!("redundant_bounds_check:{}:{}", file_id.0, span.start),
+                            title: if always {
+                                "Simplify to `if` branch".to_owned()
+                            } else {
+                                "Simplify to `else` branch".to_owned()
+                            },
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(span, repl.to_owned())],
+                            delta: None,
+                        });
+                    }
+                }
+                let _ = builder;
             }
             if !*is_meta {
                 // `unreachable_code` on literal `if false`.
@@ -731,10 +762,36 @@ pub(in crate::passes::typed) fn walk_expr(
             }
             walk_match_arms(ctx, env, arms, clean_flags);
         }
-        Expr::GuardMatch { arms, .. } => {
+        Expr::GuardMatch { is_meta, arms } => {
             for arm in arms {
                 match arm {
                     lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                        if !*is_meta
+                            && let Some(cond_expr) = condition.as_single_expr()
+                            && let Some(&always) = typed
+                                .proofs
+                                .proved_conditions
+                                .get(&ast.expr(cond_expr).span)
+                            && ctx.may_fire(&registry::REDUNDANT_BOUNDS_CHECK)
+                        {
+                            let cond_span = ast.expr(cond_expr).span;
+                            let verdict = if always {
+                                "always true"
+                            } else {
+                                "always false"
+                            };
+                            let help = if always {
+                                "this guard is always satisfied here; replace with `_ -> ...` or simplify the `match`"
+                            } else {
+                                "this guard is statically proved unreachable; remove this arm"
+                            };
+                            ctx.report(
+                                &registry::REDUNDANT_BOUNDS_CHECK,
+                                cond_span,
+                                format!("guard condition is statically proved {verdict}"),
+                            )
+                            .with_help(help);
+                        }
                         for item in &condition.items {
                             match item {
                                 lang_syntax::syntax::ConditionItem::Expr(c) => {
@@ -870,6 +927,41 @@ pub(in crate::passes::typed) fn walk_expr(
                 }
             }
 
+            // `redundant_closure_annotation`: remove redundant `: Type` on closure param
+            // (never touches access modes `ref`/`via`/`mut`/`^mut`/`new`).
+            if ctx.may_fire(&registry::REDUNDANT_CLOSURE_ANNOTATION) {
+                for p in params {
+                    if let Some(ty_id) = p.ty {
+                        let ty_span = ast.ty(ty_id).span;
+                        if typed.proofs.redundant_closure_param_tys.contains(&ty_span) {
+                            let mut builder = ctx
+                                .report(
+                                    &registry::REDUNDANT_CLOSURE_ANNOTATION,
+                                    ty_span,
+                                    "closure parameter type annotation is redundant; already inferred from expected callback type",
+                                )
+                                .with_help("remove the `: Type` annotation");
+                            if let Some(del_span) = colon_type_removal_span(src, file_id, ty_span) {
+                                builder = builder.with_fix(Fix {
+                                    id: format!(
+                                        "redundant_closure_annotation:{}:{}",
+                                        file_id.0, ty_span.start
+                                    ),
+                                    title: "Remove redundant parameter type annotation".to_owned(),
+                                    safety: FixSafety::Safe,
+                                    kind: FixKind::Lint,
+                                    is_preferred: true,
+                                    is_organize_imports: false,
+                                    edits: vec![TextEdit::new(del_span, String::new())],
+                                    delta: None,
+                                });
+                            }
+                            let _ = builder;
+                        }
+                    }
+                }
+            }
+
             let (cl_fallible, cl_option) = match typed.types.get(&span) {
                 Some(Ty::Callable(c)) => (
                     c.result.is_result(&typed.hir),
@@ -890,6 +982,42 @@ pub(in crate::passes::typed) fn walk_expr(
             walk_expr(ctx, env, *body, body_flags);
         }
         Expr::Call { callee, args } => {
+            // `redundant_generic_args`: `<T, ...>` uniquely determined by value args.
+            if ctx.may_fire(&registry::REDUNDANT_GENERIC_ARGS)
+                && let Expr::Path(p) = &ast.expr(*callee).value
+                && let Some(seg) = p.segments.last()
+                && !seg.arguments.is_empty()
+                && seg.name.span.end < p.span.end
+            {
+                let gen_span = lang_source::span::Span::new(file_id, seg.name.span.end, p.span.end);
+                if typed.proofs.redundant_generic_args.contains(&gen_span) {
+                    let mut builder = ctx
+                        .report(
+                            &registry::REDUNDANT_GENERIC_ARGS,
+                            gen_span,
+                            "explicit generic type arguments are redundant; inferred from call arguments",
+                        )
+                        .with_help("remove the explicit `<...>` type arguments");
+                    if let Some(gen_txt) = src.get(gen_span.start..gen_span.end)
+                        && gen_txt.starts_with('<')
+                        && gen_txt.ends_with('>')
+                        && !gen_txt.contains("--")
+                    {
+                        builder = builder.with_fix(Fix {
+                            id: format!("redundant_generic_args:{}:{}", file_id.0, gen_span.start),
+                            title: "Remove redundant generic type arguments".to_owned(),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(gen_span, String::new())],
+                            delta: None,
+                        });
+                    }
+                    let _ = builder;
+                }
+            }
+
             // `redundant_variant_parens`: `V(())` -> `V()`, `V((a, b))` -> `V(a, b)`.
             if ctx.may_fire(&registry::REDUNDANT_VARIANT_PARENS) {
                 check_redundant_variant_parens_expr(ctx, env, *callee, args);
@@ -1127,9 +1255,94 @@ pub(in crate::passes::typed) fn walk_expr(
             walk_expr(ctx, env, *base, clean_flags);
             walk_expr(ctx, env, *index, clean_flags);
         }
-        Expr::Unary { value, .. }
-        | Expr::Meta(value)
-        | Expr::Cast { value, .. }
+        Expr::Unary { op, value } => {
+            let mut inner_flags = clean_flags;
+            if op.value == "?"
+                && let Expr::Index {
+                    base,
+                    index,
+                    safe: true,
+                } = &ast.expr(*value).value
+            {
+                let val_span = ast.expr(*value).span;
+                if typed.proofs.proved_checked_ops.contains(&val_span)
+                    && ctx.may_fire(&registry::REDUNDANT_CHECKED_ACCESS)
+                {
+                    inner_flags = WalkFlags {
+                        suppress_checked_index_span: Some(val_span),
+                        ..clean_flags
+                    };
+                    let base_span = ast.expr(*base).span;
+                    let idx_span = ast.expr(*index).span;
+                    let mut builder = ctx
+                        .report(
+                            &registry::REDUNDANT_CHECKED_ACCESS,
+                            span,
+                            "checked `?[...]?` access is already statically proved in bounds/present by Ril's DBM prover",
+                        )
+                        .with_help("use direct `[...]` indexing without `?`");
+                    if src
+                        .get(span.start..span.end)
+                        .is_some_and(|s| !s.contains("--"))
+                        && let (Some(base_txt), Some(idx_txt)) = (
+                            src.get(base_span.start..base_span.end),
+                            src.get(idx_span.start..idx_span.end),
+                        )
+                    {
+                        let repl = format!("{base_txt}[{idx_txt}]");
+                        builder = builder.with_fix(Fix {
+                            id: format!("redundant_checked_access:{}:{}", file_id.0, span.start),
+                            title: format!("Replace with `{repl}`"),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(span, repl)],
+                            delta: None,
+                        });
+                    }
+                    let _ = builder;
+                }
+            }
+            walk_expr(ctx, env, *value, inner_flags);
+        }
+        Expr::Cast { value, .. } => {
+            let val_span = ast.expr(*value).span;
+            if !typed.proofs.cast_relied_on_expected.contains(&span)
+                && ctx.may_fire(&registry::REDUNDANT_CAST)
+                && let (Some(val_ty), Some(cast_ty)) =
+                    (typed.types.get(&val_span), typed.types.get(&span))
+                && !matches!(cast_ty, Ty::Unknown | Ty::Never)
+                && val_ty == cast_ty
+            {
+                let mut builder = ctx
+                    .report(
+                        &registry::REDUNDANT_CAST,
+                        span,
+                        "redundant `as` cast; expression already has the target type",
+                    )
+                    .with_help("remove the `as ...` cast");
+                if src
+                    .get(span.start..span.end)
+                    .is_some_and(|s| !s.contains("--"))
+                    && let Some(val_txt) = src.get(val_span.start..val_span.end)
+                {
+                    builder = builder.with_fix(Fix {
+                        id: format!("redundant_cast:{}:{}", file_id.0, span.start),
+                        title: "Remove redundant `as` cast".to_owned(),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(span, val_txt.to_owned())],
+                        delta: None,
+                    });
+                }
+                let _ = builder;
+            }
+            walk_expr(ctx, env, *value, clean_flags);
+        }
+        Expr::Meta(value)
         | Expr::Member { base: value, .. }
         | Expr::Transfer {
             value: Some(value), ..

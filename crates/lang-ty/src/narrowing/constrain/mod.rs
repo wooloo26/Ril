@@ -110,41 +110,45 @@ impl Checker<'_> {
                     }
                 }
             }
-            Expr::Call { callee, args } => {
-                // `pre(x)`
-                if let Expr::Path(path) = &ast.expr(*callee).value
-                    && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
-                    && let [arg] = args.as_slice()
-                    && let Some(place) = self.resolve_place_in(dctx.file, arg.value)
-                {
-                    dbm.add_eq(target.clone(), Atom::EntryVal(place), 0);
-                    return;
-                }
-                // `len(x)`
-                if let Expr::Path(path) = &ast.expr(*callee).value
-                    && let Some(id) = self.resolve(path.span)
-                    && matches!(
-                        self.hir.intrinsic(id),
-                        Some(Intrinsic::Len | Intrinsic::ProofLen)
-                    )
-                    && let [arg] = args.as_slice()
-                {
-                    self.constrain_len_expr(dctx, dbm, target, arg.value);
-                    return;
-                }
-                // Inline call return proofs (e.g., `xs[lower_bound(xs, t)]`, `10 / abs_pos()`).
-                if let Some(proofs) = dctx.call_proofs.get(&expr) {
-                    for cp in proofs {
-                        if cp.is_payload {
-                            continue;
+            Expr::Call { .. } | Expr::Pipeline { .. } => {
+                if let Some((callee, args, propagate)) = self.desugar_call_like(dctx.file, expr) {
+                    if !propagate {
+                        // `pre(x)`
+                        if let Expr::Path(path) = &ast.expr(callee).value
+                            && let Some(id) = self.resolve(path.span)
+                            && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
+                            && let [arg] = args.as_slice()
+                            && let Some(place) = self.resolve_place_in(dctx.file, *arg)
+                        {
+                            dbm.add_eq(target.clone(), Atom::EntryVal(place), 0);
+                            return;
                         }
-                        if let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {
-                            ReturnAtom::SubjectVal(p) if p.is_empty() => Some(target.clone()),
-                            ReturnAtom::Caller(a) => Some(a.clone()),
-                            _ => None,
-                        }) {
-                            dbm.assume(&pred);
+                        // `len(x)`
+                        if let Expr::Path(path) = &ast.expr(callee).value
+                            && let Some(id) = self.resolve(path.span)
+                            && matches!(
+                                self.hir.intrinsic(id),
+                                Some(Intrinsic::Len | Intrinsic::ProofLen)
+                            )
+                            && let [arg] = args.as_slice()
+                        {
+                            self.constrain_len_expr(dctx, dbm, target, *arg);
+                            return;
+                        }
+                    }
+                    // Inline call return proofs (honoring `propagate` for `|>` vs `|>?`).
+                    if let Some(proofs) = dctx.call_proofs.get(&expr) {
+                        for cp in proofs {
+                            if cp.is_payload != propagate {
+                                continue;
+                            }
+                            if let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {
+                                ReturnAtom::SubjectVal(p) if p.is_empty() => Some(target.clone()),
+                                ReturnAtom::Caller(a) => Some(a.clone()),
+                                _ => None,
+                            }) {
+                                dbm.assume(&pred);
+                            }
                         }
                     }
                 }
@@ -799,6 +803,106 @@ impl Checker<'_> {
                         }
                     }
                 }
+                "??" => {
+                    // `left ?? right`: join `Some(payload)` branch with `None -> right` branch
+                    // (pruning `right` when `left` is statically proved `Some`).
+                    let mut left_dbm = dbm.clone();
+                    let mut left_proved_some = false;
+                    let mut left_proved_none = false;
+                    if let Some((callee, args, false)) = self.desugar_call_like(dctx.file, *left)
+                        && let Expr::Path(path) = &ast.expr(callee).value
+                        && let Some(cid) = self.resolve(path.span)
+                        && matches!(
+                            self.hir.definition(cid).kind,
+                            lang_hir::DefinitionKind::Variant(parent)
+                                if self.hir.std_type(parent) == Some(lang_hir::StdType::Option)
+                        )
+                        && self.hir.definition(cid).name.value == "Some"
+                        && let [arg] = args.as_slice()
+                    {
+                        left_proved_some = true;
+                        self.constrain_expr(dctx, &mut left_dbm, target, *arg);
+                    } else if self.is_none_in(dctx.file, *left) {
+                        left_dbm.unsat = true;
+                    } else {
+                        if let Some(lp) = self.resolve_place_in(dctx.file, *left) {
+                            let la = Atom::Val(lp);
+                            if left_dbm.entails_is_tag(&la, "Some")
+                                || left_dbm.entails_not_tag(&la, "None")
+                            {
+                                left_proved_some = true;
+                            } else if left_dbm.entails_is_tag(&la, "None") {
+                                left_proved_none = true;
+                                left_dbm.unsat = true;
+                            } else {
+                                left_dbm.add_is_tag(la, "Some".to_owned());
+                            }
+                        }
+                        if !left_proved_none {
+                            if let Some(lty) = self.types.get(&ast.expr(*left).span).cloned()
+                                && let Some(payload_ty) = self.normalize(&lty).as_option(self.hir)
+                            {
+                                self.constrain_atom_from_ty(
+                                    dctx,
+                                    &mut left_dbm,
+                                    target,
+                                    payload_ty,
+                                );
+                            }
+                            if let Some(proofs) = dctx.call_proofs.get(left) {
+                                for cp in proofs {
+                                    if !cp.is_payload {
+                                        continue;
+                                    }
+                                    if let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {
+                                        ReturnAtom::SubjectVal(p) if p.is_empty() => {
+                                            Some(target.clone())
+                                        }
+                                        ReturnAtom::Caller(a) => Some(a.clone()),
+                                        _ => None,
+                                    }) {
+                                        left_dbm.assume(&pred);
+                                    }
+                                }
+                            }
+                            if let Expr::Index {
+                                base,
+                                index,
+                                safe: true,
+                            } = &ast.expr(*left).value
+                            {
+                                if self
+                                    .types
+                                    .get(&ast.expr(*base).span)
+                                    .is_some_and(|t| self.normalize(t) == Ty::Bytes)
+                                {
+                                    left_dbm.add_le(Atom::Zero, target.clone(), 0);
+                                    left_dbm.add_le(target.clone(), Atom::Zero, 255);
+                                }
+                                if let Some(base_place) = self.resolve_place_in(dctx.file, *base)
+                                    && !self.container_key_contains_f64_in(dctx, *base)
+                                {
+                                    let idx_atom = self
+                                        .key_expr_to_atom(dctx, &mut left_dbm, *index)
+                                        .unwrap_or_else(|| {
+                                            self.expr_to_atom(dctx, &mut left_dbm, *index)
+                                        });
+                                    left_dbm.instantiate_foralls_at(&base_place, &idx_atom, target);
+                                }
+                            }
+                        }
+                    }
+                    if left_proved_some {
+                        *dbm = left_dbm;
+                    } else {
+                        let mut right_dbm = dbm.clone();
+                        if let Some(lp) = self.resolve_place_in(dctx.file, *left) {
+                            right_dbm.add_is_tag(Atom::Val(lp), "None".to_owned());
+                        }
+                        self.constrain_expr(dctx, &mut right_dbm, target, *right);
+                        *dbm = Dbm::join(&left_dbm, &right_dbm);
+                    }
+                }
                 _ => {}
             },
             Expr::Index {
@@ -834,20 +938,410 @@ impl Checker<'_> {
                 ..
             } => {
                 let mut then_dbm = dbm.clone();
+                let mut else_dbm = dbm.clone();
+                let mut pat_defs = std::collections::HashSet::new();
                 if let Some(cond) = condition.as_single_expr() {
                     self.relate_proofs_in_dbm(dctx, &mut then_dbm, cond, true);
+                    if self.is_pure_condition_expr_in(dctx.file, cond) {
+                        self.relate_proofs_in_dbm(dctx, &mut else_dbm, cond, false);
+                    }
+                } else {
+                    for item in &condition.items {
+                        match item {
+                            lang_syntax::syntax::ConditionItem::Expr(cond) => {
+                                self.relate_proofs_in_dbm(dctx, &mut then_dbm, *cond, true);
+                            }
+                            lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
+                                self.collect_pattern_def_ids(dctx.file, *pattern, &mut pat_defs);
+                                self.seed_pattern_proofs_in_dbm(
+                                    dctx,
+                                    &mut then_dbm,
+                                    *pattern,
+                                    *value,
+                                );
+                            }
+                        }
+                    }
+                    if let [lang_syntax::syntax::ConditionItem::Let { pattern, value, .. }] =
+                        condition.items.as_slice()
+                    {
+                        self.negate_pattern_proofs_in_dbm(dctx, &mut else_dbm, *pattern, *value);
+                    }
                 }
                 self.constrain_expr(dctx, &mut then_dbm, target, *yes);
-                let mut else_dbm = dbm.clone();
-                if let Some(cond) = condition.as_single_expr() {
-                    self.relate_proofs_in_dbm(dctx, &mut else_dbm, cond, false);
+                if !pat_defs.is_empty() {
+                    then_dbm.project_out(|a| match a {
+                        Atom::Val(p) | Atom::Len(p) => pat_defs.contains(&p.root),
+                        _ => false,
+                    });
                 }
                 self.constrain_expr(dctx, &mut else_dbm, target, *no);
                 *dbm = Dbm::join(&then_dbm, &else_dbm);
             }
+            Expr::GuardMatch {
+                is_meta: false,
+                arms,
+            } => {
+                let mut rem = dbm.clone();
+                let mut joined: Option<Dbm> = None;
+                for arm in arms {
+                    if rem.unsat {
+                        break;
+                    }
+                    let mut arm_dbm = rem.clone();
+                    let mut pat_defs = std::collections::HashSet::new();
+                    let body = match arm {
+                        lang_syntax::syntax::GuardArm::Wildcard(b) => {
+                            rem.unsat = true;
+                            *b
+                        }
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            if let Some(cond) = condition.as_single_expr() {
+                                self.relate_proofs_in_dbm(dctx, &mut arm_dbm, cond, true);
+                                if self.is_pure_condition_expr_in(dctx.file, cond) {
+                                    self.relate_proofs_in_dbm(dctx, &mut rem, cond, false);
+                                }
+                            } else {
+                                for item in &condition.items {
+                                    match item {
+                                        lang_syntax::syntax::ConditionItem::Expr(cond) => {
+                                            self.relate_proofs_in_dbm(
+                                                dctx,
+                                                &mut arm_dbm,
+                                                *cond,
+                                                true,
+                                            );
+                                        }
+                                        lang_syntax::syntax::ConditionItem::Let {
+                                            pattern,
+                                            value,
+                                            ..
+                                        } => {
+                                            self.collect_pattern_def_ids(
+                                                dctx.file,
+                                                *pattern,
+                                                &mut pat_defs,
+                                            );
+                                            self.seed_pattern_proofs_in_dbm(
+                                                dctx,
+                                                &mut arm_dbm,
+                                                *pattern,
+                                                *value,
+                                            );
+                                        }
+                                    }
+                                }
+                                if let [
+                                    lang_syntax::syntax::ConditionItem::Let {
+                                        pattern, value, ..
+                                    },
+                                ] = condition.items.as_slice()
+                                {
+                                    self.negate_pattern_proofs_in_dbm(
+                                        dctx, &mut rem, *pattern, *value,
+                                    );
+                                }
+                            }
+                            *body
+                        }
+                    };
+                    self.constrain_expr(dctx, &mut arm_dbm, target, body);
+                    if !pat_defs.is_empty() {
+                        arm_dbm.project_out(|a| match a {
+                            Atom::Val(p) | Atom::Len(p) => pat_defs.contains(&p.root),
+                            _ => false,
+                        });
+                    }
+                    joined = Some(match joined {
+                        None => arm_dbm,
+                        Some(acc) => Dbm::join(&acc, &arm_dbm),
+                    });
+                }
+                if let Some(j) = joined {
+                    *dbm = j;
+                }
+            }
+            Expr::Match {
+                is_meta: false,
+                value,
+                arms,
+                ..
+            } => {
+                let mut rem = dbm.clone();
+                let mut joined: Option<Dbm> = None;
+                for arm in arms {
+                    if rem.unsat {
+                        break;
+                    }
+                    arm.for_each_case(&mut |pattern, guard, body| {
+                        if rem.unsat {
+                            return;
+                        }
+                        let mut arm_dbm = rem.clone();
+                        let mut pat_defs = std::collections::HashSet::new();
+                        self.collect_pattern_def_ids(dctx.file, pattern, &mut pat_defs);
+                        self.seed_pattern_proofs_in_dbm(dctx, &mut arm_dbm, pattern, *value);
+                        if let Some(g) = guard {
+                            if let Some(cond) = g.as_single_expr() {
+                                self.relate_proofs_in_dbm(dctx, &mut arm_dbm, cond, true);
+                            } else {
+                                for item in &g.items {
+                                    match item {
+                                        lang_syntax::syntax::ConditionItem::Expr(cond) => {
+                                            self.relate_proofs_in_dbm(
+                                                dctx,
+                                                &mut arm_dbm,
+                                                *cond,
+                                                true,
+                                            );
+                                        }
+                                        lang_syntax::syntax::ConditionItem::Let {
+                                            pattern: gp,
+                                            value: gv,
+                                            ..
+                                        } => {
+                                            self.collect_pattern_def_ids(
+                                                dctx.file,
+                                                *gp,
+                                                &mut pat_defs,
+                                            );
+                                            self.seed_pattern_proofs_in_dbm(
+                                                dctx,
+                                                &mut arm_dbm,
+                                                *gp,
+                                                *gv,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            self.negate_pattern_proofs_in_dbm(dctx, &mut rem, pattern, *value);
+                        }
+                        self.constrain_expr(dctx, &mut arm_dbm, target, body);
+                        if !pat_defs.is_empty() {
+                            arm_dbm.project_out(|a| match a {
+                                Atom::Val(p) | Atom::Len(p) => pat_defs.contains(&p.root),
+                                _ => false,
+                            });
+                        }
+                        joined = Some(match joined.take() {
+                            None => arm_dbm,
+                            Some(acc) => Dbm::join(&acc, &arm_dbm),
+                        });
+                    });
+                }
+                if let Some(j) = joined {
+                    *dbm = j;
+                }
+            }
             Expr::Block { statements, .. } => {
                 if let Some(tail) = Self::block_tail_expr_if_direct(ast, statements) {
                     self.constrain_expr(dctx, dbm, target, tail);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn is_pure_condition_expr_in(
+        &self,
+        file: lang_source::span::FileId,
+        expr: ExprId,
+    ) -> bool {
+        let mut muts = crate::narrowing::invalidate::LoopMutations::default();
+        self.collect_loop_mutations_detailed_in(file, expr, &mut muts);
+        muts.mutated_places.is_empty()
+            && muts.indexed_places.is_empty()
+            && muts.resized_places.is_empty()
+            && muts.open_mut == crate::narrowing::invalidate::OpenMutation::None
+    }
+
+    pub(crate) fn seed_pattern_proofs_in_dbm(
+        &self,
+        dctx: DbmCtx<'_>,
+        dbm: &mut Dbm,
+        pattern: lang_syntax::syntax::PatternId,
+        value_expr: ExprId,
+    ) {
+        use lang_syntax::syntax::Pattern;
+        use num_traits::ToPrimitive;
+        let ast = self.ast(dctx.file);
+        match &ast.pattern(pattern).value {
+            Pattern::Wildcard => {}
+            Pattern::Binding(_, name) => {
+                if let Some(id) = self.resolve(name.span) {
+                    let target = crate::solver::Place::local(id);
+                    if self.is_int_expr_in(dctx.file, value_expr) {
+                        self.constrain_expr(dctx, dbm, &Atom::Val(target.clone()), value_expr);
+                    }
+                    if let Some(vp) = self.resolve_place_in(dctx.file, value_expr) {
+                        dbm.add_eq(Atom::Len(target), Atom::Len(vp), 0);
+                    }
+                }
+            }
+            Pattern::Literal(lit) => {
+                if let Some(p) = self.resolve_place_in(dctx.file, value_expr) {
+                    match crate::literal(lit) {
+                        Ok(crate::Value::Int(n)) => {
+                            if let Some(c) = n.to_i128() {
+                                dbm.add_eq(Atom::Val(p), Atom::Zero, c);
+                            }
+                        }
+                        Ok(crate::Value::Bool(b)) => {
+                            dbm.add_bool(p, b);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Pattern::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                self.relate_range_in_dbm(
+                    dctx,
+                    dbm,
+                    value_expr,
+                    crate::narrowing::relate::RangeBounds {
+                        start: *start,
+                        end: *end,
+                        inclusive: *inclusive,
+                    },
+                    true,
+                );
+            }
+            Pattern::Or(items) => {
+                let mut joined: Option<Dbm> = None;
+                for &item in items {
+                    let mut branch = dbm.clone();
+                    self.seed_pattern_proofs_in_dbm(dctx, &mut branch, item, value_expr);
+                    joined = Some(match joined {
+                        None => branch,
+                        Some(acc) => Dbm::join(&acc, &branch),
+                    });
+                }
+                if let Some(j) = joined {
+                    *dbm = j;
+                }
+            }
+            Pattern::Constructor(path, items_opt) => {
+                if let Some(seg) = path.segments.last()
+                    && let Some(p) = self.resolve_place_in(dctx.file, value_expr)
+                {
+                    dbm.add_is_tag(Atom::Val(p), seg.name.value.clone());
+                }
+                if let Some(items) = items_opt
+                    && let [inner_pat] = items.as_slice()
+                    && let Pattern::Binding(_, name) = &ast.pattern(*inner_pat).value
+                    && let Some(id) = self.resolve(name.span)
+                    && let Some(seg) = path.segments.last()
+                    && matches!(seg.name.value.as_str(), "Some" | "Ok")
+                {
+                    let target = Atom::Val(crate::solver::Place::local(id));
+                    if let Some(proofs) = dctx.call_proofs.get(&value_expr) {
+                        for cp in proofs {
+                            if !cp.is_payload {
+                                continue;
+                            }
+                            if let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {
+                                ReturnAtom::SubjectVal(p) if p.is_empty() => Some(target.clone()),
+                                ReturnAtom::SubjectLen(p) if p.is_empty() => {
+                                    Some(Atom::Len(crate::solver::Place::local(id)))
+                                }
+                                ReturnAtom::Caller(a) => Some(a.clone()),
+                                _ => None,
+                            }) {
+                                dbm.assume(&pred);
+                            }
+                        }
+                    }
+                    if let Some(vty) = self.types.get(&ast.expr(value_expr).span).cloned() {
+                        let norm = self.normalize(&vty);
+                        let payload_ty = if seg.name.value == "Some" {
+                            norm.as_option(self.hir).cloned()
+                        } else {
+                            norm.as_result(self.hir).map(|(ok, _)| ok.clone())
+                        };
+                        if let Some(pt) = payload_ty {
+                            self.constrain_atom_from_ty(dctx, dbm, &target, &pt);
+                        }
+                    }
+                }
+            }
+            Pattern::Typed { pattern: inner, .. } => {
+                self.seed_pattern_proofs_in_dbm(dctx, dbm, *inner, value_expr);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn negate_pattern_proofs_in_dbm(
+        &self,
+        dctx: DbmCtx<'_>,
+        dbm: &mut Dbm,
+        pattern: lang_syntax::syntax::PatternId,
+        value_expr: ExprId,
+    ) {
+        use lang_syntax::syntax::Pattern;
+        use num_traits::ToPrimitive;
+        let ast = self.ast(dctx.file);
+        match &ast.pattern(pattern).value {
+            Pattern::Wildcard | Pattern::Binding(..) => {
+                dbm.unsat = true;
+            }
+            Pattern::Literal(lit) => {
+                if let Some(p) = self.resolve_place_in(dctx.file, value_expr) {
+                    match crate::literal(lit) {
+                        Ok(crate::Value::Int(n)) => {
+                            if let Some(c) = n.to_i128() {
+                                dbm.add_ne(Atom::Val(p), Atom::Zero, c);
+                            }
+                        }
+                        Ok(crate::Value::Bool(b)) => {
+                            dbm.add_bool(p, !b);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Pattern::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                self.relate_range_in_dbm(
+                    dctx,
+                    dbm,
+                    value_expr,
+                    crate::narrowing::relate::RangeBounds {
+                        start: *start,
+                        end: *end,
+                        inclusive: *inclusive,
+                    },
+                    false,
+                );
+            }
+            Pattern::Or(items) => {
+                for &item in items {
+                    self.negate_pattern_proofs_in_dbm(dctx, dbm, item, value_expr);
+                }
+            }
+            Pattern::Constructor(path, items_opt) => {
+                let irrefutable_payload = items_opt.as_ref().is_none_or(|items| {
+                    items.iter().all(|&p| {
+                        matches!(
+                            ast.pattern(p).value,
+                            Pattern::Wildcard | Pattern::Binding(..)
+                        )
+                    })
+                });
+                if irrefutable_payload
+                    && let Some(seg) = path.segments.last()
+                    && let Some(p) = self.resolve_place_in(dctx.file, value_expr)
+                {
+                    dbm.add_not_tag(Atom::Val(p), seg.name.value.clone());
                 }
             }
             _ => {}

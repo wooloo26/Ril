@@ -91,8 +91,7 @@ pub mut fn clear<T>(mut d: Deque<T>) -> () {
 pub ref fn to_array<T>(ref d: Deque<T>) @gc -> new []T {
     let f_len = len(ref d._.front)
     let mut out: []T = Array::with_capacity(f_len + len(ref d._.back))
-    recur f_len as rem
-    where 0 <= rem && rem <= f_len {
+    recur f_len as rem {
         if rem > 0 {
             Array::push(mut out, d._.front[rem - 1])
             recur(rem - 1)

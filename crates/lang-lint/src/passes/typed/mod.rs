@@ -84,6 +84,54 @@ pub fn run(ctx: &mut LintContext<'_>) {
                 }
             }
         }
+        if ctx.may_fire(&registry::REDUNDANT_LOOP_INVARIANT) {
+            for &inv_span in &typed.proofs.redundant_loop_invariants {
+                if inv_span.file == file_id && !ctx.is_in_pruned_meta_branch(inv_span) {
+                    ctx.report(
+                        &registry::REDUNDANT_LOOP_INVARIANT,
+                        inv_span,
+                        "explicit `recur` loop invariant is already inferred by the proof solver",
+                    )
+                    .with_help("remove this redundant `where` loop invariant");
+                }
+            }
+        }
+        if ctx.may_fire(&registry::REDUNDANT_WHERE_RECUR_MEASURE) {
+            for &measure_span in &typed.proofs.redundant_recur_measures {
+                if measure_span.file == file_id && !ctx.is_in_pruned_meta_branch(measure_span) {
+                    ctx.report(
+                        &registry::REDUNDANT_WHERE_RECUR_MEASURE,
+                        measure_span,
+                        "explicit `where recur(...)` measure is redundant; size-change termination already proves termination",
+                    )
+                    .with_help("remove this `where recur(...)` clause");
+                }
+            }
+        }
+        if ctx.may_fire(&registry::REDUNDANT_WHERE_CLAUSE) {
+            for &where_span in &typed.proofs.redundant_where_clauses {
+                if where_span.file == file_id && !ctx.is_in_pruned_meta_branch(where_span) {
+                    ctx.report(
+                        &registry::REDUNDANT_WHERE_CLAUSE,
+                        where_span,
+                        "`where` precondition is already directly entailed by parameter types or earlier `where` clauses",
+                    )
+                    .with_help("remove this redundant `where` clause");
+                }
+            }
+        }
+        if ctx.may_fire(&registry::REDUNDANT_PRIVATE_POSTCONDITION) {
+            for &post_span in &typed.proofs.redundant_private_postconditions {
+                if post_span.file == file_id && !ctx.is_in_pruned_meta_branch(post_span) {
+                    ctx.report(
+                        &registry::REDUNDANT_PRIVATE_POSTCONDITION,
+                        post_span,
+                        "private `where ->` postcondition is already inferred automatically by the solver",
+                    )
+                    .with_help("remove this redundant private postcondition");
+                }
+            }
+        }
         let root_flags = WalkFlags {
             in_loop: false,
             in_recur_body_direct: false,
@@ -199,6 +247,37 @@ pub(super) fn walk_stmt(
             } = binding.as_ref();
             let val_id = &val_id;
             exprs::walk_pattern(ctx, env, *pattern);
+            // `redundant_local_type_annotation` (Allow/pedantic by default)
+            if let Some(ty_id) = ty
+                && ctx.may_fire(&registry::REDUNDANT_LOCAL_TYPE_ANNOTATION)
+            {
+                let ty_span = ast.ty(*ty_id).span;
+                if typed.proofs.redundant_local_annotations.contains(&ty_span) {
+                    let mut builder = ctx
+                        .report(
+                            &registry::REDUNDANT_LOCAL_TYPE_ANNOTATION,
+                            ty_span,
+                            "local type annotation duplicates the inferred initializer type",
+                        )
+                        .with_help("remove the redundant type annotation");
+                    if let Some(del_span) = util::colon_type_removal_span(src, file_id, ty_span) {
+                        builder = builder.with_fix(Fix {
+                            id: format!(
+                                "redundant_local_type_annotation:{}:{}",
+                                file_id.0, ty_span.start
+                            ),
+                            title: "Remove redundant type annotation".to_owned(),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(del_span, String::new())],
+                            delta: None,
+                        });
+                    }
+                    let _ = builder;
+                }
+            }
             // `zero_binding_let`: non-wildcard irrefutable `let` pattern that introduces no names
             // (exempting unit must-consume linear types consumed by pattern, e.g. `let Token = ...`).
             if fallback.is_none()

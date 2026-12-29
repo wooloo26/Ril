@@ -1085,15 +1085,28 @@ type sum Expr<T> {
 }
 fn upcast(e: Expr<Nat>) -> Expr<int> { e }
 
--- @case phase4_gadt_unannotated_match_rejected_e0351 compile-fail E0301
+-- @case phase4_gadt_unannotated_match_infers_param compile-pass
+type sum Expr<T> {
+    LitInt(int) -> Expr<int>
+    LitBool(bool) -> Expr<bool>
+}
+fn ok<T>(e: Expr<T>) -> T {
+    let v = match e {
+        Expr::LitInt(n) -> n
+        Expr::LitBool(b) -> b
+    }
+    v
+}
+
+-- @case phase4_gadt_unannotated_match_incompatible_rejected_e0301 compile-fail E0301
 type sum Expr<T> {
     LitInt(int) -> Expr<int>
     LitBool(bool) -> Expr<bool>
 }
 fn bad<T>(e: Expr<T>) -> () {
     let _ = match e {
-        Expr::LitInt(n) -> n
-        Expr::LitBool(b) -> b
+        Expr::LitInt(_) -> "hi"
+        Expr::LitBool(_) -> 1
     }
 }
 
@@ -1161,4 +1174,47 @@ type fn Bad -> type sum {
 -- @case phase4_gadt_mode_after_arrow_rejected_e0120 compile-fail E0120 stage=parse
 type sum Bad<T> {
     A -> new Bad<int>
+}
+
+-- @case phase4b_bidirectional_inference_upgrades_pass compile-pass
+type nom Box<T>(.{ val: T })
+
+fn apply<T, U>(f: fn(T) -> U, x: T) -> U {
+    f(x)
+}
+
+fn take_f32(x: f32) -> f32 {
+    let y = x + 1.5
+    let arr: []f32 = [1.0, y]
+    let opt: f32 = Some(2.5) ?? 0.5
+    if in(opt, 0.0..=5.0) { arr[0] + opt } else { y }
+}
+
+fn ok() -> (f32, f64, int, []Nat) {
+    let f: f32 = take_f32(0.5)
+    let d: f64 = 1.5
+    let r = apply(\n -> n + 1, 41)
+    let b = Box::(.{ val: r })
+    let mut xs = []
+    Array::push(mut xs, 1)
+    Array::push(mut xs, 2)
+    let nats: []Nat = xs
+    (f, d, b._.val, nats)
+}
+
+-- @case phase4b_deferred_float_f32_overflow_e0326 compile-fail E0326 stage=type
+fn bad() -> f32 {
+    1.0e40
+}
+
+-- @case phase4b_cast_refined_target_soundness_e0364 compile-fail E0364 stage=type
+fn bad(x: int) -> Nat {
+    x as Nat
+}
+
+-- @case phase4b_empty_container_deferred_refinement_rejects_bad_write_e0301 compile-fail E0301 stage=type
+fn bad() -> []Nat {
+    let mut xs = []
+    Array::push(mut xs, -1)
+    xs
 }

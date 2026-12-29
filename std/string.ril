@@ -350,10 +350,7 @@ pub fn split_n(text: str, separator: str, max_parts: Positive) @gc -> new []str 
     let total = len(text)
     let mut out: []str = []
     recur 0 as pos, 1 as part
-    where
-        0 <= pos && pos <= total && 1 <= part && part <= max_parts
-        recur(max_parts - part)
-    {
+    where 0 <= pos && pos <= total && 1 <= part && part <= max_parts {
         if part == max_parts {
             Array::push(mut out, text[pos..])
         } else {

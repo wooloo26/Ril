@@ -62,8 +62,7 @@ where
     }
 
     fn trim_end(pos: 0..n, line_end: pos..=n) @no(gc) -> pos..=line_end {
-        recur line_end as e
-        where e >= pos && e <= line_end {
+        recur line_end as e {
             if e > pos {
                 let b = data[e - 1]
                 if b == ' ' || b == '\t' || b == '\r' {

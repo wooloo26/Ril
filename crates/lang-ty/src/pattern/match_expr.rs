@@ -168,6 +168,7 @@ impl Checker<'_> {
         let staged = is_meta
             && arms.iter().all(|a| matches!(a, MatchArm::Case { .. }))
             && self.stage_match(env, span, value, arms);
+        let entry_unsat = env.flow.refinements.dbm.unsat;
         let mut state = MatchCheckState {
             prior: Vec::new(),
             covered: HashSet::new(),
@@ -177,6 +178,9 @@ impl Checker<'_> {
             merged_unpacked: HashSet::new(),
             saw_dependent_meta_arms: false,
             saw_meta_arm_error: false,
+            saw_gadt_narrowing: false,
+            arm_gadt_results: Vec::new(),
+            entry_unsat,
         };
         let arm_ctx = MatchArmCheckCtx {
             is_meta,
@@ -230,6 +234,7 @@ impl Checker<'_> {
         input: &Ty,
         match_span: Span,
     ) {
+        let entry_unsat = env.flow.refinements.dbm.unsat;
         let mut state = MatchCheckState {
             prior: Vec::new(),
             covered: HashSet::new(),
@@ -239,6 +244,9 @@ impl Checker<'_> {
             merged_unpacked: HashSet::new(),
             saw_dependent_meta_arms: false,
             saw_meta_arm_error: false,
+            saw_gadt_narrowing: false,
+            arm_gadt_results: Vec::new(),
+            entry_unsat,
         };
         let arm_ctx = MatchArmCheckCtx {
             is_meta: false,
@@ -298,6 +306,7 @@ impl Checker<'_> {
                     }
                     let (_, pattern_tags) = self.pattern_tags(env, *pattern, input);
                     let shape = self.pattern_shape(env, *pattern, input);
+                    let mut reported_unreachable = false;
                     if !self.useful(env, &state.prior, shape.clone(), input)
                         && !env.flags.shadow
                         && !state.saw_dependent_meta_arms
@@ -305,6 +314,7 @@ impl Checker<'_> {
                         self.staging
                             .unreachable_match_arms
                             .push(self.ast(env.ctx.file).pattern(*pattern).span);
+                        reported_unreachable = true;
                     }
                     if let Some(guard) = guard {
                         if is_meta {
@@ -330,6 +340,17 @@ impl Checker<'_> {
                         state.prior.push(shape);
                         self.negate_pattern_proofs(&mut state.remaining_env, *pattern, value);
                     }
+                    if !reported_unreachable
+                        && !is_meta
+                        && !env.flags.shadow
+                        && !state.entry_unsat
+                        && !state.saw_dependent_meta_arms
+                        && local.flow.refinements.dbm.unsat
+                    {
+                        self.staging
+                            .unreachable_match_arms
+                            .push(self.ast(env.ctx.file).pattern(*pattern).span);
+                    }
                     if !matches!(
                         self.ast(env.ctx.file).pattern(*pattern).value,
                         Pattern::Or(_)
@@ -351,6 +372,7 @@ impl Checker<'_> {
                     let arm_expected = arm_expected_owned.as_ref().or(expected);
                     let mut found = self.expr(&mut local, *body, arm_expected);
                     if has_gadt_narrowing {
+                        state.saw_gadt_narrowing = true;
                         if let Some(exp) = expected {
                             found = self.reabstract_refined_ty(env, &local, &found, exp);
                         }
@@ -373,7 +395,56 @@ impl Checker<'_> {
                             }
                         });
                     }
-                    state.result = self.join(env, span, state.result.clone(), found);
+                    if expected.is_none() && found != Ty::Never {
+                        let arm_eqs: std::collections::HashMap<
+                            lang_hir::DefinitionId,
+                            crate::GenericValue,
+                        > = gadt_eqs
+                            .iter()
+                            .map(|(&pid, ty)| (pid, crate::GenericValue::Type(ty.clone())))
+                            .collect();
+                        state.arm_gadt_results.push((found.clone(), arm_eqs));
+                    }
+                    if expected.is_none()
+                        && state.saw_gadt_narrowing
+                        && state.result != Ty::Never
+                        && found != Ty::Never
+                        && !self.fits(env, &found, &state.result)
+                        && !self.fits(env, &state.result, &found)
+                    {
+                        // Attempt inverse GADT reabstraction to a single `Ty::Param` from the
+                        // union of per-arm GADT equations only when direct join fails.
+                        let mut candidates: Vec<lang_hir::DefinitionId> = Vec::new();
+                        for (_, eqs) in &state.arm_gadt_results {
+                            for &pid in eqs.keys() {
+                                if !candidates.contains(&pid) {
+                                    candidates.push(pid);
+                                }
+                            }
+                        }
+                        let mut matched_param: Option<Ty> = None;
+                        for pid in candidates {
+                            let cand = Ty::Param(pid);
+                            let ok = state.arm_gadt_results.iter().all(|(arm_ty, eqs)| {
+                                let inst = crate::subst::substitute(&cand, eqs);
+                                self.equiv(env, arm_ty, &inst)
+                            });
+                            if ok {
+                                if matched_param.is_some() {
+                                    matched_param = None;
+                                    break;
+                                }
+                                matched_param = Some(cand);
+                            }
+                        }
+                        if let Some(reabs) = matched_param {
+                            state.result = reabs;
+                        } else {
+                            state.result = self.join(env, span, state.result.clone(), found);
+                        }
+                    } else {
+                        state.result = self.join(env, span, state.result.clone(), found);
+                    }
                 }
                 MatchArm::MetaRecur {
                     pattern,
@@ -1022,4 +1093,10 @@ struct MatchCheckState {
     merged_unpacked: HashSet<crate::solver::Place>,
     saw_dependent_meta_arms: bool,
     saw_meta_arm_error: bool,
+    saw_gadt_narrowing: bool,
+    arm_gadt_results: Vec<(
+        Ty,
+        std::collections::HashMap<lang_hir::DefinitionId, crate::GenericValue>,
+    )>,
+    entry_unsat: bool,
 }

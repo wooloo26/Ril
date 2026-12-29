@@ -119,11 +119,7 @@ pub ref fn last_index_of(
         return None
     }
     let limit = n - m
-    recur limit as i
-    where
-        0 <= i && i <= limit
-        recur(i)
-    {
+    recur limit as i {
         match {
             matches_at(ref data, i, ref needle) -> Some(i)
             i == 0 -> None
@@ -319,8 +315,7 @@ pub sub Cursor {
     pub mut fn skip_until_byte(mut c: Cursor, target: U8) -> () {
         let data = c.data
         let n = len(data)
-        recur c.pos as cur
-        where 0 <= cur && cur <= n {
+        recur c.pos as cur {
             if cur < n && data[cur] != target {
                 recur(cur + 1)
             }
@@ -333,8 +328,7 @@ pub sub Cursor {
     pub mut fn skip_while(mut c: Cursor, pred: fn(U8) @& -> bool) -> () {
         let data = c.data
         let n = len(data)
-        recur c.pos as cur
-        where 0 <= cur && cur <= n {
+        recur c.pos as cur {
             if cur < n && pred(data[cur]) {
                 recur(cur + 1)
             }

@@ -92,6 +92,133 @@ impl Checker<'_> {
         collector.out
     }
 
+    /// Collects outer confined `var` locals and exclusive `mut` integer field places
+    /// mutated inside `body` (capped at 8) for SCT termination tracking.
+    pub(super) fn collect_mutated_int_places(
+        &self,
+        file: lang_source::span::FileId,
+        expr: ExprId,
+    ) -> Vec<crate::solver::Place> {
+        use lang_syntax::visit::{AstVisitor, walk_expr};
+
+        struct IntPlaceCollector<'a> {
+            checker: &'a Checker<'a>,
+            file: lang_source::span::FileId,
+            seen: HashSet<crate::solver::Place>,
+            out: Vec<crate::solver::Place>,
+        }
+
+        impl<'ast> AstVisitor<'ast> for IntPlaceCollector<'_> {
+            fn visit_ty(&mut self, _ast: &'ast syntax::Ast, _id: syntax::TypeId) {}
+
+            fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: ExprId) {
+                if self.out.len() >= 8 {
+                    return;
+                }
+                match &ast.expr(id).value {
+                    Expr::Binary { op, left, right }
+                        if matches!(op.value.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | ">>=") =>
+                    {
+                        if let Some(p) = self.checker.resolve_place_in(self.file, *left)
+                            && self.seen.insert(p.clone())
+                            && self.out.len() < 8
+                        {
+                            self.out.push(p);
+                        }
+                        self.visit_expr(ast, *right);
+                    }
+                    Expr::Closure { .. } | Expr::Meta(_) => {}
+                    _ => walk_expr(self, ast, id),
+                }
+            }
+        }
+
+        let mut collector = IntPlaceCollector {
+            checker: self,
+            file,
+            seen: HashSet::new(),
+            out: Vec::new(),
+        };
+        collector.visit_expr(self.ast(file), expr);
+        collector.out
+    }
+
+    /// Extracts sorted integer threshold constants from loop body comparisons,
+    /// merged with standard integer width boundaries for bounded widening.
+    pub(super) fn collect_loop_thresholds(
+        &self,
+        file: lang_source::span::FileId,
+        expr: ExprId,
+    ) -> Vec<i128> {
+        use lang_syntax::visit::{AstVisitor, walk_expr};
+        use num_traits::ToPrimitive;
+
+        struct ThresholdCollector<'a> {
+            checker: &'a Checker<'a>,
+            file: lang_source::span::FileId,
+            out: Vec<i128>,
+        }
+
+        impl<'ast> AstVisitor<'ast> for ThresholdCollector<'_> {
+            fn visit_ty(&mut self, _ast: &'ast syntax::Ast, _id: syntax::TypeId) {}
+
+            fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: ExprId) {
+                if self.out.len() >= 32 {
+                    return;
+                }
+                if let Expr::Binary { op, left, right } = &ast.expr(id).value
+                    && matches!(op.value.as_str(), "<" | "<=" | ">" | ">=" | "==" | "!=")
+                {
+                    for &side in &[left, right] {
+                        if let Some(n) = self.checker.literal_integer_in(self.file, *side)
+                            && let Some(v) = n.to_i128()
+                        {
+                            self.out.push(v);
+                            if let Some(vp1) = v.checked_add(1) {
+                                self.out.push(vp1);
+                            }
+                            if let Some(vm1) = v.checked_sub(1) {
+                                self.out.push(vm1);
+                            }
+                            if let Some(nv) = v.checked_neg() {
+                                self.out.push(nv);
+                            }
+                        }
+                    }
+                }
+                if !matches!(ast.expr(id).value, Expr::Closure { .. } | Expr::Meta(_)) {
+                    walk_expr(self, ast, id);
+                }
+            }
+        }
+
+        let mut collector = ThresholdCollector {
+            checker: self,
+            file,
+            out: vec![
+                0,
+                1,
+                127,
+                128,
+                255,
+                256,
+                32_767,
+                32_768,
+                65_535,
+                65_536,
+                i32::MAX as i128,
+                u32::MAX as i128,
+                (1i128 << 62) - 1,
+                i64::MAX as i128,
+                u64::MAX as i128,
+            ],
+        };
+        collector.visit_expr(self.ast(file), expr);
+        collector.out.sort_unstable();
+        collector.out.dedup();
+        collector.out
+    }
+
     pub(super) fn recur_slot_only_nonneg_steps(
         &self,
         file: lang_source::span::FileId,

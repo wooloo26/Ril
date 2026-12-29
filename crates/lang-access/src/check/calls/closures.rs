@@ -917,6 +917,27 @@ impl Analyzer<'_> {
                     check_shared_return(ret_val);
                 }
             }
+            if sig.result_mode == Mode::Ref {
+                let mut check_ref_return = |datum: &Datum| {
+                    if datum
+                        .roots
+                        .iter()
+                        .any(|root| !root.new && root.mode == Access::Mut)
+                    {
+                        self.error(
+                            Code::E0528,
+                            node.span,
+                            "a call-scoped writer cannot escape in a ref return",
+                        );
+                    }
+                };
+                if implicit && inner.reachable {
+                    check_ref_return(&output);
+                }
+                for ret_val in &inner.return_values {
+                    check_ref_return(ret_val);
+                }
+            }
             if sig.result_mode == Mode::New {
                 if !all_returns_fresh {
                     self.error(

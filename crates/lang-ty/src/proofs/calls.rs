@@ -47,7 +47,14 @@ impl Checker<'_> {
             let norm = self.normalize(r);
             Self::ty_contains_refinement(&norm).then_some(norm)
         });
-        if env.fn_ctx.exit_where_proofs.is_empty() && refined_return_ty.is_none() {
+        let recording_summary_fn = env
+            .fn_ctx
+            .current_fn
+            .filter(|id| self.proof_scratch.private_exit_accum.contains_key(id));
+        if env.fn_ctx.exit_where_proofs.is_empty()
+            && refined_return_ty.is_none()
+            && recording_summary_fn.is_none()
+        {
             return;
         }
         if let Some(e) = expr {
@@ -63,6 +70,16 @@ impl Checker<'_> {
         let defers = exit_env.frame.active_defers.clone();
         for defer_expr in defers {
             self.invalidate_loop_mutations(&mut exit_env, defer_expr);
+        }
+
+        if let Some(fn_id) = recording_summary_fn
+            && !exit_env.flow.refinements.dbm.unsat
+        {
+            self.record_private_summary_exit(&exit_env, fn_id, expr);
+        }
+
+        if env.fn_ctx.exit_where_proofs.is_empty() && refined_return_ty.is_none() {
+            return;
         }
 
         if let Some(expected_ret) = exit_env.fn_ctx.expected_return.clone() {
@@ -186,8 +203,12 @@ impl Checker<'_> {
             {
                 FalliblePayload::Vacuous
             }
-            Expr::Call { callee, args } => {
-                if let Expr::Path(path) = &ast.expr(*callee).value
+            Expr::Call { .. }
+            | Expr::Pipeline {
+                propagate: false, ..
+            } => {
+                if let Some((callee, args, false)) = self.desugar_call_like(env.ctx.file, expr)
+                    && let Expr::Path(path) = &ast.expr(callee).value
                     && let Some(seg) = path.segments.last()
                 {
                     match seg.name.value.as_str() {
@@ -196,12 +217,12 @@ impl Checker<'_> {
                         }
                         "Some" if is_std_variant(path, lang_hir::StdType::Option) => {
                             if let [arg] = args.as_slice() {
-                                return FalliblePayload::Payload(arg.value);
+                                return FalliblePayload::Payload(*arg);
                             }
                         }
                         "Ok" if is_std_variant(path, lang_hir::StdType::Result) => {
                             if let [arg] = args.as_slice() {
-                                return FalliblePayload::Payload(arg.value);
+                                return FalliblePayload::Payload(*arg);
                             }
                         }
                         _ => {}
@@ -851,7 +872,34 @@ impl Checker<'_> {
             .as_ref()
             .map(|c| self.normalize(&crate::subst::substitute(&c.result, generics)));
         let ret_has_refinement = ret_ty.as_ref().is_some_and(Self::ty_contains_refinement);
-        if exit_where_proofs.is_empty() && exit_where_exprs.is_empty() && !ret_has_refinement {
+        // Mark recursion if calling any function currently on the private summary stack.
+        if let Some(pos) = self
+            .proof_scratch
+            .active_summary_fns
+            .iter()
+            .position(|&fid| fid == callee_id)
+        {
+            for &cyc_id in self
+                .proof_scratch
+                .active_summary_fns
+                .get(pos..)
+                .unwrap_or(&[])
+            {
+                if let Some(acc) = self.proof_scratch.private_exit_accum.get_mut(&cyc_id) {
+                    acc.saw_recursion = true;
+                }
+            }
+        }
+        let private_summary = self
+            .proof_scratch
+            .private_fn_summaries
+            .get(&callee_id)
+            .cloned();
+        if exit_where_proofs.is_empty()
+            && exit_where_exprs.is_empty()
+            && !ret_has_refinement
+            && private_summary.is_none()
+        {
             return None;
         }
         let params = fun.signature.params.clone();
@@ -940,6 +988,93 @@ impl Checker<'_> {
                 env.flow.refinements.dbm = scratch;
             }
         }
+        if let Some(ref summary) = private_summary {
+            if let Some((lo, hi)) = summary.ret_int_bounds {
+                if let Some(neg_lo) = lo.checked_neg() {
+                    instantiated.push(super::CallReturnProof {
+                        pred: crate::solver::ProofPred::diff_le(
+                            None,
+                            Some(super::ReturnAtom::SubjectVal(Vec::new())),
+                            neg_lo,
+                        ),
+                        is_payload: false,
+                    });
+                }
+                instantiated.push(super::CallReturnProof {
+                    pred: crate::solver::ProofPred::diff_le(
+                        Some(super::ReturnAtom::SubjectVal(Vec::new())),
+                        None,
+                        hi,
+                    ),
+                    is_payload: false,
+                });
+            }
+            if let Some((lo, hi)) = summary.ret_len_bounds {
+                if let Some(neg_lo) = lo.checked_neg() {
+                    instantiated.push(super::CallReturnProof {
+                        pred: crate::solver::ProofPred::diff_le(
+                            None,
+                            Some(super::ReturnAtom::SubjectLen(Vec::new())),
+                            neg_lo,
+                        ),
+                        is_payload: false,
+                    });
+                }
+                instantiated.push(super::CallReturnProof {
+                    pred: crate::solver::ProofPred::diff_le(
+                        Some(super::ReturnAtom::SubjectLen(Vec::new())),
+                        None,
+                        hi,
+                    ),
+                    is_payload: false,
+                });
+            }
+            for &crate::check::RetParamOffset {
+                formal_idx: p_idx,
+                param_is_len,
+                ret_is_len,
+                ret_minus_param_ub: hi_opt,
+                param_minus_ret_ub: lo_opt,
+            } in &summary.ret_param_offsets
+            {
+                let Some(Some(caller_arg)) = arg_by_formal.get(p_idx) else {
+                    continue;
+                };
+                let Some(arg_place) = self.resolve_place_in(env.ctx.file, *caller_arg) else {
+                    continue;
+                };
+                let caller_atom = if param_is_len {
+                    Atom::Len(arg_place)
+                } else {
+                    Atom::Val(arg_place)
+                };
+                let subj = if ret_is_len {
+                    super::ReturnAtom::SubjectLen(Vec::new())
+                } else {
+                    super::ReturnAtom::SubjectVal(Vec::new())
+                };
+                if let Some(hi) = hi_opt {
+                    instantiated.push(super::CallReturnProof {
+                        pred: crate::solver::ProofPred::diff_le(
+                            Some(subj.clone()),
+                            Some(super::ReturnAtom::Caller(caller_atom.clone())),
+                            hi,
+                        ),
+                        is_payload: false,
+                    });
+                }
+                if let Some(lo) = lo_opt {
+                    instantiated.push(super::CallReturnProof {
+                        pred: crate::solver::ProofPred::diff_le(
+                            Some(super::ReturnAtom::Caller(caller_atom)),
+                            Some(subj),
+                            lo,
+                        ),
+                        is_payload: false,
+                    });
+                }
+            }
+        }
         if !instantiated.is_empty() {
             env.flow
                 .refinements
@@ -1001,6 +1136,114 @@ impl Checker<'_> {
                 env.flow.refinements.dbm.assume(&pred);
             }
         }
+    }
+
+    fn record_private_summary_exit(
+        &mut self,
+        exit_env: &Env,
+        fn_id: DefinitionId,
+        ret_expr: Option<ExprId>,
+    ) {
+        let Some(mut accum) = self.proof_scratch.private_exit_accum.remove(&fn_id) else {
+            return;
+        };
+        let mut scratch = exit_env.flow.refinements.dbm.clone();
+        let ret_val_atom = if accum.ret_is_int
+            && let Some(re) = ret_expr
+        {
+            Some(self.expr_to_atom(exit_env.dbm_ctx(), &mut scratch, re))
+        } else {
+            None
+        };
+        let ret_len_atom = if accum.ret_has_len
+            && let Some(re) = ret_expr
+        {
+            let t = scratch.fresh_temp();
+            self.constrain_len_expr(exit_env.dbm_ctx(), &mut scratch, &t, re);
+            Some(t)
+        } else {
+            None
+        };
+        if let Some(ref ra) = ret_val_atom {
+            let cur = match (scratch.lb(ra), scratch.ub(ra)) {
+                (Some(l), Some(h)) if l <= h => Some((l, h)),
+                _ => None,
+            };
+            accum.ret_int_bounds = if !accum.saw_normal_exit {
+                cur
+            } else {
+                match (accum.ret_int_bounds, cur) {
+                    (Some((al, ah)), Some((cl, ch))) => Some((al.min(cl), ah.max(ch))),
+                    _ => None,
+                }
+            };
+        }
+        if let Some(ref rl) = ret_len_atom {
+            let cur = match (scratch.lb(rl), scratch.ub(rl)) {
+                (Some(l), Some(h)) if l <= h => Some((l, h)),
+                _ => None,
+            };
+            accum.ret_len_bounds = if !accum.saw_normal_exit {
+                cur
+            } else {
+                match (accum.ret_len_bounds, cur) {
+                    (Some((al, ah)), Some((cl, ch))) => Some((al.min(cl), ah.max(ch))),
+                    _ => None,
+                }
+            };
+        }
+        let subject_atom = ret_val_atom.as_ref().or(ret_len_atom.as_ref());
+        if let Some(sa) = subject_atom {
+            for (idx, &(_, param_id, is_len)) in accum.scalar_params.iter().enumerate() {
+                let p_atom = if is_len {
+                    Atom::Len(Place::local(param_id))
+                } else {
+                    Atom::Val(Place::local(param_id))
+                };
+                let hi = scratch.diff_ub(sa, &p_atom);
+                let lo = scratch.diff_ub(&p_atom, sa);
+                let cur_pair = (hi.is_some() || lo.is_some()).then_some((hi, lo));
+                if let Some(slot) = accum.param_offsets.get_mut(idx) {
+                    *slot = if !accum.saw_normal_exit {
+                        cur_pair
+                    } else {
+                        match (*slot, cur_pair) {
+                            (Some((ahi, alo)), Some((chi, clo))) => {
+                                let mhi = ahi.zip(chi).map(|(a, b)| a.max(b));
+                                let mlo = alo.zip(clo).map(|(a, b)| a.max(b));
+                                (mhi.is_some() || mlo.is_some()).then_some((mhi, mlo))
+                            }
+                            _ => None,
+                        }
+                    };
+                }
+            }
+        }
+        for (idx, &(_, param_id)) in accum.mut_coll_params.iter().enumerate() {
+            let cur_len = Atom::Len(Place::local(param_id));
+            let entry_len = Atom::EntryLen(Place::local(param_id));
+            let max_d = scratch.diff_ub(&cur_len, &entry_len);
+            let min_d = scratch
+                .diff_ub(&entry_len, &cur_len)
+                .and_then(i128::checked_neg);
+            let cur_delta = (min_d.is_some() || max_d.is_some()).then_some((min_d, max_d));
+            if let Some(slot) = accum.mut_len_deltas.get_mut(idx) {
+                *slot = if !accum.saw_normal_exit {
+                    cur_delta
+                } else {
+                    match (*slot, cur_delta) {
+                        (Some((amin, amax)), Some((cmin, cmax))) => {
+                            let mmin = amin.zip(cmin).map(|(a, b)| a.min(b));
+                            let mmax = amax.zip(cmax).map(|(a, b)| a.max(b));
+                            (mmin.is_some() || mmax.is_some()).then_some((mmin, mmax))
+                        }
+                        _ => None,
+                    }
+                };
+            }
+        }
+        accum.saw_normal_exit = true;
+        self.proof_scratch.private_exit_accum.insert(fn_id, accum);
     }
 
     // -------------------------------------------------------------------------

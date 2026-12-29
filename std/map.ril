@@ -130,8 +130,7 @@ where -> Core::Len<map> <= Core::Len<Core::Pre<map>> {
             Array::push(mut drop_keys, k)
         }
     }
-    recur in(ref drop_keys) as k
-    where Core::Len<map> <= Core::Len<Core::Pre<map>> {
+    recur in(ref drop_keys) as k {
         let _ = remove(mut map, k)
     }
 }

@@ -111,35 +111,39 @@ impl Checker<'_> {
             Expr::Raw { base, safe: false } => {
                 self.constrain_len_expr(dctx, dbm, target, *base);
             }
-            Expr::Call { callee, args } => {
-                if let Expr::Path(path) = &ast.expr(*callee).value
-                    && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
-                    && let [arg] = args.as_slice()
-                    && let Some(place) = self.resolve_place_in(dctx.file, arg.value)
-                {
-                    dbm.add_eq(target.clone(), Atom::EntryLen(place), 0);
-                    return;
-                }
-                if let Expr::Path(path) = &ast.expr(*callee).value
-                    && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::Clone)
-                    && let [arg] = args.as_slice()
-                {
-                    self.constrain_len_expr(dctx, dbm, target, arg.value);
-                    return;
-                }
-                if let Some(proofs) = dctx.call_proofs.get(&expr) {
-                    for cp in proofs {
-                        if cp.is_payload {
-                            continue;
+            Expr::Call { .. } | Expr::Pipeline { .. } => {
+                if let Some((callee, args, propagate)) = self.desugar_call_like(dctx.file, expr) {
+                    if !propagate {
+                        if let Expr::Path(path) = &ast.expr(callee).value
+                            && let Some(id) = self.resolve(path.span)
+                            && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
+                            && let [arg] = args.as_slice()
+                            && let Some(place) = self.resolve_place_in(dctx.file, *arg)
+                        {
+                            dbm.add_eq(target.clone(), Atom::EntryLen(place), 0);
+                            return;
                         }
-                        if let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {
-                            ReturnAtom::SubjectLen(p) if p.is_empty() => Some(target.clone()),
-                            ReturnAtom::Caller(a) => Some(a.clone()),
-                            _ => None,
-                        }) {
-                            dbm.assume(&pred);
+                        if let Expr::Path(path) = &ast.expr(callee).value
+                            && let Some(id) = self.resolve(path.span)
+                            && self.hir.intrinsic(id) == Some(Intrinsic::Clone)
+                            && let [arg] = args.as_slice()
+                        {
+                            self.constrain_len_expr(dctx, dbm, target, *arg);
+                            return;
+                        }
+                    }
+                    if let Some(proofs) = dctx.call_proofs.get(&expr) {
+                        for cp in proofs {
+                            if cp.is_payload != propagate {
+                                continue;
+                            }
+                            if let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {
+                                ReturnAtom::SubjectLen(p) if p.is_empty() => Some(target.clone()),
+                                ReturnAtom::Caller(a) => Some(a.clone()),
+                                _ => None,
+                            }) {
+                                dbm.assume(&pred);
+                            }
                         }
                     }
                 }

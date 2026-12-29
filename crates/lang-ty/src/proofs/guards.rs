@@ -337,18 +337,34 @@ impl Checker<'_> {
                 }
             }
         }
-        for (tf_id, args, _) in self.where_proofs_of(&fun.signature, false) {
+        for (tf_id, args, wp_span) in self.where_proofs_of(&fun.signature, false) {
             let arg_vals: Vec<ProofArgVal> = args.into_iter().map(ast_arg_to_proof_val).collect();
             let mut scratch = env.flow.refinements.dbm.clone();
             if let Ok(Some(pred)) =
                 self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
             {
-                scratch.assume(&pred);
-                scratch.forget_temps();
-                env.flow.refinements.dbm = scratch;
+                if !env.flags.shadow
+                    && !env.flow.refinements.dbm.unsat
+                    && scratch.entails_direct(&pred)
+                {
+                    self.proofs.redundant_where_clauses.insert(wp_span);
+                } else {
+                    scratch.assume(&pred);
+                    scratch.forget_temps();
+                    env.flow.refinements.dbm = scratch;
+                }
             }
         }
-        for (expr, _) in self.where_expr_proofs_of(&fun.signature, false) {
+        for (expr, wp_span) in self.where_expr_proofs_of(&fun.signature, false) {
+            if !env.flags.shadow && !env.flow.refinements.dbm.unsat {
+                let mut scratch = env.flow.refinements.dbm.clone();
+                if let Some(pred) = self.lower_expr_to_pred(env, &mut scratch, expr)
+                    && scratch.entails_direct(&pred)
+                {
+                    self.proofs.redundant_where_clauses.insert(wp_span);
+                    continue;
+                }
+            }
             self.relate_proofs(env, expr, true);
         }
         // Seed call-entry ghost atoms (`EntryVal` / `EntryLen`) for parameters (and any `Pre<p.f...>`

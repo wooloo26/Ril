@@ -428,10 +428,7 @@ pub fn attr_group_start_before(ti: TokenIndex, first_attr_start: int) -> int {
     let start_scan = if idx < nt { idx } else { nt - 1 }
     var depth = 0
     recur start_scan as cur
-    where
-        0 <= cur && cur <= start_scan
-        recur(cur)
-    {
+    where 0 <= cur && cur <= start_scan {
         if cur == 0 {
             return first_attr_start
         }

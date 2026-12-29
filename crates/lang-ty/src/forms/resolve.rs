@@ -1828,12 +1828,20 @@ impl Checker<'_> {
             }
             return Ty::Unknown;
         }
+        let expected_adt = expected.and_then(|e| {
+            let mut cur = self.normalize(e);
+            while let Ty::Refined(base, _) = cur {
+                cur = self.normalize(&base);
+            }
+            match cur {
+                Ty::Adt(known) if known.definition == parent => Some(Ty::Adt(known)),
+                _ => None,
+            }
+        });
         let adt = if let Some(exp_parent) = explicit_parent_adt {
             exp_parent
-        } else if let Some(Ty::Adt(known)) = expected
-            && known.definition == parent
-        {
-            Ty::Adt(Arc::clone(known))
+        } else if let Some(known) = expected_adt {
+            known
         } else {
             let args = decl
                 .generics

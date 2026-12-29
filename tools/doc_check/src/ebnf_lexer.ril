@@ -124,7 +124,7 @@ pub fn tokenize_body(
                 b == '[' -> {
                     let cc_end = scan_char_class(data, i)
                     if cc_end > i {
-                        let text = String::decode_utf8(data?[i..cc_end] ?? bytes"") ?? ""
+                        let text = String::decode_utf8(data[i..cc_end]) ?? ""
                         Array::push(mut toks, Tok::(.{ kind: TokKind::CharClass(text), line, col }))
                         recur(cc_end, line, col + (cc_end - i))
                     }

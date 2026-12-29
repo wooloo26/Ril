@@ -12,12 +12,7 @@ fn is_less<T: Orderable>(a: T, b: T) -> bool {
 
 mut fn sift_up<T: Orderable>(mut items: []T, start |> InBounds<items>) -> ()
 where -> Len<items> == Len<Pre<items>> {
-    let n = len(ref items)
-    recur start as idx
-    where
-        0 <= idx && idx < n
-        Len<items> == n
-    {
+    recur start as idx {
         if idx > 0 {
             let parent = (idx - 1) / 2
             if is_less(items[idx], items[parent]) {
@@ -31,8 +26,7 @@ where -> Len<items> == Len<Pre<items>> {
 mut fn sift_down<T: Orderable>(mut items: []T, start |> InBounds<items>) -> ()
 where -> Len<items> == Len<Pre<items>> {
     let n = len(ref items)
-    recur start..n as idx
-    where Len<items> == n {
+    recur start..n as idx {
         let left = idx * 2 + 1
         if left < n {
             let right = left + 1
@@ -67,10 +61,7 @@ pub ref fn from_array<T: Orderable>(ref values: []T) @gc -> new Heap<T> {
     let n = len(ref items)
     if n > 1 {
         recur n / 2 as rem
-        where
-            0 <= rem && rem <= n / 2
-            Len<items> == n
-        {
+        where 0 <= rem && rem <= n / 2 {
             if rem > 0 {
                 sift_down(mut items, rem - 1)
                 recur(rem - 1)

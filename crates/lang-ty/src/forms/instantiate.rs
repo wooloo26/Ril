@@ -947,6 +947,7 @@ impl Checker<'_> {
                 self.check_domain_bound(caller, &mut local, param, &actual, span);
                 if self.diagnostics.len() == diags_before
                     && matches!(actual, Ty::Infer(_))
+                    && !matches!(actual, Ty::Infer(id) if self.is_float_infer(id))
                     && !param
                         .name
                         .value
@@ -956,6 +957,69 @@ impl Checker<'_> {
                         Code::E0344,
                         span,
                         format!("could not infer generic parameter {}", param.name.value),
+                    );
+                }
+            }
+        }
+    }
+
+    pub(crate) fn validate_type_generic_uses(
+        &mut self,
+        caller: &Env,
+        id: DefinitionId,
+        args: &[GenericValue],
+        span: Span,
+    ) {
+        let def = self.hir.definition(id);
+        let Some(stmt) = def.stmt else { return };
+        let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
+            return;
+        };
+        let mut supplied = HashMap::new();
+        for (param, arg) in decl.generics.iter().zip(args) {
+            if let Some(pid) = self.resolve(param.name.span) {
+                let norm_arg = match arg {
+                    GenericValue::Type(t) => GenericValue::Type(self.normalize(t)),
+                    other => other.clone(),
+                };
+                supplied.insert(pid, norm_arg);
+            }
+        }
+        let mut local = Env::new(def.name.span.file, def.scope);
+        local.ctx.caller_scope = Some(caller.effective_scope());
+        local.ctx.error_span = Some(caller.ctx.error_span.unwrap_or(span));
+        local.generics_mut().domains = caller.generics.domains.clone();
+        local.generics_mut().assumed_guards = caller.generics.assumed_guards.clone();
+        local.generics_mut().pattern_narrowed = caller.generics.pattern_narrowed.clone();
+        local.generics_mut().values.clone_from(&supplied);
+        for param in &decl.generics {
+            let Some(definition) = self.resolve(param.name.span) else {
+                continue;
+            };
+            if let Some(argument) = supplied.get(&definition) {
+                self.validate_static_checks(&mut local, param, argument, span);
+            }
+            if let Some(GenericValue::Type(actual)) = supplied.get(&definition) {
+                let mut actual = self.normalize(actual);
+                if let Ty::Infer(var) = actual
+                    && self.infer.never_unified.contains(&var)
+                {
+                    self.bind_variable(var, &Ty::Never);
+                    actual = Ty::Never;
+                }
+                let diags_before = self.diagnostics.len();
+                self.check_domain_bound(caller, &mut local, param, &actual, span);
+                if self.diagnostics.len() == diags_before
+                    && self.contains_infer(&actual)
+                    && !matches!(actual, Ty::Infer(id) if self.is_float_infer(id))
+                    && !caller.flags.shadow
+                {
+                    self.pending_infer_checks.push(
+                        crate::check::PendingInferCheck::NominalGeneric {
+                            ty: actual,
+                            param_name: param.name.value.clone(),
+                            span,
+                        },
                     );
                 }
             }

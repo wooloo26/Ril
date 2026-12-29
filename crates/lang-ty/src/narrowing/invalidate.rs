@@ -805,6 +805,32 @@ impl Checker<'_> {
         });
     }
 
+    pub(crate) fn invalidate_option_place(
+        &mut self,
+        env: &mut Env,
+        place: &Place,
+        cause_span: Span,
+    ) {
+        let mut dropped = Vec::new();
+        for (candidate, fact) in &mut env.flow.refinements.options {
+            if candidate.root == place.root
+                && candidate.path.iter().zip(&place.path).all(|(a, b)| a == b)
+            {
+                if fact.invalidated.is_none() && fact.depth > 0 {
+                    dropped.push(self.format_place(candidate));
+                }
+                fact.invalidated = Some((Code::E0310, cause_span));
+            }
+        }
+        for path in dropped {
+            self.proofs.narrow_drops.push(NarrowDrop {
+                span: cause_span,
+                path,
+                cause: NarrowDropCause::OverlappingWrite,
+            });
+        }
+    }
+
     pub(super) fn invalidate_option_writes(
         &mut self,
         env: &mut Env,
@@ -813,24 +839,7 @@ impl Checker<'_> {
     ) {
         let is_element_write = self.is_indexed_subplace(env, expr);
         if let Some(place) = self.place(env, expr) {
-            let mut dropped = Vec::new();
-            for (candidate, fact) in &mut env.flow.refinements.options {
-                if candidate.root == place.root
-                    && candidate.path.iter().zip(&place.path).all(|(a, b)| a == b)
-                {
-                    if fact.invalidated.is_none() && fact.depth > 0 {
-                        dropped.push(self.format_place(candidate));
-                    }
-                    fact.invalidated = Some((Code::E0310, cause_span));
-                }
-            }
-            for path in dropped {
-                self.proofs.narrow_drops.push(NarrowDrop {
-                    span: cause_span,
-                    path,
-                    cause: NarrowDropCause::OverlappingWrite,
-                });
-            }
+            self.invalidate_option_place(env, &place, cause_span);
         } else if !is_element_write {
             self.invalidate_live(
                 env,

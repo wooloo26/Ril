@@ -524,6 +524,31 @@ impl<R: RootId> EufTable<R> {
         *self = next;
     }
 
+    /// Returns representative `(rep, member)` pairs for all non-trivial atom equivalence classes.
+    pub fn atom_eq_pairs(&self) -> Vec<(Atom<R>, Atom<R>)> {
+        if self.terms.is_empty() {
+            return Vec::new();
+        }
+        let mut by_rep: HashMap<EufId, Vec<Atom<R>>> = HashMap::new();
+        for (i, term) in self.terms.iter().enumerate() {
+            if let EufTerm::Atom(at) = term {
+                by_rep
+                    .entry(self.find_const(EufId(i)))
+                    .or_default()
+                    .push(at.clone());
+            }
+        }
+        let mut pairs = Vec::new();
+        for group in by_rep.values() {
+            if let Some((first, rest)) = group.split_first() {
+                for other in rest {
+                    pairs.push((first.clone(), other.clone()));
+                }
+            }
+        }
+        pairs
+    }
+
     /// Sound join of two EUF tables: preserves `Atom` equalities that hold in both branches.
     pub fn join(a: &Self, b: &Self) -> Self {
         let mut out = EufTable::new();

@@ -742,6 +742,13 @@ impl DualSimplex {
         SatResult::Unknown
     }
 
+    /// Bounded LP-relaxation-only feasibility check (no Gomory cuts, no branch-and-bound).
+    /// Returns `SatResult::Unsat` only when the rational relaxation is provably infeasible.
+    pub fn check_sat_lp_capped(&mut self, max_pivots: usize) -> SatResult {
+        let mut pivots = MAX_SIMPLEX_PIVOTS.saturating_sub(max_pivots);
+        self.check_sat_with_fuel(&mut pivots)
+    }
+
     /// True Linear Integer Arithmetic (LIA) feasibility check:
     /// 1. Solve root LP relaxation.
     /// 2. Apply up to `MAX_GOMORY_CUTS` root-only pure fractional Gomory cuts (guarded so
@@ -969,49 +976,105 @@ impl DualSimplex {
     }
 
     /// Single O(nnz) row-interval bound tightening pass: deduces tighter integer bounds
-    /// on original variables `v < orig_vars` from tableau rows `x_basic = Σ a_ij x_nb`.
+    /// on original variables `v < orig_vars` from both basic original rows and slack rows.
     pub fn tighten_bounds_pass(&mut self) -> Vec<(usize, Option<i128>, Option<i128>)> {
         let mut derived = Vec::new();
         if self.unsat || self.corrupted {
             return derived;
         }
+        let mut updates: Vec<(usize, Option<i128>, Option<i128>)> = Vec::new();
         for (r_idx, &bvar) in self.basic_var.iter().enumerate() {
-            if bvar >= self.orig_vars {
-                continue;
-            }
             let Some(row) = self.rows.get(r_idx) else {
                 continue;
             };
-            let mut sum_lo: Option<SmallRat> = Some(SmallRat::ZERO);
-            let mut sum_hi: Option<SmallRat> = Some(SmallRat::ZERO);
-            for &(nb, coeff) in row {
-                let nb_lo = self.lower.get(nb).copied().flatten();
-                let nb_hi = self.upper.get(nb).copied().flatten();
-                if coeff.is_pos() {
-                    sum_lo = sum_lo.and_then(|s| nb_lo.and_then(|b| coeff.mul(b)?.add(s)));
-                    sum_hi = sum_hi.and_then(|s| nb_hi.and_then(|b| coeff.mul(b)?.add(s)));
-                } else if coeff.is_neg() {
-                    sum_lo = sum_lo.and_then(|s| nb_hi.and_then(|b| coeff.mul(b)?.add(s)));
-                    sum_hi = sum_hi.and_then(|s| nb_lo.and_then(|b| coeff.mul(b)?.add(s)));
+            if bvar < self.orig_vars {
+                let mut sum_lo: Option<SmallRat> = Some(SmallRat::ZERO);
+                let mut sum_hi: Option<SmallRat> = Some(SmallRat::ZERO);
+                for &(nb, coeff) in row {
+                    let nb_lo = self.lower.get(nb).copied().flatten();
+                    let nb_hi = self.upper.get(nb).copied().flatten();
+                    if coeff.is_pos() {
+                        sum_lo = sum_lo.and_then(|s| nb_lo.and_then(|b| coeff.mul(b)?.add(s)));
+                        sum_hi = sum_hi.and_then(|s| nb_hi.and_then(|b| coeff.mul(b)?.add(s)));
+                    } else if coeff.is_neg() {
+                        sum_lo = sum_lo.and_then(|s| nb_hi.and_then(|b| coeff.mul(b)?.add(s)));
+                        sum_hi = sum_hi.and_then(|s| nb_lo.and_then(|b| coeff.mul(b)?.add(s)));
+                    }
+                }
+                let new_lo = sum_lo.and_then(SmallRat::ceil_int);
+                let new_hi = sum_hi.map(SmallRat::floor_int);
+                let old_lo = self.lower_int(bvar);
+                let old_hi = self.upper_int(bvar);
+                let tightened_lo = new_lo.filter(|&l| old_lo.is_none_or(|o| l > o));
+                let tightened_hi = new_hi.filter(|&h| old_hi.is_none_or(|o| h < o));
+                if tightened_lo.is_some() || tightened_hi.is_some() {
+                    updates.push((bvar, tightened_lo, tightened_hi));
                 }
             }
-            let new_lo = sum_lo.and_then(SmallRat::ceil_int);
-            let new_hi = sum_hi.map(SmallRat::floor_int);
-            let old_lo = self.lower_int(bvar);
-            let old_hi = self.upper_int(bvar);
-            let tightened_lo = new_lo.filter(|&l| old_lo.is_none_or(|o| l > o));
-            let tightened_hi = new_hi.filter(|&h| old_hi.is_none_or(|o| h < o));
-            if tightened_lo.is_some() || tightened_hi.is_some() {
-                derived.push((bvar, tightened_lo, tightened_hi));
+            // Constraint propagation on bounded slack/basic rows:
+            // `x_bvar = Σ a_j * x_j` => `a_k * x_k = x_bvar - Σ_{j != k} a_j * x_j`.
+            let b_lo = self.lower.get(bvar).copied().flatten();
+            let b_hi = self.upper.get(bvar).copied().flatten();
+            if row.len() <= 12 && (b_lo.is_some() || b_hi.is_some()) {
+                for &(k, ak) in row {
+                    if k >= self.orig_vars || ak.is_zero() {
+                        continue;
+                    }
+                    let mut rhs_lo = b_lo;
+                    let mut rhs_hi = b_hi;
+                    for &(nb, coeff) in row {
+                        if nb == k {
+                            continue;
+                        }
+                        let Some(neg_c) = coeff.neg() else {
+                            rhs_lo = None;
+                            rhs_hi = None;
+                            break;
+                        };
+                        let nb_lo = self.lower.get(nb).copied().flatten();
+                        let nb_hi = self.upper.get(nb).copied().flatten();
+                        if neg_c.is_pos() {
+                            rhs_lo = rhs_lo.and_then(|s| nb_lo.and_then(|b| neg_c.mul(b)?.add(s)));
+                            rhs_hi = rhs_hi.and_then(|s| nb_hi.and_then(|b| neg_c.mul(b)?.add(s)));
+                        } else if neg_c.is_neg() {
+                            rhs_lo = rhs_lo.and_then(|s| nb_hi.and_then(|b| neg_c.mul(b)?.add(s)));
+                            rhs_hi = rhs_hi.and_then(|s| nb_lo.and_then(|b| neg_c.mul(b)?.add(s)));
+                        }
+                    }
+                    let (new_lo, new_hi) = if ak.is_pos() {
+                        (
+                            rhs_lo.and_then(|r| r.div(ak)).and_then(SmallRat::ceil_int),
+                            rhs_hi.and_then(|r| r.div(ak)).map(SmallRat::floor_int),
+                        )
+                    } else {
+                        (
+                            rhs_hi.and_then(|r| r.div(ak)).and_then(SmallRat::ceil_int),
+                            rhs_lo.and_then(|r| r.div(ak)).map(SmallRat::floor_int),
+                        )
+                    };
+                    let old_lo = self.lower_int(k);
+                    let old_hi = self.upper_int(k);
+                    let tightened_lo = new_lo.filter(|&l| old_lo.is_none_or(|o| l > o));
+                    let tightened_hi = new_hi.filter(|&h| old_hi.is_none_or(|o| h < o));
+                    if tightened_lo.is_some() || tightened_hi.is_some() {
+                        updates.push((k, tightened_lo, tightened_hi));
+                    }
+                }
             }
         }
-        for &(var, lo, hi) in &derived {
-            if let Some(l) = lo {
+        for (var, lo, hi) in updates {
+            let eff_lo = lo.filter(|&l| self.lower_int(var).is_none_or(|o| l > o));
+            let eff_hi = hi.filter(|&h| self.upper_int(var).is_none_or(|o| h < o));
+            if eff_lo.is_none() && eff_hi.is_none() {
+                continue;
+            }
+            if let Some(l) = eff_lo {
                 self.set_lower(var, l);
             }
-            if let Some(h) = hi {
+            if let Some(h) = eff_hi {
                 self.set_upper(var, h);
             }
+            derived.push((var, eff_lo, eff_hi));
         }
         derived
     }

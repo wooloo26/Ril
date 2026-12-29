@@ -144,15 +144,15 @@ impl Checker<'_> {
             dbm.ensure_atom(a.clone());
             return a;
         }
-        if let Expr::Call { callee, args } = &self.ast(dctx.file).expr(expr).value
-            && let Expr::Path(path) = &self.ast(dctx.file).expr(*callee).value
+        if let Some((callee, args, false)) = self.desugar_call_like(dctx.file, expr)
+            && let Expr::Path(path) = &self.ast(dctx.file).expr(callee).value
             && let Some(id) = self.resolve(path.span)
             && matches!(
                 self.hir.intrinsic(id),
                 Some(Intrinsic::Len | Intrinsic::ProofLen)
             )
             && let [arg] = args.as_slice()
-            && let Some(p) = self.resolve_place_in(dctx.file, arg.value)
+            && let Some(p) = self.resolve_place_in(dctx.file, *arg)
         {
             let a = Atom::Len(p);
             dbm.ensure_atom(a.clone());
@@ -474,8 +474,12 @@ impl Checker<'_> {
                     _ => FloatFacts::default(),
                 }
             }
-            Expr::Call { callee, args } => {
-                if let Expr::Path(path) = &ast.expr(*callee).value
+            Expr::Call { .. }
+            | Expr::Pipeline {
+                propagate: false, ..
+            } => {
+                if let Some((callee, args, false)) = self.desugar_call_like(dctx.file, expr)
+                    && let Expr::Path(path) = &ast.expr(callee).value
                     && let Some(id) = self.resolve(path.span)
                 {
                     let def = self.hir.definition(id);
@@ -484,7 +488,7 @@ impl Checker<'_> {
                         match (module, def.name.value.as_str()) {
                             (Some("Int"), "to_float") => {
                                 if let [arg] = args.as_slice() {
-                                    let a = self.expr_to_atom(dctx, dbm, arg.value);
+                                    let a = self.expr_to_atom(dctx, dbm, *arg);
                                     return FloatFacts::from_int_range_with(
                                         width,
                                         dbm.lb(&a),
@@ -494,47 +498,43 @@ impl Checker<'_> {
                             }
                             (Some("Float"), "to_f64") => {
                                 if let [arg] = args.as_slice() {
-                                    return self.eval_f64_facts(dctx, dbm, arg.value);
+                                    return self.eval_f64_facts(dctx, dbm, *arg);
                                 }
                             }
                             (Some("Float"), "to_f32") => {
                                 if let [arg] = args.as_slice() {
-                                    return self
-                                        .eval_f64_facts(dctx, dbm, arg.value)
-                                        .narrow_to_f32();
+                                    return self.eval_f64_facts(dctx, dbm, *arg).narrow_to_f32();
                                 }
                             }
                             (Some("Float"), "abs") => {
                                 if let [arg] = args.as_slice() {
-                                    return self.eval_f64_facts(dctx, dbm, arg.value).abs();
+                                    return self.eval_f64_facts(dctx, dbm, *arg).abs();
                                 }
                             }
                             (Some("Math"), "sqrt") => {
                                 if let [arg] = args.as_slice() {
-                                    return self
-                                        .eval_f64_facts(dctx, dbm, arg.value)
-                                        .sqrt_with(width);
+                                    return self.eval_f64_facts(dctx, dbm, *arg).sqrt_with(width);
                                 }
                             }
                             (Some("Float"), "min") => {
                                 if let [a, b] = args.as_slice() {
-                                    let fa = self.eval_f64_facts(dctx, dbm, a.value);
-                                    let fb = self.eval_f64_facts(dctx, dbm, b.value);
+                                    let fa = self.eval_f64_facts(dctx, dbm, *a);
+                                    let fb = self.eval_f64_facts(dctx, dbm, *b);
                                     return fa.min(&fb);
                                 }
                             }
                             (Some("Float"), "max") => {
                                 if let [a, b] = args.as_slice() {
-                                    let fa = self.eval_f64_facts(dctx, dbm, a.value);
-                                    let fb = self.eval_f64_facts(dctx, dbm, b.value);
+                                    let fa = self.eval_f64_facts(dctx, dbm, *a);
+                                    let fb = self.eval_f64_facts(dctx, dbm, *b);
                                     return fa.max(&fb);
                                 }
                             }
                             (Some("Float"), "clamp") => {
                                 if let [x, lo, hi] = args.as_slice() {
-                                    let fx = self.eval_f64_facts(dctx, dbm, x.value);
-                                    let flo = self.eval_f64_facts(dctx, dbm, lo.value);
-                                    let fhi = self.eval_f64_facts(dctx, dbm, hi.value);
+                                    let fx = self.eval_f64_facts(dctx, dbm, *x);
+                                    let flo = self.eval_f64_facts(dctx, dbm, *lo);
+                                    let fhi = self.eval_f64_facts(dctx, dbm, *hi);
                                     return fx.clamp(&flo, &fhi);
                                 }
                             }

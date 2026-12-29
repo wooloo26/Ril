@@ -44,6 +44,8 @@ impl Checker<'_> {
                 )
             })
             .unwrap_or_default();
+        // Pass 0: bind every call argument to its formal parameter index in source order.
+        let mut bound_pairs: Vec<(&Argument, Option<usize>)> = Vec::with_capacity(args.len());
         for arg in args {
             let location = if let Some(name) = &arg.name {
                 call.parameters
@@ -63,185 +65,339 @@ impl Checker<'_> {
                     arg_span,
                     "no parameter matches this argument",
                 );
-                self.expr(env, arg.value, None);
+                bound_pairs.push((arg, None));
                 continue;
             };
             if used.get(index) == Some(&true) {
                 self.error(Code::E0339, arg_span, "parameter was already supplied");
             }
-            if let Some(used) = used.get_mut(index) {
-                *used = true;
+            if let Some(used_slot) = used.get_mut(index) {
+                *used_slot = true;
             }
             if let Some(slot) = arg_by_formal.get_mut(index) {
                 *slot = Some(arg.value);
             }
-            let parameter = call
-                .parameters
-                .get(index)
-                .unwrap_or_else(|| lang_source::ice!("bound argument without parameter"));
-            let mut param_ty = substitute(&parameter.ty, generics);
-            if !generics.is_empty()
-                && let Some(callee_id) = def_id
-                && crate::check::any_ty(&parameter.ty, &mut |t| matches!(t, Ty::Unknown))
-                && let Some(stmt) = self.hir.definition(callee_id).stmt
-            {
-                let def = self.hir.definition(callee_id);
-                let def_file = def.name.span.file;
-                if let lang_syntax::syntax::StmtKind::Function(fun) =
-                    &self.ast(def_file).stmt(stmt).value.kind
-                    && let Some(fp) = fun.signature.params.get(index)
-                    && let Some(fp_ty) = fp.ty
-                {
-                    let mut re_env = Env::new(def_file, def.scope);
-                    re_env.ctx.caller_scope = Some(env.effective_scope());
-                    re_env.ctx.error_span = Some(arg_span);
-                    re_env.flags.shadow = env.flags.shadow;
-                    if call.has_via_inputs() {
-                        re_env.flags.mode_scope = Some(true);
-                    }
-                    re_env.generics_mut().domains = env.generics.domains.clone();
-                    for (&k, v) in generics {
-                        let norm_v = match v {
-                            crate::GenericValue::Type(t) => {
-                                crate::GenericValue::Type(self.normalize(t))
-                            }
-                            other => other.clone(),
-                        };
-                        re_env.generics_mut().values.insert(k, norm_v);
-                    }
-                    param_ty = self.type_expr(&mut re_env, fp_ty);
+            bound_pairs.push((arg, Some(index)));
+        }
+
+        // Determine if any closure/accessor argument needs Phase 2 deferral: ONLY when its
+        // substituted parameter type still contains `Ty::Infer` AND a later non-closure arg exists.
+        let is_closure_like = |expr_id: ExprId| -> bool {
+            matches!(
+                self.ast(env.ctx.file).expr(expr_id).value,
+                Expr::Closure { .. } | Expr::Accessor(_)
+            )
+        };
+        let mut deferred_mask = vec![false; bound_pairs.len()];
+        let mut any_deferred = false;
+        for (pos, &(arg, opt_idx)) in bound_pairs.iter().enumerate() {
+            let Some(index) = opt_idx else { continue };
+            let Some(parameter) = call.parameters.get(index) else {
+                continue;
+            };
+            if parameter.is_meta || !is_closure_like(arg.value) {
+                continue;
+            }
+            let has_later_non_closure = bound_pairs
+                .get(pos + 1..)
+                .is_some_and(|rest| rest.iter().any(|&(a, _)| !is_closure_like(a.value)));
+            if !has_later_non_closure {
+                continue;
+            }
+            let sub_ty = substitute(&parameter.ty, generics);
+            if self.contains_infer(&sub_ty) {
+                if let Some(slot) = deferred_mask.get_mut(pos) {
+                    *slot = true;
                 }
+                any_deferred = true;
             }
-            if !meta_param_values.is_empty()
-                && crate::check::any_ty(&param_ty, &mut |t| matches!(t, Ty::Projection(..)))
-            {
-                let mut proj_env = env.clone();
-                proj_env.generics_mut().values.extend(
-                    generics
-                        .iter()
-                        .map(|(&k, v)| (k, v.clone()))
-                        .chain(meta_param_values.iter().map(|(&k, v)| (k, v.clone()))),
-                );
-                param_ty = self.specialize_projections(&mut proj_env, &param_ty, arg_span);
-            }
-            if matches!(arg.mode, Mode::Mut | Mode::Shared)
-                && let Expr::Raw { base, safe: false } =
-                    &self.ast(env.ctx.file).expr(arg.value).value
-            {
-                let base_ty = self.expr(env, *base, None);
-                let inner_base = self.normalize(&base_ty);
-                if let Ty::Adt(adt) = &inner_base
-                    && self.has_type_invariants(adt.definition)
-                    && (arg.mode == Mode::Shared
-                        || !self.adts.mutable_invariant_adts.contains(&adt.definition))
+        }
+
+        let pre_phase1_unsat = env.flow.refinements.dbm.unsat;
+        let check_one =
+            |checker: &mut Self,
+             env: &mut Env,
+             arg: &Argument,
+             opt_idx: Option<usize>,
+             meta_param_values: &mut HashMap<DefinitionId, crate::GenericValue>,
+             metadata: &mut BTreeMap<usize, crate::staging::StaticInput>| {
+                let Some(index) = opt_idx else {
+                    checker.expr(env, arg.value, None);
+                    return;
+                };
+                let arg_span = checker.ast(env.ctx.file).expr(arg.value).span;
+                let parameter = call
+                    .parameters
+                    .get(index)
+                    .unwrap_or_else(|| lang_source::ice!("bound argument without parameter"));
+                let mut param_ty = substitute(&parameter.ty, generics);
+                if !generics.is_empty()
+                    && let Some(callee_id) = def_id
+                    && crate::check::any_ty(&parameter.ty, &mut |t| matches!(t, Ty::Unknown))
+                    && let Some(stmt) = checker.hir.definition(callee_id).stmt
                 {
-                    self.error(
+                    let def = checker.hir.definition(callee_id);
+                    let def_file = def.name.span.file;
+                    if let lang_syntax::syntax::StmtKind::Function(fun) =
+                        &checker.ast(def_file).stmt(stmt).value.kind
+                        && let Some(fp) = fun.signature.params.get(index)
+                        && let Some(fp_ty) = fp.ty
+                    {
+                        let mut re_env = Env::new(def_file, def.scope);
+                        re_env.ctx.caller_scope = Some(env.effective_scope());
+                        re_env.ctx.error_span = Some(arg_span);
+                        re_env.flags.shadow = env.flags.shadow;
+                        if call.has_via_inputs() {
+                            re_env.flags.mode_scope = Some(true);
+                        }
+                        re_env.generics_mut().domains = env.generics.domains.clone();
+                        for (&k, v) in generics {
+                            let norm_v = match v {
+                                crate::GenericValue::Type(t) => {
+                                    crate::GenericValue::Type(checker.normalize(t))
+                                }
+                                other => other.clone(),
+                            };
+                            re_env.generics_mut().values.insert(k, norm_v);
+                        }
+                        param_ty = checker.type_expr(&mut re_env, fp_ty);
+                    }
+                }
+                if !meta_param_values.is_empty()
+                    && crate::check::any_ty(&param_ty, &mut |t| matches!(t, Ty::Projection(..)))
+                {
+                    let mut proj_env = env.clone();
+                    proj_env.generics_mut().values.extend(
+                        generics
+                            .iter()
+                            .map(|(&k, v)| (k, v.clone()))
+                            .chain(meta_param_values.iter().map(|(&k, v)| (k, v.clone()))),
+                    );
+                    param_ty = checker.specialize_projections(&mut proj_env, &param_ty, arg_span);
+                }
+                if matches!(arg.mode, Mode::Mut | Mode::Shared)
+                    && let Expr::Raw { base, safe: false } =
+                        &checker.ast(env.ctx.file).expr(arg.value).value
+                {
+                    let base_ty = checker.expr(env, *base, None);
+                    let inner_base = checker.normalize(&base_ty);
+                    if let Ty::Adt(adt) = &inner_base
+                        && checker.has_type_invariants(adt.definition)
+                        && (arg.mode == Mode::Shared
+                            || !checker
+                                .adts
+                                .mutable_invariant_adts
+                                .contains(&adt.definition))
+                    {
+                        checker.error(
                         Code::E0406,
                         arg_span,
                         "cannot take mutable access to payload of a type with a static invariant",
                     );
-                }
-            }
-            let effective_mode = if parameter.is_via_like() {
-                arg.mode
-            } else {
-                parameter.mode
-            };
-            if matches!(effective_mode, Mode::Mut | Mode::Ref)
-                && !matches!(arg.mode, Mode::Shared | Mode::New)
-                && let Some(inner) = self.active_draft_ty(env, arg.value)
-            {
-                let inner_norm = self.normalize(&inner);
-                if matches!(&inner_norm, Ty::Adt(adt) if self.has_type_invariants(adt.definition))
-                    || inner_norm.is_sigma_record()
-                {
-                    self.error(
-                        Code::E0536,
-                        arg_span,
-                        "cannot pass a draft of a type with a static invariant as ref or mut",
-                    );
-                }
-            }
-            if parameter.is_meta {
-                let mut arg_env = env.clone();
-                arg_env.ctx.phase = Phase::MetaValue;
-                if env.ctx.phase == Phase::Runtime {
-                    arg_env.flags.static_boundary = Some(arg_span);
-                }
-                self.expect(&mut arg_env, arg.value, &param_ty);
-            } else {
-                self.seed_pending_closure_param_proofs(
-                    env,
-                    def_id,
-                    index,
-                    arg.value,
-                    &arg_by_formal,
-                );
-                let prev_allow_cb = env.flags.allow_concrete_via_callback;
-                if matches!(self.normalize(&param_ty), Ty::Callable(cb) if cb.has_via_inputs()) {
-                    env.flags.allow_concrete_via_callback = true;
-                }
-                let found = if index == 0
-                    && def_id.is_some_and(|id| {
-                        self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ReflectAttrs)
-                    })
-                    && let Expr::Quote(lang_syntax::syntax::QuoteTarget::Type(ty_id)) =
-                        &self.ast(env.ctx.file).expr(arg.value).value
-                    && let lang_syntax::syntax::Type::Project { base, field } =
-                        self.ast(env.ctx.file).ty(*ty_id).value.clone()
-                {
-                    self.quote_field_entity(env, base, &field, arg_span)
-                } else {
-                    self.expr(env, arg.value, Some(&param_ty))
-                };
-                let coerced_view =
-                    self.try_coerce_borrowed_slice_view(env, &found, &param_ty, effective_mode);
-                if let Some(kind) = coerced_view {
-                    if !env.flags.shadow {
-                        self.slice_view_coercions.insert(arg_span, kind);
                     }
-                } else {
-                    self.require(env, arg_span, &found, &param_ty);
                 }
-                env.flags.allow_concrete_via_callback = prev_allow_cb;
-                self.proof_scratch.pending_closure_param_proofs.clear();
-                if coerced_view.is_none()
-                    && matches!(effective_mode, Mode::Mut | Mode::Shared)
-                    && !env.flags.shadow
-                    && let Some(actual_ty) = self.types.get(&arg_span).cloned()
-                    && self.violates_mutable_refinement_invariance(
+                let effective_mode = if parameter.is_via_like() {
+                    arg.mode
+                } else {
+                    parameter.mode
+                };
+                if matches!(effective_mode, Mode::Mut | Mode::Ref)
+                    && !matches!(arg.mode, Mode::Shared | Mode::New)
+                    && let Some(inner) = checker.active_draft_ty(env, arg.value)
+                {
+                    let inner_norm = checker.normalize(&inner);
+                    if matches!(&inner_norm, Ty::Adt(adt) if checker.has_type_invariants(adt.definition))
+                        || inner_norm.is_sigma_record()
+                    {
+                        checker.error(
+                            Code::E0536,
+                            arg_span,
+                            "cannot pass a draft of a type with a static invariant as ref or mut",
+                        );
+                    }
+                }
+                if parameter.is_meta {
+                    let mut arg_env = env.clone();
+                    arg_env.ctx.phase = Phase::MetaValue;
+                    if env.ctx.phase == Phase::Runtime {
+                        arg_env.flags.static_boundary = Some(arg_span);
+                    }
+                    checker.expect(&mut arg_env, arg.value, &param_ty);
+                } else {
+                    checker.seed_pending_closure_param_proofs(
                         env,
-                        &actual_ty,
+                        def_id,
+                        index,
+                        arg.value,
+                        &arg_by_formal,
+                    );
+                    let prev_allow_cb = env.flags.allow_concrete_via_callback;
+                    if matches!(checker.normalize(&param_ty), Ty::Callable(cb) if cb.has_via_inputs())
+                    {
+                        env.flags.allow_concrete_via_callback = true;
+                    }
+                    let prev_live_arg = env.flags.in_live_arg;
+                    if matches!(
+                        effective_mode,
+                        Mode::Mut | Mode::Shared | Mode::Ref | Mode::Via
+                    ) {
+                        env.flags.in_live_arg = true;
+                    }
+                    let found = if index == 0
+                        && def_id.is_some_and(|id| {
+                            checker.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ReflectAttrs)
+                        })
+                        && let Expr::Quote(lang_syntax::syntax::QuoteTarget::Type(ty_id)) =
+                            &checker.ast(env.ctx.file).expr(arg.value).value
+                        && let lang_syntax::syntax::Type::Project { base, field } =
+                            checker.ast(env.ctx.file).ty(*ty_id).value.clone()
+                    {
+                        checker.quote_field_entity(env, base, &field, arg_span)
+                    } else {
+                        checker.expr(env, arg.value, Some(&param_ty))
+                    };
+                    env.flags.in_live_arg = prev_live_arg;
+                    let coerced_view = checker.try_coerce_borrowed_slice_view(
+                        env,
+                        &found,
                         &param_ty,
                         effective_mode,
-                    )
-                {
-                    let norm_actual = self.normalize(&actual_ty);
-                    self.error(
+                    );
+                    if let Some(kind) = coerced_view {
+                        if !env.flags.shadow {
+                            checker.slice_view_coercions.insert(arg_span, kind);
+                        }
+                    } else {
+                        checker.require(env, arg_span, &found, &param_ty);
+                    }
+                    env.flags.allow_concrete_via_callback = prev_allow_cb;
+                    checker.proof_scratch.pending_closure_param_proofs.clear();
+                    if coerced_view.is_none()
+                        && matches!(effective_mode, Mode::Mut | Mode::Shared)
+                        && !env.flags.shadow
+                        && let Some(actual_ty) = checker.types.get(&arg_span).cloned()
+                        && checker.violates_mutable_refinement_invariance(
+                            env,
+                            &actual_ty,
+                            &param_ty,
+                            effective_mode,
+                        )
+                    {
+                        let norm_actual = checker.normalize(&actual_ty);
+                        checker.error(
                         Code::E0301,
                         arg_span,
                         format!(
                             "mutable argument type '{}' must match parameter type '{}' invariantly",
-                            norm_actual.display(self.hir),
-                            self.normalize(&param_ty).display(self.hir)
+                            norm_actual.display(checker.hir),
+                            checker.normalize(&param_ty).display(checker.hir)
                         ),
                     );
+                    }
                 }
-            }
-            self.check_call_arg_mode(env, arg, parameter, arg_span);
-            if matches!(arg.mode, Mode::Mut | Mode::Shared) && !env.flags.shadow {
-                self.check_sigma_frozen_field_mutation(env, arg.value, arg_span);
-            }
-            if parameter.is_meta
-                && !env.flags.shadow
-                && let Some(value) = self.stage_static_argument(env, arg.value, true)
-            {
-                if let crate::staging::StaticInput::Ready(ref ready) = value
-                    && let Some(Some(param_def)) = formal_param_ids.get(index)
+                checker.check_call_arg_mode(env, arg, parameter, arg_span);
+                if matches!(arg.mode, Mode::Mut | Mode::Shared) && !env.flags.shadow {
+                    checker.check_sigma_frozen_field_mutation(env, arg.value, arg_span);
+                }
+                if parameter.is_meta
+                    && !env.flags.shadow
+                    && let Some(value) = checker.stage_static_argument(env, arg.value, true)
                 {
-                    meta_param_values.insert(*param_def, crate::GenericValue::Data(ready.clone()));
+                    if let crate::staging::StaticInput::Ready(ref ready) = value
+                        && let Some(Some(param_def)) = formal_param_ids.get(index)
+                    {
+                        meta_param_values
+                            .insert(*param_def, crate::GenericValue::Data(ready.clone()));
+                    }
+                    metadata.insert(index, value);
                 }
-                metadata.insert(index, value);
+            };
+
+        // Phase 1: check all non-deferred arguments in source order.
+        for (pos, &(arg, opt_idx)) in bound_pairs.iter().enumerate() {
+            if deferred_mask.get(pos).copied().unwrap_or(false) {
+                continue;
+            }
+            check_one(
+                self,
+                env,
+                arg,
+                opt_idx,
+                &mut meta_param_values,
+                &mut metadata,
+            );
+        }
+
+        // Phase 2: check deferred closure/accessor arguments with isolated `dbm.unsat`.
+        if any_deferred {
+            let post_phase1_unsat = env.flow.refinements.dbm.unsat;
+            for (pos, &(arg, opt_idx)) in bound_pairs.iter().enumerate() {
+                if !deferred_mask.get(pos).copied().unwrap_or(false) {
+                    continue;
+                }
+                env.flow.refinements.dbm.unsat = pre_phase1_unsat;
+                check_one(
+                    self,
+                    env,
+                    arg,
+                    opt_idx,
+                    &mut meta_param_values,
+                    &mut metadata,
+                );
+            }
+            env.flow.refinements.dbm.unsat |= post_phase1_unsat;
+        }
+
+        // Deferred empty-container write/taint tracking for mut/shared collection calls.
+        if !env.flags.shadow && !self.proof_scratch.deferred_containers.is_empty() {
+            let std_callee = def_id.and_then(|id| {
+                let def = self.hir.definition(id);
+                if self.hir.is_stdlib_file(def.name.span.file) {
+                    Some((self.hir.primitive_module(id), def.name.value.as_str()))
+                } else {
+                    None
+                }
+            });
+            for &(arg, opt_idx) in &bound_pairs {
+                if !matches!(arg.mode, Mode::Mut | Mode::Shared) {
+                    continue;
+                }
+                let Some(local_id) = self.resolve_local_in(env.ctx.file, arg.value) else {
+                    continue;
+                };
+                if !self
+                    .proof_scratch
+                    .deferred_containers
+                    .contains_key(&local_id)
+                {
+                    continue;
+                }
+                if opt_idx == Some(0) && arg.mode == Mode::Mut {
+                    match std_callee {
+                        Some((Some("Array"), "push")) => {
+                            if let Some(Some(val_e)) = arg_by_formal.get(1) {
+                                self.record_deferred_container_write(env, local_id, *val_e);
+                                continue;
+                            }
+                        }
+                        Some((Some("Array"), "insert")) | Some((Some("Map"), "insert")) => {
+                            if let Some(Some(val_e)) = arg_by_formal.get(2) {
+                                self.record_deferred_container_write(env, local_id, *val_e);
+                                continue;
+                            }
+                        }
+                        Some((
+                            Some("Array"),
+                            "pop" | "remove" | "clear" | "swap" | "reverse" | "sort" | "sort_by"
+                            | "retain" | "truncate",
+                        ))
+                        | Some((Some("Map"), "pop_entry" | "remove" | "clear")) => {
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                self.taint_deferred_container(local_id);
             }
         }
         if call

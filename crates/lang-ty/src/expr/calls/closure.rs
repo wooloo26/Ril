@@ -115,7 +115,7 @@ impl Checker<'_> {
             None
         };
         let mut local = env.clone();
-        local.flow.effects.open_forbid_effects = None;
+        local.flow.effects.clear();
         local.fn_ctx_mut().current_mut_params.clear();
         local.fn_ctx_mut().current_ref_params.clear();
         local.fn_ctx_mut().via_param_defs.clear();
@@ -167,6 +167,20 @@ impl Checker<'_> {
                 let resolved = self.type_expr(&mut local, ty);
                 if Self::ty_contains_refinement(&resolved) {
                     closure_has_explicit_refinement = true;
+                }
+                if !env.flags.shadow
+                    && let Some(exp_p) = expected_param
+                {
+                    let norm_exp = self.normalize(&exp_p.ty);
+                    let norm_res = self.normalize(&resolved);
+                    if !self.contains_infer(&norm_exp)
+                        && !matches!(norm_exp, Ty::Unknown | Ty::Never)
+                        && norm_res == norm_exp
+                    {
+                        self.proofs
+                            .redundant_closure_param_tys
+                            .insert(self.ast(env.ctx.file).ty(ty).span);
+                    }
                 }
                 resolved
             } else if let Some(param) = expected_param {
@@ -424,19 +438,13 @@ impl Checker<'_> {
             result
         };
         let (effects, effect_vars) = if obligations.effects.is_empty() {
-            let mut used: Vec<_> = local
-                .flow
-                .effects
-                .effects_seen
-                .difference(&env.flow.effects.effects_seen)
-                .cloned()
-                .collect();
+            let mut used: Vec<_> = local.flow.effects.effects_seen.iter().cloned().collect();
             used.sort();
             let mut vars: Vec<_> = local
                 .flow
                 .effects
                 .effect_vars_seen
-                .difference(&env.flow.effects.effect_vars_seen)
+                .iter()
                 .copied()
                 .collect();
             vars.sort();
@@ -445,16 +453,16 @@ impl Checker<'_> {
             let row = self.effect_row_from_paths(&mut local, &obligations.effects);
             (row.concrete, row.vars)
         };
-        let open_effects = obligations.open_effects
-            || (!env.flow.effects.open_effects_seen && local.flow.effects.open_effects_seen);
-        let inferred_direct_open = !open_effects
-            && !env.flow.effects.direct_open_effects_seen
-            && local.flow.effects.direct_open_effects_seen;
+        let open_effects = obligations.open_effects || local.flow.effects.open_effects_seen;
+        let inferred_direct_open = !open_effects && local.flow.effects.direct_open_effects_seen;
         let open_effects = open_effects || inferred_direct_open;
         let mut mv = HashSet::new();
         let mut rc = HashSet::new();
         let mut ho = false;
         self.collect_loop_mutations(&local, body, &mut mv, &mut rc, &mut ho);
+        for &mut_id in mv.iter().chain(&rc) {
+            self.taint_deferred_container(mut_id);
+        }
         let body_span = self.ast(env.ctx.file).expr(body).span;
         let is_outer_span =
             |s: Span| !(s.file == span.file && s.start >= span.start && s.end <= span.end);
@@ -622,7 +630,14 @@ impl Checker<'_> {
             Vec::new()
         };
         let result_mode = match expected_call {
-            Some(exp) if exp.result_mode == Mode::New => Mode::New,
+            Some(exp)
+                if matches!(
+                    exp.result_mode,
+                    Mode::New | Mode::Shared | Mode::Ref | Mode::Via
+                ) =>
+            {
+                exp.result_mode
+            }
             _ => Mode::Plain,
         };
         if env.ctx.phase == Phase::TypeEval

@@ -159,6 +159,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
     let want_array_extend = ctx.may_fire(&registry::MANUAL_ARRAY_EXTEND);
     let want_array_slice = ctx.may_fire(&registry::MANUAL_ARRAY_SLICE);
     let want_prefer_in = ctx.may_fire(&registry::PREFER_RECUR_IN);
+    let want_redundant_diverge = ctx.may_fire(&registry::REDUNDANT_RECUR_DIVERGE);
     if !want_trivial
         && !want_invariant
         && !want_swap
@@ -168,6 +169,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
         && !want_array_extend
         && !want_array_slice
         && !want_prefer_in
+        && !want_redundant_diverge
     {
         return;
     }
@@ -280,6 +282,61 @@ pub(in crate::passes::typed) fn check_recur_lints(
             "`recur` loop contains no reachable `recur(...)` jump",
         )
         .with_help("remove the `recur` wrapper or add the missing `recur(...)` jump");
+    }
+
+    // 1b. `redundant_recur_diverge`
+    if want_redundant_diverge
+        && allow_diverge
+        && typed.proofs.proved_terminating_loops.contains(&loop_span)
+        && !typed.proofs.zero_jump_loops.contains(&loop_span)
+    {
+        let diverge_info = src
+            .get(loop_span.start..loop_span.end)
+            .and_then(|loop_src| {
+                let after_recur = loop_src.strip_prefix("recur")?;
+                let ws_len = after_recur.len()
+                    - after_recur
+                        .trim_start_matches([' ', '\t', '\n', '\r'])
+                        .len();
+                let rest = &after_recur[ws_len..];
+                if !rest.starts_with("@diverge") {
+                    return None;
+                }
+                let diverge_start = loop_span.start + "recur".len() + ws_len;
+                let diverge_end = diverge_start + "@diverge".len();
+                let del_span = if src.as_bytes().get(diverge_end) == Some(&b' ') {
+                    Span::new(file_id, diverge_start, diverge_end + 1)
+                } else if ws_len > 0 {
+                    Span::new(file_id, loop_span.start + "recur".len(), diverge_end)
+                } else {
+                    Span::new(file_id, diverge_start, diverge_end)
+                };
+                Some((Span::new(file_id, diverge_start, diverge_end), del_span))
+            });
+        let report_span = diverge_info.map_or(loop_span, |(s, _)| s);
+        let mut builder = ctx
+            .report(
+                &registry::REDUNDANT_RECUR_DIVERGE,
+                report_span,
+                "`@diverge` is unnecessary because this `recur` loop is already statically proved to terminate",
+            )
+            .with_help("remove `@diverge`");
+        if let Some((_, del_span)) = diverge_info {
+            builder = builder.with_fix(Fix {
+                id: format!(
+                    "redundant_recur_diverge:{}:{}",
+                    file_id.0, report_span.start
+                ),
+                title: "Remove redundant `@diverge`".to_owned(),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(del_span, String::new())],
+                delta: None,
+            });
+        }
+        let _ = builder;
     }
 
     // Build slot table for `recur_invariant_slot` and `recur_arg_swap`.

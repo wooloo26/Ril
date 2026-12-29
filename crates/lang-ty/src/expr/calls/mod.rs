@@ -628,6 +628,26 @@ impl Checker<'_> {
         }
 
         let bound = self.check_call_arguments(env, &call, &generics, def_id, call_args, span);
+        if !env.flags.shadow
+            && !is_ctl_resume
+            && env.ctx.phase != crate::env::Phase::TypeEval
+            && let Some(cid) = def_id
+            && !generics.is_empty()
+            && let Expr::Path(callee_path) = &self.ast(env.ctx.file).expr(callee_id).value
+            && callee_path
+                .segments
+                .last()
+                .is_some_and(|s| !s.arguments.is_empty())
+        {
+            self.check_redundant_call_generic_args(
+                env,
+                cid,
+                &call,
+                &generics,
+                &bound.arg_by_formal,
+                callee_path,
+            );
+        }
         let mutation_kind = if is_ctl_resume {
             CallMutationKind::General
         } else {
@@ -742,6 +762,34 @@ impl Checker<'_> {
             HashMap::new()
         };
 
+        let private_mut_len_effects = if !env.flags.shadow
+            && let Some(id) = def_id
+            && let Some(sum) = self.proof_scratch.private_fn_summaries.get(&id)
+            && !sum.mut_param_len_effects.is_empty()
+        {
+            sum.mut_param_len_effects.clone()
+        } else {
+            Vec::new()
+        };
+        let mut private_len_snaps: Vec<(
+            crate::solver::Place,
+            crate::solver::Atom,
+            crate::proofs::PostLenEffect,
+        )> = Vec::new();
+        for &(p_idx, effect) in &private_mut_len_effects {
+            if let Some(Some(arg_expr)) = bound.arg_by_formal.get(p_idx)
+                && let Some(place) = self.resolve_place_in(env.ctx.file, *arg_expr)
+            {
+                let snap = env.flow.refinements.dbm.fresh_call_snap();
+                env.flow.refinements.dbm.add_eq(
+                    snap.clone(),
+                    crate::solver::Atom::Len(place.clone()),
+                    0,
+                );
+                private_len_snaps.push((place, snap, effect));
+            }
+        }
+
         // 2. Sound call invalidation (including plain args containing writable/shared member schemas!).
         let is_effect_op = def_id.is_some_and(|id| self.hir.operation_effect(id).is_some());
         let is_ctl_transfer = is_ctl_resume
@@ -816,6 +864,50 @@ impl Checker<'_> {
                     &entry_snaps,
                     call_expr,
                 );
+            }
+            if !private_len_snaps.is_empty() {
+                for (place, snap, effect) in &private_len_snaps {
+                    let cur_len = crate::solver::Atom::Len(place.clone());
+                    match effect {
+                        crate::proofs::PostLenEffect::PreservesLen => {
+                            env.flow.refinements.dbm.add_eq(cur_len, snap.clone(), 0);
+                        }
+                        crate::proofs::PostLenEffect::ExactDelta(delta) => {
+                            env.flow
+                                .refinements
+                                .dbm
+                                .add_eq(cur_len, snap.clone(), *delta);
+                        }
+                        crate::proofs::PostLenEffect::BoundedDelta {
+                            min_delta,
+                            max_delta,
+                        } => {
+                            if let Some(lo) = min_delta
+                                && let Some(neg_lo) = lo.checked_neg()
+                            {
+                                env.flow.refinements.dbm.add_le(
+                                    snap.clone(),
+                                    cur_len.clone(),
+                                    neg_lo,
+                                );
+                            }
+                            if let Some(hi) = max_delta {
+                                env.flow.refinements.dbm.add_le(cur_len, snap.clone(), *hi);
+                            }
+                        }
+                        crate::proofs::PostLenEffect::ConstLen(c) => {
+                            env.flow
+                                .refinements
+                                .dbm
+                                .add_eq(cur_len, crate::solver::Atom::Zero, *c);
+                        }
+                        crate::proofs::PostLenEffect::PopWhenNonEmpty { .. } => {}
+                    }
+                }
+                env.flow
+                    .refinements
+                    .dbm
+                    .project_out(|a| private_len_snaps.iter().any(|(_, s, _)| s == a));
             }
             if !entry_snaps.is_empty() {
                 env.flow.refinements.dbm.forget_temps();
@@ -1404,6 +1496,236 @@ impl Checker<'_> {
             }
         }
         true
+    }
+
+    pub(super) fn check_redundant_call_generic_args(
+        &mut self,
+        env: &Env,
+        def_id: DefinitionId,
+        call: &Callable,
+        generics: &HashMap<DefinitionId, crate::GenericValue>,
+        arg_by_formal: &[Option<ExprId>],
+        callee_path: &lang_syntax::syntax::Path,
+    ) {
+        let Some(last_seg) = callee_path.segments.last() else {
+            return;
+        };
+        let callee_path_span = callee_path.span;
+        fn ty_has_refinement_or_special(ty: &Ty) -> bool {
+            match ty {
+                Ty::Refined(..) | Ty::Literal(_) | Ty::F32 | Ty::Infer(_) | Ty::Unknown => true,
+                Ty::Array(inner) => ty_has_refinement_or_special(&inner.ty),
+                Ty::Set(inner) => ty_has_refinement_or_special(inner),
+                Ty::Tuple(items) => items.iter().any(|m| ty_has_refinement_or_special(&m.ty)),
+                Ty::Record(fields, _) => {
+                    fields.values().any(|f| ty_has_refinement_or_special(&f.ty))
+                }
+                Ty::Map(k, v) => {
+                    ty_has_refinement_or_special(k) || ty_has_refinement_or_special(&v.ty)
+                }
+                Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
+                    crate::GenericValue::Type(t) => ty_has_refinement_or_special(t),
+                    crate::GenericValue::Data(_) | crate::GenericValue::Effects(_) => false,
+                }),
+                Ty::Callable(c) => {
+                    c.parameters
+                        .iter()
+                        .any(|p| ty_has_refinement_or_special(&p.ty))
+                        || ty_has_refinement_or_special(&c.result)
+                }
+                Ty::Projection(base, _) => ty_has_refinement_or_special(base),
+                Ty::Domain(members) => members.iter().any(ty_has_refinement_or_special),
+                _ => false,
+            }
+        }
+
+        fn collect_inferable_params(ty: &Ty, out: &mut HashSet<DefinitionId>) {
+            match ty {
+                Ty::Param(id) => {
+                    out.insert(*id);
+                }
+                Ty::Refined(inner, _) | Ty::Set(inner) => {
+                    collect_inferable_params(inner, out);
+                }
+                Ty::Array(inner) => {
+                    collect_inferable_params(&inner.ty, out);
+                }
+                Ty::Tuple(items) => {
+                    for item in items {
+                        collect_inferable_params(&item.ty, out);
+                    }
+                }
+                Ty::Record(fields, _) => {
+                    for f in fields.values() {
+                        collect_inferable_params(&f.ty, out);
+                    }
+                }
+                Ty::Map(k, v) => {
+                    collect_inferable_params(k, out);
+                    collect_inferable_params(&v.ty, out);
+                }
+                Ty::Adt(adt) => {
+                    for arg in &adt.arguments {
+                        if let crate::GenericValue::Type(t) = arg {
+                            collect_inferable_params(t, out);
+                        }
+                    }
+                }
+                Ty::Callable(c) => {
+                    for p in &c.parameters {
+                        collect_inferable_params(&p.ty, out);
+                    }
+                    collect_inferable_params(&c.result, out);
+                }
+                _ => {}
+            }
+        }
+
+        fn expr_may_need_expected_type(
+            checker: &Checker<'_>,
+            file: lang_source::span::FileId,
+            expr_id: ExprId,
+        ) -> bool {
+            let ast = checker.ast(file);
+            match &ast.expr(expr_id).value {
+                Expr::Closure { .. } | Expr::Accessor(_) => true,
+                Expr::Literal(lit) => lit.kind == lang_syntax::syntax::LiteralKind::F64,
+                Expr::Array(items) => {
+                    items.is_empty()
+                        || items
+                            .iter()
+                            .any(|&e| expr_may_need_expected_type(checker, file, e))
+                }
+                Expr::Map(entries) => {
+                    entries.is_empty()
+                        || entries.iter().any(|&(k, v)| {
+                            expr_may_need_expected_type(checker, file, k)
+                                || expr_may_need_expected_type(checker, file, v)
+                        })
+                }
+                Expr::Tuple(items) => items
+                    .iter()
+                    .any(|&e| expr_may_need_expected_type(checker, file, e)),
+                Expr::Record { fields, .. } => fields.iter().any(|f| {
+                    f.value
+                        .is_some_and(|v| expr_may_need_expected_type(checker, file, v))
+                }),
+                Expr::Path(p) => checker.resolve(p.span).is_some_and(|id| {
+                    let def = checker.hir.definition(id);
+                    matches!(def.kind, DefinitionKind::Variant(_))
+                        || (def.kind == DefinitionKind::Function && def.stmt.is_some_and(|s| {
+                            matches!(
+                                &checker.ast(def.name.span.file).stmt(s).value.kind,
+                                lang_syntax::syntax::StmtKind::Function(f) if !f.generics.is_empty()
+                            )
+                        }))
+                }),
+                Expr::Call { callee, args } => {
+                    let callee_needs = match &ast.expr(*callee).value {
+                        Expr::Path(p) => checker.resolve(p.span).is_some_and(|id| {
+                            let def = checker.hir.definition(id);
+                            matches!(def.kind, DefinitionKind::Variant(_))
+                                || (def.kind == DefinitionKind::Function
+                                    && def.stmt.is_some_and(|s| {
+                                        matches!(
+                                            &checker.ast(def.name.span.file).stmt(s).value.kind,
+                                            lang_syntax::syntax::StmtKind::Function(f)
+                                                if !f.generics.is_empty()
+                                                    && p.segments.last().is_none_or(|seg| seg.arguments.is_empty())
+                                        )
+                                    }))
+                        }),
+                        _ => false,
+                    };
+                    callee_needs
+                        || args
+                            .iter()
+                            .any(|a| expr_may_need_expected_type(checker, file, a.value))
+                }
+                Expr::Wrap { path, args } => {
+                    path.segments
+                        .last()
+                        .is_none_or(|seg| seg.arguments.is_empty())
+                        || args
+                            .iter()
+                            .any(|a| expr_may_need_expected_type(checker, file, a.value))
+                }
+                _ => false,
+            }
+        }
+
+        let def = self.hir.definition(def_id);
+        if def.kind != DefinitionKind::Function {
+            return;
+        }
+        let Some(stmt) = def.stmt else { return };
+        let lang_syntax::syntax::StmtKind::Function(fun) =
+            &self.ast(def.name.span.file).stmt(stmt).value.kind
+        else {
+            return;
+        };
+        if fun.generics.is_empty()
+            || last_seg.arguments.len() != fun.generics.len()
+            || call.parameters.iter().any(|p| p.is_meta)
+        {
+            return;
+        }
+        if !last_seg
+            .arguments
+            .iter()
+            .all(|a| matches!(a, lang_syntax::syntax::GenericArg::Type(_)))
+        {
+            return;
+        }
+        let mut gp_ids = Vec::with_capacity(fun.generics.len());
+        for gp in &fun.generics {
+            if gp.is_effect || super::super::forms::is_value_generic_param(gp) {
+                return;
+            }
+            let Some(pid) = self.resolve(gp.name.span) else {
+                return;
+            };
+            let Some(crate::GenericValue::Type(resolved)) = generics.get(&pid) else {
+                return;
+            };
+            let norm = self.normalize(resolved);
+            if ty_has_refinement_or_special(&norm) {
+                return;
+            }
+            gp_ids.push(pid);
+        }
+
+        let mut determined = HashSet::new();
+        for (formal_idx, opt_arg) in arg_by_formal.iter().enumerate() {
+            let Some(arg_expr) = opt_arg else { continue };
+            let Some(param) = call.parameters.get(formal_idx) else {
+                continue;
+            };
+            if param.is_meta || expr_may_need_expected_type(self, env.ctx.file, *arg_expr) {
+                continue;
+            }
+            let arg_span = self.ast(env.ctx.file).expr(*arg_expr).span;
+            let Some(raw_arg_ty) = self.types.get(&arg_span) else {
+                continue;
+            };
+            let norm_arg = self.normalize(raw_arg_ty);
+            let norm_param = self.normalize(&substitute(&param.ty, generics));
+            if norm_arg != norm_param {
+                continue;
+            }
+            collect_inferable_params(&param.ty, &mut determined);
+        }
+
+        if gp_ids.iter().all(|pid| determined.contains(pid))
+            && last_seg.name.span.end < callee_path_span.end
+        {
+            let gen_span = Span::new(
+                callee_path_span.file,
+                last_seg.name.span.end,
+                callee_path_span.end,
+            );
+            self.proofs.redundant_generic_args.insert(gen_span);
+        }
     }
 
     pub(super) fn emit_missing_meta_prefix_error(&mut self, callee_span: Span, call_span: Span) {

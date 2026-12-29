@@ -61,6 +61,37 @@ impl Checker<'_> {
         None
     }
 
+    /// Desugars both `Expr::Call { callee, args }` and `Expr::Pipeline { value, target, propagate }`
+    /// into `(callee_expr, arg_exprs, propagate)`.
+    pub(crate) fn desugar_call_like(
+        &self,
+        file: FileId,
+        expr: ExprId,
+    ) -> Option<(ExprId, Vec<ExprId>, bool)> {
+        let ast = self.ast(file);
+        match &ast.expr(expr).value {
+            Expr::Call { callee, args } => {
+                Some((*callee, args.iter().map(|a| a.value).collect(), false))
+            }
+            Expr::Pipeline {
+                value,
+                target,
+                propagate,
+                ..
+            } => match &ast.expr(*target).value {
+                Expr::Call { callee, args } => {
+                    let mut all = Vec::with_capacity(1 + args.len());
+                    all.push(*value);
+                    all.extend(args.iter().map(|a| a.value));
+                    Some((*callee, all, *propagate))
+                }
+                Expr::Wrap { .. } => None,
+                _ => Some((*target, vec![*value], *propagate)),
+            },
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_int_expr_in(&self, file: FileId, expr: ExprId) -> bool {
         let ast = self.ast(file);
         let span = ast.expr(expr).span;
@@ -89,8 +120,12 @@ impl Checker<'_> {
                     .and_then(|id| self.bindings.get(&id))
                     .is_some_and(|ty| matches!(self.normalize(ty).erased_base(), Ty::Int))
             }
-            Expr::Call { callee, .. } => {
-                if let Expr::Path(path) = &ast.expr(*callee).value
+            Expr::Call { .. }
+            | Expr::Pipeline {
+                propagate: false, ..
+            } => {
+                if let Some((callee, _, false)) = self.desugar_call_like(file, expr)
+                    && let Expr::Path(path) = &ast.expr(callee).value
                     && let Some(id) = self.resolve(path.span)
                 {
                     if matches!(
@@ -200,6 +235,7 @@ impl Checker<'_> {
     pub(crate) fn is_float_scalar_in(&self, generics: &GenericEnv, ty: &Ty) -> bool {
         match self.normalize(ty).erased_base() {
             Ty::F32 | Ty::F64 => true,
+            Ty::Infer(id) if self.infer.float_infers.contains(&id) => true,
             Ty::Domain(dom) => {
                 !dom.is_empty()
                     && dom
@@ -219,6 +255,7 @@ impl Checker<'_> {
     pub(crate) fn float_scalar_includes_f32_in(&self, generics: &GenericEnv, ty: &Ty) -> bool {
         match self.normalize(ty).erased_base() {
             Ty::F32 => true,
+            Ty::Infer(id) if self.infer.float_infers.contains(&id) => true,
             Ty::Domain(dom) => {
                 !dom.is_empty()
                     && dom
@@ -254,6 +291,7 @@ impl Checker<'_> {
     ) -> bool {
         match self.normalize(ty) {
             Ty::F32 | Ty::F64 => true,
+            Ty::Infer(id) if self.infer.float_infers.contains(&id) => true,
             Ty::Domain(dom) => dom
                 .iter()
                 .any(|t| self.ty_contains_f64_rec(generics, t, seen)),
@@ -399,7 +437,12 @@ impl Checker<'_> {
             let Some(key_atom) = self.key_expr_to_atom(env.dbm_ctx(), scratch, key_expr) else {
                 return false;
             };
-            scratch.entails_contains(&Atom::Val(base_place), &key_atom)
+            let goal = crate::solver::ProofPred::Contains {
+                container: Atom::Val(base_place),
+                key: key_atom,
+                negated: false,
+            };
+            scratch.entails_mut(&goal)
         })
     }
 
@@ -410,28 +453,36 @@ impl Checker<'_> {
     pub(crate) fn is_proved_nonzero(&self, env: &mut Env, expr: ExprId) -> bool {
         env.with_dbm_scope(|env, scratch| {
             let t = self.expr_to_atom(env.dbm_ctx(), scratch, expr);
-            scratch.is_nonzero(&t)
+            scratch.entails_mut(&crate::solver::ProofPred::diff_ne(Some(t), None, 0))
         })
     }
 
     pub(crate) fn is_proved_nonneg(&self, env: &mut Env, expr: ExprId) -> bool {
         env.with_dbm_scope(|env, scratch| {
             let t = self.expr_to_atom(env.dbm_ctx(), scratch, expr);
-            scratch.is_nonneg(&t)
+            scratch.entails_mut(&crate::solver::ProofPred::diff_le(None, Some(t), 0))
         })
     }
 
     pub(crate) fn is_proved_valid_left_shift(&self, env: &mut Env, expr: ExprId) -> bool {
         env.with_dbm_scope(|env, scratch| {
             let t = self.expr_to_atom(env.dbm_ctx(), scratch, expr);
-            scratch.is_nonneg(&t) && scratch.entails_le(&t, &Atom::Zero, 65_536)
+            let goal = crate::solver::ProofPred::and(vec![
+                crate::solver::ProofPred::diff_le(None, Some(t.clone()), 0),
+                crate::solver::ProofPred::diff_le(Some(t), None, 65_536),
+            ]);
+            scratch.entails_mut(&goal)
         })
     }
 
     pub(crate) fn is_proved_small_shift(&self, env: &mut Env, expr: ExprId) -> bool {
         env.with_dbm_scope(|env, scratch| {
             let t = self.expr_to_atom(env.dbm_ctx(), scratch, expr);
-            scratch.is_nonneg(&t) && scratch.entails_le(&t, &Atom::Zero, 64)
+            let goal = crate::solver::ProofPred::and(vec![
+                crate::solver::ProofPred::diff_le(None, Some(t.clone()), 0),
+                crate::solver::ProofPred::diff_le(Some(t), None, 64),
+            ]);
+            scratch.entails_mut(&goal)
         })
     }
 
@@ -483,9 +534,6 @@ impl Checker<'_> {
         };
         env.with_dbm_scope(|env, scratch| {
             let idx = self.expr_to_atom(env.dbm_ctx(), scratch, index);
-            if !scratch.is_nonneg(&idx) {
-                return false;
-            }
             let len_atom = if let Some(n) = self.literal_collection_len(env, base_expr) {
                 let t = scratch.fresh_temp();
                 scratch.add_eq(t.clone(), Atom::Zero, n as i128);
@@ -499,10 +547,15 @@ impl Checker<'_> {
                 self.constrain_len_expr(env.dbm_ctx(), scratch, &t, base_expr);
                 t
             };
-            let ok = scratch.entails_le(&idx, &len_atom, -1);
+            let upper_pred =
+                crate::solver::ProofPred::diff_le(Some(idx.clone()), Some(len_atom), -1);
+            let full_goal = crate::solver::ProofPred::and(vec![
+                crate::solver::ProofPred::diff_le(None, Some(idx), 0),
+                upper_pred.clone(),
+            ]);
+            let ok = scratch.entails_mut(&full_goal);
             if ok && !env.flow.refinements.protected_via_lens.is_empty() {
-                let pred = crate::solver::ProofPred::diff_le(Some(idx), Some(len_atom), -1);
-                self.record_via_len_reliance_for_pred(env, scratch, &pred);
+                self.record_via_len_reliance_for_pred(env, scratch, &upper_pred);
             }
             ok
         })
@@ -539,64 +592,59 @@ impl Checker<'_> {
                 self.constrain_len_expr(env.dbm_ctx(), scratch, &t, base_expr);
                 t
             };
-            let mut goals = Vec::new();
+            let mut upper_goals = Vec::new();
+            let mut all_goals = Vec::new();
             let ok = match (start, end, inclusive) {
                 (None, None, false) => true,
                 (None, Some(hi), false) => {
                     let h = self.expr_to_atom(env.dbm_ctx(), scratch, hi);
-                    goals.push(crate::solver::ProofPred::diff_le(
-                        Some(h.clone()),
-                        Some(len_atom.clone()),
-                        0,
-                    ));
-                    scratch.is_nonneg(&h) && scratch.entails_le(&h, &len_atom, 0)
+                    let up = crate::solver::ProofPred::diff_le(Some(h.clone()), Some(len_atom), 0);
+                    upper_goals.push(up.clone());
+                    all_goals.push(crate::solver::ProofPred::diff_le(None, Some(h), 0));
+                    all_goals.push(up);
+                    scratch.entails_mut(&crate::solver::ProofPred::and(all_goals))
                 }
                 (None, Some(hi), true) => {
                     let h = self.expr_to_atom(env.dbm_ctx(), scratch, hi);
-                    goals.push(crate::solver::ProofPred::diff_le(
-                        Some(h.clone()),
-                        Some(len_atom.clone()),
-                        -1,
-                    ));
-                    scratch.is_nonneg(&h) && scratch.entails_le(&h, &len_atom, -1)
+                    let up = crate::solver::ProofPred::diff_le(Some(h.clone()), Some(len_atom), -1);
+                    upper_goals.push(up.clone());
+                    all_goals.push(crate::solver::ProofPred::diff_le(None, Some(h), 0));
+                    all_goals.push(up);
+                    scratch.entails_mut(&crate::solver::ProofPred::and(all_goals))
                 }
                 (Some(lo), None, false) => {
                     let l = self.expr_to_atom(env.dbm_ctx(), scratch, lo);
-                    goals.push(crate::solver::ProofPred::diff_le(
-                        Some(l.clone()),
-                        Some(len_atom.clone()),
-                        0,
-                    ));
-                    scratch.is_nonneg(&l) && scratch.entails_le(&l, &len_atom, 0)
+                    let up = crate::solver::ProofPred::diff_le(Some(l.clone()), Some(len_atom), 0);
+                    upper_goals.push(up.clone());
+                    all_goals.push(crate::solver::ProofPred::diff_le(None, Some(l), 0));
+                    all_goals.push(up);
+                    scratch.entails_mut(&crate::solver::ProofPred::and(all_goals))
                 }
                 (Some(lo), Some(hi), false) => {
                     let l = self.expr_to_atom(env.dbm_ctx(), scratch, lo);
                     let h = self.expr_to_atom(env.dbm_ctx(), scratch, hi);
-                    goals.push(crate::solver::ProofPred::diff_le(
-                        Some(h.clone()),
-                        Some(len_atom.clone()),
-                        0,
-                    ));
-                    scratch.is_nonneg(&l)
-                        && scratch.entails_le(&l, &h, 0)
-                        && scratch.entails_le(&h, &len_atom, 0)
+                    let up = crate::solver::ProofPred::diff_le(Some(h.clone()), Some(len_atom), 0);
+                    upper_goals.push(up.clone());
+                    all_goals.push(crate::solver::ProofPred::diff_le(None, Some(l.clone()), 0));
+                    all_goals.push(crate::solver::ProofPred::diff_le(Some(l), Some(h), 0));
+                    all_goals.push(up);
+                    scratch.entails_mut(&crate::solver::ProofPred::and(all_goals))
                 }
                 (Some(lo), Some(hi), true) => {
                     let l = self.expr_to_atom(env.dbm_ctx(), scratch, lo);
                     let h = self.expr_to_atom(env.dbm_ctx(), scratch, hi);
-                    goals.push(crate::solver::ProofPred::diff_le(
-                        Some(h.clone()),
-                        Some(len_atom.clone()),
-                        -1,
-                    ));
-                    scratch.is_nonneg(&l)
-                        && scratch.entails_le(&l, &h, 0)
-                        && scratch.entails_le(&h, &len_atom, -1)
+                    let up = crate::solver::ProofPred::diff_le(Some(h.clone()), Some(len_atom), -1);
+                    upper_goals.push(up.clone());
+                    all_goals.push(crate::solver::ProofPred::diff_le(None, Some(l.clone()), 0));
+                    all_goals.push(crate::solver::ProofPred::diff_le(Some(l), Some(h), 0));
+                    all_goals.push(up);
+                    scratch.entails_mut(&crate::solver::ProofPred::and(all_goals))
                 }
                 _ => false,
             };
-            if ok && !goals.is_empty() && !env.flow.refinements.protected_via_lens.is_empty() {
-                let pred = crate::solver::ProofPred::and(goals);
+            if ok && !upper_goals.is_empty() && !env.flow.refinements.protected_via_lens.is_empty()
+            {
+                let pred = crate::solver::ProofPred::and(upper_goals);
                 self.record_via_len_reliance_for_pred(env, scratch, &pred);
             }
             ok

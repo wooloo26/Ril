@@ -88,8 +88,9 @@ impl Checker<'_> {
             }
         }
         let ty = self.constructor_type(env, path, expected);
-        self.types.insert(path.span, ty.clone());
-        self.nominal_constructor(env, ty, args, span)
+        let result = self.nominal_constructor(env, ty, args, span);
+        self.types.insert(path.span, result.clone());
+        result
     }
 
     #[inline(never)]
@@ -458,11 +459,16 @@ impl Checker<'_> {
             );
             return Ty::Unknown;
         }
+        let had_inferred_generics = adt.arguments.iter().any(|a| match a {
+            crate::GenericValue::Type(t) => self.contains_infer(t),
+            _ => false,
+        });
         let has_invariants = self.has_type_invariants(adt.definition)
             || rep
                 .as_ref()
                 .is_some_and(|r| matches!(self.normalize(r), Ty::Refined(..) | Ty::Literal(_)));
         if has_invariants
+            && !had_inferred_generics
             && !self.adts.mutable_invariant_adts.contains(&adt.definition)
             && let Some(ref rep_ty) = rep
             && self.contains_live_member_schema_deep(env, rep_ty, &mut HashSet::new())
@@ -473,7 +479,35 @@ impl Checker<'_> {
                 "type with static invariant cannot be instantiated with mutable, var, ref, or live member storage",
             );
         }
-        let is_non_writable_target = self.is_non_writable_ty(env, &ty);
+        let is_non_writable_target = !had_inferred_generics && self.is_non_writable_ty(env, &ty);
+        let finalize_inferred = |checker: &mut Self, env: &mut Env, raw_ty: &Ty| -> Ty {
+            let norm = checker.normalize(raw_ty);
+            if had_inferred_generics && let Ty::Adt(norm_adt) = &norm {
+                if !env.flags.shadow {
+                    checker.validate_type_generic_uses(
+                        env,
+                        norm_adt.definition,
+                        &norm_adt.arguments,
+                        span,
+                    );
+                }
+                if has_invariants
+                    && !checker
+                        .adts
+                        .mutable_invariant_adts
+                        .contains(&norm_adt.definition)
+                    && let Some(norm_rep) = checker.representation(env, norm_adt)
+                    && checker.contains_live_member_schema_deep(env, &norm_rep, &mut HashSet::new())
+                {
+                    checker.error(
+                        Code::E0356,
+                        span,
+                        "type with static invariant cannot be instantiated with mutable, var, ref, or live member storage",
+                    );
+                }
+            }
+            norm
+        };
         let rep_base = rep.as_ref().map(|r| self.normalize(r).base_ty().clone());
         if let Some(Ty::Record(required, open)) = rep_base {
             if args.len() != 1 {
@@ -530,15 +564,30 @@ impl Checker<'_> {
                 let rep_ty = Ty::Record(required, open);
                 self.expect(env, arg.value, &rep_ty);
             }
+            let norm_ty = finalize_inferred(self, env, &ty);
+            if had_inferred_generics
+                && self.is_non_writable_ty(env, &norm_ty)
+                && arg.mode != Mode::Plain
+            {
+                self.error(
+                    Code::E0406,
+                    arg_node.span,
+                    "constructor argument has an unsupported access mode",
+                );
+            }
             if has_invariants && !env.flags.shadow {
+                let norm_adt = match &norm_ty {
+                    Ty::Adt(a) => a,
+                    _ => adt,
+                };
                 self.verify_type_invariants(
                     env,
-                    adt,
+                    norm_adt,
                     crate::proofs::ProofArgVal::Expr(arg.value),
                     span,
                 );
             }
-            return ty;
+            return norm_ty;
         }
         if let Some(Ty::Tuple(fields)) = &rep_base
             && let [arg] = args
@@ -566,15 +615,30 @@ impl Checker<'_> {
             }
             let tuple_ty = Ty::Tuple(fields.clone());
             self.expect(env, arg.value, &tuple_ty);
+            let norm_ty = finalize_inferred(self, env, &ty);
+            if had_inferred_generics
+                && self.is_non_writable_ty(env, &norm_ty)
+                && arg.mode != Mode::Plain
+            {
+                self.error(
+                    Code::E0406,
+                    arg_span,
+                    "constructor argument has an unsupported access mode",
+                );
+            }
             if has_invariants && !env.flags.shadow {
+                let norm_adt = match &norm_ty {
+                    Ty::Adt(a) => a,
+                    _ => adt,
+                };
                 self.verify_type_invariants(
                     env,
-                    adt,
+                    norm_adt,
                     crate::proofs::ProofArgVal::Expr(arg.value),
                     span,
                 );
             }
-            return ty;
+            return norm_ty;
         }
         if args.is_empty() && matches!(rep_base, Some(Ty::Unit)) {
             return ty;
@@ -646,15 +710,38 @@ impl Checker<'_> {
                 }
             }
         }
+        let norm_ty = finalize_inferred(self, env, &ty);
+        if had_inferred_generics {
+            let final_non_writable = self.is_non_writable_ty(env, &norm_ty);
+            for arg in args {
+                let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+                let allowed = if single && !final_non_writable {
+                    matches!(arg.mode, Mode::Plain | Mode::Ref | Mode::Shared | Mode::New)
+                } else {
+                    arg.mode == Mode::Plain
+                };
+                if !allowed {
+                    self.error(
+                        Code::E0406,
+                        arg_span,
+                        "constructor argument has an unsupported access mode",
+                    );
+                }
+            }
+        }
         if has_invariants && !env.flags.shadow && !args.is_empty() {
             let subject = if single && let Some(first) = args.first() {
                 crate::proofs::ProofArgVal::Expr(first.value)
             } else {
                 crate::proofs::ProofArgVal::TupleExprs(args.iter().map(|a| a.value).collect())
             };
-            self.verify_type_invariants(env, adt, subject, span);
+            let norm_adt = match &norm_ty {
+                Ty::Adt(a) => a,
+                _ => adt,
+            };
+            self.verify_type_invariants(env, norm_adt, subject, span);
         }
-        ty
+        norm_ty
     }
 
     pub(crate) fn constructor_type(
@@ -663,11 +750,12 @@ impl Checker<'_> {
         path: &syntax::Path,
         expected: Option<&Ty>,
     ) -> Ty {
+        let no_explicit_args = path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.arguments.is_empty());
         if let Some(exp) = expected
-            && path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.arguments.is_empty())
+            && no_explicit_args
         {
             let norm_exp = self.normalize(exp);
             let base_adt = match &norm_exp {
@@ -683,6 +771,30 @@ impl Checker<'_> {
                 && resolved == adt.definition
             {
                 return norm_exp;
+            }
+        }
+        if no_explicit_args
+            && let Some(resolved) = self.resolve(path.span)
+            && self.hir.definition(resolved).kind == DefinitionKind::Type
+            && let Some(stmt) = self.hir.definition(resolved).stmt
+        {
+            let def_file = self.hir.definition(resolved).name.span.file;
+            if let syntax::StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind
+                && decl.kind == syntax::TypeKind::Nominal
+                && !decl.generics.is_empty()
+                && matches!(decl.definition, syntax::TypeDefinition::Data(_))
+                && decl
+                    .generics
+                    .iter()
+                    .all(|p| !crate::forms::is_value_generic_param(p) && !p.is_effect)
+            {
+                let decl = decl.clone();
+                let fresh_args = decl
+                    .generics
+                    .iter()
+                    .map(|_| crate::GenericValue::Type(self.fresh()))
+                    .collect();
+                return self.adt(resolved, &decl, fresh_args);
             }
         }
         self.named_type(env, path)

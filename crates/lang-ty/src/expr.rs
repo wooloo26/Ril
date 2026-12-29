@@ -64,7 +64,19 @@ impl Checker<'_> {
             return ty;
         }
         let ty = match &node.value {
-            Expr::Path(path) => self.path_expr(env, path, expected, false),
+            Expr::Path(path) => {
+                let found = self.path_expr(env, path, expected, false);
+                if let Some(exp) = expected
+                    && let Some(local_id) = self.resolve(path.span)
+                    && self.hir.definition(local_id).kind == lang_hir::DefinitionKind::Local
+                    && let Some(promoted) =
+                        self.try_promote_deferred_container(env, local_id, &found, exp)
+                {
+                    promoted
+                } else {
+                    found
+                }
+            }
             Expr::Unit => Ty::Unit,
             Expr::Literal(value) => self.literal_type(env, value, expected, span),
             Expr::Interpolated(parts) => {
@@ -81,7 +93,8 @@ impl Checker<'_> {
                                 | Ty::F64
                                 | Ty::Unknown
                                 | Ty::Never
-                        ) {
+                        ) && !matches!(base_ty, Ty::Infer(id) if self.is_float_infer(id))
+                        {
                             self.error(
                                 Code::E0301,
                                 self.ast(env.ctx.file).expr(*value).span,
@@ -99,10 +112,25 @@ impl Checker<'_> {
             Expr::Unary { op, value } => self.unary(env, op, *value, expected),
             Expr::Binary { op, left, right } => self.binary(env, id, op, *left, *right, expected),
             Expr::Cast { value, target } => {
-                let actual = self.expr(env, *value, None);
                 let target = self.type_expr(env, *target);
+                let relied = self.expr_may_rely_on_expected(env, *value);
+                let actual = self.expr(env, *value, Some(&target));
+                if relied && !env.flags.shadow {
+                    self.proofs.cast_relied_on_expected.insert(span);
+                }
                 if !self.sum_subset(env, &actual, &target) {
                     self.require(env, span, &actual, &target);
+                }
+                if !env.flags.shadow
+                    && matches!(self.normalize(&target), Ty::Refined(..) | Ty::Literal(_))
+                {
+                    self.verify_ty_refinements(
+                        env,
+                        *value,
+                        &target,
+                        span,
+                        "cast value does not satisfy refined type",
+                    );
                 }
                 target
             }
@@ -486,7 +514,14 @@ impl Checker<'_> {
                 self.closure(env, (span, params), obligations, *body, expected)
             }
             Expr::Accessor(segments) => {
-                let (label, expected_param_mode) = match expected {
+                let exp_unwrapped = expected.map(|e| {
+                    let mut cur = self.normalize(e);
+                    while let Ty::Refined(base, _) = cur {
+                        cur = self.normalize(&base);
+                    }
+                    cur
+                });
+                let (label, expected_param_mode) = match exp_unwrapped.as_ref() {
                     Some(Ty::Callable(call)) => (
                         call.parameters
                             .first()
@@ -662,10 +697,14 @@ impl Checker<'_> {
             tighten(Some(v), Some(v));
         }
 
-        // 3. Direct DBM query for paths/places/len(...)
+        // 3. Direct DBM query for paths/places/len(...) + Tnum known-bits fallback
         if let Some(place) = self.place(env, id) {
             let atom = crate::solver::Atom::Val(place);
             tighten(dbm.lb(&atom), dbm.ub(&atom));
+            if dbm.has_tnum() {
+                let tn = dbm.tnum_of(&atom);
+                tighten(tn.lb_i128(), tn.ub_i128());
+            }
         }
 
         // 3b. Call return proofs for un-bound call expressions (e.g. `rotr_u64(a, 1) ^ rotr_u64(a, 8)`).
@@ -698,10 +737,61 @@ impl Checker<'_> {
             Expr::Binary { op, left, right } => {
                 let lsp = ast.expr(*left).span;
                 let rsp = ast.expr(*right).span;
-                if let (Some(&(ll, lh)), Some(&(rl, rh))) = (
-                    self.proofs.expr_int_bounds.get(&lsp),
-                    self.proofs.expr_int_bounds.get(&rsp),
-                ) {
+                let lb_opt = self.proofs.expr_int_bounds.get(&lsp).copied();
+                let rb_opt = self.proofs.expr_int_bounds.get(&rsp).copied();
+                // One-sided sound rules that hold even when the other operand is unbounded:
+                match op.value.as_str() {
+                    "*" | "*=" => {
+                        if lb_opt == Some((0, 0)) || rb_opt == Some((0, 0)) {
+                            tighten(Some(0), Some(0));
+                        } else if dbm.has_mul_le()
+                            && let (Some(lp), Some(rp)) = (
+                                self.resolve_place(env, *left),
+                                self.resolve_place(env, *right),
+                            )
+                        {
+                            let la = crate::solver::Atom::Val(lp);
+                            let ra = crate::solver::Atom::Val(rp);
+                            if let Some(cap_ub) = dbm.mul_le_ub(&la, &ra) {
+                                tighten(Some(0), Some(cap_ub));
+                            }
+                        }
+                    }
+                    "&" => {
+                        if let Some((ll, lh)) = lb_opt
+                            && ll >= 0
+                        {
+                            tighten(Some(0), Some(lh));
+                        }
+                        if let Some((rl, rh)) = rb_opt
+                            && rl >= 0
+                        {
+                            tighten(Some(0), Some(rh));
+                        }
+                    }
+                    "%" | "%=" => {
+                        if let Some((rl, rh)) = rb_opt
+                            && let Some(abs_l) = rl.checked_abs()
+                            && let Some(abs_r) = rh.checked_abs()
+                            && let Some(m) = abs_l.max(abs_r).checked_sub(1)
+                            && m >= 0
+                        {
+                            let r_lo = if lb_opt.is_some_and(|(ll, _)| ll >= 0) {
+                                0
+                            } else {
+                                -m
+                            };
+                            let r_hi = if lb_opt.is_some_and(|(_, lh)| lh <= 0) {
+                                0
+                            } else {
+                                m
+                            };
+                            tighten(Some(r_lo), Some(r_hi));
+                        }
+                    }
+                    _ => {}
+                }
+                if let (Some((ll, lh)), Some((rl, rh))) = (lb_opt, rb_opt) {
                     match op.value.as_str() {
                         "+" | "+=" => {
                             if let (Some(a), Some(b)) = (ll.checked_add(rl), lh.checked_add(rh)) {
@@ -741,15 +831,6 @@ impl Checker<'_> {
                                 );
                             }
                         }
-                        "%" | "%=" if rl > 0 => {
-                            let m = rh - 1;
-                            let r_lo = if ll >= 0 { 0 } else { -m };
-                            let r_hi = if lh <= 0 { 0 } else { m };
-                            tighten(Some(r_lo), Some(r_hi));
-                        }
-                        "&" if ll >= 0 && rl >= 0 => {
-                            tighten(Some(0), Some(lh.min(rh)));
-                        }
                         "|" | "^" if ll >= 0 && rl >= 0 => {
                             let max_v = lh.max(rh);
                             let mask = if max_v == 0 {
@@ -787,15 +868,34 @@ impl Checker<'_> {
                     }
                 }
             }
-            Expr::Call { callee, args } => {
-                // `len(xs)` always satisfies `0 <= len(xs) <= (1 << 62) - 1` (63-bit SmallInt / U62)
-                if let Expr::Path(p) = &ast.expr(*callee).value
+            Expr::Index {
+                base,
+                index,
+                safe: false,
+            } => {
+                if let Some(base_place) = self.resolve_place(env, *base)
+                    && dbm.has_forall_for(&base_place)
+                {
+                    let mut scratch = dbm.clone();
+                    let idx_atom = self.expr_to_atom(env.dbm_ctx(), &mut scratch, *index);
+                    let tmp = scratch.fresh_temp();
+                    scratch.instantiate_foralls_at(&base_place, &idx_atom, &tmp);
+                    tighten(scratch.lb(&tmp), scratch.ub(&tmp));
+                }
+            }
+            Expr::Call { .. }
+            | Expr::Pipeline {
+                propagate: false, ..
+            } => {
+                // `len(xs)` / `xs |> len` always satisfies `0 <= len(xs) <= (1 << 62) - 1` (U62)
+                if let Some((callee, args, false)) = self.desugar_call_like(env.ctx.file, id)
+                    && let Expr::Path(p) = &ast.expr(callee).value
                     && let Some(def) = self.resolve(p.span)
                     && self.hir.intrinsic(def) == Some(lang_hir::Intrinsic::Len)
                 {
                     tighten(Some(0), Some(SMALL_INT_MAX));
-                    if let Some(arg) = args.first()
-                        && let Some(arg_place) = self.place(env, arg.value)
+                    if let Some(&arg) = args.first()
+                        && let Some(arg_place) = self.place(env, arg)
                     {
                         let len_atom = crate::solver::Atom::Len(arg_place);
                         tighten(dbm.lb(&len_atom), dbm.ub(&len_atom));
@@ -941,13 +1041,21 @@ impl Checker<'_> {
                 }
                 crate::proofs::LinExpr::General { .. } => {}
             }
+            let entails_fast_lin = |pred: &crate::solver::ProofPred<crate::solver::Atom>| -> bool {
+                match pred {
+                    crate::solver::ProofPred::LinLe { terms, bound } => {
+                        dbm.entails_lin_le_lp_capped(terms, *bound, 64)
+                    }
+                    _ => dbm.entails_direct(pred),
+                }
+            };
             if (!has_lo || lo < SMALL_INT_MIN)
                 && let Some(pred) = crate::proofs::LinExpr::compare(
                     ">=",
                     lin.clone(),
                     crate::proofs::LinExpr::Const(SMALL_INT_MIN),
                 )
-                && dbm.entails_direct(&pred)
+                && entails_fast_lin(&pred)
             {
                 lo = if has_lo {
                     lo.max(SMALL_INT_MIN)
@@ -961,7 +1069,7 @@ impl Checker<'_> {
                     lin.clone(),
                     crate::proofs::LinExpr::Const(i128::from(i64::MIN)),
                 )
-                && dbm.entails_direct(&pred)
+                && entails_fast_lin(&pred)
             {
                 lo = if has_lo {
                     lo.max(i128::from(i64::MIN))
@@ -976,7 +1084,7 @@ impl Checker<'_> {
                     lin.clone(),
                     crate::proofs::LinExpr::Const(SMALL_INT_MAX),
                 )
-                && dbm.entails_direct(&pred)
+                && entails_fast_lin(&pred)
             {
                 hi = if has_hi {
                     hi.min(SMALL_INT_MAX)
@@ -990,7 +1098,7 @@ impl Checker<'_> {
                     lin.clone(),
                     crate::proofs::LinExpr::Const(i128::from(i64::MAX)),
                 )
-                && dbm.entails_direct(&pred)
+                && entails_fast_lin(&pred)
             {
                 hi = if has_hi {
                     hi.min(i128::from(i64::MAX))
@@ -1004,7 +1112,7 @@ impl Checker<'_> {
                     lin,
                     crate::proofs::LinExpr::Const(i128::from(u64::MAX)),
                 )
-                && dbm.entails_direct(&pred)
+                && entails_fast_lin(&pred)
             {
                 hi = if has_hi {
                     hi.min(i128::from(u64::MAX))
@@ -1057,44 +1165,84 @@ impl Checker<'_> {
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
-        if syntax.kind == syntax::LiteralKind::F64
-            && let Some(exp) = expected
-        {
-            let exp_base = self.normalize(exp).erased_base();
-            if exp_base == Ty::F32 {
-                return match crate::value::literal_f32(syntax) {
-                    Ok(Value::F32(_)) => Ty::F32,
-                    Err(LiteralError::Overflow) => {
-                        self.error(
-                            Code::E0326,
-                            span,
-                            "floating literal is outside the finite f32 range",
-                        );
-                        Ty::Unknown
-                    }
-                    _ => Ty::Unknown,
-                };
+        if syntax.kind == syntax::LiteralKind::F64 {
+            if let Some(exp) = expected {
+                let exp_base = self.normalize(exp).erased_base();
+                if exp_base == Ty::F32 {
+                    return match crate::value::literal_f32(syntax) {
+                        Ok(Value::F32(_)) => Ty::F32,
+                        Err(LiteralError::Overflow) => {
+                            self.error(
+                                Code::E0326,
+                                span,
+                                "floating literal is outside the finite f32 range",
+                            );
+                            Ty::Unknown
+                        }
+                        _ => Ty::Unknown,
+                    };
+                }
+                if exp_base == Ty::F64 {
+                    return match literal(syntax) {
+                        Ok(Value::F64(_)) => Ty::F64,
+                        Err(LiteralError::Overflow) => {
+                            self.error(
+                                Code::E0326,
+                                span,
+                                "floating literal is outside the finite f64 range",
+                            );
+                            Ty::Unknown
+                        }
+                        _ => Ty::Unknown,
+                    };
+                }
+                if matches!(exp_base, Ty::Param(_))
+                    && self.is_float_scalar_in(&env.generics, &exp_base)
+                {
+                    let check = if self.float_scalar_includes_f32_in(&env.generics, &exp_base) {
+                        crate::value::literal_f32(syntax).map(|_| ())
+                    } else {
+                        literal(syntax).map(|_| ())
+                    };
+                    return match check {
+                        Ok(()) => exp_base,
+                        Err(LiteralError::Overflow) => {
+                            self.error(
+                                Code::E0326,
+                                span,
+                                "floating literal is outside the finite f32 range",
+                            );
+                            Ty::Unknown
+                        }
+                        _ => Ty::Unknown,
+                    };
+                }
             }
-            if matches!(exp_base, Ty::Param(_)) && self.is_float_scalar_in(&env.generics, &exp_base)
-            {
-                let check = if self.float_scalar_includes_f32_in(&env.generics, &exp_base) {
-                    crate::value::literal_f32(syntax).map(|_| ())
-                } else {
-                    literal(syntax).map(|_| ())
-                };
-                return match check {
-                    Ok(()) => exp_base,
-                    Err(LiteralError::Overflow) => {
-                        self.error(
-                            Code::E0326,
-                            span,
-                            "floating literal is outside the finite f32 range",
+            return match literal(syntax) {
+                Ok(Value::F64(_)) => {
+                    let tv = self.fresh_float();
+                    if !env.flags.shadow {
+                        self.pending_infer_checks.push(
+                            crate::check::PendingInferCheck::FloatLiteral {
+                                ty: tv.clone(),
+                                literal: syntax.clone(),
+                                generics: Arc::clone(&env.generics),
+                                span,
+                            },
                         );
-                        Ty::Unknown
                     }
-                    _ => Ty::Unknown,
-                };
-            }
+                    tv
+                }
+                Err(LiteralError::Overflow) => {
+                    self.error(
+                        Code::E0326,
+                        span,
+                        "floating literal is outside the finite f64 range",
+                    );
+                    Ty::Unknown
+                }
+                _ => Ty::Unknown,
+            };
         }
         match literal(syntax) {
             Ok(Value::Int(_)) => Ty::Int,
@@ -1115,12 +1263,77 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn is_float_literal_expr(&self, file: FileId, id: ExprId) -> bool {
-        let ast = self.ast(file);
+    fn def_has_generics(&self, def_id: lang_hir::DefinitionId) -> bool {
+        let def = self.hir.definition(def_id);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        match &self.ast(def.name.span.file).stmt(stmt).value.kind {
+            syntax::StmtKind::Function(f) => !f.generics.is_empty(),
+            syntax::StmtKind::Type(t) => !t.generics.is_empty(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn expr_may_rely_on_expected(&self, env: &Env, id: ExprId) -> bool {
+        let ast = self.ast(env.ctx.file);
         match &ast.expr(id).value {
             Expr::Literal(lit) => lit.kind == syntax::LiteralKind::F64,
-            Expr::Unary { op, value } if op.value == "-" => {
-                self.is_float_literal_expr(file, *value)
+            Expr::Path(path) => self.resolve(path.span).is_some_and(|def_id| {
+                matches!(
+                    self.hir.definition(def_id).kind,
+                    lang_hir::DefinitionKind::Variant(_)
+                ) || self.def_has_generics(def_id)
+            }),
+            Expr::Closure { .. }
+            | Expr::Accessor(_)
+            | Expr::Record { .. }
+            | Expr::Wrap { .. }
+            | Expr::If { .. }
+            | Expr::Match { .. }
+            | Expr::GuardMatch { .. }
+            | Expr::RecurLoop { .. }
+            | Expr::Block { .. }
+            | Expr::Meta(_) => true,
+            Expr::Array(items) => {
+                items.is_empty()
+                    || items
+                        .iter()
+                        .any(|&it| self.expr_may_rely_on_expected(env, it))
+            }
+            Expr::Map(items) => {
+                items.is_empty()
+                    || items.iter().any(|&(k, v)| {
+                        self.expr_may_rely_on_expected(env, k)
+                            || self.expr_may_rely_on_expected(env, v)
+                    })
+            }
+            Expr::Tuple(items) => items
+                .iter()
+                .any(|&it| self.expr_may_rely_on_expected(env, it)),
+            Expr::Call { callee, .. } => {
+                if let Expr::Path(path) = &ast.expr(*callee).value
+                    && let Some(def_id) = self.resolve(path.span)
+                {
+                    matches!(
+                        self.hir.definition(def_id).kind,
+                        lang_hir::DefinitionKind::Variant(_)
+                    ) || self.def_has_generics(def_id)
+                } else {
+                    true
+                }
+            }
+            Expr::Pipeline { .. } => true,
+            Expr::Unary { op, value }
+                if matches!(op.value.as_str(), "-" | "ref" | "^mut" | "new") =>
+            {
+                self.expr_may_rely_on_expected(env, *value)
+            }
+            Expr::Binary { op, left, right } => {
+                op.value == "??"
+                    || (matches!(op.value.as_str(), "+" | "-" | "*" | "/" | "%")
+                        && (self.expr_may_rely_on_expected(env, *left)
+                            || self.expr_may_rely_on_expected(env, *right)))
             }
             _ => false,
         }

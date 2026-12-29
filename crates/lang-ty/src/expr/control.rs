@@ -604,6 +604,30 @@ impl Checker<'_> {
                     let mut arm_env = remaining.clone();
                     let next_remaining =
                         self.check_condition_chain(&remaining, &mut arm_env, condition, true);
+                    if !is_meta
+                        && !env.flags.shadow
+                        && env.ctx.phase == Phase::Runtime
+                        && !remaining.flow.refinements.dbm.unsat
+                        && (next_remaining.flow.refinements.dbm.unsat
+                            || arm_env.flow.refinements.dbm.unsat)
+                        && let Some(cond_expr) = condition.as_single_expr()
+                        && !matches!(
+                            self.ast(env.ctx.file).expr(cond_expr).value,
+                            Expr::Literal(_)
+                        )
+                        && !arm_env.has_effects_seen()
+                    {
+                        let mut mv = HashSet::new();
+                        let mut rc = HashSet::new();
+                        let mut ho = false;
+                        self.collect_loop_mutations(env, cond_expr, &mut mv, &mut rc, &mut ho);
+                        if mv.is_empty() && rc.is_empty() && !ho {
+                            let cond_span = self.ast(env.ctx.file).expr(cond_expr).span;
+                            self.proofs
+                                .proved_conditions
+                                .insert(cond_span, next_remaining.flow.refinements.dbm.unsat);
+                        }
+                    }
                     if is_meta {
                         for item in &condition.items {
                             if let syntax::ConditionItem::Expr(expr_id) = item {

@@ -62,10 +62,14 @@ impl Checker<'_> {
                 self.locals.confined_locals.insert(id);
             }
             let mut dbm = body_env.flow.refinements.dbm.clone();
-            let target = crate::solver::Atom::Len(crate::solver::Place::local(id));
+            let draft_place = crate::solver::Place::local(id);
+            if let Some(base_place) = self.resolve_place_in(env.ctx.file, base) {
+                dbm.copy_place_subtree(&base_place, &draft_place);
+            }
+            let target = crate::solver::Atom::Len(draft_place.clone());
             self.constrain_len_expr(env.dbm_ctx(), &mut dbm, &target, base);
             body_env.flow.refinements.dbm = dbm;
-            self.seed_type_invariants(&mut body_env, &crate::solver::Place::local(id), &base_ty);
+            self.seed_type_invariants(&mut body_env, &draft_place, &base_ty);
             body_env
                 .fn_ctx_mut()
                 .draft_params
@@ -94,14 +98,53 @@ impl Checker<'_> {
             env.merge_effects_from(&body_env);
         }
         // A `derive` block is not a closure, so it may directly mutate outer `let mut` locals
-        // in `confined_locals`; apply loop-mutation invalidation on `body` before live invalidation.
+        // or perform effects. Invalidate BOTH `dbm` and `options` precisely for mutated outer
+        // places (plus `EffectOnly`/`AnyLive` escalation) instead of blanket `OpenStateCall`.
+        let mut muts = crate::narrowing::invalidate::LoopMutations::default();
+        self.collect_loop_mutations_detailed_in(env.ctx.file, body, &mut muts);
         self.invalidate_loop_mutations(env, body);
-        self.invalidate_live(
-            env,
-            Code::E0310,
-            span,
-            crate::NarrowDropCause::OpenStateCall,
-        );
+        for place in muts
+            .mutated_places
+            .iter()
+            .chain(&muts.resized_places)
+            .chain(&muts.indexed_places)
+        {
+            if draft_id != Some(place.root) {
+                self.invalidate_option_place(env, place, span);
+                if self.locals.shared_live.contains(&place.root) {
+                    self.invalidate_live(
+                        env,
+                        Code::E0310,
+                        span,
+                        crate::NarrowDropCause::OverlappingWrite,
+                    );
+                }
+            }
+        }
+        match muts.open_mut {
+            crate::narrowing::invalidate::OpenMutation::None => {}
+            crate::narrowing::invalidate::OpenMutation::EffectOnly => {
+                let empty_defs = HashSet::new();
+                let empty_places = HashSet::new();
+                self.invalidate_live_effect_call(
+                    env,
+                    Code::E0310,
+                    span,
+                    crate::NarrowDropCause::OpenStateCall,
+                    true,
+                    &empty_defs,
+                    &empty_places,
+                );
+            }
+            crate::narrowing::invalidate::OpenMutation::AnyLive => {
+                self.invalidate_live(
+                    env,
+                    Code::E0310,
+                    span,
+                    crate::NarrowDropCause::OpenStateCall,
+                );
+            }
+        }
         base_ty
     }
 

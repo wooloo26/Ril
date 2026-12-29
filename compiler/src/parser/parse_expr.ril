@@ -697,7 +697,7 @@ fn tail_jump_after_ok(toks: []Token::Token, after: Nat) -> bool {
         | Kind::RightBracket
         | Kind::RightBrace -> true
         Kind::Newline -> {
-            let k: Nat = recur @diverge after as idx: Nat {
+            let k: Nat = recur after as idx: Nat {
                 if idx < total && toks[idx].kind == Kind::Newline {
                     recur(idx + 1)
                 } else {

@@ -552,4 +552,68 @@ mod tests {
         assert!(sign_dbm.entails_mut(&goal));
         assert_dbm_eq(&sign_dbm, &sign_baseline);
     }
+
+    #[test]
+    fn phase4_solver_upgrades_tnum_ne_clauses_euf_bridge_slack_tighten_and_project_assign() {
+        let x = Atom::Val(Place::local(1));
+        let y = Atom::Val(Place::local(2));
+        let z = Atom::Val(Place::local(3));
+        let r1 = Atom::Val(Place::local(4));
+        let r2 = Atom::Val(Place::local(5));
+
+        // 1. Tnum disjointness in `entails_ne` / `is_nonzero`
+        let mut tdbm: Dbm<u32> = Dbm::new();
+        tdbm.add_tnum(x.clone(), Tnum::any().bitor(Tnum::from_const(1))); // odd => != 0
+        assert!(tdbm.is_nonzero(&x));
+        tdbm.add_tnum(y.clone(), Tnum::from_const(0).bitor(Tnum::any().shl(1))); // even
+        assert!(tdbm.entails_ne(&x, &y, 0));
+
+        // 2. 1-hop DBM adjacency + unrelated clause preservation in `entails_via_clauses`
+        let mut cdbm: Dbm<u32> = Dbm::new();
+        cdbm.add_eq(x.clone(), y.clone(), 0); // x == y (1-hop non-Zero link)
+        // Clause 1 mentions `y` (not `x`): `y >= 10 || z >= 10`
+        cdbm.assume(&ProofPred::or(vec![
+            ProofPred::diff_le(None, Some(y.clone()), -10),
+            ProofPred::diff_le(None, Some(z.clone()), -10),
+        ]));
+        // Clause 2: `z < 10 || y >= 5`
+        cdbm.assume(&ProofPred::or(vec![
+            ProofPred::diff_le(Some(z.clone()), None, 9),
+            ProofPred::diff_le(None, Some(y.clone()), -5),
+        ]));
+        // Splitting Clause 1 with Clause 2 preserved proves `x >= 5`!
+        assert!(cdbm.entails_mut(&ProofPred::diff_le(None, Some(x.clone()), -5)));
+
+        // 3. `add_le_idx` DBM -> EUF equality merge triggers congruence closure
+        let mut edbm: Dbm<u32> = Dbm::new();
+        edbm.add_pure_app(99, vec![x.clone()], r1.clone());
+        edbm.add_pure_app(99, vec![y.clone()], r2.clone());
+        edbm.add_le(x.clone(), y.clone(), 0);
+        edbm.add_le(y.clone(), x.clone(), 0);
+        assert!(edbm.entails_le(&r1, &r2, 0) && edbm.entails_le(&r2, &r1, 0));
+
+        // 4. `assign_via_temp` preserves exact linear relation via `project_out`
+        let mut adbm: Dbm<u32> = Dbm::new();
+        adbm.add_lin_le(&[(x.clone(), 2), (y.clone(), -1)], 0); // 2*x <= y
+        adbm.assign_via_temp(x.clone(), |d, tmp| {
+            d.add_eq(tmp.clone(), x.clone(), 1); // x := x + 1 => x_old == tmp - 1
+        });
+        // Expect `2*(x - 1) <= y`, i.e., `2*x - y <= 2`.
+        assert!(adbm.entails(&ProofPred::lin_le(vec![(x.clone(), 2), (y.clone(), -1)], 2)));
+
+        // 5. Slack-row `tighten_bounds_pass` derives tight upper bound from `2*x <= 10`
+        let mut sdbm: Dbm<u32> = Dbm::new();
+        sdbm.add_le(Atom::Zero, x.clone(), 0);
+        sdbm.add_le(Atom::Zero, y.clone(), 0);
+        sdbm.add_lin_le(&[(x.clone(), 2), (y.clone(), 1)], 10);
+        // Since y >= 0 and 2*x + y <= 10, slack-row tightening deduces `x <= 5` directly in DBM!
+        assert_eq!(sdbm.ub(&x), Some(5));
+
+        // 6. `Dbm::subsumes` checks EUF equalities
+        let mut e_sup: Dbm<u32> = Dbm::new();
+        e_sup.add_pure_app(99, vec![x.clone()], r1.clone());
+        e_sup.add_pure_app(99, vec![x.clone()], r2.clone());
+        let e_sub: Dbm<u32> = Dbm::new();
+        assert!(!Dbm::subsumes(&e_sup, &e_sub));
+    }
 }

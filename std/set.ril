@@ -199,8 +199,7 @@ where -> Core::Len<set> <= Core::Len<Core::Pre<set>> {
             Array::push(mut drop_items, x)
         }
     }
-    recur in(ref drop_items) as x
-    where Core::Len<set> <= Core::Len<Core::Pre<set>> {
+    recur in(ref drop_items) as x {
         let _ = remove(mut set, x)
     }
 }

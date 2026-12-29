@@ -39,8 +39,12 @@ impl Checker<'_> {
         }
         let ast = self.ast(dctx.file);
         match &ast.expr(expr).value {
-            Expr::Call { callee, args } => {
-                if let Expr::Path(path) = &ast.expr(*callee).value
+            Expr::Call { .. }
+            | Expr::Pipeline {
+                propagate: false, ..
+            } => {
+                if let Some((callee, args, false)) = self.desugar_call_like(dctx.file, expr)
+                    && let Expr::Path(path) = &ast.expr(callee).value
                     && let Some(id) = self.resolve(path.span)
                     && matches!(
                         self.hir.intrinsic(id),
@@ -48,13 +52,13 @@ impl Checker<'_> {
                     )
                     && let [arg] = args.as_slice()
                 {
-                    if let Some(p) = self.resolve_place_in(dctx.file, arg.value) {
+                    if let Some(p) = self.resolve_place_in(dctx.file, *arg) {
                         return Some(LinExpr::Pos {
                             atom: Atom::Len(p),
                             offset: 0,
                         });
                     }
-                    if let Some(n) = self.literal_collection_len_in(dctx.file, arg.value) {
+                    if let Some(n) = self.literal_collection_len_in(dctx.file, *arg) {
                         return Some(LinExpr::Const(n as i128));
                     }
                 }
@@ -419,34 +423,37 @@ impl Checker<'_> {
                     dbm.assume(&crate::solver::ProofPred::or(vec![lp, rp]));
                 }
             }
-            Expr::Call { callee, args } => {
-                // Proof-carrying boolean return (`Iff<P>` / `Implies<P>` / custom bool proofs).
-                if let Some(proofs) = dctx.call_proofs.get(&test) {
-                    for cp in proofs {
-                        if cp.is_payload {
-                            continue;
-                        }
-                        let specialized = cp.pred.subst_subject_bool(truth);
-                        if let Some(pred) = specialized.map_atoms(&mut |ra| match ra {
-                            ReturnAtom::Caller(a) => Some(a.clone()),
-                            _ => None,
-                        }) {
-                            dbm.assume(&pred);
+            Expr::Call { .. } | Expr::Pipeline { .. } => {
+                if let Some((callee, args, propagate)) = self.desugar_call_like(dctx.file, test) {
+                    // Proof-carrying boolean return (`Iff<P>` / `Implies<P>` / custom bool proofs).
+                    if let Some(proofs) = dctx.call_proofs.get(&test) {
+                        for cp in proofs {
+                            if cp.is_payload != propagate {
+                                continue;
+                            }
+                            let specialized = cp.pred.subst_subject_bool(truth);
+                            if let Some(pred) = specialized.map_atoms(&mut |ra| match ra {
+                                ReturnAtom::Caller(a) => Some(a.clone()),
+                                _ => None,
+                            }) {
+                                dbm.assume(&pred);
+                            }
                         }
                     }
-                }
-                if let Expr::Path(path) = &ast.expr(*callee).value
-                    && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::IsTag)
-                    && let [x_arg, tag_arg] = args.as_slice()
-                    && let Some(x_place) = self.resolve_place_in(dctx.file, x_arg.value)
-                    && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
-                        self.key_expr_to_atom(dctx, dbm, tag_arg.value)
-                {
-                    if truth {
-                        dbm.add_is_tag(Atom::Val(x_place), tag);
-                    } else {
-                        dbm.add_not_tag(Atom::Val(x_place), tag);
+                    if !propagate
+                        && let Expr::Path(path) = &ast.expr(callee).value
+                        && let Some(id) = self.resolve(path.span)
+                        && self.hir.intrinsic(id) == Some(Intrinsic::IsTag)
+                        && let [x_arg, tag_arg] = args.as_slice()
+                        && let Some(x_place) = self.resolve_place_in(dctx.file, *x_arg)
+                        && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
+                            self.key_expr_to_atom(dctx, dbm, *tag_arg)
+                    {
+                        if truth {
+                            dbm.add_is_tag(Atom::Val(x_place), tag);
+                        } else {
+                            dbm.add_not_tag(Atom::Val(x_place), tag);
+                        }
                     }
                 }
             }

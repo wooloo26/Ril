@@ -36,6 +36,8 @@ pub(super) struct RecurFrame {
     pub(super) varying_outer: HashSet<DefinitionId>,
     pub(super) all_state_defs: Vec<DefinitionId>,
     pub(super) tracked_containers: Vec<(DefinitionId, super::solver::Atom)>,
+    pub(super) tracked_int_places: Vec<(super::solver::Place, super::solver::Atom)>,
+    pub(super) diff_pairs: Vec<(usize, usize)>,
     pub(super) entry_defer_depth: usize,
 }
 
@@ -141,17 +143,12 @@ impl Default for RecurTerminationTrack {
 }
 
 impl RecurTerminationTrack {
-    /// Lee-Jones-Ben-Amram Size-Change Termination (SCT) + explicit `where recur(...)` check:
-    /// Close the set of jump matrices under matrix multiplication and verify that
-    /// every idempotent matrix `M` (`M * M == M`) has a strict decrease on its diagonal.
-    pub(super) fn is_terminating(&self) -> bool {
+    /// Pure SCT matrix-closure termination check (ignoring any explicit `where recur(...)` rank).
+    pub(super) fn is_sct_terminating(&self) -> bool {
         if self.invalid_jump {
             return false;
         }
         if self.jump_count == 0 {
-            return true;
-        }
-        if self.has_rank && self.rank_all_ok {
             return true;
         }
         let Some(first) = self.matrices.first() else {
@@ -178,6 +175,22 @@ impl RecurTerminationTrack {
         closure
             .iter()
             .all(|m| m.mul(m) != *m || m.has_strict_diagonal())
+    }
+
+    /// Lee-Jones-Ben-Amram Size-Change Termination (SCT) + explicit `where recur(...)` check:
+    /// Close the set of jump matrices under matrix multiplication and verify that
+    /// every idempotent matrix `M` (`M * M == M`) has a strict decrease on its diagonal.
+    pub(super) fn is_terminating(&self) -> bool {
+        if self.invalid_jump {
+            return false;
+        }
+        if self.jump_count == 0 {
+            return true;
+        }
+        if self.has_rank && self.rank_all_ok {
+            return true;
+        }
+        self.is_sct_terminating()
     }
 }
 

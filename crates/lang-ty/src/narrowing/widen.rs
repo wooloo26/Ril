@@ -12,11 +12,21 @@ use crate::{
 
 const MAX_WIDEN_NODES: usize = 256;
 
+pub(crate) struct WidenIterInit {
+    pub(crate) def_id: Option<DefinitionId>,
+    pub(crate) all_defs: Vec<DefinitionId>,
+    pub(crate) range: Option<(Atom, Atom, bool)>,
+    pub(crate) is_bytes: bool,
+}
+
 pub(crate) struct WidenLoopInput<'a> {
     pub(crate) entry_base_dbm: &'a Dbm,
     pub(crate) init_constraints: &'a [(DefinitionId, ExprId)],
     pub(crate) range_init_constraints:
         &'a [(Option<DefinitionId>, Option<DefinitionId>, Atom, Atom)],
+    pub(crate) iter_inits: &'a [WidenIterInit],
+    pub(crate) auto_step_unit: bool,
+    pub(crate) thresholds: &'a [i128],
     pub(crate) slots: &'a [RecurSlot],
     pub(crate) single_cursors: &'a [RecurRangeSlot],
     pub(crate) all_state_defs: &'a [DefinitionId],
@@ -27,6 +37,8 @@ struct WidenCtx<'a> {
     dctx: DbmCtx<'a>,
     slots: &'a [RecurSlot],
     single_cursors: &'a [RecurRangeSlot],
+    iter_inits: &'a [WidenIterInit],
+    auto_step_unit: bool,
     all_state_defs: &'a [DefinitionId],
     via_param_defs: &'a HashSet<DefinitionId>,
     current_mut_params: &'a HashSet<DefinitionId>,
@@ -53,6 +65,9 @@ impl Checker<'_> {
             entry_base_dbm,
             init_constraints,
             range_init_constraints,
+            iter_inits,
+            auto_step_unit,
+            thresholds,
             slots,
             single_cursors,
             all_state_defs,
@@ -85,6 +100,18 @@ impl Checker<'_> {
                 s0.add_le(init_hi.clone(), a, 0);
             }
         }
+        for it in iter_inits {
+            if let Some(d) = it.def_id {
+                let a = Atom::Val(Place::local(d));
+                if let Some((ref lo, _, _)) = it.range {
+                    s0.add_le(a.clone(), lo.clone(), 0);
+                    s0.add_le(lo.clone(), a, 0);
+                } else if it.is_bytes {
+                    s0.add_le(Atom::Zero, a.clone(), 0);
+                    s0.add_le(a, Atom::Zero, 255);
+                }
+            }
+        }
         s0.forget_temps();
         if s0.unsat {
             return None;
@@ -94,6 +121,8 @@ impl Checker<'_> {
             dctx: env.dbm_ctx(),
             slots,
             single_cursors,
+            iter_inits,
+            auto_step_unit,
             all_state_defs,
             via_param_defs: &env.fn_ctx.via_param_defs,
             current_mut_params: &env.fn_ctx.current_mut_params,
@@ -102,13 +131,19 @@ impl Checker<'_> {
 
         let f0 = self.widen_abstract_step(&wctx, &s0, body)?;
         if f0.unsat {
-            // No reachable `recur(...)` back-edge: `S0` itself is an exact post-fixpoint.
+            // No reachable back-edge: `S0` itself is an exact post-fixpoint.
             return Some(s0);
         }
         let s1 = Dbm::join(&s0, &f0);
         let f1 = self.widen_abstract_step(&wctx, &s1, body)?;
         let s2 = Dbm::join(&s1, &f1);
-        let mut cand = Dbm::widen(&s1, &s2);
+        let mut cand = Dbm::widen_with_thresholds(&s1, &s2, thresholds);
+
+        // Capped (<= 8) affine step-ratio template synthesis for monotone `+1` cursors:
+        // If cursor `i` starts at `lo` (`i_0 == lo`) and advances by `+1` in `f0` (`f0.exact_diff(i, lo) == 1`),
+        // and another integer slot `s` starts at constant `s0` and changes by `[d_lo, d_hi]` in `f0`,
+        // propose `s0 + d_lo * (i - lo) <= s <= s0 + d_hi * (i - lo)` (checked by post-fixpoint `subsumes`).
+        Self::propose_affine_step_templates(&s0, &f0, single_cursors, iter_inits, slots, &mut cand);
 
         // Mandatory post-fixpoint soundness verification with up to 2 shrinking retries.
         for _ in 0..3 {
@@ -122,14 +157,131 @@ impl Checker<'_> {
         None
     }
 
+    fn propose_affine_step_templates(
+        s0: &Dbm,
+        f0: &Dbm,
+        single_cursors: &[RecurRangeSlot],
+        iter_inits: &[WidenIterInit],
+        slots: &[RecurSlot],
+        cand: &mut Dbm,
+    ) {
+        let mut cursors: Vec<(Atom, Atom)> = Vec::new();
+        for rs in single_cursors {
+            if let Some(ld) = rs.lo_def {
+                cursors.push((Atom::Val(Place::local(ld)), rs.init_lo.clone()));
+            }
+        }
+        for it in iter_inits {
+            if let (Some(d), Some((lo, _, _))) = (it.def_id, &it.range) {
+                cursors.push((Atom::Val(Place::local(d)), lo.clone()));
+            }
+        }
+        let mut added = 0usize;
+        for (i_atom, lo_atom) in cursors {
+            if added >= 8 {
+                break;
+            }
+            // Require monotone `+1` step on the first iteration (`f0 |= i == lo + 1`).
+            if !(f0.entails_le(&i_atom, &lo_atom, 1) && f0.entails_le(&lo_atom, &i_atom, -1)) {
+                continue;
+            }
+            let lo_const = s0.exact(&lo_atom);
+            for slot in slots {
+                if added >= 8 {
+                    break;
+                }
+                if slot.is_range.is_some() || slot.ty.erased_base() != crate::Ty::Int {
+                    continue;
+                }
+                let Some(s_def) = slot.simple_def else {
+                    continue;
+                };
+                let s_atom = Atom::Val(Place::local(s_def));
+                if s_atom == i_atom {
+                    continue;
+                }
+                let Some(c0) = s0.exact(&s_atom) else {
+                    continue;
+                };
+                let d_lo = f0.lb(&s_atom).and_then(|l| l.checked_sub(c0));
+                let d_hi = f0.ub(&s_atom).and_then(|u| u.checked_sub(c0));
+                if let Some(dh) = d_hi
+                    && dh.abs() >= 2
+                    && dh.abs() <= 1024
+                {
+                    // `s - dh * i + dh * lo <= c0`
+                    if let Some(lc) = lo_const {
+                        if let Some(rhs) = dh.checked_mul(lc).and_then(|p| c0.checked_sub(p))
+                            && let Some(neg_dh) = dh.checked_neg()
+                        {
+                            cand.add_lin_le(&[(s_atom.clone(), 1), (i_atom.clone(), neg_dh)], rhs);
+                            added += 1;
+                        }
+                    } else if let Some(neg_dh) = dh.checked_neg() {
+                        cand.add_lin_le(
+                            &[
+                                (s_atom.clone(), 1),
+                                (i_atom.clone(), neg_dh),
+                                (lo_atom.clone(), dh),
+                            ],
+                            c0,
+                        );
+                        added += 1;
+                    }
+                }
+                if added < 8
+                    && let Some(dl) = d_lo
+                    && dl.abs() >= 2
+                    && dl.abs() <= 1024
+                {
+                    // `dl * i - s - dl * lo <= -c0`
+                    if let Some(lc) = lo_const {
+                        if let Some(rhs) = dl
+                            .checked_mul(lc)
+                            .and_then(|p| c0.checked_neg()?.checked_add(p))
+                        {
+                            cand.add_lin_le(&[(i_atom.clone(), dl), (s_atom.clone(), -1)], rhs);
+                            added += 1;
+                        }
+                    } else if let Some(neg_c0) = c0.checked_neg()
+                        && let Some(neg_dl) = dl.checked_neg()
+                    {
+                        cand.add_lin_le(
+                            &[
+                                (i_atom.clone(), dl),
+                                (s_atom.clone(), -1),
+                                (lo_atom.clone(), neg_dl),
+                            ],
+                            neg_c0,
+                        );
+                        added += 1;
+                    }
+                }
+            }
+        }
+    }
+
     /// Lightweight pure-DBM abstract step `F(S)` over loop `body`, returning the join of all
-    /// reachable post-jump states at `recur(...)` sites (or `unsat` if no back-edge is reachable).
+    /// reachable post-jump states at `recur(...)` (or implicit `auto_step_unit` fallthrough) sites,
+    /// or `unsat` if no back-edge is reachable.
     fn widen_abstract_step(&self, wctx: &WidenCtx<'_>, state: &Dbm, body: ExprId) -> Option<Dbm> {
         let mut cur = state.clone();
         for rs in wctx.single_cursors {
             if let Some(ld) = rs.lo_def {
                 let bound = if rs.inclusive { 0 } else { -1 };
                 cur.add_le(Atom::Val(Place::local(ld)), rs.init_hi.clone(), bound);
+            }
+        }
+        for it in wctx.iter_inits {
+            if let Some(d) = it.def_id {
+                let a = Atom::Val(Place::local(d));
+                if let Some((ref lo, ref hi, inclusive)) = it.range {
+                    cur.add_le(lo.clone(), a.clone(), 0);
+                    cur.add_le(a, hi.clone(), if inclusive { 0 } else { -1 });
+                } else if it.is_bytes {
+                    cur.add_le(Atom::Zero, a.clone(), 0);
+                    cur.add_le(a, Atom::Zero, 255);
+                }
             }
         }
         if cur.unsat {
@@ -141,6 +293,50 @@ impl Checker<'_> {
             budget: MAX_WIDEN_NODES,
         };
         self.widen_step_expr(wctx, &mut cur, body, &mut st)?;
+        if wctx.auto_step_unit && !cur.unsat {
+            let mut post = cur;
+            let body_set: HashSet<DefinitionId> = st.body_locals.iter().copied().collect();
+            let mut range_updates: Vec<(DefinitionId, Atom)> = Vec::new();
+            let mut non_range_iters: HashSet<DefinitionId> = HashSet::new();
+            for it in wctx.iter_inits {
+                if let Some(d) = it.def_id
+                    && it.range.is_some()
+                {
+                    let tmp = post.fresh_temp();
+                    post.add_eq(tmp.clone(), Atom::Val(Place::local(d)), 1);
+                    range_updates.push((d, tmp));
+                } else {
+                    non_range_iters.extend(it.all_defs.iter().copied());
+                }
+            }
+            let range_defs: HashSet<DefinitionId> = range_updates.iter().map(|&(d, _)| d).collect();
+            post.project_out(|a| match a {
+                Atom::Val(p) | Atom::Len(p) => {
+                    (body_set.contains(&p.root) && !wctx.all_state_defs.contains(&p.root))
+                        || range_defs.contains(&p.root)
+                        || non_range_iters.contains(&p.root)
+                }
+                _ => false,
+            });
+            for (d, tmp) in range_updates {
+                post.add_eq(Atom::Val(Place::local(d)), tmp, 0);
+            }
+            for it in wctx.iter_inits {
+                if let Some(d) = it.def_id
+                    && it.range.is_none()
+                    && it.is_bytes
+                {
+                    let a = Atom::Val(Place::local(d));
+                    post.add_le(Atom::Zero, a.clone(), 0);
+                    post.add_le(a, Atom::Zero, 255);
+                }
+            }
+            post.forget_temps();
+            st.jumps = Some(match st.jumps.take() {
+                None => post,
+                Some(acc) => Dbm::join(&acc, &post),
+            });
+        }
         Some(st.jumps.unwrap_or_else(Dbm::unsat_state))
     }
 
@@ -176,8 +372,37 @@ impl Checker<'_> {
                     }
                     match &ast.stmt(stmt_id).value.kind {
                         StmtKind::Binding(binding) => {
-                            if binding.fallback.is_some() {
-                                return None;
+                            if let Some(fb) = binding.fallback {
+                                let rhs = binding.value?;
+                                self.widen_step_expr(wctx, cur, rhs, st)?;
+                                if cur.unsat {
+                                    break;
+                                }
+                                let mut fb_dbm = cur.clone();
+                                self.negate_pattern_proofs_in_dbm(
+                                    wctx.dctx,
+                                    &mut fb_dbm,
+                                    binding.pattern,
+                                    rhs,
+                                );
+                                self.widen_step_expr(wctx, &mut fb_dbm, fb, st)?;
+                                if !fb_dbm.unsat {
+                                    return None;
+                                }
+                                let mut pat_ids = HashSet::new();
+                                self.collect_pattern_def_ids(
+                                    wctx.dctx.file,
+                                    binding.pattern,
+                                    &mut pat_ids,
+                                );
+                                st.body_locals.extend(pat_ids);
+                                self.seed_pattern_proofs_in_dbm(
+                                    wctx.dctx,
+                                    cur,
+                                    binding.pattern,
+                                    rhs,
+                                );
+                                continue;
                             }
                             if let Some(rhs) = binding.value {
                                 self.widen_step_expr(wctx, cur, rhs, st)?;
@@ -191,11 +416,26 @@ impl Checker<'_> {
                                     st.body_locals.push(id);
                                     let target = Place::local(id);
                                     if self.is_int_expr_in(wctx.dctx.file, rhs) {
-                                        let a = Atom::Val(target);
+                                        let a = Atom::Val(target.clone());
                                         let t = cur.fresh_temp();
                                         self.constrain_expr(wctx.dctx, cur, &t, rhs);
-                                        cur.add_eq(a, t.clone(), 0);
+                                        cur.add_eq(a.clone(), t.clone(), 0);
                                         cur.project_out(|x| *x == t);
+                                        // Safe call-return refinement seeding ONLY when callee has no preconditions.
+                                        if let Some((callee, _, false)) =
+                                            self.desugar_call_like(wctx.dctx.file, rhs)
+                                            && let Expr::Path(cp) = &ast.expr(callee).value
+                                            && let Some(cid) = self.resolve(cp.span)
+                                            && let Some(sig) = self.callables.get(&cid)
+                                            && sig.preconditions.is_empty()
+                                        {
+                                            self.constrain_atom_from_ty(
+                                                wctx.dctx,
+                                                cur,
+                                                &a,
+                                                &sig.result,
+                                            );
+                                        }
                                     } else if matches!(
                                         &ast.expr(rhs).value,
                                         Expr::Array(_) | Expr::Map(_) | Expr::Literal(_)
@@ -212,6 +452,12 @@ impl Checker<'_> {
                                         &mut pat_ids,
                                     );
                                     st.body_locals.extend(pat_ids);
+                                    self.seed_pattern_proofs_in_dbm(
+                                        wctx.dctx,
+                                        cur,
+                                        binding.pattern,
+                                        rhs,
+                                    );
                                 }
                             }
                         }
@@ -452,7 +698,83 @@ impl Checker<'_> {
                 self.widen_invalidate_roots(cur, &muts, wctx);
                 Some(())
             }
-            _ => Some(()),
+            Expr::Literal(_)
+            | Expr::Path(_)
+            | Expr::Unit
+            | Expr::Quote(_)
+            | Expr::Hole
+            | Expr::Closure { .. }
+            | Expr::Accessor(_) => Some(()),
+            Expr::Cast { value, .. } => self.widen_step_expr(wctx, cur, *value, st),
+            Expr::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.widen_step_expr(wctx, cur, *s, st)?;
+                }
+                if let Some(e) = end {
+                    self.widen_step_expr(wctx, cur, *e, st)?;
+                }
+                Some(())
+            }
+            Expr::In { value, target, .. } => {
+                self.widen_step_expr(wctx, cur, *value, st)?;
+                match target {
+                    syntax::InTarget::Range { start, end, .. } => {
+                        if let Some(s) = start {
+                            self.widen_step_expr(wctx, cur, *s, st)?;
+                        }
+                        if let Some(e) = end {
+                            self.widen_step_expr(wctx, cur, *e, st)?;
+                        }
+                    }
+                    syntax::InTarget::Expr(e) => {
+                        self.widen_step_expr(wctx, cur, *e, st)?;
+                    }
+                }
+                Some(())
+            }
+            Expr::Map(entries) => {
+                for (k, v) in entries {
+                    self.widen_step_expr(wctx, cur, *k, st)?;
+                    self.widen_step_expr(wctx, cur, *v, st)?;
+                }
+                Some(())
+            }
+            Expr::Interpolated(parts) => {
+                for part in parts {
+                    if let syntax::StringPart::Interpolation(e) = part {
+                        self.widen_step_expr(wctx, cur, *e, st)?;
+                    }
+                }
+                Some(())
+            }
+            Expr::DynamicMember { member, args, .. } => {
+                self.widen_step_expr(wctx, cur, *member, st)?;
+                if let Some(arg_list) = args {
+                    for a in arg_list {
+                        self.widen_step_expr(wctx, cur, a.value, st)?;
+                    }
+                }
+                Some(())
+            }
+            Expr::Derive { .. }
+            | Expr::ArrayComp { .. }
+            | Expr::MapComp { .. }
+            | Expr::MappedRecord { .. }
+            | Expr::MappedTuple { .. }
+            | Expr::Meta(_) => {
+                // Soundness guard: bail out if any unmodeled expression could mutate outer state.
+                let mut muts = LoopMutations::default();
+                self.collect_loop_mutations_detailed_in(wctx.dctx.file, expr, &mut muts);
+                if muts.mutated_places.is_empty()
+                    && muts.indexed_places.is_empty()
+                    && muts.resized_places.is_empty()
+                    && muts.open_mut == OpenMutation::None
+                {
+                    Some(())
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -513,6 +835,7 @@ impl Checker<'_> {
                     let effect = Self::analyze_postcondition_len_effect(sig, idx)
                         .unwrap_or(crate::proofs::PostLenEffect::PreservesLen);
                     let len_a = Atom::Len(coll.clone());
+                    let coll_val = Atom::Val(coll.clone());
                     match effect {
                         crate::proofs::PostLenEffect::PreservesLen => {
                             cur.forget_matching(|a| match a {
@@ -524,6 +847,8 @@ impl Checker<'_> {
                                 }
                                 _ => false,
                             });
+                            cur.bump_arr_version(&coll);
+                            cur.on_array_store_foralls(&coll, None, None);
                         }
                         crate::proofs::PostLenEffect::ExactDelta(delta) => {
                             cur.forget_matching(|a| match a {
@@ -534,6 +859,14 @@ impl Checker<'_> {
                                 }
                                 _ => false,
                             });
+                            if delta < 0 {
+                                cur.invalidate_container_remove(&coll_val, None, false);
+                            }
+                            if delta > 0 {
+                                cur.invalidate_container_insert(&coll_val, None, false);
+                            }
+                            cur.bump_arr_version(&coll);
+                            cur.on_array_store_foralls(&coll, None, None);
                             cur.assign_via_temp(len_a.clone(), |d, t| {
                                 d.add_le(Atom::Zero, t.clone(), 0);
                                 d.add_eq(t.clone(), len_a, delta);
@@ -544,6 +877,8 @@ impl Checker<'_> {
                                 Atom::Val(p) | Atom::Len(p) => p.extends(&coll),
                                 _ => false,
                             });
+                            cur.bump_arr_version(&coll);
+                            cur.on_array_store_foralls(&coll, None, None);
                             cur.add_eq(Atom::Len(coll.clone()), Atom::Zero, c);
                         }
                         crate::proofs::PostLenEffect::PopWhenNonEmpty { .. } => {
@@ -556,6 +891,9 @@ impl Checker<'_> {
                                 }
                                 _ => false,
                             });
+                            cur.invalidate_container_remove(&coll_val, None, false);
+                            cur.bump_arr_version(&coll);
+                            cur.on_array_store_foralls(&coll, None, None);
                             cur.assign_via_temp(len_a.clone(), |d, t| {
                                 d.add_le(Atom::Zero, t.clone(), 0);
                                 if ge1 {
@@ -577,6 +915,14 @@ impl Checker<'_> {
                                 }
                                 _ => false,
                             });
+                            if min_delta.is_none_or(|lo| lo < 0) {
+                                cur.invalidate_container_remove(&coll_val, None, false);
+                            }
+                            if max_delta.is_none_or(|hi| hi > 0) {
+                                cur.invalidate_container_insert(&coll_val, None, false);
+                            }
+                            cur.bump_arr_version(&coll);
+                            cur.on_array_store_foralls(&coll, None, None);
                             cur.assign_via_temp(len_a.clone(), |d, t| {
                                 d.add_le(Atom::Zero, t.clone(), 0);
                                 if let Some(lo) = min_delta
@@ -793,18 +1139,46 @@ impl Checker<'_> {
             }
         }
 
-        // Forget loop-body locals (which go out of scope at jump) and old updated slot values.
+        // Advance range iterators (`d -> d + 1`) and havoc non-range iterator bindings
+        // so iteration-local branch assumptions on `in(...)` bindings never leak across back-edges.
+        let mut non_range_iters: HashSet<DefinitionId> = HashSet::new();
+        for it in wctx.iter_inits {
+            if let Some(d) = it.def_id
+                && it.range.is_some()
+            {
+                let tmp = post.fresh_temp();
+                post.add_eq(tmp.clone(), Atom::Val(Place::local(d)), 1);
+                updates.push((d, tmp));
+                updated_defs.insert(d);
+            } else {
+                non_range_iters.extend(it.all_defs.iter().copied());
+            }
+        }
+
+        // Forget loop-body locals (which go out of scope at jump), old updated slot values,
+        // and non-range iterator bindings.
         let body_set: HashSet<DefinitionId> = st.body_locals.iter().copied().collect();
         post.project_out(|a| match a {
             Atom::Val(p) | Atom::Len(p) => {
                 (body_set.contains(&p.root) && !wctx.all_state_defs.contains(&p.root))
                     || updated_defs.contains(&p.root)
+                    || non_range_iters.contains(&p.root)
             }
             _ => false,
         });
         for (def_id, tmp) in updates {
             let slot_atom = Atom::Val(Place::local(def_id));
             post.add_eq(slot_atom, tmp, 0);
+        }
+        for it in wctx.iter_inits {
+            if let Some(d) = it.def_id
+                && it.range.is_none()
+                && it.is_bytes
+            {
+                let a = Atom::Val(Place::local(d));
+                post.add_le(Atom::Zero, a.clone(), 0);
+                post.add_le(a, Atom::Zero, 255);
+            }
         }
         post.forget_temps();
 

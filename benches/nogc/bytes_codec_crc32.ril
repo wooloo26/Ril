@@ -30,8 +30,7 @@ ref fn crc32_read_round(
     ref buf: Sys::Buffer<U8> |> LenEq<1024>,
     init_crc: U32,
 ) -> U32 {
-    recur in(0..256) as i, init_crc as cur
-    where 0 <= cur && cur <= 0xFFFFFFFF {
+    recur in(0..256) as i, init_crc as cur {
         let off = i * 4
         let word = Endian::read_u32_be(ref buf, off)
         recur(crc32_step(cur, word))

@@ -117,6 +117,23 @@ impl<R: RootId> Dbm<R> {
         }
     }
 
+    pub(crate) fn same_len_atom(a: &Atom<R>, b: &Atom<R>) -> bool {
+        if a == b {
+            return true;
+        }
+        fn strip_inner<R: Copy>(p: &Place<R>) -> (R, &[PathStep]) {
+            let mut path = p.path.as_slice();
+            while let Some((PathStep::Inner, rest)) = path.split_last() {
+                path = rest;
+            }
+            (p.root, path)
+        }
+        match (a, b) {
+            (Atom::Len(pa), Atom::Len(pb)) => strip_inner(pa) == strip_inner(pb),
+            _ => false,
+        }
+    }
+
     pub fn add_contains(&mut self, container: Atom<R>, key: Atom<R>) {
         if self.unsat {
             return;
@@ -725,6 +742,15 @@ impl<R: RootId> Dbm<R> {
 
     /// Records a Layer 2 general linear inequality `Σ coeff_i * atom_i <= bound`.
     pub fn add_lin_le(&mut self, terms: &[(Atom<R>, i128)], bound: i128) {
+        self.add_lin_le_inner(terms, bound, true);
+    }
+
+    pub(crate) fn add_lin_le_inner(
+        &mut self,
+        terms: &[(Atom<R>, i128)],
+        bound: i128,
+        propagate: bool,
+    ) {
         if self.unsat {
             return;
         }
@@ -863,6 +889,16 @@ impl<R: RootId> Dbm<R> {
                         }
                     }
                 }
+                if propagate
+                    && !self.unsat
+                    && fed_back
+                    && !self.clauses.is_empty()
+                    && !self.in_lin_clause_prop
+                {
+                    self.in_lin_clause_prop = true;
+                    self.propagate_clauses();
+                    self.in_lin_clause_prop = false;
+                }
                 if !self.unsat && !fed_back {
                     self.simplex_cache = Some(std::sync::Arc::new(sx));
                 }
@@ -871,8 +907,97 @@ impl<R: RootId> Dbm<R> {
         }
     }
 
+    /// Records a Layer 2 general linear equality `Σ coeff_i * atom_i == bound` in a single Simplex solve.
+    pub fn add_lin_eq(&mut self, terms: &[(Atom<R>, i128)], bound: i128) {
+        if self.unsat {
+            return;
+        }
+        let Some(neg_bound) = bound.checked_neg() else {
+            self.add_lin_le(terms, bound);
+            return;
+        };
+        let mut neg_terms = Vec::with_capacity(terms.len());
+        for (a, c) in terms {
+            let Some(nc) = c.checked_neg() else {
+                self.add_lin_le(terms, bound);
+                return;
+            };
+            neg_terms.push((a.clone(), nc));
+        }
+        let mut idx_pos = Vec::with_capacity(terms.len());
+        for (atom, coeff) in terms {
+            if *coeff == 0 || *atom == Atom::Zero {
+                continue;
+            }
+            let Some(idx) = self.ensure_atom(atom.clone()) else {
+                return;
+            };
+            idx_pos.push((idx, *coeff));
+        }
+        let Some((canon_pos, rhs_pos)) = crate::simplex::try_canonicalize_lin_le(idx_pos, bound)
+        else {
+            return;
+        };
+        if canon_pos.len() <= 2 {
+            self.add_lin_le(terms, bound);
+            self.add_lin_le(&neg_terms, neg_bound);
+            return;
+        }
+        if !self.lin_le.contains(&(canon_pos.clone(), rhs_pos)) && self.lin_le.len() < 128 {
+            self.lin_le.push((canon_pos, rhs_pos));
+        }
+        self.add_lin_le(&neg_terms, neg_bound);
+    }
+
+    /// Bounded LP-relaxation-only entailment check for `Σ coeff_i * atom_i <= bound` (no B&B).
+    pub fn entails_lin_le_lp_capped(
+        &self,
+        terms: &[(Atom<R>, i128)],
+        bound: i128,
+        max_pivots: usize,
+    ) -> bool {
+        if self.unsat {
+            return true;
+        }
+        if self.lin_le.is_empty() && self.sum_le.is_empty() && self.diff_eq.is_empty() {
+            return false;
+        }
+        // Negate `Σ c_i x_i <= bound` => `Σ (-c_i) x_i <= -bound - 1`.
+        let Some(neg_rhs) = bound.checked_neg().and_then(|v| v.checked_sub(1)) else {
+            return false;
+        };
+        let mut idx_terms = Vec::with_capacity(terms.len());
+        for (a, c) in terms {
+            if *c == 0 || *a == Atom::Zero {
+                continue;
+            }
+            let Some(u) = self.atom_idx(a) else {
+                return false;
+            };
+            let Some(nc) = c.checked_neg() else {
+                return false;
+            };
+            idx_terms.push((u, nc));
+        }
+        let Some((canon, crhs)) = crate::simplex::try_canonicalize_lin_le(idx_terms, neg_rhs)
+        else {
+            return false;
+        };
+        let mut sx = if let Some(cached) = &self.simplex_cache
+            && cached.num_orig_vars() == self.n()
+        {
+            (**cached).clone()
+        } else {
+            self.build_simplex()
+        };
+        sx.add_le(&canon, crhs);
+        sx.check_sat_lp_capped(max_pivots) == SatResult::Unsat
+    }
+
     /// Mirrors newly discovered EUF atom equalities into Layer 1 DBM.
-    fn mirror_euf_equalities(&mut self, pairs: Vec<(Atom<R>, Atom<R>)>) {
+    pub(crate) fn mirror_euf_equalities(&mut self, pairs: Vec<(Atom<R>, Atom<R>)>) {
+        let prev = self.in_euf_mirror;
+        self.in_euf_mirror = true;
         for (a, b) in pairs {
             if self.unsat || a == b {
                 continue;
@@ -895,6 +1020,7 @@ impl<R: RootId> Dbm<R> {
                 }
             }
         }
+        self.in_euf_mirror = prev;
     }
 
     /// Syncs exact `0`-difference DBM equalities for `atom` into `self.euf` before closure.
@@ -1127,6 +1253,172 @@ impl<R: RootId> Dbm<R> {
 
     pub fn entails_mul_le(&self, a: &Atom<R>, b: &Atom<R>, rhs: &Atom<R>) -> bool {
         self.entails_mul_le_n(&[a.clone(), b.clone()], rhs)
+    }
+
+    /// Returns a proven upper bound on `a * b` from recorded 2-factor `mul_le` facts
+    /// when both `a` and `b` are provably non-negative.
+    pub fn mul_le_ub(&self, a: &Atom<R>, b: &Atom<R>) -> Option<i128> {
+        if self.unsat || self.mul_le.is_empty() {
+            return None;
+        }
+        if !self.is_nonneg(a) || !self.is_nonneg(b) {
+            return None;
+        }
+        let (Some(ua), Some(ub)) = (self.atom_idx(a), self.atom_idx(b)) else {
+            return None;
+        };
+        let mut best: Option<i128> = None;
+        for (mf, mr) in &self.mul_le {
+            let [m0, m1] = mf.as_slice() else {
+                continue;
+            };
+            let matched = (self.get(ua, *m0).is_some_and(|d| d <= 0)
+                && self.get(ub, *m1).is_some_and(|d| d <= 0))
+                || (self.get(ua, *m1).is_some_and(|d| d <= 0)
+                    && self.get(ub, *m0).is_some_and(|d| d <= 0));
+            if matched && let Some(cap_ub) = self.get(*mr, 0) {
+                best = Some(best.map_or(cap_ub, |prev| prev.min(cap_ub)));
+            }
+        }
+        best
+    }
+
+    /// Copies proven facts from `src.*` subtree onto `dst.*` subtree (used for CoW `derive` drafts).
+    pub fn copy_place_subtree(&mut self, src: &Place<R>, dst: &Place<R>) {
+        if self.unsat || src == dst {
+            return;
+        }
+        let remap_place = |p: &Place<R>| -> Option<Place<R>> {
+            if !p.extends(src) {
+                return None;
+            }
+            let mut path = dst.path.clone();
+            path.extend(p.path.iter().skip(src.path.len()).copied());
+            Some(Place {
+                root: dst.root,
+                path,
+            })
+        };
+        let val_pairs: Vec<(Atom<R>, Atom<R>)> = self
+            .atoms
+            .iter()
+            .filter_map(|at| match at {
+                Atom::Val(p) => remap_place(p).map(|np| (at.clone(), Atom::Val(np))),
+                Atom::Len(p) => remap_place(p).map(|np| (at.clone(), Atom::Len(np))),
+                _ => None,
+            })
+            .collect();
+        for (old_a, new_a) in val_pairs {
+            self.add_eq(new_a, old_a, 0);
+            if self.unsat {
+                return;
+            }
+        }
+        let contains_copy: Vec<(Atom<R>, Atom<R>)> = self
+            .contains
+            .iter()
+            .filter_map(|(c, k)| match c {
+                Atom::Val(p) => remap_place(p).map(|np| (Atom::Val(np), k.clone())),
+                _ => None,
+            })
+            .collect();
+        for (c, k) in contains_copy {
+            self.add_contains(c, k);
+        }
+        let not_contains_copy: Vec<(Atom<R>, Atom<R>)> = self
+            .not_contains
+            .iter()
+            .filter_map(|(c, k)| match c {
+                Atom::Val(p) => remap_place(p).map(|np| (Atom::Val(np), k.clone())),
+                _ => None,
+            })
+            .collect();
+        for (c, k) in not_contains_copy {
+            self.add_not_contains(c, k);
+        }
+        let bool_copy: Vec<(Atom<R>, bool)> = self
+            .bool_facts
+            .iter()
+            .filter_map(|(at, &v)| match at {
+                Atom::Val(p) => remap_place(p).map(|np| (Atom::Val(np), v)),
+                _ => None,
+            })
+            .collect();
+        for (at, v) in bool_copy {
+            self.add_bool_atom(at, v);
+        }
+        let tag_eq_copy: Vec<(Atom<R>, lang_source::symbol::Symbol)> = self
+            .tag_eq
+            .iter()
+            .filter_map(|(at, tag)| match at {
+                Atom::Val(p) => remap_place(p).map(|np| (Atom::Val(np), *tag)),
+                _ => None,
+            })
+            .collect();
+        for (at, tag) in tag_eq_copy {
+            self.add_is_tag(at, tag);
+        }
+        let tag_ne_copy: Vec<(Atom<R>, lang_source::symbol::Symbol)> = self
+            .tag_ne
+            .iter()
+            .filter_map(|(at, tag)| match at {
+                Atom::Val(p) => remap_place(p).map(|np| (Atom::Val(np), *tag)),
+                _ => None,
+            })
+            .collect();
+        for (at, tag) in tag_ne_copy {
+            self.add_not_tag(at, tag);
+        }
+        let tnum_copy: Vec<(Atom<R>, Tnum)> = self
+            .tnum
+            .iter()
+            .filter_map(|(at, &t)| match at {
+                Atom::Val(p) => remap_place(p).map(|np| (Atom::Val(np), t)),
+                _ => None,
+            })
+            .collect();
+        for (at, t) in tnum_copy {
+            self.add_tnum(at, t);
+        }
+        let float_copy: Vec<(Atom<R>, crate::float_domain::FloatFacts)> = self
+            .float_facts
+            .iter()
+            .filter_map(|(at, f)| match at {
+                Atom::Val(p) => remap_place(p).map(|np| (Atom::Val(np), f.clone())),
+                _ => None,
+            })
+            .collect();
+        for (at, f) in float_copy {
+            self.add_float_facts(at, f);
+        }
+        let foralls_copy: Vec<crate::ForallFact<R>> = self
+            .foralls
+            .iter()
+            .filter_map(|f| {
+                let np = remap_place(&f.container)?;
+                let mut mapped_lo = f.lo.clone();
+                if let Atom::Len(lp) = &f.lo
+                    && let Some(nlp) = remap_place(lp)
+                {
+                    mapped_lo = Atom::Len(nlp);
+                }
+                let mut mapped_hi = f.hi.clone();
+                if let Atom::Len(hp) = &f.hi
+                    && let Some(nhp) = remap_place(hp)
+                {
+                    mapped_hi = Atom::Len(nhp);
+                }
+                Some(crate::ForallFact {
+                    container: np,
+                    lo: mapped_lo,
+                    hi: mapped_hi,
+                    pred: f.pred.clone(),
+                })
+            })
+            .collect();
+        for f in foralls_copy {
+            self.add_forall(f.container, f.lo, f.hi, f.pred);
+        }
     }
 
     /// Checks whether `Π factors <= rhs` is entailed (direct or monotone factor-by-factor match, `k <= 4`).

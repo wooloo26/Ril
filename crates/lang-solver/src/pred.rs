@@ -614,6 +614,9 @@ pub enum Atom<R> {
     /// NOT loop-invariant (excluded from `has_upper_bound_atom`), survives `forget_temps`,
     /// projected out when the owning `recur` loop exits.
     IterLen(u32),
+    /// Iteration-start value snapshot of a tracked confined `var` or exclusive `mut` integer field
+    /// in a `recur` loop. NOT loop-invariant, survives `forget_temps`, projected out on loop exit.
+    IterVal(u32),
     /// Pre-`pop`/`pop_entry` length snapshot bridged into the immediate `Some`/`None` branch,
     /// survives `forget_temps`, projected out immediately on branch consumption.
     PopPreLen(u32),

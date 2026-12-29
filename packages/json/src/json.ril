@@ -621,20 +621,20 @@ mut fn encode_record_field<FieldTy>(
             match pv {
                 Patch::Absent -> ()
                 Patch::Null -> obj[wire_key] = Value::Null
-                Patch::Set(inner) -> obj[wire_key] = to_value<U>(inner, omit_none: child_omit)
+                Patch::Set(inner) -> obj[wire_key] = to_value(inner, omit_none: child_omit)
             }
         }
         <?let U> -> {
             let ov: ?U = fval
             match ov {
-                Some(inner) -> obj[wire_key] = to_value<U>(inner, omit_none: child_omit)
+                Some(inner) -> obj[wire_key] = to_value(inner, omit_none: child_omit)
                 None ->
                     if !field_omit {
                         obj[wire_key] = Value::Null
                     }
             }
         }
-        _ -> obj[wire_key] = to_value<FieldTy>(fval, omit_none: child_omit)
+        _ -> obj[wire_key] = to_value(fval, omit_none: child_omit)
     }
 }
 
@@ -650,17 +650,16 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
         <()> -> Value::Null
         <Value> -> val
         <?let U> -> match val {
-            Some(inner) -> to_value<U>(inner, omit_none: omit_none)
+            Some(inner) -> to_value(inner, omit_none: omit_none)
             None -> Value::Null
         }
         <Patch<let U>> -> match val {
-            Patch::Set(inner) -> to_value<U>(inner, omit_none: omit_none)
+            Patch::Set(inner) -> to_value(inner, omit_none: omit_none)
             Patch::Null | Patch::Absent -> Value::Null
         }
-        <Set<let E>> -> Value::Array([in(val) as elem -> to_value<E>(elem, omit_none: omit_none)])
-        <[]let E> -> Value::Array([in(val) as elem -> to_value<E>(elem, omit_none: omit_none)])
-        <[str: let V]> ->
-            Value::Object([in(val) as (k, v) -> k: to_value<V>(v, omit_none: omit_none)])
+        <Set<let E>> -> Value::Array([in(val) as elem -> to_value(elem, omit_none: omit_none)])
+        <[]let E> -> Value::Array([in(val) as elem -> to_value(elem, omit_none: omit_none)])
+        <[str: let V]> -> Value::Object([in(val) as (k, v) -> k: to_value(v, omit_none: omit_none)])
         <(..)> -> {
             let frozen = {
                 let mut items: []Value = []
@@ -714,7 +713,7 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
         }
         <_::(let Inner)> -> {
             let inner: Inner = val._
-            to_value<Inner>(inner, omit_none: omit_none)
+            to_value(inner, omit_none: omit_none)
         }
         <_::{ .. }> -> match val {
             meta recur in(Meta::sum_cases(<T>)) as c {
@@ -740,7 +739,7 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
 pub fn encode<T>(val: T, pretty: bool = false, omit_none: bool = false) -> str {
     meta match <T> {
         <Value> -> stringify_with_indent(val, pretty)
-        _ -> stringify_with_indent(to_value<T>(val, omit_none: omit_none), pretty)
+        _ -> stringify_with_indent(to_value(val, omit_none: omit_none), pretty)
     }
 }
 
@@ -1092,7 +1091,7 @@ pub ref fn as_object(ref val: Value) -> ?[str: Value] {
 -- Returns a new `Json::Value::Object` snapshot with `key` set to `Json::to_value(val)`.
 pub fn set<T>(obj: Value, key: str, val: T) -> Value {
     match obj {
-        Value::Object(m) -> Value::Object(m |> derive(d) { d[key] = to_value<T>(val) })
+        Value::Object(m) -> Value::Object(m |> derive(d) { d[key] = to_value(val) })
         _ -> obj
     }
 }
@@ -1115,7 +1114,7 @@ pub fn remove(obj: Value, key: str) -> Value {
 pub fn push<T>(arr: Value, val: T) -> Value {
     match arr {
         Value::Array(items) ->
-            Value::Array(items |> derive(d) { Array::push(mut d, to_value<T>(val)) })
+            Value::Array(items |> derive(d) { Array::push(mut d, to_value(val)) })
         _ -> arr
     }
 }

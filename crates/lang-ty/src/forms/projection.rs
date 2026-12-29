@@ -537,6 +537,7 @@ impl Checker<'_> {
         let immutable = |m: &Member| m.mode == crate::MemberMode::PLAIN;
         match self.normalize(ty) {
             Ty::F32 | Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) | Ty::Entity(_) => false,
+            Ty::Infer(id) if self.is_float_infer(id) => false,
             Ty::Array(member) => immutable(&member) && self.eligible_key(env, &member.ty, seen),
             Ty::Map(key, member) => {
                 immutable(&member)

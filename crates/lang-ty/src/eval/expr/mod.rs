@@ -79,8 +79,9 @@ impl Checker<'_> {
             Expr::Literal(value) => {
                 let is_f32 = value.kind == lang_syntax::syntax::LiteralKind::F64
                     && self.types.get(&span).is_some_and(|t| {
+                        let norm_t = self.normalize(t);
                         let concrete = crate::subst::substitute_eval(
-                            t,
+                            &norm_t,
                             &env.generics.values,
                             &env.generics.value_param_tys,
                         );

@@ -711,8 +711,83 @@ impl Checker<'_> {
                 }
             }
             let result_has_refinement = Self::ty_contains_refinement(&self.normalize(&call.result));
-            local.flags.checking_fn_tail =
-                !local.fn_ctx.exit_where_proofs.is_empty() || result_has_refinement;
+            let is_private_fn = self.hir.definition(id).visibility == syntax::Visibility::Private;
+            let recording_private_summary = is_private_fn
+                && !fun.is_meta
+                && !fun.is_with
+                && !local.flags.shadow
+                && local.ctx.phase == Phase::Runtime
+                && !self.proof_scratch.private_fn_summaries.contains_key(&id);
+            if recording_private_summary {
+                let norm_res = self.normalize(&call.result).erased_base();
+                let ret_is_int = norm_res == Ty::Int;
+                let ret_has_len = matches!(
+                    norm_res,
+                    Ty::Array(_) | Ty::Str | Ty::Bytes | Ty::Map(..)
+                ) || norm_res.as_set(self.hir).is_some()
+                    || matches!(&norm_res, Ty::Adt(adt) if self.hir.is_sys_buffer(adt.definition));
+                let mut scalar_params = Vec::new();
+                let mut mut_coll_params = Vec::new();
+                let mut_len_safe = !call.open_state
+                    && !call.has_live_up()
+                    && !call.has_shared_param()
+                    && !call.has_open_effect_or_state_param();
+                for (p_idx, (p, ty)) in fun
+                    .signature
+                    .params
+                    .iter()
+                    .zip(&call.parameters)
+                    .enumerate()
+                {
+                    if p.is_meta {
+                        continue;
+                    }
+                    let Some(name) = &p.name else { continue };
+                    let Some(param_id) = self.resolve(name.span) else {
+                        continue;
+                    };
+                    let pbase = self.normalize(&ty.ty).erased_base();
+                    if pbase == Ty::Int {
+                        if p.mode == Mode::Plain {
+                            scalar_params.push((p_idx, param_id, false));
+                        }
+                    } else if matches!(pbase, Ty::Array(_) | Ty::Str | Ty::Bytes | Ty::Map(..))
+                        || pbase.as_set(self.hir).is_some()
+                        || matches!(&pbase, Ty::Adt(adt) if self.hir.is_sys_buffer(adt.definition))
+                    {
+                        if matches!(p.mode, Mode::Plain | Mode::Ref) {
+                            scalar_params.push((p_idx, param_id, true));
+                        }
+                        if mut_len_safe
+                            && p.mode == Mode::Mut
+                            && local.fn_ctx.current_mut_params.contains(&param_id)
+                        {
+                            mut_coll_params.push((p_idx, param_id));
+                        }
+                    }
+                }
+                let param_offsets = vec![None; scalar_params.len()];
+                let mut_len_deltas = vec![None; mut_coll_params.len()];
+                self.proof_scratch.active_summary_fns.push(id);
+                self.proof_scratch.private_exit_accum.insert(
+                    id,
+                    crate::check::PrivateExitAccum {
+                        saw_normal_exit: false,
+                        saw_recursion: false,
+                        ret_is_int,
+                        ret_has_len,
+                        ret_int_bounds: None,
+                        ret_len_bounds: None,
+                        scalar_params,
+                        param_offsets,
+                        mut_coll_params,
+                        mut_len_deltas,
+                    },
+                );
+            }
+            local.flags.checking_fn_tail = !local.fn_ctx.exit_where_proofs.is_empty()
+                || result_has_refinement
+                || recording_private_summary;
             let prev_with_fn_body = self.with_fn_body_check.take();
             if fun.is_with {
                 self.check_with_fn_acyclic(id, fun.name.span);
@@ -766,6 +841,195 @@ impl Checker<'_> {
             if let Some((prev_captured, prev_shared_escaped)) = prev_local_escapes {
                 self.locals.captured_locals = prev_captured;
                 self.locals.shared_escaped_locals = prev_shared_escaped;
+            }
+            if recording_private_summary {
+                self.proof_scratch.active_summary_fns.pop();
+                if let Some(accum) = self.proof_scratch.private_exit_accum.remove(&id)
+                    && accum.saw_normal_exit
+                    && !accum.saw_recursion
+                {
+                    let mut summary = crate::check::PrivateFnSummary {
+                        ret_int_bounds: accum.ret_int_bounds,
+                        ret_len_bounds: accum.ret_len_bounds,
+                        ret_param_offsets: Vec::new(),
+                        mut_param_len_effects: Vec::new(),
+                    };
+                    for (&(p_idx, _, param_is_len), offset_opt) in
+                        accum.scalar_params.iter().zip(&accum.param_offsets)
+                    {
+                        if let Some((hi, lo)) = offset_opt
+                            && (hi.is_some() || lo.is_some())
+                        {
+                            summary
+                                .ret_param_offsets
+                                .push(crate::check::RetParamOffset {
+                                    formal_idx: p_idx,
+                                    param_is_len,
+                                    ret_is_len: accum.ret_has_len && !accum.ret_is_int,
+                                    ret_minus_param_ub: *hi,
+                                    param_minus_ret_ub: *lo,
+                                });
+                        }
+                    }
+                    for (&(p_idx, _), delta_opt) in
+                        accum.mut_coll_params.iter().zip(&accum.mut_len_deltas)
+                    {
+                        if let Some((min_d, max_d)) = delta_opt {
+                            match (*min_d, *max_d) {
+                                (Some(0), Some(0)) => {
+                                    summary
+                                        .mut_param_len_effects
+                                        .push((p_idx, crate::proofs::PostLenEffect::PreservesLen));
+                                }
+                                (Some(lo), Some(hi)) if lo == hi => {
+                                    summary.mut_param_len_effects.push((
+                                        p_idx,
+                                        crate::proofs::PostLenEffect::ExactDelta(lo),
+                                    ));
+                                }
+                                (lo, hi) if lo.is_some() || hi.is_some() => {
+                                    summary.mut_param_len_effects.push((
+                                        p_idx,
+                                        crate::proofs::PostLenEffect::BoundedDelta {
+                                            min_delta: lo,
+                                            max_delta: hi,
+                                        },
+                                    ));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if summary.ret_int_bounds.is_some()
+                        || summary.ret_len_bounds.is_some()
+                        || !summary.ret_param_offsets.is_empty()
+                        || !summary.mut_param_len_effects.is_empty()
+                    {
+                        // Check if any explicit `where ->` exit postcondition on this private helper
+                        // is already directly entailed by the automatic summary.
+                        if !fun.signature.where_proofs.is_empty() {
+                            let mut sum_dbm = crate::solver::Dbm::new();
+                            let ret_atom = sum_dbm.fresh_temp();
+                            let ret_len_atom = sum_dbm.fresh_temp();
+                            if let Some((lo, hi)) = summary.ret_int_bounds {
+                                if let Some(neg) = lo.checked_neg() {
+                                    sum_dbm.add_le(
+                                        crate::solver::Atom::Zero,
+                                        ret_atom.clone(),
+                                        neg,
+                                    );
+                                }
+                                sum_dbm.add_le(ret_atom.clone(), crate::solver::Atom::Zero, hi);
+                            }
+                            if let Some((lo, hi)) = summary.ret_len_bounds {
+                                if let Some(neg) = lo.checked_neg() {
+                                    sum_dbm.add_le(
+                                        crate::solver::Atom::Zero,
+                                        ret_len_atom.clone(),
+                                        neg,
+                                    );
+                                }
+                                sum_dbm.add_le(ret_len_atom.clone(), crate::solver::Atom::Zero, hi);
+                            }
+                            for off in &summary.ret_param_offsets {
+                                if let Some(p) = fun.signature.params.get(off.formal_idx)
+                                    && let Some(pname) = &p.name
+                                    && let Some(pid) = self.resolve(pname.span)
+                                {
+                                    let pa = if off.param_is_len {
+                                        crate::solver::Atom::Len(crate::solver::Place::local(pid))
+                                    } else {
+                                        crate::solver::Atom::Val(crate::solver::Place::local(pid))
+                                    };
+                                    let sa = if off.ret_is_len {
+                                        ret_len_atom.clone()
+                                    } else {
+                                        ret_atom.clone()
+                                    };
+                                    if let Some(hi) = off.ret_minus_param_ub {
+                                        sum_dbm.add_le(sa.clone(), pa.clone(), hi);
+                                    }
+                                    if let Some(lo) = off.param_minus_ret_ub {
+                                        sum_dbm.add_le(pa, sa, lo);
+                                    }
+                                }
+                            }
+                            for (p_idx, effect) in &summary.mut_param_len_effects {
+                                if let Some(p) = fun.signature.params.get(*p_idx)
+                                    && let Some(pname) = &p.name
+                                    && let Some(pid) = self.resolve(pname.span)
+                                {
+                                    let place = crate::solver::Place::local(pid);
+                                    let cur_len = crate::solver::Atom::Len(place.clone());
+                                    let pre_len = crate::solver::Atom::EntryLen(place);
+                                    match effect {
+                                        crate::proofs::PostLenEffect::PreservesLen => {
+                                            sum_dbm.add_eq(cur_len, pre_len, 0);
+                                        }
+                                        crate::proofs::PostLenEffect::ExactDelta(d) => {
+                                            sum_dbm.add_eq(cur_len, pre_len, *d);
+                                        }
+                                        crate::proofs::PostLenEffect::BoundedDelta {
+                                            min_delta,
+                                            max_delta,
+                                        } => {
+                                            if let Some(lo) = min_delta
+                                                && let Some(neg) = lo.checked_neg()
+                                            {
+                                                sum_dbm.add_le(
+                                                    pre_len.clone(),
+                                                    cur_len.clone(),
+                                                    neg,
+                                                );
+                                            }
+                                            if let Some(hi) = max_delta {
+                                                sum_dbm.add_le(cur_len, pre_len, *hi);
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            let mut probe_env = local.clone();
+                            probe_env.flags.shadow = true;
+                            for wp in &fun.signature.where_proofs {
+                                let syntax::WhereProofKind::Exit(pred) = &wp.kind else {
+                                    continue;
+                                };
+                                let mut scratch = sum_dbm.clone();
+                                let lowered = match pred {
+                                    syntax::RefinementPred::Named(path) => self
+                                        .extract_where_proof(path)
+                                        .filter(|(_, args)| {
+                                            args.is_empty() || matches!(args.as_slice(), [None])
+                                        })
+                                        .and_then(|(tf_id, _)| {
+                                            self.lower_and_instantiate_proof(
+                                                &probe_env,
+                                                &mut scratch,
+                                                tf_id,
+                                                &[crate::proofs::ProofArgVal::Atom(
+                                                    ret_atom.clone(),
+                                                )],
+                                            )
+                                            .ok()
+                                            .flatten()
+                                        }),
+                                    syntax::RefinementPred::Expr(expr) => {
+                                        self.lower_expr_to_pred(&probe_env, &mut scratch, *expr)
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(goal) = lowered
+                                    && scratch.entails_direct(&goal)
+                                {
+                                    self.proofs.redundant_private_postconditions.insert(wp.span);
+                                }
+                            }
+                        }
+                        self.proof_scratch.private_fn_summaries.insert(id, summary);
+                    }
+                }
             }
             self.drain_pending_infer_checks(infer_mark);
         } else if let Some((prev_captured, prev_shared_escaped)) = prev_local_escapes {
@@ -1120,6 +1384,33 @@ impl Checker<'_> {
                     (Some(expr), Some(ty)) => {
                         let res = self.receive(local, *expr, ty);
                         if !local.flags.shadow
+                            && !*is_meta
+                            && !storage.variable
+                            && fallback.is_none()
+                            && let Some(ty_id) = binding.ty
+                        {
+                            let norm_ann = self.normalize(ty);
+                            let val_span = self.ast(local.ctx.file).expr(*expr).span;
+                            if !Self::ty_contains_refinement(&norm_ann)
+                                && !matches!(
+                                    norm_ann,
+                                    Ty::Unknown
+                                        | Ty::Never
+                                        | Ty::Infer(_)
+                                        | Ty::Callable(_)
+                                        | Ty::Record(_, true)
+                                )
+                                && !self.expr_may_rely_on_expected(local, *expr)
+                                && self
+                                    .types
+                                    .get(&val_span)
+                                    .is_some_and(|rhs| self.normalize(rhs) == norm_ann)
+                            {
+                                let ann_span = self.ast(local.ctx.file).ty(ty_id).span;
+                                self.proofs.redundant_local_annotations.insert(ann_span);
+                            }
+                        }
+                        if !local.flags.shadow
                             && fallback.is_none()
                             && Self::ty_contains_refinement(&self.normalize(ty))
                         {
@@ -1250,6 +1541,34 @@ impl Checker<'_> {
                     self.apply_gadt_equations(local, &gadt_eqs);
                 }
                 self.seed_binding_proofs(local, *pattern, *value, storage.variable);
+                if !*is_meta
+                    && !local.flags.shadow
+                    && ty.is_none()
+                    && fallback.is_none()
+                    && let Some(val_expr) = *value
+                    && let syntax::Pattern::Binding(_, name) =
+                        &self.ast(local.ctx.file).pattern(*pattern).value
+                    && let Some(local_id) = self.resolve(name.span)
+                {
+                    match (
+                        &self.ast(local.ctx.file).expr(val_expr).value,
+                        self.normalize(&pat_ty),
+                    ) {
+                        (syntax::Expr::Array(items), Ty::Array(m))
+                            if items.is_empty()
+                                && matches!(self.normalize(&m.ty), Ty::Infer(_)) =>
+                        {
+                            self.register_deferred_container(local_id, false);
+                        }
+                        (syntax::Expr::Map(items), Ty::Map(_, m))
+                            if items.is_empty()
+                                && matches!(self.normalize(&m.ty), Ty::Infer(_)) =>
+                        {
+                            self.register_deferred_container(local_id, true);
+                        }
+                        _ => {}
+                    }
+                }
                 let norm_inferred = self.normalize(&inferred);
                 let force_live = storage.variable
                     || storage.mode != Mode::Plain

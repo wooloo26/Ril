@@ -39,7 +39,38 @@ impl Checker<'_> {
             return true;
         }
         match (&actual, &expected) {
+            (Ty::Infer(var), Ty::Domain(dom)) if self.is_float_infer(*var) => {
+                if dom.len() == 1
+                    && let Some(only) = dom.first()
+                {
+                    let Some(target) = self.resolve_float_infer_target(env, only) else {
+                        return false;
+                    };
+                    self.bind_variable(*var, &target)
+                } else {
+                    dom.iter()
+                        .any(|m| matches!(self.normalize(m).erased_base(), Ty::F32 | Ty::F64))
+                }
+            }
             (Ty::Infer(_), Ty::Domain(_)) => false,
+            (Ty::Infer(var), _) if self.is_float_infer(*var) => {
+                let Some(target) = self.resolve_float_infer_target(env, &expected) else {
+                    return false;
+                };
+                if let Ty::Infer(other) = target {
+                    self.infer.float_infers.insert(other);
+                }
+                self.bind_variable(*var, &target)
+            }
+            (_, Ty::Infer(var)) if self.is_float_infer(*var) => {
+                let Some(target) = self.resolve_float_infer_target(env, &actual) else {
+                    return false;
+                };
+                if let Ty::Infer(other) = target {
+                    self.infer.float_infers.insert(other);
+                }
+                self.bind_variable(*var, &target)
+            }
             (Ty::Infer(var), _) => self.bind_variable(*var, &expected),
             (_, Ty::Infer(var)) => self.bind_variable(*var, &actual),
             (Ty::Literal(a), Ty::Literal(b)) => a == b,
@@ -443,6 +474,24 @@ impl Checker<'_> {
             return true;
         }
         match (&a, &b) {
+            (Ty::Infer(var), _) if self.is_float_infer(*var) => {
+                let Some(target) = self.resolve_float_infer_target(env, &b) else {
+                    return false;
+                };
+                if let Ty::Infer(other) = target {
+                    self.infer.float_infers.insert(other);
+                }
+                self.bind_variable(*var, &target)
+            }
+            (_, Ty::Infer(var)) if self.is_float_infer(*var) => {
+                let Some(target) = self.resolve_float_infer_target(env, &a) else {
+                    return false;
+                };
+                if let Ty::Infer(other) = target {
+                    self.infer.float_infers.insert(other);
+                }
+                self.bind_variable(*var, &target)
+            }
             (Ty::Infer(var), _) => self.bind_variable(*var, &b),
             (_, Ty::Infer(var)) => self.bind_variable(*var, &a),
             (Ty::Literal(x), Ty::Literal(y)) => x == y,

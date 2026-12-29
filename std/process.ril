@@ -351,7 +351,7 @@ pub fn signal_sim<T, @E>(
         var usr1_c: 0,
         var usr2_c: 0,
     }
-    let (tx, rx) = Task::Watch::create<SigCounts>(zero_counts)
+    let (tx, rx) = Task::Watch::create(zero_counts)
     defer Task::Watch::close(tx)
     let mut consumed = SigCounts.{
         var int_c: 0,

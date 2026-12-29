@@ -1556,6 +1556,101 @@ impl Checker<'_> {
         }
     }
 
+    /// Detects explicit loop-head invariants that are already directly entailed by the solver
+    /// state before seeding (both at loop header and, for `auto_step_unit` loops, at loop exit).
+    pub(crate) fn detect_redundant_loop_invariants(
+        &mut self,
+        env: &Env,
+        pre_dbm: &Dbm,
+        post_dbm: Option<&Dbm>,
+        invariants: &[syntax::WhereProof],
+    ) {
+        if invariants.is_empty() || pre_dbm.unsat || post_dbm.is_some_and(|d| d.unsat) {
+            return;
+        }
+        let mut probe_env = env.clone();
+        probe_env.flags.shadow = true;
+        let mut cur_pre = pre_dbm.clone();
+        let mut cur_post = post_dbm.cloned();
+        for wp in invariants {
+            let (syntax::WhereProofKind::Entry(pred) | syntax::WhereProofKind::Exit(pred)) =
+                &wp.kind
+            else {
+                continue;
+            };
+            let mut scratch_pre = cur_pre.clone();
+            let lowered_pre = match pred {
+                syntax::RefinementPred::Named(path) => {
+                    self.extract_where_proof(path).and_then(|(tf_id, args)| {
+                        let arg_vals: Vec<ProofArgVal> =
+                            args.into_iter().map(ast_arg_to_proof_val).collect();
+                        self.lower_and_instantiate_proof(
+                            &probe_env,
+                            &mut scratch_pre,
+                            tf_id,
+                            &arg_vals,
+                        )
+                        .ok()
+                        .flatten()
+                    })
+                }
+                syntax::RefinementPred::Expr(expr) => {
+                    self.lower_expr_to_pred(&probe_env, &mut scratch_pre, *expr)
+                }
+                syntax::RefinementPred::Range { .. }
+                | syntax::RefinementPred::Lambda { .. }
+                | syntax::RefinementPred::In { .. } => None,
+            };
+            let Some(p_pre) = lowered_pre else {
+                continue;
+            };
+            let pre_entailed = scratch_pre.entails_direct(&p_pre);
+            let mut post_entailed = true;
+            if let Some(ref mut cp) = cur_post {
+                let mut scratch_post = cp.clone();
+                let lowered_post = match pred {
+                    syntax::RefinementPred::Named(path) => {
+                        self.extract_where_proof(path).and_then(|(tf_id, args)| {
+                            let arg_vals: Vec<ProofArgVal> =
+                                args.into_iter().map(ast_arg_to_proof_val).collect();
+                            self.lower_and_instantiate_proof(
+                                &probe_env,
+                                &mut scratch_post,
+                                tf_id,
+                                &arg_vals,
+                            )
+                            .ok()
+                            .flatten()
+                        })
+                    }
+                    syntax::RefinementPred::Expr(expr) => {
+                        self.lower_expr_to_pred(&probe_env, &mut scratch_post, *expr)
+                    }
+                    syntax::RefinementPred::Range { .. }
+                    | syntax::RefinementPred::Lambda { .. }
+                    | syntax::RefinementPred::In { .. } => None,
+                };
+                if let Some(p_post) = lowered_post {
+                    if !scratch_post.entails_direct(&p_post) {
+                        post_entailed = false;
+                        scratch_post.assume(&p_post);
+                        scratch_post.forget_temps();
+                        *cp = scratch_post;
+                    }
+                } else {
+                    post_entailed = false;
+                }
+            }
+            if pre_entailed && post_entailed {
+                self.proofs.redundant_loop_invariants.insert(wp.span);
+            } else if !pre_entailed {
+                scratch_pre.assume(&p_pre);
+                scratch_pre.forget_temps();
+                cur_pre = scratch_pre;
+            }
+        }
+    }
+
     pub(super) fn format_dbm_atom(&self, atom: &Atom) -> Option<String> {
         let fmt_place = |p: &Place| {
             let root = if p.root == DefinitionId::SYNTHETIC {

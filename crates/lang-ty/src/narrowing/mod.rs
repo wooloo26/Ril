@@ -1,11 +1,11 @@
 mod constrain;
-mod invalidate;
+pub(crate) mod invalidate;
 mod patterns;
 mod queries;
 mod relate;
 mod widen;
 
-pub(crate) use widen::WidenLoopInput;
+pub(crate) use widen::{WidenIterInit, WidenLoopInput};
 
 use std::{
     collections::{HashMap, HashSet},

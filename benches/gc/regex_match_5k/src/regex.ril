@@ -491,11 +491,7 @@ where
         -> () {
         push_stack(start_pc, 0)
         recur 1 as sp, n_insts as rem
-        where
-            sp >= 0
-            rem >= 0
-            recur(2 * rem + sp)
-        {
+        where sp >= 0 {
             if sp > 0 && sp - 1 < len(ref stack) {
                 let next_sp = sp - 1
                 let pc = stack[next_sp]

@@ -116,6 +116,24 @@ impl<R: RootId> Dbm<R> {
                 self.check_tnum_consistency_idx(v);
             }
         }
+        // O(1)-guarded DBM -> EUF equality bridge: `u == v` implies `pot[u] == pot[v]`.
+        if !self.unsat
+            && !self.in_euf_mirror
+            && !self.euf.is_empty()
+            && c <= 0
+            && u != 0
+            && v != 0
+            && self.pot.get(u) == self.pot.get(v)
+            && self.get(u, v) == Some(0)
+            && self.get(v, u) == Some(0)
+            && let (Some(au), Some(av)) = (self.atoms.get(u).cloned(), self.atoms.get(v).cloned())
+        {
+            self.record_euf_before_mut();
+            let discovered = self.euf.add_eq(au, av);
+            if !discovered.is_empty() {
+                self.mirror_euf_equalities(discovered);
+            }
+        }
     }
 
     pub(super) fn canonical_ne(u: usize, v: usize, k: i128) -> Option<(usize, usize, i128)> {
@@ -419,7 +437,7 @@ impl<R: RootId> Dbm<R> {
                 }
             }
             ProofPred::LinLe { terms, bound } => {
-                self.add_lin_le(terms, *bound);
+                self.add_lin_le_inner(terms, *bound, false);
             }
             ProofPred::MulLe { a, b, rhs, negated } => {
                 if !*negated {

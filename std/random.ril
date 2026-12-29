@@ -82,8 +82,7 @@ pub fn next_range(lo: int, hi: int) @Entropy @gc -> lo..hi where lo < hi {
     }
 where
     fn count_words() -> Nat {
-        recur span as rem, 0 as count
-        where rem >= 0 && count >= 0 {
+        recur span as rem, 0 as count {
             if rem > 0 {
                 recur(rem / word_base, count + 1)
             } else {
@@ -93,8 +92,7 @@ where
     }
 
     fn pow_word_base() -> 1.. {
-        recur in(0..words), 1 as bound
-        where bound >= 1 {
+        recur in(0..words), 1 as bound {
             recur(bound * word_base)
         } else {
             bound
@@ -118,12 +116,7 @@ pub mut fn shuffle<T>(mut xs: [via]T) @Entropy -> () where -> Len<xs> == Len<Pre
     if n <= 1 {
         return
     }
-    recur n - 1 as i
-    where
-        0 <= i && i < n
-        Len<xs> == n
-        recur(i)
-    {
+    recur n - 1 as i {
         if i > 0 {
             let j = next_below_u62(i + 1)
             if j != i {
@@ -151,7 +144,7 @@ pub with fn seeded(seed: U64) @with(Entropy) -> () {
     with Entropy::next_bytes = ^mut \count -> {
         let mut buf: []U8 = [in(0..count) -> 0]
         var offset: int = 0
-        recur @diverge {
+        recur {
             if offset >= count {
                 return Bytes::from_array(ref buf) ?? bytes""
             }

@@ -202,7 +202,13 @@ impl Checker<'_> {
             }
         }
 
-        let mut sct_mat = SctMatrix::new(frame.slots.len() * 2 + frame.tracked_containers.len());
+        let sct_dim = frame.slots.len() * 2
+            + frame.tracked_containers.len()
+            + frame.diff_pairs.len()
+            + frame.tracked_int_places.len() * 2;
+        let mut sct_mat = SctMatrix::new(sct_dim);
+        let mut slot_next_exprs: Vec<Option<ExprId>> = vec![None; frame.slots.len()];
+        let mut slot_is_carry: Vec<bool> = vec![false; frame.slots.len()];
         let mut varying_roots: HashSet<DefinitionId> = frame.varying_outer.clone();
         varying_roots.extend(frame.all_state_defs.iter().copied());
         let mut inv_val_updates: Vec<(DefinitionId, Option<ExprId>)> = Vec::new();
@@ -394,6 +400,9 @@ impl Checker<'_> {
             } else {
                 match update {
                     ResolvedSlot::Carry => {
+                        if let Some(slot_c) = slot_is_carry.get_mut(slot_idx) {
+                            *slot_c = true;
+                        }
                         if let Some(def_id) = slot.simple_def {
                             let cur_dbm = &env.flow.refinements.dbm;
                             if !cur_dbm.unsat && slot.ty.erased_base() == Ty::Int {
@@ -412,6 +421,9 @@ impl Checker<'_> {
                         }
                     }
                     ResolvedSlot::Value(arg, arg_span) => {
+                        if let Some(ne) = slot_next_exprs.get_mut(slot_idx) {
+                            *ne = Some(arg);
+                        }
                         if !expr_resolves_to(self, arg, slot.simple_def) {
                             all_identity = false;
                         }
@@ -486,6 +498,80 @@ impl Checker<'_> {
             }
         }
 
+        // Populate capped `(lo, hi)` difference columns `hi - lo` in the SCT matrix.
+        if !frame.diff_pairs.is_empty() && !env.flow.refinements.dbm.unsat {
+            let diff_col_base = frame.slots.len() * 2 + frame.tracked_containers.len();
+            let mut diff_dbm = env.flow.refinements.dbm.clone();
+            let next_atoms: Vec<Option<Atom>> = frame
+                .slots
+                .iter()
+                .enumerate()
+                .map(|(idx, slot)| {
+                    if slot.is_range.is_some() || slot.ty.erased_base() != Ty::Int {
+                        return None;
+                    }
+                    let def_id = slot.simple_def?;
+                    if slot_is_carry.get(idx).copied().unwrap_or(false) {
+                        Some(Atom::Val(Place::local(def_id)))
+                    } else {
+                        let arg_e = slot_next_exprs.get(idx).copied().flatten()?;
+                        Some(self.expr_to_atom(env.dbm_ctx(), &mut diff_dbm, arg_e))
+                    }
+                })
+                .collect();
+            for (p_idx, &(lo_idx, hi_idx)) in frame.diff_pairs.iter().enumerate() {
+                let (Some(lo_def), Some(hi_def)) = (
+                    frame.slots.get(lo_idx).and_then(|s| s.simple_def),
+                    frame.slots.get(hi_idx).and_then(|s| s.simple_def),
+                ) else {
+                    continue;
+                };
+                let (Some(next_lo), Some(next_hi)) = (
+                    next_atoms.get(lo_idx).and_then(Option::as_ref),
+                    next_atoms.get(hi_idx).and_then(Option::as_ref),
+                ) else {
+                    continue;
+                };
+                let cur_lo = Atom::Val(Place::local(lo_def));
+                let cur_hi = Atom::Val(Place::local(hi_def));
+                // Well-foundedness: require a loop-invariant constant lower bound on `hi - lo`
+                // (`cur_lo - cur_hi <= K` <=> `cur_hi - cur_lo >= -K`).
+                if diff_dbm.diff_ub(&cur_lo, &cur_hi).is_none() {
+                    continue;
+                }
+                let col = diff_col_base + p_idx;
+                let hi_lt = diff_dbm.entails_le(next_hi, &cur_hi, -1);
+                let hi_le = hi_lt || diff_dbm.entails_le(next_hi, &cur_hi, 0);
+                let lo_gt = diff_dbm.entails_le(&cur_lo, next_lo, -1);
+                let lo_ge = lo_gt || diff_dbm.entails_le(&cur_lo, next_lo, 0);
+                if (hi_lt && lo_ge) || (hi_le && lo_gt) {
+                    sct_mat.set(col, col, SctRel::Lt);
+                } else if hi_le && lo_ge {
+                    sct_mat.set(col, col, SctRel::Le);
+                } else {
+                    // 4-variable LinLe fallback for synchronized shifts (e.g. `recur(l + 2, r + 1)`):
+                    // `(next_hi - next_lo) - (cur_hi - cur_lo) <= -1` (or `<= 0`).
+                    let diff_terms = vec![
+                        (next_hi.clone(), 1),
+                        (next_lo.clone(), -1),
+                        (cur_hi, -1),
+                        (cur_lo, 1),
+                    ];
+                    if let Some(lt_pred) =
+                        crate::solver::ProofPred::try_lin_le(diff_terms.clone(), -1)
+                        && diff_dbm.entails_mut(&lt_pred)
+                    {
+                        sct_mat.set(col, col, SctRel::Lt);
+                    } else if let Some(le_pred) =
+                        crate::solver::ProofPred::try_lin_le(diff_terms, 0)
+                        && diff_dbm.entails_mut(&le_pred)
+                    {
+                        sct_mat.set(col, col, SctRel::Le);
+                    }
+                }
+            }
+        }
+
         // Apply active loop-internal `defer` mutations before checking tracked container columns
         // and loop invariants, because `defer` blocks armed inside the loop run before jumping.
         let mut post_env = env.clone();
@@ -501,7 +587,8 @@ impl Checker<'_> {
             "mutable invariant must be restored before recur(...) jump",
         );
 
-        // Populate tracked exclusive-`mut` container draining columns in the SCT matrix.
+        // Populate tracked exclusive-`mut` container draining columns and confined/exclusive
+        // integer place columns in the SCT matrix (checked AFTER loop-internal `defer`s).
         if !post_env.flow.refinements.dbm.unsat {
             let col_base = frame.slots.len() * 2;
             for (idx, (c_def, iter_atom)) in frame.tracked_containers.iter().enumerate() {
@@ -521,6 +608,28 @@ impl Checker<'_> {
                     .entails_le(&cur_len, iter_atom, 0)
                 {
                     sct_mat.set(col, col, SctRel::Le);
+                }
+            }
+            let int_col_base =
+                frame.slots.len() * 2 + frame.tracked_containers.len() + frame.diff_pairs.len();
+            let post_dbm = &post_env.flow.refinements.dbm;
+            for (idx, (place, iter_atom)) in frame.tracked_int_places.iter().enumerate() {
+                let dec_col = int_col_base + idx * 2;
+                let inc_col = dec_col + 1;
+                let cur_val = Atom::Val(place.clone());
+                if post_dbm.has_lower_bound_atom(iter_atom, &varying_roots) {
+                    if post_dbm.entails_le(&cur_val, iter_atom, -1) {
+                        sct_mat.set(dec_col, dec_col, SctRel::Lt);
+                    } else if post_dbm.entails_le(&cur_val, iter_atom, 0) {
+                        sct_mat.set(dec_col, dec_col, SctRel::Le);
+                    }
+                }
+                if post_dbm.has_upper_bound_atom(iter_atom, &varying_roots) {
+                    if post_dbm.entails_le(iter_atom, &cur_val, -1) {
+                        sct_mat.set(inc_col, inc_col, SctRel::Lt);
+                    } else if post_dbm.entails_le(iter_atom, &cur_val, 0) {
+                        sct_mat.set(inc_col, inc_col, SctRel::Le);
+                    }
                 }
             }
         }

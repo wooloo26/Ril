@@ -340,11 +340,10 @@ where -> Len<dst> == Len<Pre<dst>> {
             let stride = meta stride_of<Elem>()
             let n = len(val)
             if stride > 0 && offset <= total {
-                recur in(0..n) as i, offset as cur
-                where 0 <= cur && cur <= total {
+                recur in(0..n) as i, offset as cur {
                     -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
                     -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
-                    write_inner<Elem>(val[i], mut dst, cur)
+                    write_inner(val[i], mut dst, cur)
                     if stride <= total - cur {
                         recur(cur + stride)
                     }
@@ -368,10 +367,7 @@ where -> Len<dst> == Len<Pre<dst>> {
         return Err(FormatError::BufferTooSmall)
     }
     recur sz as rem, offset as pos
-    where
-        0 <= rem && 0 <= pos && pos <= total && rem <= total - pos
-        recur(rem)
-    {
+    where 0 <= rem && 0 <= pos && pos <= total && rem <= total - pos {
         if rem == 0 {
             ()
         } else {
@@ -379,7 +375,7 @@ where -> Len<dst> == Len<Pre<dst>> {
             recur(rem - 1, pos + 1)
         }
     }
-    write_inner<T>(val, mut dst, offset)
+    write_inner(val, mut dst, offset)
     Ok(sz)
 }
 
@@ -486,10 +482,7 @@ pub sub Format {
 
     fn count_digits_u32(x: U32) -> 1..=10 {
         recur x as v, 1 as d
-        where
-            0 <= v && v <= U32_MAX && 1 <= d && d <= 10
-            recur(v)
-        {
+        where 0 <= v && v <= U32_MAX && 1 <= d && d <= 10 {
             match {
                 v < 10 -> d
                 d == 10 -> d
@@ -500,10 +493,7 @@ pub sub Format {
 
     fn count_digits_u64(x: U64) -> 1..=20 {
         recur x as v, 1 as d
-        where
-            0 <= v && v <= U64_MAX && 1 <= d && d <= 20
-            recur(v)
-        {
+        where 0 <= v && v <= U64_MAX && 1 <= d && d <= 20 {
             match {
                 v < 10 -> d
                 d == 20 -> d
@@ -514,10 +504,7 @@ pub sub Format {
 
     fn count_hex_u32(x: U32) -> 1..=8 {
         recur x as v, 1 as d
-        where
-            0 <= v && v <= U32_MAX && 1 <= d && d <= 8
-            recur(v)
-        {
+        where 0 <= v && v <= U32_MAX && 1 <= d && d <= 8 {
             match {
                 v < 16 -> d
                 d == 8 -> d
@@ -528,10 +515,7 @@ pub sub Format {
 
     fn count_hex_u64(x: U64) -> 1..=16 {
         recur x as v, 1 as d
-        where
-            0 <= v && v <= U64_MAX && 1 <= d && d <= 16
-            recur(v)
-        {
+        where 0 <= v && v <= U64_MAX && 1 <= d && d <= 16 {
             match {
                 v < 16 -> d
                 d == 16 -> d
@@ -572,11 +556,7 @@ pub sub Format {
             return Err(Super::FormatError::BufferTooSmall)
         }
         let start_pos: int = digits
-        recur x as v, start_pos as pos
-        where
-            0 <= v && v <= U32_MAX && 0 <= pos && pos <= digits
-            recur(pos)
-        {
+        recur x as v, start_pos as pos {
             if pos == 0 {
                 ()
             } else {
@@ -606,11 +586,7 @@ pub sub Format {
             return Err(Super::FormatError::BufferTooSmall)
         }
         let start_pos: int = digits
-        recur x as v, start_pos as pos
-        where
-            0 <= v && v <= U64_MAX && 0 <= pos && pos <= digits
-            recur(pos)
-        {
+        recur x as v, start_pos as pos {
             if pos == 0 {
                 ()
             } else {
@@ -638,11 +614,7 @@ pub sub Format {
         }
         dst[0] = '-'
         let start_pos: int = total
-        recur mag as v, start_pos as pos
-        where
-            0 <= v && v <= U32_MAX && 1 <= pos && pos <= total
-            recur(pos)
-        {
+        recur mag as v, start_pos as pos {
             if pos == 1 {
                 ()
             } else {
@@ -670,11 +642,7 @@ pub sub Format {
         }
         dst[0] = '-'
         let start_pos: int = total
-        recur mag as v, start_pos as pos
-        where
-            0 <= v && v <= U64_MAX && 1 <= pos && pos <= total
-            recur(pos)
-        {
+        recur mag as v, start_pos as pos {
             if pos == 1 {
                 ()
             } else {
@@ -704,11 +672,7 @@ pub sub Format {
             return Err(Super::FormatError::BufferTooSmall)
         }
         let start_pos: int = digits
-        recur x as v, start_pos as pos
-        where
-            0 <= v && v <= U32_MAX && 0 <= pos && pos <= digits
-            recur(pos)
-        {
+        recur x as v, start_pos as pos {
             if pos == 0 {
                 ()
             } else {
@@ -738,11 +702,7 @@ pub sub Format {
             return Err(Super::FormatError::BufferTooSmall)
         }
         let start_pos: int = digits
-        recur x as v, start_pos as pos
-        where
-            0 <= v && v <= U64_MAX && 0 <= pos && pos <= digits
-            recur(pos)
-        {
+        recur x as v, start_pos as pos {
             if pos == 0 {
                 ()
             } else {
@@ -763,8 +723,7 @@ pub sub Format {
         if count > len(ref dst) {
             return Err(Super::FormatError::BufferTooSmall)
         }
-        recur in(0..count) as i
-        where Len<dst> == Len<Pre<dst>> {
+        recur in(0..count) as i {
             dst[i] = src[i]
         }
         Ok(count)
@@ -781,8 +740,7 @@ pub sub Format {
         if count > cap || count > cap - count {
             return Err(Super::FormatError::BufferTooSmall)
         }
-        recur in(0..count) as i
-        where Len<dst> == cap {
+        recur in(0..count) as i {
             let b = src[i]
             dst[i + i] = hex_ascii((b >> 4) & 0xF)
             dst[i + i + 1] = hex_ascii(b & 0xF)
@@ -839,10 +797,7 @@ pub sub Format {
         }
         let max_idx = total - 1
         recur offset as idx, count as rem, 0 as acc
-        where
-            0 <= idx && idx <= total && 0 <= rem && rem <= count && 0 <= acc && acc <= U32_MAX
-            recur(rem)
-        {
+        where 0 <= idx && idx <= total && 0 <= rem && rem <= count && 0 <= acc && acc <= U32_MAX {
             match {
                 rem == 0 -> Ok(acc)
                 idx > max_idx -> Err(Super::FormatError::InvalidNumber)
@@ -875,10 +830,7 @@ pub sub Format {
         }
         let max_idx = total - 1
         recur offset as idx, count as rem, 0 as acc
-        where
-            0 <= idx && idx <= total && 0 <= rem && rem <= count && 0 <= acc && acc <= U62_MAX
-            recur(rem)
-        {
+        where 0 <= idx && idx <= total && 0 <= rem && rem <= count && 0 <= acc && acc <= U62_MAX {
             match {
                 rem == 0 -> Ok(acc)
                 idx > max_idx -> Err(Super::FormatError::InvalidNumber)
@@ -910,10 +862,7 @@ pub sub Format {
         }
         let max_idx = total - 1
         recur offset as idx, count as rem, 0 as acc
-        where
-            0 <= idx && idx <= total && 0 <= rem && rem <= count && 0 <= acc && acc <= U64_MAX
-            recur(rem)
-        {
+        where 0 <= idx && idx <= total && 0 <= rem && rem <= count && 0 <= acc && acc <= U64_MAX {
             match {
                 rem == 0 -> Ok(acc)
                 idx > max_idx -> Err(Super::FormatError::InvalidNumber)
@@ -1005,10 +954,7 @@ pub sub Format {
         }
         let max_idx = total - 1
         recur offset as idx, count as rem, 0 as acc
-        where
-            0 <= idx && idx <= total && 0 <= rem && rem <= count && 0 <= acc && acc <= U64_MAX
-            recur(rem)
-        {
+        where 0 <= idx && idx <= total && 0 <= rem && rem <= count && 0 <= acc && acc <= U64_MAX {
             match {
                 rem == 0 -> Ok(acc)
                 idx > max_idx -> Err(Super::FormatError::InvalidNumber)
@@ -1187,10 +1133,7 @@ pub sub Io {
         }
         let end = offset + count
         recur @diverge offset as pos
-        where
-            0 <= pos && pos <= end
-            Len<buf> == total
-        {
+        where 0 <= pos && pos <= end {
             if pos == end {
                 return Ok()
             }

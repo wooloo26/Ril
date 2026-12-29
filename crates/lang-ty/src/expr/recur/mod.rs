@@ -308,7 +308,18 @@ impl Checker<'_> {
                     });
                 }
                 _ => {
-                    let raw_ty = self.expr(env, init.value, None);
+                    let soft_expected = if inits.len() == 1
+                        && let Some(exp) = expected
+                        && !matches!(self.normalize(exp), Ty::Unknown | Ty::Never | Ty::Unit)
+                        && let syntax::Pattern::Binding(_, name) = &pat_node.value
+                        && let Some(slot_def) = self.resolve(name.span)
+                        && self.recur_directly_returns_slot(env.ctx.file, exit, body, slot_def)
+                    {
+                        Some(exp)
+                    } else {
+                        None
+                    };
+                    let raw_ty = self.expr(env, init.value, soft_expected);
                     let state_ty = match self.normalize(&raw_ty) {
                         Ty::Literal(v) => Ty::literal_base(&v),
                         other => other,
@@ -586,25 +597,64 @@ impl Checker<'_> {
             .collect();
 
         // Post-fixpoint-verified bounded 2-3 step loop widening (falls back safely on non-inductive or budget hit).
-        // Skip for `auto_step_unit` loops because their implicit fallthrough backedge is not an explicit `RecurJump`.
-        if !auto_step_unit
-            && let Some(widened) = self.infer_widened_loop_dbm(
-                env,
-                &crate::narrowing::WidenLoopInput {
-                    entry_base_dbm: &loop_env.flow.refinements.dbm,
-                    init_constraints: &init_constraints,
-                    range_init_constraints: &range_init_constraints,
-                    slots: &slots,
-                    single_cursors: &single_cursors,
-                    all_state_defs: &all_state_defs,
-                    body,
-                },
-            )
-        {
-            loop_dbm.meet_verified_from(&widened);
+        let widen_iter_inits: Vec<crate::narrowing::WidenIterInit> = iter_inits
+            .iter()
+            .map(|(init, _, facts)| {
+                let mut all_defs_set = HashSet::new();
+                self.collect_pattern_def_ids(env.ctx.file, init.pattern, &mut all_defs_set);
+                let all_defs: Vec<DefinitionId> = all_defs_set.into_iter().collect();
+                let def_id = match &self.ast(env.ctx.file).pattern(init.pattern).value {
+                    syntax::Pattern::Binding(_, name) => self.resolve(name.span),
+                    syntax::Pattern::Typed { pattern, .. } => {
+                        if let syntax::Pattern::Binding(_, name) =
+                            &self.ast(env.ctx.file).pattern(*pattern).value
+                        {
+                            self.resolve(name.span)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                let (range, is_bytes) = match facts {
+                    InSourceFacts::Range {
+                        inclusive,
+                        snapped: Some((lo, hi)),
+                        ..
+                    } => (Some((lo.clone(), hi.clone(), *inclusive)), false),
+                    InSourceFacts::Bytes => (None, true),
+                    _ => (None, false),
+                };
+                crate::narrowing::WidenIterInit {
+                    def_id,
+                    all_defs,
+                    range,
+                    is_bytes,
+                }
+            })
+            .collect();
+        let thresholds = self.collect_loop_thresholds(env.ctx.file, body);
+        let widened_opt = self.infer_widened_loop_dbm(
+            env,
+            &crate::narrowing::WidenLoopInput {
+                entry_base_dbm: &loop_env.flow.refinements.dbm,
+                init_constraints: &init_constraints,
+                range_init_constraints: &range_init_constraints,
+                iter_inits: &widen_iter_inits,
+                auto_step_unit,
+                thresholds: &thresholds,
+                slots: &slots,
+                single_cursors: &single_cursors,
+                all_state_defs: &all_state_defs,
+                body,
+            },
+        );
+        if let Some(ref widened) = widened_opt {
+            loop_dbm.meet_verified_from(widened);
         }
 
         let mut iter_len_ids: Vec<u32> = Vec::new();
+        let mut iter_val_ids: Vec<u32> = Vec::new();
         let mut tracked_containers: Vec<(DefinitionId, Atom)> = Vec::new();
         {
             let popped = self.collect_popped_container_roots(env.ctx.file, body);
@@ -626,6 +676,75 @@ impl Checker<'_> {
                 }
             }
         }
+        // Track confined outer `var` locals and exclusive `mut` integer field places for SCT termination.
+        let mut tracked_int_places: Vec<(Place, Atom)> = Vec::new();
+        if !auto_step_unit {
+            let mutated_ints = self.collect_mutated_int_places(env.ctx.file, body);
+            for p in mutated_ints {
+                if all_state_defs.contains(&p.root)
+                    || self.locals.shared_live.contains(&p.root)
+                    || self.locals.shared_escaped_locals.contains(&p.root)
+                    || self.locals.captured_locals.contains(&p.root)
+                {
+                    continue;
+                }
+                let root_exclusive = if p.path.is_empty() {
+                    self.locals.confined_locals.contains(&p.root)
+                } else {
+                    self.locals.exclusive_mut_locals.contains(&p.root)
+                };
+                if !root_exclusive {
+                    continue;
+                }
+                let Some(leaf_ty) = self.place_spine_exclusive_leaf(&p) else {
+                    continue;
+                };
+                if self.normalize(&leaf_ty).erased_base() != Ty::Int {
+                    continue;
+                }
+                let (id, iter_atom) = loop_dbm.fresh_iter_val();
+                iter_val_ids.push(id);
+                loop_dbm.add_eq(Atom::Val(p.clone()), iter_atom.clone(), 0);
+                tracked_int_places.push((p, iter_atom));
+            }
+        }
+        // Build capped (<= 12) ordered `(lo_idx, hi_idx)` integer slot pairs for SCT `hi - lo` columns.
+        let mut diff_pairs: Vec<(usize, usize)> = Vec::new();
+        let int_slot_indices: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                (s.is_range.is_none() && s.simple_def.is_some() && s.ty.erased_base() == Ty::Int)
+                    .then_some(i)
+            })
+            .collect();
+        if int_slot_indices.len() >= 2 {
+            // Prioritize pairs that already have a known entry difference bound (`lo <= hi`).
+            for &li in &int_slot_indices {
+                for &hi in &int_slot_indices {
+                    if li == hi || diff_pairs.len() >= 12 {
+                        continue;
+                    }
+                    if let (Some(ld), Some(hd)) = (
+                        slots.get(li).and_then(|s| s.simple_def),
+                        slots.get(hi).and_then(|s| s.simple_def),
+                    ) && loop_dbm
+                        .diff_ub(&Atom::Val(Place::local(ld)), &Atom::Val(Place::local(hd)))
+                        .is_some()
+                    {
+                        diff_pairs.push((li, hi));
+                    }
+                }
+            }
+            for &li in &int_slot_indices {
+                for &hi in &int_slot_indices {
+                    if li == hi || diff_pairs.len() >= 12 || diff_pairs.contains(&(li, hi)) {
+                        continue;
+                    }
+                    diff_pairs.push((li, hi));
+                }
+            }
+        }
         loop_env.flow.refinements.dbm = loop_dbm.into();
         for &d in &all_state_defs {
             if let Some(bound_ty) = self.bindings.get(&d).cloned() {
@@ -638,6 +757,14 @@ impl Checker<'_> {
             }
         }
         let inv_env = Box::new((*loop_env).clone());
+        let pre_inv_header_dbm = if !env.flags.shadow && !spec.invariants.is_empty() {
+            Some(loop_env.flow.refinements.dbm.clone())
+        } else {
+            None
+        };
+        if !auto_step_unit && let Some(ref pre_dbm) = pre_inv_header_dbm {
+            self.detect_redundant_loop_invariants(&inv_env, pre_dbm, None, &spec.invariants);
+        }
         self.seed_loop_invariants(
             &inv_env,
             &mut loop_env.flow.refinements.dbm,
@@ -690,6 +817,8 @@ impl Checker<'_> {
             varying_outer,
             all_state_defs: all_state_defs.clone(),
             tracked_containers,
+            tracked_int_places,
+            diff_pairs,
             entry_defer_depth,
         }));
         self.proof_scratch.recur_sct.insert(
@@ -735,6 +864,17 @@ impl Checker<'_> {
             if track.jump_count == 0 && !auto_step_unit {
                 self.proofs.zero_jump_loops.insert(span);
             }
+            if track.has_rank
+                && track.jump_count > 0
+                && !env.flags.shadow
+                && track.is_sct_terminating()
+            {
+                for wp in &spec.invariants {
+                    if matches!(wp.kind, syntax::WhereProofKind::Recur(_)) {
+                        self.proofs.redundant_recur_measures.insert(wp.span);
+                    }
+                }
+            }
             if has_iters || track.is_terminating() {
                 self.proofs.proved_terminating_loops.insert(span);
             } else if !allow_diverge && !env.flags.shadow && !(track.has_rank && !track.rank_all_ok)
@@ -777,7 +917,26 @@ impl Checker<'_> {
 
         if auto_step_unit {
             self.invalidate_loop_mutations(env, body);
+            if let Some(mut widened) = widened_opt {
+                widened.project_out(|a| match a {
+                    Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
+                    Atom::LoopBound(id) => loop_bound_ids.contains(id),
+                    Atom::IterLen(id) => iter_len_ids.contains(id),
+                    Atom::IterVal(id) => iter_val_ids.contains(id),
+                    Atom::PopPreLen(_) => true,
+                    _ => false,
+                });
+                env.flow.refinements.dbm.meet_verified_from(&widened);
+            }
             let post_env = env.clone();
+            if let Some(ref pre_dbm) = pre_inv_header_dbm {
+                self.detect_redundant_loop_invariants(
+                    &inv_env,
+                    pre_dbm,
+                    Some(&post_env.flow.refinements.dbm),
+                    &spec.invariants,
+                );
+            }
             self.seed_loop_invariants(&post_env, &mut env.flow.refinements.dbm, &spec.invariants);
             return Ty::Unit;
         }
@@ -810,6 +969,7 @@ impl Checker<'_> {
                     Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
                     Atom::LoopBound(id) => loop_bound_ids.contains(id),
                     Atom::IterLen(id) => iter_len_ids.contains(id),
+                    Atom::IterVal(id) => iter_val_ids.contains(id),
                     Atom::PopPreLen(_) => true,
                     _ => false,
                 });
@@ -828,6 +988,7 @@ impl Checker<'_> {
                     Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
                     Atom::LoopBound(id) => loop_bound_ids.contains(id),
                     Atom::IterLen(id) => iter_len_ids.contains(id),
+                    Atom::IterVal(id) => iter_val_ids.contains(id),
                     Atom::PopPreLen(_) => true,
                     _ => false,
                 });
@@ -846,6 +1007,7 @@ impl Checker<'_> {
                     Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
                     Atom::LoopBound(id) => loop_bound_ids.contains(id),
                     Atom::IterLen(id) => iter_len_ids.contains(id),
+                    Atom::IterVal(id) => iter_val_ids.contains(id),
                     Atom::PopPreLen(_) => true,
                     _ => false,
                 });
@@ -867,12 +1029,82 @@ impl Checker<'_> {
                     Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
                     Atom::LoopBound(id) => loop_bound_ids.contains(id),
                     Atom::IterLen(id) => iter_len_ids.contains(id),
+                    Atom::IterVal(id) => iter_val_ids.contains(id),
                     Atom::PopPreLen(_) => true,
                     _ => false,
                 });
                 env.flow.refinements.dbm = exit_dbm;
             }
             body_ty
+        }
+    }
+
+    fn recur_directly_returns_slot(
+        &self,
+        file: lang_source::span::FileId,
+        exit: Option<ExprId>,
+        body: ExprId,
+        slot_def: DefinitionId,
+    ) -> bool {
+        let is_slot_path = |e: ExprId| -> bool {
+            let mut cur = e;
+            let ast = self.ast(file);
+            loop {
+                match &ast.expr(cur).value {
+                    Expr::Path(p) => return self.resolve(p.span) == Some(slot_def),
+                    Expr::Block {
+                        statements,
+                        helpers,
+                    } if helpers.is_empty() => {
+                        if let Some(&last) = statements.last()
+                            && let syntax::StmtKind::Expr(tail) = ast.stmt(last).value.kind
+                        {
+                            cur = tail;
+                            continue;
+                        }
+                        return false;
+                    }
+                    _ => return false,
+                }
+            }
+        };
+        if let Some(ex) = exit {
+            return is_slot_path(ex);
+        }
+        // Without `else`, check if the sole non-jump exit branch of `body` directly returns `slot`.
+        let ast = self.ast(file);
+        let mut cur = body;
+        while let Expr::Block {
+            statements,
+            helpers,
+        } = &ast.expr(cur).value
+        {
+            if !helpers.is_empty() {
+                return false;
+            }
+            if let Some(&last) = statements.last()
+                && let syntax::StmtKind::Expr(tail) = ast.stmt(last).value.kind
+            {
+                cur = tail;
+            } else {
+                return false;
+            }
+        }
+        match &ast.expr(cur).value {
+            Expr::If {
+                yes, no: Some(no), ..
+            } => {
+                let yes_jumps = matches!(ast.expr(*yes).value, Expr::RecurJump { .. })
+                    || matches!(&ast.expr(*yes).value, Expr::Block { statements, .. }
+                        if statements.last().is_some_and(|&s| matches!(ast.stmt(s).value.kind,
+                            syntax::StmtKind::Expr(t) if matches!(ast.expr(t).value, Expr::RecurJump { .. }))));
+                let no_jumps = matches!(ast.expr(*no).value, Expr::RecurJump { .. })
+                    || matches!(&ast.expr(*no).value, Expr::Block { statements, .. }
+                        if statements.last().is_some_and(|&s| matches!(ast.stmt(s).value.kind,
+                            syntax::StmtKind::Expr(t) if matches!(ast.expr(t).value, Expr::RecurJump { .. }))));
+                (yes_jumps && is_slot_path(*no)) || (no_jumps && is_slot_path(*yes))
+            }
+            _ => is_slot_path(cur),
         }
     }
 

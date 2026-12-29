@@ -85,7 +85,8 @@ fn check_impl(
     for file in ordered_files {
         let scope = hir.module_scope(file.id);
         let mut env = Env::new(file.id, scope);
-        for &item in &file.ast.items {
+        let ordered_items = ck.order_top_level_items_for_summaries(file.id, &file.ast.items);
+        for item in ordered_items {
             let infer_mark = ck.pending_infer_checks.len();
             ck.top_level_statement(&mut env, item);
             ck.drain_pending_infer_checks(infer_mark);
@@ -327,6 +328,7 @@ pub(super) struct InferState {
     pub(super) substitutions: HashMap<u32, Ty>,
     pub(super) effect_infers: Vec<super::EffectRow>,
     pub(super) never_unified: HashSet<u32>,
+    pub(super) float_infers: HashSet<u32>,
 }
 
 #[derive(Default)]
@@ -487,6 +489,14 @@ pub(super) struct CheckerProofTables<'a> {
     pub(super) via_non_shared_required: HashMap<DefinitionId, HashSet<DefinitionId>>,
     pub(super) expr_int_bounds: CowMap<'a, Span, (i128, i128)>,
     pub(super) param_int_bounds: CowMap<'a, DefinitionId, (i128, i128)>,
+    pub(super) cast_relied_on_expected: HashSet<Span>,
+    pub(super) redundant_loop_invariants: HashSet<Span>,
+    pub(super) redundant_recur_measures: HashSet<Span>,
+    pub(super) redundant_where_clauses: HashSet<Span>,
+    pub(super) redundant_local_annotations: HashSet<Span>,
+    pub(super) redundant_generic_args: HashSet<Span>,
+    pub(super) redundant_closure_param_tys: HashSet<Span>,
+    pub(super) redundant_private_postconditions: HashSet<Span>,
 }
 
 impl<'a> CheckerProofTables<'a> {
@@ -519,6 +529,14 @@ impl<'a> CheckerProofTables<'a> {
             via_non_shared_required: self.via_non_shared_required,
             expr_int_bounds: self.expr_int_bounds.into_owned(),
             param_int_bounds: self.param_int_bounds.into_owned(),
+            cast_relied_on_expected: self.cast_relied_on_expected,
+            redundant_loop_invariants: self.redundant_loop_invariants,
+            redundant_recur_measures: self.redundant_recur_measures,
+            redundant_where_clauses: self.redundant_where_clauses,
+            redundant_local_annotations: self.redundant_local_annotations,
+            redundant_generic_args: self.redundant_generic_args,
+            redundant_closure_param_tys: self.redundant_closure_param_tys,
+            redundant_private_postconditions: self.redundant_private_postconditions,
         }
     }
 }
@@ -595,6 +613,58 @@ impl<'a> CheckerAdtTables<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RetParamOffset {
+    pub(super) formal_idx: usize,
+    pub(super) param_is_len: bool,
+    pub(super) ret_is_len: bool,
+    pub(super) ret_minus_param_ub: Option<i128>,
+    pub(super) param_minus_ret_ub: Option<i128>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct PrivateFnSummary {
+    pub(super) ret_int_bounds: Option<(i128, i128)>,
+    pub(super) ret_len_bounds: Option<(i128, i128)>,
+    /// Immutable parameter relations between return value/length and parameter value/length.
+    pub(super) ret_param_offsets: Vec<RetParamOffset>,
+    /// `(formal_idx, PostLenEffect)` for exclusive `mut` collection params when safe.
+    pub(super) mut_param_len_effects: Vec<(usize, super::proofs::PostLenEffect)>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PrivateExitAccum {
+    pub(super) saw_normal_exit: bool,
+    pub(super) saw_recursion: bool,
+    pub(super) ret_is_int: bool,
+    pub(super) ret_has_len: bool,
+    pub(super) ret_int_bounds: Option<(i128, i128)>,
+    pub(super) ret_len_bounds: Option<(i128, i128)>,
+    /// `(formal_idx, def_id, is_len)` for candidate scalar/len params.
+    pub(super) scalar_params: Vec<(usize, DefinitionId, bool)>,
+    /// Parallel to `scalar_params`: `Option<(Option<i128>, Option<i128>)>` (`ret - p <= hi`, `p - ret <= lo`).
+    pub(super) param_offsets: Vec<Option<(Option<i128>, Option<i128>)>>,
+    /// `(formal_idx, def_id)` for exclusive `mut` collection params eligible for len summary.
+    pub(super) mut_coll_params: Vec<(usize, DefinitionId)>,
+    /// Parallel to `mut_coll_params`: `Option<(Option<i128>, Option<i128>)>` (`len - pre_len` in `[lo, hi]`).
+    pub(super) mut_len_deltas: Vec<Option<(Option<i128>, Option<i128>)>>,
+}
+
+#[derive(Clone)]
+pub(super) struct DeferredWriteSite {
+    pub(super) expr: syntax::ExprId,
+    pub(super) file: FileId,
+    pub(super) span: Span,
+    pub(super) dbm: crate::narrowing::CowDbm,
+}
+
+#[derive(Clone)]
+pub(super) struct DeferredContainer {
+    pub(super) is_map: bool,
+    pub(super) tainted: bool,
+    pub(super) writes: Vec<DeferredWriteSite>,
+}
+
 #[derive(Default)]
 pub(super) struct ProofScratch {
     pub(super) recur_sct: HashMap<Span, RecurTerminationTrack>,
@@ -608,12 +678,38 @@ pub(super) struct ProofScratch {
     pub(super) pending_closure_param_proofs: Vec<PendingClosureParamProof>,
     pub(super) pending_handler_proofs: Option<PendingHandlerProofs>,
     pub(super) non_reentrant_leaf_cache: HashMap<DefinitionId, bool>,
+    pub(super) private_fn_summaries: HashMap<DefinitionId, PrivateFnSummary>,
+    pub(super) private_exit_accum: HashMap<DefinitionId, PrivateExitAccum>,
+    pub(super) active_summary_fns: Vec<DefinitionId>,
+    pub(super) deferred_containers: HashMap<DefinitionId, DeferredContainer>,
 }
 
 pub(super) enum PendingInferCheck {
-    EmptyArray { elem: Ty, span: Span },
-    EmptyMap { key: Ty, val: Ty, span: Span },
-    MapKey { env: Box<Env>, key: Ty, span: Span },
+    EmptyArray {
+        elem: Ty,
+        span: Span,
+    },
+    EmptyMap {
+        key: Ty,
+        val: Ty,
+        span: Span,
+    },
+    MapKey {
+        env: Box<Env>,
+        key: Ty,
+        span: Span,
+    },
+    FloatLiteral {
+        ty: Ty,
+        literal: syntax::Literal,
+        generics: Arc<crate::env::GenericEnv>,
+        span: Span,
+    },
+    NominalGeneric {
+        ty: Ty,
+        param_name: String,
+        span: Span,
+    },
 }
 
 pub(super) struct Checker<'a> {
@@ -726,6 +822,93 @@ impl<'a> Checker<'a> {
         u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX) >= self.type_eval_depth_limit()
     }
 
+    /// Orders non-`meta` top-level `fn` statements in a file so private callees are checked
+    /// before their callers (keeping all non-function and `meta fn` statements at their exact slots).
+    pub(super) fn order_top_level_items_for_summaries(
+        &self,
+        file: FileId,
+        items: &[syntax::StmtId],
+    ) -> Vec<syntax::StmtId> {
+        let ast = self.ast(file);
+        let mut fn_slots: Vec<usize> = Vec::new();
+        let mut fn_defs: Vec<(syntax::StmtId, DefinitionId, bool)> = Vec::new();
+        let mut def_to_local_idx: HashMap<DefinitionId, usize> = HashMap::new();
+        for (slot, &stmt_id) in items.iter().enumerate() {
+            let stmt = ast.stmt(stmt_id);
+            if let StmtKind::Function(fun) = &stmt.value.kind
+                && !fun.is_meta
+                && fun.body.is_some()
+                && let Some(def_id) = self.resolve(fun.name.span)
+            {
+                let local_idx = fn_defs.len();
+                let is_private = stmt.value.visibility == syntax::Visibility::Private;
+                fn_slots.push(slot);
+                fn_defs.push((stmt_id, def_id, is_private));
+                def_to_local_idx.insert(def_id, local_idx);
+            }
+        }
+        if fn_defs.len() < 2 {
+            return items.to_vec();
+        }
+        let n = fn_defs.len();
+        let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, &(stmt_id, _, _)) in fn_defs.iter().enumerate() {
+            let StmtKind::Function(fun) = &ast.stmt(stmt_id).value.kind else {
+                continue;
+            };
+            if let Some(body) = fun.body {
+                let body_span = ast.expr(body).span;
+                for (_, rid) in self.hir.references_within(body_span) {
+                    if let Some(&callee_idx) = def_to_local_idx.get(&rid)
+                        && callee_idx != i
+                        && fn_defs.get(callee_idx).is_some_and(|t| t.2)
+                        && let Some(row) = deps.get_mut(i)
+                        && !row.contains(&callee_idx)
+                    {
+                        row.push(callee_idx);
+                    }
+                }
+            }
+        }
+        // Post-order DFS placing private callees before their callers, preserving original order on ties/cycles.
+        let mut state = vec![0u8; n];
+        let mut ordered_indices = Vec::with_capacity(n);
+        fn visit(u: usize, deps: &[Vec<usize>], state: &mut [u8], out: &mut Vec<usize>) {
+            if state.get(u).copied().unwrap_or(2) != 0 {
+                return;
+            }
+            if let Some(s) = state.get_mut(u) {
+                *s = 1;
+            }
+            if let Some(edges) = deps.get(u) {
+                for &v in edges {
+                    visit(v, deps, state, out);
+                }
+            }
+            if let Some(s) = state.get_mut(u) {
+                *s = 2;
+            }
+            out.push(u);
+        }
+        // Visit private functions first so private helpers are summarized before public callers.
+        for i in 0..n {
+            if fn_defs.get(i).is_some_and(|t| t.2) {
+                visit(i, &deps, &mut state, &mut ordered_indices);
+            }
+        }
+        for i in 0..n {
+            visit(i, &deps, &mut state, &mut ordered_indices);
+        }
+        let mut result = items.to_vec();
+        for (&slot, &fn_idx) in fn_slots.iter().zip(&ordered_indices) {
+            if let (Some(dst), Some(&(stmt_id, _, _))) = (result.get_mut(slot), fn_defs.get(fn_idx))
+            {
+                *dst = stmt_id;
+            }
+        }
+        result
+    }
+
     pub(super) fn contains_infer(&self, ty: &Ty) -> bool {
         let norm = self.normalize_cow(ty);
         any_ty(&norm, &mut |part| matches!(part, Ty::Infer(_)))
@@ -733,8 +916,45 @@ impl<'a> Checker<'a> {
 
     pub(super) fn drain_pending_infer_checks(&mut self, start: usize) {
         let checks: Vec<_> = self.pending_infer_checks.drain(start..).collect();
+        // Pass 1: default unresolved deferred float literals to `f64` BEFORE checking
+        // `EmptyArray`/`EmptyMap`/`MapKey`/`NominalGeneric`, and validate `f32` range overflow (`E0326`).
+        for check in &checks {
+            if let PendingInferCheck::FloatLiteral {
+                ty,
+                literal,
+                generics,
+                span,
+            } = check
+            {
+                let mut norm = self.normalize(ty);
+                if let Ty::Infer(id) = norm
+                    && self.infer.float_infers.contains(&id)
+                {
+                    self.bind_variable(id, &Ty::F64);
+                    norm = Ty::F64;
+                }
+                let base = norm.erased_base();
+                let needs_f32_check = base == Ty::F32
+                    || (matches!(base, Ty::Param(_))
+                        && self.float_scalar_includes_f32_in(generics, &base));
+                if needs_f32_check
+                    && matches!(
+                        crate::value::literal_f32(literal),
+                        Err(crate::LiteralError::Overflow)
+                    )
+                {
+                    self.error(
+                        Code::E0326,
+                        *span,
+                        "floating literal is outside the finite f32 range",
+                    );
+                }
+            }
+        }
+        // Pass 2: validate remaining deferred inference checks.
         for check in checks {
             match check {
+                PendingInferCheck::FloatLiteral { .. } => {}
                 PendingInferCheck::EmptyArray { elem, span } => {
                     if self.contains_infer(&elem) {
                         self.error(
@@ -759,6 +979,19 @@ impl<'a> Checker<'a> {
                         && !self.eligible_key(&env, &norm_k, &mut HashSet::new())
                     {
                         self.error(Code::E0328, span, "invalid map key type");
+                    }
+                }
+                PendingInferCheck::NominalGeneric {
+                    ty,
+                    param_name,
+                    span,
+                } => {
+                    if self.contains_infer(&ty) {
+                        self.error(
+                            Code::E0344,
+                            span,
+                            format!("could not infer generic parameter {param_name}"),
+                        );
                     }
                 }
             }
@@ -998,6 +1231,195 @@ impl<'a> Checker<'a> {
         Ty::Infer(id)
     }
 
+    pub(super) fn fresh_float(&mut self) -> Ty {
+        let id = self.infer.next_infer;
+        self.infer.next_infer += 1;
+        self.infer.float_infers.insert(id);
+        Ty::Infer(id)
+    }
+
+    pub(super) fn is_float_infer(&self, id: u32) -> bool {
+        self.infer.float_infers.contains(&id)
+    }
+
+    pub(super) fn resolve_float_infer_target(&self, env: &Env, ty: &Ty) -> Option<Ty> {
+        let norm = self.normalize(ty);
+        match &norm {
+            Ty::F32 | Ty::F64 | Ty::Unknown | Ty::Never => Some(norm),
+            Ty::Infer(_) => Some(norm),
+            Ty::Refined(base, _) => self.resolve_float_infer_target(env, base),
+            Ty::Literal(Value::F32(_)) => Some(Ty::F32),
+            Ty::Literal(Value::F64(_)) => Some(Ty::F64),
+            Ty::Param(_) if self.is_float_scalar_in(&env.generics, &norm) => Some(norm),
+            _ => None,
+        }
+    }
+
+    pub(super) fn register_deferred_container(&mut self, id: DefinitionId, is_map: bool) {
+        self.proof_scratch.deferred_containers.insert(
+            id,
+            DeferredContainer {
+                is_map,
+                tainted: false,
+                writes: Vec::new(),
+            },
+        );
+    }
+
+    pub(super) fn record_deferred_container_write(
+        &mut self,
+        env: &Env,
+        container_id: DefinitionId,
+        val_expr: syntax::ExprId,
+    ) {
+        if env.flags.shadow {
+            return;
+        }
+        let span = self.ast(env.ctx.file).expr(val_expr).span;
+        if let Some(entry) = self
+            .proof_scratch
+            .deferred_containers
+            .get_mut(&container_id)
+        {
+            if entry.tainted {
+                return;
+            }
+            if entry.writes.len() >= 32 {
+                entry.tainted = true;
+                entry.writes.clear();
+                return;
+            }
+            entry.writes.push(DeferredWriteSite {
+                expr: val_expr,
+                file: env.ctx.file,
+                span,
+                dbm: env.flow.refinements.dbm.clone(),
+            });
+        }
+    }
+
+    pub(super) fn taint_deferred_container(&mut self, container_id: DefinitionId) {
+        if let Some(entry) = self
+            .proof_scratch
+            .deferred_containers
+            .get_mut(&container_id)
+        {
+            entry.tainted = true;
+            entry.writes.clear();
+        }
+    }
+
+    fn refinement_is_context_independent(&self, ty: &Ty) -> bool {
+        match self.normalize(ty) {
+            Ty::Literal(_) => true,
+            Ty::Refined(base, refs) => {
+                self.refinement_is_context_independent(&base)
+                    && refs.iter().all(|r| match r {
+                        crate::TypeRefinement::IntRange { lo, hi, .. } => {
+                            lo.as_ref()
+                                .is_none_or(|b| matches!(b, crate::BoundExpr::Const(_)))
+                                && hi
+                                    .as_ref()
+                                    .is_none_or(|b| matches!(b, crate::BoundExpr::Const(_)))
+                        }
+                        crate::TypeRefinement::FloatRange { lo, hi, .. } => {
+                            lo.as_ref()
+                                .is_none_or(|b| matches!(b, crate::FloatBound::Const(_)))
+                                && hi
+                                    .as_ref()
+                                    .is_none_or(|b| matches!(b, crate::FloatBound::Const(_)))
+                        }
+                        crate::TypeRefinement::ValueUnion(ms) => ms.iter().all(|m| match m {
+                            crate::ValueUnionMember::Literal(_) => true,
+                            crate::ValueUnionMember::IntRange { lo, hi, .. } => {
+                                lo.as_ref()
+                                    .is_none_or(|b| matches!(b, crate::BoundExpr::Const(_)))
+                                    && hi
+                                        .as_ref()
+                                        .is_none_or(|b| matches!(b, crate::BoundExpr::Const(_)))
+                            }
+                        }),
+                        crate::TypeRefinement::NamedGuard { value_args, .. } => {
+                            value_args.is_empty()
+                        }
+                        _ => false,
+                    })
+            }
+            _ => !Self::ty_contains_refinement(ty),
+        }
+    }
+
+    pub(super) fn try_promote_deferred_container(
+        &mut self,
+        env: &Env,
+        local_id: DefinitionId,
+        actual: &Ty,
+        expected: &Ty,
+    ) -> Option<Ty> {
+        if env.flags.shadow || env.flags.in_live_arg {
+            return None;
+        }
+        let entry = self
+            .proof_scratch
+            .deferred_containers
+            .get(&local_id)?
+            .clone();
+        if entry.tainted {
+            return None;
+        }
+        let norm_actual = self.normalize(actual);
+        let norm_expected = self.normalize(expected);
+        let exp_base = match &norm_expected {
+            Ty::Refined(b, _) => self.normalize(b),
+            other => other.clone(),
+        };
+        let (exp_elem, promoted_ty) = match (&norm_actual, &exp_base) {
+            (Ty::Array(am), Ty::Array(em))
+                if !entry.is_map
+                    && am.mode == crate::MemberMode::PLAIN
+                    && em.mode == crate::MemberMode::PLAIN
+                    && !Self::ty_contains_refinement(&am.ty)
+                    && Self::ty_contains_refinement(&em.ty)
+                    && self.normalize(&am.ty) == self.normalize(&em.ty).erased_base() =>
+            {
+                (em.ty.clone(), Ty::Array(em.clone()))
+            }
+            (Ty::Map(ak, am), Ty::Map(ek, em))
+                if entry.is_map
+                    && am.mode == crate::MemberMode::PLAIN
+                    && em.mode == crate::MemberMode::PLAIN
+                    && !Self::ty_contains_refinement(&am.ty)
+                    && Self::ty_contains_refinement(&em.ty)
+                    && self.normalize(&am.ty) == self.normalize(&em.ty).erased_base()
+                    && self.normalize(ak) == self.normalize(ek) =>
+            {
+                (em.ty.clone(), Ty::Map(ek.clone(), em.clone()))
+            }
+            _ => return None,
+        };
+        if !self.refinement_is_context_independent(&exp_elem) {
+            return None;
+        }
+        let diag_mark = self.diagnostics.len();
+        for w in &entry.writes {
+            let mut w_env = env.clone();
+            w_env.ctx.file = w.file;
+            w_env.flow.refinements.dbm = w.dbm.clone();
+            self.verify_ty_refinements(
+                &mut w_env,
+                w.expr,
+                &exp_elem,
+                w.span,
+                "deferred element does not satisfy refined type",
+            );
+            if self.diagnostics.len() > diag_mark {
+                self.diagnostics.truncate(diag_mark);
+                return None;
+            }
+        }
+        Some(promoted_ty)
+    }
+
     pub(super) fn fresh_effect(&mut self) -> usize {
         let id = self.infer.effect_infers.len();
         self.infer.effect_infers.push(super::EffectRow::default());
@@ -1077,13 +1499,17 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn finalize(&self, ty: &Ty) -> Ty {
-        if let Ty::Infer(var) = ty
-            && let Some(replace) = self.infer.substitutions.get(var)
-        {
-            return self.finalize(replace);
+        if let Ty::Infer(var) = ty {
+            if let Some(replace) = self.infer.substitutions.get(var) {
+                return self.finalize(replace);
+            }
+            if self.infer.float_infers.contains(var) {
+                return Ty::F64;
+            }
         }
         transform(ty, &mut |ty| match ty {
             Ty::Infer(var) if self.infer.substitutions.contains_key(var) => Some(self.finalize(ty)),
+            Ty::Infer(var) if self.infer.float_infers.contains(var) => Some(Ty::F64),
             Ty::Callable(call) if !call.effect_infers.is_empty() => {
                 let row = self.normalize_effect_row(&super::EffectRow {
                     concrete: call.effects.clone(),
@@ -1303,6 +1729,7 @@ impl<'a> Checker<'a> {
                 }
                 None
             }
+            Ty::Infer(id) if self.infer.float_infers.contains(id) => Some(false),
             Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
             Ty::Domain(members) => {
                 let (head, rest) = members.split_first()?;
@@ -1685,6 +2112,7 @@ impl<'a> Checker<'a> {
                 }
                 None
             }
+            Ty::Infer(id) if self.infer.float_infers.contains(id) => Some(false),
             Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
             Ty::Domain(members) => {
                 let (head, rest) = members.split_first()?;
@@ -1866,6 +2294,7 @@ impl<'a> Checker<'a> {
                 }
                 None
             }
+            Ty::Infer(id) if self.infer.float_infers.contains(id) => Some(false),
             Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
             Ty::Domain(members) => {
                 let (head, rest) = members.split_first()?;
@@ -2209,6 +2638,7 @@ impl<'a> Checker<'a> {
                     None
                 }
             }
+            Ty::Infer(id) if self.infer.float_infers.contains(id) => Some(false),
             Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
             Ty::Unit
             | Ty::Never

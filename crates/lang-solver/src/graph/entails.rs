@@ -36,24 +36,77 @@ impl<R: RootId> Dbm<R> {
             }
             false
         });
+        // Expand 1-hop DBM adjacency, explicitly skipping vertex `0` (`Atom::Zero`)
+        // so constant bounds never explode relevance to the whole graph.
+        let base_count = goal_atoms.len();
+        for idx in 0..base_count {
+            if goal_atoms.len() >= 32 {
+                break;
+            }
+            let Some(u) = goal_atoms.get(idx).and_then(|a| self.atom_idx(a)) else {
+                continue;
+            };
+            if u == 0 {
+                continue;
+            }
+            let mut neighbors = Vec::new();
+            if let Some(outs) = self.out_edges.get(u) {
+                for &(v, _) in outs {
+                    if v != 0 {
+                        neighbors.push(v);
+                    }
+                }
+            }
+            if let Some(ins) = self.in_edges.get(u) {
+                for &(v, _) in ins {
+                    if v != 0 {
+                        neighbors.push(v);
+                    }
+                }
+            }
+            for v in neighbors {
+                if goal_atoms.len() >= 32 {
+                    break;
+                }
+                if let Some(at) = self.atoms.get(v)
+                    && !goal_atoms.contains(at)
+                {
+                    goal_atoms.push(at.clone());
+                }
+            }
+        }
         let clauses = self.clauses.clone();
         let mut tried = 0usize;
-        for clause in &clauses {
+        for (ci, clause) in clauses.iter().enumerate() {
             if tried >= 8 {
                 break;
             }
+            if clause.len() > 4 {
+                continue;
+            }
             if !goal_atoms.is_empty()
-                && !clause
-                    .iter()
-                    .any(|d| d.any_atom(&mut |a| goal_atoms.contains(a)))
+                && !clause.iter().any(|d| {
+                    d.any_atom(&mut |a| {
+                        goal_atoms
+                            .iter()
+                            .any(|g| a == g || Self::same_container_atom(a, g))
+                    })
+                })
             {
                 continue;
             }
             tried += 1;
             let all_entail = clause.iter().all(|disjunct| {
                 self.scope(|branch| {
+                    // Preserve unrelated clauses for unit propagation during `assume(disjunct)`,
+                    // while keeping the branch entailment query strictly `entails_direct_mut` (no depth-2 split).
                     branch.record_clauses_before_mut();
-                    branch.clauses.clear();
+                    branch.clauses = clauses
+                        .iter()
+                        .enumerate()
+                        .filter(|&(j, _)| j != ci)
+                        .map(|(_, cl)| cl.clone())
+                        .collect();
                     branch.assume(disjunct);
                     branch.entails_direct_mut(pred)
                 })
@@ -529,6 +582,13 @@ impl<R: RootId> Dbm<R> {
             .is_some_and(|nkm1| self.entails_le(rhs, lhs, nkm1))
         {
             return true;
+        }
+        if !self.tnum.is_empty() {
+            let tl = self.tnum_of(lhs);
+            let tr = self.tnum_of(rhs).add(crate::tnum::Tnum::from_const(offset));
+            if tl.meet(tr).is_none() {
+                return true;
+            }
         }
         let (Some(u), Some(v)) = (self.atom_idx(lhs), self.atom_idx(rhs)) else {
             return false;

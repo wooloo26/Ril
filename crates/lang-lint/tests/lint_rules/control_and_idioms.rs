@@ -1600,3 +1600,190 @@ fn redundant_parens_flags_recur_init_and_defer_body_and_meta_let_discard_rewrite
     }
     Ok(())
 }
+
+#[test]
+fn phase4c_redundancy_lints_and_proof_upgrades_with_safe_fixes() -> Result<(), String> {
+    let src = concat!(
+        "fn id<T>(x: T) -> T { x }\n",
+        "fn apply(f: fn(int) -> int, x: int) -> int { f(x) }\n",
+        "mut fn bump_with(mut xs: []int, f: fn(mut []int) -> ()) -> () { f(mut xs) }\n",
+        "mut fn private_keep_len(mut xs: []int) -> () where -> Len<xs> == Len<Pre<xs>> {\n",
+        "    if len(ref xs) > 0 { xs[0] = 1 }\n",
+        "}\n",
+        "pub fn demo(n: Nat, xs: []int, i: Nat) -> int\n",
+        "where n >= 0\n",
+        "{\n",
+        "    let y: int = 1 + 2\n",
+        "    let z = id<int>(1 + 2)\n",
+        "    let c = n as Nat\n",
+        "    let a = apply(\\v: int -> v + 1, y + z)\n",
+        "    let mut buf: []int = [1, 2]\n",
+        "    bump_with(mut buf, \\mut b: []int -> { Array::push(mut b, 3) })\n",
+        "    let loop_val = recur @diverge n as cur\n",
+        "    where\n",
+        "        0 <= cur && cur <= n\n",
+        "        recur(cur)\n",
+        "    {\n",
+        "        if cur > 0 { recur(cur - 1) } else { cur }\n",
+        "    }\n",
+        "    let guarded = if n >= 0 { a } else { 0 }\n",
+        "    let gmatch = match {\n",
+        "        n < 0 -> 1\n",
+        "        _ -> 2\n",
+        "    }\n",
+        "    let dead_arm = match n {\n",
+        "        -1 -> 99\n",
+        "        _ -> 0\n",
+        "    }\n",
+        "    private_keep_len(mut buf)\n",
+        "    let _ = (len(ref buf), len(xs), i, c)\n",
+        "    loop_val + guarded + gmatch + dead_arm\n",
+        "}\n",
+        "pub fn checked_opt(xs: []int) -> ?int {\n",
+        "    if len(xs) > 0 {\n",
+        "        let v = xs?[0]?\n",
+        "        Some(v)\n",
+        "    } else {\n",
+        "        None\n",
+        "    }\n",
+        "}\n",
+        "pub fn keep_non_redundant() -> (f32, int) {\n",
+        "    let x = 0.5 as f32\n",
+        "    let n: Nat = 1\n",
+        "    let w = id<int>(n)\n",
+        "    (x, w)\n",
+        "}\n",
+    );
+    let mut cfg = LintConfig::default();
+    cfg.rules.insert(
+        "redundant_local_type_annotation".to_owned(),
+        lang_lint::LintLevel::Warn,
+    );
+    cfg.rules.insert(
+        "redundant_private_postcondition".to_owned(),
+        lang_lint::LintLevel::Warn,
+    );
+    cfg.rules.insert(
+        "redundant_checked_access".to_owned(),
+        lang_lint::LintLevel::Warn,
+    );
+    let report = run(src, &cfg)?;
+    let hits = |rule: &str| -> Vec<_> {
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == rule)
+            .collect()
+    };
+    assert_eq!(
+        hits("redundant_where_clause").len(),
+        1,
+        "{:?}",
+        report.diagnostics
+    );
+    assert_eq!(
+        hits("redundant_generic_args").len(),
+        1,
+        "id<int>(n) with Nat widens and must NOT fire; got {:?}",
+        hits("redundant_generic_args")
+    );
+    assert_eq!(
+        hits("redundant_cast").len(),
+        1,
+        "0.5 as f32 relies on expected and must NOT fire; got {:?}",
+        hits("redundant_cast")
+    );
+    assert_eq!(
+        hits("redundant_closure_annotation").len(),
+        2,
+        "{:?}",
+        hits("redundant_closure_annotation")
+    );
+    assert_eq!(
+        hits("redundant_recur_diverge").len(),
+        1,
+        "{:?}",
+        hits("redundant_recur_diverge")
+    );
+    assert_eq!(
+        hits("redundant_loop_invariant").len(),
+        1,
+        "{:?}",
+        hits("redundant_loop_invariant")
+    );
+    assert_eq!(
+        hits("redundant_where_recur_measure").len(),
+        1,
+        "{:?}",
+        hits("redundant_where_recur_measure")
+    );
+    assert_eq!(
+        hits("redundant_bounds_check").len(),
+        2,
+        "expected If + GuardMatch hits: {:?}",
+        hits("redundant_bounds_check")
+    );
+    assert_eq!(
+        hits("unreachable_match_arm").len(),
+        1,
+        "expected DBM-unsat arm hit: {:?}",
+        hits("unreachable_match_arm")
+    );
+    assert_eq!(
+        hits("redundant_checked_access").len(),
+        1,
+        "{:?}",
+        hits("redundant_checked_access")
+    );
+    assert_eq!(
+        hits("redundant_local_type_annotation").len(),
+        2,
+        "{:?}",
+        hits("redundant_local_type_annotation")
+    );
+    assert_eq!(
+        hits("redundant_private_postcondition").len(),
+        1,
+        "{:?}",
+        hits("redundant_private_postcondition")
+    );
+
+    // Apply all Safe fixes and ensure closure `mut` mode is preserved while `: Type` is removed!
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("bump_with(mut buf, \\mut b -> { Array::push(mut b, 3) })"),
+        "Safe fix MUST preserve `mut` access mode on closure param:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("let y = 1 + 2\n")
+            && fixed.contains("let z = id(1 + 2)\n")
+            && fixed.contains("let c = n\n")
+            && fixed.contains("apply(\\v -> v + 1, y + z)")
+            && fixed.contains("recur n as cur\n")
+            && fixed.contains("let guarded = a\n")
+            && fixed.contains("let v = xs[0]\n")
+            && fixed.contains("let x = 0.5 as f32\n")
+            && fixed.contains("let w = id<int>(n)\n"),
+        "unexpected Safe fix output:\n{fixed}"
+    );
+    let after = run(&fixed, &cfg)?;
+    for rule in [
+        "redundant_generic_args",
+        "redundant_cast",
+        "redundant_closure_annotation",
+        "redundant_recur_diverge",
+        "redundant_checked_access",
+        "redundant_local_type_annotation",
+    ] {
+        let rem: Vec<_> = after
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == rule)
+            .collect();
+        assert!(
+            rem.is_empty(),
+            "expected 0 {rule} after Safe fix, got: {rem:?}"
+        );
+    }
+    Ok(())
+}

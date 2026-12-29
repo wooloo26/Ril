@@ -15,7 +15,7 @@ use crate::{
 use super::{LinExpr, ReturnAtom, ReturnPredExt};
 
 impl Checker<'_> {
-    pub(super) fn lower_expr_to_pred(
+    pub(crate) fn lower_expr_to_pred(
         &mut self,
         env: &Env,
         dbm: &mut Dbm,
