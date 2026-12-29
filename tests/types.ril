@@ -954,7 +954,7 @@ type BadCtl = Ctl<fn(int, int) -> ()>
 -- @case ctl_mode_param_callable_rejected_e0301 compile-fail E0301
 type BadCtl = Ctl<fn(mut []int) -> ()>
 
--- @case implied_bounds_available_in_fn_body_compile_pass compile-pass
+-- @case explicit_layer_by_layer_bounds_and_subsetting_compile_pass compile-pass
 use std/sys
 use std/sync
 
@@ -962,47 +962,53 @@ fn check_atomic_target<T |> Sys::Atomic::Target>() -> () { () }
 fn check_ctl_sig<F |> Ctl::Signature>() -> () { () }
 fn check_portable<T |> Sync::Portable>() -> () { () }
 
-fn from_atomic<T>(a: Sys::Atomic::Atomic<T>) -> Sys::Atomic::Atomic<T> {
+fn from_atomic<T |> Sys::Atomic::Target>(a: Sys::Atomic::Atomic<T>) -> Sys::Atomic::Atomic<T> {
     check_atomic_target<T>()
     a
 }
 
-fn from_ctl<F>(k: Ctl<F>) -> Ctl<F> {
+fn from_int_atomic<T |> Sys::Atomic::IntTarget>(
+    a: Sys::Atomic::Atomic<T>,
+) -> Sys::Atomic::Atomic<T> {
+    check_atomic_target<T>()
+    a
+}
+
+fn from_ctl<F |> Ctl::Signature>(k: Ctl<F>) -> Ctl<F> {
     check_ctl_sig<F>()
     k
 }
 
-fn from_mutex<T>(m: Sync::Mutex::Mutex<T>) -> Sync::Mutex::Mutex<T> {
+fn from_mutex<T |> Sync::Portable>(m: Sync::Mutex::Mutex<T>) -> Sync::Mutex::Mutex<T> {
     check_portable<T>()
     m
 }
 
--- @case implied_bounds_contravariant_bypass_rejected_e0301 compile-fail E0301
+-- @case missing_explicit_bound_on_atomic_fn_rejected_e0301 compile-fail E0301
+use std/sys
+
+fn from_atomic<T>(a: Sys::Atomic::Atomic<T>) -> Sys::Atomic::Atomic<T> {
+    a
+}
+
+-- @case missing_explicit_bound_in_contravariant_fn_rejected_e0301 compile-fail E0301
 use std/sys
 
 fn contravariant<T>(f: fn(Sys::Atomic::Atomic<T>) -> Sys::Atomic::Atomic<T>) -> () {
     let _ = f
 }
 
-fn run() -> () {
-    contravariant<str>(\a -> a)
-}
-
--- @case implied_bounds_optional_bypass_rejected_e0301 compile-fail E0301
+-- @case missing_explicit_bound_in_optional_param_rejected_e0301 compile-fail E0301
 use std/sys
 
 fn opt_atomic<T>(x: ?Sys::Atomic::Atomic<T>) -> ?Sys::Atomic::Atomic<T> {
     x
 }
 
-fn run() -> ?Sys::Atomic::Atomic<str> {
-    opt_atomic<str>(None)
-}
-
--- @case implied_bounds_first_class_generic_ref_rejected_e0301 compile-fail E0301
+-- @case explicit_bound_first_class_generic_ref_rejected_e0301 compile-fail E0301
 use std/sys
 
-fn opt_atomic<T>(x: ?Sys::Atomic::Atomic<T>) -> ?Sys::Atomic::Atomic<T> {
+fn opt_atomic<T |> Sys::Atomic::Target>(x: ?Sys::Atomic::Atomic<T>) -> ?Sys::Atomic::Atomic<T> {
     x
 }
 
@@ -1011,7 +1017,7 @@ fn run() -> ?Sys::Atomic::Atomic<str> {
     f(None)
 }
 
--- @case implied_bounds_body_only_unconstrained_param_rejected_e0301 compile-fail E0301
+-- @case body_only_unconstrained_param_rejected_e0301 compile-fail E0301
 type new FlatBox<T |> Meta::Flat>(T)
 
 fn bad_body<T>(x: T) -> () {
@@ -1019,7 +1025,7 @@ fn bad_body<T>(x: T) -> () {
     let _: ?FlatBox<T> = None
 }
 
--- @case implied_bounds_not_collected_on_newtype_header_e0301 compile-fail E0301
+-- @case missing_explicit_bound_on_newtype_header_e0301 compile-fail E0301
 use std/sys
 
 type new WrapAtomic<T>(Sys::Atomic::Atomic<T>)

@@ -1199,9 +1199,66 @@ pub fn bad_new() -> new PolishIface::PlainWrap {
 }
 
 #[test]
-fn implied_generic_bounds_are_rili_compatible_and_enforced_across_interfaces() {
+fn explicit_generic_bounds_are_required_canonicalized_and_enforced_across_interfaces() {
     use lang_source::diag::Code;
 
+    // Missing explicit bound on a wrapper signature fails at library definition time (E0301).
+    let missing_bound_src = br#"
+use std/sys
+
+pub fn pass_atomic<T>(a: ?Sys::Atomic::Atomic<T>) -> ?Sys::Atomic::Atomic<T> {
+    a
+}
+"#;
+    let mut lib_missing = VirtualPackage::new(Unit::Lib);
+    lib_missing.entry = "pkg/explicit_iface.ril".into();
+    lib_missing.insert(lib_missing.entry.clone(), missing_bound_src.to_vec());
+    let missing_diags = Driver.interface(&lib_missing).err().unwrap_or_default();
+    assert!(
+        missing_diags.iter().any(|d| d.code == Some(Code::E0301)),
+        "omitting explicit generic bound must fail E0301 at definition: {missing_diags:?}"
+    );
+
+    // Guard order canonicalization: `T |> A |> B` and `T |> B |> A` produce identical `.rili`.
+    let order_a_src = br#"
+use std/sync
+
+pub fn touch_mutex<T |> Sync::Portable |> Meta::Writable>(
+    a: ?Sync::Mutex::Mutex<T>,
+) -> ?Sync::Mutex::Mutex<T> {
+    a
+}
+"#;
+    let order_b_src = br#"
+use std/sync
+
+pub fn touch_mutex<T |> Meta::Writable |> Sync::Portable>(
+    a: ?Sync::Mutex::Mutex<T>,
+) -> ?Sync::Mutex::Mutex<T> {
+    a
+}
+"#;
+    let mut lib_a = VirtualPackage::new(Unit::Lib);
+    lib_a.entry = "pkg/canon_iface.ril".into();
+    lib_a.insert(lib_a.entry.clone(), order_a_src.to_vec());
+    let iface_a = Driver
+        .interface(&lib_a)
+        .expect("order_a library should compile");
+
+    let mut lib_b = VirtualPackage::new(Unit::Lib);
+    lib_b.entry = "pkg/canon_iface.ril".into();
+    lib_b.insert(lib_b.entry.clone(), order_b_src.to_vec());
+    let iface_b = Driver
+        .interface(&lib_b)
+        .expect("order_b library should compile");
+
+    let compat_diags = iface_a.compare(&iface_b);
+    assert!(
+        compat_diags.is_empty(),
+        "reordering explicit generic guards must stay .rili compatible: {compat_diags:#?}"
+    );
+
+    // Explicit bound on `pass_atomic` is enforced across both `.ril` and `.rili`.
     let explicit_src = br#"
 use std/sys
 
@@ -1209,37 +1266,17 @@ pub fn pass_atomic<T |> Sys::Atomic::Target>(a: ?Sys::Atomic::Atomic<T>) -> ?Sys
     a
 }
 "#;
-    let implied_src = br#"
-use std/sys
-
-pub fn pass_atomic<T>(a: ?Sys::Atomic::Atomic<T>) -> ?Sys::Atomic::Atomic<T> {
-    a
-}
-"#;
     let mut lib_explicit = VirtualPackage::new(Unit::Lib);
-    lib_explicit.entry = "pkg/implied_iface.ril".into();
+    lib_explicit.entry = "pkg/explicit_iface.ril".into();
     lib_explicit.insert(lib_explicit.entry.clone(), explicit_src.to_vec());
     let iface_explicit = Driver
         .interface(&lib_explicit)
         .expect("explicit bound library should compile");
 
-    let mut lib_implied = VirtualPackage::new(Unit::Lib);
-    lib_implied.entry = "pkg/implied_iface.ril".into();
-    lib_implied.insert(lib_implied.entry.clone(), implied_src.to_vec());
-    let iface_implied = Driver
-        .interface(&lib_implied)
-        .expect("implied bound library should compile");
-
-    let compat_diags = iface_explicit.compare(&iface_implied);
-    assert!(
-        compat_diags.is_empty(),
-        "removing redundant explicit bound implied by parameter type must stay .rili compatible: {compat_diags:#?}"
-    );
-
-    let encoded = iface_implied.encode().expect("encode .rili");
+    let encoded = iface_explicit.encode().expect("encode .rili");
     for (mount, bytes) in [
-        ("library/implied_iface.ril", implied_src.as_slice()),
-        ("library/implied_iface.rili", encoded.as_slice()),
+        ("library/explicit_iface.ril", explicit_src.as_slice()),
+        ("library/explicit_iface.rili", encoded.as_slice()),
     ] {
         let mut ok_client = VirtualPackage::new(Unit::Lib);
         ok_client.insert(mount.into(), bytes.to_vec());
@@ -1247,16 +1284,16 @@ pub fn pass_atomic<T>(a: ?Sys::Atomic::Atomic<T>) -> ?Sys::Atomic::Atomic<T> {
             ok_client.entry.clone(),
             br#"
 use std/sys
-use library/implied_iface
+use library/explicit_iface
 
 pub fn run() -> ?Sys::Atomic::Atomic<I64> {
-    ImpliedIface::pass_atomic<I64>(None)
+    ExplicitIface::pass_atomic<I64>(None)
 }
 "#
             .to_vec(),
         );
         if let Err(diags) = Driver.analyze(&ok_client) {
-            panic!("{mount}: valid implied-bound client failed: {diags:#?}");
+            panic!("{mount}: valid explicit-bound client failed: {diags:#?}");
         }
 
         let mut bad_client = VirtualPackage::new(Unit::Lib);
@@ -1265,10 +1302,10 @@ pub fn run() -> ?Sys::Atomic::Atomic<I64> {
             bad_client.entry.clone(),
             br#"
 use std/sys
-use library/implied_iface
+use library/explicit_iface
 
 pub fn run() -> () {
-    let _ = ImpliedIface::pass_atomic<str>(None)
+    let _ = ExplicitIface::pass_atomic<str>(None)
 }
 "#
             .to_vec(),
@@ -1276,7 +1313,7 @@ pub fn run() -> () {
         let diags = Driver.analyze(&bad_client).err().unwrap_or_default();
         assert!(
             diags.iter().any(|d| d.code == Some(Code::E0301)),
-            "{mount}: expected E0301 for violating implied bound across interface, got {diags:?}"
+            "{mount}: expected E0301 for violating explicit bound across interface, got {diags:?}"
         );
     }
 }

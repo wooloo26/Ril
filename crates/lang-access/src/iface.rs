@@ -196,7 +196,7 @@ impl Interface {
                     shape,
                     public: def.visibility == Visibility::Public,
                     compile_time: function.is_meta,
-                    generics: fn_generics(program, ast, id, &function.generics),
+                    generics: generics(program, ast, &function.generics),
                     parameter_defaults: function
                         .signature
                         .params
@@ -1292,39 +1292,6 @@ fn path_shape(program: &TypedProgram, path: &lang_syntax::syntax::Path) -> Strin
             .collect::<Vec<_>>()
             .join("::")
     }
-}
-
-fn fn_generics(
-    program: &TypedProgram,
-    ast: &Ast,
-    fn_id: lang_hir::DefinitionId,
-    params: &[GenericParam],
-) -> Vec<Generic> {
-    let implied_map = program.proofs.implied_bounds.get(&fn_id);
-    params
-        .iter()
-        .map(|param| {
-            let mut g = single_generic(program, ast, param);
-            if let Some(map) = implied_map
-                && let Some(Resolution::Definition(pid)) = program.hir.resolve(param.name.span)
-                && let Some(implied) = map.get(&pid)
-            {
-                for dom in &implied.domains {
-                    for m in dom {
-                        g.bounds.push(m.qualified_display(&program.hir).to_string());
-                    }
-                }
-                for ig in &implied.guards {
-                    g.guards.push(program.hir.export_name(ig.guard_def));
-                }
-                g.bounds.sort();
-                g.bounds.dedup();
-                g.guards.sort();
-                g.guards.dedup();
-            }
-            g
-        })
-        .collect()
 }
 
 fn single_generic(program: &TypedProgram, ast: &Ast, param: &GenericParam) -> Generic {

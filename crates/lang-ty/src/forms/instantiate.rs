@@ -881,7 +881,6 @@ impl Checker<'_> {
         else {
             return;
         };
-        let _ = self.declare_function(id);
         let mut local = Env::new(def.name.span.file, def.scope);
         local.ctx.caller_scope = Some(caller.effective_scope());
         local.ctx.error_span = Some(caller.ctx.error_span.unwrap_or(span));
@@ -918,91 +917,6 @@ impl Checker<'_> {
                         span,
                         format!("could not infer generic parameter {}", param.name.value),
                     );
-                }
-            }
-        }
-        if let Some(implied_map) = self.proofs.implied_bounds.get(&id).cloned() {
-            for param in &function.generics {
-                let Some(definition) = self.resolve(param.name.span) else {
-                    continue;
-                };
-                let Some(implied) = implied_map.get(&definition) else {
-                    continue;
-                };
-                let Some(argument) = supplied.get(&definition) else {
-                    continue;
-                };
-                for ig in &implied.guards {
-                    self.validate_single_static_check(
-                        &mut local,
-                        &ig.guard_path,
-                        argument,
-                        span,
-                        ig.owner_file,
-                        ig.owner_scope,
-                    );
-                }
-                if let GenericValue::Type(actual) = argument {
-                    let actual = self.normalize(actual);
-                    for dom in &implied.domains {
-                        if !self.domain_allows(caller, dom, &actual) {
-                            if let Ty::Param(param_id) = actual.erased_base()
-                                && let Some((caller_fn, own_params)) = &self.collecting_implied_for
-                                && own_params.contains(&param_id)
-                            {
-                                let entry = self
-                                    .proofs
-                                    .implied_bounds
-                                    .entry(*caller_fn)
-                                    .or_default()
-                                    .entry(param_id)
-                                    .or_default();
-                                if !entry.domains.contains(dom) {
-                                    entry.domains.push(dom.clone());
-                                }
-                            } else {
-                                self.error(
-                                    Code::E0306,
-                                    span,
-                                    format!(
-                                        "{} does not satisfy the domain of {}",
-                                        actual.display(self.hir),
-                                        param.name.value
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    pub(crate) fn apply_implied_bounds_to_env(&mut self, env: &mut Env, fn_id: DefinitionId) {
-        let Some(implied_map) = self.proofs.implied_bounds.get(&fn_id).cloned() else {
-            return;
-        };
-        for (param_def, implied) in implied_map {
-            for ig in &implied.guards {
-                let is_unary = ig
-                    .guard_path
-                    .segments
-                    .last()
-                    .is_some_and(|seg| seg.arguments.is_empty());
-                if is_unary {
-                    let list = env
-                        .generics_mut()
-                        .assumed_guards
-                        .entry(param_def)
-                        .or_default();
-                    if !list.contains(&ig.guard_def) {
-                        list.push(ig.guard_def);
-                    }
-                }
-            }
-            for dom in &implied.domains {
-                if !dom.is_empty() && !env.generics.domains.contains_key(&param_def) {
-                    env.generics_mut().domains.insert(param_def, dom.clone());
                 }
             }
         }
@@ -1408,50 +1322,6 @@ impl Checker<'_> {
                 Ty::Infer(_) | Ty::Unknown => return,
                 Ty::Param(param_id) => {
                     let guard_def = self.resolve(check.span);
-                    if let Some(gdef) = guard_def
-                        && let Some((fn_id, own_params)) = self.collecting_implied_for.clone()
-                        && own_params.contains(&param_id)
-                    {
-                        let is_unary = check
-                            .segments
-                            .last()
-                            .is_some_and(|seg| seg.arguments.is_empty());
-                        let entry = self
-                            .proofs
-                            .implied_bounds
-                            .entry(fn_id)
-                            .or_default()
-                            .entry(param_id)
-                            .or_default();
-                        let already = is_unary
-                            && entry.guards.iter().any(|ig| {
-                                ig.guard_def == gdef
-                                    && ig
-                                        .guard_path
-                                        .segments
-                                        .last()
-                                        .is_some_and(|seg| seg.arguments.is_empty())
-                            });
-                        if !already {
-                            entry.guards.push(crate::ImpliedGuard {
-                                guard_def: gdef,
-                                guard_path: check.clone(),
-                                owner_file,
-                                owner_scope,
-                            });
-                        }
-                        if is_unary {
-                            let list = env
-                                .generics_mut()
-                                .assumed_guards
-                                .entry(param_id)
-                                .or_default();
-                            if !list.contains(&gdef) {
-                                list.push(gdef);
-                            }
-                        }
-                        return;
-                    }
                     let mut check_env = env.clone();
                     check_env.ctx.file = owner_file;
                     check_env.ctx.scope = owner_scope;

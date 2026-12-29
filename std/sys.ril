@@ -1513,16 +1513,16 @@ pub sub Atomic {
 
     -- Declares an immortal `.bss` static atomic cell initialized to compile-time constant `init`.
     meta[Meta::StaticInit]
-    pub fn static_cell<T>(meta init: T) -> Atomic<T>
+    pub fn static_cell<T |> Target>(meta init: T) -> Atomic<T>
 
     -- Runs `action` with a zero-allocation stack-resident `ref Atomic<T>` initialized to `init`.
-    pub fn scoped<T, R, @E>(
+    pub fn scoped<T |> Target, R, @E>(
         init: T,
         action: linear fn(ref Atomic<T>) @E @no(ctl) &.. -> via R,
     ) @E @no(ctl) -> via(action) R
 
     -- Allocates a heap-backed `Atomic<T>` initialized to `init`.
-    pub fn create<T>(init: T) @alloc @no(Effect::Suspend) -> !<Atomic<T>, AllocError> {
+    pub fn create<T |> Target>(init: T) @alloc @no(Effect::Suspend) -> !<Atomic<T>, AllocError> {
         let h = raw_alloc<T>(init)
         if h == 0 {
             Err(AllocError::OutOfMemory)
@@ -1532,13 +1532,13 @@ pub sub Atomic {
     }
 
     -- Consumes and frees a heap-backed `Atomic<T>`.
-    pub fn free<T>(a: Atomic<T>) @Sync @no(Effect::Suspend) -> () {
+    pub fn free<T |> Target>(a: Atomic<T>) @Sync @no(Effect::Suspend) -> () {
         let Atomic::(h) = a
         raw_free(h)
     }
 
     -- Atomically loads the current value from `a`.
-    pub ref fn load<T>(
+    pub ref fn load<T |> Target>(
         ref a: Atomic<T>,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Effect::Suspend) -> T {
@@ -1546,7 +1546,7 @@ pub sub Atomic {
     }
 
     -- Atomically stores `val` into `a`.
-    pub ref fn store<T>(
+    pub ref fn store<T |> Target>(
         ref a: Atomic<T>,
         val: T,
         meta order: Order = Order::SeqCst,
@@ -1555,7 +1555,7 @@ pub sub Atomic {
     }
 
     -- Atomically replaces `a` with `val` and returns the previous value.
-    pub ref fn swap<T>(
+    pub ref fn swap<T |> Target>(
         ref a: Atomic<T>,
         val: T,
         meta order: Order = Order::SeqCst,
@@ -1582,7 +1582,7 @@ pub sub Atomic {
     }
 
     -- Atomically compares `a` against `expected` and swaps in `desired`, returning `Ok(expected)` or `Err(actual)`.
-    pub ref fn compare_exchange<T>(
+    pub ref fn compare_exchange<T |> Target>(
         ref a: Atomic<T>,
         expected: T,
         desired: T,
@@ -1647,7 +1647,7 @@ pub sub Static {
 
     -- Declares a `.bss` static critical-section cell initialized to compile-time constant `init`.
     meta[Meta::StaticInit]
-    pub fn critical_cell<T>(meta init: T) -> CriticalCell<T>
+    pub fn critical_cell<T |> Meta::Flat>(meta init: T) -> CriticalCell<T>
 
     -- Declares a `.bss` static IRQ-safe byte ring buffer of capacity `cap` bytes.
     meta[Meta::StaticInit]
@@ -1660,10 +1660,10 @@ pub sub Static {
     ) @Sync @E @no(Effect::Suspend) -> via(body) R
 
     -- Atomically snapshots the value stored in `cell`.
-    pub fn get<T>(cell: CriticalCell<T>) @Sync @no(Effect::Suspend) -> T
+    pub fn get<T |> Meta::Flat>(cell: CriticalCell<T>) @Sync @no(Effect::Suspend) -> T
 
     -- Atomically replaces the value stored in `cell`.
-    pub fn set<T>(cell: CriticalCell<T>, val: T) @Sync @no(Effect::Suspend) -> ()
+    pub fn set<T |> Meta::Flat>(cell: CriticalCell<T>, val: T) @Sync @no(Effect::Suspend) -> ()
 
     -- Pushes `byte` into `ring`, returning `false` if full.
     pub fn ring_push(ring: IrqRing, byte: U8) @Sync @no(Effect::Suspend) -> bool

@@ -220,22 +220,6 @@ impl Checker<'_> {
             return;
         }
         if !self.domain_allows(caller, &domain, actual) {
-            if let Ty::Param(param_id) = actual.erased_base()
-                && let Some((fn_id, own_params)) = &self.collecting_implied_for
-                && own_params.contains(&param_id)
-            {
-                let entry = self
-                    .proofs
-                    .implied_bounds
-                    .entry(*fn_id)
-                    .or_default()
-                    .entry(param_id)
-                    .or_default();
-                if !entry.domains.contains(&domain) {
-                    entry.domains.push(domain);
-                }
-                return;
-            }
             self.error(
                 Code::E0306,
                 span,

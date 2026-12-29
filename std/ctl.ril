@@ -28,7 +28,7 @@ pub linear type(sub) new Ctl<F |> Signature>(F)
 --     Ask::ask()
 -- }
 -- ```
-pub fn resume<F, V, R>(k: Ctl<F>, value: V) -> R
+pub fn resume<F |> Signature, V, R>(k: Ctl<F>, value: V) -> R
 
 -- Unwinds continuation `k` and runs its suspended `defer` cleanups in LIFO order.
 --
@@ -43,4 +43,4 @@ pub fn resume<F, V, R>(k: Ctl<F>, value: V) -> R
 --     "done"
 -- }
 -- ```
-pub fn unwind<F>(k: Ctl<F>) -> ()
+pub fn unwind<F |> Signature>(k: Ctl<F>) -> ()
