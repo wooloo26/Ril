@@ -821,7 +821,17 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::MathSinRaw
                 | RuntimeOp::MathCosRaw
                 | RuntimeOp::MathTanRaw
-                | RuntimeOp::MathAtan2Raw => MirTy::RawF64,
+                | RuntimeOp::MathAtan2Raw
+                | RuntimeOp::MathAsinRaw
+                | RuntimeOp::MathAcosRaw
+                | RuntimeOp::MathAtanRaw
+                | RuntimeOp::MathLog2Raw
+                | RuntimeOp::MathLog10Raw
+                | RuntimeOp::MathHypotRaw
+                | RuntimeOp::MathSinhRaw
+                | RuntimeOp::MathCoshRaw
+                | RuntimeOp::MathTanhRaw
+                | RuntimeOp::MathFmaRaw => MirTy::RawF64,
                 RuntimeOp::F32RemRaw
                 | RuntimeOp::ToF32Raw
                 | RuntimeOp::MathRoundF32Raw
@@ -831,7 +841,17 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::MathSinF32Raw
                 | RuntimeOp::MathCosF32Raw
                 | RuntimeOp::MathTanF32Raw
-                | RuntimeOp::MathAtan2F32Raw => MirTy::RawF32,
+                | RuntimeOp::MathAtan2F32Raw
+                | RuntimeOp::MathAsinF32Raw
+                | RuntimeOp::MathAcosF32Raw
+                | RuntimeOp::MathAtanF32Raw
+                | RuntimeOp::MathLog2F32Raw
+                | RuntimeOp::MathLog10F32Raw
+                | RuntimeOp::MathHypotF32Raw
+                | RuntimeOp::MathSinhF32Raw
+                | RuntimeOp::MathCoshF32Raw
+                | RuntimeOp::MathTanhF32Raw
+                | RuntimeOp::MathFmaF32Raw => MirTy::RawF32,
                 RuntimeOp::ArrayNew
                 | RuntimeOp::ArrayWithCapacity
                 | RuntimeOp::F64ArrayNew
@@ -847,7 +867,7 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::ArraySplitView
                 | RuntimeOp::SliceViewFromBytes
                 | RuntimeOp::SliceViewFromSysBuf => MirTy::Array,
-                RuntimeOp::MapNew => MirTy::Map,
+                RuntimeOp::MapNew | RuntimeOp::MapWithCapacity => MirTy::Map,
                 RuntimeOp::Closure => MirTy::Closure,
                 RuntimeOp::Tag1
                 | RuntimeOp::Tag2
@@ -938,6 +958,8 @@ impl<'a> Builder<'_, 'a> {
                 RuntimeOp::StaticCriticalAddr => MirTy::Obj,
                 RuntimeOp::TimeNowMs
                 | RuntimeOp::TimeNowNs
+                | RuntimeOp::TimeUnixMs
+                | RuntimeOp::TimeUnixNs
                 | RuntimeOp::Len
                 | RuntimeOp::SysBufAlloc
                 | RuntimeOp::SysBufAllocF64
@@ -966,6 +988,9 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysMmapReadInto
                 | RuntimeOp::SysMmapWriteFrom
                 | RuntimeOp::SysRandomFill
+                | RuntimeOp::SysStrCopyBytes
+                | RuntimeOp::SysFormatF64
+                | RuntimeOp::SysFormatF32
                 | RuntimeOp::SysMmioReadU8
                 | RuntimeOp::SysMmioReadU16
                 | RuntimeOp::SysMmioReadU32

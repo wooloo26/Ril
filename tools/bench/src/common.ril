@@ -107,7 +107,10 @@ pkg fn run_timed_cmd(
 ) @Time::Clock @Process::Runner -> !<SampleStats, str> {
     let warmup_count = if warmup < 0 { 0 } else { warmup }
     recur in(0..warmup_count) {
-        let warm_out = Process::run(Process::Command::(.{ program, args }))?
+        let warm_out = Result::map_error(
+            Process::run(Process::Command::(.{ program, args })),
+            Process::message,
+        )?
         if !Process::is_ok(warm_out) {
             let err_text = Process::stderr_text(warm_out) ?? ""
             return Err("benchmark {label} failed in warmup (exit {warm_out.status}): {err_text}")
@@ -118,7 +121,10 @@ pkg fn run_timed_cmd(
     let mut samples: []int = []
     recur in(0..iter_count) {
         let rt0 = Time::now_ns()
-        let run_out = Process::run(Process::Command::(.{ program, args }))?
+        let run_out = Result::map_error(
+            Process::run(Process::Command::(.{ program, args })),
+            Process::message,
+        )?
         let rt1 = Time::now_ns()
         if !Process::is_ok(run_out) {
             let err_text = Process::stderr_text(run_out) ?? ""
@@ -132,7 +138,7 @@ pkg fn run_timed_cmd(
 
 pkg fn collect_gc_stats(exe: str, label: str) @Process::Runner -> !<?GcReport, str> {
     let stats_cmd = Process::Command::(.{ program: exe, env: ["RIL_GC_STATS": "1"] })
-    let stats_out = Process::run(stats_cmd)?
+    let stats_out = Result::map_error(Process::run(stats_cmd), Process::message)?
     if !Process::is_ok(stats_out) {
         let err_text = Process::stderr_text(stats_out) ?? ""
         return Err("benchmark {label} failed in gc-stats run: {err_text}")
@@ -155,7 +161,10 @@ pkg fn build_ril_bench(
         args
     }
     let t0 = Time::now_ns()
-    let build_out = Process::run(Process::Command::(.{ program: ril_bin, args: frozen_args }))?
+    let build_out = Result::map_error(
+        Process::run(Process::Command::(.{ program: ril_bin, args: frozen_args })),
+        Process::message,
+    )?
     let t1 = Time::now_ns()
     if !Process::is_ok(build_out) {
         let err_text = Process::stderr_text(build_out) ?? ""
@@ -219,7 +228,7 @@ fn discover_suite_dir(
         Ok(xs) -> xs
         Err(e) ->
             if required {
-                return Err("cannot read {dir}: {e}")
+                return Err("cannot read {dir}: {Fs::message(e)}")
             } else {
                 return Ok([])
             }
@@ -279,7 +288,7 @@ pkg fn discover_benches(
 
 pkg fn write_json_file(path: str, payload: str) @Fs::Write -> !<(), str> {
     if let Some(parent) = Path::parent(path) && parent != "" && parent != "." {
-        Fs::create_dir_all(parent)?
+        Result::map_error(Fs::create_dir_all(parent), Fs::message)?
     }
-    Fs::write_text(path, "{payload}\n")
+    Result::map_error(Fs::write_text(path, "{payload}\n"), Fs::message)
 }

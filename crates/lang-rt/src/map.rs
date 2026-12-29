@@ -188,6 +188,14 @@ impl RtMap {
         Self::default()
     }
 
+    pub fn with_capacity(capacity: usize) -> Self {
+        let cap = capacity.min(1 << 24);
+        Self {
+            entries: Vec::with_capacity(cap),
+            table: Vec::new(),
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }

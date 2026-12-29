@@ -824,7 +824,7 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
             pipe_stdout: true,
         ) {
             Ok(p) -> p
-            Err(e) -> panic("spawn_piped failed: {e}")
+            Err(e) -> panic("spawn_piped failed: {Process::message(e)}")
         }
         let .{ child, stdin: opt_in, stdout: opt_out, stderr: opt_err } = piped
         defer(child) Process::Child::cleanup(child)
@@ -894,7 +894,7 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
 
         let out = match Process::Child::wait(child) {
             Ok(o) -> o
-            Err(e) -> panic("wait piped child failed: {e}")
+            Err(e) -> panic("wait piped child failed: {Process::message(e)}")
         }
         Test::assert_eq(out.status, 0)
 

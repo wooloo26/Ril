@@ -49,11 +49,11 @@ fn run_audit(
     let codes_path = Path::join(root, "crates/lang-source/src/codes.rs")
     let spec_text = match Fs::read_text(spec_path) {
         Ok(t) -> t
-        Err(e) -> return Err("could not read {spec_path}: {e}")
+        Err(e) -> return Err("could not read {spec_path}: {Fs::message(e)}")
     }
     let codes_text = match Fs::read_text(codes_path) {
         Ok(t) -> t
-        Err(e) -> return Err("could not read {codes_path}: {e}")
+        Err(e) -> return Err("could not read {codes_path}: {Fs::message(e)}")
     }
 
     let spec_report = Spec::audit_spec(spec_text)
@@ -87,7 +87,7 @@ fn run_audit(
                     let doc_errs = Spec::audit_std_docs(sp, src)
                     Array::extend(mut all_errors, doc_errs)
                 }
-                Err(e) -> Array::push(mut all_errors, "could not read {sp}: {e}")
+                Err(e) -> Array::push(mut all_errors, "could not read {sp}: {Fs::message(e)}")
             }
             recur(si + 1, checked + 1)
         } else {

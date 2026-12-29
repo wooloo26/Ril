@@ -3,12 +3,16 @@
 import {
   $codePoints,
   $decodeUtf8,
+  $encodeUtf8,
+  $isRilObj,
   $mkArr,
   $mkBytes,
   $mkStr,
   $NONE,
   $some,
   $unwrapDraft,
+  K_ARR,
+  K_VIEW,
   type RilArray,
   type RilBytes,
   type RilStr,
@@ -16,6 +20,41 @@ import {
   type RilValue,
 } from "./values.ts";
 import { type RilRuntime, registerOps } from "./vm_core.ts";
+
+// @ril-section: STR_BYTES | MATH_FMT
+function copyBytesToSysDst(rt: RilRuntime, dst: RilValue, bytes: Uint8Array): bigint {
+  const n = bytes.length;
+  if (typeof dst === "bigint" && rt.sysBufs) {
+    const entry = rt.sysBufs.get(Number(dst));
+    if (!entry || !(entry.typed instanceof Uint8Array) || n > entry.typed.length) return -1n;
+    entry.typed.set(bytes, 0);
+    return BigInt(n);
+  }
+  const target = $unwrapDraft(dst);
+  if ($isRilObj(target) && target.k === K_VIEW) {
+    if (n > target.len) return -1n;
+    if (target.kind === "sysbuf" && rt.sysBufs) {
+      const entry = rt.sysBufs.get(Number(target.target));
+      if (!entry || !(entry.typed instanceof Uint8Array)) return -1n;
+      entry.typed.set(bytes, target.off);
+      return BigInt(n);
+    }
+    for (let i = 0; i < n; i++) {
+      target.set(target.off + i, BigInt(bytes[i]!));
+    }
+    return BigInt(n);
+  }
+  if ($isRilObj(target) && target.k === K_ARR) {
+    if (n > target.e.length) return -1n;
+    for (let i = 0; i < n; i++) {
+      target.e[i] = BigInt(bytes[i]!);
+    }
+    return BigInt(n);
+  }
+  return -1n;
+}
+
+// @ril-end-section
 
 // @ril-section: STR_BYTES
 // --- Helpers for String & Bytes runtime ops ---
@@ -225,6 +264,9 @@ registerOps({
     if (hi >= 0) return $NONE;
     return $some($mkBytes(new Uint8Array(out)));
   },
+  sysStrCopyBytes(rt: RilRuntime, dst: RilValue, text: RilValue): bigint {
+    return copyBytesToSysDst(rt, dst, $encodeUtf8(text).b);
+  },
 });
 // @ril-end-section
 
@@ -282,6 +324,29 @@ registerOps({
       return 0n;
     }
     return BigInt(Math.trunc(x));
+  },
+  sysFormatF64(rt: RilRuntime, dst: RilValue, x: number): bigint {
+    let text: string;
+    if (Number.isNaN(x)) text = "NaN";
+    else if (x === Number.POSITIVE_INFINITY) text = "inf";
+    else if (x === Number.NEGATIVE_INFINITY) text = "-inf";
+    else if (Object.is(x, -0)) text = "-0";
+    else text = String(x);
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+    return copyBytesToSysDst(rt, dst, bytes);
+  },
+  sysFormatF32(rt: RilRuntime, dst: RilValue, x: number): bigint {
+    const f = Math.fround(x);
+    let text: string;
+    if (Number.isNaN(f)) text = "NaN";
+    else if (f === Number.POSITIVE_INFINITY) text = "inf";
+    else if (f === Number.NEGATIVE_INFINITY) text = "-inf";
+    else if (Object.is(f, -0)) text = "-0";
+    else text = String(f);
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+    return copyBytesToSysDst(rt, dst, bytes);
   },
 });
 // @ril-end-section

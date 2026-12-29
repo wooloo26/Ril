@@ -24,9 +24,12 @@ fn escape_diag_msg(msg: str) -> str {
 }
 
 mut fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
-    let walked = Fs::walk(
-        root,
-        \name -> name == ".git" || name == "target" || name == "node_modules",
+    let walked = Result::map_error(
+        Fs::walk(
+            root,
+            \name -> name == ".git" || name == "target" || name == "node_modules",
+        ),
+        Fs::message,
     )?
     recur in(walked) as p {
         if String::ends_with(p, ".ril") {
@@ -93,8 +96,8 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Output -> int {
     var failed = 0
     recur in(files) as f {
         match Fs::read_bytes(f) {
-            Err(msg) -> {
-                Io::eprintln("READ_ERR {f}: {msg}")
+            Err(err) -> {
+                Io::eprintln("READ_ERR {f}: {Fs::message(err)}")
                 failed += 1
             }
             Ok(raw) -> {
@@ -187,8 +190,8 @@ fn cmd_parse_check(paths: []str) @Fs::Read @Io::Output -> int {
 fn check_single_parse_file(f: str) @Fs::Read @Io::Output -> bool {
     let raw = match Fs::read_bytes(f) {
         Ok(b) -> b
-        Err(msg) -> {
-            Io::eprintln("READ_ERR {f}: {msg}")
+        Err(err) -> {
+            Io::eprintln("READ_ERR {f}: {Fs::message(err)}")
             return false
         }
     }
@@ -271,8 +274,8 @@ fn cmd_fmt_stdin(
 ) @Io::Console -> int {
     let raw = match Io::read_stdin_bytes() {
         Ok(b) -> b
-        Err(msg) -> {
-            Io::eprintln("error: failed to read stdin: {msg}")
+        Err(err) -> {
+            Io::eprintln("error: failed to read stdin: {Io::message(err)}")
             return 2
         }
     }
@@ -310,8 +313,8 @@ fn format_single_file(
 ) @Fs::Read @Fs::Write @Io::Output -> int {
     let raw = match Fs::read_bytes(f) {
         Ok(b) -> b
-        Err(msg) -> {
-            Io::eprintln("error: failed to read {f}: {msg}")
+        Err(err) -> {
+            Io::eprintln("error: failed to read {f}: {Fs::message(err)}")
             return 2
         }
     }
@@ -341,8 +344,8 @@ fn format_single_file(
     }
     match Fs::write_text(f, out) {
         Ok() -> 0
-        Err(msg) -> {
-            Io::eprintln("error: failed to write {f}: {msg}")
+        Err(err) -> {
+            Io::eprintln("error: failed to write {f}: {Fs::message(err)}")
             2
         }
     }
@@ -409,8 +412,8 @@ fn cmd_fmt_worker() @Io::Console -> int {
         let line = match Io::read_stdin_line() {
             Ok(Some(l)) -> l
             Ok(None) -> return 0
-            Err(msg) -> {
-                Io::eprintln("error: failed to read stdin: {msg}")
+            Err(err) -> {
+                Io::eprintln("error: failed to read stdin: {Io::message(err)}")
                 return 2
             }
         }
@@ -435,8 +438,8 @@ fn cmd_fmt_worker() @Io::Console -> int {
         }
         let slice = match Io::read_stdin_exact(byte_len) {
             Ok(b) -> b
-            Err(msg) -> {
-                Io::eprintln("error: truncated worker payload for {label}: {msg}")
+            Err(err) -> {
+                Io::eprintln("error: truncated worker payload for {label}: {Io::message(err)}")
                 return 2
             }
         }
@@ -448,8 +451,8 @@ fn cmd_fmt_worker() @Io::Console -> int {
 fn cmd_fmt_stdin_batch() @Io::Console -> int {
     let raw = match Io::read_stdin_bytes() {
         Ok(b) -> b
-        Err(msg) -> {
-            Io::eprintln("error: failed to read stdin: {msg}")
+        Err(err) -> {
+            Io::eprintln("error: failed to read stdin: {Io::message(err)}")
             return 2
         }
     }
@@ -599,8 +602,8 @@ fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Output -> ()
 fn cmd_parity_check() @Io::Console -> int {
     let raw = match Io::read_stdin_bytes() {
         Ok(b) -> b
-        Err(msg) -> {
-            Io::eprintln("error: failed to read stdin: {msg}")
+        Err(err) -> {
+            Io::eprintln("error: failed to read stdin: {Io::message(err)}")
             return 2
         }
     }

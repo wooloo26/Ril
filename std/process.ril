@@ -4,10 +4,48 @@ use std/array
 use std/core::(Err, I32, None, Ok, Some, Sync, U62, U62_MAX, len)
 use std/ctl
 use std/platform
+use std/result
 use std/string
 use std/sys
 use std/task
 use std/time
+
+-- Error returned by subprocess execution and child lifecycle operations.
+pub enum Error {
+    NotFound
+    PermissionDenied
+    InvalidInput
+    InvalidHandle
+    TimedOut
+    Unsupported
+    Other(str)
+}
+
+-- Returns a human-readable message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::NotFound -> "not found"
+        Error::PermissionDenied -> "permission denied"
+        Error::InvalidInput -> "invalid input"
+        Error::InvalidHandle -> "invalid process handle"
+        Error::TimedOut -> "timed out"
+        Error::Unsupported -> "unsupported"
+        Error::Other(detail) -> detail
+    }
+}
+
+fn decode_error(raw: (int, str)) -> Error {
+    let (code, detail) = raw
+    match code {
+        0 -> Error::NotFound
+        1 -> Error::PermissionDenied
+        2 -> Error::InvalidInput
+        3 -> Error::InvalidHandle
+        4 -> Error::TimedOut
+        5 -> Error::Unsupported
+        _ -> Error::Other(detail)
+    }
+}
 
 -- Structured command configuration passed to `Process::run`, `Process::exec`, and `Process::Child::spawn`.
 pub newtype Command(.{
@@ -37,7 +75,7 @@ fn run_raw(
     clear_env: bool,
     stdin: bytes,
     timeout_ms: ?int,
-) @io -> !<(int, ?int, bool, bytes, bytes), str>
+) @io -> !<(int, ?int, bool, bytes, bytes), (int, str)>
 
 -- Unwinds active `defer` cleanups LIFO and exits the process with status `code`.
 attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
@@ -50,11 +88,11 @@ fn spawn_raw(
     env: [str: str],
     clear_env: bool,
     stdin: bytes,
-) @io -> !<int, str>
+) @io -> !<int, (int, str)>
 
-fn wait_raw(handle: int, timeout_ms: ?int) @io -> !<(int, ?int, bool, bytes, bytes), str>
-fn try_wait_raw(handle: int) @io -> !<?(int, ?int, bool, bytes, bytes), str>
-fn kill_raw(handle: int) @io -> !<(), str>
+fn wait_raw(handle: int, timeout_ms: ?int) @io -> !<(int, ?int, bool, bytes, bytes), (int, str)>
+fn try_wait_raw(handle: int) @io -> !<?(int, ?int, bool, bytes, bytes), (int, str)>
+fn kill_raw(handle: int) @io -> !<(), (int, str)>
 
 fn spawn_piped_raw(
     program: str,
@@ -63,7 +101,7 @@ fn spawn_piped_raw(
     env: [str: str],
     clear_env: bool,
     pipe_flags: I32,
-) @io -> !<(int, ?I32, ?I32, ?I32), str>
+) @io -> !<(int, ?I32, ?I32, ?I32), (int, str)>
 
 fn exec_raw(
     program: str,
@@ -71,7 +109,7 @@ fn exec_raw(
     cwd: ?str,
     env: [str: str],
     clear_env: bool,
-) @io -> !<never, str>
+) @io -> !<never, (int, str)>
 
 fn signal_host_enter_raw() @io -> I32
 
@@ -85,22 +123,25 @@ fn decode_output(raw: (int, ?int, bool, bytes, bytes)) -> Output {
     Output::(.{ status, signal, timed_out, stdout, stderr })
 }
 
-fn run_host(cmd: Command) @io -> !<Output, str> {
-    let raw = run_raw(
-        cmd.program,
-        cmd.args,
-        cmd.cwd,
-        cmd.env,
-        cmd.clear_env,
-        cmd.stdin,
-        cmd.timeout_ms,
+fn run_host(cmd: Command) @io -> !<Output, Error> {
+    let raw = Result::map_error(
+        run_raw(
+            cmd.program,
+            cmd.args,
+            cmd.cwd,
+            cmd.env,
+            cmd.clear_env,
+            cmd.stdin,
+            cmd.timeout_ms,
+        ),
+        decode_error,
     )?
     Ok(decode_output(raw))
 }
 
 -- Subprocess execution capability effect.
 pub eff Runner {
-    fn run(cmd: Command) -> !<Output, str>
+    fn run(cmd: Command) -> !<Output, Error>
 }
 
 pub use Runner::*
@@ -140,30 +181,33 @@ pub sub Child {
 
     -- Spawns `cmd` asynchronously and returns a linear `Child` handle.
     attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
-    pub fn spawn(cmd: Super::Command) @io @gc -> !<Child, str> {
-        let id = Super::spawn_raw(
-            cmd.program,
-            cmd.args,
-            cmd.cwd,
-            cmd.env,
-            cmd.clear_env,
-            cmd.stdin,
+    pub fn spawn(cmd: Super::Command) @io @gc -> !<Child, Super::Error> {
+        let id = Result::map_error(
+            Super::spawn_raw(
+                cmd.program,
+                cmd.args,
+                cmd.cwd,
+                cmd.env,
+                cmd.clear_env,
+                cmd.stdin,
+            ),
+            Super::decode_error,
         )?
         Ok(Child::(id))
     }
 
     -- Consumes `child` and waits for completion, optionally bounded by `timeout_ms`.
     attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
-    pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> !<Super::Output, str> {
+    pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> !<Super::Output, Super::Error> {
         let Child::(id) = child
-        let raw = Super::wait_raw(id, timeout_ms)?
+        let raw = Result::map_error(Super::wait_raw(id, timeout_ms), Super::decode_error)?
         Ok(Super::decode_output(raw))
     }
 
     -- Non-blocking poll on `child`, returning `Some(output)` if exited without consuming `child`.
     attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
-    pub ref fn try_wait(ref child: Child) @io @gc -> !<?Super::Output, str> {
-        match Super::try_wait_raw(child._)? {
+    pub ref fn try_wait(ref child: Child) @io @gc -> !<?Super::Output, Super::Error> {
+        match Result::map_error(Super::try_wait_raw(child._), Super::decode_error)? {
             Some(raw) -> Ok(Some(Super::decode_output(raw)))
             None -> Ok(None)
         }
@@ -171,9 +215,9 @@ pub sub Child {
 
     -- Consumes `child`, forcibly terminating and reaping it if still running.
     attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
-    pub fn kill(child: Child) @io @gc -> !<(), str> {
+    pub fn kill(child: Child) @io @gc -> !<(), Super::Error> {
         let Child::(id) = child
-        Super::kill_raw(id)
+        Result::map_error(Super::kill_raw(id), Super::decode_error)
     }
 
     -- Consumes `child`, terminating and reaping it while discarding errors for `defer` cleanup.
@@ -190,17 +234,20 @@ pub sub Child {
         pipe_stdin: bool = false,
         pipe_stdout: bool = true,
         pipe_stderr: bool = false,
-    ) @io @gc -> !<PipedChild, str> {
+    ) @io @gc -> !<PipedChild, Super::Error> {
         let f_in = if pipe_stdin { 1 } else { 0 }
         let f_out = if pipe_stdout { 2 } else { 0 }
         let f_err = if pipe_stderr { 4 } else { 0 }
-        let (id, raw_in, raw_out, raw_err) = Super::spawn_piped_raw(
-            cmd.program,
-            cmd.args,
-            cmd.cwd,
-            cmd.env,
-            cmd.clear_env,
-            f_in | f_out | f_err,
+        let (id, raw_in, raw_out, raw_err) = Result::map_error(
+            Super::spawn_piped_raw(
+                cmd.program,
+                cmd.args,
+                cmd.cwd,
+                cmd.env,
+                cmd.clear_env,
+                f_in | f_out | f_err,
+            ),
+            Super::decode_error,
         )?
         let stdin = match raw_in {
             Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
@@ -227,8 +274,11 @@ pub use Child::(Child, PipedChild)
 
 -- Replaces the current process image with `cmd` (Unix `execvp`/`execve`), returning `Err` only on failure.
 attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn exec(cmd: Command) @io @gc -> !<never, str> {
-    exec_raw(cmd.program, cmd.args, cmd.cwd, cmd.env, cmd.clear_env)
+pub fn exec(cmd: Command) @io @gc -> !<never, Error> {
+    Result::map_error(
+        exec_raw(cmd.program, cmd.args, cmd.cwd, cmd.env, cmd.clear_env),
+        decode_error,
+    )
 }
 
 -- OS signal kind handled cooperatively via `Process::Signal`.
@@ -387,6 +437,6 @@ pub with fn host() @io @with(Runner) -> () {
 }
 
 -- Installs a deterministic `Process::Runner` backed by `handler`.
-pub with fn fake(handler: fn(Command) @& @no(ctl) -> !<Output, str>) @with(Runner) -> () {
+pub with fn fake(handler: fn(Command) @& @no(ctl) -> !<Output, Error>) @with(Runner) -> () {
     with Runner::run = \cmd -> handler(cmd)
 }

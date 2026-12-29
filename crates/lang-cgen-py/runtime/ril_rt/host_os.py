@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -59,18 +61,85 @@ def _op_env_vars(rt: _RilRuntime) -> _RilMap:
     return _RilMap([[_RilStr(k), _RilStr(v)] for k, v in os.environ.items()])
 
 
+def _env_err(exc: BaseException) -> Any:
+    en = exc.errno if isinstance(exc, OSError) else None
+    code = 99
+    if en == errno.ENOENT:
+        code = 0
+    elif en in (errno.EACCES, errno.EPERM):
+        code = 1
+    elif en in (errno.ENOSYS, getattr(errno, "EOPNOTSUPP", -1)):
+        code = 2
+    return _err(_RilTup([code, _RilStr(str(exc))]))
+
+
+def _fs_err(exc: BaseException) -> Any:
+    en = exc.errno if isinstance(exc, OSError) else None
+    code = 99
+    if en == errno.ENOENT:
+        code = 0
+    elif en in (errno.EACCES, errno.EPERM):
+        code = 1
+    elif en == errno.EEXIST:
+        code = 2
+    elif en == errno.ENOTDIR:
+        code = 3
+    elif en == errno.EISDIR:
+        code = 4
+    elif en == errno.ENOTEMPTY:
+        code = 5
+    elif en in (errno.EINVAL, errno.ENAMETOOLONG):
+        code = 6
+    elif en == getattr(errno, "ELOOP", -1):
+        code = 7
+    elif en in (errno.ENOSYS, getattr(errno, "EOPNOTSUPP", -1)):
+        code = 8
+    return _err(_RilTup([code, _RilStr(str(exc))]))
+
+
+def _proc_err(exc: BaseException) -> Any:
+    en = exc.errno if isinstance(exc, OSError) else None
+    code = 99
+    if en == errno.ENOENT:
+        code = 0
+    elif en in (errno.EACCES, errno.EPERM):
+        code = 1
+    elif en == errno.EINVAL:
+        code = 2
+    elif en == getattr(errno, "ETIMEDOUT", -1):
+        code = 4
+    elif en in (errno.ENOSYS, getattr(errno, "EOPNOTSUPP", -1)):
+        code = 5
+    return _err(_RilTup([code, _RilStr(str(exc))]))
+
+
 def _op_env_current_dir(rt: _RilRuntime) -> Any:
     try:
         return _ok(_RilStr(os.getcwd()))
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _env_err(exc)
+
+
+def _op_env_temp_dir(rt: _RilRuntime) -> _RilStr:
+    return _RilStr(tempfile.gettempdir())
+
+
+def _op_env_home_dir(rt: _RilRuntime) -> Any:
+    home = os.environ.get("HOME") or os.environ.get("USERPROFILE") or ""
+    return _some(_RilStr(home)) if home else _NONE
+
+
+def _op_env_executable_path(rt: _RilRuntime) -> Any:
+    if sys.executable:
+        return _ok(_RilStr(sys.executable))
+    return _err(_RilTup([2, _RilStr("executable path unavailable")]))
 
 
 def _op_fs_read_bytes(rt: _RilRuntime, path: Any) -> Any:
     try:
         return _ok(_RilBytes(pathlib.Path(_unwrap_draft(path).v).read_bytes()))
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_write_bytes(rt: _RilRuntime, path: Any, data: Any) -> Any:
@@ -78,32 +147,53 @@ def _op_fs_write_bytes(rt: _RilRuntime, path: Any, data: Any) -> Any:
         pathlib.Path(_unwrap_draft(path).v).write_bytes(_unwrap_draft(data).v)
         return _ok(_UNIT)
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_read_dir(rt: _RilRuntime, path: Any) -> Any:
     try:
-        names = sorted(os.listdir(_unwrap_draft(path).v))
-        return _ok(_RilArr([_RilStr(n) for n in names]))
+        entries: list[tuple[str, int]] = []
+        with os.scandir(_unwrap_draft(path).v) as it:
+            for entry in it:
+                if entry.is_symlink():
+                    kind = 2
+                elif entry.is_file(follow_symlinks=False):
+                    kind = 0
+                elif entry.is_dir(follow_symlinks=False):
+                    kind = 1
+                else:
+                    kind = 3
+                entries.append((entry.name, kind))
+        entries.sort(key=lambda item: item[0])
+        return _ok(_RilArr([_RilTup([_RilStr(name), kind]) for name, kind in entries]))
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_metadata(rt: _RilRuntime, path: Any) -> Any:
     try:
         st = os.stat(_unwrap_draft(path).v)
-        is_dir = os.path.isdir(_unwrap_draft(path).v)
-        is_file = os.path.isfile(_unwrap_draft(path).v)
-        return _ok(_RilTup([is_file, is_dir, int(st.st_size)]))
+        mode = st.st_mode
+        if stat.S_ISREG(mode):
+            kind = 0
+        elif stat.S_ISDIR(mode):
+            kind = 1
+        elif stat.S_ISLNK(mode):
+            kind = 2
+        else:
+            kind = 3
+        readonly = (mode & 0o222) == 0
+        modified_ms = int(st.st_mtime_ns // 1_000_000)
+        return _ok(_RilTup([kind, int(st.st_size), readonly, modified_ms]))
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_canonicalize(rt: _RilRuntime, path: Any) -> Any:
     try:
         return _ok(_RilStr(str(pathlib.Path(_unwrap_draft(path).v).resolve(strict=True))))
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_create_dir_all(rt: _RilRuntime, path: Any) -> Any:
@@ -111,7 +201,7 @@ def _op_fs_create_dir_all(rt: _RilRuntime, path: Any) -> Any:
         os.makedirs(_unwrap_draft(path).v, exist_ok=True)
         return _ok(_UNIT)
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_remove_file(rt: _RilRuntime, path: Any) -> Any:
@@ -119,7 +209,7 @@ def _op_fs_remove_file(rt: _RilRuntime, path: Any) -> Any:
         os.remove(_unwrap_draft(path).v)
         return _ok(_UNIT)
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_remove_dir_all(rt: _RilRuntime, path: Any) -> Any:
@@ -127,7 +217,7 @@ def _op_fs_remove_dir_all(rt: _RilRuntime, path: Any) -> Any:
         shutil.rmtree(_unwrap_draft(path).v)
         return _ok(_UNIT)
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_rename(rt: _RilRuntime, src: Any, dst: Any) -> Any:
@@ -135,21 +225,21 @@ def _op_fs_rename(rt: _RilRuntime, src: Any, dst: Any) -> Any:
         os.replace(_unwrap_draft(src).v, _unwrap_draft(dst).v)
         return _ok(_UNIT)
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_make_temp_dir(rt: _RilRuntime, prefix: Any) -> Any:
     try:
         return _ok(_RilStr(tempfile.mkdtemp(prefix=_unwrap_draft(prefix).v)))
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_read_link(rt: _RilRuntime, path: Any) -> Any:
     try:
         return _ok(_RilStr(os.readlink(_unwrap_draft(path).v)))
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_symlink(rt: _RilRuntime, target: Any, link: Any) -> Any:
@@ -157,7 +247,7 @@ def _op_fs_symlink(rt: _RilRuntime, target: Any, link: Any) -> Any:
         os.symlink(_unwrap_draft(target).v, _unwrap_draft(link).v)
         return _ok(_UNIT)
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_fs_sync(rt: _RilRuntime, path: Any) -> Any:
@@ -171,7 +261,7 @@ def _op_fs_sync(rt: _RilRuntime, path: Any) -> Any:
     except OSError as exc:
         if os.path.isdir(p) and exc.errno in (21, 22, 13, 1):
             return _ok(_UNIT)
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
     finally:
         if fd >= 0:
             try:
@@ -185,7 +275,7 @@ def _op_fs_set_mode(rt: _RilRuntime, path: Any, mode: int) -> Any:
         os.chmod(_unwrap_draft(path).v, int(mode))
         return _ok(_UNIT)
     except OSError as exc:
-        return _err(_RilStr(str(exc)))
+        return _fs_err(exc)
 
 
 def _op_sys_random_fill(rt: _RilRuntime, dst: Any) -> int:
@@ -273,7 +363,7 @@ def _op_proc_run(
             err_b = exc.stderr if isinstance(exc.stderr, bytes) else b""
             return _ok(_proc_output_tuple(-9, True, out_b, err_b))
     except Exception as exc:
-        return _err(_RilStr(str(exc)))
+        return _proc_err(exc)
 
 
 def _op_proc_exit(rt: _RilRuntime, code: int) -> Any:
@@ -314,13 +404,13 @@ def _op_proc_spawn(
         _host_os_state(rt).proc_table[pid] = p
         return _ok(pid)
     except Exception as exc:
-        return _err(_RilStr(str(exc)))
+        return _proc_err(exc)
 
 
 def _op_proc_wait(rt: _RilRuntime, handle: int, timeout_ms: Any) -> Any:
     p = _host_os_state(rt).proc_table.pop(int(handle), None)
     if p is None:
-        return _err(_RilStr("invalid process handle"))
+        return _err(_RilTup([3, _RilStr("invalid process handle")]))
     try:
         timeout = (
             (timeout_ms.payloads[0] / 1000.0)
@@ -342,13 +432,13 @@ def _op_proc_wait(rt: _RilRuntime, handle: int, timeout_ms: Any) -> Any:
                 )
             )
     except Exception as exc:
-        return _err(_RilStr(str(exc)))
+        return _proc_err(exc)
 
 
 def _op_proc_try_wait(rt: _RilRuntime, handle: int) -> Any:
     p = _host_os_state(rt).proc_table.get(int(handle))
     if p is None:
-        return _err(_RilStr("invalid process handle"))
+        return _err(_RilTup([3, _RilStr("invalid process handle")]))
     code = p.poll()
     if code is None:
         return _ok(_NONE)
@@ -366,7 +456,7 @@ def _op_proc_kill(rt: _RilRuntime, handle: int) -> Any:
         p.wait()
         return _ok(_UNIT)
     except Exception as exc:
-        return _err(_RilStr(str(exc)))
+        return _proc_err(exc)
 
 
 def _op_proc_exec(
@@ -389,7 +479,7 @@ def _op_proc_exec(
             os.chdir(cwd_s)
         os.execvpe(prog_s, cmd, env_dict)
     except Exception as exc:
-        return _err(_RilStr(str(exc)))
+        return _proc_err(exc)
 
 
 _register_ops(
@@ -397,6 +487,9 @@ _register_ops(
     env_var=_op_env_var,
     env_vars=_op_env_vars,
     env_current_dir=_op_env_current_dir,
+    env_temp_dir=_op_env_temp_dir,
+    env_home_dir=_op_env_home_dir,
+    env_executable_path=_op_env_executable_path,
     fs_read_bytes=_op_fs_read_bytes,
     fs_write_bytes=_op_fs_write_bytes,
     fs_read_dir=_op_fs_read_dir,

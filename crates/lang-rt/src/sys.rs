@@ -81,15 +81,81 @@ fn ok(rt: &mut Runtime, payload: Value) -> Value {
     out
 }
 
-fn err_str(rt: &mut Runtime, message: String) -> Value {
-    let payload = rt.gc.alloc(Object::Str(RtStr::new(message)));
-    rt.gc.pin(payload);
+fn err_code_str(rt: &mut Runtime, code: i64, message: String) -> Value {
+    let code_v = rt.gc.int_i64(code);
+    rt.gc.pin(code_v);
+    let msg_v = rt.gc.alloc(Object::Str(RtStr::new(message)));
+    rt.gc.pin(msg_v);
+    let tup = rt.gc.alloc(Object::Tuple(vec![code_v, msg_v]));
+    rt.gc.unpin(msg_v);
+    rt.gc.unpin(code_v);
+    rt.gc.pin(tup);
     let out = rt.gc.alloc(Object::Tag1 {
         tag: crate::gc::TAG_ERR,
-        payload,
+        payload: tup,
     });
-    rt.gc.unpin(payload);
+    rt.gc.unpin(tup);
     out
+}
+
+fn io_err_code(err: &std::io::Error) -> i64 {
+    use std::io::ErrorKind;
+    match err.kind() {
+        ErrorKind::UnexpectedEof => 0,
+        ErrorKind::BrokenPipe => 1,
+        ErrorKind::Interrupted => 2,
+        ErrorKind::InvalidInput => 3,
+        ErrorKind::PermissionDenied => 4,
+        ErrorKind::Unsupported => 5,
+        _ => 99,
+    }
+}
+
+fn env_err_code(err: &std::io::Error) -> i64 {
+    use std::io::ErrorKind;
+    match err.kind() {
+        ErrorKind::NotFound => 0,
+        ErrorKind::PermissionDenied => 1,
+        ErrorKind::Unsupported => 2,
+        _ => 99,
+    }
+}
+
+fn fs_err_code(err: &std::io::Error) -> i64 {
+    use std::io::ErrorKind;
+    if let Some(raw) = err.raw_os_error() {
+        #[cfg(target_os = "macos")]
+        if raw == 62 {
+            return 7; // ELOOP
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if raw == 40 {
+            return 7; // ELOOP
+        }
+    }
+    match err.kind() {
+        ErrorKind::NotFound => 0,
+        ErrorKind::PermissionDenied => 1,
+        ErrorKind::AlreadyExists => 2,
+        ErrorKind::NotADirectory => 3,
+        ErrorKind::IsADirectory => 4,
+        ErrorKind::DirectoryNotEmpty => 5,
+        ErrorKind::InvalidInput | ErrorKind::InvalidFilename => 6,
+        ErrorKind::Unsupported => 8,
+        _ => 99,
+    }
+}
+
+fn proc_err_code(err: &std::io::Error) -> i64 {
+    use std::io::ErrorKind;
+    match err.kind() {
+        ErrorKind::NotFound => 0,
+        ErrorKind::PermissionDenied => 1,
+        ErrorKind::InvalidInput => 2,
+        ErrorKind::TimedOut => 4,
+        ErrorKind::Unsupported => 5,
+        _ => 99,
+    }
 }
 
 fn read_str(rt: &Runtime, value: Value) -> Result<String, &'static str> {
@@ -191,7 +257,7 @@ pub(crate) fn read_stdin_bytes(rt: &mut Runtime) -> Value {
             let payload = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
             ok(rt, payload)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_code_str(rt, io_err_code(&e), e.to_string()),
     }
 }
 
@@ -206,13 +272,13 @@ pub(crate) fn read_stdin_line(rt: &mut Runtime) -> Value {
             let opt = some(rt, payload);
             ok(rt, opt)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_code_str(rt, io_err_code(&e), e.to_string()),
     }
 }
 
 pub(crate) fn read_stdin_exact(rt: &mut Runtime, count: Value) -> Value {
     let Some(n) = rt.gc.integer(count).and_then(|v| v.to_usize()) else {
-        return err_str(rt, "invalid byte count".to_owned());
+        return err_code_str(rt, 3, "invalid byte count".to_owned());
     };
     let mut buf = vec![0u8; n];
     match std::io::stdin().lock().read_exact(&mut buf) {
@@ -220,7 +286,7 @@ pub(crate) fn read_stdin_exact(rt: &mut Runtime, count: Value) -> Value {
             let payload = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
             ok(rt, payload)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_code_str(rt, io_err_code(&e), e.to_string()),
     }
 }
 
@@ -287,7 +353,40 @@ pub(crate) fn env_current_dir(rt: &mut Runtime) -> Value {
                 .alloc(Object::Str(RtStr::new(path.to_string_lossy().into_owned())));
             ok(rt, payload)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_code_str(rt, env_err_code(&e), e.to_string()),
+    }
+}
+
+pub(crate) fn env_temp_dir(rt: &mut Runtime) -> Value {
+    let path = std::env::temp_dir().to_string_lossy().into_owned();
+    rt.gc.alloc(Object::Str(RtStr::new(path)))
+}
+
+pub(crate) fn env_home_dir(rt: &mut Runtime) -> Value {
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("USERPROFILE").ok().filter(|s| !s.is_empty()));
+    let found = home.map(|v| rt.gc.alloc(Object::Str(RtStr::new(v))));
+    if let Some(v) = found {
+        rt.gc.pin(v);
+    }
+    let out = text::option(&mut rt.gc, found);
+    if let Some(v) = found {
+        rt.gc.unpin(v);
+    }
+    out
+}
+
+pub(crate) fn env_executable_path(rt: &mut Runtime) -> Value {
+    match std::env::current_exe() {
+        Ok(path) => {
+            let payload = rt
+                .gc
+                .alloc(Object::Str(RtStr::new(path.to_string_lossy().into_owned())));
+            ok(rt, payload)
+        }
+        Err(e) => err_code_str(rt, env_err_code(&e), e.to_string()),
     }
 }
 
@@ -297,6 +396,22 @@ pub(crate) fn env_current_dir(rt: &mut Runtime) -> Value {
 
 pub(crate) fn time_now_ns(rt: &mut Runtime) -> Value {
     let ns = rt.now_ns();
+    rt.gc.int_i64(ns)
+}
+
+pub(crate) fn time_unix_ms(rt: &mut Runtime) -> Value {
+    let ms = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_millis())
+        .min(4_611_686_018_427_387_903u128) as i64;
+    rt.gc.int_i64(ms)
+}
+
+pub(crate) fn time_unix_ns(rt: &mut Runtime) -> Value {
+    let ns = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_nanos())
+        .min(4_611_686_018_427_387_903u128) as i64;
     rt.gc.int_i64(ns)
 }
 
@@ -318,40 +433,42 @@ fn file_kind_tag(ft: &fs::FileType) -> i64 {
 
 pub(crate) fn fs_read_bytes(rt: &mut Runtime, path: Value) -> Value {
     let res = read_str(rt, path)
-        .map_err(str::to_owned)
-        .and_then(|p| fs::read(p).map_err(|e| e.to_string()));
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| fs::read(p).map_err(|e| (fs_err_code(&e), e.to_string())));
     match res {
         Ok(data) => {
             let payload = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(data)));
             ok(rt, payload)
         }
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_write_bytes(rt: &mut Runtime, path: Value, data: Value) -> Value {
     let res = read_str(rt, path)
         .and_then(|p| read_bytes(rt, data).map(|b| (p, b)))
-        .map_err(str::to_owned)
-        .and_then(|(p, b)| fs::write(p, b).map_err(|e| e.to_string()));
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|(p, b)| fs::write(p, b).map_err(|e| (fs_err_code(&e), e.to_string())));
     match res {
         Ok(()) => ok(rt, Value::UNIT),
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_read_dir(rt: &mut Runtime, path: Value) -> Value {
-    let res = read_str(rt, path).map_err(str::to_owned).and_then(|p| {
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(p).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let kind = entry.file_type().map(|ft| file_kind_tag(&ft)).unwrap_or(3);
-            entries.push((name, kind));
-        }
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(entries)
-    });
+    let res = read_str(rt, path)
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| {
+            let mut entries = Vec::new();
+            for entry in fs::read_dir(p).map_err(|e| (fs_err_code(&e), e.to_string()))? {
+                let entry = entry.map_err(|e| (fs_err_code(&e), e.to_string()))?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let kind = entry.file_type().map(|ft| file_kind_tag(&ft)).unwrap_or(3);
+                entries.push((name, kind));
+            }
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(entries)
+        });
     match res {
         Ok(entries) => {
             let arr = rt.gc.alloc(Object::Array(Vec::new()));
@@ -372,24 +489,26 @@ pub(crate) fn fs_read_dir(rt: &mut Runtime, path: Value) -> Value {
             rt.gc.unpin(arr);
             out
         }
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_metadata(rt: &mut Runtime, path: Value) -> Value {
-    let res = read_str(rt, path).map_err(str::to_owned).and_then(|p| {
-        let meta = fs::metadata(p).map_err(|e| e.to_string())?;
-        let kind = file_kind_tag(&meta.file_type());
-        let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
-        let readonly = meta.permissions().readonly();
-        let modified_ms = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .and_then(|d| i64::try_from(d.as_millis()).ok())
-            .unwrap_or(0);
-        Ok((kind, size, readonly, modified_ms))
-    });
+    let res = read_str(rt, path)
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| {
+            let meta = fs::metadata(p).map_err(|e| (fs_err_code(&e), e.to_string()))?;
+            let kind = file_kind_tag(&meta.file_type());
+            let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+            let readonly = meta.permissions().readonly();
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .and_then(|d| i64::try_from(d.as_millis()).ok())
+                .unwrap_or(0);
+            Ok((kind, size, readonly, modified_ms))
+        });
     match res {
         Ok((kind, size, readonly, modified_ms)) => {
             let kv = rt.gc.int_i64(kind);
@@ -405,14 +524,14 @@ pub(crate) fn fs_metadata(rt: &mut Runtime, path: Value) -> Value {
             rt.gc.unpin(kv);
             ok(rt, tup)
         }
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_canonicalize(rt: &mut Runtime, path: Value) -> Value {
     let res = read_str(rt, path)
-        .map_err(str::to_owned)
-        .and_then(|p| fs::canonicalize(p).map_err(|e| e.to_string()));
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| fs::canonicalize(p).map_err(|e| (fs_err_code(&e), e.to_string())));
     match res {
         Ok(canon) => {
             let payload = rt.gc.alloc(Object::Str(RtStr::new(
@@ -420,54 +539,54 @@ pub(crate) fn fs_canonicalize(rt: &mut Runtime, path: Value) -> Value {
             )));
             ok(rt, payload)
         }
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_create_dir_all(rt: &mut Runtime, path: Value) -> Value {
     let res = read_str(rt, path)
-        .map_err(str::to_owned)
-        .and_then(|p| fs::create_dir_all(p).map_err(|e| e.to_string()));
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| fs::create_dir_all(p).map_err(|e| (fs_err_code(&e), e.to_string())));
     match res {
         Ok(()) => ok(rt, Value::UNIT),
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_remove_file(rt: &mut Runtime, path: Value) -> Value {
     let res = read_str(rt, path)
-        .map_err(str::to_owned)
-        .and_then(|p| fs::remove_file(p).map_err(|e| e.to_string()));
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| fs::remove_file(p).map_err(|e| (fs_err_code(&e), e.to_string())));
     match res {
         Ok(()) => ok(rt, Value::UNIT),
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_remove_dir_all(rt: &mut Runtime, path: Value) -> Value {
     let res = read_str(rt, path)
-        .map_err(str::to_owned)
-        .and_then(|p| fs::remove_dir_all(p).map_err(|e| e.to_string()));
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| fs::remove_dir_all(p).map_err(|e| (fs_err_code(&e), e.to_string())));
     match res {
         Ok(()) => ok(rt, Value::UNIT),
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_rename(rt: &mut Runtime, from: Value, to: Value) -> Value {
     let res = read_str(rt, from)
         .and_then(|f| read_str(rt, to).map(|t| (f, t)))
-        .map_err(str::to_owned)
-        .and_then(|(f, t)| fs::rename(f, t).map_err(|e| e.to_string()));
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|(f, t)| fs::rename(f, t).map_err(|e| (fs_err_code(&e), e.to_string())));
     match res {
         Ok(()) => ok(rt, Value::UNIT),
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_make_temp_dir(rt: &mut Runtime, prefix: Value) -> Value {
     let Ok(prefix) = read_str(rt, prefix) else {
-        return err_str(rt, "expected str prefix".into());
+        return err_code_str(rt, 6, "expected str prefix".into());
     };
     let base = std::env::temp_dir();
     let pid = std::process::id();
@@ -482,16 +601,20 @@ pub(crate) fn fs_make_temp_dir(rt: &mut Runtime, prefix: Value) -> Value {
                 return ok(rt, payload);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return err_str(rt, e.to_string()),
+            Err(e) => return err_code_str(rt, fs_err_code(&e), e.to_string()),
         }
     }
-    err_str(rt, "failed to allocate unique temporary directory".into())
+    err_code_str(
+        rt,
+        2,
+        "failed to allocate unique temporary directory".into(),
+    )
 }
 
 pub(crate) fn fs_read_link(rt: &mut Runtime, path: Value) -> Value {
     let res = read_str(rt, path)
-        .map_err(str::to_owned)
-        .and_then(|p| fs::read_link(p).map_err(|e| e.to_string()));
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| fs::read_link(p).map_err(|e| (fs_err_code(&e), e.to_string())));
     match res {
         Ok(target) => {
             let payload = rt.gc.alloc(Object::Str(RtStr::new(
@@ -499,84 +622,91 @@ pub(crate) fn fs_read_link(rt: &mut Runtime, path: Value) -> Value {
             )));
             ok(rt, payload)
         }
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_symlink(rt: &mut Runtime, target: Value, link: Value) -> Value {
     let res = read_str(rt, target)
         .and_then(|t| read_str(rt, link).map(|l| (t, l)))
-        .map_err(str::to_owned)
+        .map_err(|m| (6i64, m.to_owned()))
         .and_then(|(t, l)| {
             #[cfg(unix)]
             {
-                std::os::unix::fs::symlink(t, l).map_err(|e| e.to_string())
+                std::os::unix::fs::symlink(t, l).map_err(|e| (fs_err_code(&e), e.to_string()))
             }
             #[cfg(not(unix))]
             {
                 let _ = (t, l);
-                Err("Fs::symlink is only supported on Unix".to_owned())
+                Err((8i64, "Fs::symlink is only supported on Unix".to_owned()))
             }
         });
     match res {
         Ok(()) => ok(rt, Value::UNIT),
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_sync(rt: &mut Runtime, path: Value) -> Value {
-    let res = read_str(rt, path).map_err(str::to_owned).and_then(|p| {
-        #[cfg(unix)]
-        {
-            fs::File::open(p)
-                .and_then(|f| f.sync_all())
-                .map_err(|e| e.to_string())
-        }
-        #[cfg(not(unix))]
-        {
-            let meta = fs::metadata(&p).map_err(|e| e.to_string())?;
-            if meta.is_dir() {
-                Ok(())
-            } else {
-                fs::OpenOptions::new()
-                    .write(true)
-                    .open(&p)
+    let res = read_str(rt, path)
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| {
+            #[cfg(unix)]
+            {
+                fs::File::open(p)
                     .and_then(|f| f.sync_all())
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| (fs_err_code(&e), e.to_string()))
             }
-        }
-    });
+            #[cfg(not(unix))]
+            {
+                let meta = fs::metadata(&p).map_err(|e| (fs_err_code(&e), e.to_string()))?;
+                if meta.is_dir() {
+                    Ok(())
+                } else {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(&p)
+                        .and_then(|f| f.sync_all())
+                        .map_err(|e| (fs_err_code(&e), e.to_string()))
+                }
+            }
+        });
     match res {
         Ok(()) => ok(rt, Value::UNIT),
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn fs_set_mode(rt: &mut Runtime, path: Value, mode: Value) -> Value {
-    let parsed = read_str(rt, path).map_err(str::to_owned).and_then(|p| {
-        let m = rt
-            .gc
-            .integer(mode)
-            .and_then(|n| n.to_u32())
-            .ok_or_else(|| "expected U32 permission mode".to_owned())?;
-        Ok((p, m))
-    });
+    let parsed = read_str(rt, path)
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| {
+            let m = rt
+                .gc
+                .integer(mode)
+                .and_then(|n| n.to_u32())
+                .ok_or_else(|| (6i64, "expected U32 permission mode".to_owned()))?;
+            Ok((p, m))
+        });
     let res = parsed.and_then(|(p, m)| {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(p, fs::Permissions::from_mode(m)).map_err(|e| e.to_string())
+            fs::set_permissions(p, fs::Permissions::from_mode(m))
+                .map_err(|e| (fs_err_code(&e), e.to_string()))
         }
         #[cfg(not(unix))]
         {
-            let mut perms = fs::metadata(&p).map_err(|e| e.to_string())?.permissions();
+            let mut perms = fs::metadata(&p)
+                .map_err(|e| (fs_err_code(&e), e.to_string()))?
+                .permissions();
             perms.set_readonly((m & 0o222) == 0);
-            fs::set_permissions(p, perms).map_err(|e| e.to_string())
+            fs::set_permissions(p, perms).map_err(|e| (fs_err_code(&e), e.to_string()))
         }
     });
     match res {
         Ok(()) => ok(rt, Value::UNIT),
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
@@ -608,7 +738,7 @@ fn spawn_managed(
     env: &[(String, String)],
     clear_env: bool,
     stdin_bytes: &[u8],
-) -> Result<ManagedChild, String> {
+) -> Result<ManagedChild, (i64, String)> {
     let mut cmd = Command::new(program);
     cmd.args(args);
     if let Some(dir) = cwd {
@@ -627,7 +757,9 @@ fn spawn_managed(
     } else {
         cmd.stdin(Stdio::piped());
     }
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| (proc_err_code(&e), e.to_string()))?;
     if !stdin_bytes.is_empty()
         && let Some(mut stdin) = child.stdin.take()
     {
@@ -678,16 +810,26 @@ fn finish_managed(
 
 type ProcOutcome = (i64, Option<i64>, bool, Vec<u8>, Vec<u8>);
 
-fn wait_managed(mut managed: ManagedChild, timeout_ms: Option<u64>) -> Result<ProcOutcome, String> {
+fn wait_managed(
+    mut managed: ManagedChild,
+    timeout_ms: Option<u64>,
+) -> Result<ProcOutcome, (i64, String)> {
     if let Some(limit_ms) = timeout_ms {
         let deadline = Instant::now() + Duration::from_millis(limit_ms);
         loop {
-            match managed.child.try_wait().map_err(|e| e.to_string())? {
+            match managed
+                .child
+                .try_wait()
+                .map_err(|e| (proc_err_code(&e), e.to_string()))?
+            {
                 Some(status) => return Ok(finish_managed(managed, status, false)),
                 None => {
                     if Instant::now() >= deadline {
                         let _ = managed.child.kill();
-                        let status = managed.child.wait().map_err(|e| e.to_string())?;
+                        let status = managed
+                            .child
+                            .wait()
+                            .map_err(|e| (proc_err_code(&e), e.to_string()))?;
                         return Ok(finish_managed(managed, status, true));
                     }
                     thread::sleep(Duration::from_millis(2));
@@ -695,7 +837,10 @@ fn wait_managed(mut managed: ManagedChild, timeout_ms: Option<u64>) -> Result<Pr
             }
         }
     }
-    let status = managed.child.wait().map_err(|e| e.to_string())?;
+    let status = managed
+        .child
+        .wait()
+        .map_err(|e| (proc_err_code(&e), e.to_string()))?;
     Ok(finish_managed(managed, status, false))
 }
 
@@ -755,7 +900,7 @@ pub(crate) fn proc_run(
     })();
     let (prog, args, cwd, env, clear_env, stdin, timeout_ms) = match parsed {
         Ok(v) => v,
-        Err(msg) => return err_str(rt, msg.into()),
+        Err(msg) => return err_code_str(rt, 2, msg.into()),
     };
     match spawn_managed(&prog, &args, cwd.as_deref(), &env, clear_env, &stdin)
         .and_then(|managed| wait_managed(managed, timeout_ms))
@@ -764,7 +909,7 @@ pub(crate) fn proc_run(
             let tup = alloc_output_tuple(rt, result);
             ok(rt, tup)
         }
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
@@ -794,7 +939,7 @@ pub(crate) fn proc_spawn(
     })();
     let (prog, args, cwd, env, clear_env, stdin) = match parsed {
         Ok(v) => v,
-        Err(msg) => return err_str(rt, msg.into()),
+        Err(msg) => return err_code_str(rt, 2, msg.into()),
     };
     match spawn_managed(&prog, &args, cwd.as_deref(), &env, clear_env, &stdin) {
         Ok(managed) => {
@@ -804,41 +949,41 @@ pub(crate) fn proc_spawn(
             let id_v = rt.gc.int_i64(i64::try_from(id).unwrap_or(i64::MAX));
             ok(rt, id_v)
         }
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn proc_wait(rt: &mut Runtime, handle: Value, timeout_ms: Value) -> Value {
     let Some(id) = rt.gc.integer(handle).and_then(|n| n.to_u64()) else {
-        return err_str(rt, "invalid process handle".into());
+        return err_code_str(rt, 3, "invalid process handle".into());
     };
     let timeout_ms = match read_opt_u64(rt, timeout_ms) {
         Ok(v) => v,
-        Err(msg) => return err_str(rt, msg.into()),
+        Err(msg) => return err_code_str(rt, 2, msg.into()),
     };
     let Some(managed) = rt.procs.children.remove(&id) else {
-        return err_str(rt, "process handle already closed".into());
+        return err_code_str(rt, 3, "process handle already closed".into());
     };
     match wait_managed(managed, timeout_ms) {
         Ok(result) => {
             let tup = alloc_output_tuple(rt, result);
             ok(rt, tup)
         }
-        Err(e) => err_str(rt, e),
+        Err((c, m)) => err_code_str(rt, c, m),
     }
 }
 
 pub(crate) fn proc_try_wait(rt: &mut Runtime, handle: Value) -> Value {
     let Some(id) = rt.gc.integer(handle).and_then(|n| n.to_u64()) else {
-        return err_str(rt, "invalid process handle".into());
+        return err_code_str(rt, 3, "invalid process handle".into());
     };
     let Some(managed) = rt.procs.children.get_mut(&id) else {
-        return err_str(rt, "process handle already closed".into());
+        return err_code_str(rt, 3, "process handle already closed".into());
     };
     match managed.child.try_wait() {
         Ok(Some(status)) => {
             let Some(owned) = rt.procs.children.remove(&id) else {
-                return err_str(rt, "process handle already closed".into());
+                return err_code_str(rt, 3, "process handle already closed".into());
             };
             let tup = alloc_output_tuple(rt, finish_managed(owned, status, false));
             rt.gc.pin(tup);
@@ -850,13 +995,13 @@ pub(crate) fn proc_try_wait(rt: &mut Runtime, handle: Value) -> Value {
             let none = text::option(&mut rt.gc, None);
             ok(rt, none)
         }
-        Err(e) => err_str(rt, e.to_string()),
+        Err(e) => err_code_str(rt, proc_err_code(&e), e.to_string()),
     }
 }
 
 pub(crate) fn proc_kill(rt: &mut Runtime, handle: Value) -> Value {
     let Some(id) = rt.gc.integer(handle).and_then(|n| n.to_u64()) else {
-        return err_str(rt, "invalid process handle".into());
+        return err_code_str(rt, 3, "invalid process handle".into());
     };
     let Some(mut managed) = rt.procs.children.remove(&id) else {
         return ok(rt, Value::UNIT);
@@ -886,7 +1031,7 @@ pub(crate) fn proc_spawn_piped(
     })();
     let (prog, args, cwd, env, clear_env, flags) = match parsed {
         Ok(v) => v,
-        Err(msg) => return err_str(rt, msg.into()),
+        Err(msg) => return err_code_str(rt, 2, msg.into()),
     };
     #[cfg(unix)]
     {
@@ -919,7 +1064,7 @@ pub(crate) fn proc_spawn_piped(
         });
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => return err_str(rt, e.to_string()),
+            Err(e) => return err_code_str(rt, proc_err_code(&e), e.to_string()),
         };
         let in_fd = child.stdin.take().map(IntoRawFd::into_raw_fd);
         let out_fd = child.stdout.take().map(IntoRawFd::into_raw_fd);
@@ -956,7 +1101,11 @@ pub(crate) fn proc_spawn_piped(
     #[cfg(not(unix))]
     {
         let _ = (prog, args, cwd, env, clear_env, flags);
-        err_str(rt, "Process::spawn_piped is only supported on Unix".into())
+        err_code_str(
+            rt,
+            5,
+            "Process::spawn_piped is only supported on Unix".into(),
+        )
     }
 }
 
@@ -978,7 +1127,7 @@ pub(crate) fn proc_exec(
     })();
     let (prog, args, cwd, env, clear_env) = match parsed {
         Ok(v) => v,
-        Err(msg) => return err_str(rt, msg.into()),
+        Err(msg) => return err_code_str(rt, 2, msg.into()),
     };
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
@@ -997,12 +1146,12 @@ pub(crate) fn proc_exec(
             cmd.env(k, v);
         }
         let err = cmd.exec();
-        err_str(rt, err.to_string())
+        err_code_str(rt, proc_err_code(&err), err.to_string())
     }
     #[cfg(not(unix))]
     {
         let _ = (prog, args, cwd, env, clear_env);
-        err_str(rt, "Process::exec is only supported on Unix".into())
+        err_code_str(rt, 5, "Process::exec is only supported on Unix".into())
     }
 }
 

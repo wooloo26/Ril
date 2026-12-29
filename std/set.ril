@@ -2,11 +2,14 @@
 
 use std/array
 use std/core
-use std/core::(LenEq, None, PopResult, SameLen, Some, len)
+use std/core::(LenEq, Nat, None, PopResult, SameLen, Some, len)
 pub use std/core::Set
 
 -- Creates an empty `Set<T>`.
 pub fn empty<T>() @gc -> new Set<T> |> LenEq<0>
+
+-- Allocates an empty `Set<T>` with reserved space for at least `capacity` elements.
+pub fn with_capacity<T>(capacity: Nat) @gc -> new Set<T> |> LenEq<0>
 
 mut fn raw_insert<T>(mut set: Set<T>, value: T, unit: ()) -> ?()
 where

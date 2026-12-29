@@ -52,7 +52,7 @@ fn run_all_executes_full_audit_pipeline_with_fakes() -> () {
     assert_contains(captured.stdout, "PASS audit rejects declaration after source-local audit")
     assert_contains(captured.stdout, "PASS audit rejects unaudited source module")
 where
-    fn fake_lake(cmd: Process::Command) -> !<Process::Output, str> {
+    fn fake_lake(cmd: Process::Command) -> !<Process::Output, Process::Error> {
         let arg_line = String::join(cmd.args, " ")
         match {
             arg_line == "build" || arg_line == "exe access-check" -> Ok(Process::Output::(.{
@@ -100,7 +100,7 @@ where
                 stdout: bytes"",
                 stderr: bytes"Unproved project axiom; Forbidden axiom sorryAx; Unsafe project declaration; Native implementation replacement\n",
             }))
-            _ -> Err("unexpected lake args: {arg_line}")
+            _ -> Err(Process::Error::Other("unexpected lake args: {arg_line}"))
         }
     }
 }

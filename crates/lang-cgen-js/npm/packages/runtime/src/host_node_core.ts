@@ -5,6 +5,7 @@ import {
   $err,
   $mkBytes,
   $mkStr,
+  $mkTup,
   $NONE,
   $ok,
   $some,
@@ -20,6 +21,20 @@ export type NodeHostExtender = (adapter: RilHostAdapter) => void;
 // @ril-section: STDIO | OS_HOST
 export function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+// @ril-end-section
+
+// @ril-section: STDIO
+function ioErr(e: unknown): RilValue {
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  let tag = 99n;
+  if (code === "EPIPE") tag = 1n;
+  else if (code === "EINTR") tag = 2n;
+  else if (code === "EINVAL") tag = 3n;
+  else if (code === "EACCES" || code === "EPERM") tag = 4n;
+  else if (code === "ENOSYS" || code === "EOPNOTSUPP") tag = 5n;
+  return $err($mkTup([tag, $mkStr(errMsg(e))]));
 }
 
 // @ril-end-section
@@ -55,7 +70,7 @@ export function createNodeHost(): RilHostAdapter {
       try {
         return $ok($mkBytes(fs.readFileSync(0)));
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return ioErr(e);
       }
     },
     readStdinLine(): RilValue {
@@ -72,23 +87,23 @@ export function createNodeHost(): RilHostAdapter {
         if (chunks.length === 0) return $ok($NONE);
         return $ok($some($mkStr(Buffer.from(chunks).toString("utf8"))));
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return ioErr(e);
       }
     },
     readStdinExact(_rt: RilRuntime, count: RilValue): RilValue {
       const n = Number(count);
-      if (n < 0) return $err($mkStr("negative byte count"));
+      if (n < 0) return $err($mkTup([3n, $mkStr("negative byte count")]));
       try {
         const buf = Buffer.alloc(n);
         let off = 0;
         while (off < n) {
           const r = fs.readSync(0, buf, off, n - off, null);
-          if (r === 0) return $err($mkStr("unexpected EOF"));
+          if (r === 0) return $err($mkTup([0n, $mkStr("unexpected EOF")]));
           off += r;
         }
         return $ok($mkBytes(new Uint8Array(buf)));
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return ioErr(e);
       }
     },
     // @ril-end-section
@@ -98,6 +113,13 @@ export function createNodeHost(): RilHostAdapter {
     },
     timeNowNs(): bigint {
       return process.hrtime.bigint() - startHr;
+    },
+    timeUnixMs(): bigint {
+      return BigInt(Math.max(0, Date.now()));
+    },
+    timeUnixNs(): bigint {
+      const ns = BigInt(Math.max(0, Date.now())) * 1_000_000n;
+      return ns > 4611686018427387903n ? 4611686018427387903n : ns;
     },
     timeSleepMs(_rt: RilRuntime, ms: RilValue): RilValue | AwaitSignal {
       const dur = Number(ms);

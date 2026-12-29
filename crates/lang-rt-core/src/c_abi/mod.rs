@@ -24,10 +24,11 @@ use crate::{
     sys_buf_resize_f64, sys_buf_set, sys_buf_set_f64, sys_buf_set_word, sys_buf_split_commit,
     sys_buf_split_view, sys_clz_u32, sys_ctz_u32, sys_exit, sys_fd_close, sys_fd_datasync,
     sys_fd_ioctl, sys_fd_ioctl_bytes, sys_fd_open, sys_fd_poll, sys_fd_poll_many,
-    sys_fd_set_nonblocking, sys_fd_sync, sys_ffi_same_handle, sys_handle_alloc, sys_handle_get,
-    sys_handle_take, sys_mmap_fd, sys_mmap_len, sys_mmap_read_into, sys_mmap_write_from,
-    sys_mmio_read_u8, sys_mmio_read_u16, sys_mmio_read_u32, sys_mmio_write_u8, sys_mmio_write_u16,
-    sys_mmio_write_u32, sys_munmap, sys_popcount_u32, sys_random_fill, sys_read_buf, sys_write_buf,
+    sys_fd_set_nonblocking, sys_fd_sync, sys_ffi_same_handle, sys_format_f32, sys_format_f64,
+    sys_handle_alloc, sys_handle_get, sys_handle_take, sys_mmap_fd, sys_mmap_len,
+    sys_mmap_read_into, sys_mmap_write_from, sys_mmio_read_u8, sys_mmio_read_u16,
+    sys_mmio_read_u32, sys_mmio_write_u8, sys_mmio_write_u16, sys_mmio_write_u32, sys_munmap,
+    sys_popcount_u32, sys_random_fill, sys_read_buf, sys_str_copy_bytes, sys_write_buf,
     tag_small_int, untag_small_int,
 };
 
@@ -424,6 +425,21 @@ pub extern "C" fn lrt_sys_random_fill(_rt: *mut CoreRuntime, dst: u64) -> u64 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_str_copy_bytes(_rt: *mut CoreRuntime, dst: u64, text: u64) -> u64 {
+    sys_str_copy_bytes(dst, text)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_format_f64(_rt: *mut CoreRuntime, dst: u64, x: f64) -> u64 {
+    sys_format_f64(dst, x)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_format_f32(_rt: *mut CoreRuntime, dst: u64, x: f32) -> u64 {
+    sys_format_f32(dst, x)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_clz_u32(_rt: *mut CoreRuntime, val: u64) -> u64 {
     sys_clz_u32(val)
 }
@@ -484,6 +500,20 @@ pub extern "C" fn lrt_time_now_ms(_rt: *mut CoreRuntime) -> u64 {
 pub extern "C" fn lrt_time_now_ns(_rt: *mut CoreRuntime) -> u64 {
     let elapsed = os::monotonic_now_ns();
     let clamped = elapsed.min(4_611_686_018_427_387_903u128) as i64;
+    tag_small_int(clamped)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_time_unix_ms(_rt: *mut CoreRuntime) -> u64 {
+    let ms = os::unix_now_ns() / 1_000_000u128;
+    let clamped = ms.min(4_611_686_018_427_387_903u128) as i64;
+    tag_small_int(clamped)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_time_unix_ns(_rt: *mut CoreRuntime) -> u64 {
+    let ns = os::unix_now_ns();
+    let clamped = ns.min(4_611_686_018_427_387_903u128) as i64;
     tag_small_int(clamped)
 }
 
@@ -558,6 +588,56 @@ pub extern "C" fn lrt_math_atan2_raw(_rt: *mut CoreRuntime, y: f64, x: f64) -> f
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_asin_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
+    os::math_asin(a)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_acos_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
+    os::math_acos(a)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_atan_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
+    os::math_atan(a)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_log2_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
+    os::math_log2(a)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_log10_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
+    os::math_log10(a)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_hypot_raw(_rt: *mut CoreRuntime, a: f64, b: f64) -> f64 {
+    os::math_hypot(a, b)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_sinh_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
+    os::math_sinh(a)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_cosh_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
+    os::math_cosh(a)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_tanh_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
+    os::math_tanh(a)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_fma_raw(_rt: *mut CoreRuntime, a: f64, b: f64, c: f64) -> f64 {
+    os::math_fma(a, b, c)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn lrt_math_round_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
     os::math_round(f64::from(a)) as f32
 }
@@ -595,6 +675,56 @@ pub extern "C" fn lrt_math_tan_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_math_atan2_f32_raw(_rt: *mut CoreRuntime, y: f32, x: f32) -> f32 {
     os::math_atan2(f64::from(y), f64::from(x)) as f32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_asin_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
+    os::math_asin(f64::from(a)) as f32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_acos_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
+    os::math_acos(f64::from(a)) as f32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_atan_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
+    os::math_atan(f64::from(a)) as f32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_log2_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
+    os::math_log2(f64::from(a)) as f32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_log10_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
+    os::math_log10(f64::from(a)) as f32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_hypot_f32_raw(_rt: *mut CoreRuntime, a: f32, b: f32) -> f32 {
+    os::math_hypot(f64::from(a), f64::from(b)) as f32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_sinh_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
+    os::math_sinh(f64::from(a)) as f32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_cosh_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
+    os::math_cosh(f64::from(a)) as f32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_tanh_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
+    os::math_tanh(f64::from(a)) as f32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_math_fma_f32_raw(_rt: *mut CoreRuntime, a: f32, b: f32, c: f32) -> f32 {
+    os::math_fma_f32(a, b, c)
 }
 
 #[unsafe(no_mangle)]

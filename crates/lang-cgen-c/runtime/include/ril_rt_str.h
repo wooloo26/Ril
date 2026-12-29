@@ -182,6 +182,16 @@ static inline uint64_t ril_str_at(RilCoreRuntime *rt, uint64_t text_v, uint64_t 
     return ril_tag_int(0);
 }
 
+static inline uint64_t ril_sys_str_copy_bytes(RilCoreRuntime *rt, uint64_t dst_v, uint64_t str_v) {
+    (void)rt;
+    const uint8_t *sp = NULL;
+    size_t sn = 0u;
+    if (!ril_read_static_str(str_v, &sp, &sn)) {
+        return ril_tag_int(-1);
+    }
+    return ril_sys_copy_bytes_to_dst(dst_v, sp, sn);
+}
+
 #ifdef __cplusplus
 }
 #endif

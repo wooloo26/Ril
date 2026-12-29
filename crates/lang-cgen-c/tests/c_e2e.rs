@@ -4590,3 +4590,93 @@ fn main() @io -> () {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "294");
     Ok(())
 }
+
+#[test]
+fn c_e2e_math_system_clock_and_sys_format_str_floats() -> Result<(), String> {
+    let source = r#"
+use std/float
+use std/math
+use std/sys
+use std/time
+
+fn main() @io -> () {
+    with Time::system_clock_host()
+    let ums = Time::unix_ms()
+    let uns = Time::unix_ns()
+    if ums <= 1700000000000 || uns <= 1700000000000000000 {
+        Sys::exit(2)
+    }
+    let a = Math::asin(0.5)
+    let b = Math::acos(0.5)
+    let c = Math::atan(1.0)
+    let l2 = Math::log2(16.0)
+    let l10 = Math::log10(1000.0)
+    let h = Math::hypot(3.0, 4.0)
+    let sh = Math::sinh(0.0)
+    let ch = Math::cosh(0.0)
+    let th = Math::tanh(0.0)
+    let fm = Math::fma(1.0e308, 2.0, -1.0e308)
+    let f32_h = Math::hypot<f32>(3.0, 4.0)
+    let f32_fm = Math::fma<f32>(2.0, 3.0, 4.0)
+    if Float::abs((a + b) - (Math::PI / 2.0)) > 1.0e-12 ||
+        Float::abs(c - (Math::PI / 4.0)) > 1.0e-12 ||
+        l2 != 4.0 ||
+        l10 != 3.0 ||
+        h != 5.0 ||
+        sh != 0.0 ||
+        ch != 1.0 ||
+        th != 0.0 ||
+        fm != 1.0e308 ||
+        f32_h != 5.0 ||
+        f32_fm != 10.0 {
+        Sys::exit(3)
+    }
+    let mut stack_buf: [32]U8 = [in(0..32) -> 0]
+    let Ok(ns) = Sys::Format::write_str(mut stack_buf, "ok:") else { Sys::exit(4) }
+    let _ = Result::to_option(Sys::Io::write_stdout(ref stack_buf, 0, ns))
+    let Ok(nf) = Sys::Format::write_f64(mut stack_buf, 3.14) else { Sys::exit(5) }
+    let _ = Result::to_option(Sys::Io::write_stdout(ref stack_buf, 0, nf))
+    let _ = Result::to_option(Sys::Io::write_stdout(bytes":", 0, 1))
+    let f32_v: f32 = 1.5
+    let Ok(nf32) = Sys::Format::write_f32(mut stack_buf, f32_v) else { Sys::exit(6) }
+    let _ = Result::to_option(Sys::Io::write_stdout(ref stack_buf, 0, nf32))
+    let _ = Result::to_option(Sys::Io::write_stdout(bytes":", 0, 1))
+    let Ok(nnan) = Sys::Format::write_f64(mut stack_buf, Math::asin(2.0)) else { Sys::exit(7) }
+    let _ = Result::to_option(Sys::Io::write_stdout(ref stack_buf, 0, nnan))
+    let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+    let mut tiny: [2]U8 = [0, 0]
+    match Sys::Format::write_str(mut tiny, "toolong") {
+        Err(Sys::FormatError::BufferTooSmall) -> ()
+        _ -> Sys::exit(8)
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "math_clock_fmt".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &opts)
+        .map_err(|diags| format!("build_c_to_dir failed: {diags:#?}"))?;
+    let output = strict_compile_and_run(dir.path(), &[&artifacts.c_path], "math_clock_fmt")?;
+    assert!(
+        output.status.success(),
+        "math_clock_fmt exited {:?}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "ok:3.14:1.5:NaN"
+    );
+    Ok(())
+}

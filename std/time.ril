@@ -104,12 +104,20 @@ pub use Duration::Duration
 
 fn now_ms_raw() @io -> U62
 fn now_ns_raw() @io -> U62
+fn unix_ms_raw() @io -> U62
+fn unix_ns_raw() @io -> U62
 fn sleep_ms_raw(ms: U62) @io -> ()
 
 -- Monotonic clock capability effect.
 pub eff Clock {
     fn now_ms() -> U62
     fn now_ns() -> U62
+}
+
+-- Wall-clock Unix timestamp capability effect (epoch `1970-01-01T00:00:00Z`).
+pub eff SystemClock {
+    fn unix_ms() -> U62
+    fn unix_ns() -> U62
 }
 
 -- Cooperatively suspendable sleep capability effect.
@@ -128,6 +136,7 @@ pub enum Timeout<T> {
 
 pub use Clock::*
 pub use Sleep::*
+pub use SystemClock::*
 
 -- Returns milliseconds elapsed since `since_ms`, clamped to `0`.
 pub fn elapsed_ms(since_ms: U62) @Clock -> U62 {
@@ -196,6 +205,12 @@ pub with fn clock_host() @io @with(Clock) -> () {
     with Clock::now_ns = \-> now_ns_raw()
 }
 
+-- Bridges `Time::SystemClock` to the host Unix wall clock.
+pub with fn system_clock_host() @io @with(SystemClock) -> () {
+    with SystemClock::unix_ms = \-> unix_ms_raw()
+    with SystemClock::unix_ns = \-> unix_ns_raw()
+}
+
 -- Bridges `Time::Sleep` to host timer suspension.
 attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn sleep_host() @io @with(Sleep) -> () {
@@ -240,6 +255,32 @@ pub with fn clock_fake(start_ns: U62, step_ns: U62) @with(Clock) -> () {
         }
     }
 where type ClockState = .{ var current: U62 }
+}
+
+-- Installs a deterministic Unix wall clock advancing by `step_ns` per query.
+pub with fn system_clock_fake(start_ns: U62, step_ns: U62) @with(SystemClock) -> () {
+    let mut state = SysClockState.{ var current: start_ns }
+    with {
+        SystemClock::unix_ns = ^mut \-> {
+            let now = state.current
+            if now <= U62_MAX - step_ns {
+                state.current = now + step_ns
+            } else {
+                state.current = U62_MAX
+            }
+            now
+        }
+        SystemClock::unix_ms = ^mut \-> {
+            let now = state.current
+            if now <= U62_MAX - step_ns {
+                state.current = now + step_ns
+            } else {
+                state.current = U62_MAX
+            }
+            now / NS_PER_MS
+        }
+    }
+where type SysClockState = .{ var current: U62 }
 }
 
 -- Installs a virtual clock and sleep simulator that advances time instantaneously on `sleep_ms`.

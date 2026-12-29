@@ -521,6 +521,7 @@ fn classify_runtime_op_domain(func: &Function, dst: Register, op: RuntimeOp) -> 
             | RuntimeOp::Raw64ArrayNew
             | RuntimeOp::Raw64ArrayWithCapacity
             | RuntimeOp::MapNew
+            | RuntimeOp::MapWithCapacity
             | RuntimeOp::Closure
             | RuntimeOp::Clone
     ) {

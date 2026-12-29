@@ -262,6 +262,16 @@ crate::__define_runtime_functions! {
     fn lrt_math_cos_raw(_rt, value: f64) -> f64 { value.cos() }
     fn lrt_math_tan_raw(_rt, value: f64) -> f64 { value.tan() }
     fn lrt_math_atan2_raw(_rt, y: f64, x: f64) -> f64 { y.atan2(x) }
+    fn lrt_math_asin_raw(_rt, value: f64) -> f64 { value.asin() }
+    fn lrt_math_acos_raw(_rt, value: f64) -> f64 { value.acos() }
+    fn lrt_math_atan_raw(_rt, value: f64) -> f64 { value.atan() }
+    fn lrt_math_log2_raw(_rt, value: f64) -> f64 { value.log2() }
+    fn lrt_math_log10_raw(_rt, value: f64) -> f64 { value.log10() }
+    fn lrt_math_hypot_raw(_rt, a: f64, b: f64) -> f64 { a.hypot(b) }
+    fn lrt_math_sinh_raw(_rt, value: f64) -> f64 { value.sinh() }
+    fn lrt_math_cosh_raw(_rt, value: f64) -> f64 { value.cosh() }
+    fn lrt_math_tanh_raw(_rt, value: f64) -> f64 { value.tanh() }
+    fn lrt_math_fma_raw(_rt, a: f64, b: f64, c: f64) -> f64 { a.mul_add(b, c) }
     fn lrt_math_round_f32_raw(_rt, value: f32) -> f32 { value.round() }
     fn lrt_math_pow_f32_raw(_rt, a: f32, b: f32) -> f32 { a.powf(b) }
     fn lrt_math_exp_f32_raw(_rt, value: f32) -> f32 { value.exp() }
@@ -270,6 +280,16 @@ crate::__define_runtime_functions! {
     fn lrt_math_cos_f32_raw(_rt, value: f32) -> f32 { value.cos() }
     fn lrt_math_tan_f32_raw(_rt, value: f32) -> f32 { value.tan() }
     fn lrt_math_atan2_f32_raw(_rt, y: f32, x: f32) -> f32 { y.atan2(x) }
+    fn lrt_math_asin_f32_raw(_rt, value: f32) -> f32 { value.asin() }
+    fn lrt_math_acos_f32_raw(_rt, value: f32) -> f32 { value.acos() }
+    fn lrt_math_atan_f32_raw(_rt, value: f32) -> f32 { value.atan() }
+    fn lrt_math_log2_f32_raw(_rt, value: f32) -> f32 { value.log2() }
+    fn lrt_math_log10_f32_raw(_rt, value: f32) -> f32 { value.log10() }
+    fn lrt_math_hypot_f32_raw(_rt, a: f32, b: f32) -> f32 { a.hypot(b) }
+    fn lrt_math_sinh_f32_raw(_rt, value: f32) -> f32 { value.sinh() }
+    fn lrt_math_cosh_f32_raw(_rt, value: f32) -> f32 { value.cosh() }
+    fn lrt_math_tanh_f32_raw(_rt, value: f32) -> f32 { value.tanh() }
+    fn lrt_math_fma_f32_raw(_rt, a: f32, b: f32, c: f32) -> f32 { a.mul_add(b, c) }
     fn lrt_print(rt, value: Value) -> Value { print(rt, value) }
     fn lrt_panic(rt, message: Value) -> Value {
         let text = read_text(rt, message).unwrap_or_else(|message| message.into());

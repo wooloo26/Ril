@@ -11,6 +11,54 @@ use std/set
 use std/set::Set
 use std/string
 
+-- Error returned by filesystem operations.
+pub enum Error {
+    NotFound
+    PermissionDenied
+    AlreadyExists
+    NotADirectory
+    IsADirectory
+    DirectoryNotEmpty
+    InvalidInput
+    InvalidUtf8
+    TooManyLinks
+    Unsupported
+    Other(str)
+}
+
+-- Returns a human-readable message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::NotFound -> "not found"
+        Error::PermissionDenied -> "permission denied"
+        Error::AlreadyExists -> "already exists"
+        Error::NotADirectory -> "not a directory"
+        Error::IsADirectory -> "is a directory"
+        Error::DirectoryNotEmpty -> "directory not empty"
+        Error::InvalidInput -> "invalid input"
+        Error::InvalidUtf8 -> "invalid UTF-8"
+        Error::TooManyLinks -> "too many symlink levels"
+        Error::Unsupported -> "unsupported"
+        Error::Other(detail) -> detail
+    }
+}
+
+fn decode_error(raw: (int, str)) -> Error {
+    let (code, detail) = raw
+    match code {
+        0 -> Error::NotFound
+        1 -> Error::PermissionDenied
+        2 -> Error::AlreadyExists
+        3 -> Error::NotADirectory
+        4 -> Error::IsADirectory
+        5 -> Error::DirectoryNotEmpty
+        6 -> Error::InvalidInput
+        7 -> Error::TooManyLinks
+        8 -> Error::Unsupported
+        _ -> Error::Other(detail)
+    }
+}
+
 -- Coarse filesystem entry kind.
 pub enum FileKind {
     File
@@ -30,20 +78,20 @@ pub newtype Metadata(.{
     modified_ms: int,
 })
 
-fn read_bytes_raw(path: str) @io -> !<bytes, str>
-fn write_bytes_raw(path: str, data: bytes) @io -> !<(), str>
-fn read_dir_raw(path: str) @io -> new !<[](str, int), str>
-fn metadata_raw(path: str) @io -> !<(int, int, bool, int), str>
-fn canonicalize_raw(path: str) @io -> !<str, str>
-fn create_dir_all_raw(path: str) @io -> !<(), str>
-fn remove_file_raw(path: str) @io -> !<(), str>
-fn remove_dir_all_raw(path: str) @io -> !<(), str>
-fn rename_raw(from: str, to: str) @io -> !<(), str>
-fn make_temp_dir(prefix: str) @io -> !<str, str>
-fn read_link_raw(path: str) @io -> !<str, str>
-fn symlink_raw(target: str, link: str) @io -> !<(), str>
-fn sync_raw(path: str) @io -> !<(), str>
-fn set_mode_raw(path: str, mode: U32) @io -> !<(), str>
+fn read_bytes_raw(path: str) @io -> !<bytes, (int, str)>
+fn write_bytes_raw(path: str, data: bytes) @io -> !<(), (int, str)>
+fn read_dir_raw(path: str) @io -> new !<[](str, int), (int, str)>
+fn metadata_raw(path: str) @io -> !<(int, int, bool, int), (int, str)>
+fn canonicalize_raw(path: str) @io -> !<str, (int, str)>
+fn create_dir_all_raw(path: str) @io -> !<(), (int, str)>
+fn remove_file_raw(path: str) @io -> !<(), (int, str)>
+fn remove_dir_all_raw(path: str) @io -> !<(), (int, str)>
+fn rename_raw(from: str, to: str) @io -> !<(), (int, str)>
+fn make_temp_dir(prefix: str) @io -> !<str, (int, str)>
+fn read_link_raw(path: str) @io -> !<str, (int, str)>
+fn symlink_raw(target: str, link: str) @io -> !<(), (int, str)>
+fn sync_raw(path: str) @io -> !<(), (int, str)>
+fn set_mode_raw(path: str, mode: U32) @io -> !<(), (int, str)>
 
 fn decode_kind(tag: int) -> FileKind {
     match tag {
@@ -54,35 +102,79 @@ fn decode_kind(tag: int) -> FileKind {
     }
 }
 
-fn read_dir_host(path: str) @io -> new !<[]DirEntry, str> {
-    let raw = read_dir_raw(path)?
+fn read_bytes_host(path: str) @io -> !<bytes, Error> {
+    Result::map_error(read_bytes_raw(path), decode_error)
+}
+
+fn write_bytes_host(path: str, data: bytes) @io -> !<(), Error> {
+    Result::map_error(write_bytes_raw(path, data), decode_error)
+}
+
+fn read_dir_host(path: str) @io -> new !<[]DirEntry, Error> {
+    let raw = Result::map_error(read_dir_raw(path), decode_error)?
     Ok([in(raw) as (name, tag) -> DirEntry::(.{ name, kind: decode_kind(tag) })])
 }
 
-fn metadata_host(path: str) @io -> !<Metadata, str> {
-    let (tag, size, read_only, modified_ms) = metadata_raw(path)?
+fn metadata_host(path: str) @io -> !<Metadata, Error> {
+    let (tag, size, read_only, modified_ms) = Result::map_error(metadata_raw(path), decode_error)?
     Ok(Metadata::(.{ kind: decode_kind(tag), size, read_only, modified_ms }))
+}
+
+fn canonicalize_host(path: str) @io -> !<str, Error> {
+    Result::map_error(canonicalize_raw(path), decode_error)
+}
+
+fn create_dir_all_host(path: str) @io -> !<(), Error> {
+    Result::map_error(create_dir_all_raw(path), decode_error)
+}
+
+fn remove_file_host(path: str) @io -> !<(), Error> {
+    Result::map_error(remove_file_raw(path), decode_error)
+}
+
+fn remove_dir_all_host(path: str) @io -> !<(), Error> {
+    Result::map_error(remove_dir_all_raw(path), decode_error)
+}
+
+fn rename_host(from: str, to: str) @io -> !<(), Error> {
+    Result::map_error(rename_raw(from, to), decode_error)
+}
+
+fn read_link_host(path: str) @io -> !<str, Error> {
+    Result::map_error(read_link_raw(path), decode_error)
+}
+
+fn symlink_host(target: str, link: str) @io -> !<(), Error> {
+    Result::map_error(symlink_raw(target, link), decode_error)
+}
+
+fn sync_host(path: str) @io -> !<(), Error> {
+    Result::map_error(sync_raw(path), decode_error)
+}
+
+fn set_mode_host(path: str, mode: U32) @io -> !<(), Error> {
+    Result::map_error(set_mode_raw(path, mode), decode_error)
 }
 
 -- Read-only filesystem capability effect.
 pub eff Read {
-    fn read_bytes(path: str) -> !<bytes, str>
-    fn read_dir(path: str) -> new !<[]DirEntry, str>
-    fn metadata(path: str) -> !<Metadata, str>
-    fn canonicalize(path: str) -> !<str, str>
-    fn read_link(path: str) -> !<str, str>
+    fn read_bytes(path: str) -> !<bytes, Error>
+    fn read_dir(path: str) -> new !<[]DirEntry, Error>
+    fn metadata(path: str) -> !<Metadata, Error>
+    fn canonicalize(path: str) -> !<str, Error>
+    fn read_link(path: str) -> !<str, Error>
 }
 
 -- Mutating filesystem capability effect.
 pub eff Write {
-    fn write_bytes(path: str, data: bytes) -> !<(), str>
-    fn create_dir_all(path: str) -> !<(), str>
-    fn remove_file(path: str) -> !<(), str>
-    fn remove_dir_all(path: str) -> !<(), str>
-    fn rename(src: str, dst: str) -> !<(), str>
-    fn symlink(target: str, link: str) -> !<(), str>
-    fn sync(path: str) -> !<(), str>
-    fn set_mode(path: str, mode: U32) -> !<(), str>
+    fn write_bytes(path: str, data: bytes) -> !<(), Error>
+    fn create_dir_all(path: str) -> !<(), Error>
+    fn remove_file(path: str) -> !<(), Error>
+    fn remove_dir_all(path: str) -> !<(), Error>
+    fn rename(src: str, dst: str) -> !<(), Error>
+    fn symlink(target: str, link: str) -> !<(), Error>
+    fn sync(path: str) -> !<(), Error>
+    fn set_mode(path: str, mode: U32) -> !<(), Error>
 }
 
 -- Composite read/write filesystem capability effect.
@@ -91,12 +183,12 @@ pub eff FileSystem = Read + Write
 pub use Read::*
 pub use Write::*
 
--- Reads `path` as UTF-8 text, failing on invalid UTF-8.
-pub fn read_text(path: str) @Read @gc -> !<str, str> {
+-- Reads `path` as UTF-8 text, failing with `Error::InvalidUtf8` on invalid UTF-8.
+pub fn read_text(path: str) @Read @gc -> !<str, Error> {
     let raw = Read::read_bytes(path)?
     match String::decode_utf8(raw) {
         Some(text) -> Ok(text)
-        None -> Err("file is not valid UTF-8: {path}")
+        None -> Err(Error::InvalidUtf8)
     }
 }
 
@@ -125,12 +217,12 @@ pub fn is_dir(path: str) @Read -> bool {
 }
 
 -- Writes UTF-8 `text` to `path`, creating or truncating it.
-pub fn write_text(path: str, text: str) @Write @gc -> !<(), str> {
+pub fn write_text(path: str, text: str) @Write @gc -> !<(), Error> {
     Write::write_bytes(path, String::encode_utf8(text))
 }
 
 -- Crash-safely writes `data` to `path` via sibling temp file, `sync`, atomic `rename`, and parent `sync`.
-pub fn write_atomic(path: str, data: bytes) @Write @gc -> !<(), str> {
+pub fn write_atomic(path: str, data: bytes) @Write @gc -> !<(), Error> {
     let tmp = "{path}.ril_tmp"
     var committed = false
     defer if !committed {
@@ -148,13 +240,13 @@ pub fn write_atomic(path: str, data: bytes) @Write @gc -> !<(), str> {
 }
 
 -- Copies file contents from `src` to `dst` without implicitly creating parent directories.
-pub fn copy_file(src: str, dst: str) @FileSystem -> !<(), str> {
+pub fn copy_file(src: str, dst: str) @FileSystem -> !<(), Error> {
     let data = Read::read_bytes(src)?
     Write::write_bytes(dst, data)
 }
 
 -- Recursively copies directory tree `src` into `dst`.
-pub fn copy_dir_all(src: str, dst: str) @FileSystem @gc -> !<(), str> {
+pub fn copy_dir_all(src: str, dst: str) @FileSystem @gc -> !<(), Error> {
     let mut work: [](str, str) = [(src, dst)]
     recur @diverge {
         let Some(cur_src, cur_dst) = Array::pop(mut work) else {
@@ -183,7 +275,7 @@ pub fn copy_dir_all(src: str, dst: str) @FileSystem @gc -> !<(), str> {
 }
 
 -- Recursively collects regular file paths under `root`, pruning directories where `should_skip_dir(name)` holds.
-pub fn walk(root: str, should_skip_dir: fn(str) @& -> bool) @Read @gc -> new !<[]str, str> {
+pub fn walk(root: str, should_skip_dir: fn(str) @& -> bool) @Read @gc -> new !<[]str, Error> {
     if is_file(root) {
         return Ok([Path::normalize(root)])
     }
@@ -228,8 +320,8 @@ pub sub TempDir {
 
     -- Creates a unique temporary directory prefixed with `prefix`.
     attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
-    pub fn create(prefix: str = "tmp-") @io @gc -> !<TempDir, str> {
-        let dir = Super::make_temp_dir(prefix)?
+    pub fn create(prefix: str = "tmp-") @io @gc -> !<TempDir, Super::Error> {
+        let dir = Result::map_error(Super::make_temp_dir(prefix), Super::decode_error)?
         Ok(TempDir::(dir))
     }
 
@@ -246,9 +338,9 @@ pub sub TempDir {
 
     -- Consumes `d` and removes its directory tree, returning any I/O error.
     attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
-    pub fn remove(d: TempDir) @io @gc -> !<(), str> {
+    pub fn remove(d: TempDir) @io @gc -> !<(), Super::Error> {
         let TempDir::(p) = d
-        Super::remove_dir_all_raw(p)
+        Super::remove_dir_all_host(p)
     }
 
     -- Consumes `d` and removes its directory tree, discarding errors for `defer` cleanup.
@@ -265,11 +357,11 @@ pub use TempDir::TempDir
 attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn read_host() @io @with(Read) -> () {
     with {
-        Read::read_bytes = read_bytes_raw
+        Read::read_bytes = read_bytes_host
         Read::read_dir = read_dir_host
         Read::metadata = metadata_host
-        Read::canonicalize = canonicalize_raw
-        Read::read_link = read_link_raw
+        Read::canonicalize = canonicalize_host
+        Read::read_link = read_link_host
     }
 }
 
@@ -277,19 +369,19 @@ pub with fn read_host() @io @with(Read) -> () {
 attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn host() @io @with(FileSystem) -> () {
     with {
-        Read::read_bytes = read_bytes_raw
+        Read::read_bytes = read_bytes_host
         Read::read_dir = read_dir_host
         Read::metadata = metadata_host
-        Read::canonicalize = canonicalize_raw
-        Read::read_link = read_link_raw
-        Write::write_bytes = write_bytes_raw
-        Write::create_dir_all = create_dir_all_raw
-        Write::remove_file = remove_file_raw
-        Write::remove_dir_all = remove_dir_all_raw
-        Write::rename = rename_raw
-        Write::symlink = symlink_raw
-        Write::sync = sync_raw
-        Write::set_mode = set_mode_raw
+        Read::canonicalize = canonicalize_host
+        Read::read_link = read_link_host
+        Write::write_bytes = write_bytes_host
+        Write::create_dir_all = create_dir_all_host
+        Write::remove_file = remove_file_host
+        Write::remove_dir_all = remove_dir_all_host
+        Write::rename = rename_host
+        Write::symlink = symlink_host
+        Write::sync = sync_host
+        Write::set_mode = set_mode_host
     }
 }
 
@@ -297,7 +389,7 @@ fn dir_prefix(norm: str) -> str {
     if norm == "/" { "/" } else { "{norm}/" }
 }
 
-ref fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, str> {
+ref fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, Error> {
     recur in(0..16), Path::normalize(p) as cur {
         match symlinks?[cur] {
             None -> return Ok(cur)
@@ -314,7 +406,7 @@ ref fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, str> {
             }
         }
     }
-    Err("too many symlink levels: {p}")
+    Err(Error::TooManyLinks)
 }
 
 -- Scoped inspection handle returned by `Fs::memory`.
@@ -360,26 +452,26 @@ pub with fn memory(initial: [str: bytes] = [:]) @gc @with(FileSystem) -> ref Mem
     }
     state
 where
-    ref fn mem_canonicalize(p: str) &up(ref state) -> !<str, str> {
+    ref fn mem_canonicalize(p: str) &up(ref state) -> !<str, Error> {
         resolve_mem_links(ref state._.symlinks, p)
     }
 
-    ref fn mem_read_link(p: str) &up(ref state) -> !<str, str> {
+    ref fn mem_read_link(p: str) &up(ref state) -> !<str, Error> {
         match state._.symlinks?[Path::normalize(p)] {
             Some(target) -> Ok(target)
-            None -> Err("not a symlink: {p}")
+            None -> Err(Error::InvalidInput)
         }
     }
 
-    ref fn mem_read_bytes(p: str) &up(ref state) -> !<bytes, str> {
+    ref fn mem_read_bytes(p: str) &up(ref state) -> !<bytes, Error> {
         let resolved = resolve_mem_links(ref state._.symlinks, p)?
         match state._.store?[resolved] {
             Some(data) -> Ok(data)
-            None -> Err("not found: {p}")
+            None -> Err(Error::NotFound)
         }
     }
 
-    ref fn mem_read_dir(p: str) &up(ref state) -> new !<[]DirEntry, str> {
+    ref fn mem_read_dir(p: str) &up(ref state) -> new !<[]DirEntry, Error> {
         let norm = resolve_mem_links(ref state._.symlinks, p)?
         let prefix = match norm {
             "." | "" -> ""
@@ -416,7 +508,7 @@ where
         Ok(entries)
     }
 
-    ref fn mem_metadata(p: str) &up(ref state) -> !<Metadata, str> {
+    ref fn mem_metadata(p: str) &up(ref state) -> !<Metadata, Error> {
         let resolved = resolve_mem_links(ref state._.symlinks, p)?
         match state._.store?[resolved] {
             Some(data) -> {
@@ -453,31 +545,31 @@ where
                         }))
                     }
                 }
-                Err("not found: {p}")
+                Err(Error::NotFound)
             }
         }
     }
 
-    mut fn mem_write_bytes(p: str, data: bytes) &up(mut state) -> !<(), str> {
+    mut fn mem_write_bytes(p: str, data: bytes) &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
         let _ = Map::remove(mut state._.symlinks, norm)
         Map::insert(mut state._.store, norm, data)
         Ok()
     }
 
-    mut fn mem_remove_file(p: str) &up(mut state) -> !<(), str> {
+    mut fn mem_remove_file(p: str) &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
         let _ = Map::remove(mut state._.modes, norm)
         match Map::remove(mut state._.symlinks, norm) {
             Some(_) -> Ok()
             None -> match Map::remove(mut state._.store, norm) {
                 Some(_) -> Ok()
-                None -> Err("not found: {p}")
+                None -> Err(Error::NotFound)
             }
         }
     }
 
-    mut fn mem_remove_dir_all(p: str) &up(mut state) -> !<(), str> {
+    mut fn mem_remove_dir_all(p: str) &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
         let prefix = dir_prefix(norm)
         let ks = Map::keys(ref state._.store)
@@ -496,7 +588,7 @@ where
         Ok()
     }
 
-    mut fn mem_rename(src: str, dst: str) &up(mut state) -> !<(), str> {
+    mut fn mem_rename(src: str, dst: str) &up(mut state) -> !<(), Error> {
         let norm_src = Path::normalize(src)
         let norm_dst = Path::normalize(dst)
         match Map::remove(mut state._.symlinks, norm_src) {
@@ -518,21 +610,21 @@ where
                     }
                     Ok()
                 }
-                None -> Err("not found: {src}")
+                None -> Err(Error::NotFound)
             }
         }
     }
 
-    mut fn mem_symlink(target: str, link: str) &up(mut state) -> !<(), str> {
+    mut fn mem_symlink(target: str, link: str) &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(link)
         if state._.store?[norm] != None || state._.symlinks?[norm] != None {
-            return Err("already exists: {link}")
+            return Err(Error::AlreadyExists)
         }
         Map::insert(mut state._.symlinks, norm, target)
         Ok()
     }
 
-    ref fn mem_sync(p: str) &up(ref state) -> !<(), str> {
+    ref fn mem_sync(p: str) &up(ref state) -> !<(), Error> {
         let norm = Path::normalize(p)
         if norm == "." || norm == "/" || state._.store?[norm] != None ||
             state._.symlinks?[norm] != None {
@@ -549,13 +641,13 @@ where
                 return Ok()
             }
         }
-        Err("not found: {p}")
+        Err(Error::NotFound)
     }
 
-    mut fn mem_set_mode(p: str, mode: U32) &up(mut state) -> !<(), str> {
+    mut fn mem_set_mode(p: str, mode: U32) &up(mut state) -> !<(), Error> {
         let resolved = resolve_mem_links(ref state._.symlinks, p)?
         if state._.store?[resolved] == None {
-            return Err("not found: {p}")
+            return Err(Error::NotFound)
         }
         Map::insert(mut state._.modes, resolved, mode)
         Ok()

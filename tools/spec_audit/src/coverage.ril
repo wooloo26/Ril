@@ -74,7 +74,11 @@ pub fn analyze_traceability(
                             }
                         }
                     }
-                    Err(err) -> Array::push(mut state.errors, "could not read {path}: {err}")
+                    Err(err) ->
+                        Array::push(
+                            mut state.errors,
+                            "could not read {path}: {Fs::message(err)}",
+                        )
                 }
             }
             len(paths)

@@ -81,10 +81,13 @@ fn run_compiled_ref(
     if !spec.available || !Fs::is_file(spec.src) {
         return Ok(None)
     }
-    let out = Process::run(Process::Command::(.{
-        program: spec.compiler,
-        args: spec.compile_args,
-    }))?
+    let out = Result::map_error(
+        Process::run(Process::Command::(.{
+            program: spec.compiler,
+            args: spec.compile_args,
+        })),
+        Process::message,
+    )?
     if !Process::is_ok(out) {
         let err = Process::stderr_text(out) ?? ""
         return Err("failed compiling {spec.lang} reference {spec.src}: {err}")

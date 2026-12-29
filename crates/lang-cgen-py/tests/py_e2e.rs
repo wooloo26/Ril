@@ -1134,7 +1134,7 @@ use std/sys
 fn main() @io -> () {
     let td = match Fs::TempDir::create("ril_py_b2_") {
         Ok(d) -> d
-        Err(e) -> panic(e)
+        Err(e) -> panic(Fs::message(e))
     }
     defer Fs::TempDir::cleanup(td)
     let root = Fs::TempDir::path(ref td)
@@ -1143,11 +1143,11 @@ fn main() @io -> () {
         with Fs::host()
         let p1 = Path::join(root, "a.bin")
         let lnk = Path::join(root, "cur")
-        match Fs::write_atomic(p1, bytes"PY_OTA") { Ok() -> (); Err(e) -> panic(e) }
-        match Fs::set_mode(p1, 0o755) { Ok() -> (); Err(e) -> panic(e) }
-        match Fs::symlink(p1, lnk) { Ok() -> (); Err(e) -> panic(e) }
-        let tgt = match Fs::read_link(lnk) { Ok(t) -> t; Err(e) -> panic(e) }
-        let data = match Fs::read_bytes(lnk) { Ok(d) -> d; Err(e) -> panic(e) }
+        match Fs::write_atomic(p1, bytes"PY_OTA") { Ok() -> (); Err(e) -> panic(Fs::message(e)) }
+        match Fs::set_mode(p1, 0o755) { Ok() -> (); Err(e) -> panic(Fs::message(e)) }
+        match Fs::symlink(p1, lnk) { Ok() -> (); Err(e) -> panic(Fs::message(e)) }
+        let tgt = match Fs::read_link(lnk) { Ok(t) -> t; Err(e) -> panic(Fs::message(e)) }
+        let data = match Fs::read_bytes(lnk) { Ok(d) -> d; Err(e) -> panic(Fs::message(e)) }
         if tgt == p1 && data == bytes"PY_OTA" { 1 } else { 0 }
     }
 
@@ -1465,4 +1465,96 @@ fn main() @io -> () {
     let (code, stdout, stderr) = run_py(&out.py, &[]);
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "9");
+}
+
+#[test]
+fn py_e2e_math_system_clock_env_sys_format_structured_errors_and_parity() {
+    let source = r#"
+use std/env
+use std/fs
+use std/io
+use std/os
+use std/path
+use std/process
+use std/sys
+use std/time
+
+fn main() @io -> () {
+    with Os::host()
+    let m_ok = Math::log2(16.0) == 4.0 &&
+        Math::log10(1000.0) == 3.0 &&
+        Math::hypot(3.0, 4.0) == 5.0 &&
+        Math::sinh(0.0) == 0.0 &&
+        Math::cosh(0.0) == 1.0 &&
+        Math::tanh(0.0) == 0.0 &&
+        Math::fma(1.0e308, 2.0, -1.0e308) == 1.0e308 &&
+        Float::abs(Math::asin(0.5) + Math::acos(0.5) - (Math::PI / 2.0)) < 1.0e-12 &&
+        Float::abs(Math::atan(1.0) - (Math::PI / 4.0)) < 1.0e-12 &&
+        Float::is_nan(Math::asin(2.0)) &&
+        Float::is_nan(Math::log2(-1.0)) &&
+        Float::is_nan(Math::log10(-1.0)) &&
+        Math::fma<f32>(2.0, 3.0, 4.0) == 10.0
+
+    -- Verify monotonic now_ms (bug #1 fix!) vs wall-clock unix_ms/unix_ns!
+    let clk_ok = Time::now_ms() < 60000 &&
+        Time::unix_ms() > 1700000000000 &&
+        Time::unix_ns() > 1700000000000000000
+
+    let mut mp: [str: int] = Map::with_capacity(8)
+    Map::insert(mut mp, "a", 1)
+    let mut st: Set<int> = Set::with_capacity(8)
+    Set::insert(mut st, 2)
+    let col_ok = mp?["a"] == Some(1) && in(2, ref st)
+
+    let env_ok = len(Env::temp_dir()) > 0 && match Env::executable_path() {
+        Ok(p) -> len(p) > 0
+        Err(_) -> false
+    }
+
+    let mut buf: [32]U8 = [in(0..32) -> 0]
+    let ns = match Sys::Format::write_str(mut buf, "hi") { Ok(n) -> n; Err(_) -> 0 }
+    let nf = match Sys::Format::write_f64(mut buf, 3.14) { Ok(n) -> n; Err(_) -> 0 }
+    let f32_v: f32 = 1.5
+    let nf32 = match Sys::Format::write_f32(mut buf, f32_v) { Ok(n) -> n; Err(_) -> 0 }
+    let fmt_ok = ns == 2 && nf == 4 && nf32 == 3
+
+    -- Verify Python parity bug #3 fixes: Fs::read_dir (name, kind) and Fs::metadata (4-tuple) + Fs::Error::NotFound!
+    let td = match Fs::TempDir::create("ril_py_c5_") {
+        Ok(d) -> d
+        Err(e) -> panic(Fs::message(e))
+    }
+    defer Fs::TempDir::cleanup(td)
+    let root = Fs::TempDir::path(ref td)
+    let fpath = Path::join(root, "hello.txt")
+    match Fs::write_text(fpath, "world") {
+        Ok() -> ()
+        Err(e) -> panic(Fs::message(e))
+    }
+    let dir_ok = match Fs::read_dir(root) {
+        Ok(entries) -> len(entries) == 1 && entries[0].name == "hello.txt" && entries[0].kind == Fs::FileKind::File
+        Err(_) -> false
+    }
+    let meta_ok = match Fs::metadata(fpath) {
+        Ok(m) -> m.kind == Fs::FileKind::File && m.size == 5 && m.modified_ms > 1700000000000
+        Err(_) -> false
+    }
+    let fs_err_ok = match Fs::read_bytes("/nonexistent_ril_py_path_987654321") {
+        Err(Fs::Error::NotFound) -> true
+        _ -> false
+    }
+    let proc_err_ok = match Process::run(Process::Command::(.{ program: "__nonexistent_ril_py_bin__" })) {
+        Err(Process::Error::NotFound) -> true
+        _ -> false
+    }
+    Io::println("{m_ok}|{clk_ok}|{col_ok}|{env_ok}|{fmt_ok}|{dir_ok}|{meta_ok}|{fs_err_ok}|{proc_err_ok}")
+}
+"#;
+    let out = compile_ril_to_py(source, Unit::Bin, "commit5_py.ril")
+        .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_py(&out.py, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(
+        stdout.trim(),
+        "true|true|true|true|true|true|true|true|true"
+    );
 }

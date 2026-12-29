@@ -556,6 +556,10 @@ crate::__define_runtime_functions! {
         Value::UNIT
     }
     fn lrt_map(rt) -> Value { rt.gc.alloc(Object::Map(RtMap::new())) }
+    fn lrt_map_with_capacity(rt, cap: Value) -> Value {
+        let n = rt.gc.integer(cap).and_then(|v| v.to_usize()).unwrap_or(0);
+        rt.gc.alloc(Object::Map(RtMap::with_capacity(n)))
+    }
     fn lrt_array_pop(rt, target: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         if let Some(p) = target.as_ptr() {

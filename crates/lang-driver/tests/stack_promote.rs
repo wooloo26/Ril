@@ -48,7 +48,7 @@ use std/io
 type Point = .{ var x: int, var y: int }
 type Pair = .{ a: Point, b: Point }
 fn main() @io -> () {
-    with Io::host()
+    with Io::output_host()
     let total = recur 0..50 as i..end, 0 as total {
         if i < end {
             let mut p = Point.{ var x: i, var y: i + 1 }

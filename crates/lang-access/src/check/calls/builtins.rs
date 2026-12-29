@@ -551,7 +551,7 @@ impl Analyzer<'_> {
                     .insert(Coordinate::Index("0".into()), payload);
                 return result;
             }
-            Some(Intrinsic::SetEmpty) => {
+            Some(Intrinsic::SetEmpty | Intrinsic::SetWithCapacity | Intrinsic::MapWithCapacity) => {
                 return Datum::source(span, Access::Mut, true);
             }
             Some(Intrinsic::MapKeys | Intrinsic::SetToArray) => {

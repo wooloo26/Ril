@@ -106,7 +106,7 @@ pkg fn run_cli() @Env::Environment @Fs::Read @Io::Console -> int {
     let text = match Fs::read_text(path) {
         Ok(s) -> s
         Err(e) -> {
-            Io::eprintln("commit_msg: {e}")
+            Io::eprintln("commit_msg: {Fs::message(e)}")
             return 2
         }
     }

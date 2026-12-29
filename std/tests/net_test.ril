@@ -310,7 +310,7 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
 
     let td = match Fs::TempDir::create("ril_net_b2_") {
         Ok(d) -> d
-        Err(e) -> panic(e)
+        Err(e) -> panic(Fs::message(e))
     }
     defer Fs::TempDir::cleanup(td)
     let sock_path = Path::join(Fs::TempDir::path(ref td), "wei.sock")

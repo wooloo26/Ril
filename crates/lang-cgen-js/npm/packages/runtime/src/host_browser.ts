@@ -59,6 +59,13 @@ export function createBrowserHost(): RilHostAdapter {
       const now = BROWSER_GLOBAL.performance ? BROWSER_GLOBAL.performance.now() : Date.now();
       return BigInt(Math.max(0, Math.floor((now - startPerf) * 1_000_000)));
     },
+    timeUnixMs(): bigint {
+      return BigInt(Math.max(0, Date.now()));
+    },
+    timeUnixNs(): bigint {
+      const ns = BigInt(Math.max(0, Date.now())) * 1_000_000n;
+      return ns > 4611686018427387903n ? 4611686018427387903n : ns;
+    },
     timeSleepMs(_rt: RilRuntime, ms: RilValue): RilValue | AwaitSignal {
       const dur = Number(ms);
       if (dur <= 0 || !BROWSER_GLOBAL.setTimeout) return $UNIT;

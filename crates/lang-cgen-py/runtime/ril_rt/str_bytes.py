@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .values import _NONE, _RilArr, _RilBytes, _RilStr, _some, _text, _unwrap_draft
-from .vm import _register_ops
+from .vm import _copy_bytes_to_sys_dst, _register_ops
 
 if TYPE_CHECKING:
     from .vm import _RilRuntime
@@ -152,6 +152,13 @@ def _op_bytes_from_hex(rt: _RilRuntime, s: Any) -> Any:
         return _NONE
 
 
+def _op_sys_str_copy_bytes(rt: _RilRuntime, dst: Any, text: Any) -> int:
+    raw = _unwrap_draft(text)
+    if type(raw) is not _RilStr:
+        return -1
+    return _copy_bytes_to_sys_dst(rt, dst, raw.v.encode("utf-8"))
+
+
 _register_ops(
     concat=_op_concat,
     concat_many=_op_concat_many,
@@ -177,4 +184,5 @@ _register_ops(
     bytes_slice_utf8=_op_bytes_slice_utf8,
     bytes_to_hex=_op_bytes_to_hex,
     bytes_from_hex=_op_bytes_from_hex,
+    sys_str_copy_bytes=_op_sys_str_copy_bytes,
 )

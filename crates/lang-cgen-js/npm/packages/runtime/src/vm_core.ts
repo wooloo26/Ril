@@ -18,6 +18,8 @@ import {
   $intShl,
   $intShr,
   $isRilObj,
+  $mathFma,
+  $mathFmaF32,
   $mathRound,
   $mkArr,
   $mkBytes,
@@ -212,11 +214,16 @@ export interface RilHostAdapter {
   readStdinExact?(rt: RilRuntime, count: RilValue): RilValue;
   timeNowMs?(rt: RilRuntime): bigint;
   timeNowNs?(rt: RilRuntime): bigint;
+  timeUnixMs?(rt: RilRuntime): bigint;
+  timeUnixNs?(rt: RilRuntime): bigint;
   timeSleepMs?(rt: RilRuntime, ms: RilValue): RilValue | AwaitSignal;
   envArgs?(rt: RilRuntime): RilValue;
   envVar?(rt: RilRuntime, name: RilValue): RilValue;
   envVars?(rt: RilRuntime): RilValue;
   envCurrentDir?(rt: RilRuntime): RilValue;
+  envTempDir?(rt: RilRuntime): RilValue;
+  envHomeDir?(rt: RilRuntime): RilValue;
+  envExecutablePath?(rt: RilRuntime): RilValue;
   fsReadBytes?(rt: RilRuntime, p: RilValue): RilValue;
   fsWriteBytes?(rt: RilRuntime, p: RilValue, data: RilValue): RilValue;
   fsReadDir?(rt: RilRuntime, p: RilValue): RilValue;
@@ -1376,6 +1383,9 @@ export interface RilRuntimeOps {
   sysBufSplitView(rt: RilRuntime, handle: RilValue, offset: RilValue, len: RilValue): bigint;
   sysBufSplitCommit(rt: RilRuntime, parent: RilValue, view: RilValue, offset: RilValue): RilValue;
   sysRandomFill(rt: RilRuntime, dst: RilValue): RilValue;
+  sysStrCopyBytes(rt: RilRuntime, dst: RilValue, text: RilValue): bigint;
+  sysFormatF64(rt: RilRuntime, dst: RilValue, x: number): bigint;
+  sysFormatF32(rt: RilRuntime, dst: RilValue, x: number): bigint;
   finish(rt: RilRuntime, value: RilValue): number;
 }
 
@@ -1410,6 +1420,8 @@ export const $ops: RilRuntimeOps = {
   $inspectTyped,
   // @ril-section: MATH_FMT
   $mathRound,
+  $mathFma,
+  $mathFmaF32,
   $parseF64,
   // @ril-end-section
   // @ril-section: STR_BYTES

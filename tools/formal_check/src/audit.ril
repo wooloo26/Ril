@@ -43,7 +43,7 @@ fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Runner -> !<(int, 
         args,
         cwd: Some(formal_dir),
     })
-    let out = Process::run(cmd)?
+    let out = Result::map_error(Process::run(cmd), Process::message)?
     let combined = "{Process::stdout_text(out) ?? ""}{Process::stderr_text(out) ?? ""}"
     Ok(out.status, combined)
 }
@@ -76,7 +76,7 @@ pkg fn verify_imports(output: str, root: str) @Fs::Read -> !<(), str> {
         let mut names: []str = ["AccessModel"]
         let pkg_dir = Path::join(root, "AccessModel")
         if Fs::is_dir(pkg_dir) {
-            let found = Fs::walk(pkg_dir, skip_hidden)?
+            let found = Result::map_error(Fs::walk(pkg_dir, skip_hidden), Fs::message)?
                 |> Array::filter(\f -> Path::extension(f) == Some("lean"))
                 |> Array::map(\f -> {
                     let rel = Path::relative_to(f, root) ?? f
@@ -102,7 +102,10 @@ fn audit_entrypoint(
     module_name: str,
 ) @Fs::FileSystem @Process::Runner @Io::Output -> !<str, str> {
     let probe = Path::join(scratch_root, "Entry_{module_name}.lean")
-    Fs::write_text(probe, "import {module_name}\nimport AuditSupport\naudit_access\n")?
+    Result::map_error(
+        Fs::write_text(probe, "import {module_name}\nimport AuditSupport\naudit_access\n"),
+        Fs::message,
+    )?
     let output = run_lake(formal_dir, ["env", "lean", probe])?
     Io::print(output)
     verify_imports(output, formal_dir)?
@@ -121,7 +124,7 @@ fn audit_rejection(
 ) @Fs::FileSystem @Process::Runner @Io::Output -> !<(), str> {
     let probe_path = Path::join(scratch_root, "Probe_{idx}.lean")
     let src = "import AccessModel\nimport AuditSupport\nnamespace {probe.namespace}\n{probe.body}\nend {probe.namespace}\naudit_access\n"
-    Fs::write_text(probe_path, src)?
+    Result::map_error(Fs::write_text(probe_path, src), Fs::message)?
     let (status, output) = run_lake_unchecked(formal_dir, ["env", "lean", probe_path])?
     if status == 0 || !String::contains(output, probe.expected) {
         return Err("Audit self-test did not reject as expected ({probe.expected}):\n{output}")
@@ -136,13 +139,16 @@ fn trailing_declaration_rejection(
 ) @Fs::FileSystem @Process::Runner @Io::Output -> !<(), str> {
     let library = Path::join(formal_dir, ".lake/build/lib/lean")
     let probe_dir = Path::join(library, "AccessModel/AuditTailProbe")
-    Fs::create_dir_all(probe_dir)?
+    Result::map_error(Fs::create_dir_all(probe_dir), Fs::message)?
     defer Result::ignore(Fs::remove_dir_all(probe_dir))
     let source = Path::join(probe_dir, "Probe.lean")
     let olean = Path::join(probe_dir, "Probe.olean")
-    Fs::write_text(
-        source,
-        "import Audit\naudit_access\nnamespace OutsideModel\naxiom afterAudit : False\nend OutsideModel\n",
+    Result::map_error(
+        Fs::write_text(
+            source,
+            "import Audit\naudit_access\nnamespace OutsideModel\naxiom afterAudit : False\nend OutsideModel\n",
+        ),
+        Fs::message,
     )?
     let compiled = run_lake(
         formal_dir,
@@ -166,8 +172,11 @@ fn trailing_declaration_rejection(
 fn orphan_rejection(output: str, scratch_root: str) @Fs::FileSystem @Io::Output -> !<(), str> {
     let root = Path::join(scratch_root, "orphan")
     let pkg_dir = Path::join(root, "AccessModel")
-    Fs::create_dir_all(pkg_dir)?
-    Fs::write_text(Path::join(pkg_dir, "OrphanProbe.lean"), "def orphan : Nat := 0\n")?
+    Result::map_error(Fs::create_dir_all(pkg_dir), Fs::message)?
+    Result::map_error(
+        Fs::write_text(Path::join(pkg_dir, "OrphanProbe.lean"), "def orphan : Nat := 0\n"),
+        Fs::message,
+    )?
     match verify_imports(output, root) {
         Ok() -> return Err("Import audit failed to reject an orphan source module")
         Err(msg) -> {

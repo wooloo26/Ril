@@ -1,5 +1,5 @@
 // @ril/runtime/vm_core — Generator-Stack Trampoline VM core, fiber lifecycle, and op registry.
-import { $clone, $cmp, $decodeUtf8, $draftAbort, $draftBegin, $draftCommit, $draftRead, $encodeUtf8, $eq, $err, $inspectStr, $inspectTyped, $intDiv, $intRem, $intShl, $intShr, $isRilObj, $mathRound, $mkArr, $mkBytes, $mkClo, $mkCtl, $mkMap, $mkRec, $mkStr, $mkSum, $mkTup, $NONE, $ok, $parseF64, $some, $text, $UNIT, $UNWIND_PROPAGATE, $unitTag, $unwrapDraft, K_ARR, K_CLO, K_CTL, K_STR, K_SUM, TAG_ERR, } from "./values.js";
+import { $clone, $cmp, $decodeUtf8, $draftAbort, $draftBegin, $draftCommit, $draftRead, $encodeUtf8, $eq, $err, $inspectStr, $inspectTyped, $intDiv, $intRem, $intShl, $intShr, $isRilObj, $mathFma, $mathFmaF32, $mathRound, $mkArr, $mkBytes, $mkClo, $mkCtl, $mkMap, $mkRec, $mkStr, $mkSum, $mkTup, $NONE, $ok, $parseF64, $some, $text, $UNIT, $UNWIND_PROPAGATE, $unitTag, $unwrapDraft, K_ARR, K_CLO, K_CTL, K_STR, K_SUM, TAG_ERR, } from "./values.js";
 // Trampoline command ops yielded by generated function* frames
 export const OP_CALL = 1;
 export const OP_CALL_CLOSURE = 2;
@@ -752,6 +752,8 @@ export const $ops = {
     $inspectTyped,
     // @ril-section: MATH_FMT
     $mathRound,
+    $mathFma,
+    $mathFmaF32,
     $parseF64,
     // @ril-end-section
     // @ril-section: STR_BYTES

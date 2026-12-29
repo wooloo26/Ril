@@ -37,12 +37,23 @@ def _time_init(rt: _RilRuntime) -> None:
 _register_rt_init(_time_init)
 
 
+_U62_MAX = 4611686018427387903
+
+
 def _op_time_now_ms(rt: _RilRuntime) -> int:
-    return int(time.time() * 1000)
+    return (time.monotonic_ns() - _time_state(rt).t0_ns) // 1_000_000
 
 
 def _op_time_now_ns(rt: _RilRuntime) -> int:
     return time.monotonic_ns() - _time_state(rt).t0_ns
+
+
+def _op_time_unix_ms(rt: _RilRuntime) -> int:
+    return min(max(0, time.time_ns() // 1_000_000), _U62_MAX)
+
+
+def _op_time_unix_ns(rt: _RilRuntime) -> int:
+    return min(max(0, time.time_ns()), _U62_MAX)
 
 
 def _op_time_sleep_ms(rt: _RilRuntime, ms: int) -> Any:
@@ -64,5 +75,7 @@ def _op_time_sleep_ms(rt: _RilRuntime, ms: int) -> Any:
 _register_ops(
     time_now_ms=_op_time_now_ms,
     time_now_ns=_op_time_now_ns,
+    time_unix_ms=_op_time_unix_ms,
+    time_unix_ns=_op_time_unix_ns,
     time_sleep_ms=_op_time_sleep_ms,
 )

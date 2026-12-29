@@ -446,6 +446,9 @@ impl TypedProgram {
                     | Intrinsic::SysMmapReadInto
                     | Intrinsic::SysMmapWriteFrom
                     | Intrinsic::SysRandomFill
+                    | Intrinsic::SysStrCopyBytes
+                    | Intrinsic::SysFormatF64
+                    | Intrinsic::SysFormatF32
             );
         }
         let callee_sig = match self.types.get(&callee_node.span) {

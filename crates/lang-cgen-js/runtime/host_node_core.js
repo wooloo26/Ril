@@ -1,9 +1,26 @@
 // @ril/runtime/host_node_core — Node.js core host adapter (stdio, monotonic time, extender registry).
 import fs from "node:fs";
-import { $err, $mkBytes, $mkStr, $NONE, $ok, $some, $UNIT, $unwrapDraft, } from "./values.js";
+import { $err, $mkBytes, $mkStr, $mkTup, $NONE, $ok, $some, $UNIT, $unwrapDraft, } from "./values.js";
 // @ril-section: STDIO | OS_HOST
 export function errMsg(e) {
     return e instanceof Error ? e.message : String(e);
+}
+// @ril-end-section
+// @ril-section: STDIO
+function ioErr(e) {
+    const code = e?.code;
+    let tag = 99n;
+    if (code === "EPIPE")
+        tag = 1n;
+    else if (code === "EINTR")
+        tag = 2n;
+    else if (code === "EINVAL")
+        tag = 3n;
+    else if (code === "EACCES" || code === "EPERM")
+        tag = 4n;
+    else if (code === "ENOSYS" || code === "EOPNOTSUPP")
+        tag = 5n;
+    return $err($mkTup([tag, $mkStr(errMsg(e))]));
 }
 // @ril-end-section
 const NODE_HOST_EXTENDERS = [];
@@ -35,7 +52,7 @@ export function createNodeHost() {
                 return $ok($mkBytes(fs.readFileSync(0)));
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return ioErr(e);
             }
         },
         readStdinLine() {
@@ -56,26 +73,26 @@ export function createNodeHost() {
                 return $ok($some($mkStr(Buffer.from(chunks).toString("utf8"))));
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return ioErr(e);
             }
         },
         readStdinExact(_rt, count) {
             const n = Number(count);
             if (n < 0)
-                return $err($mkStr("negative byte count"));
+                return $err($mkTup([3n, $mkStr("negative byte count")]));
             try {
                 const buf = Buffer.alloc(n);
                 let off = 0;
                 while (off < n) {
                     const r = fs.readSync(0, buf, off, n - off, null);
                     if (r === 0)
-                        return $err($mkStr("unexpected EOF"));
+                        return $err($mkTup([0n, $mkStr("unexpected EOF")]));
                     off += r;
                 }
                 return $ok($mkBytes(new Uint8Array(buf)));
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return ioErr(e);
             }
         },
         // @ril-end-section
@@ -85,6 +102,13 @@ export function createNodeHost() {
         },
         timeNowNs() {
             return process.hrtime.bigint() - startHr;
+        },
+        timeUnixMs() {
+            return BigInt(Math.max(0, Date.now()));
+        },
+        timeUnixNs() {
+            const ns = BigInt(Math.max(0, Date.now())) * 1000000n;
+            return ns > 4611686018427387903n ? 4611686018427387903n : ns;
         },
         timeSleepMs(_rt, ms) {
             const dur = Number(ms);

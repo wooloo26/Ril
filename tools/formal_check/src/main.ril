@@ -35,7 +35,7 @@ fn main() @io -> () {
     let td = match Fs::TempDir::create("formal_check_") {
         Ok(d) -> d
         Err(e) -> {
-            Io::eprintln("formal_check: failed to create temp dir: {e}")
+            Io::eprintln("formal_check: failed to create temp dir: {Fs::message(e)}")
             Process::exit(2)
         }
     }

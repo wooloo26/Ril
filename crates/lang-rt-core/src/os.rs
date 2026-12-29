@@ -14,6 +14,7 @@ mod imp {
         tv_nsec: i64,
     }
 
+    const CLOCK_REALTIME: i32 = 0;
     #[cfg(target_os = "macos")]
     const CLOCK_MONOTONIC: i32 = 6;
     #[cfg(not(target_os = "macos"))]
@@ -41,6 +42,17 @@ mod imp {
         fn cos(x: f64) -> f64;
         fn tan(x: f64) -> f64;
         fn atan2(y: f64, x: f64) -> f64;
+        fn asin(x: f64) -> f64;
+        fn acos(x: f64) -> f64;
+        fn atan(x: f64) -> f64;
+        fn log2(x: f64) -> f64;
+        fn log10(x: f64) -> f64;
+        fn hypot(x: f64, y: f64) -> f64;
+        fn sinh(x: f64) -> f64;
+        fn cosh(x: f64) -> f64;
+        fn tanh(x: f64) -> f64;
+        fn fma(a: f64, b: f64, c: f64) -> f64;
+        fn fmaf(a: f32, b: f32, c: f32) -> f32;
         fn sysconf(name: i32) -> isize;
         fn pthread_mutex_init(mutex: *mut c_void, attr: *const c_void) -> i32;
         fn pthread_mutex_destroy(mutex: *mut c_void) -> i32;
@@ -281,6 +293,19 @@ mod imp {
         (ts.tv_sec as u128) * 1_000_000_000u128 + (ts.tv_nsec.max(0) as u128)
     }
 
+    pub(crate) fn unix_now_ns() -> u128 {
+        let mut ts = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid stack `timespec`.
+        let rc = unsafe { clock_gettime(CLOCK_REALTIME, &raw mut ts) };
+        if rc != 0 || ts.tv_sec < 0 {
+            return 0;
+        }
+        (ts.tv_sec as u128) * 1_000_000_000u128 + (ts.tv_nsec.max(0) as u128)
+    }
+
     pub(crate) fn sleep_ms(ms: u64) {
         let req = Timespec {
             tv_sec: (ms / 1000) as i64,
@@ -323,6 +348,50 @@ mod imp {
     pub(crate) fn math_atan2(y: f64, x: f64) -> f64 {
         // SAFETY: pure libm call.
         unsafe { atan2(y, x) }
+    }
+    pub(crate) fn math_asin(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { asin(x) }
+    }
+    pub(crate) fn math_acos(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { acos(x) }
+    }
+    pub(crate) fn math_atan(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { atan(x) }
+    }
+    pub(crate) fn math_log2(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { log2(x) }
+    }
+    pub(crate) fn math_log10(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { log10(x) }
+    }
+    pub(crate) fn math_hypot(x: f64, y: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { hypot(x, y) }
+    }
+    pub(crate) fn math_sinh(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { sinh(x) }
+    }
+    pub(crate) fn math_cosh(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { cosh(x) }
+    }
+    pub(crate) fn math_tanh(x: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { tanh(x) }
+    }
+    pub(crate) fn math_fma(a: f64, b: f64, c: f64) -> f64 {
+        // SAFETY: pure libm call.
+        unsafe { fma(a, b, c) }
+    }
+    pub(crate) fn math_fma_f32(a: f32, b: f32, c: f32) -> f32 {
+        // SAFETY: pure libm call.
+        unsafe { fmaf(a, b, c) }
     }
 }
 
@@ -441,6 +510,12 @@ mod imp {
             .as_nanos()
     }
 
+    pub(crate) fn unix_now_ns() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    }
+
     pub(crate) fn sleep_ms(ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
@@ -468,6 +543,39 @@ mod imp {
     }
     pub(crate) fn math_atan2(y: f64, x: f64) -> f64 {
         y.atan2(x)
+    }
+    pub(crate) fn math_asin(x: f64) -> f64 {
+        x.asin()
+    }
+    pub(crate) fn math_acos(x: f64) -> f64 {
+        x.acos()
+    }
+    pub(crate) fn math_atan(x: f64) -> f64 {
+        x.atan()
+    }
+    pub(crate) fn math_log2(x: f64) -> f64 {
+        x.log2()
+    }
+    pub(crate) fn math_log10(x: f64) -> f64 {
+        x.log10()
+    }
+    pub(crate) fn math_hypot(x: f64, y: f64) -> f64 {
+        x.hypot(y)
+    }
+    pub(crate) fn math_sinh(x: f64) -> f64 {
+        x.sinh()
+    }
+    pub(crate) fn math_cosh(x: f64) -> f64 {
+        x.cosh()
+    }
+    pub(crate) fn math_tanh(x: f64) -> f64 {
+        x.tanh()
+    }
+    pub(crate) fn math_fma(a: f64, b: f64, c: f64) -> f64 {
+        a.mul_add(b, c)
+    }
+    pub(crate) fn math_fma_f32(a: f32, b: f32, c: f32) -> f32 {
+        a.mul_add(b, c)
     }
 
     pub(crate) struct OsMutex {
@@ -614,9 +722,10 @@ pub use imp::os_abort;
 #[cfg_attr(not(feature = "c-abi"), allow(dead_code, unused_imports))]
 pub(crate) use imp::{
     OsCondvar, OsMutex, alloc, available_parallelism, current_thread_id, dealloc, last_os_error,
-    math_atan2, math_cos, math_exp, math_ln, math_pow, math_round, math_sin, math_tan,
-    monotonic_now_ns, os_exit, read_fd, realloc_mem, sleep_ms, spawn_detached, write_fd,
-    write_stderr_all, write_stdout_all,
+    math_acos, math_asin, math_atan, math_atan2, math_cos, math_cosh, math_exp, math_fma,
+    math_fma_f32, math_hypot, math_ln, math_log2, math_log10, math_pow, math_round, math_sin,
+    math_sinh, math_tan, math_tanh, monotonic_now_ns, os_exit, read_fd, realloc_mem, sleep_ms,
+    spawn_detached, unix_now_ns, write_fd, write_stderr_all, write_stdout_all,
 };
 
 /// Zero-allocation in-place O(n log n) heapsort for `#![no_std]` array sorting.

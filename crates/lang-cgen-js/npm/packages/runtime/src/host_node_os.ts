@@ -43,6 +43,41 @@ function mapSignal(sig: NodeJS.Signals | null): RilSum {
   return code !== undefined ? $some(BigInt(code)) : $NONE;
 }
 
+function envErr(e: unknown): RilValue {
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  let tag = 99n;
+  if (code === "ENOENT") tag = 0n;
+  else if (code === "EACCES" || code === "EPERM") tag = 1n;
+  else if (code === "ENOSYS" || code === "EOPNOTSUPP") tag = 2n;
+  return $err($mkTup([tag, $mkStr(errMsg(e))]));
+}
+
+function fsErr(e: unknown): RilValue {
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  let tag = 99n;
+  if (code === "ENOENT") tag = 0n;
+  else if (code === "EACCES" || code === "EPERM") tag = 1n;
+  else if (code === "EEXIST") tag = 2n;
+  else if (code === "ENOTDIR") tag = 3n;
+  else if (code === "EISDIR") tag = 4n;
+  else if (code === "ENOTEMPTY") tag = 5n;
+  else if (code === "EINVAL" || code === "ENAMETOOLONG") tag = 6n;
+  else if (code === "ELOOP") tag = 7n;
+  else if (code === "ENOSYS" || code === "EOPNOTSUPP") tag = 8n;
+  return $err($mkTup([tag, $mkStr(errMsg(e))]));
+}
+
+function procErr(e: unknown): RilValue {
+  const code = (e as NodeJS.ErrnoException | undefined)?.code;
+  let tag = 99n;
+  if (code === "ENOENT") tag = 0n;
+  else if (code === "EACCES" || code === "EPERM") tag = 1n;
+  else if (code === "EINVAL") tag = 2n;
+  else if (code === "ETIMEDOUT") tag = 4n;
+  else if (code === "ENOSYS" || code === "EOPNOTSUPP") tag = 5n;
+  return $err($mkTup([tag, $mkStr(errMsg(e))]));
+}
+
 // @ril-end-section
 
 registerNodeHostExtender((adapter: RilHostAdapter): void => {
@@ -85,14 +120,31 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
       try {
         return $ok($mkStr(process.cwd()));
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return envErr(e);
       }
+    },
+    envTempDir(): RilValue {
+      return $mkStr(os.tmpdir());
+    },
+    envHomeDir(): RilValue {
+      try {
+        const home = os.homedir();
+        return home.length > 0 ? $some($mkStr(home)) : $NONE;
+      } catch {
+        return $NONE;
+      }
+    },
+    envExecutablePath(): RilValue {
+      if (process.execPath && process.execPath.length > 0) {
+        return $ok($mkStr(process.execPath));
+      }
+      return $err($mkTup([2n, $mkStr("executable path unavailable")]));
     },
     fsReadBytes(_rt: RilRuntime, p: RilValue): RilValue {
       try {
         return $ok($mkBytes(new Uint8Array(fs.readFileSync(($unwrapDraft(p) as RilStr).s))));
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsWriteBytes(_rt: RilRuntime, p: RilValue, data: RilValue): RilValue {
@@ -100,7 +152,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
         fs.writeFileSync(($unwrapDraft(p) as RilStr).s, ($unwrapDraft(data) as RilBytes).b);
         return $ok($UNIT);
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsReadDir(_rt: RilRuntime, p: RilValue): RilValue {
@@ -117,24 +169,24 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
           ),
         );
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsMetadata(_rt: RilRuntime, p: RilValue): RilValue {
       try {
-        const st = fs.lstatSync(($unwrapDraft(p) as RilStr).s);
+        const st = fs.statSync(($unwrapDraft(p) as RilStr).s);
         const kind = st.isFile() ? 0n : st.isDirectory() ? 1n : st.isSymbolicLink() ? 2n : 3n;
         const readonly = (st.mode & 0o222) === 0;
         return $ok($mkTup([kind, BigInt(st.size), readonly, BigInt(Math.trunc(st.mtimeMs))]));
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsCanonicalize(_rt: RilRuntime, p: RilValue): RilValue {
       try {
         return $ok($mkStr(fs.realpathSync(($unwrapDraft(p) as RilStr).s)));
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsCreateDirAll(_rt: RilRuntime, p: RilValue): RilValue {
@@ -142,7 +194,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
         fs.mkdirSync(($unwrapDraft(p) as RilStr).s, { recursive: true });
         return $ok($UNIT);
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsRemoveFile(_rt: RilRuntime, p: RilValue): RilValue {
@@ -150,7 +202,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
         fs.unlinkSync(($unwrapDraft(p) as RilStr).s);
         return $ok($UNIT);
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsRemoveDirAll(_rt: RilRuntime, p: RilValue): RilValue {
@@ -158,7 +210,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
         fs.rmSync(($unwrapDraft(p) as RilStr).s, { recursive: true, force: false });
         return $ok($UNIT);
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsRename(_rt: RilRuntime, from: RilValue, to: RilValue): RilValue {
@@ -166,7 +218,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
         fs.renameSync(($unwrapDraft(from) as RilStr).s, ($unwrapDraft(to) as RilStr).s);
         return $ok($UNIT);
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsMakeTempDir(_rt: RilRuntime, prefix: RilValue): RilValue {
@@ -174,14 +226,14 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), ($unwrapDraft(prefix) as RilStr).s));
         return $ok($mkStr(dir));
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsReadLink(_rt: RilRuntime, p: RilValue): RilValue {
       try {
         return $ok($mkStr(fs.readlinkSync(($unwrapDraft(p) as RilStr).s)));
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsSymlink(_rt: RilRuntime, target: RilValue, link: RilValue): RilValue {
@@ -189,7 +241,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
         fs.symlinkSync(($unwrapDraft(target) as RilStr).s, ($unwrapDraft(link) as RilStr).s);
         return $ok($UNIT);
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     fsSync(_rt: RilRuntime, p: RilValue): RilValue {
@@ -204,7 +256,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
         if (code === "EISDIR" || code === "EINVAL" || code === "EPERM") {
           if (fs.existsSync(ps)) return $ok($UNIT);
         }
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       } finally {
         if (fd >= 0) {
           try {
@@ -218,7 +270,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
         fs.chmodSync(($unwrapDraft(p) as RilStr).s, Number(mode));
         return $ok($UNIT);
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return fsErr(e);
       }
     },
     procRun(
@@ -251,7 +303,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
           opts,
         );
         const errCode = (r.error as NodeJS.ErrnoException | undefined)?.code;
-        if (r.error && errCode !== "ETIMEDOUT") return $err($mkStr(r.error.message));
+        if (r.error && errCode !== "ETIMEDOUT") return procErr(r.error);
         const timedOut = errCode === "ETIMEDOUT";
         const stdoutBuf = Buffer.isBuffer(r.stdout) ? new Uint8Array(r.stdout) : new Uint8Array();
         const stderrBuf = Buffer.isBuffer(r.stderr) ? new Uint8Array(r.stderr) : new Uint8Array();
@@ -265,7 +317,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
           ]),
         );
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return procErr(e);
       }
     },
     procExit(rt: RilRuntime, code: RilValue): RilValue {
@@ -318,13 +370,13 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
         children.set(id, state);
         return $ok(id);
       } catch (e) {
-        return $err($mkStr(errMsg(e)));
+        return procErr(e);
       }
     },
     procWait(_rt: RilRuntime, handle: RilValue, timeoutMs: RilValue): RilValue | AwaitSignal {
       const hid = handle as bigint;
       const state = children.get(hid);
-      if (!state) return $err($mkStr("invalid child process handle"));
+      if (!state) return $err($mkTup([3n, $mkStr("invalid child process handle")]));
       const pack = (timedOut: boolean): RilValue =>
         $ok(
           $mkTup([
@@ -375,7 +427,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
     procTryWait(_rt: RilRuntime, handle: RilValue): RilValue {
       const hid = handle as bigint;
       const state = children.get(hid);
-      if (!state) return $err($mkStr("invalid child process handle"));
+      if (!state) return $err($mkTup([3n, $mkStr("invalid child process handle")]));
       if (!state.done) return $ok($NONE);
       children.delete(hid);
       return $ok(
@@ -393,13 +445,13 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
     procKill(_rt: RilRuntime, handle: RilValue): RilValue {
       const hid = handle as bigint;
       const state = children.get(hid);
-      if (!state) return $err($mkStr("invalid child process handle"));
+      if (!state) return $ok($UNIT);
       state.child.kill("SIGKILL");
       children.delete(hid);
       return $ok($UNIT);
     },
     procExec(): RilValue {
-      return $err($mkStr("Process::exec is not supported on Node.js target"));
+      return $err($mkTup([5n, $mkStr("Process::exec is not supported on Node.js target")]));
     },
     // @ril-end-section
     // @ril-section: CONC

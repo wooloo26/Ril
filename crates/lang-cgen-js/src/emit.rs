@@ -93,7 +93,7 @@ pub(crate) fn emit_program(
         w.line("  $UNIT, $UNWIND_PROPAGATE, $NONE, $unitTag, $some, $ok, $err,");
         w.line("  $mkStr, $mkBytes, $mkRec, $mkTup, $mkArr, $mkMap, $mkSum, $mkClo,");
         w.line("  $unwrapDraft, $draftBegin, $draftRead, $draftCommit, $draftAbort,");
-        w.line("  $clone, $eq, $cmp, $text, $inspectStr, $inspectTyped, $mathRound,");
+        w.line("  $clone, $eq, $cmp, $text, $inspectStr, $inspectTyped, $mathRound, $mathFma, $mathFmaF32,");
         w.line("  $parseF64, $encodeUtf8, $decodeUtf8, $intShl, $intShr, $intDiv, $intRem,");
         w.line("  OP_CALL, OP_CALL_CLOSURE, OP_CALL_FN_HANDLER, OP_WITH_CTL, OP_PERFORM_CTL,");
         w.line("  OP_RESUME_CTL, OP_ABORT_CTL, OP_AWAIT, OP_FOREIGN, UNWIND_NONE,");
@@ -1203,6 +1203,8 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         // Host system operations
         RuntimeOp::TimeNowMs => "$rt.host.timeNowMs($rt)".to_owned(),
         RuntimeOp::TimeNowNs => "$rt.host.timeNowNs($rt)".to_owned(),
+        RuntimeOp::TimeUnixMs => "$rt.host.timeUnixMs($rt)".to_owned(),
+        RuntimeOp::TimeUnixNs => "$rt.host.timeUnixNs($rt)".to_owned(),
         RuntimeOp::TimeSleepMs => format!("$rt.host.timeSleepMs($rt, {a0})"),
         RuntimeOp::Print => format!("$rt.host.print($rt, {a0})"),
         RuntimeOp::Eprint => format!("$rt.host.eprint($rt, {a0})"),
@@ -1213,6 +1215,9 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::EnvVar => format!("$rt.host.envVar($rt, {a0})"),
         RuntimeOp::EnvVars => "$rt.host.envVars($rt)".to_owned(),
         RuntimeOp::EnvCurrentDir => "$rt.host.envCurrentDir($rt)".to_owned(),
+        RuntimeOp::EnvTempDir => "$rt.host.envTempDir($rt)".to_owned(),
+        RuntimeOp::EnvHomeDir => "$rt.host.envHomeDir($rt)".to_owned(),
+        RuntimeOp::EnvExecutablePath => "$rt.host.envExecutablePath($rt)".to_owned(),
         RuntimeOp::FsReadBytes => format!("$rt.host.fsReadBytes($rt, {a0})"),
         RuntimeOp::FsWriteBytes => format!("$rt.host.fsWriteBytes($rt, {a0}, {a1})"),
         RuntimeOp::FsReadDir => format!("$rt.host.fsReadDir($rt, {a0})"),
@@ -1242,7 +1247,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
                 .to_owned()
         }
         RuntimeOp::ProcExec => format!(
-            "($rt.host.procExec ? $rt.host.procExec($rt, {a0}, {a1}, {a2}, {a3}, {a4}) : $err($mkStr(\"Process::exec is unsupported on JS targets\")))"
+            "($rt.host.procExec ? $rt.host.procExec($rt, {a0}, {a1}, {a2}, {a3}, {a4}) : $err($mkTup([5n, $mkStr(\"Process::exec is unsupported on JS targets\")])))"
         ),
         RuntimeOp::ProcSignalEnter => {
             "($rt.host.procSignalEnter ? $rt.host.procSignalEnter($rt) : 0n)".to_owned()
@@ -1280,6 +1285,16 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::MathCos | RuntimeOp::MathCosRaw => format!("Math.cos({a0})"),
         RuntimeOp::MathTan | RuntimeOp::MathTanRaw => format!("Math.tan({a0})"),
         RuntimeOp::MathAtan2 | RuntimeOp::MathAtan2Raw => format!("Math.atan2({a0}, {a1})"),
+        RuntimeOp::MathAsinRaw => format!("Math.asin({a0})"),
+        RuntimeOp::MathAcosRaw => format!("Math.acos({a0})"),
+        RuntimeOp::MathAtanRaw => format!("Math.atan({a0})"),
+        RuntimeOp::MathLog2Raw => format!("Math.log2({a0})"),
+        RuntimeOp::MathLog10Raw => format!("Math.log10({a0})"),
+        RuntimeOp::MathHypotRaw => format!("Math.hypot({a0}, {a1})"),
+        RuntimeOp::MathSinhRaw => format!("Math.sinh({a0})"),
+        RuntimeOp::MathCoshRaw => format!("Math.cosh({a0})"),
+        RuntimeOp::MathTanhRaw => format!("Math.tanh({a0})"),
+        RuntimeOp::MathFmaRaw => format!("$mathFma({a0}, {a1}, {a2})"),
         RuntimeOp::MathRoundF32Raw => format!("Math.fround($mathRound({a0}))"),
         RuntimeOp::MathPowF32Raw => format!("Math.fround(Math.pow({a0}, {a1}))"),
         RuntimeOp::MathExpF32Raw => format!("Math.fround(Math.exp({a0}))"),
@@ -1288,6 +1303,19 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::MathCosF32Raw => format!("Math.fround(Math.cos({a0}))"),
         RuntimeOp::MathTanF32Raw => format!("Math.fround(Math.tan({a0}))"),
         RuntimeOp::MathAtan2F32Raw => format!("Math.fround(Math.atan2({a0}, {a1}))"),
+        RuntimeOp::MathAsinF32Raw => format!("Math.fround(Math.asin({a0}))"),
+        RuntimeOp::MathAcosF32Raw => format!("Math.fround(Math.acos({a0}))"),
+        RuntimeOp::MathAtanF32Raw => format!("Math.fround(Math.atan({a0}))"),
+        RuntimeOp::MathLog2F32Raw => format!("Math.fround(Math.log2({a0}))"),
+        RuntimeOp::MathLog10F32Raw => format!("Math.fround(Math.log10({a0}))"),
+        RuntimeOp::MathHypotF32Raw => format!("Math.fround(Math.hypot({a0}, {a1}))"),
+        RuntimeOp::MathSinhF32Raw => format!("Math.fround(Math.sinh({a0}))"),
+        RuntimeOp::MathCoshF32Raw => format!("Math.fround(Math.cosh({a0}))"),
+        RuntimeOp::MathTanhF32Raw => format!("Math.fround(Math.tanh({a0}))"),
+        RuntimeOp::MathFmaF32Raw => format!("$mathFmaF32({a0}, {a1}, {a2})"),
+        RuntimeOp::SysStrCopyBytes => format!("$ops.sysStrCopyBytes($rt, {a0}, {a1})"),
+        RuntimeOp::SysFormatF64 => format!("$ops.sysFormatF64($rt, {a0}, {a1})"),
+        RuntimeOp::SysFormatF32 => format!("$ops.sysFormatF32($rt, {a0}, {a1})"),
 
         // Panic, strings, bytes
         RuntimeOp::Panic => format!("$ops.panic($rt, {a0})"),
@@ -1398,7 +1426,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::Record3 => format!("$mkRec(Number({a0}), [{a1}, {a2}, {a3}])"),
         RuntimeOp::Record4 => format!("$mkRec(Number({a0}), [{a1}, {a2}, {a3}, {a4}])"),
         RuntimeOp::RecordNew => format!("$ops.recordNew($rt, {a0}, {a1})"),
-        RuntimeOp::MapNew => "$mkMap([])".to_owned(),
+        RuntimeOp::MapNew | RuntimeOp::MapWithCapacity => "$mkMap([])".to_owned(),
         RuntimeOp::MapReplace => format!("$ops.mapReplace($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::MapRemove => format!("$ops.mapRemove($rt, {a0}, {a1})"),
         RuntimeOp::MapPopEntry => format!("$ops.mapPopEntry($rt, {a0})"),

@@ -38,7 +38,7 @@ attr(Case, tag("effects"))
 fn pure_effect_mocks_run_without_io() -> () {
     let vars: [str: str] = ["TEST_USER": "ada"]
     let (res, captured) = Io::captured \-> {
-        with Env::fake(["prog", "--flag"], vars, "/virtual")
+        with Env::fake(Env::FakeConfig::(.{ args: ["prog", "--flag"], vars, cwd: "/virtual" }))
         with Time::clock_fake(1000, 250)
         render_banner()
     }
@@ -67,22 +67,21 @@ fn pure_in_memory_fs_mock_reads_writes_and_lists() -> !<(), str> {
 }
 
 attr(Case, tag("effects"))
-fn with_fn_handlers_compose_flat_without_nesting() -> !<(), str> {
+fn with_fn_handlers_compose_flat_without_nesting() -> () {
     let vars: [str: str] = ["TEST_USER": "grace"]
     let initial: [str: bytes] = ["/cfg/name.txt": bytes"ril"]
     with Io::capture(bytes"") as ref cap
-    with Env::fake(["prog"], vars, "/virtual")
+    with Env::fake(Env::FakeConfig::(.{ args: ["prog"], vars, cwd: "/virtual" }))
     with Fs::memory(initial) as ref mem
     with Time::clock_fake(5000, 100)
     let res = render_banner()
-    let raw = Fs::read_bytes("/cfg/name.txt")?
-    Fs::write_bytes("/cfg/out.txt", raw)?
+    let raw = expect_ok(Fs::read_bytes("/cfg/name.txt"))
+    expect_ok(Fs::write_bytes("/cfg/out.txt", raw))
     let captured = Io::Capture::finish(ref cap)
     let files = Fs::Memory::snapshot(ref mem)
     assert_eq(res, "hello grace dt=100")
     assert_eq(captured.stdout, "hello grace dt=100\n")
     assert_eq(files?["/cfg/out.txt"], Some(bytes"ril"))
-    Ok()
 }
 
 attr(Case, tag("effects"))
@@ -153,19 +152,22 @@ fn skipped_test_is_not_run_by_default() -> () {
 
 attr(Case, tag("os"))
 fn temp_dir_and_process_io_integration() @io -> !<(), str> {
-    let td = Fs::TempDir::create("std_fs_test_")?
+    let td = Result::map_error(Fs::TempDir::create("std_fs_test_"), Fs::message)?
     defer Fs::TempDir::cleanup(td)
     let root = Fs::TempDir::path(ref td)
     with Os::host()
     let file = Path::join(root, "note.txt")
-    Fs::write_text(file, "hello-fs")?
-    assert_eq(Fs::read_text(file)?, "hello-fs")
+    Result::map_error(Fs::write_text(file, "hello-fs"), Fs::message)?
+    assert_eq(Result::map_error(Fs::read_text(file), Fs::message)?, "hello-fs")
     assert_eq(Fs::is_file(file), true)
 
-    let out = Process::run(Process::Command::(.{
-        program: "sh",
-        args: ["-c", "printf 'proc-ok'"],
-    }))?
+    let out = Result::map_error(
+        Process::run(Process::Command::(.{
+            program: "sh",
+            args: ["-c", "printf 'proc-ok'"],
+        })),
+        Process::message,
+    )?
     assert_eq(out.status, 0)
     assert_eq(Process::stdout_text(out), Some("proc-ok"))
 
@@ -177,22 +179,22 @@ fn temp_dir_and_process_io_integration() @io -> !<(), str> {
 }
 
 attr(Case, tag("effects"))
-fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> !<(), str> {
+fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> () {
     -- 1. Pure in-memory atomic OTA: write_atomic, symlink, atomic symlink swap, set_mode.
     with Fs::memory() as ref mem
-    Fs::write_atomic("/ota/v1/bin", bytes"v1_payload")?
-    Fs::write_atomic("/ota/v2/bin", bytes"v2_payload")?
-    Fs::set_mode("/ota/v2/bin", 0o755)?
-    Fs::symlink("/ota/v1/bin", "/ota/current")?
-    assert_eq(Fs::read_link("/ota/current")?, "/ota/v1/bin")
-    assert_eq(Fs::read_bytes("/ota/current")?, bytes"v1_payload")
+    expect_ok(Fs::write_atomic("/ota/v1/bin", bytes"v1_payload"))
+    expect_ok(Fs::write_atomic("/ota/v2/bin", bytes"v2_payload"))
+    expect_ok(Fs::set_mode("/ota/v2/bin", 0o755))
+    expect_ok(Fs::symlink("/ota/v1/bin", "/ota/current"))
+    assert_eq(expect_ok(Fs::read_link("/ota/current")), "/ota/v1/bin")
+    assert_eq(expect_ok(Fs::read_bytes("/ota/current")), bytes"v1_payload")
     -- Atomic symlink flip via sibling link + rename:
-    Fs::symlink("/ota/v2/bin", "/ota/current.next")?
-    Fs::rename("/ota/current.next", "/ota/current")?
-    assert_eq(Fs::read_link("/ota/current")?, "/ota/v2/bin")
-    assert_eq(Fs::canonicalize("/ota/current")?, "/ota/v2/bin")
-    Fs::sync("/ota")?
-    let read_after_swap = Fs::read_bytes("/ota/current")?
+    expect_ok(Fs::symlink("/ota/v2/bin", "/ota/current.next"))
+    expect_ok(Fs::rename("/ota/current.next", "/ota/current"))
+    assert_eq(expect_ok(Fs::read_link("/ota/current")), "/ota/v2/bin")
+    assert_eq(expect_ok(Fs::canonicalize("/ota/current")), "/ota/v2/bin")
+    expect_ok(Fs::sync("/ota"))
+    let read_after_swap = expect_ok(Fs::read_bytes("/ota/current"))
     let final_files = Fs::Memory::snapshot(ref mem)
     assert_eq(read_after_swap, bytes"v2_payload")
     assert_eq(final_files?["/ota/v2/bin"], Some(bytes"v2_payload"))
@@ -213,12 +215,11 @@ fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> !<(), str> {
     assert_eq(len(a1), 16)
     assert_eq(a1, a2)
     assert_eq(u1, u2)
-    Ok()
 }
 
 attr(Case, tag("os"))
 fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
-    let td = Fs::TempDir::create("ril_b2_ota_")?
+    let td = Result::map_error(Fs::TempDir::create("ril_b2_ota_"), Fs::message)?
     defer Fs::TempDir::cleanup(td)
     let root = Fs::TempDir::path(ref td)
 
@@ -228,21 +229,21 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     let v2 = Path::join(root, "v2.bin")
     let cur = Path::join(root, "current")
     let cur_next = Path::join(root, "current.next")
-    Fs::write_atomic(v1, bytes"RELEASE_1")?
-    Fs::write_atomic(v2, bytes"RELEASE_2")?
-    Fs::set_mode(v2, 0o755)?
-    Fs::symlink(v1, cur)?
-    assert_eq(Fs::read_link(cur)?, v1)
-    assert_eq(Fs::read_bytes(cur)?, bytes"RELEASE_1")
-    Fs::symlink(v2, cur_next)?
-    Fs::rename(cur_next, cur)?
-    Fs::sync(root)?
-    assert_eq(Fs::read_link(cur)?, v2)
-    assert_eq(Fs::read_bytes(cur)?, bytes"RELEASE_2")
+    Result::map_error(Fs::write_atomic(v1, bytes"RELEASE_1"), Fs::message)?
+    Result::map_error(Fs::write_atomic(v2, bytes"RELEASE_2"), Fs::message)?
+    Result::map_error(Fs::set_mode(v2, 0o755), Fs::message)?
+    Result::map_error(Fs::symlink(v1, cur), Fs::message)?
+    assert_eq(Result::map_error(Fs::read_link(cur), Fs::message)?, v1)
+    assert_eq(Result::map_error(Fs::read_bytes(cur), Fs::message)?, bytes"RELEASE_1")
+    Result::map_error(Fs::symlink(v2, cur_next), Fs::message)?
+    Result::map_error(Fs::rename(cur_next, cur), Fs::message)?
+    Result::map_error(Fs::sync(root), Fs::message)?
+    assert_eq(Result::map_error(Fs::read_link(cur), Fs::message)?, v2)
+    assert_eq(Result::map_error(Fs::read_bytes(cur), Fs::message)?, bytes"RELEASE_2")
 
     -- 2. Host `Sys::Io::{sync, datasync}`, `Sys::Mmap::{map, read_into, write_from, unmap}`.
     let mmap_file = Path::join(root, "frame.bin")
-    Fs::write_bytes(mmap_file, bytes"0123456789ABCDEF")?
+    Result::map_error(Fs::write_bytes(mmap_file, bytes"0123456789ABCDEF"), Fs::message)?
     let Ok(fd) = Sys::Io::open(String::encode_utf8(mmap_file), Sys::Io::O_RDWR, 0) else {
         return Err("open mmap_file failed")
     }
@@ -294,7 +295,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
         assert_eq(out_arr?[2], Some(87)) -- 'W'
         assert_eq(out_arr?[5], Some(90)) -- 'Z'
     }
-    assert_eq(Fs::read_bytes(mmap_file)?, bytes"0123WXYZ89ABCDEF")
+    assert_eq(Result::map_error(Fs::read_bytes(mmap_file), Fs::message)?, bytes"0123WXYZ89ABCDEF")
 
     -- 3. `Random::fill` across `[N]U8`, `Sys::Buffer<U8>` & `Random::host`.
     let mut r_fixed: [32]U8 = [in(0..32) -> 0]
@@ -400,5 +401,120 @@ fn duration_random_helpers_and_sys_format_bytes_hex() -> () {
     assert_eq(
         expect_err(Sys::Format::write_hex(mut fbuf, bytes"\x01\x02\x03\x04\x05")),
         Sys::FormatError::BufferTooSmall,
+    )
+}
+
+meta let META_ASIN_HALF: f64 = Math::asin(0.5)
+meta let META_LOG2_8: f64 = Math::log2(8.0)
+meta let META_HYPOT_34: f64 = Math::hypot(3.0, 4.0)
+meta let META_FMA_VAL: f64 = Math::fma(2.0, 3.0, 4.0)
+
+attr(Case, tag("effects"))
+fn new_math_system_clock_collections_format_and_structured_errors() -> () {
+    -- 1. Meta & runtime Math ops (f64 + f32 + domain NaN + exact fma).
+    assert_eq(Float::abs(META_ASIN_HALF - (Math::PI / 6.0)) < 1.0e-12, true)
+    assert_eq(META_LOG2_8, 3.0)
+    assert_eq(META_HYPOT_34, 5.0)
+    assert_eq(META_FMA_VAL, 10.0)
+
+    assert_eq(Float::abs(Math::asin(0.5) - (Math::PI / 6.0)) < 1.0e-12, true)
+    assert_eq(Float::abs(Math::acos(0.5) - (Math::PI / 3.0)) < 1.0e-12, true)
+    assert_eq(Float::abs(Math::atan(1.0) - (Math::PI / 4.0)) < 1.0e-12, true)
+    assert_eq(Math::log2(16.0), 4.0)
+    assert_eq(Math::log10(1000.0), 3.0)
+    assert_eq(Math::hypot(5.0, 12.0), 13.0)
+    assert_eq(Math::sinh(0.0), 0.0)
+    assert_eq(Math::cosh(0.0), 1.0)
+    assert_eq(Math::tanh(0.0), 0.0)
+    assert_eq(Math::fma(1.0e308, 2.0, -1.0e308), 1.0e308)
+    assert_eq(Float::is_nan(Math::asin(2.0)), true)
+    assert_eq(Float::is_nan(Math::acos(-2.0)), true)
+    assert_eq(Float::is_nan(Math::log2(-1.0)), true)
+    assert_eq(Float::is_nan(Math::log10(-1.0)), true)
+
+    let f32_a: f32 = 3.0
+    let f32_b: f32 = 4.0
+    let f32_c: f32 = 5.0
+    assert_eq(Math::hypot<f32>(f32_a, f32_b), 5.0)
+    assert_eq(Math::fma<f32>(f32_a, f32_b, f32_c), 17.0)
+    assert_eq(Math::log2<f32>(8.0), 3.0)
+    assert_eq(Math::log10<f32>(100.0), 2.0)
+
+    -- 2. Time::SystemClock fake handler.
+    with Time::system_clock_fake(1700000000000000000, 2000000)
+    assert_eq(Time::unix_ns(), 1700000000000000000)
+    assert_eq(Time::unix_ms(), 1700000000002)
+
+    -- 3. Map::with_capacity and Set::with_capacity.
+    let mut m: [str: int] = Map::with_capacity(16)
+    assert_eq(len(ref m), 0)
+    Map::insert(mut m, "k", 7)
+    assert_eq(m?["k"], Some(7))
+    let mut s: Set<int> = Set::with_capacity(16)
+    assert_eq(len(ref s), 0)
+    Set::insert(mut s, 9)
+    assert_eq(in(9, ref s), true)
+
+    -- 4. Sys::Format::write_str / write_f64 / write_f32.
+    let mut buf: [32]U8 = [in(0..32) -> 0]
+    assert_eq(expect_ok(Sys::Format::write_str(mut buf, "hello")), 5)
+    assert_eq(buf?[0], Some('h'))
+    assert_eq(buf?[4], Some('o'))
+    let n_f64 = expect_ok(Sys::Format::write_f64(mut buf, 3.14))
+    assert_eq(n_f64, 4)
+    assert_eq(buf?[0], Some('3'))
+    assert_eq(buf?[1], Some('.'))
+    assert_eq(buf?[3], Some('4'))
+    let f32_v: f32 = 1.5
+    assert_eq(expect_ok(Sys::Format::write_f32(mut buf, f32_v)), 3)
+    assert_eq(buf?[0], Some('1'))
+    assert_eq(buf?[2], Some('5'))
+    let mut tiny: [2]U8 = [0, 0]
+    assert_eq(expect_err(Sys::Format::write_str(mut tiny, "abc")), Sys::FormatError::BufferTooSmall)
+    assert_eq(expect_err(Sys::Format::write_f64(mut tiny, 3.14)), Sys::FormatError::BufferTooSmall)
+
+    -- 5. Structured errors across Env, Io, Fs, Process + message().
+    with Env::fake(Env::FakeConfig::(.{
+        temp_dir: "/vtmp",
+        home_dir: Some("/home/ada"),
+    }))
+    assert_eq(Env::temp_dir(), "/vtmp")
+    assert_eq(Env::home_dir(), Some("/home/ada"))
+    assert_eq(expect_err(Env::executable_path()), Env::Error::NotFound)
+    assert_eq(Env::message(Env::Error::NotFound), "not found")
+
+    with Io::capture(bytes"\xFF") as ref _cap
+    assert_eq(expect_err(Io::read_stdin_line()), Io::Error::InvalidUtf8)
+    assert_eq(expect_err(Io::read_stdin_exact(4)), Io::Error::UnexpectedEof)
+    assert_eq(Io::message(Io::Error::UnexpectedEof), "unexpected EOF")
+
+    with Fs::memory(["/bad": bytes"\xFF"]) as ref _mem
+    assert_eq(expect_err(Fs::read_bytes("/missing")), Fs::Error::NotFound)
+    assert_eq(expect_err(Fs::read_text("/bad")), Fs::Error::InvalidUtf8)
+    assert_eq(expect_err(Fs::symlink("/bad", "/bad")), Fs::Error::AlreadyExists)
+    assert_eq(Fs::message(Fs::Error::NotFound), "not found")
+
+    with Process::fake(\_ -> Err(Process::Error::NotFound))
+    assert_eq(
+        expect_err(Process::run(Process::Command::(.{ program: "missing" }))),
+        Process::Error::NotFound,
+    )
+    assert_eq(Process::message(Process::Error::NotFound), "not found")
+}
+
+attr(Case, tag("os"))
+fn host_system_clock_and_env_dirs_and_structured_errors() @io -> () {
+    with Os::host()
+    assert_eq(Time::unix_ms() > 1700000000000, true)
+    assert_eq(Time::unix_ns() > 1700000000000000000, true)
+    assert_eq(len(Env::temp_dir()) > 0, true)
+    let exe = expect_ok(Env::executable_path())
+    assert_eq(len(exe) > 0, true)
+    assert_eq(expect_err(Fs::read_bytes("/nonexistent_ril_path_987654321")), Fs::Error::NotFound)
+    assert_eq(
+        expect_err(Process::run(Process::Command::(.{
+            program: "__nonexistent_ril_bin_987654321__",
+        }))),
+        Process::Error::NotFound,
     )
 }

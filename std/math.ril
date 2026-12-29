@@ -49,3 +49,33 @@ pub fn tan<F: Float>(x: F) -> F
 
 -- Four-quadrant arctangent of `y` and `x` in radians (`[-π, π]`).
 pub fn atan2<F: Float>(y: F, x: F) -> F
+
+-- Arcsine of `x` in radians (`[-π/2, π/2]`, `NaN` for `|x| > 1`).
+pub fn asin<F: Float>(x: F) -> F
+
+-- Arccosine of `x` in radians (`[0, π]`, `NaN` for `|x| > 1`).
+pub fn acos<F: Float>(x: F) -> F
+
+-- Arctangent of `x` in radians (`[-π/2, π/2]`).
+pub fn atan<F: Float>(x: F) -> F
+
+-- Base-2 logarithm of `x`.
+pub fn log2<F: Float>(x: F) -> F
+
+-- Base-10 logarithm of `x`.
+pub fn log10<F: Float>(x: F) -> F
+
+-- Euclidean hypotenuse `sqrt(x^2 + y^2)` without undue intermediate overflow or underflow.
+pub fn hypot<F: Float>(x: F, y: F) -> F
+
+-- Hyperbolic sine of `x`.
+pub fn sinh<F: Float>(x: F) -> F
+
+-- Hyperbolic cosine of `x`.
+pub fn cosh<F: Float>(x: F) -> F
+
+-- Hyperbolic tangent of `x`.
+pub fn tanh<F: Float>(x: F) -> F
+
+-- Fused multiply-add `a * b + c` computed with a single rounding.
+pub fn fma<F: Float>(a: F, b: F, c: F) -> F

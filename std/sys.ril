@@ -790,6 +790,43 @@ pub sub Format {
         Ok(count + count)
     }
 
+    mut fn raw_write_str(mut dst: [n]U8, text: str) -> -1..=U62_MAX
+    where -> Len<dst> == Len<Pre<dst>>
+
+    -- Copies the UTF-8 bytes of `text` into `dst[0..count]` and returns `Ok(count)`.
+    pub mut fn write_str(
+        mut dst: [n]U8,
+        text: str,
+    ) -> !<U62, Super::FormatError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let count = raw_write_str(mut dst, text)
+        if count >= 0 { Ok(count) } else { Err(Super::FormatError::BufferTooSmall) }
+    }
+
+    mut fn raw_write_f64(mut dst: [n]U8, x: f64) -> -1..=U62_MAX where -> Len<dst> == Len<Pre<dst>>
+
+    -- Formats `x` in ASCII decimal (`NaN`, `inf`, `-inf` for non-finite) into `dst[0..count]`.
+    pub mut fn write_f64(
+        mut dst: [n]U8,
+        x: f64,
+    ) -> !<U62, Super::FormatError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let count = raw_write_f64(mut dst, x)
+        if count >= 0 { Ok(count) } else { Err(Super::FormatError::BufferTooSmall) }
+    }
+
+    mut fn raw_write_f32(mut dst: [n]U8, x: f32) -> -1..=U62_MAX where -> Len<dst> == Len<Pre<dst>>
+
+    -- Formats `x` in ASCII decimal (`NaN`, `inf`, `-inf` for non-finite) into `dst[0..count]`.
+    pub mut fn write_f32(
+        mut dst: [n]U8,
+        x: f32,
+    ) -> !<U62, Super::FormatError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let count = raw_write_f32(mut dst, x)
+        if count >= 0 { Ok(count) } else { Err(Super::FormatError::BufferTooSmall) }
+    }
+
     -- Parses an unsigned base-10 ASCII `U32` from `buf[offset..offset + count]`.
     pub ref fn parse_u32(
         ref buf: []U8,

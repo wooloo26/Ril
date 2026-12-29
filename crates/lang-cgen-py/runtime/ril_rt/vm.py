@@ -29,8 +29,10 @@ from .values import (
     _UNWIND_NONE,
     _UNWIND_PANIC,
     RilAbortError,
+    _RilArr,
     _RilClo,
     _RilCont,
+    _RilSliceView,
     _RilStr,
     _RilSum,
     _RilTup,
@@ -621,3 +623,33 @@ async def _run_async(
 
 
 # @ril-end-section
+
+
+def _copy_bytes_to_sys_dst(rt: _RilRuntime, dst: Any, raw: bytes) -> int:
+    n = len(raw)
+    if type(dst) is int and rt._sys_buf_hooks is not None:
+        backing = rt._sys_buf_hooks.get_backing(rt, dst)
+        if not isinstance(backing, bytearray) or n > len(backing):
+            return -1
+        backing[:n] = raw
+        return n
+    target = _unwrap_draft(dst)
+    if isinstance(target, _RilSliceView):
+        if n > target.length:
+            return -1
+        if target.kind == "sysbuf" and rt._sys_buf_hooks is not None:
+            backing = rt._sys_buf_hooks.get_backing(rt, int(target.target))
+            if not isinstance(backing, bytearray):
+                return -1
+            backing[target.off : target.off + n] = raw
+            return n
+        for idx, b in enumerate(raw):
+            target.set_elem(target.off + idx, b)
+        return n
+    if isinstance(target, _RilArr):
+        if n > len(target.items):
+            return -1
+        for idx, b in enumerate(raw):
+            target.items[idx] = b
+        return n
+    return -1

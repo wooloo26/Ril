@@ -68,7 +68,7 @@ fn main() @io -> () {
     let entries = match Fs::read_dir("std") {
         Ok(xs) -> xs
         Err(e) -> {
-            Io::eprintln("failed to list std/: {e}")
+            Io::eprintln("failed to list std/: {Fs::message(e)}")
             Process::exit(1)
         }
     }
@@ -80,7 +80,7 @@ fn main() @io -> () {
                 let content = match Fs::read_text(Path::join("std", entry.name)) {
                     Ok(s) -> s
                     Err(e) -> {
-                        Io::eprintln("failed to read {entry.name}: {e}")
+                        Io::eprintln("failed to read {entry.name}: {Fs::message(e)}")
                         Process::exit(1)
                     }
                 }

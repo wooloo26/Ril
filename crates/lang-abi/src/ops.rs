@@ -171,11 +171,15 @@ macro_rules! define_runtime_ops {
                     self,
                     Self::TimeNowNs
                         | Self::TimeNowMs
+                        | Self::TimeUnixNs
+                        | Self::TimeUnixMs
                         | Self::TimeSleepMs
                         | Self::Print
                         | Self::Eprint
                         | Self::ParseF64Raw
                         | Self::ParseF32Raw
+                        | Self::SysFormatF64
+                        | Self::SysFormatF32
                         | Self::SysWriteBuf
                         | Self::SysReadBuf
                         | Self::SysFdOpen
@@ -281,6 +285,16 @@ define_runtime_ops! {
     MathCosRaw => { sym: "lrt_math_cos_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
     MathTanRaw => { sym: "lrt_math_tan_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
     MathAtan2Raw => { sym: "lrt_math_atan2_raw", takes_rt: true, params: [F64, F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathAsinRaw => { sym: "lrt_math_asin_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathAcosRaw => { sym: "lrt_math_acos_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathAtanRaw => { sym: "lrt_math_atan_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathLog2Raw => { sym: "lrt_math_log2_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathLog10Raw => { sym: "lrt_math_log10_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathHypotRaw => { sym: "lrt_math_hypot_raw", takes_rt: true, params: [F64, F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathSinhRaw => { sym: "lrt_math_sinh_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathCoshRaw => { sym: "lrt_math_cosh_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathTanhRaw => { sym: "lrt_math_tanh_raw", takes_rt: true, params: [F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathFmaRaw => { sym: "lrt_math_fma_raw", takes_rt: true, params: [F64, F64, F64], ret: F64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
     MathRoundF32Raw => { sym: "lrt_math_round_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
     MathPowF32Raw => { sym: "lrt_math_pow_f32_raw", takes_rt: true, params: [F32, F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
     MathExpF32Raw => { sym: "lrt_math_exp_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
@@ -289,6 +303,16 @@ define_runtime_ops! {
     MathCosF32Raw => { sym: "lrt_math_cos_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
     MathTanF32Raw => { sym: "lrt_math_tan_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
     MathAtan2F32Raw => { sym: "lrt_math_atan2_f32_raw", takes_rt: true, params: [F32, F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathAsinF32Raw => { sym: "lrt_math_asin_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathAcosF32Raw => { sym: "lrt_math_acos_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathAtanF32Raw => { sym: "lrt_math_atan_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathLog2F32Raw => { sym: "lrt_math_log2_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathLog10F32Raw => { sym: "lrt_math_log10_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathHypotF32Raw => { sym: "lrt_math_hypot_f32_raw", takes_rt: true, params: [F32, F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathSinhF32Raw => { sym: "lrt_math_sinh_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathCoshF32Raw => { sym: "lrt_math_cosh_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathTanhF32Raw => { sym: "lrt_math_tanh_f32_raw", takes_rt: true, params: [F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    MathFmaF32Raw => { sym: "lrt_math_fma_f32_raw", takes_rt: true, params: [F32, F32, F32], ret: F32, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
     StringLit => { sym: "lrt_string", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: CORE, core_rt: false },
     BytesLit => { sym: "lrt_bytes", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: CORE, core_rt: false },
     StaticString => { sym: "lrt_static_string", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: CORE, core_rt: false },
@@ -318,6 +342,8 @@ define_runtime_ops! {
     // Time, stdio, env, fs, process
     TimeNowMs => { sym: "lrt_time_now_ms", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
     TimeNowNs => { sym: "lrt_time_now_ns", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
+    TimeUnixMs => { sym: "lrt_time_unix_ms", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
+    TimeUnixNs => { sym: "lrt_time_unix_ns", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
     TimeSleepMs => { sym: "lrt_time_sleep_ms", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
     Eprint => { sym: "lrt_eprint", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STDIO, core_rt: true },
     ReadStdinBytes => { sym: "lrt_read_stdin_bytes", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: STDIO, core_rt: false },
@@ -327,6 +353,9 @@ define_runtime_ops! {
     EnvVar => { sym: "lrt_env_var", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     EnvVars => { sym: "lrt_env_vars", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     EnvCurrentDir => { sym: "lrt_env_current_dir", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    EnvTempDir => { sym: "lrt_env_temp_dir", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    EnvHomeDir => { sym: "lrt_env_home_dir", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    EnvExecutablePath => { sym: "lrt_env_executable_path", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     FsReadBytes => { sym: "lrt_fs_read_bytes", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     FsWriteBytes => { sym: "lrt_fs_write_bytes", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     FsReadDir => { sym: "lrt_fs_read_dir", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
@@ -454,6 +483,7 @@ define_runtime_ops! {
     RecordGet => { sym: "lrt_record_get", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: ColdSafepoint, feat: COLLECTIONS, core_rt: true },
     RecordSet => { sym: "lrt_record_set", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: WriteRecord, inline: ColdSafepoint, feat: COLLECTIONS, core_rt: true },
     MapNew => { sym: "lrt_map", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: true, mem: Pure, inline: None, feat: COLLECTIONS, core_rt: false },
+    MapWithCapacity => { sym: "lrt_map_with_capacity", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: COLLECTIONS, core_rt: false },
     ArrayPop => { sym: "lrt_array_pop", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: WriteArrayLen, inline: None, feat: COLLECTIONS, core_rt: false },
     ArrayTruncate => { sym: "lrt_array_truncate", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: WriteArrayLen, inline: None, feat: COLLECTIONS, core_rt: true },
     ArraySwap => { sym: "lrt_array_swap", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: WriteArrayLen, inline: None, feat: COLLECTIONS, core_rt: true },
@@ -561,6 +591,9 @@ define_runtime_ops! {
     SysMmapReadInto => { sym: "lrt_sys_mmap_read_into", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysMmapWriteFrom => { sym: "lrt_sys_mmap_write_from", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysRandomFill => { sym: "lrt_sys_random_fill", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysStrCopyBytes => { sym: "lrt_sys_str_copy_bytes", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: WriteArray, inline: None, feat: STR_BYTES, core_rt: true },
+    SysFormatF64 => { sym: "lrt_sys_format_f64", takes_rt: true, params: [I64, F64], ret: I64, nounwind: true, may_alloc: false, mem: WriteArray, inline: None, feat: MATH_FMT, core_rt: true },
+    SysFormatF32 => { sym: "lrt_sys_format_f32", takes_rt: true, params: [I64, F32], ret: I64, nounwind: true, may_alloc: false, mem: WriteArray, inline: None, feat: MATH_FMT, core_rt: true },
     SysClzU32 => { sym: "lrt_sys_clz_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: CORE, core_rt: true },
     SysCtzU32 => { sym: "lrt_sys_ctz_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: CORE, core_rt: true },
     SysPopcountU32 => { sym: "lrt_sys_popcount_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: CORE, core_rt: true },

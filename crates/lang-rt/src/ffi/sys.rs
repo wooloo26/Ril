@@ -10,6 +10,8 @@ crate::__define_runtime_functions! {
         rt.gc.int_i64(ms)
     }
     fn lrt_time_now_ns(rt) -> Value { crate::sys::time_now_ns(rt) }
+    fn lrt_time_unix_ms(rt) -> Value { crate::sys::time_unix_ms(rt) }
+    fn lrt_time_unix_ns(rt) -> Value { crate::sys::time_unix_ns(rt) }
     fn lrt_time_sleep_ms(rt, ms: Value) -> Value {
         if let Some(millis) = rt.gc.integer(ms).and_then(|n| n.to_u64())
             && millis > 0
@@ -26,6 +28,9 @@ crate::__define_runtime_functions! {
     fn lrt_env_var(rt, name: Value) -> Value { crate::sys::env_var(rt, name) }
     fn lrt_env_vars(rt) -> Value { crate::sys::env_vars(rt) }
     fn lrt_env_current_dir(rt) -> Value { crate::sys::env_current_dir(rt) }
+    fn lrt_env_temp_dir(rt) -> Value { crate::sys::env_temp_dir(rt) }
+    fn lrt_env_home_dir(rt) -> Value { crate::sys::env_home_dir(rt) }
+    fn lrt_env_executable_path(rt) -> Value { crate::sys::env_executable_path(rt) }
     fn lrt_fs_read_bytes(rt, path: Value) -> Value { crate::sys::fs_read_bytes(rt, path) }
     fn lrt_fs_write_bytes(rt, path: Value, data: Value) -> Value { crate::sys::fs_write_bytes(rt, path, data) }
     fn lrt_fs_read_dir(rt, path: Value) -> Value { crate::sys::fs_read_dir(rt, path) }
@@ -238,6 +243,20 @@ crate::__define_runtime_functions! {
     }
     fn lrt_sys_random_fill(_rt, dst: Value) -> Value {
         Value(lang_rt_core::sys_random_fill(dst.0))
+    }
+    fn lrt_sys_str_copy_bytes(rt, dst: Value, text: Value) -> Value {
+        if (text.0 & 1) == 0
+            && let Some(crate::ObjRef::Str(s)) = rt.gc.object(text)
+        {
+            return Value(lang_rt_core::sys_copy_slice_to_dst(dst.0, s.as_str().as_bytes()));
+        }
+        Value(lang_rt_core::sys_str_copy_bytes(dst.0, text.0))
+    }
+    fn lrt_sys_format_f64(_rt, dst: Value, x: f64) -> Value {
+        Value(lang_rt_core::sys_format_f64(dst.0, x))
+    }
+    fn lrt_sys_format_f32(_rt, dst: Value, x: f32) -> Value {
+        Value(lang_rt_core::sys_format_f32(dst.0, x))
     }
     fn lrt_net_dns_resolve(rt, host: Value) -> Value { crate::sys::net_dns_resolve(rt, host) }
     fn lrt_net_tcp_connect(rt, host: Value, port: Value) -> Value { crate::sys::net_tcp_connect(rt, host, port) }

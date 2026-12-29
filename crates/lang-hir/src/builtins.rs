@@ -355,6 +355,30 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             GC,
         ),
         prim(
+            "Env",
+            "temp_dir_raw",
+            Runtime,
+            Some(Op::EnvTempDir),
+            Some(EnvTempDir),
+            GC,
+        ),
+        prim(
+            "Env",
+            "home_dir_raw",
+            Runtime,
+            Some(Op::EnvHomeDir),
+            Some(EnvHomeDir),
+            GC,
+        ),
+        prim(
+            "Env",
+            "executable_path_raw",
+            Runtime,
+            Some(Op::EnvExecutablePath),
+            Some(EnvExecutablePath),
+            GC,
+        ),
+        prim(
             "Fs",
             "read_bytes_raw",
             Runtime,
@@ -573,6 +597,22 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Time",
+            "unix_ms_raw",
+            Runtime,
+            Some(Op::TimeUnixMs),
+            Some(TimeUnixMs),
+            NONE,
+        ),
+        prim(
+            "Time",
+            "unix_ns_raw",
+            Runtime,
+            Some(Op::TimeUnixNs),
+            Some(TimeUnixNs),
+            NONE,
+        ),
+        prim(
+            "Time",
             "sleep_ms_raw",
             Runtime,
             Some(Op::TimeSleepMs),
@@ -619,6 +659,16 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim_float("Math", "cos", Both, MathCos, NONE),
         prim_float("Math", "tan", Both, MathTan, NONE),
         prim_float("Math", "atan2", Both, MathAtan2, NONE),
+        prim_float("Math", "asin", Both, MathAsin, NONE),
+        prim_float("Math", "acos", Both, MathAcos, NONE),
+        prim_float("Math", "atan", Both, MathAtan, NONE),
+        prim_float("Math", "log2", Both, MathLog2, NONE),
+        prim_float("Math", "log10", Both, MathLog10, NONE),
+        prim_float("Math", "hypot", Both, MathHypot, NONE),
+        prim_float("Math", "sinh", Both, MathSinh, NONE),
+        prim_float("Math", "cosh", Both, MathCosh, NONE),
+        prim_float("Math", "tanh", Both, MathTanh, NONE),
+        prim_float("Math", "fma", Both, MathFma, NONE),
         // Array
         prim(
             "Array",
@@ -673,6 +723,14 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         // Map
         prim(
             "Map",
+            "with_capacity",
+            Runtime,
+            Some(Op::MapWithCapacity),
+            Some(MapWithCapacity),
+            GC,
+        ),
+        prim(
+            "Map",
             "replace",
             Both,
             Some(Op::MapReplace),
@@ -706,6 +764,14 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         // Set
         prim("Set", "empty", Both, Some(Op::MapNew), Some(SetEmpty), GC),
+        prim(
+            "Set",
+            "with_capacity",
+            Runtime,
+            Some(Op::MapWithCapacity),
+            Some(SetWithCapacity),
+            GC,
+        ),
         prim(
             "Set",
             "raw_insert",
@@ -1279,6 +1345,30 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some(Op::SysRandomFill),
             Some(SysRandomFill),
+            NONE,
+        ),
+        prim(
+            "Sys::Format",
+            "raw_write_str",
+            Runtime,
+            Some(Op::SysStrCopyBytes),
+            Some(SysStrCopyBytes),
+            NONE,
+        ),
+        prim(
+            "Sys::Format",
+            "raw_write_f64",
+            Runtime,
+            Some(Op::SysFormatF64),
+            Some(SysFormatF64),
+            NONE,
+        ),
+        prim(
+            "Sys::Format",
+            "raw_write_f32",
+            Runtime,
+            Some(Op::SysFormatF32),
+            Some(SysFormatF32),
             NONE,
         ),
         prim(
@@ -2508,6 +2598,16 @@ mod tests {
             | Intrinsic::MathCos
             | Intrinsic::MathTan
             | Intrinsic::MathAtan2
+            | Intrinsic::MathAsin
+            | Intrinsic::MathAcos
+            | Intrinsic::MathAtan
+            | Intrinsic::MathLog2
+            | Intrinsic::MathLog10
+            | Intrinsic::MathHypot
+            | Intrinsic::MathSinh
+            | Intrinsic::MathCosh
+            | Intrinsic::MathTanh
+            | Intrinsic::MathFma
             | Intrinsic::ArrayWithCapacity
             | Intrinsic::ArraySplitMut
             | Intrinsic::ArrayPush
@@ -2515,12 +2615,14 @@ mod tests {
             | Intrinsic::ArraySwap
             | Intrinsic::ArrayReverse
             | Intrinsic::ArraySort
+            | Intrinsic::MapWithCapacity
             | Intrinsic::MapReplace
             | Intrinsic::MapRemove
             | Intrinsic::MapPopEntry
             | Intrinsic::MapKeys
             | Intrinsic::MapEntries
             | Intrinsic::SetEmpty
+            | Intrinsic::SetWithCapacity
             | Intrinsic::SetRawInsert
             | Intrinsic::SetRawRemove
             | Intrinsic::SetRawPopEntry
@@ -2568,6 +2670,8 @@ mod tests {
             | Intrinsic::FfiSameHandle
             | Intrinsic::TimeNowMs
             | Intrinsic::TimeNowNs
+            | Intrinsic::TimeUnixMs
+            | Intrinsic::TimeUnixNs
             | Intrinsic::TimeSleepMs
             | Intrinsic::SysBufAlloc
             | Intrinsic::SysBufSplitMut
@@ -2697,6 +2801,12 @@ mod tests {
             | Intrinsic::SysMmapReadInto
             | Intrinsic::SysMmapWriteFrom
             | Intrinsic::SysRandomFill
+            | Intrinsic::EnvTempDir
+            | Intrinsic::EnvHomeDir
+            | Intrinsic::EnvExecutablePath
+            | Intrinsic::SysStrCopyBytes
+            | Intrinsic::SysFormatF64
+            | Intrinsic::SysFormatF32
             | Intrinsic::FsReadLink
             | Intrinsic::FsSymlink
             | Intrinsic::FsSync

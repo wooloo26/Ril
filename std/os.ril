@@ -7,8 +7,14 @@ use std/platform
 use std/process
 use std/time
 
--- Composite capability bundling console, filesystem, environment, timer, and process runner.
-pub eff System = Io::Console + Fs::FileSystem + Env::Environment + Time::Timer + Process::Runner
+-- Composite capability bundling console, filesystem, environment, clocks/timer, and process runner.
+pub eff System =
+    Io::Console
+    + Fs::FileSystem
+    + Env::Environment
+    + Time::Timer
+    + Time::SystemClock
+    + Process::Runner
 
 -- Bridges all standard host-OS capabilities to ambient `@io`.
 attr(Platform::Targets::(Platform::OS_HOST_TARGETS))
@@ -17,5 +23,6 @@ pub with fn host() @io @with(System) -> () {
     with Fs::host()
     with Env::host()
     with Time::host()
+    with Time::system_clock_host()
     with Process::host()
 }

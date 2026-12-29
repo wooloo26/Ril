@@ -43,6 +43,13 @@ export function createBrowserHost() {
             const now = BROWSER_GLOBAL.performance ? BROWSER_GLOBAL.performance.now() : Date.now();
             return BigInt(Math.max(0, Math.floor((now - startPerf) * 1_000_000)));
         },
+        timeUnixMs() {
+            return BigInt(Math.max(0, Date.now()));
+        },
+        timeUnixNs() {
+            const ns = BigInt(Math.max(0, Date.now())) * 1000000n;
+            return ns > 4611686018427387903n ? 4611686018427387903n : ns;
+        },
         timeSleepMs(_rt, ms) {
             const dur = Number(ms);
             if (dur <= 0 || !BROWSER_GLOBAL.setTimeout)

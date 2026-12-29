@@ -262,6 +262,22 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (MathAtan2, [Value::F64(y), Value::F64(x)]) => Ok(Value::F64(
             f64::from_bits(*y).atan2(f64::from_bits(*x)).to_bits(),
         )),
+        (MathAsin, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).asin().to_bits())),
+        (MathAcos, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).acos().to_bits())),
+        (MathAtan, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).atan().to_bits())),
+        (MathLog2, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).log2().to_bits())),
+        (MathLog10, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).log10().to_bits())),
+        (MathHypot, [Value::F64(a), Value::F64(b)]) => Ok(Value::F64(
+            f64::from_bits(*a).hypot(f64::from_bits(*b)).to_bits(),
+        )),
+        (MathSinh, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).sinh().to_bits())),
+        (MathCosh, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).cosh().to_bits())),
+        (MathTanh, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).tanh().to_bits())),
+        (MathFma, [Value::F64(a), Value::F64(b), Value::F64(c)]) => Ok(Value::F64(
+            f64::from_bits(*a)
+                .mul_add(f64::from_bits(*b), f64::from_bits(*c))
+                .to_bits(),
+        )),
         (MathFloor, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).floor().to_bits())),
         (MathCeil, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).ceil().to_bits())),
         (MathRound, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).round().to_bits())),
@@ -277,6 +293,22 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (MathTan, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).tan().to_bits())),
         (MathAtan2, [Value::F32(y), Value::F32(x)]) => Ok(Value::F32(
             f32::from_bits(*y).atan2(f32::from_bits(*x)).to_bits(),
+        )),
+        (MathAsin, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).asin().to_bits())),
+        (MathAcos, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).acos().to_bits())),
+        (MathAtan, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).atan().to_bits())),
+        (MathLog2, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).log2().to_bits())),
+        (MathLog10, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).log10().to_bits())),
+        (MathHypot, [Value::F32(a), Value::F32(b)]) => Ok(Value::F32(
+            f32::from_bits(*a).hypot(f32::from_bits(*b)).to_bits(),
+        )),
+        (MathSinh, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).sinh().to_bits())),
+        (MathCosh, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).cosh().to_bits())),
+        (MathTanh, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).tanh().to_bits())),
+        (MathFma, [Value::F32(a), Value::F32(b), Value::F32(c)]) => Ok(Value::F32(
+            f32::from_bits(*a)
+                .mul_add(f32::from_bits(*b), f32::from_bits(*c))
+                .to_bits(),
         )),
         (SysClzU32, [Value::Int(x)]) => {
             let Some(v) = x.to_u32() else {
@@ -438,6 +470,16 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             | MathCos
             | MathTan
             | MathAtan2
+            | MathAsin
+            | MathAcos
+            | MathAtan
+            | MathLog2
+            | MathLog10
+            | MathHypot
+            | MathSinh
+            | MathCosh
+            | MathTanh
+            | MathFma
             | SysClzU32
             | SysCtzU32
             | SysPopcountU32

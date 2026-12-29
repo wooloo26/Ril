@@ -64,7 +64,7 @@ fn test_compare_end_to_end_with_fakes() -> () {
     ]
     with Time::clock_fake(1000000, 5000000)
     with Fs::memory(init_files) as ref mem
-    with Env::fake([], [:], "/repo")
+    with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
     with Process::fake(fake_run)
     with Io::capture(bytes"") as ref cap
     let code = Compare::run_compare_cli(
@@ -101,7 +101,7 @@ fn test_compare_end_to_end_with_fakes() -> () {
     ))
     Test::assert_eq(len(arr), 1)
 where
-    fn fake_run(cmd: Process::Command) -> !<Process::Output, str> {
+    fn fake_run(cmd: Process::Command) -> !<Process::Output, Process::Error> {
         if cmd.env?["RIL_GC_STATS"] == Some("1") {
             let stats_line = #"RIL_GC_STATS {"allocs": 100, "gc_cycles": 1, "gc_pause_ms": 0.25, "gc_max_pause_ms": 0.25, "peak_live": 20, "peak_slots": 4}"#
             Ok(Process::Output::(.{
@@ -135,7 +135,7 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
     let code = {
         with Time::clock_fake(0, 2000000)
         with Fs::memory(init_files) as ref _mem
-        with Env::fake([], [:], "/repo")
+        with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
         with Process::Runner::run = fake_run
         Compare::run_compare_cli(
             [
@@ -158,10 +158,10 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
     Test::assert(!Array::contains(ref invoked, "rustc"))
     Test::assert(!Array::contains(ref invoked, "python3"))
 where
-    mut fn fake_run(cmd: Process::Command) &up(mut invoked) -> !<Process::Output, str> {
+    mut fn fake_run(cmd: Process::Command) &up(mut invoked) -> !<Process::Output, Process::Error> {
         Array::push(mut invoked, cmd.program)
         if cmd.program == "gcc" || cmd.program == "rustc" {
-            Err("not found")
+            Err(Process::Error::NotFound)
         } else {
             Ok(Process::Output::(.{
                 status: 0,
@@ -185,7 +185,7 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
     ]
     with Time::clock_fake(0, 5000000)
     with Fs::memory(init_files) as ref mem
-    with Env::fake([], [:], "/repo")
+    with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
     with Process::fake(fake_run)
     with Io::capture(bytes"") as ref cap
     let code = Bench::run_bench_cli(
@@ -216,7 +216,7 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
     let arr = Test::expect_some(Json::as_array(parsed))
     Test::assert_eq(len(arr), 1)
 where
-    fn fake_run(cmd: Process::Command) -> !<Process::Output, str> {
+    fn fake_run(cmd: Process::Command) -> !<Process::Output, Process::Error> {
         if cmd.env?["RIL_GC_STATS"] == Some("1") {
             let stats_line = #"RIL_GC_STATS {"allocs": 50, "gc_cycles": 1, "gc_pause_ms": 0.10, "gc_max_pause_ms": 0.10, "peak_live": 10, "peak_slots": 2}"#
             Ok(Process::Output::(.{

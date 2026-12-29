@@ -12,6 +12,55 @@ function mapSignal(sig) {
     const code = os.constants.signals[sig];
     return code !== undefined ? $some(BigInt(code)) : $NONE;
 }
+function envErr(e) {
+    const code = e?.code;
+    let tag = 99n;
+    if (code === "ENOENT")
+        tag = 0n;
+    else if (code === "EACCES" || code === "EPERM")
+        tag = 1n;
+    else if (code === "ENOSYS" || code === "EOPNOTSUPP")
+        tag = 2n;
+    return $err($mkTup([tag, $mkStr(errMsg(e))]));
+}
+function fsErr(e) {
+    const code = e?.code;
+    let tag = 99n;
+    if (code === "ENOENT")
+        tag = 0n;
+    else if (code === "EACCES" || code === "EPERM")
+        tag = 1n;
+    else if (code === "EEXIST")
+        tag = 2n;
+    else if (code === "ENOTDIR")
+        tag = 3n;
+    else if (code === "EISDIR")
+        tag = 4n;
+    else if (code === "ENOTEMPTY")
+        tag = 5n;
+    else if (code === "EINVAL" || code === "ENAMETOOLONG")
+        tag = 6n;
+    else if (code === "ELOOP")
+        tag = 7n;
+    else if (code === "ENOSYS" || code === "EOPNOTSUPP")
+        tag = 8n;
+    return $err($mkTup([tag, $mkStr(errMsg(e))]));
+}
+function procErr(e) {
+    const code = e?.code;
+    let tag = 99n;
+    if (code === "ENOENT")
+        tag = 0n;
+    else if (code === "EACCES" || code === "EPERM")
+        tag = 1n;
+    else if (code === "EINVAL")
+        tag = 2n;
+    else if (code === "ETIMEDOUT")
+        tag = 4n;
+    else if (code === "ENOSYS" || code === "EOPNOTSUPP")
+        tag = 5n;
+    return $err($mkTup([tag, $mkStr(errMsg(e))]));
+}
 // @ril-end-section
 registerNodeHostExtender((adapter) => {
     // @ril-section: OS_HOST
@@ -54,15 +103,33 @@ registerNodeHostExtender((adapter) => {
                 return $ok($mkStr(process.cwd()));
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return envErr(e);
             }
+        },
+        envTempDir() {
+            return $mkStr(os.tmpdir());
+        },
+        envHomeDir() {
+            try {
+                const home = os.homedir();
+                return home.length > 0 ? $some($mkStr(home)) : $NONE;
+            }
+            catch {
+                return $NONE;
+            }
+        },
+        envExecutablePath() {
+            if (process.execPath && process.execPath.length > 0) {
+                return $ok($mkStr(process.execPath));
+            }
+            return $err($mkTup([2n, $mkStr("executable path unavailable")]));
         },
         fsReadBytes(_rt, p) {
             try {
                 return $ok($mkBytes(new Uint8Array(fs.readFileSync($unwrapDraft(p).s))));
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsWriteBytes(_rt, p, data) {
@@ -71,7 +138,7 @@ registerNodeHostExtender((adapter) => {
                 return $ok($UNIT);
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsReadDir(_rt, p) {
@@ -85,18 +152,18 @@ registerNodeHostExtender((adapter) => {
                 })));
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsMetadata(_rt, p) {
             try {
-                const st = fs.lstatSync($unwrapDraft(p).s);
+                const st = fs.statSync($unwrapDraft(p).s);
                 const kind = st.isFile() ? 0n : st.isDirectory() ? 1n : st.isSymbolicLink() ? 2n : 3n;
                 const readonly = (st.mode & 0o222) === 0;
                 return $ok($mkTup([kind, BigInt(st.size), readonly, BigInt(Math.trunc(st.mtimeMs))]));
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsCanonicalize(_rt, p) {
@@ -104,7 +171,7 @@ registerNodeHostExtender((adapter) => {
                 return $ok($mkStr(fs.realpathSync($unwrapDraft(p).s)));
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsCreateDirAll(_rt, p) {
@@ -113,7 +180,7 @@ registerNodeHostExtender((adapter) => {
                 return $ok($UNIT);
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsRemoveFile(_rt, p) {
@@ -122,7 +189,7 @@ registerNodeHostExtender((adapter) => {
                 return $ok($UNIT);
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsRemoveDirAll(_rt, p) {
@@ -131,7 +198,7 @@ registerNodeHostExtender((adapter) => {
                 return $ok($UNIT);
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsRename(_rt, from, to) {
@@ -140,7 +207,7 @@ registerNodeHostExtender((adapter) => {
                 return $ok($UNIT);
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsMakeTempDir(_rt, prefix) {
@@ -149,7 +216,7 @@ registerNodeHostExtender((adapter) => {
                 return $ok($mkStr(dir));
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsReadLink(_rt, p) {
@@ -157,7 +224,7 @@ registerNodeHostExtender((adapter) => {
                 return $ok($mkStr(fs.readlinkSync($unwrapDraft(p).s)));
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsSymlink(_rt, target, link) {
@@ -166,7 +233,7 @@ registerNodeHostExtender((adapter) => {
                 return $ok($UNIT);
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         fsSync(_rt, p) {
@@ -183,7 +250,7 @@ registerNodeHostExtender((adapter) => {
                     if (fs.existsSync(ps))
                         return $ok($UNIT);
                 }
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
             finally {
                 if (fd >= 0) {
@@ -200,7 +267,7 @@ registerNodeHostExtender((adapter) => {
                 return $ok($UNIT);
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return fsErr(e);
             }
         },
         procRun(_rt, program, args, cwd, envMap, clearEnv, stdin, timeoutMs) {
@@ -222,7 +289,7 @@ registerNodeHostExtender((adapter) => {
                 const r = spawnSync($unwrapDraft(program).s, $unwrapDraft(args).e.map((x) => $unwrapDraft(x).s), opts);
                 const errCode = r.error?.code;
                 if (r.error && errCode !== "ETIMEDOUT")
-                    return $err($mkStr(r.error.message));
+                    return procErr(r.error);
                 const timedOut = errCode === "ETIMEDOUT";
                 const stdoutBuf = Buffer.isBuffer(r.stdout) ? new Uint8Array(r.stdout) : new Uint8Array();
                 const stderrBuf = Buffer.isBuffer(r.stderr) ? new Uint8Array(r.stderr) : new Uint8Array();
@@ -235,7 +302,7 @@ registerNodeHostExtender((adapter) => {
                 ]));
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return procErr(e);
             }
         },
         procExit(rt, code) {
@@ -280,14 +347,14 @@ registerNodeHostExtender((adapter) => {
                 return $ok(id);
             }
             catch (e) {
-                return $err($mkStr(errMsg(e)));
+                return procErr(e);
             }
         },
         procWait(_rt, handle, timeoutMs) {
             const hid = handle;
             const state = children.get(hid);
             if (!state)
-                return $err($mkStr("invalid child process handle"));
+                return $err($mkTup([3n, $mkStr("invalid child process handle")]));
             const pack = (timedOut) => $ok($mkTup([
                 BigInt(state.status),
                 mapSignal(state.signal),
@@ -336,7 +403,7 @@ registerNodeHostExtender((adapter) => {
             const hid = handle;
             const state = children.get(hid);
             if (!state)
-                return $err($mkStr("invalid child process handle"));
+                return $err($mkTup([3n, $mkStr("invalid child process handle")]));
             if (!state.done)
                 return $ok($NONE);
             children.delete(hid);
@@ -352,13 +419,13 @@ registerNodeHostExtender((adapter) => {
             const hid = handle;
             const state = children.get(hid);
             if (!state)
-                return $err($mkStr("invalid child process handle"));
+                return $ok($UNIT);
             state.child.kill("SIGKILL");
             children.delete(hid);
             return $ok($UNIT);
         },
         procExec() {
-            return $err($mkStr("Process::exec is not supported on Node.js target"));
+            return $err($mkTup([5n, $mkStr("Process::exec is not supported on Node.js target")]));
         },
         // @ril-end-section
         // @ril-section: CONC

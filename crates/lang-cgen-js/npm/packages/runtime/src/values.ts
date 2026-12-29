@@ -746,6 +746,148 @@ export function $mathRound(x: number): number {
   return t;
 }
 
+const F64_VIEW = new DataView(new ArrayBuffer(8));
+
+function unpackF64Exact(x: number): { m: bigint; e: number } {
+  F64_VIEW.setFloat64(0, x, false);
+  const bits = F64_VIEW.getBigUint64(0, false);
+  const neg = bits >> 63n !== 0n;
+  const expBits = Number((bits >> 52n) & 0x7ffn);
+  const frac = bits & 0xfffffffffffffn;
+  const mag = expBits === 0 ? frac : (1n << 52n) | frac;
+  const e = expBits === 0 ? -1074 : expBits - 1075;
+  return { m: neg ? -mag : mag, e };
+}
+
+function packExactF64(m: bigint, e: number): number {
+  if (m === 0n) return 0;
+  const neg = m < 0n;
+  const mag = neg ? -m : m;
+  const bits = mag.toString(2).length;
+  let top = e + bits - 1;
+  if (top >= -1022) {
+    let q: bigint;
+    if (bits <= 53) {
+      q = mag << BigInt(53 - bits);
+    } else {
+      const shift = bits - 53;
+      const sh = BigInt(shift);
+      q = mag >> sh;
+      const half = 1n << BigInt(shift - 1);
+      const rem = mag & ((1n << sh) - 1n);
+      if (rem > half || (rem === half && (q & 1n) !== 0n)) q += 1n;
+      if (q === 1n << 53n) {
+        q >>= 1n;
+        top += 1;
+      }
+    }
+    if (top > 1023) return neg ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+    const outBits = (neg ? 1n << 63n : 0n) | (BigInt(top + 1023) << 52n) | (q & 0xfffffffffffffn);
+    F64_VIEW.setBigUint64(0, outBits, false);
+    return F64_VIEW.getFloat64(0, false);
+  }
+  const shift = -1074 - e;
+  let q: bigint;
+  if (shift <= 0) {
+    q = mag << BigInt(-shift);
+  } else if (shift > bits + 1) {
+    return neg ? -0 : 0;
+  } else {
+    const sh = BigInt(shift);
+    q = mag >> sh;
+    const half = 1n << BigInt(shift - 1);
+    const rem = mag & ((1n << sh) - 1n);
+    if (rem > half || (rem === half && (q & 1n) !== 0n)) q += 1n;
+  }
+  const outBits = (neg ? 1n << 63n : 0n) | q;
+  F64_VIEW.setBigUint64(0, outBits, false);
+  return F64_VIEW.getFloat64(0, false);
+}
+
+function packExactF32(m: bigint, e: number): number {
+  if (m === 0n) return 0;
+  const neg = m < 0n;
+  const mag = neg ? -m : m;
+  const bits = mag.toString(2).length;
+  let top = e + bits - 1;
+  if (top >= -126) {
+    let q: bigint;
+    if (bits <= 24) {
+      q = mag << BigInt(24 - bits);
+    } else {
+      const shift = bits - 24;
+      const sh = BigInt(shift);
+      q = mag >> sh;
+      const half = 1n << BigInt(shift - 1);
+      const rem = mag & ((1n << sh) - 1n);
+      if (rem > half || (rem === half && (q & 1n) !== 0n)) q += 1n;
+      if (q === 1n << 24n) {
+        q >>= 1n;
+        top += 1;
+      }
+    }
+    if (top > 127) return neg ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+    const outBits = Number((neg ? 1n << 31n : 0n) | (BigInt(top + 127) << 23n) | (q & 0x7fffffn));
+    F64_VIEW.setUint32(0, outBits, false);
+    return F64_VIEW.getFloat32(0, false);
+  }
+  const shift = -149 - e;
+  let q: bigint;
+  if (shift <= 0) {
+    q = mag << BigInt(-shift);
+  } else if (shift > bits + 1) {
+    return neg ? -0 : 0;
+  } else {
+    const sh = BigInt(shift);
+    q = mag >> sh;
+    const half = 1n << BigInt(shift - 1);
+    const rem = mag & ((1n << sh) - 1n);
+    if (rem > half || (rem === half && (q & 1n) !== 0n)) q += 1n;
+  }
+  const outBits = Number((neg ? 1n << 31n : 0n) | q);
+  F64_VIEW.setUint32(0, outBits, false);
+  return F64_VIEW.getFloat32(0, false);
+}
+
+export function $mathFma(a: number, b: number, c: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || a === 0 || b === 0) {
+    return a * b + c;
+  }
+  const ua = unpackF64Exact(a);
+  const ub = unpackF64Exact(b);
+  const pM = ua.m * ub.m;
+  const pE = ua.e + ub.e;
+  if (c === 0) return packExactF64(pM, pE);
+  const uc = unpackF64Exact(c);
+  const minE = Math.min(pE, uc.e);
+  const sumM = (pM << BigInt(pE - minE)) + (uc.m << BigInt(uc.e - minE));
+  return packExactF64(sumM, minE);
+}
+
+export function $mathFmaF32(a: number, b: number, c: number): number {
+  const fa = Math.fround(a);
+  const fb = Math.fround(b);
+  const fc = Math.fround(c);
+  if (
+    !Number.isFinite(fa) ||
+    !Number.isFinite(fb) ||
+    !Number.isFinite(fc) ||
+    fa === 0 ||
+    fb === 0
+  ) {
+    return Math.fround(fa * fb + fc);
+  }
+  const ua = unpackF64Exact(fa);
+  const ub = unpackF64Exact(fb);
+  const pM = ua.m * ub.m;
+  const pE = ua.e + ub.e;
+  if (fc === 0) return packExactF32(pM, pE);
+  const uc = unpackF64Exact(fc);
+  const minE = Math.min(pE, uc.e);
+  const sumM = (pM << BigInt(pE - minE)) + (uc.m << BigInt(uc.e - minE));
+  return packExactF32(sumM, minE);
+}
+
 const STRICT_F64_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 export function $parseF64(strVal: RilValue): RilSum {

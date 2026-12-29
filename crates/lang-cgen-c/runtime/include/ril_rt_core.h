@@ -540,6 +540,44 @@ static inline void *ril_decode_ptr(uint64_t handle) {
     return (void *)addr;
 }
 
+static inline uint64_t ril_sys_copy_bytes_to_dst(uint64_t dst_v, const uint8_t *src, size_t n) {
+    if (ril_is_small_int(dst_v)) {
+        RilSysBufHeader *hdr = (RilSysBufHeader *)ril_decode_ptr(dst_v);
+        if (hdr == NULL || hdr->elem_size != 1u || n > hdr->len) {
+            return ril_tag_int(-1);
+        }
+        if (n > 0u) {
+            ril_memcpy(hdr->ptr, src, n);
+        }
+        return ril_tag_int((int64_t)n);
+    }
+    if (dst_v == 0u || (dst_v & 7u) != 0u) {
+        return ril_tag_int(-1);
+    }
+    const RilHeader *h = (const RilHeader *)(uintptr_t)dst_v;
+    if (h->kind == RIL_KIND_PACKED_ARRAY && h->aux == RIL_PACKED_U8) {
+        RilRawVec *v = (RilRawVec *)(uintptr_t)dst_v;
+        if (n > v->len) {
+            return ril_tag_int(-1);
+        }
+        if (n > 0u) {
+            ril_memcpy((uint8_t *)(void *)v->ptr, src, n);
+        }
+        return ril_tag_int((int64_t)n);
+    }
+    if (h->kind == RIL_KIND_ARRAY) {
+        RilRawVec *v = (RilRawVec *)(uintptr_t)dst_v;
+        if (n > v->len) {
+            return ril_tag_int(-1);
+        }
+        for (size_t i = 0u; i < n; i++) {
+            v->ptr[i] = ril_tag_int((int64_t)src[i]);
+        }
+        return ril_tag_int((int64_t)n);
+    }
+    return ril_tag_int(-1);
+}
+
 static inline double ril_unbox_f64(uint64_t val) {
     double out = 0.0;
     if (val != 0 && (val & 7u) == 0) {

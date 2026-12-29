@@ -61,7 +61,7 @@ fn cli_runner_executes_purely_with_memory_fs_and_fake_env() -> () {
 where
     fn run_case(args: []str) -> (int, Io::Captured) {
         with Io::capture(bytes"") as ref cap
-        with Env::fake(args, empty_env, "/tmp")
+        with Env::fake(Env::FakeConfig::(.{ args, vars: empty_env, cwd: "/tmp" }))
         with Fs::memory(files) as ref _mem
         let code = Validator::run_cli()
         (code, Io::Capture::finish(ref cap))

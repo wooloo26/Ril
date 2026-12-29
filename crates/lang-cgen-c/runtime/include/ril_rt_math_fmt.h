@@ -83,6 +83,16 @@ static inline double ril_math_sin_raw(RilCoreRuntime *rt, double a) { (void)rt; 
 static inline double ril_math_cos_raw(RilCoreRuntime *rt, double a) { (void)rt; return cos(a); }
 static inline double ril_math_tan_raw(RilCoreRuntime *rt, double a) { (void)rt; return tan(a); }
 static inline double ril_math_atan2_raw(RilCoreRuntime *rt, double y, double x) { (void)rt; return atan2(y, x); }
+static inline double ril_math_asin_raw(RilCoreRuntime *rt, double a) { (void)rt; return asin(a); }
+static inline double ril_math_acos_raw(RilCoreRuntime *rt, double a) { (void)rt; return acos(a); }
+static inline double ril_math_atan_raw(RilCoreRuntime *rt, double a) { (void)rt; return atan(a); }
+static inline double ril_math_log2_raw(RilCoreRuntime *rt, double a) { (void)rt; return log2(a); }
+static inline double ril_math_log10_raw(RilCoreRuntime *rt, double a) { (void)rt; return log10(a); }
+static inline double ril_math_hypot_raw(RilCoreRuntime *rt, double a, double b) { (void)rt; return hypot(a, b); }
+static inline double ril_math_sinh_raw(RilCoreRuntime *rt, double a) { (void)rt; return sinh(a); }
+static inline double ril_math_cosh_raw(RilCoreRuntime *rt, double a) { (void)rt; return cosh(a); }
+static inline double ril_math_tanh_raw(RilCoreRuntime *rt, double a) { (void)rt; return tanh(a); }
+static inline double ril_math_fma_raw(RilCoreRuntime *rt, double a, double b, double c) { (void)rt; return fma(a, b, c); }
 static inline float ril_f32_rem_raw(RilCoreRuntime *rt, float a, float b) { (void)rt; return fmodf(a, b); }
 static inline float ril_to_f32_raw(RilCoreRuntime *rt, uint64_t a) { (void)rt; return (float)ril_untag_int(a); }
 static inline uint64_t ril_to_f32(RilCoreRuntime *rt, uint64_t a) { (void)rt; return ril_tag_f32((float)ril_untag_int(a)); }
@@ -94,6 +104,16 @@ static inline float ril_math_sin_f32_raw(RilCoreRuntime *rt, float a) { (void)rt
 static inline float ril_math_cos_f32_raw(RilCoreRuntime *rt, float a) { (void)rt; return cosf(a); }
 static inline float ril_math_tan_f32_raw(RilCoreRuntime *rt, float a) { (void)rt; return tanf(a); }
 static inline float ril_math_atan2_f32_raw(RilCoreRuntime *rt, float y, float x) { (void)rt; return atan2f(y, x); }
+static inline float ril_math_asin_f32_raw(RilCoreRuntime *rt, float a) { (void)rt; return asinf(a); }
+static inline float ril_math_acos_f32_raw(RilCoreRuntime *rt, float a) { (void)rt; return acosf(a); }
+static inline float ril_math_atan_f32_raw(RilCoreRuntime *rt, float a) { (void)rt; return atanf(a); }
+static inline float ril_math_log2_f32_raw(RilCoreRuntime *rt, float a) { (void)rt; return log2f(a); }
+static inline float ril_math_log10_f32_raw(RilCoreRuntime *rt, float a) { (void)rt; return log10f(a); }
+static inline float ril_math_hypot_f32_raw(RilCoreRuntime *rt, float a, float b) { (void)rt; return hypotf(a, b); }
+static inline float ril_math_sinh_f32_raw(RilCoreRuntime *rt, float a) { (void)rt; return sinhf(a); }
+static inline float ril_math_cosh_f32_raw(RilCoreRuntime *rt, float a) { (void)rt; return coshf(a); }
+static inline float ril_math_tanh_f32_raw(RilCoreRuntime *rt, float a) { (void)rt; return tanhf(a); }
+static inline float ril_math_fma_f32_raw(RilCoreRuntime *rt, float a, float b, float c) { (void)rt; return fmaf(a, b, c); }
 #else
 static inline double ril_f64_rem_raw(RilCoreRuntime *rt, double a, double b) {
     (void)rt;
@@ -203,6 +223,64 @@ static inline float ril_parse_f32_raw(RilCoreRuntime *rt, uint64_t obj) {
         return ril_u32_to_f32(UINT32_C(0x7FC00000));
     }
     return f;
+}
+
+static inline uint64_t ril_sys_format_f64(RilCoreRuntime *rt, uint64_t dst_v, double x) {
+    (void)rt;
+    if (x != x) {
+        static const uint8_t nan_s[3] = {'N', 'a', 'N'};
+        return ril_sys_copy_bytes_to_dst(dst_v, nan_s, 3u);
+    }
+    if ((x - x) != 0.0) {
+        if (x < 0.0) {
+            static const uint8_t ninf_s[4] = {'-', 'i', 'n', 'f'};
+            return ril_sys_copy_bytes_to_dst(dst_v, ninf_s, 4u);
+        }
+        static const uint8_t inf_s[3] = {'i', 'n', 'f'};
+        return ril_sys_copy_bytes_to_dst(dst_v, inf_s, 3u);
+    }
+    char buf[64];
+    int n = 0;
+    const char *fmts[3] = {"%.15g", "%.16g", "%.17g"};
+    for (int i = 0; i < 3; i++) {
+        n = snprintf(buf, sizeof(buf), fmts[i], x);
+        if (n <= 0 || (size_t)n >= sizeof(buf)) {
+            return ril_tag_int(-1);
+        }
+        if (i == 2 || strtod(buf, NULL) == x) {
+            break;
+        }
+    }
+    return ril_sys_copy_bytes_to_dst(dst_v, (const uint8_t *)buf, (size_t)n);
+}
+
+static inline uint64_t ril_sys_format_f32(RilCoreRuntime *rt, uint64_t dst_v, float x) {
+    (void)rt;
+    if (x != x) {
+        static const uint8_t nan_s[3] = {'N', 'a', 'N'};
+        return ril_sys_copy_bytes_to_dst(dst_v, nan_s, 3u);
+    }
+    if ((x - x) != 0.0f) {
+        if (x < 0.0f) {
+            static const uint8_t ninf_s[4] = {'-', 'i', 'n', 'f'};
+            return ril_sys_copy_bytes_to_dst(dst_v, ninf_s, 4u);
+        }
+        static const uint8_t inf_s[3] = {'i', 'n', 'f'};
+        return ril_sys_copy_bytes_to_dst(dst_v, inf_s, 3u);
+    }
+    char buf[64];
+    int n = 0;
+    const char *fmts[3] = {"%.7g", "%.8g", "%.9g"};
+    for (int i = 0; i < 3; i++) {
+        n = snprintf(buf, sizeof(buf), fmts[i], (double)x);
+        if (n <= 0 || (size_t)n >= sizeof(buf)) {
+            return ril_tag_int(-1);
+        }
+        if (i == 2 || strtof(buf, NULL) == x) {
+            break;
+        }
+    }
+    return ril_sys_copy_bytes_to_dst(dst_v, (const uint8_t *)buf, (size_t)n);
 }
 #endif
 

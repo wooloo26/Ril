@@ -1,7 +1,9 @@
 use core::alloc::Layout;
 
 use lang_abi::{
-    heap::{KIND_ARRAY, KIND_PACKED_ARRAY, KIND_RECORD, KIND_STATIC_BYTES, PACKED_U8},
+    heap::{
+        KIND_ARRAY, KIND_PACKED_ARRAY, KIND_RECORD, KIND_STATIC_BYTES, KIND_STATIC_STR, PACKED_U8,
+    },
     value::{SMALL_INT_TAG, TAG_TRUE},
 };
 
@@ -1536,6 +1538,156 @@ pub fn sys_random_fill(dst_val: u64) -> u64 {
         }
         _ => tag_small_int(-8),
     }
+}
+
+/// Copies `src` bytes into any mutable byte sequence (`Sys::Buffer<U8>`, packed `[n]U8`, or `[]U8`).
+/// Returns tagged byte count on success, or `-1` (`BufferTooSmall`) if `src.len()` exceeds capacity.
+#[allow(
+    unsafe_code,
+    reason = "copies bytes into any MutByteSeq layout for Sys::Format::{write_str, write_f64, write_f32}"
+)]
+pub fn sys_copy_slice_to_dst(dst_val: u64, src: &[u8]) -> u64 {
+    let n = src.len();
+    if (dst_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(dst_val);
+        if hdr_ptr.is_null() {
+            return tag_small_int(-1);
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader` exclusively borrowed via `mut`.
+        let hdr = unsafe { &mut *hdr_ptr };
+        if hdr.elem_size != 1 || n > hdr.len {
+            return tag_small_int(-1);
+        }
+        if n > 0 {
+            // SAFETY: `hdr.ptr` has `hdr.len >= n` writable bytes.
+            unsafe {
+                core::ptr::copy_nonoverlapping(src.as_ptr(), hdr.ptr, n);
+            }
+        }
+        return tag_small_int(n as i64);
+    }
+    if dst_val == 0 || (dst_val & 7) != 0 {
+        return tag_small_int(-1);
+    }
+    // SAFETY: `dst_val` is an 8-byte aligned non-null object pointer.
+    let kind = unsafe { (*(dst_val as *const ObjHeader)).kind };
+    match kind {
+        KIND_PACKED_ARRAY => {
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+            let vec = unsafe { &mut *(dst_val as *mut ObjRawVec<u8>) };
+            if vec.header.aux != PACKED_U8 || n > vec.len {
+                return tag_small_int(-1);
+            }
+            if n > 0 {
+                // SAFETY: `vec.ptr` has `vec.len >= n` writable bytes.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(src.as_ptr(), vec.ptr, n);
+                }
+            }
+            tag_small_int(n as i64)
+        }
+        KIND_ARRAY => {
+            // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+            let vec = unsafe { &mut *(dst_val as *mut ObjRawVec<u64>) };
+            if n > vec.len {
+                return tag_small_int(-1);
+            }
+            for (i, &b) in src.iter().enumerate() {
+                // SAFETY: `i < n <= vec.len`.
+                unsafe {
+                    vec.ptr.add(i).write(tag_small_int(i64::from(b)));
+                }
+            }
+            tag_small_int(n as i64)
+        }
+        _ => tag_small_int(-1),
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "reads static UTF-8 text object in zero-GC Sys::Format::write_str"
+)]
+pub fn sys_str_copy_bytes(dst_val: u64, str_val: u64) -> u64 {
+    if str_val == 0 || (str_val & 7) != 0 {
+        return tag_small_int(-1);
+    }
+    // SAFETY: caller passes a valid non-GC static string/bytes object.
+    unsafe {
+        let hdr = &*(str_val as *const ObjHeader);
+        if hdr.kind != KIND_STATIC_STR && hdr.kind != KIND_STATIC_BYTES {
+            return tag_small_int(-1);
+        }
+        let sb = &*(str_val as *const StaticBytes);
+        let bytes = if sb.len == 0 || sb.ptr.is_null() {
+            &[]
+        } else {
+            core::slice::from_raw_parts(sb.ptr, sb.len)
+        };
+        sys_copy_slice_to_dst(dst_val, bytes)
+    }
+}
+
+struct StackFmtBuf {
+    buf: [u8; 64],
+    len: usize,
+}
+
+impl core::fmt::Write for StackFmtBuf {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let bytes = s.as_bytes();
+        let rem = self.buf.len().saturating_sub(self.len);
+        if bytes.len() > rem {
+            return Err(core::fmt::Error);
+        }
+        if let Some(dst) = self.buf.get_mut(self.len..self.len + bytes.len()) {
+            dst.copy_from_slice(bytes);
+            self.len += bytes.len();
+            Ok(())
+        } else {
+            Err(core::fmt::Error)
+        }
+    }
+}
+
+pub fn sys_format_f64(dst_val: u64, x: f64) -> u64 {
+    use core::fmt::Write as _;
+    let mut out = StackFmtBuf {
+        buf: [0u8; 64],
+        len: 0,
+    };
+    let ok = if x.is_nan() {
+        out.write_str("NaN").is_ok()
+    } else if x.is_infinite() {
+        out.write_str(if x.is_sign_negative() { "-inf" } else { "inf" })
+            .is_ok()
+    } else {
+        write!(&mut out, "{x}").is_ok()
+    };
+    if !ok {
+        return tag_small_int(-1);
+    }
+    sys_copy_slice_to_dst(dst_val, out.buf.get(..out.len).unwrap_or(&[]))
+}
+
+pub fn sys_format_f32(dst_val: u64, x: f32) -> u64 {
+    use core::fmt::Write as _;
+    let mut out = StackFmtBuf {
+        buf: [0u8; 64],
+        len: 0,
+    };
+    let ok = if x.is_nan() {
+        out.write_str("NaN").is_ok()
+    } else if x.is_infinite() {
+        out.write_str(if x.is_sign_negative() { "-inf" } else { "inf" })
+            .is_ok()
+    } else {
+        write!(&mut out, "{x}").is_ok()
+    };
+    if !ok {
+        return tag_small_int(-1);
+    }
+    sys_copy_slice_to_dst(dst_val, out.buf.get(..out.len).unwrap_or(&[]))
 }
 
 pub fn sys_clz_u32(val: u64) -> u64 {
