@@ -491,14 +491,15 @@ fn simulated_race_demo() -> int {
 
 ---
 
-## 5. Standard library map (33 modules)
+## 5. Standard library map (35 modules)
 
 Design and naming rules for the standard library are specified in [STD_GUIDELINES.md](STD_GUIDELINES.md).
 
 - **Layer 0 (zero imports)**: `core` (erased `Len`/`Pre`/`IsTag`/`All`, `Option`, `Result`, `Ordering`, `Panic`, `AllocError`, `Buffer`, `Set`, `StaticInit`, `U8`–`U64`/`I8`–`I64`, `@Sync`), `ctl` (`Ctl::Signature`, `Ctl<F |> Signature>`, `Ctl::resume`, `Ctl::unwind`), `platform` (`TARGET`, `OS`, `ARCH`, `ENDIAN`, `POINTER_WIDTH`, `IS_*`, `HAS_*`).
 - **Prelude-reexported (13 modules → `prelude`)**: `core`, `ctl`, `meta`, `array`, `bytes`, `float`, `int`, `map`, `math`, `option`, `result`, `set`, `string` (plus `clone`).
+- **Opt-in collections & data structures**: `deque` (`Deque<T>`), `heap` (`Heap<T>`).
 - **Low-level, systems, FFI & concurrency**: `bits`, `endian`, `ffi` (`Error`, `Fault`, `Handle`, `OwnedHandle`, `Symbol`, `@Ffi::Async`), `sys` (`Buffer`, `Arena`, `Atomic`, `Mmio`, `Static`, `Interrupt`, `Layout`, `Format`, `Io`, `Mmap`), `parallel` (`join`, `available_parallelism`), `sync` (`Mutex`, `Channel`, `SharedCell`), `task` (M:N fibers + `Task::sim`), `async_io` (zero-copy `Operation` + `AsyncIo::sim`).
-- **Host/capability modules & testing** (bridged to `@io` via `host` or deterministic simulators): `io`, `time` (`sim`, `sleep_budget`), `env`, `path`, `fs` (`memory`, `TempDir`), `net` (`sim`), `process` (`Child`, `Signal`), `random` (`Entropy`, `host`, `seeded`, `fill`), `os`, `test` (`Case`, `assert`, `assert_eq`, `tag`).
+- **Host/capability modules & testing** (bridged to `@io` via `host` or deterministic simulators): `io`, `time` (`Duration`, `sim`, `sleep_budget`), `env`, `path`, `fs` (`memory`, `TempDir`), `net` (`sim`), `process` (`Child`, `Signal`), `random` (`Entropy`, `host`, `seeded`, `fill`), `os`, `test` (`Case`, `assert`, `assert_eq`, `tag`).
 
 Query exact public signatures and memory tiers (`no_alloc` / `alloc` / `poly` / `gc`) from the CLI, orchestrate multi-target workspaces (`[workspace]` in `ril.toml`), and prepare native cross-compilation runtimes:
 

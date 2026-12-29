@@ -259,12 +259,11 @@ use std/platform
 fn main() @io -> () {
     with Io::output_host()
     with Time::clock_host()
-    let (res, _) = Fs::memory([:], \ -> {
-        match Fs::write_text("hello.txt", "from_browser_mem") {
-            Ok() -> Fs::read_text("hello.txt")
-            Err(e) -> Err(e)
-        }
-    })
+    with Fs::memory() as ref _mem
+    let res = match Fs::write_text("hello.txt", "from_browser_mem") {
+        Ok() -> Fs::read_text("hello.txt")
+        Err(e) -> Err(e)
+    }
     match res {
         Ok(s) -> Io::println("{Platform::TARGET}:{s}")
         Err(_) -> Io::println("err")
@@ -1361,14 +1360,15 @@ fn main() @io -> () {
     let root = Fs::TempDir::path(ref td)
 
     let mem_ok = {
-        let (r, _) = Fs::memory([:], \-> {
+        with Fs::memory() as ref _mem
+        let check: fn() @Fs::FileSystem -> !<bool, str> = \-> {
             Fs::write_atomic("/ota/v1", bytes"M1")?
             Fs::symlink("/ota/v1", "/ota/cur")?
             let t = Fs::read_link("/ota/cur")?
             let b = Fs::read_bytes("/ota/cur")?
             Ok(t == "/ota/v1" && b == bytes"M1")
-        })
-        match r { Ok(true) -> 1; _ -> 0 }
+        }
+        match check() { Ok(true) -> 1; _ -> 0 }
     }
 
     let fs_ok = {

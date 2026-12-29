@@ -123,3 +123,31 @@ fn string_numeric_and_multiline_diff_formatting() -> () {
     assert_panics(\-> assert_eq("a\nB\nc\nd", "a\nb\nc"), "+B")
     assert_panics(\-> assert_eq("a\nB\nc\nd", "a\nb\nc"), "+d")
 }
+
+attr(Case)
+fn string_split_n_replace_once_index_from_and_cursor() -> () {
+    assert_eq(String::replace_once("a-b-c", "-", ":"), "a:b-c")
+    assert_eq(String::replace_once("abc", "-", ":"), "abc")
+    assert_eq(String::split_n("a:b:c:d", ":", 2), ["a", "b:c:d"])
+    assert_eq(String::split_n("a:b:c", ":", 1), ["a:b:c"])
+    assert_eq(String::split_n("a:b", ":", 5), ["a", "b"])
+    assert_eq(String::split_n("😀ab", "", 3), ["", "😀", "ab"])
+    assert_eq(String::index_of_from("ab-ab-ab", "ab", 1), Some(3))
+    assert_eq(String::index_of_from("😀a😀b", "😀", 1), Some(2))
+    assert_eq(String::index_of_from("abc", "z", 0), None)
+
+    let mut cur = String::Cursor::create("  café=😀中\nrest")
+    String::Cursor::skip_while(mut cur, String::is_ascii_whitespace)
+    assert_eq(String::Cursor::peek(ref cur), Some('c'))
+    assert_eq(String::Cursor::peek_matches(ref cur, "café"), true)
+    assert_eq(String::Cursor::take_until(mut cur, '='), "café")
+    assert_eq(String::Cursor::consume_scalar(mut cur, '='), true)
+    assert_eq(String::Cursor::consume_scalar(mut cur, '='), false)
+    assert_eq(String::Cursor::next(mut cur), Some('😀'))
+    assert_eq(String::Cursor::next(mut cur), Some('中'))
+    assert_eq(String::Cursor::consume(mut cur, "\nre"), true)
+    assert_eq(String::Cursor::remaining_bytes(ref cur), 2)
+    assert_eq(String::Cursor::take_rest(mut cur), "st")
+    assert_eq(String::Cursor::is_eof(ref cur), true)
+    assert_eq(String::Cursor::next(mut cur), None)
+}

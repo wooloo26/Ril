@@ -1,6 +1,8 @@
 -- Native unit tests for `Array`, `Map`, `Set`, `Int`, `Float`, `Math`, `Option`, and `Result`.
 
+use std/deque
 use std/endian
+use std/heap
 use std/test::(
     Case,
     GcStress,
@@ -267,4 +269,104 @@ fn f32_literals_math_endian_packed_and_meta_eval() -> () {
     assert_eq(Endian::read_f64_le(ref raw, 8), 3.5)
     Endian::write_f64_be(mut raw, 8, -4.5)
     assert_eq(Endian::read_f64_be(ref raw, 8), -4.5)
+}
+
+attr(Case)
+fn array_map_set_deque_heap_and_copysign_additions() -> () {
+    -- Array: retain, dedup, dedup_by, swap_remove, binary_search, chunks, windows, min/max/is_sorted
+    let mut xs = [1, 2, 3, 4, 5, 6]
+    Array::retain(mut xs, \x -> x % 2 == 0)
+    assert_eq(ref xs, [2, 4, 6])
+
+    let mut dups = [1, 1, 2, 2, 2, 3, 1, 1]
+    Array::dedup(mut dups)
+    assert_eq(ref dups, [1, 2, 3, 1])
+
+    let mut words = ["a", "b", "cc", "dd", "eee"]
+    Array::dedup_by(mut words, \a, b -> len(a) == len(b))
+    assert_eq(ref words, ["a", "cc", "eee"])
+
+    let mut sw = [10, 20, 30, 40]
+    assert_eq(Array::swap_remove(mut sw, 1), 20)
+    assert_eq(ref sw, [10, 40, 30])
+
+    let sorted = [10, 20, 30, 40, 50]
+    assert_eq(expect_ok(Array::binary_search(sorted, 30)), 2)
+    assert_eq(expect_err(Array::binary_search(sorted, 25)), 2)
+    assert_eq(expect_err(Array::binary_search(sorted, 60)), 5)
+
+    assert_eq(Array::chunks([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]])
+    assert_eq(Array::windows([1, 2, 3, 4], 2), [[1, 2], [2, 3], [3, 4]])
+    assert_eq(Array::windows([1, 2], 3), [])
+
+    assert_eq(Array::min([3, 1, 4, 1, 5]), Some(1))
+    assert_eq(Array::max([3, 1, 4, 1, 5]), Some(5))
+    assert_eq(Array::is_sorted([1, 2, 2, 5]), true)
+    assert_eq(Array::is_sorted([1, 3, 2]), false)
+    assert_eq(Array::min_by(["ccc", "a", "bb"], \a, b -> Int::compare(len(a), len(b))), Some("a"))
+    assert_eq(
+        Array::max_by(["ccc", "a", "bb"], \a, b -> Int::compare(len(a), len(b))),
+        Some("ccc"),
+    )
+    assert_eq(
+        Array::is_sorted_by(["a", "bb", "ccc"], \a, b -> Int::compare(len(a), len(b))),
+        true,
+    )
+
+    -- Map: get_or_insert, update, retain
+    let mut m: [str: int] = ["a": 1, "b": 2, "c": 3]
+    assert_eq(Map::get_or_insert(mut m, "a", \-> 99), 1)
+    assert_eq(Map::get_or_insert(mut m, "d", \-> 4), 4)
+    Map::update(mut m, "b", \v -> Some((v ?? 0) + 10))
+    Map::update(mut m, "c", \_ -> None)
+    assert_eq(m?["b"], Some(12))
+    assert_none(m?["c"])
+    Map::retain(mut m, \_, v -> v >= 4)
+    assert_eq(Map::keys(ref m), ["b", "d"])
+
+    -- Set: retain
+    let mut st = Set::from_array([1, 2, 3, 4, 5])
+    Set::retain(mut st, \x -> x % 2 == 1)
+    assert_eq(Set::to_array(ref st), [1, 3, 5])
+
+    -- Deque
+    let mut dq = Deque::create<int>()
+    assert_eq(Deque::is_empty(ref dq), true)
+    Deque::push_back(mut dq, 2)
+    Deque::push_front(mut dq, 1)
+    Deque::push_back(mut dq, 3)
+    Deque::push_front(mut dq, 0)
+    assert_eq(Deque::length(ref dq), 4)
+    assert_eq(Deque::front(ref dq), Some(0))
+    assert_eq(Deque::back(ref dq), Some(3))
+    assert_eq(Deque::to_array(ref dq), [0, 1, 2, 3])
+    assert_eq(Deque::pop_front(mut dq), Some(0))
+    assert_eq(Deque::pop_front(mut dq), Some(1))
+    assert_eq(Deque::pop_front(mut dq), Some(2))
+    assert_eq(Deque::pop_back(mut dq), Some(3))
+    assert_none(Deque::pop_front(mut dq))
+    let mut dq2 = Deque::from_array([10, 20, 30])
+    assert_eq(Deque::pop_front(mut dq2), Some(10))
+    assert_eq(Deque::pop_back(mut dq2), Some(30))
+    Deque::clear(mut dq2)
+    assert_eq(Deque::is_empty(ref dq2), true)
+
+    -- Heap
+    let mut hp = Heap::from_array([5, 1, 4, 2, 3])
+    assert_eq(Heap::length(ref hp), 5)
+    assert_eq(Heap::peek(ref hp), Some(1))
+    Heap::push(mut hp, 0)
+    assert_eq(Heap::to_sorted_array(ref hp), [0, 1, 2, 3, 4, 5])
+    assert_eq(Heap::pop(mut hp), Some(0))
+    assert_eq(Heap::pop(mut hp), Some(1))
+    Heap::clear(mut hp)
+    assert_eq(Heap::is_empty(ref hp), true)
+    assert_none(Heap::pop(mut hp))
+
+    -- Float::copysign (f64 & f32, including -0.0)
+    assert_eq(Float::copysign(3.5, -1.0), -3.5)
+    assert_eq(Float::copysign(-3.5, 1.0), 3.5)
+    assert_eq(Float::to_bits_u64(Float::copysign(0.0, -1.0)), Float::to_bits_u64(-0.0))
+    let f32_neg: f32 = Float::copysign<f32>(2.5, -0.0)
+    assert_eq(f32_neg, -2.5)
 }

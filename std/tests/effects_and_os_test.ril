@@ -15,6 +15,7 @@ use std/test::(
     assert_contains,
     assert_eq,
     assert_panics,
+    expect_err,
     expect_ok,
     fail,
     should_panic,
@@ -52,40 +53,32 @@ fn pure_in_memory_fs_mock_reads_writes_and_lists() -> !<(), str> {
         "/app/a.txt": bytes"alpha",
         "/app/sub/b.txt": bytes"beta",
     ]
-    let (read_val, final_files) = Fs::memory(initial) \-> {
-        expect_ok(Fs::write_bytes("/app/c.txt", bytes"gamma"))
-        let raw = expect_ok(Fs::read_bytes("/app/a.txt"))
-        let entries = expect_ok(Fs::read_dir("/app"))
-        let meta_dir = expect_ok(Fs::metadata("/app/sub"))
-        (raw, len(entries), meta_dir.kind)
-    }
-    assert_eq(read_val.0, bytes"alpha")
-    assert_eq(read_val.1, 3)
-    assert_eq(read_val.2, Fs::FileKind::Dir)
+    with Fs::memory(initial) as ref mem
+    expect_ok(Fs::write_bytes("/app/c.txt", bytes"gamma"))
+    let raw = expect_ok(Fs::read_bytes("/app/a.txt"))
+    let entries = expect_ok(Fs::read_dir("/app"))
+    let meta_dir = expect_ok(Fs::metadata("/app/sub"))
+    let final_files = Fs::Memory::snapshot(ref mem)
+    assert_eq(raw, bytes"alpha")
+    assert_eq(len(entries), 3)
+    assert_eq(meta_dir.kind, Fs::FileKind::Dir)
     assert_eq(final_files?["/app/c.txt"], Some(bytes"gamma"))
     Ok()
 }
 
 attr(Case, tag("effects"))
-fn direct_record_handler_constructors_compose_without_nesting() -> !<(), str> {
+fn with_fn_handlers_compose_flat_without_nesting() -> !<(), str> {
     let vars: [str: str] = ["TEST_USER": "grace"]
     let initial: [str: bytes] = ["/cfg/name.txt": bytes"ril"]
-    let mut cap = Io::capture(bytes"")
-    let mut mem = Fs::memory_fs(initial)
-    let res = {
-        with {
-            Io::Console = mut cap
-            Env::Environment = Env::fake_environment(["prog"], vars, "/virtual")
-            Fs::FileSystem = mut mem
-        }
-        with Time::clock_fake(5000, 100)
-        let banner = render_banner()
-        let raw = Fs::read_bytes("/cfg/name.txt")?
-        Fs::write_bytes("/cfg/out.txt", raw)?
-        banner
-    }
-    let captured = cap.finish()
-    let files = mem.snapshot()
+    with Io::capture(bytes"") as ref cap
+    with Env::fake(["prog"], vars, "/virtual")
+    with Fs::memory(initial) as ref mem
+    with Time::clock_fake(5000, 100)
+    let res = render_banner()
+    let raw = Fs::read_bytes("/cfg/name.txt")?
+    Fs::write_bytes("/cfg/out.txt", raw)?
+    let captured = Io::Capture::finish(ref cap)
+    let files = Fs::Memory::snapshot(ref mem)
     assert_eq(res, "hello grace dt=100")
     assert_eq(captured.stdout, "hello grace dt=100\n")
     assert_eq(files?["/cfg/out.txt"], Some(bytes"ril"))
@@ -95,7 +88,7 @@ fn direct_record_handler_constructors_compose_without_nesting() -> !<(), str> {
 attr(Case, tag("effects"))
 fn pure_fake_process_and_sleep_run_without_io() -> () {
     with Time::sim(1000)
-    Process::fake(
+    with Process::fake(
         \cmd ->
             Ok(Process::Output::(.{
                 status: 0,
@@ -104,39 +97,37 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
                 stdout: String::encode_utf8("ran:{cmd.program}"),
                 stderr: bytes"",
             })),
-        \-> {
-            Time::sleep_ms(5000)
-            assert_eq(Time::now_ms(), 6000)
-            let mut cleaned: []int = []
-            let res = Time::sleep_budget(100, \-> {
-                defer Array::push(mut cleaned, 1)
-                Time::sleep_ms(40)
-                Time::sleep_ms(80)
-                7
-            })
-            match res {
-                Time::Timeout::TimedOut -> ()
-                Time::Timeout::Completed(_) -> fail("expected timeout")
-            }
-            assert_eq(len(ref cleaned), 1)
-            assert_eq(cleaned?[0], Some(1))
-            assert_eq(Time::now_ms(), 6100)
-            let ok_res = Time::sleep_budget(100, \-> {
-                Time::sleep_ms(30)
-                42
-            })
-            match ok_res {
-                Time::Timeout::Completed(v) -> assert_eq(v, 42)
-                Time::Timeout::TimedOut -> fail("expected completed")
-            }
-            let out = expect_ok(Process::run(Process::Command::(.{
-                program: "demo",
-                args: ["--fast"],
-            })))
-            assert_eq(Process::is_ok(out), true)
-            assert_eq(Process::stdout_text(out), Some("ran:demo"))
-        },
     )
+    Time::sleep_ms(5000)
+    assert_eq(Time::now_ms(), 6000)
+    let mut cleaned: []int = []
+    let res = Time::sleep_budget(100, \-> {
+        defer Array::push(mut cleaned, 1)
+        Time::sleep_ms(40)
+        Time::sleep_ms(80)
+        7
+    })
+    match res {
+        Time::Timeout::TimedOut -> ()
+        Time::Timeout::Completed(_) -> fail("expected timeout")
+    }
+    assert_eq(len(ref cleaned), 1)
+    assert_eq(cleaned?[0], Some(1))
+    assert_eq(Time::now_ms(), 6100)
+    let ok_res = Time::sleep_budget(100, \-> {
+        Time::sleep_ms(30)
+        42
+    })
+    match ok_res {
+        Time::Timeout::Completed(v) -> assert_eq(v, 42)
+        Time::Timeout::TimedOut -> fail("expected completed")
+    }
+    let out = expect_ok(Process::run(Process::Command::(.{
+        program: "demo",
+        args: ["--fast"],
+    })))
+    assert_eq(Process::is_ok(out), true)
+    assert_eq(Process::stdout_text(out), Some("ran:demo"))
 }
 
 attr(Case)
@@ -188,22 +179,22 @@ fn temp_dir_and_process_io_integration() @io -> !<(), str> {
 attr(Case, tag("effects"))
 fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> !<(), str> {
     -- 1. Pure in-memory atomic OTA: write_atomic, symlink, atomic symlink swap, set_mode.
-    let (read_after_swap, final_files) = Fs::memory([:]) \-> {
-        Fs::write_atomic("/ota/v1/bin", bytes"v1_payload")?
-        Fs::write_atomic("/ota/v2/bin", bytes"v2_payload")?
-        Fs::set_mode("/ota/v2/bin", 0o755)?
-        Fs::symlink("/ota/v1/bin", "/ota/current")?
-        assert_eq(Fs::read_link("/ota/current")?, "/ota/v1/bin")
-        assert_eq(Fs::read_bytes("/ota/current")?, bytes"v1_payload")
-        -- Atomic symlink flip via sibling link + rename:
-        Fs::symlink("/ota/v2/bin", "/ota/current.next")?
-        Fs::rename("/ota/current.next", "/ota/current")?
-        assert_eq(Fs::read_link("/ota/current")?, "/ota/v2/bin")
-        assert_eq(Fs::canonicalize("/ota/current")?, "/ota/v2/bin")
-        Fs::sync("/ota")?
-        Fs::read_bytes("/ota/current")
-    }
-    assert_eq(read_after_swap?, bytes"v2_payload")
+    with Fs::memory() as ref mem
+    Fs::write_atomic("/ota/v1/bin", bytes"v1_payload")?
+    Fs::write_atomic("/ota/v2/bin", bytes"v2_payload")?
+    Fs::set_mode("/ota/v2/bin", 0o755)?
+    Fs::symlink("/ota/v1/bin", "/ota/current")?
+    assert_eq(Fs::read_link("/ota/current")?, "/ota/v1/bin")
+    assert_eq(Fs::read_bytes("/ota/current")?, bytes"v1_payload")
+    -- Atomic symlink flip via sibling link + rename:
+    Fs::symlink("/ota/v2/bin", "/ota/current.next")?
+    Fs::rename("/ota/current.next", "/ota/current")?
+    assert_eq(Fs::read_link("/ota/current")?, "/ota/v2/bin")
+    assert_eq(Fs::canonicalize("/ota/current")?, "/ota/v2/bin")
+    Fs::sync("/ota")?
+    let read_after_swap = Fs::read_bytes("/ota/current")?
+    let final_files = Fs::Memory::snapshot(ref mem)
+    assert_eq(read_after_swap, bytes"v2_payload")
     assert_eq(final_files?["/ota/v2/bin"], Some(bytes"v2_payload"))
 
     -- 2. Deterministic `Random::seeded` (zero `@io`, identical across runs).
@@ -330,5 +321,84 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     let rb = Random::next_bytes(24)
     assert_eq(len(rb), 24)
     let _u = Random::next_u64()
+
+    -- 4. `Sys::Io::write_all` & `Sys::Io::read_exact` (including `UnexpectedEof`).
+    let exact_file = Path::join(root, "exact.bin")
+    let exact_path_bytes = String::encode_utf8(exact_file)
+    let Ok(wfd) = Sys::Io::open(
+        exact_path_bytes,
+        Sys::Io::O_WRONLY | Sys::Io::O_CREAT | Sys::Io::O_TRUNC,
+        0o644,
+    ) else {
+        return Err("open write exact failed")
+    }
+    defer Sys::Io::close(wfd)
+    match Sys::Io::write_all(ref wfd, bytes"hello-exact", 0, 11) {
+        Ok() -> ()
+        Err(_) -> return Err("write_all failed")
+    }
+    let Ok(rfd) = Sys::Io::open(exact_path_bytes, Sys::Io::O_RDONLY, 0) else {
+        return Err("open read exact failed")
+    }
+    defer Sys::Io::close(rfd)
+    let mut rbuf: [16]U8 = [in(0..16) -> 0]
+    match Sys::Io::read_exact(ref rfd, mut rbuf, 0, 11) {
+        Ok() -> ()
+        Err(_) -> return Err("read_exact 11 failed")
+    }
+    assert_eq(rbuf?[0], Some('h'))
+    assert_eq(rbuf?[10], Some('t'))
+    match Sys::Io::read_exact(ref rfd, mut rbuf, 0, 4) {
+        Err(Sys::IoError::UnexpectedEof) -> ()
+        _ -> return Err("expected UnexpectedEof on EOF")
+    }
     Ok()
+}
+
+attr(Case, tag("effects"))
+fn duration_random_helpers_and_sys_format_bytes_hex() -> () {
+    -- Time::Duration
+    let d1 = Time::Duration::from_ms(1500)
+    let d2 = Time::Duration::from_seconds(2)
+    assert_eq(Time::Duration::to_ms(d1), 1500)
+    assert_eq(Time::Duration::to_seconds(d1), 1)
+    assert_eq(Time::Duration::to_ns(Time::Duration::from_ns(42)), 42)
+    let sum = Time::Duration::saturating_add(d1, d2)
+    assert_eq(Time::Duration::to_ms(sum), 3500)
+    assert_eq(Time::Duration::saturating_sub(d1, d2), Time::Duration::ZERO)
+    assert_eq(Time::Duration::compare(d1, d2), Ordering::Less)
+
+    -- Random: next_bool, next_f64, next_range (small & huge), shuffle
+    with Random::seeded(0x123456789ABCDEF0)
+    let _b = Random::next_bool()
+    recur in(0..16) {
+        let f = Random::next_f64()
+        assert_eq(f >= 0.0 && f < 1.0, true)
+        let r = Random::next_range(-10, 10)
+        assert_eq(in(r, (-10)..10), true)
+    }
+    let big_lo = 1000000000000000000000
+    let big_hi = 2000000000000000000000
+    let big_r = Random::next_range(big_lo, big_hi)
+    assert_eq(in(big_r, big_lo..big_hi), true)
+
+    let mut deck = [1, 2, 3, 4, 5, 6, 7, 8]
+    Random::shuffle(mut deck)
+    Array::sort(mut deck)
+    assert_eq(ref deck, [1, 2, 3, 4, 5, 6, 7, 8])
+
+    -- Sys::Format::write_bytes & write_hex
+    let mut fbuf: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    assert_eq(expect_ok(Sys::Format::write_bytes(mut fbuf, bytes"AB")), 2)
+    assert_eq(fbuf?[0], Some('A'))
+    assert_eq(fbuf?[1], Some('B'))
+    assert_eq(expect_ok(Sys::Format::write_hex(mut fbuf, bytes"\xDE\xAD\xBE\xEF")), 8)
+    assert_eq(fbuf?[0], Some('d'))
+    assert_eq(fbuf?[1], Some('e'))
+    assert_eq(fbuf?[6], Some('e'))
+    assert_eq(fbuf?[7], Some('f'))
+    assert_eq(
+        expect_err(Sys::Format::write_hex(mut fbuf, bytes"\x01\x02\x03\x04\x05")),
+        Sys::FormatError::BufferTooSmall,
+    )
 }

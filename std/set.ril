@@ -1,5 +1,6 @@
 -- Insertion-ordered set operations.
 
+use std/array
 use std/core
 use std/core::(LenEq, None, PopResult, SameLen, Some, len)
 pub use std/core::Set
@@ -183,5 +184,20 @@ pub ref fn all<T>(ref set: Set<T>, pred: fn(T) @& -> bool) -> bool {
 pub ref fn each<T>(ref set: Set<T>, f: fn(T) @& -> ()) -> () {
     recur in(set) as x {
         f(x)
+    }
+}
+
+-- Retains only elements of `set` satisfying `pred` in place.
+pub mut fn retain<T>(mut set: Set<T>, pred: fn(T) @& -> bool) @gc -> ()
+where -> Core::Len<set> <= Core::Len<Core::Pre<set>> {
+    let mut drop_items: []T = []
+    recur in(ref set) as x {
+        if !pred(x) {
+            Array::push(mut drop_items, x)
+        }
+    }
+    recur in(ref drop_items) as x
+    where Core::Len<set> <= Core::Len<Core::Pre<set>> {
+        let _ = remove(mut set, x)
     }
 }

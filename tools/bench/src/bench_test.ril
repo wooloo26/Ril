@@ -43,7 +43,7 @@ fn test_load_baseline_both_schemas() -> () {
         ),
     ]
     let (b1, b2) = {
-        with Fs::FileSystem = Fs::memory_fs(files)
+        with Fs::memory(files) as ref _mem
         (Common::load_baseline("/base_compare.json"), Common::load_baseline("/base_default.json"))
     }
     Test::assert_eq(b1?["nbody"], Some((10.0, 18.0)))
@@ -62,36 +62,30 @@ fn test_compare_end_to_end_with_fakes() -> () {
             #"{"benchmarks": [{"name": "gc/nbody", "ril_median_ms": 20.0}]}"#,
         ),
     ]
-    let mut mem = Fs::memory_fs(init_files)
-    let mut cap = Io::capture(bytes"")
-    let code = {
-        with Time::clock_fake(1000000, 5000000)
-        with {
-            Fs::FileSystem = mut mem
-            Env::Environment = Env::fake_environment([], [:], "/repo")
-            Process::Runner::run = fake_run
-            Io::Console = mut cap
-        }
-        Compare::run_compare_cli(
-            [
-                "--root",
-                "/repo",
-                "--warmup",
-                "1",
-                "--runs",
-                "2",
-                "--compare",
-                "/repo/base.json",
-                "--json",
-                "/out/report.json",
-                "--format",
-                "markdown",
-            ],
-            "/tmp",
-        )
-    }
-    let captured = cap.finish()
-    let final_files = mem.snapshot()
+    with Time::clock_fake(1000000, 5000000)
+    with Fs::memory(init_files) as ref mem
+    with Env::fake([], [:], "/repo")
+    with Process::fake(fake_run)
+    with Io::capture(bytes"") as ref cap
+    let code = Compare::run_compare_cli(
+        [
+            "--root",
+            "/repo",
+            "--warmup",
+            "1",
+            "--runs",
+            "2",
+            "--compare",
+            "/repo/base.json",
+            "--json",
+            "/out/report.json",
+            "--format",
+            "markdown",
+        ],
+        "/tmp",
+    )
+    let captured = Io::Capture::finish(ref cap)
+    let final_files = Fs::Memory::snapshot(ref mem)
     Test::assert_eq(code, 0)
     Test::assert_eq(captured.stderr, "")
     Test::assert_contains(
@@ -137,15 +131,12 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
         "/repo/benches/compare/c/sieve.c": String::encode_utf8(#"int main() { return 0; }"#),
     ]
     let mut invoked: []str = []
-    let mut cap = Io::capture(bytes"")
+    with Io::capture(bytes"") as ref cap
     let code = {
         with Time::clock_fake(0, 2000000)
-        with {
-            Fs::FileSystem = Fs::memory_fs(init_files)
-            Env::Environment = Env::fake_environment([], [:], "/repo")
-            Process::Runner::run = fake_run
-            Io::Console = mut cap
-        }
+        with Fs::memory(init_files) as ref _mem
+        with Env::fake([], [:], "/repo")
+        with Process::Runner::run = fake_run
         Compare::run_compare_cli(
             [
                 "--root",
@@ -160,7 +151,7 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
             "/tmp",
         )
     }
-    let captured = cap.finish()
+    let captured = Io::Capture::finish(ref cap)
     Test::assert_eq(code, 0)
     Test::assert_contains(captured.stdout, "nogc/sieve")
     Test::assert(!Array::contains(ref invoked, "gcc"))
@@ -192,35 +183,29 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
             #"[{"name": "gc/fib", "compile_ms": 5.0, "median_ms": 10.0}]"#,
         ),
     ]
-    let mut mem = Fs::memory_fs(init_files)
-    let mut cap = Io::capture(bytes"")
-    let code = {
-        with Time::clock_fake(0, 5000000)
-        with {
-            Fs::FileSystem = mut mem
-            Env::Environment = Env::fake_environment([], [:], "/repo")
-            Process::Runner::run = fake_run
-            Io::Console = mut cap
-        }
-        Bench::run_bench_cli(
-            [
-                "--root",
-                "/repo",
-                "--warmup",
-                "1",
-                "--runs",
-                "2",
-                "--gc-stats",
-                "--compare",
-                "/repo/base.json",
-                "--json",
-                "/out/bench.json",
-            ],
-            "/tmp",
-        )
-    }
-    let cap_out = cap.finish()
-    let final_files = mem.snapshot()
+    with Time::clock_fake(0, 5000000)
+    with Fs::memory(init_files) as ref mem
+    with Env::fake([], [:], "/repo")
+    with Process::fake(fake_run)
+    with Io::capture(bytes"") as ref cap
+    let code = Bench::run_bench_cli(
+        [
+            "--root",
+            "/repo",
+            "--warmup",
+            "1",
+            "--runs",
+            "2",
+            "--gc-stats",
+            "--compare",
+            "/repo/base.json",
+            "--json",
+            "/out/bench.json",
+        ],
+        "/tmp",
+    )
+    let cap_out = Io::Capture::finish(ref cap)
+    let final_files = Fs::Memory::snapshot(ref mem)
     Test::assert_eq(code, 0)
     Test::assert_eq(cap_out.stderr, "")
     Test::assert_contains(cap_out.stdout, "gc/fib")

@@ -203,7 +203,7 @@ pub type I32 = I32_MIN..=I32_MAX
 pub type I64 = I64_MIN..=I64_MAX
 
 -- Valid Unicode scalar code point (excluding UTF-16 surrogates).
-pub type UnicodeScalar = int |> Or<0..=0xD7FF, 0xE000..=MAX_SCALAR>
+pub type UnicodeScalar = 0..=MAX_SCALAR |> Or<0..=0xD7FF, 0xE000..=MAX_SCALAR>
 
 -- Integer lower bound predicate (`n >= lo`).
 pub type fn AtLeast<n: int, lo: int> -> bool { n >= lo }

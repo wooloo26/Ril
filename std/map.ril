@@ -1,7 +1,8 @@
 -- Insertion-ordered map operations.
 
+use std/array
 use std/core
-use std/core::(PopResult, SameLen, Some)
+use std/core::(None, PopResult, SameLen, Some)
 
 -- Inserts or overwrites the entry for `key` in `map`.
 pub mut fn insert<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> ()
@@ -93,5 +94,41 @@ pub mut fn clear<K, V>(mut map: [K: via V]) @gc -> () where -> Core::Len<map> ==
 pub ref fn each<K, V>(ref map: [K: via V], f: fn(K, via V) @& -> ()) -> () {
     recur in(map) as (k, via v) {
         f(k, v)
+    }
+}
+
+-- Returns the value for `key` if present, or inserts `default()` and returns it.
+pub mut fn get_or_insert<K, V>(mut map: [K: V], key: K, default: fn() @& -> V) @gc -> V
+where -> in(key, map) {
+    map?[key]
+        ?? {
+            let v = default()
+            insert(mut map, key, v)
+            v
+        }
+}
+
+-- Updates or removes the entry for `key` in `map` using `f(current)`.
+pub mut fn update<K, V>(mut map: [K: V], key: K, f: fn(?V) @& -> ?V) @gc -> () {
+    match f(map?[key]) {
+        Some(v) -> insert(mut map, key, v)
+        None -> {
+            let _ = remove(mut map, key)
+        }
+    }
+}
+
+-- Retains only entries of `map` satisfying `pred(k, v)` in place.
+pub mut fn retain<K, V>(mut map: [K: via V], pred: fn(K, via V) @& -> bool) @gc -> ()
+where -> Core::Len<map> <= Core::Len<Core::Pre<map>> {
+    let mut drop_keys: []K = []
+    recur in(ref map) as (k, via v) {
+        if !pred(k, v) {
+            Array::push(mut drop_keys, k)
+        }
+    }
+    recur in(ref drop_keys) as k
+    where Core::Len<map> <= Core::Len<Core::Pre<map>> {
+        let _ = remove(mut map, k)
     }
 }

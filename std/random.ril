@@ -1,9 +1,11 @@
 -- Cryptographically secure host entropy and deterministic seeded randomness.
 
+use std/array
 use std/bits
 use std/bytes
-use std/core::(Err, I32, I32_MAX, Len, Nat, Ok, Pre, U8, U8_MAX, U64, len, panic)
+use std/core::(Err, I32, I32_MAX, Len, Nat, Ok, Pre, U8, U8_MAX, U62, U62_MAX, U64, len, panic)
 use std/endian
+use std/int
 
 -- Failure returned when the host entropy source is unavailable.
 pub enum Error {
@@ -36,6 +38,100 @@ pub use Entropy::next_bytes
 pub fn next_u64() @Entropy -> U64 {
     let raw = Entropy::next_bytes(8)
     if len(raw) >= 8 { Endian::read_u64_le(raw, 0) } else { 0 }
+}
+
+-- Generates a uniformly random boolean from `Random::Entropy`.
+pub fn next_bool() @Entropy -> bool {
+    (next_u64() & 1) != 0
+}
+
+-- Generates a uniformly random `f64` in `[0.0, 1.0)` with 53 bits of precision.
+pub fn next_f64() @Entropy -> f64 {
+    Int::to_float<f64>(next_u64() >> 11) * (1.0 / 9007199254740992.0)
+}
+
+fn next_below_u62(bound: 1..=U62_MAX) @Entropy -> 0..bound {
+    let threshold = (U62_MAX - bound + 1) % bound
+    recur @diverge {
+        let sample: U62 = next_u64() >> 2
+        if sample >= threshold {
+            sample % bound
+        } else {
+            recur()
+        }
+    }
+}
+
+-- Generates a uniformly random integer in `[lo, hi)` using unbiased rejection sampling.
+pub fn next_range(lo: int, hi: int) @Entropy @gc -> lo..hi where lo < hi {
+    let span = hi - lo
+    if span <= U62_MAX {
+        return lo + next_below_u62(span)
+    }
+    let word_base = U62_MAX + 1
+    let words = count_words()
+    let max_val = pow_word_base()
+    let limit = max_val - (max_val % span)
+    recur @diverge {
+        let sample = draw_wide()
+        if sample < limit {
+            lo + (sample % span)
+        } else {
+            recur()
+        }
+    }
+where
+    fn count_words() -> Nat {
+        recur span as rem, 0 as count
+        where rem >= 0 && count >= 0 {
+            if rem > 0 {
+                recur(rem / word_base, count + 1)
+            } else {
+                count
+            }
+        }
+    }
+
+    fn pow_word_base() -> 1.. {
+        recur in(0..words), 1 as bound
+        where bound >= 1 {
+            recur(bound * word_base)
+        } else {
+            bound
+        }
+    }
+
+    fn draw_wide() @Entropy -> Nat {
+        recur in(0..words), 0 as acc
+        where acc >= 0 {
+            let chunk: U62 = next_u64() >> 2
+            recur(acc * word_base + chunk)
+        } else {
+            acc
+        }
+    }
+}
+
+-- Randomly permutes `xs` in place using the Fisher-Yates algorithm.
+pub mut fn shuffle<T>(mut xs: [via]T) @Entropy -> () where -> Len<xs> == Len<Pre<xs>> {
+    let n = len(ref xs)
+    if n <= 1 {
+        return
+    }
+    recur (n - 1) as i
+    where
+        0 <= i && i < n
+        Len<xs> == n
+        recur(i)
+    {
+        if i > 0 {
+            let j = next_below_u62(i + 1)
+            if j != i {
+                Array::swap(mut xs, i, j)
+            }
+            recur(i - 1)
+        }
+    }
 }
 
 -- Bridges `Random::Entropy` to the host CSPRNG.

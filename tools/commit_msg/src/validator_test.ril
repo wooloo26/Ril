@@ -60,15 +60,10 @@ fn cli_runner_executes_purely_with_memory_fs_and_fake_env() -> () {
     assert_contains(usage_io.stderr, "Usage")
 where
     fn run_case(args: []str) -> (int, Io::Captured) {
-        let mut cap = Io::capture(bytes"")
-        let code = {
-            with {
-                Io::Console = mut cap
-                Env::Environment = Env::fake_environment(args, empty_env, "/tmp")
-                Fs::FileSystem = Fs::memory_fs(files)
-            }
-            Validator::run_cli()
-        }
-        (code, cap.finish())
+        with Io::capture(bytes"") as ref cap
+        with Env::fake(args, empty_env, "/tmp")
+        with Fs::memory(files) as ref _mem
+        let code = Validator::run_cli()
+        (code, Io::Capture::finish(ref cap))
     }
 }

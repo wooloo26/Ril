@@ -54,29 +54,42 @@ pub fn read_stdin_text() @Input @gc -> !<str, str> {
 -- Captured stdout and stderr produced by `Io::capture` or `Io::captured`.
 pub newtype Captured(.{ stdout: str, stderr: str })
 
--- Stateful in-memory handler record for `Io::Console`.
-pub type ConsoleCapture = .{
-    ^mut print: fn(text: str) &up -> (),
-    ^mut eprint: fn(text: str) &up -> (),
-    ^mut read_stdin_bytes: fn() &up -> !<bytes, str>,
-    ^mut read_stdin_line: fn() &up -> !<?str, str>,
-    ^mut read_stdin_exact: fn(count: Nat) &up -> !<bytes, str>,
-    ref finish: fn() &up(ref) -> Captured,
+-- Scoped inspection handle returned by `Io::capture`.
+pub sub Capture {
+    use std/string
+
+    -- Sealed handle holding captured console output buffers.
+    pub newtype(pkg) Capture(.{
+        mut out_buf: String::Builder,
+        mut err_buf: String::Builder,
+    })
+
+    -- Materializes the stdout and stderr captured so far.
+    pub ref fn finish(ref cap: Capture) @gc -> Super::Captured {
+        Super::Captured::(.{
+            stdout: String::Builder::finish(ref cap._.out_buf),
+            stderr: String::Builder::finish(ref cap._.err_buf),
+        })
+    }
 }
 
--- Constructs an in-memory `Io::Console` handler backed by buffers and fixed `stdin_data`.
-pub fn capture(stdin_data: bytes = bytes"") @gc &env -> new ConsoleCapture {
-    let mut out_buf = String::Builder::create()
-    let mut err_buf = String::Builder::create()
+pub use Capture::Capture
+
+-- Installs an in-memory `Io::Console` handler backed by `stdin_data` and returns a `ref Capture` handle.
+pub with fn capture(stdin_data: bytes = bytes"") @gc @with(Console) -> ref Capture {
+    let mut cap = Capture::(.{
+        mut out_buf: String::Builder::create(),
+        mut err_buf: String::Builder::create(),
+    })
     let mut cursor = Bytes::Cursor::create(stdin_data)
-    ConsoleCapture.{
-        ^mut print: \text -> String::Builder::push(mut out_buf, text),
-        ^mut eprint: \text -> String::Builder::push(mut err_buf, text),
-        ^mut read_stdin_bytes: do_read_all,
-        ^mut read_stdin_line: do_read_line,
-        ^mut read_stdin_exact: do_read_exact,
-        ref finish: do_finish,
+    with {
+        Output::print = ^mut \text -> String::Builder::push(mut cap._.out_buf, text)
+        Output::eprint = ^mut \text -> String::Builder::push(mut cap._.err_buf, text)
+        Input::read_stdin_bytes = ^mut do_read_all
+        Input::read_stdin_line = ^mut do_read_line
+        Input::read_stdin_exact = ^mut do_read_exact
     }
+    cap
 where
     mut fn do_read_all() &up(mut cursor) -> !<bytes, str> {
         Ok(Bytes::Cursor::take_rest(mut cursor))
@@ -105,13 +118,6 @@ where
             None -> Err("unexpected EOF")
         }
     }
-
-    ref fn do_finish() &up(ref out_buf, ref err_buf) -> Captured {
-        Captured::(.{
-            stdout: String::Builder::finish(ref out_buf),
-            stderr: String::Builder::finish(ref err_buf),
-        })
-    }
 }
 
 -- Bridges `Io::Output` to host stdout and stderr.
@@ -135,10 +141,7 @@ pub fn captured<T, @E>(
     action: fn() @Console @E &.. -> T,
     stdin: bytes = bytes"",
 ) @E @gc -> (T, Captured) {
-    let mut cap = capture(stdin)
-    let res = {
-        with Console = mut cap
-        action()
-    }
-    (res, cap.finish())
+    with capture(stdin) as ref cap
+    let res = action()
+    (res, Capture::finish(ref cap))
 }

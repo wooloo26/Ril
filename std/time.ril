@@ -18,6 +18,89 @@ pub meta let SECONDS_PER_HOUR: int = 3600
 pub meta let SECONDS_PER_DAY: int = 86400
 
 meta let MAX_MS_AS_NS: int = U62_MAX / NS_PER_MS
+meta let MAX_SEC_AS_NS: int = U62_MAX / NS_PER_SECOND
+
+-- Non-negative duration stored in nanoseconds (`0..=U62_MAX`).
+pub sub Duration {
+    use std/core::(Ordering, U62, U62_MAX)
+
+    -- Zero-GC duration measured in nanoseconds.
+    pub newtype(sub) Duration(U62)
+
+    -- Zero-length duration.
+    pub meta let ZERO: Duration = Duration::(0)
+
+    -- Creates a duration of `ns` nanoseconds.
+    pub fn from_ns(ns: U62) -> Duration {
+        Duration::(ns)
+    }
+
+    -- Creates a duration of `ms` milliseconds, saturating at `U62_MAX` nanoseconds.
+    pub fn from_ms(ms: U62) -> Duration {
+        if ms <= Super::MAX_MS_AS_NS {
+            Duration::(ms * Super::NS_PER_MS)
+        } else {
+            Duration::(U62_MAX)
+        }
+    }
+
+    -- Creates a duration of `seconds` seconds, saturating at `U62_MAX` nanoseconds.
+    pub fn from_seconds(seconds: U62) -> Duration {
+        if seconds <= Super::MAX_SEC_AS_NS {
+            Duration::(seconds * Super::NS_PER_SECOND)
+        } else {
+            Duration::(U62_MAX)
+        }
+    }
+
+    -- Returns the total duration in nanoseconds.
+    pub fn to_ns(d: Duration) -> U62 {
+        d._
+    }
+
+    -- Returns the total duration truncated to whole milliseconds.
+    pub fn to_ms(d: Duration) -> U62 {
+        d._ / Super::NS_PER_MS
+    }
+
+    -- Returns the total duration truncated to whole seconds.
+    pub fn to_seconds(d: Duration) -> U62 {
+        d._ / Super::NS_PER_SECOND
+    }
+
+    -- Returns `a + b`, saturating at `U62_MAX` nanoseconds.
+    pub fn saturating_add(a: Duration, b: Duration) -> Duration {
+        let av = a._
+        let bv = b._
+        if av <= U62_MAX - bv {
+            Duration::(av + bv)
+        } else {
+            Duration::(U62_MAX)
+        }
+    }
+
+    -- Returns `a - b`, saturating at zero when `b >= a`.
+    pub fn saturating_sub(a: Duration, b: Duration) -> Duration {
+        let av = a._
+        let bv = b._
+        if av > bv {
+            Duration::(av - bv)
+        } else {
+            ZERO
+        }
+    }
+
+    -- Compares two durations chronologically.
+    pub fn compare(a: Duration, b: Duration) -> Ordering {
+        match {
+            a._ < b._ -> Ordering::Less
+            a._ > b._ -> Ordering::Greater
+            _ -> Ordering::Equal
+        }
+    }
+}
+
+pub use Duration::Duration
 
 fn now_ms_raw() @io -> U62
 fn now_ns_raw() @io -> U62

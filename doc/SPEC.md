@@ -2069,7 +2069,7 @@ let _: bool = test_closures_and_accessors() == Ok(200)
 ```
 
 - **Closure Body Termination**: When `{` immediately follows `->`, `AnonFnBody` parses as a self-delimited `Block` ending at `}`; non-block bodies parse as `Expression`.
-- **Trailing Closures**: A `CallExpr` or `PipelineStep` may pass its final callable argument as a trailing `AnonFnExpr` or `AccessorExpr` after `(...)`—or omit `()` when no other arguments remain (`Panic::recover \-> { ... }`, `Fs::memory(files) \-> { ... }`). Postfix `?` and outer `|>` attach directly after a block-bodied trailing closure.
+- **Trailing Closures**: A `CallExpr` or `PipelineStep` may pass its final callable argument as a trailing `AnonFnExpr` or `AccessorExpr` after `(...)`—or omit `()` when no other arguments remain (`Panic::recover \-> { ... }`, `Io::captured \-> { ... }`). Postfix `?` and outer `|>` attach directly after a block-bodied trailing closure.
 - **Shorthand Projection Accessors (`\.field`, `\.0`, `\._`, `\?.field`, `\?._`)**: Desugar to unary pure closures (`\x -> x.field`, `\x -> x.0`, `\x -> x._`, `\x -> x?.field`, `\x -> x?._`) over records, tuples, and accessible nominal wrappers (`E0336` unknown field, `E0312` tuple index out of bounds, `E0301` non-nominal `._`, `E0308` sealed representation, `E0337` on sums, collections, or primitives). Any `?.` segment lifts the result to `?T` (flattening nested options).
 
 ```ebnf

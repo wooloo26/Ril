@@ -12,6 +12,7 @@ use std/core::(
     Orderable,
     Ordering,
     PopResult,
+    Positive,
     SameLen,
     Some,
     U62,
@@ -110,6 +111,73 @@ where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> - 1 {
     match via popped {
         Some(item) -> item
     }
+}
+
+-- Removes and returns the element at `index` in `xs` in O(1) by swapping it with the last element.
+pub mut fn swap_remove<T>(mut xs: [via]T, index |> InBounds<xs>) @gc -> via(xs) T
+where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> - 1 {
+    let last_idx = len(ref xs) - 1
+    if index != last_idx {
+        swap(mut xs, index, last_idx)
+    }
+    let via popped = pop(mut xs)
+    match via popped {
+        Some(item) -> item
+    }
+}
+
+-- Retains only elements of `xs` satisfying `pred` in place, preserving relative order.
+pub mut fn retain<T>(mut xs: [via]T, pred: fn(via T) @& -> bool) -> ()
+where -> Core::Len<xs> <= Core::Len<Core::Pre<xs>> {
+    let n = len(ref xs)
+    recur 0..n as read_idx, 0 as w
+    where
+        0 <= w && w <= read_idx
+        Core::Len<xs> == n
+    {
+        let next_w = if pred(xs[read_idx]) {
+            if w != read_idx {
+                swap(mut xs, w, read_idx)
+            }
+            w + 1
+        } else {
+            w
+        }
+        recur(read_idx + 1, next_w)
+    } else {
+        truncate(mut xs, w)
+    }
+}
+
+-- Removes consecutive duplicate elements from `xs` in place using `same_bucket(a, b)`.
+pub mut fn dedup_by<T>(mut xs: [via]T, same_bucket: fn(via T, via T) @& -> bool) -> ()
+where -> Core::Len<xs> <= Core::Len<Core::Pre<xs>> {
+    let n = len(ref xs)
+    if n <= 1 {
+        return
+    }
+    recur 1..n as read_idx, 1 as w
+    where
+        1 <= w && w <= read_idx
+        Core::Len<xs> == n
+    {
+        let next_w = if !same_bucket(xs[w - 1], xs[read_idx]) {
+            if w != read_idx {
+                swap(mut xs, w, read_idx)
+            }
+            w + 1
+        } else {
+            w
+        }
+        recur(read_idx + 1, next_w)
+    } else {
+        truncate(mut xs, w)
+    }
+}
+
+-- Removes consecutive equal elements from `xs` in place.
+pub mut fn dedup<T>(mut xs: [via]T) -> () where -> Core::Len<xs> <= Core::Len<Core::Pre<xs>> {
+    dedup_by(mut xs, \via a, via b -> a == b)
 }
 
 -- Returns the first element of `xs`, or `None` if empty.
@@ -253,6 +321,148 @@ pub ref fn binary_search_by<T>(ref xs: [via]T, compare: fn(via T) @& -> Ordering
             _ -> Err(n)
         }
     }
+}
+
+fn compare_orderable<T: Orderable>(a: T, b: T) -> Ordering {
+    match {
+        a < b || (a == a && b != b) -> Ordering::Less
+        a > b || (b == b && a != a) -> Ordering::Greater
+        _ -> Ordering::Equal
+    }
+}
+
+-- Binary searches ascending-sorted `xs` for `target`, returning `Ok(index)` or `Err(insert_index)`.
+pub ref fn binary_search<T: Orderable>(ref xs: []T, target: T) -> !<U62 |> InBounds<xs>, U62> {
+    binary_search_by(ref xs, \elem -> compare_orderable(elem, target))
+}
+
+-- Returns the smallest element of `xs` according to `compare`, or `None` if empty.
+pub ref fn min_by<T>(ref xs: [via]T, compare: fn(via T, via T) @& -> Ordering) -> ref(xs) ?T {
+    let n = len(ref xs)
+    if n == 0 {
+        return None
+    }
+    recur in(1..n) as i, 0 as best
+    where 0 <= best && best < n {
+        if compare(xs[i], xs[best]) == Ordering::Less {
+            recur(i)
+        }
+        recur(best)
+    } else {
+        Some(xs[best])
+    }
+}
+
+-- Returns the largest element of `xs` according to `compare`, or `None` if empty.
+pub ref fn max_by<T>(ref xs: [via]T, compare: fn(via T, via T) @& -> Ordering) -> ref(xs) ?T {
+    let n = len(ref xs)
+    if n == 0 {
+        return None
+    }
+    recur in(1..n) as i, 0 as best
+    where 0 <= best && best < n {
+        if compare(xs[i], xs[best]) == Ordering::Greater {
+            recur(i)
+        }
+        recur(best)
+    } else {
+        Some(xs[best])
+    }
+}
+
+-- Reports whether `xs` is non-decreasing according to `compare`.
+pub ref fn is_sorted_by<T>(ref xs: [via]T, compare: fn(via T, via T) @& -> Ordering) -> bool {
+    let n = len(ref xs)
+    if n <= 1 {
+        return true
+    }
+    recur in(1..n) as i {
+        if compare(xs[i - 1], xs[i]) == Ordering::Greater {
+            false
+        } else {
+            recur()
+        }
+    } else {
+        true
+    }
+}
+
+-- Returns the smallest element of `xs` (`NaN` sorts last), or `None` if empty.
+pub ref fn min<T: Orderable>(ref xs: []T) -> ?T {
+    let n = len(ref xs)
+    if n == 0 {
+        return None
+    }
+    recur in(1..n) as i, 0 as best
+    where 0 <= best && best < n {
+        if compare_orderable(xs[i], xs[best]) == Ordering::Less {
+            recur(i)
+        }
+        recur(best)
+    } else {
+        Some(xs[best])
+    }
+}
+
+-- Returns the largest element of `xs` (`NaN` sorts last), or `None` if empty.
+pub ref fn max<T: Orderable>(ref xs: []T) -> ?T {
+    let n = len(ref xs)
+    if n == 0 {
+        return None
+    }
+    recur in(1..n) as i, 0 as best
+    where 0 <= best && best < n {
+        if compare_orderable(xs[i], xs[best]) == Ordering::Greater {
+            recur(i)
+        }
+        recur(best)
+    } else {
+        Some(xs[best])
+    }
+}
+
+-- Reports whether `xs` is sorted in non-decreasing order (`NaN` sorts last).
+pub ref fn is_sorted<T: Orderable>(ref xs: []T) -> bool {
+    let n = len(ref xs)
+    if n <= 1 {
+        return true
+    }
+    recur in(1..n) as i {
+        if compare_orderable(xs[i - 1], xs[i]) == Ordering::Greater {
+            false
+        } else {
+            recur()
+        }
+    } else {
+        true
+    }
+}
+
+-- Splits `xs` into consecutive non-empty chunks of up to `size` elements.
+pub ref fn chunks<T>(ref xs: []T, size: Positive) @gc -> new [][]T {
+    let n = len(ref xs)
+    let mut out: [][]T = []
+    recur 0..n as i {
+        if i + size < n {
+            push(mut out, xs[i..i + size])
+            recur(i + size)
+        }
+        push(mut out, xs[i..n])
+        ()
+    } else {
+        ()
+    }
+    out
+}
+
+-- Returns all overlapping contiguous windows of length `size` across `xs`.
+pub ref fn windows<T>(ref xs: []T, size: Positive) @gc -> new [][]T {
+    let n = len(ref xs)
+    if size > n {
+        return []
+    }
+    let win_count = n - size + 1
+    [in(0..win_count) as i -> xs[i..i + size]]
 }
 
 -- Returns a new array containing `a` followed by `b`.

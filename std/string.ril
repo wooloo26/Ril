@@ -10,6 +10,7 @@ use std/core::(
     NonEmpty,
     None,
     Ordering,
+    Positive,
     Some,
     U62,
     U62_MAX,
@@ -82,6 +83,217 @@ pub sub Builder {
 
 pub use Builder::Builder
 
+-- Stateful UTF-8 byte-backed cursor decoding Unicode scalars in O(1) per step.
+pub sub Cursor {
+    use std/core::(Len, MAX_SCALAR, Nat, None, Some, U32, U62, UnicodeScalar, WithinLen, len)
+
+    -- UTF-8 text cursor holding encoded bytes and a sealed scalar-aligned byte offset.
+    pub newtype Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
+
+    type Decoded = .{
+        scalar: U32,
+        width: 1..=4,
+    }
+
+    fn as_scalar(cp: int) -> ?UnicodeScalar {
+        if in(cp, 0..=0xD7FF) {
+            return Some(cp)
+        }
+        if in(cp, 0xE000..=MAX_SCALAR) {
+            return Some(cp)
+        }
+        None
+    }
+
+    fn decode_at(data: bytes, pos: U62) -> ?Decoded {
+        let n = len(data)
+        if pos >= n {
+            return None
+        }
+        let b0 = data[pos]
+        if b0 < 0x80 {
+            return Some(Decoded.{ scalar: b0, width: 1 })
+        }
+        if b0 < 0xE0 && pos < n - 1 {
+            let cp = (b0 % 32) * 64 + (data[pos + 1] % 64)
+            return Some(Decoded.{ scalar: cp, width: 2 })
+        }
+        if b0 < 0xF0 && pos < n - 2 {
+            let cp = (b0 % 16) * 4096 + (data[pos + 1] % 64) * 64 + (data[pos + 2] % 64)
+            if as_scalar(cp) != None {
+                return Some(Decoded.{ scalar: cp, width: 3 })
+            }
+            return None
+        }
+        if pos < n - 3 {
+            let cp = (b0 % 8) * 262144 + (data[pos + 1] % 64) * 4096 + (data[pos + 2] % 64) * 64 +
+                (data[pos + 3] % 64)
+            if as_scalar(cp) != None {
+                return Some(Decoded.{ scalar: cp, width: 4 })
+            }
+        }
+        None
+    }
+
+    fn bytes_match_at(data: bytes, offset: int, needle: bytes) -> bool {
+        let n = len(data)
+        let m = len(needle)
+        if !in(offset, 0..=n) || m > n - offset {
+            return false
+        }
+        recur in(0..m) as i {
+            if data[offset + i] != needle[i] {
+                false
+            } else {
+                recur()
+            }
+        } else {
+            true
+        }
+    }
+
+    -- Creates a cursor positioned at byte offset `0` of `text`.
+    pub fn create(text: str) @gc -> new Cursor {
+        Cursor::(.{ data: Super::encode_utf8(text) })
+    }
+
+    -- Returns the current UTF-8 byte offset of `c`.
+    pub ref fn position(ref c: Cursor) -> int |> WithinLen<c.data> {
+        c.pos
+    }
+
+    -- Reports whether `c` has reached EOF.
+    pub ref fn is_eof(ref c: Cursor) -> bool {
+        c.pos >= len(c.data)
+    }
+
+    -- Returns the number of unread UTF-8 bytes remaining in `c`.
+    pub ref fn remaining_bytes(ref c: Cursor) -> Nat {
+        len(c.data) - c.pos
+    }
+
+    -- Peeks the next Unicode scalar without advancing, returning `None` at EOF.
+    pub ref fn peek(ref c: Cursor) -> ?UnicodeScalar {
+        match decode_at(c.data, c.pos) {
+            Some(d) -> as_scalar(d.scalar)
+            None -> None
+        }
+    }
+
+    -- Reports whether `c` starts with `prefix` at the current position.
+    pub ref fn peek_matches(ref c: Cursor, prefix: str) @gc -> bool {
+        bytes_match_at(c.data, c.pos, Super::encode_utf8(prefix))
+    }
+
+    -- Consumes and returns the next Unicode scalar in O(1), returning `None` at EOF.
+    pub mut fn next(mut c: Cursor) -> ?UnicodeScalar {
+        match decode_at(c.data, c.pos) {
+            Some(d) -> {
+                let Some(cp) = as_scalar(d.scalar) else {
+                    return None
+                }
+                let w: 1..=4 = d.width
+                if w <= len(c.data) - c.pos {
+                    c.pos += w
+                }
+                Some(cp)
+            }
+            None -> None
+        }
+    }
+
+    -- Consumes `expected` if it is the next scalar, returning whether it matched.
+    pub mut fn consume_scalar(mut c: Cursor, expected |> UnicodeScalar) -> bool {
+        match decode_at(c.data, c.pos) {
+            Some(d) if d.scalar == expected -> {
+                let w: 1..=4 = d.width
+                if w <= len(c.data) - c.pos {
+                    c.pos += w
+                    true
+                } else {
+                    false
+                }
+            }
+            _ -> false
+        }
+    }
+
+    -- Consumes `prefix` if present at the current position, returning whether it matched.
+    pub mut fn consume(mut c: Cursor, prefix: str) @gc -> bool {
+        let pb = Super::encode_utf8(prefix)
+        if bytes_match_at(c.data, c.pos, pb) && len(pb) <= len(c.data) - c.pos {
+            c.pos += len(pb)
+            true
+        } else {
+            false
+        }
+    }
+
+    -- Advances `c` past all consecutive scalars satisfying `pred`.
+    pub mut fn skip_while(mut c: Cursor, pred: fn(UnicodeScalar) @& -> bool) -> () {
+        let data = c.data
+        let n = len(data)
+        recur c.pos..n as cur {
+            match decode_at(data, cur) {
+                Some(d) -> {
+                    let w: 1..=4 = d.width
+                    if let Some(cp) = as_scalar(d.scalar) && pred(cp) && w <= n - cur {
+                        recur(cur + w)
+                    }
+                    c.pos = cur
+                    ()
+                }
+                None -> {
+                    c.pos = cur
+                    ()
+                }
+            }
+        } else {
+            c.pos = n
+        }
+    }
+
+    -- Advances `c` until reaching `target` (leaving `c` on `target`) or EOF.
+    pub mut fn skip_until(mut c: Cursor, target |> UnicodeScalar) -> () {
+        skip_while(mut c, \cp -> cp != target)
+    }
+
+    -- Returns the substring between byte offset `start` and the current cursor position.
+    pub ref fn slice_from(ref c: Cursor, start: int) @gc -> str {
+        match c.data?[start..c.pos] {
+            Some(chunk) -> Super::decode_utf8(chunk) ?? ""
+            None -> ""
+        }
+    }
+
+    -- Advances `c` past scalars satisfying `pred` and returns the consumed substring.
+    pub mut fn take_while(mut c: Cursor, pred: fn(UnicodeScalar) @& -> bool) @gc -> str {
+        let start = c.pos
+        skip_while(mut c, pred)
+        slice_from(ref c, start)
+    }
+
+    -- Advances `c` until `target` or EOF and returns the consumed substring.
+    pub mut fn take_until(mut c: Cursor, target |> UnicodeScalar) @gc -> str {
+        let start = c.pos
+        skip_until(mut c, target)
+        slice_from(ref c, start)
+    }
+
+    -- Consumes and returns all remaining text to EOF.
+    pub mut fn take_rest(mut c: Cursor) @gc -> str {
+        let start = c.pos
+        let total = len(c.data)
+        c.pos = total
+        match c.data?[start..total] {
+            Some(chunk) -> Super::decode_utf8(chunk) ?? ""
+            None -> ""
+        }
+    }
+}
+
+pub use Cursor::Cursor
+
 -- Reports whether `ch` is an ASCII decimal digit (`'0'..='9'`).
 pub fn is_ascii_digit(ch: int) -> bool {
     in(ch, '0'..='9')
@@ -118,6 +330,47 @@ pub fn compare(a: str, b: str) -> Ordering {
 
 -- Splits `text` on every non-overlapping occurrence of `separator`.
 pub fn split(text: str, separator: str) @gc -> new []str |> NonEmpty
+
+-- Splits `text` on `separator` into at most `max_parts` pieces, keeping any remainder in the last piece.
+pub fn split_n(text: str, separator: str, max_parts: Positive) @gc -> new []str |> NonEmpty {
+    if max_parts == 1 {
+        return [text]
+    }
+    if separator == "" {
+        let parts = split(text, "")
+        let n = len(parts)
+        if n <= max_parts {
+            return [in(0..n) as i -> parts[i]]
+        }
+        let mut out: []str = [in(0..max_parts - 1) as i -> parts[i]]
+        Array::push(mut out, join(parts[max_parts - 1..]))
+        return out
+    }
+    let sep_len = len(separator)
+    let total = len(text)
+    let mut out: []str = []
+    recur 0 as pos, 1 as part
+    where
+        0 <= pos && pos <= total && 1 <= part && part <= max_parts
+        recur(max_parts - part)
+    {
+        if part == max_parts {
+            Array::push(mut out, text[pos..])
+        } else {
+            match index_of_from(text, separator, pos) {
+                Some(found) -> {
+                    Array::push(mut out, text[pos..found])
+                    recur(found + sep_len, part + 1)
+                }
+                None -> {
+                    Array::push(mut out, text[pos..])
+                    ()
+                }
+            }
+        }
+    }
+    out
+}
 
 -- Splits `text` on the first occurrence of `separator` into `(before, after)`.
 pub fn split_once(text: str, separator: str) @gc -> ?(str, str) {
@@ -176,6 +429,11 @@ pub type fn SliceFitAt<idx: int, text: str, needle: str> -> bool {
     0 <= idx && idx + Len<needle> <= Len<text>
 }
 
+-- Postcondition asserting `idx >= start` is a scalar index where `needle` fits in `text`.
+pub type fn SliceFitFrom<idx: int, text: str, needle: str, start: int> -> bool {
+    start <= idx && idx + Len<needle> <= Len<text>
+}
+
 type fn RawSliceFit<idx: int, text: str, needle: str> -> bool {
     idx == -1 || SliceFitAt<idx, text, needle>
 }
@@ -187,6 +445,22 @@ fn last_index_of_raw(text: str, needle: str) -> (-1..=U62_MAX) |> RawSliceFit<te
 pub fn index_of(text: str, needle: str) -> ?(U62 |> SliceFitAt<text, needle>) {
     let idx = index_of_raw(text, needle)
     if idx >= 0 { Some(idx) } else { None }
+}
+
+-- Returns the 0-based scalar index of the first occurrence of `needle` in `text` at or after `start`, or `None`.
+pub fn index_of_from(
+    text: str,
+    needle: str,
+    start: Nat,
+) @gc -> ?(U62 |> SliceFitFrom<text, needle, start>) {
+    let n = len(text)
+    if start > n {
+        return None
+    }
+    match index_of(text[start..], needle) {
+        Some(rel) -> Some(start + rel)
+        None -> None
+    }
 }
 
 -- Returns the 0-based scalar index of the last occurrence of `needle` in `text`, or `None`.
@@ -216,6 +490,14 @@ pub fn strip_suffix(text: str, suffix: str) @gc -> ?str {
 
 -- Replaces every non-overlapping occurrence of `from` in `text` with `to`.
 pub fn replace(text: str, from: str, to: str) @gc -> str
+
+-- Replaces the first occurrence of `from` in `text` with `to`, returning `text` unchanged if absent.
+pub fn replace_once(text: str, from: str, to: str) @gc -> str {
+    match index_of(text, from) {
+        Some(pos) -> "{text[..pos]}{to}{text[pos + len(from)..]}"
+        None -> text
+    }
+}
 
 fn is_whitespace_scalar(ch: int) -> bool {
     match ch {

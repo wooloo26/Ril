@@ -386,14 +386,7 @@ pub with fn host() @io @with(Runner) -> () {
     with Runner::run = run_host
 }
 
--- Runs `action` with `Process::Runner` handled by deterministic `handler`.
-pub fn fake<T, @E>(
-    handler: fn(Command) @& @no(ctl) -> !<Output, str>,
-    action: fn() @Runner @E &.. -> via T,
-) @E -> via(action) T {
-    with Runner::run = \cmd -> {
-        let out = handler(cmd)?
-        Ok(out)
-    }
-    action()
+-- Installs a deterministic `Process::Runner` backed by `handler`.
+pub with fn fake(handler: fn(Command) @& @no(ctl) -> !<Output, str>) @with(Runner) -> () {
+    with Runner::run = \cmd -> handler(cmd)
 }
