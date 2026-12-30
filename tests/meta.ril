@@ -2131,3 +2131,74 @@ sub Net {
 fn bad() -> () {
     let _ = Net::make()
 }
+
+-- @case unified_meta_fn_zero_inner_meta_and_match_arms run-pass backend=both
+type nom Point(.{ x: int = 10, y: str = "ok" })
+type sum Shape { Origin; Circle(f64); Rect(f64, f64) }
+
+meta fn field_count_int<T |> Meta::Record>() -> Nat {
+    for Meta::fields(<T>) as f, 0 as count {
+        if <T._.[f.key]> == <int> { count + 1 } else { count }
+    }
+}
+
+meta fn has_int_field<T |> Meta::Record>() -> bool {
+    for Meta::fields(<T>) as f {
+        if <T._.[f.key]> == <int> {
+            break true
+        }
+    } else {
+        false
+    }
+}
+
+meta fn read_default<T |> Meta::NominalRecord>(target: type<T>, key: str |> Meta::KeyOf<T>) -> ?T._.[key] {
+    Meta::default_value(target, key)
+}
+
+meta fn describe_static(s: Shape) -> str {
+    let sep = ":"
+    match s {
+        for Meta::sum_cases(<Shape>) as c {
+            if c.arity == 0 {
+                Shape::[c.tag] -> "{c.tag}{sep}unit"
+            } else {
+                Shape::[c.tag](_) -> "{c.tag}{sep}{c.arity}"
+            }
+        }
+    }
+}
+
+fn check_pruned_meta_block(x: int) -> int {
+    meta { if false { x } else { 42 } }
+}
+
+fn main() -> () {
+    assert(meta field_count_int<Point>() == 1)
+    assert(meta has_int_field<Point>())
+    assert(meta read_default(<Point>, "x") == Some(10))
+    assert(meta describe_static(Shape::Origin) == "Origin:unit")
+    assert(meta describe_static(Shape::Rect(1.0, 2.0)) == "Rect:2")
+    assert(check_pruned_meta_block(99) == 42)
+}
+
+-- @case runtime_match_bare_for_arm_e0810 compile-fail E0810
+type sum Shape { A; B(int) }
+fn bad(s: Shape) -> str {
+    match s {
+        for Meta::sum_cases(<Shape>) as c {
+            Shape::[c.tag](_) -> c.tag
+        }
+    }
+}
+
+-- @case runtime_match_bare_if_arm_e0810 compile-fail E0810
+type sum Shape { A; B(int) }
+fn bad(s: Shape) -> str {
+    match s {
+        if true {
+            Shape::A -> "a"
+            Shape::B(_) -> "b"
+        }
+    }
+}

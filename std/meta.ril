@@ -92,7 +92,7 @@ pub type fn FlatRecord<T> -> bool { Record<T> && is_flat(<T>) }
 -- Returns the byte offset of field `key` within `target`, respecting `Sys::Layout`.
 pub meta fn offset_of<T |> FlatRecord>(
     target: type<T>,
-    meta key: str |> KeyOf<T>,
+    key: str |> KeyOf<T>,
 ) -> Nat
 
 -- Accepts structurally writable types.
@@ -257,7 +257,7 @@ pub meta fn functions<S>(target: S) -> []str
 -- Reports whether root field `key` on nominal record `target` declares a default value.
 pub meta fn has_default<T |> NominalRecord>(
     target: type<T>,
-    meta key: str |> KeyOf<T>,
+    key: str |> KeyOf<T>,
 ) -> bool {
     let fs = fields(target)
     for fs as f {
@@ -278,7 +278,7 @@ pub meta fn has_default<T |> NominalRecord>(
 -- ```
 pub meta fn default_value<T |> NominalRecord>(
     target: type<T>,
-    meta key: str |> KeyOf<T>,
+    key: str |> KeyOf<T>,
 ) -> ?T._.[key]
 
 -- Embeds a UTF-8 text file from configured `[resources]` roots with CRLF normalized to LF.

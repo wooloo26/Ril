@@ -355,8 +355,8 @@ pub type sum StringPart {
 -- Arm of a value `match` expression.
 pub type sum MatchArm {
     Case(PatternId, ?Condition, ExprId)
-    MetaFor(PatternId, ExprId, []MatchArm, Span)
-    MetaIf(Condition, []MatchArm, []MatchArm, Span)
+    MetaFor(bool, PatternId, ExprId, []MatchArm, Span)
+    MetaIf(bool, Condition, []MatchArm, []MatchArm, Span)
 }
 
 -- Arm of a guard `match { ... }` expression.

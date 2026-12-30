@@ -565,7 +565,7 @@ impl Checker<'_> {
         {
             if let Some(name) = &p.name {
                 self.define_name(name, ty.ty.clone());
-                if p.is_meta {
+                if p.is_meta || (fun.is_meta && p.mode == Mode::Plain) {
                     self.declare_meta_key(&mut local, p);
                 }
                 let param_norm = self.normalize(&ty.ty);
@@ -715,6 +715,8 @@ impl Checker<'_> {
         if let Some(body) = fun.body {
             let infer_mark = self.pending_infer_checks.len();
             local.fn_ctx_mut().current_fn = Some(id);
+            local.fn_ctx_mut().enclosing_fn = Some(id);
+            local.fn_ctx_mut().inline_sct_safe = true;
             local.fn_ctx_mut().return_scope = Some(self.ast(local.ctx.file).expr(body).span);
             let rank_measures = self.where_proofs_rank_measures(&fun.signature.where_proofs);
             if !rank_measures.is_empty() {
@@ -1577,6 +1579,22 @@ impl Checker<'_> {
                     && let Some(id) = self.resolve(name.span)
                 {
                     meta_binding_val = Some((id, val));
+                } else if !*is_meta
+                    && !storage.variable
+                    && fallback.is_none()
+                    && local.ctx.phase != Phase::Runtime
+                    && let Some(value) = value
+                    && let syntax::Pattern::Binding(_, name) =
+                        &self.ast(local.ctx.file).pattern(*pattern).value
+                    && let Some(id) = self.resolve(name.span)
+                {
+                    let mut concrete = local.clone();
+                    concrete.flags.require_concrete_types = true;
+                    let val_span = self.ast(local.ctx.file).expr(*value).span;
+                    let eval_res = self.evaluate_static(&concrete, *value);
+                    if let Some(val) = self.finish_eval_unrecorded(val_span, eval_res, false) {
+                        meta_binding_val = Some((id, val));
+                    }
                 }
                 let pat_ty = if (storage.mode == Mode::Mut || storage.variable) && ty.is_none() {
                     Self::strip_top_flow_guards(&inferred)
@@ -1686,11 +1704,11 @@ impl Checker<'_> {
                 if *is_meta {
                     let updated_dbm = local.flow.refinements.dbm.clone();
                     env.flow.refinements.dbm = updated_dbm;
-                    if let Some((id, val)) = meta_binding_val {
-                        env.generics_mut()
-                            .values
-                            .insert(id, crate::GenericValue::Data(val));
-                    }
+                }
+                if let Some((id, val)) = meta_binding_val {
+                    env.generics_mut()
+                        .values
+                        .insert(id, crate::GenericValue::Data(val));
                 }
             }
             StmtKind::Expr(expr) => {

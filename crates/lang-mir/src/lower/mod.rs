@@ -1279,6 +1279,7 @@ impl<'a> Builder<'_, 'a> {
             Instruction::StackSretBuf(_) => MirTy::RawU64,
             Instruction::RuntimeCall { op, .. } => match op {
                 RuntimeOp::IsTagId
+                | RuntimeOp::BytesEq
                 | RuntimeOp::StrStartsWith
                 | RuntimeOp::StrEndsWith
                 | RuntimeOp::StrContains => MirTy::Bool,

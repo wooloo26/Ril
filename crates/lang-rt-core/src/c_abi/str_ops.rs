@@ -6,7 +6,7 @@ use lang_abi::{
 use super::lrt_core_panic;
 use crate::{CoreRuntime, ObjHeader, StaticBytes, os, tag_small_int, untag_small_int};
 
-unsafe fn static_str_slice<'a>(obj: u64) -> Option<&'a str> {
+unsafe fn static_raw_bytes<'a>(obj: u64) -> Option<(u8, &'a [u8])> {
     if obj == 0 || (obj & 7) != 0 {
         return None;
     }
@@ -22,7 +22,29 @@ unsafe fn static_str_slice<'a>(obj: u64) -> Option<&'a str> {
         } else {
             core::slice::from_raw_parts(sb.ptr, sb.len)
         };
-        core::str::from_utf8(bytes).ok()
+        Some((hdr.kind, bytes))
+    }
+}
+
+unsafe fn static_str_slice<'a>(obj: u64) -> Option<&'a str> {
+    let (_, bytes) = unsafe { static_raw_bytes(obj) }?;
+    core::str::from_utf8(bytes).ok()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_bytes_eq(_rt: *mut CoreRuntime, left: u64, right: u64) -> u64 {
+    if left == right {
+        return TAG_TRUE;
+    }
+    let (Some((ka, a)), Some((kb, b))) = (unsafe { static_raw_bytes(left) }, unsafe {
+        static_raw_bytes(right)
+    }) else {
+        return TAG_FALSE;
+    };
+    if ka == kb && a == b {
+        TAG_TRUE
+    } else {
+        TAG_FALSE
     }
 }
 

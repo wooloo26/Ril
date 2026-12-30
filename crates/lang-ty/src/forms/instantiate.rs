@@ -1068,6 +1068,62 @@ impl Checker<'_> {
         self.expr_intrinsic_head(file, *body) == Some(lang_hir::Intrinsic::MetaIsPortable)
     }
 
+    pub(crate) fn is_flat_guard_def(&self, def_id: DefinitionId) -> bool {
+        self.is_flat_guard_def_depth(def_id, 0)
+    }
+
+    fn is_flat_guard_def_depth(&self, def_id: DefinitionId, depth: usize) -> bool {
+        if depth > 4 {
+            return false;
+        }
+        if self.hir.intrinsic(def_id) == Some(lang_hir::Intrinsic::ReflectIsFlat) {
+            return true;
+        }
+        let def = self.hir.definition(def_id);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        let file = def.name.span.file;
+        let ast = self.ast(file);
+        let StmtKind::Type(decl) = &ast.stmt(stmt).value.kind else {
+            return false;
+        };
+        let TypeDefinition::Function(params, _, body) = &decl.definition else {
+            return false;
+        };
+        if params.len() != 1 {
+            return false;
+        }
+        self.expr_implies_flat(file, *body, depth + 1)
+    }
+
+    fn expr_implies_flat(
+        &self,
+        file: lang_source::span::FileId,
+        expr: syntax::ExprId,
+        depth: usize,
+    ) -> bool {
+        let inner = self.peel_single_expr_block(file, expr);
+        match &self.ast(file).expr(inner).value {
+            syntax::Expr::Binary { op, left, right } if op.value == "&&" => {
+                self.expr_implies_flat(file, *left, depth)
+                    || self.expr_implies_flat(file, *right, depth)
+            }
+            syntax::Expr::Call { callee, .. } => {
+                if let syntax::Expr::Path(path) = &self.ast(file).expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                {
+                    return self.is_flat_guard_def_depth(id, depth);
+                }
+                false
+            }
+            syntax::Expr::Path(path) => self
+                .resolve(path.span)
+                .is_some_and(|id| self.is_flat_guard_def_depth(id, depth)),
+            _ => false,
+        }
+    }
+
     fn peel_single_expr_block(
         &self,
         file: lang_source::span::FileId,
@@ -1548,17 +1604,20 @@ impl Checker<'_> {
             local,
             def.name.span,
             &function.signature.params,
+            function.is_meta,
             application,
             result,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn specialize_meta_parameters(
         &mut self,
         caller: &Env,
         mut local: Env,
         target: Span,
         parameters: &[syntax::Parameter],
+        is_meta_fn: bool,
         application: &crate::staging::Application<'_>,
         result: &Ty,
     ) -> Ty {
@@ -1568,12 +1627,20 @@ impl Checker<'_> {
         let callee = local.clone();
         let mut bindings = Vec::new();
         let mut aliases = BTreeMap::new();
-        for (index, parameter) in parameters.iter().enumerate().filter(|(_, p)| p.is_meta) {
+        for (index, parameter) in parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.is_meta || is_meta_fn)
+        {
             let input = application.inputs.get(&index).cloned().or_else(|| {
                 if application.supplied.get(index) != Some(&true)
                     && let Some(default) = parameter.default
                 {
-                    self.stage_static_argument(&local, default, false)
+                    if parameter.is_meta {
+                        self.stage_static_argument(&local, default, false)
+                    } else {
+                        self.stage_static_argument_optional(&local, default, false)
+                    }
                 } else {
                     None
                 }

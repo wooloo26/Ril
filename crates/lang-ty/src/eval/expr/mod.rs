@@ -533,7 +533,7 @@ impl Checker<'_> {
                             lang_syntax::syntax::Mode::Plain,
                         )?;
                     }
-                    if *is_meta {
+                    if *is_meta || env.ctx.phase != crate::check::Phase::Runtime {
                         self.map_static_bindings(&mut iter_env, *pattern, &item);
                     }
                     if !self.bind_pattern_value(
@@ -1410,6 +1410,7 @@ impl Checker<'_> {
                     source,
                     arms: inner,
                     span,
+                    ..
                 } => {
                     let items = self.eval_in_source_items(env, slots, *source, fuel)?;
                     let outer_keys: std::collections::HashSet<_> =

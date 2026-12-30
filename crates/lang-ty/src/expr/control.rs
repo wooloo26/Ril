@@ -238,8 +238,8 @@ impl Checker<'_> {
         no: Option<ExprId>,
         ctx: &mut ExprCheckCtx<'_>,
     ) -> Ty {
-        if is_meta {
-            return self.check_meta_if(env, condition, yes, no, ctx);
+        if is_meta || env.ctx.phase != Phase::Runtime {
+            return self.check_meta_if(env, is_meta, condition, yes, no, ctx);
         }
         let ExprCheckCtx {
             expected,
@@ -316,6 +316,7 @@ impl Checker<'_> {
     pub(super) fn check_meta_if(
         &mut self,
         env: &mut Env,
+        is_meta: bool,
         condition: &Condition,
         yes: ExprId,
         no: Option<ExprId>,
@@ -380,10 +381,20 @@ impl Checker<'_> {
                     self.narrow_meta_in_domain(&mut yes_env, test, true);
                     self.narrow_meta_in_domain(&mut no_env, test, false);
                     self.relate_type_guards(&mut yes_env, test, true);
+                    self.relate(&mut yes_env, test, true);
+                    self.relate(&mut no_env, test, false);
                 }
                 Err(failure) => {
-                    let diag = failure.diagnostic(self.ast(env.ctx.file).expr(test).span);
-                    self.diagnostics.push(diag);
+                    if is_meta {
+                        let diag = failure.diagnostic(self.ast(env.ctx.file).expr(test).span);
+                        self.diagnostics.push(diag);
+                    } else {
+                        self.narrow_meta_in_domain(&mut yes_env, test, true);
+                        self.narrow_meta_in_domain(&mut no_env, test, false);
+                        self.relate_type_guards(&mut yes_env, test, true);
+                        self.relate(&mut yes_env, test, true);
+                        self.relate(&mut no_env, test, false);
+                    }
                 }
             }
             self.assumption(&mut yes_env, condition, true);
@@ -432,8 +443,10 @@ impl Checker<'_> {
                 }
                 Err(crate::eval::Signal::Dependent(_)) => {}
                 Err(failure) => {
-                    let diag = failure.diagnostic(cond_span);
-                    self.diagnostics.push(diag);
+                    if is_meta {
+                        let diag = failure.diagnostic(cond_span);
+                        self.diagnostics.push(diag);
+                    }
                 }
             }
         }
@@ -449,15 +462,20 @@ impl Checker<'_> {
         } else {
             self.record_drained_containers(&no_env.flow.refinements.dbm, span);
         }
-        if check_tail && no.is_some() {
+        let implicit_else_unsat = no.is_none() && no_env.flow.refinements.dbm.unsat;
+        if check_tail && (no.is_some() || implicit_else_unsat) {
             yes_env.flags.checking_fn_tail = true;
             no_env.flags.checking_fn_tail = true;
             *tail_checked_inside = true;
         }
         let mut yes = self.expr(&mut yes_env, yes, expected);
-        let mut no = no
-            .map(|no| self.expr(&mut no_env, no, expected))
-            .unwrap_or(Ty::Unit);
+        let mut no = if let Some(no) = no {
+            self.expr(&mut no_env, no, expected)
+        } else if implicit_else_unsat {
+            Ty::Never
+        } else {
+            Ty::Unit
+        };
         if let Some(exp) = expected {
             yes = self.reabstract_refined_ty(env, &yes_env, &yes, exp);
             no = self.reabstract_refined_ty(env, &no_env, &no, exp);
@@ -484,7 +502,8 @@ impl Checker<'_> {
             check_tail,
             ..
         } = ctx;
-        if is_meta {
+        let static_meta = is_meta || env.ctx.phase != Phase::Runtime;
+        if static_meta {
             let mut remaining = env.clone();
             let mut dependent = false;
             for (idx, arm) in arms.iter().enumerate() {
@@ -543,9 +562,13 @@ impl Checker<'_> {
                                 break;
                             }
                             Err(failure) => {
-                                let diag = failure.diagnostic(condition.span);
-                                self.diagnostics.push(diag);
-                                return Ty::Unknown;
+                                if is_meta {
+                                    let diag = failure.diagnostic(condition.span);
+                                    self.diagnostics.push(diag);
+                                    return Ty::Unknown;
+                                }
+                                dependent = true;
+                                break;
                             }
                         }
                     }
@@ -576,7 +599,7 @@ impl Checker<'_> {
                         self.ast(env.ctx.file).expr(*body).span,
                     );
                     let mut ty = self.expr(&mut arm_env, *body, expected);
-                    if is_meta {
+                    if static_meta {
                         if let Some(exp) = expected {
                             ty = self.reabstract_refined_ty(env, &arm_env, &ty, exp);
                         } else if let Some(prev) = &result_ty {
@@ -629,7 +652,7 @@ impl Checker<'_> {
                                 .insert(cond_span, next_remaining.flow.refinements.dbm.unsat);
                         }
                     }
-                    if is_meta {
+                    if static_meta {
                         for item in &condition.items {
                             if let syntax::ConditionItem::Expr(expr_id) = item {
                                 self.relate_type_guards(&mut arm_env, *expr_id, true);
@@ -642,7 +665,7 @@ impl Checker<'_> {
                     );
                     arm_env.flags.checking_fn_tail = check_tail;
                     let mut ty = self.expr(&mut arm_env, *body, expected);
-                    if is_meta {
+                    if static_meta {
                         if let Some(exp) = expected {
                             ty = self.reabstract_refined_ty(env, &arm_env, &ty, exp);
                         } else if let Some(prev) = &result_ty {

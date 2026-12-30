@@ -749,6 +749,7 @@ impl Analyzer<'_> {
             &capture_spans,
         );
         let (has_holes, has_pruned_meta) = self.scan_body_flags(ctx.file, body);
+        let has_pruned_meta = has_pruned_meta || !ctx.runtime;
         let outer_slots = outer
             .slots
             .iter()

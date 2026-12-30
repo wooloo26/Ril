@@ -270,17 +270,17 @@ fn parse_match_arms_block() @Parser -> new !<[]MatchArm, Diagnostic> {
 
 fn parse_match_arm() @Parser -> !<MatchArm, Diagnostic> {
     match {
-        State::is_text("meta") && State::next_text() == "for" -> {
+        (State::is_text("meta") && State::next_text() == "for") || State::is_text("for") -> {
             let start = State::cur_span()
-            let _ = State::bump_span()
+            let is_meta = State::eat_text("meta")
             let (.., pat, source) = ParseExpr::parse_for_clause(false)?
             State::skip_lines()
             let inner = parse_match_arms_block()?
-            Ok(MatchArm::MetaFor(pat, source, inner, State::join_last(start)))
+            Ok(MatchArm::MetaFor(is_meta, pat, source, inner, State::join_last(start)))
         }
-        State::is_text("meta") && State::next_text() == "if" -> {
+        (State::is_text("meta") && State::next_text() == "if") || State::is_text("if") -> {
             let start = State::cur_span()
-            let _ = State::bump_span()
+            let is_meta = State::eat_text("meta")
             let _ = State::bump_span()
             let cond = parse_condition()?
             State::skip_lines()
@@ -289,17 +289,18 @@ fn parse_match_arm() @Parser -> !<MatchArm, Diagnostic> {
             let no: []MatchArm = if State::eat_text("else") {
                 State::skip_lines()
                 if State::is_text("if") || (State::is_text("meta") && State::next_text() == "if") {
+                    let nested = if is_meta { "meta if" } else { "if" }
                     return Err(Diag::error(
                         Code::E0120,
                         State::cur_span(),
-                        "'else if' is not supported; use nested 'else {{ meta if ... }}'",
+                        "'else if' is not supported; use nested 'else {{ {nested} ... }}'",
                     ))
                 }
                 parse_match_arms_block()?
             } else {
                 []
             }
-            Ok(MatchArm::MetaIf(cond, yes, no, State::join_last(start)))
+            Ok(MatchArm::MetaIf(is_meta, cond, yes, no, State::join_last(start)))
         }
         _ -> {
             if State::eat_text("|") {

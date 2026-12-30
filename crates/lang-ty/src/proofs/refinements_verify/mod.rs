@@ -920,12 +920,13 @@ impl Checker<'_> {
                 {
                     return;
                 }
-                // Direct `Some(e)` / `Ok(e)` / `Err(e)` constructor calls: verify payload expr directly.
+                // Direct `Some(e)` / `Ok(e)` / `Err(e)` (including packed tuple shorthand `Some(a, b)`):
+                // verify payload expression(s) directly against expected payload refinements.
                 if let Expr::Call { callee, args } = self.ast(env.ctx.file).expr(expr).value.clone()
                     && let Expr::Path(path) = &self.ast(env.ctx.file).expr(callee).value
                     && let Some(vid) = self.resolve(path.span)
                     && let lang_hir::DefinitionKind::Variant(_) = self.hir.definition(vid).kind
-                    && let Some(arg) = args.first()
+                    && !args.is_empty()
                 {
                     let vname = self.hir.definition(vid).name.value.as_str();
                     let expected_payload = if norm.is_option(self.hir) && vname == "Some" {
@@ -949,15 +950,64 @@ impl Checker<'_> {
                     if let Some(ep) = expected_payload
                         && Self::ty_contains_refinement(ep)
                     {
-                        let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
-                        self.verify_ty_refinements_with_code(
-                            env,
-                            arg.value,
-                            ep,
-                            arg_span,
-                            msg_prefix,
-                            failure_code,
-                        );
+                        if let [arg] = args.as_slice() {
+                            let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+                            self.verify_ty_refinements_with_code(
+                                env,
+                                arg.value,
+                                ep,
+                                arg_span,
+                                msg_prefix,
+                                failure_code,
+                            );
+                        } else {
+                            let norm_ep = self.normalize(ep);
+                            if let Ty::Tuple(expected_items) = norm_ep.base_ty()
+                                && expected_items.len() == args.len()
+                            {
+                                for (arg, expected_member) in
+                                    args.iter().zip(expected_items.iter())
+                                {
+                                    if !Self::ty_contains_refinement(&expected_member.ty) {
+                                        continue;
+                                    }
+                                    let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+                                    self.verify_ty_refinements_with_code(
+                                        env,
+                                        arg.value,
+                                        &expected_member.ty,
+                                        arg_span,
+                                        msg_prefix,
+                                        failure_code,
+                                    );
+                                }
+                                if matches!(norm_ep, Ty::Refined(..))
+                                    && let Some(actual_ty) = self.types.get(&expr_span).cloned()
+                                    && let Ty::Adt(actual_adt) = self.normalize(&actual_ty)
+                                    && let Some(crate::GenericValue::Type(actual_ep)) =
+                                        actual_adt.arguments.get(if vname == "Err" { 1 } else { 0 })
+                                {
+                                    self.verify_ty_refinement_subsumption(
+                                        env,
+                                        actual_ep,
+                                        &norm_ep,
+                                        report_span,
+                                        msg_prefix,
+                                        failure_code,
+                                    );
+                                }
+                            } else if let Some(arg) = args.first() {
+                                let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+                                self.verify_ty_refinements_with_code(
+                                    env,
+                                    arg.value,
+                                    ep,
+                                    arg_span,
+                                    msg_prefix,
+                                    failure_code,
+                                );
+                            }
+                        }
                     }
                 } else if let Some(actual_ty) = self.types.get(&expr_span).cloned()
                     && let Ty::Adt(actual_adt) = self.normalize(&actual_ty)

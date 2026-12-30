@@ -799,12 +799,14 @@ pub enum MatchArm {
         body: ExprId,
     },
     MetaFor {
+        is_meta: bool,
         pattern: PatternId,
         source: ExprId,
         arms: Vec<MatchArm>,
         span: Span,
     },
     MetaIf {
+        is_meta: bool,
         condition: Condition,
         yes: Vec<MatchArm>,
         no: Vec<MatchArm>,

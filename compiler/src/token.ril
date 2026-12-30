@@ -208,7 +208,7 @@ pub fn ident_as_word(ident: IdentKind) @no(gc) -> Word {
     }
 }
 
-pub fn kw_parse(word: str) -> ?Kw {
+pub fn kw_parse(word: str) @no(gc) -> ?Kw {
     match word {
         "as" -> Some(Kw::As)
         "break" -> Some(Kw::Break)
@@ -289,7 +289,7 @@ pub fn kw_semantic_role(kw: Kw) @no(gc) -> KwSemanticRole {
     }
 }
 
-pub fn prim_parse(word: str) -> ?Prim {
+pub fn prim_parse(word: str) @no(gc) -> ?Prim {
     match word {
         "bool" -> Some(Prim::Bool)
         "int" -> Some(Prim::Int)

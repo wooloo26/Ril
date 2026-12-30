@@ -462,7 +462,9 @@ impl Checker<'_> {
             }
         };
         for param in &signature.params {
-            if param.is_meta {
+            if param.is_meta
+                || (named && env.ctx.phase != Phase::Runtime && param.mode == Mode::Plain)
+            {
                 self.declare_meta_key(env, param);
             }
         }
@@ -542,7 +544,9 @@ impl Checker<'_> {
             .zip(resolved_tys)
             .map(|(param, ty_opt)| {
                 let ty = ty_opt.unwrap_or(Ty::Unknown);
-                if param.is_meta {
+                if param.is_meta
+                    || (named && env.ctx.phase != Phase::Runtime && param.mode == Mode::Plain)
+                {
                     self.declare_meta_key(env, param);
                 }
                 let is_no_borrow = self.is_no_borrow_ty(env, &ty);

@@ -376,7 +376,7 @@ pub fn at_shared_mut() @Parser -> bool {
     at_glue(Kind::Caret, Kind::Keyword(Kw::Mut))
 }
 
-fn static_kind_for(want: str) -> ?Kind {
+fn static_kind_for(want: str) @no(gc) -> ?Kind {
     match want {
         "(" -> Some(Kind::LeftParen)
         ")" -> Some(Kind::RightParen)

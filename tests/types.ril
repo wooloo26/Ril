@@ -1333,3 +1333,28 @@ fn spin() -> never {
         recur()
     }
 }
+
+-- @case horn_match_len_literal_and_packed_tuple_option_pass run-pass backend=both
+use std/test::assert
+
+type sum Tag { A; B }
+
+fn pick_from_len(xs: []int) -> int {
+    match len(xs) {
+        0 -> -1
+        1 -> xs[0]
+        _ -> xs[0] + xs[1]
+    }
+}
+
+fn tag_hit(t: Tag) @no(gc) -> ?(Tag, 0..=2) {
+    let two: 0..=2 = 2
+    Some(t, two)
+}
+
+fn main() -> () {
+    assert(pick_from_len([]) == -1)
+    assert(pick_from_len([7]) == 7)
+    assert(pick_from_len([3, 4, 5]) == 7)
+    assert(tag_hit(Tag::A) == Some((Tag::A, 2)))
+}

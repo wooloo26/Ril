@@ -455,14 +455,22 @@ impl Builder<'_, '_> {
         let token = bop.token();
         let is_f32 = self.is_f32_expr(left);
         let is_f64 = self.is_f64_expr(left);
-        let left_is_int = self
-            .expr_ty(left)
-            .is_some_and(|t| t.erased_base() == Ty::Int);
+        let left_base = self.expr_ty(left).map(|t| t.erased_base());
+        let left_is_int = left_base == Some(Ty::Int);
+        let left_is_str_or_bytes = matches!(left_base, Some(Ty::Str | Ty::Bytes));
         let left_bounds = self.expr_int_bounds_of(left);
         let right_bounds = self.expr_int_bounds_of(right);
         let res_bounds = self.global.typed.proofs.expr_int_bounds.get(&span).copied();
         let left = self.expr(left)?;
         let right = self.expr(right)?;
+        if left_is_str_or_bytes && matches!(bop, TirBinaryOp::Eq | TirBinaryOp::Ne) {
+            let eq = self.runtime(RuntimeOp::BytesEq, vec![left, right]);
+            return Ok(if bop == TirBinaryOp::Ne {
+                self.instruction(Instruction::BoolNot(eq))
+            } else {
+                eq
+            });
+        }
         if is_f32 {
             if let Some(op) = FloatBinOp::from_token(token) {
                 let a = self.instruction(Instruction::UnboxF32(left));

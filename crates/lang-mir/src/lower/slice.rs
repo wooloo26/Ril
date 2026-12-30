@@ -24,7 +24,7 @@ impl Builder<'_, '_> {
                 .ok_or_else(|| self.unsupported(span, "invalid string slice fragment"))?;
             if rest.is_none() {
                 let expected = self.string(prefix);
-                let condition = self.runtime(RuntimeOp::Equal, vec![value, expected]);
+                let condition = self.runtime(RuntimeOp::BytesEq, vec![value, expected]);
                 self.terminate(Terminator::Branch { condition, yes, no });
                 return Ok(());
             }
@@ -111,14 +111,15 @@ impl Builder<'_, '_> {
     ) -> Register {
         let length = self.runtime(RuntimeOp::Len, vec![value]);
         let fixed = self.integer(&fixed.to_string());
-        let condition = self.runtime(
-            if rest {
-                RuntimeOp::Ge
+        let condition = self.instruction(crate::Instruction::IntBinOp {
+            op: if rest {
+                crate::IntBinOp::Ge
             } else {
-                RuntimeOp::Equal
+                crate::IntBinOp::Eq
             },
-            vec![length, fixed],
-        );
+            left: length,
+            right: fixed,
+        });
         self.continue_slice_test(condition, no);
         length
     }
@@ -153,7 +154,11 @@ impl Builder<'_, '_> {
             return length;
         }
         let offset = self.integer(&offset.to_string());
-        self.runtime(RuntimeOp::IntSub, vec![length, offset])
+        self.instruction(crate::Instruction::IntBinOp {
+            op: crate::IntBinOp::Sub,
+            left: length,
+            right: offset,
+        })
     }
 }
 

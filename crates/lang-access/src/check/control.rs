@@ -581,7 +581,7 @@ impl Analyzer<'_> {
         if !is_meta && mode == Mode::Plain && self.program.is_must_consume(self.ty(val_span)) {
             self.consume_linear(ctx, ledger, &mut value);
         }
-        if is_meta
+        if (is_meta || !ctx.runtime)
             && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
             && let Some(arm) = arms.get(chosen)
         {
@@ -661,7 +661,9 @@ impl Analyzer<'_> {
             return Datum::default();
         };
         let (is_meta, yes, no) = (*is_meta, *yes, *no);
-        if is_meta && let Some(&taken) = self.program.staging.meta_if_decisions.get(&span) {
+        if (is_meta || !ctx.runtime)
+            && let Some(&taken) = self.program.staging.meta_if_decisions.get(&span)
+        {
             if let Some(test) = condition.as_single_expr() {
                 let mut meta_ctx = ContextInner::new(ast.expr(test).span);
                 meta_ctx.file = ctx.file;
@@ -793,7 +795,7 @@ impl Analyzer<'_> {
         let is_meta = *is_meta;
         let mut inner = Box::new(ctx.clone());
         inner.scope = span;
-        if is_meta
+        if (is_meta || !ctx.runtime)
             && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
             && let Some(arm) = arms.get(chosen)
         {

@@ -231,6 +231,45 @@ impl Checker<'_> {
                         arg.value,
                         &arg_by_formal,
                     );
+                    let prev_sct_safe = checker.proof_scratch.pending_closure_sct_safe;
+                    let prev_preserve_len = std::mem::take(
+                        &mut checker.proof_scratch.pending_closure_preserve_len_roots,
+                    );
+                    let intrinsic = def_id.and_then(|id| checker.hir.intrinsic(id));
+                    let is_direct_closure = matches!(
+                        checker.ast(env.ctx.file).expr(arg.value).value,
+                        Expr::Closure { .. }
+                    );
+                    checker.proof_scratch.pending_closure_sct_safe = is_direct_closure
+                        && matches!(
+                            intrinsic,
+                            Some(
+                                lang_hir::Intrinsic::ParJoin
+                                    | lang_hir::Intrinsic::ArraySplitMut
+                                    | lang_hir::Intrinsic::SysBufSplitMut
+                                    | lang_hir::Intrinsic::SysArenaFixed
+                                    | lang_hir::Intrinsic::SysArenaFrame
+                                    | lang_hir::Intrinsic::SysArenaScoped
+                                    | lang_hir::Intrinsic::SysArenaInRegion
+                                    | lang_hir::Intrinsic::RecoverPanic
+                            )
+                        );
+                    if is_direct_closure
+                        && matches!(
+                            intrinsic,
+                            Some(
+                                lang_hir::Intrinsic::ArraySplitMut
+                                    | lang_hir::Intrinsic::SysBufSplitMut
+                            )
+                        )
+                        && let Some(Some(target_expr)) = arg_by_formal.first()
+                        && let Some(place) = checker.resolve_place(env, *target_expr)
+                    {
+                        checker
+                            .proof_scratch
+                            .pending_closure_preserve_len_roots
+                            .push(place.root);
+                    }
                     let prev_allow_cb = env.flags.allow_concrete_via_callback;
                     if matches!(checker.normalize(&param_ty), Ty::Callable(cb) if cb.has_via_inputs())
                     {
@@ -272,6 +311,8 @@ impl Checker<'_> {
                     }
                     env.flags.allow_concrete_via_callback = prev_allow_cb;
                     checker.proof_scratch.pending_closure_param_proofs.clear();
+                    checker.proof_scratch.pending_closure_sct_safe = prev_sct_safe;
+                    checker.proof_scratch.pending_closure_preserve_len_roots = prev_preserve_len;
                     if coerced_view.is_none()
                         && matches!(effective_mode, Mode::Mut | Mode::Shared)
                         && !env.flags.shadow
@@ -299,17 +340,25 @@ impl Checker<'_> {
                 if matches!(arg.mode, Mode::Mut | Mode::Shared) && !env.flags.shadow {
                     checker.check_sigma_frozen_field_mutation(env, arg.value, arg_span);
                 }
-                if parameter.is_meta
-                    && !env.flags.shadow
-                    && let Some(value) = checker.stage_static_argument(env, arg.value, true)
+                if !env.flags.shadow
+                    && (parameter.is_meta
+                        || (parameter.mode == Mode::Plain
+                            && def_id.is_some_and(|id| checker.is_meta_fn(id))))
                 {
-                    if let crate::staging::StaticInput::Ready(ref ready) = value
-                        && let Some(Some(param_def)) = formal_param_ids.get(index)
-                    {
-                        meta_param_values
-                            .insert(*param_def, crate::GenericValue::Data(ready.clone()));
+                    let staged = if parameter.is_meta {
+                        checker.stage_static_argument(env, arg.value, true)
+                    } else {
+                        checker.stage_static_argument_optional(env, arg.value, true)
+                    };
+                    if let Some(value) = staged {
+                        if let crate::staging::StaticInput::Ready(ref ready) = value
+                            && let Some(Some(param_def)) = formal_param_ids.get(index)
+                        {
+                            meta_param_values
+                                .insert(*param_def, crate::GenericValue::Data(ready.clone()));
+                        }
+                        metadata.insert(index, value);
                     }
-                    metadata.insert(index, value);
                 }
             };
 

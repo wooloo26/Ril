@@ -120,6 +120,8 @@ impl Default for CheckFlags {
 #[derive(Clone, Default)]
 pub(super) struct FnCtx {
     pub(super) current_fn: Option<DefinitionId>,
+    pub(super) enclosing_fn: Option<DefinitionId>,
+    pub(super) inline_sct_safe: bool,
     pub(super) param_defs: HashSet<DefinitionId>,
     pub(super) current_mut_params: HashSet<DefinitionId>,
     pub(super) current_ref_params: HashSet<DefinitionId>,

@@ -2,7 +2,6 @@ use std::collections::HashSet;
 
 use lang_hir::{DefinitionId, Intrinsic};
 use lang_syntax::syntax::{Condition, Expr, ExprId, Pattern, PatternId, StmtId, StmtKind};
-use num_traits::ToPrimitive;
 
 use crate::{
     Ty, Value,
@@ -101,18 +100,9 @@ impl Checker<'_> {
                 env.flow.refinements.dbm.forget_temps();
             }
             Pattern::Literal(lit) => {
-                if let Some(p) = self.resolve_place(env, value_expr) {
-                    match crate::literal(lit) {
-                        Ok(Value::Int(n)) => {
-                            if let Some(c) = n.to_i128() {
-                                env.flow.refinements.dbm.add_eq(Atom::Val(p), Atom::Zero, c);
-                            }
-                        }
-                        Ok(Value::Bool(b)) => {
-                            env.flow.refinements.dbm.add_bool(p, b);
-                        }
-                        _ => {}
-                    }
+                if let Ok(val) = crate::literal(lit) {
+                    let (dctx, dbm) = env.split_dbm();
+                    self.assume_expr_literal_in_dbm(dctx, dbm, value_expr, &val, true);
                 }
             }
             Pattern::Range {
@@ -562,18 +552,9 @@ impl Checker<'_> {
         let ast = self.ast(env.ctx.file);
         match &ast.pattern(pattern).value {
             Pattern::Literal(lit) => {
-                if let Some(p) = self.resolve_place(env, value_expr) {
-                    match crate::literal(lit) {
-                        Ok(Value::Int(n)) => {
-                            if let Some(c) = n.to_i128() {
-                                env.flow.refinements.dbm.add_ne(Atom::Val(p), Atom::Zero, c);
-                            }
-                        }
-                        Ok(Value::Bool(b)) => {
-                            env.flow.refinements.dbm.add_bool(p, !b);
-                        }
-                        _ => {}
-                    }
+                if let Ok(val) = crate::literal(lit) {
+                    let (dctx, dbm) = env.split_dbm();
+                    self.assume_expr_literal_in_dbm(dctx, dbm, value_expr, &val, false);
                 }
             }
             Pattern::Constructor(path, items_opt) => {
@@ -788,17 +769,9 @@ impl Checker<'_> {
         norm: &Ty,
     ) {
         match norm {
-            Ty::Literal(Value::Int(n)) => {
-                if let Some(p) = self.resolve_place(env, value_expr)
-                    && let Some(c) = n.to_i128()
-                {
-                    env.flow.refinements.dbm.add_ne(Atom::Val(p), Atom::Zero, c);
-                }
-            }
-            Ty::Literal(Value::Bool(b)) => {
-                if let Some(p) = self.resolve_place(env, value_expr) {
-                    env.flow.refinements.dbm.add_bool(p, !b);
-                }
+            Ty::Literal(val @ (Value::Int(_) | Value::Bool(_))) => {
+                let (dctx, dbm) = env.split_dbm();
+                self.assume_expr_literal_in_dbm(dctx, dbm, value_expr, val, false);
             }
             Ty::Refined(base, refs) => {
                 if refs.is_empty() {

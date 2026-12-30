@@ -1103,6 +1103,7 @@ impl<'a> TirLowerer<'a> {
                     yes,
                     no,
                     span,
+                    ..
                 } => TirMatchArm::MetaIf {
                     span: *span,
                     cond_span: condition.span,

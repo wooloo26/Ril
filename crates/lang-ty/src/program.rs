@@ -179,6 +179,7 @@ pub struct ProofTables {
     pub recur_varying_outer: HashMap<Span, HashSet<Span>>,
     pub drained_containers: HashMap<Span, Vec<Span>>,
     pub proved_terminating_fns: HashSet<DefinitionId>,
+    pub proved_type_acyclic_fns: HashSet<DefinitionId>,
     pub exported_param_proofs: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
     pub exported_return_proofs: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
     pub exported_type_invariants: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,

@@ -339,21 +339,22 @@ impl Parser<'_> {
         self.separators();
         let mut arms = Vec::new();
         while !self.is("}") {
-            if self.is("meta") && self.next_text() == "for" {
+            if (self.is("meta") && self.next_text() == "for") || self.is("for") {
                 let start = self.current().span;
-                self.bump();
+                let is_meta = self.eat("meta");
                 let (_, _, pattern, source) = self.parse_for_clause(false)?;
                 self.skip_lines();
                 let inner = self.parse_match_arms_block()?;
                 arms.push(MatchArm::MetaFor {
+                    is_meta,
                     pattern,
                     source,
                     arms: inner,
                     span: start.join(self.last),
                 });
-            } else if self.is("meta") && self.next_text() == "if" {
+            } else if (self.is("meta") && self.next_text() == "if") || self.is("if") {
                 let start = self.current().span;
-                self.bump();
+                let is_meta = self.eat("meta");
                 self.bump();
                 let condition = self.condition()?;
                 self.skip_lines();
@@ -365,19 +366,21 @@ impl Parser<'_> {
                 let no = if self.eat("else") {
                     self.skip_lines();
                     if self.is("if") || (self.is("meta") && self.next_text() == "if") {
+                        let nested = if is_meta { "meta if" } else { "if" };
                         return Err(self
                             .error(
                                 Code::E0120,
                                 self.current().span,
-                                "'else if' is not supported; use nested 'else { meta if ... }'",
+                                format!("'else if' is not supported; use nested 'else {{ {nested} ... }}'"),
                             )
-                            .with_help("write `else { meta if cond { ... } }`"));
+                            .with_help(format!("write `else {{ {nested} cond {{ ... }} }}`")));
                     }
                     self.parse_match_arms_block()?
                 } else {
                     Vec::new()
                 };
                 arms.push(MatchArm::MetaIf {
+                    is_meta,
                     condition,
                     yes,
                     no,

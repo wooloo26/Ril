@@ -559,8 +559,51 @@ impl Checker<'_> {
             .loop_breaks
             .insert(span, LoopBreakTrack::default());
 
+        let mut unrolled_items: Option<Vec<crate::Value>> = None;
+        if !is_meta
+            && env.ctx.phase != crate::check::Phase::Runtime
+            && self.for_body_needs_static_unroll(env.ctx.file, body)
+        {
+            for &def_id in &all_iter_defs {
+                self.staging.meta_parameters.insert(def_id);
+            }
+            match self.eval_static_iterable_raw(env, source, span) {
+                Ok(items) => {
+                    if !env.flags.shadow {
+                        self.staging.concrete_mapped.insert(span, items.clone());
+                    }
+                    unrolled_items = Some(items);
+                }
+                Err(_) => {
+                    loop_env.flags.checking_mapped_dependent = true;
+                }
+            }
+        }
+
         let body_span = self.ast(env.ctx.file).expr(body).span;
-        let body_ty = if let Some(ref fs) = fold_state {
+        let body_ty = if let Some(items) = unrolled_items {
+            if items.is_empty() {
+                fold_state.as_ref().map_or(Ty::Unit, |fs| fs.ty.clone())
+            } else {
+                let mut acc_ty = Ty::Never;
+                for item in items {
+                    let mut iter_env = Box::new((*loop_env).clone());
+                    self.map_static_bindings(&mut iter_env, pattern, &item);
+                    let found = if let Some(ref fs) = fold_state {
+                        let f = self.expr(&mut iter_env, body, Some(&fs.ty));
+                        if f != Ty::Never {
+                            self.require(&iter_env, body_span, &f, &fs.ty);
+                        }
+                        f
+                    } else {
+                        self.expect(&mut iter_env, body, &Ty::Unit)
+                    };
+                    loop_env.merge_effects_from(&iter_env);
+                    acc_ty = self.join(env, body_span, acc_ty, found);
+                }
+                acc_ty
+            }
+        } else if let Some(ref fs) = fold_state {
             let found = self.expr(&mut loop_env, body, Some(&fs.ty));
             if found != Ty::Never {
                 self.require(&loop_env, body_span, &found, &fs.ty);
@@ -2393,6 +2436,103 @@ impl Checker<'_> {
                 ty: val_ty,
             }),
         )
+    }
+
+    fn for_body_needs_static_unroll(&self, file: lang_source::span::FileId, body: ExprId) -> bool {
+        use lang_syntax::visit::{AstVisitor, walk_expr, walk_pattern, walk_stmt, walk_ty};
+
+        struct StaticUnrollScan {
+            needed: bool,
+        }
+
+        impl<'ast> AstVisitor<'ast> for StaticUnrollScan {
+            fn visit_stmt(
+                &mut self,
+                ast: &'ast lang_syntax::syntax::Ast,
+                id: lang_syntax::syntax::StmtId,
+            ) {
+                if self.needed {
+                    return;
+                }
+                match &ast.stmt(id).value.kind {
+                    lang_syntax::syntax::StmtKind::Function(_)
+                    | lang_syntax::syntax::StmtKind::Type(_) => {}
+                    _ => walk_stmt(self, ast, id),
+                }
+            }
+
+            fn visit_expr(&mut self, ast: &'ast lang_syntax::syntax::Ast, id: ExprId) {
+                if self.needed {
+                    return;
+                }
+                match &ast.expr(id).value {
+                    Expr::Quote(_)
+                    | Expr::DynamicMember { .. }
+                    | Expr::MappedRecord { .. }
+                    | Expr::MappedTuple { .. }
+                    | Expr::Member {
+                        member: syntax::Member::Computed(_),
+                        ..
+                    } => {
+                        self.needed = true;
+                    }
+                    Expr::Match { arms, .. } => {
+                        if arms
+                            .iter()
+                            .any(|a| !matches!(a, syntax::MatchArm::Case { .. }))
+                        {
+                            self.needed = true;
+                            return;
+                        }
+                        walk_expr(self, ast, id);
+                    }
+                    _ => walk_expr(self, ast, id),
+                }
+            }
+
+            fn visit_ty(
+                &mut self,
+                ast: &'ast lang_syntax::syntax::Ast,
+                id: lang_syntax::syntax::TypeId,
+            ) {
+                if self.needed {
+                    return;
+                }
+                match &ast.ty(id).value {
+                    syntax::Type::Project {
+                        field: syntax::Member::Computed(_),
+                        ..
+                    }
+                    | syntax::Type::Mapped { .. }
+                    | syntax::Type::MappedTuple { .. } => {
+                        self.needed = true;
+                    }
+                    _ => walk_ty(self, ast, id),
+                }
+            }
+
+            fn visit_pattern(
+                &mut self,
+                ast: &'ast lang_syntax::syntax::Ast,
+                id: syntax::PatternId,
+            ) {
+                if self.needed {
+                    return;
+                }
+                if matches!(
+                    ast.pattern(id).value,
+                    syntax::Pattern::DynamicConstructor { .. }
+                ) {
+                    self.needed = true;
+                    return;
+                }
+                walk_pattern(self, ast, id);
+            }
+        }
+
+        let mut scan = StaticUnrollScan { needed: false };
+        scan.visit_expr(self.ast(file), body);
+        scan.needed
     }
 
     #[inline(never)]

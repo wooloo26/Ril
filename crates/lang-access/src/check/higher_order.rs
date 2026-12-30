@@ -204,41 +204,48 @@ impl Offer {
 fn can_supply_mode_callback(program: &TypedProgram, ty: &Ty) -> bool {
     can_supply_callback(
         ty,
-        &|signature| !mode_axes(program, signature).is_empty(),
+        &|signature, _| !mode_axes(program, signature).is_empty(),
         Some(program),
         &mut BTreeSet::new(),
     )
 }
 
 pub(super) fn can_supply_snapshot_callback(program: &TypedProgram, ty: &Ty) -> bool {
-    can_supply_callback(
-        ty,
-        &|signature| {
-            signature.parameters.iter().any(|parameter| {
-                matches!(
-                    program.parameter_callable_mode(parameter),
-                    Mode::New | Mode::Via
-                ) || can_supply_snapshot_callback(program, &parameter.ty)
-            })
-        },
-        Some(program),
-        &mut BTreeSet::new(),
-    )
+    fn walk(
+        program: &TypedProgram,
+        ty: &Ty,
+        active: &mut BTreeSet<lang_hir::DefinitionId>,
+    ) -> bool {
+        can_supply_callback(
+            ty,
+            &|signature, active| {
+                signature.parameters.iter().any(|parameter| {
+                    matches!(
+                        program.parameter_callable_mode(parameter),
+                        Mode::New | Mode::Via
+                    ) || walk(program, &parameter.ty, active)
+                })
+            },
+            Some(program),
+            active,
+        )
+    }
+    walk(program, ty, &mut BTreeSet::new())
 }
 
 pub(crate) fn carries_callable(program: &TypedProgram, ty: &Ty) -> bool {
-    can_supply_callback(ty, &|_| true, Some(program), &mut BTreeSet::new())
+    can_supply_callback(ty, &|_, _| true, Some(program), &mut BTreeSet::new())
 }
 
 fn can_supply_callback(
     ty: &Ty,
-    accepts: &dyn Fn(&Callable) -> bool,
+    accepts: &dyn Fn(&Callable, &mut BTreeSet<lang_hir::DefinitionId>) -> bool,
     program: Option<&TypedProgram>,
     active: &mut BTreeSet<lang_hir::DefinitionId>,
 ) -> bool {
     let mut visit = |ty| can_supply_callback(ty, accepts, program, active);
     match ty {
-        Ty::Callable(signature) => accepts(signature),
+        Ty::Callable(signature) => accepts(signature, active),
         Ty::Record(fields, open) => *open || fields.values().any(|field| visit(&field.ty)),
         Ty::Tuple(fields) => fields.iter().any(|field| visit(&field.ty)),
         Ty::Array(item) => visit(&item.ty),

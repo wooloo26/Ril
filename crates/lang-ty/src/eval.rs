@@ -258,6 +258,25 @@ impl Checker<'_> {
         expression: ExprId,
         supplied: bool,
     ) -> Option<super::staging::StaticInput> {
+        self.stage_static_argument_with(env, expression, supplied, true)
+    }
+
+    pub(super) fn stage_static_argument_optional(
+        &mut self,
+        env: &Env,
+        expression: ExprId,
+        supplied: bool,
+    ) -> Option<super::staging::StaticInput> {
+        self.stage_static_argument_with(env, expression, supplied, false)
+    }
+
+    fn stage_static_argument_with(
+        &mut self,
+        env: &Env,
+        expression: ExprId,
+        supplied: bool,
+        required: bool,
+    ) -> Option<super::staging::StaticInput> {
         use super::staging::StaticInput;
         let mut concrete = env.clone();
         concrete.ctx.phase = Phase::MetaValue;
@@ -266,7 +285,11 @@ impl Checker<'_> {
             Err(Signal::Dependent(_)) if supplied => Some(StaticInput::Supplied(expression)),
             Err(Signal::Dependent(_)) => Some(StaticInput::Default(expression)),
             result => self
-                .finish_eval(self.ast(env.ctx.file).expr(expression).span, result, true)
+                .finish_eval(
+                    self.ast(env.ctx.file).expr(expression).span,
+                    result,
+                    required,
+                )
                 .map(StaticInput::Ready),
         }
     }

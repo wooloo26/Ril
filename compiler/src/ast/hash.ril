@@ -486,15 +486,17 @@ mut fn hash_match_arms(via ast: Ast, mut h: Hasher, arms: []MatchArm) -> () {
                 }
                 hash_expr(ast, mut h, body)
             }
-            MatchArm::MetaFor(pat, source, inner, sp) -> {
+            MatchArm::MetaFor(is_meta, pat, source, inner, sp) -> {
                 mix(mut h, 2)
+                mix_bool(mut h, is_meta)
                 mix_span(mut h, sp)
                 hash_pat(ast, mut h, pat)
                 hash_expr(ast, mut h, source)
                 hash_match_arms(ast, mut h, inner)
             }
-            MatchArm::MetaIf(cond, yes, no, sp) -> {
+            MatchArm::MetaIf(is_meta, cond, yes, no, sp) -> {
                 mix(mut h, 3)
+                mix_bool(mut h, is_meta)
                 mix_span(mut h, sp)
                 hash_condition(ast, mut h, cond)
                 hash_match_arms(ast, mut h, yes)

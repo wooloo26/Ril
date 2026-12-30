@@ -955,7 +955,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::IntXor => format!("({a0} ^ {a1})"),
         RuntimeOp::IntShl => format!("_int_shl(_rt, {a0}, {a1})"),
         RuntimeOp::IntShr => format!("_int_shr(_rt, {a0}, {a1})"),
-        RuntimeOp::Equal => format!("_eq(_rt, {a0}, {a1})"),
+        RuntimeOp::Equal | RuntimeOp::BytesEq => format!("_eq(_rt, {a0}, {a1})"),
         RuntimeOp::NotEqual => format!("(not _eq(_rt, {a0}, {a1}))"),
         RuntimeOp::Lt => format!("(_cmp(_rt, {a0}, {a1}) < 0)"),
         RuntimeOp::Le => format!("(_cmp(_rt, {a0}, {a1}) <= 0)"),

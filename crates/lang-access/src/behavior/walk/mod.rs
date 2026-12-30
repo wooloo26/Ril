@@ -495,6 +495,31 @@ impl<'a> Collector<'a> {
                 || (lo >= i64::MIN as i128 && hi <= i64::MAX as i128))
     }
 
+    pub(in crate::behavior) fn int_literal_fits_small_int(text: &str) -> bool {
+        const SMALL_INT_MIN: i128 = -(1i128 << 62);
+        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
+        let clean: String = text.chars().filter(|&c| c != '_').collect();
+        let parsed = if let Some(hex) = clean
+            .strip_prefix("0x")
+            .or_else(|| clean.strip_prefix("0X"))
+        {
+            i128::from_str_radix(hex, 16).ok()
+        } else if let Some(bin) = clean
+            .strip_prefix("0b")
+            .or_else(|| clean.strip_prefix("0B"))
+        {
+            i128::from_str_radix(bin, 2).ok()
+        } else if let Some(oct) = clean
+            .strip_prefix("0o")
+            .or_else(|| clean.strip_prefix("0O"))
+        {
+            i128::from_str_radix(oct, 8).ok()
+        } else {
+            clean.parse::<i128>().ok()
+        };
+        parsed.is_some_and(|v| (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&v))
+    }
+
     fn int_literal_fits_machine_int(text: &str) -> bool {
         let clean: String = text.chars().filter(|&c| c != '_').collect();
         let parsed = if let Some(hex) = clean

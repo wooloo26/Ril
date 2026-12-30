@@ -228,6 +228,18 @@ impl<'a> Collector<'a> {
                     }
                     _ => {}
                 }
+                if matches!(op_str, "<" | "<=" | ">" | ">=")
+                    && left_ty.is_some_and(|t| matches!(t.erased_base(), Ty::Str | Ty::Bytes))
+                {
+                    self.seed_gc(
+                        ctx,
+                        span,
+                        WitnessCause::GcAlloc,
+                        format!(
+                            "lexicographic `{op_str}` on str/bytes uses managed runtime comparison"
+                        ),
+                    );
+                }
                 if matches!(
                     op_str,
                     "+" | "-"
@@ -914,6 +926,16 @@ impl<'a> Collector<'a> {
     ) {
         let ast = self.ast(ctx.file);
         match &ast.pattern(pat).value {
+            Pattern::Literal(lit) if lit.kind == lang_syntax::syntax::LiteralKind::Int => {
+                if !Self::int_literal_fits_small_int(&lit.text) {
+                    self.seed_gc(
+                        ctx,
+                        ast.pattern(pat).span,
+                        WitnessCause::BigIntOverflow,
+                        "integer literal pattern outside 62-bit SmallInt range requires BigInt equality",
+                    );
+                }
+            }
             Pattern::Range { start, end, .. } => {
                 let bounds: Vec<_> = start.iter().chain(end).copied().collect();
                 for bound in bounds {

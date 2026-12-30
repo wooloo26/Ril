@@ -520,6 +520,7 @@ impl Checker<'_> {
                     Some(Mode::New) => "new ",
                     Some(Mode::Ref) => "ref ",
                     Some(Mode::Shared) => "^mut ",
+                    Some(Mode::Via) => "via ",
                     _ => "",
                 };
                 format!(

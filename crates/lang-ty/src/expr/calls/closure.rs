@@ -121,14 +121,18 @@ impl Checker<'_> {
         local.fn_ctx_mut().via_param_defs.clear();
         local.flow.refinements.unpacked.clear();
         // Closures may be invoked after outer live/var bindings are mutated; wipe all outer live facts.
+        let sct_safe = std::mem::replace(&mut self.proof_scratch.pending_closure_sct_safe, false);
+        let preserve_len_roots =
+            std::mem::take(&mut self.proof_scratch.pending_closure_preserve_len_roots);
         local
             .flow
             .refinements
             .options
             .retain(|p, _| !self.locals.live.contains(&p.root));
         local.flow.refinements.dbm.forget_matching(|a| match a {
-            crate::solver::Atom::Val(p) | crate::solver::Atom::Len(p) => {
-                self.locals.live.contains(&p.root)
+            crate::solver::Atom::Val(p) => self.locals.live.contains(&p.root),
+            crate::solver::Atom::Len(p) => {
+                self.locals.live.contains(&p.root) && !preserve_len_roots.contains(&p.root)
             }
             _ => false,
         });
@@ -145,6 +149,7 @@ impl Checker<'_> {
             .map(|sig| sig.result.clone())
             .or_else(|| expected_tf.map(|(_, res)| res.clone()));
         local.fn_ctx_mut().current_fn = None;
+        local.fn_ctx_mut().inline_sct_safe = env.fn_ctx.inline_sct_safe && sct_safe;
         local.fn_ctx_mut().inferred_return = None;
         local.fn_ctx_mut().return_scope = Some(self.ast(env.ctx.file).expr(body).span);
         local.fn_ctx_mut().exit_where_proofs.clear();

@@ -60,22 +60,21 @@ pub sub Buffer {
     pub use std/core::Buffer
 
     meta fn is_pure_tag_sum<T>() -> bool {
-        meta match <T> {
-            <_::{ .. }> -> {
-                var all_unit = true
+        match <T> {
+            <_::{ .. }> ->
                 for Meta::sum_cases(<T>) as c {
                     if c.arity != 0 {
-                        all_unit = false
+                        break false
                     }
+                } else {
+                    true
                 }
-                all_unit
-            }
             _ -> false
         }
     }
 
     meta fn is_flat_scalar_ty<T>() -> bool {
-        meta match <T> {
+        match <T> {
             <_::(let Payload)> -> is_flat_scalar_ty<Payload>()
             _ ->
                 Meta::is_flat(<T>) &&
@@ -87,7 +86,7 @@ pub sub Buffer {
     }
 
     meta fn is_flat_record_ty<T>() -> bool {
-        meta match <T> {
+        match <T> {
             <.{ .. }> ->
                 Meta::is_flat(<T>) &&
                     {
@@ -95,9 +94,8 @@ pub sub Buffer {
                         if n == 0 || n > 64 {
                             false
                         } else {
-                            var ok = true
-                            meta for Meta::fields(<T>) as f {
-                                meta match <T.[f.key]> {
+                            for Meta::fields(<T>) as f {
+                                match <T.[f.key]> {
                                     <let F> -> {
                                         let f_ok = Meta::is_flat<F>(<F>) &&
                                             ((Meta::type_kind<F>(<F>) ==
@@ -106,11 +104,14 @@ pub sub Buffer {
                                                     <F> == <U62>)) ||
                                                 is_pure_tag_sum<F>() ||
                                                 <F> == <()>)
-                                        ok = ok && f_ok
+                                        if !f_ok {
+                                            break false
+                                        }
                                     }
                                 }
+                            } else {
+                                true
                             }
-                            ok
                         }
                     }
             <_::(let Payload)> -> is_flat_record_ty<Payload>()

@@ -177,7 +177,7 @@ use std/test::assert
             Code::E0708,
         ),
         (
-            "fn f(x: int) -> int { meta { if false { x } else { 1 } } }\nfn main() -> () {}\n",
+            "fn f(x: int) -> int { meta { if true { x } else { 1 } } }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0814,
         ),

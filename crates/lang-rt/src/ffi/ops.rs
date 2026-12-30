@@ -382,6 +382,17 @@ crate::__define_runtime_functions! {
         };
         rt.checked(test)
     }
+    fn lrt_bytes_eq(rt, left: Value, right: Value) -> Value {
+        if left == right {
+            return Value::boolean(true);
+        }
+        let eq = match (rt.gc.object(left), rt.gc.object(right)) {
+            (Some(ObjRef::Str(a)), Some(ObjRef::Str(b))) => a.as_bytes() == b.as_bytes(),
+            (Some(ObjRef::Bytes(a)), Some(ObjRef::Bytes(b))) => a == b,
+            _ => false,
+        };
+        Value::boolean(eq)
+    }
     fn lrt_str_ends_with(rt, value: Value, suffix: Value) -> Value {
         let test = match (borrow_str(rt, value), borrow_str(rt, suffix)) {
             (Some(text), Some(suffix)) => Ok(Value::boolean(text.ends_with(suffix))),

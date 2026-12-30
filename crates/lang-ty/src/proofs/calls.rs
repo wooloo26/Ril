@@ -297,6 +297,13 @@ impl Checker<'_> {
                 continue;
             };
             for (tf_id, extra, guard_span) in self.param_static_proofs(def_file, param) {
+                if fun.is_meta
+                    && (self.tf_needs_call_specialization(tf_id)
+                        || self.lower_type_fn(tf_id).is_err())
+                {
+                    checked_param_guards.insert(guard_span);
+                    continue;
+                }
                 checked_param_guards.insert(guard_span);
                 had_static_proof = true;
                 let arg_span = self.ast(env.ctx.file).expr(*subject_expr).span;
@@ -539,7 +546,7 @@ impl Checker<'_> {
                 self.proofs.proved_ops.insert(call_span);
             }
         }
-        self.record_fn_sct_call(env, callee_id, def_file, arg_by_formal, call_span);
+        self.record_fn_sct_call(env, callee_id, def_file, generics, arg_by_formal, call_span);
     }
 
     pub(crate) fn finalize_fn_sct(&mut self) {
@@ -549,6 +556,126 @@ impl Checker<'_> {
             &self.proof_scratch.fn_rank_invalid,
         );
         self.proofs.proved_terminating_fns.extend(proved);
+        let empty = HashSet::new();
+        let type_acyclic =
+            crate::sct::solve_fn_sct(&self.proof_scratch.fn_type_sct_edges, &empty, &empty);
+        self.proofs.proved_terminating_fns.extend(&type_acyclic);
+        self.proofs.proved_type_acyclic_fns.extend(type_acyclic);
+    }
+
+    fn fn_flat_type_params_for(&self, fn_id: DefinitionId) -> Vec<DefinitionId> {
+        let def = self.hir.definition(fn_id);
+        let Some(stmt) = def.stmt else {
+            return Vec::new();
+        };
+        let def_file = def.name.span.file;
+        let StmtKind::Function(fun) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return Vec::new();
+        };
+        let ast = self.ast(def_file);
+        let mut out = Vec::new();
+        for gparam in &fun.generics {
+            if gparam.is_effect {
+                continue;
+            }
+            let Some(gid) = self.resolve(gparam.name.span) else {
+                continue;
+            };
+            let has_flat = ast
+                .generic_param_named_guards(gparam)
+                .into_iter()
+                .any(|gp| {
+                    gp.segments.last().is_some_and(|s| s.arguments.is_empty())
+                        && self
+                            .resolve(gp.span)
+                            .is_some_and(|gdef| self.is_flat_guard_def(gdef))
+                });
+            if has_flat {
+                out.push(gid);
+            }
+        }
+        out
+    }
+
+    fn contains_strict_sub_param(ty: &Ty, target: DefinitionId, strict: bool) -> bool {
+        match ty {
+            Ty::Param(id) => strict && *id == target,
+            Ty::Refined(inner, _) => Self::contains_strict_sub_param(inner, target, strict),
+            Ty::Array(elem) => Self::contains_strict_sub_param(&elem.ty, target, true),
+            Ty::Tuple(items) => items
+                .iter()
+                .any(|m| Self::contains_strict_sub_param(&m.ty, target, true)),
+            Ty::Record(fields, _) => fields
+                .values()
+                .any(|m| Self::contains_strict_sub_param(&m.ty, target, true)),
+            Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
+                crate::GenericValue::Type(t) => Self::contains_strict_sub_param(t, target, true),
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+
+    fn flat_type_rel(
+        &self,
+        env: &Env,
+        ty: &Ty,
+        caller_t: DefinitionId,
+        depth: usize,
+    ) -> crate::sct::SctRel {
+        use crate::sct::SctRel;
+        if depth > 8 {
+            return SctRel::None;
+        }
+        let norm = self.normalize(ty);
+        match norm {
+            Ty::Param(p) if p == caller_t => SctRel::Le,
+            Ty::Projection(base, _) => {
+                if self.flat_type_rel(env, &base, caller_t, depth + 1) != SctRel::None {
+                    SctRel::Lt
+                } else {
+                    SctRel::None
+                }
+            }
+            Ty::Refined(inner, _) => self.flat_type_rel(env, &inner, caller_t, depth + 1),
+            Ty::Param(p) => {
+                if let Some(nom) = &env.generics.nominal_inner {
+                    if nom.get(&caller_t).is_some_and(|inner| {
+                        self.normalize(inner) == Ty::Param(p)
+                            || Self::contains_strict_sub_param(&self.normalize(inner), p, true)
+                    }) {
+                        return SctRel::Lt;
+                    }
+                    for (&outer_id, inner) in nom.iter() {
+                        if outer_id != caller_t
+                            && (self.normalize(inner) == Ty::Param(p)
+                                || Self::contains_strict_sub_param(&self.normalize(inner), p, true))
+                            && self.flat_type_rel(env, &Ty::Param(outer_id), caller_t, depth + 1)
+                                != SctRel::None
+                        {
+                            return SctRel::Lt;
+                        }
+                    }
+                }
+                if let Some(crate::GenericValue::Type(refined)) = env.generics.values.get(&caller_t)
+                    && Self::contains_strict_sub_param(&self.normalize(refined), p, true)
+                {
+                    return SctRel::Lt;
+                }
+                for (&outer_id, gval) in &env.generics.values {
+                    if outer_id != caller_t
+                        && let crate::GenericValue::Type(refined) = gval
+                        && Self::contains_strict_sub_param(&self.normalize(refined), p, true)
+                        && self.flat_type_rel(env, &Ty::Param(outer_id), caller_t, depth + 1)
+                            != SctRel::None
+                    {
+                        return SctRel::Lt;
+                    }
+                }
+                SctRel::None
+            }
+            _ => SctRel::None,
+        }
     }
 
     fn fn_sct_params_for(&mut self, fn_id: DefinitionId) -> Vec<crate::sct::FnSctParam> {
@@ -616,12 +743,13 @@ impl Checker<'_> {
         env: &Env,
         callee_id: DefinitionId,
         def_file: FileId,
+        generics: &HashMap<DefinitionId, crate::GenericValue>,
         arg_by_formal: &[Option<ExprId>],
         call_span: Span,
     ) {
         use crate::sct::{FnSctEdge, RectSctMatrix, SctRel};
 
-        let Some(caller_id) = env.fn_ctx.current_fn else {
+        let Some(caller_id) = env.fn_ctx.enclosing_fn else {
             return;
         };
         if env.flags.shadow || env.flow.refinements.dbm.unsat {
@@ -632,6 +760,48 @@ impl Checker<'_> {
         }
         let caller_params = self.fn_sct_params_for(caller_id);
         let callee_params = self.fn_sct_params_for(callee_id);
+        let caller_flat_tys = self.fn_flat_type_params_for(caller_id);
+        let callee_flat_tys = self.fn_flat_type_params_for(callee_id);
+
+        if !env.fn_ctx.inline_sct_safe {
+            if !self.fn_rank_measures_for(caller_id).is_empty()
+                && (caller_id == callee_id || !self.fn_rank_measures_for(callee_id).is_empty())
+            {
+                self.proof_scratch.fn_rank_invalid.insert(caller_id);
+            }
+            self.proof_scratch.fn_sct_edges.push(FnSctEdge {
+                caller: caller_id,
+                callee: callee_id,
+                mat: RectSctMatrix::new(caller_params.len(), callee_params.len()),
+                rank_rel: SctRel::None,
+            });
+            self.proof_scratch.fn_type_sct_edges.push(FnSctEdge {
+                caller: caller_id,
+                callee: callee_id,
+                mat: RectSctMatrix::new(caller_flat_tys.len(), callee_flat_tys.len()),
+                rank_rel: SctRel::None,
+            });
+            return;
+        }
+
+        let mut flat_type_mat = RectSctMatrix::new(caller_flat_tys.len(), callee_flat_tys.len());
+        for (dst_idx, &dst_t) in callee_flat_tys.iter().enumerate() {
+            let Some(crate::GenericValue::Type(callee_ty)) = generics.get(&dst_t) else {
+                continue;
+            };
+            for (src_idx, &src_t) in caller_flat_tys.iter().enumerate() {
+                let rel = self.flat_type_rel(env, callee_ty, src_t, 0);
+                if rel != SctRel::None {
+                    flat_type_mat.set(src_idx, dst_idx, rel);
+                }
+            }
+        }
+        self.proof_scratch.fn_type_sct_edges.push(FnSctEdge {
+            caller: caller_id,
+            callee: callee_id,
+            mat: flat_type_mat,
+            rank_rel: SctRel::None,
+        });
 
         // Map `arg_by_formal` (which aligns with all `fun.signature.params`, including meta params)
         // to non-meta parameter indices.

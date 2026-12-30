@@ -886,7 +886,7 @@ impl Checker<'_> {
             let ty = self.expr(env, arg.value, elem_expected.map(|m| &m.ty));
             if !env.flags.shadow
                 && let Some(m) = elem_expected
-                && matches!(self.normalize(&m.ty), Ty::Refined(..) | Ty::Literal(_))
+                && Self::ty_contains_refinement(&self.normalize(&m.ty))
             {
                 self.verify_ty_refinements(
                     env,

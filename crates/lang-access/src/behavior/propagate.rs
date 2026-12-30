@@ -181,6 +181,9 @@ impl<'a> Collector<'a> {
             }
         }
         for (fn_id, call_span) in aborting {
+            if self.program.proofs.proved_type_acyclic_fns.contains(&fn_id) {
+                continue;
+            }
             let name = display_def_name(&self.program.hir, fn_id);
             self.seed(
                 Owner::Fn(fn_id),

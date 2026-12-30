@@ -555,10 +555,10 @@ fn print_match_arm(arm: MatchArm) @Fmt -> DocId {
                 Context::concat(ref arm_parts)
             }
         }
-        MatchArm::MetaFor(pattern, source, inner, sp) -> {
+        MatchArm::MetaFor(is_meta, pattern, source, inner, sp) -> {
             let pat_sp = Arena::pattern(Fmt::ast(), pattern)._.span
             let mut parts: []DocId = [
-                Context::text("meta for "),
+                Context::text(if is_meta { "meta for " } else { "for " }),
                 FmtExpr::print_expr(source),
             ]
             if pat_sp._.start < pat_sp._.end {
@@ -568,8 +568,11 @@ fn print_match_arm(arm: MatchArm) @Fmt -> DocId {
             Array::push(mut parts, print_match_arms_block(inner, pat_sp._.end, sp._.end))
             Context::concat(ref parts)
         }
-        MatchArm::MetaIf(cond, yes, no, sp) -> {
-            let mut parts: []DocId = [Context::text("meta if "), print_condition(cond)]
+        MatchArm::MetaIf(is_meta, cond, yes, no, sp) -> {
+            let mut parts: []DocId = [
+                Context::text(if is_meta { "meta if " } else { "if " }),
+                print_condition(cond),
+            ]
             let yes_end = if len(no) > 0 {
                 match_arm_span(no[0])._.start
             } else {

@@ -143,7 +143,7 @@ pub fn paren_depth(ti: TokenIndex, sp: Span, self_is_parens: bool) @no(gc) -> U6
     }
 }
 
-fn open_kind_for(open_str: str) -> ?Kind {
+fn open_kind_for(open_str: str) @no(gc) -> ?Kind {
     match open_str {
         "(" -> Some(Kind::LeftParen)
         "[" -> Some(Kind::LeftBracket)

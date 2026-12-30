@@ -539,7 +539,11 @@ impl Checker<'_> {
             } => {
                 let input = if *is_meta {
                     let mut scrut_env = env.clone();
-                    scrut_env.ctx.phase = Phase::MetaValue;
+                    scrut_env.ctx.phase = if env.ctx.phase == Phase::Runtime {
+                        Phase::MetaValue
+                    } else {
+                        env.ctx.phase
+                    };
                     if env.ctx.phase == Phase::Runtime {
                         scrut_env.flags.static_boundary =
                             Some(self.ast(env.ctx.file).expr(*value).span);

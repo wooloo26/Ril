@@ -929,7 +929,7 @@ impl Checker<'_> {
                 } else {
                     return Err(nonstatic(span));
                 };
-                if param.is_meta {
+                if param.is_meta || fun.is_meta {
                     let param_guards: Vec<syntax::Path> = self
                         .ast(local.ctx.file)
                         .refined_named_guards_opt(param.ty)

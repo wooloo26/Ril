@@ -1181,7 +1181,6 @@ impl Checker<'_> {
         value_expr: ExprId,
     ) {
         use lang_syntax::syntax::Pattern;
-        use num_traits::ToPrimitive;
         let ast = self.ast(dctx.file);
         match &ast.pattern(pattern).value {
             Pattern::Wildcard => {}
@@ -1197,18 +1196,8 @@ impl Checker<'_> {
                 }
             }
             Pattern::Literal(lit) => {
-                if let Some(p) = self.resolve_place_in(dctx.file, value_expr) {
-                    match crate::literal(lit) {
-                        Ok(crate::Value::Int(n)) => {
-                            if let Some(c) = n.to_i128() {
-                                dbm.add_eq(Atom::Val(p), Atom::Zero, c);
-                            }
-                        }
-                        Ok(crate::Value::Bool(b)) => {
-                            dbm.add_bool(p, b);
-                        }
-                        _ => {}
-                    }
+                if let Ok(val) = crate::literal(lit) {
+                    self.assume_expr_literal_in_dbm(dctx, dbm, value_expr, &val, true);
                 }
             }
             Pattern::Range {
@@ -1293,6 +1282,42 @@ impl Checker<'_> {
         }
     }
 
+    pub(crate) fn assume_expr_literal_in_dbm(
+        &self,
+        dctx: DbmCtx<'_>,
+        dbm: &mut Dbm,
+        value_expr: ExprId,
+        lit_val: &crate::Value,
+        positive: bool,
+    ) {
+        use lang_solver::LinExpr;
+        use num_traits::ToPrimitive;
+        match lit_val {
+            crate::Value::Int(n) => {
+                if let Some(c) = n.to_i128() {
+                    let x_lin = self.lower_expr_to_lin(dctx, dbm, value_expr).or_else(|| {
+                        self.resolve_place_in(dctx.file, value_expr)
+                            .map(|p| LinExpr::Pos {
+                                atom: Atom::Val(p),
+                                offset: 0,
+                            })
+                    });
+                    if let Some(x_lin) = x_lin {
+                        let op = if positive { "==" } else { "!=" };
+                        if let Some(pred) = LinExpr::compare(op, x_lin, LinExpr::Const(c)) {
+                            dbm.assume(&pred);
+                        }
+                    }
+                }
+            }
+            crate::Value::Bool(b) => {
+                let want = if positive { *b } else { !*b };
+                self.relate_proofs_in_dbm(dctx, dbm, value_expr, want);
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn negate_pattern_proofs_in_dbm(
         &self,
         dctx: DbmCtx<'_>,
@@ -1301,25 +1326,14 @@ impl Checker<'_> {
         value_expr: ExprId,
     ) {
         use lang_syntax::syntax::Pattern;
-        use num_traits::ToPrimitive;
         let ast = self.ast(dctx.file);
         match &ast.pattern(pattern).value {
             Pattern::Wildcard | Pattern::Binding(..) => {
                 dbm.unsat = true;
             }
             Pattern::Literal(lit) => {
-                if let Some(p) = self.resolve_place_in(dctx.file, value_expr) {
-                    match crate::literal(lit) {
-                        Ok(crate::Value::Int(n)) => {
-                            if let Some(c) = n.to_i128() {
-                                dbm.add_ne(Atom::Val(p), Atom::Zero, c);
-                            }
-                        }
-                        Ok(crate::Value::Bool(b)) => {
-                            dbm.add_bool(p, !b);
-                        }
-                        _ => {}
-                    }
+                if let Ok(val) = crate::literal(lit) {
+                    self.assume_expr_literal_in_dbm(dctx, dbm, value_expr, &val, false);
                 }
             }
             Pattern::Range {

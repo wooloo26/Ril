@@ -610,7 +610,8 @@ impl Checker<'_> {
         }
 
         let mut result = substitute(&call.result, &generics);
-        let has_meta = call.parameters.iter().any(|parameter| parameter.is_meta);
+        let has_meta = call.parameters.iter().any(|parameter| parameter.is_meta)
+            || def_id.is_some_and(|id| self.is_meta_fn(id));
         if let Some(expect) = expected {
             self.fits(env, &result, expect);
         }
@@ -994,6 +995,7 @@ impl Checker<'_> {
                     env.clone(),
                     callee_node.span,
                     params,
+                    false,
                     &application,
                     &result,
                 )

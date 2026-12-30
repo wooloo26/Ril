@@ -25,7 +25,8 @@ impl Checker<'_> {
             ..
         } = ctx;
         let normalized_input = self.normalize(input);
-        if is_meta && arms.iter().all(|a| matches!(a, MatchArm::Case { .. })) {
+        let static_meta = is_meta || env.ctx.phase != crate::check::Phase::Runtime;
+        if static_meta && arms.iter().all(|a| matches!(a, MatchArm::Case { .. })) {
             let mut concrete = env.clone();
             concrete.ctx.phase = if env.ctx.phase == crate::check::Phase::Runtime {
                 crate::check::Phase::MetaValue
@@ -54,10 +55,15 @@ impl Checker<'_> {
                                 break;
                             }
                             Err(failure) => {
-                                let diag = failure
-                                    .diagnostic(self.ast(env.ctx.file).pattern(arm_pattern).span);
-                                self.diagnostics.push(diag);
-                                return Ty::Unknown;
+                                if is_meta {
+                                    let diag = failure.diagnostic(
+                                        self.ast(env.ctx.file).pattern(arm_pattern).span,
+                                    );
+                                    self.diagnostics.push(diag);
+                                    return Ty::Unknown;
+                                }
+                                dependent = true;
+                                break;
                             }
                         }
                         if let Some(guard) = arm_guard {
@@ -83,9 +89,13 @@ impl Checker<'_> {
                                     break;
                                 }
                                 Err(failure) => {
-                                    let diag = failure.diagnostic(guard.span);
-                                    self.diagnostics.push(diag);
-                                    return Ty::Unknown;
+                                    if is_meta {
+                                        let diag = failure.diagnostic(guard.span);
+                                        self.diagnostics.push(diag);
+                                        return Ty::Unknown;
+                                    }
+                                    dependent = true;
+                                    break;
                                 }
                             }
                         }
@@ -112,7 +122,11 @@ impl Checker<'_> {
                         self.refine_type_arm(&mut local, arm_pattern, input, &HashSet::new());
                         if let Some(guard) = arm_guard {
                             let mut guard_env = local.clone();
-                            guard_env.ctx.phase = crate::check::Phase::MetaValue;
+                            guard_env.ctx.phase = if env.ctx.phase == crate::check::Phase::Runtime {
+                                crate::check::Phase::MetaValue
+                            } else {
+                                env.ctx.phase
+                            };
                             if env.ctx.phase == crate::check::Phase::Runtime {
                                 let arm_span = self
                                     .ast(env.ctx.file)
@@ -148,8 +162,10 @@ impl Checker<'_> {
                 }
                 Err(crate::eval::Signal::Dependent(_)) => {}
                 Err(failure) => {
-                    let diag = failure.diagnostic(self.ast(env.ctx.file).expr(value).span);
-                    self.diagnostics.push(diag);
+                    if is_meta {
+                        let diag = failure.diagnostic(self.ast(env.ctx.file).expr(value).span);
+                        self.diagnostics.push(diag);
+                    }
                 }
             }
         } else if !is_meta && env.ctx.phase == crate::check::Phase::Runtime {
@@ -447,11 +463,36 @@ impl Checker<'_> {
                     }
                 }
                 MatchArm::MetaFor {
+                    is_meta: arm_is_meta,
                     pattern,
                     source,
                     arms: inner_arms,
                     span: mr_span,
                 } => {
+                    if !*arm_is_meta
+                        && env.ctx.phase == crate::check::Phase::Runtime
+                        && !env.flags.shadow
+                    {
+                        let insert_span = Span::new(mr_span.file, mr_span.start, mr_span.start);
+                        let fix = lang_source::fix::Fix {
+                            id: format!("E0810:meta_for_arm:{}:{}", mr_span.file.0, mr_span.start),
+                            title: "Insert `meta ` prefix".to_owned(),
+                            safety: lang_source::fix::FixSafety::Safe,
+                            kind: lang_source::fix::FixKind::SyntaxForm,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![lang_source::fix::TextEdit::new(insert_span, "meta ")],
+                            delta: None,
+                        };
+                        self.diagnostics.push(
+                            lang_source::diag::Diagnostic::error(
+                                Code::E0810,
+                                *mr_span,
+                                "compile-time 'for' arm in runtime 'match' requires 'meta for'",
+                            )
+                            .with_fix(fix),
+                        );
+                    }
                     if !env.flags.shadow {
                         self.staging.static_match_recurs.insert(
                             *mr_span,
@@ -550,11 +591,36 @@ impl Checker<'_> {
                     }
                 }
                 MatchArm::MetaIf {
+                    is_meta: arm_is_meta,
                     condition,
                     yes,
                     no,
                     span: mi_span,
                 } => {
+                    if !*arm_is_meta
+                        && env.ctx.phase == crate::check::Phase::Runtime
+                        && !env.flags.shadow
+                    {
+                        let insert_span = Span::new(mi_span.file, mi_span.start, mi_span.start);
+                        let fix = lang_source::fix::Fix {
+                            id: format!("E0810:meta_if_arm:{}:{}", mi_span.file.0, mi_span.start),
+                            title: "Insert `meta ` prefix".to_owned(),
+                            safety: lang_source::fix::FixSafety::Safe,
+                            kind: lang_source::fix::FixKind::SyntaxForm,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![lang_source::fix::TextEdit::new(insert_span, "meta ")],
+                            delta: None,
+                        };
+                        self.diagnostics.push(
+                            lang_source::diag::Diagnostic::error(
+                                Code::E0810,
+                                *mi_span,
+                                "compile-time 'if' arm in runtime 'match' requires 'meta if'",
+                            )
+                            .with_fix(fix),
+                        );
+                    }
                     let mut cond_env = env.clone();
                     cond_env.ctx.phase = if env.ctx.phase == crate::check::Phase::Runtime {
                         crate::check::Phase::MetaValue

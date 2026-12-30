@@ -207,11 +207,15 @@ impl Interface {
                                 .map(|expr| fingerprint(program, ast.expr(expr).span))
                         })
                         .collect(),
-                    meta_parameters: callable
-                        .parameters
-                        .iter()
-                        .map(|param| param.is_meta)
-                        .collect(),
+                    meta_parameters: if function.is_meta {
+                        vec![false; callable.parameters.len()]
+                    } else {
+                        callable
+                            .parameters
+                            .iter()
+                            .map(|param| param.is_meta)
+                            .collect()
+                    },
                     parameter_modes: callable
                         .parameters
                         .iter()

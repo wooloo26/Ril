@@ -191,6 +191,10 @@ impl Builder<'_, '_> {
                             self.runtime(RuntimeOp::Equal, vec![value, expected])
                         }
                     }
+                    Value::Str(_) | Value::Bytes(_) => {
+                        let expected = self.constant(lit, node.span)?;
+                        self.runtime(RuntimeOp::BytesEq, vec![value, expected])
+                    }
                     _ => {
                         let expected = self.constant(lit, node.span)?;
                         self.runtime(RuntimeOp::Equal, vec![value, expected])

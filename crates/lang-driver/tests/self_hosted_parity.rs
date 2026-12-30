@@ -1399,24 +1399,28 @@ impl AstHasher {
                     self.hash_expr(ast, *body);
                 }
                 MatchArm::MetaFor {
+                    is_meta,
                     pattern,
                     source,
                     arms,
                     span,
                 } => {
                     self.mix(2);
+                    self.mix_bool(*is_meta);
                     self.mix_span(*span);
                     self.hash_pat(ast, *pattern);
                     self.hash_expr(ast, *source);
                     self.hash_match_arms(ast, arms);
                 }
                 MatchArm::MetaIf {
+                    is_meta,
                     condition,
                     yes,
                     no,
                     span,
                 } => {
                     self.mix(3);
+                    self.mix_bool(*is_meta);
                     self.mix_span(*span);
                     self.hash_condition(ast, condition);
                     self.hash_match_arms(ast, yes);

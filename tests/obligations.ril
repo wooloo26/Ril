@@ -5392,3 +5392,39 @@ pub fn bad_fold_break_empty(seed: []int |> NonEmpty, more: []int) -> new []int |
         acc
     }
 }
+
+-- @case nogc_str_bytes_equality_and_match_run_pass run-pass backend=both
+fn kw_code(word: str) @no(gc) -> 0..=3 {
+    match word {
+        "fn" -> 1
+        "let" -> 2
+        "for" -> 3
+        _ -> 0
+    }
+}
+
+fn bytes_match_pair(a: bytes, b: bytes) @no(gc) -> bool {
+    a == b && a != bytes"nope"
+}
+
+fn main() -> () {
+    assert(kw_code("fn") == 1)
+    assert(kw_code("let") == 2)
+    assert(kw_code("for") == 3)
+    assert(kw_code("other") == 0)
+    assert(bytes_match_pair(bytes"ok", bytes"ok"))
+    assert(!bytes_match_pair(bytes"ok", bytes"no"))
+}
+
+-- @case landin_knot_escaping_closure_rejects_no_diverge_e0628 compile-fail E0628 stage=access
+type nom Cell(.{ var f: fn(mut Cell) @no(diverge) -> () })
+
+mut fn evil(n: Nat, mut cell: Cell) @no(diverge) -> () {
+    if n == 0 {
+        let g = cell._.f
+        g(mut cell)
+    } else {
+        cell._.f = \mut c -> evil(n - 1, mut c)
+        evil(n - 1, mut cell)
+    }
+}

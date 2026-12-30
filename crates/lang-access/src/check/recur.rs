@@ -847,6 +847,26 @@ impl Analyzer<'_> {
         if is_meta {
             return self.check_meta_for_access(ctx, ledger, pattern, body, span);
         }
+        if !ctx.runtime
+            && self
+                .program
+                .staging
+                .concrete_mapped
+                .get(&span)
+                .is_some_and(Vec::is_empty)
+        {
+            let _ = self.expr(ctx, ledger, source);
+            let mut acc_out = Datum::default();
+            if let Some(st) = state {
+                let (d, _) = self.prepare_loop_state_init(ctx, ledger, st);
+                acc_out = d;
+            }
+            return if let Some(ex) = exit {
+                self.expr(ctx, ledger, ex)
+            } else {
+                acc_out
+            };
+        }
         let ast = self.ast(ctx.file);
         let prior_holds = ledger.holds.len();
         let source_span = ast.expr(source).span;
