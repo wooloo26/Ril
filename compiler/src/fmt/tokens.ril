@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC token-index binary search and byte-span scanners
-
 -- Lossless token index for recovering purely syntactic surface hints omitted by `Ast`.
 
 use std/core::U62_MAX
@@ -163,7 +161,7 @@ type nom AngleScanResult(.{
 fn scan_balanced_angle(ti: TokenIndex, open_idx: Nat, limit_end: int) -> ?AngleScanResult {
     let mut groups: []Kind = []
     let n = len(ti._.code_tokens)
-    let _ = for open_idx..n as idx, (0, false) as (depth, prev_comma) {
+    for open_idx..n as idx, (0, false) as (depth, prev_comma) {
         let tok = ti._.code_tokens[idx]
         if tok._.span._.start > limit_end {
             return None
@@ -299,7 +297,7 @@ pub fn has_blank_line_between(source: SourceFile, prev_end: int, next_start: int
     if !in(prev_end, 0..next_start) || next_start > n {
         return false
     }
-    let _ = for prev_end..next_start as i, false as saw_nl {
+    for prev_end..next_start as i, false as saw_nl {
         let b = data[i]
         match {
             b == '\n' -> if saw_nl { return true } else { true }

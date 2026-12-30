@@ -21,8 +21,7 @@ pub sub Mutex {
 
     -- Allocates a heap mutex initialized with `init`.
     pub fn create<T |> Super::Portable>(init: T)
-        @alloc @no(Effect::Suspend) &detach(init)
-        -> !<Mutex<T>, AllocError>
+        @alloc @no(Effect::Suspend) &detach(init) -> !<Mutex<T>, AllocError>
 
     -- Runs `body` with a scoped `ref Mutex<T>`, freeing it automatically on exit.
     pub fn scoped<T |> Super::Portable, R, @E>(
@@ -93,8 +92,7 @@ pub sub Channel {
 
     -- Creates a bounded channel with buffer capacity `capacity >= 1`.
     pub fn create<T |> Super::Portable>(capacity: Positive)
-        @alloc @no(Effect::Suspend)
-        -> !<(Sender<T>, Receiver<T>), AllocError>
+        @alloc @no(Effect::Suspend) -> !<(Sender<T>, Receiver<T>), AllocError>
 
     -- Sends `value` into `tx`, waiting if the buffer is full.
     pub fn send<T |> Super::Portable>(
@@ -122,18 +120,15 @@ pub sub Channel {
 
     -- Receives the next value from `rx`, waiting until available or all senders close.
     pub ref fn receive<T |> Super::Portable>(ref rx: Receiver<T>)
-        @Sync @no(ctl)
-        -> new !<T, ReceiveError>
+        @Sync @no(ctl) -> new !<T, ReceiveError>
 
     -- Receives the next isolated `new` value from `rx`, waiting until available or closed.
     pub ref fn receive_new<T |> Super::Portable>(ref rx: Receiver<T>)
-        @Sync @no(ctl)
-        -> new !<T, ReceiveError>
+        @Sync @no(ctl) -> new !<T, ReceiveError>
 
     -- Attempts to receive the next value from `rx` without waiting.
     pub ref fn try_receive<T |> Super::Portable>(ref rx: Receiver<T>)
-        @Sync @no(Effect::Suspend)
-        -> new !<T, TryReceiveError>
+        @Sync @no(Effect::Suspend) -> new !<T, TryReceiveError>
 
     -- Closes sender `tx`, waking waiting receivers.
     pub fn close_sender<T |> Super::Portable>(tx: Sender<T>) @Sync @no(Effect::Suspend) -> ()
@@ -166,7 +161,7 @@ pub sub SharedCell {
         cell: SharedCell<T>,
         expected: T,
         next: T,
-    ) @Sync &detach(next) -> bool
+    ) @Sync @gc &detach(next) -> bool
 
     -- Atomically transforms the snapshot via CAS retry; leaves the cell unchanged if `body` panics.
     pub fn update<T |> Super::Portable |> Meta::Composite, R, @E>(

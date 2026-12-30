@@ -132,7 +132,7 @@ where
     }
 }
 
-mut fn drain_simulation_buffers(mut m: [U64: I64]) -> () {
+mut fn drain_simulation_buffers(mut m: [U64: I64]) @gc -> () {
     for 0..len(ref m) {
         if let Some(_, h) = Map::pop_entry(mut m) {
             Sys::Buffer::free<U8>(Sys::Buffer::(h))

@@ -30,7 +30,7 @@ pub fn message(error: Error) -> str {
     }
 }
 
-fn decode_error(raw: (int, str)) -> Error {
+fn decode_error(raw: (int, str)) @gc -> Error {
     let (code, detail) = raw
     match code {
         0 -> Error::NotFound
@@ -71,7 +71,7 @@ fn run_raw(
     clear_env: bool,
     stdin: bytes,
     timeout_ms: ?int,
-) @io -> !<(int, ?int, bool, bytes, bytes), (int, str)>
+) @io @gc -> !<(int, ?int, bool, bytes, bytes), (int, str)>
 
 -- Unwinds active `defer` cleanups LIFO and exits the process with status `code`.
 meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
@@ -84,11 +84,11 @@ fn spawn_raw(
     env: [str: str],
     clear_env: bool,
     stdin: bytes,
-) @io -> !<int, (int, str)>
+) @io @gc -> !<int, (int, str)>
 
-fn wait_raw(handle: int, timeout_ms: ?int) @io -> !<(int, ?int, bool, bytes, bytes), (int, str)>
-fn try_wait_raw(handle: int) @io -> !<?(int, ?int, bool, bytes, bytes), (int, str)>
-fn kill_raw(handle: int) @io -> !<(), (int, str)>
+fn wait_raw(handle: int, timeout_ms: ?int) @io @gc -> !<(int, ?int, bool, bytes, bytes), (int, str)>
+fn try_wait_raw(handle: int) @io @gc -> !<?(int, ?int, bool, bytes, bytes), (int, str)>
+fn kill_raw(handle: int) @io @gc -> !<(), (int, str)>
 
 fn spawn_piped_raw(
     program: str,
@@ -97,7 +97,7 @@ fn spawn_piped_raw(
     env: [str: str],
     clear_env: bool,
     pipe_flags: I32,
-) @io -> !<(int, ?I32, ?I32, ?I32), (int, str)>
+) @io @gc -> !<(int, ?I32, ?I32, ?I32), (int, str)>
 
 fn exec_raw(
     program: str,
@@ -105,21 +105,20 @@ fn exec_raw(
     cwd: ?str,
     env: [str: str],
     clear_env: bool,
-) @io -> !<never, (int, str)>
+) @io @gc -> !<never, (int, str)>
 
-fn signal_host_enter_raw() @io -> I32
+fn signal_host_enter_raw() @io @gc -> I32
 
--- lint: allow(mixed_ambient_io_and_capability) -- bridges host OS signal self-pipe onto `@Task`
-fn signal_host_wait_raw(code: 0..=4) @Task::Task @io -> ()
+fn signal_host_wait_raw(code: 0..=4) @Task::Task @io @gc -> ()
 
-fn signal_host_exit_raw(token: I32) @io -> ()
+fn signal_host_exit_raw(token: I32) @io @gc -> ()
 
-fn decode_output(raw: (int, ?int, bool, bytes, bytes)) -> Output {
+fn decode_output(raw: (int, ?int, bool, bytes, bytes)) @gc -> Output {
     let (status, signal, timed_out, stdout, stderr) = raw
     Output::(.{ status, signal, timed_out, stdout, stderr })
 }
 
-fn run_host(cmd: Command) @io -> !<Output, Error> {
+fn run_host(cmd: Command) @io @gc -> !<Output, Error> {
     let raw = Result::map_error(
         run_raw(
             cmd._.program,
@@ -340,7 +339,7 @@ pub fn signal_simulate<T, @E>(
         var usr2_c: 0,
     }
     with Task::scope() as mut s
-    let _ = Task::spawn(mut s, \-> {
+    Task::spawn(mut s, \-> {
         var elapsed: int = 0
         for sorted as (at_ms, sig) {
             if at_ms > elapsed {
@@ -398,7 +397,7 @@ where
         }
     }
 
-    mut fn bump_count(mut c: SigCounts, sig: SignalKind) -> () {
+    mut fn bump_count(mut c: SigCounts, sig: SignalKind) @gc -> () {
         match sig {
             SignalKind::Int -> c.int_c += 1
             SignalKind::Term -> c.term_c += 1

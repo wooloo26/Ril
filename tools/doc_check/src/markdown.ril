@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC heading-prefix byte scanner
-
 -- Markdown structural checker (MD001-MD004) and local link/anchor resolver.
 
 use std/fs
@@ -175,7 +173,7 @@ pkg fn parse_document(path: str, text: str) -> Document {
                     return
                 }
                 let heading = String::trim(MarkdownInline::slice_utf8(tdata, level, tlen))
-                let _ = MarkdownInline::heading_anchor(heading, mut doc._.anchors)
+                MarkdownInline::heading_anchor(heading, mut doc._.anchors)
                 if level > sc.prev_level + 1 {
                     Array::push(
                         mut doc._.diagnostics,

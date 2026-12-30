@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC byte scanners for Markdown links, code spans, and URL schemes
-
 -- Inline Markdown scanning helpers: heading slugifier, HTML anchors, and link extraction.
 
 pkg type nom Link(.{

@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC ASCII classifiers, token-kind lookups, and span-based modifier checks
-
 -- Lexical token kinds, keywords, primitives, trivia, and identifier classifiers.
 
 use pkg/spans::(SourceFile, Span)

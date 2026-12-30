@@ -35,7 +35,7 @@ pub fn message(error: Error) -> str {
     }
 }
 
-fn decode_error(raw: (int, str)) -> Error {
+fn decode_error(raw: (int, str)) @gc -> Error {
     let (code, detail) = raw
     match code {
         0 -> Error::NotFound
@@ -70,20 +70,20 @@ pub type nom Metadata(.{
     modified_ms: int,
 })
 
-fn read_bytes_raw(path: str) @io -> !<bytes, (int, str)>
-fn write_bytes_raw(path: str, data: bytes) @io -> !<(), (int, str)>
-fn read_dir_raw(path: str) @io -> new !<[](str, int), (int, str)>
-fn metadata_raw(path: str) @io -> !<(int, int, bool, int), (int, str)>
-fn canonicalize_raw(path: str) @io -> !<str, (int, str)>
-fn create_dir_all_raw(path: str) @io -> !<(), (int, str)>
-fn remove_file_raw(path: str) @io -> !<(), (int, str)>
-fn remove_dir_all_raw(path: str) @io -> !<(), (int, str)>
-fn rename_raw(from: str, to: str) @io -> !<(), (int, str)>
-fn make_temp_dir(prefix: str) @io -> !<str, (int, str)>
-fn read_link_raw(path: str) @io -> !<str, (int, str)>
-fn symlink_raw(target: str, link: str) @io -> !<(), (int, str)>
-fn sync_raw(path: str) @io -> !<(), (int, str)>
-fn set_mode_raw(path: str, mode: U32) @io -> !<(), (int, str)>
+fn read_bytes_raw(path: str) @io @gc -> !<bytes, (int, str)>
+fn write_bytes_raw(path: str, data: bytes) @io @gc -> !<(), (int, str)>
+fn read_dir_raw(path: str) @io @gc -> new !<[](str, int), (int, str)>
+fn metadata_raw(path: str) @io @gc -> !<(int, int, bool, int), (int, str)>
+fn canonicalize_raw(path: str) @io @gc -> !<str, (int, str)>
+fn create_dir_all_raw(path: str) @io @gc -> !<(), (int, str)>
+fn remove_file_raw(path: str) @io @gc -> !<(), (int, str)>
+fn remove_dir_all_raw(path: str) @io @gc -> !<(), (int, str)>
+fn rename_raw(from: str, to: str) @io @gc -> !<(), (int, str)>
+fn make_temp_dir(prefix: str) @io @gc -> !<str, (int, str)>
+fn read_link_raw(path: str) @io @gc -> !<str, (int, str)>
+fn symlink_raw(target: str, link: str) @io @gc -> !<(), (int, str)>
+fn sync_raw(path: str) @io @gc -> !<(), (int, str)>
+fn set_mode_raw(path: str, mode: U32) @io @gc -> !<(), (int, str)>
 
 fn decode_kind(tag: int) -> FileKind {
     match tag {
@@ -94,57 +94,57 @@ fn decode_kind(tag: int) -> FileKind {
     }
 }
 
-fn read_bytes_host(path: str) @io -> !<bytes, Error> {
+fn read_bytes_host(path: str) @io @gc -> !<bytes, Error> {
     Result::map_error(read_bytes_raw(path), decode_error)
 }
 
-fn write_bytes_host(path: str, data: bytes) @io -> !<(), Error> {
+fn write_bytes_host(path: str, data: bytes) @io @gc -> !<(), Error> {
     Result::map_error(write_bytes_raw(path, data), decode_error)
 }
 
-fn read_dir_host(path: str) @io -> new !<[]DirEntry, Error> {
+fn read_dir_host(path: str) @io @gc -> new !<[]DirEntry, Error> {
     let raw = Result::map_error(read_dir_raw(path), decode_error)?
     Ok([for raw as (name, tag) -> DirEntry::(.{ name, kind: decode_kind(tag) })])
 }
 
-fn metadata_host(path: str) @io -> !<Metadata, Error> {
+fn metadata_host(path: str) @io @gc -> !<Metadata, Error> {
     let (tag, size, read_only, modified_ms) = Result::map_error(metadata_raw(path), decode_error)?
     Ok(Metadata::(.{ kind: decode_kind(tag), size, read_only, modified_ms }))
 }
 
-fn canonicalize_host(path: str) @io -> !<str, Error> {
+fn canonicalize_host(path: str) @io @gc -> !<str, Error> {
     Result::map_error(canonicalize_raw(path), decode_error)
 }
 
-fn create_dir_all_host(path: str) @io -> !<(), Error> {
+fn create_dir_all_host(path: str) @io @gc -> !<(), Error> {
     Result::map_error(create_dir_all_raw(path), decode_error)
 }
 
-fn remove_file_host(path: str) @io -> !<(), Error> {
+fn remove_file_host(path: str) @io @gc -> !<(), Error> {
     Result::map_error(remove_file_raw(path), decode_error)
 }
 
-fn remove_dir_all_host(path: str) @io -> !<(), Error> {
+fn remove_dir_all_host(path: str) @io @gc -> !<(), Error> {
     Result::map_error(remove_dir_all_raw(path), decode_error)
 }
 
-fn rename_host(from: str, to: str) @io -> !<(), Error> {
+fn rename_host(from: str, to: str) @io @gc -> !<(), Error> {
     Result::map_error(rename_raw(from, to), decode_error)
 }
 
-fn read_link_host(path: str) @io -> !<str, Error> {
+fn read_link_host(path: str) @io @gc -> !<str, Error> {
     Result::map_error(read_link_raw(path), decode_error)
 }
 
-fn symlink_host(target: str, link: str) @io -> !<(), Error> {
+fn symlink_host(target: str, link: str) @io @gc -> !<(), Error> {
     Result::map_error(symlink_raw(target, link), decode_error)
 }
 
-fn sync_host(path: str) @io -> !<(), Error> {
+fn sync_host(path: str) @io @gc -> !<(), Error> {
     Result::map_error(sync_raw(path), decode_error)
 }
 
-fn set_mode_host(path: str, mode: U32) @io -> !<(), Error> {
+fn set_mode_host(path: str, mode: U32) @io @gc -> !<(), Error> {
     Result::map_error(set_mode_raw(path, mode), decode_error)
 }
 
@@ -371,12 +371,12 @@ pub with fn host() @io @with(FileSystem) -> () {
     }
 }
 
-fn dir_prefix(norm: str) -> str {
+fn dir_prefix(norm: str) @gc -> str {
     if norm == "/" { "/" } else { "{norm}/" }
 }
 
-ref fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, Error> {
-    let _ = for 0..16, Path::normalize(p) as cur {
+ref fn resolve_mem_links(ref symlinks: [str: str], p: str) @gc -> !<str, Error> {
+    for 0..16, Path::normalize(p) as cur {
         match symlinks?[cur] {
             None -> return Ok(cur)
             Some(target) ->
@@ -433,18 +433,18 @@ pub with fn memory(initial: [str: bytes] = [:]) @gc @with(FileSystem) -> ref Mem
     }
     state
 where
-    ref fn mem_canonicalize(p: str) &up(ref state) -> !<str, Error> {
+    ref fn mem_canonicalize(p: str) @gc &up(ref state) -> !<str, Error> {
         resolve_mem_links(ref state._.symlinks, p)
     }
 
-    ref fn mem_read_link(p: str) &up(ref state) -> !<str, Error> {
+    ref fn mem_read_link(p: str) @gc &up(ref state) -> !<str, Error> {
         match state._.symlinks?[Path::normalize(p)] {
             Some(target) -> Ok(target)
             None -> Err(Error::InvalidInput)
         }
     }
 
-    ref fn mem_read_bytes(p: str) &up(ref state) -> !<bytes, Error> {
+    ref fn mem_read_bytes(p: str) @gc &up(ref state) -> !<bytes, Error> {
         let resolved = resolve_mem_links(ref state._.symlinks, p)?
         match state._.store?[resolved] {
             Some(data) -> Ok(data)
@@ -452,7 +452,7 @@ where
         }
     }
 
-    ref fn mem_read_dir(p: str) &up(ref state) -> new !<[]DirEntry, Error> {
+    ref fn mem_read_dir(p: str) @gc &up(ref state) -> new !<[]DirEntry, Error> {
         let norm = resolve_mem_links(ref state._.symlinks, p)?
         let prefix = match norm {
             "." | "" -> ""
@@ -489,7 +489,7 @@ where
         Ok(entries)
     }
 
-    ref fn mem_metadata(p: str) &up(ref state) -> !<Metadata, Error> {
+    ref fn mem_metadata(p: str) @gc &up(ref state) -> !<Metadata, Error> {
         let resolved = resolve_mem_links(ref state._.symlinks, p)?
         match state._.store?[resolved] {
             Some(data) -> {
@@ -531,14 +531,14 @@ where
         }
     }
 
-    mut fn mem_write_bytes(p: str, data: bytes) &up(mut state) -> !<(), Error> {
+    mut fn mem_write_bytes(p: str, data: bytes) @gc &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
         let _ = Map::remove(mut state._.symlinks, norm)
         Map::insert(mut state._.store, norm, data)
         Ok()
     }
 
-    mut fn mem_remove_file(p: str) &up(mut state) -> !<(), Error> {
+    mut fn mem_remove_file(p: str) @gc &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
         let _ = Map::remove(mut state._.modes, norm)
         match Map::remove(mut state._.symlinks, norm) {
@@ -550,7 +550,7 @@ where
         }
     }
 
-    mut fn mem_remove_dir_all(p: str) &up(mut state) -> !<(), Error> {
+    mut fn mem_remove_dir_all(p: str) @gc &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
         let prefix = dir_prefix(norm)
         let ks = Map::keys(ref state._.store)
@@ -569,7 +569,7 @@ where
         Ok()
     }
 
-    mut fn mem_rename(src: str, dst: str) &up(mut state) -> !<(), Error> {
+    mut fn mem_rename(src: str, dst: str) @gc &up(mut state) -> !<(), Error> {
         let norm_src = Path::normalize(src)
         let norm_dst = Path::normalize(dst)
         match Map::remove(mut state._.symlinks, norm_src) {
@@ -596,7 +596,7 @@ where
         }
     }
 
-    mut fn mem_symlink(target: str, link: str) &up(mut state) -> !<(), Error> {
+    mut fn mem_symlink(target: str, link: str) @gc &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(link)
         if state._.store?[norm] != None || state._.symlinks?[norm] != None {
             return Err(Error::AlreadyExists)
@@ -605,7 +605,7 @@ where
         Ok()
     }
 
-    ref fn mem_sync(p: str) &up(ref state) -> !<(), Error> {
+    ref fn mem_sync(p: str) @gc &up(ref state) -> !<(), Error> {
         let norm = Path::normalize(p)
         if norm == "." || norm == "/" || state._.store?[norm] != None ||
             state._.symlinks?[norm] != None {
@@ -625,7 +625,7 @@ where
         Err(Error::NotFound)
     }
 
-    mut fn mem_set_mode(p: str, mode: U32) &up(mut state) -> !<(), Error> {
+    mut fn mem_set_mode(p: str, mode: U32) @gc &up(mut state) -> !<(), Error> {
         let resolved = resolve_mem_links(ref state._.symlinks, p)?
         if state._.store?[resolved] == None {
             return Err(Error::NotFound)

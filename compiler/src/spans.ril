@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC span line lookup, byte-slice matching, and UTF-8 continuation checks
-
 -- Source spans, locations, file identifiers, and UTF-8 normalized source buffers.
 
 pub type nom FileId(int)

@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC single-pass commit-message byte scanner
-
 -- Commit-message validator (`validate_bytes` zero-GC core + effect-polymorphic CLI runner).
 
 use std/env

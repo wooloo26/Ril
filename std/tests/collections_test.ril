@@ -43,7 +43,7 @@ fn array_combinators_and_mutations() -> () {
 meta[Case, GcStress]
 fn map_and_set_operations_under_gc_stress() -> () {
     let mut m: [str: int] = ["a": 1, "b": 2]
-    assert_eq(m?["a"] ?? 0, 1)
+    assert_eq(m["a"], 1)
     assert_eq(m?["missing"] ?? 99, 99)
     Map::insert(mut m, "c", 3)
     assert_eq(len(ref m), 3)

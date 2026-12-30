@@ -174,7 +174,7 @@ pub fn repeat<T>(value: T, n: Nat) @gc -> new []T |> LenEq<n> {
     [for 0..n -> value]
 }
 
-mut fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> ()
+mut fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) @gc -> ()
 where -> Len<xs> == Len<Pre<xs>> {
     let n = len(ref xs)
     let mut done: []bool = repeat(false, n)
@@ -227,7 +227,7 @@ where
         mid: Nat,
         right: Nat,
         cmp: fn(via T, via T) @& -> Ordering,
-    ) &up(mut order) -> () {
+    ) @gc &up(mut order) -> () {
         if mid <= left || right <= mid || right > len(ref order) {
             return
         }
@@ -447,8 +447,7 @@ pub ref fn map<T, U>(ref xs: [via]T, f: fn(via T) @& -> U) @gc -> new []U |> Sam
 
 -- Transforms each `(index, elem)` pair of `xs` with `f` in order.
 pub ref fn map_indexed<T, U>(ref xs: [via]T, f: fn(0..Len<xs>, via T) @& -> U)
-    @gc
-    -> new []U |> SameLen<xs> {
+    @gc -> new []U |> SameLen<xs> {
     [for 0..len(ref xs) as i -> f(i, xs[i])]
 }
 

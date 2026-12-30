@@ -92,8 +92,8 @@ pkg fn parse_effect() @Parser -> !<StmtKind, Diagnostic> {
         None -> false
     }
     let is_ctl = if State::is_text("@") && next_tight_ctl {
-        let _ = State::bump_span()
-        let _ = State::bump_span()
+        State::bump_span()
+        State::bump_span()
         true
     } else {
         false
@@ -121,10 +121,10 @@ pkg fn parse_effect() @Parser -> !<StmtKind, Diagnostic> {
         let empty: []StmtId = []
         return Ok(StmtKind::Effect(name, rep_vis, is_ctl, generics, empty))
     }
-    let _ = State::open_delim("{{", "}}", Layout::Block)?
+    State::open_delim("{{", "}}", Layout::Block)?
     let operations = {
         let mut operations: []StmtId = []
-        let _ = State::separators()
+        State::separators()
         loop @diverge {
             if !State::is_text("}}") {
                 if State::is_text("..") {
@@ -236,7 +236,7 @@ pkg fn parse_ffi_block() @Parser -> new !<StmtKind, Diagnostic> {
             "expected tightly attached '(' after 'ffi', e.g. 'ffi(c) Name {{ ... }}' or 'ffi(js: \"./host.mjs\") Name {{ ... }}'",
         ))
     }
-    let _ = State::open_delim("(", ")", Layout::List)?
+    State::open_delim("(", ")", Layout::List)?
     State::skip_lines()
     if State::is_text(")") {
         return Err(Diag::error(
@@ -250,7 +250,7 @@ pkg fn parse_ffi_block() @Parser -> new !<StmtKind, Diagnostic> {
     let mut target: []Name = [first]
     loop @diverge {
         if State::is_text("/") && State::current()._.tight_left {
-            let _ = State::bump_span()
+            State::bump_span()
             if !State::current()._.tight_left {
                 return Err(Diag::error(
                     Code::E0120,
@@ -297,9 +297,9 @@ pkg fn parse_ffi_block() @Parser -> new !<StmtKind, Diagnostic> {
         ))
     }
     let name = State::parse_name(Some(Word::Pascal), false)?
-    let _ = State::open_delim("{{", "}}", Layout::Block)?
+    State::open_delim("{{", "}}", Layout::Block)?
     let mut items: []StmtId = []
-    let _ = State::separators()
+    State::separators()
     loop @diverge {
         if !State::is_text("}}") {
             let start = State::cur_span()
@@ -392,7 +392,7 @@ pkg fn parse_import() @Parser -> !<Import, Diagnostic> {
             return Ok(Import.{ file, modules, target: ImportTarget::Glob })
         }
         if State::is_text("(") {
-            let _ = State::open_delim("(", ")", Layout::List)?
+            State::open_delim("(", ")", Layout::List)?
             let items = State::parse_list(")", parse_import_item)?
             return Ok(Import.{ file, modules, target: ImportTarget::Items(items) })
         }

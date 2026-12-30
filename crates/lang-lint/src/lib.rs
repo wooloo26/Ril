@@ -96,6 +96,7 @@ pub struct LintContext<'a> {
     pub hir: Option<&'a hir::Program>,
     pub typed: Option<&'a TypedProgram>,
     pub analysis: Option<&'a Analysis>,
+    max_stage: registry::LintStage,
     pruned_meta_spans: BTreeMap<FileId, Vec<Span>>,
     directives: BTreeMap<FileId, directive::FileDirectives>,
     def_refs: HashMap<hir::DefinitionId, Vec<Span>>,
@@ -214,7 +215,7 @@ impl<'a> LintContext<'a> {
             .directives
             .values()
             .flat_map(|fd| fd.directives.iter())
-            .filter(|d| d.action == directive::DirectiveAction::Expect && !d.fulfilled)
+            .filter(|d| d.action == directive::DirectiveAction::Expect && !d.is_fulfilled())
             .map(|d| {
                 let names: Vec<String> = d
                     .targets
@@ -250,6 +251,83 @@ impl<'a> LintContext<'a> {
                     notes: Vec::new(),
                     help: vec!["remove this stale `expect(...)` directive".to_owned()],
                     tags: Vec::new(),
+                    fixes: Vec::new(),
+                });
+            }
+        }
+
+        // 4. Emit `unused_lint_allow` for any active target inside `-- lint: allow(...)` that
+        //    did not suppress any finding in its scope.
+        let unused_allow_candidates: Vec<(Span, String)> = self
+            .directives
+            .values()
+            .flat_map(|fd| fd.directives.iter())
+            .filter(|d| {
+                d.action == directive::DirectiveAction::Allow
+                    && self.target_files.contains(&d.span.file)
+            })
+            .flat_map(|d| {
+                d.targets
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(idx, target)| {
+                        if d.fulfilled_targets.get(idx).copied().unwrap_or(false) {
+                            return None;
+                        }
+                        if matches!(
+                            target,
+                            directive::DirectiveTarget::Rule(r) if r == registry::UNUSED_LINT_ALLOW.id
+                        ) {
+                            return None;
+                        }
+                        let mut any_active = false;
+                        for &rule in registry::ALL_LINTS {
+                            if !target.matches(rule) {
+                                continue;
+                            }
+                            if rule.stage > self.max_stage {
+                                return None;
+                            }
+                            if self.config.effective_level(rule, false) != LintLevel::Allow {
+                                any_active = true;
+                            }
+                        }
+                        if !any_active {
+                            return None;
+                        }
+                        let name = match target {
+                            directive::DirectiveTarget::All => "all".to_owned(),
+                            directive::DirectiveTarget::Category(c) => c.as_str().to_owned(),
+                            directive::DirectiveTarget::Rule(r) => r.clone(),
+                        };
+                        Some((d.span, name))
+                    })
+            })
+            .collect();
+
+        for (span, name) in unused_allow_candidates {
+            let inline_allowed = self
+                .directives
+                .get_mut(&span.file)
+                .is_some_and(|fd| fd.check_and_mark(&registry::UNUSED_LINT_ALLOW, span));
+            let level = self
+                .config
+                .effective_level(&registry::UNUSED_LINT_ALLOW, inline_allowed);
+            if level != LintLevel::Allow {
+                diagnostics.push(LintDiagnostic {
+                    rule: registry::UNUSED_LINT_ALLOW.id.to_owned(),
+                    category: registry::UNUSED_LINT_ALLOW.category,
+                    level,
+                    primary: span,
+                    message: format!(
+                        "unused `allow({name})` directive did not suppress any lint finding"
+                    ),
+                    labels: Vec::new(),
+                    notes: Vec::new(),
+                    help: vec![format!(
+                        "remove `{name}` from this `lint: allow(...)` directive"
+                    )],
+                    tags: registry::UNUSED_LINT_ALLOW.tags.to_vec(),
                     fixes: Vec::new(),
                 });
             }
@@ -469,6 +547,15 @@ pub fn run_partial(
             }
         }
     }
+    let max_stage = if analysis.is_some() {
+        registry::LintStage::Access
+    } else if typed.is_some() {
+        registry::LintStage::Typed
+    } else if hir.is_some() {
+        registry::LintStage::Hir
+    } else {
+        registry::LintStage::Syntax
+    };
     let mut ctx = LintContext {
         sources,
         config,
@@ -477,6 +564,7 @@ pub fn run_partial(
         hir,
         typed,
         analysis,
+        max_stage,
         pruned_meta_spans,
         directives,
         def_refs,

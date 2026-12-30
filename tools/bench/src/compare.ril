@@ -171,7 +171,7 @@ fn run_ril_c_target(
     }
     let exe = Path::join(cfg._.tmp_root, "{entry._.suite}_{entry._.stem}_ril_c")
     let flags: []str = ["--target", "c", "--emit-bin", "--release"]
-    let _ = Common::build_ril_bench(cfg._.ril_bin, flags, entry._.path, exe)?
+    Common::build_ril_bench(cfg._.ril_bin, flags, entry._.path, exe)?
     let kb = Common::binary_size_kb(exe)
     let stats = Common::run_timed_cmd(exe, [], cfg._.warmup, cfg._.runs, "{entry._.key} (Ril->C)")?
     Ok(Some(stats._.median_ms), Some(kb))

@@ -18,7 +18,6 @@ fn split_rust_lines(text: str) -> new []str {
     String::split(stripped, "\n")
 }
 
--- lint: allow(explicit_forbid_alloc_gc) -- hot-path LCS DP inner loop over Sys::Buffer<U32> statically verified zero-GC
 mut fn fill_lcs_dp(
     mut dp: Sys::Buffer<U32>,
     ref old_mid: []str,

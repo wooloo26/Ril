@@ -732,3 +732,194 @@ fn phase3_migrated_lints_shadowed_declaration_exec_unreachable_pub_and_contradic
     );
     Ok(())
 }
+
+#[test]
+fn redundant_meta_lint_and_safe_autofix_boundaries() -> Result<(), String> {
+    let src = concat!(
+        "meta fn compute(meta n: int, meta m: int) -> int {\n",
+        "    meta let a = n + 1\n",
+        "    meta let UPPER = 2\n",
+        "    var total = 0\n",
+        "    meta for 0..2 as _ {\n",
+        "        total += m\n",
+        "    }\n",
+        "    meta if a > 0 {\n",
+        "        meta match UPPER {\n",
+        "            2 -> a + total\n",
+        "            _ -> 0\n",
+        "        }\n",
+        "    } else {\n",
+        "        0\n",
+        "    }\n",
+        "}\n",
+        "pub type fn Pick<Flag: bool> -> Type {\n",
+        "    meta if Flag { <int> } else { <str> }\n",
+        "}\n",
+        "pub fn runtime_meta_if_does_not_propagate() -> int {\n",
+        "    let x = meta {\n",
+        "        meta let inner = compute(4, 1)\n",
+        "        inner\n",
+        "    }\n",
+        "    let y = meta if true {\n",
+        "        meta let rt_const = 5\n",
+        "        rt_const\n",
+        "    } else {\n",
+        "        0\n",
+        "    }\n",
+        "    x + y\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_meta")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        9,
+        "expected 9 redundant_meta diagnostics (n, m, a, UPPER, meta for, meta if, meta match, type fn meta if, meta block inner — NOT runtime meta if body), got: {hits:?}"
+    );
+    let safe_fix_count = hits.iter().filter(|d| !d.fixes.is_empty()).count();
+    assert_eq!(
+        safe_fix_count, 8,
+        "only UPPER binding must omit safe autofix, got: {hits:?}"
+    );
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("meta fn compute(n: int, m: int) -> int")
+            && fixed.contains("let a = n + 1")
+            && fixed.contains("meta let UPPER = 2")
+            && fixed.contains("    for 0..2 {")
+            && fixed.contains("meta let rt_const = 5"),
+        "unexpected autofix result:\n{fixed}"
+    );
+    // Re-running lint on the autofixed output should leave only the un-autofixed `meta let UPPER`.
+    let after = run(&fixed, &LintConfig::default())?;
+    let rem: Vec<_> = after
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_meta")
+        .collect();
+    assert_eq!(
+        rem.len(),
+        1,
+        "expected only `meta let UPPER` to remain after safe autofix, got: {rem:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn unused_lint_allow_per_target_inactive_and_partial_stage() -> Result<(), String> {
+    let src = concat!(
+        "pub fn demo() -> int {\n",
+        "    -- lint: allow(unused_binding, needless_return)\n",
+        "    let unused_a = 1\n",
+        "    -- lint: allow(explicit_alloc_gc) -- inactive rule under default config\n",
+        "    let used = 2\n",
+        "    -- lint: allow(unused_lint_allow)\n",
+        "    used\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let unused_allows: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "unused_lint_allow")
+        .collect();
+    assert_eq!(
+        unused_allows.len(),
+        1,
+        "expected exactly 1 unused_lint_allow (for needless_return only), got: {unused_allows:?}"
+    );
+    assert!(
+        unused_allows
+            .first()
+            .is_some_and(|d| d.message.contains("needless_return")),
+        "expected unused_lint_allow to name needless_return, got: {unused_allows:?}"
+    );
+
+    // Partial (syntax-only) lint pass must not falsely flag HIR/Typed/Access allows.
+    let mut sources = lang_source::span::SourceMap::default();
+    let fid = sources
+        .add(
+            PathBuf::from("pkg/partial.ril"),
+            concat!(
+                "pub fn f() -> int {\n",
+                "    -- lint: allow(unused_binding)\n",
+                "    let x = 1\n",
+                "    2\n",
+                "}\n",
+            )
+            .as_bytes(),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+    let targets = std::collections::BTreeSet::from([fid]);
+    let partial = lang_lint::run_partial(&sources, &targets, None, None, &LintConfig::default());
+    assert!(
+        partial
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "unused_lint_allow"),
+        "syntax-only partial run must not emit unused_lint_allow for HIR-stage rule, got: {:?}",
+        partial.diagnostics
+    );
+    Ok(())
+}
+
+#[test]
+fn redundant_let_discard_extended_non_tail_effectful_and_exclusions() -> Result<(), String> {
+    let src = concat!(
+        "mut fn bump(mut xs: []int, v: int) -> int {\n",
+        "    Array::push(mut xs, v)\n",
+        "    len(ref xs)\n",
+        "}\n",
+        "fn pure_add(x: int) -> int { x + 1 }\n",
+        "fn maybe_val(flag: bool) -> ?int { if flag { Some(1) } else { None } }\n",
+        "fn fallible(flag: bool) -> !<int, str> { if flag { Ok(1) } else { Err(\"no\") } }\n",
+        "pub fn demo(flag: bool) -> !<int, str> {\n",
+        "    let mut xs: []int = []\n",
+        "    let _ = bump(mut xs, 1)\n",
+        "    let _ = for 0..2 as i, 0 as acc {\n",
+        "        bump(mut xs, i) + acc\n",
+        "    }\n",
+        "    let _ = fallible(flag)?\n",
+        "    -- Exclusions: pure fn, pure closure, Option, Result, pure if, bare path\n",
+        "    let _ = pure_add(1)\n",
+        "    let f = \\x: int -> x + 1\n",
+        "    let _ = f(2)\n",
+        "    let _ = maybe_val(flag)\n",
+        "    let _ = fallible(flag)\n",
+        "    let _ = if flag { 1 } else { 2 }\n",
+        "    let keep = 9\n",
+        "    let _ = keep\n",
+        "    Ok(len(ref xs))\n",
+        "}\n",
+        "pub fn tail_discard_kept() -> () {\n",
+        "    let mut xs: []int = []\n",
+        "    let _ = bump(mut xs, 1)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_let_discard")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        3,
+        "expected exactly 3 redundant_let_discard hits (bump, for, fallible?), got: {hits:?}"
+    );
+    let fixed = super::apply_safe_fixes(src, &report);
+    let clean = run(&fixed, &LintConfig::default())?;
+    assert!(
+        clean
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "redundant_let_discard" && d.rule != "unused_pure_expr"),
+        "expected zero redundant_let_discard and zero unused_pure_expr oscillation after fix, got: {:?}",
+        clean.diagnostics
+    );
+    Ok(())
+}

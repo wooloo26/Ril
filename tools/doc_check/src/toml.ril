@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC TOML cursor and byte predicates
-
 -- Minimal TOML parser for `doc/doc_check.toml` (strings, string arrays, and `[table]` sections).
 
 use pkg/markdown_inline
@@ -76,11 +74,11 @@ mut fn skip_rest_of_line(mut c: Bytes::Cursor) -> !<(), str> {
     }
     if Bytes::Cursor::consume_byte(mut c, '#') {
         Bytes::Cursor::skip_until_byte(mut c, '\n')
-        let _ = Bytes::Cursor::consume_byte(mut c, '\n')
+        Bytes::Cursor::consume_byte(mut c, '\n')
         return Ok()
     }
     if Bytes::Cursor::consume_byte(mut c, '\r') {
-        let _ = Bytes::Cursor::consume_byte(mut c, '\n')
+        Bytes::Cursor::consume_byte(mut c, '\n')
         return Ok()
     }
     if Bytes::Cursor::consume_byte(mut c, '\n') {
@@ -255,7 +253,7 @@ pkg fn parse(text: str) -> !<[str: Value], str> {
         let mut scalars: []ScalarEdge = []
         let mut children: []ChildEdge = []
         let max_steps = len(c._.data) + 1
-        let _ = for 0..max_steps, 0 as current_node {
+        for 0..max_steps, 0 as current_node {
             skip_ws_and_comments(mut c)
             if Bytes::Cursor::is_eof(ref c) {
                 break current_node
@@ -289,8 +287,7 @@ pkg fn parse(text: str) -> !<[str: Value], str> {
         (node_count, scalars, children)
     where
         mut fn walk_path(start: int, path: []str, count: int)
-            &up(var node_count, mut children)
-            -> int {
+            &up(var node_count, mut children) -> int {
             let limit = if count < len(path) { count } else { len(path) }
             for 0..limit as i, start as cur {
                 let key = path[i]

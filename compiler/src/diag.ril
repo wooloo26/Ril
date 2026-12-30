@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC diagnostic code string lookup
-
 -- Diagnostic codes and syntax diagnostics for the self-hosted compiler frontend.
 
 use pkg/spans::(Span)

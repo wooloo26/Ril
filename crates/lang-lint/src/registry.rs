@@ -73,6 +73,16 @@ pub const UNFULFILLED_EXPECT: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const UNUSED_LINT_ALLOW: LintDescriptor = LintDescriptor {
+    id: "unused_lint_allow",
+    category: LintCategory::Correctness,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "`-- lint: allow(...)` directive did not suppress any active lint finding",
+    fix_safety: None,
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
 pub const MALFORMED_LINT_DIRECTIVE: LintDescriptor = LintDescriptor {
     id: "malformed_lint_directive",
     category: LintCategory::Correctness,
@@ -646,9 +656,19 @@ pub const EXPLICIT_ALLOC_GC: LintDescriptor = LintDescriptor {
     category: LintCategory::Style,
     default_level: LintLevel::Allow,
     stage: LintStage::Access,
-    summary: "Require explicit `@gc` / `@alloc` annotations on public functions whose own body allocates",
+    summary: "Require explicit `@gc` / `@alloc` annotations on functions whose own body allocates",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const REDUNDANT_META: LintDescriptor = LintDescriptor {
+    id: "redundant_meta",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Redundant `meta` prefix inside a compile-time context (`meta fn`, `type fn`, `meta { ... }`, `meta let`, or `meta[...]`)",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
     is_pedantic: false,
 };
 pub const EXPLICIT_FORBID_IMPLICIT_BEHAVIOR: LintDescriptor = LintDescriptor {
@@ -1443,6 +1463,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &REDUNDANT_FORBID_EFFECT,
     &UNKNOWN_LINT_RULE,
     &UNFULFILLED_EXPECT,
+    &UNUSED_LINT_ALLOW,
     &MALFORMED_LINT_DIRECTIVE,
     &SELF_COMPARISON,
     &SELF_ASSIGNMENT,
@@ -1497,6 +1518,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &NON_CANONICAL_FALLIBLE_TYPE,
     &UNNECESSARY_CLOSURE_BRACES,
     &EXPLICIT_ALLOC_GC,
+    &REDUNDANT_META,
     &EXPLICIT_FORBID_IMPLICIT_BEHAVIOR,
     &EXPLICIT_FORBID_ALLOC_GC,
     &CLONE_IN_LOOP,

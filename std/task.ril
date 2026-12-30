@@ -30,20 +30,19 @@ pub type sum Winner<A, B> {
 -- Task closure type accepted by `Task::race_any`.
 pub type TaskFn<T, @E> = fn() @Task @E &detach -> T
 
-fn scope_enter_raw() @Task -> U64
-fn scope_exit_raw(sid: U64) -> ()
+fn scope_enter_raw() @Task @gc -> U64
+fn scope_exit_raw(sid: U64) @gc -> ()
 
--- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Task` reactor
-fn wait_fd_raw(fd: I32, events: I32) @Task @io -> I32
+fn wait_fd_raw(fd: I32, events: I32) @Task @io @gc -> I32
 
-fn simulate_enter_raw(seed: U64, start_ms: U62) -> I64
-fn simulate_exit_raw(prev: I64) -> ()
-fn host_enter_raw() @io -> I64
-fn host_exit_raw(prev: I64) @io -> ()
-fn clock_ms_raw() -> U62
-fn clock_ns_raw() -> U62
-fn sleep_ms_raw(ms: U62) -> ()
-fn yield_raw() -> ()
+fn simulate_enter_raw(seed: U64, start_ms: U62) @gc -> I64
+fn simulate_exit_raw(prev: I64) @gc -> ()
+fn host_enter_raw() @io @gc -> I64
+fn host_exit_raw(prev: I64) @io @gc -> ()
+fn clock_ms_raw() @gc -> U62
+fn clock_ns_raw() @gc -> U62
+fn sleep_ms_raw(ms: U62) @gc -> ()
+fn yield_raw() @gc -> ()
 
 pub use Task::*
 
@@ -83,8 +82,7 @@ pub fn race<A |> Portable, B |> Portable, @E1, @E2>(
 
 -- Races all `tasks` concurrently, returning `(winner_index, value)` and cancelling all siblings.
 pub fn race_any<T |> Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
-    @Task @E @gc
-    -> (int |> InBounds<tasks>, T)
+    @Task @E @gc -> (int |> InBounds<tasks>, T)
 
 -- Runs `action` with a cooperative deadline of `ms` milliseconds, unwinding armed `defer` cleanups on timeout.
 pub fn timeout<T |> Portable, @E>(
@@ -237,7 +235,8 @@ pub sub Watch {
     }
 }
 
-fn run_runtime_effects<T, @E>(action: fn() @Task @Time::Timer @E &.. -> via T) @E -> via(action) T {
+fn run_runtime_effects<T, @E>(action: fn() @Task @Time::Timer @E &.. -> via T)
+    @E @gc -> via(action) T {
     with {
         Time::Clock::now_ms = \-> clock_ms_raw()
         Time::Clock::now_ns = \-> clock_ns_raw()
@@ -257,8 +256,7 @@ fn run_runtime_effects<T, @E>(action: fn() @Task @Time::Timer @E &.. -> via T) @
 
 -- Runs `action` under the host M:N concurrency runtime (`@Task` + `@Time::Timer` + `@Sync`).
 pub fn host<T, @E>(action: fn() @Task @Time::Timer @Sync @E &.. -> via T)
-    @io @E @gc
-    -> via(action) T {
+    @io @E @gc -> via(action) T {
     with SyncMod::host()
     let prev = host_enter_raw()
     defer host_exit_raw(prev)

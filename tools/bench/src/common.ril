@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC benchmark sample summary math
-
 -- Shared benchmark statistics, compiler resolution, timed execution, and JSON helpers.
 
 use std/env

@@ -24,7 +24,7 @@ pub(super) struct WalkFlags<'a> {
     in_fallible_fn: bool,
     in_option_fn: bool,
     at_top_level: bool,
-    in_meta_fn: bool,
+    in_meta_context: bool,
     pub(super) file_path: &'a str,
     suppress_checked_index_span: Option<Span>,
     pub(super) byte_iter_def: Option<lang_hir::DefinitionId>,
@@ -46,7 +46,7 @@ impl<'a> WalkFlags<'a> {
             in_fallible_fn: false,
             in_option_fn: false,
             at_top_level: false,
-            in_meta_fn: false,
+            in_meta_context: false,
             file_path: self.file_path,
             suppress_checked_index_span: None,
             byte_iter_def: None,
@@ -138,7 +138,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             in_fallible_fn: false,
             in_option_fn: false,
             at_top_level: true,
-            in_meta_fn: false,
+            in_meta_context: false,
             file_path: &file_path,
             suppress_checked_index_span: None,
             byte_iter_def: None,
@@ -202,7 +202,7 @@ pub(super) fn walk_stmt(
                     in_fallible_fn: fn_fallible,
                     in_option_fn: fn_option,
                     at_top_level: false,
-                    in_meta_fn: fun.is_meta,
+                    in_meta_context: fun.is_meta,
                     file_path: flags.file_path,
                     suppress_checked_index_span: None,
                     byte_iter_def: None,
@@ -220,6 +220,11 @@ pub(super) fn walk_stmt(
                     *ret,
                     *body,
                 );
+                let tf_flags = WalkFlags {
+                    in_meta_context: true,
+                    ..clean_flags.reset_fn()
+                };
+                exprs::walk_expr(ctx, env, *body, tf_flags);
             }
         }
         StmtKind::Effect { operations, .. } => {
@@ -301,7 +306,7 @@ pub(super) fn walk_stmt(
             }
             // `redundant_let_discard`:
             // - `let _ = expr` (non-top-level) where `ty(expr) == Ty::Unit` -> `expr`
-            // - `meta let _ = expr` (outside `meta fn`) where `ty(expr) == () | never` -> `meta expr`
+            // - `meta let _ = expr` (outside compile-time contexts) where `ty(expr) == () | never` -> `meta expr`
             if matches!(ast.pattern(*pattern).value, Pattern::Wildcard)
                 && fallback.is_none()
                 && ty.is_none()
@@ -310,7 +315,7 @@ pub(super) fn walk_stmt(
                 let val_span = ast.expr(*val_id).span;
                 let val_ty = typed.types.get(&val_span);
                 if binding.is_meta {
-                    if !flags.in_meta_fn
+                    if !flags.in_meta_context
                         && matches!(val_ty, Some(Ty::Unit | Ty::Never))
                         && let Some(val_txt) = src.get(val_span.start..val_span.end)
                     {
@@ -464,7 +469,15 @@ pub(super) fn walk_stmt(
                 }
                 let _ = builder;
             }
-            exprs::walk_expr(ctx, env, *val_id, clean_flags);
+            let val_flags = if binding.is_meta {
+                WalkFlags {
+                    in_meta_context: true,
+                    ..clean_flags
+                }
+            } else {
+                clean_flags
+            };
+            exprs::walk_expr(ctx, env, *val_id, val_flags);
             if let Some(fb) = fallback {
                 exprs::walk_expr(ctx, env, *fb, clean_flags);
             }

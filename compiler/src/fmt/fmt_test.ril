@@ -100,14 +100,7 @@ fn zig_trailing_comma_and_comments_and_meta_space() -> () {
         "fn g() -> int {{\n    meta (1 + 2)\n}}\n",
     )
 
-    let meta_ffi_src = lines([
-        "meta[Tag]",
-        "pub ffi(js: \"./host.mjs\") Host {{",
-        "    meta[Ffi::Symbol::(\"ping\")]",
-        "    fn ping() @io -> ()",
-        "}}",
-    ])
-    -- Validate formatting of meta[...] + ffi(...) headers and multiline variant/field attributes.
+    -- Validate formatting of ffi(...) headers and multiline variant/field attributes.
     let ffi_only = lines([
         "pub ffi(js: \"./host.mjs\") Host {{",
         "    meta[Ffi::Symbol::(\"ping\")]",
@@ -115,7 +108,6 @@ fn zig_trailing_comma_and_comments_and_meta_space() -> () {
         "}}",
     ])
     Test::assert_eq(fmt_idempotent(ffi_only), ffi_only)
-    let _ = meta_ffi_src
     let multiline_attr = lines([
         "pub type sum Ev {{",
         "    meta[",
@@ -910,4 +902,11 @@ fn single_arg_no_trailing_comma_and_control_flow_hugging() -> () {
         "}}",
     ])
     Test::assert_eq(fmt_idempotent(outer_comment_src), outer_comment_src)
+
+    -- Obligations and return type stay together on one indented line when they fit within 100 cols.
+    let ob_ret_together = lines([
+        "pub fn recover<T>(action: fn() @.. @no(ctl, io) &detach -> via T)",
+        "    @gc @no(panic) -> via(action) !<T, Report>",
+    ])
+    Test::assert_eq(fmt_idempotent(ob_ret_together), ob_ret_together)
 }

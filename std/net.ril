@@ -85,37 +85,37 @@ pub type nom SimulationConfig(.{
     drop_udp_every: Nat = 0,
 })
 
-fn dns_resolve_raw(hostname: str) @io -> new !<[]str, int>
-fn tcp_connect_raw(hostname: str, port: U16) @io -> !<int, int>
-fn tcp_listen_opts_raw(hostname: str, port: U16, reuse_address: bool) @io -> !<int, int>
-fn tcp_accept_raw(listener_id: U64) @io -> !<(int, str, int), int>
-fn tcp_read_raw(stream_id: U64, max_bytes: Nat) @io -> !<bytes, int>
-fn tcp_write_raw(stream_id: U64, data: bytes) @io -> !<int, int>
-fn tcp_close_raw(stream_id: U64) @io -> ()
-fn tcp_listener_close_raw(listener_id: U64) @io -> ()
-fn tcp_local_addr_raw(listener_id: U64) @io -> !<(str, int), int>
+fn dns_resolve_raw(hostname: str) @io @gc -> new !<[]str, int>
+fn tcp_connect_raw(hostname: str, port: U16) @io @gc -> !<int, int>
+fn tcp_listen_opts_raw(hostname: str, port: U16, reuse_address: bool) @io @gc -> !<int, int>
+fn tcp_accept_raw(listener_id: U64) @io @gc -> !<(int, str, int), int>
+fn tcp_read_raw(stream_id: U64, max_bytes: Nat) @io @gc -> !<bytes, int>
+fn tcp_write_raw(stream_id: U64, data: bytes) @io @gc -> !<int, int>
+fn tcp_close_raw(stream_id: U64) @io @gc -> ()
+fn tcp_listener_close_raw(listener_id: U64) @io @gc -> ()
+fn tcp_local_addr_raw(listener_id: U64) @io @gc -> !<(str, int), int>
 fn tcp_set_options_raw(
     stream_id: U64,
     no_delay: bool,
     send_buffer: int,
     receive_buffer: int,
-) @io -> !<(), int>
-fn tcp_into_fd_raw(stream_id: U64, nonblocking: bool) @io -> !<int, int>
-fn udp_bind_raw(hostname: str, port: U16) @io -> !<int, int>
-fn udp_send_to_raw(sock_id: U64, data: bytes, hostname: str, port: U16) @io -> !<int, int>
-fn udp_recv_from_raw(sock_id: U64, max_bytes: Nat) @io -> !<(bytes, str, int), int>
-fn udp_close_raw(sock_id: U64) @io -> ()
-fn udp_local_addr_raw(sock_id: U64) @io -> !<(str, int), int>
-fn unix_connect_raw(path: str) @io -> !<int, int>
-fn unix_listen_raw(path: str) @io -> !<int, int>
-fn unix_accept_raw(listener_id: U64) @io -> !<int, int>
-fn unix_read_raw(stream_id: U64, max_bytes: Nat) @io -> !<bytes, int>
-fn unix_write_raw(stream_id: U64, data: bytes) @io -> !<int, int>
-fn unix_close_raw(stream_id: U64) @io -> ()
-fn unix_listener_close_raw(listener_id: U64) @io -> ()
-fn unix_into_fd_raw(stream_id: U64, nonblocking: bool) @io -> !<int, int>
+) @io @gc -> !<(), int>
+fn tcp_into_fd_raw(stream_id: U64, nonblocking: bool) @io @gc -> !<int, int>
+fn udp_bind_raw(hostname: str, port: U16) @io @gc -> !<int, int>
+fn udp_send_to_raw(sock_id: U64, data: bytes, hostname: str, port: U16) @io @gc -> !<int, int>
+fn udp_recv_from_raw(sock_id: U64, max_bytes: Nat) @io @gc -> !<(bytes, str, int), int>
+fn udp_close_raw(sock_id: U64) @io @gc -> ()
+fn udp_local_addr_raw(sock_id: U64) @io @gc -> !<(str, int), int>
+fn unix_connect_raw(path: str) @io @gc -> !<int, int>
+fn unix_listen_raw(path: str) @io @gc -> !<int, int>
+fn unix_accept_raw(listener_id: U64) @io @gc -> !<int, int>
+fn unix_read_raw(stream_id: U64, max_bytes: Nat) @io @gc -> !<bytes, int>
+fn unix_write_raw(stream_id: U64, data: bytes) @io @gc -> !<int, int>
+fn unix_close_raw(stream_id: U64) @io @gc -> ()
+fn unix_listener_close_raw(listener_id: U64) @io @gc -> ()
+fn unix_into_fd_raw(stream_id: U64, nonblocking: bool) @io @gc -> !<int, int>
 
-fn decode_error(code: int) -> Error {
+fn decode_error(code: int) @gc -> Error {
     match code {
         0 -> Error::ConnectionRefused
         1 -> Error::ConnectionReset
@@ -155,7 +155,7 @@ fn clamp_u62(raw: int) -> !<U62, Error> {
     }
 }
 
-fn make_socket_address(hostname: str, raw_port: int) -> !<SocketAddress, Error> {
+fn make_socket_address(hostname: str, raw_port: int) @gc -> !<SocketAddress, Error> {
     if in(raw_port, 0..=U16_MAX) {
         Ok(SocketAddress::(.{ host: hostname, port: raw_port }))
     } else {
@@ -449,7 +449,7 @@ pub with fn host() @io @with(Network, Unix) -> () {
     with unix_host()
 }
 
-fn address_key(address: SocketAddress) -> str {
+fn address_key(address: SocketAddress) @gc -> str {
     "{address._.host}:{address._.port}"
 }
 
@@ -503,7 +503,7 @@ mut fn alloc_port(mut st: SimulatedNetState, req: U16) -> U16 {
 }
 
 mut fn simulate_tcp_listen(mut s: SimulatedNetState, address: SocketAddress)
-    -> !<TcpListener, Error> {
+    @gc -> !<TcpListener, Error> {
     let port = alloc_port(mut s, address._.port)
     let bound = SocketAddress::(.{ host: address._.host, port })
     let key = address_key(bound)

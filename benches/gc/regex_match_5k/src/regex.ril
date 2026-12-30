@@ -481,8 +481,7 @@ where
     }
 
     mut fn add_state(start_pc: int, pos: int, mut list: []int)
-        &up(mut visited, mut stack, gen)
-        -> () {
+        &up(mut visited, mut stack, gen) -> () {
         push_stack(start_pc, 0)
         loop 1 as sp, n_insts as rem
         where sp >= 0 {

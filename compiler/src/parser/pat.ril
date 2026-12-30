@@ -172,7 +172,7 @@ fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
                     "nominal wrap pattern requires tightly attached '::('",
                 ))
             }
-            let _ = State::bump_span()
+            State::bump_span()
             if !State::tight_text("(") {
                 return Err(Diag::error(
                     Code::E0120,
@@ -180,7 +180,7 @@ fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
                     "nominal wrap pattern requires tightly attached '::('",
                 ))
             }
-            let _ = State::open_delim("(", ")", Layout::List)?
+            State::open_delim("(", ")", Layout::List)?
             let items = State::parse_list(
                 ")",
                 parse_positional_pattern_item,
@@ -195,7 +195,7 @@ fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
                     "dynamic variant pattern requires tightly attached '::['",
                 ))
             }
-            let _ = State::bump_span()
+            State::bump_span()
             if !State::tight_text("[") {
                 return Err(Diag::error(
                     Code::E0120,
@@ -203,7 +203,7 @@ fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
                     "dynamic variant pattern requires tightly attached '::['",
                 ))
             }
-            let _ = State::open_delim("[", "]", Layout::List)?
+            State::open_delim("[", "]", Layout::List)?
             let tag = ParseExpr::parse_expr()?
             State::skip_lines()
             State::close_delim("]")?
@@ -229,7 +229,7 @@ fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
             Ok(Pattern::DynamicConstructor(path, tag, payload))
         }
         State::tight_text("(") -> {
-            let _ = State::open_delim("(", ")", Layout::List)?
+            State::open_delim("(", ")", Layout::List)?
             let items = State::parse_list(
                 ")",
                 parse_positional_pattern_item,
@@ -268,18 +268,18 @@ fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
         }
     let kind = match {
         tok_txt == "_" -> {
-            let _ = State::bump_span()
+            State::bump_span()
             Pattern::Wildcard
         }
         tok_txt == "<" -> {
-            let _ = State::open_delim("<", ">", Layout::List)?
+            State::open_delim("<", ">", Layout::List)?
             let ty = Ty::parse_type_expr(true)?
             State::skip_lines()
             State::close_delim(">")?
             Pattern::TypePat(ty)
         }
         tok_txt == "(" -> {
-            let _ = State::open_delim("(", ")", Layout::List)?
+            State::open_delim("(", ")", Layout::List)?
             let children = State::parse_list(
                 ")",
                 parse_positional_pattern_item,
@@ -296,7 +296,7 @@ fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
         }
         tok_txt == "[" || is_str_slice -> {
             let is_text = State::eat_text("str")
-            let _ = State::open_delim("[", "]", Layout::List)?
+            State::open_delim("[", "]", Layout::List)?
             let elems = State::parse_list("]", \-> {
                 if State::eat_text("..") {
                     let r_start = State::last_span()
@@ -359,7 +359,7 @@ fn parse_pattern_atom_fallback(
         _ if State::is_text("-") || ParseExpr::is_literal_kind(k) ->
             Ok(Pattern::LiteralPat(parse_pattern_literal()?))
         Kind::Keyword(_) | Kind::Primitive(_) -> {
-            let _ = State::parse_name(Some(Word::Value), false)?
+            State::parse_name(Some(Word::Value), false)?
             Err(State::unexpected("expected pattern"))
         }
         _ -> Err(State::unexpected("expected pattern"))
@@ -379,7 +379,7 @@ fn parse_pattern_literal() @Parser -> !<Literal, Diagnostic> {
 }
 
 fn parse_record_pattern() @Parser -> new !<Pattern, Diagnostic> {
-    let _ = State::open_delim(".{{", "}}", Layout::List)?
+    State::open_delim(".{{", "}}", Layout::List)?
     State::skip_lines()
     let mut fields: []PatternField = []
     var rest = RecordRest::Absent
@@ -393,7 +393,7 @@ fn parse_record_pattern() @Parser -> new !<Pattern, Diagnostic> {
                         RecordRest::Ignore
                     }
                 State::skip_lines()
-                let _ = State::eat_text(",")
+                State::eat_text(",")
                 State::skip_lines()
             } else {
                 let storage = ParsePath::parse_storage(false)?

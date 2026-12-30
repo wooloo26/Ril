@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC token cursor accessors and tight-pair checks
-
 -- Token stream cursor with `sub`-sealed bounds invariant, `FileKind`, and top-level `main` detection.
 
 use pkg/spans::(SourceFile)

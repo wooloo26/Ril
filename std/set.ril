@@ -14,7 +14,7 @@ pub fn empty<T>() @gc -> new Set<T> |> LenEq<0>
 -- Allocates an empty `Set<T>` with reserved space for at least `capacity` elements.
 pub fn with_capacity<T>(capacity: Nat) @gc -> new Set<T> |> LenEq<0>
 
-mut fn raw_insert<T>(mut set: Set<T>, value: T, unit: ()) -> ?()
+mut fn raw_insert<T>(mut set: Set<T>, value: T, unit: ()) @gc -> ?()
 where -> in(value, set) && Len<Pre<set>> <= Len<set> && Len<set> <= Len<Pre<set>> + 1
 
 -- Inserts `value` into `set` in place (no-op if already present).
@@ -23,7 +23,7 @@ where -> in(value, set) && Len<Pre<set>> <= Len<set> && Len<set> <= Len<Pre<set>
     let _ = raw_insert(mut set, value, ())
 }
 
-mut fn raw_remove<T>(mut set: Set<T>, value: T) -> ?()
+mut fn raw_remove<T>(mut set: Set<T>, value: T) @gc -> ?()
 where -> !in(value, set) && Len<Pre<set>> - 1 <= Len<set> && Len<set> <= Len<Pre<set>>
 
 -- Removes `value` from `set` in place, returning `true` if it was present.
@@ -32,7 +32,7 @@ where -> !in(value, set) && Len<Pre<set>> - 1 <= Len<set> && Len<set> <= Len<Pre
     raw_remove(mut set, value) != None
 }
 
-mut fn raw_pop_entry<T>(mut set: Set<T>) -> ?(T, ()) |> PopPost<set>
+mut fn raw_pop_entry<T>(mut set: Set<T>) @gc -> ?(T, ()) |> PopPost<set>
 
 -- Removes every element from `set` in place.
 pub mut fn clear<T>(mut set: Set<T>) @gc -> () where -> Len<set> == 0 {

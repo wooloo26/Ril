@@ -45,7 +45,13 @@ pub struct ParsedDirective {
     pub reason: Option<String>,
     /// Covered byte range in the file (whole file for `--! lint:`, attached `Stmt` span or line span).
     pub scope: (usize, usize),
-    pub fulfilled: bool,
+    pub fulfilled_targets: Vec<bool>,
+}
+
+impl ParsedDirective {
+    pub fn is_fulfilled(&self) -> bool {
+        self.fulfilled_targets.iter().any(|&b| b)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -273,13 +279,14 @@ impl FileDirectives {
                 }
             };
 
+            let target_count = targets.len();
             out.directives.push(ParsedDirective {
                 span: triv.span,
                 action,
                 targets,
                 reason,
                 scope,
-                fulfilled: false,
+                fulfilled_targets: vec![false; target_count],
             });
         }
 
@@ -287,22 +294,29 @@ impl FileDirectives {
     }
 
     /// Checks whether a finding at `span` for `rule` is suppressed by an `allow` or `expect`
-    /// directive, marking matching `expect` directives as fulfilled.
+    /// directive, marking matching targets as fulfilled.
     pub fn check_and_mark(&mut self, rule: &LintDescriptor, span: Span) -> bool {
         let mut suppressed = false;
         for dir in &mut self.directives {
-            if span.start >= dir.scope.0
-                && span.start <= dir.scope.1
-                && dir.targets.iter().any(|t| t.matches(rule))
-            {
+            if span.start >= dir.scope.0 && span.start <= dir.scope.1 {
                 if dir.action == DirectiveAction::Allow
                     && rule.requires_allow_reason()
                     && dir.reason.is_none()
                 {
                     continue;
                 }
-                dir.fulfilled = true;
-                suppressed = true;
+                let mut matched_any = false;
+                for (idx, target) in dir.targets.iter().enumerate() {
+                    if target.matches(rule) {
+                        if let Some(slot) = dir.fulfilled_targets.get_mut(idx) {
+                            *slot = true;
+                        }
+                        matched_any = true;
+                    }
+                }
+                if matched_any {
+                    suppressed = true;
+                }
             }
         }
         suppressed

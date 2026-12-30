@@ -738,6 +738,84 @@ impl Checker<'_> {
         self.where_proofs_rank_measures(&fun.signature.where_proofs)
     }
 
+    fn ast_flat_type_rel(
+        &self,
+        file: FileId,
+        ty_id: syntax::TypeId,
+        caller_t: DefinitionId,
+        depth: usize,
+    ) -> crate::sct::SctRel {
+        use crate::sct::SctRel;
+        if depth > 8 {
+            return SctRel::None;
+        }
+        match &self.ast(file).ty(ty_id).value {
+            syntax::Type::Named(path) if path.segments.len() == 1 => {
+                if self.resolve(path.span) == Some(caller_t) {
+                    SctRel::Le
+                } else {
+                    SctRel::None
+                }
+            }
+            syntax::Type::Project { base, .. } | syntax::Type::Raw(base) => {
+                if self.ast_flat_type_rel(file, *base, caller_t, depth + 1) != SctRel::None {
+                    SctRel::Lt
+                } else {
+                    SctRel::None
+                }
+            }
+            syntax::Type::Refined(Some(inner), _) => {
+                self.ast_flat_type_rel(file, *inner, caller_t, depth + 1)
+            }
+            _ => SctRel::None,
+        }
+    }
+
+    fn call_explicit_type_args_by_param(
+        &self,
+        caller_file: FileId,
+        call_span: Span,
+        callee_id: DefinitionId,
+    ) -> HashMap<DefinitionId, syntax::TypeId> {
+        let mut out = HashMap::new();
+        let def = self.hir.definition(callee_id);
+        let Some(stmt) = def.stmt else {
+            return out;
+        };
+        let def_file = def.name.span.file;
+        let StmtKind::Function(fun) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return out;
+        };
+        let caller_ast = self.ast(caller_file);
+        let Some(call_node) = caller_ast.expressions().find(|n| n.span == call_span) else {
+            return out;
+        };
+        let syntax::Expr::Call { callee, .. } = &call_node.value else {
+            return out;
+        };
+        let syntax::Expr::Path(path) = &caller_ast.expr(*callee).value else {
+            return out;
+        };
+        let Some(seg) = path.segments.last() else {
+            return out;
+        };
+        let explicit_tys: Vec<syntax::TypeId> = seg
+            .arguments
+            .iter()
+            .filter_map(syntax::GenericArg::as_type_id)
+            .collect();
+        let type_params: Vec<DefinitionId> = fun
+            .generics
+            .iter()
+            .filter(|g| !g.is_effect)
+            .filter_map(|g| self.resolve(g.name.span))
+            .collect();
+        for (param_id, ty_id) in type_params.into_iter().zip(explicit_tys) {
+            out.insert(param_id, ty_id);
+        }
+        out
+    }
+
     fn record_fn_sct_call(
         &mut self,
         env: &Env,
@@ -784,13 +862,29 @@ impl Checker<'_> {
             return;
         }
 
+        let explicit_ast_tys = if env.flags.checking_mapped_dependent
+            && !caller_flat_tys.is_empty()
+            && !callee_flat_tys.is_empty()
+        {
+            self.call_explicit_type_args_by_param(env.ctx.file, call_span, callee_id)
+        } else {
+            HashMap::new()
+        };
         let mut flat_type_mat = RectSctMatrix::new(caller_flat_tys.len(), callee_flat_tys.len());
         for (dst_idx, &dst_t) in callee_flat_tys.iter().enumerate() {
-            let Some(crate::GenericValue::Type(callee_ty)) = generics.get(&dst_t) else {
-                continue;
+            let callee_ty_opt = match generics.get(&dst_t) {
+                Some(crate::GenericValue::Type(ty)) => Some(ty),
+                _ => None,
             };
             for (src_idx, &src_t) in caller_flat_tys.iter().enumerate() {
-                let rel = self.flat_type_rel(env, callee_ty, src_t, 0);
+                let mut rel = callee_ty_opt.map_or(SctRel::None, |callee_ty| {
+                    self.flat_type_rel(env, callee_ty, src_t, 0)
+                });
+                if rel == SctRel::None
+                    && let Some(&ast_ty_id) = explicit_ast_tys.get(&dst_t)
+                {
+                    rel = self.ast_flat_type_rel(env.ctx.file, ast_ty_id, src_t, 0);
+                }
                 if rel != SctRel::None {
                     flat_type_mat.set(src_idx, dst_idx, rel);
                 }

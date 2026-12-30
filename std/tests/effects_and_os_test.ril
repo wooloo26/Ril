@@ -374,7 +374,7 @@ fn duration_random_helpers_and_sys_format_bytes_hex() -> () {
     let _b = Random::next_bool()
     for 0..16 {
         let f = Random::next_f64()
-        assert_eq(f >= 0.0 && f < 1.0, true)
+        assert_eq(in(f, 0.0..1.0), true)
         let r = Random::next_range(-10, 10)
         assert_eq(in(r, (-10)..10), true)
     }

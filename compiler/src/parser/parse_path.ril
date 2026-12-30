@@ -285,7 +285,7 @@ fn parse_mapped_mode_expr() @Parser -> !<ExprId, Diagnostic> {
     var node = Parser::add_expr(State::join_last(start), Expr::PathExpr(path))
     loop @diverge {
         if State::at_kind(Kind::Dot) {
-            let _ = State::bump_span()
+            State::bump_span()
             if State::eat_kind(Kind::Ident(IdentKind::Wildcard)) {
                 node = Parser::add_expr(State::join_last(start), Expr::Raw(node, false))
             } else {
@@ -350,7 +350,7 @@ fn parse_pattern_let_storage(
     allow_bracket_mode: bool,
 ) @Parser -> Storage {
     let cp = State::checkpoint()
-    let _ = State::bump_span()
+    State::bump_span()
     let Some(first_path) = parse_let_storage_path() else {
         State::rollback(cp)
         return Nodes::plain_storage()
@@ -366,7 +366,7 @@ fn parse_pattern_let_storage(
     }
     if record && State::is_text("let") {
         let cp2 = State::checkpoint()
-        let _ = State::bump_span()
+        State::bump_span()
         if let Some(second_path) = parse_let_storage_path() {
             State::commit(cp2)
             State::commit(cp)
@@ -459,7 +459,7 @@ pkg fn parse_type_pattern_path() @Parser -> !<Path, Diagnostic> {
                 State::parse_name(Some(Word::Pascal), false)?
             }
             let args: []GenericArg = if State::at_kind(Kind::Lt) {
-                let _ = State::open_delim("<", ">", Layout::List)?
+                State::open_delim("<", ">", Layout::List)?
                 State::parse_list(">", \-> {
                     let pk = State::current()._.kind
                     if pk == Kind::Keyword(Kw::Var) || pk == Kind::Keyword(Kw::Mut) ||
@@ -483,7 +483,7 @@ pkg fn parse_type_pattern_path() @Parser -> !<Path, Diagnostic> {
 }
 
 fn parse_generic_args() @Parser -> new !<[]GenericArg, Diagnostic> {
-    let _ = State::open_delim("<", ">", Layout::List)?
+    State::open_delim("<", ">", Layout::List)?
     State::parse_list(">", parse_generic_arg)
 }
 
@@ -508,7 +508,7 @@ fn parse_effect_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
             match {
                 !State::eat_text("@") -> ()
                 State::is_text("(") && State::current()._.tight_left -> {
-                    let _ = State::open_delim("(", ")", Layout::List)?
+                    State::open_delim("(", ")", Layout::List)?
                     State::close_delim(")")?
                 }
                 _ -> {
@@ -596,7 +596,7 @@ pkg fn parse_generics() @Parser -> new !<[]GenericParam, Diagnostic> {
     if !State::is_text("<") {
         return Ok([])
     }
-    let _ = State::open_delim("<", ">", Layout::List)?
+    State::open_delim("<", ">", Layout::List)?
     State::parse_list(">", parse_generic_param)
 }
 

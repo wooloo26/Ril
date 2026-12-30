@@ -32,7 +32,7 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
 pkg fn parse_recur_jump_expr() @Parser -> !<Expr, Diagnostic> {
-    let _ = State::bump_span()
+    State::bump_span()
     if !State::tight_text("(") {
         return Err(Diag::error(
             Code::E0120,
@@ -40,7 +40,7 @@ pkg fn parse_recur_jump_expr() @Parser -> !<Expr, Diagnostic> {
             "'recur' is a jump inside 'loop' and requires tight '(' as 'recur(...)' (or 'return recur target(...)')",
         ))
     }
-    let _ = State::open_delim("(", ")", Layout::List)?
+    State::open_delim("(", ")", Layout::List)?
     let args = State::parse_list(")", \-> {
         let name = if ParseExpr::has_word_before_colon() {
             let n = State::parse_name(Some(Word::Value), false)?
@@ -60,8 +60,7 @@ pkg fn parse_recur_jump_expr() @Parser -> !<Expr, Diagnostic> {
     Ok(Expr::RecurJump(args))
 }
 
-pkg fn parse_for_expr(is_meta: bool, start: Span) @Parser -> !<Expr, Diagnostic> {
-    let _ = start
+pkg fn parse_for_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
     if is_meta {
         let (mode, mode_span, pat, source) = ParseExpr::parse_for_clause(false)?
         State::skip_lines()
@@ -115,7 +114,7 @@ pkg fn parse_for_expr(is_meta: bool, start: Span) @Parser -> !<Expr, Diagnostic>
             }
             State::skip_lines()
             if State::is_text(",") {
-                let _ = State::bump_span()
+                State::bump_span()
                 State::skip_lines()
                 if !State::is_text("{{") && !State::is_text("where") {
                     return Err(Diag::error(
@@ -149,9 +148,8 @@ pkg fn parse_for_expr(is_meta: bool, start: Span) @Parser -> !<Expr, Diagnostic>
     Ok(Expr::ForExpr(false, source, mode, mode_span, pat, state, spec, body, exit))
 }
 
-pkg fn parse_loop_expr(start: Span) @Parser -> !<Expr, Diagnostic> {
-    let _ = start
-    let _ = State::bump_span()
+pkg fn parse_loop_expr() @Parser -> !<Expr, Diagnostic> {
+    State::bump_span()
     var allow_diverge = false
     if State::at_kind(Kind::At) {
         let is_tight_diverge = match State::peek_token(1) {
@@ -167,8 +165,8 @@ pkg fn parse_loop_expr(start: Span) @Parser -> !<Expr, Diagnostic> {
                 "expected '@diverge' after 'loop'",
             ))
         }
-        let _ = State::bump_span()
-        let _ = State::bump_span()
+        State::bump_span()
+        State::bump_span()
         allow_diverge = true
     }
     State::skip_lines()
@@ -218,7 +216,7 @@ pkg fn parse_loop_expr(start: Span) @Parser -> !<Expr, Diagnostic> {
 }
 
 pkg fn parse_if_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
-    let _ = State::bump_span()
+    State::bump_span()
     let cond = parse_condition()?
     State::skip_lines()
     let yes = parse_block()?
@@ -240,7 +238,7 @@ pkg fn parse_if_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
 }
 
 pkg fn parse_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
-    let _ = State::bump_span()
+    State::bump_span()
     State::skip_lines()
     if State::is_text("{{") {
         return parse_guard_match_expr(is_meta)
@@ -253,8 +251,8 @@ pkg fn parse_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
 }
 
 fn parse_match_arms_block() @Parser -> new !<[]MatchArm, Diagnostic> {
-    let _ = State::open_delim("{{", "}}", Layout::Block)?
-    let _ = State::separators()
+    State::open_delim("{{", "}}", Layout::Block)?
+    State::separators()
     let mut arms: []MatchArm = []
     loop @diverge {
         if !State::is_text("}}") {
@@ -281,7 +279,7 @@ fn parse_match_arm() @Parser -> !<MatchArm, Diagnostic> {
         (State::is_text("meta") && State::next_text() == "if") || State::is_text("if") -> {
             let start = State::cur_span()
             let is_meta = State::eat_text("meta")
-            let _ = State::bump_span()
+            State::bump_span()
             let cond = parse_condition()?
             State::skip_lines()
             let yes = parse_match_arms_block()?
@@ -322,8 +320,8 @@ fn parse_match_arm() @Parser -> !<MatchArm, Diagnostic> {
 }
 
 fn parse_guard_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
-    let _ = State::open_delim("{{", "}}", Layout::Block)?
-    let _ = State::separators()
+    State::open_delim("{{", "}}", Layout::Block)?
+    State::separators()
     let frozen = {
         let mut arms: []GuardArm = []
         loop @diverge {
@@ -468,7 +466,7 @@ fn parse_loop_spec() @Parser -> !<LoopSpec, Diagnostic> {
                 "'where' clauses do not use '{{ ... }}'",
             ))
         }
-        let _ = State::separators()
+        State::separators()
         loop @diverge {
             if !State::at_kind(Kind::Eof) && !State::is_text("{{") {
                 match {
@@ -517,7 +515,7 @@ pkg fn parse_recur_measure() @Parser -> !<WhereProof, Diagnostic> {
             "'where recur(...)' requires tightly attached '('",
         ))
     }
-    let _ = State::open_delim("(", ")", Layout::List)?
+    State::open_delim("(", ")", Layout::List)?
     let measures = State::parse_list(")", ParseExpr::parse_type_static_expr)?
     let span = State::join_last(start)
     if len(measures) == 0 {

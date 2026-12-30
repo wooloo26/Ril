@@ -51,8 +51,7 @@ pub ref fn map_values<K, V, U>(ref map: [K: via V], f: fn(via V) @& -> U) @gc ->
 
 -- Transforms each `(key, value)` entry with `f`; later duplicate keys overwrite earlier ones.
 pub ref fn map_entries<K, V, K2, V2>(ref map: [K: via V], f: fn(K, via V) @& -> (K2, V2))
-    @gc
-    -> new [K2: V2] {
+    @gc -> new [K2: V2] {
     let mut out: [K2: V2] = [:]
     for map as (k, via v) {
         let (k2, v2) = f(k, v)

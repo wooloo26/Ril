@@ -6,12 +6,12 @@
 
 use std/async_io
 use std/bits
-use std/task
 use std/net
 use std/parallel
 use std/process
 use std/sync
 use std/sys
+use std/task
 use std/test
 use std/time
 
@@ -61,9 +61,9 @@ meta[Test::Case, Test::tag("io")]
 fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
     with Sync::host()
     let cell = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
-    let _ = Parallel::join(
+    Parallel::join(
         \-> {
-            for 0..200 as _ {
+            for 0..200 {
                 let _ = Sync::SharedCell::update(cell, \snap -> {
                     let next = derive(snap, d) {
                         d.count += 1
@@ -73,7 +73,7 @@ fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
             }
         },
         \-> {
-            for 0..200 as _ {
+            for 0..200 {
                 let _ = Sync::SharedCell::update(cell, \snap -> {
                     let next = derive(snap, d) {
                         d.count += 1
@@ -272,7 +272,7 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
                     Err(e) -> panic(Net::message(e))
                 }
                 defer Net::Tcp::close_stream(client)
-                let _ = match Net::Tcp::write(ref client, String::encode_utf8("ping")) {
+                match Net::Tcp::write(ref client, String::encode_utf8("ping")) {
                     Ok(n) -> n
                     Err(e) -> panic(Net::message(e))
                 }
@@ -292,7 +292,7 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
                 Err(e) -> panic(Net::message(e))
             }
             let req_s = String::decode_utf8(req) ?? "bad"
-            let _ = match Net::Tcp::write(ref server, String::encode_utf8("{req_s}_pong")) {
+            match Net::Tcp::write(ref server, String::encode_utf8("{req_s}_pong")) {
                 Ok(n) -> n
                 Err(e) -> panic(Net::message(e))
             }
@@ -530,7 +530,7 @@ fn test_with_as_parameterized_and_fallible_sugar() -> () {
         Test::assert_eq(xs?[3], Some(40))
 
         let atomic_val = Sys::Atomic::scoped<U64>(5, \ref a -> {
-            let _ = Sys::Atomic::fetch_add(ref a, 7)
+            Sys::Atomic::fetch_add(ref a, 7)
             Sys::Atomic::load(ref a)
         })
         Test::assert_eq(atomic_val, 12)
@@ -578,7 +578,7 @@ fn test_seq_mut_seq_and_split_mut_on_sys_buffer() -> () {
     Test::assert_eq(sum_u32_seq(ref buf), 66)
 }
 
--- lint: allow(may_abort, may_diverge) -- bounded binary fork-join tree recursion via Parallel::join closures (depth <= 9)
+-- lint: allow(may_abort) -- bounded binary fork-join tree recursion via Parallel::join closures (depth <= 9)
 fn par_tree_sum(depth: 0..=9) -> int where recur(depth) {
     if depth == 0 {
         1
@@ -718,7 +718,7 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
 
         -- 3. Stateless-`Rx` `Task::Watch` with explicit `Version` tokens & multiple observers.
         {
-            let (wtx, wrx1) = Task::Watch::create<BoxedItem>(BoxedItem.{ id: 1, tag: "v0" })
+            let (wtx, wrx1) = Task::Watch::create(BoxedItem.{ id: 1, tag: "v0" })
             let wrx2 = Task::Watch::subscribe(wtx)
             let (init_val, v0) = Task::Watch::latest(wrx1)
             Test::assert_eq(init_val.id, 1)
@@ -850,7 +850,7 @@ fn test_piped_child_wait_fd_poll_many_and_host_signal() @io -> () {
         }
 
         -- Send payload into child's stdin and close write end so `read` finishes.
-        let _ = match Sys::Io::write(ref in_fd, bytes"hello_pipe\n", 0, 11) {
+        match Sys::Io::write(ref in_fd, bytes"hello_pipe\n", 0, 11) {
             Ok(n) -> n
             Err(_) -> panic("Sys::Io::write to stdin pipe failed")
         }
@@ -928,7 +928,7 @@ fn test_sync_channel_and_watch_cross_pool_host_interop() @io -> () {
             panic("bounded channel oom")
         }
         defer Sync::Channel::close_receiver(rx)
-        let (wtx, wrx) = Task::Watch::create<int>(0)
+        let (wtx, wrx) = Task::Watch::create(0)
         let (_, v0) = Task::Watch::latest(wrx)
 
         with Task::scope() as mut s
@@ -1090,7 +1090,7 @@ fn test_channel_stale_sender_close_wake_and_watch_post_close_send() -> () {
         }
 
         -- 3. Task::Watch::send after close does not publish a newer version.
-        let (wtx, wrx) = Task::Watch::create<int>(10)
+        let (wtx, wrx) = Task::Watch::create(10)
         Task::Watch::send(wtx, 20)
         let (v_before, ver_before) = Task::Watch::latest(wrx)
         Test::assert_eq(v_before, 20)

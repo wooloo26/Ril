@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC byte scanners for diagnostic code matching, fence ticks, and bracket balance
-
 -- Specification, `codes.rs` parity, and stdlib doc-comment auditor.
 
 pkg type nom SpecReport(.{
@@ -187,7 +185,7 @@ pkg fn audit_spec(spec_text: str) -> SpecReport {
 pkg fn audit_std_docs(path: str, src: str) -> new []str {
     let lines = String::lines(src)
     let mut errors: []str = []
-    let _ = for 0..len(lines) as li, (false, 0) as (prev_is_doc, meta_depth): (bool, U62) {
+    for 0..len(lines) as li, (false, 0) as (prev_is_doc, meta_depth): (bool, U62) {
         let line_no = li + 1
         let trimmed = String::trim(lines[li])
         if meta_depth > 0 {

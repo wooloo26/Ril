@@ -48,11 +48,11 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
         return parse_type_fn_decl()
     }
     if State::at_ident_bytes(bytes"nom") {
-        let _ = State::bump_span()
+        State::bump_span()
         return parse_nominal_type_decl(is_linear, rep_vis, rep_vis_start)
     }
     if State::at_ident_bytes(bytes"sum") {
-        let _ = State::bump_span()
+        State::bump_span()
         return parse_sum_type_decl(is_linear, rep_vis)
     }
     if is_linear {
@@ -156,8 +156,7 @@ fn parse_type_fn_decl() @Parser -> !<TypeDecl, Diagnostic> {
 }
 
 fn parse_type_fn_return()
-    @Parser
-    -> !<(TypeFnReturn, TypeKind, RepVisibility, Span, bool), Diagnostic> {
+    @Parser -> !<(TypeFnReturn, TypeKind, RepVisibility, Span, bool), Diagnostic> {
     let is_linear_type = State::at_ident_bytes(bytes"linear") &&
         State::peek_kind(1) == Some(Kind::Keyword(Kw::TypeKw))
     let starts_nom_or_sum = match {
@@ -184,21 +183,21 @@ fn parse_type_fn_return()
         )
     }
     let is_linear = if is_linear_type {
-        let _ = State::bump_span()
+        State::bump_span()
         true
     } else {
         false
     }
-    let _ = State::require_text("type")?
+    State::require_text("type")?
     let rep_vis_start = State::cur_span()
     let rep_vis = Decl::parse_decl_rep_vis("type")?
     match {
         State::at_ident_bytes(bytes"nom") -> {
-            let _ = State::bump_span()
+            State::bump_span()
             Ok(TypeFnReturn::RetNominal, TypeKind::Nominal, rep_vis, rep_vis_start, is_linear)
         }
         State::at_ident_bytes(bytes"sum") -> {
-            let _ = State::bump_span()
+            State::bump_span()
             Ok(TypeFnReturn::RetSum, TypeKind::Alias, rep_vis, rep_vis_start, is_linear)
         }
         _ -> Err(Diag::error(
@@ -289,7 +288,7 @@ fn parse_sum_type_decl(is_linear: bool, rep_vis: RepVisibility) @Parser -> !<Typ
             "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) sum Name {{ ... }}'",
         ))
     }
-    let _ = State::open_delim("{{", "}}", Layout::Block)?
+    State::open_delim("{{", "}}", Layout::Block)?
     let variants = parse_sum_variants()?
     State::close_delim("}}")?
     if State::is_text("|>") {
@@ -310,8 +309,7 @@ fn parse_sum_type_decl(is_linear: bool, rep_vis: RepVisibility) @Parser -> !<Typ
 }
 
 fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
-    @Parser
-    -> !<(TypeKind, RepVisibility, TypeDefinition), Diagnostic> {
+    @Parser -> !<(TypeKind, RepVisibility, TypeDefinition), Diagnostic> {
     let opening = State::open_delim("(", ")", Layout::List)?
     State::skip_lines()
     if State::is_text("sub") || State::is_text("pkg") {
@@ -338,7 +336,7 @@ fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
             State::is_text(".{{")
         let prev_allow = Parser::swap_allow_record_field_vis(allow_field_vis)
         let ty_res = Ty::parse_ty()
-        let _ = Parser::swap_allow_record_field_vis(prev_allow)
+        Parser::swap_allow_record_field_vis(prev_allow)
         let ty = ty_res?
         if State::at_kind(Kind::At) || State::at_kind(Kind::Amp) {
             return Err(Diag::error(
@@ -425,7 +423,7 @@ fn parse_data_type_definition() @Parser -> new !<TypeDefinition, Diagnostic> {
 
 fn parse_sum_variants() @Parser -> new !<[]Variant, Diagnostic> {
     let mut variants: []Variant = []
-    let _ = State::separators()
+    State::separators()
     loop @diverge {
         if !State::is_text("}}") {
             let v = parse_sum_variant(true)?

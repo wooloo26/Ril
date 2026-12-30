@@ -28,7 +28,7 @@ pub fn message(error: Error) -> str {
     }
 }
 
-fn decode_error(raw: (int, str)) -> Error {
+fn decode_error(raw: (int, str)) @gc -> Error {
     let (code, detail) = raw
     match code {
         0 -> Error::UnexpectedEof
@@ -43,19 +43,19 @@ fn decode_error(raw: (int, str)) -> Error {
 
 fn print_raw(text: str) @io -> ()
 fn eprint_raw(text: str) @io -> ()
-fn read_stdin_bytes_raw() @io -> !<bytes, (int, str)>
-fn read_stdin_line_raw() @io -> !<?str, (int, str)>
-fn read_stdin_exact_raw(count: Nat) @io -> !<bytes, (int, str)>
+fn read_stdin_bytes_raw() @io @gc -> !<bytes, (int, str)>
+fn read_stdin_line_raw() @io @gc -> !<?str, (int, str)>
+fn read_stdin_exact_raw(count: Nat) @io @gc -> !<bytes, (int, str)>
 
-fn read_stdin_bytes_host() @io -> !<bytes, Error> {
+fn read_stdin_bytes_host() @io @gc -> !<bytes, Error> {
     Result::map_error(read_stdin_bytes_raw(), decode_error)
 }
 
-fn read_stdin_line_host() @io -> !<?str, Error> {
+fn read_stdin_line_host() @io @gc -> !<?str, Error> {
     Result::map_error(read_stdin_line_raw(), decode_error)
 }
 
-fn read_stdin_exact_host(count: Nat) @io -> !<bytes, Error> {
+fn read_stdin_exact_host(count: Nat) @io @gc -> !<bytes, Error> {
     Result::map_error(read_stdin_exact_raw(count), decode_error)
 }
 
@@ -137,17 +137,17 @@ pub with fn capture(stdin_data: bytes = bytes"") @gc @with(Console) -> ref Captu
     }
     cap
 where
-    mut fn do_read_all() &up(mut cursor) -> !<bytes, Error> {
+    mut fn do_read_all() @gc &up(mut cursor) -> !<bytes, Error> {
         Ok(Bytes::Cursor::take_rest(mut cursor))
     }
 
-    mut fn do_read_line() &up(mut cursor) -> !<?str, Error> {
+    mut fn do_read_line() @gc &up(mut cursor) -> !<?str, Error> {
         if Bytes::Cursor::is_eof(ref cursor) {
             return Ok(None)
         }
         let start = Bytes::Cursor::position(ref cursor)
         Bytes::Cursor::skip_until_byte(mut cursor, '\n')
-        let _ = Bytes::Cursor::consume_byte(mut cursor, '\n')
+        Bytes::Cursor::consume_byte(mut cursor, '\n')
         let end = Bytes::Cursor::position(ref cursor)
         match stdin_data?[start..end] {
             Some(chunk) -> match String::decode_utf8(chunk) {
@@ -158,7 +158,7 @@ where
         }
     }
 
-    mut fn do_read_exact(count: Nat) &up(mut cursor) -> !<bytes, Error> {
+    mut fn do_read_exact(count: Nat) @gc &up(mut cursor) -> !<bytes, Error> {
         match Bytes::Cursor::take_exact(mut cursor, count) {
             Some(chunk) -> Ok(chunk)
             None -> Err(Error::UnexpectedEof)

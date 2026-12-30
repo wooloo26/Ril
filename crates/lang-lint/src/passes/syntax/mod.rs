@@ -1,5 +1,6 @@
 mod complexity;
 mod imports;
+mod meta;
 mod style;
 
 use lang_source::span::FileId;
@@ -29,6 +30,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
         };
 
         imports::check_import_order(ctx, env);
+        meta::check_redundant_meta(ctx, env);
         for &item in &ast.items {
             style::walk_stmt(ctx, env, item, true, 0);
         }

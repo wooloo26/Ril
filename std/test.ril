@@ -73,11 +73,11 @@ pub fn expect_some<T>(via opt: ?T, message: str = "Test::expect_some failed: got
     opt ?? panic(message)
 }
 
-fn fail_header(op: str, message: str) -> str {
+fn fail_header(op: str, message: str) @gc -> str {
     if message == "" { "Test::{op} failed" } else { "Test::{op} failed ({message})" }
 }
 
-fn unified_diff(expected: str, actual: str) -> str {
+fn unified_diff(expected: str, actual: str) @gc -> str {
     let left = String::lines(expected)
     let right = String::lines(actual)
     let n = len(left)

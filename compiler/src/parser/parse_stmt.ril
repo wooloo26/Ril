@@ -89,7 +89,7 @@ pkg fn parse_sequence(
 ) @Parser -> new !<[]StmtId, Diagnostic> {
     let mut items: []StmtId = []
     var saw_module_decl = false
-    let _ = State::separators()
+    State::separators()
     loop @diverge {
         let stop = State::at_kind(Kind::Eof) || at_close(close) ||
             (context == DeclContext::Block && State::is_text("where"))
@@ -147,7 +147,7 @@ pkg fn sync_statement(close: ?str, context: DeclContext) @Parser -> () {
         }
         if brace_depth == 0 {
             if State::at_kind(Kind::Newline) || State::is_text(";") {
-                let _ = State::separators()
+                State::separators()
                 return
             }
             if at_close(close) || (context == DeclContext::Block && State::is_text("where")) {
@@ -248,7 +248,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                     "'with fn' cannot be combined with 'meta'",
                 ))
             }
-            let _ = State::bump_span()
+            State::bump_span()
             let write_mode = Decl::parse_fn_write_mode()?
             if State::next_text() == "main" {
                 return Err(Diag::error(
@@ -274,13 +274,13 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         }
         cur_t == "type" -> StmtKind::TypeDeclStmt(TypeDecl::parse_type_decl(false)?)
         cur_t == "linear" && is_linear_type -> {
-            let _ = State::bump_span()
+            State::bump_span()
             StmtKind::TypeDeclStmt(TypeDecl::parse_type_decl(true)?)
         }
         cur_t == "sub" -> {
-            let _ = State::bump_span()
+            State::bump_span()
             let name = State::parse_name(Some(Word::Pascal), false)?
-            let _ = State::open_delim("{{", "}}", Layout::Block)?
+            State::open_delim("{{", "}}", Layout::Block)?
             let items = parse_sequence(Some("}}"), DeclContext::Sub)?
             State::close_delim("}}")?
             StmtKind::Sub(name, items)
@@ -347,7 +347,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         cur_t == "let" || cur_t == "var" -> parse_binding(is_meta, top)?
         cur_t == "defer" && !top -> parse_defer_stmt()?
         cur_t == "with" && !top -> {
-            let _ = State::bump_span()
+            State::bump_span()
             let after = State::skip_newlines_from(Parser::pos())
             match {
                 State::is_token_kind_at(after, Kind::LeftBrace) -> StmtKind::With(
@@ -447,8 +447,8 @@ pkg fn parse_attributes() @Parser -> new !<[]ExprId, Diagnostic> {
                 None -> false
             }
         if is_meta_attr {
-            let _ = State::bump_span()
-            let _ = State::open_delim("[", "]", Layout::List)?
+            State::bump_span()
+            State::open_delim("[", "]", Layout::List)?
             let more = State::parse_list("]", ParseExpr::parse_expr)?
             Array::extend(mut attrs, more)
             State::skip_lines()
@@ -569,7 +569,7 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
 }
 
 fn parse_defer_stmt() @Parser -> new !<StmtKind, Diagnostic> {
-    let _ = State::bump_span()
+    State::bump_span()
     let guard = if State::tight_text("(") {
         let lparen = State::open_delim("(", ")", Layout::List)?
         State::skip_lines()
@@ -604,8 +604,8 @@ fn parse_defer_stmt() @Parser -> new !<StmtKind, Diagnostic> {
 
 fn parse_with_group() @Parser -> new !<[]Handler, Diagnostic> {
     State::skip_lines()
-    let _ = State::open_delim("{{", "}}", Layout::Block)?
-    let _ = State::separators()
+    State::open_delim("{{", "}}", Layout::Block)?
+    State::separators()
     let mut handlers: []Handler = []
     loop @diverge {
         if !State::is_text("}}") {
@@ -631,7 +631,7 @@ pkg fn parse_handler() @Parser -> !<Handler, Diagnostic> {
         let cur = State::current()
         if cur._.tight_left && cur._.kind == Kind::Ident(IdentKind::Value) &&
             State::text() == "ctl" {
-            let _ = State::bump_span()
+            State::bump_span()
             true
         } else {
             return Err(Diag::error(Code::E0120, at_span, "expected '@ctl' on handler arm"))

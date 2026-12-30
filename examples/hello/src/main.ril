@@ -14,18 +14,8 @@ fn emit_squares(nums: []int) @Emit -> () {
     }
 }
 
--- lint: allow(unhandled_panic_in_main) -- example self-verification assertions
-fn main() @io -> () {
-    with Io::host()
+fn run_demo() -> (bool, []int) {
     let nums = [2, 3, 4, 5]
-    let squares = Array::map(nums, Calc::square)
-    Test::assert(squares[2] == 16)
-    Test::assert(Calc::safe_ratio(42, 6) == Some(7))
-    Test::assert(Calc::safe_ratio(42, 0) == None)
-
-    let raw = String::encode_utf8("hello-ril")
-    Test::assert(String::decode_utf8(raw) == Some("hello-ril"))
-
     var cleaned = false
     let done: []int = {
         let mut collected: []int = []
@@ -45,7 +35,29 @@ fn main() @io -> () {
         }
         collected
     }
+    (cleaned, done)
+}
+
+fn main() @io -> () {
+    with Io::host()
+    let (cleaned, done) = run_demo()
+    if cleaned && done?[3] == Some(25) {
+        Io::println("hello-ok")
+    }
+}
+
+meta[Test::Case]
+fn verify_hello_example() -> () {
+    let nums = [2, 3, 4, 5]
+    let squares = Array::map(nums, Calc::square)
+    Test::assert(squares?[2] == Some(16))
+    Test::assert(Calc::safe_ratio(42, 6) == Some(7))
+    Test::assert(Calc::safe_ratio(42, 0) == None)
+
+    let raw = String::encode_utf8("hello-ril")
+    Test::assert(String::decode_utf8(raw) == Some("hello-ril"))
+
+    let (cleaned, done) = run_demo()
     Test::assert(cleaned)
     Test::assert(done?[3] == Some(25))
-    Io::println("hello-ok")
 }

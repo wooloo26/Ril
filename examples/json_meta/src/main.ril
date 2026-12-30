@@ -100,9 +100,31 @@ fn describe_mode<T |> Meta::Sum>(m: T) -> str {
     }
 }
 
--- lint: allow(unhandled_panic_in_main) -- example self-verification assertions
 fn main() @io -> () {
     with Io::host()
+    let base = ServiceConfig::(.{
+        name: "gateway",
+        tags: ["edge", "ril"],
+    })
+    let canary = base
+        |> derive(draft) {
+            draft._.port = 9090
+            Array::push(mut draft._.tags, "canary")
+        }
+    let encoded = Json::encode(canary)
+    match Json::decode<ServiceConfig>(encoded) {
+        Ok(decoded) -> {
+            let wrapped = rewrap_nominal(decoded)
+            if wrapped._.name == "gateway" && wrapped._.port == 9090 {
+                Io::println("json-meta-ok ({TYPE_NAME}, {len(FIELD_KEYS)} fields)")
+            }
+        }
+        Err(e) -> Io::println("decode failed: {e}")
+    }
+}
+
+meta[Test::Case]
+fn verify_json_meta_example() -> () {
     Test::assert(String::contains(TYPE_NAME, "ServiceConfig"))
     Test::assert(len(FIELD_KEYS) == 4)
     Test::assert(HAS_PORT_DEFAULT)
@@ -125,18 +147,15 @@ fn main() @io -> () {
     Test::assert(canary._.port == 9090 && len(canary._.tags) == 3)
 
     let encoded = Json::encode(canary)
-    let decoded = match Json::decode<ServiceConfig>(encoded) {
-        Ok(c) -> c
-        Err(e) -> panic("decode failed: {e}")
+    let Ok(decoded) = Json::decode<ServiceConfig>(encoded) else {
+        panic("decode failed")
     }
     -- Manual `Meta::fields` mapped-record decode still works directly too.
-    let parsed_val = match Json::parse(encoded) {
-        Ok(v) -> v
-        Err(e) -> panic("json parse failed: {e}")
+    let Ok(parsed_val) = Json::parse(encoded) else {
+        panic("json parse failed")
     }
-    let manual = match config_from_json(parsed_val) {
-        Ok(c) -> c
-        Err(e) -> panic("manual decode failed: {e}")
+    let Ok(manual) = config_from_json(parsed_val) else {
+        panic("manual decode failed")
     }
     Test::assert(manual._.name == decoded._.name && manual._.port == decoded._.port)
     let manual_encoded = Json::encode(config_to_json(canary))
@@ -154,6 +173,4 @@ fn main() @io -> () {
     Test::assert(describe_mode(m0) == "Standby/0")
     Test::assert(describe_mode(m1) == "Active/1")
     Test::assert(describe_mode(m2) == "Canary/2")
-
-    Io::println("json-meta-ok ({TYPE_NAME}, {len(FIELD_KEYS)} fields)")
 }

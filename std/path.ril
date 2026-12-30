@@ -111,7 +111,7 @@ pub fn file_name(path: str) @gc -> ?str {
     }
 }
 
-fn split_name_ext(name: str) -> (str, ?str) {
+fn split_name_ext(name: str) @gc -> (str, ?str) {
     match String::last_split_once(name, ".") {
         Some(stem, ext) if stem != "" && ext != "" -> (stem, Some(ext))
         _ -> (name, None)

@@ -140,8 +140,8 @@ pkg fn parse_refinement_pred(piped_subject: bool) @Parser -> !<RefinementPred, D
         let Some(next) = State::peek_token(1) &&
         next._.kind == Kind::LeftParen &&
         next._.tight_left {
-        let _ = State::bump_span()
-        let _ = State::open_delim("(", ")", Layout::List)?
+        State::bump_span()
+        State::open_delim("(", ")", Layout::List)?
         State::skip_lines()
         let first = ParseExpr::parse_in_target()?
         State::skip_lines()
@@ -158,7 +158,7 @@ pkg fn parse_refinement_pred(piped_subject: bool) @Parser -> !<RefinementPred, D
             State::skip_lines()
             let target = ParseExpr::parse_in_target()?
             State::skip_lines()
-            let _ = State::eat_text(",")
+            State::eat_text(",")
             State::skip_lines()
             State::close_delim(")")?
             let in_expr = Parser::add_expr(
@@ -202,7 +202,7 @@ pkg fn parse_refinement_pred(piped_subject: bool) @Parser -> !<RefinementPred, D
         ))
     }
     if State::is_text("\\") {
-        let _ = State::bump_span()
+        State::bump_span()
         State::skip_lines()
         let param = State::parse_name(Some(Word::Value), false)?
         State::skip_lines()
@@ -223,9 +223,9 @@ pkg fn parse_refinement_pred(piped_subject: bool) @Parser -> !<RefinementPred, D
             return finish_range_refinement(start, lhs)
         }
         if Lookahead::paren_starts_lambda() {
-            let _ = State::open_delim("(", ")", Layout::List)?
+            State::open_delim("(", ")", Layout::List)?
             State::skip_lines()
-            let _ = State::bump_span()
+            State::bump_span()
             State::skip_lines()
             let param = State::parse_name(Some(Word::Value), false)?
             State::skip_lines()
@@ -367,7 +367,7 @@ pkg fn parse_type_prefix(pattern: bool) @Parser -> !<TypeId, Diagnostic> {
     let start = State::cur_span()
     match State::current()._.kind {
         Kind::Question -> {
-            let _ = State::bump_span()
+            State::bump_span()
             let inner = parse_type_prefix(pattern)?
             Ok(Parser::add_ty(State::join_last(start), TypeNode::OptionTy(inner)))
         }
@@ -393,7 +393,7 @@ fn is_bracket_storage_start() @Parser -> bool {
 }
 
 fn parse_bracket_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
-    let _ = State::open_delim("[", "]", Layout::List)?
+    State::open_delim("[", "]", Layout::List)?
     State::skip_lines()
     if State::is_text("]") {
         State::close_delim("]")?
@@ -436,7 +436,7 @@ fn parse_bracket_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
             None -> false
         }
         if next_is_value {
-            let _ = State::bump_span()
+            State::bump_span()
             let arr_len = if State::eat_text("_") {
                 ArrayLen::PatternWildcard
             } else {
@@ -453,7 +453,7 @@ fn parse_bracket_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
         return Ok(TypeNode::ArrayTy(storage, parse_type_prefix(pattern)?))
     }
     if pattern && State::is_text("_") && State::next_text() == "]" {
-        let _ = State::bump_span()
+        State::bump_span()
         State::skip_lines()
         State::close_delim("]")?
         let st = Storage::(.{ bind_mode: true, ..Nodes::plain_storage()._ })
@@ -650,7 +650,7 @@ fn parse_type_postfix(pattern: bool) @Parser -> !<TypeId, Diagnostic> {
     var node = Parser::add_ty(State::join_last(start), ty)
     loop @diverge {
         if State::tight_kind(Kind::Dot) {
-            let _ = State::bump_span()
+            State::bump_span()
             if State::eat_kind(Kind::Ident(IdentKind::Wildcard)) {
                 node = Parser::add_ty(State::join_last(start), TypeNode::Raw(node))
             } else {
@@ -697,13 +697,13 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
     let k = State::current()._.kind
     match {
         tok_txt == "linear" && !pattern && State::next_text() == "fn" -> {
-            let _ = State::bump_span()
-            let _ = State::bump_span()
+            State::bump_span()
+            State::bump_span()
             let raw = Decl::parse_signature(false, true)?
             Ok(TypeNode::Callable(Signature.{ is_linear: true, ..raw }))
         }
         tok_txt == "fn" && !pattern -> {
-            let _ = State::bump_span()
+            State::bump_span()
             Ok(TypeNode::Callable(Decl::parse_signature(false, true)?))
         }
         tok_txt == "fn" && pattern -> parse_callable_pattern()
@@ -711,9 +711,9 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
             State::next_text() == "{{" -> parse_sum_literal_type()
         tok_txt == "type" && State::next_text() == "fn" -> parse_type_fn_type(pattern)
         tok_txt == "type" -> {
-            let _ = State::bump_span()
+            State::bump_span()
             if State::tight_text("<") {
-                let _ = State::open_delim("<", ">", Layout::List)?
+                State::open_delim("<", ">", Layout::List)?
                 State::skip_lines()
                 if State::at_end(">") {
                     return Err(Diag::error(
@@ -741,13 +741,13 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
             }
         }
         tok_txt == "!" && State::at_glue(Kind::Bang, Kind::Lt) -> {
-            let _ = State::open_result_angle()?
+            State::open_result_angle()?
             let ok = parse_type_expr(pattern)?
             State::skip_lines()
             State::require_text(",")?
             let err = parse_type_expr(pattern)?
             State::skip_lines()
-            let _ = State::eat_text(",")
+            State::eat_text(",")
             State::skip_lines()
             State::close_delim(">")?
             Ok(TypeNode::ResultTy(ok, err))
@@ -755,7 +755,7 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
         tok_txt == "(" -> parse_paren_type_or_static_expr(pattern)
         tok_txt == ".{{" -> parse_record_type(pattern)
         tok_txt == "let" && pattern -> {
-            let _ = State::bump_span()
+            State::bump_span()
             let outer = State::parse_name(None, false)?
             let nt = State::next_text()
             if State::is_text("::") && (nt == "(" || nt == "{{") {
@@ -765,7 +765,7 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
             }
         }
         tok_txt == "_" && pattern -> {
-            let _ = State::bump_span()
+            State::bump_span()
             let nt = State::next_text()
             if State::is_text("::") && (nt == "(" || nt == "{{") {
                 parse_nominal_or_sum_pattern(None)
@@ -829,9 +829,9 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
 }
 
 fn parse_type_fn_type(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
-    let _ = State::bump_span()
+    State::bump_span()
     State::require_text("fn")?
-    let _ = State::open_delim("(", ")", Layout::List)?
+    State::open_delim("(", ")", Layout::List)?
     State::skip_lines()
     let (any_params, params): (bool, []TypeId) = if pattern && State::eat_text("..") {
         State::skip_lines()
@@ -846,7 +846,7 @@ fn parse_type_fn_type(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
 }
 
 fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
-    let _ = State::open_delim("(", ")", Layout::List)?
+    State::open_delim("(", ")", Layout::List)?
     State::skip_lines()
     if pattern && State::eat_text("..") {
         State::skip_lines()
@@ -927,7 +927,7 @@ fn parse_nominal_or_sum_pattern(outer: ?Name) @Parser -> new !<TypeNode, Diagnos
         }
         return Ok(TypeNode::NominalPattern(outer, payload))
     }
-    let _ = State::open_delim("{{", "}}", Layout::List)?
+    State::open_delim("{{", "}}", Layout::List)?
     State::skip_lines()
     let mut variants: []SumVariantPattern = []
     var rest = false
@@ -936,12 +936,12 @@ fn parse_nominal_or_sum_pattern(outer: ?Name) @Parser -> new !<TypeNode, Diagnos
             if State::eat_text("..") {
                 rest = true
                 State::skip_lines()
-                let _ = State::eat_text(",") || State::eat_text(";")
+                State::eat_text(",") || State::eat_text(";")
                 State::skip_lines()
             } else {
                 let name = State::parse_name(Some(Word::Pascal), false)?
                 let payload = if State::tight_text("(") {
-                    let _ = State::open_delim("(", ")", Layout::List)?
+                    State::open_delim("(", ")", Layout::List)?
                     Some(State::parse_list(")", \-> parse_type_expr(true))?)
                 } else {
                     None
@@ -960,12 +960,12 @@ fn parse_nominal_or_sum_pattern(outer: ?Name) @Parser -> new !<TypeNode, Diagnos
 }
 
 fn parse_callable_pattern() @Parser -> !<TypeNode, Diagnostic> {
-    let _ = State::bump_span()
+    State::bump_span()
     parse_callable_pattern_after_fn()
 }
 
 fn parse_callable_pattern_after_fn() @Parser -> !<TypeNode, Diagnostic> {
-    let _ = State::open_delim("(", ")", Layout::List)?
+    State::open_delim("(", ")", Layout::List)?
     State::skip_lines()
     let (any_params, params): (bool, [](Mode, TypeId)) = if State::eat_text("..") {
         State::skip_lines()
@@ -996,14 +996,14 @@ fn parse_callable_pattern_after_fn() @Parser -> !<TypeNode, Diagnostic> {
 fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
     let prev_allow = Parser::swap_allow_record_field_vis(false)
     let allow_field_vis = !pattern && prev_allow
-    let _ = State::open_delim(".{{", "}}", Layout::List)?
+    State::open_delim(".{{", "}}", Layout::List)?
     State::skip_lines()
     let mut fields: []TypeField = []
     var tail: ?FieldTail = None
     loop @diverge {
         if !State::is_text("}}") {
             if State::eat_text("..") {
-                let _ = State::eat_text("let")
+                State::eat_text("let")
                 tail =
                     Some(if State::at_kind(Kind::Ident(IdentKind::Pascal)) {
                         FieldTail::Named(State::parse_name(Some(Word::Pascal), false)?)
@@ -1011,7 +1011,7 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
                         FieldTail::Open
                     })
                 State::skip_lines()
-                let _ = State::eat_text(",")
+                State::eat_text(",")
                 State::skip_lines()
             } else {
                 let attrs = ParseStmt::parse_member_attributes()?
@@ -1022,7 +1022,7 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
                     State::skip_lines()
                     let mapped_storage = ParsePath::parse_mapped_record_storage()?
                     State::skip_lines()
-                    let _ = State::open_delim("(", ")", Layout::List)?
+                    State::open_delim("(", ")", Layout::List)?
                     State::skip_lines()
                     let key = ParseExpr::parse_expr()?
                     State::skip_lines()
@@ -1108,10 +1108,10 @@ fn parse_record_data_field(
 }
 
 fn parse_sum_literal_type() @Parser -> new !<TypeNode, Diagnostic> {
-    let _ = State::bump_span()
-    let _ = State::open_delim("{{", "}}", Layout::Block)?
+    State::bump_span()
+    State::open_delim("{{", "}}", Layout::Block)?
     let mut items: []SumLiteralItem = []
-    let _ = State::separators()
+    State::separators()
     loop @diverge {
         if !State::is_text("}}") {
             let item = if State::is_text("for") {
@@ -1119,7 +1119,7 @@ fn parse_sum_literal_type() @Parser -> new !<TypeNode, Diagnostic> {
                 State::skip_lines()
                 State::require_text("->")?
                 State::skip_lines()
-                let _ = State::open_delim("(", ")", Layout::List)?
+                State::open_delim("(", ")", Layout::List)?
                 State::skip_lines()
                 let tag = ParseExpr::parse_expr()?
                 State::skip_lines()

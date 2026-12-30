@@ -38,7 +38,7 @@ pub fn encode_utf8(text: str) @gc -> bytes
 -- Decodes UTF-8 `data`, returning `None` on invalid UTF-8.
 pub fn decode_utf8(data: bytes) @gc -> ?str
 
-ref fn raw_join(ref parts: []str, separator: str) -> str
+ref fn raw_join(ref parts: []str, separator: str) @gc -> str
 
 -- Joins `parts` with `separator` (default `""`) in a single allocation.
 pub ref fn join(ref parts: []str, separator: str = "") @gc -> str {

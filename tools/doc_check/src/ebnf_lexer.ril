@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC byte scanners for EBNF identifiers, strings, and char classes
-
 -- Lexer for EBNF production bodies.
 
 use std/core::U62_MAX

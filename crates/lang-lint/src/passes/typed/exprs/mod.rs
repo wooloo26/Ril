@@ -1377,8 +1377,14 @@ pub(in crate::passes::typed) fn walk_expr(
             }
             walk_expr(ctx, env, *value, clean_flags);
         }
-        Expr::Meta(value)
-        | Expr::Member { base: value, .. }
+        Expr::Meta(value) => {
+            let meta_flags = WalkFlags {
+                in_meta_context: true,
+                ..clean_flags
+            };
+            walk_expr(ctx, env, *value, meta_flags);
+        }
+        Expr::Member { base: value, .. }
         | Expr::Transfer {
             value: Some(value), ..
         } => {

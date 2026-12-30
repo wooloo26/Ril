@@ -214,7 +214,7 @@ meta let LEADING_ZEROS: []str = [
     "000000000000",
 ]
 
-fn pad_leading_zeros(text: str, width: 0..=12) -> str {
+fn pad_leading_zeros(text: str, width: 0..=12) @gc -> str {
     let missing = width - len(text)
     if in(missing, 1..=12) {
         "{LEADING_ZEROS[missing]}{text}"

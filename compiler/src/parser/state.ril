@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC token-kind and mode-bitmask helpers
-
 -- Ambient `Parser` effect, `ParserHandle`, rollback checkpoints, and delimiter/mode primitives.
 
 use pkg/ast/arena
@@ -486,7 +484,7 @@ pub fn bump_tokens(count: 1..) @Parser -> Span {
 
 pub fn eat_kind(k: Kind) @Parser -> bool {
     if at_kind(k) {
-        let _ = bump_span()
+        bump_span()
         true
     } else {
         false
@@ -495,7 +493,7 @@ pub fn eat_kind(k: Kind) @Parser -> bool {
 
 pub fn eat_text(want: str) @Parser -> bool {
     if is_text(want) {
-        let _ = bump_span()
+        bump_span()
         true
     } else {
         false
@@ -673,7 +671,7 @@ pub fn at_end(close_txt: str) @Parser -> bool {
 }
 
 pub fn close_delim(close_txt: str) @Parser -> !<(), Diagnostic> {
-    let _ = require_text(close_txt)?
+    require_text(close_txt)?
     let n = Parser::delimiters_len()
     if n > 0 {
         Parser::truncate_delimiters(n - 1)
@@ -745,7 +743,7 @@ pub fn parse_name(role: ?Word, wildcard: bool) @Parser -> !<Name, Diagnostic> {
             "identifier casing does not match its declaration",
         ))
     }
-    let _ = bump_span()
+    bump_span()
     Ok(owned_name_from_span(tok_sp))
 }
 

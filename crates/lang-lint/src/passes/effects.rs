@@ -419,13 +419,12 @@ fn check_function_effects(
 
     // 0a. explicit_implicit_behavior (default Deny): reject explicit @gc/@panic/@abort/@diverge
     // (or aliases expanding to them) on named functions unless explicitly allowed.
-    // When `explicit_alloc_gc` is active, `@gc` / `@alloc` on `pub fn` are mandated and exempt.
+    // When `explicit_alloc_gc` is active, `@gc` / `@alloc` on named functions are mandated and exempt.
     if ctx.may_fire(&registry::EXPLICIT_IMPLICIT_BEHAVIOR)
         && let Some(call) = fn_callable
         && !call.explicit_behaviors.is_empty()
     {
-        let exempt_alloc_gc =
-            visibility == Visibility::Public && ctx.may_fire(&registry::EXPLICIT_ALLOC_GC);
+        let exempt_alloc_gc = ctx.may_fire(&registry::EXPLICIT_ALLOC_GC);
         let names: Vec<&str> = call
             .explicit_behaviors
             .iter()
@@ -528,9 +527,11 @@ fn check_function_effects(
         || fun.name.value.starts_with("host_");
 
     // 1. mixed_ambient_io_and_capability (default Warn)
+    // Exempt bodyless runtime stubs (`fun.body.is_none()`), which bridge host OS primitives.
     if has_ambient_io
         && has_stdlib_capability
         && !is_host_bridge
+        && fun.body.is_some()
         && ctx.may_fire(&registry::MIXED_AMBIENT_IO_AND_CAPABILITY)
     {
         ctx.report(

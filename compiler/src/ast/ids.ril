@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC enum keyword formatters
-
 -- Typed arena node identifiers and shared AST scalar enumerations.
 
 use pkg/spans::(Span)

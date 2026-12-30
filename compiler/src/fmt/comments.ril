@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC blank-line and binary-search comment scanners
-
 -- Lossless monotonic comment store guaranteeing a 1:1 bijection between input and emitted `--` comments.
 
 use pkg/cst
@@ -28,7 +26,7 @@ fn has_blank_line_before(data: bytes, start: int) @no(gc) -> bool {
         start > n -> n
         _ -> start
     }
-    let _ = for 0..lim as step, false as saw_nl {
+    for 0..lim as step, false as saw_nl {
         let prev = lim - 1 - step
         let b = data[prev]
         match {
@@ -43,7 +41,7 @@ fn has_blank_line_before(data: bytes, start: int) @no(gc) -> bool {
 fn has_blank_line_after(data: bytes, end: int) @no(gc) -> bool {
     let n = len(data)
     let start = if end < 0 { 0 } else { end }
-    let _ = for start..n as i, false as saw_nl {
+    for start..n as i, false as saw_nl {
         let b = data[i]
         match {
             b == '\n' -> if saw_nl { return true } else { true }

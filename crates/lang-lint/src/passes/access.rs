@@ -226,7 +226,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
     }
 
     // 4. `explicit_alloc_gc` (opt-in, default Allow; Deny in `std/ril.toml`): enforce positive
-    // `@gc` / `@alloc` annotations on public functions whose own body allocates.
+    // `@gc` / `@alloc` annotations on all named non-meta functions whose own body allocates.
     if ctx.may_fire(&registry::EXPLICIT_ALLOC_GC) {
         check_explicit_alloc_gc(ctx, typed, analysis);
     }
@@ -267,12 +267,29 @@ fn alloc_gc_insert_offset(fun: &Function) -> usize {
     }
 }
 
-fn check_explicit_alloc_gc_items(
-    ctx: &mut LintContext<'_>,
-    env: AccessEnv<'_>,
-    items: &[StmtId],
-    in_public_path: bool,
-) {
+fn collect_direct_nested_fns(ast: &Ast, expr_id: ExprId, out: &mut Vec<StmtId>) {
+    struct Collector<'a> {
+        out: &'a mut Vec<StmtId>,
+    }
+
+    impl<'ast> lang_syntax::visit::AstVisitor<'ast> for Collector<'_> {
+        fn visit_ty(&mut self, _ast: &'ast Ast, _id: lang_syntax::syntax::TypeId) {}
+        fn visit_pattern(&mut self, _ast: &'ast Ast, _id: lang_syntax::syntax::PatternId) {}
+
+        fn visit_stmt(&mut self, ast: &'ast Ast, id: StmtId) {
+            if matches!(ast.stmt(id).value.kind, StmtKind::Function(_)) {
+                self.out.push(id);
+            } else {
+                lang_syntax::visit::walk_stmt(self, ast, id);
+            }
+        }
+    }
+
+    let mut collector = Collector { out };
+    lang_syntax::visit::walk_expr(&mut collector, ast, expr_id);
+}
+
+fn check_explicit_alloc_gc_items(ctx: &mut LintContext<'_>, env: AccessEnv<'_>, items: &[StmtId]) {
     let AccessEnv {
         typed,
         analysis,
@@ -288,12 +305,19 @@ fn check_explicit_alloc_gc_items(
         let stmt = &spanned.value;
         match &stmt.kind {
             StmtKind::Sub { items, .. } => {
-                let sub_pub = in_public_path && stmt.visibility == Visibility::Public;
-                check_explicit_alloc_gc_items(ctx, env, items, sub_pub);
+                check_explicit_alloc_gc_items(ctx, env, items);
             }
-            StmtKind::Function(fun)
-                if in_public_path && stmt.visibility == Visibility::Public && !fun.is_meta =>
-            {
+            StmtKind::Function(fun) if !fun.is_meta => {
+                if !fun.helpers.is_empty() {
+                    check_explicit_alloc_gc_items(ctx, env, &fun.helpers);
+                }
+                if let Some(body_id) = fun.body {
+                    let mut nested = Vec::new();
+                    collect_direct_nested_fns(ast, body_id, &mut nested);
+                    if !nested.is_empty() {
+                        check_explicit_alloc_gc_items(ctx, env, &nested);
+                    }
+                }
                 let Some(def_id) = typed.hir.def_by_name_span(fun.name.span) else {
                     continue;
                 };
@@ -332,13 +356,16 @@ fn check_explicit_alloc_gc_items(
                             &registry::EXPLICIT_ALLOC_GC,
                             fun.name.span,
                             format!(
-                                "public function `{}` allocates on the GC heap and must declare `@gc`",
+                                "function `{}` allocates on the GC heap and must declare `@gc`",
                                 fun.name.value
                             ),
                         )
                         .with_help("add `@gc` to this function's signature (or run `ril fix`)")
                         .with_fix(Fix {
-                            id: format!("explicit_alloc_gc_add_gc:{}:{}", file_id.0, fun.name.span.start),
+                            id: format!(
+                                "explicit_alloc_gc_add_gc:{}:{}",
+                                file_id.0, fun.name.span.start
+                            ),
                             title: "Add `@gc` annotation".to_owned(),
                             safety: FixSafety::Safe,
                             kind: FixKind::Lint,
@@ -389,13 +416,16 @@ fn check_explicit_alloc_gc_items(
                             &registry::EXPLICIT_ALLOC_GC,
                             fun.name.span,
                             format!(
-                                "public function `{}` allocates on the OS heap and must declare `@alloc`",
+                                "function `{}` allocates on the OS heap and must declare `@alloc`",
                                 fun.name.value
                             ),
                         )
                         .with_help("add `@alloc` to this function's signature (or run `ril fix`)")
                         .with_fix(Fix {
-                            id: format!("explicit_alloc_gc_add_alloc:{}:{}", file_id.0, fun.name.span.start),
+                            id: format!(
+                                "explicit_alloc_gc_add_alloc:{}:{}",
+                                file_id.0, fun.name.span.start
+                            ),
                             title: "Add `@alloc` annotation".to_owned(),
                             safety: FixSafety::Safe,
                             kind: FixKind::Lint,
@@ -487,7 +517,7 @@ fn check_explicit_alloc_gc(ctx: &mut LintContext<'_>, typed: &TypedProgram, anal
             ast: &ast,
             src,
         };
-        check_explicit_alloc_gc_items(ctx, env, &ast.items, true);
+        check_explicit_alloc_gc_items(ctx, env, &ast.items);
     }
 }
 
@@ -589,6 +619,7 @@ fn walk_expr(
             helpers,
         } => {
             check_unused_pure_stmts(ctx, typed, analysis, ast, statements);
+            check_redundant_non_unit_let_discards(ctx, env, statements);
             for &s in statements {
                 walk_stmt(ctx, env, s, in_loop, in_new_fn);
             }
@@ -1034,6 +1065,274 @@ fn check_unused_pure_stmts(
             )
             .with_help("bind the value with `let` or remove the unused expression");
         }
+    }
+}
+
+fn check_redundant_non_unit_let_discards(
+    ctx: &mut LintContext<'_>,
+    env: AccessEnv<'_>,
+    statements: &[StmtId],
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_LET_DISCARD) || statements.len() < 2 {
+        return;
+    }
+    let AccessEnv {
+        typed,
+        analysis,
+        file_id,
+        ast,
+        src,
+    } = env;
+    let last_idx = statements.len() - 1;
+    for &stmt_id in statements.get(..last_idx).unwrap_or(&[]) {
+        let spanned = ast.stmt(stmt_id);
+        if ctx.is_in_pruned_meta_branch(spanned.span) {
+            continue;
+        }
+        let StmtKind::Binding(binding) = &spanned.value.kind else {
+            continue;
+        };
+        if binding.is_meta
+            || binding.storage.variable
+            || binding.storage.mode != Mode::Plain
+            || binding.ty.is_some()
+            || binding.fallback.is_some()
+        {
+            continue;
+        }
+        if !matches!(
+            ast.pattern(binding.pattern).value,
+            lang_syntax::syntax::Pattern::Wildcard
+        ) {
+            continue;
+        }
+        let Some(val_id) = binding.value else {
+            continue;
+        };
+        let val_span = ast.expr(val_id).span;
+        let Some(ty) = typed.types.get(&val_span) else {
+            continue;
+        };
+        if matches!(ty, Ty::Unit | Ty::Never | Ty::Unknown)
+            || ty.is_option(&typed.hir)
+            || typed.is_must_inspect(ty)
+            || typed.is_must_consume(ty)
+        {
+            continue;
+        }
+        if is_observationally_pure_expr(typed, analysis, ast, val_id) {
+            continue;
+        }
+        if !expr_has_runtime_action(typed, analysis, ast, val_id) {
+            continue;
+        }
+        let mut builder = ctx.report(
+            &registry::REDUNDANT_LET_DISCARD,
+            spanned.span,
+            "redundant `let _ =` on an effectful non-tail expression",
+        );
+        builder = builder.with_help("evaluate the expression directly without `let _ =`");
+        if src
+            .get(spanned.span.start..val_span.start)
+            .is_some_and(|prefix| !prefix.contains("--"))
+        {
+            let rm_span = Span::new(file_id, spanned.span.start, val_span.start);
+            builder = builder.with_fix(Fix {
+                id: format!("redundant_let_discard:{}:{}", file_id.0, spanned.span.start),
+                title: "Remove redundant `let _ =`".to_owned(),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(rm_span, "")],
+                delta: None,
+            });
+        }
+        let _ = builder;
+    }
+}
+
+fn callee_has_runtime_action(
+    typed: &TypedProgram,
+    analysis: &Analysis,
+    ast: &Ast,
+    callee_id: ExprId,
+) -> bool {
+    if let Expr::Path(p) = &ast.expr(callee_id).value
+        && let Some(def_id) = typed.hir.resolve(p.span).and_then(|r| r.definition())
+    {
+        if typed.hir.intrinsic(def_id) == Some(Intrinsic::Len) {
+            return false;
+        }
+        if typed.hir.operation_effect(def_id).is_some() {
+            return true;
+        }
+        if let (Some(callable), Some(summary)) = (
+            typed.callables.get(&def_id),
+            analysis.summaries.get(&def_id),
+        ) {
+            let beh = analysis.behavior.summaries.get(&def_id);
+            return !behavior::is_pure(callable, summary)
+                || beh.is_some_and(|b| b.may_panic || b.may_abort);
+        }
+    }
+    if let Some(Ty::Callable(c)) = typed.types.get(&ast.expr(callee_id).span) {
+        return !c.effects.is_empty()
+            || c.open_effects
+            || !c.effect_vars.is_empty()
+            || c.has_open_effect_param()
+            || c.capture_level() >= 2
+            || c.open_state;
+    }
+    false
+}
+
+fn condition_has_runtime_action(
+    typed: &TypedProgram,
+    analysis: &Analysis,
+    ast: &Ast,
+    cond: &lang_syntax::syntax::Condition,
+) -> bool {
+    cond.items.iter().any(|item| match item {
+        lang_syntax::syntax::ConditionItem::Expr(e)
+        | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+            expr_has_runtime_action(typed, analysis, ast, *e)
+        }
+    })
+}
+
+fn stmt_has_runtime_action(
+    typed: &TypedProgram,
+    analysis: &Analysis,
+    ast: &Ast,
+    stmt_id: StmtId,
+) -> bool {
+    match &ast.stmt(stmt_id).value.kind {
+        StmtKind::Expr(e) => expr_has_runtime_action(typed, analysis, ast, *e),
+        StmtKind::Binding(b) => {
+            b.value
+                .is_some_and(|v| expr_has_runtime_action(typed, analysis, ast, v))
+                || b.fallback
+                    .is_some_and(|fb| expr_has_runtime_action(typed, analysis, ast, fb))
+        }
+        StmtKind::Defer { body, .. } => expr_has_runtime_action(typed, analysis, ast, *body),
+        StmtKind::With(handlers) => handlers
+            .iter()
+            .any(|h| expr_has_runtime_action(typed, analysis, ast, h.value)),
+        StmtKind::WithCall { call, .. } => expr_has_runtime_action(typed, analysis, ast, *call),
+        _ => false,
+    }
+}
+
+fn expr_has_runtime_action(
+    typed: &TypedProgram,
+    analysis: &Analysis,
+    ast: &Ast,
+    expr_id: ExprId,
+) -> bool {
+    match &ast.expr(expr_id).value {
+        Expr::Unary { op, value } => {
+            op.value == "?" || expr_has_runtime_action(typed, analysis, ast, *value)
+        }
+        Expr::Binary { op, left, right } => {
+            matches!(
+                op.value.as_str(),
+                "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+            ) || expr_has_runtime_action(typed, analysis, ast, *left)
+                || expr_has_runtime_action(typed, analysis, ast, *right)
+        }
+        Expr::Call { callee, args } => {
+            args.iter().any(|a| {
+                matches!(a.mode, Mode::Mut | Mode::Shared)
+                    || expr_has_runtime_action(typed, analysis, ast, a.value)
+            }) || expr_has_runtime_action(typed, analysis, ast, *callee)
+                || callee_has_runtime_action(typed, analysis, ast, *callee)
+        }
+        Expr::Pipeline {
+            value,
+            mode,
+            target,
+            propagate,
+            ..
+        } => {
+            *propagate
+                || matches!(mode, Mode::Mut | Mode::Shared)
+                || expr_has_runtime_action(typed, analysis, ast, *value)
+                || expr_has_runtime_action(typed, analysis, ast, *target)
+                || callee_has_runtime_action(typed, analysis, ast, *target)
+        }
+        Expr::For {
+            source,
+            state,
+            body,
+            exit,
+            ..
+        } => {
+            expr_has_runtime_action(typed, analysis, ast, *source)
+                || state
+                    .as_ref()
+                    .is_some_and(|st| expr_has_runtime_action(typed, analysis, ast, st.value))
+                || expr_has_runtime_action(typed, analysis, ast, *body)
+                || exit.is_some_and(|ex| expr_has_runtime_action(typed, analysis, ast, ex))
+        }
+        Expr::Loop {
+            inits, body, exit, ..
+        } => {
+            inits
+                .iter()
+                .any(|init| expr_has_runtime_action(typed, analysis, ast, init.value))
+                || expr_has_runtime_action(typed, analysis, ast, *body)
+                || exit.is_some_and(|ex| expr_has_runtime_action(typed, analysis, ast, ex))
+        }
+        Expr::If {
+            condition, yes, no, ..
+        } => {
+            condition_has_runtime_action(typed, analysis, ast, condition)
+                || expr_has_runtime_action(typed, analysis, ast, *yes)
+                || no.is_some_and(|n| expr_has_runtime_action(typed, analysis, ast, n))
+        }
+        Expr::Match { value, arms, .. } => {
+            expr_has_runtime_action(typed, analysis, ast, *value)
+                || arms.iter().any(|arm| {
+                    arm.any_expr(&mut |e| expr_has_runtime_action(typed, analysis, ast, e))
+                })
+        }
+        Expr::GuardMatch { arms, .. } => arms.iter().any(|arm| match arm {
+            lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                condition_has_runtime_action(typed, analysis, ast, condition)
+                    || expr_has_runtime_action(typed, analysis, ast, *body)
+            }
+            lang_syntax::syntax::GuardArm::Wildcard(body) => {
+                expr_has_runtime_action(typed, analysis, ast, *body)
+            }
+        }),
+        Expr::Block { statements, .. } => statements
+            .iter()
+            .any(|&s| stmt_has_runtime_action(typed, analysis, ast, s)),
+        Expr::Transfer { .. } | Expr::TailJump { .. } | Expr::RecurJump { .. } => true,
+        Expr::Cast { value, .. }
+        | Expr::Member { base: value, .. }
+        | Expr::Raw { base: value, .. } => expr_has_runtime_action(typed, analysis, ast, *value),
+        Expr::Index { base, index, .. } => {
+            expr_has_runtime_action(typed, analysis, ast, *base)
+                || expr_has_runtime_action(typed, analysis, ast, *index)
+        }
+        Expr::DynamicMember { member, args, .. } => {
+            expr_has_runtime_action(typed, analysis, ast, *member)
+                || args.as_ref().is_some_and(|args| {
+                    args.iter().any(|a| {
+                        matches!(a.mode, Mode::Mut | Mode::Shared)
+                            || expr_has_runtime_action(typed, analysis, ast, a.value)
+                    })
+                })
+        }
+        Expr::Interpolated(parts) => parts.iter().any(|p| match p {
+            lang_syntax::syntax::StringPart::Interpolation(e) => {
+                expr_has_runtime_action(typed, analysis, ast, *e)
+            }
+            lang_syntax::syntax::StringPart::Text(_) => false,
+        }),
+        _ => false,
     }
 }
 

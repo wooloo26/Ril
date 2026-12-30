@@ -854,3 +854,48 @@ fn accidental_stackful_ctl_warns_on_non_tail_and_unguarded_defer_exempts_defer_k
     );
     Ok(())
 }
+
+#[test]
+fn explicit_alloc_gc_route_a_covers_private_where_and_nested_fns() -> Result<(), String> {
+    let src = concat!(
+        "pkg fn pkg_gc(x: int) -> new []int { [x] }\n",
+        "fn priv_gc(x: int) -> new []int {\n",
+        "    helper(x)\n",
+        "where\n",
+        "    fn helper(v: int) -> new []int {\n",
+        "        nested(v)\n",
+        "    where\n",
+        "        fn nested(n: int) -> new []int { [n] }\n",
+        "    }\n",
+        "}\n",
+        "pub fn entry(x: int) @gc -> new []int {\n",
+        "    let a = pkg_gc(x)\n",
+        "    let b = priv_gc(x)\n",
+        "    Array::concat(a, b)\n",
+        "}\n",
+    );
+    let mut cfg = LintConfig::default();
+    cfg.insert_manifest_entry("explicit_alloc_gc", "deny")?;
+    let report = run(src, &cfg)?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "explicit_alloc_gc")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        4,
+        "expected explicit_alloc_gc on pkg_gc, priv_gc, where helper, and block-where nested fn, got: {hits:?}"
+    );
+    let fixed = crate::apply_safe_fixes(src, &report);
+    let clean = run(&fixed, &cfg)?;
+    assert!(
+        clean
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "explicit_alloc_gc" && d.rule != "explicit_implicit_behavior"),
+        "expected clean report after fixing Route A explicit_alloc_gc, got: {:?}",
+        clean.diagnostics
+    );
+    Ok(())
+}

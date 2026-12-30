@@ -156,7 +156,7 @@ fn skip_bracket_group(via toks: []Token, start: int) -> int {
     if !in(start, 0..n) {
         return n
     }
-    let _ = for start..n as idx, 1 as depth {
+    for start..n as idx, 1 as depth {
         let next_depth = match toks[idx].kind {
             Kind::LeftBracket -> depth + 1
             Kind::RightBracket -> depth - 1
@@ -236,7 +236,7 @@ fn parse_signature_where_proof(operation: bool) @Parser -> !<WhereProof, Diagnos
 fn parse_signature_where(operation: bool) @Parser -> !<([]StmtId, []WhereProof), Diagnostic> {
     let mut helpers: []StmtId = []
     let mut proofs: []WhereProof = []
-    let _ = State::separators()
+    State::separators()
     loop @diverge {
         if State::at_kind(Kind::Eof) || State::is_text("{{") {
             return Ok(helpers, proofs)
@@ -310,7 +310,7 @@ pkg fn parse_signature(
     parameter_types: bool,
     is_with: bool = false,
 ) @Parser -> !<Signature, Diagnostic> {
-    let _ = State::open_delim("(", ")", Layout::List)?
+    State::open_delim("(", ")", Layout::List)?
     let params = State::parse_list(")", \-> {
         parse_parameter(named, parameter_types)
     })?
@@ -331,7 +331,7 @@ pkg fn parse_signature(
     match {
         (result_mode == Mode::Ref || result_mode == Mode::Shared || result_mode == Mode::Via) &&
             State::tight_text("(") -> {
-            let _ = State::open_delim("(", ")", Layout::List)?
+            State::open_delim("(", ")", Layout::List)?
             loop @diverge {
                 State::skip_lines()
                 Array::push(mut result_sources, State::parse_name(Some(Word::Value), false)?)
@@ -357,7 +357,7 @@ pkg fn parse_signature(
         ))
         result_mode == Mode::New && State::tight_text("(") -> {
             let start_p = State::cur_span()
-            let _ = State::open_delim("(", ")", Layout::List)?
+            State::open_delim("(", ")", Layout::List)?
             let items = State::parse_list(")", \-> {
                 let st = ParsePath::parse_storage(false)?
                 if st._.variable {
@@ -485,12 +485,12 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
         if State::eat_text("@") {
             let at_span = State::last_span()
             if State::tight_kind(Kind::DotDot) {
-                let _ = State::bump_span()
+                State::bump_span()
                 open_effects = true
                 recur()
             }
             if State::tight_kind(Kind::Amp) {
-                let _ = State::bump_span()
+                State::bump_span()
                 if State::tight_kind(Kind::DotDot) {
                     return Err(Diag::error(
                         Code::E0120,
@@ -561,7 +561,7 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
         if State::eat_text("&") {
             let start = State::last_span()
             if State::tight_kind(Kind::DotDot) {
-                let _ = State::bump_span()
+                State::bump_span()
                 open_state = true
                 recur()
             }
@@ -610,7 +610,7 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
                         "expected '(up)' after '&no'",
                     ))
                 }
-                let _ = State::open_delim("(", ")", Layout::List)?
+                State::open_delim("(", ")", Layout::List)?
                 State::skip_lines()
                 if State::current()._.kind == Kind::Ident(IdentKind::Value) &&
                     State::text() == "up" {
@@ -649,7 +649,7 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
                 Path,
             ) = if (sk == StateKind::Environment || sk == StateKind::Detach) &&
                 State::tight_text("(") {
-                let _ = State::open_delim("(", ")", Layout::List)?
+                State::open_delim("(", ")", Layout::List)?
                 let items = State::parse_list(")", \-> {
                     parse_state_binding(sk)
                 })?
@@ -707,7 +707,7 @@ fn parse_state_binding(sk: StateKind) @Parser -> !<(Storage, Path), Diagnostic> 
 pkg fn parse_decl_rep_vis(kw: str) @Parser -> !<RepVisibility, Diagnostic> {
     match {
         State::tight_text("(") -> {
-            let _ = State::open_delim("(", ")", Layout::List)?
+            State::open_delim("(", ")", Layout::List)?
             State::skip_lines()
             let vis = match {
                 State::eat_text("sub") -> RepVisibility::Sub
@@ -809,7 +809,7 @@ pkg mut fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> !<(), 
             "expected '(' after '@no', e.g. '@no(gc)'",
         ))
     }
-    let _ = State::open_delim("(", ")", Layout::List)?
+    State::open_delim("(", ")", Layout::List)?
     let items = State::parse_list(")", parse_forbid_item)?
     if len(items) == 0 {
         return Err(Diag::error(
@@ -853,7 +853,7 @@ mut fn parse_with_clause(
             "expected '(' after '@with', e.g. '@with(Io::Console)'",
         ))
     }
-    let _ = State::open_delim("(", ")", Layout::List)?
+    State::open_delim("(", ")", Layout::List)?
     let items = State::parse_list(")", \-> ParsePath::parse_path(Angle::TypeAngle, true))?
     if len(items) == 0 {
         return Err(Diag::error(

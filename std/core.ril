@@ -120,9 +120,7 @@ pub linear type(pkg) nom Buffer<T>(I64)
 -- Types that support `len` and `Len`.
 pub type fn HasLen<T> -> bool {
     match <T> {
-        <str> | <bytes> | <Set<_>> | <Buffer<_>> -> true
-        <[]_> -> true
-        <[_: _]> -> true
+        <str> | <bytes> | <Set<_>> | <Buffer<_>> | <[]_> | <[_: _]> -> true
         _ -> false
     }
 }
@@ -247,8 +245,7 @@ pub sub Panic {
     -- ```
     -- lint: allow(explicit_forbid_implicit_behavior) -- Panic::recover explicitly discharges panics
     pub fn recover<T>(action: fn() @.. @no(ctl, io) &detach -> via T)
-        @gc @no(panic)
-        -> via(action) !<T, Report>
+        @gc @no(panic) -> via(action) !<T, Report>
 
     -- Returns the panic message text from `report`.
     pub fn message(report: Report) -> str {

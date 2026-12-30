@@ -105,14 +105,8 @@ pkg fn print_signature_parts(sig: Signature, params_search_start: int) @Fmt -> D
         (params_search_start, sig.params_close_span._.end),
     )
 
-    let mut tail_parts: []DocId = []
     let ob_doc = Ty::print_obligations(sig.obligations, sig.is_ctl)
-    if ob_doc != Docs::EMPTY {
-        Array::push(mut tail_parts, Context::line())
-        Array::push(mut tail_parts, ob_doc)
-    }
 
-    Array::push(mut tail_parts, Context::line())
     let mut ret_parts: []DocId = [Context::text("-> ")]
     if sig.result_mode != Mode::Plain {
         Array::push(
@@ -153,9 +147,13 @@ pkg fn print_signature_parts(sig: Signature, params_search_start: int) @Fmt -> D
     Ty::append_refinement_preds(mut ret_parts, ret_base != None, ret_preds)
 
     let ret_group = Context::group_concat_forced(ref ret_parts, ret_force_break)
-    Array::push(mut tail_parts, ret_group)
 
-    let tail_inner = Context::concat(ref tail_parts)
+    let tail_inner = if ob_doc != Docs::EMPTY {
+        let ob_ret = Context::group(Context::concat([ob_doc, Context::line(), ret_group]))
+        Context::concat([Context::line(), ob_ret])
+    } else {
+        Context::concat([Context::line(), ret_group])
+    }
     let tail_indented = Context::indent(tail_inner)
     let tail_group = Context::group(tail_indented)
     Context::concat([params_doc, tail_group])

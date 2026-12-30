@@ -32,7 +32,7 @@ fn validate_tokens(
     let mut closers: []Closer = []
     let frozen: []RefUse = {
         let mut refs: []RefUse = []
-        let _ = for 0..n as idx, true as expect_atom {
+        for 0..n as idx, true as expect_atom {
             let tok = toks[idx]
             match tok._.kind {
                 EbnfLexer::TokKind::Eof -> {

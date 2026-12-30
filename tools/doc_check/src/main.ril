@@ -21,7 +21,7 @@ fn should_skip_dir(name: str) -> bool {
 
 fn find_root(start: str) @Fs::Read -> str {
     let initial = Fs::canonicalize(start) |> Result::value_or(start)
-    let _ = for 0..16, initial as cur {
+    for 0..16, initial as cur {
         if Fs::is_file(Path::join(cur, "doc/SPEC.md")) {
             return cur
         }

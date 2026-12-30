@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- zero-GC arena count and O(1) parenthesization lookup
-
 -- Flat arena-allocated AST storage with transactional checkpoint/rollback.
 
 use pkg/ast/ids

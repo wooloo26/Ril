@@ -140,7 +140,7 @@ pub sub Buffer {
         count: U62,
     ) -> bool
     fn raw_equal(a: I64, b: I64) -> bool
-    fn raw_resize<T>(handle: I64, new_len: U62, fill_val: T) -> bool
+    fn raw_resize<T>(handle: I64, new_len: U62, fill_val: T) @alloc -> bool
 
     -- Allocates a zero-GC heap buffer of `n` elements initialized to `init`.
     pub fn alloc<T |> Element>(
@@ -298,8 +298,6 @@ where -> Len<dst> == Len<Pre<dst>> {
             meta for Meta::fields(<T>) as f {
                 let foff = meta Meta::offset_of(<T>, f.key)
                 if in(foff, 0..=total) && offset <= total - foff {
-                    -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
-                    -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
                     write_inner<T._.[f.key]>(val._.[f.key], mut dst, offset + foff)
                 }
             }
@@ -307,14 +305,10 @@ where -> Len<dst> == Len<Pre<dst>> {
             meta for Meta::fields(<T>) as f {
                 let foff = meta Meta::offset_of(<T>, f.key)
                 if in(foff, 0..=total) && offset <= total - foff {
-                    -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
-                    -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
                     write_inner<T.[f.key]>(val.[f.key], mut dst, offset + foff)
                 }
             }
         <_::(let Payload)> -> {
-            -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
-            -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
             write_inner<Payload>(val._, mut dst, offset)
         }
         <[]let Elem> -> {
@@ -322,8 +316,6 @@ where -> Len<dst> == Len<Pre<dst>> {
             let n = len(val)
             if stride > 0 && offset <= total {
                 let _ = for 0..n as i, offset as cur {
-                    -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
-                    -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
                     write_inner(val[i], mut dst, cur)
                     if stride <= total - cur {
                         cur + stride
@@ -343,8 +335,6 @@ where -> Len<dst> == Len<Pre<dst>> {
                 if in(pad, 0..=U62_MAX - field_off) {
                     let aligned: U62 = field_off + pad
                     if in(aligned, 0..=total) && offset <= total - aligned {
-                        -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
-                        -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
                         write_inner<T.[i]>(val.[i], mut dst, offset + aligned)
                     }
                     if in(elem_sz, 0..=U62_MAX - aligned) {
@@ -391,7 +381,7 @@ pub sub Arena {
     meta[Meta::NonPortable]
     pub linear type(pkg) nom Arena(I64)
 
-    fn raw_new(size: U62) -> I64
+    fn raw_new(size: U62) @alloc -> I64
     fn raw_used(handle: I64) -> Nat
     fn raw_cap(handle: I64) -> Nat
     fn raw_free(handle: I64) -> ()
@@ -1433,7 +1423,7 @@ pub sub Atomic {
         }
     }
 
-    fn raw_alloc<T |> Target>(init: T) -> I64
+    fn raw_alloc<T |> Target>(init: T) @alloc -> I64
     fn raw_free(handle: I64) @Sync -> ()
     fn raw_load<T |> Target>(handle: I64, order: 0..=4) @Sync -> T
     fn raw_store<T |> Target>(handle: I64, val: T, order: 0..=4) @Sync -> ()

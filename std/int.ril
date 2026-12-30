@@ -94,8 +94,8 @@ pub fn rem_euclidean(a: int, b |> NonZero) @gc -> Nat {
     if r < 0 { r + abs(b) } else { r }
 }
 
-fn raw_parse(text: str, radix: 2..=36) -> ?int
-fn raw_format(value: int, radix: 2..=36) -> str
+fn raw_parse(text: str, radix: 2..=36) @gc -> ?int
+fn raw_format(value: int, radix: 2..=36) @gc -> str
 
 -- Parses a signed integer in `radix` (default 10) without surrounding whitespace.
 --

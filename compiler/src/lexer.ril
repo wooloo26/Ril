@@ -1,5 +1,3 @@
---! lint: allow(explicit_forbid_alloc_gc) -- hot-path byte/UTF-8 scanner helpers statically verified zero-GC
-
 -- Ril lexer with full trivia preservation, nested string interpolation,
 -- and strict forward-progress error recovery.
 
@@ -320,7 +318,7 @@ mut fn scan_digits(mut st: LexerState, base: int, start: int) -> int {
             if next_p < n && data[next_p] == '_' {
                 if !(next_p + 1 < n && is_digit_in_base(data[next_p + 1], base)) {
                     st.pos = next_p + 1
-                    let _ = fail_err(mut st, Code::E0111, start, "underscore must separate digits")
+                    fail_err(mut st, Code::E0111, start, "underscore must separate digits")
                     return -1
                 }
                 recur(next_p + 1)
@@ -527,7 +525,7 @@ mut fn scan_char_lit(mut st: LexerState, start: int) -> bool {
         }
         is_disallowed_cp(cp) -> {
             let offset = st.pos
-            let _ = bump_scalar(mut st)
+            bump_scalar(mut st)
             return fail_err(mut st, Code::E0105, offset, "disallowed source character")
         }
         _ -> {
@@ -553,7 +551,7 @@ mut fn scan_char_lit(mut st: LexerState, start: int) -> bool {
                 "character literal must contain a single Unicode scalar",
             )
         }
-        let _ = bump_scalar(mut st)
+        bump_scalar(mut st)
         if c != '\'' {
             continue
         }
@@ -812,7 +810,7 @@ mut fn scan_ident_or_bytes(mut st: LexerState, start: int, cp: int) -> bool {
             return scan_raw(mut st, start, hashes, true)
         }
     }
-    let _ = bump_scalar(mut st)
+    bump_scalar(mut st)
     st.pos = scan_ident_end(data, st.pos)
     let tag = classify_word_bytes(data, start, st.pos)
     if tag == 99 {
@@ -1009,7 +1007,7 @@ mut fn update_interpolation_mode(mut st: LexerState, start: int, cp: int) -> int
     if cp == '}' && braces == 0 {
         advance(mut st, 1)
         if !nonempty {
-            let _ = fail_err(mut st, Code::E0112, opening, "empty interpolation")
+            fail_err(mut st, Code::E0112, opening, "empty interpolation")
             return -1
         }
         let _ = Array::pop(mut st.modes)
@@ -1052,7 +1050,7 @@ mut fn scan_code_mode(mut st: LexerState) -> bool {
         return true
     }
     if is_disallowed_cp(cp) {
-        let _ = bump_scalar(mut st)
+        bump_scalar(mut st)
         return fail_err(mut st, Code::E0105, start, "disallowed source character")
     }
     let interp = update_interpolation_mode(mut st, start, cp)
@@ -1088,7 +1086,7 @@ mut fn scan_code_mode(mut st: LexerState) -> bool {
     if try_multi_char(mut st, start, cp) {
         return true
     }
-    let _ = bump_scalar(mut st)
+    bump_scalar(mut st)
     emit(mut st, single_char_kind(cp), start)
     true
 }
