@@ -8,20 +8,15 @@
 -- - Line endings: LF only, single trailing newline, max 1 consecutive blank line
 
 use std/sys
+use pkg/spans
 
--- Maximum target line width in Unicode scalar columns.
 pub meta let MAX_WIDTH: int = 100
-
--- Indentation step in ASCII spaces.
 pub meta let INDENT_WIDTH: int = 4
 
--- Dense index into `DocArena`.
 pub type nom DocId(int)
 
--- Canonical empty document handle (`DocId::(0)`).
 pub meta let EMPTY: DocId = DocId::(0)
 
--- Layout IR node stored in `DocArena`.
 pub type sum Doc {
     Empty
     Text(str)
@@ -41,81 +36,68 @@ pub type sum Doc {
 -- Append-only, bottom-up `Doc` arena guaranteeing acyclic layout trees by construction.
 pub type(sub) nom DocArena(.{ mut nodes: []Doc, mut items: []DocId })
 
--- Creates a new `DocArena` initialized with `Doc::Empty` at index `0`.
+-- Initializes `DocArena` with `Doc::Empty` at index `0`.
 pub fn new_arena() -> new DocArena {
     let mut nodes: []Doc = []
     Array::push(mut nodes, Doc::Empty)
     DocArena::(.{ mut nodes, mut items: [] })
 }
 
--- Appends a raw `Doc` node to `arena` and returns its `DocId`.
 pub mut fn push_node(mut arena: DocArena, doc: Doc) -> DocId {
     let id = len(ref arena._.nodes)
     Array::push(mut arena._.nodes, doc)
     DocId::(id)
 }
 
--- Returns the empty document handle.
 pub fn empty() -> DocId {
     EMPTY
 }
 
--- Interns a text node (or `EMPTY` if `s == ""`).
 pub mut fn text(mut arena: DocArena, s: str) -> DocId {
     if s == "" { EMPTY } else { push_node(mut arena, Doc::Text(s)) }
 }
 
--- Interns a raw multi-line literal text node (preserving internal newlines verbatim).
+-- Preserves internal newlines verbatim for raw multi-line literals.
 pub mut fn raw_text(mut arena: DocArena, s: str) -> DocId {
     if s == "" { EMPTY } else { push_node(mut arena, Doc::RawText(s)) }
 }
 
--- Interns a breakable space (`" "` when flat, newline + indent when broken).
 pub mut fn line(mut arena: DocArena) -> DocId {
     push_node(mut arena, Doc::Line)
 }
 
--- Interns a soft break (`""` when flat, newline + indent when broken).
 pub mut fn soft_line(mut arena: DocArena) -> DocId {
     push_node(mut arena, Doc::SoftLine)
 }
 
--- Interns a mandatory line break.
 pub mut fn hard_line(mut arena: DocArena) -> DocId {
     push_node(mut arena, Doc::HardLine)
 }
 
--- Interns a mandatory blank line (capped at 1 empty line).
 pub mut fn blank_line(mut arena: DocArena) -> DocId {
     push_node(mut arena, Doc::BlankLine)
 }
 
--- Indents `body` by `INDENT_WIDTH` spaces when broken.
 pub mut fn indent(mut arena: DocArena, body: DocId) -> DocId {
     if body == EMPTY { EMPTY } else { push_node(mut arena, Doc::Indent(body)) }
 }
 
--- Emits `broken` in break mode and `flat` in flat/force-flat mode.
 pub mut fn if_break(mut arena: DocArena, broken: DocId, flat: DocId) -> DocId {
     push_node(mut arena, Doc::IfBreak(broken, flat))
 }
 
--- Wraps `body` in a Wadler-Lindig group.
 pub mut fn group(mut arena: DocArena, body: DocId) -> DocId {
     push_node(mut arena, Doc::Group(body, false))
 }
 
--- Wraps `body` in a group with optional forced break.
 pub mut fn group_forced(mut arena: DocArena, body: DocId, force_break: bool) -> DocId {
     push_node(mut arena, Doc::Group(body, force_break))
 }
 
--- Schedules `body` to emit right before the next line break (for trailing comments).
 pub mut fn line_suffix(mut arena: DocArena, body: DocId) -> DocId {
     push_node(mut arena, Doc::LineSuffix(body))
 }
 
--- Forces `body` to print flat regardless of enclosing group mode.
 pub mut fn force_flat(mut arena: DocArena, body: DocId) -> DocId {
     push_node(mut arena, Doc::ForceFlat(body))
 }
@@ -147,20 +129,17 @@ pub mut fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
     }
 }
 
--- Concatenates `parts` and wraps them in a group.
 pub mut fn group_concat(mut arena: DocArena, via parts: []DocId) -> DocId {
     let c = concat(mut arena, parts)
     group(mut arena, c)
 }
 
--- Concatenates `parts` and wraps them in a possibly force-broken group.
 pub mut fn group_concat_forced(mut arena: DocArena, via parts: []DocId, force_break: bool)
     -> DocId {
     let c = concat(mut arena, parts)
     group_forced(mut arena, c, force_break)
 }
 
--- Concatenates `parts` and indents them by `INDENT_WIDTH`.
 pub mut fn indent_concat(mut arena: DocArena, via parts: []DocId) -> DocId {
     let c = concat(mut arena, parts)
     indent(mut arena, c)
@@ -258,23 +237,6 @@ fn fits_raw_text(s: str, remaining: int, mode: 0..=2) -> int {
     }
 }
 
-fn trim_end_spaces(s: str) -> str {
-    let data = String::encode_utf8(s)
-    let n = len(data)
-    let end = loop n as i {
-        if i > 0 && in(i - 1, 0..n) && data[i - 1] == ' ' {
-            recur(i - 1)
-        } else {
-            i
-        }
-    }
-    match {
-        end == n -> s
-        in(end, 0..=n) -> String::decode_utf8(data[..end]) ?? ""
-        _ -> ""
-    }
-}
-
 mut fn strip_trailing_spaces(mut chunks: []str) -> () {
     for 0..len(ref chunks) {
         let n = len(ref chunks)
@@ -282,7 +244,7 @@ mut fn strip_trailing_spaces(mut chunks: []str) -> () {
             return
         }
         let last = chunks[n - 1]
-        let trimmed = trim_end_spaces(last)
+        let trimmed = Spans::trim_end_bytes(last, \b -> b == ' ')
         match {
             trimmed == "" -> {
                 let _ = Array::pop(mut chunks)
@@ -311,26 +273,9 @@ fn spaces_str(count: int) -> str {
     }
 }
 
-fn trim_end_spaces_and_newlines(s: str) -> str {
-    let data = String::encode_utf8(s)
-    let n = len(data)
-    let end = loop n as i {
-        if i > 0 && in(i - 1, 0..n) && (data[i - 1] == ' ' || data[i - 1] == '\n') {
-            recur(i - 1)
-        } else {
-            i
-        }
-    }
-    match {
-        end == n -> s
-        in(end, 0..=n) -> String::decode_utf8(data[..end]) ?? ""
-        _ -> ""
-    }
-}
-
 ref fn finalize_output(ref chunks: []str) -> str {
     let joined = String::join(ref chunks)
-    let trimmed = trim_end_spaces_and_newlines(joined)
+    let trimmed = Spans::trim_end_bytes(joined, \b -> b == ' ' || b == '\n')
     if trimmed == "" { "" } else { "{trimmed}\n" }
 }
 

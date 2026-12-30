@@ -1,10 +1,11 @@
--- Token stream cursor with `sub`-sealed Pack/Unpack bounds invariant, `FileKind`, and lookahead helpers.
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC token cursor accessors and tight-pair checks
+
+-- Token stream cursor with `sub`-sealed bounds invariant, `FileKind`, and top-level `main` detection.
 
 use pkg/spans::(SourceFile)
-use pkg/token
+use pkg/spans
 use pkg/token::(IdentKind, Kind, Kw, Token)
 
--- Source file syntactic role.
 pub type sum FileKind {
     Module
     Interface
@@ -12,22 +13,18 @@ pub type sum FileKind {
     Snippet
 }
 
--- Mutable token cursor (`Writable`) enforcing `0 <= pos <= Len<tokens>` via Pack/Unpack.
 pub type(sub) nom TokenCursor(.{ tokens: []Token, var pos: int = 0 })
     |> 0 <= pos && pos <= Len<tokens>
 
--- Creates a `TokenCursor` starting at token index `0`.
 pub fn make_cursor(tokens: []Token) -> new TokenCursor {
     TokenCursor::(.{ tokens })
 }
 
--- Returns the current token index of `c`.
-pub fn pos(via c: TokenCursor) -> Nat {
+pub fn pos(via c: TokenCursor) @no(gc) -> U62 {
     c._.pos
 }
 
--- Sets the token index of `c` (clamped to `0..=len`).
-pub mut fn set_pos(mut c: TokenCursor, target: int) -> () {
+pub mut fn set_pos(mut c: TokenCursor, target: int) @no(gc) -> () {
     let n = len(c._.tokens)
     let clamped = match {
         target < 0 -> 0
@@ -37,8 +34,7 @@ pub mut fn set_pos(mut c: TokenCursor, target: int) -> () {
     c._.pos = clamped
 }
 
--- Advances `c` by 1 token if not at EOF.
-pub mut fn advance(mut c: TokenCursor) -> () {
+pub mut fn advance(mut c: TokenCursor) @no(gc) -> () {
     let n = len(c._.tokens)
     let cur = c._.pos
     if cur < n {
@@ -46,8 +42,7 @@ pub mut fn advance(mut c: TokenCursor) -> () {
     }
 }
 
--- Reports whether `tokens[idx]` is `a` followed tightly by `b` at `tokens[idx + 1]`.
-pub fn is_glue_at(via tokens: []Token, idx: int, a: Kind, b: Kind) -> bool {
+pub fn is_glue_at(via tokens: []Token, idx: int, a: Kind, b: Kind) @no(gc) -> bool {
     let n = len(ref tokens)
     if !in(idx, 0..n) || idx + 1 >= n {
         return false
@@ -55,13 +50,16 @@ pub fn is_glue_at(via tokens: []Token, idx: int, a: Kind, b: Kind) -> bool {
     tokens[idx]._.kind == a && tokens[idx + 1]._.kind == b && tokens[idx + 1]._.tight_left
 }
 
--- Reports whether cursor `c` at `pos + offset` has `a` followed tightly by `b`.
-pub fn cursor_glue_at(via c: TokenCursor, offset: int, a: Kind, b: Kind) -> bool {
-    is_glue_at(ref c._.tokens, c._.pos + offset, a, b)
+pub fn cursor_glue_at(via c: TokenCursor, offset: int, a: Kind, b: Kind) @no(gc) -> bool {
+    let n = len(c._.tokens)
+    let cur = c._.pos
+    if !in(offset, -cur..=n - cur) {
+        return false
+    }
+    is_glue_at(ref c._.tokens, cur + offset, a, b)
 }
 
--- Skips consecutive `Kind::Newline` tokens starting from absolute index `idx`.
-pub fn skip_newlines_from(via c: TokenCursor, idx: int) -> Nat {
+pub fn skip_newlines_from(via c: TokenCursor, idx: int) @no(gc) -> U62 {
     let n = len(c._.tokens)
     let start = if idx < 0 { 0 } else { idx }
     for start..n as i {
@@ -73,7 +71,7 @@ pub fn skip_newlines_from(via c: TokenCursor, idx: int) -> Nat {
     }
 }
 
--- Token-level detection of whether a source file defines a top-level ordinary `fn main`.
+-- Detects whether a source file defines a top-level ordinary `fn main`.
 pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
     var brace_depth = 0
     var paren_depth = 0
@@ -113,7 +111,7 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
             }
             Kind::Keyword(Kw::Fn) if at_top && !prev_was_meta -> {
                 if i + 1 < n && tokens[i + 1]._.kind == Kind::Ident(IdentKind::Value) &&
-                    Token::token_text(source, tokens[i + 1]) == "main" {
+                    Spans::bytes_eq_span(source._.data, tokens[i + 1]._.span, bytes"main") {
                     return FileKind::Executable
                 }
                 prev_was_meta = false

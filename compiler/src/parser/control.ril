@@ -1,7 +1,7 @@
 --! lint: allow(may_abort) -- recursive-descent parser bounded by 96-level State::nested depth limit
 --! lint: allow(may_diverge) -- recursive-descent parser strictly advances cursor on every step
 
--- Block, `with`, `if`, `match`, and `recur` parsing for the self-hosted Ril parser.
+-- Block, `with`, `if`, `match`, `for`, `loop`, and `recur` parsing.
 
 use pkg/ast/ids::(ExprId, StmtId)
 use pkg/ast/nodes::(

@@ -1011,7 +1011,7 @@ pkg fn parse_for_clause(allow_mode: bool)
     }
     State::skip_lines()
     let (mode, mode_span) = if allow_mode {
-        let (m, ms) = State::parse_mode_spanned([Mode::Ref, Mode::Mut, Mode::Shared, Mode::Via])
+        let (m, ms) = State::parse_mode_spanned(State::storage_modes())
         if m == Mode::Mut || m == Mode::Shared {
             return Err(Diag::error(
                 Code::E0120,
@@ -1021,7 +1021,7 @@ pkg fn parse_for_clause(allow_mode: bool)
         }
         (m, ms)
     } else {
-        let (m, ms) = State::parse_mode_spanned([Mode::Ref, Mode::Mut, Mode::Shared, Mode::Via])
+        let (m, ms) = State::parse_mode_spanned(State::storage_modes())
         if m != Mode::Plain {
             return Err(Diag::error(
                 Code::E0120,

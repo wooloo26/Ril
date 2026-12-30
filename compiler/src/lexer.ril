@@ -1,14 +1,28 @@
 --! lint: allow(explicit_forbid_alloc_gc) -- hot-path byte/UTF-8 scanner helpers statically verified zero-GC
 
--- Ril v0.1.0 lexer with full trivia preservation, nested string interpolation,
+-- Ril lexer with full trivia preservation, nested string interpolation,
 -- and strict forward-progress error recovery.
 
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/spans::(SourceFile)
 use pkg/spans
-use pkg/token
-use pkg/token::(IdentKind, Kind, Kw, Prim, Token, Trivia, TriviaKind)
+use pkg/token::(
+    IdentKind,
+    Kind,
+    Kw,
+    Prim,
+    Token,
+    Trivia,
+    TriviaKind,
+    hex_val,
+    is_ascii_alpha,
+    is_ascii_digit,
+    is_ascii_ident_char,
+    is_ascii_lower,
+    is_ascii_upper,
+    is_hex_digit,
+)
 
 -- Complete lexing result with tokens, trivia, and accumulated diagnostics.
 pub type nom LexOutput(.{
@@ -131,39 +145,6 @@ fn is_disallowed_cp(cp: int) @no(gc) -> bool {
     in(cp, 0..=0x1F) || cp == 0x7F || in(cp, 0x202A..=0x202E) || in(cp, 0x2066..=0x2069)
 }
 
-fn is_ascii_digit(b: int) @no(gc) -> bool {
-    in(b, '0'..='9')
-}
-
-fn is_ascii_lower(b: int) @no(gc) -> bool {
-    in(b, 'a'..='z')
-}
-
-fn is_ascii_upper(b: int) @no(gc) -> bool {
-    in(b, 'A'..='Z')
-}
-
-fn is_ascii_alpha(b: int) @no(gc) -> bool {
-    is_ascii_lower(b) || is_ascii_upper(b)
-}
-
-fn is_ident_continue(b: int) @no(gc) -> bool {
-    is_ascii_alpha(b) || is_ascii_digit(b) || b == '_'
-}
-
-fn is_hex_digit(b: int) @no(gc) -> bool {
-    is_ascii_digit(b) || in(b, 'a'..='f') || in(b, 'A'..='F')
-}
-
-fn hex_val(b: int) @no(gc) -> int {
-    match b {
-        '0'..='9' -> b - '0'
-        'a'..='f' -> b - 'a' + 10
-        'A'..='F' -> b - 'A' + 10
-        _ -> -1
-    }
-}
-
 fn is_digit_in_base(b: int, base: int) @no(gc) -> bool {
     match base {
         2 -> b == '0' || b == '1'
@@ -179,23 +160,7 @@ fn byte_at_raw(data: bytes, p: int) @no(gc) -> int {
 }
 
 fn bytes_match_at(data: bytes, p: int, pat: bytes) @no(gc) -> bool {
-    let m = len(pat)
-    let n = len(data)
-    if m > n || !in(p, 0..=n - m) {
-        return false
-    }
-    loop 0..m as i, p as j
-    where j >= 0 && j <= n - (m - i) {
-        if j < n && data[j] != pat[i] {
-            return false
-        }
-        if j < n {
-            recur(i + 1, j + 1)
-        }
-        false
-    } else {
-        true
-    }
+    Bytes::matches_at(data, p, pat)
 }
 
 fn scan_ws_end(data: bytes, start: int) @no(gc) -> int {
@@ -218,7 +183,7 @@ fn scan_ident_end(data: bytes, start: int) @no(gc) -> int {
         return start
     }
     for start..n as p {
-        if !is_ident_continue(data[p]) {
+        if !is_ascii_ident_char(data[p]) {
             break p
         }
     } else {
@@ -244,30 +209,33 @@ ref fn is_eof(ref st: LexerState) @no(gc) -> bool {
     st.pos >= st.n
 }
 
-ref fn peek_byte_at_raw(ref st: LexerState, offset: int) -> int {
-    byte_at_raw(st.data, st.pos + offset)
+ref fn peek_byte_at_raw(ref st: LexerState, offset: int) @no(gc) -> int {
+    let p = st.pos
+    let n = len(st.data)
+    if !in(p, 0..=n) || !in(offset, -p..=n - p) {
+        return -1
+    }
+    byte_at_raw(st.data, p + offset)
 }
 
 ref fn peek_byte_raw(ref st: LexerState) @no(gc) -> int {
     byte_at_raw(st.data, st.pos)
 }
 
-mut fn advance(mut st: LexerState, delta: int) -> () {
-    let next = st.pos + delta
-    st.pos = if next < st.n { next } else { st.n }
-}
-
-mut fn eat(mut st: LexerState, pat: bytes) -> bool {
+mut fn advance(mut st: LexerState, delta: int) @no(gc) -> () {
     let p = st.pos
-    if bytes_match_at(st.data, p, pat) {
-        st.pos = p + len(pat)
-        true
-    } else {
-        false
+    let n = len(st.data)
+    if delta <= 0 || p >= n {
+        return
     }
+    if p < 0 {
+        st.pos = 0
+        return
+    }
+    st.pos = if delta >= n - p { n } else { p + delta }
 }
 
-mut fn eat_byte(mut st: LexerState, b: int) -> bool {
+mut fn eat_byte(mut st: LexerState, b: int) @no(gc) -> bool {
     let p = st.pos
     if in(p, 0..len(st.data)) && st.data[p] == b {
         st.pos = p + 1
@@ -282,14 +250,18 @@ ref fn peek_cp_raw(ref st: LexerState) @no(gc) -> int {
     if packed == 0 { -1 } else { packed % 16777216 }
 }
 
-mut fn bump_scalar(mut st: LexerState) -> int {
+mut fn bump_scalar(mut st: LexerState) @no(gc) -> int {
     let p = st.pos
+    let n = len(st.data)
+    if !in(p, 0..n) {
+        return -1
+    }
     let packed = decode_utf8_packed(st.data, p)
     if packed == 0 {
         return -1
     }
     let width = packed / 16777216
-    st.pos = p + width
+    st.pos = if width <= n - p { p + width } else { n }
     packed % 16777216
 }
 
@@ -408,7 +380,7 @@ mut fn scan_number(mut st: LexerState, start: int) -> bool {
         is_float = true
     }
     let next_b = peek_byte_raw(ref st)
-    let trailing = next_b >= 0 && is_ident_continue(next_b)
+    let trailing = next_b >= 0 && is_ascii_ident_char(next_b)
     if digits == 0 || trailing {
         st.pos = scan_ident_end(st.data, st.pos)
         return fail_err(mut st, Code::E0111, start, "malformed numeric literal")
@@ -466,14 +438,27 @@ where
     }
 }
 
+fn matches_raw_close(data: bytes, pos: int, hashes: Nat) @no(gc) -> bool {
+    let n = len(data)
+    if !in(pos, 0..n) || data[pos] != '"' || hashes > n - 1 - pos {
+        return false
+    }
+    for 0..hashes as k {
+        if data[pos + 1 + k] != '#' {
+            return false
+        }
+    }
+    true
+}
+
 mut fn scan_raw(mut st: LexerState, start: int, hashes: Nat, is_bytes: bool) -> bool {
-    let end_pat = String::encode_utf8("\"{String::repeat("#", hashes)}")
     let max_steps = st.n - st.pos + 1
     for 0..max_steps {
         if is_eof(ref st) {
             return fail_err(mut st, Code::E0107, start, "unterminated raw literal")
         }
-        if eat(mut st, end_pat) {
+        if matches_raw_close(st.data, st.pos, hashes) {
+            advance(mut st, hashes + 1)
             emit(mut st, if is_bytes { Kind::RawBytes } else { Kind::RawString }, start)
             return true
         }
@@ -649,7 +634,7 @@ mut fn scan_string_mode(mut st: LexerState) -> bool {
 }
 
 -- Zero-GC classification of `data[s..end)` into a compact tag:
--- 0..=26 = Kw, 30..=35 = Prim, 40 = Bool, 50 = Value, 51 = Pascal, 52 = Constant, 53 = Wildcard, 99 = invalid.
+-- 0..=29 = Kw, 30..=36 = Prim, 40 = Bool, 50 = Value, 51 = Pascal, 53 = Wildcard, 99 = invalid.
 fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> int {
     let n = len(data)
     if !in(s, 0..n) || !in(end, s..=n) {
@@ -768,7 +753,7 @@ where
     }
 }
 
-fn word_tag_to_kind(tag: int) -> Kind {
+fn word_tag_to_kind(tag: int) @no(gc) -> Kind {
     match tag {
         0 -> Kind::Keyword(Kw::As)
         1 -> Kind::Keyword(Kw::Ffi)
@@ -981,7 +966,7 @@ mut fn try_multi_char(mut st: LexerState, start: int, cp: int) -> bool {
     }
 }
 
-fn single_char_kind(cp: int) -> Kind {
+fn single_char_kind(cp: int) @no(gc) -> Kind {
     match cp {
         '(' -> Kind::LeftParen
         ')' -> Kind::RightParen

@@ -1,7 +1,5 @@
--- White-box unit & property tests for the self-hosted lexer, source buffer, and lossless CST.
+-- Unit and property tests for the self-hosted lexer, source buffer, and lossless CST.
 
-use std/array
-use std/string
 use std/test
 use pkg/cst
 use pkg/diag::(Code)

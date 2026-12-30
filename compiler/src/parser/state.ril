@@ -1,5 +1,6 @@
--- Core ambient `Parser` effect, `ParserHandle` factory, transactional checkpoint/rollback,
--- and shared delimiter, layout, mode, operator, and identifier parsing primitives.
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC token-kind and mode-bitmask helpers
+
+-- Ambient `Parser` effect, `ParserHandle`, rollback checkpoints, and delimiter/mode primitives.
 
 use pkg/ast/arena
 use pkg/ast/arena::(Ast, AstLen)
@@ -268,27 +269,23 @@ where
     }
 }
 
--- Truncates the open delimiter stack back to `depth` during error recovery.
 pub fn truncate_delimiters(depth: int) @Parser -> () {
     Parser::truncate_delimiters(depth)
 }
 
--- Saves a speculative rollback checkpoint and temporarily disables error recovery.
+-- Saves a speculative rollback checkpoint and disables error recovery until commit/rollback.
 pub fn checkpoint() @Parser -> AstCheckpoint {
     Parser::checkpoint()
 }
 
--- Commits a speculative parse, restoring the prior recovery flag.
 pub fn commit(cp: AstCheckpoint) @Parser -> () {
     Parser::commit(cp)
 }
 
--- Rolls back cursor, delimiters, AST arena, diagnostics, and recovery flag to `cp`.
 pub fn rollback(cp: AstCheckpoint) @Parser -> () {
     Parser::rollback(cp)
 }
 
--- Skips consecutive `Kind::Newline` tokens starting from absolute index `idx`.
 pub fn skip_newlines_from(idx: int) @Parser -> Nat {
     let toks = Parser::tokens()
     let n = len(toks)
@@ -302,7 +299,6 @@ pub fn skip_newlines_from(idx: int) @Parser -> Nat {
     }
 }
 
--- Returns the token at absolute index `idx`, or `None`.
 pub fn token_at(idx: int) @Parser -> ?Token {
     let toks = Parser::tokens()
     if in(idx, 0..len(toks)) {
@@ -312,7 +308,6 @@ pub fn token_at(idx: int) @Parser -> ?Token {
     }
 }
 
--- Returns the current token at cursor position (or synthetic `Eof`).
 pub fn current() @Parser -> Token {
     let toks = Parser::tokens()
     let idx = Parser::pos()
@@ -329,7 +324,6 @@ pub fn current() @Parser -> Token {
     }
 }
 
--- Returns the token at `pos + offset`, or `None`.
 pub fn peek_token(offset: int) @Parser -> ?Token {
     let toks = Parser::tokens()
     let idx = Parser::pos() + offset
@@ -340,17 +334,14 @@ pub fn peek_token(offset: int) @Parser -> ?Token {
     }
 }
 
--- Returns the token kind at `pos + offset`, or `None`.
 pkg fn peek_kind(offset: int) @Parser -> ?Kind {
     peek_token(offset)?._.kind
 }
 
--- Returns the source text of the current token.
 pub fn text() @Parser -> str {
     Token::token_text(Parser::source(), current())
 }
 
--- Returns the source text of the next token (`pos + 1`), or `""`.
 pub fn next_text() @Parser -> str {
     match peek_token(1) {
         Some(tok) -> Token::token_text(Parser::source(), tok)
@@ -358,23 +349,19 @@ pub fn next_text() @Parser -> str {
     }
 }
 
--- Reports whether the current token has kind `k`.
 pub fn at_kind(k: Kind) @Parser -> bool {
     current()._.kind == k
 }
 
--- Reports whether the current token has kind `k` and is tightly attached on the left.
 pub fn tight_kind(k: Kind) @Parser -> bool {
     let tok = current()
     tok._.kind == k && tok._.tight_left
 }
 
--- Reports whether the next two tokens are `a` followed tightly by `b`.
 pub fn at_glue(a: Kind, b: Kind) @Parser -> bool {
     Cursor::is_glue_at(Parser::tokens(), Parser::pos(), a, b)
 }
 
--- Reports whether the next three tokens are `a`, tight `b`, tight `c`.
 pub fn at_glue3(a: Kind, b: Kind, c: Kind) @Parser -> bool {
     if !at_glue(a, b) {
         return false
@@ -385,26 +372,87 @@ pub fn at_glue3(a: Kind, b: Kind, c: Kind) @Parser -> bool {
     }
 }
 
--- Reports whether the cursor is at `^mut`.
 pub fn at_shared_mut() @Parser -> bool {
     at_glue(Kind::Caret, Kind::Keyword(Kw::Mut))
 }
 
--- Reports whether the current token's text equals `want` (excluding string chunks / interpolation ends).
+fn static_kind_for(want: str) -> ?Kind {
+    match want {
+        "(" -> Some(Kind::LeftParen)
+        ")" -> Some(Kind::RightParen)
+        "[" -> Some(Kind::LeftBracket)
+        "]" -> Some(Kind::RightBracket)
+        "{{" -> Some(Kind::LeftBrace)
+        "}}" -> Some(Kind::RightBrace)
+        ".{{" -> Some(Kind::DotLeftBrace)
+        "," -> Some(Kind::Comma)
+        ":" -> Some(Kind::Colon)
+        ";" -> Some(Kind::Semi)
+        "<" -> Some(Kind::Lt)
+        ">" -> Some(Kind::Gt)
+        "!" -> Some(Kind::Bang)
+        "?" -> Some(Kind::Question)
+        "^" -> Some(Kind::Caret)
+        "." -> Some(Kind::Dot)
+        "=" -> Some(Kind::Eq)
+        "+" -> Some(Kind::Plus)
+        "-" -> Some(Kind::Minus)
+        "*" -> Some(Kind::Star)
+        "/" -> Some(Kind::Slash)
+        "%" -> Some(Kind::Percent)
+        "~" -> Some(Kind::Tilde)
+        "&" -> Some(Kind::Amp)
+        "|" -> Some(Kind::Pipe)
+        "@" -> Some(Kind::At)
+        "\\" -> Some(Kind::Backslash)
+        "::" -> Some(Kind::ColonColon)
+        "->" -> Some(Kind::Arrow)
+        "|>" -> Some(Kind::PipeGt)
+        ".." -> Some(Kind::DotDot)
+        "..=" -> Some(Kind::DotDotEq)
+        "..." -> Some(Kind::DotDotDot)
+        "==" -> Some(Kind::EqEq)
+        "!=" -> Some(Kind::BangEq)
+        "&&" -> Some(Kind::AmpAmp)
+        "||" -> Some(Kind::PipePipe)
+        "+=" -> Some(Kind::PlusEq)
+        "-=" -> Some(Kind::MinusEq)
+        "*=" -> Some(Kind::StarEq)
+        "/=" -> Some(Kind::SlashEq)
+        "%=" -> Some(Kind::PercentEq)
+        "&=" -> Some(Kind::AmpEq)
+        "|=" -> Some(Kind::PipeEq)
+        "^=" -> Some(Kind::CaretEq)
+        "_" -> Some(Kind::Ident(IdentKind::Wildcard))
+        _ -> match Token::kw_parse(want) {
+            Some(kw) -> Some(Kind::Keyword(kw))
+            None -> Option::map(Token::prim_parse(want), \pr -> Kind::Primitive(pr))
+        }
+    }
+}
+
+-- Fast zero-allocation check for fixed keywords/operators; falls back to span byte comparison for contextual identifiers.
 pub fn is_text(want: str) @Parser -> bool {
     let tok = current()
     if tok._.kind == Kind::StringChunk || tok._.kind == Kind::InterpolationEnd {
         return false
     }
-    Token::token_text(Parser::source(), tok) == want
+    match static_kind_for(want) {
+        Some(k) -> tok._.kind == k
+        None -> Spans::bytes_eq_span(Parser::source()._.data, tok._.span, String::encode_utf8(want))
+    }
 }
 
--- Reports whether `is_text(want)` holds and the token is tightly attached on the left.
+pub fn at_ident_bytes(want: bytes) @Parser -> bool {
+    let tok = current()
+    tok._.kind == Kind::Ident(IdentKind::Value) &&
+        Spans::bytes_eq_span(Parser::source()._.data, tok._.span, want)
+}
+
 pub fn tight_text(want: str) @Parser -> bool {
     is_text(want) && current()._.tight_left
 }
 
--- Consumes the current token (stopping at `Eof`) and returns its `Span`.
 pub fn bump_span() @Parser -> Span {
     let toks = Parser::tokens()
     let idx = Parser::pos()
@@ -423,13 +471,11 @@ pub fn bump_span() @Parser -> Span {
     }
 }
 
--- Consumes the current token (stopping at `Eof`) and returns its text and `Span`.
 pub fn bump_text_span() @Parser -> (str, Span) {
     let sp = bump_span()
     (Spans::slice_span(Parser::source(), sp), sp)
 }
 
--- Consumes `count` tokens (`count >= 1`) and returns their joined span.
 pub fn bump_tokens(count: 1..) @Parser -> Span {
     let first = bump_span()
     let last_sp = for 1..count, first as _ {
@@ -438,7 +484,6 @@ pub fn bump_tokens(count: 1..) @Parser -> Span {
     Spans::join(first, last_sp)
 }
 
--- Consumes the current token if its kind is `k`.
 pub fn eat_kind(k: Kind) @Parser -> bool {
     if at_kind(k) {
         let _ = bump_span()
@@ -448,7 +493,6 @@ pub fn eat_kind(k: Kind) @Parser -> bool {
     }
 }
 
--- Consumes the current token if `is_text(want)`.
 pub fn eat_text(want: str) @Parser -> bool {
     if is_text(want) {
         let _ = bump_span()
@@ -458,7 +502,6 @@ pub fn eat_text(want: str) @Parser -> bool {
     }
 }
 
--- Consumes tight pair `(a, b)` and returns its joined span.
 pub fn eat_glue(a: Kind, b: Kind) @Parser -> ?Span {
     if at_glue(a, b) {
         Some(bump_tokens(2))
@@ -467,12 +510,10 @@ pub fn eat_glue(a: Kind, b: Kind) @Parser -> ?Span {
     }
 }
 
--- Consumes `^mut` and returns its joined span.
 pub fn eat_shared_mut() @Parser -> ?Span {
     eat_glue(Kind::Caret, Kind::Keyword(Kw::Mut))
 }
 
--- Skips zero or more `Kind::Newline` tokens.
 pub fn skip_lines() @Parser -> () {
     let toks = Parser::tokens()
     let start = Parser::pos()
@@ -485,14 +526,13 @@ pub fn skip_lines() @Parser -> () {
     }
 }
 
--- Skips newlines when inside a `Layout::List` delimiter.
+-- Skips newlines inside `Layout::List` delimiters.
 pub fn layout() @Parser -> () {
     if let Some(d) = Parser::top_delimiter() && d._.layout == Layout::List {
         skip_lines()
     }
 }
 
--- Skips newlines if the first non-newline token satisfies `accepts(idx)`.
 pub fn continue_lines(accepts: fn(int) @Parser &.. -> bool) @Parser -> () {
     if !at_kind(Kind::Newline) {
         return
@@ -503,7 +543,6 @@ pub fn continue_lines(accepts: fn(int) @Parser &.. -> bool) @Parser -> () {
     }
 }
 
--- Consumes one or more `;` or newline separators, returning `true` if any were consumed.
 pub fn separators() @Parser -> bool {
     let toks = Parser::tokens()
     let initial = Parser::pos()
@@ -607,7 +646,6 @@ pub fn require_text(want: str) @Parser -> !<Span, Diagnostic> {
     Err(diag)
 }
 
--- Opens a balanced delimiter and pushes it onto the delimiter stack.
 pub fn open_delim(
     open_txt: str,
     close_txt: str,
@@ -618,7 +656,6 @@ pub fn open_delim(
     Ok(opening)
 }
 
--- Opens a glued `!<` result type angle delimiter.
 pub fn open_result_angle() @Parser -> !<Span, Diagnostic> {
     let Some(opening) = eat_glue(Kind::Bang, Kind::Lt) else {
         return Err(unexpected("expected \"!<\""))
@@ -627,7 +664,6 @@ pub fn open_result_angle() @Parser -> !<Span, Diagnostic> {
     Ok(opening)
 }
 
--- Reports whether the cursor is at the closing delimiter `close_txt`.
 pub fn at_end(close_txt: str) @Parser -> bool {
     if close_txt == ">" {
         at_kind(Kind::Gt)
@@ -636,7 +672,6 @@ pub fn at_end(close_txt: str) @Parser -> bool {
     }
 }
 
--- Closes a balanced delimiter and pops it from the delimiter stack.
 pub fn close_delim(close_txt: str) @Parser -> !<(), Diagnostic> {
     let _ = require_text(close_txt)?
     let n = Parser::delimiters_len()
@@ -646,7 +681,6 @@ pub fn close_delim(close_txt: str) @Parser -> !<(), Diagnostic> {
     Ok()
 }
 
--- Parses a comma-separated list terminated by `close_txt`, allowing trailing commas and newlines.
 pub fn parse_list<T>(
     close_txt: str,
     parse_item: fn() @Parser &.. -> !<T, Diagnostic>,
@@ -678,12 +712,10 @@ pub fn enter_nested() @Parser -> !<(), Diagnostic> {
     Ok()
 }
 
--- Decrements the recursion nesting counter after `enter_nested`.
 pub fn exit_nested() @Parser -> () {
     Parser::set_depth(Parser::depth() - 1)
 }
 
--- Converts a span inside `Parser::source()` to an owned `Name` (`Spanned<str>`).
 pub fn owned_name_from_span(sp: Span) @Parser -> Name {
     Ids::spanned(Spans::slice_span(Parser::source(), sp), sp)
 }
@@ -785,14 +817,25 @@ pub fn is_colon_colon_stop(offset: int) @Parser -> bool {
     }
 }
 
-fn mode_in_list(m: Mode, allowed: []Mode) -> bool {
-    Array::any(allowed, \x -> x == m)
+fn mode_bit(m: Mode) @no(gc) -> 0..=16 {
+    match m {
+        Mode::Ref -> 1
+        Mode::Mut -> 2
+        Mode::Shared -> 4
+        Mode::New -> 8
+        Mode::Via -> 16
+        Mode::Plain -> 0
+    }
 }
 
--- Parses an optional access mode in `allowed`, returning `(mode, span)`.
-pub fn parse_mode_spanned(allowed: []Mode) @Parser -> (Mode, ?Span) {
+fn mode_allowed(m: Mode, mask: 0..=31) @no(gc) -> bool {
+    let bit = mode_bit(m)
+    bit != 0 && (mask & bit) != 0
+}
+
+pub fn parse_mode_spanned(allowed: 0..=31) @Parser -> (Mode, ?Span) {
     if at_shared_mut() {
-        if mode_in_list(Mode::Shared, allowed) {
+        if mode_allowed(Mode::Shared, allowed) {
             return (Mode::Shared, eat_shared_mut())
         }
         return (Mode::Plain, None)
@@ -804,7 +847,7 @@ pub fn parse_mode_spanned(allowed: []Mode) @Parser -> (Mode, ?Span) {
         Kind::Keyword(Kw::Via) -> Mode::Via
         _ -> Mode::Plain
     }
-    if candidate != Mode::Plain && mode_in_list(candidate, allowed) {
+    if candidate != Mode::Plain && mode_allowed(candidate, allowed) {
         let sp = bump_span()
         (candidate, Some(sp))
     } else {
@@ -812,13 +855,11 @@ pub fn parse_mode_spanned(allowed: []Mode) @Parser -> (Mode, ?Span) {
     }
 }
 
--- Parses an optional access mode in `allowed`.
-pub fn parse_mode(allowed: []Mode) @Parser -> Mode {
+pub fn parse_mode(allowed: 0..=31) @Parser -> Mode {
     let (m, _) = parse_mode_spanned(allowed)
     m
 }
 
--- Reports whether the current token starts a Pascal mode path identifier.
 pub fn is_mode_ident() @Parser -> bool {
     if current()._.kind != Kind::Ident(IdentKind::Pascal) {
         return false
@@ -841,16 +882,24 @@ pkg fn join_last(start: Span) @Parser -> Span {
     Spans::join(start, Parser::last())
 }
 
-pkg fn arg_modes() -> new []Mode {
-    [Mode::Mut, Mode::Ref, Mode::Shared]
+pkg fn arg_modes() @no(gc) -> 0..=31 {
+    7
 }
 
-pkg fn param_modes() -> new []Mode {
-    [Mode::Mut, Mode::Ref, Mode::Shared, Mode::New, Mode::Via]
+pkg fn param_modes() @no(gc) -> 0..=31 {
+    31
 }
 
-pkg fn storage_modes() -> new []Mode {
-    [Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]
+pkg fn storage_modes() @no(gc) -> 0..=31 {
+    23
+}
+
+pkg fn return_modes() @no(gc) -> 0..=31 {
+    29
+}
+
+pkg fn with_return_modes() @no(gc) -> 0..=31 {
+    31
 }
 
 pkg fn is_token_kind_at(idx: int, want: Kind) @Parser -> bool {

@@ -1,7 +1,7 @@
 --! lint: allow(may_abort) -- mutually recursive AST descent bounded by finite parser depth
 --! lint: allow(may_diverge) -- mutually recursive AST descent bounded by finite parser depth
 
--- Block, `with`, `if`, `match`, `recur`, and closure formatting for `ril fmt`.
+-- Block, `with`, `if`, `match`, `for`, `loop`, and closure formatting for `ril fmt`.
 
 use pkg/ast/arena
 use pkg/ast/ids
@@ -157,34 +157,13 @@ pkg fn print_if(
     }
 }
 
-pkg fn print_for_loop(
-    is_meta: bool,
-    clause: (ExprId, Mode, PatternId),
-    state: ?LoopInit,
+mut fn finish_loop_doc(
+    mut parts: []DocId,
     spec: LoopSpec,
     body_exit: (ExprId, ?ExprId),
+    pad_before_body: bool,
 ) @Fmt -> DocId {
-    let (source, mode, pattern) = clause
     let (body, exit) = body_exit
-    let mut parts: []DocId = if is_meta {
-        [Context::text("meta for ")]
-    } else {
-        [Context::text("for ")]
-    }
-    Array::push(mut parts, FmtExpr::print_expr(source))
-    let pat_sp = Arena::pattern(Fmt::ast(), pattern)._.span
-    if pat_sp._.start < pat_sp._.end {
-        Array::push(mut parts, Context::text(" as "))
-        if let Some(m) = Ids::mode_as_str(mode) {
-            Array::push(mut parts, Context::text(m))
-            Array::push(mut parts, Context::text(" "))
-        }
-        Array::push(mut parts, Pat::print_pattern(pattern))
-    }
-    if let Some(st) = state {
-        Array::push(mut parts, Context::text(", "))
-        append_loop_init(mut parts, st)
-    }
     let body_start = Arena::expr(Fmt::ast(), body)._.span._.start
     let has_where = len(spec._.helpers) > 0 || len(spec._.invariants) > 0
     if has_where {
@@ -210,11 +189,13 @@ pkg fn print_for_loop(
         return Context::concat(ref out)
     }
     let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
-    if had_lb {
-        Array::push(mut parts, Context::hard_line())
-        Array::push(mut parts, leading_body)
-    } else {
-        Array::push(mut parts, Context::text(" "))
+    match {
+        had_lb -> {
+            Array::push(mut parts, Context::hard_line())
+            Array::push(mut parts, leading_body)
+        }
+        pad_before_body -> Array::push(mut parts, Context::text(" "))
+        _ -> ()
     }
     Array::push(mut parts, print_block(body, true))
     if let Some(ex) = exit {
@@ -224,13 +205,34 @@ pkg fn print_for_loop(
     Context::concat(ref parts)
 }
 
+pkg fn print_for_loop(
+    is_meta: bool,
+    clause: (ExprId, Mode, PatternId),
+    state: ?LoopInit,
+    spec: LoopSpec,
+    body_exit: (ExprId, ?ExprId),
+) @Fmt -> DocId {
+    let (source, mode, pattern) = clause
+    let mut parts: []DocId = if is_meta {
+        [Context::text("meta for ")]
+    } else {
+        [Context::text("for ")]
+    }
+    FmtExpr::append_for_header(mut parts, source, mode, pattern)
+    if let Some(st) = state {
+        Array::push(mut parts, Context::text(", "))
+        append_loop_init(mut parts, st)
+    }
+    finish_loop_doc(mut parts, spec, body_exit, true)
+}
+
 pkg fn print_loop_expr(
     allow_diverge: bool,
     via inits: []LoopInit,
     spec: LoopSpec,
     body_exit: (ExprId, ?ExprId),
 ) @Fmt -> DocId {
-    let (body, exit) = body_exit
+    let (body, _) = body_exit
     let mut parts: []DocId = [Context::text("loop")]
     if allow_diverge {
         Array::push(mut parts, Context::text(" @diverge"))
@@ -268,43 +270,7 @@ pkg fn print_loop_expr(
         }
         _ -> ()
     }
-    if has_where {
-        let header_doc = Context::group_concat(ref parts)
-        let (prefix_sep, where_doc) = Stmt::build_where_clause(
-            spec._.helpers,
-            spec._.invariants,
-            body_start,
-            true,
-            true,
-        )
-        let body_doc = print_block(body, true)
-        let mut out: []DocId = [
-            header_doc,
-            prefix_sep,
-            Context::group(where_doc),
-            body_doc,
-        ]
-        if let Some(ex) = exit {
-            Array::push(mut out, Context::text(" else "))
-            Array::push(mut out, print_block(ex, true))
-        }
-        return Context::concat(ref out)
-    }
-    let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
-    match {
-        had_lb -> {
-            Array::push(mut parts, Context::hard_line())
-            Array::push(mut parts, leading_body)
-        }
-        len(ref inits) <= 1 -> Array::push(mut parts, Context::text(" "))
-        _ -> ()
-    }
-    Array::push(mut parts, print_block(body, true))
-    if let Some(ex) = exit {
-        Array::push(mut parts, Context::text(" else "))
-        Array::push(mut parts, print_block(ex, true))
-    }
-    Context::concat(ref parts)
+    finish_loop_doc(mut parts, spec, body_exit, len(ref inits) <= 1)
 }
 
 mut fn append_loop_init(mut parts: []DocId, init: LoopInit) @Fmt -> () {
@@ -625,7 +591,7 @@ fn guard_arm_span(arm: GuardArm) @Fmt -> Span {
             let e_span = Arena::expr(Fmt::ast(), e)._.span
             Spans::make_span(
                 e_span._.file,
-                Tokens::wildcard_arm_start(Fmt::tokens(), Fmt::source(), e_span._.start),
+                Tokens::wildcard_arm_start(Fmt::tokens(), e_span._.start),
                 e_span._.end,
             )
         }

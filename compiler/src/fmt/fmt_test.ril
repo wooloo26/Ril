@@ -1,6 +1,5 @@
 -- Unit and property tests for the self-hosted canonical Ril formatter (`pkg/fmt`).
 
-use std/string
 use std/test
 use pkg/fmt/comments
 use pkg/fmt/docs
@@ -772,8 +771,8 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
     ])
     Test::assert_eq(fmt_idempotent(with_fn_src), with_fn_src)
 
-    -- Polish syntax formatting: inline single-proof header where, type sub, eff pkg,
-    -- sub { @no(...) }, &env, -> via(a | b), mut fn / ^mut fn.
+    -- Formatting of inline single-proof header `where`, `type(sub)`, `eff(pkg)`,
+    -- `sub { @no(...) }`, `&env`, `-> via(a | b)`, and `mut fn` / `^mut fn`.
     let polish_src = lines([
         "pub sub PureMath {{",
         "    @no(all)",
@@ -815,7 +814,7 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
 
 meta[Test::Case]
 fn single_arg_no_trailing_comma_and_control_flow_hugging() -> () {
-    -- Single-arg control-flow expressions hug delimiters and strip legacy single-arg trailing commas.
+    -- Single-arg control-flow expressions hug delimiters and omit trailing commas.
     let for_input = lines([
         "fn fold_ok(xs: []int) -> !<int, str> {{",
         "    Ok(",

@@ -1,7 +1,7 @@
 --! lint: allow(may_abort) -- mutually recursive AST descent bounded by finite parser depth
 --! lint: allow(may_diverge) -- mutually recursive AST descent bounded by finite parser depth
 
--- Statements, bindings, imports, resources, handlers, and `where` clauses for `ril fmt`.
+-- Statements, bindings, imports, handlers, and `where` clauses for `ril fmt`.
 
 use pkg/ast/arena
 use pkg/ast/ids

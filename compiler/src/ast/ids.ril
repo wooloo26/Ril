@@ -1,43 +1,34 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC enum keyword formatters
+
 -- Typed arena node identifiers and shared AST scalar enumerations.
 
 use pkg/spans::(Span)
 
--- Typed index into `Ast.exprs`.
 pub type nom ExprId(int)
-
--- Typed index into `Ast.types`.
 pub type nom TypeId(int)
-
--- Typed index into `Ast.patterns`.
 pub type nom PatternId(int)
-
--- Typed index into `Ast.statements`.
 pub type nom StmtId(int)
 
--- Generic value paired with its source span (nominal record so `Spanned<Expr>` and `Spanned<str>` never alias-cycle).
+-- Nominal wrapper so `Spanned<Expr>` and `Spanned<str>` never alias-cycle.
 pub type nom Spanned<T>(.{
     value: T,
     span: Span,
 })
 
--- Spanned identifier text.
 pub type Name = Spanned<str>
 
--- Declaration visibility modifier.
 pub type sum Visibility {
     Private
     Package
     Public
 }
 
--- Representation visibility modifier (`sub` / `pkg` / transparent).
 pub type sum RepVisibility {
     Transparent
     Package
     Sub
 }
 
--- Access mode modifier.
 pub type sum Mode {
     Plain
     Ref
@@ -47,7 +38,6 @@ pub type sum Mode {
     Via
 }
 
--- State/provenance clause kind (`&up`, `&no(up)`, `&detach`, `&env`).
 pub type sum StateKind {
     Environment
     NoUp
@@ -55,13 +45,11 @@ pub type sum StateKind {
     Env
 }
 
--- Type declaration flavor (alias vs nominal).
 pub type sum TypeKind {
     Alias
     Nominal
 }
 
--- Literal token category.
 pub type sum LiteralKind {
     Bool
     Int
@@ -73,30 +61,25 @@ pub type sum LiteralKind {
     RawBytes
 }
 
--- Literal AST payload.
 pub type nom Literal(.{
     kind: LiteralKind,
     text: str,
 })
 
--- Control-flow transfer keyword (`return`, `break`, `continue`).
 pub type sum Transfer {
     Return
     Break
     Continue
 }
 
--- Constructs a `Spanned<T>`.
 pub fn spanned<T>(value: T, span: Span) -> Spanned<T> {
     Spanned<T>::(.{ value, span })
 }
 
--- Returns `true` if `vis` seals representation outside its defining boundary.
-pub fn rep_is_sealed(vis: RepVisibility) -> bool {
+pub fn rep_is_sealed(vis: RepVisibility) @no(gc) -> bool {
     vis != RepVisibility::Transparent
 }
 
--- Returns the keyword spelling of `vis`, or `None` for transparent.
 pub fn rep_as_str(vis: RepVisibility) -> ?str {
     match vis {
         RepVisibility::Transparent -> None
@@ -105,7 +88,6 @@ pub fn rep_as_str(vis: RepVisibility) -> ?str {
     }
 }
 
--- Returns the keyword spelling of `mode`, or `None` for `Mode::Plain`.
 pub fn mode_as_str(mode: Mode) -> ?str {
     match mode {
         Mode::Plain -> None

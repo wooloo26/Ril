@@ -6,27 +6,23 @@ use pkg/spans::(SourceFile, Span)
 use pkg/spans
 use pkg/token::(Kind, Token, Trivia)
 
--- A single concrete element in source order: either a semantic `Token` or `Trivia`.
 pub type sum CstElement {
     Tok(Token)
     Triv(Trivia)
 }
 
--- Lossless concrete syntax representation of a Ril source file.
 pub type nom CstFile(.{
     elements: []CstElement,
     diagnostics: []Diagnostic,
 })
 
--- Returns the byte span of a concrete syntax element.
-pub fn element_span(elem: CstElement) -> Span {
+pub fn element_span(elem: CstElement) @no(gc) -> Span {
     match elem {
         CstElement::Tok(t) -> t._.span
         CstElement::Triv(tr) -> tr._.span
     }
 }
 
--- Extracts the source slice covered by `elem`.
 pub fn element_text(source: SourceFile, elem: CstElement) -> str {
     Spans::slice_span(source, element_span(elem))
 }

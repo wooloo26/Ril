@@ -1,7 +1,6 @@
--- Lossless monotonic comment store for `ril fmt`.
---
--- Guarantees an exact bijection between input `--` comments and emitted `--` comments,
--- preserving comment text verbatim.
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC blank-line and binary-search comment scanners
+
+-- Lossless monotonic comment store guaranteeing a 1:1 bijection between input and emitted `--` comments.
 
 use pkg/cst
 use pkg/fmt/docs
@@ -10,7 +9,6 @@ use pkg/spans::(SourceFile, Span)
 use pkg/spans
 use pkg/token::(Kind, Token, Trivia, TriviaKind)
 
--- Deeply immutable `--` line comment with precomputed line and blank-line metadata.
 pub type nom Comment(.{
     span: Span,
     text: str,
@@ -21,69 +19,42 @@ pub type nom Comment(.{
     blank_after: bool,
 })
 
--- Sealed monotonic cursor over all `--` line comments in a source file.
 pub type(sub) nom CommentStore(.{ comments: []Comment, var cursor: int })
 
-fn trim_end_horiz_ws(s: str) -> str {
-    let data = String::encode_utf8(s)
+fn has_blank_line_before(data: bytes, start: int) @no(gc) -> bool {
     let n = len(data)
-    let end = loop n as i {
-        if i > 0 && in(i - 1, 0..n) &&
-            (data[i - 1] == ' ' || data[i - 1] == '\t' || data[i - 1] == '\r') {
-            recur(i - 1)
-        } else {
-            i
-        }
+    let lim = match {
+        start < 0 -> 0
+        start > n -> n
+        _ -> start
     }
-    match {
-        end == n -> s
-        in(end, 0..=n) -> String::decode_utf8(data[..end]) ?? ""
-        _ -> ""
-    }
-}
-
-fn has_blank_line_before(data: bytes, start: int) -> bool {
-    let n = len(data)
-    let lim = if start <= n { start } else { n }
-    loop lim as i, 0 as nl {
-        if i <= 0 {
-            return false
-        }
-        let prev = i - 1
-        if !in(prev, 0..n) {
-            return false
-        }
+    let _ = for 0..lim as step, false as saw_nl {
+        let prev = lim - 1 - step
         let b = data[prev]
         match {
-            b == '\n' -> {
-                let next_nl = nl + 1
-                if next_nl >= 2 { true } else { recur(prev, next_nl) }
-            }
-            b == ' ' || b == '\t' || b == '\r' -> recur(prev, nl)
-            _ -> false
-        }
-    }
-}
-
-fn has_blank_line_after(data: bytes, end: int) -> bool {
-    let n = len(data)
-    let start = if end < 0 { 0 } else { end }
-    let _ = for start..n as i, 0 as nl {
-        let b = data[i]
-        match {
-            b == '\n' -> {
-                let next_nl = nl + 1
-                if next_nl >= 2 { return true }
-                next_nl
-            }
-            b == ' ' || b == '\t' || b == '\r' -> nl
+            b == '\n' -> if saw_nl { return true } else { true }
+            b == ' ' || b == '\t' || b == '\r' -> saw_nl
             _ -> return false
         }
     }
     false
 }
 
-ref fn contains_sorted(ref lines: []int, target: int) -> bool {
+fn has_blank_line_after(data: bytes, end: int) @no(gc) -> bool {
+    let n = len(data)
+    let start = if end < 0 { 0 } else { end }
+    let _ = for start..n as i, false as saw_nl {
+        let b = data[i]
+        match {
+            b == '\n' -> if saw_nl { return true } else { true }
+            b == ' ' || b == '\t' || b == '\r' -> saw_nl
+            _ -> return false
+        }
+    }
+    false
+}
+
+ref fn contains_sorted(ref lines: []int, target: int) @no(gc) -> bool {
     let n = len(ref lines)
     loop 0..n as lo..hi {
         let mid = lo + (hi - lo) / 2
@@ -98,7 +69,6 @@ ref fn contains_sorted(ref lines: []int, target: int) -> bool {
     }
 }
 
--- Builds a `CommentStore` from the source file, code tokens, and trivia list.
 pub fn build(
     source: SourceFile,
     via tokens: []Token,
@@ -107,28 +77,24 @@ pub fn build(
     let mut code_lines: []int = []
     for tokens as tok {
         if tok._.kind != Kind::Newline && tok._.kind != Kind::Eof {
-            if let Some(loc) = Spans::location(source, tok._.span._.start) {
-                add_code_line(loc._.line)
-            }
+            add_code_line(Spans::line_of(source, tok._.span._.start))
             let last_byte = if tok._.span._.end > tok._.span._.start {
                 tok._.span._.end - 1
             } else {
                 tok._.span._.start
             }
-            if let Some(end_loc) = Spans::location(source, last_byte) {
-                add_code_line(end_loc._.line)
-            }
+            add_code_line(Spans::line_of(source, last_byte))
         }
     }
 
     let mut comments: []Comment = []
     for trivia as triv {
         if triv._.kind == TriviaKind::LineComment {
-            let raw = trim_end_horiz_ws(Spans::slice_span(source, triv._.span))
-            let line = match Spans::location(source, triv._.span._.start) {
-                Some(loc) -> loc._.line
-                None -> 1
-            }
+            let raw = Spans::trim_end_bytes(
+                Spans::slice_span(source, triv._.span),
+                \b -> b == ' ' || b == '\t' || b == '\r',
+            )
+            let line = Spans::line_of(source, triv._.span._.start)
             let is_trailing = contains_sorted(ref code_lines, line)
             let is_lint_directive = Cst::is_lint_directive_comment(String::trim_start(raw))
             let blank_before = has_blank_line_before(source._.data, triv._.span._.start)
@@ -169,7 +135,6 @@ where
     }
 }
 
--- Peeks at the next unconsumed comment without advancing the cursor.
 pub ref fn peek(ref store: CommentStore) -> ?Comment {
     let idx = store._.cursor
     if in(idx, 0..len(store._.comments)) {
@@ -179,8 +144,7 @@ pub ref fn peek(ref store: CommentStore) -> ?Comment {
     }
 }
 
--- Returns true if any unconsumed comment starts in `[start_byte, end_byte)`.
-pub ref fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) -> bool {
+pub ref fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) @no(gc) -> bool {
     let n = len(store._.comments)
     let cur = if store._.cursor < 0 { 0 } else { store._.cursor }
     for cur..n as i {
@@ -195,8 +159,6 @@ pub ref fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: in
     }
 }
 
--- Consumes and formats all leading comments before `before_byte`.
--- Returns `(doc, had_comments)`.
 pub mut fn emit_leading(
     mut store: CommentStore,
     mut arena: DocArena,
@@ -258,8 +220,6 @@ mut fn finish_leading(
     (Docs::concat(mut arena, ref all), true)
 }
 
--- If the next unconsumed comment is a trailing inline comment on `node_end_line`
--- starting before `limit_byte`, consumes it and returns `LineSuffix(" " + comment)`.
 pub mut fn emit_trailing_on_line(
     mut store: CommentStore,
     mut arena: DocArena,
@@ -279,8 +239,7 @@ pub mut fn emit_trailing_on_line(
     Some(Docs::line_suffix(mut arena, merged))
 }
 
--- If the node's own line ends with a trailing `-- lint:` directive before `limit_byte`,
--- consumes and returns it so the caller can hoist it cleanly above a wrapped node.
+-- Consumes a trailing `-- lint:` directive on `node_end_line` so callers can hoist it above wrapped nodes.
 pub mut fn take_trailing_directive_on_line(
     mut store: CommentStore,
     node_end_line: int,
@@ -297,7 +256,6 @@ pub mut fn take_trailing_directive_on_line(
     None
 }
 
--- Consumes all remaining comments before `before_byte` (e.g. before `}`, `]`, `)`, or EOF).
 pub mut fn emit_dangling(
     mut store: CommentStore,
     mut arena: DocArena,
@@ -337,7 +295,6 @@ pub mut fn emit_dangling(
     }
 }
 
--- Returns true if every comment in the input stream has been emitted.
-pub ref fn is_exhausted(ref store: CommentStore) -> bool {
+pub ref fn is_exhausted(ref store: CommentStore) @no(gc) -> bool {
     store._.cursor == len(store._.comments)
 }

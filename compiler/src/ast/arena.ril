@@ -1,30 +1,29 @@
--- Flat arena-allocated AST storage with transactional rollback and navigation helpers.
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC arena count and O(1) parenthesization lookup
+
+-- Flat arena-allocated AST storage with transactional checkpoint/rollback.
 
 use pkg/ast/ids
 use pkg/ast/ids::(ExprId, PatternId, Spanned, StmtId, TypeId)
 use pkg/ast/nodes::(Expr, Pattern, RefinementPred, Stmt, TypeNode)
 use pkg/spans::(Span)
 
--- Saved arena lengths for speculative parser rollback (`checkpoint` / `rollback`).
 pub type nom AstLen(.{
     exprs: int,
     types: int,
     patterns: int,
     statements: int,
-    grouped: int,
 })
 
--- Arena-allocated syntax tree for a single Ril source file (`sub`-sealed for encapsulated mutation).
+-- Invariant: `len(grouped) == len(exprs)` across all pushes, rollbacks, and snapshots.
 pub type(sub) nom Ast(.{
     mut exprs: []Spanned<Expr>,
     mut types: []Spanned<TypeNode>,
     mut patterns: []Spanned<Pattern>,
     mut statements: []Spanned<Stmt>,
-    mut grouped: []int,
+    mut grouped: []bool,
     mut items: []StmtId,
 })
 
--- Creates an empty `Ast` arena.
 pub fn empty() -> new Ast {
     Ast::(.{
         mut exprs: [],
@@ -36,7 +35,7 @@ pub fn empty() -> new Ast {
     })
 }
 
--- Returns a detached shallow snapshot of `ast` (copies the 6 node-ID arrays, not node payloads).
+-- Returns a detached shallow snapshot copying the 6 node-ID arrays, not node payloads.
 pub ref fn snapshot(ref ast: Ast) -> new Ast {
     Ast::(.{
         mut exprs: ast._.exprs[..],
@@ -48,80 +47,69 @@ pub ref fn snapshot(ref ast: Ast) -> new Ast {
     })
 }
 
--- Returns a snapshot of the top-level statement IDs in `ast`.
 pub fn items(via ast: Ast) -> new []StmtId {
     ast._.items[..]
 }
 
--- Appends top-level statement IDs to `ast`.
 pub mut fn extend_items(mut ast: Ast, via ids: []StmtId) -> () {
     Array::extend(mut ast._.items, ref ids)
 }
 
--- Returns the total number of allocated expression nodes in `ast`.
-pub fn expr_count(via ast: Ast) -> int {
+pub fn expr_count(via ast: Ast) @no(gc) -> U62 {
     len(ref ast._.exprs)
 }
 
--- Snapshots current arena sizes for rollback.
 pub fn snapshot_len(via ast: Ast) -> AstLen {
     AstLen::(.{
         exprs: len(ref ast._.exprs),
         types: len(ref ast._.types),
         patterns: len(ref ast._.patterns),
         statements: len(ref ast._.statements),
-        grouped: len(ref ast._.grouped),
     })
 }
 
 mut fn pop_to<T>(mut xs: []T, target: int) -> () {
     let cur = len(ref xs)
     if cur > target {
-        let count = cur - target
-        for 0..count {
+        for 0..(cur - target) {
             let _ = Array::pop(mut xs)
         }
     }
 }
 
--- Rolls the arena back to `saved`.
 pub mut fn truncate(mut ast: Ast, saved: AstLen) -> () {
     pop_to(mut ast._.exprs, saved._.exprs)
+    pop_to(mut ast._.grouped, saved._.exprs)
     pop_to(mut ast._.types, saved._.types)
     pop_to(mut ast._.patterns, saved._.patterns)
     pop_to(mut ast._.statements, saved._.statements)
-    pop_to(mut ast._.grouped, saved._.grouped)
 }
 
--- Allocates a new expression node and returns its `ExprId`.
 pub mut fn add_expr(mut ast: Ast, span: Span, value: Expr) -> ExprId {
     let id = len(ref ast._.exprs)
     Array::push(mut ast._.exprs, Ids::spanned(value, span))
+    Array::push(mut ast._.grouped, false)
     ExprId::(id)
 }
 
--- Allocates a new type node and returns its `TypeId`.
 pub mut fn add_ty(mut ast: Ast, span: Span, value: TypeNode) -> TypeId {
     let id = len(ref ast._.types)
     Array::push(mut ast._.types, Ids::spanned(value, span))
     TypeId::(id)
 }
 
--- Allocates a new pattern node and returns its `PatternId`.
 pub mut fn add_pattern(mut ast: Ast, span: Span, value: Pattern) -> PatternId {
     let id = len(ref ast._.patterns)
     Array::push(mut ast._.patterns, Ids::spanned(value, span))
     PatternId::(id)
 }
 
--- Allocates a new statement node and returns its `StmtId`.
 pub mut fn add_stmt(mut ast: Ast, span: Span, value: Stmt) -> StmtId {
     let id = len(ref ast._.statements)
     Array::push(mut ast._.statements, Ids::spanned(value, span))
     StmtId::(id)
 }
 
--- Replaces an existing statement node in place.
 pub mut fn set_stmt(mut ast: Ast, id: StmtId, node: Spanned<Stmt>) -> () {
     let idx = id._
     if in(idx, 0..len(ref ast._.statements)) {
@@ -129,7 +117,6 @@ pub mut fn set_stmt(mut ast: Ast, id: StmtId, node: Spanned<Stmt>) -> () {
     }
 }
 
--- Looks up an expression node by `id`.
 pub fn expr(via ast: Ast, id: ExprId) -> Spanned<Expr> {
     let idx = id._
     if !in(idx, 0..len(ref ast._.exprs)) {
@@ -138,7 +125,6 @@ pub fn expr(via ast: Ast, id: ExprId) -> Spanned<Expr> {
     ast._.exprs[idx]
 }
 
--- Looks up a type node by `id`.
 pub fn ty(via ast: Ast, id: TypeId) -> Spanned<TypeNode> {
     let idx = id._
     if !in(idx, 0..len(ref ast._.types)) {
@@ -147,7 +133,6 @@ pub fn ty(via ast: Ast, id: TypeId) -> Spanned<TypeNode> {
     ast._.types[idx]
 }
 
--- Looks up a pattern node by `id`.
 pub fn pattern(via ast: Ast, id: PatternId) -> Spanned<Pattern> {
     let idx = id._
     if !in(idx, 0..len(ref ast._.patterns)) {
@@ -156,7 +141,6 @@ pub fn pattern(via ast: Ast, id: PatternId) -> Spanned<Pattern> {
     ast._.patterns[idx]
 }
 
--- Looks up a statement node by `id`.
 pub fn stmt(via ast: Ast, id: StmtId) -> Spanned<Stmt> {
     let idx = id._
     if !in(idx, 0..len(ref ast._.statements)) {
@@ -165,7 +149,7 @@ pub fn stmt(via ast: Ast, id: StmtId) -> Spanned<Stmt> {
     ast._.statements[idx]
 }
 
--- Updates `inner`'s span to cover its enclosing parentheses and marks it grouped.
+-- Expands `inner`'s span to cover its enclosing parentheses and marks it grouped.
 pub mut fn add_group(mut ast: Ast, span: Span, inner: ExprId) -> ExprId {
     let idx = inner._
     if !in(idx, 0..len(ref ast._.exprs)) {
@@ -173,17 +157,17 @@ pub mut fn add_group(mut ast: Ast, span: Span, inner: ExprId) -> ExprId {
     }
     let old = ast._.exprs[idx]
     ast._.exprs[idx] = Ids::spanned(old._.value, span)
-    Array::push(mut ast._.grouped, idx)
+    if in(idx, 0..len(ref ast._.grouped)) {
+        ast._.grouped[idx] = true
+    }
     inner
 }
 
--- Reports whether `id` was explicitly parenthesized in source.
-pub fn is_grouped(via ast: Ast, id: ExprId) -> bool {
-    let target = id._
-    Array::any(ref ast._.grouped, \g -> g == target)
+pub fn is_grouped(via ast: Ast, id: ExprId) @no(gc) -> bool {
+    let idx = id._
+    in(idx, 0..len(ref ast._.grouped)) && ast._.grouped[idx]
 }
 
--- Returns the span of a `RefinementPred`.
 pub fn refinement_pred_span(via ast: Ast, pred: RefinementPred) -> Span {
     match pred {
         RefinementPred::Named(p) -> p._.span
@@ -194,7 +178,6 @@ pub fn refinement_pred_span(via ast: Ast, pred: RefinementPred) -> Span {
     }
 }
 
--- Splits slice pattern items into `(before, rest, after)` around `Pattern::Rest`.
 pub fn slice_parts(
     via ast: Ast,
     pats: []PatternId,

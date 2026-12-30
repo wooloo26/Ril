@@ -27,6 +27,7 @@ use pkg/parser/parse_path
 use pkg/parser/parse_stmt
 use pkg/parser/state
 use pkg/parser/state::(Angle, ExprContext, Layout, Parser)
+use pkg/parser/type_decl
 use pkg/spans::(Span)
 use pkg/spans
 use pkg/token
@@ -983,7 +984,7 @@ fn parse_callable_pattern_after_fn() @Parser -> !<TypeNode, Diagnostic> {
     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
     State::require_text("->")?
     State::skip_lines()
-    let (rm, rm_span) = State::parse_mode_spanned([Mode::New, Mode::Ref, Mode::Shared, Mode::Via])
+    let (rm, rm_span) = State::parse_mode_spanned(State::return_modes())
     let result_mode = match rm_span {
         Some(_) -> Some(rm)
         None -> None
@@ -1123,10 +1124,10 @@ fn parse_sum_literal_type() @Parser -> new !<TypeNode, Diagnostic> {
                 let tag = ParseExpr::parse_expr()?
                 State::skip_lines()
                 State::close_delim(")")?
-                let payload = Decl::parse_sum_variant_payload()?
+                let payload = TypeDecl::parse_sum_variant_payload()?
                 SumLiteralItem::MappedItem(pat, iterable, tag, payload)
             } else {
-                SumLiteralItem::StaticItem(Decl::parse_sum_variant(false)?)
+                SumLiteralItem::StaticItem(TypeDecl::parse_sum_variant(false)?)
             }
             Array::push(mut items, item)
             if State::separators() {

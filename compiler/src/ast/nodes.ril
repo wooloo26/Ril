@@ -1,4 +1,4 @@
--- Complete Ril v0.1.0 AST node definitions (1:1 mirror of `lang-syntax::syntax`).
+-- AST node definitions mirroring `lang-syntax::syntax`.
 
 use pkg/ast/ids::(
     ExprId,
@@ -22,18 +22,15 @@ pub type nom Path(.{
     span: Span,
 })
 
--- Constructs a `Path`.
 pub fn make_path(segments: []Segment, span: Span) -> Path {
     Path::(.{ segments, span })
 }
 
--- Single path segment with optional generic arguments.
 pub type nom Segment(.{
     name: Name,
     arguments: []GenericArg,
 })
 
--- Constructs a `Segment`.
 pub fn make_segment(name: Name, arguments: []GenericArg) -> Segment {
     Segment::(.{ name, arguments })
 }
@@ -68,12 +65,10 @@ pub type nom Storage(.{
     mode_span: ?Span = None,
 })
 
--- Returns a default plain immutable `Storage`.
 pub fn plain_storage() -> Storage {
     Storage::(.{ variable: false })
 }
 
--- Reports whether `st` carries no storage or mode qualifiers.
 pub fn storage_is_plain(st: Storage) -> bool {
     !st._.variable && st._.mode == Mode::Plain && st._.slot_path == None &&
         st._.mode_path == None &&
@@ -115,7 +110,6 @@ pub type nom Obligations(.{
     open_state: bool = false,
 })
 
--- Returns an empty closed `Obligations`.
 pub fn empty_obligations() -> Obligations {
     Obligations::(.{ open_effects: false })
 }
@@ -173,13 +167,12 @@ pub type Signature = .{
     where_proofs: []WhereProof,
 }
 
--- `where` invariants and helper declarations attached to a `recur` loop.
+-- `where` invariants and helper declarations attached to a `for` or `loop` expression.
 pub type nom LoopSpec(.{
     invariants: []WhereProof = [],
     helpers: []StmtId = [],
 })
 
--- Returns an empty `LoopSpec`.
 pub fn empty_loop_spec() -> LoopSpec {
     LoopSpec::(.{ invariants: [] })
 }
@@ -275,7 +268,6 @@ pub type Binding = .{
     is_meta: bool,
 }
 
--- Statement payload (14 variants).
 pub type sum StmtKind {
     Function(Function)
     TypeDeclStmt(TypeDecl)
@@ -315,14 +307,13 @@ pub type SumVariantPattern = .{
     payload: ?[]TypeId,
 }
 
--- Member projection target (`.field`, `.0`, `.(expr)`).
+-- Member projection target (`.field`, `.0`, or computed).
 pub type sum Member {
     Name(Name)
     Index(Name)
     Computed(ExprId)
 }
 
--- Type AST node (28 variants, 1:1 with `lang_syntax::syntax::type`).
 pub type sum TypeNode {
     PatternBinding(Name)
     PatternWildcard
@@ -415,7 +406,6 @@ pub type ValueField = .{
     value: ?ExprId,
 }
 
--- Expression AST node (33 variants, 1:1 with `lang_syntax::syntax::Expr`).
 pub type sum Expr {
     PathExpr(Path)
     Unit
@@ -485,7 +475,6 @@ pub type sum RecordRest {
     Bind(Name)
 }
 
--- Pattern AST node (18 variants, 1:1 with `lang_syntax::syntax::Pattern`).
 pub type sum Pattern {
     Wildcard
     Unit

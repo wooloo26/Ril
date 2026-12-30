@@ -1,8 +1,9 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC diagnostic code string lookup
+
 -- Diagnostic codes and syntax diagnostics for the self-hosted compiler frontend.
 
 use pkg/spans::(Span)
 
--- Diagnostic error codes emitted by source loading, lexing, and parsing.
 pub type sum Code {
     E0101
     E0102
@@ -49,20 +50,17 @@ pub type sum Code {
     E0906
 }
 
--- A syntax diagnostic with code, primary span, and message.
 pub type nom Diagnostic(.{
     code: Code,
     span: Span,
     message: str,
 })
 
--- Constructs a syntax `Diagnostic`.
 pub fn error(code: Code, span: Span, message: str) -> Diagnostic {
     Diagnostic::(.{ code, span, message })
 }
 
--- Formats a diagnostic `Code` as its canonical `"E0xxx"` string.
-pub fn code_str(code: Code) -> str {
+pub fn code_str(code: Code) @no(gc) -> str {
     match code {
         Code::E0101 -> "E0101"
         Code::E0102 -> "E0102"

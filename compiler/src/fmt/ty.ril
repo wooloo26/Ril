@@ -29,7 +29,6 @@ use pkg/fmt/decl
 use pkg/fmt/docs
 use pkg/fmt/docs::(DocId)
 use pkg/fmt/fmt_expr
-use pkg/fmt/pat
 use pkg/fmt/tokens
 use pkg/spans::(Span)
 use pkg/spans
@@ -98,15 +97,9 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
         }
         TypeNode::Record(fields, tail) -> print_record_type(fields, tail, sp)
         TypeNode::Mapped(storage, pattern, iterable, key, field) -> {
-            let pat_sp = Arena::pattern(Fmt::ast(), pattern)._.span
-            let mut parts: []DocId = [Context::text(".{{ for "), FmtExpr::print_expr(iterable)]
-            if pat_sp._.start < pat_sp._.end {
-                Array::push(mut parts, Context::text(" as "))
-                Array::push(mut parts, Pat::print_pattern(pattern))
-                Array::push(mut parts, Context::text(" -> "))
-            } else {
-                Array::push(mut parts, Context::text(" -> "))
-            }
+            let mut parts: []DocId = [Context::text(".{{ for ")]
+            FmtExpr::append_for_header(mut parts, iterable, Mode::Plain, pattern)
+            Array::push(mut parts, Context::text(" -> "))
             Array::push(mut parts, print_storage(storage, true))
             Array::push(mut parts, Context::text("("))
             Array::push(mut parts, FmtExpr::print_expr(key))
@@ -116,15 +109,9 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
             Context::concat(ref parts)
         }
         TypeNode::MappedTuple(storage, pattern, iterable, elem) -> {
-            let pat_sp = Arena::pattern(Fmt::ast(), pattern)._.span
-            let mut parts: []DocId = [Context::text("(for "), FmtExpr::print_expr(iterable)]
-            if pat_sp._.start < pat_sp._.end {
-                Array::push(mut parts, Context::text(" as "))
-                Array::push(mut parts, Pat::print_pattern(pattern))
-                Array::push(mut parts, Context::text(" -> "))
-            } else {
-                Array::push(mut parts, Context::text(" -> "))
-            }
+            let mut parts: []DocId = [Context::text("(for ")]
+            FmtExpr::append_for_header(mut parts, iterable, Mode::Plain, pattern)
+            Array::push(mut parts, Context::text(" -> "))
             Array::push(mut parts, print_storage(storage, true))
             Array::push(mut parts, print_type(elem))
             Array::push(mut parts, Context::text(")"))
@@ -676,35 +663,46 @@ fn print_sum_pattern(
     Context::concat(ref parts)
 }
 
+pkg fn refinement_should_break(n: int, tail_span: Span) @Fmt -> bool {
+    n >= 3 || (n >= 2 && Tokens::has_newline_in_span(Fmt::source(), tail_span)) ||
+        (n > 0 && Fmt::has_comment_in(tail_span._.start, tail_span._.end))
+}
+
+pkg mut fn append_refinement_preds(
+    mut parts: []DocId,
+    has_base: bool,
+    via preds: []RefinementPred,
+) @Fmt -> () {
+    for 0..len(ref preds) as idx {
+        let pred = preds[idx]
+        let psp = refinement_pred_span(pred)
+        if has_base || idx > 0 {
+            let (leading, had) = Fmt::emit_leading(psp._.start, false)
+            if had {
+                Array::push(mut parts, Context::hard_line())
+                Array::push(mut parts, leading)
+            } else {
+                Array::push(mut parts, Context::line())
+            }
+        }
+        Array::push(mut parts, Context::text("|> "))
+        Array::push(mut parts, print_refinement_pred(pred))
+    }
+}
+
 fn print_refined_type(base: ?TypeId, via preds: []RefinementPred, sp: Span) @Fmt -> DocId {
-    let n = len(ref preds)
     let tail_start = match base {
         Some(b) -> Arena::ty(Fmt::ast(), b)._.span._.end
         None -> sp._.start
     }
     let tail_span = Spans::make_span(sp._.file, tail_start, sp._.end)
-    let force_break = n >= 3 || (n >= 2 && Tokens::has_newline_in_span(Fmt::source(), tail_span)) ||
-        Fmt::has_comment_in(tail_start, sp._.end)
+    let force_break = refinement_should_break(len(ref preds), tail_span)
     let mut head_parts: []DocId = []
     if let Some(b) = base {
         Array::push(mut head_parts, print_type(b))
     }
     let mut tail_parts: []DocId = []
-    for 0..len(ref preds) as idx {
-        let pred = preds[idx]
-        let psp = refinement_pred_span(pred)
-        if base != None || idx > 0 {
-            let (leading, had) = Fmt::emit_leading(psp._.start, false)
-            if had {
-                Array::push(mut tail_parts, Context::hard_line())
-                Array::push(mut tail_parts, leading)
-            } else {
-                Array::push(mut tail_parts, Context::line())
-            }
-        }
-        Array::push(mut tail_parts, Context::text("|> "))
-        Array::push(mut tail_parts, print_refinement_pred(pred))
-    }
+    append_refinement_preds(mut tail_parts, base != None, preds)
     if base != None {
         let tail_doc = Context::indent_concat(ref tail_parts)
         Array::push(mut head_parts, tail_doc)
@@ -855,15 +853,9 @@ fn print_sum_literal_item(item: SumLiteralItem, limit: int) @Fmt -> DocId {
     match item {
         SumLiteralItem::StaticItem(v) -> Decl::print_variant(v, limit)
         SumLiteralItem::MappedItem(pat, iterable, tag, payload) -> {
-            let pat_sp = Arena::pattern(Fmt::ast(), pat)._.span
-            let mut parts: []DocId = [Context::text("for "), FmtExpr::print_expr(iterable)]
-            if pat_sp._.start < pat_sp._.end {
-                Array::push(mut parts, Context::text(" as "))
-                Array::push(mut parts, Pat::print_pattern(pat))
-                Array::push(mut parts, Context::text(" -> ("))
-            } else {
-                Array::push(mut parts, Context::text(" -> ("))
-            }
+            let mut parts: []DocId = [Context::text("for ")]
+            FmtExpr::append_for_header(mut parts, iterable, Mode::Plain, pat)
+            Array::push(mut parts, Context::text(" -> ("))
             Array::push(mut parts, FmtExpr::print_expr(tag))
             Array::push(mut parts, Context::text(")"))
             if let Some(tys) = payload {

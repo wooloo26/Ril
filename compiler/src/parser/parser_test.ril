@@ -1,6 +1,5 @@
--- White-box unit tests for the self-hosted Ril v0.1.0 AST and recursive-descent parser.
+-- Unit tests for the self-hosted AST and recursive-descent parser.
 
-use std/string
 use std/test
 use pkg/ast/arena
 use pkg/ast/ids::(Mode)

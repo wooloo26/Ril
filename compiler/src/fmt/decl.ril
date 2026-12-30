@@ -148,27 +148,9 @@ pkg fn print_signature_parts(sig: Signature, params_search_start: int) @Fmt -> D
         Array::push(mut ret_parts, Ty::print_type(base_id))
     }
 
-    let np = len(ret_preds)
     let ret_tail_span = Spans::make_span(sig.params_close_span._.file, ret_tail_start, ret_tail_end)
-    let ret_force_break = np >= 3 ||
-        (np >= 2 && Tokens::has_newline_in_span(Fmt::source(), ret_tail_span)) ||
-        (np > 0 && Fmt::has_comment_in(ret_tail_start, ret_tail_end))
-
-    for 0..len(ret_preds) as idx {
-        let pred = ret_preds[idx]
-        let psp = Ty::refinement_pred_span(pred)
-        if ret_base != None || idx > 0 {
-            let (leading, had) = Fmt::emit_leading(psp._.start, false)
-            if had {
-                Array::push(mut ret_parts, Context::hard_line())
-                Array::push(mut ret_parts, leading)
-            } else {
-                Array::push(mut ret_parts, Context::line())
-            }
-        }
-        Array::push(mut ret_parts, Context::text("|> "))
-        Array::push(mut ret_parts, Ty::print_refinement_pred(pred))
-    }
+    let ret_force_break = Ty::refinement_should_break(len(ret_preds), ret_tail_span)
+    Ty::append_refinement_preds(mut ret_parts, ret_base != None, ret_preds)
 
     let ret_group = Context::group_concat_forced(ref ret_parts, ret_force_break)
     Array::push(mut tail_parts, ret_group)
@@ -548,22 +530,9 @@ mut fn print_type_data_def(
         let g_start = Ty::refinement_pred_span(tail_preds[0])._.start
         let g_end = Ty::refinement_pred_span(tail_preds[n_preds - 1])._.end
         let g_span = Spans::make_span(stmt_span._.file, g_start, g_end)
-        let force_break = n_preds >= 3 ||
-            (n_preds >= 2 && Tokens::has_newline_in_span(Fmt::source(), g_span)) ||
-            Fmt::has_comment_in(g_start, g_end)
+        let force_break = Ty::refinement_should_break(n_preds, g_span)
         let mut guard_parts: []DocId = []
-        for tail_preds as pred {
-            let psp = Ty::refinement_pred_span(pred)
-            let (leading, had) = Fmt::emit_leading(psp._.start, false)
-            if had {
-                Array::push(mut guard_parts, Context::hard_line())
-                Array::push(mut guard_parts, leading)
-            } else {
-                Array::push(mut guard_parts, Context::line())
-            }
-            Array::push(mut guard_parts, Context::text("|> "))
-            Array::push(mut guard_parts, Ty::print_refinement_pred(pred))
-        }
+        Ty::append_refinement_preds(mut guard_parts, true, tail_preds)
         let g_concat = Context::concat(ref guard_parts)
         let g_indent = Context::indent(g_concat)
         Array::push(mut parts, Context::group_forced(g_indent, force_break))

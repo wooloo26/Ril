@@ -23,6 +23,7 @@ use pkg/diag::(Code, Diagnostic)
 use pkg/parser/control
 use pkg/parser/cursor::(FileKind)
 use pkg/parser/decl
+use pkg/parser/eff_ffi_import
 use pkg/parser/lookahead
 use pkg/parser/parse_expr
 use pkg/parser/parse_path
@@ -30,6 +31,7 @@ use pkg/parser/pat
 use pkg/parser/state
 use pkg/parser/state::(Angle, DeclContext, ExprContext, Layout, Parser)
 use pkg/parser/ty
+use pkg/parser/type_decl
 use pkg/spans::(Span)
 use pkg/spans
 use pkg/token
@@ -270,10 +272,10 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
             }
             StmtKind::Function(Decl::parse_function(is_meta, false, false, write_mode)?)
         }
-        cur_t == "type" -> StmtKind::TypeDeclStmt(Decl::parse_type_decl(false)?)
+        cur_t == "type" -> StmtKind::TypeDeclStmt(TypeDecl::parse_type_decl(false)?)
         cur_t == "linear" && is_linear_type -> {
             let _ = State::bump_span()
-            StmtKind::TypeDeclStmt(Decl::parse_type_decl(true)?)
+            StmtKind::TypeDeclStmt(TypeDecl::parse_type_decl(true)?)
         }
         cur_t == "sub" -> {
             let _ = State::bump_span()
@@ -322,7 +324,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
             }
             StmtKind::ModuleForbids(forbids)
         }
-        cur_t == "eff" -> Decl::parse_effect()?
+        cur_t == "eff" -> EffFfiImport::parse_effect()?
         cur_t == "ffi" -> {
             if is_meta {
                 return Err(Diag::error(
@@ -339,9 +341,9 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                     "'ffi' declaration is only allowed at module or sub top level",
                 ))
             }
-            Decl::parse_ffi_block()?
+            EffFfiImport::parse_ffi_block()?
         }
-        cur_t == "use" -> StmtKind::Import(Decl::parse_import()?)
+        cur_t == "use" -> StmtKind::Import(EffFfiImport::parse_import()?)
         cur_t == "let" || cur_t == "var" -> parse_binding(is_meta, top)?
         cur_t == "defer" && !top -> parse_defer_stmt()?
         cur_t == "with" && !top -> {

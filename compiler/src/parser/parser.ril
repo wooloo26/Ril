@@ -1,4 +1,4 @@
--- Public entry points for the self-hosted Ril v0.1.0 parser.
+-- Public entry points for the self-hosted Ril parser.
 
 use pkg/ast/arena::(Ast)
 use pkg/diag::(Diagnostic)

@@ -1,4 +1,4 @@
--- Self-hosted Ril compiler CLI entrypoint (`lex`, `cst-check`, `parse`, `parse-check`, `fmt`).
+-- Self-hosted Ril compiler CLI entrypoint (`lex`, `cst-check`, `parse`, `parse-check`, `parity-check`, `fmt`, `fmt-worker`).
 
 use std/env
 use std/fs
@@ -450,7 +450,10 @@ fn cmd_fmt_worker() @Io::Console -> int {
     }
 }
 
-fn cmd_fmt_stdin_batch() @Io::Console -> int {
+fn run_stdin_frames(
+    kind_label: str,
+    on_frame: fn(str, str, bytes) @Io::Output -> (),
+) @Io::Console -> int {
     let raw = match Io::read_stdin_bytes() {
         Ok(b) -> b
         Err(err) -> {
@@ -462,33 +465,36 @@ fn cmd_fmt_stdin_batch() @Io::Console -> int {
     loop 0..total as pos {
         let nl = find_byte(raw, pos, 10)
         if !in(nl, pos..total) {
-            Io::eprintln("error: malformed batch header")
+            Io::eprintln("error: malformed {kind_label} header")
             return 2
         }
         let header = String::decode_utf8(raw[pos..nl]) ?? ""
         let parts = String::split(header, "\t")
         if len(parts) < 3 {
-            Io::eprintln("error: malformed batch header: {header}")
+            Io::eprintln("error: malformed {kind_label} header: {header}")
             return 2
         }
         let kind_name = parts[0]
         let label = parts[1]
         let Some(byte_len) = Int::parse(parts[2]) else {
-            Io::eprintln("error: invalid batch length: {header}")
+            Io::eprintln("error: invalid {kind_label} length: {header}")
             return 2
         }
         let body_start = nl + 1
         let body_end = body_start + byte_len
         if byte_len < 0 || body_end <= pos || body_end > total {
-            Io::eprintln("error: truncated batch payload for {label}")
+            Io::eprintln("error: truncated {kind_label} payload for {label}")
             return 2
         }
-        let slice = raw[body_start..body_end]
-        format_batch_item(kind_name, label, slice)
+        on_frame(kind_name, label, raw[body_start..body_end])
         recur(body_end)
     } else {
         0
     }
+}
+
+fn cmd_fmt_stdin_batch() @Io::Console -> int {
+    run_stdin_frames("batch", format_batch_item)
 }
 
 fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Console -> int {
@@ -602,44 +608,7 @@ fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Output -> ()
 }
 
 fn cmd_parity_check() @Io::Console -> int {
-    let raw = match Io::read_stdin_bytes() {
-        Ok(b) -> b
-        Err(err) -> {
-            Io::eprintln("error: failed to read stdin: {Io::message(err)}")
-            return 2
-        }
-    }
-    let total = len(raw)
-    loop 0..total as pos {
-        let nl = find_byte(raw, pos, 10)
-        if !in(nl, pos..total) {
-            Io::eprintln("error: malformed parity header")
-            return 2
-        }
-        let header = String::decode_utf8(raw[pos..nl]) ?? ""
-        let parts = String::split(header, "\t")
-        if len(parts) < 3 {
-            Io::eprintln("error: malformed parity header: {header}")
-            return 2
-        }
-        let kind_name = parts[0]
-        let label = parts[1]
-        let Some(byte_len) = Int::parse(parts[2]) else {
-            Io::eprintln("error: invalid parity length: {header}")
-            return 2
-        }
-        let body_start = nl + 1
-        let body_end = body_start + byte_len
-        if byte_len < 0 || body_end <= pos || body_end > total {
-            Io::eprintln("error: truncated parity payload for {label}")
-            return 2
-        }
-        let slice = raw[body_start..body_end]
-        parity_check_item(kind_name, label, slice)
-        recur(body_end)
-    } else {
-        0
-    }
+    run_stdin_frames("parity", parity_check_item)
 }
 
 fn run_cli(args: []str) @Fs::Read @Fs::Write @Io::Console -> int {

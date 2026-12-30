@@ -75,7 +75,7 @@ mut fn mix_bytes(mut h: Hasher, raw: bytes) @no(gc) -> () {
     }
 }
 
-mut fn mix(mut h: Hasher, x: int) -> () {
+mut fn mix(mut h: Hasher, x: int) @no(gc) -> () {
     mix_u32(mut h, x & 0xFFFFFFFF)
 }
 
@@ -87,7 +87,7 @@ mut fn mix_str(mut h: Hasher, s: str) -> () {
     mix_bytes(mut h, String::encode_utf8(s))
 }
 
-mut fn mix_span(mut h: Hasher, sp: Span) -> () {
+mut fn mix_span(mut h: Hasher, sp: Span) @no(gc) -> () {
     mix(mut h, sp._.start)
     mix(mut h, sp._.end)
 }
@@ -107,8 +107,8 @@ mut fn mix_opt_name(mut h: Hasher, opt: ?Name) -> () {
     }
 }
 
-mut fn mix_vis(mut h: Hasher, v: Visibility) -> () {
-    mix(
+mut fn mix_vis(mut h: Hasher, v: Visibility) @no(gc) -> () {
+    mix_u32(
         mut h,
         match v {
             Visibility::Private -> 0
@@ -118,8 +118,8 @@ mut fn mix_vis(mut h: Hasher, v: Visibility) -> () {
     )
 }
 
-mut fn mix_rep_vis(mut h: Hasher, v: RepVisibility) -> () {
-    mix(
+mut fn mix_rep_vis(mut h: Hasher, v: RepVisibility) @no(gc) -> () {
+    mix_u32(
         mut h,
         match v {
             RepVisibility::Transparent -> 0
@@ -129,8 +129,8 @@ mut fn mix_rep_vis(mut h: Hasher, v: RepVisibility) -> () {
     )
 }
 
-mut fn mix_mode(mut h: Hasher, m: Mode) -> () {
-    mix(
+mut fn mix_mode(mut h: Hasher, m: Mode) @no(gc) -> () {
+    mix_u32(
         mut h,
         match m {
             Mode::Plain -> 0
@@ -143,8 +143,8 @@ mut fn mix_mode(mut h: Hasher, m: Mode) -> () {
     )
 }
 
-mut fn mix_state_kind(mut h: Hasher, k: StateKind) -> () {
-    mix(
+mut fn mix_state_kind(mut h: Hasher, k: StateKind) @no(gc) -> () {
+    mix_u32(
         mut h,
         match k {
             StateKind::Environment -> 0
@@ -155,8 +155,8 @@ mut fn mix_state_kind(mut h: Hasher, k: StateKind) -> () {
     )
 }
 
-mut fn mix_type_kind(mut h: Hasher, k: TypeKind) -> () {
-    mix(
+mut fn mix_type_kind(mut h: Hasher, k: TypeKind) @no(gc) -> () {
+    mix_u32(
         mut h,
         match k {
             TypeKind::Alias -> 0

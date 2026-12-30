@@ -1,0 +1,417 @@
+--! lint: allow(may_abort) -- recursive-descent parser bounded by 96-level State::nested depth limit
+--! lint: allow(may_diverge) -- recursive-descent parser strictly advances cursor on every step
+
+-- Effect declarations, effect aliases, target-scoped `ffi(...)` blocks, and `use` imports.
+
+use pkg/ast/ids::(Name, RepVisibility, StmtId, Visibility)
+use pkg/ast/nodes::(Expr, Import, ImportTarget, Path, Stmt, StmtKind)
+use pkg/diag
+use pkg/diag::(Code, Diagnostic)
+use pkg/parser/decl
+use pkg/parser/parse_expr
+use pkg/parser/parse_path
+use pkg/parser/parse_stmt
+use pkg/parser/state
+use pkg/parser/state::(Angle, Layout, Parser)
+use pkg/spans::(Span)
+use pkg/spans
+use pkg/token::(IdentKind, Kind, Word)
+
+fn parse_effect_alias_items() @Parser -> new !<[]Path, Diagnostic> {
+    if State::is_text("|") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "effect aliases combine members with '+', not '|'",
+        ))
+    }
+    let mut items: []Path = []
+    loop @diverge {
+        if State::is_text("@") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "effect alias members do not take '@' or '@no(...)'; list effect or behavior names directly",
+            ))
+        }
+        let tok = State::current()
+        let is_ident = match tok._.kind {
+            Kind::Ident(IdentKind::Value) | Kind::Ident(IdentKind::Pascal) -> true
+            _ -> false
+        }
+        if !is_ident {
+            return Err(Diag::error(
+                Code::E0120,
+                tok._.span,
+                "expected effect or behavior name in effect alias",
+            ))
+        }
+        let path = ParsePath::parse_path(Angle::TypeAngle, true)?
+        if len(path._.segments) == 1 && len(path._.segments[0]._.arguments) == 0 &&
+            path._.segments[0]._.name._.value == "all" {
+            return Err(Diag::error(
+                Code::E0120,
+                path._.span,
+                "'all' is only valid inside '@no(all)', not in an effect alias",
+            ))
+        }
+        Array::push(mut items, path)
+        State::continue_lines(\idx -> {
+            State::is_token_kind_at(idx, Kind::Plus) || State::is_token_kind_at(idx, Kind::Pipe)
+        })
+        if State::is_text("|") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "effect aliases combine members with '+', not '|'",
+            ))
+        }
+        if State::eat_text("+") {
+            State::skip_lines()
+            recur()
+        }
+    }
+    Ok(items)
+}
+
+pkg fn parse_effect() @Parser -> !<StmtKind, Diagnostic> {
+    State::require_text("eff")?
+    let rep_vis = Decl::parse_decl_rep_vis("eff")?
+    let name = State::parse_name(Some(Word::Pascal), false)?
+    let generics = ParsePath::parse_generics()?
+    if State::is_text("sub") || State::is_text("pkg") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "place '(sub)'/'(pkg)' right after 'eff', e.g. 'eff(sub) Name {{ ... }}' or 'eff(pkg) Name'",
+        ))
+    }
+    let next_tight_ctl = match State::peek_token(1) {
+        Some(t) ->
+            t._.tight_left && Spans::bytes_eq_span(Parser::source()._.data, t._.span, bytes"ctl")
+        None -> false
+    }
+    let is_ctl = if State::is_text("@") && next_tight_ctl {
+        let _ = State::bump_span()
+        let _ = State::bump_span()
+        true
+    } else {
+        false
+    }
+    if State::eat_text("=") {
+        if rep_vis != RepVisibility::Transparent {
+            return Err(Diag::error(
+                Code::E0120,
+                State::last_span(),
+                "effect aliases cannot be sealed with 'sub' or 'pkg'",
+            ))
+        }
+        if is_ctl {
+            return Err(Diag::error(
+                Code::E0120,
+                State::last_span(),
+                "effect aliases cannot declare '@ctl'",
+            ))
+        }
+        State::skip_lines()
+        let items = parse_effect_alias_items()?
+        return Ok(StmtKind::EffectAlias(name, generics, items))
+    }
+    if rep_vis != RepVisibility::Transparent && !State::is_text("{{") {
+        let empty: []StmtId = []
+        return Ok(StmtKind::Effect(name, rep_vis, is_ctl, generics, empty))
+    }
+    let _ = State::open_delim("{{", "}}", Layout::Block)?
+    let operations = {
+        let mut operations: []StmtId = []
+        let _ = State::separators()
+        loop @diverge {
+            if !State::is_text("}}") {
+                if State::is_text("..") {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        State::cur_span(),
+                        "effect spreads are not supported; compose effects with an effect alias 'eff Name = A + B'",
+                    ))
+                }
+                let start = State::cur_span()
+                let attrs = ParseStmt::parse_member_attributes()?
+                let write_mode = Decl::parse_fn_write_mode()?
+                let func = Decl::parse_function(false, true, false, write_mode)?
+                let stmt = Parser::add_stmt(
+                    State::join_last(start),
+                    Stmt.{
+                        visibility: Visibility::Public,
+                        attrs,
+                        kind: StmtKind::Function(func),
+                    },
+                )
+                Array::push(mut operations, stmt)
+                if State::separators() {
+                    recur()
+                }
+            }
+        }
+        operations
+    }
+    State::close_delim("}}")?
+    Ok(StmtKind::Effect(name, rep_vis, is_ctl, generics, operations))
+}
+
+fn parse_decl_target_segment() @Parser -> !<Name, Diagnostic> {
+    let name = State::parse_name(Some(Word::Value), false)?
+    if String::starts_with(name._.value, "_") {
+        return Err(Diag::error(
+            Code::E0101,
+            name._.span,
+            "target path segment must be snake_case without a leading underscore",
+        ))
+    }
+    Ok(name)
+}
+
+fn has_escape_or_control(s: str) -> bool {
+    let raw = String::encode_utf8(s)
+    for raw as b {
+        if b == '\\' || b < 0x20 || b == 0x7F {
+            break true
+        }
+    } else {
+        false
+    }
+}
+
+fn parse_plain_string_spec(what: str) @Parser -> !<(str, Span), Diagnostic> {
+    let k = State::current()._.kind
+    if k == Kind::RawString || k == Kind::Bytes || k == Kind::RawBytes {
+        let sp = State::bump_span()
+        return Err(Diag::error(
+            Code::E0120,
+            sp,
+            "{what} must be a plain double-quoted string literal",
+        ))
+    }
+    if k != Kind::StringStart {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "{what} must be a plain double-quoted string literal",
+        ))
+    }
+    let expr_id = ParseExpr::parse_string()?
+    let expr_node = Parser::expr(expr_id)
+    let path_span = expr_node._.span
+    let path_raw = match expr_node._.value {
+        Expr::LiteralExpr(lit) -> {
+            let raw = lit._.text
+            let inner = match String::strip_prefix(raw, "\"") {
+                Some(s1) -> String::strip_suffix(s1, "\"") ?? raw
+                None -> raw
+            }
+            if has_escape_or_control(inner) {
+                return Err(Diag::error(
+                    Code::E0120,
+                    path_span,
+                    "{what} cannot contain escapes or control characters",
+                ))
+            }
+            inner
+        }
+        _ ->
+            return Err(Diag::error(
+                Code::E0120,
+                path_span,
+                "{what} cannot contain string interpolation",
+            ))
+    }
+    Ok(path_raw, path_span)
+}
+
+pkg fn parse_ffi_block() @Parser -> new !<StmtKind, Diagnostic> {
+    let ffi_span = State::require_text("ffi")?
+    if !State::tight_text("(") {
+        return Err(Diag::error(
+            Code::E0120,
+            Spans::join(ffi_span, State::cur_span()),
+            "expected tightly attached '(' after 'ffi', e.g. 'ffi(c) Name {{ ... }}' or 'ffi(js: \"./host.mjs\") Name {{ ... }}'",
+        ))
+    }
+    let _ = State::open_delim("(", ")", Layout::List)?
+    State::skip_lines()
+    if State::is_text(")") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "expected foreign target inside 'ffi(...)'",
+        ))
+    }
+    let first = parse_decl_target_segment()?
+    var target_span = first._.span
+    let mut target: []Name = [first]
+    loop @diverge {
+        if State::is_text("/") && State::current()._.tight_left {
+            let _ = State::bump_span()
+            if !State::current()._.tight_left {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "target path segments after '/' must be tightly attached",
+                ))
+            }
+            let seg = parse_decl_target_segment()?
+            target_span = Spans::join(target_span, seg._.span)
+            Array::push(mut target, seg)
+            recur()
+        }
+    }
+    State::skip_lines()
+    let k = State::current()._.kind
+    let module_override: ?(str, Span) = match {
+        State::eat_text(":") -> {
+            State::skip_lines()
+            let (spec, spec_span) = parse_plain_string_spec("foreign module specifier")?
+            if len(ref target) == 1 && target[0]._.value == "c" {
+                return Err(Diag::error(
+                    Code::E0120,
+                    spec_span,
+                    "target 'c' does not accept a string module specifier",
+                ))
+            }
+            Some(spec, spec_span)
+        }
+        k == Kind::StringStart || k == Kind::RawString || k == Kind::Bytes ||
+            k == Kind::RawBytes -> return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "expected ':' before foreign module specifier, e.g. 'ffi(js: \"./host.mjs\") Name'",
+        ))
+        _ -> None
+    }
+    State::skip_lines()
+    State::close_delim(")")?
+    if State::is_text("as") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "unexpected 'as' after 'ffi(...)'; write 'ffi(target) Name {{ ... }}' directly",
+        ))
+    }
+    let name = State::parse_name(Some(Word::Pascal), false)?
+    let _ = State::open_delim("{{", "}}", Layout::Block)?
+    let mut items: []StmtId = []
+    let _ = State::separators()
+    loop @diverge {
+        if !State::is_text("}}") {
+            let start = State::cur_span()
+            let attrs = ParseStmt::parse_member_attributes()?
+            if State::eat_text("pub") || State::eat_text("pkg") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    start,
+                    "visibility modifier belongs on the 'ffi' header, not on inner functions",
+                ))
+            }
+            if State::is_text("meta") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "'meta fn' is not allowed inside an 'ffi' block",
+                ))
+            }
+            let func = Decl::parse_decl_function()?
+            let stmt = Parser::add_stmt(
+                State::join_last(start),
+                Stmt.{ visibility: Visibility::Public, attrs, kind: StmtKind::Function(func) },
+            )
+            Array::push(mut items, stmt)
+            if State::separators() {
+                recur()
+            }
+        }
+    }
+    State::close_delim("}}")?
+    Ok(StmtKind::ForeignUse(name, target, target_span, module_override, items))
+}
+
+pkg fn parse_import() @Parser -> !<Import, Diagnostic> {
+    let sp = State::cur_span()
+    State::require_text("use")?
+    var file: ?[]Name = None
+    let mut modules: []Name = []
+    let next_k = State::peek_kind(1)
+    match {
+        next_k == Some(Kind::Slash) -> {
+            let cur_sp = State::cur_span()
+            let root = if State::eat_text("pkg") {
+                State::owned_name_from_span(cur_sp)
+            } else {
+                State::parse_name(Some(Word::Value), false)?
+            }
+            let segs = {
+                let mut segs: []Name = [root]
+                loop @diverge {
+                    if State::eat_text("/") {
+                        let is_kw_or_prim = match State::current()._.kind {
+                            Kind::Primitive(_) | Kind::Keyword(_) -> true
+                            _ -> false
+                        }
+                        let seg = if is_kw_or_prim {
+                            let bsp = State::bump_span()
+                            State::owned_name_from_span(bsp)
+                        } else {
+                            State::parse_name(Some(Word::Value), false)?
+                        }
+                        Array::push(mut segs, seg)
+                        recur()
+                    }
+                }
+                segs
+            }
+            file = Some(segs)
+        }
+        next_k == Some(Kind::ColonColon) -> Array::push(
+            mut modules,
+            State::parse_name(Some(Word::Pascal), false)?,
+        )
+        _ -> return Err(Diag::error(
+            Code::E0208,
+            sp,
+            "import requires a package path or qualified module",
+        ))
+    }
+    let target = loop @diverge {
+        if !State::eat_text("::") {
+            let alias = if State::eat_text("as") {
+                Some(State::parse_name(Some(Word::Pascal), false)?)
+            } else {
+                None
+            }
+            return Ok(Import.{ file, modules, target: ImportTarget::Module(alias) })
+        }
+        if State::eat_text("*") {
+            return Ok(Import.{ file, modules, target: ImportTarget::Glob })
+        }
+        if State::is_text("(") {
+            let _ = State::open_delim("(", ")", Layout::List)?
+            let items = State::parse_list(")", parse_import_item)?
+            return Ok(Import.{ file, modules, target: ImportTarget::Items(items) })
+        }
+        if State::peek_kind(1) == Some(Kind::ColonColon) {
+            Array::push(mut modules, State::parse_name(Some(Word::Pascal), false)?)
+            recur()
+        }
+        let item = parse_import_item()?
+        ImportTarget::Items([item])
+    }
+    Ok(Import.{ file, modules, target })
+}
+
+fn parse_import_item() @Parser -> !<(Name, ?Name), Diagnostic> {
+    let name = State::parse_name(None, false)?
+    let alias = if State::eat_text("as") {
+        Some(State::parse_name(None, false)?)
+    } else {
+        None
+    }
+    Ok(name, alias)
+}

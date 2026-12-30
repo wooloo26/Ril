@@ -154,10 +154,7 @@ pkg fn indent_concat(via parts: []DocId) @Fmt -> DocId {
 }
 
 pkg fn line_of(byte_offset: int) @Fmt -> int {
-    match Spans::location(Fmt::source(), byte_offset) {
-        Some(loc) -> loc._.line
-        None -> 1
-    }
+    Spans::line_of(Fmt::source(), byte_offset)
 }
 
 pkg fn end_line_of(sp: Span) @Fmt -> int {
