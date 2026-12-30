@@ -69,7 +69,7 @@ def test_conc_sim_scope_race_chan_watch_and_blocking() -> None:
 
         assert await _run_async(rt, sim_main, _UNIT, []) is True
 
-        # 2. Adaptive unified Sync::Channel + Conc::Notify + conc_blocking
+        # 2. Adaptive unified Sync::Channel + Task::Notify + conc_blocking
         def async_main(r: _RilRuntime, _env: Any) -> Generator[Any, Any, Any]:
             ch = _op_chan_new(r, 1, 0)
             sid = _op_conc_scope_enter(r)
@@ -90,7 +90,7 @@ def test_conc_sim_scope_race_chan_watch_and_blocking() -> None:
             _op_chan_close_rx(r, ch)
             assert (r1[1], v1, r2[1], v2) == (0, 11, 0, 22)
 
-            # Epoch-based Conc::Notify
+            # Epoch-based Task::Notify
             n = _op_conc_notify_new(r)
             assert _op_conc_notify_epoch(r, n) == 0
             _op_conc_notify_notify_all(r, n)

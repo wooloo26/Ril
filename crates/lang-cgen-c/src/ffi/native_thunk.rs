@@ -79,7 +79,7 @@ pub fn emit_native_decl_c_artifacts(
     let mut c = String::new();
     let _ = writeln!(
         c,
-        "/* Auto-generated native decl c FFI thunk translation unit. */"
+        "/* Auto-generated native ffi(c) FFI thunk translation unit. */"
     );
     let _ = writeln!(c, "#include <math.h>");
     let _ = writeln!(c, "#include <stdbool.h>");

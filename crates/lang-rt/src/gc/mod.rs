@@ -22,15 +22,15 @@ pub(crate) struct ChanWaiters {
     pub(crate) recv_waiters: VecDeque<u64>,
 }
 
-/// Lightweight epoch-based cooperative wake notification (`Conc::Notify`), storing zero GC values.
+/// Lightweight epoch-based cooperative wake notification (`Task::Notify`), storing zero GC values.
 pub(crate) struct ConcNotifyData {
     pub(crate) epoch: u64,
     pub(crate) waiters: Vec<u64>,
 }
 
 /// Shared cross-core heap coordinator for per-core TLAB Immix workers (`Par::join`,
-/// `Conc::blocking`), lock-free `Sync::SharedCell` RCU atomic slots, adaptive `Sync::Channel`
-/// fiber waiter queues, and epoch-based `Conc::Notify` primitives.
+/// `Task::blocking`), lock-free `Sync::SharedCell` RCU atomic slots, adaptive `Sync::Channel`
+/// fiber waiter queues, and epoch-based `Task::Notify` primitives.
 pub(crate) struct SharedHeap {
     /// Count of active parallel OS worker `Runtime`s forked from the parent heap.
     /// While `> 0`, threads bump-allocate into independent 64 KiB Immix TLAB blocks without
@@ -43,9 +43,9 @@ pub(crate) struct SharedHeap {
     shared_cells: Mutex<Vec<usize>>,
     /// Cooperative fiber waiter queues keyed by live `Sync::Channel` handle (`ChanRing`).
     pub(crate) chan_waiters: Mutex<HashMap<u64, ChanWaiters>>,
-    /// Epoch-based cooperative wake notifications (`Conc::Notify`), storing zero GC values.
+    /// Epoch-based cooperative wake notifications (`Task::Notify`), storing zero GC values.
     pub(crate) conc_notifies: Mutex<BTreeMap<u64, ConcNotifyData>>,
-    /// Cross-thread fiber wakeups posted by forked workers (`Par::join` / `Conc::blocking`).
+    /// Cross-thread fiber wakeups posted by forked workers (`Parallel::join` / `Task::blocking`).
     pub(crate) external_wakes_pending: AtomicBool,
     pub(crate) external_wakes: Mutex<Vec<ExternalWake>>,
     next_conc_obj_id: AtomicU64,

@@ -182,7 +182,7 @@ def _conc_schedule_sim_pump(ctx: _SimContext, loop: Any) -> None:
             return
         if ctx.waiters:
             err = RilAbortError(
-                "[RT_PANIC] Conc::sim deadlock: all fibers parked with no runnable tasks or pending timers"
+                "[RT_PANIC] Task::sim deadlock: all fibers parked with no runnable tasks or pending timers"
             )
             pending = list(ctx.waiters.items())
             ctx.waiters.clear()
@@ -386,7 +386,7 @@ def _op_conc_spawn(rt: _RilRuntime, scope_id: int, task_clo: Any) -> int:
 def _op_conc_join(rt: _RilRuntime, task_id: int) -> Any:
     info = _conc_state(rt).tasks.get(int(task_id))
     if info is None:
-        rt.raise_panic("Conc::Task handle no longer exists")
+        rt.raise_panic("Task::Task handle no longer exists")
         return _UNIT
     if info["sync_done"]:
         return info["sync_val"]
@@ -548,7 +548,7 @@ def _op_conc_race(rt: _RilRuntime, first_clo: Any, second_clo: Any, out_slot: li
 def _op_conc_race_any(rt: _RilRuntime, tasks_arr: Any, out_slot: list[Any]) -> Any:
     arr = _unwrap_draft(tasks_arr)
     if not isinstance(arr, _RilArr) or not arr.items:
-        rt.raise_panic("Conc::race_any requires a non-empty task array")
+        rt.raise_panic("Task::race_any requires a non-empty task array")
         return 0
     closures = [_unwrap_draft(c) for c in arr.items]
     parent_fiber = rt.fiber
@@ -812,7 +812,7 @@ def _op_conc_notify_wait_since(rt: _RilRuntime, handle: int, since: int) -> Any:
         return int(n["epoch"])
     loop = _running_loop()
     if loop is None:
-        rt.raise_panic("deadlock in Conc::Notify::wait_since")
+        rt.raise_panic("deadlock in Task::Notify::wait_since")
         return -1
     fiber = rt.fiber
     sim_ctx = fiber.sim_ctx

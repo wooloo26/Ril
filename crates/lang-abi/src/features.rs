@@ -37,7 +37,7 @@ impl RuntimeFeatures {
     pub const ATOMICS: Self = Self(1 << 10);
     /// Fork-join data parallelism and synchronization (`Par::*`, `Mutex`, `Chan`, `SharedCell`).
     pub const PAR_SYNC: Self = Self(1 << 11);
-    /// Structured M:N fiber concurrency and deterministic simulation scheduler (`Conc::*`).
+    /// Structured M:N fiber concurrency and deterministic simulation scheduler (`Task::*`).
     pub const CONC: Self = Self(1 << 12);
     /// Zero-copy asynchronous I/O (`Aio::*`).
     pub const AIO: Self = Self(1 << 13);

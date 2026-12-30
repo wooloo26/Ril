@@ -19,7 +19,7 @@ pub(crate) fn definition(state: &mut LspState, params: &Value) -> Option<Value> 
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
     let file_id = file.id;
 
-    // 0. If cursor is on the path argument of `Meta::embed_str("assets/...")` or
+    // 0. If cursor is on the path argument of `Meta::embed_text("assets/...")` or
     //    `Meta::embed_bytes("assets/...")`, jump directly to the embedded resource file on disk.
     for (&path_span, (norm_rel, _)) in &typed.staging.embedded_resources {
         if path_span.file == file_id

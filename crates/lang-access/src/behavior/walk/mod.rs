@@ -618,7 +618,7 @@ impl<'a> Collector<'a> {
                     behavior,
                     target: super::ForbidTarget::Owner(Owner::Fn(def_id)),
                     message: format!(
-                        "interrupt handler `{sym}` {phrase} (interrupt handlers require `@no(Eff::Unbounded)`)"
+                        "interrupt handler `{sym}` {phrase} (interrupt handlers require `@no(Effect::Unbounded)`)"
                     ),
                     is_coercion: false,
                 });

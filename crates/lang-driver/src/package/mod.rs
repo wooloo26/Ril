@@ -48,13 +48,13 @@ pub(super) struct MountInfo {
 }
 
 /// Lightweight token-stream scanner collecting plain literal string arguments to
-/// `Meta::embed_str("...")` / `Meta::embed_bytes("...")` (or imported `embed_str` / `embed_bytes`).
+/// `Meta::embed_text("...")` / `Meta::embed_bytes("...")` (or imported `embed_text` / `embed_bytes`).
 pub fn scan_embed_resources(source: &SourceFile, tokens: &[Token]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0usize;
     while let Some(tok) = tokens.get(i) {
         if matches!(tok.kind, Kind::Ident(lexer::IdentKind::Value))
-            && matches!(tok.text(source), "embed_str" | "embed_bytes")
+            && matches!(tok.text(source), "embed_text" | "embed_bytes")
             && tokens.get(i + 1).is_some_and(|t| t.kind == Kind::LParen)
             && let Some(arg) = tokens.get(i + 2)
         {
@@ -442,5 +442,18 @@ mod tests {
                 .any(|d| d.code == Some(lang_source::diag::Code::E0203)),
             "expected E0203 collision diagnostic, got: {diags:?}"
         );
+    }
+
+    #[test]
+    fn scan_embed_resources_detects_embed_text_and_embed_bytes() {
+        let src = super::SourceFile::from_bytes(
+            super::FileId::from_path(super::Path::new("pkg/main.ril")),
+            super::PathBuf::from("pkg/main.ril"),
+            b"meta let A = Meta::embed_text(\"assets/a.txt\")\nmeta let B = Meta::embed_bytes(\"assets/b.bin\")\n",
+        )
+        .unwrap();
+        let lexed = super::lexer::lex_with_recovery(&src);
+        let found = super::scan_embed_resources(&src, &lexed.tokens);
+        assert_eq!(found, vec!["assets/a.txt", "assets/b.bin"]);
     }
 }

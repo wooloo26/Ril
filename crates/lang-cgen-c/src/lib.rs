@@ -62,7 +62,7 @@ pub struct COutput {
     pub header: Option<String>,
     /// Standalone `ril_core_rt.h` content when `inline_runtime` is false.
     pub runtime_header: Option<String>,
-    /// Generated `*.decl.h` C FFI contract headers for `decl c { ... }` blocks (filename, contents).
+    /// Generated `*.decl.h` C FFI contract headers for `ffi(c) Name { ... }` blocks (filename, contents).
     pub decl_headers: Vec<(String, String)>,
 }
 

@@ -549,7 +549,7 @@ pub(crate) fn analyze_with_plan(
     if no.gc || no.alloc || no.ctl || no.block || no.panic || no.abort || no.diverge {
         collector.record_package_no_checks(no);
     }
-    // 2c. Interrupt handlers (`meta(Sys::Interrupt::("SYM"))`) must satisfy `@no(Eff::Unbounded)`.
+    // 2c. Interrupt handlers (`meta[Sys::Interrupt::("SYM")]`) must satisfy `@no(Effect::Unbounded)`.
     if !program.interrupt_fns.is_empty() {
         collector.record_interrupt_no_checks();
     }

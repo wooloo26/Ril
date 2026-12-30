@@ -27,7 +27,7 @@ use std/prelude::clone
 use std/sys
 use std/time
 
--- Zero-GC networking error enum.
+-- Zero-GC networking error sum type.
 pub type sum Error {
     ConnectionRefused
     ConnectionReset

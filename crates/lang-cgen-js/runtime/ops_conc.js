@@ -129,7 +129,7 @@ function scheduleSimPump(ctx) {
         }
         // No runnable fibers, no yields, no timers, yet waiters remain parked -> deterministic deadlock.
         if (ctx.waiters.size > 0) {
-            const err = new Error("Conc::sim deadlock: all fibers parked with no runnable tasks or pending timers");
+            const err = new Error("Task::sim deadlock: all fibers parked with no runnable tasks or pending timers");
             const pending = Array.from(ctx.waiters.entries());
             ctx.waiters.clear();
             for (const [waiterFiber, reject] of pending) {
@@ -451,7 +451,7 @@ registerOps({
     concJoin(rt, taskId) {
         const task = getConcState(rt).tasks.get(Number(taskId));
         if (!task) {
-            rt.raise("Conc::Task handle no longer exists");
+            rt.raise("Task::Task handle no longer exists");
             return $UNIT;
         }
         if (task.done) {
@@ -579,7 +579,7 @@ registerOps({
     concRaceAny(rt, tasksArr, outSlot) {
         const arr = $unwrapDraft(tasksArr);
         if (!$isRilObj(arr) || arr.k !== K_ARR || arr.e.length === 0) {
-            rt.raise("Conc::race_any requires a non-empty task array");
+            rt.raise("Task::race_any requires a non-empty task array");
             return 0n;
         }
         const closures = arr.e.map((c) => $unwrapDraft(c));
@@ -692,7 +692,7 @@ registerOps({
             promise,
             onResolve: (raw) => {
                 if (childFiber.unwindState === UNWIND_PANIC) {
-                    rt.raise(childFiber.panicMessage ?? "panic in Conc::blocking");
+                    rt.raise(childFiber.panicMessage ?? "panic in Task::blocking");
                     return $UNIT;
                 }
                 return raw;

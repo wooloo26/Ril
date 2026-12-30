@@ -62,7 +62,7 @@ describe("@ril/runtime structured concurrency, sim scheduler, channels & watch",
       $ops.chanCloseRx(r as any, ch);
       assert.deepEqual([r1.v, v1, r2.v, v2], [0n, 11n, 0n, 22n]);
 
-      // Epoch-based Conc::Notify primitive
+      // Epoch-based Task::Notify primitive
       const n = $ops.concNotifyNew(r as any);
       assert.equal($ops.concNotifyEpoch(r as any, n), 0n);
       $ops.concNotifyNotifyAll(r as any, n);

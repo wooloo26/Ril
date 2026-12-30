@@ -841,13 +841,19 @@ impl Lowering<'_> {
                             *non_nan = true;
                         }
                         (
-                            FfiSchema::F64 {
+                            FfiSchema::F32 {
+                                finite,
+                                non_nan,
+                                min,
+                                ..
+                            }
+                            | FfiSchema::F64 {
                                 finite,
                                 non_nan,
                                 min,
                                 ..
                             },
-                            "NonNegF",
+                            "NonNegativeFloat",
                         ) => {
                             *finite = true;
                             *non_nan = true;

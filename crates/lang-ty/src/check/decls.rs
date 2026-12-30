@@ -2566,7 +2566,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0912,
                             param_span,
-                            "zero-capture C callback '&no(up)' must have an empty effect set (use '@no(Eff::Managed)')",
+                            "zero-capture C callback '&no(up)' must have an empty effect set (use '@no(Effect::Managed)')",
                         );
                     }
                     if !cb.forbids_behavior(syntax::ForbiddenBehavior::Gc)
@@ -2576,7 +2576,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0912,
                             param_span,
-                            "zero-capture C callback '&no(up)' must declare '@no(Eff::Managed)' (forbidding gc, ctl, and panic)",
+                            "zero-capture C callback '&no(up)' must declare '@no(Effect::Managed)' (forbidding gc, ctl, and panic)",
                         );
                     }
                     if cb.parameters.iter().any(|p| p.mode == Mode::Shared)

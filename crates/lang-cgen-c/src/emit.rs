@@ -686,7 +686,7 @@ pub(crate) fn emit_program(
         let _ = writeln!(out, "#include \"ril_core_rt.h\"\n");
     }
 
-    // Companion `decl c` contract headers & validating boundary wrappers.
+    // Companion `ffi(c)` contract headers & validating boundary wrappers.
     ffi::emit_c_target_wrappers(program, decl_headers, &mut out)?;
 
     // Collect static byte/text literals referenced by reachable functions.
@@ -1753,7 +1753,7 @@ fn emit_terminator(
                     };
                     if ffn.decl_target != "c" {
                         return Err(Diagnostic::unsupported(format!(
-                            "C11 backend only supports `decl c` foreign functions (found `{}`)",
+                            "C11 backend only supports `ffi(c)` foreign functions (found `{}`)",
                             ffn.decl_target
                         )));
                     }

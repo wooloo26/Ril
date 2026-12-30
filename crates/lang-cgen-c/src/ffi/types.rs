@@ -448,7 +448,7 @@ impl CTypeRegistry {
                 }
             }
             other => Err(Diagnostic::unsupported(format!(
-                "type `{other:?}` is not supported across `decl c` FFI"
+                "type `{other:?}` is not supported across `ffi(c)` FFI"
             ))),
         }
     }

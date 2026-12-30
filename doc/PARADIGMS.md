@@ -1,108 +1,109 @@
 # Ril Guide and Paradigms
 
-A concise, code-first guide to Ril's mental model, core features, state paradigms, and standard library. For formal grammar, complete static rules, package targets, and all 143 diagnostic codes, see [SPEC.md](SPEC.md).
+A concise, code-first guide to Ril's mental model, core syntax, state paradigms, and `@no(gc)` systems model. See [SPEC.md](SPEC.md) for the formal language specification, [TOOLCHAIN.md](TOOLCHAIN.md) for CLI/manifests/targets, and `ril doc std` for full standard-library APIs.
 
 ---
 
 ## 1. Mental model (Ril vs. Rust)
 
-Ril uses familiar keywords (`let`, `mut`, `ref`, `match`) with **different semantics** from Rust. Do not project ownership, borrowing, lifetimes, moves, or `Drop` onto Ril:
+Ril uses familiar keywords (`let`, `mut`, `ref`, `match`, `for`, `loop`) with **different semantics** from Rust. Do not project ownership, borrowing, lifetimes, moves, or `Drop` onto Ril:
 
 | Rust concept | Ril reality |
 | :--- | :--- |
-| Ownership & lifetimes (`'a`) | **No memory ownership or lifetimes.** Access modes govern static read/write authority, not allocation or deallocation. |
-| `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). Declarations prefix `ref fn` / `mut fn` / `^mut fn` when observing, mutating, or sharing; in signatures, `&up`/`&env`/`&no(up)`/`&detach`/`&..`/`@&` are **state clauses** and `-> new(...)` / `ref(...)` / `^mut(...)` / `via(...)` express return provenance. |
-| Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks an unbound newly created writable (`Writable`) value (plus scope-exit promotion of pinned `let mut` locals and single-capturer closures). |
+| Ownership & lifetimes (`'a`) | **No memory ownership or lifetimes.** Access modes govern static read/write authority, not memory lifetime. |
+| `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). Declarations prefix `ref fn` / `mut fn` / `^mut fn`; `&up`/`&env`/`&no(up)`/`&detach`/`&..`/`@&` are state clauses; `-> new(...)`/`ref(...)`/`^mut(...)`/`via(...)` express return provenance. |
+| Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks unbound newly constructed `Writable` values (plus scope-exit promotion of `let mut` locals and single-capturer closures). |
 | Affine `Drop` destructors | Reclamation never runs user code (under GC or `@no(gc)`). Deterministic cleanup uses LIFO `defer` paired with must-consume `linear` types (`linear type nom` / `linear type sum`, `E0625`). |
-| `for` / `while` / `loop` | Single construct `recur` (`recur in(xs) as x`, `recur lo..hi as i, acc`, `recur @diverge`, and constant-stack `return recur target(...)` tail jumps across self-recursion, `where` siblings, or same-module top-level functions), checked for termination by default (`E0709`). |
-| `struct` / `enum` / `trait` | Unified `type` family: transparent aliases & erased type functions (`type`, `type fn`, including `-> type nom \| sum` and mapped `<sum { ... }>`), nominal wrappers (`type nom`, `T::(...)` / `._`), algebraic & type-indexed GADT sums (`type sum`, `S::Case(...) -> S<...>`), `sub`/`pkg` visibility (`type(sub) nom`, `type(sub) sum`), and `linear type nom` / `linear type sum`. |
-| Exceptions / `async` coloring | One-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with`, `with fn`, `@with(...)`), dynamically dispatched along the stack; fallible values `!<T, E>` must be inspected (`E0720`). |
-| GC vs. manual memory worlds | **Uncolored mixing**: ordinary code uses GC automatically; `@no(gc)` / `@no(alloc)` opt out per function, `sub`, file (`@no(gc)`), or package (`ril.toml`) while sharing one language. |
+| `for` / `while` / `loop` | 3-pillar structured loops: `for` for terminating iteration & folds (`continue` / `break`), `loop` + tight `recur(...)` + `break` for general state/cursor/dual-endpoint loops (termination-checked unless `loop @diverge`), and `return recur target(...)` for constant-stack tail jumps. |
+| `struct` / `enum` / `trait` | Unified `type` family: aliases & erased `type fn` (incl. `-> type nom \| sum` and `<sum { ... }>`), nominal wrappers (`type nom`, wrapped with `T::(...)` and always unwrapped explicitly with `._`), algebraic & GADT sums (`type sum`), and orthogonal `sub`/`pkg` visibility. |
+| Exceptions / `async` coloring | One-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with`, `with fn`, `@with(...)`) without function coloring; fallible `!<T, E>` values must be inspected (`E0720`). |
+| GC vs. manual memory | **Uncolored mixing**: GC by default; `@no(gc)` / `@no(alloc)` opt out per function, `sub`, file, or `ril.toml` in the same language. |
 
 ---
 
-## 2. Core feature cheat sheet
+## 2. Core syntax cheat sheet
 
-### Bindings, access modes, `new`, `via`, and `derive`
+### Access modes, `new`, `via`, nominal `._`, and `derive`
 
 - `let` pins a slot; `var` allows slot reassignment (must be reassigned). Plain bindings hold deeply immutable snapshots.
-- `ref` observes read-only (`ref fn`, `-> ref(x) T` attenuating to deeply immutable on immutable inputs, e.g. `Array::first`/`Array::last`); `mut` grants unshared write access (also written at call sites and on `mut fn` headers); `^mut` acknowledges retained shared writers (`^mut fn`, `-> new(^mut x)` / `-> ^mut(x)`). Tuples and multi-arg sum variants admit per-slot `mut`/`^mut`/`ref`/`via` modes (e.g. `Map::pop_entry -> via(map) ?(K, via V)`).
-- `via` binds a static mode template and `-> via(x | y) T` forwards the caller's mode/provenance from the named source parameter(s).
-- `-> new` is written only on writable (`Writable(T)`) return types (`-> new(...)` names only live `ref`/`^mut` contained sources, never immutable-only parameters); records and nominals without `var`/`mut`/`^mut` fields or inherently live callables/members are deeply immutable by default and return plain `T`.
-- `&env` marks functions that escape a live (mutable/shared/ref) closure environment; pure immutable captures need no `&env`.
-- `derive` edits an immutable snapshot through a confined mutable draft, leaving the base unchanged and re-verifying invariants on exit.
+- `ref` reads live values (`ref fn`, `-> ref(x) T` attenuating on immutable inputs); `mut` grants exclusive writes (`mut fn`, call-site `mut`); `^mut` marks retained shared writers (`^mut fn`, `-> new(^mut x)`).
+- `via` binds a static mode template (`-> via(x) T`). `-> new` appears only on `Writable` return types; `!Writable` records/nominals are deeply immutable by default. `&env` marks functions escaping a live closure environment.
+- Nominal types (`type nom`) wrap via tight `T::(...)` and **always** project payload via explicit `._` (`x._`, `x._.field`, `T._.field`). `type(sub)`/`type(pkg)` seals the whole representation; per-field `sub`/`pkg` on a transparent nominal record seals individual fields while leaving transparent fields readable via `x._.field`.
+- `derive` applies confined copy-on-write edits to an immutable snapshot, leaving the original intact and re-verifying invariants on exit.
 
 ```ril
 type Box = .{ var n: int }
 
-fn first_elem<T>(via xs: []T |> NonEmpty) -> via(xs) T {
-    xs[0]
+sub Handle {
+    pub linear type(sub) nom Fd(.{ raw: int })
+    pub fn open(raw: int) -> Fd { Fd::(.{ raw }) }
+    pub ref fn id(ref fd: Fd) -> int { fd._.raw }
+    pub fn close(fd: Fd) -> () { let Fd::(.{ raw: _ }) = fd }
 }
 
-mut fn bump(mut b: Box, delta: int) -> () {
-    b.n += delta
-}
+fn first_elem<T>(via xs: []T |> NonEmpty) -> via(xs) T { xs[0] }
+mut fn bump(mut b: Box, delta: int) -> () { b.n += delta }
 
-fn modes_demo() -> (int, int) {
+fn core_demo() -> (int, int, int) {
     let snap = Box.{ var n: 10 }
     let next = snap |> derive(d) { d.n += 5 }
     let mut live = Box.{ var n: 1 }
     bump(mut live, 2)
     let arr = [Box.{ var n: 3 }]
     let ref head = first_elem(ref arr)
-    (snap.n + next.n, live.n + head.n)
+    let fd = Handle::open(7)
+    defer Handle::close(fd)
+    (snap.n + next.n, live.n + head.n, Handle::id(ref fd))
 }
 ```
 
-### Types, `type nom`, `type sum`, `sub`/`pkg` visibility, and `linear` types
+### Structured loops (`for`, `loop`, `recur`, `break`, `continue`), phases, and proofs
 
-- Records attach `.{ ... }`; nominal wrappers (`type nom`) wrap with tight `T::(...)` and unwrap with postfix `._`; algebraic sums (`type sum`) qualify variants as `Sum::Case(...)` (prelude `Some`, `None`, `Ok`, `Err`) and support pure GADT variant indices (`Case(...) -> Sum<Concrete>`) with bidirectional narrowing and unreachable-variant pruning.
-- Generative nominal and mapped sum constructors unify under `type fn`: `type fn Name<...> -> [linear] type[(sub|pkg)] nom { <Rep> }` and `type fn Name<...> -> [linear] type[(sub|pkg)] sum { <sum { in(...) as c -> (c.tag) }> }`.
-- Outer `sub` (`type(sub) nom T(...)`, `type(sub) sum S { ... }`) seals a nominal payload, root record field, or sum outside its defining file/`sub`; outer `pkg` seals outside the defining package (`E0308`).
-- Nominal and record types without `var`, `mut`, or `^mut` fields are deeply immutable by default (`!Writable`), so they are constructed and returned as plain values without `-> new`.
-- `linear type nom` and `linear type sum` enforce explicit consumption on every path (`E0625`), while still allowing call-scoped `ref`/`mut` access, unconditional `defer` cleanup, and guarded `defer(x) body` (which disarms statically at zero cost if `x` is consumed or returned early).
+- `for [ref | via] source [as pat] [, init as acc] [where ...] { ... } [else { ... }]` always terminates over ranges, arrays, `bytes`, maps, and sets (`[for ... -> elem]` / `[for ... -> k: v]` for comprehensions; `meta for` for compile-time unrolling). 0-state `for` steps via `continue` / fallthrough and exits via `break [val]` + optional `else`; 1-state `for` folds via `continue next` / tail expression and returns the final state.
+- `loop [@diverge] [inits] [where ...] { ... } [else { ... }]` drives stateful, single-cursor (`a..b as i`), or auto-guarded dual-endpoint (`a..b as lo..hi`) loops with tight `recur(...)` and `break [val]`, proving termination automatically unless `loop @diverge`.
+- `return recur target(args...)` guarantees constant-stack tail jumps for self-recursion, `where` siblings, and same-module top-level functions (clearing `@abort` on pure tail-jump cycles).
+- `in(x, target)` is a pure membership predicate (ranges, maps, sets, `meta` type sets, and static `|>` refinements).
+- Three phases: `fn` (runtime), `meta fn` / `meta let` (compile-time, entered via `meta expr` / `meta if` / `meta match` / `meta for`), and erased `type` / `type fn` (zero-cost proofs & type constructors).
 
 ```ril
-type nom Tag(.{ label: str })
-
-sub Handle {
-    pub linear type(sub) nom Fd(.{ raw: int })
-
-    pub fn open(raw: int) -> Fd {
-        Fd::(.{ raw })
-    }
-
-    pub ref fn id(ref fd: Fd) -> int {
-        fd._.raw
-    }
-
-    pub fn close(fd: Fd) -> () {
-        let Fd::(.{ raw: _ }) = fd
+fn binary_search(xs: [n]int, target: int) -> ?(0..n) {
+    loop 0..len(xs) as lo..hi {
+        let mid = lo + (hi - lo) / 2
+        match {
+            xs[mid] == target -> break Some(mid)
+            xs[mid] < target  -> recur(lo: mid + 1)
+            _                 -> recur(hi: mid)
+        }
+    } else {
+        None
     }
 }
 
-fn nominal_demo() -> (str, int) {
-    let tag = Tag::(.{ label: "ok" })
-    let fd = Handle::open(3)
-    defer Handle::close(fd)
-    (tag._.label, Handle::id(ref fd))
+fn sum_positive(xs: []int) -> int {
+    for xs as x, 0 as acc {
+        if x <= 0 { continue acc }
+        acc + x
+    }
+}
+
+fn proof_demo(xs: []int, i: int) -> int {
+    let checked = if in(i, 0..len(xs)) { xs[i] } else { xs?[i] ?? 0 }
+    let idx = binary_search([1, 4, 9], 4) ?? 0
+    checked + idx + sum_positive(xs)
 }
 ```
 
-### Effects, `with`, `with fn`, `Ctl<fn(...) -> ...>`, and `@no(...)`
+**Proof idioms vs. anti-patterns**: On `E0323`/`E0362`/`E0628`, either (1) tighten parameter refinements/`where` contracts on internal helpers, (2) return `?T` / `!<T, E>` at untrusted boundaries (`xs?[i]`), or (3) use explicit wrapping/saturating `Bits` (`std/bits`) or `Int::clamp`. Never silence proofs with dummy fallback branches (`if i < len(xs) { xs[i] } else { 0 }`) or arbitrary magic caps.
 
-- `eff` declares direct `fn` ops and one-shot delimited `@ctl` ops (`fn op(...) @ctl -> ...`). `@io` is the sole built-in system effect.
-- `with [@ctl] Eff::op = expr` and `with { ... }` (multi-arm handler group) are statements governing the rest of the enclosing block; wrap in `{ with ...; body }` to limit scope.
-- `with fn` declares a reusable scoped handler (`pub with fn host() @io @with(Console) -> ()`) invoked via `with Io::host()` (and optionally binding a scoped capability via `with Task::scope() as mut scope`); `@with(...)` composes handler bundles in signatures.
-- A `@ctl` arm receives a `sub`-sealed linear handle `k: Ctl<fn(...) -> R>`, discharged once by `Ctl::resume(k)` / `Ctl::resume(k, val)` or `Ctl::unwind(k)` (direct `k(...)` fails `E0338`). Abort-only `fn op(...) @ctl -> never` omits `k`.
-- Open polymorphism uses `@..` (effects), `&..` (state), or `@&` (both); implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) are inferred interprocedurally and restricted via `@no(...)` or transparent `eff` behavior aliases (`eff Managed = gc + ctl + panic`).
+### Effects (`eff`, `with`, `with fn`, `@ctl`, `@no(...)`)
+
+- `eff` declares direct `fn` ops and one-shot `@ctl` ops; `@io` is the sole built-in system effect.
+- `with Eff::op = expr` / `with { ... }` / `with Io::host()` are block-scoped statements. `@ctl` handlers receive linear `k: Ctl<fn(...) -> R>`, discharged once via `Ctl::resume` or `Ctl::unwind`.
+- Implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) are inferred interprocedurally and restricted with `@no(...)` or aliases (`eff Managed = gc + ctl + panic`).
 
 ```ril
 eff Managed = gc + ctl + panic
-
-eff Emit {
-    fn send(v: int) @ctl -> ()
-}
+eff Emit { fn send(v: int) @ctl -> () }
 
 fn collect_two() -> new []int {
     let mut out: []int = []
@@ -118,209 +119,62 @@ fn collect_two() -> new []int {
     out
 }
 
-fn pure_add(a: U32, b: U32) @no(Managed) -> int {
-    a + b
-}
-```
-
-### Three phases (`fn` / `meta` / erased `type`), refinements, and `recur`
-
-- `fn` runs at runtime; `meta fn` / `meta let` run at compile time (entered via `meta expr`, `meta if`, `meta match <T>`, `meta recur`); erased `type` predicates/functions verify refinements (`|>`) and `where` contracts with zero runtime cost.
-- `xs[i]` requires a static bounds proof (`InBounds<xs>`); unchecked access uses `xs?[i]` returning `?T`.
-- `recur` checks termination by default; intentionally unbounded loops must write `recur @diverge`. Named functions, `where` siblings, and same-module top-level state machines can also jump in constant stack space via `return recur target(args...)`, clearing call-stack `@abort` on pure tail-jump cycles.
-
-```ril
-type nom Port(1..=65535)
-
-meta fn type_tag<T>(t: type<T>) -> str {
-    meta match t {
-        <int> -> "int"
-        _ -> Meta::type_name(t)
-    }
-}
-
-fn sum_prefix(xs: []int, n: 0..=Len<xs>) -> int {
-    recur 0..n as i, 0 as acc {
-        recur(i + 1, acc + xs[i])
-    } else {
-        acc
-    }
-}
-
-fn phases_demo() -> (Port, str, int) {
-    let p = Port::(8080)
-    let tag = meta type_tag(<int>)
-    let xs = [2, 4, 6]
-    (p, tag, sum_prefix(xs, 2))
-}
-```
-
-### Proof obligations: idioms and anti-patterns
-
-When the static prover reports `E0323` (unproved refinement), `E0362` (unproved index/slice/key), or `@no(gc)` `E0628` (unproved 64-bit integer bound), choose one of three canonical resolutions:
-
-1. **Push the contract to the signature** (default for internal helpers): tighten parameter types/refinements (`i |> InBounds<xs>`, `a: U16`), range types (`0..=65535`), or `where` preconditions so callers discharge the proof statically.
-2. **Expose fallibility in the return type** (default at public or untrusted boundaries): use checked access (`xs?[i]`, `m?[k]`), `?T`, or `!<T, E>` and propagate with `?`.
-3. **Use explicit domain arithmetic** when saturation or wrap-around is part of the specification (`Bits` wrapping/saturating ops in `std/bits`, `Int::clamp` / `Float::clamp`, explicit `Int` / `Float` conversions).
-
-**Avoid proof-silencing anti-patterns** — never fabricate dummy runtime branches just to satisfy the solver:
-- Do not write `if i < len(xs) { xs[i] } else { 0 }` or `xs?[i] ?? 0` when an out-of-bounds index is a caller bug.
-- Do not invent arbitrary magic caps (`if x <= 100000 { a + x } else { 0 }`) to silence `@no(gc)` overflow proofs; bound parameters accurately or use `Bits`.
-- Do not write leading `if cond { panic(...) }` guards on private helpers when a refinement or `where` precondition expresses the same invariant statically (flagged by `prefer_precondition_over_panic_guard`).
-
-```ril
-fn elem_at_checked(xs: []int, i |> InBounds<xs>) -> int {
-    xs[i]
-}
-
-fn elem_at_boundary(xs: []int, i: int) -> ?int {
-    xs?[i]
-}
-
-fn proof_idioms_demo() -> int {
-    let xs = [10, 20, 30]
-    let a = elem_at_checked(xs, 1)
-    let b = elem_at_boundary(xs, 9) ?? 0
-    a + b
-}
+fn pure_add(a: U32, b: U32) @no(Managed) -> int { a + b }
 ```
 
 ---
 
-## 3. Four state paradigms (Ledger comparison)
+## 3. Four state paradigms
 
 | Paradigm | State shape | When to prefer |
 | :--- | :--- | :--- |
-| **1. Explicit context passing** | Record or `sub`-sealed nominal | Default choice: direct `mut`/`ref` data flow, zero closures, zero `^mut` |
-| **2. Encapsulated closures (`where`)** | Private local object | Object-style capability handle returning a record of `ref` / `mut` / `^mut` callable fields |
-| **3. Immutable values + `derive`** | Immutable `let` snapshots | Value-oriented domain state, checkpoints, snapshots, and `SharedCell` |
-| **4. Effect-scoped state (`eff` + `with`)** | Local state behind `eff` | Context shared across deep call trees or higher-order callbacks |
-
-### 3.1 Explicit context passing
+| **1. Explicit context** | Record or `type(sub) nom` | Default choice: direct `mut`/`ref`, zero closures, zero `^mut` |
+| **2. Encapsulated closures (`where`)** | Private local state | Object-style capability record of `ref`/`mut`/`^mut` callable fields |
+| **3. Immutable + `derive`** | Immutable snapshots | Checkpoints, functional updates, lock-free `Sync::SharedCell` |
+| **4. Effect-scoped (`eff` + `with`)** | Handler-owned state | Ambient context across deep call trees or higher-order callbacks |
 
 ```ril
+-- 1. Explicit context passing (default)
 sub Ledger {
     pub type(sub) nom State(.{ var total: int, mut entries: []int })
-
-    pub fn create() -> new State {
-        State::(.{ var total: 0, mut entries: [] })
-    }
-
+    pub fn create() -> new State { State::(.{ var total: 0, mut entries: [] }) }
     pub mut fn record(mut s: State, delta: int) -> () {
         s._.total += delta
         Array::push(mut s._.entries, delta)
     }
-
-    pub ref fn total(ref s: State) -> int {
-        s._.total
-    }
-
-    pub ref fn count(ref s: State) -> int {
-        len(ref s._.entries)
-    }
+    pub ref fn total(ref s: State) -> int { s._.total }
 }
 
-fn run_batch(deltas: []int) -> int {
-    let mut ledger = Ledger::create()
-    recur in(deltas) as d {
-        Ledger::record(mut ledger, d)
-    }
-    Ledger::total(ref ledger) + Ledger::count(ref ledger)
-}
-```
-
-### 3.2 Encapsulated closures (`where`)
-
-```ril
-type Ledger = .{
-    ^mut record: fn(delta: int) &up -> (),
-    ref total: fn() &up(ref) -> int,
-    ref count: fn() &up(ref) -> int,
+-- 2. Encapsulated closures (`where`)
+type CounterHandle = .{
+    ^mut bump: fn(delta: int) &up -> (),
+    ref read: fn() &up(ref) -> int,
 }
 
-fn new_ledger() &env -> new Ledger {
-    let mut state = State.{ var total: 0, mut entries: [] }
-
-    Ledger.{
-        ^mut record: append_entry,
-        ref total: \-> state.total,
-        ref count: \-> len(ref state.entries),
-    }
+fn new_counter() &env -> new CounterHandle {
+    let mut st = State.{ var n: 0 }
+    CounterHandle.{ ^mut bump: inc, ref read: \-> st.n }
 where
-    type State = .{ var total: int, mut entries: []int }
+    type State = .{ var n: int }
+    mut fn inc(delta: int) &up(mut st) -> () { st.n += delta }
+}
 
-    mut fn append_entry(delta: int) &up(mut state) -> () {
-        state.total += delta
-        Array::push(mut state.entries, delta)
+-- 3. Immutable + `derive`  &  4. Effect-scoped state
+eff Audit { fn record(delta: int) -> () }
+
+fn paradigms_demo(deltas: []int) -> int {
+    let mut led = Ledger::create()
+    let mut ctr = new_counter()
+    let mut seen: []int = []
+    {
+        with Audit::record = \d -> Array::push(mut seen, d)
+        for deltas as d {
+            Ledger::record(mut led, d)
+            ctr.bump(d)
+            Audit::record(d)
+        }
     }
-}
-
-fn run_batch(deltas: []int) -> int {
-    let mut ledger = new_ledger()
-    recur in(deltas) as d {
-        ledger.record(d)
-    }
-    ledger.total() + ledger.count()
-}
-```
-
-### 3.3 Immutable values and `derive`
-
-```ril
-type nom Ledger(.{ total: int, entries: []int })
-
-fn empty_ledger() -> Ledger {
-    Ledger::(.{ total: 0, entries: [] })
-}
-
-fn record_entry(base: Ledger, delta: int) -> Ledger {
-    base |> derive(draft) {
-        draft.total += delta
-        Array::push(mut draft.entries, delta)
-    }
-}
-
-fn run_with_checkpoint(a: int, b: int) -> (int, int) {
-    let v0 = empty_ledger()
-    let v1 = record_entry(v0, a)
-    let v2 = record_entry(v1, b)
-    (v1._.total, v2._.total)
-}
-```
-
-### 3.4 Effect-scoped state (`eff` and `with`)
-
-```ril
-eff Ledger {
-    fn record(delta: int) -> ()
-    fn total() -> int
-    fn count() -> int
-}
-
-fn record_all<T>(items: []T, to_delta: fn(T) @Ledger -> int) @Ledger -> () {
-    recur in(items) as item {
-        Ledger::record(to_delta(item))
-    }
-}
-
-fn record_scaled(deltas: []int, factor: int) @Ledger -> int {
-    record_all(deltas, \d -> d * factor)
-    Ledger::total() + Ledger::count()
-}
-
-fn run_batch(deltas: []int) -> int {
-    let mut state = State.{ var total: 0, mut entries: [] }
-    with Ledger = .{
-        ^mut record: \delta -> {
-            state.total += delta
-            Array::push(mut state.entries, delta)
-        },
-        ref total: \-> state.total,
-        ref count: \-> len(ref state.entries),
-    }
-    record_scaled(deltas, 2)
-where
-    type State = .{ var total: int, mut entries: []int }
+    Ledger::total(ref led) + ctr.read() + len(ref seen)
 }
 ```
 
@@ -328,102 +182,28 @@ where
 
 ## 4. Systems, `@no(gc)`, and concurrency
 
-### Mixed GC and `@no(gc)` code (Shared Language Guarantee)
-
-Ordinary GC code and `@no(gc)` code mix freely without function coloring. Opt out per package (`ril.toml`), file (`@no(gc)`), `sub`, or function.
-
-**Shared language guarantee**: Everything outside the five heap/suspension boundaries below works **identically** in GC, `@no(gc)`, and `@no(alloc)` code — including all access modes (`let`/`var`/`ref`/`mut`/`^mut`/`new`/`via`/`derive`), `type`/`type nom`/`type sum`/`linear`, `sub`/`pkg` representation visibility, `recur` + termination proofs, static refinements and `where` proofs, `eff fn` direct handlers, abort-only (`-> never`) and strictly tail-resumptive `@ctl` handlers (e.g. `AsyncIo::host`), non-escaping closures (including `&up(mut)`), escaping pure/read-only closures, `meta` evaluation, `defer`, `Parallel::join` (outside thread-local `Sys::Arena` within the 512-byte flat `sret` cap), and `Sys::Atomic` (including zero-allocation `.bss` `Sys::Atomic::static_cell`).
+Ordinary GC code and `@no(gc)` / `@no(alloc)` code share one language without function coloring (all access modes, `type`/`nom`/`sum`/`linear`, `for`/`loop`/`recur`, refinements, direct `eff fn`, abort-only & tail-resumptive `@ctl`, non-escaping closures, `meta`, `defer`, `Parallel::join`, and `Sys::Atomic` work identically). Only five boundaries differ:
 
 | Boundary | Default (GC) | `@no(gc)` (`@alloc`) | `@no(gc, alloc)` / `--freestanding` |
 | :--- | :--- | :--- | :--- |
-| **Collections & strings** | GC `[]T`, `[K: V]`, `Set<T>`, `str`, `bytes` | Linear `Sys::Buffer<T>`, fixed `[N]T`, `Sys::Arena` (`fixed`/`frame`/`scoped`), static `str`/`bytes` literals | Fixed `[N]T` (flat ≤ 512 B), caller-provided `Sys::Buffer<T>` / `Sys::Arena::fixed`, static literals |
-| **Integer bounds (`int`)** | Arbitrary-precision `BigInt` fallback on overflow | Must statically prove 64-bit fit (`I64` or `U64`) or use `Bits` (`E0628`) | Same 64-bit proof (lowered to 8/16/32-bit C registers on 32-bit `--freestanding`) |
-| **Closures & composites** | Any closure, cyclic graphs, arbitrary-size structs | Non-escaping closures (incl. `&up(mut)`), escaping pure/read-only closures, flat composites ≤ 512 B (no escaping mutable closures, `E0628`) | Same as `@no(gc)` (stack/value-only) |
-| **Effects & `@ctl`** | Direct `eff fn`, arbitrary stackful `@ctl` (incl. `Task` M:N fibers) | Direct `eff fn`, abort-only `@ctl -> never`, strictly tail-resumptive `@ctl` (e.g. `AsyncIo::host`; stackful suspension fails `E0628`) | Same as `@no(gc)` |
-| **Sync & concurrency** | `Sync::SharedCell`, `Sync::Mutex`, `Sync::Channel`, `Task`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sync::Mutex`, `Sync::Channel`, `Parallel::join` (flat ≤ 512 B, outside `Sys::Arena`), `AsyncIo`, `Sys::Atomic` (no `Sync::SharedCell` / `Task`) | `Sys::Atomic::{scoped, static_cell}`, `Sys::Mmio`, `Sys::Static`, `AsyncIo` |
-
-Because pure helpers share one language, narrow range refinements (`U16`, `U32`) or `Bits` (`std/bits`) let the exact same logic run cleanly in both GC and `@no(gc)` callers without duplicating functions or inserting dummy runtime caps:
-
-```ril
-sub SharedMath {
-    @no(gc)
-    use std/bits
-
-    pub type Point = .{ x: U32, y: U32 }
-
-    -- Narrow input refinements prove `base + x` fits `U32` with zero runtime branches.
-    pub fn make_adder(base: U16) -> fn(U16) @no(gc) -> U32 {
-        \x -> base + x
-    }
-
-    -- `derive` works identically on flat composites under `@no(gc)`.
-    pub fn shift_x(base: Point, dx: U32) -> Point {
-        derive base {
-            base.x = Bits::wrapping_add_u32(base.x, dx)
-        }
-    }
-}
-
--- Default GC caller: freely builds GC arrays using the `@no(gc)` helpers above.
-fn gc_caller() -> new []int {
-    let add10 = SharedMath::make_adder(10)
-    let p = SharedMath::shift_x(.{ x: add10(5), y: 2 }, 7)
-    [p.x, p.y]
-}
-
--- `@no(gc)` caller: combines `derive`, abort-only `@ctl`, linear `Sys::Buffer`, and `defer`.
-sub Kernel {
-    @no(gc)
-    use std/sys
-
-    eff Bail {
-        fn fail(code: U8) @ctl -> never
-    }
-
-    pub fn run_sys() @io -> () {
-        let add10 = Super::SharedMath::make_adder(10)
-        let moved = Super::SharedMath::shift_x(.{ x: add10(5), y: 2 }, 7)
-
-        let code = {
-            with @ctl Bail::fail = \c -> c
-            let Ok(mut buf) = Sys::Buffer::alloc<U8>(16, 0) else {
-                Bail::fail(12)
-            }
-            defer Sys::Buffer::free(buf)
-            if moved.x > 20 {
-                Bail::fail(1)
-            }
-            match Sys::Format::write_u32(mut buf, moved.x) {
-                Ok(n) -> match Sys::Io::write_stdout(ref buf, 0, n) {
-                    Ok(_) -> ()
-                    Err(_) -> ()
-                }
-                Err(_) -> ()
-            }
-            0
-        }
-        let _ = code
-    }
-}
-```
-
-### Structured parallelism and synchronization (`Parallel`, `Sync`)
-
-Scoped contiguous views (`ref []T` and fixed-length `mut [n]T`) accept arrays, `bytes`, and scalar `Sys::Buffer<T>` directly with zero heap allocation. Combine `Array::split_mut` (or `Sys::Buffer::split_mut` for `Sys::Buffer<T>` including AoS flat-record buffers) and `Parallel::join` for race-free fork-join parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(ctl, block, panic)`), and `Sync::Channel::create` for portable cross-thread coordination across GC and `@no(gc)`:
+| **Collections & text** | GC `[]T`, `[K: V]`, `Set<T>`, `str`, `bytes` | Linear `Sys::Buffer<T>`, fixed `[N]T`, `Sys::Arena`, static literals | Fixed `[N]T` (flat ≤ 512 B), caller `Sys::Buffer`/`Sys::Arena::fixed`, static literals |
+| **Integer bounds (`int`)** | Arbitrary-precision `BigInt` fallback | Static 64-bit fit proof (`I64`/`U64`) or `Bits` (`E0628`) | Same 64-bit proof (narrow C registers on 32-bit `--freestanding`) |
+| **Closures & composites** | Any closure or cyclic graph | Non-escaping closures, escaping pure/read-only closures, flat composites ≤ 512 B | Stack/value-only |
+| **Effects & `@ctl`** | Direct `eff fn`, stackful `@ctl` (`Task` fibers) | Direct `eff fn`, abort-only `@ctl -> never`, tail-resumptive `@ctl` (`AsyncIo::host`) | Same as `@no(gc)` |
+| **Concurrency** | `Sync::SharedCell`, `Mutex`, `Channel`, `Task`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sync::Mutex`, `Channel`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sys::Atomic::{scoped, static_cell}`, `Sys::Mmio`, `Sys::Static`, `AsyncIo` |
 
 ```ril
 use std/parallel
 use std/sync
+use std/task
+use std/time
 
 mut fn par_scale(mut xs: [n]int, factor: int) @no(ctl, block) -> () {
     let m = len(ref xs)
     if m <= 16 {
-        recur in(0..m) as i {
-            xs[i] *= factor
-        }
+        for 0..m as i { xs[i] *= factor }
     } else {
-        let mid = m / 2
-        Array::split_mut(mut xs, mid, \mut left, mut right -> {
+        Array::split_mut(mut xs, m / 2, \mut left, mut right -> {
             let _ = Parallel::join(
                 \-> par_scale(mut left, factor),
                 \-> par_scale(mut right, factor),
@@ -433,83 +213,29 @@ mut fn par_scale(mut xs: [n]int, factor: int) @no(ctl, block) -> () {
     }
 }
 
-type Counter = .{ var total: int }
-
-fn parallel_demo() @io -> int {
-    with Sync::host()
+fn concurrency_demo() -> int {
     let mut xs = [1, 2, 3, 4]
     par_scale(mut xs, 2)
-    let res = Sync::Mutex::scoped(Counter.{ var total: 0 }, \ref m -> {
-        let _ = Parallel::join(
-            \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 10 }),
-            \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 20 }),
-        )
-        Sync::Mutex::get(ref m).total
-    })
-    let mtotal = Result::value_or(res, 0)
-    xs[0] + mtotal
-}
-```
-
-### Structured concurrency, `SharedCell`, and zero-copy `AsyncIo`
-
-Use `std/task` (`Task::{scope, spawn, await, join, race, yield_now, blocking, host, sim}`) for M:N fiber concurrency with deterministic LIFO `defer` cancellation, `Sync::SharedCell` (`@gc`) for lock-free RCU snapshot updates via `derive`, and `std/async_io` (`linear AsyncIo::Operation`) for zero-copy async I/O compatible with `@no(gc, alloc)`:
-
-```ril
-use std/sync
-use std/task
-use std/time
-
-type Stats = .{ var hits: int }
-
-fn simulated_race_demo() -> int {
-    Task::sim(2026, 0, \-> {
-        let stats = Sync::SharedCell::create(Stats.{ var hits: 0 })
-        let winner = Task::race(
-            \-> {
-                defer {
-                    let _ = Sync::SharedCell::update(stats, \s -> (
-                        derive(s, d) { d.hits += 1 },
-                        (),
-                    ))
-                }
-                Time::sleep_ms(500)
-                1
-            },
-            \-> {
-                Time::sleep_ms(100)
-                42
-            },
-        )
-        let out = match winner {
-            Task::Winner::Second(v) -> v
-            Task::Winner::First(v) -> v
+    let race_val = Task::sim(2026, 0, \-> {
+        match Task::race(\-> { Time::sleep_ms(200); 1 }, \-> { Time::sleep_ms(50); 42 }) {
+            Task::Winner::First(v) | Task::Winner::Second(v) -> v
         }
-        out + Sync::SharedCell::load(stats).hits
     })
+    xs[0] + race_val
 }
 ```
 
 ---
 
-## 5. Standard library map (35 modules)
+## 5. Fast stdlib lookup & workflow
 
-Design and naming rules for the standard library are specified in [STD_GUIDELINES.md](STD_GUIDELINES.md).
-
-- **Layer 0 (zero imports)**: `core` (erased `Len`/`Pre`/`IsTag`/`All`, `Option`, `Result`, `Ordering`, `Panic`, `AllocError`, `Buffer`, `Set`, `StaticInit`, `U8`–`U64`/`I8`–`I64`, `@Sync`), `ctl` (`Ctl::Signature`, `Ctl<F |> Signature>`, `Ctl::resume`, `Ctl::unwind`), `platform` (`TARGET`, `OS`, `ARCH`, `ENDIAN`, `POINTER_WIDTH`, `IS_*`, `HAS_*`).
-- **Prelude-reexported (13 modules → `prelude`)**: `core`, `ctl`, `meta`, `array`, `bytes`, `float`, `int`, `map`, `math`, `option`, `result`, `set`, `string` (plus `clone`).
-- **Opt-in collections & data structures**: `deque` (`Deque<T>`), `heap` (`Heap<T>`).
-- **Low-level, systems, FFI & concurrency**: `bits`, `endian`, `ffi` (`Error`, `Fault`, `Handle`, `OwnedHandle`, `Symbol`, `@Ffi::Async`), `sys` (`Buffer`, `Arena`, `Atomic`, `Mmio`, `Static`, `Interrupt`, `Layout`, `Format`, `Io`, `Mmap`), `parallel` (`join`, `available_parallelism`), `sync` (`Mutex`, `Channel`, `SharedCell`), `task` (M:N fibers + `Task::sim`), `async_io` (zero-copy `Operation` + `AsyncIo::sim`).
-- **Host/capability modules & testing** (structured `Error` enums + `message`, bridged to `@io` via `host` or deterministic simulators): `io` (`capture`), `time` (`Duration`, `Clock`, `SystemClock`, `sim`, `sleep_budget`), `env` (`FakeConfig`, `temp_dir`, `home_dir`, `executable_path`), `path`, `fs` (`memory`, `TempDir`), `net` (`sim`), `process` (`Child`, `Signal`), `random` (`Entropy`, `host`, `seeded`, `fill`), `os`, `test` (`Case`, `assert`, `assert_eq`, `tag`).
-
-Query exact public signatures and memory tiers (`no_alloc` / `alloc` / `poly` / `gc`) from the CLI, orchestrate multi-target workspaces (`[workspace]` in `ril.toml`), and prepare native cross-compilation runtimes:
+All 35 embedded stdlib modules (Layer 0: `core`, `ctl`, `platform`; Prelude-reexported: `meta`, `array`, `bytes`, `float`, `int`, `map`, `math`, `option`, `result`, `set`, `string`; Opt-in collections: `deque`, `heap`; Systems/FFI/Concurrency: `bits`, `endian`, `ffi`, `sys`, `parallel`, `sync`, `task`, `async_io`; Capabilities & testing: `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `random`, `os`, `test`) follow [STD_GUIDELINES.md](STD_GUIDELINES.md). Query exact APIs directly from the CLI:
 
 ```sh
-ril inspect std --no gc --pretty
-ril inspect std/sys --pretty
-ril check --workspace && ril test --workspace && ril build --workspace
-ril target check-rt --triple aarch64-unknown-linux-musl
-ril target build-rt --triple aarch64-unknown-linux-musl --out-dir dist/rt
+ril doc std                          # overview of all 35 stdlib modules
+ril doc std/array                    # full public API + doc comments
+ril doc std --search split           # search across all stdlib modules
+ril doc std/sys --no gc              # filter @no(gc)-compatible APIs
+ril check --with-lint .              # batched compile + lint + fix hints
+ril fix .                            # auto-fix safe issues & print remaining errors
 ```
-
-Across JS (`js/node`, `js/browser`) and Python (`py`) FFI boundaries, scalar `Sys::Buffer<T>` parameters pass zero-copy as `TypedArray` / `memoryview` views with automatic post-call detachment or release on exit and unwind.

@@ -1,4 +1,4 @@
-//! Safe zero-shortcut `decl c` FFI contract header (`*.decl.h`) generator and boundary guard emitter.
+//! Safe zero-shortcut `ffi(c)` FFI contract header (`*.decl.h`) generator and boundary guard emitter.
 //!
 //! Powers BOTH:
 //! - `--target c` (`emit_decl_headers` + `emit_c_target_wrappers`), and
@@ -24,14 +24,14 @@ use lang_mir::{FfiSchema, ForeignFn, Program};
 pub(super) const SMALL_INT_MIN: i64 = -(1i64 << 62);
 pub(super) const SMALL_INT_MAX: i64 = (1i64 << 62) - 1;
 
-/// Returns the companion C11 contract header filename for a `decl c` function (e.g. `crypto.decl.h`).
+/// Returns the companion C11 contract header filename for an `ffi(c)` function (e.g. `crypto.decl.h`).
 pub fn decl_header_file_name(ffn: &ForeignFn) -> String {
     let src = Path::new(&ffn.source_file);
     let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("module");
     format!("{stem}.decl.h")
 }
 
-/// Returns `true` if `program` contains any `decl c` foreign functions.
+/// Returns `true` if `program` contains any `ffi(c)` foreign functions.
 pub fn has_c_foreign_fns(program: &Program) -> bool {
     program.foreign_fns.iter().any(|f| f.decl_target == "c")
 }

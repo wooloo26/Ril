@@ -1,8 +1,8 @@
 //! Three-pool M:N concurrency runtime (`std/conc`):
 //! - Pool 1: Cooperative M:N `corosensei` fiber scheduler with deterministic seeded simulation
-//!   (`Conc::sim`), real OS timers (`Conc::host`), and non-blocking `poll` fd reactor.
+//!   (`Task::sim`), real OS timers (`Task::host`), and non-blocking `poll` fd reactor.
 //! - Pool 2: Multi-core per-core TLAB Immix fork-join (`Par::join` in `ffi/sys.rs`).
-//! - Pool 3: Dedicated OS blocking thread pool (`Conc::blocking`) so blocking FFI / I/O
+//! - Pool 3: Dedicated OS blocking thread pool (`Task::blocking`) so blocking FFI / I/O
 //!   never starves Pool 1 cooperative fibers.
 
 use std::cmp::Reverse;
@@ -392,7 +392,7 @@ pub(crate) fn wake_fd_waiters_for(rt: &mut Runtime, target_fd: i32) {
 pub(crate) fn wake_fd_waiters_for(_rt: &mut Runtime, _target_fd: i32) {}
 
 /// Cooperatively yields the current host fiber (or drives the M:N scheduler when called from
-/// the root task inside `Conc::host`) until OS `fd` is ready for `events`
+/// the root task inside `Task::host`) until OS `fd` is ready for `events`
 /// (`POLLIN = 1`, `POLLOUT = 4`), or returns `true` if cancelled/unwinding.
 #[cfg(not(miri))]
 pub(crate) fn yield_wait_fd(rt: &mut Runtime, fd: i32, events: i16) -> bool {
@@ -402,7 +402,7 @@ pub(crate) fn yield_wait_fd(rt: &mut Runtime, fd: i32, events: i16) -> bool {
     if in_fiber() {
         return suspend_current(rt, FiberYield::WaitFd { fd, events });
     }
-    // Root task inside `Conc::host`: poll `fd` together with all sibling fiber fds in one
+    // Root task inside `Task::host`: poll `fd` together with all sibling fiber fds in one
     // syscall while pumping ready fibers and timers.
     #[cfg(unix)]
     {
@@ -691,7 +691,7 @@ fn wake_conc_fiber(rt: &mut Runtime, wid: u64, woken_chan_hint: Option<(u64, boo
         }
         return;
     }
-    // Called from a forked worker thread (`Par::join` / `Conc::blocking`): post wakeup for Pool 1.
+    // Called from a forked worker thread (`Parallel::join` / `Task::blocking`): post wakeup for Pool 1.
     if let Ok(mut queue) = rt.gc.shared.external_wakes.lock() {
         queue.push((wid, woken_chan_hint));
         rt.gc
@@ -914,7 +914,7 @@ fn cancel_fiber(rt: &mut Runtime, tid: u64) {
     rt.conc.ready.retain(|&id| id != tid);
     rt.conc.fd_waiters.retain(|&(id, _, _)| id != tid);
 
-    // Scrub from Sync::Channel / Conc::Notify waiter lists and relay any pending woken_chan token
+    // Scrub from Sync::Channel / Task::Notify waiter lists and relay any pending woken_chan token
     // so cancelling a woken waiter never drops a wakeup for remaining MPMC waiters.
     let (chan_scrub, notify_scrub, relay_token) = match rt.conc.fibers.get_mut(&tid) {
         Some(e) => {
@@ -1498,7 +1498,7 @@ pub(crate) unsafe fn conc_race_any(rt: &mut Runtime, tasks_arr: Value, out_slot:
 }
 
 // ---------------------------------------------------------------------------
-// Adaptive Unified `Sync::Channel` & Epoch-Based `Conc::Notify`
+// Adaptive Unified `Sync::Channel` & Epoch-Based `Task::Notify`
 // ---------------------------------------------------------------------------
 
 #[allow(
@@ -1559,7 +1559,7 @@ pub(crate) fn adaptive_chan_send(
     }
 
     if !in_conc {
-        // OS-thread path (`Sync::host`, `Conc::blocking`, or `@no(gc)`): block on `OsCondvar`,
+        // OS-thread path (`Sync::host`, `Task::blocking`, or `@no(gc)`): block on `OsCondvar`,
         // then wake any waiting Pool 1 fiber upon success. `CHAN_TABLE` validates the generational
         // handle atomically and pins `ChanRing` via `in_flight` across the blocking call.
         // SAFETY: `chan_send` validates the generational handle and never dereferences freed memory.
@@ -1582,7 +1582,7 @@ pub(crate) fn adaptive_chan_send(
         return Value(st);
     }
 
-    // Cooperative `@Conc` path (`Conc::host` or `Conc::sim`): non-blocking probe under
+    // Cooperative `@Task` path (`Task::host` or `Task::sim`): non-blocking probe under
     // `chan_waiters`, cooperatively suspending the fiber on backpressure.
     loop {
         let (st, wake_tid) = {
@@ -1971,7 +1971,7 @@ pub(crate) fn conc_notify_close(rt: &mut Runtime, handle: Value) {
 pub(crate) fn conc_blocking(rt: &mut Runtime, work_clo: Value) -> Value {
     #[cfg(not(miri))]
     {
-        // Under deterministic simulation (`Conc::sim`), yield once and execute deterministically.
+        // Under deterministic simulation (`Task::sim`), yield once and execute deterministically.
         if !rt.conc.is_host() {
             let _ = conc_yield(rt);
             if rt.unwinding != 0 {

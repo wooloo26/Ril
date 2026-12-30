@@ -629,7 +629,7 @@ pub(super) fn emit_ril_to_c(
         }
         other => {
             return Err(Diagnostic::unsupported(format!(
-                "cannot marshal Ril argument type `{other:?}` into `decl c`"
+                "cannot marshal Ril argument type `{other:?}` into `ffi(c)`"
             )));
         }
     }

@@ -86,7 +86,7 @@ pub enum FfiSchema {
     Handle {
         name: String,
     },
-    /// 8-byte register-passed must-consume linear `Ffi::OwnedHandle<Tag>` for `decl c`.
+    /// 8-byte register-passed must-consume linear `Ffi::OwnedHandle<Tag>` for `ffi(c)`.
     OwnedHandle {
         tag: String,
     },

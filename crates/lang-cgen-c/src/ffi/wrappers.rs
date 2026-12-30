@@ -307,7 +307,7 @@ fn emit_one_wrapper(
             || schema_requires_gc_runtime(&ffn.result);
         if needs_gc {
             return Err(Diagnostic::unsupported(format!(
-                "`decl c` function `{}` uses GC types (`str`, `bytes`, `[]T`, or callbacks) which require `--target native` with GC runtime",
+                "`ffi(c)` function `{}` uses GC types (`str`, `bytes`, `[]T`, or callbacks) which require `--target native` with GC runtime",
                 ffn.symbol
             )));
         }
