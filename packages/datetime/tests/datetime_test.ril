@@ -1,0 +1,151 @@
+-- Black-box tests for `packages/datetime`.
+
+use std/core::Ordering
+use std/test
+use std/time
+use datetime
+
+meta[Test::Case]
+fn date_calendar_and_pre_1970() -> () {
+    -- Leap year rules (1900 not leap, 2000 leap, 2024 leap, 2025 not leap).
+    Test::assert(!Datetime::Date::is_leap_year(1900))
+    Test::assert(Datetime::Date::is_leap_year(2000))
+    Test::assert(Datetime::Date::is_leap_year(2024))
+    Test::assert(!Datetime::Date::is_leap_year(2025))
+    Test::assert_eq(Datetime::Date::days_in_month(2024, 2), 29)
+    Test::assert_eq(Datetime::Date::days_in_month(1900, 2), 28)
+
+    let epoch = Test::expect_ok(Datetime::Date::create(1970, 1, 1))
+    Test::assert_eq(Datetime::Date::to_unix_days(epoch), 0)
+    Test::assert_eq(Datetime::Date::weekday(epoch), Datetime::Weekday::Thu)
+    Test::assert_eq(Datetime::weekday_number_mon(Datetime::Weekday::Thu), 4)
+
+    -- Pre-1970 dates & roundtrip.
+    let pre = Test::expect_ok(Datetime::Date::create(1969, 12, 31))
+    Test::assert_eq(Datetime::Date::to_unix_days(pre), -1)
+    Test::assert_eq(Datetime::Date::weekday(pre), Datetime::Weekday::Wed)
+    Test::assert_eq(Test::expect_ok(Datetime::Date::from_unix_days(-1)), pre)
+
+    let moon = Test::expect_ok(Datetime::Date::create(1969, 7, 20))
+    let moon_days = Datetime::Date::to_unix_days(moon)
+    Test::assert(moon_days < 0)
+    Test::assert_eq(Test::expect_ok(Datetime::Date::from_unix_days(moon_days)), moon)
+    Test::assert_eq(Datetime::Date::weekday(moon), Datetime::Weekday::Sun)
+
+    -- Leap day arithmetic & ordinal day.
+    let leap = Test::expect_ok(Datetime::Date::create(2024, 2, 29))
+    Test::assert_eq(Datetime::Date::ordinal_day(leap), 60)
+    let next = Test::expect_ok(Datetime::Date::add_days(leap, 1))
+    Test::assert_eq(Datetime::Date::format_iso(next), "2024-03-01")
+    Test::assert_eq(Test::expect_ok(Datetime::Date::parse_iso("2024-02-29")), leap)
+    Test::assert_eq(Datetime::Date::compare_dates(pre, epoch), Ordering::Less)
+
+    -- Invalid dates.
+    Test::assert_eq(
+        Test::expect_err(Datetime::Date::create(2023, 2, 29)),
+        Datetime::Error::InvalidDate,
+    )
+    Test::assert_eq(
+        Test::expect_err(Datetime::Date::create(2024, 13, 1)),
+        Datetime::Error::InvalidDate,
+    )
+    Test::assert_eq(Datetime::message(Datetime::Error::InvalidDate), "invalid calendar date")
+}
+
+meta[Test::Case]
+fn rfc3339_and_offsets() -> () {
+    let odt = Test::expect_ok(Datetime::OffsetDateTime::parse_rfc3339(
+        "2026-12-31T08:15:30.250+08:00"
+    ))
+    Test::assert_eq(
+        Datetime::Date::year(Datetime::DateTime::date(Datetime::OffsetDateTime::datetime(odt))),
+        2026,
+    )
+    Test::assert_eq(
+        Datetime::Time::nanosecond(Datetime::DateTime::time(Datetime::OffsetDateTime::datetime(
+            odt
+        ))),
+        250000000,
+    )
+    Test::assert_eq(Datetime::Offset::seconds(Datetime::OffsetDateTime::offset(odt)), 28800)
+    Test::assert_eq(Datetime::OffsetDateTime::format_rfc3339(odt), "2026-12-31T08:15:30.25+08:00")
+
+    let utc = Test::expect_ok(Datetime::OffsetDateTime::to_utc(odt))
+    Test::assert_eq(Datetime::OffsetDateTime::format_rfc3339(utc), "2026-12-31T00:15:30.25Z")
+    Test::assert_eq(
+        Datetime::OffsetDateTime::to_unix_seconds(utc),
+        Datetime::OffsetDateTime::to_unix_seconds(odt),
+    )
+
+    -- Negative offset & lowercase 't'/'z'.
+    let ny = Test::expect_ok(Datetime::OffsetDateTime::parse_rfc3339("1969-12-31t23:59:59z"))
+    Test::assert_eq(Datetime::OffsetDateTime::to_unix_seconds(ny), -1)
+
+    -- Fake SystemClock for now_utc & now_local.
+    with Time::system_clock_fake(1700000000500000000, 0, offset_seconds: Some(28800))
+    let now_u = Datetime::OffsetDateTime::now_utc()
+    let now_l = Datetime::OffsetDateTime::now_local()
+    Test::assert_eq(Datetime::OffsetDateTime::to_unix_seconds(now_u), 1700000000)
+    Test::assert_eq(Datetime::OffsetDateTime::to_unix_ms(now_u), 1700000000500)
+    Test::assert_eq(Datetime::Offset::seconds(Datetime::OffsetDateTime::offset(now_l)), 28800)
+    Test::assert_eq(Datetime::OffsetDateTime::to_unix_seconds(now_l), 1700000000)
+}
+
+meta[Test::Case]
+fn http_date_all_three_formats() -> () {
+    let dt1 = Test::expect_ok(Datetime::DateTime::parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"))
+    let dt2 = Test::expect_ok(Datetime::DateTime::parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT"))
+    let dt3 = Test::expect_ok(Datetime::DateTime::parse_http_date("Sun Nov  6 08:49:37 1994"))
+    Test::assert_eq(dt1, dt2)
+    Test::assert_eq(dt1, dt3)
+    Test::assert_eq(Datetime::DateTime::format_http_date(dt1), "Sun, 06 Nov 1994 08:49:37 GMT")
+    Test::assert_eq(
+        Test::expect_err(Datetime::DateTime::parse_http_date("invalid")),
+        Datetime::Error::InvalidFormat,
+    )
+}
+
+fn verify_nogc_datetime() @no(gc) -> I32 {
+    let d = match Datetime::Date::create(2024, 2, 29) {
+        Ok(v) -> v
+        Err(_) -> return 1
+    }
+    let days = Datetime::Date::to_unix_days(d)
+    let back = match Datetime::Date::from_unix_days(days) {
+        Ok(v) -> v
+        Err(_) -> return 2
+    }
+    if Datetime::Date::year(back) != Datetime::Date::year(d) ||
+        Datetime::Date::month(back) != Datetime::Date::month(d) ||
+        Datetime::Date::day(back) != Datetime::Date::day(d) {
+        return 3
+    }
+    let dt = match Datetime::DateTime::from_unix_seconds(-86400, nanosecond: 500000000) {
+        Ok(v) -> v
+        Err(_) -> return 4
+    }
+    if Datetime::DateTime::to_unix_seconds(dt) != -86400 {
+        return 5
+    }
+    let off = match Datetime::Offset::from_hm(8, 0) {
+        Ok(v) -> v
+        Err(_) -> return 6
+    }
+    let odt = match Datetime::OffsetDateTime::from_unix_seconds(0, off: off) {
+        Ok(v) -> v
+        Err(_) -> return 7
+    }
+    if Datetime::Time::hour(Datetime::DateTime::time(Datetime::OffsetDateTime::datetime(odt))) !=
+        8 ||
+        Datetime::OffsetDateTime::to_unix_seconds(odt) != 0 {
+        return 8
+    }
+    0
+}
+
+meta[Test::Case]
+fn datetime_nogc_boundary() @no(gc) -> () {
+    if verify_nogc_datetime() != 0 {
+        panic("datetime @no(gc) verification failed")
+    }
+}

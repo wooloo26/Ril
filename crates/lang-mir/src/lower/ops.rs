@@ -553,6 +553,12 @@ impl Builder<'_, '_> {
         let res_bounds = self.global.typed.proofs.expr_int_bounds.get(&span).copied();
         let left_prefer_i64 = self.expr_prefers_i64(left);
         let right_prefer_i64 = self.expr_prefers_i64(right);
+        let left_raw64 = self
+            .expr_ty(left)
+            .is_some_and(|t| self.raw64_int_kind(&t).is_some());
+        let right_raw64 = self
+            .expr_ty(right)
+            .is_some_and(|t| self.raw64_int_kind(&t).is_some());
         let left = self.expr(left)?;
         let right = self.expr(right)?;
         if left_is_str_or_bytes && matches!(bop, TirBinaryOp::Eq | TirBinaryOp::Ne) {
@@ -703,8 +709,11 @@ impl Builder<'_, '_> {
                     return Ok(self.instruction(Instruction::I32ToSmallInt(raw)));
                 }
             }
-            let all_smi =
-                fits_smi(left_bounds) && fits_smi(right_bounds) && (is_cmp || fits_smi(res_bounds));
+            let all_smi = !left_raw64
+                && !right_raw64
+                && fits_smi(left_bounds)
+                && fits_smi(right_bounds)
+                && (is_cmp || fits_smi(res_bounds));
             let shift_ok = !matches!(op, IntBinOp::Shl | IntBinOp::Shr)
                 || right_bounds.is_some_and(|(lo, hi)| lo >= 0 && hi <= 63);
             if !all_smi && shift_ok && div_nonzero {
@@ -795,6 +804,18 @@ impl Builder<'_, '_> {
         right: Register,
         op: IntBinOp,
     ) -> Register {
+        self.range_cmp_with_bounds(typed_expr, left, right, op, None, None)
+    }
+
+    fn range_cmp_with_bounds(
+        &mut self,
+        typed_expr: TirExprId,
+        left: Register,
+        right: Register,
+        op: IntBinOp,
+        left_bounds: Option<(i128, i128)>,
+        right_bounds: Option<(i128, i128)>,
+    ) -> Register {
         let base = self
             .tir()
             .expr(typed_expr)
@@ -827,6 +848,51 @@ impl Builder<'_, '_> {
                 right: b,
             });
         }
+        const SMALL_MIN: i128 = -(1i128 << 62);
+        const SMALL_MAX: i128 = (1i128 << 62) - 1;
+        let fits_smi =
+            |b: Option<(i128, i128)>| b.is_some_and(|(lo, hi)| lo >= SMALL_MIN && hi <= SMALL_MAX);
+        let fits_i64 = |b: Option<(i128, i128)>| {
+            b.is_some_and(|(lo, hi)| lo >= i64::MIN as i128 && hi <= i64::MAX as i128)
+        };
+        let fits_u64 =
+            |b: Option<(i128, i128)>| b.is_some_and(|(lo, hi)| lo >= 0 && hi <= u64::MAX as i128);
+        if left_bounds.is_some()
+            && right_bounds.is_some()
+            && !(fits_smi(left_bounds) && fits_smi(right_bounds))
+        {
+            let prefer_i64 = self.reg_is_boxed_i64(left)
+                || self.reg_is_boxed_i64(right)
+                || left_bounds.is_some_and(|(lo, _)| lo < 0)
+                || right_bounds.is_some_and(|(lo, _)| lo < 0);
+            if prefer_i64 && fits_i64(left_bounds) && fits_i64(right_bounds) {
+                let a = self.instruction(Instruction::UnboxI64(left));
+                let b = self.instruction(Instruction::UnboxI64(right));
+                return self.instruction(Instruction::I64BinOp {
+                    op,
+                    left: a,
+                    right: b,
+                });
+            }
+            if fits_u64(left_bounds) && fits_u64(right_bounds) {
+                let a = self.instruction(Instruction::UnboxU64(left));
+                let b = self.instruction(Instruction::UnboxU64(right));
+                return self.instruction(Instruction::U64BinOp {
+                    op,
+                    left: a,
+                    right: b,
+                });
+            }
+            if fits_i64(left_bounds) && fits_i64(right_bounds) {
+                let a = self.instruction(Instruction::UnboxI64(left));
+                let b = self.instruction(Instruction::UnboxI64(right));
+                return self.instruction(Instruction::I64BinOp {
+                    op,
+                    left: a,
+                    right: b,
+                });
+            }
+        }
         self.instruction(Instruction::IntBinOp { op, left, right })
     }
 
@@ -837,11 +903,20 @@ impl Builder<'_, '_> {
         end: Option<TirExprId>,
         inclusive: bool,
     ) -> Result<Register> {
+        let lhs_bounds = self.expr_int_bounds_of(value);
         let lhs = self.expr(value)?;
         match (start, end) {
             (Some(lo), Some(hi)) => {
+                let lo_bounds = self.expr_int_bounds_of(lo);
                 let lo_reg = self.expr(lo)?;
-                let ge = self.range_cmp(value, lhs, lo_reg, IntBinOp::Ge);
+                let ge = self.range_cmp_with_bounds(
+                    value,
+                    lhs,
+                    lo_reg,
+                    IntBinOp::Ge,
+                    lhs_bounds,
+                    lo_bounds,
+                );
                 let names: Vec<_> = self.locals.keys().copied().collect();
                 let rhs = self.block(0);
                 let early = self.block(0);
@@ -855,8 +930,9 @@ impl Builder<'_, '_> {
                 let false_val = self.boolean(false);
                 self.join_with(join, &names, false_val);
                 self.current = Some(rhs);
+                let hi_bounds = self.expr_int_bounds_of(hi);
                 let hi_reg = self.expr(hi)?;
-                let hi_cmp = self.range_cmp(
+                let hi_cmp = self.range_cmp_with_bounds(
                     value,
                     lhs,
                     hi_reg,
@@ -865,17 +941,28 @@ impl Builder<'_, '_> {
                     } else {
                         IntBinOp::Lt
                     },
+                    lhs_bounds,
+                    hi_bounds,
                 );
                 self.join_with(join, &names, hi_cmp);
                 Ok(self.join_result(join, &names))
             }
             (Some(lo), None) => {
+                let lo_bounds = self.expr_int_bounds_of(lo);
                 let lo_reg = self.expr(lo)?;
-                Ok(self.range_cmp(value, lhs, lo_reg, IntBinOp::Ge))
+                Ok(self.range_cmp_with_bounds(
+                    value,
+                    lhs,
+                    lo_reg,
+                    IntBinOp::Ge,
+                    lhs_bounds,
+                    lo_bounds,
+                ))
             }
             (None, Some(hi)) => {
+                let hi_bounds = self.expr_int_bounds_of(hi);
                 let hi_reg = self.expr(hi)?;
-                Ok(self.range_cmp(
+                Ok(self.range_cmp_with_bounds(
                     value,
                     lhs,
                     hi_reg,
@@ -884,6 +971,8 @@ impl Builder<'_, '_> {
                     } else {
                         IntBinOp::Lt
                     },
+                    lhs_bounds,
+                    hi_bounds,
                 ))
             }
             (None, None) => Ok(self.boolean(true)),

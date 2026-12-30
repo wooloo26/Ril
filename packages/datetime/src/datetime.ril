@@ -1,0 +1,924 @@
+-- Pure-Ril Gregorian calendar arithmetic, RFC 3339, ISO 8601, and RFC 9110 HTTP-date formatting and parsing.
+
+use std/core::compare
+use std/time as StdTime
+
+-- Structured error returned by date, time, and offset construction or parsing.
+pub type sum Error {
+    InvalidDate
+    InvalidTime
+    InvalidOffset
+    InvalidFormat
+    OutOfRange
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::InvalidDate -> "invalid calendar date"
+        Error::InvalidTime -> "invalid wall-clock time"
+        Error::InvalidOffset -> "invalid UTC offset"
+        Error::InvalidFormat -> "invalid date-time format"
+        Error::OutOfRange -> "date-time value out of supported range"
+    }
+}
+
+-- Day of week (ISO 8601 Monday..Sunday).
+pub type sum Weekday {
+    Mon
+    Tue
+    Wed
+    Thu
+    Fri
+    Sat
+    Sun
+}
+
+-- Returns the ISO 8601 weekday number (`1` = Monday .. `7` = Sunday).
+pub fn weekday_number_mon(w: Weekday) -> 1..=7 {
+    match w {
+        Weekday::Mon -> 1
+        Weekday::Tue -> 2
+        Weekday::Wed -> 3
+        Weekday::Thu -> 4
+        Weekday::Fri -> 5
+        Weekday::Sat -> 6
+        Weekday::Sun -> 7
+    }
+}
+
+-- Returns the 3-letter English weekday abbreviation (`"Mon"` .. `"Sun"`).
+pub fn weekday_short_name(w: Weekday) -> str {
+    match w {
+        Weekday::Mon -> "Mon"
+        Weekday::Tue -> "Tue"
+        Weekday::Wed -> "Wed"
+        Weekday::Thu -> "Thu"
+        Weekday::Fri -> "Fri"
+        Weekday::Sat -> "Sat"
+        Weekday::Sun -> "Sun"
+    }
+}
+
+fn floor_div_small(a: -1000000000..=1000000000, b: 1..=1000000) -> -1000000001..=1000000000 {
+    let q = a / b
+    let r = a % b
+    if r < 0 { q - 1 } else { q }
+}
+
+fn floor_mod_smi(
+    a: -4000000000000000..=4000000000000000,
+    b: 1..=1000000000,
+) -> 0..b {
+    let r = a % b
+    if r < 0 { r + b } else { r }
+}
+
+fn floor_div_ns(
+    a: -9000000000000000000..=9000000000000000000,
+    b: 1..=1000000000,
+) -> -9000000000000000001..=9000000000000000000 {
+    let q = a / b
+    let r = a % b
+    if r < 0 { q - 1 } else { q }
+}
+
+fn floor_mod_ns(
+    a: -9000000000000000000..=9000000000000000000,
+    b: 1..=1000000000,
+) -> 0..b {
+    let r = a % b
+    if r < 0 { r + b } else { r }
+}
+
+fn pad2(v: 0..=99) -> str {
+    if v < 10 { "0{v}" } else { "{v}" }
+}
+
+fn pad4_year(y: I32) -> str {
+    let y64: I64 = y
+    let prefix = if y64 < 0 { "-" } else { "" }
+    let ay: U32 = if y64 < 0 { 0 - y64 } else { y64 }
+    match {
+        ay < 10 -> "{prefix}000{ay}"
+        ay < 100 -> "{prefix}00{ay}"
+        ay < 1000 -> "{prefix}0{ay}"
+        _ -> "{prefix}{ay}"
+    }
+}
+
+ref fn parse_ascii_digits(ref bs: []U8, start: U62, count: 1..=9) -> ?U32 {
+    let n = len(ref bs)
+    if start > n || count > n - start {
+        return None
+    }
+    var acc: U32 = 0
+    for 0..count as i {
+        let b = bs[start + i]
+        if !in(b, '0'..='9') {
+            return None
+        }
+        let d: 0..=9 = b - '0'
+        if acc > 429496728 {
+            return None
+        }
+        acc = acc * 10 + d
+    }
+    Some(acc)
+}
+
+fn month_short_name(month: U8) -> str {
+    match month {
+        2 -> "Feb"
+        3 -> "Mar"
+        4 -> "Apr"
+        5 -> "May"
+        6 -> "Jun"
+        7 -> "Jul"
+        8 -> "Aug"
+        9 -> "Sep"
+        10 -> "Oct"
+        11 -> "Nov"
+        12 -> "Dec"
+        _ -> "Jan"
+    }
+}
+
+fn parse_month_short(name: str) -> ?U8 {
+    match name {
+        "Jan" -> Some(1)
+        "Feb" -> Some(2)
+        "Mar" -> Some(3)
+        "Apr" -> Some(4)
+        "May" -> Some(5)
+        "Jun" -> Some(6)
+        "Jul" -> Some(7)
+        "Aug" -> Some(8)
+        "Sep" -> Some(9)
+        "Oct" -> Some(10)
+        "Nov" -> Some(11)
+        "Dec" -> Some(12)
+        _ -> None
+    }
+}
+
+-- Proleptic Gregorian calendar date (`-99999..=99999`, zero-GC flat sealed value).
+pub sub Date {
+    use std/core::compare
+
+    -- Calendar date (year `-99999..=99999`, month `1..=12`, day `1..=31`).
+    pub type(sub) nom Date(.{
+        year: I32,
+        month: U8,
+        day: U8,
+    })
+
+    -- Unix epoch date (`1970-01-01`).
+    pub meta let EPOCH: Date = Date::(.{ year: 1970, month: 1, day: 1 })
+
+    -- Returns the year component.
+    pub fn year(d: Date) -> I32 {
+        d._.year
+    }
+
+    -- Returns the month component (`1..=12`).
+    pub fn month(d: Date) -> U8 {
+        d._.month
+    }
+
+    -- Returns the day-of-month component (`1..=31`).
+    pub fn day(d: Date) -> U8 {
+        d._.day
+    }
+
+    -- Returns `true` if `y` is a leap year in the proleptic Gregorian calendar.
+    pub fn is_leap_year(y: I32) -> bool {
+        (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    }
+
+    -- Returns the number of days in `(y, m)`, or `0` if `m` is outside `1..=12`.
+    pub fn days_in_month(y: I32, m: U8) -> U8 {
+        match m {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 -> 31
+            4 | 6 | 9 | 11 -> 30
+            2 -> if is_leap_year(y) { 29 } else { 28 }
+            _ -> 0
+        }
+    }
+
+    -- Validates and constructs a `Date`.
+    pub fn create(y: I32, m: U8, d: U8) -> !<Date, Super::Error> {
+        if !in(y, -99999..=99999) {
+            return Err(Super::Error::OutOfRange)
+        }
+        let dim = days_in_month(y, m)
+        if dim == 0 || d == 0 || d > dim {
+            return Err(Super::Error::InvalidDate)
+        }
+        Ok(Date::(.{ year: y, month: m, day: d }))
+    }
+
+    -- Converts `d` to signed days since `1970-01-01` (Howard Hinnant algorithm, `@no(gc)`).
+    pub fn to_unix_days(d: Date) -> -40000000..=40000000 {
+        let y_raw: I64 = d._.year
+        let y: -100000..=100000 = if in(y_raw, -99999..=99999) {
+            if d._.month <= 2 { y_raw - 1 } else { y_raw }
+        } else {
+            0
+        }
+        let era_raw = Super::floor_div_small(y, 400)
+        let era: -300..=300 = if in(era_raw, -300..=300) { era_raw } else { 0 }
+        let yoe_raw = y - era * 400
+        let yoe: -1000..=1000 = if in(yoe_raw, -1000..=1000) { yoe_raw } else { 0 }
+        let m: 0..=255 = d._.month
+        let mp: 0..=12 = match {
+            m > 2 && m <= 12 -> m - 3
+            m <= 2 -> m + 9
+            _ -> 0
+        }
+        let dy: 0..=255 = d._.day
+        let doy: -1..=600 = (153 * mp + 2) / 5 + dy - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let res = era * 146097 + doe - 719468
+        if in(res, -40000000..=40000000) { res } else { 0 }
+    }
+
+    -- Converts signed days since `1970-01-01` to a proleptic Gregorian `Date` (`@no(gc)`).
+    pub fn from_unix_days(days: I64) -> !<Date, Super::Error> {
+        if !in(days, -36524250..=36524250) {
+            return Err(Super::Error::OutOfRange)
+        }
+        let z: -40000000..=40000000 = days + 719468
+        let era_raw = Super::floor_div_small(z, 146097)
+        let era: -300..=300 = if in(era_raw, -300..=300) { era_raw } else { 0 }
+        let doe_raw = z - era * 146097
+        let doe: 0..=146096 = if in(doe_raw, 0..=146096) { doe_raw } else { 0 }
+        let yoe: 0..=399 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        let y0 = yoe + era * 400
+        let doy_raw = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let doy: 0..=365 = if in(doy_raw, 0..=365) { doy_raw } else { 0 }
+        let mp: 0..=11 = (5 * doy + 2) / 153
+        let day_i = doy - (153 * mp + 2) / 5 + 1
+        let month_i = if mp < 10 { mp + 3 } else { mp - 9 }
+        let year_i = if month_i <= 2 { y0 + 1 } else { y0 }
+        if !in(year_i, -99999..=99999) || !in(month_i, 1..=12) || !in(day_i, 1..=31) {
+            return Err(Super::Error::OutOfRange)
+        }
+        Ok(Date::(.{ year: year_i, month: month_i, day: day_i }))
+    }
+
+    -- Returns the day of week for `d` (`@no(gc)`).
+    pub fn weekday(d: Date) -> Super::Weekday {
+        let days = to_unix_days(d)
+        match Super::floor_mod_smi(days + 3, 7) {
+            0 -> Super::Weekday::Mon
+            1 -> Super::Weekday::Tue
+            2 -> Super::Weekday::Wed
+            3 -> Super::Weekday::Thu
+            4 -> Super::Weekday::Fri
+            5 -> Super::Weekday::Sat
+            _ -> Super::Weekday::Sun
+        }
+    }
+
+    -- Returns the 1-based ordinal day of the year (`1..=366`, `@no(gc)`).
+    pub fn ordinal_day(d: Date) -> U16 {
+        let jan1 = Date::(.{ year: d._.year, month: 1, day: 1 })
+        let diff = to_unix_days(d) - to_unix_days(jan1) + 1
+        if in(diff, 1..=366) { diff } else { 1 }
+    }
+
+    -- Adds `delta` days to `d` (`@no(gc)`).
+    pub fn add_days(d: Date, delta: I64) -> !<Date, Super::Error> {
+        if !in(delta, -73048500..=73048500) {
+            return Err(Super::Error::OutOfRange)
+        }
+        from_unix_days(to_unix_days(d) + delta)
+    }
+
+    -- Compares two dates chronologically (`@no(gc)`).
+    pub fn compare_dates(a: Date, b: Date) -> Ordering {
+        compare(to_unix_days(a), to_unix_days(b))
+    }
+
+    -- Formats `d` in ISO 8601 `YYYY-MM-DD` form.
+    pub fn format_iso(d: Date) -> str {
+        let mo: 0..=99 = if d._.month <= 99 { d._.month } else { 0 }
+        let dy: 0..=99 = if d._.day <= 99 { d._.day } else { 0 }
+        "{Super::pad4_year(d._.year)}-{Super::pad2(mo)}-{Super::pad2(dy)}"
+    }
+
+    -- Parses an ISO 8601 `YYYY-MM-DD` date string (supports leading `-` for negative years).
+    pub fn parse_iso(text: str) -> !<Date, Super::Error> {
+        let bs = String::encode_utf8(text)
+        let n = len(bs)
+        if n < 10 {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let neg = bs[0] == '-'
+        let start: U62 = if neg { 1 } else { 0 }
+        if n != start + 10 {
+            return Err(Super::Error::InvalidFormat)
+        }
+        if bs[start + 4] != '-' || bs[start + 7] != '-' {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let Some(yr) = Super::parse_ascii_digits(bs, start, 4) else {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let Some(mo) = Super::parse_ascii_digits(bs, start + 5, 2) else {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let Some(dy) = Super::parse_ascii_digits(bs, start + 8, 2) else {
+            return Err(Super::Error::InvalidFormat)
+        }
+        if yr > 9999 || mo > 255 || dy > 255 {
+            return Err(Super::Error::InvalidDate)
+        }
+        let y_signed: I32 = if neg { 0 - yr } else { yr }
+        create(y_signed, mo, dy)
+    }
+}
+
+pub use Date::Date
+
+-- Wall-clock time of day with nanosecond precision (zero-GC flat sealed value).
+pub sub Time {
+    -- Time of day (`hour: 0..=23`, `minute: 0..=59`, `second: 0..=59`, `nanosecond: 0..=999_999_999`).
+    pub type(sub) nom Time(.{
+        hour: U8,
+        minute: U8,
+        second: U8,
+        nanosecond: U32,
+    })
+
+    -- Midnight (`00:00:00`).
+    pub meta let MIDNIGHT: Time = Time::(.{ hour: 0, minute: 0, second: 0, nanosecond: 0 })
+
+    -- Returns the hour component (`0..=23`).
+    pub fn hour(t: Time) -> U8 {
+        t._.hour
+    }
+
+    -- Returns the minute component (`0..=59`).
+    pub fn minute(t: Time) -> U8 {
+        t._.minute
+    }
+
+    -- Returns the second component (`0..=59`).
+    pub fn second(t: Time) -> U8 {
+        t._.second
+    }
+
+    -- Returns the sub-second nanosecond component (`0..=999_999_999`).
+    pub fn nanosecond(t: Time) -> U32 {
+        t._.nanosecond
+    }
+
+    -- Validates and constructs a `Time`.
+    pub fn create(h: U8, m: U8, s: U8, ns: U32 = 0) -> !<Time, Super::Error> {
+        if h > 23 || m > 59 || s > 59 || ns >= 1000000000 {
+            return Err(Super::Error::InvalidTime)
+        }
+        Ok(Time::(.{ hour: h, minute: m, second: s, nanosecond: ns }))
+    }
+
+    -- Returns whole seconds elapsed since `00:00:00` (`0..=86399`, `@no(gc)`).
+    pub fn seconds_since_midnight(t: Time) -> 0..=86399 {
+        let h: U32 = t._.hour
+        let m: U32 = t._.minute
+        let s: U32 = t._.second
+        let total = h * 3600 + m * 60 + s
+        if total <= 86399 { total } else { 86399 }
+    }
+
+    -- Formats `t` as ISO 8601 `HH:MM:SS` (with trimmed fractional seconds when `nanosecond > 0`).
+    pub fn format_iso(t: Time) -> str {
+        let h: 0..=99 = if t._.hour <= 99 { t._.hour } else { 0 }
+        let m: 0..=99 = if t._.minute <= 99 { t._.minute } else { 0 }
+        let s: 0..=99 = if t._.second <= 99 { t._.second } else { 0 }
+        let base = "{Super::pad2(h)}:{Super::pad2(m)}:{Super::pad2(s)}"
+        let ns = t._.nanosecond
+        if ns == 0 {
+            return base
+        }
+        let mut digits: [9]U8 = ['0', '0', '0', '0', '0', '0', '0', '0', '0']
+        var rem: U32 = ns
+        for 0..9 as k {
+            let idx: 0..=8 = 8 - k
+            let d: 0..=9 = rem % 10
+            digits[idx] = '0' + d
+            let next_rem: U32 = rem / 10
+            rem = next_rem
+        }
+        var trim: 1..=9 = 9
+        for 0..8 as k {
+            let idx: 1..=8 = 8 - k
+            if trim == idx + 1 && digits[idx] == '0' {
+                trim = idx
+            }
+        }
+        let frac = String::decode_utf8(Bytes::from_slice(ref digits, 0, trim)) ?? ""
+        "{base}.{frac}"
+    }
+
+    -- Parses an ISO 8601 `HH:MM:SS[.fraction]` time string.
+    pub fn parse_iso(text: str) -> !<Time, Super::Error> {
+        let bs = String::encode_utf8(text)
+        let n = len(bs)
+        if n < 8 || bs[2] != ':' || bs[5] != ':' {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let Some(hh) = Super::parse_ascii_digits(bs, 0, 2) else {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let Some(mm) = Super::parse_ascii_digits(bs, 3, 2) else {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let Some(ss) = Super::parse_ascii_digits(bs, 6, 2) else {
+            return Err(Super::Error::InvalidFormat)
+        }
+        if hh > 255 || mm > 255 || ss > 255 {
+            return Err(Super::Error::InvalidTime)
+        }
+        var ns: U32 = 0
+        if n > 8 {
+            if bs[8] != '.' || n == 9 {
+                return Err(Super::Error::InvalidFormat)
+            }
+            var scale: 0..=100000000 = 100000000
+            for 9..n as i {
+                let b = bs[i]
+                if !in(b, '0'..='9') {
+                    return Err(Super::Error::InvalidFormat)
+                }
+                if scale > 0 {
+                    let d: 0..=9 = b - '0'
+                    let add: 0..=900000000 = d * scale
+                    if ns <= 999999999 - add {
+                        ns += add
+                    }
+                    let next_scale: 0..=100000000 = scale / 10
+                    scale = next_scale
+                }
+            }
+        }
+        create(hh, mm, ss, ns: ns)
+    }
+}
+
+pub use Time::Time
+
+-- Fixed UTC offset in whole seconds (`-86399..=86399`, zero-GC flat sealed value).
+pub sub Offset {
+    -- Signed seconds east of UTC (`+28800` = `+08:00`).
+    pub type(sub) nom Offset(.{ seconds: I32 })
+
+    -- Coordinated Universal Time (`+00:00`).
+    pub meta let UTC: Offset = Offset::(.{ seconds: 0 })
+
+    -- Returns the signed offset in whole seconds east of UTC (`-86399..=86399`).
+    pub fn seconds(off: Offset) -> -86399..=86399 {
+        let s = off._.seconds
+        if in(s, -86399..=86399) { s } else { 0 }
+    }
+
+    -- Validates and constructs an `Offset` from signed seconds (`-86399..=86399`).
+    pub fn from_seconds(secs: I32) -> !<Offset, Super::Error> {
+        if !in(secs, -86399..=86399) {
+            return Err(Super::Error::InvalidOffset)
+        }
+        Ok(Offset::(.{ seconds: secs }))
+    }
+
+    -- Constructs an `Offset` from signed `hours` (`-23..=23`) and `minutes` (`-59..=59`, same sign when both non-zero).
+    pub fn from_hm(hours: I32, minutes: I32) -> !<Offset, Super::Error> {
+        if !in(hours, -23..=23) || !in(minutes, -59..=59) {
+            return Err(Super::Error::InvalidOffset)
+        }
+        if (hours > 0 && minutes < 0) || (hours < 0 && minutes > 0) {
+            return Err(Super::Error::InvalidOffset)
+        }
+        from_seconds(hours * 3600 + minutes * 60)
+    }
+
+    -- Formats `off` as `"Z"`, `"+HH:MM"`, `"-HH:MM"`, or `±HH:MM:SS` when sub-minute seconds exist.
+    pub fn format_iso(off: Offset) -> str {
+        let secs = off._.seconds
+        if secs == 0 {
+            return "Z"
+        }
+        let neg = secs < 0
+        let abs_s: 0..=86399 = match {
+            in(secs, -86399..=-1) -> 0 - secs
+            in(secs, 0..=86399) -> secs
+            _ -> 0
+        }
+        let h: 0..=23 = abs_s / 3600
+        let rem: 0..=3599 = abs_s % 3600
+        let m: 0..=59 = rem / 60
+        let s: 0..=59 = rem % 60
+        let sign = if neg { "-" } else { "+" }
+        if s == 0 {
+            "{sign}{Super::pad2(h)}:{Super::pad2(m)}"
+        } else {
+            "{sign}{Super::pad2(h)}:{Super::pad2(m)}:{Super::pad2(s)}"
+        }
+    }
+
+    -- Parses `"Z"`, `"z"`, `±HH:MM`, `±HHMM`, or `±HH:MM:SS`.
+    pub fn parse_iso(text: str) -> !<Offset, Super::Error> {
+        if text == "Z" || text == "z" {
+            return Ok(UTC)
+        }
+        let bs = String::encode_utf8(text)
+        let n = len(bs)
+        if n < 5 {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let neg = match bs[0] {
+            '+' -> false
+            '-' -> true
+            _ -> return Err(Super::Error::InvalidFormat)
+        }
+        let Some(hh) = Super::parse_ascii_digits(bs, 1, 2) else {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let zero: U32 = 0
+        let (mm, ss): (U32, U32) = match {
+            n == 5 -> {
+                let Some(m) = Super::parse_ascii_digits(bs, 3, 2) else {
+                    return Err(Super::Error::InvalidFormat)
+                }
+                (m, zero)
+            }
+            n == 6 && bs[3] == ':' -> {
+                let Some(m) = Super::parse_ascii_digits(bs, 4, 2) else {
+                    return Err(Super::Error::InvalidFormat)
+                }
+                (m, zero)
+            }
+            n == 9 && bs[3] == ':' && bs[6] == ':' -> {
+                let Some(m) = Super::parse_ascii_digits(bs, 4, 2) else {
+                    return Err(Super::Error::InvalidFormat)
+                }
+                let Some(s) = Super::parse_ascii_digits(bs, 7, 2) else {
+                    return Err(Super::Error::InvalidFormat)
+                }
+                (m, s)
+            }
+            _ -> return Err(Super::Error::InvalidFormat)
+        }
+        if hh > 23 || mm > 59 || ss > 59 {
+            return Err(Super::Error::InvalidOffset)
+        }
+        let total: 0..=86399 = hh * 3600 + mm * 60 + ss
+        from_seconds(if neg { 0 - total } else { total })
+    }
+}
+
+pub use Offset::Offset
+
+-- Civil date and time without timezone offset (commonly interpreted as UTC).
+pub sub DateTime {
+    use std/time as StdTime
+
+    -- Combined `Date` and `Time` (zero-GC flat sealed value).
+    pub type(sub) nom DateTime(.{
+        date: Super::Date,
+        time: Super::Time,
+    })
+
+    -- Combines `d` and `t` into a `DateTime`.
+    pub fn create(d: Super::Date, t: Super::Time) -> DateTime {
+        DateTime::(.{ date: d, time: t })
+    }
+
+    -- Returns the `Date` component.
+    pub fn date(dt: DateTime) -> Super::Date {
+        dt._.date
+    }
+
+    -- Returns the `Time` component.
+    pub fn time(dt: DateTime) -> Super::Time {
+        dt._.time
+    }
+
+    -- Converts signed Unix seconds (`1970-01-01T00:00:00Z` = `0`) and `nanosecond` to UTC `DateTime` (`@no(gc)`).
+    pub fn from_unix_seconds(secs: I64, nanosecond: U32 = 0) -> !<DateTime, Super::Error> {
+        if nanosecond >= 1000000000 {
+            return Err(Super::Error::InvalidTime)
+        }
+        if !in(secs, -3155695200000..=3155695200000) {
+            return Err(Super::Error::OutOfRange)
+        }
+        let q: -36524251..=36524251 = secs / 86400
+        let r: -86399..=86399 = secs % 86400
+        let days: -36524252..=36524251 = if r < 0 { q - 1 } else { q }
+        let sod: 0..=86399 = if r < 0 { r + 86400 } else { r }
+        let d = Super::Date::from_unix_days(days)?
+        let h: U8 = sod / 3600
+        let rem: 0..=3599 = sod % 3600
+        let m: U8 = rem / 60
+        let s: U8 = rem % 60
+        let t = Super::Time::create(h, m, s, ns: nanosecond)?
+        Ok(DateTime::(.{ date: d, time: t }))
+    }
+
+    -- Converts signed Unix milliseconds to UTC `DateTime` (`@no(gc)`).
+    pub fn from_unix_ms(ms: I64) -> !<DateTime, Super::Error> {
+        if !in(ms, -3155695200000000..=3155695200000000) {
+            return Err(Super::Error::OutOfRange)
+        }
+        let q: -3155695200001..=3155695200001 = ms / 1000
+        let r: -999..=999 = ms % 1000
+        let secs: -3155695200002..=3155695200001 = if r < 0 { q - 1 } else { q }
+        let rem_ms: 0..1000 = if r < 0 { r + 1000 } else { r }
+        from_unix_seconds(secs, nanosecond: rem_ms * 1000000)
+    }
+
+    -- Returns signed Unix seconds for `dt` interpreted as UTC (`@no(gc)`).
+    pub fn to_unix_seconds(dt: DateTime) -> -4000000000000..=4000000000000 {
+        let days = Super::Date::to_unix_days(dt._.date)
+        let sod = Super::Time::seconds_since_midnight(dt._.time)
+        days * 86400 + sod
+    }
+
+    -- Returns signed Unix milliseconds for `dt` interpreted as UTC (`@no(gc)`).
+    pub fn to_unix_ms(dt: DateTime) -> I64 {
+        let secs = to_unix_seconds(dt)
+        let ns = Super::Time::nanosecond(dt._.time)
+        let ms_part: 0..=4294 = ns / 1000000
+        secs * 1000 + ms_part
+    }
+
+    -- Adds signed `delta` seconds to `dt` (`@no(gc)`).
+    pub fn add_seconds(dt: DateTime, delta: I64) -> !<DateTime, Super::Error> {
+        if !in(delta, -6311390400000..=6311390400000) {
+            return Err(Super::Error::OutOfRange)
+        }
+        from_unix_seconds(
+            to_unix_seconds(dt) + delta,
+            nanosecond: Super::Time::nanosecond(dt._.time),
+        )
+    }
+
+    -- Returns the current UTC `DateTime` from `@Time::SystemClock`.
+    pub fn now_utc() @StdTime::SystemClock -> DateTime {
+        let ns = StdTime::SystemClock::unix_ns()
+        let clamped: -9000000000000000000..=9000000000000000000 = if in(
+            ns,
+            -9000000000000000000..=9000000000000000000,
+        ) {
+            ns
+        } else {
+            0
+        }
+        let secs = Super::floor_div_ns(clamped, 1000000000)
+        let sub_ns: U32 = Super::floor_mod_ns(clamped, 1000000000)
+        Result::to_option(from_unix_seconds(secs, nanosecond: sub_ns))
+            ?? DateTime::(.{ date: Super::Date::EPOCH, time: Super::Time::MIDNIGHT })
+    }
+
+    -- Formats `dt` as an RFC 9110 IMF-fixdate (`"Sun, 06 Nov 1994 08:49:37 GMT"`).
+    pub fn format_http_date(dt: DateTime) -> str {
+        let d = dt._.date
+        let t = dt._.time
+        let w = Super::weekday_short_name(Super::Date::weekday(d))
+        let day_raw = Super::Date::day(d)
+        let dy: 0..=99 = if day_raw <= 99 { day_raw } else { 1 }
+        let mon = Super::month_short_name(Super::Date::month(d))
+        let yr = Super::pad4_year(Super::Date::year(d))
+        let h_raw = Super::Time::hour(t)
+        let m_raw = Super::Time::minute(t)
+        let s_raw = Super::Time::second(t)
+        let h: 0..=99 = if h_raw <= 99 { h_raw } else { 0 }
+        let m: 0..=99 = if m_raw <= 99 { m_raw } else { 0 }
+        let s: 0..=99 = if s_raw <= 99 { s_raw } else { 0 }
+        "{w}, {Super::pad2(dy)} {mon} {yr} {Super::pad2(h)}:{Super::pad2(m)}:{Super::pad2(s)} GMT"
+    }
+
+    fn parse_hms_only(text: str) -> !<Super::Time, Super::Error> {
+        let bs = String::encode_utf8(text)
+        if len(bs) != 8 || bs[2] != ':' || bs[5] != ':' {
+            return Err(Super::Error::InvalidFormat)
+        }
+        Super::Time::parse_iso(text)
+    }
+
+    -- Parses an RFC 9110 HTTP-date (IMF-fixdate, obsolete RFC 850, or ANSI C `asctime()`).
+    pub fn parse_http_date(text: str) -> !<DateTime, Super::Error> {
+        let trimmed = String::trim(text)
+        match String::split_once(trimmed, ", ") {
+            Some(_, rest) -> {
+                let parts = String::split(rest, " ")
+                match {
+                    len(parts) == 5 && parts[4] == "GMT" -> {
+                        let Some(dy) = Int::parse(parts[0]) else {
+                            return Err(Super::Error::InvalidFormat)
+                        }
+                        let Some(mo) = Super::parse_month_short(parts[1]) else {
+                            return Err(Super::Error::InvalidFormat)
+                        }
+                        let Some(yr) = Int::parse(parts[2]) else {
+                            return Err(Super::Error::InvalidFormat)
+                        }
+                        if !in(dy, 1..=31) || !in(yr, 0..=9999) {
+                            return Err(Super::Error::InvalidDate)
+                        }
+                        let d = Super::Date::create(yr, mo, dy)?
+                        let t = parse_hms_only(parts[3])?
+                        Ok(DateTime::(.{ date: d, time: t }))
+                    }
+                    len(parts) == 3 && parts[2] == "GMT" -> {
+                        let dparts = String::split(parts[0], "-")
+                        if len(dparts) != 3 {
+                            return Err(Super::Error::InvalidFormat)
+                        }
+                        let Some(dy) = Int::parse(dparts[0]) else {
+                            return Err(Super::Error::InvalidFormat)
+                        }
+                        let Some(mo) = Super::parse_month_short(dparts[1]) else {
+                            return Err(Super::Error::InvalidFormat)
+                        }
+                        let Some(yy) = Int::parse(dparts[2]) else {
+                            return Err(Super::Error::InvalidFormat)
+                        }
+                        if !in(dy, 1..=31) || !in(yy, 0..=99) {
+                            return Err(Super::Error::InvalidDate)
+                        }
+                        let yr: I32 = if yy >= 70 { 1900 + yy } else { 2000 + yy }
+                        let d = Super::Date::create(yr, mo, dy)?
+                        let t = parse_hms_only(parts[1])?
+                        Ok(DateTime::(.{ date: d, time: t }))
+                    }
+                    _ -> Err(Super::Error::InvalidFormat)
+                }
+            }
+            None -> {
+                let raw_parts = String::split(trimmed, " ")
+                let tokens = {
+                    let mut acc: []str = []
+                    for raw_parts as p {
+                        if len(p) > 0 {
+                            Array::push(mut acc, p)
+                        }
+                    }
+                    acc
+                }
+                if len(tokens) != 5 {
+                    return Err(Super::Error::InvalidFormat)
+                }
+                let Some(mo) = Super::parse_month_short(tokens[1]) else {
+                    return Err(Super::Error::InvalidFormat)
+                }
+                let Some(dy) = Int::parse(tokens[2]) else {
+                    return Err(Super::Error::InvalidFormat)
+                }
+                let Some(yr) = Int::parse(tokens[4]) else {
+                    return Err(Super::Error::InvalidFormat)
+                }
+                if !in(dy, 1..=31) || !in(yr, 0..=9999) {
+                    return Err(Super::Error::InvalidDate)
+                }
+                let d = Super::Date::create(yr, mo, dy)?
+                let t = parse_hms_only(tokens[3])?
+                Ok(DateTime::(.{ date: d, time: t }))
+            }
+        }
+    }
+}
+
+pub use DateTime::DateTime
+
+-- Civil date-time paired with a fixed UTC offset (RFC 3339 instant).
+pub sub OffsetDateTime {
+    use std/time as StdTime
+
+    -- Local `DateTime` paired with its UTC `Offset` (zero-GC flat sealed value).
+    pub type(sub) nom OffsetDateTime(.{
+        datetime: Super::DateTime,
+        offset: Super::Offset,
+    })
+
+    -- Combines a local `dt` and its UTC `off`.
+    pub fn create(dt: Super::DateTime, off: Super::Offset) -> OffsetDateTime {
+        OffsetDateTime::(.{ datetime: dt, offset: off })
+    }
+
+    -- Returns the local `DateTime` component.
+    pub fn datetime(odt: OffsetDateTime) -> Super::DateTime {
+        odt._.datetime
+    }
+
+    -- Returns the UTC `Offset` component.
+    pub fn offset(odt: OffsetDateTime) -> Super::Offset {
+        odt._.offset
+    }
+
+    -- Constructs an `OffsetDateTime` from UTC Unix seconds and target `off` (`@no(gc)`).
+    pub fn from_unix_seconds(
+        secs: I64,
+        off: Super::Offset = Super::Offset::UTC,
+        nanosecond: U32 = 0,
+    ) -> !<OffsetDateTime, Super::Error> {
+        if !in(secs, -3155695100000..=3155695100000) {
+            return Err(Super::Error::OutOfRange)
+        }
+        let off_s = Super::Offset::seconds(off)
+        let local = Super::DateTime::from_unix_seconds(secs + off_s, nanosecond: nanosecond)?
+        Ok(OffsetDateTime::(.{ datetime: local, offset: off }))
+    }
+
+    -- Returns the UTC Unix timestamp in whole seconds (`@no(gc)`).
+    pub fn to_unix_seconds(odt: OffsetDateTime) -> -5000000000000..=5000000000000 {
+        let local_s = Super::DateTime::to_unix_seconds(odt._.datetime)
+        let off_s = Super::Offset::seconds(odt._.offset)
+        local_s - off_s
+    }
+
+    -- Returns the UTC Unix timestamp in milliseconds (`@no(gc)`).
+    pub fn to_unix_ms(odt: OffsetDateTime) -> I64 {
+        let secs = to_unix_seconds(odt)
+        let ns = Super::Time::nanosecond(Super::DateTime::time(odt._.datetime))
+        let ms_part: 0..=4294 = ns / 1000000
+        secs * 1000 + ms_part
+    }
+
+    -- Converts `odt` to the same instant at `target_offset` (`@no(gc)`).
+    pub fn to_offset(
+        odt: OffsetDateTime,
+        target_offset: Super::Offset,
+    ) -> !<OffsetDateTime, Super::Error> {
+        from_unix_seconds(
+            to_unix_seconds(odt),
+            off: target_offset,
+            nanosecond: Super::Time::nanosecond(Super::DateTime::time(odt._.datetime)),
+        )
+    }
+
+    -- Converts `odt` to the same instant in UTC (`@no(gc)`).
+    pub fn to_utc(odt: OffsetDateTime) -> !<OffsetDateTime, Super::Error> {
+        to_offset(odt, Super::Offset::UTC)
+    }
+
+    -- Returns the current UTC instant as an `OffsetDateTime`.
+    pub fn now_utc() @StdTime::SystemClock -> OffsetDateTime {
+        OffsetDateTime::(.{ datetime: Super::DateTime::now_utc(), offset: Super::Offset::UTC })
+    }
+
+    -- Returns the current local instant using `Time::SystemClock::local_offset_seconds` (falls back to UTC when unavailable).
+    pub fn now_local() @StdTime::SystemClock -> OffsetDateTime {
+        let utc = now_utc()
+        let secs = to_unix_seconds(utc)
+        let off_secs = StdTime::SystemClock::local_offset_seconds(secs) ?? 0
+        let off = Result::to_option(Super::Offset::from_seconds(off_secs)) ?? Super::Offset::UTC
+        Result::to_option(to_offset(utc, off)) ?? utc
+    }
+
+    -- Formats `odt` as an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`).
+    pub fn format_rfc3339(odt: OffsetDateTime) -> str {
+        let d = Super::Date::format_iso(Super::DateTime::date(odt._.datetime))
+        let t = Super::Time::format_iso(Super::DateTime::time(odt._.datetime))
+        let o = Super::Offset::format_iso(odt._.offset)
+        "{d}T{t}{o}"
+    }
+
+    -- Parses an RFC 3339 timestamp (`T`/`t`/` ` separator, optional fractional seconds, `Z`/`z`/`±HH:MM`).
+    pub fn parse_rfc3339(text: str) -> !<OffsetDateTime, Super::Error> {
+        let bs = String::encode_utf8(text)
+        let n = len(bs)
+        if n < 20 {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let sep = bs[10]
+        if sep != 'T' && sep != 't' && sep != ' ' {
+            return Err(Super::Error::InvalidFormat)
+        }
+        var tz_idx: U62 = n
+        for 19..n as i {
+            let b = bs[i]
+            if tz_idx == n && (b == 'Z' || b == 'z' || b == '+' || b == '-') {
+                tz_idx = i
+            }
+        }
+        if tz_idx >= n {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let Some(date_s) = String::decode_utf8(Bytes::from_slice(bs, 0, 10)) else {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let Some(time_s) = String::decode_utf8(Bytes::from_slice(bs, 11, tz_idx - 11)) else {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let Some(off_s) = String::decode_utf8(Bytes::from_slice(bs, tz_idx, n - tz_idx)) else {
+            return Err(Super::Error::InvalidFormat)
+        }
+        let d = Super::Date::parse_iso(date_s)?
+        let t = Super::Time::parse_iso(time_s)?
+        let off = Super::Offset::parse_iso(off_s)?
+        Ok(OffsetDateTime::(.{ datetime: Super::DateTime::create(d, t), offset: off }))
+    }
+}
+
+pub use OffsetDateTime::OffsetDateTime

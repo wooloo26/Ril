@@ -1,0 +1,168 @@
+-- Zero-GC streaming and one-shot CRC-8 (SMBUS), CRC-16 (CCITT-FALSE), CRC-32 (IEEE), and CRC-32C (Castagnoli).
+
+-- Streaming CRC-8/SMBUS (poly 0x07, init 0x00) state and operations.
+pub sub Crc8 {
+    -- Streaming CRC-8/SMBUS state.
+    pub type(sub) nom Crc8(.{ var state: U8 })
+
+    -- Creates a fresh `Crc8` state.
+    pub fn create() -> new Crc8 {
+        Crc8::(.{ var state: 0 })
+    }
+
+    -- Feeds `data` into `crc`.
+    pub mut fn update(mut crc: Crc8, ref data: []U8) -> () {
+        var s = crc._.state
+        let n = len(ref data)
+        for 0..n as i {
+            s ^= data[i]
+            for 0..8 {
+                if (s & 0x80) != 0 {
+                    s = ((s << 1) & 0xFF) ^ 0x07
+                } else {
+                    s = (s << 1) & 0xFF
+                }
+            }
+        }
+        crc._.state = s
+    }
+
+    -- Finalizes `crc` and returns the 8-bit checksum.
+    pub ref fn finish(ref crc: Crc8) -> U8 {
+        crc._.state
+    }
+}
+
+pub use Crc8::Crc8
+
+-- Computes one-shot CRC-8/SMBUS over `data`.
+pub ref fn crc8(ref data: []U8) -> U8 {
+    let mut c = Crc8::create()
+    Crc8::update(mut c, ref data)
+    Crc8::finish(ref c)
+}
+
+-- Streaming CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) state and operations.
+pub sub Crc16 {
+    -- Streaming CRC-16/CCITT-FALSE state.
+    pub type(sub) nom Crc16(.{ var state: U16 })
+
+    -- Creates a fresh `Crc16` state.
+    pub fn create() -> new Crc16 {
+        Crc16::(.{ var state: 0xFFFF })
+    }
+
+    -- Feeds `data` into `crc`.
+    pub mut fn update(mut crc: Crc16, ref data: []U8) -> () {
+        var s: U32 = crc._.state
+        let n = len(ref data)
+        for 0..n as i {
+            let b: U32 = data[i]
+            s = (s ^ (b << 8)) & 0xFFFF
+            for 0..8 {
+                if (s & 0x8000) != 0 {
+                    s = ((s << 1) ^ 0x1021) & 0xFFFF
+                } else {
+                    s = (s << 1) & 0xFFFF
+                }
+            }
+        }
+        crc._.state = s & 0xFFFF
+    }
+
+    -- Finalizes `crc` and returns the 16-bit checksum.
+    pub ref fn finish(ref crc: Crc16) -> U16 {
+        crc._.state
+    }
+}
+
+pub use Crc16::Crc16
+
+-- Computes one-shot CRC-16/CCITT-FALSE over `data`.
+pub ref fn crc16(ref data: []U8) -> U16 {
+    let mut c = Crc16::create()
+    Crc16::update(mut c, ref data)
+    Crc16::finish(ref c)
+}
+
+-- Streaming CRC-32/IEEE (poly 0xEDB88320, init 0xFFFFFFFF, xorout 0xFFFFFFFF) state and operations.
+pub sub Crc32 {
+    -- Streaming CRC-32/IEEE state.
+    pub type(sub) nom Crc32(.{ var state: U32 })
+
+    -- Creates a fresh `Crc32` (IEEE 802.3) state.
+    pub fn create() -> new Crc32 {
+        Crc32::(.{ var state: 0xFFFFFFFF })
+    }
+
+    -- Feeds `data` into `crc`.
+    pub mut fn update(mut crc: Crc32, ref data: []U8) -> () {
+        var s = crc._.state
+        let n = len(ref data)
+        for 0..n as i {
+            let b: U32 = data[i]
+            s = s ^ b
+            for 0..8 {
+                let lsb = s & 1
+                let shifted = s >> 1
+                s = if lsb != 0 { shifted ^ 0xEDB88320 } else { shifted }
+            }
+        }
+        crc._.state = s
+    }
+
+    -- Finalizes `crc` and returns the 32-bit IEEE checksum.
+    pub ref fn finish(ref crc: Crc32) -> U32 {
+        crc._.state ^ 0xFFFFFFFF
+    }
+}
+
+pub use Crc32::Crc32
+
+-- Computes one-shot CRC-32/IEEE over `data`.
+pub ref fn crc32(ref data: []U8) -> U32 {
+    let mut c = Crc32::create()
+    Crc32::update(mut c, ref data)
+    Crc32::finish(ref c)
+}
+
+-- Streaming CRC-32C/Castagnoli (poly 0x82F63B78, init 0xFFFFFFFF, xorout 0xFFFFFFFF) state and operations.
+pub sub Crc32c {
+    -- Streaming CRC-32C/Castagnoli state.
+    pub type(sub) nom Crc32c(.{ var state: U32 })
+
+    -- Creates a fresh `Crc32c` (Castagnoli) state.
+    pub fn create() -> new Crc32c {
+        Crc32c::(.{ var state: 0xFFFFFFFF })
+    }
+
+    -- Feeds `data` into `crc`.
+    pub mut fn update(mut crc: Crc32c, ref data: []U8) -> () {
+        var s = crc._.state
+        let n = len(ref data)
+        for 0..n as i {
+            let b: U32 = data[i]
+            s = s ^ b
+            for 0..8 {
+                let lsb = s & 1
+                let shifted = s >> 1
+                s = if lsb != 0 { shifted ^ 0x82F63B78 } else { shifted }
+            }
+        }
+        crc._.state = s
+    }
+
+    -- Finalizes `crc` and returns the 32-bit Castagnoli checksum.
+    pub ref fn finish(ref crc: Crc32c) -> U32 {
+        crc._.state ^ 0xFFFFFFFF
+    }
+}
+
+pub use Crc32c::Crc32c
+
+-- Computes one-shot CRC-32C/Castagnoli over `data`.
+pub ref fn crc32c(ref data: []U8) -> U32 {
+    let mut c = Crc32c::create()
+    Crc32c::update(mut c, ref data)
+    Crc32c::finish(ref c)
+}

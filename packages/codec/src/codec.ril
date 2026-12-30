@@ -1,0 +1,23 @@
+-- Low-level encoding, framing, checksum, and identifier primitives (`codec/base64`, `codec/url`, `codec/varint`, `codec/crc`, `codec/cobs`, `codec/uuid`).
+
+-- Zero-GC structured codec error shared across `codec/*` submodules.
+pub type sum Error {
+    InvalidInput
+    InvalidLength
+    InvalidPadding
+    BufferTooSmall
+    Overflow
+    UnexpectedEof
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::InvalidInput -> "invalid encoded input"
+        Error::InvalidLength -> "invalid encoded length"
+        Error::InvalidPadding -> "invalid padding"
+        Error::BufferTooSmall -> "destination buffer too small"
+        Error::Overflow -> "encoded integer overflow"
+        Error::UnexpectedEof -> "unexpected end of encoded input"
+    }
+}

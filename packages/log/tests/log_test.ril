@@ -1,0 +1,124 @@
+-- Black-box tests for `packages/log`.
+
+use std/io
+use std/test
+use log
+
+meta[Test::Case]
+fn levels_and_noop_handler() -> () {
+    Test::assert_eq(Log::level_rank(Log::Level::Trace), 0)
+    Test::assert_eq(Log::level_rank(Log::Level::Error), 4)
+    Test::assert(Log::level_enabled(Log::Level::Warn, Log::Level::Info))
+    Test::assert(!Log::level_enabled(Log::Level::Debug, Log::Level::Info))
+    Test::assert_eq(Log::parse_level("WARN"), Some(Log::Level::Warn))
+    Test::assert_eq(Log::parse_level("warning"), Some(Log::Level::Warn))
+    Test::assert_eq(Log::parse_level("nope"), None)
+
+    with Log::noop()
+    Test::assert(!Log::Log::is_enabled(Log::Level::Error))
+    Log::error("boot", "silenced")
+}
+
+meta[Test::Case]
+fn capture_and_nested_lexical_spans() -> () {
+    let mut records: []Log::Record = []
+    let result = Log::capture(
+        mut records,
+        \-> {
+            Log::debug("init", "filtered out")
+            Log::with_span(
+                "request",
+                [Log::field("id", "42")],
+                \-> {
+                    Log::info("http", "started")
+                    Log::with_span(
+                        "db",
+                        [Log::field("op", "query")],
+                        \-> {
+                            Log::warn("sql", "slow", fields: [Log::field("ms", "120")])
+                        },
+                    )
+                    7
+                },
+            )
+        },
+        min_level: Log::Level::Info,
+    )
+    Test::assert_eq(result, 7)
+    Test::assert_eq(len(ref records), 2)
+    let Some(r0) = records?[0] else {
+        panic("expected record 0")
+    }
+    Test::assert_eq(r0._.level, Log::Level::Info)
+    Test::assert_eq(r0._.target, "http")
+    Test::assert_eq(r0._.message, "started")
+    Test::assert_eq(r0._.fields, [Log::field("span", "request"), Log::field("id", "42")])
+
+    let Some(r1) = records?[1] else {
+        panic("expected record 1")
+    }
+    Test::assert_eq(r1._.level, Log::Level::Warn)
+    Test::assert_eq(
+        r1._.fields,
+        [
+            Log::field("span", "request"),
+            Log::field("id", "42"),
+            Log::field("span", "db"),
+            Log::field("op", "query"),
+            Log::field("ms", "120"),
+        ],
+    )
+}
+
+meta[Test::Case]
+fn console_and_json_lines_handlers() -> () {
+    let (_, cap_console) = Io::captured(\-> {
+        with Log::console(min_level: Log::Level::Info)
+        Log::debug("app", "skip")
+        Log::info("app", "ready", fields: [Log::field("port", "8080")])
+    })
+    Test::assert_eq(cap_console._.stderr, "[INFO] app: ready port=8080\n")
+
+    let (_, cap_json) = Io::captured(\-> {
+        with Log::json_lines(min_level: Log::Level::Warn)
+        Log::info("app", "skip")
+        Log::error("net", "line1\n\"quote\"", fields: [Log::field("code", "500")])
+    })
+    Test::assert_eq(
+        cap_json._.stderr,
+        "{{\"level\":\"ERROR\",\"target\":\"net\",\"message\":\"line1\\n\\\"quote\\\"\",\"fields\":{{\"code\":\"500\"}}}}\n",
+    )
+}
+
+fn verify_nogc_raw_log() @no(gc) -> I32 {
+    var count: I32 = 0
+    var last_len: U62 = 0
+    with Log::RawLog::write = \lvl, ref msg -> {
+        if Log::level_enabled(lvl, Log::Level::Info) {
+            if count < 1000000 {
+                count += 1
+            }
+            last_len = len(ref msg)
+        }
+    }
+    let tag = Log::level_ascii(Log::Level::Warn)
+    if len(tag) != 4 {
+        return 1
+    }
+    let msg: [4]U8 = ['p', 'i', 'n', 'g']
+    Log::raw_emit(Log::Level::Debug, msg)
+    Log::raw_emit(Log::Level::Warn, msg)
+    if count != 1 || last_len != 4 {
+        return 2
+    }
+    with Log::raw_noop()
+    Log::raw_emit(Log::Level::Error, msg)
+    0
+}
+
+meta[Test::Case]
+fn log_nogc_raw_boundary() @no(gc) -> () {
+    if verify_nogc_raw_log() != 0 {
+        panic("log @no(gc) verification failed")
+    }
+}

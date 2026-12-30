@@ -1,0 +1,423 @@
+-- Black-box tests for `packages/codec` (base64, url, varint, crc, cobs, uuid, ulid, and `@no(gc)` core).
+
+use std/core::(I64_MAX, I64_MIN, U64_MAX)
+use std/random
+use std/test
+use std/time
+use codec
+use codec/base64
+use codec/cobs
+use codec/crc
+use codec/url
+use codec/uuid
+use codec/varint
+
+meta[Test::Case]
+fn base64_rfc4648_vectors() -> () {
+    -- RFC 4648 section 10 test vectors.
+    Test::assert_eq(Base64::encode(bytes""), "")
+    Test::assert_eq(Base64::encode(bytes"f"), "Zg==")
+    Test::assert_eq(Base64::encode(bytes"fo"), "Zm8=")
+    Test::assert_eq(Base64::encode(bytes"foo"), "Zm9v")
+    Test::assert_eq(Base64::encode(bytes"foob"), "Zm9vYg==")
+    Test::assert_eq(Base64::encode(bytes"fooba"), "Zm9vYmE=")
+    Test::assert_eq(Base64::encode(bytes"foobar"), "Zm9vYmFy")
+
+    Test::assert_eq(Test::expect_ok(Base64::decode("")), bytes"")
+    Test::assert_eq(Test::expect_ok(Base64::decode("Zg==")), bytes"f")
+    Test::assert_eq(Test::expect_ok(Base64::decode("Zm8=")), bytes"fo")
+    Test::assert_eq(Test::expect_ok(Base64::decode("Zm9v")), bytes"foo")
+    Test::assert_eq(Test::expect_ok(Base64::decode("Zm9vYg==")), bytes"foob")
+    Test::assert_eq(Test::expect_ok(Base64::decode("Zm9vYmE=")), bytes"fooba")
+    Test::assert_eq(Test::expect_ok(Base64::decode("Zm9vYmFy")), bytes"foobar")
+
+    -- URL-safe alphabet unpadded (`+` -> `-`, `/` -> `_`).
+    let raw = bytes"\xFB\xFF\xBF\x3E"
+    let std_enc = Base64::encode(raw)
+    let url_enc = Base64::encode_url(raw)
+    Test::assert_eq(std_enc, "+/+/Pg==")
+    Test::assert_eq(url_enc, "-_-_Pg")
+    Test::assert_eq(Test::expect_ok(Base64::decode_url(url_enc)), raw)
+
+    -- Error cases.
+    Test::assert_eq(Test::expect_err(Base64::decode("abc")), Codec::Error::InvalidLength)
+    Test::assert_eq(Test::expect_err(Base64::decode("Z===")), Codec::Error::InvalidInput)
+    Test::assert_eq(Test::expect_err(Base64::decode("Zh==")), Codec::Error::InvalidPadding)
+    Test::assert_eq(Test::expect_err(Base64::decode("Zm9=")), Codec::Error::InvalidPadding)
+    Test::assert_eq(Test::expect_err(Base64::decode("Zm$v")), Codec::Error::InvalidInput)
+    Test::assert_eq(Test::expect_err(Base64::decode_url("A")), Codec::Error::InvalidLength)
+    Test::assert_eq(Codec::message(Codec::Error::InvalidPadding), "invalid padding")
+}
+
+meta[Test::Case]
+fn url_percent_query_and_parse() -> () {
+    Test::assert_eq(
+        Url::encode_component("hello world/a?b=1&c=~_-."),
+        "hello%20world%2Fa%3Fb%3D1%26c%3D~_-.",
+    )
+    Test::assert_eq(Url::encode_component("a b+c", space_as_plus: true), "a+b%2Bc")
+    Test::assert_eq(Test::expect_ok(Url::decode_component("hello%20world%21")), "hello world!")
+    Test::assert_eq(Test::expect_ok(Url::decode_component("a+b%2Bc", plus_as_space: true)), "a b+c")
+    Test::assert_eq(Test::expect_err(Url::decode_component("abc%2")), Codec::Error::UnexpectedEof)
+    Test::assert_eq(Test::expect_err(Url::decode_component("abc%ZZ")), Codec::Error::InvalidInput)
+
+    let q = Url::encode_query([("q", "ril lang"), ("tag", "a&b")])
+    Test::assert_eq(q, "q=ril+lang&tag=a%26b")
+    let decoded = Test::expect_ok(Url::decode_query("?{q}"))
+    Test::assert_eq(decoded, [("q", "ril lang"), ("tag", "a&b")])
+
+    let u1 = Test::expect_ok(Url::parse("https://api.example.com:8443/v1/items?a=1#top"))
+    Test::assert_eq(u1._.scheme, "https")
+    Test::assert_eq(u1._.host, "api.example.com")
+    Test::assert_eq(u1._.port, Some(8443))
+    Test::assert_eq(u1._.path, "/v1/items")
+    Test::assert_eq(u1._.query, Some("a=1"))
+    Test::assert_eq(u1._.fragment, Some("top"))
+    Test::assert_eq(Url::format(u1), "https://api.example.com:8443/v1/items?a=1#top")
+
+    let u2 = Test::expect_ok(Url::parse("http://[::1]:8080"))
+    Test::assert_eq(u2._.host, "::1")
+    Test::assert_eq(u2._.port, Some(8080))
+    Test::assert_eq(u2._.path, "/")
+    Test::assert_eq(Url::format(u2), "http://[::1]:8080/")
+
+    Test::assert_eq(Test::expect_err(Url::parse("not-a-url")), Codec::Error::InvalidInput)
+    Test::assert_eq(Test::expect_err(Url::parse("http://host:99999/")), Codec::Error::Overflow)
+}
+
+meta[Test::Case]
+fn varint_leb128_and_zigzag() -> () {
+    let mut buf: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let u_cases: []U64 = [0, 1, 127, 128, 16383, 16384, 0xFFFFFFFF, U64_MAX]
+    for u_cases as v {
+        let written = Test::expect_ok(Varint::encode_u64(v, mut buf, offset: 0))
+        Test::assert_eq(written, Varint::encoded_len_u64(v))
+        let (decoded, used) = Test::expect_ok(Varint::decode_u64(ref buf, offset: 0))
+        Test::assert_eq(decoded, v)
+        Test::assert_eq(used, written)
+    }
+    -- 128 encodes as [0x80, 0x01].
+    let n128 = Test::expect_ok(Varint::encode_u64(128, mut buf, offset: 0))
+    Test::assert_eq(n128, 2)
+    Test::assert_eq(buf[0], 0x80)
+    Test::assert_eq(buf[1], 0x01)
+
+    let i_cases: []I64 = [0, -1, 1, -2, 2, -64, 64, -1000000, 1000000, I64_MIN, I64_MAX]
+    for i_cases as v {
+        let written = Test::expect_ok(Varint::encode_i64(v, mut buf, offset: 2))
+        let (decoded, used) = Test::expect_ok(Varint::decode_i64(ref buf, offset: 2))
+        Test::assert_eq(decoded, v)
+        Test::assert_eq(used, written)
+    }
+
+    -- Overflow (10th byte > 1) and unexpected EOF.
+    let overflow_bytes = bytes"\x80\x80\x80\x80\x80\x80\x80\x80\x80\x02"
+    Test::assert_eq(
+        Test::expect_err(Varint::decode_u64(overflow_bytes, offset: 0)),
+        Codec::Error::Overflow,
+    )
+    Test::assert_eq(
+        Test::expect_err(Varint::decode_u64(bytes"\x80", offset: 0)),
+        Codec::Error::UnexpectedEof,
+    )
+}
+
+meta[Test::Case]
+fn crc_standard_check_values() -> () {
+    let check = bytes"123456789"
+    Test::assert_eq(Crc::crc8(check), 0xF4)
+    Test::assert_eq(Crc::crc16(check), 0x29B1)
+    Test::assert_eq(Crc::crc32(check), 0xCBF43926)
+    Test::assert_eq(Crc::crc32c(check), 0xE3069283)
+
+    -- Streaming matches one-shot.
+    let mut c8 = Crc::Crc8::create()
+    Crc::Crc8::update(mut c8, bytes"1234")
+    Crc::Crc8::update(mut c8, bytes"56789")
+    Test::assert_eq(Crc::Crc8::finish(ref c8), 0xF4)
+
+    let mut c16 = Crc::Crc16::create()
+    Crc::Crc16::update(mut c16, bytes"12345")
+    Crc::Crc16::update(mut c16, bytes"6789")
+    Test::assert_eq(Crc::Crc16::finish(ref c16), 0x29B1)
+
+    let mut c32 = Crc::Crc32::create()
+    Crc::Crc32::update(mut c32, bytes"123")
+    Crc::Crc32::update(mut c32, bytes"456789")
+    Test::assert_eq(Crc::Crc32::finish(ref c32), 0xCBF43926)
+
+    let mut c32c = Crc::Crc32c::create()
+    Crc::Crc32c::update(mut c32c, bytes"123456")
+    Crc::Crc32c::update(mut c32c, bytes"789")
+    Test::assert_eq(Crc::Crc32c::finish(ref c32c), 0xE3069283)
+}
+
+meta[Test::Case]
+fn cobs_framing_roundtrip() -> () {
+    -- Empty, single zero, embedded zeros, and 254/255/256-byte runs.
+    Test::assert_eq(Cobs::encode(bytes""), bytes"\x01")
+    Test::assert_eq(Test::expect_ok(Cobs::decode(bytes"\x01")), bytes"")
+
+    Test::assert_eq(Cobs::encode(bytes"\x00"), bytes"\x01\x01")
+    Test::assert_eq(Test::expect_ok(Cobs::decode(bytes"\x01\x01")), bytes"\x00")
+
+    let sample = bytes"\x11\x22\x00\x33\x00\x00\x44"
+    let enc = Cobs::encode(sample)
+    -- COBS output never contains 0x00.
+    for 0..len(enc) as i {
+        Test::assert(enc[i] != 0)
+    }
+    Test::assert_eq(Test::expect_ok(Cobs::decode(enc)), sample)
+
+    -- 254 and 255 non-zero bytes boundary.
+    let run254 = Bytes::from_slice(Array::repeat<U8>(0x5A, 254), 0, 254)
+    let enc254 = Cobs::encode(run254)
+    Test::assert_eq(len(enc254), 255)
+    Test::assert_eq(enc254?[0], Some(0xFF))
+    Test::assert_eq(Test::expect_ok(Cobs::decode(enc254)), run254)
+
+    let run255 = Bytes::from_slice(Array::repeat<U8>(0x5A, 255), 0, 255)
+    let enc255 = Cobs::encode(run255)
+    Test::assert_eq(len(enc255), 257)
+    Test::assert_eq(Test::expect_ok(Cobs::decode(enc255)), run255)
+
+    Test::assert_eq(Test::expect_err(Cobs::decode(bytes"")), Codec::Error::InvalidLength)
+    Test::assert_eq(Test::expect_err(Cobs::decode(bytes"\x00")), Codec::Error::InvalidInput)
+    Test::assert_eq(Test::expect_err(Cobs::decode(bytes"\x05\x01")), Codec::Error::UnexpectedEof)
+}
+
+meta[Test::Case]
+fn uuid_and_ulid_roundtrip() -> () {
+    let mut rng = Random::Rng::from_seed(42)
+    let u4 = Uuid::v4_from_rng(mut rng)
+    Test::assert_eq(Uuid::version(u4), 4)
+    Test::assert_eq(Uuid::timestamp_ms(u4), None)
+    let s4 = Uuid::to_string(u4)
+    Test::assert_eq(len(s4), 36)
+    Test::assert_eq(Test::expect_ok(Uuid::parse(s4)), u4)
+
+    let ts: U62 = 1700000000123
+    let u7 = Uuid::v7_from_rng(ts, mut rng)
+    Test::assert_eq(Uuid::version(u7), 7)
+    Test::assert_eq(Uuid::timestamp_ms(u7), Some(ts))
+    let s7 = Uuid::to_string(u7)
+    Test::assert_eq(Test::expect_ok(Uuid::parse(s7)), u7)
+
+    -- Compact 32-hex parsing.
+    let parsed_nil = Test::expect_ok(Uuid::parse("00000000000000000000000000000000"))
+    Test::assert_eq(parsed_nil, Uuid::NIL)
+    Test::assert_eq(Test::expect_err(Uuid::parse("short")), Codec::Error::InvalidLength)
+
+    -- ULID ordering & timestamp preservation.
+    let id1 = Uuid::Ulid::from_rng(1700000000000, mut rng)
+    let id2 = Uuid::Ulid::from_rng(1700000000500, mut rng)
+    Test::assert_eq(Uuid::Ulid::timestamp_ms(id1), 1700000000000)
+    let str1 = Uuid::Ulid::to_string(id1)
+    let str2 = Uuid::Ulid::to_string(id2)
+    Test::assert_eq(len(str1), 26)
+    Test::assert(str1 < str2)
+    Test::assert_eq(Test::expect_ok(Uuid::Ulid::parse(str1)), id1)
+    Test::assert_eq(Test::expect_ok(Uuid::Ulid::parse(str2)), id2)
+    -- Ambiguous Crockford characters ('o' -> 0, 'l'/'i' -> 1).
+    let z = Test::expect_ok(Uuid::Ulid::parse("000000000000000000000000oL"))
+    Test::assert_eq(Uuid::Ulid::to_string(z), "00000000000000000000000001")
+    -- Overflow first character > '7'.
+    Test::assert_eq(
+        Test::expect_err(Uuid::Ulid::parse("80000000000000000000000000")),
+        Codec::Error::Overflow,
+    )
+
+    -- Effectful v4/v7/Ulid::generate under deterministic fake handlers.
+    with Random::seeded(99)
+    with Time::system_clock_fake(1700000001000000000, 1000000)
+    let ev7 = Uuid::v7()
+    Test::assert_eq(Uuid::timestamp_ms(ev7), Some(1700000001000))
+    let eulid = Uuid::Ulid::generate()
+    Test::assert_eq(Uuid::Ulid::timestamp_ms(eulid), 1700000001001)
+}
+
+fn verify_nogc_primitives() @no(gc) -> I32 {
+    -- Base64 zero-GC encode_into / decode_into.
+    let src: [3]U8 = ['f', 'o', 'o']
+    let mut b64: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    let mut out: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    let n_enc = match Base64::encode_into(src, mut b64) {
+        Ok(n) -> n
+        Err(_) -> return 1
+    }
+    if n_enc != 4 || b64[0] != 'Z' || b64[3] != 'v' {
+        return 2
+    }
+    let b64_4: [4]U8 = [b64[0], b64[1], b64[2], b64[3]]
+    let n_dec = match Base64::decode_into(b64_4, mut out) {
+        Ok(n) -> n
+        Err(_) -> return 3
+    }
+    if n_dec != 3 || out[0] != 'f' || out[2] != 'o' {
+        return 4
+    }
+
+    -- URL percent zero-GC.
+    let raw_url: [3]U8 = ['a', ' ', 'b']
+    let mut enc_url: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    let u_len = match Url::encode_component_into(raw_url, mut enc_url) {
+        Ok(n) -> n
+        Err(_) -> return 5
+    }
+    if u_len != 5 || enc_url[1] != '%' || enc_url[2] != '2' || enc_url[3] != '0' {
+        return 6
+    }
+
+    -- Varint zero-GC (C11 unboxed).
+    let mut vbuf: [10]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let vn = match Varint::encode_i32(-300, mut vbuf, offset: 0) {
+        Ok(n) -> n
+        Err(_) -> return 7
+    }
+    if vn != 2 {
+        return 8
+    }
+    let (vval, vused): (I32, U62) = match Varint::decode_i32(ref vbuf, offset: 0) {
+        Ok(v, u) -> (v, u)
+        Err(_) -> return 9
+    }
+    if vval != -300 || vused != 2 {
+        return 10
+    }
+
+    -- CRC zero-GC.
+    let check: [9]U8 = ['1', '2', '3', '4', '5', '6', '7', '8', '9']
+    if Crc::crc8(check) != 0xF4 || Crc::crc16(check) != 0x29B1 {
+        return 11
+    }
+    if Crc::crc32(check) != 0xCBF43926 || Crc::crc32c(check) != 0xE3069283 {
+        return 12
+    }
+
+    -- COBS zero-GC.
+    let csrc: [4]U8 = [0x11, 0x00, 0x22, 0x33]
+    let mut cenc: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    let mut cdec: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    let cn = match Cobs::encode_into(csrc, mut cenc) {
+        Ok(n) -> n
+        Err(_) -> return 13
+    }
+    if cn != 5 {
+        return 14
+    }
+    let cenc5: [5]U8 = [cenc[0], cenc[1], cenc[2], cenc[3], cenc[4]]
+    let dn = match Cobs::decode_into(cenc5, mut cdec) {
+        Ok(n) -> n
+        Err(_) -> return 15
+    }
+    if dn != 4 || cdec[0] != 0x11 || cdec[1] != 0 || cdec[3] != 0x33 {
+        return 16
+    }
+
+    -- UUID & ULID zero-GC.
+    let mut rng = Random::Rng::from_seed(7)
+    let u7 = Uuid::v7_from_rng(1700000000000, mut rng)
+    let mut ustr: [36]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    let un = match Uuid::write_string(u7, mut ustr, offset: 0) {
+        Ok(n) -> n
+        Err(_) -> return 17
+    }
+    if un != 36 {
+        return 18
+    }
+    let u7_back = match Uuid::parse_bytes(ref ustr) {
+        Ok(u) -> u
+        Err(_) -> return 19
+    }
+    if !Uuid::equal(u7_back, u7) {
+        return 20
+    }
+    let ul = Uuid::Ulid::from_rng(1700000000000, mut rng)
+    let mut lstr: [26]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    let ln = match Uuid::Ulid::write_string(ul, mut lstr, offset: 0) {
+        Ok(n) -> n
+        Err(_) -> return 21
+    }
+    if ln != 26 {
+        return 22
+    }
+    let ul_back = match Uuid::Ulid::parse_bytes(ref lstr) {
+        Ok(v) -> v
+        Err(_) -> return 23
+    }
+    if !Uuid::Ulid::equal(ul_back, ul) {
+        return 24
+    }
+    0
+}
+
+meta[Test::Case]
+fn codec_nogc_boundary() @no(gc) -> () {
+    if verify_nogc_primitives() != 0 {
+        panic("codec @no(gc) verification failed")
+    }
+}

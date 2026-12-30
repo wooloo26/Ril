@@ -1,0 +1,332 @@
+-- Minimal capability-based structured logging contract (`eff Log`, lexical spans, 4 basic handlers, and `@no(gc)` `RawLog`).
+
+use std/io
+
+-- Severity level ordered from most verbose (`Trace`) to most severe (`Error`).
+pub type sum Level {
+    Trace
+    Debug
+    Info
+    Warn
+    Error
+}
+
+-- Returns the numeric rank (`0` = Trace .. `4` = Error, `@no(gc)`).
+pub fn level_rank(level: Level) -> 0..=4 {
+    match level {
+        Level::Trace -> 0
+        Level::Debug -> 1
+        Level::Info -> 2
+        Level::Warn -> 3
+        Level::Error -> 4
+    }
+}
+
+-- Returns `true` when `level` meets or exceeds `min_level` (`@no(gc)`).
+pub fn level_enabled(level: Level, min_level: Level) -> bool {
+    level_rank(level) >= level_rank(min_level)
+}
+
+-- Returns the uppercase ASCII level label (`"TRACE"` .. `"ERROR"`).
+pub fn level_name(level: Level) -> str {
+    match level {
+        Level::Trace -> "TRACE"
+        Level::Debug -> "DEBUG"
+        Level::Info -> "INFO"
+        Level::Warn -> "WARN"
+        Level::Error -> "ERROR"
+    }
+}
+
+-- Returns the uppercase ASCII level tag as immutable bytes (`@no(gc)`).
+pub fn level_ascii(level: Level) -> bytes {
+    match level {
+        Level::Trace -> bytes"TRACE"
+        Level::Debug -> bytes"DEBUG"
+        Level::Info -> bytes"INFO"
+        Level::Warn -> bytes"WARN"
+        Level::Error -> bytes"ERROR"
+    }
+}
+
+-- Parses a case-insensitive level name (`trace`, `debug`, `info`, `warn`, `warning`, `error`).
+pub fn parse_level(text: str) -> ?Level {
+    match String::to_ascii_lower(String::trim(text)) {
+        "trace" -> Some(Level::Trace)
+        "debug" -> Some(Level::Debug)
+        "info" -> Some(Level::Info)
+        "warn" | "warning" -> Some(Level::Warn)
+        "error" -> Some(Level::Error)
+        _ -> None
+    }
+}
+
+-- Structured key-value diagnostic field attached to a log record or span.
+pub type nom Field(.{
+    key: str,
+    value: str,
+})
+
+-- Constructs a structured `Field`.
+pub fn field(key: str, value: str) -> Field {
+    Field::(.{ key, value })
+}
+
+-- Structured log record emitted through `Log`.
+pub type nom Record(.{
+    level: Level,
+    target: str,
+    message: str,
+    fields: []Field,
+})
+
+-- Capability effect for structured logging.
+pub eff Log {
+    fn emit(record: Record) -> ()
+    fn is_enabled(level: Level) -> bool
+}
+
+-- Emits a pre-built `Record` if its level is enabled by the active `Log` handler.
+pub fn emit(record: Record) @Log -> () {
+    if Log::is_enabled(record._.level) {
+        Log::emit(record)
+    }
+}
+
+-- Logs a structured message at `level` when enabled.
+pub fn log(
+    level: Level,
+    target: str,
+    message: str,
+    fields: []Field = [],
+) @Log -> () {
+    if Log::is_enabled(level) {
+        Log::emit(Record::(.{ level, target, message, fields }))
+    }
+}
+
+-- Logs a `Trace` message.
+pub fn trace(target: str, message: str, fields: []Field = []) @Log -> () {
+    log(Level::Trace, target, message, fields: fields)
+}
+
+-- Logs a `Debug` message.
+pub fn debug(target: str, message: str, fields: []Field = []) @Log -> () {
+    log(Level::Debug, target, message, fields: fields)
+}
+
+-- Logs an `Info` message.
+pub fn info(target: str, message: str, fields: []Field = []) @Log -> () {
+    log(Level::Info, target, message, fields: fields)
+}
+
+-- Logs a `Warn` message.
+pub fn warn(target: str, message: str, fields: []Field = []) @Log -> () {
+    log(Level::Warn, target, message, fields: fields)
+}
+
+-- Logs an `Error` message.
+pub fn error(target: str, message: str, fields: []Field = []) @Log -> () {
+    log(Level::Error, target, message, fields: fields)
+}
+
+-- Runs `action` inside a lexical span, attaching `span=<name>` and `fields` to all records emitted within `action`.
+pub fn with_span<T, @E>(
+    name: str,
+    fields: []Field,
+    action: fn() @Log @E &.. -> via T,
+) @Log @E -> via(action) T {
+    with Log::is_enabled = \lvl -> Log::is_enabled(lvl)
+    with Log::emit = \rec -> {
+        let merged = {
+            let mut acc: []Field = [Field::(.{ key: "span", value: name })]
+            Array::extend(mut acc, fields)
+            Array::extend(mut acc, rec._.fields)
+            acc
+        }
+        Log::emit(Record::(.{
+            level: rec._.level,
+            target: rec._.target,
+            message: rec._.message,
+            fields: merged,
+        }))
+    }
+    action()
+}
+
+fn hex_nibble_str(n: 0..=15) -> str {
+    match n {
+        0 -> "0"
+        1 -> "1"
+        2 -> "2"
+        3 -> "3"
+        4 -> "4"
+        5 -> "5"
+        6 -> "6"
+        7 -> "7"
+        8 -> "8"
+        9 -> "9"
+        10 -> "a"
+        11 -> "b"
+        12 -> "c"
+        13 -> "d"
+        14 -> "e"
+        _ -> "f"
+    }
+}
+
+mut fn push_json_escaped(mut b: String::Builder, text: str) -> () {
+    String::Builder::push(mut b, "\"")
+    let bs = String::encode_utf8(text)
+    let n = len(bs)
+    var chunk_start: U62 = 0
+    for 0..n as i {
+        let ch = bs[i]
+        let esc = match ch {
+            '"' -> Some("\\\"")
+            '\\' -> Some("\\\\")
+            '\n' -> Some("\\n")
+            '\r' -> Some("\\r")
+            '\t' -> Some("\\t")
+            _ -> None
+        }
+        match esc {
+            Some(rep) -> {
+                if i > chunk_start {
+                    let seg = String::decode_utf8(Bytes::from_slice(
+                        bs,
+                        chunk_start,
+                        i - chunk_start,
+                    ))
+                        ?? ""
+                    String::Builder::push(mut b, seg)
+                }
+                String::Builder::push(mut b, rep)
+                chunk_start = i + 1
+            }
+            None ->
+                if ch < 0x20 {
+                    if i > chunk_start {
+                        let seg = String::decode_utf8(Bytes::from_slice(
+                            bs,
+                            chunk_start,
+                            i - chunk_start,
+                        ))
+                            ?? ""
+                        String::Builder::push(mut b, seg)
+                    }
+                    let hi: 0..=15 = (ch >> 4) & 0x0F
+                    let lo: 0..=15 = ch & 0x0F
+                    String::Builder::push(mut b, "\\u00{hex_nibble_str(hi)}{hex_nibble_str(lo)}")
+                    chunk_start = i + 1
+                }
+        }
+    }
+    if chunk_start < n {
+        let tail = String::decode_utf8(Bytes::from_slice(bs, chunk_start, n - chunk_start)) ?? ""
+        String::Builder::push(mut b, tail)
+    }
+    String::Builder::push(mut b, "\"")
+}
+
+-- Formats `record` as a single human-readable console line (`[LEVEL] target: message k=v ...`).
+pub fn format_console(record: Record) -> str {
+    let mut b = String::Builder::create()
+    String::Builder::push(mut b, "[")
+    String::Builder::push(mut b, level_name(record._.level))
+    String::Builder::push(mut b, "] ")
+    if len(record._.target) > 0 {
+        String::Builder::push(mut b, record._.target)
+        String::Builder::push(mut b, ": ")
+    }
+    String::Builder::push(mut b, record._.message)
+    for record._.fields as f {
+        String::Builder::push(mut b, " ")
+        String::Builder::push(mut b, f._.key)
+        String::Builder::push(mut b, "=")
+        String::Builder::push(mut b, f._.value)
+    }
+    String::Builder::finish(ref b)
+}
+
+-- Formats `record` as a single JSON Lines (NDJSON) object string.
+pub fn format_json_line(record: Record) -> str {
+    let mut b = String::Builder::create()
+    String::Builder::push(mut b, "{{\"level\":")
+    push_json_escaped(mut b, level_name(record._.level))
+    String::Builder::push(mut b, ",\"target\":")
+    push_json_escaped(mut b, record._.target)
+    String::Builder::push(mut b, ",\"message\":")
+    push_json_escaped(mut b, record._.message)
+    if len(record._.fields) > 0 {
+        String::Builder::push(mut b, ",\"fields\":{{")
+        for 0..len(record._.fields) as i {
+            if i > 0 {
+                String::Builder::push(mut b, ",")
+            }
+            let f = record._.fields[i]
+            push_json_escaped(mut b, f._.key)
+            String::Builder::push(mut b, ":")
+            push_json_escaped(mut b, f._.value)
+        }
+        String::Builder::push(mut b, "}}")
+    }
+    String::Builder::push(mut b, "}}")
+    String::Builder::finish(ref b)
+}
+
+-- Discards all log records with minimal overhead.
+pub with fn noop() @with(Log) -> () {
+    with Log::is_enabled = \_ -> false
+    with Log::emit = \_ -> ()
+}
+
+-- Writes human-readable log lines at or above `min_level` to `Io::Output` stderr.
+pub with fn console(min_level: Level = Level::Info) @Io::Output @with(Log) -> () {
+    with Log::is_enabled = \lvl -> level_enabled(lvl, min_level)
+    with Log::emit = \rec -> {
+        if level_enabled(rec._.level, min_level) {
+            Io::eprintln(format_console(rec))
+        }
+    }
+}
+
+-- Writes JSON Lines (NDJSON) records at or above `min_level` to `Io::Output` stderr.
+pub with fn json_lines(min_level: Level = Level::Info) @Io::Output @with(Log) -> () {
+    with Log::is_enabled = \lvl -> level_enabled(lvl, min_level)
+    with Log::emit = \rec -> {
+        if level_enabled(rec._.level, min_level) {
+            Io::eprintln(format_json_line(rec))
+        }
+    }
+}
+
+-- Runs `action`, appending all records at or above `min_level` into `out` for deterministic testing.
+pub mut fn capture<T, @E>(
+    mut out: []Record,
+    action: fn() @Log @E &.. -> via T,
+    min_level: Level = Level::Trace,
+) @E -> via(action) T {
+    with Log::is_enabled = \lvl -> level_enabled(lvl, min_level)
+    with Log::emit = \rec -> {
+        if level_enabled(rec._.level, min_level) {
+            Array::push(mut out, rec)
+        }
+    }
+    action()
+}
+
+-- Zero-GC, zero-allocation byte-slice logging effect for `@no(gc)` and `--freestanding` environments.
+pub eff RawLog {
+    ref fn write(level: Level, ref msg: []U8) -> ()
+}
+
+-- Discards all `RawLog` writes (`@no(gc)`).
+pub with fn raw_noop() @with(RawLog) -> () {
+    with RawLog::write = \_, ref _ -> ()
+}
+
+-- Writes a raw byte-slice message to the active `RawLog` handler (`@no(gc)`).
+pub ref fn raw_emit(level: Level, ref msg: []U8) @RawLog -> () {
+    RawLog::write(level, ref msg)
+}
