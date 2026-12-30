@@ -253,7 +253,7 @@ impl Parser<'_> {
                         return Err(self.error(
                             Code::E0120,
                             op_span,
-                            "range syntax '..' / '..=' is only valid in 'in(...)', 'recur' loops, slices, and match patterns",
+                            "range syntax '..' / '..=' is only valid in 'in(...)', 'for'/'loop', slices, and match patterns",
                         ));
                     }
                     let inclusive = op.value == "..=";
@@ -330,7 +330,7 @@ impl Parser<'_> {
             && self.at_kind(Kind::Keyword(Kw::Meta))
             && !matches!(
                 self.peek_token(1).map(|t| t.kind),
-                Some(Kind::Keyword(Kw::If | Kw::Match | Kw::Recur))
+                Some(Kind::Keyword(Kw::If | Kw::Match | Kw::For))
             )
         {
             let token = self.bump();

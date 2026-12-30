@@ -88,7 +88,7 @@ pkg fn parse_sequence(
     let mut items: []StmtId = []
     var saw_module_decl = false
     let _ = State::separators()
-    recur @diverge {
+    loop @diverge {
         let stop = State::at_kind(Kind::Eof) || at_close(close) ||
             (context == DeclContext::Block && State::is_text("where"))
         if stop {
@@ -139,7 +139,7 @@ pkg fn parse_sequence(
 pkg fn sync_statement(close: ?str, context: DeclContext) @Parser -> () {
     let max_steps = len(Parser::tokens()) - Parser::pos() + 1
     var brace_depth = 0
-    recur in(0..max_steps) {
+    for 0..max_steps {
         if State::at_kind(Kind::Eof) {
             return
         }
@@ -306,7 +306,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                 ))
             }
             let mut forbids: []Path = []
-            recur @diverge {
+            loop @diverge {
                 let at_span = State::bump_span()
                 Decl::parse_no_clause(at_span, mut forbids)?
                 let more = State::is_text("@") &&
@@ -438,7 +438,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
 
 pkg fn parse_attributes() @Parser -> new !<[]ExprId, Diagnostic> {
     let mut attrs: []ExprId = []
-    recur @diverge {
+    loop @diverge {
         let is_meta_attr = State::is_text("meta") &&
             match State::peek_token(1) {
                 Some(t) -> t._.kind == Kind::LeftBracket && t._.tight_left
@@ -605,7 +605,7 @@ fn parse_with_group() @Parser -> new !<[]Handler, Diagnostic> {
     let _ = State::open_delim("{{", "}}", Layout::Block)?
     let _ = State::separators()
     let mut handlers: []Handler = []
-    recur @diverge {
+    loop @diverge {
         if !State::is_text("}}") {
             if !Lookahead::is_handler_arm() {
                 return Err(State::unexpected("expected a handler arm in 'with {{ ... }}'"))

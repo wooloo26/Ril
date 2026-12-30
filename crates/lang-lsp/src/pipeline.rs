@@ -207,7 +207,17 @@ pub(crate) fn extract_lhs_expr_bounds(text: &str, op_start: usize) -> Option<(us
                     if preceded_by_boundary
                         && matches!(
                             word,
-                            "return" | "let" | "var" | "if" | "else" | "recur" | "match"
+                            "return"
+                                | "break"
+                                | "continue"
+                                | "let"
+                                | "var"
+                                | "if"
+                                | "else"
+                                | "for"
+                                | "loop"
+                                | "recur"
+                                | "match"
                         )
                         && word_end < lhs_end
                         && bytes.get(word_end).is_some_and(u8::is_ascii_whitespace)

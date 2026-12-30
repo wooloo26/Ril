@@ -611,7 +611,27 @@ fn walk_expr(
             walk_expr(ctx, env, *base, in_loop, false);
             walk_expr(ctx, env, *body, in_loop, false);
         }
-        Expr::RecurLoop {
+        Expr::For {
+            source,
+            state,
+            spec,
+            body,
+            exit,
+            ..
+        } => {
+            walk_expr(ctx, env, *source, in_loop, false);
+            if let Some(st) = state {
+                walk_expr(ctx, env, st.value, in_loop, false);
+            }
+            for &h in &spec.helpers {
+                walk_stmt(ctx, env, h, true, false);
+            }
+            walk_expr(ctx, env, *body, true, in_new_fn);
+            if let Some(exit) = exit {
+                walk_expr(ctx, env, *exit, in_loop, in_new_fn);
+            }
+        }
+        Expr::Loop {
             inits,
             spec,
             body,
@@ -723,7 +743,7 @@ fn walk_expr(
                             }
                             walk_expr(ctx, env, *body, in_loop, in_new_fn);
                         }
-                        lang_syntax::syntax::MatchArm::MetaRecur { source, arms, .. } => {
+                        lang_syntax::syntax::MatchArm::MetaFor { source, arms, .. } => {
                             walk_expr(ctx, env, *source, in_loop, false);
                             walk_match_arms(ctx, env, arms, in_loop, in_new_fn);
                         }

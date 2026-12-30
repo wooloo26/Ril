@@ -1184,7 +1184,7 @@ impl Checker<'_> {
                 syntax::Expr::If { is_meta: true, .. }
                 | syntax::Expr::Match { is_meta: true, .. }
                 | syntax::Expr::GuardMatch { is_meta: true, .. }
-                | syntax::Expr::RecurLoop { is_meta: true, .. } => Some(*expr),
+                | syntax::Expr::For { is_meta: true, .. } => Some(*expr),
                 _ => None,
             };
             if let Some(target) = eval_target {

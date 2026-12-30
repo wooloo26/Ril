@@ -79,9 +79,11 @@ pub type nom Literal(.{
     text: str,
 })
 
--- Control-flow transfer keyword (`return`).
+-- Control-flow transfer keyword (`return`, `break`, `continue`).
 pub type sum Transfer {
     Return
+    Break
+    Continue
 }
 
 -- Constructs a `Spanned<T>`.

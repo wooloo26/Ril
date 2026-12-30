@@ -14,11 +14,9 @@ mut fn mul_av(ref v: []f64, mut out: []f64) -> () {
     if len(ref out) < n {
         return
     }
-    recur in(0..n) as i {
-        let sum = recur in(0..n) as j, 0.0 as acc {
-            recur(acc + eval_a(i, j) * v[j])
-        } else {
-            acc
+    for 0..n as i {
+        let sum = for 0..n as j, 0.0 as acc {
+            acc + eval_a(i, j) * v[j]
         }
         out[i] = sum
     }
@@ -29,11 +27,9 @@ mut fn mul_atv(ref v: []f64, mut out: []f64) -> () {
     if len(ref out) < n {
         return
     }
-    recur in(0..n) as i {
-        let sum = recur in(0..n) as j, 0.0 as acc {
-            recur(acc + eval_a(j, i) * v[j])
-        } else {
-            acc
+    for 0..n as i {
+        let sum = for 0..n as j, 0.0 as acc {
+            acc + eval_a(j, i) * v[j]
         }
         out[i] = sum
     }
@@ -45,7 +41,7 @@ fn main() -> () {
     let mut v = Array::repeat(0.0, n)
     let mut tmp = Array::repeat(0.0, n)
 
-    recur in(0..10) {
+    for 0..10 {
         mul_av(ref u, mut tmp)
         mul_atv(ref tmp, mut v)
         mul_av(ref v, mut tmp)
@@ -56,10 +52,11 @@ fn main() -> () {
     if len(ref v) < m {
         return
     }
-    let (vbv, vv) = recur in(0..m) as i, 0.0 as a, 0.0 as b {
-        recur(a + u[i] * v[i], b + v[i] * v[i])
-    } else {
-        (a, b)
+    var vbv = 0.0
+    var vv = 0.0
+    for 0..m as i {
+        vbv += u[i] * v[i]
+        vv += v[i] * v[i]
     }
     let ans = Math::sqrt(vbv / vv)
     if !(ans > 1.27422 && ans < 1.27423) {

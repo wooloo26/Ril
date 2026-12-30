@@ -54,7 +54,7 @@ fn single_char_tok(b: int) -> ?TokKind {
 -- (contains `-`, `\`, or `^` before the closing `]` with no whitespace).
 fn scan_char_class(data: bytes, pos: int) -> int {
     let n = len(data)
-    recur pos + 1 as cur, false as has_meta, 0 as count {
+    loop pos + 1 as cur, false as has_meta, 0 as count {
         if in(cur, 0..n) {
             let b = data[cur]
             match {
@@ -81,23 +81,25 @@ fn scan_char_class(data: bytes, pos: int) -> int {
 
 fn scan_string_end(data: bytes, start: int, quote: int) -> int {
     let n = len(data)
-    recur start..n as cur..hi {
-        if in(cur, 0..hi) && data[cur] != quote && data[cur] != '\n' && data[cur] != '\r' {
-            recur((cur + 1)..hi)
-        } else {
-            cur
+    loop start..n as cur {
+        if cur >= 0 && data[cur] != quote && data[cur] != '\n' && data[cur] != '\r' {
+            recur(cur + 1)
         }
+        cur
+    } else {
+        cur
     }
 }
 
 fn scan_ident_end(data: bytes, start: int) -> int {
     let n = len(data)
-    recur start..n as cur..hi {
-        if in(cur, 0..hi) && is_ident_cont(data[cur]) {
-            recur((cur + 1)..hi)
-        } else {
-            cur
+    loop start..n as cur {
+        if cur >= 0 && is_ident_cont(data[cur]) {
+            recur(cur + 1)
         }
+        cur
+    } else {
+        cur
     }
 }
 
@@ -112,7 +114,7 @@ pub fn tokenize_body(
     let n = len(data)
     let frozen: []Tok = {
         let mut toks: []Tok = []
-        let (end_line, end_col) = recur 0..n as i, start_line as line, start_col as col {
+        let (end_line, end_col) = loop 0..n as i, start_line as line, start_col as col {
             let b = data[i]
             match {
                 b == '\n' -> recur(i + 1, line + 1, 1)

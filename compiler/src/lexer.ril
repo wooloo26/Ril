@@ -184,7 +184,7 @@ fn bytes_match_at(data: bytes, p: int, pat: bytes) @no(gc) -> bool {
     if m > n || !in(p, 0..=n - m) {
         return false
     }
-    recur 0..m as i, p as j
+    loop 0..m as i, p as j
     where j >= 0 && j <= n - (m - i) {
         if j < n && data[j] != pat[i] {
             return false
@@ -203,11 +203,9 @@ fn scan_ws_end(data: bytes, start: int) @no(gc) -> int {
     if !in(start, 0..n) {
         return start
     }
-    recur in(start..n) as p {
-        if data[p] == ' ' || data[p] == '\t' {
-            recur()
-        } else {
-            p
+    for start..n as p {
+        if data[p] != ' ' && data[p] != '\t' {
+            break p
         }
     } else {
         n
@@ -219,11 +217,9 @@ fn scan_ident_end(data: bytes, start: int) @no(gc) -> int {
     if !in(start, 0..n) {
         return start
     }
-    recur in(start..n) as p {
-        if is_ident_continue(data[p]) {
-            recur()
-        } else {
-            p
+    for start..n as p {
+        if !is_ident_continue(data[p]) {
+            break p
         }
     } else {
         n
@@ -235,11 +231,9 @@ fn scan_until_byte_end(data: bytes, start: int, target: int) @no(gc) -> int {
     if !in(start, 0..n) {
         return start
     }
-    recur in(start..n) as p {
-        if data[p] != target {
-            recur()
-        } else {
-            p
+    for start..n as p {
+        if data[p] == target {
+            break p
         }
     } else {
         n
@@ -329,7 +323,7 @@ fn leading_hashes_at(data: bytes, offset: int) @no(gc) -> Nat {
     if !in(offset, 0..n) {
         return 0
     }
-    recur offset..n as i, 0 as count
+    loop offset..n as i, 0 as count
     where count >= 0 && count <= i - offset {
         if data[i] == '#' {
             recur(i + 1, count + 1)
@@ -347,7 +341,7 @@ mut fn scan_digits(mut st: LexerState, base: int, start: int) -> int {
     let n = len(data)
     let start_pos = st.pos
     var found = 0
-    let end_pos = recur start_pos..n as p {
+    let end_pos = loop start_pos..n as p {
         if in(p, 0..n) && is_digit_in_base(data[p], base) {
             found = 1
             let next_p = p + 1
@@ -433,13 +427,12 @@ mut fn scan_escape(mut st: LexerState, start: int, kind: EscapeKind) -> bool {
         return true
     }
     if cp == 'x' && kind == EscapeKind::Bytes {
-        recur in(0..2) {
+        for 0..2 {
             let b = peek_byte_raw(ref st)
-            if b >= 0 && is_hex_digit(b) {
-                advance(mut st, 1)
-                recur()
+            if !(b >= 0 && is_hex_digit(b)) {
+                return fail_err(mut st, code, start, "byte escape needs two hex digits")
             }
-            return fail_err(mut st, code, start, "byte escape needs two hex digits")
+            advance(mut st, 1)
         }
         return true
     }
@@ -454,15 +447,13 @@ where
         let start_pos = st.pos
         var digits = 0
         var value = 0
-        let end_pos = recur in(start_pos..n) as p {
-            if in(p, 0..n) && is_hex_digit(data[p]) {
-                let d = hex_val(data[p])
-                digits += 1
-                value = value * 16 + d
-                recur()
-            } else {
-                p
+        let end_pos = for start_pos..n as p {
+            if !(in(p, 0..n) && is_hex_digit(data[p])) {
+                break p
             }
+            let d = hex_val(data[p])
+            digits += 1
+            value = value * 16 + d
         } else {
             n
         }
@@ -478,7 +469,7 @@ where
 mut fn scan_raw(mut st: LexerState, start: int, hashes: Nat, is_bytes: bool) -> bool {
     let end_pat = String::encode_utf8("\"{String::repeat("#", hashes)}")
     let max_steps = st.n - st.pos + 1
-    recur in(0..max_steps) {
+    for 0..max_steps {
         if is_eof(ref st) {
             return fail_err(mut st, Code::E0107, start, "unterminated raw literal")
         }
@@ -500,7 +491,7 @@ mut fn scan_raw(mut st: LexerState, start: int, hashes: Nat, is_bytes: bool) -> 
 
 mut fn scan_bytes(mut st: LexerState, start: int) -> bool {
     let max_steps = st.n - st.pos + 1
-    recur in(0..max_steps) {
+    for 0..max_steps {
         let offset = st.pos
         if is_eof(ref st) {
             return fail_err(mut st, Code::E0107, start, "unterminated byte literal")
@@ -521,9 +512,8 @@ mut fn scan_bytes(mut st: LexerState, start: int) -> bool {
                 if !scan_escape(mut st, offset, EscapeKind::Bytes) {
                     return false
                 }
-                recur()
             }
-            in(cp, ' '..='~') -> recur()
+            in(cp, ' '..='~') -> ()
             _ -> return fail_err(mut st, Code::E0110, offset, "invalid byte character")
         }
     }
@@ -568,7 +558,7 @@ mut fn scan_char_lit(mut st: LexerState, start: int) -> bool {
         return fail_err(mut st, Code::E0107, start, "unterminated character literal")
     }
     let max_steps = st.n - st.pos + 1
-    recur in(0..max_steps) {
+    for 0..max_steps {
         let c = peek_cp_raw(ref st)
         if c < 0 || c == '\n' || c == '\r' {
             return fail_err(
@@ -580,7 +570,7 @@ mut fn scan_char_lit(mut st: LexerState, start: int) -> bool {
         }
         let _ = bump_scalar(mut st)
         if c != '\'' {
-            recur()
+            continue
         }
         return fail_err(
             mut st,
@@ -600,7 +590,7 @@ mut fn scan_char_lit(mut st: LexerState, start: int) -> bool {
 mut fn scan_string_mode(mut st: LexerState) -> bool {
     let chunk = st.pos
     let max_steps = st.n - chunk + 1
-    recur in(0..max_steps) {
+    for 0..max_steps {
         if is_eof(ref st) {
             let start = match top_mode(ref st) {
                 Some(LexMode::String(s)) -> s
@@ -630,12 +620,11 @@ mut fn scan_string_mode(mut st: LexerState) -> bool {
                 if !scan_escape(mut st, offset, EscapeKind::String) {
                     return false
                 }
-                recur()
             }
             cp == '{' -> {
                 if peek_byte_at_raw(ref st, 1) == '{' {
                     advance(mut st, 2)
-                    recur()
+                    continue
                 }
                 emit_chunk(mut st, chunk)
                 advance(mut st, 1)
@@ -646,14 +635,13 @@ mut fn scan_string_mode(mut st: LexerState) -> bool {
             cp == '}' -> {
                 if peek_byte_at_raw(ref st, 1) == '}' {
                     advance(mut st, 2)
-                    recur()
+                    continue
                 }
                 advance(mut st, 1)
                 return fail_err(mut st, Code::E0112, offset, "unmatched interpolation brace")
             }
             _ -> {
                 let _ = bump_scalar(mut st)
-                recur()
             }
         }
     }
@@ -681,6 +669,7 @@ fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> int {
             match {
                 eq3('e', 'f', 'f') -> 4
                 eq3('f', 'f', 'i') -> 1
+                eq3('f', 'o', 'r') -> 9
                 eq3('l', 'e', 't') -> 10
                 eq3('m', 'u', 't') -> 13
                 eq3('n', 'e', 'w') -> 14
@@ -700,6 +689,7 @@ fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> int {
         4 ->
             match {
                 eq4('e', 'l', 's', 'e') -> 5
+                eq4('l', 'o', 'o', 'p') -> 27
                 eq4('m', 'e', 't', 'a') -> 12
                 eq4('t', 'y', 'p', 'e') -> 21
                 eq4('w', 'i', 't', 'h') -> 26
@@ -709,6 +699,7 @@ fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> int {
             }
         5 ->
             match {
+                eq4('b', 'r', 'e', 'a') && eq_at4('k') -> 28
                 eq4('d', 'e', 'f', 'e') && eq_at4('r') -> 2
                 eq4('m', 'a', 't', 'c') && eq_at4('h') -> 11
                 eq4('r', 'e', 'c', 'u') && eq_at4('r') -> 17
@@ -723,6 +714,12 @@ fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> int {
                 eq4('d', 'e', 'r', 'i') && eq_at4('v') && eq_at5('e') -> 3
                 eq4('r', 'e', 't', 'u') && eq_at4('r') && eq_at5('n') -> 19
                 _ -> -1
+            }
+        8 ->
+            if eq4('c', 'o', 'n', 't') && eq_at4('i') && eq_at5('n') && eq_at6('u') && eq_at7('e') {
+                29
+            } else {
+                -1
             }
         _ -> -1
     }
@@ -747,6 +744,14 @@ where
 
     fn eq_at5(c: int) @no(gc) -> bool {
         n >= 6 && in(s, 0..=n - 6) && data[s + 5] == c
+    }
+
+    fn eq_at6(c: int) @no(gc) -> bool {
+        n >= 7 && in(s, 0..=n - 7) && data[s + 6] == c
+    }
+
+    fn eq_at7(c: int) @no(gc) -> bool {
+        n >= 8 && in(s, 0..=n - 8) && data[s + 7] == c
     }
 
     fn eq2(c0: int, c1: int) @no(gc) -> bool {
@@ -774,6 +779,7 @@ fn word_tag_to_kind(tag: int) -> Kind {
         6 -> Kind::Keyword(Kw::Fn)
         7 -> Kind::Keyword(Kw::If)
         8 -> Kind::Keyword(Kw::In)
+        9 -> Kind::Keyword(Kw::For)
         10 -> Kind::Keyword(Kw::Let)
         11 -> Kind::Keyword(Kw::Match)
         12 -> Kind::Keyword(Kw::Meta)
@@ -791,6 +797,9 @@ fn word_tag_to_kind(tag: int) -> Kind {
         24 -> Kind::Keyword(Kw::Via)
         25 -> Kind::Keyword(Kw::Where)
         26 -> Kind::Keyword(Kw::With)
+        27 -> Kind::Keyword(Kw::Loop)
+        28 -> Kind::Keyword(Kw::Break)
+        29 -> Kind::Keyword(Kw::Continue)
         30 -> Kind::Primitive(Prim::Bool)
         31 -> Kind::Primitive(Prim::Int)
         32 -> Kind::Primitive(Prim::F64)
@@ -1152,33 +1161,29 @@ pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
             mut diagnostics: [],
             mut modes: [],
         }
-        recur in(0..max_steps) {
-            if !is_eof(ref st) {
-                let before = st.pos
-                let ok = if mode_tag(ref st) == 1 {
-                    scan_string_mode(mut st)
-                } else {
-                    scan_code_mode(mut st)
-                }
-                if !ok {
-                    recover_after_error(mut st, before)
-                }
-                recur()
+        for 0..max_steps {
+            if is_eof(ref st) {
+                break
             }
-        } else {
-            ()
+            let before = st.pos
+            let ok = if mode_tag(ref st) == 1 {
+                scan_string_mode(mut st)
+            } else {
+                scan_code_mode(mut st)
+            }
+            if !ok {
+                recover_after_error(mut st, before)
+            }
         }
-        recur in(0..max_steps) {
-            if let Some(mode) = Array::pop(mut st.modes) {
-                let (code, start, msg) = match mode {
-                    LexMode::String(s) -> (Code::E0107, s, "unterminated string")
-                    LexMode::Interpolation(s, ..) -> (Code::E0112, s, "unclosed interpolation")
-                }
-                let _ = fail_err(mut st, code, start, msg)
-                recur()
+        for 0..max_steps {
+            let Some(mode) = Array::pop(mut st.modes) else {
+                break
             }
-        } else {
-            ()
+            let (code, start, msg) = match mode {
+                LexMode::String(s) -> (Code::E0107, s, "unterminated string")
+                LexMode::Interpolation(s, ..) -> (Code::E0112, s, "unclosed interpolation")
+            }
+            let _ = fail_err(mut st, code, start, msg)
         }
         emit(mut st, Kind::Eof, st.pos)
         st

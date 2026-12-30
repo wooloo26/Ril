@@ -871,7 +871,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                             &mut self.handled_types,
                         );
                     }
-                    Expr::RecurLoop { spec, .. } if self.want_between => {
+                    Expr::For { spec, .. } | Expr::Loop { spec, .. } if self.want_between => {
                         check_between_in_where_proofs(self.ctx, self.env, &spec.invariants);
                     }
                     _ => {}

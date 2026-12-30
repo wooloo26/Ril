@@ -1219,20 +1219,47 @@ impl AstHasher {
                 self.hash_expr(ast, *yes);
                 self.hash_opt_expr(ast, *no);
             }
-            Expr::RecurLoop {
+            Expr::For {
                 is_meta,
+                source,
+                mode,
+                pattern,
+                state,
+                spec,
+                body,
+                exit,
+                ..
+            } => {
+                self.mix(30);
+                self.mix_bool(*is_meta);
+                self.hash_expr(ast, *source);
+                self.mix_mode(*mode);
+                self.hash_pat(ast, *pattern);
+                match state {
+                    Some(st) => {
+                        self.mix(1);
+                        self.hash_expr(ast, st.value);
+                        self.mix_mode(st.mode);
+                        self.hash_pat(ast, st.pattern);
+                    }
+                    None => self.mix(0),
+                }
+                self.hash_where_proofs(ast, &spec.invariants);
+                self.hash_stmts(ast, &spec.helpers);
+                self.hash_expr(ast, *body);
+                self.hash_opt_expr(ast, *exit);
+            }
+            Expr::Loop {
                 allow_diverge,
                 inits,
                 spec,
                 body,
                 exit,
             } => {
-                self.mix(30);
-                self.mix_bool(*is_meta);
+                self.mix(42);
                 self.mix_bool(*allow_diverge);
                 self.mix(inits.len());
                 for init in inits {
-                    self.mix_bool(init.is_iter);
                     self.hash_expr(ast, init.value);
                     self.mix_mode(init.mode);
                     self.hash_pat(ast, init.pattern);
@@ -1309,6 +1336,8 @@ impl AstHasher {
                 self.mix(36);
                 self.mix(match kind {
                     Transfer::Return => 0,
+                    Transfer::Break => 1,
+                    Transfer::Continue => 2,
                 });
                 self.hash_opt_expr(ast, *value);
             }
@@ -1369,7 +1398,7 @@ impl AstHasher {
                     }
                     self.hash_expr(ast, *body);
                 }
-                MatchArm::MetaRecur {
+                MatchArm::MetaFor {
                     pattern,
                     source,
                     arms,

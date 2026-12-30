@@ -16,7 +16,88 @@ use crate::{LintContext, passes::util::TypedEnv, registry};
 use super::super::util::{is_zero_int, unwrap_refined_ty};
 use super::{RecurLoopCtx, is_path_to_def, is_var_plus_one};
 
-pub(super) fn check_prefer_recur_in(
+/// Case A: `for 0..len([ref] xs) as i` where `i` is ONLY used as `xs[i]`.
+pub(super) fn check_prefer_for_on_for(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    expr_id: ExprId,
+) {
+    let TypedEnv {
+        typed, ast, src, ..
+    } = env;
+    let spanned = ast.expr(expr_id);
+    let loop_span = spanned.span;
+    let Expr::For {
+        is_meta: false,
+        source,
+        mode: Mode::Plain,
+        pattern,
+        body,
+        ..
+    } = &spanned.value
+    else {
+        return;
+    };
+    let Expr::Range {
+        start: Some(lo_expr),
+        end: Some(hi_expr),
+        inclusive: false,
+    } = &ast.expr(*source).value
+    else {
+        return;
+    };
+    if !is_zero_int(ast, *lo_expr) {
+        return;
+    }
+    let pat_id = match &ast.pattern(*pattern).value {
+        Pattern::Typed { pattern, .. } => *pattern,
+        _ => *pattern,
+    };
+    let Pattern::Binding(storage, cursor_name) = &ast.pattern(pat_id).value else {
+        return;
+    };
+    if storage.mode != Mode::Plain {
+        return;
+    }
+    let Some(cursor_def) = typed
+        .hir
+        .resolve(cursor_name.span)
+        .and_then(|r| r.definition())
+    else {
+        return;
+    };
+    let Some(c) = extract_len_container(typed, ast, *hi_expr) else {
+        return;
+    };
+    let mut usage = UsageScan {
+        cursor_def,
+        src_def: Some(c.def),
+        skip_exprs: HashSet::new(),
+        cursor_uses: 0,
+        cursor_non_plain_index: false,
+        src_maybe_mutated: false,
+    };
+    usage.visit_expr(typed, ast, *body, false);
+    if usage.cursor_uses > 0 && !usage.cursor_non_plain_index && !usage.src_maybe_mutated {
+        let src_txt = src.get(c.span.start..c.span.end).unwrap_or("xs");
+        let elem_pat = match c.elem_pat_mode {
+            Mode::Via => "via elem",
+            Mode::Ref => "ref elem",
+            _ => "elem",
+        };
+        ctx.report(
+            &registry::PREFER_FOR,
+            loop_span,
+            format!(
+                "`for 0..len(...)` only indexing `{src_txt}` can iterate `{src_txt}` directly with `for {src_txt} as {elem_pat}`"
+            ),
+        )
+        .with_help(format!("rewrite to `for {src_txt} as {elem_pat} {{ ... }}`"));
+    }
+}
+
+/// Case B: Single-cursor `loop lo..hi as i` (with 0 or 1 extra accumulator slot) stepping `+1`.
+pub(super) fn check_prefer_for_on_loop(
     ctx: &mut LintContext<'_>,
     loop_ctx: &RecurLoopCtx<'_>,
     allow_diverge: bool,
@@ -38,77 +119,6 @@ pub(super) fn check_prefer_recur_in(
         ..
     } = *loop_ctx;
 
-    let Some(init) = inits.first() else {
-        return;
-    };
-    let _ = init;
-
-    // Case A: Already `recur in(0..len([ref] xs)) as i`, check if `i` is ONLY used as `xs[i]`.
-    for iter_init in inits.iter().filter(|i| i.is_iter) {
-        if iter_init.mode != Mode::Plain {
-            continue;
-        }
-        let Expr::Range {
-            start: Some(lo_expr),
-            end: Some(hi_expr),
-            inclusive: false,
-        } = &ast.expr(iter_init.value).value
-        else {
-            continue;
-        };
-        if !is_zero_int(ast, *lo_expr) {
-            continue;
-        }
-        let pat_id = match &ast.pattern(iter_init.pattern).value {
-            Pattern::Typed { pattern, .. } => *pattern,
-            _ => iter_init.pattern,
-        };
-        let Pattern::Binding(storage, cursor_name) = &ast.pattern(pat_id).value else {
-            continue;
-        };
-        if storage.mode != Mode::Plain {
-            continue;
-        }
-        let Some(cursor_def) = typed
-            .hir
-            .resolve(cursor_name.span)
-            .and_then(|r| r.definition())
-        else {
-            continue;
-        };
-        let Some(c) = extract_len_container(typed, ast, *hi_expr) else {
-            continue;
-        };
-        let mut usage = UsageScan {
-            cursor_def,
-            src_def: Some(c.def),
-            skip_exprs: HashSet::new(),
-            cursor_uses: 0,
-            cursor_non_plain_index: false,
-            src_maybe_mutated: false,
-        };
-        usage.visit_expr(typed, ast, body, false);
-        if usage.cursor_uses > 0 && !usage.cursor_non_plain_index && !usage.src_maybe_mutated {
-            let src_txt = src.get(c.span.start..c.span.end).unwrap_or("xs");
-            let elem_pat = match c.elem_pat_mode {
-                Mode::Via => "via elem",
-                Mode::Ref => "ref elem",
-                _ => "elem",
-            };
-            ctx.report(
-                &registry::PREFER_RECUR_IN,
-                loop_span,
-                format!(
-                    "`recur in(0..len(...))` only indexing `{src_txt}` can iterate `{src_txt}` directly with `recur in({src_txt}) as {elem_pat}`"
-                ),
-            )
-            .with_help(format!("rewrite to `recur in({src_txt}) as {elem_pat} {{ ... }}`"));
-            return;
-        }
-    }
-
-    // Case B: Single-cursor `recur lo..hi as i` (with or without extra state slots, `else`,
-    // multi-branch `+1` jumps, or non-cursor `where` invariants).
     if allow_diverge || jumps.is_empty() {
         return;
     }
@@ -119,9 +129,13 @@ pub(super) fn check_prefer_recur_in(
     {
         return;
     }
+    // `for` supports 0-state traversal (inits.len() == 1) or 1-state fold (inits.len() == 2).
+    // Multi-state loops with >= 2 non-cursor slots stay as `loop`.
+    if inits.len() > 2 {
+        return;
+    }
 
-    let state_inits: Vec<&lang_syntax::syntax::RecurInit> =
-        inits.iter().filter(|i| !i.is_iter).collect();
+    let state_inits = inits;
 
     for (state_idx, init) in state_inits.iter().enumerate() {
         let Expr::Range {
@@ -173,18 +187,42 @@ pub(super) fn check_prefer_recur_in(
             continue;
         }
 
+        // For 2-slot `loop lo..hi as i, acc_init as acc ... else { acc }`, only suggest fold `for`
+        // when `else` simply returns the accumulator binding (not a distinct fallback expression).
+        if state_inits.len() == 2 {
+            let other_idx = 1 - state_idx;
+            let Some(other_init) = state_inits.get(other_idx) else {
+                continue;
+            };
+            let Some(exit_expr) = exit else {
+                continue;
+            };
+            let other_pat = match &ast.pattern(other_init.pattern).value {
+                Pattern::Typed { pattern, .. } => *pattern,
+                _ => other_init.pattern,
+            };
+            let Pattern::Binding(_, acc_name) = &ast.pattern(other_pat).value else {
+                continue;
+            };
+            let Some(acc_def) = typed
+                .hir
+                .resolve(acc_name.span)
+                .and_then(|r| r.definition())
+            else {
+                continue;
+            };
+            let unwrapped_exit = super::super::util::unwrap_single_block_expr(ast, exit_expr);
+            if !is_path_to_def(typed, ast, unwrapped_exit, acc_def) {
+                continue;
+            }
+        }
+
         // Every direct `recur(...)` jump targeting this loop must advance `cursor_def` strictly by `+1`.
         let mut jump_step_exprs = HashSet::new();
         let mut all_jumps_step_one = true;
         for &(_, jump_args) in jumps {
             let is_named = jump_args.iter().any(|a| a.name.is_some());
             if is_named {
-                // If other state slots remain, dropping `cursor_name` from a 1-arg named jump
-                // would leave 0-arg `recur()`, which E0314 rejects when state slots exist.
-                if state_inits.len() > 1 && jump_args.len() == 1 {
-                    all_jumps_step_one = false;
-                    break;
-                }
                 let Some(jarg) = jump_args.iter().find(|a| {
                     a.name
                         .as_ref()
@@ -254,15 +292,13 @@ pub(super) fn check_prefer_recur_in(
                 _ => "elem",
             };
             ctx.report(
-                &registry::PREFER_RECUR_IN,
+                &registry::PREFER_FOR,
                 loop_span,
                 format!(
-                    "range `recur` indexing `{src_txt}` with `+1` step can use `recur in({src_txt}) as {elem_pat}`"
+                    "range `loop` indexing `{src_txt}` with `+1` step can use `for {src_txt} as {elem_pat}`"
                 ),
             )
-            .with_help(format!(
-                "rewrite to `recur in({src_txt}) as {elem_pat}`"
-            ));
+            .with_help(format!("rewrite to `for {src_txt} as {elem_pat}`"));
             return;
         }
 
@@ -271,31 +307,31 @@ pub(super) fn check_prefer_recur_in(
         } else {
             cursor_name.value.as_str()
         };
-        let in_clause = if pat_txt == "_" {
-            format!("in({range_txt})")
+        let for_clause = if pat_txt == "_" {
+            format!("for {range_txt}")
         } else {
-            format!("in({range_txt}) as {pat_txt}")
+            format!("for {range_txt} as {pat_txt}")
         };
         let mut builder = ctx
             .report(
-                &registry::PREFER_RECUR_IN,
+                &registry::PREFER_FOR,
                 loop_span,
-                format!("range `recur` with `+1` step can use `recur {in_clause}`"),
+                format!("range `loop` with `+1` step can use `{for_clause}`"),
             )
-            .with_help(format!("rewrite to `recur {in_clause}`"));
-        if let Some(fix) = build_range_prefer_in_fix(
-            file_id,
-            ast,
-            src,
-            init,
-            pat_txt,
-            &cursor_name.value,
-            state_idx,
-            state_inits.len(),
-            body,
-            exit.is_some(),
-            jumps,
-        ) {
+            .with_help(format!("rewrite to `{for_clause}`"));
+        if state_inits.len() == 1
+            && let Some(fix) = build_range_prefer_for_fix(
+                file_id,
+                ast,
+                src,
+                loop_span,
+                init,
+                pat_txt,
+                body,
+                exit.is_some(),
+                jumps,
+            )
+        {
             builder = builder.with_fix(fix);
         }
         let _ = builder;
@@ -304,40 +340,41 @@ pub(super) fn check_prefer_recur_in(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_range_prefer_in_fix(
+fn build_range_prefer_for_fix(
     file_id: lang_source::span::FileId,
     ast: &Ast,
     src: &str,
-    init: &lang_syntax::syntax::RecurInit,
+    loop_span: Span,
+    init: &lang_syntax::syntax::LoopInit,
     pat_txt: &str,
-    cursor_name: &str,
-    state_idx: usize,
-    state_count: usize,
     body: ExprId,
     has_exit: bool,
     jumps: &[(Span, &[RecurArg])],
 ) -> Option<Fix> {
+    if !src.get(loop_span.start..loop_span.end)?.starts_with("loop") {
+        return None;
+    }
     let range_span = ast.expr(init.value).span;
     let full_pat_span = ast.pattern(init.pattern).span;
-    let init_span = range_span.join(full_pat_span);
-    if src.get(init_span.start..init_span.end)?.contains("--") {
+    let header_span = Span::new(file_id, loop_span.start, full_pat_span.end);
+    if src.get(header_span.start..header_span.end)?.contains("--") {
         return None;
     }
     let range_txt = src.get(range_span.start..range_span.end)?;
-    let new_init = if pat_txt == "_" {
-        format!("in({range_txt})")
+    let new_header = if pat_txt == "_" {
+        format!("for {range_txt}")
     } else {
         let new_pat = if matches!(ast.pattern(init.pattern).value, Pattern::Typed { .. }) {
             src.get(full_pat_span.start..full_pat_span.end)?
         } else {
             pat_txt
         };
-        format!("in({range_txt}) as {new_pat}")
+        format!("for {range_txt} as {new_pat}")
     };
-    let mut edits = vec![TextEdit::new(init_span, new_init.clone())];
+    let mut edits = vec![TextEdit::new(header_span, new_header.clone())];
 
-    // Check whether single-slot unit auto-step loop ends with a sole trailing `recur(i + 1)`.
-    let sole_trailing_jump = if state_count == 1 && !has_exit && jumps.len() == 1 {
+    // Check whether single-slot unit loop ends with a sole trailing `recur(i + 1)`.
+    let sole_trailing_jump = if !has_exit && jumps.len() == 1 {
         if let Expr::Block {
             statements,
             helpers,
@@ -371,52 +408,17 @@ fn build_range_prefer_in_fix(
         }
         edits.push(TextEdit::new(del_span, String::new()));
     } else {
-        for &(jump_span, jump_args) in jumps {
+        for &(jump_span, _) in jumps {
             if src.get(jump_span.start..jump_span.end)?.contains("--") {
                 return None;
             }
-            if state_count == 1 {
-                edits.push(TextEdit::new(jump_span, "recur()".to_owned()));
-                continue;
-            }
-            let is_named = jump_args.iter().any(|a| a.name.is_some());
-            let rm_idx = if is_named {
-                jump_args
-                    .iter()
-                    .position(|a| a.name.as_ref().is_some_and(|n| n.value == cursor_name))?
-            } else {
-                state_idx
-            };
-            let arg_full_span = |arg: &RecurArg| -> Span {
-                let mut sp = ast.expr(arg.value).span;
-                if let Some(ms) = arg.mode_span {
-                    sp = ms.join(sp);
-                }
-                if let Some(n) = &arg.name {
-                    sp = n.span.join(sp);
-                }
-                sp
-            };
-            let rm_span = arg_full_span(jump_args.get(rm_idx)?);
-            let del_span = if rm_idx + 1 < jump_args.len() {
-                let next_span = arg_full_span(jump_args.get(rm_idx + 1)?);
-                Span::new(file_id, rm_span.start, next_span.start)
-            } else if rm_idx > 0 {
-                let prev_span = arg_full_span(jump_args.get(rm_idx - 1)?);
-                Span::new(file_id, prev_span.end, rm_span.end)
-            } else {
-                return None;
-            };
-            if src.get(del_span.start..del_span.end)?.contains("--") {
-                return None;
-            }
-            edits.push(TextEdit::new(del_span, String::new()));
+            edits.push(TextEdit::new(jump_span, "continue".to_owned()));
         }
     }
 
     Some(Fix {
-        id: format!("prefer_recur_in:{}:{}", file_id.0, init_span.start),
-        title: format!("Rewrite to `recur {new_init}`"),
+        id: format!("prefer_for:{}:{}", file_id.0, header_span.start),
+        title: format!("Rewrite to `{new_header}`"),
         safety: FixSafety::Safe,
         kind: FixKind::Lint,
         is_preferred: true,
@@ -814,7 +816,7 @@ impl UsageScan {
                                 }
                                 v.visit_expr(typed, ast, *body, false);
                             }
-                            lang_syntax::syntax::MatchArm::MetaRecur { source, arms, .. } => {
+                            lang_syntax::syntax::MatchArm::MetaFor { source, arms, .. } => {
                                 v.visit_expr(typed, ast, *source, false);
                                 visit_arms(v, typed, ast, arms);
                             }
@@ -869,7 +871,29 @@ impl UsageScan {
                     }
                 }
             }
-            Expr::RecurLoop {
+            Expr::For {
+                source,
+                mode,
+                state,
+                body,
+                exit,
+                ..
+            } => {
+                self.visit_expr(typed, ast, *source, !matches!(mode, Mode::Plain));
+                if let Some(st) = state {
+                    if matches!(st.mode, Mode::Mut | Mode::Shared)
+                        && self.references_src_root(typed, ast, st.value)
+                    {
+                        self.src_maybe_mutated = true;
+                    }
+                    self.visit_expr(typed, ast, st.value, !matches!(st.mode, Mode::Plain));
+                }
+                self.visit_expr(typed, ast, *body, false);
+                if let Some(e) = exit {
+                    self.visit_expr(typed, ast, *e, false);
+                }
+            }
+            Expr::Loop {
                 inits, body, exit, ..
             } => {
                 for init in inits {

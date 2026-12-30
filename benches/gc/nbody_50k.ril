@@ -77,10 +77,13 @@ fn make_bodies() -> new [mut]Body {
             mass: 0.0000515138902046611451 * sm,
         },
     ]
-    let (px, py, pz) = recur in(bodies) as ref b, 0.0 as px, 0.0 as py, 0.0 as pz {
-        recur(px + b.vx * b.mass, py + b.vy * b.mass, pz + b.vz * b.mass)
-    } else {
-        (px, py, pz)
+    var px = 0.0
+    var py = 0.0
+    var pz = 0.0
+    for bodies as ref b {
+        px += b.vx * b.mass
+        py += b.vy * b.mass
+        pz += b.vz * b.mass
     }
     bodies[0].vx = -px / sm
     bodies[0].vy = -py / sm
@@ -90,8 +93,8 @@ fn make_bodies() -> new [mut]Body {
 
 mut fn advance(mut bodies: [mut]Body, dt: f64) -> () {
     let n = len(ref bodies)
-    recur in(0..n) as i {
-        recur in((i + 1)..n) as j {
+    for 0..n as i {
+        for (i + 1)..n as j {
             let dx = bodies[i].x - bodies[j].x
             let dy = bodies[i].y - bodies[j].y
             let dz = bodies[i].z - bodies[j].z
@@ -108,7 +111,7 @@ mut fn advance(mut bodies: [mut]Body, dt: f64) -> () {
             bodies[j].vz = bodies[j].vz + dz * mi * mag
         }
     }
-    recur in(0..n) as k {
+    for 0..n as k {
         bodies[k].x = bodies[k].x + dt * bodies[k].vx
         bodies[k].y = bodies[k].y + dt * bodies[k].vy
         bodies[k].z = bodies[k].z + dt * bodies[k].vz
@@ -117,22 +120,18 @@ mut fn advance(mut bodies: [mut]Body, dt: f64) -> () {
 
 ref fn energy(ref bodies: [mut]Body) -> f64 {
     let n = len(ref bodies)
-    recur in(0..n) as i, 0.0 as e {
+    for 0..n as i, 0.0 as e {
         let ref bi = bodies[i]
         let ke = 0.5 * bi.mass * (bi.vx * bi.vx + bi.vy * bi.vy + bi.vz * bi.vz)
-        let pe = recur in((i + 1)..n) as j, 0.0 as p {
+        let pe = for (i + 1)..n as j, 0.0 as p {
             let ref bj = bodies[j]
             let dx = bi.x - bj.x
             let dy = bi.y - bj.y
             let dz = bi.z - bj.z
             let dist = Math::sqrt(dx * dx + dy * dy + dz * dz)
-            recur(p + (bi.mass * bj.mass) / dist)
-        } else {
-            p
+            p + (bi.mass * bj.mass) / dist
         }
-        recur(e + ke - pe)
-    } else {
-        e
+        e + ke - pe
     }
 }
 
@@ -142,7 +141,7 @@ fn main() -> () {
     if !(e0 > -0.169076 && e0 < -0.169074) {
         panic("benchmark check failed")
     }
-    recur in(0..50000) {
+    for 0..50000 {
         advance(mut bodies, 0.01)
     }
     let e1 = energy(ref bodies)

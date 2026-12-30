@@ -1,6 +1,380 @@
 use super::*;
 
 impl Builder<'_, '_> {
+    pub(super) fn for_loop(
+        &mut self,
+        source: &TirInSource,
+        pattern: TirPatId,
+        state: Option<&TirRecurInit>,
+        body: TirExprId,
+        exit: Option<TirExprId>,
+    ) -> Result<Register> {
+        enum IterSourceKind {
+            Range { inclusive: bool },
+            Array(Register),
+            FloatArray(Register),
+            Raw64Array(Register, crate::StackArrayElem),
+            Bytes(Register),
+            Map(Register),
+            Set(Register),
+        }
+        let (start_reg, end_reg, kind) = match source {
+            TirInSource::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let lo = self.expr(*start)?;
+                let hi = self.expr(*end)?;
+                (
+                    lo,
+                    hi,
+                    IterSourceKind::Range {
+                        inclusive: *inclusive,
+                    },
+                )
+            }
+            TirInSource::Array(src) => {
+                let is_f64 = self.is_f64_array_expr(*src);
+                let raw64 = self.raw64_array_elem_expr(*src);
+                let coll = self.collection(*src)?;
+                let zero = self.integer("0");
+                let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                (
+                    zero,
+                    len_reg,
+                    if is_f64 {
+                        IterSourceKind::FloatArray(coll)
+                    } else if let Some(elem) = raw64 {
+                        IterSourceKind::Raw64Array(coll, elem)
+                    } else {
+                        IterSourceKind::Array(coll)
+                    },
+                )
+            }
+            TirInSource::FloatArray(src) => {
+                let coll = self.collection(*src)?;
+                let zero = self.integer("0");
+                let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                (zero, len_reg, IterSourceKind::FloatArray(coll))
+            }
+            TirInSource::Bytes(src) => {
+                let coll = self.collection(*src)?;
+                let zero = self.integer("0");
+                let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                (zero, len_reg, IterSourceKind::Bytes(coll))
+            }
+            TirInSource::Map(src) => {
+                let coll = self.collection(*src)?;
+                let zero = self.integer("0");
+                let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                (zero, len_reg, IterSourceKind::Map(coll))
+            }
+            TirInSource::Set(src) => {
+                let coll = self.collection(*src)?;
+                let zero = self.integer("0");
+                let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                (zero, len_reg, IterSourceKind::Set(coll))
+            }
+        };
+
+        let mut init_regs = vec![start_reg];
+        let mut fold_sret_buf: Option<(Register, u32)> = None;
+        if let Some(st) = state {
+            let mut val = self.expr(st.value)?;
+            let flat_b = if self.use_stack_flat() {
+                self.tir()
+                    .expr(st.value)
+                    .ty
+                    .as_ref()
+                    .or(self.tir().pat(st.pattern).ty.as_ref())
+                    .and_then(|t| self.global.typed.flat_sret_bytes(&self.concrete(t)))
+                    .filter(|&b| b > 0)
+                    .map(|b| b as u32)
+            } else {
+                None
+            };
+            if let Some(b) = flat_b {
+                let buf = self.instruction_at(BlockId(0), Instruction::StackSretBuf(b));
+                val = self.runtime(RuntimeOp::SretCopy, vec![buf, val]);
+                fold_sret_buf = Some((buf, b));
+            }
+            init_regs.push(val);
+        }
+
+        let before = self.locals.clone();
+        let names: Vec<_> = before.keys().copied().collect();
+        let state_count = init_regs.len();
+        let header = self.block(state_count + names.len());
+        let prior_scopes = self.scopes.clone();
+        let scopes = prior_scopes.len();
+        self.terminate(Terminator::Jump(
+            header,
+            init_regs
+                .into_iter()
+                .chain(before.values().copied())
+                .collect(),
+        ));
+        self.current = Some(header);
+        let mut incoming = self.params(header).into_iter();
+        let state_params: Vec<Register> = incoming.by_ref().take(state_count).collect();
+        for (&name, value) in names.iter().zip(incoming) {
+            self.locals.insert(name, value);
+        }
+
+        let idx_reg = state_params.first().copied().unwrap_or(start_reg);
+        let acc_reg = state.and_then(|_| state_params.get(1).copied());
+        let start_small = self.function.reg_types.get(start_reg.0) == Some(&MirTy::SmallInt);
+        let end_small = self.function.reg_types.get(end_reg.0) == Some(&MirTy::SmallInt);
+        let (inclusive, idx_is_small) = match kind {
+            IterSourceKind::Range { inclusive: false } => (false, start_small && end_small),
+            IterSourceKind::Range { inclusive: true } => {
+                let safe_hi = start_small
+                    && end_small
+                    && self
+                        .function
+                        .blocks
+                        .iter()
+                        .flat_map(|b| b.instructions.iter())
+                        .find_map(|(r, i)| {
+                            (*r == end_reg).then_some(i).and_then(|inst| match inst {
+                                Instruction::ConstSmallInt(v) => Some(*v),
+                                _ => None,
+                            })
+                        })
+                        .is_some_and(|v| v < lang_abi::value::SMALL_INT_MAX);
+                (true, safe_hi)
+            }
+            IterSourceKind::Array(_)
+            | IterSourceKind::FloatArray(_)
+            | IterSourceKind::Raw64Array(_, _)
+            | IterSourceKind::Bytes(_)
+            | IterSourceKind::Map(_)
+            | IterSourceKind::Set(_) => {
+                if let Some(slot) = self.function.reg_types.get_mut(end_reg.0) {
+                    *slot = MirTy::SmallInt;
+                }
+                (false, true)
+            }
+        };
+        if idx_is_small && let Some(slot) = self.function.reg_types.get_mut(idx_reg.0) {
+            *slot = MirTy::SmallInt;
+        }
+
+        let header_locals = self.locals.clone();
+        let guard_exit_block = self.block(0);
+        let body_block = self.block(0);
+        let join = self.block(1 + names.len());
+        let cond = self.instruction(Instruction::IntBinOp {
+            op: if inclusive {
+                IntBinOp::Le
+            } else {
+                IntBinOp::Lt
+            },
+            left: idx_reg,
+            right: end_reg,
+        });
+        self.terminate(Terminator::Branch {
+            condition: cond,
+            yes: body_block,
+            no: guard_exit_block,
+        });
+
+        self.current = Some(body_block);
+        if let (Some(st), Some(acc)) = (state, acc_reg) {
+            self.bind(st.pattern, acc)?;
+        }
+        let elem_reg = match kind {
+            IterSourceKind::Range { .. } => idx_reg,
+            IterSourceKind::Array(coll) => self.runtime(RuntimeOp::ArrayGet, vec![coll, idx_reg]),
+            IterSourceKind::FloatArray(coll) => {
+                let raw = self.runtime(RuntimeOp::F64ArrayGet, vec![coll, idx_reg]);
+                self.instruction(Instruction::BoxF64(raw))
+            }
+            IterSourceKind::Raw64Array(coll, elem) => {
+                let raw = self.runtime(RuntimeOp::Raw64ArrayGet, vec![coll, idx_reg]);
+                match elem {
+                    crate::StackArrayElem::I64 => {
+                        if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                            *slot = MirTy::IntI64;
+                        }
+                        self.instruction(Instruction::BoxI64(raw))
+                    }
+                    _ => {
+                        if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                            *slot = MirTy::IntU64;
+                        }
+                        self.instruction(Instruction::BoxU64(raw))
+                    }
+                }
+            }
+            IterSourceKind::Bytes(coll) => self.runtime(RuntimeOp::Load, vec![coll, idx_reg]),
+            IterSourceKind::Map(coll) => self.runtime(RuntimeOp::IterAt, vec![coll, idx_reg]),
+            IterSourceKind::Set(coll) => self.runtime(RuntimeOp::MapKeyAt, vec![coll, idx_reg]),
+        };
+        self.bind(pattern, elem_reg)?;
+
+        self.recurs.push(super::RecurFrame {
+            header,
+            slots: Vec::new(),
+            names: names.clone(),
+            scopes,
+            break_target: join,
+            break_reachable: false,
+            for_continue: Some(super::ForContinueInfo {
+                idx_reg,
+                idx_is_small,
+                fold_sret_buf,
+                is_fold: state.is_some(),
+            }),
+        });
+        let body_result = self.expr(body)?;
+        let frame = self.recurs.pop();
+        let break_reachable = frame.is_some_and(|f| f.break_reachable);
+        if self.current.is_some() {
+            if state.is_some() {
+                self.disarm_consumed_expr(body);
+            }
+            self.unwind_scopes_to(scopes);
+            let mut next_acc = body_result;
+            if let Some((buf, _)) = fold_sret_buf {
+                next_acc = self.runtime(RuntimeOp::SretCopy, vec![buf, next_acc]);
+            }
+            let one = self.integer("1");
+            let next_idx = self.instruction(Instruction::IntBinOp {
+                op: IntBinOp::Add,
+                left: idx_reg,
+                right: one,
+            });
+            if idx_is_small && let Some(rty) = self.function.reg_types.get_mut(next_idx.0) {
+                *rty = MirTy::SmallInt;
+            }
+            let mut jump_args = Vec::with_capacity(state_count + names.len());
+            jump_args.push(next_idx);
+            if state.is_some() {
+                jump_args.push(next_acc);
+            }
+            jump_args.extend(names.iter().filter_map(|id| self.locals.get(id).copied()));
+            self.terminate(Terminator::Jump(header, jump_args));
+        }
+
+        self.current = Some(guard_exit_block);
+        self.locals = header_locals;
+        self.scopes = prior_scopes.clone();
+        let exit_result = if let Some(acc) = acc_reg {
+            acc
+        } else if let Some(exit_expr) = exit {
+            self.expr(exit_expr)?
+        } else {
+            self.unit()
+        };
+        let exit_normal = self.current.is_some();
+        if exit_normal {
+            self.join_with(join, &names, exit_result);
+        }
+
+        self.scopes = prior_scopes;
+        self.locals = before;
+        if exit_normal || break_reachable {
+            self.current = Some(join);
+            for (id, parameter) in names.into_iter().zip(self.params(join).into_iter().skip(1)) {
+                self.locals.insert(id, parameter);
+            }
+            Ok(self.result_param(join))
+        } else {
+            self.current = None;
+            Ok(self.register())
+        }
+    }
+
+    pub(super) fn loop_break(&mut self, value: Option<TirExprId>, span: Span) -> Result<()> {
+        let Some(target) = self.recurs.last().cloned() else {
+            return Err(self.unsupported(span, "break without enclosing loop"));
+        };
+        if self.current.is_none() {
+            return Ok(());
+        }
+        let val = if let Some(v) = value {
+            let reg = self.expr(v)?;
+            self.disarm_consumed_expr(v);
+            reg
+        } else {
+            self.unit()
+        };
+        if self.current.is_none() {
+            return Ok(());
+        }
+        self.unwind_scopes_to(target.scopes);
+        self.join_with(target.break_target, &target.names, val);
+        if let Some(frame) = self.recurs.last_mut() {
+            frame.break_reachable = true;
+        }
+        self.current = None;
+        Ok(())
+    }
+
+    pub(super) fn loop_continue(&mut self, value: Option<TirExprId>, span: Span) -> Result<()> {
+        let Some(target) = self.recurs.last().cloned() else {
+            return Err(self.unsupported(span, "continue without enclosing loop"));
+        };
+        let Some(info) = target.for_continue else {
+            return Err(self.unsupported(span, "continue without enclosing for loop"));
+        };
+        if self.current.is_none() {
+            return Ok(());
+        }
+        let next_acc = if info.is_fold {
+            let reg = if let Some(v) = value {
+                let reg = self.expr(v)?;
+                self.disarm_consumed_expr(v);
+                reg
+            } else {
+                self.unit()
+            };
+            if self.current.is_none() {
+                return Ok(());
+            }
+            Some(reg)
+        } else {
+            if let Some(v) = value {
+                let _ = self.expr(v)?;
+                if self.current.is_none() {
+                    return Ok(());
+                }
+            }
+            None
+        };
+        self.unwind_scopes_to(target.scopes);
+        let one = self.integer("1");
+        let next_idx = self.instruction(Instruction::IntBinOp {
+            op: IntBinOp::Add,
+            left: info.idx_reg,
+            right: one,
+        });
+        if info.idx_is_small
+            && let Some(rty) = self.function.reg_types.get_mut(next_idx.0)
+        {
+            *rty = MirTy::SmallInt;
+        }
+        let mut jump_args = Vec::with_capacity(2 + target.names.len());
+        jump_args.push(next_idx);
+        if let Some(mut acc) = next_acc {
+            if let Some((buf, _)) = info.fold_sret_buf {
+                acc = self.runtime(RuntimeOp::SretCopy, vec![buf, acc]);
+            }
+            jump_args.push(acc);
+        }
+        jump_args.extend(
+            target
+                .names
+                .iter()
+                .filter_map(|id| self.locals.get(id).copied()),
+        );
+        self.terminate(Terminator::Jump(target.header, jump_args));
+        self.current = None;
+        Ok(())
+    }
+
     pub(super) fn recur_loop(
         &mut self,
         inits: &[TirRecurInit],
@@ -320,6 +694,7 @@ impl Builder<'_, '_> {
                 }
                 InitShape::Range {
                     single_cursor: false,
+                    inclusive,
                     lo_name,
                     hi_name,
                     ..
@@ -338,6 +713,7 @@ impl Builder<'_, '_> {
                             self.locals.insert(def, hi_reg);
                         }
                     }
+                    single_cursor_guards.push((lo_reg, hi_reg, inclusive));
                     frame_slots.push(super::RecurSlotKind::Range {
                         single_cursor: false,
                         lo_name,
@@ -396,25 +772,44 @@ impl Builder<'_, '_> {
         }
 
         if single_cursor_guards.is_empty() {
+            let join = self.block(1 + names.len());
             self.recurs.push(super::RecurFrame {
                 header,
                 slots: frame_slots,
                 names: names.clone(),
                 scopes,
+                break_target: join,
+                break_reachable: false,
+                for_continue: None,
             });
             let result = self.expr(body)?;
-            self.recurs.pop();
-            if self.current.is_none() {
-                self.scopes = prior_scopes;
-                self.locals = before;
-            } else {
-                self.locals.retain(|k, _| before.contains_key(k));
+            let frame = self.recurs.pop();
+            let break_reachable = frame.is_some_and(|f| f.break_reachable);
+            let body_normal = self.current.is_some();
+            if !break_reachable {
+                if !body_normal {
+                    self.scopes = prior_scopes;
+                    self.locals = before;
+                } else {
+                    self.locals.retain(|k, _| before.contains_key(k));
+                }
+                return Ok(result);
             }
-            return Ok(result);
+            if body_normal {
+                self.join_with(join, &names, result);
+            }
+            self.scopes = prior_scopes;
+            self.locals = before;
+            self.current = Some(join);
+            for (id, parameter) in names.into_iter().zip(self.params(join).into_iter().skip(1)) {
+                self.locals.insert(id, parameter);
+            }
+            return Ok(self.result_param(join));
         }
 
         let header_locals = self.locals.clone();
         let guard_exit_block = self.block(0);
+        let join = self.block(1 + names.len());
         for &(lo_reg, hi_reg, inclusive) in &single_cursor_guards {
             let op = if inclusive {
                 IntBinOp::Le
@@ -440,6 +835,9 @@ impl Builder<'_, '_> {
             slots: frame_slots.clone(),
             names: names.clone(),
             scopes,
+            break_target: join,
+            break_reachable: false,
+            for_continue: None,
         });
         for (pat, idx_reg, kind) in iter_bindings {
             let elem_reg = match kind {
@@ -475,7 +873,8 @@ impl Builder<'_, '_> {
             self.bind(pat, elem_reg)?;
         }
         let body_result = self.expr(body)?;
-        self.recurs.pop();
+        let popped_frame = self.recurs.pop();
+        let break_reachable = popped_frame.is_some_and(|f| f.break_reachable);
         let body_normal = self.current.is_some();
 
         if auto_step_unit {
@@ -511,7 +910,6 @@ impl Builder<'_, '_> {
             return Ok(self.unit());
         }
 
-        let join = self.block(1 + names.len());
         if body_normal {
             self.join_with(join, &names, body_result);
         }
@@ -531,7 +929,7 @@ impl Builder<'_, '_> {
 
         self.scopes = prior_scopes;
         self.locals = before;
-        if body_normal || exit_normal {
+        if body_normal || exit_normal || break_reachable {
             self.current = Some(join);
             for (id, parameter) in names.into_iter().zip(self.params(join).into_iter().skip(1)) {
                 self.locals.insert(id, parameter);

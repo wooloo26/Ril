@@ -49,7 +49,7 @@ pkg fn parse_refined_type_slot(base: ?TypeId) @Parser -> !<?TypeId, Diagnostic> 
     let first_pipe_span = State::cur_span()
     let preds = {
         let mut preds: []RefinementPred = []
-        recur @diverge {
+        loop @diverge {
             if State::eat_text("|>") {
                 State::skip_lines()
                 Array::push(mut preds, parse_refinement_pred(true)?)
@@ -80,7 +80,7 @@ pkg fn parse_guard_only_type() @Parser -> !<TypeId, Diagnostic> {
     let start = State::cur_span()
     let preds = {
         let mut preds: []RefinementPred = []
-        recur @diverge {
+        loop @diverge {
             if State::eat_text("|>") {
                 State::skip_lines()
                 Array::push(mut preds, parse_refinement_pred(true)?)
@@ -115,7 +115,7 @@ fn parse_type_refinement(pattern: bool) @Parser -> !<TypeId, Diagnostic> {
     let start = Parser::ty(base)._.span
     let preds = {
         let mut preds: []RefinementPred = []
-        recur @diverge {
+        loop @diverge {
             if State::eat_text("|>") {
                 State::skip_lines()
                 Array::push(mut preds, parse_refinement_pred(true)?)
@@ -347,7 +347,7 @@ pkg fn parse_type_union(pattern: bool) @Parser -> !<TypeId, Diagnostic> {
     let start = Parser::ty(first)._.span
     let members = {
         let mut members: []TypeId = [first]
-        recur @diverge {
+        loop @diverge {
             if State::eat_text("|") {
                 State::skip_lines()
                 Array::push(mut members, parse_type_prefix(pattern)?)
@@ -647,7 +647,7 @@ fn parse_type_postfix(pattern: bool) @Parser -> !<TypeId, Diagnostic> {
     let start = State::cur_span()
     let ty = parse_type_atom(pattern)?
     var node = Parser::add_ty(State::join_last(start), ty)
-    recur @diverge {
+    loop @diverge {
         if State::tight_kind(Kind::Dot) {
             let _ = State::bump_span()
             if State::eat_kind(Kind::Ident(IdentKind::Wildcard)) {
@@ -854,8 +854,8 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> !<TypeNode, Diagnos
         State::close_delim(")")?
         return Ok(TypeNode::Unit)
     }
-    if !pattern && Lookahead::at_in_gen_clause() {
-        let (.., pat, iterable) = ParseExpr::parse_in_gen_clause(false)?
+    if !pattern && State::is_text("for") {
+        let (.., pat, iterable) = ParseExpr::parse_for_clause(false)?
         State::skip_lines()
         State::require_text("->")?
         State::skip_lines()
@@ -900,7 +900,7 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> !<TypeNode, Diagnos
             }
             Ok(Parser::ty(only)._.value)
         }
-        _ -> Ok(TypeNode::Tuple([in(elements) as (_, st, ty) -> (st, ty)]))
+        _ -> Ok(TypeNode::Tuple([for elements as (_, st, ty) -> (st, ty)]))
     }
 }
 
@@ -915,7 +915,7 @@ fn parse_nominal_or_sum_pattern(outer: ?Name) @Parser -> new !<TypeNode, Diagnos
             0 -> Parser::add_ty(sp, TypeNode::Unit)
             1 -> items[0]
             _ -> {
-                let elems: [](Storage, TypeId) = [in(items) as item -> (
+                let elems: [](Storage, TypeId) = [for items as item -> (
                     Nodes::plain_storage(),
                     item,
                 )]
@@ -928,7 +928,7 @@ fn parse_nominal_or_sum_pattern(outer: ?Name) @Parser -> new !<TypeNode, Diagnos
     State::skip_lines()
     let mut variants: []SumVariantPattern = []
     var rest = false
-    recur @diverge {
+    loop @diverge {
         if !State::is_text("}}") {
             if State::eat_text("..") {
                 rest = true
@@ -997,7 +997,7 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
     State::skip_lines()
     let mut fields: []TypeField = []
     var tail: ?FieldTail = None
-    recur @diverge {
+    loop @diverge {
         if !State::is_text("}}") {
             if State::eat_text("..") {
                 let _ = State::eat_text("let")
@@ -1014,9 +1014,8 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
                 State::skip_lines()
             } else {
                 let attrs = ParseStmt::parse_member_attributes()?
-                if !pattern && len(attrs) == 0 && len(ref fields) == 0 &&
-                    Lookahead::at_in_gen_clause() {
-                    let (.., pat, iterable) = ParseExpr::parse_in_gen_clause(false)?
+                if !pattern && len(attrs) == 0 && len(ref fields) == 0 && State::is_text("for") {
+                    let (.., pat, iterable) = ParseExpr::parse_for_clause(false)?
                     State::skip_lines()
                     State::require_text("->")?
                     State::skip_lines()
@@ -1112,10 +1111,10 @@ fn parse_sum_literal_type() @Parser -> new !<TypeNode, Diagnostic> {
     let _ = State::open_delim("{{", "}}", Layout::Block)?
     let mut items: []SumLiteralItem = []
     let _ = State::separators()
-    recur @diverge {
+    loop @diverge {
         if !State::is_text("}}") {
-            let item = if Lookahead::at_in_gen_clause() {
-                let (.., pat, iterable) = ParseExpr::parse_in_gen_clause(false)?
+            let item = if State::is_text("for") {
+                let (.., pat, iterable) = ParseExpr::parse_for_clause(false)?
                 State::skip_lines()
                 State::require_text("->")?
                 State::skip_lines()

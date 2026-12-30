@@ -9,25 +9,20 @@ fn main() -> () {
     is_prime[0] = false
     is_prime[1] = false
 
-    recur in(2..limit) as p {
-        if p * p < limit {
-            if is_prime[p] {
-                recur (p * p)..limit as m {
-                    is_prime[m] = false
-                    recur(m + p)
-                }
-            }
-            recur()
+    for 2..limit as p {
+        if p * p >= limit {
+            break
         }
-    } else {
-        ()
+        if is_prime[p] {
+            loop (p * p)..limit as m {
+                is_prime[m] = false
+                recur(m + p)
+            }
+        }
     }
 
-    let count = recur in(0..limit) as i, 0 as acc {
-        let next = if is_prime[i] { acc + 1 } else { acc }
-        recur(next)
-    } else {
-        acc
+    let count = for 0..limit as i, 0 as acc {
+        if is_prime[i] { acc + 1 } else { acc }
     }
     if !(count == 17984) {
         panic("benchmark check failed")

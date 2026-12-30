@@ -303,7 +303,21 @@ impl Checker<'_> {
             fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: ExprId) {
                 match &ast.expr(id).value {
                     Expr::Closure { .. } | Expr::Meta(_) => {}
-                    Expr::RecurLoop { inits, exit, .. } => {
+                    Expr::For {
+                        source,
+                        state,
+                        exit,
+                        ..
+                    } => {
+                        self.visit_expr(ast, *source);
+                        if let Some(st) = state {
+                            self.visit_expr(ast, st.value);
+                        }
+                        if let Some(exit) = exit {
+                            self.visit_expr(ast, *exit);
+                        }
+                    }
+                    Expr::Loop { inits, exit, .. } => {
                         for init in inits {
                             self.visit_expr(ast, init.value);
                         }

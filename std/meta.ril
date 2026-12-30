@@ -170,11 +170,9 @@ pub type fn FieldKey<T> -> type {
 }
 
 meta fn str_contains(items: []str, needle: str) -> bool {
-    recur in(items) as item {
+    for items as item {
         if item == needle {
-            true
-        } else {
-            recur()
+            break true
         }
     } else {
         false
@@ -201,7 +199,7 @@ pub meta fn type_name<T>(target: type<T>) -> str
 -- meta let KEYS = Meta::field_keys(<Point>)
 -- ```
 pub meta fn field_keys<T |> Record>(target: type<T>) -> []str {
-    [in(fields(target)) as f -> f.key]
+    [for fields(target) as f -> f.key]
 }
 
 -- Lists `Field` descriptors of an accessible record in UTF-8 byte order.
@@ -226,7 +224,7 @@ pub meta fn tuple_arity<T |> Tuple>(target: type<T>) -> Nat
 -- meta let TAGS = Meta::sum_tags(<Shape>)
 -- ```
 pub meta fn sum_tags<T |> Sum>(target: type<T>) -> []str {
-    [in(sum_cases(target)) as c -> c.tag]
+    [for sum_cases(target) as c -> c.tag]
 }
 
 -- Lists `SumCase` descriptors of an accessible sum type in UTF-8 byte order.
@@ -263,11 +261,9 @@ pub meta fn has_default<T |> NominalRecord>(
     meta key: str |> KeyOf<T>,
 ) -> bool {
     let fs = fields(target)
-    recur in(fs) as f {
+    for fs as f {
         if f.key == key {
-            f.has_default
-        } else {
-            recur()
+            break f.has_default
         }
     } else {
         false

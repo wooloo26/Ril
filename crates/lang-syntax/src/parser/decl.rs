@@ -407,7 +407,7 @@ impl Parser<'_> {
             {
                 let expr = if matches!(
                     self.peek_token(1).map(|t| t.kind),
-                    Some(Kind::Keyword(Kw::If | Kw::Match | Kw::Recur))
+                    Some(Kind::Keyword(Kw::If | Kw::Match | Kw::For))
                 ) {
                     self.atom(super::expr::ExprContext::default())?
                 } else {

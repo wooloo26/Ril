@@ -446,7 +446,7 @@ impl Checker<'_> {
                         state.result = self.join(env, span, state.result.clone(), found);
                     }
                 }
-                MatchArm::MetaRecur {
+                MatchArm::MetaFor {
                     pattern,
                     source,
                     arms: inner_arms,

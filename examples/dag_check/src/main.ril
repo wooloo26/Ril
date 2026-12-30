@@ -36,7 +36,7 @@ fn find_cycle(graph: [str: []str], names: []str) -> ?str {
     with @ctl Cycle::found = \edge -> Some(edge)
     let mut visiting: Set<str> = Set::empty()
     let mut visited: Set<str> = Set::empty()
-    recur in(names) as name {
+    for names as name {
         visit(name)
     }
     None
@@ -54,7 +54,7 @@ where
             let _ = Set::remove(mut visiting, node)
         }
         if let Some(deps) = graph?[node] {
-            recur in(deps) as dep {
+            for deps as dep {
                 visit(dep)
             }
         }
@@ -75,7 +75,7 @@ fn main() @io -> () {
     let (graph, names): ([str: []str], []str) = {
         let mut graph_mut: [str: []str] = [:]
         let mut names_mut: []str = []
-        recur in(entries) as entry {
+        for entries as entry {
             if let Some(mod_name) = String::strip_suffix(entry._.name, ".ril") {
                 let content = match Fs::read_text(Path::join("std", entry._.name)) {
                     Ok(s) -> s

@@ -106,7 +106,7 @@ let number = (1, "s").2
 
 -- @case conditional_never_joins compile-pass
 fn choose(x: bool) -> int { if x { return 1 } else { 2 } }
-fn forever() -> never { recur @diverge { recur() } }
+fn forever() -> never { loop @diverge { recur() } }
 
 -- @case locally_generalized_closure compile-pass
 use std/test::assert
@@ -1254,4 +1254,82 @@ fn main() -> () {
     assert(v == 42)
     assert(opt?._.inner._.x == Some(42))
     assert(f(o) == 42)
+}
+
+-- @case track_b_for_break_value_requires_else_e0301 compile-fail E0301 stage=type
+fn bad(xs: []int) -> () {
+    for xs as x {
+        if x > 0 {
+            break x
+        }
+    }
+}
+
+-- @case track_b_for_continue_value_on_zero_state_e0301 compile-fail E0301 stage=type
+fn bad(xs: []int) -> () {
+    for xs as x {
+        if x > 0 {
+            continue x
+        }
+    }
+}
+
+-- @case track_b_recur_inside_for_rejected_e0707 compile-fail E0707 stage=hir
+fn bad(xs: []int) -> () {
+    for xs as _ {
+        recur()
+    }
+}
+
+-- @case track_b_continue_inside_loop_rejected_e0707 compile-fail E0707 stage=hir
+fn bad(n: int) -> () {
+    loop 0..n as i {
+        if i == 1 {
+            continue
+        }
+        recur(i + 1)
+    }
+}
+
+-- @case track_b_break_outside_loop_rejected_e0707 compile-fail E0707 stage=hir
+fn bad() -> () {
+    break
+}
+
+-- @case track_b_break_across_closure_rejected_e0707 compile-fail E0707 stage=hir
+fn bad(xs: []int) -> () {
+    for xs as _ {
+        let f = \-> { break }
+        f()
+    }
+}
+
+-- @case track_b_break_inside_defer_rejected_e0707 compile-fail E0707 stage=hir
+fn bad(xs: []int) -> () {
+    for xs as _ {
+        defer { break }
+    }
+}
+
+-- @case track_b_for_diverge_rejected_e0120 compile-fail E0120 stage=parse
+fn bad(xs: []int) -> () {
+    for @diverge xs as _ {
+        ()
+    }
+}
+
+-- @case track_b_fold_for_else_rejected_e0120 compile-fail E0120 stage=parse
+fn bad(xs: []int) -> int {
+    for xs as x, 0 as acc {
+        acc + x
+    } else {
+        acc
+    }
+}
+
+-- @case track_b_loop_diverge_without_break_is_never_pass compile-pass
+fn spin() -> never {
+    loop @diverge {
+        recur()
+    }
 }

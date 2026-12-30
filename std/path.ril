@@ -36,9 +36,9 @@ pub fn normalize(path: str) @gc -> str {
     let drive_abs = drive != "" && String::starts_with(body, "/")
     let parts = String::split(body, "/")
     let mut stack: []str = []
-    recur in(parts) as seg {
+    for parts as seg {
         if seg == "" || seg == "." {
-            recur()
+            continue
         }
         if seg == ".." {
             let slen = len(ref stack)
@@ -85,10 +85,8 @@ pub fn join(base: str, child: str) @gc -> str {
 
 -- Joins an array of path segments left-to-right.
 pub ref fn join_all(ref segments: []str) @gc -> str {
-    recur in(segments) as seg, "" as acc {
-        recur(join(acc, seg))
-    } else {
-        acc
+    for segments as seg, "" as acc {
+        join(acc, seg)
     }
 }
 

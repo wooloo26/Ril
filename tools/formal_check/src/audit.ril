@@ -17,24 +17,16 @@ fn skip_hidden(name: str) -> bool {
 
 pkg fn find_formal_dir(start: str) @Fs::Read -> str {
     let initial = Fs::canonicalize(start) |> Result::value_or(start)
-    recur in(0..16), initial as cur {
+    let _ = for 0..16, initial as cur {
         if Fs::is_file(Path::join(cur, "Cargo.toml")) && Fs::is_dir(Path::join(cur, "formal")) {
-            Path::join(cur, "formal")
-        } else {
-            match Path::parent(cur) {
-                Some(p) -> {
-                    if p == cur || p == "" {
-                        Path::join(start, "formal")
-                    } else {
-                        recur(p)
-                    }
-                }
-                None -> Path::join(start, "formal")
-            }
+            return Path::join(cur, "formal")
         }
-    } else {
-        Path::join(start, "formal")
+        match Path::parent(cur) {
+            Some(p) if p != cur && p != "" -> p
+            _ -> return Path::join(start, "formal")
+        }
     }
+    Path::join(start, "formal")
 }
 
 fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Runner -> !<(int, str), str> {
@@ -245,7 +237,7 @@ pkg fn run_all(
     let output = audit_entrypoint(formal_dir, scratch_root, "Audit")?
     let _ = audit_entrypoint(formal_dir, scratch_root, "Main")?
     let probes = rejection_probes()
-    recur in(0..len(probes)) as i {
+    for 0..len(probes) as i {
         audit_rejection(formal_dir, scratch_root, i, probes[i])?
     }
     trailing_declaration_rejection(formal_dir, scratch_root)?

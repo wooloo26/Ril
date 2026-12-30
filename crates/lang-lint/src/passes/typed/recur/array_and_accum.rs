@@ -14,6 +14,92 @@ use super::{
     len_of_expr_mode,
 };
 
+pub(super) fn check_manual_array_extend_for(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    file_path: &str,
+    expr_id: ExprId,
+) -> bool {
+    let TypedEnv {
+        typed, ast, src, ..
+    } = env;
+    if is_low_layer_array_stdlib(file_path) {
+        return false;
+    }
+    let spanned = ast.expr(expr_id);
+    let loop_span = spanned.span;
+    let Expr::For {
+        is_meta: false,
+        source,
+        mode: Mode::Plain,
+        pattern,
+        state: None,
+        spec,
+        body,
+        exit: None,
+        ..
+    } = &spanned.value
+    else {
+        return false;
+    };
+    if !spec.invariants.is_empty() || !spec.helpers.is_empty() {
+        return false;
+    }
+    let pat_id = match &ast.pattern(*pattern).value {
+        Pattern::Typed { pattern, .. } => *pattern,
+        _ => *pattern,
+    };
+    if let Pattern::Binding(st, elem_name) = &ast.pattern(pat_id).value
+        && st.mode == Mode::Plain
+        && let Some(elem_def) = typed
+            .hir
+            .resolve(elem_name.span)
+            .and_then(|r| r.definition())
+        && let push_e = unwrap_single_block_expr(ast, *body)
+        && let Expr::Call {
+            callee: push_callee,
+            args: push_args,
+        } = &ast.expr(push_e).value
+        && is_array_push_callee(typed, ast, *push_callee)
+        && push_args.len() == 2
+        && let (Some(dst_arg), Some(elem_arg)) = (push_args.first(), push_args.get(1))
+        && dst_arg.name.is_none()
+        && dst_arg.mode == Mode::Mut
+        && elem_arg.name.is_none()
+        && elem_arg.mode == Mode::Plain
+        && is_path_to_def(typed, ast, elem_arg.value, elem_def)
+    {
+        let src_span = ast.expr(*source).span;
+        let dst_span = ast.expr(dst_arg.value).span;
+        let src_plain_array = typed.types.get(&src_span).is_some_and(|t| {
+            matches!(
+                unwrap_refined_ty(t),
+                Ty::Array(elem) if elem.mode.mode == Mode::Plain && !elem.mode.variable
+            )
+        });
+        let dst_plain_array = typed.types.get(&dst_span).is_some_and(|t| {
+            matches!(
+                unwrap_refined_ty(t),
+                Ty::Array(elem) if elem.mode.mode == Mode::Plain && !elem.mode.variable
+            )
+        });
+        let src_txt = src.get(src_span.start..src_span.end).unwrap_or("src");
+        let dst_txt = src.get(dst_span.start..dst_span.end).unwrap_or("dst");
+        if src_plain_array && dst_plain_array && src_txt.trim() != dst_txt.trim() {
+            ctx.report(
+                &registry::MANUAL_ARRAY_EXTEND,
+                loop_span,
+                format!(
+                    "`for` loop appending every element of `{src_txt}` into `{dst_txt}` can use `Array::extend`"
+                ),
+            )
+            .with_help(format!("use `Array::extend(mut {dst_txt}, {src_txt})`"));
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn check_manual_array_copy_loop(
     ctx: &mut LintContext<'_>,
     loop_ctx: &RecurLoopCtx<'_>,
@@ -27,83 +113,17 @@ pub(super) fn check_manual_array_copy_loop(
         file_path,
         loop_span,
         inits,
-        spec,
         body,
         exit,
         ..
     } = *loop_ctx;
     // 5. `manual_array_extend` & `manual_array_slice`
     let mut reported_array_copy_loop = false;
-    // Also detect `recur in(src) as x { Array::push(mut dst, x) }` -> `Array::extend(mut dst, ref src)`.
-    if want_array_extend
-        && !is_low_layer_array_stdlib(file_path)
-        && inits.len() == 1
-        && exit.is_none()
-        && spec.invariants.is_empty()
-        && spec.helpers.is_empty()
-        && let Some(init) = inits.first()
-        && init.is_iter
-        && init.mode == Mode::Plain
-    {
-        let pat_id = match &ast.pattern(init.pattern).value {
-            Pattern::Typed { pattern, .. } => *pattern,
-            _ => init.pattern,
-        };
-        if let Pattern::Binding(st, elem_name) = &ast.pattern(pat_id).value
-            && st.mode == Mode::Plain
-            && let Some(elem_def) = typed
-                .hir
-                .resolve(elem_name.span)
-                .and_then(|r| r.definition())
-            && let push_e = unwrap_single_block_expr(ast, body)
-            && let Expr::Call {
-                callee: push_callee,
-                args: push_args,
-            } = &ast.expr(push_e).value
-            && is_array_push_callee(typed, ast, *push_callee)
-            && push_args.len() == 2
-            && let (Some(dst_arg), Some(elem_arg)) = (push_args.first(), push_args.get(1))
-            && dst_arg.name.is_none()
-            && dst_arg.mode == Mode::Mut
-            && elem_arg.name.is_none()
-            && elem_arg.mode == Mode::Plain
-            && is_path_to_def(typed, ast, elem_arg.value, elem_def)
-        {
-            let src_span = ast.expr(init.value).span;
-            let dst_span = ast.expr(dst_arg.value).span;
-            let src_plain_array = typed.types.get(&src_span).is_some_and(|t| {
-                matches!(
-                    unwrap_refined_ty(t),
-                    Ty::Array(elem) if elem.mode.mode == Mode::Plain && !elem.mode.variable
-                )
-            });
-            let dst_plain_array = typed.types.get(&dst_span).is_some_and(|t| {
-                matches!(
-                    unwrap_refined_ty(t),
-                    Ty::Array(elem) if elem.mode.mode == Mode::Plain && !elem.mode.variable
-                )
-            });
-            let src_txt = src.get(src_span.start..src_span.end).unwrap_or("src");
-            let dst_txt = src.get(dst_span.start..dst_span.end).unwrap_or("dst");
-            if src_plain_array && dst_plain_array && src_txt.trim() != dst_txt.trim() {
-                ctx.report(
-                    &registry::MANUAL_ARRAY_EXTEND,
-                    loop_span,
-                    format!(
-                        "`recur in` loop appending every element of `{src_txt}` into `{dst_txt}` can use `Array::extend`"
-                    ),
-                )
-                .with_help(format!("use `Array::extend(mut {dst_txt}, {src_txt})`"));
-                return true;
-            }
-        }
-    }
     if (want_array_extend || want_array_slice)
         && !is_low_layer_array_stdlib(file_path)
         && inits.len() == 1
         && exit.is_none()
         && let Some(init) = inits.first()
-        && !init.is_iter
         && let Expr::Range {
             start: Some(lo_expr),
             end: Some(hi_expr),
@@ -128,20 +148,8 @@ pub(super) fn check_manual_array_copy_loop(
                 if let (Some(lo_def), Some(hi_def)) = (
                     typed.hir.resolve(lo.span).and_then(|r| r.definition()),
                     typed.hir.resolve(hi.span).and_then(|r| r.definition()),
-                ) && let top = unwrap_single_block_expr(ast, body)
-                    && let Expr::If {
-                        is_meta: false,
-                        condition,
-                        yes,
-                        no: None,
-                    } = &ast.expr(top).value
-                    && let Some(cond) = condition.as_single_expr()
-                    && let Expr::Binary { op, left, right } = &ast.expr(cond).value
-                    && op.value == "<"
-                    && is_path_to_def(typed, ast, *left, lo_def)
-                    && is_path_to_def(typed, ast, *right, hi_def)
-                {
-                    Some((lo.value.as_str(), lo_def, Some(hi_def), *yes))
+                ) {
+                    Some((lo.value.as_str(), lo_def, Some(hi_def), body))
                 } else {
                     None
                 }
@@ -262,14 +270,14 @@ pub(in crate::passes::typed) fn check_recur_string_accum(
     ast: &Ast,
     src: &str,
     _loop_span: Span,
-    inits: &[lang_syntax::syntax::RecurInit],
+    inits: &[lang_syntax::syntax::LoopInit],
     body: ExprId,
 ) {
     if !ctx.may_fire(&registry::STRING_CONCAT_IN_LOOP) {
         return;
     }
     let mut str_slots: Vec<(usize, String)> = Vec::new();
-    for (idx, init) in inits.iter().filter(|i| !i.is_iter).enumerate() {
+    for (idx, init) in inits.iter().enumerate() {
         let pat_span = ast.pattern(init.pattern).span;
         let val_span = ast.expr(init.value).span;
         let is_str = typed
@@ -336,14 +344,14 @@ pub(in crate::passes::typed) fn check_recur_array_concat(
     typed: &TypedProgram,
     ast: &Ast,
     src: &str,
-    inits: &[lang_syntax::syntax::RecurInit],
+    inits: &[lang_syntax::syntax::LoopInit],
     body: ExprId,
 ) {
     if !ctx.may_fire(&registry::ARRAY_CONCAT_IN_LOOP) {
         return;
     }
     let mut arr_slots: Vec<(usize, String)> = Vec::new();
-    for (idx, init) in inits.iter().filter(|i| !i.is_iter).enumerate() {
+    for (idx, init) in inits.iter().enumerate() {
         let pat_span = ast.pattern(init.pattern).span;
         let val_span = ast.expr(init.value).span;
         let is_arr = typed

@@ -55,7 +55,7 @@ pub fn parse(argv: []str, spec: Spec) -> !<Parsed, str> {
         }
 
         let n = len(argv)
-        recur 0..n as i, false as rest_positional {
+        loop 0..n as i, false as rest_positional {
             let tok = argv[i]
             if rest_positional {
                 Array::push(mut state.positionals, tok)

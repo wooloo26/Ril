@@ -26,6 +26,8 @@ impl Analyzer<'_> {
             tracked: BTreeMap::new(),
             guarded_counts: BTreeMap::new(),
             loop_outer_stack: Vec::new(),
+            loop_local_stack: Vec::new(),
+            loop_break_lives: Vec::new(),
         };
 
         let mut live: BTreeSet<DefinitionId> = BTreeSet::new();
@@ -89,6 +91,8 @@ struct GenericLinearityWalker<'a> {
     tracked: BTreeMap<DefinitionId, BTreeSet<usize>>,
     guarded_counts: BTreeMap<DefinitionId, usize>,
     loop_outer_stack: Vec<BTreeSet<DefinitionId>>,
+    loop_local_stack: Vec<Vec<DefinitionId>>,
+    loop_break_lives: Vec<Vec<BTreeSet<DefinitionId>>>,
 }
 
 impl GenericLinearityWalker<'_> {
@@ -693,27 +697,37 @@ impl GenericLinearityWalker<'_> {
 
                 self.merge_branches(&base_live, &surviving, live)
             }
-            Expr::RecurLoop {
-                inits, body, exit, ..
+            Expr::For {
+                source,
+                pattern,
+                state,
+                body,
+                exit,
+                ..
             } => {
-                let has_iter = inits.iter().any(|init| init.is_iter);
                 let mut loop_local = Vec::new();
-                for init in inits {
-                    if self.walk_expr(init.value, live) {
-                        return true;
-                    }
-                    if init.is_iter {
-                        let src_ty = self.analyzer.ty(self.ast.expr(init.value).span);
-                        self.mark_container_iter_dup(src_ty);
-                    }
+                if self.walk_expr(*source, live) {
+                    return true;
+                }
+                let src_ty = self.analyzer.ty(self.ast.expr(*source).span);
+                self.mark_container_iter_dup(src_ty);
+                if let Some(st) = state
+                    && self.walk_expr(st.value, live)
+                {
+                    return true;
                 }
                 let before_body = live.clone();
                 let mut body_live = before_body.clone();
-                for init in inits {
-                    self.walk_pattern(init.pattern, !init.is_iter, &mut body_live, &mut loop_local);
+                if let Some(st) = state {
+                    self.walk_pattern(st.pattern, true, &mut body_live, &mut loop_local);
                 }
+                self.walk_pattern(*pattern, false, &mut body_live, &mut loop_local);
                 self.loop_outer_stack.push(before_body.clone());
+                self.loop_local_stack.push(loop_local.clone());
+                self.loop_break_lives.push(Vec::new());
                 let body_div = self.walk_expr(*body, &mut body_live);
+                let break_lives = self.loop_break_lives.pop().unwrap_or_default();
+                self.loop_local_stack.pop();
                 self.loop_outer_stack.pop();
 
                 if !body_div {
@@ -729,31 +743,65 @@ impl GenericLinearityWalker<'_> {
                         }
                     }
                 }
+                let mut surviving = break_lives;
                 if let Some(exit_expr) = exit {
                     let mut exit_live = before_body.clone();
                     let exit_div = self.walk_expr(*exit_expr, &mut exit_live);
                     if !exit_div {
-                        let mut surviving = vec![exit_live];
-                        if !body_div {
-                            surviving.push(body_live);
-                        }
-                        return self.merge_branches(&before_body, &surviving, live);
+                        surviving.push(exit_live);
                     }
-                    if body_div && !has_iter {
-                        live.clear();
+                } else {
+                    surviving.push(before_body.clone());
+                }
+                self.merge_branches(&before_body, &surviving, live)
+            }
+            Expr::Loop {
+                inits, body, exit, ..
+            } => {
+                let mut loop_local = Vec::new();
+                for init in inits {
+                    if self.walk_expr(init.value, live) {
                         return true;
                     }
                 }
-                if has_iter {
-                    *live = before_body;
-                    return false;
+                let before_body = live.clone();
+                let mut body_live = before_body.clone();
+                for init in inits {
+                    self.walk_pattern(init.pattern, true, &mut body_live, &mut loop_local);
                 }
-                if body_div {
-                    live.clear();
-                    return true;
+                self.loop_outer_stack.push(before_body.clone());
+                self.loop_local_stack.push(loop_local.clone());
+                self.loop_break_lives.push(Vec::new());
+                let body_div = self.walk_expr(*body, &mut body_live);
+                let break_lives = self.loop_break_lives.pop().unwrap_or_default();
+                self.loop_local_stack.pop();
+                self.loop_outer_stack.pop();
+
+                if !body_div {
+                    for &d in &loop_local {
+                        if body_live.remove(&d) && !self.is_guarded(d) {
+                            self.mark_drop_def(d);
+                        }
+                    }
+                    for &d in &before_body {
+                        if !body_live.contains(&d) {
+                            self.mark_drop_def(d);
+                            self.mark_dup_def(d);
+                        }
+                    }
                 }
-                *live = body_live;
-                false
+                let mut surviving = break_lives;
+                if !body_div {
+                    surviving.push(body_live);
+                }
+                if let Some(exit_expr) = exit {
+                    let mut exit_live = before_body.clone();
+                    let exit_div = self.walk_expr(*exit_expr, &mut exit_live);
+                    if !exit_div {
+                        surviving.push(exit_live);
+                    }
+                }
+                self.merge_branches(&before_body, &surviving, live)
             }
             Expr::ArrayComp {
                 pattern,
@@ -1157,13 +1205,46 @@ impl GenericLinearityWalker<'_> {
                 }
                 false
             }
-            Expr::Transfer { value, .. } => {
+            Expr::Transfer { kind, value } => {
                 if let Some(expr) = value
                     && self.walk_expr(*expr, live)
                 {
                     return true;
                 }
-                self.mark_unguarded_live_drops(live);
+                match kind {
+                    lang_syntax::syntax::Transfer::Return => {
+                        self.mark_unguarded_live_drops(live);
+                    }
+                    lang_syntax::syntax::Transfer::Break => {
+                        if let Some(locals) = self.loop_local_stack.last().cloned() {
+                            for d in locals {
+                                if live.remove(&d) && !self.is_guarded(d) {
+                                    self.mark_drop_def(d);
+                                }
+                            }
+                        }
+                        if let Some(breaks) = self.loop_break_lives.last_mut() {
+                            breaks.push(live.clone());
+                        }
+                    }
+                    lang_syntax::syntax::Transfer::Continue => {
+                        if let Some(locals) = self.loop_local_stack.last().cloned() {
+                            for d in locals {
+                                if live.remove(&d) && !self.is_guarded(d) {
+                                    self.mark_drop_def(d);
+                                }
+                            }
+                        }
+                        if let Some(before) = self.loop_outer_stack.last().cloned() {
+                            for d in before {
+                                if !live.contains(&d) {
+                                    self.mark_drop_def(d);
+                                    self.mark_dup_def(d);
+                                }
+                            }
+                        }
+                    }
+                }
                 live.clear();
                 true
             }

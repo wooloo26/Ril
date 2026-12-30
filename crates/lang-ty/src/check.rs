@@ -668,6 +668,7 @@ pub(super) struct DeferredContainer {
 #[derive(Default)]
 pub(super) struct ProofScratch {
     pub(super) recur_sct: HashMap<Span, RecurTerminationTrack>,
+    pub(super) loop_breaks: HashMap<Span, super::sct::LoopBreakTrack>,
     pub(super) fn_sct_params: HashMap<DefinitionId, Vec<super::sct::FnSctParam>>,
     pub(super) fn_sct_edges: Vec<super::sct::FnSctEdge>,
     pub(super) fn_has_rank: HashSet<DefinitionId>,

@@ -257,7 +257,7 @@ fn walk_expr_for_nested_decls(
                 walk_expr_for_nested_decls(ctx, env, body, inherited_tag, ctl_handlers);
             }
         }
-        Expr::RecurLoop { body, exit, .. } => {
+        Expr::For { body, exit, .. } | Expr::Loop { body, exit, .. } => {
             walk_expr_for_nested_decls(ctx, env, *body, inherited_tag, ctl_handlers);
             if let Some(e) = exit {
                 walk_expr_for_nested_decls(ctx, env, *e, inherited_tag, ctl_handlers);
@@ -758,7 +758,7 @@ fn attrs_have_testing_tag(typed: &TypedProgram, ast: &Ast, attrs: &[ExprId]) -> 
 
 fn count_computation_nodes(ast: &Ast, expr_id: ExprId, has_recur: &mut bool, branches: &mut usize) {
     match &ast.expr(expr_id).value {
-        Expr::RecurLoop { body, exit, .. } => {
+        Expr::For { body, exit, .. } | Expr::Loop { body, exit, .. } => {
             *has_recur = true;
             count_computation_nodes(ast, *body, has_recur, branches);
             if let Some(e) = exit {
@@ -956,7 +956,23 @@ fn collect_ctl_handlers_expr(
                 }
             }
         }
-        Expr::RecurLoop {
+        Expr::For {
+            source,
+            state,
+            body,
+            exit,
+            ..
+        } => {
+            collect_ctl_handlers_expr(typed, ast, *source, out);
+            if let Some(st) = state {
+                collect_ctl_handlers_expr(typed, ast, st.value, out);
+            }
+            collect_ctl_handlers_expr(typed, ast, *body, out);
+            if let Some(e) = exit {
+                collect_ctl_handlers_expr(typed, ast, *e, out);
+            }
+        }
+        Expr::Loop {
             inits, body, exit, ..
         } => {
             for init in inits {

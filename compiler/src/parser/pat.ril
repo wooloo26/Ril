@@ -55,7 +55,7 @@ fn parse_pattern_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
         let mut alts: []PatternId = [first]
         State::layout()
         State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Pipe))
-        recur @diverge {
+        loop @diverge {
             if State::eat_text("|") {
                 State::skip_lines()
                 Array::push(mut alts, parse_pattern_atom_ctx(alt_ctx)?)
@@ -383,7 +383,7 @@ fn parse_record_pattern() @Parser -> new !<Pattern, Diagnostic> {
     State::skip_lines()
     let mut fields: []PatternField = []
     var rest = RecordRest::Absent
-    recur @diverge {
+    loop @diverge {
         if !State::is_text("}}") {
             if State::eat_text("..") {
                 rest =
@@ -419,10 +419,9 @@ fn parse_record_pattern() @Parser -> new !<Pattern, Diagnostic> {
 
 fn pattern_list_var_span(items: []PatternId) @Parser -> ?Span {
     let n = len(items)
-    recur in(0..n) as i {
-        match pattern_var_span(items[i]) {
-            Some(sp) -> Some(sp)
-            None -> recur()
+    for 0..n as i {
+        if let Some(sp) = pattern_var_span(items[i]) {
+            break Some(sp)
         }
     } else {
         None
@@ -441,17 +440,13 @@ pkg fn pattern_var_span(id: PatternId) @Parser -> ?Span {
         Pattern::DynamicConstructor(.., Some(pid)) -> pattern_var_span(pid)
         Pattern::RecordPat(fields, _) -> {
             let n = len(fields)
-            recur in(0..n) as i {
+            for 0..n as i {
                 let f = fields[i]
                 if f.storage._.variable {
                     return Some(f.storage._.keyword_span ?? f.name._.span)
                 }
-                match f.pattern {
-                    Some(pid) -> match pattern_var_span(pid) {
-                        Some(sp) -> Some(sp)
-                        None -> recur()
-                    }
-                    None -> recur()
+                if let Some(pid) = f.pattern && let Some(sp) = pattern_var_span(pid) {
+                    break Some(sp)
                 }
             } else {
                 None
@@ -468,7 +463,7 @@ fn mode_forbidden_in_let(mode: Mode, allow_read_mode: bool) -> bool {
 }
 
 fn pattern_list_forbidden_mode_span(items: []PatternId, allow_ref: bool) @Parser -> ?Span {
-    recur in(items) as pid {
+    for items as pid {
         if let Some(sp) = pattern_forbidden_mode_span(pid, allow_ref) {
             return Some(sp)
         }
@@ -487,7 +482,7 @@ pkg fn pattern_forbidden_mode_span(id: PatternId, allow_ref: bool) @Parser -> ?S
         Pattern::Constructor(_, Some(items)) -> pattern_list_forbidden_mode_span(items, allow_ref)
         Pattern::DynamicConstructor(.., Some(pid)) -> pattern_forbidden_mode_span(pid, allow_ref)
         Pattern::RecordPat(fields, _) -> {
-            recur in(fields) as f {
+            for fields as f {
                 if mode_forbidden_in_let(f.storage._.mode, allow_ref) {
                     return Some(f.storage._.mode_span ?? f.name._.span)
                 }

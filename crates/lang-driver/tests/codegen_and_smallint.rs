@@ -13,12 +13,10 @@ fn clif_uses_intrusive_root_frame_and_inline_smallint_constants() -> Result<(), 
         br#"
 use std/test::assert
         fn sum_loop(n: int) -> int {
-            recur 0..n as i..end, 0 as acc {
-                if i < end {
-                    recur((i + 1)..end, acc + i * 2 - 1)
-                } else {
-                    acc
-                }
+            loop 0..n as i..end, 0 as acc {
+                recur((i + 1)..end, acc + i * 2 - 1)
+            } else {
+                acc
             }
         }
         fn main() -> () {

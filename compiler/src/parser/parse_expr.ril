@@ -148,7 +148,7 @@ pkg fn parse_expr_tail(
 ) @Parser -> !<ExprId, Diagnostic> {
     var left = init_left
     var previous_nonassoc: ?int = None
-    recur @diverge {
+    loop @diverge {
         if !context._.static_only {
             State::layout()
             State::continue_lines(\idx -> {
@@ -265,7 +265,7 @@ fn parse_prefix(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     let next_is_meta_ctrl = match State::peek_token(1) {
         Some(t) ->
             t._.kind == Kind::Keyword(Kw::If) || t._.kind == Kind::Keyword(Kw::Match) ||
-                t._.kind == Kind::Keyword(Kw::Recur)
+                t._.kind == Kind::Keyword(Kw::For)
         None -> false
     }
     if !context._.static_only && State::at_kind(Kind::Keyword(Kw::Meta)) && !next_is_meta_ctrl {
@@ -330,7 +330,7 @@ fn parse_postfix(
     context: ExprContext,
 ) @Parser -> !<ExprId, Diagnostic> {
     var value = init_value
-    recur @diverge {
+    loop @diverge {
         if !context._.static_only {
             State::layout()
             State::continue_lines(\idx -> {
@@ -464,10 +464,9 @@ fn all_ascii_digits(s: str) -> bool {
     if n == 0 {
         return false
     }
-    recur in(0..n) as i {
+    for 0..n as i {
         let b = raw[i]
-        if in(b, '0'..='9') { recur() }
-        false
+        if !in(b, '0'..='9') { break false }
     } else {
         true
     }
@@ -580,14 +579,16 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
             let _ = State::bump_span()
             Control::parse_match_expr(true)?
         }
-        tok_txt == "meta" && State::next_text() == "recur" -> {
+        tok_txt == "meta" && State::next_text() == "for" -> {
             let _ = State::bump_span()
-            Control::parse_recur_expr(true, start)?
+            Control::parse_for_expr(true, start)?
         }
         tok_txt == "if" -> Control::parse_if_expr(false)?
         tok_txt == "in" -> parse_in_expr()?
         tok_txt == "derive" -> parse_derive_expr()?
-        tok_txt == "recur" -> Control::parse_recur_expr(false, start)?
+        tok_txt == "for" -> Control::parse_for_expr(false, start)?
+        tok_txt == "loop" -> Control::parse_loop_expr(start)?
+        tok_txt == "recur" -> Control::parse_recur_jump_expr()?
         tok_txt == "match" -> Control::parse_match_expr(false)?
         tok_txt == "with" -> return Err(Diag::error(
             Code::E0120,
@@ -596,7 +597,7 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
         ))
         tok_txt == "return" -> {
             let _ = State::bump_span()
-            if looks_like_tail_jump() {
+            if State::at_kind(Kind::Keyword(Kw::Recur)) {
                 let _ = State::bump_span()
                 let target = ParsePath::parse_path(Angle::ExprAngle, true)?
                 let _ = State::open_delim("(", ")", Layout::List)?
@@ -614,11 +615,35 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
                 Expr::TransferExpr(Transfer::Return, val)
             }
         }
+        tok_txt == "break" -> {
+            let _ = State::bump_span()
+            let ck = State::current()._.kind
+            let ct = State::text()
+            let at_stop = ck == Kind::Newline || ck == Kind::Eof ||
+                match ct {
+                    ";" | "," | ")" | "]" | "}}" -> true
+                    _ -> false
+                }
+            let val = if !at_stop { Some(parse_expression(1, context)?) } else { None }
+            Expr::TransferExpr(Transfer::Break, val)
+        }
+        tok_txt == "continue" -> {
+            let _ = State::bump_span()
+            let ck = State::current()._.kind
+            let ct = State::text()
+            let at_stop = ck == Kind::Newline || ck == Kind::Eof ||
+                match ct {
+                    ";" | "," | ")" | "]" | "}}" -> true
+                    _ -> false
+                }
+            let val = if !at_stop { Some(parse_expression(1, context)?) } else { None }
+            Expr::TransferExpr(Transfer::Continue, val)
+        }
         tok_txt == "(" -> {
             let _ = State::open_delim("(", ")", Layout::List)?
             State::skip_lines()
-            if Lookahead::at_in_gen_clause() {
-                let (.., pat, iterable) = parse_in_gen_clause(false)?
+            if State::is_text("for") {
+                let (.., pat, iterable) = parse_for_clause(false)?
                 State::skip_lines()
                 State::require_text("->")?
                 State::skip_lines()
@@ -658,134 +683,25 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     Ok(Parser::add_expr(State::join_last(start), expr))
 }
 
-fn skip_balanced_angle_at(toks: []Token::Token, start: Nat) -> ?Nat {
-    let total = len(toks)
-    recur in((start + 1)..total) as idx, 1 as depth {
-        match toks[idx]._.kind {
-            Kind::Eof | Kind::Semi | Kind::LeftBrace | Kind::RightBrace -> None
-            Kind::Lt -> recur(depth + 1)
-            Kind::Gt -> if depth == 1 { Some(idx + 1) } else { recur(depth - 1) }
-            _ -> recur(depth)
-        }
-    } else {
-        None
-    }
-}
-
-fn skip_balanced_parens_at(toks: []Token::Token, start: Nat) -> ?Nat {
-    let total = len(toks)
-    recur in((start + 1)..total) as idx, 1 as depth {
-        match toks[idx]._.kind {
-            Kind::Eof -> None
-            Kind::LeftParen -> recur(depth + 1)
-            Kind::RightParen -> if depth == 1 { Some(idx + 1) } else { recur(depth - 1) }
-            _ -> recur(depth)
-        }
-    } else {
-        None
-    }
-}
-
-fn tail_jump_after_ok(toks: []Token::Token, after: Nat) -> bool {
-    let total = len(toks)
-    if after >= total {
-        return true
-    }
-    match toks[after]._.kind {
-        | Kind::Eof
-        | Kind::Semi
-        | Kind::Comma
-        | Kind::RightParen
-        | Kind::RightBracket
-        | Kind::RightBrace -> true
-        Kind::Newline -> {
-            let k: Nat = recur after as idx: Nat {
-                if idx < total && toks[idx]._.kind == Kind::Newline {
-                    recur(idx + 1)
-                } else {
-                    idx
-                }
-            }
-            if k >= total {
-                return true
-            }
-            match toks[k]._.kind {
-                Kind::Keyword(Kw::As) | Kind::Keyword(Kw::Where) | Kind::LeftBrace | Kind::PipeGt ->
-                    false
-                Kind::Question ->
-                    !(k + 1 < total && toks[k + 1]._.kind == Kind::Question &&
-                        toks[k + 1]._.tight_left)
-                _ -> true
-            }
-        }
-        _ -> false
-    }
-}
-
-fn looks_like_tail_jump() @Parser -> bool {
-    if !State::at_kind(Kind::Keyword(Kw::Recur)) {
-        return false
-    }
-    let toks = Parser::tokens()
-    let total = len(toks)
-    let first_idx: Nat = Parser::pos() + 1
-    if first_idx >= total {
-        return false
-    }
-    let init_is_val = match toks[first_idx]._.kind {
-        Kind::Ident(IdentKind::Value) -> true
-        Kind::Ident(IdentKind::Pascal) -> false
-        _ -> return false
-    }
-    let (idx, last_is_value) = recur @diverge first_idx + 1 as i: Nat, init_is_val as is_val {
-        let i2: Nat = if i < total && toks[i]._.kind == Kind::Lt && toks[i]._.tight_left {
-            let Some(next_i) = skip_balanced_angle_at(toks, i) else {
-                return false
-            }
-            next_i
-        } else {
-            i
-        }
-        if i2 + 1 < total && toks[i2]._.kind == Kind::ColonColon {
-            match toks[i2 + 1]._.kind {
-                Kind::Ident(IdentKind::Value) -> recur(i2 + 2, true)
-                Kind::Ident(IdentKind::Pascal) -> recur(i2 + 2, false)
-                _ -> return false
-            }
-        }
-        (i2, is_val)
-    }
-    if !last_is_value || idx >= total || toks[idx]._.kind != Kind::LeftParen ||
-        !toks[idx]._.tight_left {
-        return false
-    }
-    let Some(after) = skip_balanced_parens_at(toks, idx) else {
-        return false
-    }
-    tail_jump_after_ok(toks, after)
-}
-
 fn has_top_level_quote_dynamic_member() @Parser -> bool {
     let toks = Parser::tokens()
     let total = len(toks)
     let start = Parser::pos()
-    recur in(start..total) as idx, 0 as depth {
+    let _ = for start..total as idx, 0 as depth {
         let tok = toks[idx]
         match tok._.kind {
-            Kind::Eof | Kind::Semi | Kind::RightBrace -> false
-            Kind::Gt if depth == 0 -> false
+            Kind::Eof | Kind::Semi | Kind::RightBrace -> return false
+            Kind::Gt if depth == 0 -> return false
             Kind::ColonColon if depth == 0 && idx + 1 < total &&
-                toks[idx + 1]._.kind == Kind::LeftBracket -> true
-            Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace | Kind::DotLeftBrace ->
-                recur(depth + 1)
-            Kind::Lt if tok._.tight_left -> recur(depth + 1)
-            Kind::RightParen | Kind::RightBracket -> recur(if depth > 0 { depth - 1 } else { 0 })
-            Kind::Gt if depth > 0 -> recur(depth - 1)
-            _ -> recur(depth)
+                toks[idx + 1]._.kind == Kind::LeftBracket -> return true
+            Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace | Kind::DotLeftBrace -> depth + 1
+            Kind::Lt if tok._.tight_left -> depth + 1
+            Kind::RightParen | Kind::RightBracket -> if depth > 0 { depth - 1 } else { 0 }
+            Kind::Gt if depth > 0 -> depth - 1
+            _ -> depth
         }
-    } else {
-        false
     }
+    false
 }
 
 fn parse_quote_target() @Parser -> !<QuoteTarget, Diagnostic> {
@@ -1077,28 +993,19 @@ pkg fn parse_in_target() @Parser -> !<InTarget, Diagnostic> {
     }
 }
 
-pkg fn parse_in_gen_clause(allow_mode: bool)
+pkg fn parse_for_clause(allow_mode: bool)
     @Parser
     -> !<(Mode, ?Span, PatternId, ExprId), Diagnostic> {
-    State::require_text("in")?
-    if !State::tight_text("(") {
-        return Err(Diag::error(
-            Code::E0120,
-            State::cur_span(),
-            "'in' requires tightly attached '(' as 'in(source)' or 'in(source) as pat'",
-        ))
-    }
-    let _ = State::open_delim("(", ")", Layout::List)?
+    State::require_text("for")?
     State::skip_lines()
-    let source = parse_expression(1, ExprContext::(.{ allow_range: true }))?
-    State::skip_lines()
-    let _ = State::eat_text(",")
-    State::skip_lines()
-    State::close_delim(")")?
-    let rparen_span = State::last_span()
+    let source = parse_expression(
+        1,
+        ExprContext::(.{ stop_at_as: true, allow_range: true }),
+    )?
+    let src_span = Parser::expr(source)._.span
     State::skip_lines()
     if !State::eat_text("as") {
-        let wild_span = Spans::make_span(rparen_span._.file, rparen_span._.end, rparen_span._.end)
+        let wild_span = Spans::make_span(src_span._.file, src_span._.end, src_span._.end)
         let pat = Parser::add_pattern(wild_span, Nodes::Pattern::Wildcard)
         return Ok(Mode::Plain, None, pat, source)
     }
@@ -1109,7 +1016,7 @@ pkg fn parse_in_gen_clause(allow_mode: bool)
             return Err(Diag::error(
                 Code::E0120,
                 ms ?? State::cur_span(),
-                "'in(...) as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed",
+                "'for ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed",
             ))
         }
         (m, ms)
@@ -1119,7 +1026,7 @@ pkg fn parse_in_gen_clause(allow_mode: bool)
             return Err(Diag::error(
                 Code::E0120,
                 ms ?? State::cur_span(),
-                "access modes are not allowed in mapped 'in(...) as ...' pattern",
+                "access modes are not allowed in mapped 'for ... as ...' pattern",
             ))
         }
         (Mode::Plain, None)
@@ -1129,7 +1036,7 @@ pkg fn parse_in_gen_clause(allow_mode: bool)
         return Err(Diag::error(
             Code::E0120,
             var_sp,
-            "'var' is not allowed in 'in(...) as ...' pattern",
+            "'var' is not allowed in 'for ... as ...' pattern",
         ))
     }
     if let Some(bad_mode_sp) = Pat::pattern_forbidden_mode_span(pat, allow_mode) {
@@ -1137,9 +1044,9 @@ pkg fn parse_in_gen_clause(allow_mode: bool)
             Code::E0120,
             bad_mode_sp,
             if allow_mode {
-                "'in(...) as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed"
+                "'for ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed"
             } else {
-                "access modes are not allowed in mapped 'in(...) as ...' pattern"
+                "access modes are not allowed in mapped 'for ... as ...' pattern"
             },
         ))
     }
@@ -1149,8 +1056,8 @@ pkg fn parse_in_gen_clause(allow_mode: bool)
 fn parse_record_or_mapped(name: ?Path) @Parser -> new !<Expr, Diagnostic> {
     let _ = State::open_delim(".{{", "}}", Layout::List)?
     State::skip_lines()
-    if Lookahead::at_in_gen_clause() {
-        let (.., pat, iterable) = parse_in_gen_clause(false)?
+    if State::is_text("for") {
+        let (.., pat, iterable) = parse_for_clause(false)?
         State::skip_lines()
         State::require_text("->")?
         State::skip_lines()
@@ -1171,7 +1078,7 @@ fn parse_record_or_mapped(name: ?Path) @Parser -> new !<Expr, Diagnostic> {
     }
     let mut fields: []ValueField = []
     var spread: ?ExprId = None
-    recur @diverge {
+    loop @diverge {
         if !State::is_text("}}") {
             if State::eat_text("..") {
                 spread = Some(parse_expr()?)
@@ -1212,8 +1119,8 @@ fn parse_collection() @Parser -> !<ExprId, Diagnostic> {
             State::close_delim("]")?
             Expr::ArrayExpr([])
         }
-        Lookahead::at_in_gen_clause() -> {
-            let (mode, mode_span, pat, source) = parse_in_gen_clause(true)?
+        State::is_text("for") -> {
+            let (mode, mode_span, pat, source) = parse_for_clause(true)?
             State::skip_lines()
             State::require_text("->")?
             State::skip_lines()
@@ -1263,7 +1170,7 @@ fn parse_collection() @Parser -> !<ExprId, Diagnostic> {
 
 fn parse_accessor_steps() @Parser -> new !<[](bool, AccessorStep), Diagnostic> {
     let mut path: [](bool, AccessorStep) = []
-    recur @diverge {
+    loop @diverge {
         if State::at_kind(Kind::Dot) || State::at_glue(Kind::Question, Kind::Dot) {
             let safe = match State::eat_glue(Kind::Question, Kind::Dot) {
                 Some(_) -> true
@@ -1299,7 +1206,7 @@ fn parse_closure(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     } else {
         let mut params: []Parameter = []
         if !is_closure_param_end(State::text()) {
-            recur @diverge {
+            loop @diverge {
                 Array::push(mut params, Decl::parse_parameter(false, false)?)
                 if State::eat_text(",") && !is_closure_param_end(State::text()) {
                     recur()
@@ -1339,7 +1246,7 @@ pkg fn parse_string() @Parser -> !<ExprId, Diagnostic> {
     var interpolated = false
     let parts = {
         let mut parts: []StringPart = []
-        recur @diverge {
+        loop @diverge {
             match State::current()._.kind {
                 Kind::StringChunk -> {
                     let (txt, _) = State::bump_text_span()

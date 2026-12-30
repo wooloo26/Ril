@@ -291,12 +291,10 @@ use std/test::assert
             let s3 = clone(ref s)
             assert(s3 == s2)
             let s2_items = Set::to_array(s2)
-            let sum = recur 0..len(s2_items) as i..end, 0 as acc {
-                if i < end {
-                    recur((i + 1)..end, acc + s2_items[i])
-                } else {
-                    acc
-                }
+            let sum = loop 0..len(s2_items) as i..end, 0 as acc {
+                recur((i + 1)..end, acc + s2_items[i])
+            } else {
+                acc
             }
             assert(sum == 30)
             assert(Set::remove(mut s, 10) && !Set::remove(mut s, 10))

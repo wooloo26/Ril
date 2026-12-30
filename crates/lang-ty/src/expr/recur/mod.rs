@@ -13,12 +13,657 @@ use crate::{
 };
 
 impl Checker<'_> {
-    pub(in crate::expr) fn check_recur_loop(
+    fn collect_loop_pat_defs(
+        &self,
+        file: lang_source::span::FileId,
+        pat: syntax::PatternId,
+        out: &mut Vec<DefinitionId>,
+    ) {
+        match &self.ast(file).pattern(pat).value {
+            syntax::Pattern::Binding(_, name) => {
+                if let Some(d) = self.resolve(name.span) {
+                    out.push(d);
+                }
+            }
+            syntax::Pattern::RangeBind { lo, hi, .. } => {
+                if let Some(d) = self.resolve(lo.span) {
+                    out.push(d);
+                }
+                if let Some(d) = self.resolve(hi.span) {
+                    out.push(d);
+                }
+            }
+            syntax::Pattern::Tuple(items)
+            | syntax::Pattern::Wrap(_, items)
+            | syntax::Pattern::Or(items) => {
+                for &item in items {
+                    self.collect_loop_pat_defs(file, item, out);
+                }
+            }
+            syntax::Pattern::Slice { elements, .. } => {
+                for &item in elements {
+                    self.collect_loop_pat_defs(file, item, out);
+                }
+            }
+            syntax::Pattern::DynamicConstructor {
+                payload: Some(p), ..
+            } => {
+                self.collect_loop_pat_defs(file, *p, out);
+            }
+            syntax::Pattern::Constructor(_, Some(items)) => {
+                for &item in items {
+                    self.collect_loop_pat_defs(file, item, out);
+                }
+            }
+            syntax::Pattern::Record { fields, rest } => {
+                for field in fields {
+                    if let Some(p) = field.pattern {
+                        self.collect_loop_pat_defs(file, p, out);
+                    } else if let Some(d) = self.resolve(field.name.span) {
+                        out.push(d);
+                    }
+                }
+                if let Some(rest_name) = rest.binding()
+                    && let Some(d) = self.resolve(rest_name.span)
+                {
+                    out.push(d);
+                }
+            }
+            syntax::Pattern::Rest(Some(name)) => {
+                if let Some(d) = self.resolve(name.span) {
+                    out.push(d);
+                }
+            }
+            syntax::Pattern::Subset { binding, .. }
+            | syntax::Pattern::Typed {
+                pattern: binding, ..
+            } => self.collect_loop_pat_defs(file, *binding, out),
+            _ => {}
+        }
+    }
+
+    fn project_out_loop_atoms(
+        dbm: &mut crate::solver::Dbm,
+        local_state_defs: &HashSet<DefinitionId>,
+        loop_bound_ids: &HashSet<u32>,
+        iter_len_ids: &[u32],
+        iter_val_ids: &[u32],
+    ) {
+        use crate::solver::Atom;
+        dbm.project_out(|a| match a {
+            Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
+            Atom::LoopBound(id) => loop_bound_ids.contains(id),
+            Atom::IterLen(id) => iter_len_ids.contains(id),
+            Atom::IterVal(id) => iter_val_ids.contains(id),
+            Atom::PopPreLen(_) => true,
+            _ => false,
+        });
+    }
+
+    fn export_loop_result_proofs(env: &mut Env, expr_id: ExprId, dbm: &mut crate::solver::Dbm) {
+        use crate::proofs::{CallReturnProof, ReturnAtom};
+        use crate::solver::{Atom, ProofPred};
+        let res_atom = Atom::Temp(u32::MAX);
+        let bounds = dbm.extract_atom_diff_bounds(&res_atom);
+        if !bounds.is_empty() {
+            let mut proofs = Vec::with_capacity(bounds.len());
+            for (target_is_lhs, other, c) in bounds {
+                let subj = Some(ReturnAtom::SubjectVal(Vec::new()));
+                let other_ra = other.map(ReturnAtom::Caller);
+                let pred = if target_is_lhs {
+                    ProofPred::diff_le(subj, other_ra, c)
+                } else {
+                    ProofPred::diff_le(other_ra, subj, c)
+                };
+                proofs.push(CallReturnProof {
+                    pred,
+                    is_payload: false,
+                });
+            }
+            env.flow
+                .refinements
+                .call_proofs
+                .entry(expr_id)
+                .or_default()
+                .extend(proofs);
+        }
+        dbm.forget(&res_atom);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::expr) fn check_for_loop(
         &mut self,
         env: &mut Env,
-        inits: &[syntax::RecurInit],
+        expr_id: ExprId,
+        (is_meta, source, mode, mode_span, pattern): (
+            bool,
+            ExprId,
+            Mode,
+            Option<Span>,
+            syntax::PatternId,
+        ),
+        state: Option<&syntax::LoopInit>,
         spec: &syntax::LoopSpec,
-        (is_meta, allow_diverge, body, exit): (bool, bool, ExprId, Option<ExprId>),
+        (body, exit): (ExprId, Option<ExprId>),
+        ctx: &mut super::ExprCheckCtx<'_>,
+    ) -> Ty {
+        let super::ExprCheckCtx {
+            expected,
+            span,
+            check_tail,
+            ref mut tail_checked_inside,
+            ..
+        } = *ctx;
+        if is_meta {
+            return self.check_meta_for(env, source, pattern, body, span);
+        }
+        use crate::check::{RecurFrame, RecurSlot};
+        use crate::sct::{ForFoldState, LoopBreakTrack, LoopFrameKind};
+        use crate::solver::{Atom, Dbm, Place};
+
+        let is_fold = state.is_some();
+        let auto_step_unit = !is_fold && exit.is_none();
+        let mut loop_env = Box::new(env.clone());
+        let mut loop_bound_ids: HashSet<u32> = HashSet::new();
+
+        let (elem_ty, mut facts) = self.resolve_in_source(env, source);
+        self.snapshot_in_range_bounds(
+            env,
+            &mut loop_env.flow.refinements.dbm,
+            &mut facts,
+            Some(&mut loop_bound_ids),
+        );
+
+        let mut slots = Vec::new();
+        let mut init_constraints: Vec<(DefinitionId, ExprId)> = Vec::new();
+        let mut all_state_defs: Vec<DefinitionId> = Vec::new();
+        let mut fold_state: Option<ForFoldState> = None;
+
+        if let Some(st) = state {
+            let pat_node = self.ast(env.ctx.file).pattern(st.pattern).clone();
+            let val_span = self.ast(env.ctx.file).expr(st.value).span;
+            let (acc_ty, inner_pat) = match &pat_node.value {
+                syntax::Pattern::Typed {
+                    pattern: inner,
+                    ty: ty_id,
+                } => {
+                    let ann_ty = self.type_expr(env, *ty_id);
+                    let val_ty = self.expr(env, st.value, Some(&ann_ty));
+                    self.require(env, val_span, &val_ty, &ann_ty);
+                    let norm_ann = self.normalize(&ann_ty);
+                    if !env.flags.shadow && matches!(norm_ann, Ty::Refined(..) | Ty::Literal(_)) {
+                        self.verify_ty_refinements(
+                            env,
+                            st.value,
+                            &norm_ann,
+                            val_span,
+                            "for initial accumulator does not satisfy state refinement",
+                        );
+                    }
+                    (norm_ann, *inner)
+                }
+                _ => {
+                    let raw_ty = self.expr(env, st.value, expected);
+                    let state_ty = match self.normalize(&raw_ty) {
+                        Ty::Literal(v) => Ty::literal_base(&v),
+                        other => other,
+                    };
+                    (state_ty, st.pattern)
+                }
+            };
+            if !matches!(acc_ty, Ty::Unknown | Ty::Never) {
+                let shape = self.pattern_shape(env, inner_pat, &acc_ty);
+                if self.useful(env, &[shape], crate::coverage::Shape::Any, &acc_ty) {
+                    self.error(
+                        Code::E0345,
+                        self.ast(env.ctx.file).pattern(inner_pat).span,
+                        "for accumulator pattern must be irrefutable",
+                    );
+                }
+            }
+            self.pattern(&mut loop_env, inner_pat, &acc_ty);
+            let (slot_mode, simple_def, simple_name) =
+                if let syntax::Pattern::Binding(storage, name) =
+                    &self.ast(env.ctx.file).pattern(inner_pat).value
+                {
+                    (
+                        storage.mode,
+                        self.resolve(name.span),
+                        Some(name.value.clone()),
+                    )
+                } else {
+                    (Mode::Plain, None, None)
+                };
+            if let Some(d) = simple_def {
+                let live_callable = self.carries_live_callable_ty(env, &acc_ty);
+                if matches!(slot_mode, Mode::Mut | Mode::Ref | Mode::Shared | Mode::Via) {
+                    self.locals.live.insert(d);
+                    self.locals.live_mode_defs.insert(d);
+                    if slot_mode == Mode::Shared {
+                        self.locals.shared_live.insert(d);
+                    }
+                    if self.is_non_writable_ty(env, &acc_ty) {
+                        self.error(
+                            Code::E0401,
+                            self.ast(env.ctx.file).pattern(inner_pat).span,
+                            "access modes require a writable type",
+                        );
+                    }
+                } else if live_callable {
+                    self.locals.live.insert(d);
+                    self.locals.live_mode_defs.insert(d);
+                }
+                init_constraints.push((d, st.value));
+                self.seed_ty_refinements(&mut loop_env, &Place::local(d), &acc_ty);
+            }
+            self.collect_loop_pat_defs(env.ctx.file, st.pattern, &mut all_state_defs);
+            let acyclic = slot_mode == Mode::Plain && self.is_inductively_acyclic(env, &acc_ty);
+            slots.push(RecurSlot {
+                is_range: None,
+                ty: acc_ty.clone(),
+                simple_def,
+                simple_name,
+                acyclic_structural: acyclic,
+            });
+            fold_state = Some(ForFoldState {
+                ty: acc_ty,
+                simple_def,
+            });
+        }
+
+        for &helper in &spec.helpers {
+            self.statement(&mut loop_env, helper, false);
+        }
+        for inv in &spec.invariants {
+            if matches!(inv.kind, syntax::WhereProofKind::Recur(_)) {
+                self.error(
+                    Code::E0120,
+                    inv.span,
+                    "'where recur(...)' is not allowed on 'for' loops because finite iteration is guaranteed to terminate",
+                );
+            } else {
+                self.check_where_proof_item(&mut loop_env, inv);
+            }
+        }
+
+        self.repack_all_unpacked(
+            env,
+            span,
+            "mutable invariant must be restored before entering 'for' loop",
+        );
+
+        if !spec.invariants.is_empty() {
+            let mut entry_env = Box::new((*loop_env).clone());
+            let mut d = entry_env.flow.refinements.dbm.clone();
+            for &(def_id, init_expr) in &init_constraints {
+                let p_atom = Atom::Val(Place::local(def_id));
+                self.constrain_expr(env.dbm_ctx(), &mut d, &p_atom, init_expr);
+            }
+            entry_env.flow.refinements.dbm = d;
+            self.verify_loop_invariants(
+                &mut entry_env,
+                &spec.invariants,
+                span,
+                "'for' loop invariant not satisfied on entry",
+            );
+        }
+
+        let (mut loop_dbm, varying_outer) =
+            self.loop_fallback_dbm_with_varying(env, &loop_env.flow.refinements.dbm, body);
+        for &vid in &env.fn_ctx.via_param_defs {
+            if varying_outer.contains(&vid) {
+                loop_env.flow.refinements.protected_via_lens.insert(vid);
+            }
+        }
+        let varying_outer_spans: HashSet<Span> = varying_outer
+            .iter()
+            .map(|&id| self.hir.definition(id).name.span)
+            .collect();
+        self.proofs
+            .recur_varying_outer
+            .insert(span, varying_outer_spans);
+
+        let widen_iter = {
+            let mut all_defs_set = HashSet::new();
+            self.collect_pattern_def_ids(env.ctx.file, pattern, &mut all_defs_set);
+            let all_defs: Vec<DefinitionId> = all_defs_set.into_iter().collect();
+            let def_id = match &self.ast(env.ctx.file).pattern(pattern).value {
+                syntax::Pattern::Binding(_, name) => self.resolve(name.span),
+                syntax::Pattern::Typed { pattern: inner, .. } => {
+                    if let syntax::Pattern::Binding(_, name) =
+                        &self.ast(env.ctx.file).pattern(*inner).value
+                    {
+                        self.resolve(name.span)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let (range, is_bytes) = match &facts {
+                InSourceFacts::Range {
+                    inclusive,
+                    snapped: Some((lo, hi)),
+                    ..
+                } => (Some((lo.clone(), hi.clone(), *inclusive)), false),
+                InSourceFacts::Bytes => (None, true),
+                _ => (None, false),
+            };
+            crate::narrowing::WidenIterInit {
+                def_id,
+                all_defs,
+                range,
+                is_bytes,
+            }
+        };
+        let thresholds = self.collect_loop_thresholds(env.ctx.file, body);
+        let widen_iters = [widen_iter];
+        let widened_opt = self.infer_widened_loop_dbm(
+            env,
+            &crate::narrowing::WidenLoopInput {
+                entry_base_dbm: &loop_env.flow.refinements.dbm,
+                init_constraints: &init_constraints,
+                range_init_constraints: &[],
+                iter_inits: &widen_iters,
+                auto_step_unit: !is_fold,
+                thresholds: &thresholds,
+                slots: &slots,
+                single_cursors: &[],
+                all_state_defs: &all_state_defs,
+                body,
+            },
+        );
+        if let Some(ref widened) = widened_opt {
+            loop_dbm.meet_verified_from(widened);
+        }
+
+        loop_env.flow.refinements.dbm = loop_dbm.into();
+        for &d in &all_state_defs {
+            if let Some(bound_ty) = self.bindings.get(&d).cloned() {
+                self.seed_type_invariants(&mut loop_env, &Place::local(d), &bound_ty);
+            }
+        }
+        for slot in &slots {
+            if let Some(d) = slot.simple_def {
+                self.seed_ty_refinements(&mut loop_env, &Place::local(d), &slot.ty);
+            }
+        }
+        let inv_env = Box::new((*loop_env).clone());
+        let pre_inv_header_dbm = if !env.flags.shadow && !spec.invariants.is_empty() {
+            Some(loop_env.flow.refinements.dbm.clone())
+        } else {
+            None
+        };
+        if !auto_step_unit && let Some(ref pre_dbm) = pre_inv_header_dbm {
+            self.detect_redundant_loop_invariants(&inv_env, pre_dbm, None, &spec.invariants);
+        }
+        self.seed_loop_invariants(
+            &inv_env,
+            &mut loop_env.flow.refinements.dbm,
+            &spec.invariants,
+        );
+
+        let header_env = Box::new((*loop_env).clone());
+        let all_iter_defs =
+            self.bind_in_pattern(&mut loop_env, (mode, mode_span), pattern, &elem_ty, &facts);
+
+        let entry_defer_depth = loop_env.frame.active_defers.len();
+        let for_tail_inside = check_tail && fold_state.is_none() && exit.is_some();
+        let break_expected = if let Some(ref fs) = fold_state {
+            Some(fs.ty.clone())
+        } else if exit.is_some() {
+            expected.cloned()
+        } else {
+            Some(Ty::Unit)
+        };
+        loop_env.frame.recur_frame = Some(Box::new(RecurFrame {
+            kind: LoopFrameKind::For {
+                state: fold_state.clone(),
+                break_expected,
+                has_exit: exit.is_some(),
+            },
+            slots,
+            invariants: spec.invariants.clone(),
+            rank_measures: Vec::new(),
+            loop_span: span,
+            varying_outer,
+            all_state_defs: all_state_defs.clone(),
+            tracked_containers: Vec::new(),
+            tracked_int_places: Vec::new(),
+            diff_pairs: Vec::new(),
+            entry_defer_depth,
+            is_fn_tail: for_tail_inside,
+        }));
+        self.proof_scratch
+            .loop_breaks
+            .insert(span, LoopBreakTrack::default());
+
+        let body_span = self.ast(env.ctx.file).expr(body).span;
+        let body_ty = if let Some(ref fs) = fold_state {
+            let found = self.expr(&mut loop_env, body, Some(&fs.ty));
+            if found != Ty::Never {
+                self.require(&loop_env, body_span, &found, &fs.ty);
+                if !env.flags.shadow
+                    && matches!(self.normalize(&fs.ty), Ty::Refined(..) | Ty::Literal(_))
+                {
+                    self.verify_ty_refinements(
+                        &mut loop_env,
+                        body,
+                        &fs.ty,
+                        body_span,
+                        "fold 'for' body does not satisfy accumulator refinement",
+                    );
+                }
+                self.repack_all_unpacked(
+                    &mut loop_env,
+                    body_span,
+                    "mutable invariant must be restored at end of 'for' iteration",
+                );
+                if !spec.invariants.is_empty() && !loop_env.flow.refinements.dbm.unsat {
+                    let mut next_dbm = loop_env.flow.refinements.dbm.clone();
+                    if let Some(acc_def) = fs.simple_def {
+                        let tmp = next_dbm.fresh_temp();
+                        if self.is_int_expr_in(env.ctx.file, body) {
+                            self.constrain_expr(loop_env.dbm_ctx(), &mut next_dbm, &tmp, body);
+                            next_dbm
+                                .project_out(|a| matches!(a, Atom::Val(p) if p.root == acc_def));
+                            next_dbm.add_eq(Atom::Val(Place::local(acc_def)), tmp, 0);
+                        } else {
+                            self.constrain_len_expr(loop_env.dbm_ctx(), &mut next_dbm, &tmp, body);
+                            next_dbm
+                                .project_out(|a| matches!(a, Atom::Len(p) if p.root == acc_def));
+                            next_dbm.add_eq(Atom::Len(Place::local(acc_def)), tmp, 0);
+                        }
+                        next_dbm.forget_temps();
+                    }
+                    let mut next_env = Box::new((*loop_env).clone());
+                    next_env.flow.refinements.dbm = next_dbm;
+                    self.verify_loop_invariants(
+                        &mut next_env,
+                        &spec.invariants,
+                        span,
+                        "loop invariant is not preserved by 'for' iteration",
+                    );
+                }
+            }
+            found
+        } else {
+            let found = self.expect(&mut loop_env, body, &Ty::Unit);
+            if found != Ty::Never && !loop_env.flow.refinements.dbm.unsat {
+                self.repack_all_unpacked(
+                    &mut loop_env,
+                    body_span,
+                    "mutable invariant must be restored at end of 'for' iteration",
+                );
+                if !spec.invariants.is_empty() {
+                    self.verify_loop_invariants(
+                        &mut loop_env,
+                        &spec.invariants,
+                        span,
+                        "loop invariant is not preserved by 'for' iteration",
+                    );
+                }
+            }
+            found
+        };
+        let _ = body_ty;
+        env.merge_effects_from(&loop_env);
+        self.proofs.proved_terminating_loops.insert(span);
+
+        let breaks_track = self
+            .proof_scratch
+            .loop_breaks
+            .remove(&span)
+            .unwrap_or_default();
+        let mut local_state_defs: HashSet<DefinitionId> = all_state_defs.into_iter().collect();
+        local_state_defs.extend(all_iter_defs);
+
+        if let Some(fs) = fold_state {
+            let mut result_ty = fs.ty;
+            let res_atom = Atom::Temp(u32::MAX);
+            let mut out_dbm = (*header_env.flow.refinements.dbm).clone();
+            let track_int_result = self.normalize(&result_ty).erased_base() == Ty::Int;
+            if track_int_result
+                && let Some(acc_def) = fs.simple_def
+                && !out_dbm.unsat
+            {
+                out_dbm.add_eq(res_atom.clone(), Atom::Val(Place::local(acc_def)), 0);
+            }
+            Self::project_out_loop_atoms(
+                &mut out_dbm,
+                &local_state_defs,
+                &loop_bound_ids,
+                &[],
+                &[],
+            );
+            for (b_ty, b_span, mut b_dbm) in breaks_track.breaks {
+                result_ty = self.join(env, b_span, result_ty, b_ty);
+                Self::project_out_loop_atoms(
+                    &mut b_dbm,
+                    &local_state_defs,
+                    &loop_bound_ids,
+                    &[],
+                    &[],
+                );
+                out_dbm = Dbm::join(&out_dbm, &b_dbm);
+            }
+            if track_int_result {
+                Self::export_loop_result_proofs(env, expr_id, &mut out_dbm);
+            } else {
+                out_dbm.forget(&res_atom);
+            }
+            env.flow.refinements.dbm = out_dbm.into();
+            return result_ty;
+        }
+
+        if let Some(exit_expr) = exit {
+            let mut exit_env = header_env;
+            exit_env.frame.recur_frame = env.frame.recur_frame.clone();
+            if for_tail_inside {
+                exit_env.flags.checking_fn_tail = true;
+                *tail_checked_inside = true;
+            }
+            let first_break_ty = breaks_track.breaks.first().map(|(ty, _, _)| ty.clone());
+            let exit_expected = expected.or(first_break_ty.as_ref());
+            let mut result_ty = self.expr(&mut exit_env, exit_expr, exit_expected);
+            env.merge_effects_from(&exit_env);
+            let res_atom = Atom::Temp(u32::MAX);
+            let mut out_dbm: Dbm = if result_ty == Ty::Never || exit_env.flow.refinements.dbm.unsat
+            {
+                Dbm::unsat_state()
+            } else {
+                let mut d = (*exit_env.flow.refinements.dbm).clone();
+                if self.is_int_expr_in(env.ctx.file, exit_expr) {
+                    self.constrain_expr(exit_env.dbm_ctx(), &mut d, &res_atom, exit_expr);
+                }
+                Self::project_out_loop_atoms(&mut d, &local_state_defs, &loop_bound_ids, &[], &[]);
+                d
+            };
+            for (b_ty, b_span, mut b_dbm) in breaks_track.breaks {
+                result_ty = self.join(env, b_span, result_ty, b_ty);
+                if !b_dbm.unsat {
+                    Self::project_out_loop_atoms(
+                        &mut b_dbm,
+                        &local_state_defs,
+                        &loop_bound_ids,
+                        &[],
+                        &[],
+                    );
+                    out_dbm = if out_dbm.unsat {
+                        b_dbm
+                    } else {
+                        Dbm::join(&out_dbm, &b_dbm)
+                    };
+                }
+            }
+            if self.normalize(&result_ty).erased_base() == Ty::Int {
+                Self::export_loop_result_proofs(env, expr_id, &mut out_dbm);
+            } else {
+                out_dbm.forget(&res_atom);
+            }
+            env.flow.refinements.dbm = out_dbm.into();
+            return result_ty;
+        }
+
+        // 0-state `for` without `else`: evaluates to `()`.
+        self.invalidate_loop_mutations(env, body);
+        if breaks_track.breaks.is_empty() {
+            if let Some(mut widened) = widened_opt {
+                Self::project_out_loop_atoms(
+                    &mut widened,
+                    &local_state_defs,
+                    &loop_bound_ids,
+                    &[],
+                    &[],
+                );
+                env.flow.refinements.dbm.meet_verified_from(&widened);
+            }
+            let post_env = env.clone();
+            if let Some(ref pre_dbm) = pre_inv_header_dbm {
+                self.detect_redundant_loop_invariants(
+                    &inv_env,
+                    pre_dbm,
+                    Some(&post_env.flow.refinements.dbm),
+                    &spec.invariants,
+                );
+            }
+            self.seed_loop_invariants(&post_env, &mut env.flow.refinements.dbm, &spec.invariants);
+        } else {
+            let mut out_dbm = env.flow.refinements.dbm.clone();
+            if let Some(mut widened) = widened_opt {
+                Self::project_out_loop_atoms(
+                    &mut widened,
+                    &local_state_defs,
+                    &loop_bound_ids,
+                    &[],
+                    &[],
+                );
+                out_dbm.meet_verified_from(&widened);
+            }
+            for (_, _, mut b_dbm) in breaks_track.breaks {
+                if !b_dbm.unsat {
+                    Self::project_out_loop_atoms(
+                        &mut b_dbm,
+                        &local_state_defs,
+                        &loop_bound_ids,
+                        &[],
+                        &[],
+                    );
+                    out_dbm = Dbm::join(&out_dbm, &b_dbm).into();
+                }
+            }
+            env.flow.refinements.dbm = out_dbm;
+        }
+        Ty::Unit
+    }
+
+    pub(in crate::expr) fn check_loop(
+        &mut self,
+        env: &mut Env,
+        expr_id: ExprId,
+        inits: &[syntax::LoopInit],
+        spec: &syntax::LoopSpec,
+        (allow_diverge, body, exit): (bool, ExprId, Option<ExprId>),
         ctx: &mut super::ExprCheckCtx<'_>,
     ) -> Ty {
         let super::ExprCheckCtx {
@@ -27,25 +672,19 @@ impl Checker<'_> {
             check_tail,
             ref mut tail_checked_inside,
         } = *ctx;
-        if is_meta {
-            return self.check_meta_recur(env, inits, body, span);
-        }
         if allow_diverge && env.ctx.phase == crate::env::Phase::TypeEval {
             self.error(
                 Code::E0810,
                 span,
-                "'recur @diverge' is not allowed inside erased type functions",
+                "'loop @diverge' is not allowed inside erased type functions",
             );
         }
         use crate::check::{RecurFrame, RecurRangeSlot, RecurSlot, RecurTerminationTrack};
-        use crate::solver::{Atom, Place};
+        use crate::sct::{LoopBreakTrack, LoopFrameKind};
+        use crate::solver::{Atom, Dbm, Place};
 
-        let has_iters = inits.iter().any(|init| init.is_iter);
-        let has_state_inits = inits.iter().any(|init| !init.is_iter);
-        let auto_step_unit = has_iters && !has_state_inits && exit.is_none();
         let mut loop_env = Box::new(env.clone());
         let mut slots = Vec::with_capacity(inits.len());
-        let mut iter_inits: Vec<(&syntax::RecurInit, Ty, InSourceFacts)> = Vec::new();
         let mut init_constraints: Vec<(DefinitionId, ExprId)> = Vec::new();
         let mut range_init_constraints: Vec<(
             Option<DefinitionId>,
@@ -56,17 +695,6 @@ impl Checker<'_> {
         let mut loop_bound_ids: HashSet<u32> = HashSet::new();
 
         for init in inits {
-            if init.is_iter {
-                let (elem_ty, mut facts) = self.resolve_in_source(env, init.value);
-                self.snapshot_in_range_bounds(
-                    env,
-                    &mut loop_env.flow.refinements.dbm,
-                    &mut facts,
-                    Some(&mut loop_bound_ids),
-                );
-                iter_inits.push((init, elem_ty, facts));
-                continue;
-            }
             let pat_node = self.ast(env.ctx.file).pattern(init.pattern).clone();
             let val_span = self.ast(env.ctx.file).expr(init.value).span;
             let init_is_range = matches!(
@@ -385,15 +1013,7 @@ impl Checker<'_> {
             self.statement(&mut loop_env, helper, false);
         }
         for inv in &spec.invariants {
-            if has_iters && matches!(inv.kind, syntax::WhereProofKind::Recur(_)) {
-                self.error(
-                    Code::E0120,
-                    inv.span,
-                    "'where recur(...)' is not allowed on 'recur' loops with 'in(...)' iterators",
-                );
-            } else {
-                self.check_where_proof_item(&mut loop_env, inv);
-            }
+            self.check_where_proof_item(&mut loop_env, inv);
         }
 
         // Pack/Unpack: any unpacked mutable-invariant objects must be repacked before entering a recur loop.
@@ -468,82 +1088,12 @@ impl Checker<'_> {
             }
         }
 
-        // Collect every definition bound by any `RecurInit` pattern (including destructured
+        // Collect every definition bound by any `LoopInit` pattern (including destructured
         // tuples/records) so exit projection, invariant substitution, and SCT varying roots
         // never miss a loop-local state binding.
         let mut all_state_defs = Vec::new();
-        {
-            fn collect_pat_defs(
-                checker: &Checker<'_>,
-                file: lang_source::span::FileId,
-                pat: syntax::PatternId,
-                out: &mut Vec<DefinitionId>,
-            ) {
-                match &checker.ast(file).pattern(pat).value {
-                    syntax::Pattern::Binding(_, name) => {
-                        if let Some(d) = checker.resolve(name.span) {
-                            out.push(d);
-                        }
-                    }
-                    syntax::Pattern::RangeBind { lo, hi, .. } => {
-                        if let Some(d) = checker.resolve(lo.span) {
-                            out.push(d);
-                        }
-                        if let Some(d) = checker.resolve(hi.span) {
-                            out.push(d);
-                        }
-                    }
-                    syntax::Pattern::Tuple(items)
-                    | syntax::Pattern::Wrap(_, items)
-                    | syntax::Pattern::Or(items) => {
-                        for &item in items {
-                            collect_pat_defs(checker, file, item, out);
-                        }
-                    }
-                    syntax::Pattern::Slice { elements, .. } => {
-                        for &item in elements {
-                            collect_pat_defs(checker, file, item, out);
-                        }
-                    }
-                    syntax::Pattern::DynamicConstructor {
-                        payload: Some(p), ..
-                    } => {
-                        collect_pat_defs(checker, file, *p, out);
-                    }
-                    syntax::Pattern::Constructor(_, Some(items)) => {
-                        for &item in items {
-                            collect_pat_defs(checker, file, item, out);
-                        }
-                    }
-                    syntax::Pattern::Record { fields, rest } => {
-                        for field in fields {
-                            if let Some(p) = field.pattern {
-                                collect_pat_defs(checker, file, p, out);
-                            } else if let Some(d) = checker.resolve(field.name.span) {
-                                out.push(d);
-                            }
-                        }
-                        if let Some(rest_name) = rest.binding()
-                            && let Some(d) = checker.resolve(rest_name.span)
-                        {
-                            out.push(d);
-                        }
-                    }
-                    syntax::Pattern::Rest(Some(name)) => {
-                        if let Some(d) = checker.resolve(name.span) {
-                            out.push(d);
-                        }
-                    }
-                    syntax::Pattern::Subset { binding, .. }
-                    | syntax::Pattern::Typed {
-                        pattern: binding, ..
-                    } => collect_pat_defs(checker, file, *binding, out),
-                    _ => {}
-                }
-            }
-            for init in inits.iter().filter(|init| !init.is_iter) {
-                collect_pat_defs(self, env.ctx.file, init.pattern, &mut all_state_defs);
-            }
+        for init in inits {
+            self.collect_loop_pat_defs(env.ctx.file, init.pattern, &mut all_state_defs);
         }
 
         // Drop DBM facts on outer `var`/`mut`/`^mut` mutated inside `body`,
@@ -591,48 +1141,10 @@ impl Checker<'_> {
                 loop_dbm.add_le(Atom::Zero, Atom::Val(Place::local(def_id)), 0);
             }
         }
-        let single_cursors: Vec<RecurRangeSlot> = slots
-            .iter()
-            .filter_map(|s| s.is_range.as_ref().filter(|r| r.single_cursor).cloned())
-            .collect();
+        let range_cursors: Vec<RecurRangeSlot> =
+            slots.iter().filter_map(|s| s.is_range.clone()).collect();
 
         // Post-fixpoint-verified bounded 2-3 step loop widening (falls back safely on non-inductive or budget hit).
-        let widen_iter_inits: Vec<crate::narrowing::WidenIterInit> = iter_inits
-            .iter()
-            .map(|(init, _, facts)| {
-                let mut all_defs_set = HashSet::new();
-                self.collect_pattern_def_ids(env.ctx.file, init.pattern, &mut all_defs_set);
-                let all_defs: Vec<DefinitionId> = all_defs_set.into_iter().collect();
-                let def_id = match &self.ast(env.ctx.file).pattern(init.pattern).value {
-                    syntax::Pattern::Binding(_, name) => self.resolve(name.span),
-                    syntax::Pattern::Typed { pattern, .. } => {
-                        if let syntax::Pattern::Binding(_, name) =
-                            &self.ast(env.ctx.file).pattern(*pattern).value
-                        {
-                            self.resolve(name.span)
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                };
-                let (range, is_bytes) = match facts {
-                    InSourceFacts::Range {
-                        inclusive,
-                        snapped: Some((lo, hi)),
-                        ..
-                    } => (Some((lo.clone(), hi.clone(), *inclusive)), false),
-                    InSourceFacts::Bytes => (None, true),
-                    _ => (None, false),
-                };
-                crate::narrowing::WidenIterInit {
-                    def_id,
-                    all_defs,
-                    range,
-                    is_bytes,
-                }
-            })
-            .collect();
         let thresholds = self.collect_loop_thresholds(env.ctx.file, body);
         let widened_opt = self.infer_widened_loop_dbm(
             env,
@@ -640,11 +1152,11 @@ impl Checker<'_> {
                 entry_base_dbm: &loop_env.flow.refinements.dbm,
                 init_constraints: &init_constraints,
                 range_init_constraints: &range_init_constraints,
-                iter_inits: &widen_iter_inits,
-                auto_step_unit,
+                iter_inits: &[],
+                auto_step_unit: false,
                 thresholds: &thresholds,
                 slots: &slots,
-                single_cursors: &single_cursors,
+                single_cursors: &range_cursors,
                 all_state_defs: &all_state_defs,
                 body,
             },
@@ -678,7 +1190,7 @@ impl Checker<'_> {
         }
         // Track confined outer `var` locals and exclusive `mut` integer field places for SCT termination.
         let mut tracked_int_places: Vec<(Place, Atom)> = Vec::new();
-        if !auto_step_unit {
+        {
             let mutated_ints = self.collect_mutated_int_places(env.ctx.file, body);
             for p in mutated_ints {
                 if all_state_defs.contains(&p.root)
@@ -762,7 +1274,7 @@ impl Checker<'_> {
         } else {
             None
         };
-        if !auto_step_unit && let Some(ref pre_dbm) = pre_inv_header_dbm {
+        if let Some(ref pre_dbm) = pre_inv_header_dbm {
             self.detect_redundant_loop_invariants(&inv_env, pre_dbm, None, &spec.invariants);
         }
         self.seed_loop_invariants(
@@ -771,45 +1283,46 @@ impl Checker<'_> {
             &spec.invariants,
         );
 
-        let has_single_cursor = !single_cursors.is_empty();
-        let has_auto_exit = has_single_cursor || has_iters;
+        let has_auto_exit = !range_cursors.is_empty();
         if let Some(exit_expr) = exit
             && !has_auto_exit
         {
             self.error(
                 Code::E0120,
                 self.ast(env.ctx.file).expr(exit_expr).span,
-                "recur 'else' exit block requires a bounded range or 'in(...)' iterator",
+                "'loop ... else' exit block requires a bounded range cursor",
             );
         }
 
-        // Snapshot loop-header environment (before single-cursor / iterator guards) for the exit path.
+        // Snapshot loop-header environment (before range guards) for the exit path.
         let header_env = Box::new((*loop_env).clone());
-        for rs in &single_cursors {
+        for rs in &range_cursors {
             if let Some(ld) = rs.lo_def {
-                loop_env.flow.refinements.dbm.add_le(
-                    Atom::Val(Place::local(ld)),
-                    rs.init_hi.clone(),
-                    if rs.inclusive { 0 } else { -1 },
-                );
+                let hi_atom = if rs.single_cursor {
+                    Some(rs.init_hi.clone())
+                } else {
+                    rs.hi_def.map(|hd| Atom::Val(Place::local(hd)))
+                };
+                if let Some(hi_a) = hi_atom {
+                    loop_env.flow.refinements.dbm.add_le(
+                        Atom::Val(Place::local(ld)),
+                        hi_a,
+                        if rs.inclusive { 0 } else { -1 },
+                    );
+                }
             }
-        }
-        let mut all_iter_defs: Vec<DefinitionId> = Vec::new();
-        for (iter_init, elem_ty, facts) in &iter_inits {
-            let bound = self.bind_in_pattern(
-                &mut loop_env,
-                (iter_init.mode, iter_init.mode_span),
-                iter_init.pattern,
-                elem_ty,
-                facts,
-            );
-            all_iter_defs.extend(bound);
         }
 
         let entry_defer_depth = loop_env.frame.active_defers.len();
         let has_rank = !rank_measures.is_empty();
-        let stateful_iter_unit_exit = has_iters && !slots.is_empty() && exit.is_none();
+        let loop_tail_inside = check_tail && !(has_auto_exit && exit.is_none());
+        let break_expected = if has_auto_exit && exit.is_none() {
+            Some(Ty::Unit)
+        } else {
+            expected.cloned()
+        };
         loop_env.frame.recur_frame = Some(Box::new(RecurFrame {
+            kind: LoopFrameKind::Loop { break_expected },
             slots,
             invariants: spec.invariants.clone(),
             rank_measures,
@@ -820,6 +1333,7 @@ impl Checker<'_> {
             tracked_int_places,
             diff_pairs,
             entry_defer_depth,
+            is_fn_tail: loop_tail_inside,
         }));
         self.proof_scratch.recur_sct.insert(
             span,
@@ -829,39 +1343,24 @@ impl Checker<'_> {
                 ..RecurTerminationTrack::default()
             },
         );
+        self.proof_scratch
+            .loop_breaks
+            .insert(span, LoopBreakTrack::default());
 
-        let body_expected = if auto_step_unit || stateful_iter_unit_exit {
-            Some(&Ty::Unit)
-        } else if has_auto_exit && exit.is_none() {
+        let body_expected = if has_auto_exit && exit.is_none() {
             Some(&Ty::Never)
         } else {
             expected
         };
-        if check_tail && !auto_step_unit && !(has_auto_exit && exit.is_none()) {
+        if loop_tail_inside {
             loop_env.flags.checking_fn_tail = true;
             *tail_checked_inside = true;
         }
-        let body_ty = if auto_step_unit {
-            self.expect(&mut loop_env, body, &Ty::Unit)
-        } else {
-            self.expr(&mut loop_env, body, body_expected)
-        };
-        if auto_step_unit
-            && !spec.invariants.is_empty()
-            && body_ty != Ty::Never
-            && !loop_env.flow.refinements.dbm.unsat
-        {
-            self.verify_loop_invariants(
-                &mut loop_env,
-                &spec.invariants,
-                span,
-                "loop invariant is not preserved by 'recur in' iteration",
-            );
-        }
+        let body_ty = self.expr(&mut loop_env, body, body_expected);
         env.merge_effects_from(&loop_env);
 
         if let Some(track) = self.proof_scratch.recur_sct.remove(&span) {
-            if track.jump_count == 0 && !auto_step_unit {
+            if track.jump_count == 0 {
                 self.proofs.zero_jump_loops.insert(span);
             }
             if track.has_rank
@@ -875,14 +1374,14 @@ impl Checker<'_> {
                     }
                 }
             }
-            if has_iters || track.is_terminating() {
+            if track.is_terminating() {
                 self.proofs.proved_terminating_loops.insert(span);
             } else if !allow_diverge && !env.flags.shadow && !(track.has_rank && !track.rank_all_ok)
             {
                 let mut diag = lang_source::diag::Diagnostic::error(
                     Code::E0709,
                     span,
-                    "recur loop is not proved to terminate; use a bounded cursor, add 'where recur(...)', or mark explicitly as 'recur @diverge'",
+                    "loop is not proved to terminate; use a bounded cursor, add 'where recur(...)', or mark explicitly as 'loop @diverge'",
                 );
                 if let Some(crate::sct::NonAdvancingHint::StalledCursor {
                     arg_span,
@@ -912,105 +1411,121 @@ impl Checker<'_> {
             }
         }
 
-        let mut local_state_defs: HashSet<DefinitionId> = all_state_defs.into_iter().collect();
-        local_state_defs.extend(all_iter_defs);
-
-        if auto_step_unit {
-            self.invalidate_loop_mutations(env, body);
-            if let Some(mut widened) = widened_opt {
-                widened.project_out(|a| match a {
-                    Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
-                    Atom::LoopBound(id) => loop_bound_ids.contains(id),
-                    Atom::IterLen(id) => iter_len_ids.contains(id),
-                    Atom::IterVal(id) => iter_val_ids.contains(id),
-                    Atom::PopPreLen(_) => true,
-                    _ => false,
-                });
-                env.flow.refinements.dbm.meet_verified_from(&widened);
-            }
-            let post_env = env.clone();
-            if let Some(ref pre_dbm) = pre_inv_header_dbm {
-                self.detect_redundant_loop_invariants(
-                    &inv_env,
-                    pre_dbm,
-                    Some(&post_env.flow.refinements.dbm),
-                    &spec.invariants,
-                );
-            }
-            self.seed_loop_invariants(&post_env, &mut env.flow.refinements.dbm, &spec.invariants);
-            return Ty::Unit;
-        }
+        let breaks_track = self
+            .proof_scratch
+            .loop_breaks
+            .remove(&span)
+            .unwrap_or_default();
+        let local_state_defs: HashSet<DefinitionId> = all_state_defs.into_iter().collect();
 
         if has_auto_exit {
             let mut exit_env = header_env;
             exit_env.frame.recur_frame = env.frame.recur_frame.clone();
-            if !has_iters
-                && let [only_cursor] = single_cursors.as_slice()
+            if let [only_cursor] = range_cursors.as_slice()
                 && let Some(ld) = only_cursor.lo_def
             {
-                // Negated guard on loop exit: `init_hi <= i` (for `..`) or `init_hi < i` (for `..=`).
-                exit_env.flow.refinements.dbm.add_le(
-                    only_cursor.init_hi.clone(),
-                    Atom::Val(Place::local(ld)),
-                    if only_cursor.inclusive { -1 } else { 0 },
-                );
+                let hi_atom = if only_cursor.single_cursor {
+                    Some(only_cursor.init_hi.clone())
+                } else {
+                    only_cursor.hi_def.map(|hd| Atom::Val(Place::local(hd)))
+                };
+                if let Some(hi_a) = hi_atom {
+                    // Negated guard on loop exit: `hi <= lo` (for `..`) or `hi < lo` (for `..=`).
+                    exit_env.flow.refinements.dbm.add_le(
+                        hi_a,
+                        Atom::Val(Place::local(ld)),
+                        if only_cursor.inclusive { -1 } else { 0 },
+                    );
+                }
             }
             if let Some(exit_expr) = exit {
                 if check_tail {
                     exit_env.flags.checking_fn_tail = true;
                 }
-                let exit_expected = expected.or_else(|| {
-                    (body_ty != Ty::Never && body_ty != Ty::Unknown).then_some(&body_ty)
-                });
+                let first_break_ty = breaks_track.breaks.first().map(|(ty, _, _)| ty.clone());
+                let exit_expected = expected
+                    .or_else(|| {
+                        (body_ty != Ty::Never && body_ty != Ty::Unknown).then_some(&body_ty)
+                    })
+                    .or(first_break_ty.as_ref());
                 let exit_ty = self.expr(&mut exit_env, exit_expr, exit_expected);
                 env.merge_effects_from(&exit_env);
-                let mut merged = self.merge_refinements(&loop_env, &exit_env, &body_ty, &exit_ty);
-                merged.dbm.project_out(|a| match a {
-                    Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
-                    Atom::LoopBound(id) => loop_bound_ids.contains(id),
-                    Atom::IterLen(id) => iter_len_ids.contains(id),
-                    Atom::IterVal(id) => iter_val_ids.contains(id),
-                    Atom::PopPreLen(_) => true,
-                    _ => false,
-                });
-                env.flow.refinements = merged;
-                self.join(env, span, body_ty, exit_ty)
-            } else if stateful_iter_unit_exit {
-                if body_ty != Ty::Never && body_ty != Ty::Unit && body_ty != Ty::Unknown {
-                    self.error(
-                        Code::E0707,
-                        self.ast(env.ctx.file).expr(body).span,
-                        "stateful 'recur in' loop without 'else' must return () or end with recur(...); add 'else { ... }' to return a value",
-                    );
+                let res_atom = Atom::Temp(u32::MAX);
+                if body_ty != Ty::Never
+                    && !loop_env.flow.refinements.dbm.unsat
+                    && self.is_int_expr_in(env.ctx.file, body)
+                {
+                    let (dctx, dbm) = loop_env.split_dbm();
+                    self.constrain_expr(dctx, dbm, &res_atom, body);
                 }
-                let mut merged = self.merge_refinements(&loop_env, &exit_env, &body_ty, &Ty::Unit);
-                merged.dbm.project_out(|a| match a {
-                    Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
-                    Atom::LoopBound(id) => loop_bound_ids.contains(id),
-                    Atom::IterLen(id) => iter_len_ids.contains(id),
-                    Atom::IterVal(id) => iter_val_ids.contains(id),
-                    Atom::PopPreLen(_) => true,
-                    _ => false,
-                });
-                env.flow.refinements = merged;
-                Ty::Unit
+                if exit_ty != Ty::Never
+                    && !exit_env.flow.refinements.dbm.unsat
+                    && self.is_int_expr_in(env.ctx.file, exit_expr)
+                {
+                    let (dctx, dbm) = exit_env.split_dbm();
+                    self.constrain_expr(dctx, dbm, &res_atom, exit_expr);
+                }
+                let mut merged = self.merge_refinements(&loop_env, &exit_env, &body_ty, &exit_ty);
+                Self::project_out_loop_atoms(
+                    &mut merged.dbm,
+                    &local_state_defs,
+                    &loop_bound_ids,
+                    &iter_len_ids,
+                    &iter_val_ids,
+                );
+                let mut result_ty = self.join(env, span, body_ty, exit_ty);
+                for (b_ty, b_span, mut b_dbm) in breaks_track.breaks {
+                    result_ty = self.join(env, b_span, result_ty, b_ty);
+                    if !b_dbm.unsat {
+                        Self::project_out_loop_atoms(
+                            &mut b_dbm,
+                            &local_state_defs,
+                            &loop_bound_ids,
+                            &iter_len_ids,
+                            &iter_val_ids,
+                        );
+                        merged.dbm = if merged.dbm.unsat {
+                            b_dbm.into()
+                        } else {
+                            Dbm::join(&merged.dbm, &b_dbm).into()
+                        };
+                    }
+                }
+                if self.normalize(&result_ty).erased_base() == Ty::Int {
+                    Self::export_loop_result_proofs(env, expr_id, &mut merged.dbm);
+                } else {
+                    merged.dbm.forget(&res_atom);
+                }
+                env.flow.refinements.dbm = merged.dbm;
+                result_ty
             } else {
                 if body_ty != Ty::Never && body_ty != Ty::Unknown {
                     self.error(
                         Code::E0707,
                         self.ast(env.ctx.file).expr(body).span,
-                        "bounded recur loop without 'else' must end every body path with recur(...), return, ?, or panic; for early exit add 'else { () }' or 'else { ... }'",
+                        "bounded loop without 'else' must end every body path with 'recur(...)', 'break', 'return', '?', or 'panic'; for early value exit add 'else { ... }'",
                     );
                 }
                 let mut exit_dbm = exit_env.flow.refinements.dbm;
-                exit_dbm.project_out(|a| match a {
-                    Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
-                    Atom::LoopBound(id) => loop_bound_ids.contains(id),
-                    Atom::IterLen(id) => iter_len_ids.contains(id),
-                    Atom::IterVal(id) => iter_val_ids.contains(id),
-                    Atom::PopPreLen(_) => true,
-                    _ => false,
-                });
+                Self::project_out_loop_atoms(
+                    &mut exit_dbm,
+                    &local_state_defs,
+                    &loop_bound_ids,
+                    &iter_len_ids,
+                    &iter_val_ids,
+                );
+                for (_, _, mut b_dbm) in breaks_track.breaks {
+                    if !b_dbm.unsat {
+                        Self::project_out_loop_atoms(
+                            &mut b_dbm,
+                            &local_state_defs,
+                            &loop_bound_ids,
+                            &iter_len_ids,
+                            &iter_val_ids,
+                        );
+                        exit_dbm = Dbm::join(&exit_dbm, &b_dbm).into();
+                    }
+                }
                 env.flow.refinements.dbm = exit_dbm;
                 Ty::Unit
             }
@@ -1021,21 +1536,52 @@ impl Checker<'_> {
                 let _ = self.expr(&mut exit_env, exit_expr, expected);
                 env.merge_effects_from(&exit_env);
             }
-            if body_ty == Ty::Never || loop_env.flow.refinements.dbm.unsat {
+            if body_ty == Ty::Never && breaks_track.breaks.is_empty() {
                 env.flow.refinements.dbm.unsat = true;
-            } else {
-                let mut exit_dbm = loop_env.flow.refinements.dbm.clone();
-                exit_dbm.project_out(|a| match a {
-                    Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
-                    Atom::LoopBound(id) => loop_bound_ids.contains(id),
-                    Atom::IterLen(id) => iter_len_ids.contains(id),
-                    Atom::IterVal(id) => iter_val_ids.contains(id),
-                    Atom::PopPreLen(_) => true,
-                    _ => false,
-                });
-                env.flow.refinements.dbm = exit_dbm;
+                return Ty::Never;
             }
-            body_ty
+            let mut result_ty = body_ty.clone();
+            let res_atom = Atom::Temp(u32::MAX);
+            let mut exit_dbm: Dbm = if body_ty == Ty::Never || loop_env.flow.refinements.dbm.unsat {
+                Dbm::unsat_state()
+            } else {
+                let mut d = (*loop_env.flow.refinements.dbm).clone();
+                if self.is_int_expr_in(env.ctx.file, body) {
+                    self.constrain_expr(loop_env.dbm_ctx(), &mut d, &res_atom, body);
+                }
+                Self::project_out_loop_atoms(
+                    &mut d,
+                    &local_state_defs,
+                    &loop_bound_ids,
+                    &iter_len_ids,
+                    &iter_val_ids,
+                );
+                d
+            };
+            for (b_ty, b_span, mut b_dbm) in breaks_track.breaks {
+                result_ty = self.join(env, b_span, result_ty, b_ty);
+                if !b_dbm.unsat {
+                    Self::project_out_loop_atoms(
+                        &mut b_dbm,
+                        &local_state_defs,
+                        &loop_bound_ids,
+                        &iter_len_ids,
+                        &iter_val_ids,
+                    );
+                    exit_dbm = if exit_dbm.unsat {
+                        b_dbm
+                    } else {
+                        Dbm::join(&exit_dbm, &b_dbm)
+                    };
+                }
+            }
+            if self.normalize(&result_ty).erased_base() == Ty::Int {
+                Self::export_loop_result_proofs(env, expr_id, &mut exit_dbm);
+            } else {
+                exit_dbm.forget(&res_atom);
+            }
+            env.flow.refinements.dbm = exit_dbm.into();
+            result_ty
         }
     }
 
@@ -1627,30 +2173,28 @@ impl Checker<'_> {
     }
 
     #[inline(never)]
-    fn check_meta_recur(
+    fn check_meta_for(
         &mut self,
         env: &mut Env,
-        inits: &[syntax::RecurInit],
+        source: ExprId,
+        pattern: syntax::PatternId,
         body: ExprId,
         span: Span,
     ) -> Ty {
-        let Some(init) = inits.first() else {
-            return Ty::Unit;
-        };
         if !env.flags.shadow {
             self.staging.static_mapped.insert(
                 span,
                 crate::staging::StaticMapped {
                     caller: crate::env::StagingEnv::from_env(env),
-                    iterable: init.value,
-                    pattern: init.pattern,
+                    iterable: source,
+                    pattern,
                     body,
                     kind: crate::staging::MappedKind::MetaRecur,
                 },
             );
         }
-        let elem_ty = self.infer_iterable_element_ty(env, init.value);
-        match self.eval_static_iterable_raw(env, init.value, span) {
+        let elem_ty = self.infer_iterable_element_ty(env, source);
+        match self.eval_static_iterable_raw(env, source, span) {
             Ok(items) => {
                 if !env.flags.shadow {
                     self.staging.concrete_mapped.insert(span, items.clone());
@@ -1662,14 +2206,14 @@ impl Checker<'_> {
                 if items.len() > 1 {
                     self.invalidate_loop_mutations(env, body);
                 }
-                let defs = self.pattern_binding_defs(env.ctx.file, init.pattern);
+                let defs = self.pattern_binding_defs(env.ctx.file, pattern);
                 for &def_id in &defs {
                     self.staging.meta_parameters.insert(def_id);
                 }
                 for item in items {
                     let mut local = env.clone();
-                    self.pattern(&mut local, init.pattern, &elem_ty);
-                    self.map_static_bindings(&mut local, init.pattern, &item);
+                    self.pattern(&mut local, pattern, &elem_ty);
+                    self.map_static_bindings(&mut local, pattern, &item);
                     let _ = self.expect(&mut local, body, &Ty::Unit);
                     env.merge_effects_from(&local);
                 }
@@ -1679,8 +2223,8 @@ impl Checker<'_> {
                 self.invalidate_loop_mutations(env, body);
                 let mut local = env.clone();
                 local.flags.checking_mapped_dependent = true;
-                self.pattern(&mut local, init.pattern, &elem_ty);
-                for def_id in self.pattern_binding_defs(env.ctx.file, init.pattern) {
+                self.pattern(&mut local, pattern, &elem_ty);
+                for def_id in self.pattern_binding_defs(env.ctx.file, pattern) {
                     self.staging.meta_parameters.insert(def_id);
                 }
                 let _ = self.expect(&mut local, body, &Ty::Unit);

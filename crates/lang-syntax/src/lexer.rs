@@ -34,15 +34,19 @@ impl IdentKind {
 #[repr(u8)]
 pub enum Kw {
     As,
+    Break,
+    Continue,
     Defer,
     Derive,
     Eff,
     Else,
     Ffi,
     Fn,
+    For,
     If,
     In,
     Let,
+    Loop,
     Match,
     Meta,
     Mut,
@@ -72,15 +76,19 @@ impl Kw {
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "as" => Some(Self::As),
+            "break" => Some(Self::Break),
+            "continue" => Some(Self::Continue),
             "defer" => Some(Self::Defer),
             "derive" => Some(Self::Derive),
             "eff" => Some(Self::Eff),
             "else" => Some(Self::Else),
             "ffi" => Some(Self::Ffi),
             "fn" => Some(Self::Fn),
+            "for" => Some(Self::For),
             "if" => Some(Self::If),
             "in" => Some(Self::In),
             "let" => Some(Self::Let),
+            "loop" => Some(Self::Loop),
             "match" => Some(Self::Match),
             "meta" => Some(Self::Meta),
             "mut" => Some(Self::Mut),
@@ -104,15 +112,19 @@ impl Kw {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::As => "as",
+            Self::Break => "break",
+            Self::Continue => "continue",
             Self::Defer => "defer",
             Self::Derive => "derive",
             Self::Eff => "eff",
             Self::Else => "else",
             Self::Ffi => "ffi",
             Self::Fn => "fn",
+            Self::For => "for",
             Self::If => "if",
             Self::In => "in",
             Self::Let => "let",
+            Self::Loop => "loop",
             Self::Match => "match",
             Self::Meta => "meta",
             Self::Mut => "mut",
@@ -141,11 +153,15 @@ impl Kw {
                 KwSemanticRole::Modifier
             }
             Self::As
+            | Self::Break
+            | Self::Continue
             | Self::Defer
             | Self::Derive
             | Self::Else
+            | Self::For
             | Self::If
             | Self::In
+            | Self::Loop
             | Self::Match
             | Self::Recur
             | Self::Return
@@ -196,9 +212,9 @@ impl Prim {
 }
 
 pub const KEYWORDS: &[&str] = &[
-    "as", "defer", "derive", "eff", "else", "ffi", "fn", "if", "in", "let", "match", "meta", "mut",
-    "new", "pkg", "pub", "recur", "ref", "return", "sub", "type", "use", "var", "via", "where",
-    "with",
+    "as", "break", "continue", "defer", "derive", "eff", "else", "ffi", "fn", "for", "if", "in",
+    "let", "loop", "match", "meta", "mut", "new", "pkg", "pub", "recur", "ref", "return", "sub",
+    "type", "use", "var", "via", "where", "with",
 ];
 
 pub const PRIMITIVES: &[&str] = &["bool", "int", "f32", "f64", "str", "bytes", "never"];

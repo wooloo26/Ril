@@ -70,9 +70,9 @@ pub(super) fn line_removal_span(src: &str, span: Span) -> Span {
     Span::new(span.file, start, end)
 }
 
-/// Collects every `Expr::RecurJump` targeting the immediately enclosing `recur` loop
-/// (stopping at nested `RecurLoop` bodies, `Closure`, `Meta`, `Function`, `Defer`,
-/// while still visiting inner `RecurLoop.inits` and `RecurLoop.exit`).
+/// Collects every `Expr::RecurJump` targeting the immediately enclosing `loop`
+/// (stopping at nested `Loop`/`For` bodies, `Closure`, `Meta`, `Function`, `Defer`,
+/// while still visiting inner `Loop.inits`/`Loop.exit` and `For.source`/`For.state`/`For.exit`).
 pub(super) fn collect_direct_recur_jumps(ast: &Ast, expr_id: ExprId, out: &mut Vec<ExprId>) {
     struct Collector<'a> {
         out: &'a mut Vec<ExprId>,
@@ -92,9 +92,23 @@ pub(super) fn collect_direct_recur_jumps(ast: &Ast, expr_id: ExprId, out: &mut V
         fn visit_expr(&mut self, ast: &'ast Ast, id: ExprId) {
             match &ast.expr(id).value {
                 Expr::RecurJump { .. } => self.out.push(id),
-                Expr::RecurLoop { inits, exit, .. } => {
+                Expr::Loop { inits, exit, .. } => {
                     for init in inits {
                         self.visit_expr(ast, init.value);
+                    }
+                    if let Some(exit) = exit {
+                        self.visit_expr(ast, *exit);
+                    }
+                }
+                Expr::For {
+                    source,
+                    state,
+                    exit,
+                    ..
+                } => {
+                    self.visit_expr(ast, *source);
+                    if let Some(st) = state {
+                        self.visit_expr(ast, st.value);
                     }
                     if let Some(exit) = exit {
                         self.visit_expr(ast, *exit);

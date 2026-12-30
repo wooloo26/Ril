@@ -782,7 +782,21 @@ pub(super) fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
                 || expr_contains_transfer(ast, *yes)
                 || no.is_some_and(|e| expr_contains_transfer(ast, e))
         }
-        Expr::RecurLoop {
+        Expr::For {
+            source,
+            state,
+            body,
+            exit,
+            ..
+        } => {
+            expr_contains_transfer(ast, *source)
+                || state
+                    .as_deref()
+                    .is_some_and(|st| expr_contains_transfer(ast, st.value))
+                || expr_contains_transfer(ast, *body)
+                || exit.is_some_and(|e| expr_contains_transfer(ast, e))
+        }
+        Expr::Loop {
             inits, body, exit, ..
         } => {
             inits.iter().any(|i| expr_contains_transfer(ast, i.value))

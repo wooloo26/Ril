@@ -28,14 +28,14 @@ mut fn fill_lcs_dp(
 ) @no(gc) -> () {
     let stride = n + 1
     let cap = len(ref dp)
-    recur in(0..m) as ri {
+    for 0..m as ri {
         let i = m - 1 - ri
         let row_off = i * stride
         let next_row_off = (i + 1) * stride
         if row_off > cap || next_row_off > cap {
-            recur()
+            continue
         }
-        recur in(0..n) as rj {
+        for 0..n as rj {
             let j = n - 1 - rj
             let idx = row_off + j
             let diag = next_row_off + j + 1
@@ -43,7 +43,7 @@ mut fn fill_lcs_dp(
             let right = row_off + j + 1
             if idx >= cap || diag >= cap || down >= cap || right >= cap || i >= len(ref old_mid) ||
                 j >= len(ref new_mid) {
-                recur()
+                continue
             }
             let val = if old_mid[i] == new_mid[j] {
                 let d = dp[diag]
@@ -62,10 +62,10 @@ mut fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -
     let m = len(ref old_mid)
     let n = len(ref new_mid)
     if m == 0 || n == 0 || m > 250000 || n > 250000 || m * n > 250000 {
-        recur in(ref old_mid) as line {
+        for ref old_mid as line {
             Array::push(mut ops, DiffOp::Delete(line))
         }
-        recur in(ref new_mid) as line {
+        for ref new_mid as line {
             Array::push(mut ops, DiffOp::Insert(line))
         }
         return
@@ -73,10 +73,10 @@ mut fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -
     let stride = n + 1
     let total = (m + 1) * stride
     let Ok(mut dp) = Sys::Buffer::alloc<U32>(total, 0) else {
-        recur in(ref old_mid) as line {
+        for ref old_mid as line {
             Array::push(mut ops, DiffOp::Delete(line))
         }
-        recur in(ref new_mid) as line {
+        for ref new_mid as line {
             Array::push(mut ops, DiffOp::Insert(line))
         }
         return
@@ -85,33 +85,32 @@ mut fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -
     fill_lcs_dp(mut dp, ref old_mid, ref new_mid, m, n)
     let cap = len(ref dp)
     let max_steps = m + n
-    let (end_i, end_j) = recur in(0..max_steps), 0 as i, 0 as j {
-        if i < m && j < n {
-            if old_mid[i] == new_mid[j] {
-                Array::push(mut ops, DiffOp::Equal(old_mid[i]))
-                recur(i + 1, j + 1)
-            }
-            let down_idx = (i + 1) * stride + j
-            let right_idx = i * stride + (j + 1)
-            let down = if in(down_idx, 0..cap) { dp[down_idx] } else { 0 }
-            let right = if in(right_idx, 0..cap) { dp[right_idx] } else { 0 }
-            if down >= right {
-                Array::push(mut ops, DiffOp::Delete(old_mid[i]))
-                recur(i + 1, j)
-            }
-            Array::push(mut ops, DiffOp::Insert(new_mid[j]))
-            recur(i, j + 1)
+    let (end_i, end_j) = for 0..max_steps, (0, 0) as (i, j): (Nat, Nat) {
+        if !(i < m && j < n) {
+            break (i, j)
         }
-        (i, j)
-    } else {
-        (i, j)
+        if old_mid[i] == new_mid[j] {
+            Array::push(mut ops, DiffOp::Equal(old_mid[i]))
+            continue (i + 1, j + 1)
+        }
+        let down_idx = (i + 1) * stride + j
+        let right_idx = i * stride + (j + 1)
+        let down = if in(down_idx, 0..cap) { dp[down_idx] } else { 0 }
+        let right = if in(right_idx, 0..cap) { dp[right_idx] } else { 0 }
+        if down >= right {
+            Array::push(mut ops, DiffOp::Delete(old_mid[i]))
+            (i + 1, j)
+        } else {
+            Array::push(mut ops, DiffOp::Insert(new_mid[j]))
+            (i, j + 1)
+        }
     }
-    let ei = if end_i >= 0 { end_i } else { 0 }
-    let ej = if end_j >= 0 { end_j } else { 0 }
-    recur in(ei..m) as i {
+    let ei = end_i
+    let ej = end_j
+    for ei..m as i {
         Array::push(mut ops, DiffOp::Delete(old_mid[i]))
     }
-    recur in(ej..n) as j {
+    for ej..n as j {
         Array::push(mut ops, DiffOp::Insert(new_mid[j]))
     }
 }
@@ -126,7 +125,7 @@ ref fn slice_str_range(ref xs: []str, start: int, end: int) -> new []str {
 ref fn collect_hunks(ref ops: []DiffOp, context: int) -> new []Hunk {
     let n = len(ref ops)
     let mut hunks: []Hunk = []
-    recur in(0..n) as idx {
+    for 0..n as idx {
         let is_eq = match ops[idx] {
             DiffOp::Equal(_) -> true
             _ -> false
@@ -157,37 +156,29 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
     let nlen = len(rev)
     let min_len = if olen < nlen { olen } else { nlen }
 
-    let prefix = recur in(0..min_len) as i {
-        if old[i] == rev[i] { recur() } else { i }
+    let prefix = for 0..min_len as i {
+        if old[i] != rev[i] { break i }
     } else {
         min_len
     }
     let max_suffix = min_len - prefix
-    let suffix = recur in(0..max_suffix) as s {
+    let suffix = for 0..max_suffix as s {
         let oi = olen - 1 - s
         let ni = nlen - 1 - s
-        if in(oi, 0..olen) && in(ni, 0..nlen) && old[oi] == rev[ni] {
-            recur()
+        if !(in(oi, 0..olen) && in(ni, 0..nlen) && old[oi] == rev[ni]) {
+            break s
         }
-        s
     } else {
         max_suffix
     }
 
-    let mut ops: []DiffOp = []
-    recur in(0..prefix) as i {
-        if in(i, 0..olen) {
-            Array::push(mut ops, DiffOp::Equal(old[i]))
-        }
-    }
+    let mut ops: []DiffOp = [for 0..prefix as i -> DiffOp::Equal(old[i])]
     let old_mid = slice_str_range(old, prefix, olen - suffix)
     let new_mid = slice_str_range(rev, prefix, nlen - suffix)
     push_lcs_ops(mut ops, old_mid, new_mid)
     let tail_start = olen - suffix
-    recur in(tail_start..olen) as i {
-        if in(i, 0..olen) {
-            Array::push(mut ops, DiffOp::Equal(old[i]))
-        }
+    for tail_start..olen as i {
+        Array::push(mut ops, DiffOp::Equal(old[i]))
     }
 
     let hunks = collect_hunks(ref ops, 3)
@@ -196,7 +187,7 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
     }
     let mut sb = String::Builder::create()
     String::Builder::push(mut sb, "--- a/{label}\n+++ b/{label}\n")
-    recur in(ref hunks) as h {
+    for ref hunks as h {
         emit_hunk(h)
     }
     String::Builder::finish(ref sb)
@@ -204,7 +195,7 @@ where
     ref fn count_range(lo: int, hi: int) &up(ref ops) -> (int, int) {
         var old_c = 0
         var new_c = 0
-        recur in(lo..hi) as i {
+        for lo..hi as i {
             if in(i, 0..len(ref ops)) {
                 match ops[i] {
                     DiffOp::Equal(_) -> {
@@ -230,7 +221,7 @@ where
         let old_line = 1 + pre_old
         let new_line = 1 + pre_new
         String::Builder::push(mut sb, "@@ -{old_line},{old_count} +{new_line},{new_count} @@\n")
-        recur in(hs..he) as i {
+        for hs..he as i {
             if in(i, 0..len(ref ops)) {
                 match ops[i] {
                     DiffOp::Equal(l) -> String::Builder::push(mut sb, " {l}\n")

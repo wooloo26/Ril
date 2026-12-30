@@ -264,7 +264,7 @@ fn f32_literals_math_endian_packed_and_meta_eval() -> () {
     assert_eq(expect_ok(r32), 2.5)
 
     -- Endian f32 & f64 roundtrip
-    let mut raw: [16]U8 = [in(0..16) -> 0]
+    let mut raw: [16]U8 = [for 0..16 -> 0]
     Endian::write_f32_le(mut raw, 0, 1.5)
     Endian::write_f32_be(mut raw, 4, -2.25)
     Endian::write_f64_le(mut raw, 8, 3.5)
@@ -409,7 +409,7 @@ fn phase5_stdlib_refactors_and_helpers() -> () {
     )
 
     -- Sys::write_bytes on U62 and flat tuple
-    let mut raw: [16]U8 = [in(0..16) -> 0]
+    let mut raw: [16]U8 = [for 0..16 -> 0]
     let u62_val: U62 = 0x1122334455
     let Ok(w1) = Sys::write_bytes(u62_val, mut raw, 0) else {
         fail("write_bytes U62 failed")

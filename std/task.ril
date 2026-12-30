@@ -212,7 +212,7 @@ pub sub Watch {
         rx: Receiver<T>,
         since: Version,
     ) @Super::Task @Sync @gc -> !<(T, Version), ClosedError> {
-        recur @diverge {
+        loop @diverge {
             let ep = Super::Notify::epoch(rx._.notify)
             let snap = SyncMod::SharedCell::load(rx._.cell)
             match {

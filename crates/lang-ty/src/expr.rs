@@ -491,18 +491,37 @@ impl Checker<'_> {
                 yes,
                 no,
             } => self.check_if(env, *is_meta, condition, *yes, *no, &mut ctx),
-            Expr::RecurLoop {
+            Expr::For {
                 is_meta,
+                source,
+                mode,
+                mode_span,
+                pattern,
+                state,
+                spec,
+                body,
+                exit,
+            } => self.check_for_loop(
+                env,
+                id,
+                (*is_meta, *source, *mode, *mode_span, *pattern),
+                state.as_deref(),
+                spec,
+                (*body, *exit),
+                &mut ctx,
+            ),
+            Expr::Loop {
                 allow_diverge,
                 inits,
                 spec,
                 body,
                 exit,
-            } => self.check_recur_loop(
+            } => self.check_loop(
                 env,
+                id,
                 inits,
                 spec,
-                (*is_meta, *allow_diverge, *body, *exit),
+                (*allow_diverge, *body, *exit),
                 &mut ctx,
             ),
             Expr::RecurJump { args } => {
@@ -649,11 +668,12 @@ impl Checker<'_> {
                     ..unknown_callable()
                 }))
             }
-            Expr::Transfer {
-                kind: Transfer::Return,
-                value,
-            } => {
-                self.check_return(env, *value, span);
+            Expr::Transfer { kind, value } => {
+                match kind {
+                    Transfer::Return => self.check_return(env, *value, span),
+                    Transfer::Break => self.check_loop_break(env, *value, span),
+                    Transfer::Continue => self.check_loop_continue(env, *value, span),
+                }
                 Ty::Never
             }
             Expr::TailJump { target, args } => {
@@ -1064,7 +1084,7 @@ impl Checker<'_> {
                     tighten(Some(hl), Some(hh));
                 }
             }
-            Expr::RecurLoop { body, exit, .. } => {
+            Expr::Loop { body, exit, .. } => {
                 let mut hull: Option<(i128, i128)> = None;
                 let mut complete = true;
                 for branch_id in std::iter::once(*body).chain(*exit) {
@@ -1367,7 +1387,8 @@ impl Checker<'_> {
             | Expr::If { .. }
             | Expr::Match { .. }
             | Expr::GuardMatch { .. }
-            | Expr::RecurLoop { .. }
+            | Expr::For { .. }
+            | Expr::Loop { .. }
             | Expr::Block { .. }
             | Expr::Meta(_) => true,
             Expr::Array(items) => {

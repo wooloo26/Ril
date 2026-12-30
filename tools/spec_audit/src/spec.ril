@@ -44,17 +44,18 @@ pub fn scan_codes(text: str) -> new []str {
     let n = len(data)
     let mut seen: Set<str> = Set::empty<str>()
     let mut out: []str = []
-    recur 0..n as i..end_n {
-        if i + 5 <= end_n {
-            if data[i] == 'E' && data[i + 1] == '0' && let Some(code) = code_at(data, i) {
-                if !in(code, seen) {
-                    Set::insert(mut seen, code)
-                    Array::push(mut out, code)
-                }
-                recur((i + 5)..end_n)
-            }
-            recur((i + 1)..end_n)
+    loop 0..n as i..end_n {
+        if i + 5 > end_n {
+            break
         }
+        if data[i] == 'E' && data[i + 1] == '0' && let Some(code) = code_at(data, i) {
+            if !in(code, seen) {
+                Set::insert(mut seen, code)
+                Array::push(mut out, code)
+            }
+            recur((i + 5)..end_n)
+        }
+        recur((i + 1)..end_n)
     }
     out
 }
@@ -64,7 +65,7 @@ pub fn extract_rust_codes(src: str) -> new []str {
     let lines = String::lines(src)
     let mut seen: Set<str> = Set::empty<str>()
     let mut out: []str = []
-    recur in(lines) as raw_line {
+    for lines as raw_line {
         let line = String::trim(raw_line)
         if String::starts_with(line, "(E0") {
             let data = String::encode_utf8(line)
@@ -98,15 +99,15 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
             let mut code_seen: Set<str> = Set::empty<str>()
             let mut fence = FenceState.{ var in_fence: false, var ticks: 0, var open_line: 0 }
 
-            recur in(0..len(lines)) as li {
+            for 0..len(lines) as li {
                 let line_no = li + 1
                 let trimmed = String::trim_start(lines[li])
                 if String::starts_with(trimmed, "```") {
                     handle_fence(trimmed, line_no)
-                    recur()
+                    continue
                 }
                 if fence.in_fence {
-                    recur()
+                    continue
                 }
                 if String::starts_with(trimmed, "| **`E0") &&
                     let Some(code) = code_at(String::encode_utf8(trimmed), 5) {
@@ -120,7 +121,6 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
                         Array::push(mut rep._.codes, code)
                     }
                 }
-                recur()
             }
 
             if fence.in_fence {
@@ -129,7 +129,7 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
         where
             mut fn handle_fence(trimmed: str, line_no: int) &up(mut rep, mut fence) -> () {
                 let data = String::encode_utf8(trimmed)
-                let ticks = recur 0..len(data) as t {
+                let ticks = loop 0..len(data) as t {
                     if data[t] == '`' {
                         recur(t + 1)
                     } else {
@@ -171,23 +171,23 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
 pub fn audit_std_docs(path: str, src: str) -> new []str {
     let lines = String::lines(src)
     let mut errors: []str = []
-    recur in(0..len(lines)) as li, false as prev_is_doc, 0 as meta_depth {
+    let _ = for 0..len(lines) as li, (false, 0) as (prev_is_doc, meta_depth) {
         let raw = lines[li]
         let line_no = li + 1
         let trimmed = String::trim(raw)
         if meta_depth > 0 {
             let next_depth = bracket_delta(trimmed, meta_depth)
-            recur(prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
+            continue (prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
         }
         if String::starts_with(trimmed, "-- lint:") {
-            recur(prev_is_doc, 0)
+            continue (prev_is_doc, 0)
         }
         if String::starts_with(trimmed, "--") {
-            recur(true, 0)
+            continue (true, 0)
         }
         if String::starts_with(trimmed, "meta[") {
             let next_depth = bracket_delta(trimmed, 0)
-            recur(prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
+            continue (prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
         }
         let is_pub_decl = String::starts_with(trimmed, "pub fn ") ||
             String::starts_with(trimmed, "pub ref fn ") ||
@@ -216,14 +216,14 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
                 "{path}:{line_no}: public stdlib item missing leading '--' doc comment",
             )
         }
-        recur(false, 0)
+        (false, 0)
     }
     errors
 where
     fn bracket_delta(line: str, init: int) -> int {
         let bs = String::encode_utf8(line)
         var d = init
-        recur in(bs) as b {
+        for bs as b {
             match b {
                 '[' -> d += 1
                 ']' -> d -= 1

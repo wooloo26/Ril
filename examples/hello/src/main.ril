@@ -9,7 +9,7 @@ eff Emit {
 }
 
 fn emit_squares(nums: []int) @Emit -> () {
-    recur in(nums) as n {
+    for nums as n {
         Emit::emit(Calc::square(n))
     }
 }

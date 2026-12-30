@@ -364,7 +364,7 @@ pub type sum StringPart {
 -- Arm of a value `match` expression.
 pub type sum MatchArm {
     Case(PatternId, ?Condition, ExprId)
-    MetaRecur(PatternId, ExprId, []MatchArm, Span)
+    MetaFor(PatternId, ExprId, []MatchArm, Span)
     MetaIf(Condition, []MatchArm, []MatchArm, Span)
 }
 
@@ -374,9 +374,8 @@ pub type sum GuardArm {
     Cond(Condition, ExprId)
 }
 
--- Slot initializer in `recur init as pat` or `recur in(source) [as [ref | via] pat]`.
-pub type RecurInit = .{
-    is_iter: bool,
+-- Slot initializer in `loop init as pat` or fold `for source as pat, init as acc`.
+pub type LoopInit = .{
     value: ExprId,
     mode: Mode,
     mode_span: ?Span,
@@ -447,7 +446,8 @@ pub type sum Expr {
     Quote(QuoteTarget)
     MetaExpr(ExprId)
     IfExpr(bool, Condition, ExprId, ?ExprId)
-    RecurLoop(bool, bool, []RecurInit, LoopSpec, ExprId, ?ExprId)
+    ForExpr(bool, ExprId, Mode, ?Span, PatternId, ?LoopInit, LoopSpec, ExprId, ?ExprId)
+    LoopExpr(bool, []LoopInit, LoopSpec, ExprId, ?ExprId)
     RecurJump([]RecurArg)
     MatchExpr(bool, Mode, ExprId, []MatchArm)
     GuardMatch(bool, []GuardArm)

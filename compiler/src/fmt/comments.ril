@@ -27,7 +27,7 @@ pub type(sub) nom CommentStore(.{ comments: []Comment, var cursor: int })
 fn trim_end_horiz_ws(s: str) -> str {
     let data = String::encode_utf8(s)
     let n = len(data)
-    let end = recur n as i {
+    let end = loop n as i {
         if i > 0 && in(i - 1, 0..n) &&
             (data[i - 1] == ' ' || data[i - 1] == '\t' || data[i - 1] == '\r') {
             recur(i - 1)
@@ -45,7 +45,7 @@ fn trim_end_horiz_ws(s: str) -> str {
 fn has_blank_line_before(data: bytes, start: int) -> bool {
     let n = len(data)
     let lim = if start <= n { start } else { n }
-    recur lim as i, 0 as nl {
+    loop lim as i, 0 as nl {
         if i <= 0 {
             return false
         }
@@ -68,35 +68,33 @@ fn has_blank_line_before(data: bytes, start: int) -> bool {
 fn has_blank_line_after(data: bytes, end: int) -> bool {
     let n = len(data)
     let start = if end < 0 { 0 } else { end }
-    recur in(start..n) as i, 0 as nl {
+    let _ = for start..n as i, 0 as nl {
         let b = data[i]
         match {
             b == '\n' -> {
                 let next_nl = nl + 1
-                if next_nl >= 2 { true } else { recur(next_nl) }
+                if next_nl >= 2 { return true }
+                next_nl
             }
-            b == ' ' || b == '\t' || b == '\r' -> recur(nl)
-            _ -> false
+            b == ' ' || b == '\t' || b == '\r' -> nl
+            _ -> return false
         }
-    } else {
-        false
     }
+    false
 }
 
 ref fn contains_sorted(ref lines: []int, target: int) -> bool {
     let n = len(ref lines)
-    recur 0..n as lo..hi {
-        if lo < hi {
-            let mid = lo + (hi - lo) / 2
-            let v = lines[mid]
-            match {
-                v == target -> true
-                v < target -> recur((mid + 1)..hi)
-                _ -> recur(lo..mid)
-            }
-        } else {
-            false
+    loop 0..n as lo..hi {
+        let mid = lo + (hi - lo) / 2
+        let v = lines[mid]
+        match {
+            v == target -> true
+            v < target -> recur((mid + 1)..hi)
+            _ -> recur(lo..mid)
         }
+    } else {
+        false
     }
 }
 
@@ -107,7 +105,7 @@ pub fn build(
     via trivia: []Trivia,
 ) -> new CommentStore {
     let mut code_lines: []int = []
-    recur in(tokens) as tok {
+    for tokens as tok {
         if tok._.kind != Kind::Newline && tok._.kind != Kind::Eof {
             if let Some(loc) = Spans::location(source, tok._.span._.start) {
                 add_code_line(loc._.line)
@@ -124,7 +122,7 @@ pub fn build(
     }
 
     let mut comments: []Comment = []
-    recur in(trivia) as triv {
+    for trivia as triv {
         if triv._.kind == TriviaKind::LineComment {
             let raw = trim_end_horiz_ws(Spans::slice_span(source, triv._.span))
             let line = match Spans::location(source, triv._.span._.start) {
@@ -161,13 +159,12 @@ where
             return
         }
         Array::push(mut code_lines, line)
-        recur in(0..n) as step {
+        for 0..n as step {
             let pos = n - step
-            if in(pos, 1..len(ref code_lines)) && code_lines[pos - 1] > code_lines[pos] {
-                Array::swap(mut code_lines, pos - 1, pos)
-                recur()
+            if !(in(pos, 1..len(ref code_lines)) && code_lines[pos - 1] > code_lines[pos]) {
+                return
             }
-            return
+            Array::swap(mut code_lines, pos - 1, pos)
         }
     }
 }
@@ -186,12 +183,12 @@ pub ref fn peek(ref store: CommentStore) -> ?Comment {
 pub ref fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) -> bool {
     let n = len(store._.comments)
     let cur = if store._.cursor < 0 { 0 } else { store._.cursor }
-    recur in(cur..n) as i {
+    for cur..n as i {
         let c = store._.comments[i]
         match {
-            c._.span._.start >= end_byte -> false
-            c._.span._.start >= start_byte -> true
-            _ -> recur()
+            c._.span._.start >= end_byte -> break false
+            c._.span._.start >= start_byte -> break true
+            _ -> ()
         }
     } else {
         false
@@ -213,7 +210,7 @@ pub mut fn emit_leading(
     let n = len(comments)
     let start_cur = if store._.cursor < 0 { 0 } else { store._.cursor }
 
-    recur in(start_cur..n) as i {
+    for start_cur..n as i {
         let c = comments[i]
         if c._.span._.start >= before_byte {
             return finish_leading(mut arena, ref parts, count, last_blank_after)
@@ -313,7 +310,7 @@ pub mut fn emit_dangling(
     let n = len(comments)
     let start_cur = if store._.cursor < 0 { 0 } else { store._.cursor }
 
-    recur in(start_cur..n) as i {
+    for start_cur..n as i {
         let c = comments[i]
         if c._.span._.start >= before_byte {
             if count == 0 {

@@ -20,8 +20,8 @@ enum CompKind {
 }
 
 /// Checks adjacent block statements for:
-/// 1. `prefer_comprehension`: `let mut out = [] / [:]; recur in(...) as pat { ... push/insert ... }`
-/// 2. `redundant_iter_allocation`: `let tmp = Map::entries(m); recur in(tmp) as ... { ... }`
+/// 1. `prefer_comprehension`: `let mut out = [] / [:]; for ... as pat { ... push/insert ... }`
+/// 2. `redundant_iter_allocation`: `let tmp = Map::entries(m); for tmp as ... { ... }`
 pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
@@ -52,13 +52,16 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
         let StmtKind::Expr(loop_expr_id) = ast.stmt(s1).value.kind else {
             continue;
         };
-        let Expr::RecurLoop {
+        let Expr::For {
             is_meta: false,
-            allow_diverge: false,
-            inits,
+            source,
+            mode,
+            pattern,
+            state,
             spec,
             body,
             exit: None,
+            ..
         } = &ast.expr(loop_expr_id).value
         else {
             continue;
@@ -68,11 +71,9 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
         if want_comp
             && !binding.storage.variable
             && binding.storage.mode == Mode::Mut
-            && inits.len() == 1
+            && state.is_none()
             && spec.invariants.is_empty()
             && spec.helpers.is_empty()
-            && let Some(iter_init) = inits.first()
-            && iter_init.is_iter
             && let Pattern::Binding(st, out_name) = &ast.pattern(binding.pattern).value
             && !st.variable
             && st.mode == Mode::Plain
@@ -107,20 +108,20 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                         .iter()
                         .any(|&st_id| stmt_references_def(typed, ast, st_id, out_def));
                     if !prefix_uses_out {
-                        let src_span = ast.expr(iter_init.value).span;
-                        let pat_span = ast.pattern(iter_init.pattern).span;
+                        let src_span = ast.expr(*source).span;
+                        let pat_span = ast.pattern(*pattern).span;
                         let src_txt = src.get(src_span.start..src_span.end).unwrap_or("src");
-                        let omitted_wild = iter_init.mode == Mode::Plain
-                            && matches!(ast.pattern(iter_init.pattern).value, Pattern::Wildcard);
+                        let omitted_wild = *mode == Mode::Plain
+                            && matches!(ast.pattern(*pattern).value, Pattern::Wildcard);
                         let gen_header = if omitted_wild {
-                            format!("in({src_txt})")
+                            format!("for {src_txt}")
                         } else {
                             let pat_txt = src.get(pat_span.start..pat_span.end).unwrap_or("x");
-                            let mode_prefix = match iter_init.mode.as_str() {
+                            let mode_prefix = match mode.as_str() {
                                 Some(m) => format!("{m} "),
                                 None => String::new(),
                             };
-                            format!("in({src_txt}) as {mode_prefix}{pat_txt}")
+                            format!("for {src_txt} as {mode_prefix}{pat_txt}")
                         };
                         match kind {
                             CompKind::Array => {
@@ -161,13 +162,13 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                                     } else {
                                         None
                                     };
-                                    // Avoid duplicating `manual_array_extend` on `recur in(arr) as x { push(mut out, x) }`.
+                                    // Avoid duplicating `manual_array_extend` on `for arr as x { push(mut out, x) }`.
                                     let is_plain_array_copy = effective_val.is_some_and(|ev| {
                                         matches!(
                                             typed.types.get(&src_span).map(unwrap_refined_ty),
                                             Some(Ty::Array(_))
                                         ) && matches!(
-                                            &ast.pattern(iter_init.pattern).value,
+                                            &ast.pattern(*pattern).value,
                                             Pattern::Binding(_, ename)
                                                 if typed
                                                     .hir
@@ -189,7 +190,7 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                                             &registry::PREFER_COMPREHENSION,
                                             ast.expr(loop_expr_id).span,
                                             format!(
-                                                "array populated unconditionally in `recur in` loop can use comprehension `{suggestion}`"
+                                                "array populated unconditionally in `for` loop can use comprehension `{suggestion}`"
                                             ),
                                         )
                                         .with_help(format!("rewrite using `{suggestion}`"));
@@ -219,7 +220,7 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                                         &registry::PREFER_COMPREHENSION,
                                         ast.expr(loop_expr_id).span,
                                         format!(
-                                            "map populated unconditionally in `recur in` loop can use comprehension `{suggestion}`"
+                                            "map populated unconditionally in `for` loop can use comprehension `{suggestion}`"
                                         ),
                                     )
                                     .with_help(format!("rewrite using `{suggestion}`"));
@@ -231,7 +232,7 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
             }
         }
 
-        // 2. `redundant_iter_allocation`: `let tmp = Map::entries(m); recur in(tmp) as ... { ... }`
+        // 2. `redundant_iter_allocation`: `let tmp = Map::entries(m); for tmp as ... { ... }`
         if want_iter_alloc
             && !binding.storage.variable
             && binding.storage.mode == Mode::Plain
@@ -243,9 +244,7 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                 .resolve(tmp_name.span)
                 .and_then(|r| r.definition())
             && let Some(alloc_info) = extract_iter_alloc_call(typed, ast, init_expr)
-            && let Some(iter_init) = inits
-                .iter()
-                .find(|i| i.is_iter && is_path_to_def(typed, ast, i.value, tmp_def))
+            && is_path_to_def(typed, ast, *source, tmp_def)
         {
             let used_in_body = expr_references_def(typed, ast, *body, tmp_def);
             let used_after = statements
@@ -260,17 +259,16 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                 let src_txt = src
                     .get(alloc_info.src_span.start..alloc_info.src_span.end)
                     .unwrap_or("src");
-                let _ = iter_init;
                 ctx.report(
                     &registry::REDUNDANT_ITER_ALLOCATION,
                     ast.expr(init_expr).span,
                     format!(
-                        "`{}` allocates an intermediate array solely for `recur in` iteration; iterate `{src_txt}` directly",
+                        "`{}` allocates an intermediate array solely for `for` iteration; iterate `{src_txt}` directly",
                         alloc_info.fn_label
                     ),
                 )
                 .with_help(format!(
-                    "use `recur in({src_txt}) as {}` directly",
+                    "use `for {src_txt} as {}` directly",
                     alloc_info.pat_hint
                 ));
             }
@@ -278,8 +276,8 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
     }
 }
 
-/// Checks direct `in(Map::entries(m))` / `in(Map::keys(m))` / `in(Set::to_array(s))`
-/// on `recur in(...)` and array/map comprehensions.
+/// Checks direct `for Map::entries(m)` / `for Map::keys(m)` / `for Set::to_array(s)`
+/// on `for` loops and array/map comprehensions.
 pub(in crate::passes::typed) fn check_direct_iter_alloc(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
@@ -315,7 +313,7 @@ pub(in crate::passes::typed) fn check_direct_iter_alloc(
         ),
     )
     .with_help(format!(
-        "use `in({src_txt}) as {}` directly",
+        "use `for {src_txt} as {}` directly",
         alloc_info.pat_hint
     ));
 }
@@ -403,11 +401,11 @@ fn expr_has_recur_jump_or_return(ast: &Ast, expr_id: ExprId) -> bool {
             Expr::RecurJump { .. }
             | Expr::TailJump { .. }
             | Expr::Transfer {
-                kind: Transfer::Return,
+                kind: Transfer::Return | Transfer::Break | Transfer::Continue,
                 ..
             } => true,
-            // Do not descend into nested `RecurLoop` or `Closure` (their jumps/returns belong to them).
-            Expr::RecurLoop { .. } | Expr::Closure { .. } => false,
+            // Do not descend into nested `For`/`Loop` or `Closure` (their jumps/returns belong to them).
+            Expr::For { .. } | Expr::Loop { .. } | Expr::Closure { .. } => false,
             Expr::Block {
                 statements,
                 helpers,

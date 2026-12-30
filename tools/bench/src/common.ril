@@ -36,7 +36,7 @@ pkg fn fmt_fixed_safe(v: f64, decimals: 0..=12) -> str {
 }
 
 pkg fn parse_gc_stats(stderr_text: str) -> ?GcReport {
-    recur in(String::lines(stderr_text)) as line {
+    for String::lines(stderr_text) as line {
         if let Some(rest) = String::strip_prefix(line, "RIL_GC_STATS ") &&
             let Ok(report) = Json::decode<GcReport>(rest) {
             return Some(report)
@@ -61,7 +61,7 @@ pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
         return out
     }
     let items = Json::as_array(root) ?? json_get_as<[]Json::Value>(root, "benchmarks") ?? []
-    recur in(items) as item {
+    for items as item {
         let name = json_get_as<str>(item, "name") ?? ""
         let c_ms = json_get_as<f64>(item, "compile_ms") ?? 0.0
         let r_med = json_get_as<f64>(item, "ril_median_ms") ?? 0.0
@@ -106,7 +106,7 @@ pkg fn run_timed_cmd(
     label: str,
 ) @Time::Clock @Process::Runner -> !<SampleStats, str> {
     let warmup_count = if warmup < 0 { 0 } else { warmup }
-    recur in(0..warmup_count) {
+    for 0..warmup_count {
         let warm_out = Result::map_error(
             Process::run(Process::Command::(.{ program, args })),
             Process::message,
@@ -119,7 +119,7 @@ pkg fn run_timed_cmd(
 
     let iter_count = if runs < 1 { 1 } else { runs }
     let mut samples: []int = []
-    recur in(0..iter_count) {
+    for 0..iter_count {
         let rt0 = Time::now_ns()
         let run_out = Result::map_error(
             Process::run(Process::Command::(.{ program, args })),
@@ -256,7 +256,7 @@ fn discover_suite_dir(
         })
     Array::sort_by(mut found, \a, b -> String::compare(a.0, b.0))
     Ok(
-        [in(ref found) as (stem, path) -> BenchEntry::(.{
+        [for ref found as (stem, path) -> BenchEntry::(.{
             suite,
             stem,
             key: "{suite}/{stem}",

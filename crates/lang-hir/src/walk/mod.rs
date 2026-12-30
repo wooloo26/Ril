@@ -75,6 +75,12 @@ struct SignatureBarrier {
     code: Code,
 }
 
+#[derive(Clone)]
+enum LoopTarget {
+    For,
+    Loop(Vec<(String, DefinitionId)>),
+}
+
 struct Walk<'a> {
     ast: &'a Ast,
     program: &'a mut Program,
@@ -87,7 +93,7 @@ struct Walk<'a> {
     signature: Option<SignatureBarrier>,
     exposure: Visibility,
     funcs: usize,
-    recurs: Vec<Vec<(String, DefinitionId)>>,
+    recurs: Vec<LoopTarget>,
     in_barrier: usize,
     fn_top_block: bool,
     field_default: bool,

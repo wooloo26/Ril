@@ -505,12 +505,78 @@ impl Checker<'_> {
                     Ok(Value::Unit)
                 }
             }
-            Expr::RecurLoop {
+            Expr::For {
                 is_meta,
-                inits,
+                source,
+                mode,
+                pattern,
+                state,
                 body,
                 exit,
                 ..
+            } => {
+                let items = self.eval_in_source_items(env, slots, *source, fuel)?;
+                let mut acc_val = match state {
+                    Some(st) => Some(self.evaluate(env, slots, st.value, fuel)?),
+                    None => None,
+                };
+                for item in items {
+                    fuel.step(span)?;
+                    let mut iter_env = env.clone();
+                    let saved_locals = slots.locals.clone();
+                    if let (Some(st), Some(acc)) = (state.as_deref(), acc_val.as_ref()) {
+                        let _ = self.bind_pattern_value(
+                            &mut iter_env,
+                            slots,
+                            st.pattern,
+                            &(acc.clone(), None),
+                            lang_syntax::syntax::Mode::Plain,
+                        )?;
+                    }
+                    if *is_meta {
+                        self.map_static_bindings(&mut iter_env, *pattern, &item);
+                    }
+                    if !self.bind_pattern_value(
+                        &mut iter_env,
+                        slots,
+                        *pattern,
+                        &(item, None),
+                        *mode,
+                    )? {
+                        slots.locals = saved_locals;
+                        return Err(defect(span, "irrefutable 'for ... as ...' pattern failed"));
+                    }
+                    let outcome = self.evaluate(&mut iter_env, slots, *body, fuel);
+                    for (k, v) in saved_locals {
+                        slots.locals.entry(k).or_insert(v);
+                    }
+                    match outcome {
+                        Ok(result) => {
+                            if acc_val.is_some() {
+                                acc_val = Some(result);
+                            }
+                        }
+                        Err(Signal::Continue(next)) => {
+                            if acc_val.is_some() {
+                                acc_val = Some(next);
+                            }
+                        }
+                        Err(Signal::Break(val)) => {
+                            return Ok(val);
+                        }
+                        Err(other) => return Err(other),
+                    }
+                }
+                if let Some(acc) = acc_val {
+                    Ok(acc)
+                } else if let Some(exit_expr) = exit {
+                    self.evaluate(env, slots, *exit_expr, fuel)
+                } else {
+                    Ok(Value::Unit)
+                }
+            }
+            Expr::Loop {
+                inits, body, exit, ..
             } => {
                 #[derive(Clone)]
                 enum SlotState {
@@ -526,26 +592,9 @@ impl Checker<'_> {
                         lo: Value,
                         hi: Value,
                     },
-                    Iter {
-                        items: Vec<Value>,
-                        idx: usize,
-                        mode: lang_syntax::syntax::Mode,
-                    },
                 }
-                let has_iters = inits.iter().any(|i| i.is_iter);
-                let has_state_inits = inits.iter().any(|i| !i.is_iter);
-                let auto_step_unit = has_iters && !has_state_inits && exit.is_none();
                 let mut current: Vec<SlotState> = Vec::with_capacity(inits.len());
                 for init in inits {
-                    if init.is_iter {
-                        let items = self.eval_in_source_items(env, slots, init.value, fuel)?;
-                        current.push(SlotState::Iter {
-                            items,
-                            idx: 0,
-                            mode: init.mode,
-                        });
-                        continue;
-                    }
                     let pat = match &ast.pattern(init.pattern).value {
                         lang_syntax::syntax::Pattern::Typed { pattern, .. } => {
                             &ast.pattern(*pattern).value
@@ -585,7 +634,7 @@ impl Checker<'_> {
                                     hi,
                                 });
                             }
-                            _ => return Err(defect(span, "invalid recur range binding")),
+                            _ => return Err(defect(span, "invalid loop range binding")),
                         }
                     } else {
                         let val = self.evaluate(env, slots, init.value, fuel)?;
@@ -602,14 +651,7 @@ impl Checker<'_> {
                     let mut iter_env = env.clone();
                     let saved_locals = slots.locals.clone();
                     let mut guard_failed = false;
-                    // First bind all non-iter slots and check range/iterator guards.
                     for (init, state) in inits.iter().zip(current.iter()) {
-                        if let SlotState::Iter { items, idx, .. } = state {
-                            if *idx >= items.len() {
-                                guard_failed = true;
-                            }
-                            continue;
-                        }
                         let pat_id = match &ast.pattern(init.pattern).value {
                             lang_syntax::syntax::Pattern::Typed { pattern, .. } => *pattern,
                             _ => init.pattern,
@@ -618,6 +660,7 @@ impl Checker<'_> {
                             (
                                 lang_syntax::syntax::Pattern::RangeBind { lo, hi, .. },
                                 SlotState::Range {
+                                    inclusive,
                                     lo: lo_val,
                                     hi: hi_val,
                                     ..
@@ -628,6 +671,15 @@ impl Checker<'_> {
                                 }
                                 if let Some(id) = self.resolve(hi.span) {
                                     slots.locals.insert(id, hi_val.clone());
+                                }
+                                match (lo_val, hi_val) {
+                                    (Value::Int(a), Value::Int(b)) => {
+                                        let ok = if *inclusive { a <= b } else { a < b };
+                                        if !ok {
+                                            guard_failed = true;
+                                        }
+                                    }
+                                    _ => return Err(defect(span, "non-integer loop range")),
                                 }
                             }
                             (
@@ -650,7 +702,7 @@ impl Checker<'_> {
                                             guard_failed = true;
                                         }
                                     }
-                                    _ => return Err(defect(span, "non-integer recur range")),
+                                    _ => return Err(defect(span, "non-integer loop range")),
                                 }
                             }
                             (_, SlotState::Value { val, .. }) => {
@@ -663,7 +715,7 @@ impl Checker<'_> {
                                     lang_syntax::syntax::Mode::Plain,
                                 )?;
                             }
-                            _ => return Err(defect(span, "invalid recur state binding")),
+                            _ => return Err(defect(span, "invalid loop state binding")),
                         }
                     }
                     if guard_failed {
@@ -675,53 +727,14 @@ impl Checker<'_> {
                         slots.locals = saved_locals;
                         return res;
                     }
-                    // Bind iterator element patterns now that all iterators are in bounds.
-                    for (init, state) in inits.iter().zip(current.iter()) {
-                        if let SlotState::Iter { items, idx, mode } = state {
-                            let Some(item) = items.get(*idx).cloned() else {
-                                slots.locals = saved_locals;
-                                return Err(defect(span, "iterator index out of bounds"));
-                            };
-                            if *is_meta {
-                                self.map_static_bindings(&mut iter_env, init.pattern, &item);
-                            }
-                            if !self.bind_pattern_value(
-                                &mut iter_env,
-                                slots,
-                                init.pattern,
-                                &(item, None),
-                                *mode,
-                            )? {
-                                slots.locals = saved_locals;
-                                return Err(defect(
-                                    span,
-                                    "irrefutable 'in(...) as ...' pattern failed",
-                                ));
-                            }
-                        }
-                    }
                     let outcome = self.evaluate(&mut iter_env, slots, *body, fuel);
                     for (k, v) in saved_locals {
                         slots.locals.entry(k).or_insert(v);
                     }
                     match outcome {
-                        Ok(result) => {
-                            if auto_step_unit {
-                                for state in &mut current {
-                                    if let SlotState::Iter { idx, .. } = state {
-                                        *idx += 1;
-                                    }
-                                }
-                                continue;
-                            }
-                            return Ok(result);
-                        }
+                        Ok(result) => return Ok(result),
+                        Err(Signal::Break(val)) => return Ok(val),
                         Err(Signal::Recur(updates)) => {
-                            for state in &mut current {
-                                if let SlotState::Iter { idx, .. } = state {
-                                    *idx += 1;
-                                }
-                            }
                             let is_named = updates.iter().any(|(n, _)| n.is_some());
                             if is_named {
                                 for (opt_name, arg_val) in updates {
@@ -762,11 +775,7 @@ impl Checker<'_> {
                                     }
                                 }
                             } else {
-                                for (state, (_, arg_val)) in current
-                                    .iter_mut()
-                                    .filter(|s| !matches!(s, SlotState::Iter { .. }))
-                                    .zip(updates)
-                                {
+                                for (state, (_, arg_val)) in current.iter_mut().zip(updates) {
                                     match (state, arg_val) {
                                         (
                                             SlotState::Value { val, .. },
@@ -1143,14 +1152,18 @@ impl Checker<'_> {
                 }
                 Ok(Value::Str(text))
             }
-            Expr::Transfer {
-                kind: Transfer::Return,
-                value,
-            } => Err(Signal::Return(if let Some(value) = value {
-                self.evaluate(env, slots, *value, fuel)?
-            } else {
-                Value::Unit
-            })),
+            Expr::Transfer { kind, value } => {
+                let val = if let Some(value) = value {
+                    self.evaluate(env, slots, *value, fuel)?
+                } else {
+                    Value::Unit
+                };
+                Err(match kind {
+                    Transfer::Return => Signal::Return(val),
+                    Transfer::Break => Signal::Break(val),
+                    Transfer::Continue => Signal::Continue(val),
+                })
+            }
             Expr::TailJump { .. } => Err(nonstatic(span)),
             Expr::Closure { .. } | Expr::Accessor(_) => Ok(Value::Closure(Box::new(
                 crate::value::StaticCallable::Closure {
@@ -1392,7 +1405,7 @@ impl Checker<'_> {
                         return self.evaluate(&mut local, slots, *body, fuel).map(Some);
                     }
                 }
-                MatchArm::MetaRecur {
+                MatchArm::MetaFor {
                     pattern,
                     source,
                     arms: inner,

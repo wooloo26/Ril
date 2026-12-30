@@ -6,10 +6,10 @@
 
 use crate::syntax::{
     AccessorStep, Argument, ArrayLen, Ast, Binding, Condition, ConditionItem, Expr, ExprId,
-    Function, GenericArg, GenericParam, GuardArm, Handler, InTarget, LoopSpec, MatchArm, Member,
-    Obligations, Parameter, Path, Pattern, PatternId, RecurArg, RecurInit, RefinementPred,
-    Signature, StateClause, StmtId, StmtKind, Storage, StringPart, Type, TypeDecl, TypeDefinition,
-    TypeId, Variant, WhereProof, WhereProofKind,
+    Function, GenericArg, GenericParam, GuardArm, Handler, InTarget, LoopInit, LoopSpec, MatchArm,
+    Member, Obligations, Parameter, Path, Pattern, PatternId, RecurArg, RefinementPred, Signature,
+    StateClause, StmtId, StmtKind, Storage, StringPart, Type, TypeDecl, TypeDefinition, TypeId,
+    Variant, WhereProof, WhereProofKind,
 };
 
 pub trait AstVisitor<'ast> {
@@ -121,8 +121,8 @@ pub trait AstVisitor<'ast> {
         walk_guard_arm(self, ast, arm);
     }
 
-    fn visit_recur_init(&mut self, ast: &'ast Ast, init: &'ast RecurInit) {
-        walk_recur_init(self, ast, init);
+    fn visit_loop_init(&mut self, ast: &'ast Ast, init: &'ast LoopInit) {
+        walk_loop_init(self, ast, init);
     }
 
     fn visit_recur_arg(&mut self, ast: &'ast Ast, arg: &'ast RecurArg) {
@@ -549,7 +549,27 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_expr(ast, *no);
             }
         }
-        Expr::RecurLoop {
+        Expr::For {
+            source,
+            pattern,
+            state,
+            spec,
+            body,
+            exit,
+            ..
+        } => {
+            v.visit_expr(ast, *source);
+            v.visit_pattern(ast, *pattern);
+            if let Some(state) = state {
+                v.visit_loop_init(ast, state);
+            }
+            v.visit_loop_spec(ast, spec);
+            v.visit_expr(ast, *body);
+            if let Some(exit) = exit {
+                v.visit_expr(ast, *exit);
+            }
+        }
+        Expr::Loop {
             inits,
             spec,
             body,
@@ -557,7 +577,7 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             ..
         } => {
             for init in inits {
-                v.visit_recur_init(ast, init);
+                v.visit_loop_init(ast, init);
             }
             v.visit_loop_spec(ast, spec);
             v.visit_expr(ast, *body);
@@ -1121,7 +1141,7 @@ pub fn walk_match_arm<'ast, V: AstVisitor<'ast> + ?Sized>(
             }
             v.visit_expr(ast, *body);
         }
-        MatchArm::MetaRecur {
+        MatchArm::MetaFor {
             pattern,
             source,
             arms,
@@ -1161,10 +1181,10 @@ pub fn walk_guard_arm<'ast, V: AstVisitor<'ast> + ?Sized>(
     }
 }
 
-pub fn walk_recur_init<'ast, V: AstVisitor<'ast> + ?Sized>(
+pub fn walk_loop_init<'ast, V: AstVisitor<'ast> + ?Sized>(
     v: &mut V,
     ast: &'ast Ast,
-    init: &'ast RecurInit,
+    init: &'ast LoopInit,
 ) {
     v.visit_expr(ast, init.value);
     v.visit_pattern(ast, init.pattern);

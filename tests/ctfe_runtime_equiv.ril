@@ -76,7 +76,7 @@ fn main() -> () {
 
 -- @case ctfe_runtime_recur_loops_and_recursion run-pass backend=both
 meta fn fib_m(n: int) -> int {
-    recur 0 as i, 0 as a, 1 as b {
+    loop 0 as i, 0 as a, 1 as b {
         if i >= n {
             a
         } else {
@@ -86,7 +86,7 @@ meta fn fib_m(n: int) -> int {
 }
 
 fn fib_r(n: int) -> int {
-    recur 0 as i, 0 as a, 1 as b {
+    loop 0 as i, 0 as a, 1 as b {
         if i >= n {
             a
         } else {
@@ -146,14 +146,14 @@ fn main() -> () {
 -- @case ctfe_runtime_arrays_slices_and_maps run-pass backend=both
 meta fn sum_squares_m(n: int) -> int {
     let mut xs: []int = []
-    recur 1 as i {
+    loop 1 as i {
         if i <= n {
             Array::push(mut xs, i * i)
             recur(i + 1)
         }
     }
     let slice = xs?[1..n] ?? []
-    recur 0 as idx, 0 as acc {
+    loop 0 as idx, 0 as acc {
         if idx >= len(slice) {
             acc
         } else {
@@ -164,14 +164,14 @@ meta fn sum_squares_m(n: int) -> int {
 
 fn sum_squares_r(n: int) -> int {
     let mut xs: []int = []
-    recur 1 as i {
+    loop 1 as i {
         if i <= n {
             Array::push(mut xs, i * i)
             recur(i + 1)
         }
     }
     let slice = xs?[1..n] ?? []
-    recur 0 as idx, 0 as acc {
+    loop 0 as idx, 0 as acc {
         if idx >= len(slice) {
             acc
         } else {

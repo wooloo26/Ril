@@ -1135,6 +1135,22 @@ impl Checker<'_> {
                     *dbm = j;
                 }
             }
+            Expr::For { .. } | Expr::Loop { .. } => {
+                if let Some(proofs) = dctx.call_proofs.get(&expr) {
+                    for cp in proofs {
+                        if cp.is_payload {
+                            continue;
+                        }
+                        if let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {
+                            ReturnAtom::SubjectVal(p) if p.is_empty() => Some(target.clone()),
+                            ReturnAtom::Caller(a) => Some(a.clone()),
+                            _ => None,
+                        }) {
+                            dbm.assume(&pred);
+                        }
+                    }
+                }
+            }
             Expr::Block { statements, .. } => {
                 if let Some(tail) = Self::block_tail_expr_if_direct(ast, statements) {
                     self.constrain_expr(dctx, dbm, target, tail);

@@ -381,17 +381,15 @@ type sum IntList {
 type nom MutNode(.{ val: int, var next: ?MutNode })
 
 fn sum_range(n: int) -> int {
-    recur 0..n as i..end, 0 as acc {
-        if i < end {
-            recur((i + 1)..end, acc + i)
-        } else {
-            acc
-        }
+    loop 0..n as i..end, 0 as acc {
+        recur((i + 1)..end, acc + i)
+    } else {
+        acc
     }
 }
 
 fn sum_list(xs: IntList) -> int {
-    recur xs as cur, 0 as acc {
+    loop xs as cur, 0 as acc {
         match cur {
             IntList::Nil -> acc
             IntList::Cons(h, t) -> recur(t, acc + h)
@@ -400,7 +398,7 @@ fn sum_list(xs: IntList) -> int {
 }
 
 fn walk_cyclic(node: MutNode) -> int {
-    recur @diverge node as cur, 0 as acc {
+    loop @diverge node as cur, 0 as acc {
         match cur {
             MutNode::(.{ val, next: None }) -> acc + val
             MutNode::(.{ val, next: Some(nxt) }) -> recur(nxt, acc + val)
@@ -409,7 +407,7 @@ fn walk_cyclic(node: MutNode) -> int {
 }
 
 fn unbounded_count(n: int) -> int {
-    recur @diverge n as k {
+    loop @diverge n as k {
         if k != 0 {
             recur(k + 1)
         } else {
@@ -493,7 +491,7 @@ fn main() -> () {
 fn recur_ljba_sct_and_soundness_regressions() {
     let src = r#"
 fn ping_pong(a0 |> Nat, b0 |> Nat) -> int {
-    recur @diverge a0 as a, b0 as b {
+    loop @diverge a0 as a, b0 as b {
         match {
             a <= 0 || b <= 0 -> 0
             a > b -> recur(a - 1, b + 100)
@@ -503,7 +501,7 @@ fn ping_pong(a0 |> Nat, b0 |> Nat) -> int {
 }
 
 fn lex_decrease(a0 |> Nat, b0 |> Nat) -> int {
-    recur a0 as a, b0 as b {
+    loop a0 as a, b0 as b {
         match {
             a <= 0 -> 0
             b > 0 -> recur(a, b - 1)
@@ -514,7 +512,7 @@ fn lex_decrease(a0 |> Nat, b0 |> Nat) -> int {
 
 fn moving_upper_bound() -> int {
     var limit = 10
-    recur @diverge 0 as i {
+    loop @diverge 0 as i {
         if i < limit {
             limit += 2
             recur(i + 1)
@@ -525,7 +523,7 @@ fn moving_upper_bound() -> int {
 }
 
 fn zero_jump_alloc() -> new []int {
-    recur 0 as i {
+    loop 0 as i {
         [i, i + 1]
     }
 }
@@ -582,7 +580,7 @@ fn recur_container_draining_and_cursor_postcondition_soundness() {
     let src = r#"
 mut fn drain_array(mut xs: []int) -> int {
     var acc = 0
-    recur {
+    loop {
         if let Some(v) = Array::pop(mut xs) {
             acc += v
             recur()
@@ -593,7 +591,7 @@ mut fn drain_array(mut xs: []int) -> int {
 
 mut fn drain_let_else(mut xs: []int) -> int {
     var acc = 0
-    recur {
+    loop {
         let Some(v) = Array::pop(mut xs) else {
             return acc
         }
@@ -604,7 +602,7 @@ mut fn drain_let_else(mut xs: []int) -> int {
 
 mut fn drain_map(mut m: [str: int]) -> int {
     var acc = 0
-    recur {
+    loop {
         match Map::pop_entry(mut m) {
             Some((_, v)) -> {
                 acc += v
@@ -616,7 +614,7 @@ mut fn drain_map(mut m: [str: int]) -> int {
 }
 
 mut fn defer_refill_unsound_probe(mut xs: []int) -> () {
-    recur @diverge {
+    loop @diverge {
         if let Some(v) = Array::pop(mut xs) {
             defer {
                 Array::push(mut xs, v)
@@ -628,7 +626,7 @@ mut fn defer_refill_unsound_probe(mut xs: []int) -> () {
 
 fn where_capture_refill_probe(init: int) -> () {
     let mut work: []int = [init]
-    recur @diverge {
+    loop @diverge {
         if let Some(v) = Array::pop(mut work) {
             refill(v)
             recur()
@@ -643,7 +641,7 @@ where
 type SharedBox = .{ ^mut items: []int }
 
 ^mut fn shared_drain_probe(^mut xs: []int) -> new(^mut xs) SharedBox {
-    recur @diverge {
+    loop @diverge {
         if let Some(_) = Array::pop(mut xs) {
             recur()
         }
@@ -664,7 +662,7 @@ fn step_ge(start: int) -> int |> AtLeast<start> {
 }
 
 fn cursor_advance_via_call_arg(n |> Nat) -> int {
-    recur 0 as pos {
+    loop 0 as pos {
         if pos < n {
             recur(step_ge(pos + 1))
         } else {

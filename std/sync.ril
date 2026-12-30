@@ -177,7 +177,7 @@ pub sub SharedCell {
         cell: SharedCell<T>,
         body: fn(T) @E @no(ctl) &.. -> (T, R),
     ) @Sync @E @gc @no(ctl) -> R {
-        recur @diverge {
+        loop @diverge {
             let cur = load(cell)
             let (next, out) = body(cur)
             if cas_raw(cell, cur, next) {

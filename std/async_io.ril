@@ -77,7 +77,7 @@ pub fn sim<T, @E>(
             let blen = len(ref b)
             let plen = len(payload)
             let n = if plen < blen { plen } else { blen }
-            recur in(0..n) as i {
+            for 0..n as i {
                 b[i] = payload[i]
             }
             let Sys::Buffer::(h) = b
@@ -136,7 +136,7 @@ where
 }
 
 mut fn drain_sim_bufs(mut m: [U64: I64]) -> () {
-    recur in(0..len(ref m)) {
+    for 0..len(ref m) {
         if let Some(_, h) = Map::pop_entry(mut m) {
             Sys::Buffer::free<U8>(Sys::Buffer::(h))
         }

@@ -144,7 +144,7 @@
       "patterns": [
         {
           "name": "keyword.control.ril",
-          "match": "\\b(?:as|defer|derive|else|if|in|match|recur|return|use|where|with)\\b"
+          "match": "\\b(?:as|break|continue|defer|derive|else|for|if|in|loop|match|recur|return|use|where|with)\\b"
         },
         {
           "match": "\\b(type)(?:\\((sub|pkg)\\))?\\s+(nom|sum)\\b",

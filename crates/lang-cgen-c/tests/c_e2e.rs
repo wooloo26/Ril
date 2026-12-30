@@ -110,7 +110,7 @@ fn run_all() @io @no(gc, panic, abort, diverge) -> I32 {
     defer Sys::Arena::free(arena)
     let arena_res: !<U32, Sys::AllocError> = Sys::Arena::frame(mut arena, \ref _ -> {
         let mut pts: []Pt = []
-        recur in(0..32) as i {
+        for 0..32 as i {
             Array::push(mut pts, .{ x: i, y: i * 2 })
         }
         if len(ref pts) == 32 {
@@ -666,7 +666,7 @@ mut fn push_imu(
 
 ref fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(gc, panic, abort, diverge) -> U32 {
     let n = len(ref ring)
-    recur 0..n as i, 0 as total
+    loop 0..n as i, 0 as total
     where 0 <= total && total <= 1000000 {
         let ts = ring[i]._.ts
         let ax = ring[i]._.ax
@@ -761,18 +761,13 @@ use std/sys
 
 ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
     let n = len(ref data)
-    recur in(0..n) as i, 0xFFFF as crc: U16 {
+    for 0..n as i, 0xFFFF as crc: U16 {
         let hi: U16 = (data[i] & 0xFF) << 8
         let init: U16 = (crc ^ hi) & 0xFFFF
-        let next = recur in(0..8), init as x: U16 {
+        for 0..8, init as x: U16 {
             let shifted: U16 = (x << 1) & 0xFFFF
-            recur(if (x & 0x8000) != 0 { (shifted ^ 0x1021) & 0xFFFF } else { shifted })
-        } else {
-            x
+            if (x & 0x8000) != 0 { (shifted ^ 0x1021) & 0xFFFF } else { shifted }
         }
-        recur(next)
-    } else {
-        crc
     }
 }
 
@@ -783,7 +778,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
         Bits::swap_bytes_u32(0x12345678) == 0x78563412 &&
         Bits::leading_zeros_u32(1) == 31 &&
         Bits::count_ones_u64(0xF0F0_0000_0000_000F) == 12
-    let mut raw: [16]U8 = [in(0..16) -> 0]
+    let mut raw: [16]U8 = [for 0..16 -> 0]
     Endian::write_u32_be(mut raw, 0, 0x12345678)
     Endian::write_u64_le(mut raw, 4, 0x0102030405060708)
     let endian_ok = Endian::read_u32_be(ref raw, 0) == 0x12345678 &&
@@ -845,18 +840,13 @@ use std/math
 
 ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
     let n = len(ref data)
-    recur in(0..n) as i, 0xFFFF as crc: U16 {
+    for 0..n as i, 0xFFFF as crc: U16 {
         let hi: U16 = (data[i] & 0xFF) << 8
         let init: U16 = (crc ^ hi) & 0xFFFF
-        let next = recur in(0..8), init as x: U16 {
+        for 0..8, init as x: U16 {
             let shifted: U16 = (x << 1) & 0xFFFF
-            recur(if (x & 0x8000) != 0 { (shifted ^ 0x1021) & 0xFFFF } else { shifted })
-        } else {
-            x
+            if (x & 0x8000) != 0 { (shifted ^ 0x1021) & 0xFFFF } else { shifted }
         }
-        recur(next)
-    } else {
-        crc
     }
 }
 
@@ -979,18 +969,13 @@ use std/sys
 
 ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
     let n = len(ref data)
-    recur in(0..n) as i, 0xFFFF as crc: U16 {
+    for 0..n as i, 0xFFFF as crc: U16 {
         let hi: U16 = (data[i] & 0xFF) << 8
         let init: U16 = (crc ^ hi) & 0xFFFF
-        let next = recur in(0..8), init as x: U16 {
+        for 0..8, init as x: U16 {
             let shifted: U16 = (x << 1) & 0xFFFF
-            recur(if (x & 0x8000) != 0 { (shifted ^ 0x1021) & 0xFFFF } else { shifted })
-        } else {
-            x
+            if (x & 0x8000) != 0 { (shifted ^ 0x1021) & 0xFFFF } else { shifted }
         }
-        recur(next)
-    } else {
-        crc
     }
 }
 
@@ -1028,7 +1013,7 @@ pub ref fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> !<Vec2, Ffi::Fault> {
 
 pub mut fn scale_inplace(mut samples: Sys::Buffer<f64>, gain: f64) @no(gc, panic, abort, diverge) -> () {
     let n = len(ref samples)
-    recur in(0..n) as i {
+    for 0..n as i {
         samples[i] = samples[i] * gain
     }
 }
@@ -1285,18 +1270,13 @@ use std/sys
 
 ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
     let n = len(ref data)
-    recur in(0..n) as i, 0xFFFF as crc: U16 {
+    for 0..n as i, 0xFFFF as crc: U16 {
         let hi: U16 = (data[i] & 0xFF) << 8
         let init: U16 = (crc ^ hi) & 0xFFFF
-        let next = recur in(0..8), init as x: U16 {
+        for 0..8, init as x: U16 {
             let shifted: U16 = (x << 1) & 0xFFFF
-            recur(if (x & 0x8000) != 0 { (shifted ^ 0x1021) & 0xFFFF } else { shifted })
-        } else {
-            x
+            if (x & 0x8000) != 0 { (shifted ^ 0x1021) & 0xFFFF } else { shifted }
         }
-        recur(next)
-    } else {
-        crc
     }
 }
 
@@ -1340,7 +1320,7 @@ fn main() @io -> () {
         \ref buf -> crc16_ccitt(ref buf),
         \mut buf -> {
             let n = len(ref buf)
-            recur in(0..n) as i {
+            for 0..n as i {
                 let b = buf[i]
                 if b < 255 {
                     buf[i] = b + 1
@@ -1932,7 +1912,7 @@ fn move_pt(p: Point, dx |> U32) -> Point {
 }
 
 fn swap_pt(p1: Point, p2: Point, steps |> U8) -> Point {
-    recur p1 as a, p2 as b, steps as n {
+    loop p1 as a, p2 as b, steps as n {
         if n == 0 {
             a
         } else {
@@ -2123,7 +2103,7 @@ pub fn mix64(a |> U64, b |> U64) -> U64 {
     let s1 = Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
     let c = Bits::count_ones_u64(s1) + Bits::leading_zeros_u64(buf[2]) + Bits::trailing_zeros_u64(buf[3])
     let x = Bits::wrapping_add_u64(s1 ^ buf[2], c)
-    let mut raw: [8]U8 = [in(0..8) as _ -> 0]
+    let mut raw: [8]U8 = [for 0..8 as _ -> 0]
     Endian::write_u64_be(mut raw, 0, x)
     Endian::read_u64_be(ref raw, 0)
 }
@@ -2321,7 +2301,7 @@ pub fn echo_wirehdr(w: WireHdr) -> WireHdr {
 }
 
 pub fn verify_write_bytes_zero_padding() -> U32 {
-    let mut dst: [16]U8 = [in(0..16) as _ -> 0xAA]
+    let mut dst: [16]U8 = [for 0..16 as _ -> 0xAA]
     let pkt = CPacket::(.{ z_tag: 0x5A, a_val: 0x11223344, m_crc: 0xBEEF })
     match Sys::write_bytes(pkt, mut dst, 0) {
         Ok(n) -> {
@@ -2338,7 +2318,7 @@ pub fn verify_write_bytes_zero_padding() -> U32 {
 
 pub ref fn sum_u64_slice(ref xs: Sys::Buffer<U64>) -> U64 {
     let n = len(ref xs)
-    recur 0..n as i, 0 as acc |> U64 {
+    loop 0..n as i, 0 as acc |> U64 {
         recur(i + 1, Bits::wrapping_add_u64(acc, xs[i]))
     } else {
         acc
@@ -2496,7 +2476,7 @@ pub fn verify_vertex_layout() @no(gc, panic, abort, diverge) -> int |> U32 {
 pub ref fn sum_f32_slice(ref xs: Sys::Buffer<f32>) @no(gc, panic, abort, diverge) -> f32 {
     let n = len(ref xs)
     let zero: f32 = 0.0
-    recur 0..n as i, zero as acc: f32 {
+    loop 0..n as i, zero as acc: f32 {
         recur(i + 1, acc + xs[i])
     } else {
         acc
@@ -2508,14 +2488,14 @@ pub fn f32_math_and_bits(x: f32) @no(gc, panic, abort, diverge) -> int |> U32 {
     let fl = Float::floor(r + 0.75)
     let bits = Float::to_bits_u32(fl)
     let back = Float::from_bits_u32(bits)
-    let mut raw: [4]U8 = [in(0..4) as _ -> 0]
+    let mut raw: [4]U8 = [for 0..4 as _ -> 0]
     Endian::write_f32_le(mut raw, 0, back)
     let rt = Endian::read_f32_le(ref raw, 0)
     Float::to_bits_u32(rt)
 }
 
 pub fn vertex_bytes_check(v: Vertex) @no(gc, panic) -> int |> U32 {
-    let mut dst: [32]U8 = [in(0..32) as _ -> 0xFF]
+    let mut dst: [32]U8 = [for 0..32 as _ -> 0xFF]
     match Sys::write_bytes(v, mut dst, 0) {
         Ok(n) -> {
             let x0 = Endian::read_f32_le(ref dst, 0)
@@ -2728,14 +2708,14 @@ type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
 mut fn inner_alloc(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
-    recur in(0..n) as i {
+    for 0..n as i {
         Array::push(mut xs, i)
     }
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
 pub fn probe_fixed(n |> U32) @no(alloc, ctl, block, panic, abort, diverge) -> U32 {
-    let mut backing: [64]U8 = [in(0..64) as _ -> 0]
+    let mut backing: [64]U8 = [for 0..64 as _ -> 0]
     let mut log: Log = Log.{ var a: 0, var b: 0, var c: 0 }
     let res: !<U32, Sys::AllocError> = Sys::Arena::fixed(mut backing, \ref _ -> {
         defer { log.c = 3 }
@@ -2799,14 +2779,14 @@ type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
 mut fn inner_alloc(n |> U32, mut log: Log) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
-    recur in(0..n) as i {
+    for 0..n as i {
         Array::push(mut xs, i)
     }
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
 fn probe_oom() @no(alloc, ctl, block, panic, abort, diverge) -> U32 {
-    let mut backing: [64]U8 = [in(0..64) as _ -> 0]
+    let mut backing: [64]U8 = [for 0..64 as _ -> 0]
     let mut log: Log = Log.{ var a: 0, var b: 0, var c: 0 }
     let res: !<U32, Sys::AllocError> = Sys::Arena::fixed(mut backing, \ref _ -> {
         defer { log.c = 3 }
@@ -2825,7 +2805,7 @@ fn probe_dual() @no(gc) -> !<U32, Sys::AllocError> {
         let mut keep: []U32 = Array::with_capacity(4)
         let inner_res = Sys::Arena::scoped(512, \ref outer -> {
             let tmp: []U32 = [10, 20, 30]
-            recur in(tmp) as v {
+            for tmp as v {
                 Sys::Arena::in_region(ref outer, \-> {
                     let w |> U32 = if v < 1000 { v + 5 } else { 0 }
                     Array::push(mut keep, w)
@@ -3049,7 +3029,7 @@ use std/sys
 meta[Ffi::Symbol::("custom_c_sum")]
 pub ref fn sum_words(ref xs: []U32) @no(io, panic, abort, diverge) -> !<U32, Ffi::Fault> {
     let n = len(ref xs)
-    let s = recur 0..n as i, 0 as acc
+    let s = loop 0..n as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
         recur(i + 1, Bits::wrapping_add_u32(acc, xs[i]))
     } else {
@@ -3153,7 +3133,7 @@ type Packet = .{ a |> U32, b |> U32 }
 mut fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
-        recur 0..m as i {
+        loop 0..m as i {
             xs[i] = Bits::wrapping_mul_u32(xs[i], factor)
             recur(i + 1)
         }
@@ -3172,7 +3152,7 @@ mut fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic) ->
 mut fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
-        recur 0..m as i {
+        loop 0..m as i {
             xs[i] = Bits::wrapping_mul_u32(xs[i], factor)
             recur(i + 1)
         }
@@ -3190,7 +3170,7 @@ mut fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic
 
 ref fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
     let m = len(ref xs)
-    recur 0..m as i, 0 as acc
+    loop 0..m as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
         recur(i + 1, Bits::wrapping_add_u32(acc, xs[i]))
     } else {
@@ -3199,14 +3179,14 @@ ref fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
 }
 
 ref fn bump_atomic(ref a: Sys::Atomic<U64>, n |> U32) @Sync @no(alloc, ctl, block, panic, abort, diverge) -> () {
-    recur 0..n as i {
+    loop 0..n as i {
         let _ = Sys::Atomic::fetch_add(ref a, 1)
         recur(i + 1)
     }
 }
 
 ref fn bump_mutex(ref m: Sync::Mutex<Counter>, n |> U32) @Sync @no(alloc, ctl, block, panic, abort, diverge) -> () {
-    recur 0..n as i {
+    loop 0..n as i {
         Sync::Mutex::lock(ref m, \mut c -> {
             c.total = Bits::wrapping_add_u32(c.total, 2)
             c.hits = Bits::wrapping_add_u32(c.hits, 1)
@@ -3217,7 +3197,7 @@ ref fn bump_mutex(ref m: Sync::Mutex<Counter>, n |> U32) @Sync @no(alloc, ctl, b
 }
 
 fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
-    let mut line: [32]U8 = [in(0..32) as _ -> 0]
+    let mut line: [32]U8 = [for 0..32 as _ -> 0]
     match Sys::Format::write_u64(mut line, v) {
         Ok(n) -> {
             let _ = Result::to_option(Sys::Io::write_stdout(ref line, 0, n))
@@ -3228,9 +3208,9 @@ fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
 }
 
 fn main() @io @no(gc) -> () {
-    let mut arr: [128]U32 = [in(0..128) as i -> i + 1]
+    let mut arr: [128]U32 = [for 0..128 as i -> i + 1]
     par_scale(mut arr, 3)
-    let arr_sum = recur 0..128 as i, 0 as acc
+    let arr_sum = loop 0..128 as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
         recur(i + 1, Bits::wrapping_add_u32(acc, arr[i]))
     } else {
@@ -3283,7 +3263,7 @@ fn main() @io @no(gc) -> () {
 
     let Ok(mut sbuf) = Sys::Buffer::alloc<U32>(128, 0) else { Sys::exit(12) }
     defer Sys::Buffer::free(sbuf)
-    recur 0..128 as i {
+    loop 0..128 as i {
         sbuf[i] = i + 1
         recur(i + 1)
     }
@@ -3332,7 +3312,7 @@ use std/parallel
 use std/sys
 
 pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, ctl, block, panic, abort, diverge) -> U64 {
-    let mut arr: [16]U32 = [in(0..16) as i -> i]
+    let mut arr: [16]U32 = [for 0..16 as i -> i]
     Array::split_mut(mut arr, 8, \mut left, mut right -> {
         let _ = Parallel::join(
             \-> { if len(ref left) > 0 { left[0] = 10 }; () },
@@ -3890,7 +3870,7 @@ fn main() @io -> () {{
     }}
     var nz = false
     if len(ref rnd) == 16 {{
-        recur in(0..16) as i {{
+        for 0..16 as i {{
             if rnd[i] != 0 {{
                 nz = true
             }}
@@ -4631,7 +4611,7 @@ fn main() @io -> () {
         f32_fm != 10.0 {
         Sys::exit(3)
     }
-    let mut stack_buf: [32]U8 = [in(0..32) -> 0]
+    let mut stack_buf: [32]U8 = [for 0..32 -> 0]
     let Ok(ns) = Sys::Format::write_str(mut stack_buf, "ok:") else { Sys::exit(4) }
     let _ = Result::to_option(Sys::Io::write_stdout(ref stack_buf, 0, ns))
     let Ok(nf) = Sys::Format::write_f64(mut stack_buf, 3.14) else { Sys::exit(5) }

@@ -342,33 +342,33 @@ pub fn snapshot_aliases() -> (!<int, str>, !<int, str>) {
             ("assert(Fallible::packet()._.payload == Ok(1))", true),
             ("let _ = Fallible::batch()", false),
             (
-                "let xs = Fallible::batch(); recur 0..len(xs) as i..end { if i < end { match xs[i] { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) } }",
+                "let xs = Fallible::batch(); loop 0..len(xs) as i..end { match xs[i] { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) }",
                 true,
             ),
             (
-                "let xs = Fallible::snapshot_batch(); recur 0..len(xs) as i..end { if i < end { match xs[i] { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) } }",
+                "let xs = Fallible::snapshot_batch(); loop 0..len(xs) as i..end { match xs[i] { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) }",
                 true,
             ),
             (
-                "let xs = Fallible::batch(); recur 0..len(xs) as i..end { if i < end { match xs[i] { Ok(_) -> (); Err(_) -> () } } }",
+                "let xs = Fallible::batch(); loop 0..len(xs) as i..end { match xs[i] { Ok(_) -> (); Err(_) -> () }; break } else { () }",
                 false,
             ),
             ("let _ = Fallible::varying_batch(flag)", false),
             (
-                "let xs = Fallible::varying_batch(flag); recur 0..len(xs) as i..end { if i < end { match xs[i] { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) } }",
+                "let xs = Fallible::varying_batch(flag); loop 0..len(xs) as i..end { match xs[i] { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) }",
                 true,
             ),
             (
-                "let xs = Fallible::varying_batch(flag); recur 0..len(xs) as i..end { if i < end { match xs[i] { Ok(_) -> (); Err(_) -> () } } }",
+                "let xs = Fallible::varying_batch(flag); loop 0..len(xs) as i..end { match xs[i] { Ok(_) -> (); Err(_) -> () }; break } else { () }",
                 false,
             ),
             ("let _ = Fallible::lookup_table()", false),
             (
-                "let es = Map::entries(Fallible::lookup_table()); recur 0..len(es) as i..end { if i < end { let (_, item) = es[i]; match item { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) } }",
+                "let es = Map::entries(Fallible::lookup_table()); loop 0..len(es) as i..end { let (_, item) = es[i]; match item { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) }",
                 true,
             ),
             (
-                "let es = Map::entries(Fallible::lookup_table()); recur 0..len(es) as i..end { if i < end { let (_, item) = es[i]; match item { Ok(_) -> (); Err(_) -> () } } }",
+                "let es = Map::entries(Fallible::lookup_table()); loop 0..len(es) as i..end { let (_, item) = es[i]; match item { Ok(_) -> (); Err(_) -> () }; break } else { () }",
                 false,
             ),
             (
@@ -427,13 +427,11 @@ pub type Shelf = .{ var mut head: Node }
 pub type Pair = .{ var ^mut left: Node, var ^mut right: Node }
 pub ^mut fn build(^mut tail: Node, count: int) -> new(^mut tail) Node {
     var ^mut head = tail
-    recur 0..count as i..end {
-        if i < end {
-            let mut node = Node::(.{ var value: i, var ^mut next: Some(^mut head) })
-            node._.value += 1
-            head = ^mut node
-            recur((i + 1)..end)
-        }
+    loop 0..count as i..end {
+        let mut node = Node::(.{ var value: i, var ^mut next: Some(^mut head) })
+        node._.value += 1
+        head = ^mut node
+        recur((i + 1)..end)
     }
     head._.value += 1
     Node::(.{ var value: 0, var ^mut next: Some(^mut head) })

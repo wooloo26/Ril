@@ -9,10 +9,10 @@ use pkg/ast/nodes::(
     ConditionItem,
     Expr,
     GuardArm,
+    LoopInit,
     LoopSpec,
     MatchArm,
     RecurArg,
-    RecurInit,
     WhereProof,
     WhereProofKind,
 )
@@ -31,65 +31,52 @@ use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
-pkg fn parse_recur_expr(is_meta: bool, start: Span) @Parser -> !<Expr, Diagnostic> {
+pkg fn parse_recur_jump_expr() @Parser -> !<Expr, Diagnostic> {
     let _ = State::bump_span()
-    if State::tight_text("(") {
-        if is_meta {
-            return Err(Diag::error(
-                Code::E0120,
-                start,
-                "'meta recur' is a compile-time unrolling loop, not a 'recur(...)' jump",
-            ))
-        }
-        let _ = State::open_delim("(", ")", Layout::List)?
-        let args = State::parse_list(")", \-> {
-            let name = if ParseExpr::has_word_before_colon() {
-                let n = State::parse_name(Some(Word::Value), false)?
-                State::require_text(":")?
-                State::skip_lines()
-                Some(n)
-            } else {
-                None
-            }
-            let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
-            let val = ParseExpr::parse_expression(
-                1,
-                ExprContext::(.{ allow_range: true }),
-            )?
-            Ok(RecurArg.{ name, mode, mode_span, value: val })
-        })?
-        return Ok(Expr::RecurJump(args))
+    if !State::tight_text("(") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "'recur' is a jump inside 'loop' and requires tight '(' as 'recur(...)' (or 'return recur target(...)')",
+        ))
     }
+    let _ = State::open_delim("(", ")", Layout::List)?
+    let args = State::parse_list(")", \-> {
+        let name = if ParseExpr::has_word_before_colon() {
+            let n = State::parse_name(Some(Word::Value), false)?
+            State::require_text(":")?
+            State::skip_lines()
+            Some(n)
+        } else {
+            None
+        }
+        let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
+        let val = ParseExpr::parse_expression(
+            1,
+            ExprContext::(.{ allow_range: true }),
+        )?
+        Ok(RecurArg.{ name, mode, mode_span, value: val })
+    })?
+    Ok(Expr::RecurJump(args))
+}
+
+pkg fn parse_for_expr(is_meta: bool, start: Span) @Parser -> !<Expr, Diagnostic> {
+    let _ = start
     if is_meta {
-        State::skip_lines()
-        if State::at_kind(Kind::At) {
-            return Err(Diag::error(
-                Code::E0120,
-                State::cur_span(),
-                "'@diverge' is not allowed on 'meta recur'",
-            ))
-        }
-        if !Lookahead::at_in_gen_clause_in_recur() {
-            return Err(Diag::error(
-                Code::E0120,
-                State::cur_span(),
-                "'meta recur' requires a single compile-time iterator 'in(source)' or 'in(source) as pat'",
-            ))
-        }
-        let (mode, mode_span, pat, source) = ParseExpr::parse_in_gen_clause(false)?
+        let (mode, mode_span, pat, source) = ParseExpr::parse_for_clause(false)?
         State::skip_lines()
         if State::is_text(",") {
             return Err(Diag::error(
                 Code::E0120,
                 State::cur_span(),
-                "'meta recur' accepts a single 'in(source) as pat' iterator",
+                "'meta for' does not accept an accumulator state",
             ))
         }
         if State::is_text("where") {
             return Err(Diag::error(
                 Code::E0120,
                 State::cur_span(),
-                "'where' loop clauses are not allowed on 'meta recur'",
+                "'where' loop clauses are not allowed on 'meta for'",
             ))
         }
         let body = parse_block()?
@@ -98,21 +85,73 @@ pkg fn parse_recur_expr(is_meta: bool, start: Span) @Parser -> !<Expr, Diagnosti
             return Err(Diag::error(
                 Code::E0120,
                 State::cur_span(),
-                "'else' exit block is not allowed on 'meta recur'",
+                "'else' exit block is not allowed on 'meta for'",
             ))
         }
-        let meta_inits = [
-            RecurInit.{
-                is_iter: true,
-                value: source,
-                mode,
-                mode_span,
-                pattern: pat,
-            },
-        ]
         let meta_spec = LoopSpec::(.{ invariants: [], helpers: [] })
-        return Ok(Expr::RecurLoop(true, false, meta_inits, meta_spec, body, None))
+        return Ok(Expr::ForExpr(true, source, mode, mode_span, pat, None, meta_spec, body, None))
     }
+    let (mode, mode_span, pat, source) = ParseExpr::parse_for_clause(true)?
+    State::skip_lines()
+    let state: ?LoopInit = if State::eat_text(",") {
+        State::skip_lines()
+        if State::is_text("{{") || State::is_text("where") {
+            None
+        } else {
+            let (smode, smode_span) = State::parse_mode_spanned(State::arg_modes())
+            let svalue = ParseExpr::parse_expression(
+                1,
+                ExprContext::(.{ stop_at_as: true, allow_range: true }),
+            )?
+            State::require_text("as")?
+            State::skip_lines()
+            let spat = Pat::parse_pattern_for_recur()?
+            if let Some(var_sp) = Pat::pattern_var_span(spat) {
+                return Err(Diag::error(
+                    Code::E0120,
+                    var_sp,
+                    "'var' is not allowed on fold 'for' accumulator bindings",
+                ))
+            }
+            State::skip_lines()
+            if State::is_text(",") {
+                let _ = State::bump_span()
+                State::skip_lines()
+                if !State::is_text("{{") && !State::is_text("where") {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        State::cur_span(),
+                        "fold 'for' accepts at most one accumulator state; bundle multiple values in a tuple `(a, b)` or use 'loop'",
+                    ))
+                }
+            }
+            Some(LoopInit.{ value: svalue, mode: smode, mode_span: smode_span, pattern: spat })
+        }
+    } else {
+        None
+    }
+    let spec = parse_loop_spec()?
+    let body = parse_block()?
+    State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::Else)))
+    let exit = if State::eat_text("else") {
+        if state != None {
+            return Err(Diag::error(
+                Code::E0120,
+                State::last_span(),
+                "fold 'for' returns its final accumulator on normal exit and does not accept an 'else' block",
+            ))
+        }
+        State::skip_lines()
+        Some(parse_block()?)
+    } else {
+        None
+    }
+    Ok(Expr::ForExpr(false, source, mode, mode_span, pat, state, spec, body, exit))
+}
+
+pkg fn parse_loop_expr(start: Span) @Parser -> !<Expr, Diagnostic> {
+    let _ = start
+    let _ = State::bump_span()
     var allow_diverge = false
     if State::at_kind(Kind::At) {
         let is_tight_diverge = match State::peek_token(1) {
@@ -125,60 +164,37 @@ pkg fn parse_recur_expr(is_meta: bool, start: Span) @Parser -> !<Expr, Diagnosti
             return Err(Diag::error(
                 Code::E0120,
                 State::cur_span(),
-                "expected '@diverge' after 'recur'",
+                "expected '@diverge' after 'loop'",
             ))
         }
         let _ = State::bump_span()
         let _ = State::bump_span()
         allow_diverge = true
-        if State::tight_text("(") {
-            return Err(Diag::error(
-                Code::E0120,
-                State::cur_span(),
-                "'@diverge' is only allowed on a 'recur' loop header, not a 'recur(...)' jump",
-            ))
-        }
     }
     State::skip_lines()
     let inits = {
-        let mut inits: []RecurInit = []
+        let mut inits: []LoopInit = []
         if !State::is_text("{{") && !State::is_text("where") {
-            recur @diverge {
-                if Lookahead::at_in_gen_clause_in_recur() {
-                    let (mode, mode_span, pat, source) = ParseExpr::parse_in_gen_clause(true)?
-                    Array::push(
-                        mut inits,
-                        RecurInit.{ is_iter: true, value: source, mode, mode_span, pattern: pat },
-                    )
-                } else {
-                    let started_with_paren = State::is_text("(")
-                    let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
-                    let value = ParseExpr::parse_expression(
-                        1,
-                        ExprContext::(.{ stop_at_as: true, allow_range: true }),
-                    )?
-                    if !State::is_text("as") && started_with_paren && len(ref inits) == 0 {
-                        return Err(Diag::error(
-                            Code::E0124,
-                            State::cur_span(),
-                            "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
-                        ))
-                    }
-                    State::require_text("as")?
-                    State::skip_lines()
-                    let pat = Pat::parse_pattern_for_recur()?
-                    if let Some(var_sp) = Pat::pattern_var_span(pat) {
-                        return Err(Diag::error(
-                            Code::E0120,
-                            var_sp,
-                            "'var' is not allowed on recur state bindings; update state via recur(...)",
-                        ))
-                    }
-                    Array::push(
-                        mut inits,
-                        RecurInit.{ is_iter: false, value, mode, mode_span, pattern: pat },
-                    )
+            loop @diverge {
+                let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
+                let value = ParseExpr::parse_expression(
+                    1,
+                    ExprContext::(.{ stop_at_as: true, allow_range: true }),
+                )?
+                State::require_text("as")?
+                State::skip_lines()
+                let pat = Pat::parse_pattern_for_recur()?
+                if let Some(var_sp) = Pat::pattern_var_span(pat) {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        var_sp,
+                        "'var' is not allowed on loop state bindings; update state via recur(...)",
+                    ))
                 }
+                Array::push(
+                    mut inits,
+                    LoopInit.{ value, mode, mode_span, pattern: pat },
+                )
                 if State::eat_text(",") {
                     State::skip_lines()
                     if !State::is_text("{{") && !State::is_text("where") {
@@ -189,13 +205,6 @@ pkg fn parse_recur_expr(is_meta: bool, start: Span) @Parser -> !<Expr, Diagnosti
         }
         inits
     }
-    if allow_diverge && Array::any(inits, \.is_iter) {
-        return Err(Diag::error(
-            Code::E0120,
-            start,
-            "'@diverge' is not allowed on 'recur' with 'in(...)' iterators because iteration is guaranteed to terminate",
-        ))
-    }
     let spec = parse_loop_spec()?
     let body = parse_block()?
     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::Else)))
@@ -205,7 +214,7 @@ pkg fn parse_recur_expr(is_meta: bool, start: Span) @Parser -> !<Expr, Diagnosti
     } else {
         None
     }
-    Ok(Expr::RecurLoop(false, allow_diverge, inits, spec, body, exit))
+    Ok(Expr::LoopExpr(allow_diverge, inits, spec, body, exit))
 }
 
 pkg fn parse_if_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
@@ -247,7 +256,7 @@ fn parse_match_arms_block() @Parser -> new !<[]MatchArm, Diagnostic> {
     let _ = State::open_delim("{{", "}}", Layout::Block)?
     let _ = State::separators()
     let mut arms: []MatchArm = []
-    recur @diverge {
+    loop @diverge {
         if !State::is_text("}}") {
             Array::push(mut arms, parse_match_arm()?)
             if State::separators() {
@@ -261,22 +270,13 @@ fn parse_match_arms_block() @Parser -> new !<[]MatchArm, Diagnostic> {
 
 fn parse_match_arm() @Parser -> !<MatchArm, Diagnostic> {
     match {
-        State::is_text("meta") && State::next_text() == "recur" -> {
+        State::is_text("meta") && State::next_text() == "for" -> {
             let start = State::cur_span()
             let _ = State::bump_span()
-            let _ = State::bump_span()
-            State::skip_lines()
-            if !Lookahead::at_in_gen_clause_in_recur() {
-                return Err(Diag::error(
-                    Code::E0120,
-                    State::cur_span(),
-                    "'meta recur' inside 'match' requires 'in(source)' or 'in(source) as pat'",
-                ))
-            }
-            let (.., pat, source) = ParseExpr::parse_in_gen_clause(false)?
+            let (.., pat, source) = ParseExpr::parse_for_clause(false)?
             State::skip_lines()
             let inner = parse_match_arms_block()?
-            Ok(MatchArm::MetaRecur(pat, source, inner, State::join_last(start)))
+            Ok(MatchArm::MetaFor(pat, source, inner, State::join_last(start)))
         }
         State::is_text("meta") && State::next_text() == "if" -> {
             let start = State::cur_span()
@@ -325,7 +325,7 @@ fn parse_guard_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
     let _ = State::separators()
     let frozen = {
         let mut arms: []GuardArm = []
-        recur @diverge {
+        loop @diverge {
             if !State::is_text("}}") {
                 let arm = if State::eat_text("_") {
                     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
@@ -362,7 +362,7 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
         has_let = true
     }
     Array::push(mut items, first_item)
-    recur @diverge {
+    loop @diverge {
         if State::at_kind(Kind::AmpAmp) {
             Array::push(mut op_spans, State::bump_span())
             State::skip_lines()
@@ -404,7 +404,7 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
         ConditionItem::LetCond(.., e, _) -> e
     }
     let n_ops = len(ref op_spans)
-    let folded = recur in(0..n_ops) as i, first_expr as acc {
+    let folded = for 0..n_ops as i, first_expr as acc {
         let right = match items[i + 1] {
             ConditionItem::ExprCond(e) -> e
             ConditionItem::LetCond(.., e, _) -> e
@@ -414,10 +414,7 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
             Parser::expr(acc)._.span,
             Parser::expr(right)._.span,
         )
-        let next = Parser::add_expr(sp, Expr::Binary(op, acc, right))
-        recur(next)
-    } else {
-        acc
+        Parser::add_expr(sp, Expr::Binary(op, acc, right))
     }
     let full = ParseExpr::parse_expr_tail(folded, 1, State::default_expr_ctx())?
     let full_sp = Parser::expr(full)._.span
@@ -471,7 +468,7 @@ fn parse_loop_spec() @Parser -> !<LoopSpec, Diagnostic> {
             ))
         }
         let _ = State::separators()
-        recur @diverge {
+        loop @diverge {
             if !State::at_kind(Kind::Eof) && !State::is_text("{{") {
                 match {
                     State::is_text("recur") -> {

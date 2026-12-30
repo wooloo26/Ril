@@ -14,11 +14,9 @@ use std/test::assert
             with Io::host()
             let frozen: [int: int] = {
                 let mut m: [int: int] = [:]
-                recur 0..1000 as i..end {
-                    if i < end {
-                        m[i] = i * 3 + 1
-                        recur((i + 1)..end)
-                    }
+                loop 0..1000 as i..end {
+                    m[i] = i * 3 + 1
+                    recur((i + 1)..end)
                 }
                 assert(len(ref m) == 1000)
                 assert(m?[0] == Some(1) && m?[500] == Some(1501) && m?[999] == Some(2998))
@@ -28,13 +26,11 @@ use std/test::assert
                 m
             }
             let entries = Map::entries(frozen)
-            let sum = recur 0..len(entries) as i..end, 0 as acc {
-                if i < end {
-                    let (k, v) = entries[i]
-                    recur((i + 1)..end, acc + k + v)
-                } else {
-                    acc
-                }
+            let sum = loop 0..len(entries) as i..end, 0 as acc {
+                let (k, v) = entries[i]
+                recur((i + 1)..end, acc + k + v)
+            } else {
+                acc
             }
             assert(sum > 0)
 
@@ -83,19 +79,17 @@ use std/test::assert
         fn main() @io -> () {
             with Io::host()
             let mut out: []int = []
-            recur 0..120 as i..end {
-                if i < end {
-                    let v = {
-                        with @ctl Yield::emit = \n, k -> {
-                            Array::push(mut out, n)
-                            Ctl::resume(k)
-                        }
-                        Yield::emit(i * 2)
-                        i * 2
+            loop 0..120 as i..end {
+                let v = {
+                    with @ctl Yield::emit = \n, k -> {
+                        Array::push(mut out, n)
+                        Ctl::resume(k)
                     }
-                    assert(v == i * 2)
-                    recur((i + 1)..end)
+                    Yield::emit(i * 2)
+                    i * 2
                 }
+                assert(v == i * 2)
+                recur((i + 1)..end)
             }
             assert(len(ref out) == 120 && out[0] == 0 && out[119] == 238)
             Io::println("r4-ctl-pool-ok")

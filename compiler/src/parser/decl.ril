@@ -105,7 +105,7 @@ pkg fn parse_function(
             let mut keep_spans: []Span = []
             let effs = raw_sig.obligations._.effects
             let spans = raw_sig.obligations._.effect_spans
-            recur in(0..len(effs)) as i {
+            for 0..len(effs) as i {
                 let path = effs[i]
                 let eff_span = spans?[i] ?? path._.span
                 let is_bare_ctl = len(path._.segments) == 1 &&
@@ -169,20 +169,18 @@ fn skip_bracket_group(via toks: []Token, start: int) -> int {
     if !in(start, 0..n) {
         return n
     }
-    recur in(start..n) as idx, 1 as depth {
+    let _ = for start..n as idx, 1 as depth {
         let next_depth = match toks[idx].kind {
             Kind::LeftBracket -> depth + 1
             Kind::RightBracket -> depth - 1
             _ -> depth
         }
         if next_depth == 0 {
-            idx + 1
-        } else {
-            recur(next_depth)
+            return idx + 1
         }
-    } else {
-        n
+        next_depth
     }
+    n
 }
 
 fn is_bodyless_stop_tok() @Parser -> bool {
@@ -200,7 +198,7 @@ fn is_bodyless_stop_tok() @Parser -> bool {
     }
     let toks = Parser::tokens()
     let n = len(toks)
-    let end_idx = recur @diverge Parser::pos() as idx {
+    let end_idx = loop @diverge Parser::pos() as idx {
         if idx + 1 < n && toks[idx]._.kind == Kind::Keyword(Kw::Meta) &&
             toks[idx + 1]._.kind == Kind::LeftBracket &&
             toks[idx + 1]._.tight_left {
@@ -252,7 +250,7 @@ fn parse_signature_where(operation: bool) @Parser -> !<([]StmtId, []WhereProof),
     let mut helpers: []StmtId = []
     let mut proofs: []WhereProof = []
     let _ = State::separators()
-    recur @diverge {
+    loop @diverge {
         if State::at_kind(Kind::Eof) || State::is_text("{{") {
             return Ok(helpers, proofs)
         }
@@ -347,7 +345,7 @@ pkg fn parse_signature(
         (result_mode == Mode::Ref || result_mode == Mode::Shared || result_mode == Mode::Via) &&
             State::tight_text("(") -> {
             let _ = State::open_delim("(", ")", Layout::List)?
-            recur @diverge {
+            loop @diverge {
                 State::skip_lines()
                 Array::push(mut result_sources, State::parse_name(Some(Word::Value), false)?)
                 State::skip_lines()
@@ -493,7 +491,7 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
     let mut with_effect_spans: []Span = []
     let mut state: []StateClause = []
     var open_state = false
-    recur @diverge {
+    loop @diverge {
         State::continue_lines(\idx -> {
             State::is_token_kind_at(idx, Kind::At) || State::is_token_kind_at(idx, Kind::Amp)
         })
@@ -831,7 +829,7 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
 fn parse_type_fn_decl() @Parser -> !<TypeDecl, Diagnostic> {
     let name = State::parse_name(Some(Word::Pascal), false)?
     let params = ParsePath::parse_generics()?
-    recur in(params) as param {
+    for params as param {
         if param.is_effect {
             return Err(Diag::error(Code::E0335, param.name._.span, "type functions are pure"))
         }
@@ -1113,7 +1111,7 @@ fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
         _ -> {
             let tuple = {
                 let mut tuple: [](Storage, TypeId) = []
-                recur in(elements) as (_, st, elem_ty) {
+                for elements as (_, st, elem_ty) {
                     check_tuple_elem_record_vis(elem_ty)?
                     Array::push(mut tuple, (st, elem_ty))
                 }
@@ -1196,13 +1194,11 @@ pkg mut fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> !<(), 
         ))
     }
     let src = Parser::source()
-    recur in(items) as item {
+    for items as item {
         let item_text = String::trim(Spans::slice_span(src, item._.span))
-        let dup = recur in(forbids) as existing {
+        let dup = for forbids as existing {
             if String::trim(Spans::slice_span(src, existing._.span)) == item_text {
-                true
-            } else {
-                recur()
+                break true
             }
         } else {
             false
@@ -1242,13 +1238,11 @@ mut fn parse_with_clause(
         ))
     }
     let src = Parser::source()
-    recur in(items) as item {
+    for items as item {
         let item_text = String::trim(Spans::slice_span(src, item._.span))
-        let dup = recur in(with_effects) as existing {
+        let dup = for with_effects as existing {
             if String::trim(Spans::slice_span(src, existing._.span)) == item_text {
-                true
-            } else {
-                recur()
+                break true
             }
         } else {
             false
@@ -1275,7 +1269,7 @@ fn parse_effect_alias_items() @Parser -> new !<[]Path, Diagnostic> {
         ))
     }
     let mut items: []Path = []
-    recur @diverge {
+    loop @diverge {
         if State::is_text("@") {
             return Err(Diag::error(
                 Code::E0120,
@@ -1373,7 +1367,7 @@ pkg fn parse_effect() @Parser -> !<StmtKind, Diagnostic> {
     let operations = {
         let mut operations: []StmtId = []
         let _ = State::separators()
-        recur @diverge {
+        loop @diverge {
             if !State::is_text("}}") {
                 if State::is_text("..") {
                     return Err(Diag::error(
@@ -1536,7 +1530,7 @@ pkg fn parse_ffi_block() @Parser -> new !<StmtKind, Diagnostic> {
     let first = parse_decl_target_segment()?
     var target_span = first._.span
     let mut target: []Name = [first]
-    recur @diverge {
+    loop @diverge {
         if State::is_text("/") && State::current()._.tight_left {
             let _ = State::bump_span()
             if !State::current()._.tight_left {
@@ -1588,7 +1582,7 @@ pkg fn parse_ffi_block() @Parser -> new !<StmtKind, Diagnostic> {
     let _ = State::open_delim("{{", "}}", Layout::Block)?
     let mut items: []StmtId = []
     let _ = State::separators()
-    recur @diverge {
+    loop @diverge {
         if !State::is_text("}}") {
             let start = State::cur_span()
             let attrs = ParseStmt::parse_member_attributes()?
@@ -1624,12 +1618,10 @@ pkg fn parse_ffi_block() @Parser -> new !<StmtKind, Diagnostic> {
 fn has_escape_or_control(s: str) -> bool {
     let raw = String::encode_utf8(s)
     let n = len(raw)
-    recur in(0..n) as i {
+    for 0..n as i {
         let b = raw[i]
         if b == '\\' || b < 0x20 || b == 0x7F {
-            true
-        } else {
-            recur()
+            break true
         }
     } else {
         false
@@ -1651,7 +1643,7 @@ pkg fn parse_import() @Parser -> !<Import, Diagnostic> {
             }
             let segs = {
                 let mut segs: []Name = [root]
-                recur @diverge {
+                loop @diverge {
                     if State::eat_text("/") {
                         let is_kw_or_prim = match State::current()._.kind {
                             Kind::Primitive(_) | Kind::Keyword(_) -> true
@@ -1681,7 +1673,7 @@ pkg fn parse_import() @Parser -> !<Import, Diagnostic> {
             "import requires a package path or qualified module",
         ))
     }
-    let target = recur @diverge {
+    let target = loop @diverge {
         if !State::eat_text("::") {
             let alias = if State::eat_text("as") {
                 Some(State::parse_name(Some(Word::Pascal), false)?)
@@ -1721,7 +1713,7 @@ fn parse_import_item() @Parser -> !<(Name, ?Name), Diagnostic> {
 fn parse_sum_variants() @Parser -> new !<[]Variant, Diagnostic> {
     let mut variants: []Variant = []
     let _ = State::separators()
-    recur @diverge {
+    loop @diverge {
         if !State::is_text("}}") {
             let v = parse_sum_variant(true)?
             Array::push(mut variants, v)
@@ -1814,7 +1806,7 @@ fn check_tuple_elem_record_vis(elem_ty: TypeId) @Parser -> !<(), Diagnostic> {
     let TypeNode::Record(fields, _) = Parser::ty(elem_ty)._.value else {
         return Ok()
     }
-    recur in(fields) as f {
+    for fields as f {
         if f.visibility != RepVisibility::Transparent {
             return Err(Diag::error(
                 Code::E0120,

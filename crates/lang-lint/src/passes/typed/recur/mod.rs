@@ -122,6 +122,27 @@ pub(in crate::passes::typed) fn len_of_expr_mode(
     (a_txt.is_some() && a_txt == t_txt).then_some(arg0.mode)
 }
 
+pub(in crate::passes::typed) fn check_for_lints(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    file_path: &str,
+    expr_id: ExprId,
+) {
+    let want_array_extend = ctx.may_fire(&registry::MANUAL_ARRAY_EXTEND);
+    let want_prefer_for = ctx.may_fire(&registry::PREFER_FOR);
+    if !want_array_extend && !want_prefer_for {
+        return;
+    }
+    let reported = if want_array_extend {
+        array_and_accum::check_manual_array_extend_for(ctx, env, file_path, expr_id)
+    } else {
+        false
+    };
+    if want_prefer_for && !reported {
+        prefer_in::check_prefer_for_on_for(ctx, env, expr_id);
+    }
+}
+
 pub(in crate::passes::typed) fn check_recur_lints(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
@@ -136,13 +157,12 @@ pub(in crate::passes::typed) fn check_recur_lints(
     } = env;
     let spanned = ast.expr(expr_id);
     let loop_span = spanned.span;
-    let Expr::RecurLoop {
+    let Expr::Loop {
         allow_diverge,
         inits,
         spec,
         body,
         exit,
-        ..
     } = &spanned.value
     else {
         return;
@@ -158,8 +178,8 @@ pub(in crate::passes::typed) fn check_recur_lints(
     let want_named_partial = ctx.may_fire(&registry::RECUR_NAMED_PARTIAL_UPDATE);
     let want_array_extend = ctx.may_fire(&registry::MANUAL_ARRAY_EXTEND);
     let want_array_slice = ctx.may_fire(&registry::MANUAL_ARRAY_SLICE);
-    let want_prefer_in = ctx.may_fire(&registry::PREFER_RECUR_IN);
-    let want_redundant_diverge = ctx.may_fire(&registry::REDUNDANT_RECUR_DIVERGE);
+    let want_prefer_for = ctx.may_fire(&registry::PREFER_FOR);
+    let want_redundant_diverge = ctx.may_fire(&registry::REDUNDANT_LOOP_DIVERGE);
     if !want_trivial
         && !want_invariant
         && !want_swap
@@ -168,13 +188,13 @@ pub(in crate::passes::typed) fn check_recur_lints(
         && !want_named_partial
         && !want_array_extend
         && !want_array_slice
-        && !want_prefer_in
+        && !want_prefer_for
         && !want_redundant_diverge
     {
         return;
     }
 
-    // Collect all `RecurJump` expressions targeting this `RecurLoop` (respecting barriers
+    // Collect all `RecurJump` expressions targeting this `Loop` (respecting barriers
     // and pruned `meta if` / `meta match` branches).
     fn collect_jumps<'a>(
         typed: &TypedProgram,
@@ -185,10 +205,13 @@ pub(in crate::passes::typed) fn check_recur_lints(
         let node = ast.expr(id);
         match &node.value {
             Expr::RecurJump { args } => out.push((node.span, args.as_slice())),
-            Expr::RecurLoop { exit: Some(e), .. } => {
+            Expr::Loop { exit: Some(e), .. } | Expr::For { exit: Some(e), .. } => {
                 collect_jumps(typed, ast, *e, out);
             }
-            Expr::RecurLoop { exit: None, .. } | Expr::Closure { .. } | Expr::Meta(_) => {}
+            Expr::Loop { exit: None, .. }
+            | Expr::For { exit: None, .. }
+            | Expr::Closure { .. }
+            | Expr::Meta(_) => {}
             Expr::Derive { base, body, .. } => {
                 collect_jumps(typed, ast, *base, out);
                 collect_jumps(typed, ast, *body, out);
@@ -270,21 +293,19 @@ pub(in crate::passes::typed) fn check_recur_lints(
     let mut jumps = Vec::new();
     collect_jumps(typed, ast, body, &mut jumps);
 
-    let has_iters = inits.iter().any(|i| i.is_iter);
-    let state_inits: Vec<_> = inits.iter().filter(|i| !i.is_iter).collect();
-    let auto_step_unit = has_iters && state_inits.is_empty() && exit.is_none();
+    let state_inits = inits.as_slice();
 
     // 1. `trivial_non_recurring_loop`
-    if want_trivial && !auto_step_unit && jumps.is_empty() {
+    if want_trivial && jumps.is_empty() {
         ctx.report(
             &registry::TRIVIAL_NON_RECURRING_LOOP,
             loop_span,
-            "`recur` loop contains no reachable `recur(...)` jump",
+            "`loop` contains no reachable `recur(...)` jump",
         )
-        .with_help("remove the `recur` wrapper or add the missing `recur(...)` jump");
+        .with_help("remove the `loop` wrapper or add the missing `recur(...)` jump");
     }
 
-    // 1b. `redundant_recur_diverge`
+    // 1b. `redundant_loop_diverge`
     if want_redundant_diverge
         && allow_diverge
         && typed.proofs.proved_terminating_loops.contains(&loop_span)
@@ -293,21 +314,19 @@ pub(in crate::passes::typed) fn check_recur_lints(
         let diverge_info = src
             .get(loop_span.start..loop_span.end)
             .and_then(|loop_src| {
-                let after_recur = loop_src.strip_prefix("recur")?;
-                let ws_len = after_recur.len()
-                    - after_recur
-                        .trim_start_matches([' ', '\t', '\n', '\r'])
-                        .len();
-                let rest = &after_recur[ws_len..];
+                let after_loop = loop_src.strip_prefix("loop")?;
+                let ws_len =
+                    after_loop.len() - after_loop.trim_start_matches([' ', '\t', '\n', '\r']).len();
+                let rest = &after_loop[ws_len..];
                 if !rest.starts_with("@diverge") {
                     return None;
                 }
-                let diverge_start = loop_span.start + "recur".len() + ws_len;
+                let diverge_start = loop_span.start + "loop".len() + ws_len;
                 let diverge_end = diverge_start + "@diverge".len();
                 let del_span = if src.as_bytes().get(diverge_end) == Some(&b' ') {
                     Span::new(file_id, diverge_start, diverge_end + 1)
                 } else if ws_len > 0 {
-                    Span::new(file_id, loop_span.start + "recur".len(), diverge_end)
+                    Span::new(file_id, loop_span.start + "loop".len(), diverge_end)
                 } else {
                     Span::new(file_id, diverge_start, diverge_end)
                 };
@@ -316,17 +335,14 @@ pub(in crate::passes::typed) fn check_recur_lints(
         let report_span = diverge_info.map_or(loop_span, |(s, _)| s);
         let mut builder = ctx
             .report(
-                &registry::REDUNDANT_RECUR_DIVERGE,
+                &registry::REDUNDANT_LOOP_DIVERGE,
                 report_span,
-                "`@diverge` is unnecessary because this `recur` loop is already statically proved to terminate",
+                "`@diverge` is unnecessary because this `loop` is already statically proved to terminate",
             )
             .with_help("remove `@diverge`");
         if let Some((_, del_span)) = diverge_info {
             builder = builder.with_fix(Fix {
-                id: format!(
-                    "redundant_recur_diverge:{}:{}",
-                    file_id.0, report_span.start
-                ),
+                id: format!("redundant_loop_diverge:{}:{}", file_id.0, report_span.start),
                 title: "Remove redundant `@diverge`".to_owned(),
                 safety: FixSafety::Safe,
                 kind: FixKind::Lint,
@@ -439,7 +455,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
     }
 
     // 4. `missing_recur_in_unit_branch`
-    let has_single_cursor = inits.iter().any(|init| {
+    let has_range_cursor = inits.iter().any(|init| {
         matches!(
             ast.expr(init.value).value,
             Expr::Range {
@@ -447,18 +463,11 @@ pub(in crate::passes::typed) fn check_recur_lints(
                 end: Some(_),
                 ..
             }
-        ) && matches!(
-            match &ast.pattern(init.pattern).value {
-                Pattern::Typed { pattern, .. } => &ast.pattern(*pattern).value,
-                other => other,
-            },
-            Pattern::Binding(..)
         )
     });
     if want_missing
         && exit.is_none()
-        && !auto_step_unit
-        && !has_single_cursor
+        && !has_range_cursor
         && typed.types.get(&loop_span) == Some(&Ty::Unit)
     {
         fn tail_expr(ast: &Ast, id: ExprId) -> ExprId {
@@ -634,11 +643,11 @@ pub(in crate::passes::typed) fn check_recur_lints(
         want_array_extend,
         want_array_slice,
     );
-    if want_single_cursor && !has_iters && !reported_array_copy_loop {
+    if want_single_cursor && !reported_array_copy_loop {
         single_cursor::check_recur_single_cursor(ctx, &loop_ctx);
     }
-    if want_prefer_in && !reported_array_copy_loop {
-        prefer_in::check_prefer_recur_in(ctx, &loop_ctx, allow_diverge);
+    if want_prefer_for && !reported_array_copy_loop {
+        prefer_in::check_prefer_for_on_loop(ctx, &loop_ctx, allow_diverge);
     }
 
     // 7. `recur_named_partial_update`
@@ -827,7 +836,7 @@ pub(super) struct RecurLoopCtx<'a> {
     pub(super) env: TypedEnv<'a>,
     pub(super) file_path: &'a str,
     pub(super) loop_span: Span,
-    pub(super) inits: &'a [lang_syntax::syntax::RecurInit],
+    pub(super) inits: &'a [lang_syntax::syntax::LoopInit],
     pub(super) spec: &'a lang_syntax::syntax::LoopSpec,
     pub(super) body: ExprId,
     pub(super) exit: Option<ExprId>,
@@ -846,9 +855,11 @@ pub(in crate::passes::typed) fn expr_ends_with_recur(ast: &Ast, expr_id: ExprId)
 
 pub(in crate::passes::typed) fn contains_nested_control_flow(ast: &Ast, expr_id: ExprId) -> bool {
     match &ast.expr(expr_id).value {
-        Expr::If { .. } | Expr::Match { .. } | Expr::GuardMatch { .. } | Expr::RecurLoop { .. } => {
-            true
-        }
+        Expr::If { .. }
+        | Expr::Match { .. }
+        | Expr::GuardMatch { .. }
+        | Expr::For { .. }
+        | Expr::Loop { .. } => true,
         Expr::Derive { base, body, .. } => {
             contains_nested_control_flow(ast, *base) || contains_nested_control_flow(ast, *body)
         }

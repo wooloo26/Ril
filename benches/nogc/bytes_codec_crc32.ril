@@ -10,12 +10,8 @@ use std/sys
 
 fn crc32_byte(crc: U32, byte: U8) -> U32 {
     let x0 = crc ^ byte
-    recur in(0..8), x0 as c
-    where 0 <= c && c <= 0xFFFFFFFF {
-        let c1 = if (c & 1) != 0 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 }
-        recur(c1)
-    } else {
-        c
+    for 0..8, x0 as c {
+        if (c & 1) != 0 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 }
     }
 }
 
@@ -30,12 +26,10 @@ ref fn crc32_read_round(
     ref buf: Sys::Buffer<U8> |> LenEq<1024>,
     init_crc: U32,
 ) -> U32 {
-    recur in(0..256) as i, init_crc as cur {
+    for 0..256 as i, init_crc as cur {
         let off = i * 4
         let word = Endian::read_u32_be(ref buf, off)
-        recur(crc32_step(cur, word))
-    } else {
-        cur
+        crc32_step(cur, word)
     }
 }
 
@@ -45,16 +39,14 @@ fn main() @io -> () {
     }
     defer Sys::Buffer::free(buf)
 
-    let crc = recur in(0..1000) as round, 0xFFFFFFFF as c0
+    let crc = for 0..1000 as round, 0xFFFFFFFF as c0
     where 0 <= c0 && c0 <= 0xFFFFFFFF {
-        recur in(0..256) as i {
+        for 0..256 as i {
             let off = i * 4
             let val = Bits::wrapping_mul_u32(round * 256 + i + 1, 2654435761)
             Endian::write_u32_be(mut buf, off, val)
         }
-        recur(crc32_read_round(ref buf, c0))
-    } else {
-        c0
+        crc32_read_round(ref buf, c0)
     }
     if crc == 0xFFFFFFFF {
         Sys::exit(1)

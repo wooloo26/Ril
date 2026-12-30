@@ -16,16 +16,12 @@ fn main() -> () {
         "user123@sub-domain.io",
         "invalid@@double.net",
     ]
-    let hits = recur in(0..1000), 0 as acc {
-        let round_hits = recur in(samples) as sample, 0 as h {
+    let hits = for 0..1000, 0 as acc {
+        let round_hits = for samples as sample, 0 as h {
             let inc = if Regex::is_match(email_re, sample) { 1 } else { 0 }
-            recur(h + inc)
-        } else {
-            h
+            h + inc
         }
-        recur(acc + round_hits)
-    } else {
-        acc
+        acc + round_hits
     }
     if !(hits == 3000) {
         panic("benchmark check failed")

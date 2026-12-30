@@ -306,7 +306,7 @@ fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out:
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 mut fn extend(mut items: []Action) -> () {
-    recur 0..2 as i..end {
+    loop 0..2 as i..end {
         if i < end {
             Array::push(mut items, count)
             recur((i + 1)..end)
@@ -386,15 +386,13 @@ fn batch(flag: bool) -> new []!<int, str> {
 }
 fn total(flag: bool) -> int {
     let items = batch(flag)
-    recur 0..len(items) as i..end, 0 as sum {
-        if i < end {
-            match items[i] {
-                Ok(n) -> recur((i + 1)..end, sum + n)
-                Err(_) -> recur((i + 1)..end, sum)
-            }
-        } else {
-            sum
+    loop 0..len(items) as i..end, 0 as sum {
+        match items[i] {
+            Ok(n) -> recur((i + 1)..end, sum + n)
+            Err(_) -> recur((i + 1)..end, sum)
         }
+    } else {
+        sum
     }
 }
 fn main() -> () {
@@ -419,7 +417,7 @@ fn main() -> () {
     let mut initial = Cell.{ var count: 0 }
     initial.count += 1
     var ^mut previous = initial
-    recur 0..4 as i..end {
+    loop 0..4 as i..end {
         if i < end {
             let mut moved = {
                 let mut fresh = Cell.{ var count: i }
@@ -437,12 +435,10 @@ fn main() -> () {
 -- @case loops_can_grow_recursive_immutable_data run-pass backend=both
 type sum Tree { Leaf(int); Fork(Tree, Tree) }
 fn grow(count: int) -> Tree {
-    recur 0..count as i..end, Tree::Leaf(1) as tree {
-        if i < end {
-            recur((i + 1)..end, Tree::Fork(tree, tree))
-        } else {
-            tree
-        }
+    loop 0..count as i..end, Tree::Leaf(1) as tree {
+        recur((i + 1)..end, Tree::Fork(tree, tree))
+    } else {
+        tree
     }
 }
 fn main() -> () {
@@ -461,7 +457,7 @@ fn read(count: int) -> int {
     let mut initial = Node::(.{ var value: 7, var ^mut next: Some(^mut tail) })
     initial._.value += 1
     var ^mut head = initial
-    recur 0..count as i..end {
+    loop 0..count as i..end {
         if i < end {
             let mut node = Node::(.{ var value: i, var ^mut next: Some(^mut head) })
             node._.value += 1
@@ -486,7 +482,7 @@ fn main() -> () { assert(read(80) == 78) }
 type nom Link(.{ var value: int, var ^mut next: ?Link })
 ^mut fn build(^mut tail: Link, count: int) -> new(^mut tail) Link {
     var ^mut head = tail
-    recur 0..count as i..end {
+    loop 0..count as i..end {
         if i < end {
             let mut node = Link::(.{ var value: i, var ^mut next: Some(^mut head) })
             node._.value += 1
@@ -882,12 +878,10 @@ fn main() @io -> () {
 -- @expect-stdout 15
 use std/io
 fn sum(limit: int) -> int {
-    recur 1..=limit as i..=end, 0 as total {
-        if i <= end {
-            recur((i + 1)..=end, total + i)
-        } else {
-            total
-        }
+    loop 1..=limit as i..=end, 0 as total {
+        recur((i + 1)..=end, total + i)
+    } else {
+        total
     }
 }
 fn main() @io -> () {
@@ -1137,23 +1131,19 @@ fn main() -> () {
 fn main() -> () {
     let table = [(3, "x"): 10, (4, "y"): 20, (3, "x"): 30]
     let entries = Map::entries(table)
-    let weighted = recur 0..len(entries) as idx..end, 0 as acc {
-        if idx < end {
-            let ((i, label), amount) = entries[idx]
-            assert((i == 3 && label == "x") || (i == 4 && label == "y"))
-            recur((idx + 1)..end, acc + i * amount)
-        } else {
-            acc
-        }
+    let weighted = loop 0..len(entries) as idx..end, 0 as acc {
+        let ((i, label), amount) = entries[idx]
+        assert((i == 3 && label == "x") || (i == 4 && label == "y"))
+        recur((idx + 1)..end, acc + i * amount)
+    } else {
+        acc
     }
     assert(weighted == 170)
     let single = Map::entries([4: 5])
-    recur 0..len(single) as idx..end {
-        if idx < end {
-            let (key, value) = single[idx]
-            assert(key == 4 && value == 5)
-            recur((idx + 1)..end)
-        }
+    loop 0..len(single) as idx..end {
+        let (key, value) = single[idx]
+        assert(key == 4 && value == 5)
+        recur((idx + 1)..end)
     }
 }
 
@@ -1163,16 +1153,14 @@ fn batch(flag: bool) -> new [str: !<int, str>] {
 }
 fn total(flag: bool) -> int {
     let entries = Map::entries(batch(flag))
-    recur 0..len(entries) as i..end, 0 as acc {
-        if i < end {
-            let (_, value) = entries[i]
-            match value {
-                Ok(n) -> recur((i + 1)..end, acc + n)
-                Err(_) -> recur((i + 1)..end, acc)
-            }
-        } else {
-            acc
+    loop 0..len(entries) as i..end, 0 as acc {
+        let (_, value) = entries[i]
+        match value {
+            Ok(n) -> recur((i + 1)..end, acc + n)
+            Err(_) -> recur((i + 1)..end, acc)
         }
+    } else {
+        acc
     }
 }
 fn main() -> () { assert(total(true) == 3 && total(false) == 0) }
@@ -1559,40 +1547,36 @@ fn main() -> () {
     assert(Map::keys(ref pool) == ["a", "b"])
 
     let ks = Map::keys(ref pool)
-    recur 0..len(ks) as i..end {
-        if i < end {
-            let k = ks[i]
-            if let Some(conn) = Map::remove(mut pool, k) {
-                let mut c = conn
-                Net::send(mut c, 7)
-                if let Some(old) = Map::replace(mut pool, k, c) {
-                    let _ = Net::close(old)
-                }
+    loop 0..len(ks) as i..end {
+        let k = ks[i]
+        if let Some(conn) = Map::remove(mut pool, k) {
+            let mut c = conn
+            Net::send(mut c, 7)
+            if let Some(old) = Map::replace(mut pool, k, c) {
+                let _ = Net::close(old)
             }
-            recur((i + 1)..end)
         }
+        recur((i + 1)..end)
     }
     let ks2 = Map::keys(ref pool)
-    let id_sum = recur 0..len(ks2) as i..end, 0 as acc {
-        if i < end {
-            let k = ks2[i]
-            let next = if let Some(conn) = Map::remove(mut pool, k) {
-                let id = Net::id(ref conn)
-                if let Some(old) = Map::replace(mut pool, k, conn) {
-                    let _ = Net::close(old)
-                }
-                acc + id
-            } else {
-                acc
+    let id_sum = loop 0..len(ks2) as i..end, 0 as acc {
+        let k = ks2[i]
+        let next = if let Some(conn) = Map::remove(mut pool, k) {
+            let id = Net::id(ref conn)
+            if let Some(old) = Map::replace(mut pool, k, conn) {
+                let _ = Net::close(old)
             }
-            recur((i + 1)..end, next)
+            acc + id
         } else {
             acc
         }
+        recur((i + 1)..end, next)
+    } else {
+        acc
     }
     assert(id_sum == 30)
 
-    let sent_sum = recur 0 as acc {
+    let sent_sum = loop 0 as acc {
         if let Some((_, conn)) = Map::pop_entry(mut pool) {
             recur(acc + Net::close(conn))
         } else {
@@ -1919,51 +1903,44 @@ fn main() -> () {
 
 -- @case phase3_recur_runtime_binary_search_defer_and_combinators run-pass
 meta fn meta_sum(n: int) -> int {
-    recur 0..n as i..end, 0 as acc {
-        if i >= end {
-            acc
-        } else {
-            recur((i + 1)..end, acc + i)
-        }
+    loop 0..n as i..end, 0 as acc {
+        recur((i + 1)..end, acc + i)
+    } else {
+        acc
     }
 }
 
 fn binary_search(xs: [n]int, target: int) -> ?(0..n) {
-    recur 0..len(xs) as lo..hi {
-        if lo >= hi {
-            return None
-        }
+    loop 0..len(xs) as lo..hi {
         let mid = lo + (hi - lo) / 2
         match {
-            xs[mid] == target -> Some(mid)
+            xs[mid] == target -> break Some(mid)
             xs[mid] < target -> recur((mid + 1)..hi)
             _ -> recur(lo..mid)
         }
+    } else {
+        None
     }
 }
 
 fn sum_some(xs: []?int) -> int {
-    recur 0..len(xs) as i..n, 0 as acc {
-        if i >= n {
-            acc
-        } else {
-            let Some(v) = xs[i] else {
-                recur((i + 1)..n, acc)
-            }
-            recur((i + 1)..n, acc + v)
+    loop 0..len(xs) as i..n, 0 as acc {
+        let Some(v) = xs[i] else {
+            recur((i + 1)..n, acc)
         }
+        recur((i + 1)..n, acc + v)
+    } else {
+        acc
     }
 }
 
 fn recur_defer_lifo() -> new []int {
     let mut log: []int = []
-    recur 0..3 as i..end {
-        if i < end {
-            defer Array::push(mut log, i * 10 + 1)
-            defer Array::push(mut log, i * 10 + 2)
-            Array::push(mut log, i * 10)
-            recur((i + 1)..end)
-        }
+    loop 0..3 as i..end {
+        defer Array::push(mut log, i * 10 + 1)
+        defer Array::push(mut log, i * 10 + 2)
+        Array::push(mut log, i * 10)
+        recur((i + 1)..end)
     }
     log
 }
@@ -1982,19 +1959,19 @@ fn main() -> () {
     -- Verify per-iteration LIFO defer ordering on every recur(...) jump:
     assert(recur_defer_lifo() == [0, 2, 1, 10, 12, 11, 20, 22, 21])
 
-    -- Verify range recur, array comprehensions, Array::each_indexed, Map::each:
-    let range_sum = recur in(1..6) as x, 0 as acc { recur(acc + x) } else { acc }
+    -- Verify range for, array comprehensions, Array::each_indexed, Map::each:
+    let range_sum = for 1..6 as x, 0 as acc { acc + x }
     assert(range_sum == 15)
 
     let mut visited: []int = []
-    recur in(0..4) as i { Array::push(mut visited, i) }
+    for 0..4 as i { Array::push(mut visited, i) }
     assert(visited == [0, 1, 2, 3])
 
     let mut inc: []int = []
-    recur in(1..=3) as i { Array::push(mut inc, i) }
+    for 1..=3 as i { Array::push(mut inc, i) }
     assert(inc == [1, 2, 3])
 
-    let squares = [in(0..4) as i -> i * i]
+    let squares = [for 0..4 as i -> i * i]
     assert(squares == [0, 1, 4, 9])
 
     var weighted = 0
@@ -2014,7 +1991,7 @@ fn main() -> () {
 type BoxVal = .{ var v: int }
 
 meta fn meta_named_partial(n: int) -> int {
-    recur 0..n as i, 0 as acc, 10 as bias {
+    loop 0..n as i, 0 as acc, 10 as bias {
         if i % 2 == 0 {
             recur(i: i + 1, acc: acc + i + bias)
         } else {
@@ -2026,7 +2003,7 @@ meta fn meta_named_partial(n: int) -> int {
 }
 
 fn sum_single_cursor_else(xs: []int) -> int {
-    recur 0..len(xs) as i, 0 as acc {
+    loop 0..len(xs) as i, 0 as acc {
         recur(i + 1, acc + xs[i])
     } else {
         acc
@@ -2034,9 +2011,9 @@ fn sum_single_cursor_else(xs: []int) -> int {
 }
 
 fn nested_outer_recur_from_else(rows: [][]int) -> int {
-    recur 0..len(rows) as r, 0 as total {
+    loop 0..len(rows) as r, 0 as total {
         let row = rows[r]
-        recur 0..len(row) as c, total as acc {
+        loop 0..len(row) as c, total as acc {
             recur(c + 1, acc + row[c])
         } else {
             recur(r: r + 1, total: acc)
@@ -2047,7 +2024,7 @@ fn nested_outer_recur_from_else(rows: [][]int) -> int {
 }
 
 fn tuple_flattened_fib(n: int) -> int {
-    recur 0..n as i, (0, 1) as (a, b) {
+    loop 0..n as i, (0, 1) as (a, b) {
         recur(i + 1, (b, a + b))
     } else {
         a
@@ -2057,7 +2034,7 @@ fn tuple_flattened_fib(n: int) -> int {
 fn moded_slot_runtime() -> int {
     let a = BoxVal.{ var v: 10 }
     let b = BoxVal.{ var v: 20 }
-    let r = recur 0..2 as i, ref a as ref cur {
+    let r = loop 0..2 as i, ref a as ref cur {
         if i == 0 {
             recur(i: i + 1, cur: ref b)
         } else {
@@ -2066,7 +2043,7 @@ fn moded_slot_runtime() -> int {
     } else {
         0
     }
-    let m = recur 0..4 as i, mut BoxVal.{ var v: 0 } as mut acc {
+    let m = loop 0..4 as i, mut BoxVal.{ var v: 0 } as mut acc {
         acc.v += i
         recur(i: i + 1)
     } else {
@@ -2076,7 +2053,7 @@ fn moded_slot_runtime() -> int {
     let mut sb0 = BoxVal.{ var v: 2 }
     let ^mut sa = sa0
     let ^mut sb = sb0
-    let s = recur 0..2 as i, ^mut sa as ^mut cur {
+    let s = loop 0..2 as i, ^mut sa as ^mut cur {
         cur.v += 5
         if i == 0 {
             recur(i: i + 1, cur: ^mut sb)
@@ -2098,14 +2075,14 @@ fn main() -> () {
     assert(moded_slot_runtime() == 20 + 6 + 7 + 6 + 7)
 
     -- Verify inclusive single-cursor range and empty range skipping straight to else:
-    let inc_sum = recur 1..=4 as k, 0 as s {
+    let inc_sum = loop 1..=4 as k, 0 as s {
         recur(k + 1, s + k)
     } else {
         s
     }
     assert(inc_sum == 10)
 
-    let empty_else = recur 5..2 as k, 99 as s {
+    let empty_else = loop 5..2 as k, 99 as s {
         recur(k + 1, s + k)
     } else {
         s
@@ -2273,7 +2250,7 @@ fn main() -> () {
 
     let mut lm: [str: Handle] = ["k": Handle::(7)]
     assert(in("k", lm) && !in("missing", lm))
-    let drained = recur 0 as acc {
+    let drained = loop 0 as acc {
         if let Some((_, h)) = Map::pop_entry(mut lm) {
             recur(acc + close_handle(h))
         } else {
@@ -2799,22 +2776,22 @@ fn main() -> () {
 
 -- @case in_generator_recur_in_and_array_comp_all_sources run-pass
 fn double_same_len(xs: []int) -> new []int |> SameLen<xs> {
-    [in(xs) as x -> x * 2]
+    [for xs as x -> x * 2]
 }
 
 fn fixed_triple(xs: [3]int) -> new [3]int {
-    [in(xs) as x -> x + 1]
+    [for xs as x -> x + 1]
 }
 
 fn unknown_sign_range(n: int) -> []int {
-    let ys = [in(0..n) as i -> i]
+    let ys = [for 0..n as i -> i]
     assert(len(ys) >= 0)
     ys
 }
 
 fn check_elem_pos(xs: [](int |> Positive)) -> int {
     var sum = 0
-    recur in(xs) as x {
+    for xs as x {
         let p: int |> Positive = x
         sum += p
     }
@@ -2823,7 +2800,7 @@ fn check_elem_pos(xs: [](int |> Positive)) -> int {
 
 fn check_all_pos(xs: []int |> All<Positive>) -> int {
     var sum = 0
-    recur in(xs) as x {
+    for xs as x {
         let p: int |> Positive = x
         sum += p
     }
@@ -2831,12 +2808,12 @@ fn check_all_pos(xs: []int |> All<Positive>) -> int {
 }
 
 meta fn meta_squares(n: int) -> []int {
-    [in(0..n) as i -> i * i]
+    [for 0..n as i -> i * i]
 }
 
 meta fn meta_sum_bytes(b: bytes) -> int {
     var s = 0
-    recur in(b) as x {
+    for b as x {
         s += x
     }
     s
@@ -2851,21 +2828,21 @@ fn main() -> () {
 
     -- Bounded ranges (exclusive, inclusive, negative/empty)
     var rsum = 0
-    recur in(0..5) as i {
+    for 0..5 as i {
         rsum += i
     }
     assert(rsum == 10)
     var inc_sum = 0
-    recur in(1..=4) as i {
+    for 1..=4 as i {
         inc_sum += i
     }
     assert(inc_sum == 10)
     var empty_sum = 0
-    recur in(5..2) as i {
+    for 5..2 as i {
         empty_sum += i
     }
     assert(empty_sum == 0)
-    assert([in(5..2) as i -> i] == [])
+    assert([for 5..2 as i -> i] == [])
     assert(unknown_sign_range(-3) == [])
     assert(unknown_sign_range(3) == [0, 1, 2])
 
@@ -2880,48 +2857,48 @@ fn main() -> () {
 
     let fs: []f64 = [1.5, 2.5, 3.0]
     var fsum = 0.0
-    recur in(fs) as f {
+    for fs as f {
         fsum += f
     }
     assert(fsum == 7.0)
-    let f2: []f64 = [in(fs) as f -> f * 2.0]
+    let f2: []f64 = [for fs as f -> f * 2.0]
     assert(f2 == [3.0, 5.0, 6.0])
 
     -- Bytes (proving 0..=255)
     let bs = bytes"hi"
-    let b_arr = [in(bs) as b -> b]
+    let b_arr = [for bs as b -> b]
     assert(b_arr == [104, 105])
 
     -- Map (proving KeyIn(k, m))
     let m = ["a": 10, "b": 20]
     var msum = 0
-    recur in(m) as (k, v) {
+    for m as (k, v) {
         assert(m[k] == v)
         msum += v
     }
     assert(msum == 30)
-    assert([in(m) as (k, v) -> "{k}={v}"] == ["a=10", "b=20"])
+    assert([for m as (k, v) -> "{k}={v}"] == ["a=10", "b=20"])
 
     -- Set (zero-tuple MapKeyAt + proving KeyIn(k, s))
     let s = Set::from_array(["x", "y"])
     let mut seen: []str = []
-    recur in(s) as k {
+    for s as k {
         assert(in(k, s))
         Array::push(mut seen, k)
     }
     assert(seen == ["x", "y"])
-    assert([in(s) as k -> "{k}!"] == ["x!", "y!"])
+    assert([for s as k -> "{k}!"] == ["x!", "y!"])
 
     -- Map comprehension across ranges, arrays, maps, sets, and duplicate-key overwrite
-    let sq_map: [int: int] = [in(0..4) as i -> i: i * i]
+    let sq_map: [int: int] = [for 0..4 as i -> i: i * i]
     assert(len(sq_map) == 4 && sq_map?[3] == Some(9))
-    let dup_map = [in(0..5) as i -> i % 2: i * 10]
+    let dup_map = [for 0..5 as i -> i % 2: i * 10]
     assert(len(dup_map) == 2 && dup_map?[0] == Some(40) && dup_map?[1] == Some(30))
-    let m2 = [in(m) as (k, v) -> "{k}_2": v * 2]
+    let m2 = [for m as (k, v) -> "{k}_2": v * 2]
     assert(m2?["a_2"] == Some(20) && m2?["b_2"] == Some(40))
-    let s_map = [in(s) as k -> k: len(k)]
+    let s_map = [for s as k -> k: len(k)]
     assert(s_map?["x"] == Some(1) && s_map?["y"] == Some(1))
-    let empty_m: [int: int] = [in(5..2) as i -> i: i]
+    let empty_m: [int: int] = [for 5..2 as i -> i: i]
     assert(len(empty_m) == 0)
 
     -- Ambiguity immunity: map literal with `in(v, target)` key vs comprehension
@@ -2995,7 +2972,7 @@ type ScoreRow = .{ idx: int |> 0..3, denom: int |> NonZero }
 
 fn sum_pairs(buf: [3]int, pairs: [](int |> 0..3, int |> NonZero)) -> int {
     var acc = 0
-    recur in(pairs) as (idx, denom) {
+    for pairs as (idx, denom) {
         acc += buf[idx] / denom
     }
     acc
@@ -3003,7 +2980,7 @@ fn sum_pairs(buf: [3]int, pairs: [](int |> 0..3, int |> NonZero)) -> int {
 
 fn sum_rows(buf: [3]int, rows: []ScoreRow) -> int {
     var acc = 0
-    recur in(rows) as .{ idx, denom } {
+    for rows as .{ idx, denom } {
         acc += buf[idx] / denom
     }
     acc
@@ -3011,7 +2988,7 @@ fn sum_rows(buf: [3]int, rows: []ScoreRow) -> int {
 
 fn sum_map_nonzero(m: [str: int |> NonZero]) -> int {
     var acc = 0
-    recur in(m) as (k, v): (str, int |> NonZero) {
+    for m as (k, v): (str, int |> NonZero) {
         acc += m[k] / v
     }
     acc
@@ -3019,7 +2996,7 @@ fn sum_map_nonzero(m: [str: int |> NonZero]) -> int {
 
 fn inspect_rows(rows: []Row) -> int {
     var total = 0
-    recur in(rows) as .{ id, ref items } {
+    for rows as .{ id, ref items } {
         total += id + len(ref items)
     }
     total
@@ -3027,13 +3004,13 @@ fn inspect_rows(rows: []Row) -> int {
 
 fn inspect_groups(groups: [str: []int]) -> int {
     var total = 0
-    recur in(groups) as (k, ref vals) {
+    for groups as (k, ref vals) {
         total += len(k) + len(ref vals)
     }
-    recur in(groups) as (_, ref vals) {
+    for groups as (_, ref vals) {
         total += len(ref vals)
     }
-    recur in(groups) as entry {
+    for groups as entry {
         total += len(entry.0)
     }
     total
@@ -3048,15 +3025,15 @@ fn main() -> () {
     assert(inspect_groups(["hi": [1, 2], "x": [3]]) == 12)
 
     var guard_sum = 0
-    recur in(1..5) as x |> Positive {
+    for 1..5 as x |> Positive {
         guard_sum += 100 / x
     }
     assert(guard_sum == 208)
 
-    let names = [in([("a", 1), ("b", 2)]) as (k, _): (str, int) -> k]
+    let names = [for [("a", 1), ("b", 2)] as (k, _): (str, int) -> k]
     assert(names == ["a", "b"])
 
-    let r = recur 0..3 as i, (2, 5) as (d, w): (int |> NonZero, int |> NonZero) {
+    let r = loop 0..3 as i, (2, 5) as (d, w): (int |> NonZero, int |> NonZero) {
         recur(i + 1, (d, w))
     } else {
         (10 / d) + (20 / w)
@@ -3115,28 +3092,22 @@ fn main() -> () {
 }
 
 -- @case d1_merged_recur_in_state_early_exit_and_multi_iter run-pass
-meta let CTFE_SUM: int = recur in([1, 2, 3, 4]) as x, 0 as acc {
-    recur(acc + x)
-} else {
-    acc
+meta let CTFE_SUM: int = for [1, 2, 3, 4] as x, 0 as acc {
+    acc + x
 }
 
-meta let CTFE_FOUND: int = recur in([2, 5, 8]) as x {
+meta let CTFE_FOUND: int = for [2, 5, 8] as x {
     if x > 4 {
-        x
-    } else {
-        recur()
+        break x
     }
 } else {
     -1
 }
 
 fn find_first_gt(xs: []int, limit: int) -> ?int {
-    recur in(xs) as x {
+    for xs as x {
         if x > limit {
-            Some(x)
-        } else {
-            recur()
+            break Some(x)
         }
     } else {
         None
@@ -3145,9 +3116,9 @@ fn find_first_gt(xs: []int, limit: int) -> ?int {
 
 fn sum_odd_with_continue(xs: []int) -> int {
     var acc = 0
-    recur in(xs) as x {
+    for xs as x {
         if x % 2 == 0 {
-            recur()
+            continue
         }
         acc += x
     }
@@ -3155,25 +3126,23 @@ fn sum_odd_with_continue(xs: []int) -> int {
 }
 
 fn dot_zip(xs: []int, ys: []int) -> int {
-    recur in(xs) as x, in(ys) as y, 0 as acc {
-        recur(acc + x * y)
-    } else {
-        acc
+    let n = Int::min(len(xs), len(ys))
+    for 0..n as i, 0 as acc {
+        acc + xs[i] * ys[i]
     }
 }
 
 fn named_state_update(xs: []int) -> int {
-    recur in(xs) as x, 0 as a, 10 as b {
-        recur(a: a + x)
-    } else {
-        a + b
+    let (a, b) = for xs as x, (0, 10) as (a, b) {
+        (a + x, b)
     }
+    a + b
 }
 
 fn membership_init_disambig(x: int) -> bool {
-    recur in(x, 0..10) as found, 0..2 as step {
+    loop in(x, 0..10) as found, 0..2 as step {
         if found {
-            true
+            break true
         } else {
             recur(false, step + 1)
         }
@@ -3195,10 +3164,8 @@ fn main() -> () {
     assert(!membership_init_disambig(42))
 
     let xs = [[1, 2], [3, 4, 5]]
-    let total_len = recur in(xs) as ref row, 0 as acc {
-        recur(acc + len(ref row))
-    } else {
-        acc
+    let total_len = for xs as ref row, 0 as acc {
+        acc + len(ref row)
     }
     assert(total_len == 5)
 }
@@ -3355,7 +3322,7 @@ where
     }
 
     mut fn active(user: str) &up(mut evs) @no(abort) -> bool {
-        recur @diverge {
+        loop @diverge {
             let Some(ev) = Array::pop(mut evs) else { return false }
             match {
                 ev == 0 -> return len(user) == 5
@@ -3493,7 +3460,7 @@ fn main() -> () {
 fn init_val(x: int) -> int { x + 1 }
 
 fn test_loop(n: int) -> int {
-    return recur init_val(n) as acc {
+    return loop init_val(n) as acc {
         if acc >= 10 {
             acc
         } else {
@@ -3835,4 +3802,119 @@ fn depth<T>(n: Nest<T>) -> int {
 
 fn main() -> () {
     let _ = depth(Nest::Leaf(1))
+}
+
+-- @case track_b_for_loop_break_continue_defer_and_ctfe_run run-pass backend=both
+meta let CTFE_FOLD: int = for 1..=5 as x, 0 as acc {
+    if x == 3 {
+        continue acc
+    }
+    acc + x
+}
+
+meta let CTFE_SEARCH: int = for [4, 7, 11, 15] as x {
+    if x > 10 {
+        break x
+    }
+} else {
+    -1
+}
+
+meta let CTFE_LOOP_BREAK: int = loop @diverge 1 as cur {
+    if cur >= 16 {
+        break cur
+    }
+    recur(cur * 2)
+}
+
+fn defer_for_log() -> new []int {
+    let mut log: []int = []
+    for 0..5 as i {
+        defer Array::push(mut log, i * 10 + 9)
+        if i == 1 {
+            Array::push(mut log, 11)
+            continue
+        }
+        if i == 3 {
+            Array::push(mut log, 33)
+            break
+        }
+        Array::push(mut log, i * 10)
+    }
+    log
+}
+
+fn defer_loop_break_log() -> new []int {
+    let mut log: []int = []
+    let hit = loop 0..5 as i {
+        defer Array::push(mut log, i * 10 + 9)
+        if i == 2 {
+            break i * 100
+        }
+        Array::push(mut log, i * 10)
+        recur(i + 1)
+    } else {
+        -1
+    }
+    Array::push(mut log, hit)
+    log
+}
+
+fn find_byte_regression(data: bytes, target: int) -> int {
+    let n = len(data)
+    loop 0..n as cur {
+        if data[cur] != target {
+            recur(cur + 1)
+        }
+        break cur
+    } else {
+        cur
+    }
+}
+
+fn main() -> () {
+    assert(CTFE_FOLD == 12)
+    assert(CTFE_SEARCH == 11)
+    assert(CTFE_LOOP_BREAK == 16)
+
+    -- Fold `for` with tuple accumulator, `continue`, and `break`
+    let (sum, count) = for [2, -1, 5, 0, 9] as x, (0, 0) as (s, c) {
+        if x < 0 {
+            continue (s, c)
+        }
+        if x == 0 {
+            break (s, c)
+        }
+        (s + x, c + 1)
+    }
+    assert(sum == 7 && count == 2)
+
+    -- Search `for ... else`
+    let found = for [3, 6, 9] as x {
+        if x > 5 {
+            break Some(x)
+        }
+    } else {
+        None
+    }
+    assert(found == Some(6))
+
+    -- `loop @diverge` returning via `break`
+    let pow = loop @diverge 1 as v {
+        if v >= 32 {
+            break v
+        }
+        recur(v * 2)
+    }
+    assert(pow == 32)
+
+    -- LIFO `defer` across `continue` and `break`
+    assert(defer_for_log() == [0, 9, 11, 19, 20, 29, 33, 39])
+    assert(defer_loop_break_log() == [0, 9, 10, 19, 29, 200])
+
+    -- Private tail-break summary soundness regression
+    let raw = bytes"abc]def"
+    let pos = find_byte_regression(raw, ']')
+    assert(in(pos, 0..len(raw)) && raw[pos] == ']')
+    assert(find_byte_regression(raw, 'z') == len(raw))
 }

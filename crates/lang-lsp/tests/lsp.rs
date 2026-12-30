@@ -1358,7 +1358,7 @@ fn semantic_tokens_color_panic_abort_and_diverge_functions()
         "    if x < 0 { panic(\"neg\") } else { x }\n",
         "}\n",
         "pub fn may_spin(x: int) -> int {\n",
-        "    recur @diverge x as v {\n",
+        "    loop @diverge x as v {\n",
         "        if v == 0 { 0 } else { recur(v + 1) }\n",
         "    }\n",
         "}\n",
@@ -1505,7 +1505,7 @@ fn semantic_tokens_color_panic_abort_and_diverge_functions()
     assert_eq!(find_fn("may_boom", false) & bit_behavior, bit_panic);
     assert_eq!(find_fn("panic", false) & bit_behavior, bit_panic);
 
-    // Diverging `recur @diverge` carries `diverge` modifier only.
+    // Diverging `loop @diverge` carries `diverge` modifier only.
     assert_eq!(find_fn("may_spin", true) & bit_behavior, bit_diverge);
     assert_eq!(find_fn("may_spin", false) & bit_behavior, bit_diverge);
 

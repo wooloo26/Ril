@@ -8,7 +8,7 @@ use json/json
 fn build_payload(count: int) -> str {
     let mut b = String::Builder::create()
     String::Builder::push(mut b, "{{\"service\":\"ril-bench\",\"version\":1,\"items\":[")
-    recur in(0..count) as i {
+    for 0..count as i {
         if i > 0 {
             String::Builder::push(mut b, ",")
         }
@@ -24,14 +24,12 @@ fn build_payload(count: int) -> str {
 
 fn main() -> () {
     let payload = build_payload(60)
-    let total_len = recur in(0..20), 0 as acc {
+    let total_len = for 0..20, 0 as acc {
         let Ok(parsed) = Json::parse(payload) else {
             panic("benchmark failed")
         }
         let out = Json::encode(parsed)
-        recur(acc + len(out))
-    } else {
-        acc
+        acc + len(out)
     }
     if !(total_len > 100000) {
         panic("benchmark check failed")

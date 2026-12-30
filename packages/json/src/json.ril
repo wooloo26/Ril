@@ -79,17 +79,15 @@ mut fn parse_hex4(mut c: Bytes::Cursor) -> !<int, str> {
     if pos + 4 > len(data) {
         return Err("unterminated \\u escape in JSON string")
     }
-    recur in(0..4) as k, 0 as acc {
+    let val = for 0..4 as k, 0 as acc {
         let d = hex_val(data[pos + k])
         if d < 0 {
-            Err("invalid hex digit in \\u escape")
-        } else {
-            recur(acc * 16 + d)
+            return Err("invalid hex digit in \\u escape")
         }
-    } else {
-        Bytes::Cursor::set_position(mut c, pos + 4)
-        Ok(acc)
+        acc * 16 + d
     }
+    Bytes::Cursor::set_position(mut c, pos + 4)
+    Ok(val)
 }
 
 mut fn parse_unicode_escape(mut c: Bytes::Cursor) -> !<str, str> {
@@ -121,7 +119,7 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
     let mut b = String::Builder::create()
     let init_pos = Bytes::Cursor::position(ref c)
     let max_steps = n - init_pos + 1
-    recur in(0..max_steps), init_pos as pos, init_pos as seg_start {
+    let _ = for 0..max_steps, (init_pos, init_pos) as (pos, seg_start) {
         if !in(pos, 0..n) {
             return Err("unterminated JSON string")
         }
@@ -160,10 +158,10 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
                     }
                     _ -> return Err("invalid JSON escape sequence at byte {next_pos}")
                 }
-                recur(next_pos, next_pos)
+                (next_pos, next_pos)
             }
             ch < ' ' -> return Err("unescaped control byte in JSON string at byte {pos}")
-            _ -> recur(pos + 1, seg_start)
+            _ -> (pos + 1, seg_start)
         }
     }
     Err("unterminated JSON string")
@@ -228,8 +226,8 @@ mut fn parse_scalar(mut c: Bytes::Cursor, ch: int, pos: int) -> !<Value, str> {
 mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
     let mut ps = ParseState.{ mut frames: [], mut val_stack: [], mut key_stack: [] }
     let max_steps = 2 * (len(c._.data) - Bytes::Cursor::position(ref c)) + 4
-    recur in(0..max_steps), ParseStep::WantValue as state {
-        let next = match state {
+    let _ = for 0..max_steps, ParseStep::WantValue as state {
+        match state {
             ParseStep::WantValue -> step_want_value()?
             ParseStep::AfterValue(val) -> {
                 if len(ref ps.frames) == 0 {
@@ -238,7 +236,6 @@ mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
                 step_after_value(val)?
             }
         }
-        recur(next)
     }
     Err("unexpected end of JSON input")
 where
@@ -316,7 +313,7 @@ where
             let mut obj: [str: Value] = [:]
             if in(val_start, 0..=nv) && in(key_start, 0..=nk) {
                 let count = nv - val_start
-                recur in(0..count) as i {
+                for 0..count as i {
                     if let Some(k) = ps.key_stack?[key_start + i] &&
                         let Some(v) = ps.val_stack?[val_start + i] {
                         obj[k] = v
@@ -383,12 +380,10 @@ pub fn parse(text: str) -> !<Value, str> {
 pub fn escape_str(text: str) -> str {
     let data = String::encode_utf8(text)
     let n = len(data)
-    let first_esc = recur in(0..n) as i {
+    let first_esc = for 0..n as i {
         let ch = data[i]
         if ch == '"' || ch == '\\' || ch < ' ' {
-            i
-        } else {
-            recur()
+            break i
         }
     } else {
         n
@@ -401,7 +396,7 @@ pub fn escape_str(text: str) -> str {
     if first_esc > 0 {
         String::Builder::push(mut b, slice_utf8(data, 0, first_esc))
     }
-    let seg_start = recur in(first_esc..n) as i, first_esc as start {
+    let seg_start = for first_esc..n as i, first_esc as start {
         let ch = data[i]
         if ch == '"' || ch == '\\' || ch < ' ' {
             if in(start, 0..i) {
@@ -418,10 +413,8 @@ pub fn escape_str(text: str) -> str {
                     String::Builder::push(mut b, "\\u{h}")
                 }
             }
-            recur(i + 1)
+            continue i + 1
         }
-        recur(start)
-    } else {
         start
     }
     if in(seg_start, 0..n) {
@@ -440,7 +433,7 @@ fn stringify_with_indent(val: Value, pretty: bool) -> str {
     let mut b = String::Builder::create()
     let mut frames: []WriteFrame = []
     push_value(val)
-    recur @diverge {
+    loop @diverge {
         let Some(frame) = Array::pop(mut frames) else {
             return String::Builder::finish(ref b)
         }
@@ -525,7 +518,7 @@ where
 }
 
 meta fn attr_rename(attrs: []Attr, default_name: str) -> str {
-    recur in(attrs) as a {
+    for attrs as a {
         if let Rename(name) = a {
             return name
         }
@@ -535,7 +528,7 @@ meta fn attr_rename(attrs: []Attr, default_name: str) -> str {
 
 meta fn attr_aliases(attrs: []Attr) -> []str {
     let mut out: []str = []
-    recur in(attrs) as a {
+    for attrs as a {
         if let Alias(name) = a {
             Array::push(mut out, name)
         }
@@ -544,7 +537,7 @@ meta fn attr_aliases(attrs: []Attr) -> []str {
 }
 
 meta fn attr_has_omit_none(attrs: []Attr) -> bool {
-    recur in(attrs) as a {
+    for attrs as a {
         if a == OmitNone {
             return true
         }
@@ -553,7 +546,7 @@ meta fn attr_has_omit_none(attrs: []Attr) -> bool {
 }
 
 meta fn attr_has_skip(attrs: []Attr) -> bool {
-    recur in(attrs) as a {
+    for attrs as a {
         if a == Skip {
             return true
         }
@@ -562,7 +555,7 @@ meta fn attr_has_skip(attrs: []Attr) -> bool {
 }
 
 meta fn attr_has_strict(attrs: []Attr) -> bool {
-    recur in(attrs) as a {
+    for attrs as a {
         if a == Strict {
             return true
         }
@@ -572,7 +565,7 @@ meta fn attr_has_strict(attrs: []Attr) -> bool {
 
 meta fn nominal_allowed_keys<T |> Meta::NominalRecord>(target: type<T>) -> []str {
     let mut allowed: []str = []
-    recur in(Meta::fields(target)) as f {
+    for Meta::fields(target) as f {
         let attrs = Meta::attributes(<T._.[f.key]>, <Attr>)
         if !attr_has_skip(attrs) {
             Array::push(mut allowed, attr_rename(attrs, f.key))
@@ -598,7 +591,7 @@ fn lookup_field(obj: [str: Value], wire_key: str, aliases: []str) -> ?Value {
     if let Some(v) = obj?[wire_key] {
         return Some(v)
     }
-    recur in(aliases) as alias {
+    for aliases as alias {
         if let Some(v) = obj?[alias] {
             return Some(v)
         }
@@ -657,13 +650,13 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
             Patch::Set(inner) -> to_value(inner, omit_none: omit_none)
             Patch::Null | Patch::Absent -> Value::Null
         }
-        <Set<let E>> -> Value::Array([in(val) as elem -> to_value(elem, omit_none: omit_none)])
-        <[]let E> -> Value::Array([in(val) as elem -> to_value(elem, omit_none: omit_none)])
-        <[str: let V]> -> Value::Object([in(val) as (k, v) -> k: to_value(v, omit_none: omit_none)])
+        <Set<let E>> -> Value::Array([for val as elem -> to_value(elem, omit_none: omit_none)])
+        <[]let E> -> Value::Array([for val as elem -> to_value(elem, omit_none: omit_none)])
+        <[str: let V]> -> Value::Object([for val as (k, v) -> k: to_value(v, omit_none: omit_none)])
         <(..)> -> {
             let frozen = {
                 let mut items: []Value = []
-                meta recur in(0..Meta::tuple_arity(<T>)) as i {
+                meta for 0..Meta::tuple_arity(<T>) as i {
                     Array::push(mut items, to_value<T.[i]>(val.[i], omit_none: omit_none))
                 }
                 items
@@ -674,7 +667,7 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
             let type_omit = omit_none || meta attr_has_omit_none(Meta::attributes(<T>, <Attr>))
             let frozen = {
                 let mut obj: [str: Value] = [:]
-                meta recur in(Meta::fields(<T>)) as f {
+                meta for Meta::fields(<T>) as f {
                     meta if !attr_has_skip(Meta::attributes(<T._.[f.key]>, <Attr>)) {
                         let wire_key = meta attr_rename(
                             Meta::attributes(<T._.[f.key]>, <Attr>),
@@ -698,7 +691,7 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
         <.{ .. }> -> {
             let frozen = {
                 let mut obj: [str: Value] = [:]
-                meta recur in(Meta::fields(<T>)) as f {
+                meta for Meta::fields(<T>) as f {
                     encode_record_field<T.[f.key]>(
                         mut obj,
                         f.key,
@@ -716,7 +709,7 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
             to_value(inner, omit_none: omit_none)
         }
         <_::{ .. }> -> match val {
-            meta recur in(Meta::sum_cases(<T>)) as c {
+            meta for Meta::sum_cases(<T>) as c {
                 T::[c.tag](payload) -> {
                     let wire_tag = meta attr_rename(
                         Meta::attributes(<T::[c.tag]>, <Attr>),
@@ -758,7 +751,7 @@ fn decode_missing_field<FieldTy>(field_path: str) -> !<FieldTy, str> {
 }
 
 ref fn check_unknown_keys(obj: [str: Value], ref allowed: []str, path: str) -> !<(), str> {
-    recur in(obj) as (k, _) {
+    for obj as (k, _) {
         if !Array::contains(ref allowed, k) {
             return Err("{path}.{k}: unknown field")
         }
@@ -847,7 +840,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
             Value::Array(items) -> {
                 let frozen = {
                     let mut out: Set<E> = Set::empty<E>()
-                    recur in(0..len(items)) as i {
+                    for 0..len(items) as i {
                         let elem = from_value_at<E>(items[i], "{path}[{i}]", strict)?
                         Set::insert(mut out, elem)
                     }
@@ -859,12 +852,12 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
         }
         <[]let E> -> match val {
             Value::Array(items) ->
-                Ok([in(0..len(items)) as i -> from_value_at<E>(items[i], "{path}[{i}]", strict)?])
+                Ok([for 0..len(items) as i -> from_value_at<E>(items[i], "{path}[{i}]", strict)?])
             _ -> Err("{path}: expected array, got {kind_name(val)}")
         }
         <[str: let V]> -> match val {
             Value::Object(obj) ->
-                Ok([in(obj) as (k, v) -> k: from_value_at<V>(v, "{path}.{k}", strict)?])
+                Ok([for obj as (k, v) -> k: from_value_at<V>(v, "{path}.{k}", strict)?])
             _ -> Err("{path}: expected object, got {kind_name(val)}")
         }
         <(..)> -> match val {
@@ -873,7 +866,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                 if len(items) != expected_len {
                     return Err("{path}: expected {expected_len}-element array, got {len(items)}")
                 }
-                let tup = (in(0..Meta::tuple_arity(<T>)) as i -> {
+                let tup = (for 0..Meta::tuple_arity(<T>) as i -> {
                     let Some(elem_val) = items?[i] else {
                         return Err("{path}[{i}]: missing tuple element")
                     }
@@ -890,7 +883,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                     let allowed = meta nominal_allowed_keys(<T>)
                     check_unknown_keys(obj, allowed, path)?
                 }
-                let raw = .{ in(Meta::fields(<T>)) as f -> (f.key): {
+                let raw = .{ for Meta::fields(<T>) as f -> (f.key): {
                     let wire_key = meta attr_rename(
                         Meta::attributes(<T._.[f.key]>, <Attr>),
                         f.key,
@@ -935,7 +928,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                     let allowed = meta Meta::field_keys(<T>)
                     check_unknown_keys(obj, allowed, path)?
                 }
-                let raw = .{ in(Meta::fields(<T>)) as f -> (f.key): {
+                let raw = .{ for Meta::fields(<T>) as f -> (f.key): {
                     let field_path = "{path}.{f.key}"
                     match obj?[f.key] {
                         Some(field_val) -> from_value_at<T.[f.key]>(field_val, field_path, strict)?
@@ -951,7 +944,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
             Ok(T::(inner))
         }
         <_::{ .. }> -> {
-            meta recur in(Meta::sum_cases(<T>)) as c {
+            meta for Meta::sum_cases(<T>) as c {
                 let wire_tag = meta attr_rename(Meta::attributes(<T::[c.tag]>, <Attr>), c.tag)
                 meta if c.arity == 0 {
                     if let Value::Str(s) = val && s == wire_tag {
@@ -1018,20 +1011,17 @@ pub fn at(val: Value, pointer: str) -> ?Value {
         return None
     }
     let parts = String::split(rest, "/")
-    recur in(parts) as part, val as cur {
-        let seg = unescape_pointer_token(part)
-        let next = match cur {
-            Value::Object(obj) -> obj?[seg]
-            Value::Array(items) -> Option::and_then(Int::parse(seg), \idx -> items?[idx])
-            _ -> None
-        }
-        match next {
-            Some(found) -> recur(found)
-            None -> None
-        }
-    } else {
-        Some(cur)
-    }
+    Some(
+        for parts as part, val as cur {
+            let seg = unescape_pointer_token(part)
+            let next = match cur {
+                Value::Object(obj) -> obj?[seg]
+                Value::Array(items) -> Option::and_then(Int::parse(seg), \idx -> items?[idx])
+                _ -> None
+            }
+            next?
+        },
+    )
 }
 
 -- Reports whether `val` is `Json::Value::Null`.

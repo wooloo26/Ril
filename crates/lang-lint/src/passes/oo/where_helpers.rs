@@ -177,7 +177,7 @@ fn collect_where_helper_groups_expr(
                             }
                             collect_where_helper_groups_expr(index, ast, *body, &arm_locals, out);
                         }
-                        lang_syntax::syntax::MatchArm::MetaRecur {
+                        lang_syntax::syntax::MatchArm::MetaFor {
                             pattern,
                             source,
                             arms,
@@ -214,7 +214,32 @@ fn collect_where_helper_groups_expr(
             collect_where_helper_groups_expr(index, ast, *value, visible_locals, out);
             collect_match_arms(index, ast, arms, visible_locals, out);
         }
-        Expr::RecurLoop {
+        Expr::For {
+            source,
+            pattern,
+            state,
+            spec,
+            body,
+            exit,
+            ..
+        } => {
+            collect_where_helper_groups_expr(index, ast, *source, visible_locals, out);
+            let mut loop_locals = visible_locals.clone();
+            if let Some(st) = state {
+                collect_where_helper_groups_expr(index, ast, st.value, visible_locals, out);
+                collect_pattern_def_ids(index, ast, st.pattern, &mut loop_locals);
+            }
+            collect_pattern_def_ids(index, ast, *pattern, &mut loop_locals);
+            if !spec.helpers.is_empty() {
+                out.push((node.span, spec.helpers.clone(), loop_locals.clone()));
+            }
+            collect_where_helper_groups_expr(index, ast, *body, &loop_locals, out);
+            if let Some(eb) = exit {
+                collect_where_helper_groups_expr(index, ast, *eb, &loop_locals, out);
+            }
+            collect_where_helper_groups(index, ast, &spec.helpers, &loop_locals, out);
+        }
+        Expr::Loop {
             inits,
             spec,
             body,

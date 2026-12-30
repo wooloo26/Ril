@@ -82,7 +82,7 @@ fn scoped() @Io::Console -> int {
 
 -- @case synchronous_cleanup_may_diverge compile-pass
 type(sub) nom Handle(.{ var id: int })
-ref fn close(ref _resource: Handle) -> () { recur @diverge { recur() } }
+ref fn close(ref _resource: Handle) -> () { loop @diverge { recur() } }
 fn scoped() -> () {
     let handle = Handle::(.{ var id: 1 })
     defer close(handle)
@@ -160,12 +160,10 @@ fn value(ok: bool) -> !<int, str> {
     if ok { Ok(1) } else { Err("failure") }
 }
 fn total(ok: bool) -> !<int, str> {
-    let acc = recur 0..3 as i..end, 0 as acc {
-        if i < end {
-            recur((i + 1)..end, acc + value(ok)?)
-        } else {
-            acc
-        }
+    let acc = loop 0..3 as i..end, 0 as acc {
+        recur((i + 1)..end, acc + value(ok)?)
+    } else {
+        acc
     }
     Ok(acc)
 }
@@ -853,7 +851,7 @@ mut fn bad(mut xs: []int, i: int) -> int {
 fn bad(flag: bool) -> int {
     var d = 2
     var out = 0
-    recur {
+    loop {
         if flag {
             out = 10 / d
             -- ^ E0361
@@ -890,12 +888,10 @@ mut fn ok(mut xs: []int, i: int) @Io::Console -> () {
 
 -- @case proved_bounds_and_witnesses_compile_pass compile-pass
 fn safe_work(xs: []int, d |> NonZero, k |> Nat) -> int {
-    let total = recur 0..len(xs) as i..end, 0 as acc {
-        if i < end {
-            recur((i + 1)..end, acc + xs[i])
-        } else {
-            acc
-        }
+    let total = loop 0..len(xs) as i..end, 0 as acc {
+        recur((i + 1)..end, acc + xs[i])
+    } else {
+        acc
     }
     let q = total / d
     let r = if len(xs) > 0 { total / len(xs) } else { 0 }
@@ -904,32 +900,28 @@ fn safe_work(xs: []int, d |> NonZero, k |> Nat) -> int {
 
 -- @case static_proof_proves_nonzero_and_bounds compile-pass
 fn avg_checked(xs: []int, months |> Positive) -> int {
-    let sum = recur 0..len(xs) as i..end, 0 as acc {
-        if i < end {
-            recur((i + 1)..end, acc + xs[i])
-        } else {
-            acc
-        }
+    let sum = loop 0..len(xs) as i..end, 0 as acc {
+        recur((i + 1)..end, acc + xs[i])
+    } else {
+        acc
     }
     sum / months
 }
 
 -- @case static_proof_lower_bound_and_insert_sorted compile-pass
 fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
-    recur 0..len(xs) as lo..hi
+    loop 0..len(xs) as lo..hi
     where
         WithinLen<lo, xs>
     {
-        if lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if xs[mid] < target {
-                recur((mid + 1)..hi)
-            } else {
-                recur(lo..mid)
-            }
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] < target {
+            recur((mid + 1)..hi)
         } else {
-            lo
+            recur(lo..mid)
         }
+    } else {
+        lo
     }
 }
 
@@ -940,17 +932,15 @@ mut fn insert_sorted(mut xs: []int, value: int) -> () {
 
 -- @case static_proof_fallible_return_and_binary_search compile-pass
 fn binary_search(xs: []int, target: int) -> ?(int |> InBounds<xs>) {
-    recur 0..len(xs) as lo..hi {
-        if lo < hi {
-            let mid = lo + (hi - lo) / 2
-            match {
-                xs[mid] == target -> Some(mid)
-                xs[mid] < target -> recur((mid + 1)..hi)
-                _ -> recur(lo..mid)
-            }
-        } else {
-            None
+    loop 0..len(xs) as lo..hi {
+        let mid = lo + (hi - lo) / 2
+        match {
+            xs[mid] == target -> break Some(mid)
+            xs[mid] < target -> recur((mid + 1)..hi)
+            _ -> recur(lo..mid)
         }
+    } else {
+        None
     }
 }
 
@@ -1052,14 +1042,12 @@ mut fn mutate_proved_map(mut m: [str: int], k: str) -> int {
     let lit = ["a": 10, "b": 20]
     let sum = lit["a"] + lit["b"]
     let ks = Map::keys(ref m)
-    recur 0..len(ks) as i..end, m[k] + sum as total {
-        if i < end {
-            let key = ks[i]
-            let next = if in(key, m) { total + m[key] } else { total }
-            recur((i + 1)..end, next)
-        } else {
-            total
-        }
+    loop 0..len(ks) as i..end, m[k] + sum as total {
+        let key = ks[i]
+        let next = if in(key, m) { total + m[key] } else { total }
+        recur((i + 1)..end, next)
+    } else {
+        total
     }
 }
 
@@ -1072,14 +1060,12 @@ mut fn set_membership_flow(mut s: Set<str>, x: str) -> bool {
     let ok = set_in_proof(clone(ref s), x)
     let snap = clone(ref s)
     let items = Set::to_array(snap)
-    recur 0..len(items) as i..end {
-        if i < end {
-            let item = items[i]
-            if in(item, snap) {
-                let _ = set_in_proof(snap, item)
-            }
-            recur((i + 1)..end)
+    loop 0..len(items) as i..end {
+        let item = items[i]
+        if in(item, snap) {
+            let _ = set_in_proof(snap, item)
         }
+        recur((i + 1)..end)
     }
     ok
 }
@@ -1272,7 +1258,7 @@ fn map_indexed<T, R>(
     f: fn(i |> InBounds<xs>, x: T) @& -> R,
 ) -> new []R |> SameLen<xs> {
     let mut out: []R = []
-    recur 0..len(xs) as i..end
+    loop 0..len(xs) as i..end
     where
         LenEq<out, i>
         (i <= end)
@@ -1627,7 +1613,7 @@ fn bad() -> () {
     let ^mut xs = base
     with Mut::bump = \-> Array::clear(mut xs)
     let cb = \-> Mut::bump()
-    recur 0 as i {
+    loop 0 as i {
         if i < len(ref xs) {
             apply(cb)
             let _ = xs[i]
@@ -2086,7 +2072,7 @@ fn run_callable_where() -> int {
 -- @case loop_inline_invariant_compile_pass compile-pass
 fn build_doubled(n |> Nat) -> new []int |> LenEq<n> {
     let mut out: []int = []
-    recur 0..n as i..end
+    loop 0..n as i..end
     where
         LenEq<out, i>
         (i <= end)
@@ -2101,7 +2087,7 @@ fn build_doubled(n |> Nat) -> new []int |> LenEq<n> {
 }
 
 fn sum_with_inv(xs: []int) -> int {
-    recur 0 as i, 0 as acc
+    loop 0 as i, 0 as acc
     where
         type fn IdxInv<k: int, a: []int> -> bool { 0 <= k && k <= Len<a> }
         IdxInv<i, xs>
@@ -2117,7 +2103,7 @@ fn sum_with_inv(xs: []int) -> int {
 -- @case loop_invariant_entry_violation_is_e0323 compile-fail E0364
 fn bad_entry(n |> Nat) -> () {
     let mut out = [1]
-    recur 0..n as i..end where LenEq<out, i> {
+    loop 0..n as i..end where LenEq<out, i> {
         -- ^ E0364
         if i < end {
             Array::push(mut out, i)
@@ -2170,25 +2156,21 @@ fn sample_image(buf: []int, w: int, h: int, stride: int) -> int
 where
     ImageBuf<buf, w, h, stride>
 {
-    recur 0..h as y..hend, 0 as acc {
-        if y < hend {
-            let row = y * stride
-            let row_acc = recur 0..w as x..wend, acc as inner_acc {
-                if x < wend {
-                    recur((x + 1)..wend, inner_acc + buf[row + x])
-                } else {
-                    inner_acc
-                }
-            }
-            recur((y + 1)..hend, row_acc)
+    loop 0..h as y..hend, 0 as acc {
+        let row = y * stride
+        let row_acc = loop 0..w as x..wend, acc as inner_acc {
+            recur((x + 1)..wend, inner_acc + buf[row + x])
         } else {
-            acc
+            inner_acc
         }
+        recur((y + 1)..hend, row_acc)
+    } else {
+        acc
     }
 }
 
 fn rasterize_mesh(verts: []f64, idxs: [](0..Len<verts>)) -> f64 {
-    recur 0..len(idxs) as i, 0.0 as sum {
+    loop 0..len(idxs) as i, 0.0 as sum {
         recur(i + 1, sum + verts[idxs[i]])
     } else {
         sum
@@ -2197,7 +2179,7 @@ fn rasterize_mesh(verts: []f64, idxs: [](0..Len<verts>)) -> f64 {
 
 fn build_mesh_indices(verts: []f64) -> new [](0..Len<verts>) {
     let mut out: [](0..Len<verts>) = []
-    recur 0..len(verts) as i {
+    loop 0..len(verts) as i {
         Array::push(mut out, i)
         recur(i + 1)
     }
@@ -2449,33 +2431,30 @@ fn bad_let_else_refinement(raw: int) -> int {
 
 -- @case phase3_recur_binary_search_and_k_recur_range_compile_pass compile-pass
 fn binary_search(xs: [n]int, target: int) -> ?(0..n) {
-    recur 0..len(xs) as lo..hi {
-        if lo >= hi {
-            return None
-        }
+    loop 0..len(xs) as lo..hi {
         let mid = lo + (hi - lo) / 2
         match {
-            xs[mid] == target -> Some(mid)
+            xs[mid] == target -> break Some(mid)
             xs[mid] < target -> recur((mid + 1)..hi)
             _ -> recur(lo..mid)
         }
+    } else {
+        None
     }
 }
 
 fn sum_range(xs: []int) -> int {
-    recur 0..len(xs) as i..end, 0 as acc {
-        if i >= end {
-            acc
-        } else {
-            recur((i + 1)..end, acc + xs[i])
-        }
+    loop 0..len(xs) as i..end, 0 as acc {
+        recur((i + 1)..end, acc + xs[i])
+    } else {
+        acc
     }
 }
 
 -- @case phase3_recur_range_expansion_is_e0323 compile-fail E0364
 fn bad_expand(xs: [n]int) -> int {
     let _ = xs
-    recur 0..len(xs) as lo..hi {
+    loop 0..len(xs) as lo..hi {
         if lo >= hi {
             0
         } else {
@@ -2487,7 +2466,7 @@ fn bad_expand(xs: [n]int) -> int {
 
 -- @case phase3_recur_non_tail_is_e0707 compile-fail E0707
 fn bad_non_tail(n: int) -> int {
-    recur n as k {
+    loop n as k {
         if k <= 0 {
             0
         } else {
@@ -2499,7 +2478,7 @@ fn bad_non_tail(n: int) -> int {
 
 -- @case phase3_recur_across_closure_is_e0707 compile-fail E0707
 fn bad_closure(n: int) -> fn() -> int {
-    recur n as k {
+    loop n as k {
         \() -> recur(k - 1)
         --     ^ E0707
     }
@@ -2511,7 +2490,7 @@ eff Stop {
 }
 
 fn bad_ctl(n: int) -> int {
-    recur n as k {
+    loop n as k {
         with @ctl Stop::stop = \_ -> 0
         if k <= 0 {
             0
@@ -2529,7 +2508,7 @@ type sum IntList {
 }
 
 fn sum_list(xs: IntList) -> int {
-    recur xs as cur, 0 as acc {
+    loop xs as cur, 0 as acc {
         match cur {
             IntList::Nil -> acc
             IntList::Cons(h, t) -> recur(t, acc + h)
@@ -2538,15 +2517,13 @@ fn sum_list(xs: IntList) -> int {
 }
 
 fn sum_some(xs: []?int) -> int {
-    recur 0..len(xs) as i..n, 0 as acc {
-        if i >= n {
-            acc
-        } else {
-            let Some(v) = xs[i] else {
-                recur((i + 1)..n, acc)
-            }
-            recur((i + 1)..n, acc + v)
+    loop 0..len(xs) as i..n, 0 as acc {
+        let Some(v) = xs[i] else {
+            recur((i + 1)..n, acc)
         }
+        recur((i + 1)..n, acc + v)
+    } else {
+        acc
     }
 }
 
@@ -2554,7 +2531,7 @@ fn sum_some(xs: []?int) -> int {
 fn build_doubled(xs: []int) -> new []int |> SameLen<xs> {
     let n = len(xs)
     let mut out: []int = []
-    recur 0..n as i
+    loop 0..n as i
     where
         (Len<out> == i)
         (i <= n)
@@ -2566,7 +2543,7 @@ fn build_doubled(xs: []int) -> new []int |> SameLen<xs> {
 }
 
 fn find_first_pos(xs: []int) -> ?(0..Len<xs>) {
-    recur 0..len(xs) as i {
+    loop 0..len(xs) as i {
         if xs[i] > 0 {
             Some(i)
         } else {
@@ -2578,7 +2555,7 @@ fn find_first_pos(xs: []int) -> ?(0..Len<xs>) {
 }
 
 fn inspect_results_single_cursor(xs: []!<int, str>) -> int {
-    recur 0..len(xs) as i, 0 as sum {
+    loop 0..len(xs) as i, 0 as sum {
         let v = match xs[i] {
             Ok(x) -> x
             Err(_) -> 0
@@ -2591,7 +2568,7 @@ fn inspect_results_single_cursor(xs: []!<int, str>) -> int {
 
 -- @case recur_single_cursor_without_else_non_never_is_e0707 compile-fail E0707
 fn bad_single_cursor_fallthrough() -> () {
-    recur 0..5 as i {
+    loop 0..5 as i {
         --          ^ E0707
         if i == 2 {
             recur(i + 1)
@@ -2601,7 +2578,7 @@ fn bad_single_cursor_fallthrough() -> () {
 
 -- @case recur_else_without_single_cursor_is_e0120 compile-fail E0120
 fn bad_else_without_single_cursor() -> int {
-    recur 0 as i {
+    loop 0 as i {
         if i < 5 {
             recur(i + 1)
         } else {
@@ -2615,7 +2592,7 @@ fn bad_else_without_single_cursor() -> int {
 
 -- @case recur_single_cursor_backward_is_e0323 compile-fail E0364
 fn bad_single_cursor_backward() -> () {
-    recur 0..5 as i {
+    loop 0..5 as i {
         recur(i - 1)
         --    ^ E0364
     }
@@ -2623,21 +2600,20 @@ fn bad_single_cursor_backward() -> () {
 
 -- @case recur_named_partial_and_wildcard_compile_pass compile-pass
 fn binary_named(xs: [n]int, target: int) -> ?(0..n) {
-    recur 0..len(xs) as lo..hi {
-        if lo >= hi {
-            return None
-        }
+    loop 0..len(xs) as lo..hi {
         let mid = lo + (hi - lo) / 2
         match {
-            xs[mid] == target -> Some(mid)
+            xs[mid] == target -> break Some(mid)
             xs[mid] < target -> recur(lo: mid + 1)
             _ -> recur(hi: mid)
         }
+    } else {
+        None
     }
 }
 
 fn named_partial_carry(xs: []int) -> int {
-    recur 0..len(xs) as i, 0 as acc {
+    loop 0..len(xs) as i, 0 as acc {
         if xs[i] > 0 {
             recur(i: i + 1, acc: acc + xs[i])
         } else {
@@ -2650,7 +2626,7 @@ fn named_partial_carry(xs: []int) -> int {
 
 -- @case recur_named_duplicate_is_e0210 compile-fail E0210
 fn bad_named_dup() -> int {
-    recur 0 as i, 0 as acc {
+    loop 0 as i, 0 as acc {
         if i > 5 {
             acc
         } else {
@@ -2662,7 +2638,7 @@ fn bad_named_dup() -> int {
 
 -- @case recur_named_unknown_is_e0204 compile-fail E0204
 fn bad_named_unknown() -> int {
-    recur 0 as i {
+    loop 0 as i {
         if i > 5 {
             i
         } else {
@@ -2674,7 +2650,7 @@ fn bad_named_unknown() -> int {
 
 -- @case recur_named_mixed_is_e0314 compile-fail E0314
 fn bad_named_mixed() -> int {
-    recur 0 as i, 0 as acc {
+    loop 0 as i, 0 as acc {
         if i > 5 {
             acc
         } else {
@@ -2686,7 +2662,7 @@ fn bad_named_mixed() -> int {
 
 -- @case recur_named_shadowed_omitted_slot_is_e0203 compile-fail E0203
 fn bad_named_shadowed() -> int {
-    recur 0 as i, 0 as acc {
+    loop 0 as i, 0 as acc {
         if i > 5 {
             acc
         } else {
@@ -2701,7 +2677,7 @@ fn bad_named_shadowed() -> int {
 type Cell = .{ var v: int }
 
 ref fn walk_ref_slot(ref a: Cell, ref b: Cell) -> int {
-    recur 0..2 as i, ref a as ref cur {
+    loop 0..2 as i, ref a as ref cur {
         if i == 0 {
             recur(i: i + 1, cur: ref b)
         } else {
@@ -2713,7 +2689,7 @@ ref fn walk_ref_slot(ref a: Cell, ref b: Cell) -> int {
 }
 
 fn walk_new_mut_slot() -> int {
-    recur 0..3 as i, mut Cell.{ var v: 0 } as mut c {
+    loop 0..3 as i, mut Cell.{ var v: 0 } as mut c {
         c.v += i
         recur(i: i + 1)
     } else {
@@ -2726,7 +2702,7 @@ fn walk_shared_mut_slot() -> int {
     let mut b0 = Cell.{ var v: 2 }
     let ^mut a = a0
     let ^mut b = b0
-    let res = recur 0..2 as i, ^mut a as ^mut cur {
+    let res = loop 0..2 as i, ^mut a as ^mut cur {
         cur.v += 1
         if i == 0 {
             recur(i: i + 1, cur: ^mut b)
@@ -2740,7 +2716,7 @@ fn walk_shared_mut_slot() -> int {
 }
 
 fn walk_via_slot(via a: Cell) -> int {
-    recur 0..2 as i, a as via cur {
+    loop 0..2 as i, a as via cur {
         recur(i: i + 1)
     } else {
         cur.v
@@ -2749,7 +2725,7 @@ fn walk_via_slot(via a: Cell) -> int {
 
 -- @case recur_var_slot_is_e0120 compile-fail E0120
 fn bad_var_slot() -> int {
-    recur 0 as var i {
+    loop 0 as var i {
         -- ^ E0120
         i
     }
@@ -2760,7 +2736,7 @@ type Box = .{ var v: int }
 
 fn bad_non_new_mut_slot() -> int {
     let mut b = Box.{ var v: 1 }
-    recur mut b as mut cur {
+    loop mut b as mut cur {
         -- ^ E0510
         cur.v += 1
         cur.v
@@ -2776,7 +2752,7 @@ fn close_ticket(t: Ticket) -> int {
 }
 
 fn drain_via_len_check(new xs: []Ticket) -> int {
-    recur 0 as acc {
+    loop 0 as acc {
         if len(ref xs) == 0 {
             acc
         } else {
@@ -2789,7 +2765,7 @@ fn drain_via_len_check(new xs: []Ticket) -> int {
 }
 
 fn drain_via_pipeline_pop(new xs: []Ticket) -> int {
-    recur 0 as acc {
+    loop 0 as acc {
         match xs |> mut Array::pop() {
             Some(t) -> recur(acc + close_ticket(t))
             None -> acc
@@ -2799,7 +2775,7 @@ fn drain_via_pipeline_pop(new xs: []Ticket) -> int {
 
 -- @case recur_soundness_pop_invalidates_range_bound_is_e0362 compile-fail E0362
 mut fn bad_pop_in_range(mut xs: []int) -> int {
-    recur 0..len(ref xs) as i, 0 as sum {
+    loop 0..len(ref xs) as i, 0 as sum {
         let _ = Array::pop(mut xs)
         recur(i + 1, sum + xs[i])
         --                 ^ E0362
@@ -2810,7 +2786,7 @@ mut fn bad_pop_in_range(mut xs: []int) -> int {
 
 -- @case recur_soundness_collection_invariant_rechecked_is_e0323 compile-fail E0364
 fn bad_coll_invariant(xs: []int) -> int {
-    recur 0 as i, xs as cur
+    loop 0 as i, xs as cur
     where
         (Len<cur> == Len<xs>)
     {
@@ -3094,7 +3070,7 @@ mut fn sort_digits(mut xs: []0..10) -> () {
 fn double(x: int) -> int { x + x }
 fn sum_piped(xs: []int) -> int {
     let n = len(xs)
-    recur 0 as i, 0 as acc
+    loop 0 as i, 0 as acc
     where
         (0 <= i)
         (i <= n)
@@ -3450,7 +3426,7 @@ fn bad() -> int {
 
 -- @case recur_measure_and_lexicographic_fn_pass compile-pass
 fn count_down(n |> Nat) -> int {
-    recur n as k, 0 as acc
+    loop n as k, 0 as acc
     where
         (k >= 0)
         recur(k)
@@ -3508,7 +3484,7 @@ where
 
 -- @case recur_measure_non_decreasing_recur_rejected compile-fail E0710
 fn bad_loop(n |> Nat) -> int {
-    recur n as k
+    loop n as k
     where
         (k >= 0)
         recur(k)
@@ -3640,7 +3616,7 @@ use std/array
 
 fn copy_ints(xs: []int) -> new []int |> SameLen<xs> {
     let mut out: []int = []
-    recur 0..len(xs) as i {
+    loop 0..len(xs) as i {
         Array::push(mut out, xs[i])
         recur(i + 1)
     }
@@ -3651,7 +3627,7 @@ fn copy_ints(xs: []int) -> new []int |> SameLen<xs> {
 use std/array
 
 fn sum_indexed_states(states: []int, next_ids: []int |> All<0..Len<states>>) -> int {
-    recur 0..len(next_ids) as i, 0 as acc {
+    loop 0..len(next_ids) as i, 0 as acc {
         let sid = next_ids[i]
         recur(i + 1, acc + states[sid])
     } else {
@@ -3675,7 +3651,7 @@ fn empty_satisfies_all() -> new []int |> All<Positive> {
 
 -- @case stage3_immutable_array_refinement_covariance compile-pass
 fn sum_all(xs: []int) -> int {
-    recur 0..len(xs) as i, 0 as acc {
+    loop 0..len(xs) as i, 0 as acc {
         recur(i + 1, acc + xs[i])
     } else {
         acc
@@ -3701,7 +3677,7 @@ type Slice<T> = .{ data: []T, lo |> 0..=Len<data>, hi |> lo..=Len<data> }
 type CursorSlice = .{ data: []int, lo |> 0..=Len<data>, var hi |> lo..=Len<data> }
 
 fn slice_sum(s: Slice<int>) -> int {
-    recur s.lo..s.hi as i, 0 as acc {
+    loop s.lo..s.hi as i, 0 as acc {
         recur(i + 1, acc + s.data[i])
     } else {
         acc
@@ -3765,9 +3741,9 @@ fn zeros(r |> Nat, c |> Nat) -> Matrix<r, c> {
 
 fn matmul(a: Matrix<m, k>, b: Matrix<k, n>) -> Matrix<m, n> {
     let mut out = Array::repeat(0.0, a._.rows * b._.cols)
-    recur 0..a._.rows as i {
-        recur 0..b._.cols as j {
-            let sum = recur 0..a._.cols as t, 0.0 as acc {
+    loop 0..a._.rows as i {
+        loop 0..b._.cols as j {
+            let sum = loop 0..a._.cols as t, 0.0 as acc {
                 recur(t + 1, acc + a._.data[i * a._.cols + t] * b._.data[t * b._.cols + j])
             } else {
                 acc
@@ -3877,14 +3853,14 @@ fn main() -> () {
 
 -- @case recur_stalled_cursor_rejected_e0709 compile-fail E0709
 fn bad_cursor(n |> Nat) -> () {
-    recur 0..n as i {
+    loop 0..n as i {
         recur(i)
     }
 }
 
 -- @case recur_identity_jump_rejected_e0709 compile-fail E0709
 fn bad_identity(n |> Nat) -> () {
-    recur 0 as i {
+    loop 0 as i {
         if i < n {
             recur(i)
         }
@@ -3893,7 +3869,7 @@ fn bad_identity(n |> Nat) -> () {
 
 -- @case recur_doubling_from_zero_rejected_e0709 compile-fail E0709
 fn bad_double(n |> Nat) -> () {
-    recur 0 as w {
+    loop 0 as w {
         if w < n {
             recur(w * 2)
         }
@@ -3902,7 +3878,7 @@ fn bad_double(n |> Nat) -> () {
 
 -- @case recur_diverge_in_type_fn_rejected_e0810 compile-fail E0810
 type fn BadTypeLoop<n: int> -> type {
-    recur @diverge 0 as i {
+    loop @diverge 0 as i {
         if i < n { recur(i + 1) }
     }
     <int>
@@ -3910,7 +3886,7 @@ type fn BadTypeLoop<n: int> -> type {
 
 -- @case recur_termination_solver_upgrades_compile_and_run run-pass
 fn count_doubling(n |> Nat) -> int {
-    recur 1 as w, 0 as steps {
+    loop 1 as w, 0 as steps {
         if w < n {
             recur(w * 2, steps + 1)
         } else {
@@ -3920,7 +3896,7 @@ fn count_doubling(n |> Nat) -> int {
 }
 
 fn count_shift_doubling(n |> Nat) -> int {
-    recur 1 as w, 0 as steps {
+    loop 1 as w, 0 as steps {
         if w < n {
             recur(w << 1, steps + 1)
         } else {
@@ -3930,7 +3906,7 @@ fn count_shift_doubling(n |> Nat) -> int {
 }
 
 fn compound_upper_bound(m |> Nat, n |> Nat) -> int {
-    recur 0 as i, 0 as acc {
+    loop 0 as i, 0 as acc {
         if i + m <= n {
             recur(i + 1, acc + 1)
         } else {
@@ -3940,7 +3916,7 @@ fn compound_upper_bound(m |> Nat, n |> Nat) -> int {
 }
 
 fn decrement_to_invariant_lower(lo: int, hi: int) -> int {
-    recur hi as i, 0 as acc {
+    loop hi as i, 0 as acc {
         if i > lo {
             recur(i - 1, acc + 1)
         } else {
@@ -3950,7 +3926,7 @@ fn decrement_to_invariant_lower(lo: int, hi: int) -> int {
 }
 
 fn decrement_to_negative_const() -> int {
-    recur 0 as i, 0 as acc {
+    loop 0 as i, 0 as acc {
         if i > -5 {
             recur(i - 1, acc + 1)
         } else {
@@ -3960,7 +3936,7 @@ fn decrement_to_negative_const() -> int {
 }
 
 mut fn drain_fifo(mut q: []int) -> int {
-    recur 0 as sum {
+    loop 0 as sum {
         if len(ref q) > 0 {
             let v = Array::remove(mut q, 0)
             recur(sum + v)
@@ -3971,7 +3947,7 @@ mut fn drain_fifo(mut q: []int) -> int {
 }
 
 meta fn meta_diverge_allowed(flag: bool) -> int {
-    recur @diverge flag as again, 0 as acc {
+    loop @diverge flag as again, 0 as acc {
         if again {
             recur(false, acc + 1)
         } else {
@@ -4297,7 +4273,7 @@ fn bad() @no(panic) -> never { panic("boom") }
 
 -- @case forbid_behavior_diverge_rejects_diverge_loop_e0628 compile-fail E0628
 fn bad() @no(diverge) -> never {
-    recur @diverge { recur() }
+    loop @diverge { recur() }
 }
 
 -- @case forbid_behavior_formal_callback_hole_closed_e0628 compile-fail E0628
@@ -4479,7 +4455,7 @@ fn bad() @no(Effect::Unbounded) -> () {
 -- @case no_unbounded_allows_stack_flat_dsp compile-pass
 mut fn dsp_gain(mut buf: [4]f32, g: f32) @no(Effect::Unbounded) -> f32 {
     var acc: f32 = 0.0
-    recur 0..4 as i {
+    loop 0..4 as i {
         buf[i] = buf[i] * g
         acc = acc + buf[i]
         recur(i + 1)
@@ -4513,7 +4489,7 @@ type State = .{ var n: int, mut xs: []int }
 
 fn confined_local_loop() @Log -> int {
     let mut s = State.{ var n: 0, mut xs: [10, 20, 30] }
-    recur 0..len(ref s.xs) as i {
+    loop 0..len(ref s.xs) as i {
         Log::emit("step")
         s.n += s.xs[i]
         recur(i + 1)
@@ -4545,7 +4521,7 @@ mut fn fallback_loop_field_mutation_preserves_sibling_len(mut s: State, k: int) 
 where
     (Len<s.xs> > 0)
 {
-    recur @diverge 0 as step {
+    loop @diverge 0 as step {
         if step >= k {
             s.n + s.xs[0]
         } else {
@@ -4575,7 +4551,7 @@ mut fn slice_copy_bounds_via_diff_sum_monotonicity(
     let want = if count < avail { count } else { avail }
     let slen = len(src)
     let copy_n = if slen < want { slen } else { want }
-    recur in(0..copy_n) as i {
+    for 0..copy_n as i {
         dst[off + i] = src[i]
     }
     copy_n
@@ -4822,7 +4798,7 @@ where
 }
 
 mut fn drain_custom(mut xs: []int) @gc @no(diverge) -> int {
-    recur 0 as sum {
+    loop 0 as sum {
         if let Some(v) = custom_pop(mut xs) {
             recur(sum + v)
         } else {
@@ -4838,7 +4814,7 @@ fn proved_user_assert(x |> Positive) @no(panic) -> int {
 
 fn use_user_push_pair(n |> Nat) @gc -> int {
     let mut xs: []int = [1]
-    recur 0..n as i {
+    loop 0..n as i {
         push_pair(mut xs, i, i + 1)
         recur(i + 1)
     }
@@ -4979,7 +4955,7 @@ fn ok(flag: bool) -> !<int, str> {
     let res: !<int, str> = Ok(Mod::Step::next(4))
     let base = res?
     with Mod::scoped_counter(base, mut buf) as mut c
-    recur 0..3 as i {
+    loop 0..3 as i {
         c.n += i
         recur(i + 1)
     }
@@ -5101,7 +5077,7 @@ with fn bad() @with(io) -> () {
 fn bad() -> int {
     let mut xs = [10, 20, 30]
     var total = 0
-    recur in(0..len(ref xs)) as i {
+    for 0..len(ref xs) as i {
         let _ = Array::pop(mut xs)
         total += xs[i]
     }
@@ -5111,7 +5087,7 @@ fn bad() -> int {
 -- @case array_comp_in_range_snapshots_length_before_pop_e0362 compile-fail E0362 stage=type
 fn bad() -> []int {
     let mut xs = [10, 20, 30]
-    [in(0..len(ref xs)) as i -> {
+    [for 0..len(ref xs) as i -> {
         let _ = Array::pop(mut xs)
         xs[i]
     }]
@@ -5131,19 +5107,21 @@ mut fn advance_and_debit(mut c: Cursor, step: U64) @no(gc) -> () {
 
 -- @case omitted_in_wildcard_and_stateful_recur_in_unit_exit_pass compile-pass
 fn ok(xs: []int, n: Nat) -> int {
-    let mut zeros: [4]int = [in(0..4) -> 0]
+    let mut zeros: [4]int = [for 0..4 -> 0]
     var acc = 0
-    recur in(0..n) {
+    for 0..n {
         acc += 1
     }
-    recur in(0..10), 0 as cur {
+    let _ = for 0..10, 0 as cur {
         if cur < 4 {
             zeros[cur] = cur + 1
-            recur(cur + 1)
+            cur + 1
+        } else {
+            break cur
         }
     }
     -- Two-argument `in(x, range)` remains a boolean state slot, not an iterator.
-    let kept = recur in(acc, 0..10) as flag {
+    let kept = loop in(acc, 0..10) as flag {
         if flag {
             1
         } else {
@@ -5151,7 +5129,7 @@ fn ok(xs: []int, n: Nat) -> int {
         }
     }
     -- Compile-time `meta recur in(0..2)` also supports omitting `as _`.
-    meta recur in(0..2) {
+    meta for 0..2 {
         acc += 1
     }
     acc + kept + zeros[0] + len(xs)
@@ -5159,7 +5137,7 @@ fn ok(xs: []int, n: Nat) -> int {
 
 -- @case stateful_recur_in_non_unit_without_else_e0707 compile-fail E0707 stage=type
 fn bad(n: Nat) -> int {
-    recur in(0..n), 0 as cur {
+    for 0..n, 0 as cur {
         if cur < 3 {
             cur
         } else {
@@ -5170,16 +5148,15 @@ fn bad(n: Nat) -> int {
 
 -- @case phase4a_widen_recur_in_jump_advances_iter_soundness_e0362 compile-fail E0362 stage=type
 fn bad(xs: []int, limit: 3..=100) -> int {
-    recur in(2..limit) as p {
+    for 2..limit as p {
         if p == 2 {
-            recur()
+            continue
         } else {
             -- If widening failed to advance `p`, `p == 2` would falsely hold here.
             return xs[p - 2]
         }
-    } else {
-        0
     }
+    0
 }
 
 -- @case phase4a_affine_step_ratio_and_bitwise_and_var_sct_and_private_summary_pass compile-pass
@@ -5192,18 +5169,65 @@ fn ok(buf: []U8, n: 1..=1000, x: U8) -> int where len(buf) == 4 * n {
     let hi: 0..=15 = x >> 4
     let inc: 1.. = private_inc(low)
     var sum = 0
-    recur 0..n as i, 0 as off {
+    loop 0..n as i, 0 as off {
         sum += buf[off] + buf[off + 3]
         recur(i + 1, off + 4)
     } else {
         ()
     }
     var k = 0
-    recur {
+    loop {
         if k >= n {
             return sum + low + hi + inc
         }
         k += 1
         recur()
+    }
+}
+
+-- @case track_b_mut_param_draining_and_fold_bound_export_pass compile-pass
+mut fn drain_array_param(mut xs: []int) -> int {
+    loop 0 as acc {
+        let Some(v) = Array::pop(mut xs) else {
+            break acc
+        }
+        recur(acc + v)
+    }
+}
+
+mut fn drain_map_param(mut m: [str: int]) -> int {
+    loop 0 as acc {
+        let Some((_, v)) = Map::pop_entry(mut m) else {
+            break acc
+        }
+        recur(acc + v)
+    }
+}
+
+fn fold_min_index(xs: []int |> NonEmpty) -> int {
+    let best = for 0..len(xs) as i, 0 as best {
+        if xs[i] < xs[best] { i } else { best }
+    }
+    xs[best]
+}
+
+fn find_byte_private(data: bytes, target: int) -> int {
+    let n = len(data)
+    loop 0..n as cur {
+        if data[cur] != target {
+            recur(cur + 1)
+        }
+        break cur
+    } else {
+        cur
+    }
+}
+
+fn use_find_byte(data: bytes) -> ?int {
+    let idx = find_byte_private(data, ':')
+    if in(idx, 0..len(data)) {
+        Some(data[idx])
+    } else {
+        None
     }
 }

@@ -169,7 +169,7 @@ pkg fn run_bench_cli(
     let cfg = BenchCfg::(.{ ril_bin: compiler_bin, build_flags, tmp_root, warmup, runs, gc_stats })
     let results: []BenchResult = {
         let mut out: []BenchResult = []
-        recur in(bench_entries) as entry {
+        for bench_entries as entry {
             match run_one(cfg, entry) {
                 Ok(res) -> {
                     let c_txt = String::pad_start(Common::fmt_fixed_safe(res._.compile_ms, 1), 7)

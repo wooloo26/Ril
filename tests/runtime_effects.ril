@@ -9,16 +9,14 @@ linear type nom Token(int)
 fn drop_tok(t: Token) -> int { t._ }
 fn div_shift(a: int, d |> NonZero, k |> 0..=65536) -> int { (a / d) << k }
 fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
-    recur 0..len(xs) as lo..hi
+    loop 0..len(xs) as lo..hi
     where
         WithinLen<lo, xs>
     {
-        if lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if xs[mid] < target { recur((mid + 1)..hi) } else { recur(lo..mid) }
-        } else {
-            lo
-        }
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] < target { recur((mid + 1)..hi) } else { recur(lo..mid) }
+    } else {
+        lo
     }
 }
 fn main() -> () {
@@ -44,7 +42,7 @@ fn main() -> () {
     Array::insert(mut toks, 0, Token::(42))
     let tok = Array::remove(mut toks, 0)
     assert(drop_tok(tok) == 42)
-    recur {
+    loop {
         if let Some(rem) = Array::pop(mut toks) {
             let _ = drop_tok(rem)
             recur()
@@ -595,13 +593,11 @@ fn main() -> () {
     scores["grace"] = 20
     scores["ada"] += 5
     let entries = Map::entries(ref scores)
-    let sum = recur 0..len(entries) as i..end, 0 as acc {
-        if i < end {
-            let (_, v) = entries[i]
-            recur((i + 1)..end, acc + v)
-        } else {
-            acc
-        }
+    let sum = loop 0..len(entries) as i..end, 0 as acc {
+        let (_, v) = entries[i]
+        recur((i + 1)..end, acc + v)
+    } else {
+        acc
     }
     assert(sum == 35 && get_key(clone(ref scores), "ada") == 15)
 
@@ -882,7 +878,7 @@ mut fn prop_update(user: User, fail: bool, mut log: []int) -> !<User, str> {
 
 fn inner_recur_update(user: User) -> User {
     user |> derive(u) {
-        recur 0..3 as i {
+        loop 0..3 as i {
             u.age += i
             recur(i + 1)
         }
@@ -1050,7 +1046,7 @@ where
 }
 
 fn record_all(xs: []int) @Ledger -> int {
-    recur 0..len(xs) as i {
+    loop 0..len(xs) as i {
         Ledger::record(xs[i])
         recur(i + 1)
     }
@@ -1177,7 +1173,7 @@ fn main() -> () {
         let v = Ops::scale(14)
         Ops::push_val(v)
         with Ops::open_acc(v, mut trace) as mut acc
-        recur 1..4 as i {
+        loop 1..4 as i {
             with Ops::open_acc(i, mut trace) as mut inner
             inner.total += 10
             acc.total += inner.total

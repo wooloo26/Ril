@@ -43,7 +43,7 @@ mut fn raw_pop_entry<T>(mut set: Set<T>) -> ?(T, ()) |> PopResult<set>
 
 -- Removes every element from `set` in place.
 pub mut fn clear<T>(mut set: Set<T>) @gc -> () where -> Core::Len<set> == 0 {
-    recur {
+    loop {
         if let Some(_) = raw_pop_entry(mut set) {
             recur()
         }
@@ -53,7 +53,7 @@ pub mut fn clear<T>(mut set: Set<T>) @gc -> () where -> Core::Len<set> == 0 {
 -- Builds a `Set<T>` from `items`, deduplicating while preserving first-seen order.
 pub ref fn from_array<T>(ref items: []T) @gc -> new Set<T> {
     let mut out: Set<T> = empty()
-    recur in(items) as item {
+    for items as item {
         insert(mut out, item)
     }
     out
@@ -65,10 +65,10 @@ pub ref fn to_array<T>(ref set: Set<T>) @gc -> new []T |> SameLen<set>
 -- Returns all elements present in either `a` or `b`.
 pub ref fn union<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
     let mut out: Set<T> = empty()
-    recur in(a) as k {
+    for a as k {
         insert(mut out, k)
     }
-    recur in(b) as k {
+    for b as k {
         insert(mut out, k)
     }
     out
@@ -77,7 +77,7 @@ pub ref fn union<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
 -- Returns all elements present in both `a` and `b`.
 pub ref fn intersection<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
     let mut out: Set<T> = empty()
-    recur in(a) as k {
+    for a as k {
         if in(k, b) {
             insert(mut out, k)
         }
@@ -88,7 +88,7 @@ pub ref fn intersection<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
 -- Returns all elements in `a` that are absent from `b`.
 pub ref fn difference<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
     let mut out: Set<T> = empty()
-    recur in(a) as k {
+    for a as k {
         if !in(k, b) {
             insert(mut out, k)
         }
@@ -99,12 +99,12 @@ pub ref fn difference<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
 -- Returns all elements present in exactly one of `a` or `b`.
 pub ref fn symmetric_difference<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
     let mut out: Set<T> = empty()
-    recur in(a) as k {
+    for a as k {
         if !in(k, b) {
             insert(mut out, k)
         }
     }
-    recur in(b) as k {
+    for b as k {
         if !in(k, a) {
             insert(mut out, k)
         }
@@ -117,7 +117,7 @@ pub ref fn is_subset<T>(ref a: Set<T>, ref b: Set<T>) -> bool {
     if len(ref a) > len(ref b) {
         return false
     }
-    recur in(a) as k {
+    for a as k {
         if !in(k, b) {
             return false
         }
@@ -126,7 +126,7 @@ pub ref fn is_subset<T>(ref a: Set<T>, ref b: Set<T>) -> bool {
 }
 
 ref fn none_in<T>(ref small: Set<T>, ref big: Set<T>) -> bool {
-    recur in(small) as k {
+    for small as k {
         if in(k, big) {
             return false
         }
@@ -146,7 +146,7 @@ pub ref fn is_disjoint<T>(ref a: Set<T>, ref b: Set<T>) -> bool {
 -- Retains only elements of `set` satisfying `pred`.
 pub ref fn filter<T>(ref set: Set<T>, pred: fn(T) @& -> bool) @gc -> new Set<T> {
     let mut out: Set<T> = empty()
-    recur in(set) as x {
+    for set as x {
         if pred(x) {
             insert(mut out, x)
         }
@@ -157,7 +157,7 @@ pub ref fn filter<T>(ref set: Set<T>, pred: fn(T) @& -> bool) @gc -> new Set<T> 
 -- Transforms each element of `set` with `f` into a new set.
 pub ref fn map<T, U>(ref set: Set<T>, f: fn(T) @& -> U) @gc -> new Set<U> {
     let mut out: Set<U> = empty()
-    recur in(set) as x {
+    for set as x {
         insert(mut out, f(x))
     }
     out
@@ -165,7 +165,7 @@ pub ref fn map<T, U>(ref set: Set<T>, f: fn(T) @& -> U) @gc -> new Set<U> {
 
 -- Reports whether `pred` holds for at least one element of `set`.
 pub ref fn any<T>(ref set: Set<T>, pred: fn(T) @& -> bool) -> bool {
-    recur in(set) as x {
+    for set as x {
         if pred(x) {
             return true
         }
@@ -175,7 +175,7 @@ pub ref fn any<T>(ref set: Set<T>, pred: fn(T) @& -> bool) -> bool {
 
 -- Reports whether `pred` holds for every element of `set`.
 pub ref fn all<T>(ref set: Set<T>, pred: fn(T) @& -> bool) -> bool {
-    recur in(set) as x {
+    for set as x {
         if !pred(x) {
             return false
         }
@@ -185,7 +185,7 @@ pub ref fn all<T>(ref set: Set<T>, pred: fn(T) @& -> bool) -> bool {
 
 -- Calls `f` for each element of `set` in insertion order.
 pub ref fn each<T>(ref set: Set<T>, f: fn(T) @& -> ()) -> () {
-    recur in(set) as x {
+    for set as x {
         f(x)
     }
 }
@@ -194,12 +194,12 @@ pub ref fn each<T>(ref set: Set<T>, f: fn(T) @& -> ()) -> () {
 pub mut fn retain<T>(mut set: Set<T>, pred: fn(T) @& -> bool) @gc -> ()
 where -> Core::Len<set> <= Core::Len<Core::Pre<set>> {
     let mut drop_items: []T = []
-    recur in(ref set) as x {
+    for ref set as x {
         if !pred(x) {
             Array::push(mut drop_items, x)
         }
     }
-    recur in(ref drop_items) as x {
+    for ref drop_items as x {
         let _ = remove(mut set, x)
     }
 }

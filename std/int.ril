@@ -75,7 +75,7 @@ pub fn abs_u62(x: -U62_MAX..=U62_MAX) -> U62 |> AbsOf<x> {
 
 -- Raises `base` to non-negative integer power `exponent` (`pow(0, 0) == 1`).
 pub fn pow(base: int, exponent: Nat) @gc -> int {
-    recur 1 as result, base as factor, exponent as e {
+    loop 1 as result, base as factor, exponent as e {
         if e > 0 {
             let next_result = if (e & 1) == 1 { result * factor } else { result }
             let next_e = e >> 1

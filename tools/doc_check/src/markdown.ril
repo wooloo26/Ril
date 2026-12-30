@@ -67,22 +67,21 @@ pub fn parse_document(path: str, text: str) -> Document {
                 var mut fence_body: String::Builder::create(),
             }
 
-            recur in(0..len(lines)) as li {
+            for 0..len(lines) as li {
                 let raw = lines[li]
                 let line_no = li + 1
                 let tdata = String::encode_utf8(String::trim_start(raw))
                 let fl = detect_fence_line(tdata)
                 if fl.is_fence && handle_fence_line(fl, line_no) {
-                    recur()
+                    continue
                 }
                 if sc.in_fence {
                     String::Builder::push_line(mut sc.fence_body, raw)
-                    recur()
+                    continue
                 }
                 handle_heading(tdata, line_no)
                 MarkdownInline::scan_html_anchors(raw, mut doc._.anchors)
                 MarkdownInline::scan_links(raw, line_no, mut doc._.links)
-                recur()
             }
 
             if sc.in_fence {
@@ -143,14 +142,13 @@ pub fn parse_document(path: str, text: str) -> Document {
 
             mut fn pop_sections_to(level: int) &up(mut sc) -> () {
                 let max_pops = len(ref sc.sections)
-                recur in(0..max_pops) {
+                for 0..max_pops {
                     let slen = len(ref sc.sections)
                     if slen > 0 && sc.sections[slen - 1].0 >= level {
                         let _ = Array::pop(mut sc.sections)
-                        recur()
+                    } else {
+                        break
                     }
-                } else {
-                    ()
                 }
             }
 
@@ -159,12 +157,13 @@ pub fn parse_document(path: str, text: str) -> Document {
                 if tlen == 0 || tdata[0] != '#' {
                     return
                 }
-                let level = recur 0..tlen as lv..tn {
-                    if lv < tn && lv < 7 && tdata[lv] == '#' {
-                        recur((lv + 1)..tn)
-                    } else {
-                        lv
+                let level = loop 0..tlen as lv {
+                    if lv < 7 && tdata[lv] == '#' {
+                        recur(lv + 1)
                     }
+                    lv
+                } else {
+                    lv
                 }
                 if !in(level, 1..=6) {
                     return
@@ -212,12 +211,12 @@ mut fn doc_has_anchor(
 pub fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> () {
     let mut extra_anchors: [str: Set<str>] = [:]
 
-    recur in(docs) as (doc_path, doc) {
+    for docs as (doc_path, doc) {
         let doc_dir = Path::parent(doc_path) ?? "."
-        recur in(doc._.links) as link {
+        for doc._.links as link {
             let target = link._.target
             if MarkdownInline::has_url_scheme(target) || String::starts_with(target, "//") {
-                recur()
+                continue
             }
             let (raw_path_part, fragment) = match String::split_once(target, "#") {
                 Some(p, f) -> (p, Some(MarkdownInline::percent_decode(f)))
@@ -239,7 +238,7 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> 
                 ?? Path::normalize(resolved_raw)
             if !Fs::exists(resolved) {
                 Diag::emit(doc_path, link._.line, 1, "MD004", "missing local link target: {target}")
-                recur()
+                continue
             }
             if let Some(frag) = fragment &&
                 frag != "" &&
@@ -253,7 +252,6 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> 
                     "missing heading or HTML anchor: {target}",
                 )
             }
-            recur()
         }
     }
 }

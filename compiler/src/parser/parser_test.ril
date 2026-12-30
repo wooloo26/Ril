@@ -110,7 +110,7 @@ fn parses_expressions_control_flow_handlers_and_interpolation() -> () {
         "    defer {{ let _ = 0 }}",
         "    let label = opt?.name ?? \"fallback\"",
         "    let first = xs?[0] ?? 0",
-        "    let sum = recur 0..len(xs) as i, 0 as acc {{",
+        "    let sum = loop 0..len(xs) as i, 0 as acc {{",
         "        recur(i + 1, acc + xs[i])",
         "    }} else {{",
         "        acc",
@@ -204,7 +204,7 @@ fn rejects_invalid_syntax_with_expected_diagnostic_codes() -> () {
         Code::E0544,
     )
     Test::assert_eq(
-        parse_err_code(27, "fn f() -> int {{ recur 0 as var i {{ i }} }}\n", FileKind::Module),
+        parse_err_code(27, "fn f() -> int {{ loop 0 as var i {{ i }} }}\n", FileKind::Module),
         Code::E0120,
     )
     Test::assert_eq(parse_err_code(28, "type nom Bad()\n", FileKind::Module), Code::E0120)
@@ -214,7 +214,7 @@ fn rejects_invalid_syntax_with_expected_diagnostic_codes() -> () {
     )
     Test::assert_eq(parse_err_code(31, "fn f() -> int {{ (1 + 2\n", FileKind::Module), Code::E0122)
     Test::assert_eq(
-        parse_err_code(32, "fn f() -> int {{ recur @other {{ 1 }} }}\n", FileKind::Module),
+        parse_err_code(32, "fn f() -> int {{ loop @other {{ 1 }} }}\n", FileKind::Module),
         Code::E0120,
     )
     Test::assert_eq(
@@ -224,10 +224,10 @@ fn rejects_invalid_syntax_with_expected_diagnostic_codes() -> () {
 }
 
 meta[Test::Case]
-fn parses_recur_diverge_modifier() -> () {
+fn parses_loop_diverge_modifier() -> () {
     let ast = parse_ok(
         34,
-        "fn spin(n: int) -> int {{\n    recur @diverge n as x {{\n        if x == 0 {{ 0 }} else {{ recur(x - 1) }}\n    }}\n}}\n",
+        "fn spin(n: int) -> int {{\n    loop @diverge n as x {{\n        if x == 0 {{ 0 }} else {{ recur(x - 1) }}\n    }}\n}}\n",
         FileKind::Module,
     )
     let items = Arena::items(ast)
@@ -249,11 +249,11 @@ fn parses_recur_diverge_modifier() -> () {
         Test::fail("expected Expr stmt")
         return ()
     }
-    let Expr::RecurLoop(is_meta, allow_diverge, ..) = Arena::expr(ast, loop_id)._.value else {
-        Test::fail("expected RecurLoop")
+    let Expr::LoopExpr(allow_diverge, ..) = Arena::expr(ast, loop_id)._.value else {
+        Test::fail("expected LoopExpr")
         return ()
     }
-    Test::assert(!is_meta && allow_diverge)
+    Test::assert(allow_diverge)
 }
 
 meta[Test::Case]
@@ -336,15 +336,15 @@ fn parses_separators_recovery_and_mapped_storage() -> () {
         "fn ok_after_seps() -> int {{",
         "    1;;;2",
         "}}",
-        "type Mapped<K> = .{{ in(K) as k -> mut (k): int }}",
-        "type Select<T, fs> = .{{ in(fs) as f -> f.slot f.access (f.key): T.[f.key] }}",
-        "type MutSlot<T, fs> = .{{ in(fs) as f -> f.slot mut (f.key): T.[f.key] }}",
-        "type Tup<K> = (in(K) as k -> int)",
+        "type Mapped<K> = .{{ for K as k -> mut (k): int }}",
+        "type Select<T, fs> = .{{ for fs as f -> f.slot f.access (f.key): T.[f.key] }}",
+        "type MutSlot<T, fs> = .{{ for fs as f -> f.slot mut (f.key): T.[f.key] }}",
+        "type Tup<K> = (for K as k -> int)",
         "fn comps(xs: []int) -> () {{",
-        "    let a = [in(xs) as x -> x + 1]",
-        "    let m = [in(xs) as x -> x: x * 2]",
-        "    let r = .{{ in([\"a\", \"b\"]) as k -> (k): 1 }}",
-        "    let t = (in([1, 2]) as x -> x)",
+        "    let a = [for xs as x -> x + 1]",
+        "    let m = [for xs as x -> x: x * 2]",
+        "    let r = .{{ for [\"a\", \"b\"] as k -> (k): 1 }}",
+        "    let t = (for [1, 2] as x -> x)",
         "    let _ = (a, m, r, t)",
         "}}",
         "",
@@ -420,7 +420,7 @@ fn parses_bare_where_and_refinement_predicates_and_rejects_compound_range_lhs() 
         "    a <= b",
         "    -> \\r -> r >= a",
         "{{",
-        "    recur a..b as cur",
+        "    loop a..b as cur",
         "    where",
         "        a <= cur && cur <= b",
         "        recur(b - cur)",
@@ -514,27 +514,22 @@ fn parses_linear_fn_types_and_generic_args() -> () {
 }
 
 meta[Test::Case]
-fn parses_data_first_in_gen_and_merged_recur_in() -> () {
+fn parses_for_loop_break_continue_and_comprehensions() -> () {
     let src = lines([
         "fn demo(xs: []int, ys: []int) -> int {{",
-        "    let s = recur in(xs) as x, 0 as acc {{",
-        "        recur(acc + x)",
-        "    }} else {{",
-        "        acc",
+        "    let s = for xs as x, 0 as acc {{",
+        "        if x < 0 {{ continue acc }}",
+        "        if x > 99 {{ break acc }}",
+        "        acc + x",
         "    }}",
-        "    let z = recur in(xs) as x, in(ys) as y, 0 as acc {{",
-        "        recur(acc + x * y)",
-        "    }} else {{",
-        "        acc",
-        "    }}",
-        "    let mem = recur in(3, xs) as found, 0..2 as i {{",
+        "    let mem = loop in(3, xs) as found, 0..2 as i {{",
         "        if found {{ true }} else {{ recur(false, i + 1) }}",
         "    }} else {{",
         "        found",
         "    }}",
-        "    let _ = [in(xs) as x -> x + 1]",
-        "    let _ = [in(xs) as x -> x: x * 2]",
-        "    if mem {{ s + z }} else {{ s }}",
+        "    let _ = [for xs as x -> x + 1]",
+        "    let _ = [for xs as x -> x: x * 2]",
+        "    if mem {{ s + len(ys) }} else {{ s }}",
         "}}",
         "",
     ])
@@ -543,7 +538,7 @@ fn parses_data_first_in_gen_and_merged_recur_in() -> () {
     Test::assert_eq(
         parse_err_code(
             55,
-            "fn f() -> () {{ recur @diverge in(0..3) as i {{ () }} }}\n",
+            "fn f() -> () {{ for 0..3 as i, 0 as a, 1 as b {{ a }} }}\n",
             FileKind::Module,
         ),
         Code::E0120,
@@ -551,7 +546,7 @@ fn parses_data_first_in_gen_and_merged_recur_in() -> () {
     Test::assert_eq(
         parse_err_code(
             56,
-            "fn f(xs: []int) -> () {{ recur in(xs) as mut x {{ () }} }}\n",
+            "fn f(xs: []int) -> () {{ for xs as mut x {{ () }} }}\n",
             FileKind::Module,
         ),
         Code::E0120,
@@ -559,14 +554,14 @@ fn parses_data_first_in_gen_and_merged_recur_in() -> () {
 }
 
 meta[Test::Case]
-fn parses_meta_recur_in_blocks_and_match() -> () {
+fn parses_meta_for_in_blocks_and_match() -> () {
     let src = lines([
         "fn demo<T>(v: T) -> str {{",
-        "    meta recur in(Meta::fields(<T>)) as f {{",
+        "    meta for Meta::fields(<T>) as f {{",
         "        let _ = f.key",
         "    }}",
         "    match v {{",
-        "        meta recur in(Meta::sum_cases(<T>)) as c {{",
+        "        meta for Meta::sum_cases(<T>) as c {{",
         "            meta if c.arity == 0 {{",
         "                T::[c.tag] -> c.tag",
         "            }} else {{",
@@ -580,13 +575,17 @@ fn parses_meta_recur_in_blocks_and_match() -> () {
     let ast = parse_ok(57, src, FileKind::Module)
     Test::assert_eq(len(Arena::items(ast)), 1)
     Test::assert_eq(
-        parse_err_code(58, "fn f() -> () {{ meta recur 0 as i {{ () }} }}\n", FileKind::Module),
+        parse_err_code(
+            58,
+            "fn f() -> () {{ meta for 0..2 as i, 0 as a {{ () }} }}\n",
+            FileKind::Module,
+        ),
         Code::E0120,
     )
     Test::assert_eq(
         parse_err_code(
             59,
-            "fn f() -> () {{ meta recur in(0..2) as i {{ () }} else {{ () }} }}\n",
+            "fn f() -> () {{ meta for 0..2 as i {{ () }} else {{ () }} }}\n",
             FileKind::Module,
         ),
         Code::E0120,
@@ -666,12 +665,12 @@ meta[Test::Case]
 fn parses_omitted_as_wildcard_in_generators() -> () {
     let src = lines([
         "fn demo(n: int) -> () {{",
-        "    let zs = [in(0..4) -> 0]",
-        "    recur in(0..n) {{ () }}",
-        "    recur in(0..n), 0 as cur {{",
-        "        if cur < 3 {{ recur(cur + 1) }}",
+        "    let zs = [for 0..4 -> 0]",
+        "    for 0..n {{ () }}",
+        "    let _ = for 0..n, 0 as cur {{",
+        "        if cur < 3 {{ cur + 1 }} else {{ break cur }}",
         "    }}",
-        "    meta recur in(0..2) {{ () }}",
+        "    meta for 0..2 {{ () }}",
         "    let _ = zs",
         "}}",
         "",

@@ -33,61 +33,61 @@ fn validate_tokens(
     let mut closers: []Closer = []
     let frozen: []RefUse = {
         let mut refs: []RefUse = []
-        recur in(0..n) as idx, true as expect_atom {
+        let _ = for 0..n as idx, true as expect_atom {
             let tok = toks[idx]
             match tok._.kind {
                 EbnfLexer::TokKind::Eof -> {
                     if expect_atom || len(ref closers) > 0 {
                         return Err(ebnf_err(tok, "expected a valid expression or delimiter"))
                     }
-                    recur(expect_atom)
+                    expect_atom
                 }
                 EbnfLexer::TokKind::Name(name) -> {
                     Array::push(mut refs, RefUse::(.{ name, line: tok._.line, col: tok._.col }))
-                    recur(false)
+                    false
                 }
-                EbnfLexer::TokKind::StrLit | EbnfLexer::TokKind::CharClass(_) -> recur(false)
+                EbnfLexer::TokKind::StrLit | EbnfLexer::TokKind::CharClass(_) -> false
                 EbnfLexer::TokKind::LeftBracket -> {
                     Array::push(mut closers, Closer::Bracket)
-                    recur(true)
+                    true
                 }
                 EbnfLexer::TokKind::LeftBrace -> {
                     Array::push(mut closers, Closer::Brace)
-                    recur(true)
+                    true
                 }
                 EbnfLexer::TokKind::LeftParen -> {
                     Array::push(mut closers, Closer::Paren)
-                    recur(true)
+                    true
                 }
                 EbnfLexer::TokKind::RightBracket -> {
                     expect_close(Closer::Bracket, "']'", expect_atom, tok)?
-                    recur(false)
+                    false
                 }
                 EbnfLexer::TokKind::RightBrace -> {
                     expect_close(Closer::Brace, "'}}'", expect_atom, tok)?
-                    recur(false)
+                    false
                 }
                 EbnfLexer::TokKind::RightParen -> {
                     expect_close(Closer::Paren, "')'", expect_atom, tok)?
-                    recur(false)
+                    false
                 }
                 EbnfLexer::TokKind::Pipe -> {
                     if expect_atom {
                         return Err(ebnf_err(tok, "unexpected '|'"))
                     }
-                    recur(true)
+                    true
                 }
                 EbnfLexer::TokKind::Star -> {
                     if expect_atom {
                         return Err(ebnf_err(tok, "unexpected '*'"))
                     }
-                    recur(expect_atom)
+                    expect_atom
                 }
                 EbnfLexer::TokKind::Plus -> {
                     if expect_atom {
                         return Err(ebnf_err(tok, "unexpected '+'"))
                     }
-                    recur(expect_atom)
+                    expect_atom
                 }
             }
         }
@@ -136,7 +136,7 @@ mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Repor
     let n = len(lines)
     var mut cur_body = String::Builder::create()
 
-    let (has_any, saw_prefix_content, cur_name, cur_line, cur_col, active) = recur
+    let (has_any, saw_prefix_content, cur_name, cur_line, cur_col, active) = loop
         0..n as i,
         false as has_any,
         false as saw_prefix_content,
@@ -227,16 +227,16 @@ pub fn check_grammar(
     let mut defs: [str: (str, int)] = [:]
     let mut edges: [str: []str] = [:]
 
-    recur in(blocks) as block {
+    for blocks as block {
         if block._.language != "ebnf" {
-            recur()
+            continue
         }
         let mut parsed: []Production = []
         parse_block(block, mut parsed)
         if Array::any(block._.sections, \s -> in(s, notation_sections)) {
-            recur()
+            continue
         }
-        recur in(ref parsed) as prod {
+        for ref parsed as prod {
             if let Some(prev_path, prev_line) = defs?[prod._.name] {
                 Diag::emit(
                     block._.path,
@@ -247,13 +247,13 @@ pub fn check_grammar(
                 )
             }
             defs[prod._.name] = (block._.path, prod._.line)
-            edges[prod._.name] = [in(prod._.refs) as r -> r._.name]
+            edges[prod._.name] = [for prod._.refs as r -> r._.name]
             Array::push(mut all_prods, prod)
         }
     }
 
-    recur in(ref all_prods) as prod {
-        recur in(prod._.refs) as r {
+    for ref all_prods as prod {
+        for prod._.refs as r {
             if defs?[r._.name] == None && !in(r._.name, externals) {
                 Diag::emit(
                     prod._.path,
@@ -271,18 +271,18 @@ pub fn check_grammar(
     }
     let mut reachable: Set<str> = Set::empty<str>()
     let mut queue: []str = []
-    recur in(roots) as root_name {
+    for roots as root_name {
         if defs?[root_name] != None && !in(root_name, ref reachable) {
             Set::insert(mut reachable, root_name)
             Array::push(mut queue, root_name)
         }
     }
-    recur @diverge {
+    loop @diverge {
         if let Some(cur) = Array::pop(mut queue) {
             let Some(nexts) = edges?[cur] else {
                 recur()
             }
-            recur in(nexts) as nxt {
+            for nexts as nxt {
                 if defs?[nxt] != None && !in(nxt, ref reachable) {
                     Set::insert(mut reachable, nxt)
                     Array::push(mut queue, nxt)
@@ -291,7 +291,7 @@ pub fn check_grammar(
             recur()
         }
     }
-    recur in(ref all_prods) as prod {
+    for ref all_prods as prod {
         if !in(prod._.name, ref reachable) {
             Diag::emit(
                 prod._.path,

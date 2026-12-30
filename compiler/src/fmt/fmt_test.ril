@@ -202,7 +202,7 @@ meta[Test::Case]
 fn loop_spec_where_comments_and_unified_diff() -> () {
     let loop_src = lines([
         "fn demo(n: 0..) -> int {{",
-        "    recur 0 as i",
+        "    loop 0 as i",
         "    where",
         "        -- loop invariant comment",
         "        (i >= 0) -- trailing invariant comment",
@@ -233,7 +233,7 @@ fn loop_spec_where_comments_and_unified_diff() -> () {
 
     let diverge_src = lines([
         "fn spin(n: int) -> int {{",
-        "    recur @diverge n as x {{",
+        "    loop @diverge n as x {{",
         "        if x == 0 {{",
         "            0",
         "        }} else {{",
@@ -318,9 +318,9 @@ fn deterministic_prng_formatter_idempotency_property() -> () {
         "fn h(c: bool) -> int {{\n    if c {{ 1 }} else {{ 2 }}\n}}\n",
     ]
     let n = len(decl_frags)
-    recur 0..24 as trial, 0x1357_9BDF as seed {
+    loop 0..24 as trial, 0x1357_9BDF as seed {
         let mut sb = String::Builder::create()
-        let next_seed = recur 0..4 as k, seed as s {
+        let next_seed = loop 0..4 as k, seed as s {
             let s1 = next_rand(s)
             let idx = s1 % n
             if in(idx, 0..n) {
@@ -350,7 +350,7 @@ meta[Test::Case]
 fn doc_render_bounded_line_suffix_and_nested_groups() -> () {
     let mut arena = Docs::new_arena()
     let mut parts: []Docs::DocId = []
-    recur in(0..16) as i {
+    for 0..16 as i {
         let label = Docs::text(mut arena, "item_{i}")
         let suf = Docs::line_suffix(mut arena, Docs::text(mut arena, " -- note {i}"))
         let body = Docs::group_concat(
@@ -425,14 +425,14 @@ fn formats_record_callable_fields_and_recur_where_newline() -> () {
 
     let recur_where_in = lines([
         "fn run(n: int) -> int {{",
-        "    recur 1 as width, 0 as left where (width > 0) {{",
+        "    loop 1 as width, 0 as left where (width > 0) {{",
         "        if left < n {{ recur(width, left + 1) }} else {{ width }}",
         "    }}",
         "}}",
     ])
     let recur_where_expected = lines([
         "fn run(n: int) -> int {{",
-        "    recur 1 as width, 0 as left",
+        "    loop 1 as width, 0 as left",
         "    where (width > 0) {{",
         "        if left < n {{ recur(width, left + 1) }} else {{ width }}",
         "    }}",
@@ -462,7 +462,7 @@ fn tuple_destructuring_collapses_sticky_trailing_comma_and_recur_wraps_cleanly()
 
     let short_recur = lines([
         "fn sum(n: int) -> int {{",
-        "    recur 0..n as i, 0 as acc {{",
+        "    loop 0..n as i, 0 as acc {{",
         "        recur(i + 1, acc + i)",
         "    }} else {{",
         "        acc",
@@ -473,14 +473,14 @@ fn tuple_destructuring_collapses_sticky_trailing_comma_and_recur_wraps_cleanly()
 
     let long_recur = lines([
         "fn long_loop(xs: []int) -> int {{",
-        "    recur 0..len(xs) as current_element_index, 0 as accumulated_total_sum, 1 as multiplier_factor, false as found_marker {{",
+        "    loop 0..len(xs) as current_element_index, 0 as accumulated_total_sum, 1 as multiplier_factor, false as found_marker {{",
         "        recur(current_element_index + 1, accumulated_total_sum, multiplier_factor, found_marker)",
         "    }}",
         "}}",
     ])
     let expected_long_recur = lines([
         "fn long_loop(xs: []int) -> int {{",
-        "    recur",
+        "    loop",
         "        0..len(xs) as current_element_index,",
         "        0 as accumulated_total_sum,",
         "        1 as multiplier_factor,",
@@ -493,15 +493,15 @@ fn tuple_destructuring_collapses_sticky_trailing_comma_and_recur_wraps_cleanly()
     Test::assert_eq(fmt_idempotent(long_recur), expected_long_recur)
 
     let unified_comps = lines([
-        "type Select<T, fs> = .{{ in(fs) as f -> f.slot f.access (f.key): T.[f.key] }}",
-        "type MutSlot<T, fs> = .{{ in(fs) as f -> f.slot mut (f.key): T.[f.key] }}",
-        "type PlainMap<K> = .{{ in(K) as k -> (k): int }}",
-        "type Tup<K> = (in(K) as k -> int)",
+        "type Select<T, fs> = .{{ for fs as f -> f.slot f.access (f.key): T.[f.key] }}",
+        "type MutSlot<T, fs> = .{{ for fs as f -> f.slot mut (f.key): T.[f.key] }}",
+        "type PlainMap<K> = .{{ for K as k -> (k): int }}",
+        "type Tup<K> = (for K as k -> int)",
         "fn comps(xs: []int) -> () {{",
-        "    let a = [in(xs) as x -> x + 1]",
-        "    let m = [in(xs) as x -> x: x * 2]",
-        "    let r = .{{ in([\"a\", \"b\"]) as k -> (k): 1 }}",
-        "    let t = (in([1, 2]) as x -> x)",
+        "    let a = [for xs as x -> x + 1]",
+        "    let m = [for xs as x -> x: x * 2]",
+        "    let r = .{{ for [\"a\", \"b\"] as k -> (k): 1 }}",
+        "    let t = (for [1, 2] as x -> x)",
         "    let _ = (a, m, r, t)",
         "}}",
     ])
@@ -546,16 +546,16 @@ meta[Test::Case]
 fn in_let_typed_and_field_ref_roundtrip() -> () {
     let src = lines([
         "fn check(xs: []int, pairs: [](str, int), rows: []Row) -> []str {{",
-        "    recur in(xs) as x: int {{",
+        "    for xs as x: int {{",
         "        let _ = x",
         "    }}",
-        "    recur in(1..5) as n |> Positive {{",
+        "    for 1..5 as n |> Positive {{",
         "        let _ = n",
         "    }}",
-        "    recur in(rows) as .{{ id, ref items }} {{",
+        "    for rows as .{{ id, ref items }} {{",
         "        let _ = (id, len(ref items))",
         "    }}",
-        "    [in(pairs) as (k, _): (str, int) -> k]",
+        "    [for pairs as (k, _): (str, int) -> k]",
         "}}",
     ])
     Test::assert_eq(fmt_idempotent(src), src)
@@ -622,7 +622,7 @@ fn unified_return_guard_pipe_wrapping_and_signature_priority() -> () {
         "    a <= b",
         "    -> \\r -> r >= a",
         "{{",
-        "    recur a..b as cur",
+        "    loop a..b as cur",
         "    where",
         "        a <= cur && cur <= b",
         "        recur(b - cur)",
@@ -689,33 +689,32 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
 
     let merged_recur_src = lines([
         "fn demo(xs: []int, ys: []int) -> int {{",
-        "    let s = recur in(xs) as x, 0 as acc {{",
-        "        recur(acc + x)",
-        "    }} else {{",
-        "        acc",
+        "    let s = for xs as x, 0 as acc {{",
+        "        if x < 0 {{",
+        "            continue acc",
+        "        }}",
+        "        if x > 99 {{",
+        "            break acc",
+        "        }}",
+        "        acc + x",
         "    }}",
-        "    let z = recur in(xs) as x, in(ys) as y, 0 as acc {{",
-        "        recur(acc + x * y)",
-        "    }} else {{",
-        "        acc",
-        "    }}",
-        "    let b = recur in(3, xs) as found, 0..2 as i {{",
+        "    let b = loop in(3, xs) as found, 0..2 as i {{",
         "        if found {{ true }} else {{ recur(false, i + 1) }}",
         "    }} else {{",
         "        found",
         "    }}",
-        "    if b {{ s + z }} else {{ s }}",
+        "    if b {{ s + len(ys) }} else {{ s }}",
         "}}",
     ])
     Test::assert_eq(fmt_idempotent(merged_recur_src), merged_recur_src)
 
     let meta_recur_src = lines([
         "fn demo<T>(v: T) -> str {{",
-        "    meta recur in(Meta::fields(<T>)) as f {{",
+        "    meta for Meta::fields(<T>) as f {{",
         "        let _ = f.key",
         "    }}",
         "    match v {{",
-        "        meta recur in(Meta::sum_cases(<T>)) as c {{",
+        "        meta for Meta::sum_cases(<T>) as c {{",
         "            meta if c.arity == 0 {{",
         "                T::[c.tag] -> c.tag",
         "            }} else {{",

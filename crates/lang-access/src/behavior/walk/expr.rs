@@ -620,13 +620,14 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, *no_expr, all_fns);
                 }
             }
-            Expr::RecurLoop {
+            Expr::For {
                 is_meta,
-                allow_diverge,
-                inits,
+                source,
+                state,
                 spec,
                 body,
                 exit,
+                ..
             } => {
                 if *is_meta {
                     if self
@@ -641,6 +642,23 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, *body, all_fns);
                     return;
                 }
+                self.walk_expr(ctx, *source, all_fns);
+                if let Some(st) = state {
+                    self.walk_expr(ctx, st.value, all_fns);
+                }
+                self.walk_block(ctx, &[], &spec.helpers, span, all_fns);
+                self.walk_expr(ctx, *body, all_fns);
+                if let Some(exit) = exit {
+                    self.walk_expr(ctx, *exit, all_fns);
+                }
+            }
+            Expr::Loop {
+                allow_diverge,
+                inits,
+                spec,
+                body,
+                exit,
+            } => {
                 for init in inits {
                     self.walk_expr(ctx, init.value, all_fns);
                 }
@@ -661,9 +679,9 @@ impl<'a> Collector<'a> {
                         enclosing_fn: ctx.enclosing_fn,
                         cause: WitnessCause::Loop,
                         detail: Some(if *allow_diverge {
-                            "explicit `recur @diverge` loop".into()
+                            "explicit `loop @diverge` loop".into()
                         } else {
-                            "unproved `recur` loop".into()
+                            "unproved `loop`".into()
                         }),
                         explicit: *allow_diverge,
                     });
@@ -862,7 +880,7 @@ impl<'a> Collector<'a> {
                     }
                     self.walk_expr(ctx, *body, all_fns);
                 }
-                MatchArm::MetaRecur { arms, span, .. } => {
+                MatchArm::MetaFor { arms, span, .. } => {
                     if self
                         .program
                         .staging

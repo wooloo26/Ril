@@ -310,6 +310,13 @@ pub enum TirExpr {
         yes: TirExprId,
         no: Option<TirExprId>,
     },
+    For {
+        source: TirInSource,
+        pattern: TirPatId,
+        state: Option<Box<TirRecurInit>>,
+        body: TirExprId,
+        exit: Option<TirExprId>,
+    },
     RecurLoop {
         inits: Vec<TirRecurInit>,
         body: TirExprId,
@@ -332,6 +339,8 @@ pub enum TirExpr {
         arms: Vec<TirGuardArm>,
     },
     Return(Option<TirExprId>),
+    Break(Option<TirExprId>),
+    Continue(Option<TirExprId>),
     TailJump {
         target: Option<DefinitionId>,
         target_span: Span,

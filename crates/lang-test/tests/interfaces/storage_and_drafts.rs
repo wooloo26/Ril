@@ -72,20 +72,16 @@ pub mut fn append_branch(mut items: []Action, flag: bool) -> () {
     Array::push(mut items, count)
 }
 pub mut fn append_fixed(mut items: []Action) -> () {
-    recur 0..2 as i..end {
-        if i < end {
-            Array::push(mut items, count)
-            recur((i + 1)..end)
-        }
+    loop 0..2 as i..end {
+        Array::push(mut items, count)
+        recur((i + 1)..end)
     }
     Array::push(mut items, freeze)
 }
 pub mut fn append_variable(mut items: []Action, times: int) -> () {
-    recur 0..times as i..end {
-        if i < end {
-            Array::push(mut items, count)
-            recur((i + 1)..end)
-        }
+    loop 0..times as i..end {
+        Array::push(mut items, count)
+        recur((i + 1)..end)
     }
     Array::push(mut items, freeze)
 }
@@ -1329,7 +1325,7 @@ pub type sum Mode { Fast; Slow(int) }
 
 pub type fn TagOf<S |> Meta::Sum> -> type sum {
     <sum {
-        in(Meta::sum_cases(<S>)) as c -> (c.tag)
+        for Meta::sum_cases(<S>) as c -> (c.tag)
     }>
 }
 

@@ -4,7 +4,7 @@ use lang_hir::{DefinitionId, DefinitionKind, Program as HirProgram, Resolution};
 use lang_source::span::{FileId, Span};
 use lang_syntax::syntax::{
     Ast, Condition, ConditionItem, Expr, ExprId, GuardArm, Handler, InTarget, Literal, LiteralKind,
-    MatchArm, Member, Parameter, Pattern, PatternId, RecurArg, RecurInit, StmtId, StmtKind,
+    LoopInit, MatchArm, Member, Parameter, Pattern, PatternId, RecurArg, StmtId, StmtKind,
     StringPart, Transfer, Type, TypeDefinition,
 };
 
@@ -838,24 +838,41 @@ impl<'a> TirLowerer<'a> {
                 yes: self.lower_expr(file, *yes),
                 no: no.map(|n| self.lower_expr(file, n)),
             },
-            Expr::RecurLoop {
+            Expr::For {
                 is_meta: true,
                 body,
                 ..
             } => TirExpr::MetaRecur {
                 body: self.lower_expr(file, *body),
             },
-            Expr::RecurLoop {
+            Expr::For {
                 is_meta: false,
-                inits,
+                source,
+                pattern,
+                state,
                 body,
                 exit,
                 ..
+            } => TirExpr::For {
+                source: self.lower_in_source(file, *source),
+                pattern: self.lower_pat(file, *pattern),
+                state: state.as_deref().map(|st| {
+                    Box::new(TirRecurInit {
+                        iter_source: None,
+                        pattern: self.lower_pat(file, st.pattern),
+                        value: self.lower_expr(file, st.value),
+                    })
+                }),
+                body: self.lower_expr(file, *body),
+                exit: exit.map(|e| self.lower_expr(file, e)),
+            },
+            Expr::Loop {
+                inits, body, exit, ..
             } => TirExpr::RecurLoop {
                 inits: inits
                     .iter()
-                    .map(|init: &RecurInit| TirRecurInit {
-                        iter_source: init.is_iter.then(|| self.lower_in_source(file, init.value)),
+                    .map(|init: &LoopInit| TirRecurInit {
+                        iter_source: None,
                         pattern: self.lower_pat(file, init.pattern),
                         value: self.lower_expr(file, init.value),
                     })
@@ -900,10 +917,11 @@ impl<'a> TirLowerer<'a> {
                     })
                     .collect(),
             },
-            Expr::Transfer {
-                kind: Transfer::Return,
-                value,
-            } => TirExpr::Return(value.map(|v| self.lower_expr(file, v))),
+            Expr::Transfer { kind, value } => match kind {
+                Transfer::Return => TirExpr::Return(value.map(|v| self.lower_expr(file, v))),
+                Transfer::Break => TirExpr::Break(value.map(|v| self.lower_expr(file, v))),
+                Transfer::Continue => TirExpr::Continue(value.map(|v| self.lower_expr(file, v))),
+            },
             Expr::TailJump { target, args } => TirExpr::TailJump {
                 target: self.resolve(target.span),
                 target_span: target.span,
@@ -1076,7 +1094,7 @@ impl<'a> TirLowerer<'a> {
                     guard_span: guard.as_ref().map(|g| g.span),
                     body: self.lower_expr(file, *body),
                 },
-                MatchArm::MetaRecur { arms, span, .. } => TirMatchArm::MetaRecur {
+                MatchArm::MetaFor { arms, span, .. } => TirMatchArm::MetaRecur {
                     span: *span,
                     arms: self.lower_match_arms(file, arms),
                 },

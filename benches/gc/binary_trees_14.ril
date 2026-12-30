@@ -39,12 +39,10 @@ fn main() -> () {
 
     let long_lived = make_tree(max_depth)
 
-    let total_checks = recur min_depth..=max_depth as depth, 0 as grand_total {
+    let total_checks = loop min_depth..=max_depth as depth, 0 as grand_total {
         let iterations = 1 << (max_depth - depth + min_depth)
-        let sum = recur in(0..iterations), 0 as acc {
-            recur(acc + check_tree(make_tree(depth)))
-        } else {
-            acc
+        let sum = for 0..iterations, 0 as acc {
+            acc + check_tree(make_tree(depth))
         }
         recur(depth + 2, grand_total + sum)
     } else {

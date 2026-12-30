@@ -322,7 +322,8 @@ pub(super) fn walk_stmt(
                                     | Expr::If { is_meta: false, .. }
                                     | Expr::Match { is_meta: false, .. }
                                     | Expr::GuardMatch { is_meta: false, .. }
-                                    | Expr::RecurLoop { is_meta: false, .. }
+                                    | Expr::For { is_meta: false, .. }
+                                    | Expr::Loop { .. }
                             );
                         let replacement = if needs_parens {
                             format!("meta ({val_txt})")

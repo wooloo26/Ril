@@ -28,7 +28,32 @@ pub(super) struct RecurSlot {
 }
 
 #[derive(Clone)]
+pub(super) struct ForFoldState {
+    pub(super) ty: Ty,
+    pub(super) simple_def: Option<DefinitionId>,
+}
+
+#[derive(Clone)]
+pub(super) enum LoopFrameKind {
+    For {
+        state: Option<ForFoldState>,
+        break_expected: Option<Ty>,
+        has_exit: bool,
+    },
+    Loop {
+        break_expected: Option<Ty>,
+    },
+}
+
+#[derive(Default)]
+pub(super) struct LoopBreakTrack {
+    pub(super) breaks: Vec<(Ty, Span, super::solver::Dbm)>,
+    pub(super) continue_count: usize,
+}
+
+#[derive(Clone)]
 pub(super) struct RecurFrame {
+    pub(super) kind: LoopFrameKind,
     pub(super) slots: Vec<RecurSlot>,
     pub(super) invariants: Vec<syntax::WhereProof>,
     pub(super) rank_measures: Vec<(Vec<syntax::ExprId>, Span)>,
@@ -39,6 +64,7 @@ pub(super) struct RecurFrame {
     pub(super) tracked_int_places: Vec<(super::solver::Place, super::solver::Atom)>,
     pub(super) diff_pairs: Vec<(usize, usize)>,
     pub(super) entry_defer_depth: usize,
+    pub(super) is_fn_tail: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]

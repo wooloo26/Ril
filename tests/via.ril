@@ -504,7 +504,7 @@ fn bad() -> int {
 -- @case via_non_shared_length_preservation_rejects_shared_array compile-fail E0520
 fn map_via(via xs: []int, f: fn(int) @& -> int) -> new []int {
     let mut out: []int = []
-    recur 0..len(ref xs) as i {
+    loop 0..len(ref xs) as i {
         Array::push(mut out, f(xs[i]))
         recur(i + 1)
     } else {
@@ -1852,17 +1852,17 @@ fn bad() -> () {
 -- @case in_as_via_array_and_map_patterns_pass compile-pass
 ref fn sum_array_via<T>(ref xs: [via]T, f: fn(via T) @& -> int) -> int {
     var total = 0
-    recur in(xs) as via x {
+    for xs as via x {
         total += f(x)
     }
     total
 }
 ref fn map_array_via<T, U>(ref xs: [via]T, f: fn(via T) @& -> U) -> new []U |> SameLen<xs> {
-    [in(xs) as via x -> f(x)]
+    [for xs as via x -> f(x)]
 }
 ref fn sum_map_via<K, V>(ref m: [K: via V], f: fn(K, via V) @& -> int) -> int {
     var total = 0
-    recur in(m) as (k, via v) {
+    for m as (k, via v) {
         total += f(k, v)
     }
     total
@@ -1881,7 +1881,7 @@ fn ok() -> int {
 -- @case in_as_via_outside_via_scope_rejected_e0412 compile-fail E0412
 ref fn bad(ref xs: [mut]Cell) -> int {
     var total = 0
-    recur in(xs) as via x {
+    for xs as via x {
         total += x.count
     }
     total
@@ -1890,7 +1890,7 @@ ref fn bad(ref xs: [mut]Cell) -> int {
 -- @case in_as_via_on_fixed_source_in_via_scope_rejected_e0550 compile-fail E0550
 ref fn bad<T>(ref _dummy: [via]T, ref xs: [mut]Cell) -> int {
     var total = 0
-    recur in(xs) as via x {
+    for xs as via x {
         total += x.count
     }
     total
@@ -1900,7 +1900,7 @@ ref fn bad<T>(ref _dummy: [via]T, ref xs: [mut]Cell) -> int {
 type Item = .{ id: int, mut cell: Cell }
 ref fn sum_items(ref xs: [via]Item) -> int {
     var total = 0
-    recur in(xs) as via .{ id, cell } {
+    for xs as via .{ id, cell } {
         total += id + cell.count
     }
     total

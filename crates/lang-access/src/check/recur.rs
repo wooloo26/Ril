@@ -10,7 +10,7 @@ struct IterInitInfo {
 }
 
 struct RecurLoopSpec<'a> {
-    state_inits: &'a [&'a lang_syntax::syntax::RecurInit],
+    state_inits: &'a [&'a lang_syntax::syntax::LoopInit],
     slot_infos: &'a [RecurSlotAccess],
     iter_inits: &'a [IterInitInfo],
     prior_holds: usize,
@@ -24,7 +24,7 @@ impl Analyzer<'_> {
         &self,
         ctx: &Context,
         ledger: &Ledger,
-        inits: &[lang_syntax::syntax::RecurInit],
+        inits: &[lang_syntax::syntax::LoopInit],
         body: ExprId,
         span: Span,
     ) -> Option<(RecurCollectionTraversal, Datum)> {
@@ -142,18 +142,17 @@ impl Analyzer<'_> {
                     hi: hi_name,
                     inclusive: false,
                 } => {
-                    let Some((guard_span, cond_lo_decl, cond_hi_decl)) = two_end_guard else {
-                        continue;
-                    };
-                    if lo_name.span != cond_lo_decl || hi_name.span != cond_hi_decl {
-                        continue;
-                    }
+                    let guard_span = two_end_guard
+                        .filter(|&(_, cond_lo_decl, cond_hi_decl)| {
+                            lo_name.span == cond_lo_decl && hi_name.span == cond_hi_decl
+                        })
+                        .map(|(s, _, _)| s);
                     (
                         false,
                         lo_name.span,
                         lo_name.value.clone(),
                         Some(hi_name.span),
-                        Some(guard_span),
+                        guard_span,
                     )
                 }
                 _ => continue,
@@ -207,7 +206,7 @@ impl Analyzer<'_> {
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
-        inits: &[lang_syntax::syntax::RecurInit],
+        inits: &[lang_syntax::syntax::LoopInit],
         body: ExprId,
         exit: Option<ExprId>,
         span: Span,
@@ -258,82 +257,89 @@ impl Analyzer<'_> {
                 if *pat_inc != inclusive {
                     return None;
                 }
-                let Expr::Block { statements, .. } = &ast.expr(body).value else {
-                    return None;
-                };
-                let [only_stmt] = statements.as_slice() else {
-                    return None;
-                };
-                let StmtKind::Expr(if_id) = ast.stmt(*only_stmt).value.kind else {
-                    return None;
-                };
-                let Expr::If {
-                    condition,
-                    yes,
-                    no: None,
-                    ..
-                } = &ast.expr(if_id).value
-                else {
-                    return None;
-                };
-                let cond_id = condition.as_single_expr()?;
-                let (cond_lo, cond_hi) = match &ast.expr(cond_id).value {
-                    Expr::Binary { left, op, right } => {
-                        let expected_op = if inclusive { "<=" } else { "<" };
-                        if op.value != expected_op {
-                            return None;
-                        }
-                        (*left, *right)
-                    }
-                    Expr::In {
-                        value,
-                        target:
-                            lang_syntax::syntax::InTarget::Range {
-                                start,
-                                end: Some(hi_expr),
-                                inclusive: in_inc,
-                                ..
-                            },
+                // Bounded dual-endpoint `loop` is auto-guarded, so the body is directly
+                // guarded by `lo < hi` / `lo <= hi`. Also peel an optional redundant `if lo < hi`
+                // wrapper if present.
+                let inner_body = (|| -> Option<ExprId> {
+                    let Expr::Block { statements, .. } = &ast.expr(body).value else {
+                        return None;
+                    };
+                    let [only_stmt] = statements.as_slice() else {
+                        return None;
+                    };
+                    let StmtKind::Expr(if_id) = ast.stmt(*only_stmt).value.kind else {
+                        return None;
+                    };
+                    let Expr::If {
+                        condition,
+                        yes,
+                        no: None,
                         ..
-                    } => {
-                        if *in_inc != inclusive {
-                            return None;
+                    } = &ast.expr(if_id).value
+                    else {
+                        return None;
+                    };
+                    let cond_id = condition.as_single_expr()?;
+                    let (cond_lo, cond_hi) = match &ast.expr(cond_id).value {
+                        Expr::Binary { left, op, right } => {
+                            let expected_op = if inclusive { "<=" } else { "<" };
+                            if op.value != expected_op {
+                                return None;
+                            }
+                            (*left, *right)
                         }
-                        let lo_ok = match start {
-                            None => true,
-                            Some(lo_e) => match &ast.expr(*lo_e).value {
-                                Expr::Literal(lit) if lit.kind == LiteralKind::Int => lit
-                                    .text
-                                    .replace('_', "")
-                                    .parse::<i64>()
-                                    .is_ok_and(|v| v <= start_val),
-                                _ => false,
-                            },
-                        };
-                        if !lo_ok {
-                            return None;
+                        Expr::In {
+                            value,
+                            target:
+                                lang_syntax::syntax::InTarget::Range {
+                                    start,
+                                    end: Some(hi_expr),
+                                    inclusive: in_inc,
+                                    ..
+                                },
+                            ..
+                        } => {
+                            if *in_inc != inclusive {
+                                return None;
+                            }
+                            let lo_ok = match start {
+                                None => true,
+                                Some(lo_e) => match &ast.expr(*lo_e).value {
+                                    Expr::Literal(lit) if lit.kind == LiteralKind::Int => lit
+                                        .text
+                                        .replace('_', "")
+                                        .parse::<i64>()
+                                        .is_ok_and(|v| v <= start_val),
+                                    _ => false,
+                                },
+                            };
+                            if !lo_ok {
+                                return None;
+                            }
+                            (*value, *hi_expr)
                         }
-                        (*value, *hi_expr)
+                        _ => return None,
+                    };
+                    let Expr::Path(lp) = &ast.expr(cond_lo).value else {
+                        return None;
+                    };
+                    let Expr::Path(rp) = &ast.expr(cond_hi).value else {
+                        return None;
+                    };
+                    if self.declaration(lp.span) != Some(lo_name.span)
+                        || self.declaration(rp.span) != Some(hi_name.span)
+                    {
+                        return None;
                     }
-                    _ => return None,
-                };
-                let Expr::Path(lp) = &ast.expr(cond_lo).value else {
-                    return None;
-                };
-                let Expr::Path(rp) = &ast.expr(cond_hi).value else {
-                    return None;
-                };
-                if self.declaration(lp.span) != Some(lo_name.span)
-                    || self.declaration(rp.span) != Some(hi_name.span)
-                {
-                    return None;
-                }
+                    Some(*yes)
+                })()
+                .unwrap_or(body);
                 (
                     false,
                     lo_name.span,
                     lo_name.value.clone(),
                     Some(hi_name.span),
-                    *yes,
+                    inner_body,
                 )
             }
             _ => return None,
@@ -403,7 +409,8 @@ impl Analyzer<'_> {
                 Expr::RecurJump { .. }
                 | Expr::Transfer { .. }
                 | Expr::TailJump { .. }
-                | Expr::RecurLoop { .. } => true,
+                | Expr::For { .. }
+                | Expr::Loop { .. } => true,
                 Expr::Block { statements, .. } => statements
                     .iter()
                     .any(|&s| stmt_has_transfer_or_recur(ast, s)),
@@ -613,17 +620,14 @@ impl Analyzer<'_> {
     }
 
     #[inline(never)]
-    fn check_meta_recur_access(
+    fn check_meta_for_access(
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
-        inits: &[lang_syntax::syntax::RecurInit],
+        pattern: lang_syntax::syntax::PatternId,
         body: ExprId,
         span: Span,
     ) -> Datum {
-        let Some(init) = inits.first() else {
-            return Datum::default();
-        };
         if let Some(items) = self.program.staging.concrete_mapped.get(&span) {
             if items.is_empty() {
                 return Datum::default();
@@ -635,7 +639,7 @@ impl Analyzer<'_> {
                 self.bind(
                     ctx,
                     &mut local_ledger,
-                    init.pattern,
+                    pattern,
                     &plain,
                     Datum::default(),
                     BindingSite::ScopedPattern,
@@ -673,7 +677,7 @@ impl Analyzer<'_> {
             self.bind(
                 &local,
                 &mut inside,
-                init.pattern,
+                pattern,
                 &lang_syntax::syntax::Storage::default(),
                 Datum::default(),
                 BindingSite::ScopedPattern,
@@ -711,160 +715,207 @@ impl Analyzer<'_> {
         Datum::default()
     }
 
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn check_recur_loop(
+    fn prepare_loop_state_init(
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
-        is_meta: bool,
-        inits: &[lang_syntax::syntax::RecurInit],
-        body: ExprId,
-        exit: Option<ExprId>,
-        span: Span,
-    ) -> Datum {
-        if is_meta {
-            return self.check_meta_recur_access(ctx, ledger, inits, body, span);
-        }
+        init: &lang_syntax::syntax::LoopInit,
+    ) -> (Datum, RecurSlotAccess) {
         let ast = self.ast(ctx.file);
-        let prior_holds = ledger.holds.len();
-        let mut state_inits: Vec<&lang_syntax::syntax::RecurInit> = Vec::with_capacity(inits.len());
-        let mut init_datums = Vec::with_capacity(inits.len());
-        let mut slot_infos = Vec::with_capacity(inits.len());
-        let mut iter_inits: Vec<IterInitInfo> = Vec::new();
-        for init in inits {
-            if init.is_iter {
-                let source_span = ast.expr(init.value).span;
-                let (is_range, source_datum, elem_datum, source_results, elem_ty) =
-                    self.prepare_in_source(ctx, ledger, init.value, init.pattern);
-                if !is_range && !source_datum.roots.is_empty() {
-                    ledger.holds.push((
-                        HoldKind::Iteration,
-                        Mode::Ref,
-                        source_datum.clone(),
-                        source_span,
-                    ));
-                }
-                iter_inits.push(IterInitInfo {
-                    pattern: init.pattern,
-                    mode: init.mode,
-                    source_datum,
-                    elem_datum,
-                    source_results,
-                    elem_ty,
-                });
-                continue;
-            }
-            state_inits.push(init);
-            let pat = match &ast.pattern(init.pattern).value {
-                Pattern::Typed { pattern, .. } => &ast.pattern(*pattern).value,
-                other => other,
+        let pat = match &ast.pattern(init.pattern).value {
+            Pattern::Typed { pattern, .. } => &ast.pattern(*pattern).value,
+            other => other,
+        };
+        if let Expr::Range {
+            start: Some(s),
+            end: Some(e),
+            ..
+        } = ast.expr(init.value).value
+        {
+            self.expr(ctx, ledger, s);
+            self.expr(ctx, ledger, e);
+            let (lo_name, hi_name, decl) = match pat {
+                Pattern::Binding(_, name) => (Some(name.value.clone()), None, Some(name.span)),
+                Pattern::RangeBind { lo, hi, .. } => (
+                    Some(lo.value.clone()),
+                    Some(hi.value.clone()),
+                    Some(lo.span),
+                ),
+                _ => (None, None, None),
             };
-            if let Expr::Range {
-                start: Some(s),
-                end: Some(e),
-                ..
-            } = ast.expr(init.value).value
-            {
-                self.expr(ctx, ledger, s);
-                self.expr(ctx, ledger, e);
-                init_datums.push(Datum::default());
-                let (single_cursor, lo_name, hi_name, decl) = match pat {
-                    Pattern::Binding(_, name) => {
-                        (true, Some(name.value.clone()), None, Some(name.span))
-                    }
-                    Pattern::RangeBind { lo, hi, .. } => (
-                        false,
-                        Some(lo.value.clone()),
-                        Some(hi.value.clone()),
-                        Some(lo.span),
-                    ),
-                    _ => (false, None, None, None),
-                };
-                slot_infos.push(RecurSlotAccess {
+            (
+                Datum::default(),
+                RecurSlotAccess {
                     is_range: true,
-                    single_cursor,
                     mode: Mode::Plain,
                     name: lo_name.clone(),
                     lo_name,
                     hi_name,
                     decl,
                     is_must_consume: false,
-                });
-            } else {
-                let mut val = self.expr(ctx, ledger, init.value);
-                let val_span = ast.expr(init.value).span;
-                let (slot_mode, slot_name, slot_decl) = match pat {
-                    Pattern::Binding(storage, name) => {
-                        (storage.mode, Some(name.value.clone()), Some(name.span))
-                    }
-                    _ => (Mode::Plain, None, None),
-                };
-                let pat_ty = self.ty(ast.pattern(init.pattern).span);
-                let is_must_consume = self.program.is_must_consume(pat_ty);
-                if is_must_consume {
-                    self.consume_linear(ctx, ledger, &mut val);
+                },
+            )
+        } else {
+            let mut val = self.expr(ctx, ledger, init.value);
+            let val_span = ast.expr(init.value).span;
+            let (slot_mode, slot_name, slot_decl) = match pat {
+                Pattern::Binding(storage, name) => {
+                    (storage.mode, Some(name.value.clone()), Some(name.span))
                 }
-                match slot_mode {
-                    Mode::Plain => {
-                        if !is_must_consume
-                            && val.all_linear().is_empty()
-                            && val
-                                .roots
-                                .iter()
-                                .all(|r| r.new || r.mode == Access::Immutable)
-                        {
-                            val.freeze();
-                        } else if !is_must_consume && val.writers() {
-                            self.error(
-                                Code::E0510,
-                                val_span,
-                                "plain recur state slot requires an immutable snapshot or new value",
-                            );
-                        }
+                _ => (Mode::Plain, None, None),
+            };
+            let pat_ty = self.ty(ast.pattern(init.pattern).span);
+            let is_must_consume = self.program.is_must_consume(pat_ty);
+            if is_must_consume {
+                self.consume_linear(ctx, ledger, &mut val);
+            }
+            match slot_mode {
+                Mode::Plain => {
+                    if !is_must_consume
+                        && val.all_linear().is_empty()
+                        && val
+                            .roots
+                            .iter()
+                            .all(|r| r.new || r.mode == Access::Immutable)
+                    {
+                        val.freeze();
+                    } else if !is_must_consume && val.writers() {
+                        self.error(
+                            Code::E0510,
+                            val_span,
+                            "plain loop state slot requires an immutable snapshot or new value",
+                        );
                     }
-                    Mode::Ref => {
-                        val.receive_binding(Access::Ref);
-                    }
-                    Mode::Shared => {
-                        if !val.roots.is_empty() && !val.writers() {
-                            self.error(
-                                Code::E0510,
-                                val_span,
-                                "^mut recur state slot requires writable authority",
-                            );
-                        }
-                        if let Some(decl) = slot_decl
-                            && val.writers()
-                        {
-                            self.require_shared_local(ctx, decl, &val);
-                        }
-                        val.receive_binding(Access::Shared);
-                    }
-                    Mode::Mut => {
-                        let is_exclusive_new = val.requires_new || val.roots.iter().all(|r| r.new);
-                        if !val.roots.is_empty() && !is_exclusive_new {
-                            self.error(
-                                Code::E0510,
-                                val_span,
-                                "mut recur state slot requires an exclusive new value",
-                            );
-                        }
-                    }
-                    Mode::Via | Mode::New => {}
                 }
-                init_datums.push(val);
-                slot_infos.push(RecurSlotAccess {
+                Mode::Ref => {
+                    val.receive_binding(Access::Ref);
+                }
+                Mode::Shared => {
+                    if !val.roots.is_empty() && !val.writers() {
+                        self.error(
+                            Code::E0510,
+                            val_span,
+                            "^mut loop state slot requires writable authority",
+                        );
+                    }
+                    if let Some(decl) = slot_decl
+                        && val.writers()
+                    {
+                        self.require_shared_local(ctx, decl, &val);
+                    }
+                    val.receive_binding(Access::Shared);
+                }
+                Mode::Mut => {
+                    let is_exclusive_new = val.requires_new || val.roots.iter().all(|r| r.new);
+                    if !val.roots.is_empty() && !is_exclusive_new {
+                        self.error(
+                            Code::E0510,
+                            val_span,
+                            "mut loop state slot requires an exclusive new value",
+                        );
+                    }
+                }
+                Mode::Via | Mode::New => {}
+            }
+            (
+                val,
+                RecurSlotAccess {
                     is_range: false,
-                    single_cursor: false,
                     mode: slot_mode,
                     name: slot_name,
                     lo_name: None,
                     hi_name: None,
                     decl: slot_decl,
                     is_must_consume,
-                });
-            }
+                },
+            )
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_for_loop(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        (is_meta, source, mode, pattern): (bool, ExprId, Mode, lang_syntax::syntax::PatternId),
+        state: Option<&lang_syntax::syntax::LoopInit>,
+        body: ExprId,
+        exit: Option<ExprId>,
+        span: Span,
+    ) -> Datum {
+        if is_meta {
+            return self.check_meta_for_access(ctx, ledger, pattern, body, span);
+        }
+        let ast = self.ast(ctx.file);
+        let prior_holds = ledger.holds.len();
+        let source_span = ast.expr(source).span;
+        let (is_range, source_datum, elem_datum, source_results, elem_ty) =
+            self.prepare_in_source(ctx, ledger, source, pattern);
+        if !is_range && !source_datum.roots.is_empty() {
+            ledger.holds.push((
+                HoldKind::Iteration,
+                Mode::Ref,
+                source_datum.clone(),
+                source_span,
+            ));
+        }
+        let iter_inits = vec![IterInitInfo {
+            pattern,
+            mode,
+            source_datum,
+            elem_datum,
+            source_results,
+            elem_ty,
+        }];
+        let mut state_inits = Vec::new();
+        let mut init_datums = Vec::new();
+        let mut slot_infos = Vec::new();
+        if let Some(st) = state {
+            state_inits.push(st);
+            let (d, info) = self.prepare_loop_state_init(ctx, ledger, st);
+            init_datums.push(d);
+            slot_infos.push(info);
+        }
+        let out = self.check_recur_loop_core(
+            ctx,
+            ledger,
+            &RecurLoopSpec {
+                state_inits: &state_inits,
+                slot_infos: &slot_infos,
+                iter_inits: &iter_inits,
+                prior_holds,
+                body,
+                exit,
+                span,
+            },
+            init_datums,
+            None,
+        );
+        ledger.holds.truncate(prior_holds);
+        out
+    }
+
+    #[inline(never)]
+    pub(super) fn check_loop_access(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        inits: &[lang_syntax::syntax::LoopInit],
+        body: ExprId,
+        exit: Option<ExprId>,
+        span: Span,
+    ) -> Datum {
+        let prior_holds = ledger.holds.len();
+        let mut state_inits: Vec<&lang_syntax::syntax::LoopInit> = Vec::with_capacity(inits.len());
+        let mut init_datums = Vec::with_capacity(inits.len());
+        let mut slot_infos = Vec::with_capacity(inits.len());
+        let iter_inits: Vec<IterInitInfo> = Vec::new();
+        for init in inits {
+            state_inits.push(init);
+            let (d, info) = self.prepare_loop_state_init(ctx, ledger, init);
+            init_datums.push(d);
+            slot_infos.push(info);
         }
 
         if iter_inits.is_empty() {
@@ -1002,10 +1053,11 @@ impl Analyzer<'_> {
         let ast = self.ast(ctx.file);
         let entry = Box::new(ledger.clone());
         let body_span = ast.expr(body).span;
-        let has_single_cursor = slot_infos.iter().any(|s| s.single_cursor);
+        let has_range_cursor = slot_infos.iter().any(|s| s.is_range);
         let has_iters = !iter_inits.is_empty();
-        let auto_step_unit = has_iters && state_inits.is_empty() && exit.is_none();
-        let has_auto_exit = has_single_cursor || has_iters;
+        let is_for_fold = has_iters && !state_inits.is_empty();
+        let auto_step_for = has_iters;
+        let has_auto_exit = has_range_cursor || has_iters;
         let scope = ctx.scope;
         let program = self.program;
         let local_data = |s: Span| {
@@ -1033,6 +1085,7 @@ impl Analyzer<'_> {
         for _ in 1..=max_passes {
             self.recur_traversal_samples.remove(&span);
             self.recur_traversal_invalid.remove(&span);
+            self.loop_breaks.remove(&span);
             let mut inside = Box::new((*head).clone());
             let mut local = Box::new(ctx.clone());
             local.scope = body_span;
@@ -1106,15 +1159,30 @@ impl Analyzer<'_> {
                 Datum::default()
             };
             let mut jumps = self.recur_jumps.remove(&span).unwrap_or_default();
+            let breaks = self.loop_breaks.remove(&span).unwrap_or_default();
             let samples = self
                 .recur_traversal_samples
                 .remove(&span)
                 .unwrap_or_default();
             let traversal_invalid = self.recur_traversal_invalid.remove(&span);
-            if auto_step_unit {
+            if auto_step_for {
                 if local.reachable && !inside.no_continuation {
-                    jumps.push((*inside, Vec::new()));
-                } else {
+                    if is_for_fold {
+                        let mut fold_val = exit_val;
+                        if let Some(slot) = slot_infos.first() {
+                            self.check_for_fold_step_mode(
+                                &local,
+                                &mut inside,
+                                slot,
+                                &mut fold_val,
+                                body_span,
+                            );
+                        }
+                        jumps.push((*inside, vec![fold_val]));
+                    } else {
+                        jumps.push((*inside, Vec::new()));
+                    }
+                } else if breaks.is_empty() && jumps.is_empty() {
                     covered_iter_results.fill(false);
                 }
             } else if local.reachable && !inside.no_continuation {
@@ -1151,7 +1219,7 @@ impl Analyzer<'_> {
                     }
                     backedge.loop_backedge_with_datums(
                         span,
-                        if auto_step_unit { body_span } else { span },
+                        if auto_step_for { body_span } else { span },
                         &entry,
                         local_data,
                         true,
@@ -1198,10 +1266,15 @@ impl Analyzer<'_> {
 
             if has_auto_exit {
                 let mut guard_exit_ledger = (*head).clone();
-                // The `else` block runs only after `recur in(...)` has exhausted all elements,
+                // The `else` / fold-exit runs only after the loop finishes,
                 // so this loop's `HoldKind::Iteration` holds are released before evaluating it.
                 guard_exit_ledger.holds.truncate(prior_holds);
-                let guard_exit_val = if let Some(exit_expr) = exit {
+                let guard_exit_val = if is_for_fold {
+                    guard_exit_ledger
+                        .slots
+                        .retain(|id, _| entry.slots.contains_key(id));
+                    head_datums.first().cloned().unwrap_or_default()
+                } else if let Some(exit_expr) = exit {
                     let mut exit_ctx = Box::new(ctx.clone());
                     exit_ctx.scope = ast.expr(exit_expr).span;
                     for ((init, datum), slot_info) in state_inits
@@ -1280,6 +1353,7 @@ impl Analyzer<'_> {
                     for (_, isamples) in &iter_sample_groups {
                         body_exit_ledger.forget_result_samples(isamples);
                     }
+                    body_exit_ledger.holds.truncate(prior_holds);
                     body_exit_ledger
                         .slots
                         .retain(|id, _| entry.slots.contains_key(id));
@@ -1287,6 +1361,23 @@ impl Analyzer<'_> {
                     out_val = Some(match out_val {
                         Some(prev) => prev.joined(body_exit_val),
                         None => body_exit_val,
+                    });
+                }
+                for (mut break_ledger, break_val) in breaks {
+                    if !samples.is_empty() {
+                        break_ledger.forget_result_samples(&samples);
+                    }
+                    for (_, isamples) in &iter_sample_groups {
+                        break_ledger.forget_result_samples(isamples);
+                    }
+                    break_ledger.holds.truncate(prior_holds);
+                    break_ledger
+                        .slots
+                        .retain(|id, _| entry.slots.contains_key(id));
+                    alternatives.push(break_ledger);
+                    out_val = Some(match out_val {
+                        Some(prev) => prev.joined(break_val),
+                        None => break_val,
                     });
                 }
                 if !alternatives.is_empty() {
@@ -1298,6 +1389,8 @@ impl Analyzer<'_> {
                 return Datum::default();
             }
 
+            let mut alternatives = Vec::new();
+            let mut out_val: Option<Datum> = None;
             if let Some((mut exit_ledger, exit_val)) = last_exit {
                 if !samples.is_empty() {
                     if let Some(trav) = &traversal
@@ -1309,8 +1402,34 @@ impl Analyzer<'_> {
                     }
                     exit_ledger.forget_result_samples(&samples);
                 }
-                *ledger = exit_ledger;
-                return exit_val;
+                exit_ledger.holds.truncate(prior_holds);
+                exit_ledger
+                    .slots
+                    .retain(|id, _| entry.slots.contains_key(id));
+                alternatives.push(exit_ledger);
+                out_val = Some(exit_val);
+            }
+            for (mut break_ledger, break_val) in breaks {
+                if !samples.is_empty() {
+                    break_ledger.forget_result_samples(&samples);
+                }
+                break_ledger.holds.truncate(prior_holds);
+                break_ledger
+                    .slots
+                    .retain(|id, _| entry.slots.contains_key(id));
+                alternatives.push(break_ledger);
+                out_val = Some(match out_val {
+                    Some(prev) => prev.joined(break_val),
+                    None => break_val,
+                });
+            }
+            if !alternatives.is_empty() {
+                if alternatives.len() == 1 {
+                    *ledger = alternatives.remove(0);
+                } else {
+                    ledger.merge(&entry, &alternatives);
+                }
+                return out_val.unwrap_or_default();
             }
             ctx.reachable = false;
             ledger.no_continuation = true;
@@ -1534,6 +1653,158 @@ impl Analyzer<'_> {
         ctx.reachable = false;
         ledger.no_continuation = true;
         Datum::default()
+    }
+
+    pub(super) fn check_loop_break(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        value: Option<ExprId>,
+        span: Span,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let val = value.map(|e| self.expr(ctx, ledger, e)).unwrap_or_default();
+        let val_span = value.map_or(span, |e| ast.expr(e).span);
+        if ledger
+            .loop_snapshot(&val)
+            .origins()
+            .any(|origin| origin.draft.is_some())
+        {
+            self.error(Code::E0607, val_span, "draft cannot escape via 'break'");
+        }
+        if ctx.reachable {
+            let target_depth = ctx.recur_defer_depth.unwrap_or(ctx.defers.len());
+            let esc = [&val];
+            self.run_defers_with_escaping(ctx, ledger, target_depth, &esc);
+            self.check_live(
+                ctx,
+                ledger,
+                &val,
+                val_span,
+                "break value was consumed by defer",
+            );
+            if let Some(owner) = ctx.recur_owner {
+                self.loop_breaks
+                    .entry(owner)
+                    .or_default()
+                    .push((ledger.clone(), val));
+            }
+        }
+        ctx.reachable = false;
+        ledger.no_continuation = true;
+        Datum::default()
+    }
+
+    pub(super) fn check_loop_continue(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        value: Option<ExprId>,
+        span: Span,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let slots = ctx.recur_slots.clone();
+        let mut next_datums = Vec::new();
+        let val_span = value.map_or(span, |e| ast.expr(e).span);
+        if let Some(val_expr) = value {
+            let mut d = self.expr(ctx, ledger, val_expr);
+            if ledger
+                .loop_snapshot(&d)
+                .origins()
+                .any(|origin| origin.draft.is_some())
+            {
+                self.error(Code::E0607, val_span, "draft cannot escape via 'continue'");
+            }
+            if let Some(slot) = slots.first() {
+                self.check_for_fold_step_mode(ctx, ledger, slot, &mut d, val_span);
+                next_datums.push(d);
+            }
+        } else if let Some(slot) = slots.first() {
+            let mut d = Datum::default();
+            self.check_for_fold_step_mode(ctx, ledger, slot, &mut d, span);
+            next_datums.push(d);
+        }
+        if ctx.reachable {
+            let target_depth = ctx.recur_defer_depth.unwrap_or(ctx.defers.len());
+            let esc: Vec<&Datum> = next_datums.iter().collect();
+            self.run_defers_with_escaping(ctx, ledger, target_depth, &esc);
+            for d in &next_datums {
+                self.check_live(
+                    ctx,
+                    ledger,
+                    d,
+                    val_span,
+                    "continue value was consumed by defer",
+                );
+            }
+            if let Some(owner) = ctx.recur_owner {
+                self.recur_jumps
+                    .entry(owner)
+                    .or_default()
+                    .push((ledger.clone(), next_datums));
+            }
+        }
+        ctx.reachable = false;
+        ledger.no_continuation = true;
+        Datum::default()
+    }
+
+    fn check_for_fold_step_mode(
+        &mut self,
+        ctx: &Context,
+        ledger: &mut Ledger,
+        slot: &RecurSlotAccess,
+        d: &mut Datum,
+        span: Span,
+    ) {
+        if slot.is_must_consume {
+            self.consume_linear(ctx, ledger, d);
+        }
+        match slot.mode {
+            Mode::Plain => {
+                if !slot.is_must_consume
+                    && d.all_linear().is_empty()
+                    && d.roots.iter().all(|r| r.new || r.mode == Access::Immutable)
+                {
+                    d.freeze();
+                } else if !slot.is_must_consume && d.writers() {
+                    self.error(
+                        Code::E0510,
+                        span,
+                        "plain fold accumulator requires an immutable snapshot or new value",
+                    );
+                }
+            }
+            Mode::Ref => {
+                d.receive_binding(Access::Ref);
+            }
+            Mode::Shared => {
+                if !d.roots.is_empty() && !d.writers() {
+                    self.error(
+                        Code::E0510,
+                        span,
+                        "^mut fold accumulator requires writable authority",
+                    );
+                }
+                if let Some(decl) = slot.decl
+                    && d.writers()
+                {
+                    self.require_shared_local(ctx, decl, d);
+                }
+                d.receive_binding(Access::Shared);
+            }
+            Mode::Mut => {
+                let is_exclusive_new = d.requires_new || d.roots.iter().all(|r| r.new);
+                if !d.roots.is_empty() && !is_exclusive_new {
+                    self.error(
+                        Code::E0510,
+                        span,
+                        "mut fold accumulator requires an exclusive new value",
+                    );
+                }
+            }
+            Mode::Via | Mode::New => {}
+        }
     }
 
     #[inline(never)]

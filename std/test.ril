@@ -89,10 +89,10 @@ fn unified_diff(expected: str, actual: str) -> str {
     String::Builder::push_line(mut b, "--- expected")
     String::Builder::push_line(mut b, "+++ actual")
     if n == 0 || m == 0 || n * m > 250000 {
-        recur in(left) as l {
+        for left as l {
             String::Builder::push_line(mut b, "-{l}")
         }
-        recur in(right) as r {
+        for right as r {
             String::Builder::push_line(mut b, "+{r}")
         }
         return String::Builder::finish(ref b)
@@ -100,12 +100,12 @@ fn unified_diff(expected: str, actual: str) -> str {
     let stride = m + 1
     let total = (n + 1) * stride
     let mut dp: []int = Array::repeat(0, total)
-    recur in(0..n) as ri {
+    for 0..n as ri {
         let i = n - 1 - ri
         let row_off = i * stride
         let next_off = (i + 1) * stride
         let left_line = left[i]
-        recur in(0..m) as rj {
+        for 0..m as rj {
             let j = m - 1 - rj
             let idx = row_off + j
             let diag = next_off + j + 1
@@ -122,7 +122,7 @@ fn unified_diff(expected: str, actual: str) -> str {
             }
         }
     }
-    recur 0 as a, 0 as c {
+    loop 0 as a, 0 as c {
         if a >= 0 && c >= 0 && (a < n || c < m) {
             match {
                 a < n && c < m && left[a] == right[c] -> {

@@ -139,7 +139,7 @@ fn process_signal(x |> U32) @Gain @no(gc, panic, abort, diverge) -> int |> U32 {
 }
 
 fn fold_small(n |> 0..=100) @no(gc, panic, abort, diverge) -> int |> 0..=10000 {
-    recur 0..n as i, 0 as acc
+    loop 0..n as i, 0 as acc
     where
         0 <= acc && acc <= 10000
     {
@@ -166,7 +166,7 @@ fn check_flat_meta() @no(gc, panic, abort, diverge) -> bool {
 }
 
 fn endian_roundtrip() @no(gc, panic, abort, diverge) -> int |> U32 {
-    let mut buf: [4]U8 = [in(0..4) as _ -> 0]
+    let mut buf: [4]U8 = [for 0..4 as _ -> 0]
     Endian::write_u32_be(mut buf, 0, 0x12345678)
     Endian::read_u32_be(ref buf, 0)
 }
@@ -240,7 +240,7 @@ fn packed_sys_buf_and_proved_ops_in_nogc_aot() -> Result<(), String> {
 use std/sys
 
 ref fn sum_proved(n |> 1..=16, ref xs: [n]U32) @no(gc, panic, abort, diverge) -> U32 {
-    recur 0..n as i, 0 as acc
+    loop 0..n as i, 0 as acc
     where 0 <= acc && acc <= 16000 {
         let v = xs[i]
         if v <= 1000 {
@@ -480,7 +480,7 @@ fn run_arena() @io @no(gc, panic, abort, diverge) -> U32 {
 
     let total_res: !<U32, Sys::AllocError> = Sys::Arena::frame(mut outer, \ref _ -> {
         let mut xs: []U32 = []
-        recur 0..80 as i {
+        loop 0..80 as i {
             Array::push(mut xs, i)
             recur(i + 1)
         }
@@ -1321,7 +1321,7 @@ where n <= len(ref buf) {
         return false
     }
     -- Relational SmallInt proof: `j <= n - (m - i)` with `n <= U62` proves `j + 1 <= U62`
-    recur 0..m as i, pos as j |> U62
+    loop 0..m as i, pos as j |> U62
     where j <= n - (m - i) {
         if buf[j] != needle[i] {
             return false
@@ -1480,7 +1480,7 @@ fn move_point(base: Point, dx |> U32) -> Point {
 }
 
 fn swap_points(p1: Point, p2: Point, steps |> U8) -> Point {
-    recur p1 as a, p2 as b, steps as n {
+    loop p1 as a, p2 as b, steps as n {
         if n == 0 {
             a
         } else {
@@ -1525,7 +1525,7 @@ fn main() @io -> () {
 
     var prev: Point = .{ x: 1, y: 0, w: 0.0 }
     var sum = 0
-    recur in(0..3) as _ {
+    for 0..3 as _ {
         let cur = move_point(prev, 2)
         if in(sum, 0..=100000) {
             sum += prev.x + cur.x
@@ -1971,7 +1971,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
     );
 
     // 4. Package-level `no = ["diverge"]` rejects unproved `recur @diverge` on `main`.
-    let div_src = "fn main() -> () {\n    recur @diverge {\n        recur()\n    }\n}\n";
+    let div_src = "fn main() -> () {\n    loop @diverge {\n        recur()\n    }\n}\n";
     let mut div_pkg = VirtualPackage::new(Unit::Bin);
     div_pkg.no = NoProfile::parse_csv("diverge")?;
     div_pkg.insert(div_pkg.entry.clone(), div_src.as_bytes().to_vec());
@@ -2193,7 +2193,7 @@ fn mix64(a |> U64, b |> U64) -> U64 {
     let s1 = Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
     let c = Bits::count_ones_u64(s1) + Bits::leading_zeros_u64(xs[2]) + Bits::trailing_zeros_u64(xs[3])
     let x = Bits::wrapping_add_u64(s1 ^ xs[2], c)
-    let mut raw: [8]U8 = [in(0..8) as _ -> 0]
+    let mut raw: [8]U8 = [for 0..8 as _ -> 0]
     Endian::write_u64_be(mut raw, 0, x)
     Endian::read_u64_be(ref raw, 0)
 }
@@ -2295,7 +2295,7 @@ fn main() @io -> () {
     }
 
     -- Large 4096-byte stack array (breaks old 512 limit)
-    let mut big: [4096]U8 = [in(0..4096) as _ -> 7]
+    let mut big: [4096]U8 = [for 0..4096 as _ -> 7]
     big[0] = 42
     big[4095] = 99
     if big[0] != 42 || big[2048] != 7 || big[4095] != 99 {
@@ -2339,7 +2339,7 @@ fn main() @io -> () {
         Sys::exit(9)
     }
 
-    let mut fbuf: [24]U8 = [in(0..24) as _ -> 0]
+    let mut fbuf: [24]U8 = [for 0..24 as _ -> 0]
     let u64_ok = match Sys::Format::write_u64(mut fbuf, 18446744073709551615) {
         Ok(n) -> n == 20 && fbuf[0] == '1' && fbuf[19] == '5'
         Err(_) -> false
@@ -2397,7 +2397,7 @@ use std/io
 
 ref fn sum_ints(ref xs: []int) -> int {
     let n = len(ref xs)
-    recur 0..n as i, 0 as acc {
+    loop 0..n as i, 0 as acc {
         recur(i + 1, acc + xs[i])
     } else {
         acc
@@ -2511,7 +2511,7 @@ type Log = .{ var a |> U8, var b |> U8, var c |> U8, var d |> U8 }
 mut fn push_many(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
-    recur in(0..n) as i {
+    for 0..n as i {
         Array::push(mut xs, i)
     }
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
@@ -2524,7 +2524,7 @@ mut fn outer_helper(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
 }
 
 fn run_fixed_ok() @no(alloc, ctl, block, panic, abort, diverge) -> !<U32, Sys::AllocError> {
-    let mut backing: [512]U8 = [in(0..512) as _ -> 0]
+    let mut backing: [512]U8 = [for 0..512 as _ -> 0]
     let mut log: Log = Log.{ var a: 0, var b: 0, var c: 0, var d: 0 }
     Sys::Arena::fixed(mut backing, \ref _ -> {
         let v = outer_helper(16, mut log)
@@ -2533,7 +2533,7 @@ fn run_fixed_ok() @no(alloc, ctl, block, panic, abort, diverge) -> !<U32, Sys::A
 }
 
 mut fn run_fixed_oom(mut log: Log) @no(alloc, ctl, block, panic, abort, diverge) -> !<U32, Sys::AllocError> {
-    let mut backing: [64]U8 = [in(0..64) as _ -> 0]
+    let mut backing: [64]U8 = [for 0..64 as _ -> 0]
     Sys::Arena::fixed(mut backing, \ref _ -> {
         defer { log.d = 4 }
         outer_helper(64, mut log)
@@ -2545,10 +2545,10 @@ fn run_dual_arena() @no(gc, panic, abort, diverge) -> !<U32, Sys::AllocError> {
         let mut out_pts: []Pt = Array::with_capacity(8)
         let inner_res: !<Nat, Sys::AllocError> = Sys::Arena::scoped(512, \ref outer -> {
             let mut scratch: []U32 = Array::with_capacity(8)
-            recur in(0..6) as i {
+            for 0..6 as i {
                 Array::push(mut scratch, i * 10)
             }
-            recur in(scratch) as v {
+            for scratch as v {
                 Sys::Arena::in_region(ref outer, \-> {
                     let y |> U32 = if v < 1000 { v + 1 } else { 0 }
                     Array::push(mut out_pts, .{ x: v, y })
@@ -2627,7 +2627,7 @@ fn gc_dual_arena() -> new !<[]int, Sys::AllocError> {
     let mut keep: []int = Array::with_capacity(4)
     let inner = Sys::Arena::scoped(1024, \ref outer -> {
         let scratch: []U32 = [10, 20, 30]
-        recur in(scratch) as x {
+        for scratch as x {
             Sys::Arena::in_region(ref outer, \-> {
                 Array::push(mut keep, x + 1)
             })
@@ -2638,7 +2638,7 @@ fn gc_dual_arena() -> new !<[]int, Sys::AllocError> {
 }
 
 fn gc_fixed_oom() -> bool {
-    let mut buf: [64]U8 = [in(0..64) as _ -> 0]
+    let mut buf: [64]U8 = [for 0..64 as _ -> 0]
     let mut mark: .{ var flag |> U8 } = .{ var flag: 0 }
     let res = Sys::Arena::fixed(mut buf, \ref _ -> {
         defer { mark.flag = 7 }
@@ -2934,7 +2934,7 @@ use std/ffi
 meta[Ffi::Symbol::("ril_native_sum_u32")]
 pub ref fn sum_u32(ref xs: []U32) @no(gc, ctl, panic) -> U32 {
     let n = len(ref xs)
-    recur 0..n as i, 0 as acc
+    loop 0..n as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
         let next = Bits::wrapping_add_u32(acc, xs[i])
         recur(i + 1, next)
@@ -3046,7 +3046,7 @@ type Packet = .{ a |> U32, b |> U32 }
 mut fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
-        recur 0..m as i {
+        loop 0..m as i {
             xs[i] = Bits::wrapping_mul_u32(xs[i], factor)
             recur(i + 1)
         }
@@ -3065,7 +3065,7 @@ mut fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic) ->
 mut fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
-        recur 0..m as i {
+        loop 0..m as i {
             xs[i] = Bits::wrapping_mul_u32(xs[i], factor)
             recur(i + 1)
         }
@@ -3083,7 +3083,7 @@ mut fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic
 
 ref fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
     let m = len(ref xs)
-    recur 0..m as i, 0 as acc
+    loop 0..m as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
         recur(i + 1, Bits::wrapping_add_u32(acc, xs[i]))
     } else {
@@ -3092,7 +3092,7 @@ ref fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
 }
 
 ref fn bump_atomic(ref a: Sys::Atomic<U64>, n |> U32) @Sync @no(alloc, ctl, block, panic, abort, diverge) -> U32 {
-    recur 0..n as i {
+    loop 0..n as i {
         let _ = Sys::Atomic::fetch_add(ref a, 1)
         recur(i + 1)
     } else {
@@ -3101,7 +3101,7 @@ ref fn bump_atomic(ref a: Sys::Atomic<U64>, n |> U32) @Sync @no(alloc, ctl, bloc
 }
 
 ref fn bump_mutex(ref m: Sync::Mutex<Counter>, n |> U32) @Sync @no(alloc, ctl, block, panic, abort, diverge) -> () {
-    recur 0..n as i {
+    loop 0..n as i {
         Sync::Mutex::lock(ref m, \mut c -> {
             c.total = Bits::wrapping_add_u64(c.total, 3)
             c.hits = Bits::wrapping_add_u32(c.hits, 1)
@@ -3112,7 +3112,7 @@ ref fn bump_mutex(ref m: Sync::Mutex<Counter>, n |> U32) @Sync @no(alloc, ctl, b
 }
 
 fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
-    let mut line: [32]U8 = [in(0..32) as _ -> 0]
+    let mut line: [32]U8 = [for 0..32 as _ -> 0]
     match Sys::Format::write_u64(mut line, v) {
         Ok(n) -> {
             let _ = Result::to_option(Sys::Io::write_stdout(ref line, 0, n))
@@ -3123,9 +3123,9 @@ fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
 }
 
 fn main() @io @no(gc) -> () {
-    let mut arr: [256]U32 = [in(0..256) as i -> i + 1]
+    let mut arr: [256]U32 = [for 0..256 as i -> i + 1]
     par_scale(mut arr, 2)
-    let arr_sum = recur 0..256 as i, 0 as acc
+    let arr_sum = loop 0..256 as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
         recur(i + 1, Bits::wrapping_add_u32(acc, arr[i]))
     } else {
@@ -3225,7 +3225,7 @@ fn main() @io @no(gc) -> () {
     let cpus_ok = if cpus >= 1 { 1 } else { 0 }
     let Ok(mut sbuf) = Sys::Buffer::alloc<U32>(128, 0) else { Sys::exit(12) }
     defer Sys::Buffer::free(sbuf)
-    recur 0..128 as i {
+    loop 0..128 as i {
         sbuf[i] = i + 1
         recur(i + 1)
     }
@@ -3274,7 +3274,7 @@ use std/sync
 use std/sys
 
 fn spin_inc(cell: Sync::SharedCell<int>, n: int) @Sync @gc @no(ctl, block) -> int {
-    recur 0..n as i {
+    loop 0..n as i {
         let _ = Sync::SharedCell::store(cell, i + 1)
         recur(i + 1)
     } else {
@@ -3399,7 +3399,7 @@ fn main() -> () { () }
 use std/parallel
 use std/sys
 fn main() @no(gc) -> () {
-    let mut backing: [512]U8 = [in(0..512) as _ -> 0]
+    let mut backing: [512]U8 = [for 0..512 as _ -> 0]
     match Sys::Arena::fixed(mut backing, \ref _ -> {
         let _ = Parallel::join(
             \-> {
@@ -3623,7 +3623,7 @@ fn main() @io @no(gc) -> () {
     match Sync::Channel::create<[]U32>(2) {
         Ok((tx, rx)) -> {
             defer Sync::Channel::close_receiver(rx)
-            let mut backing: [512]U8 = [in(0..512) as _ -> 0]
+            let mut backing: [512]U8 = [for 0..512 as _ -> 0]
             match Sys::Arena::fixed(mut backing, \ref _ -> {
                 let mut local_arr: []U32 = Array::with_capacity(4)
                 Array::push(mut local_arr, 7)

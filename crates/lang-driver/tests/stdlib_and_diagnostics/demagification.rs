@@ -29,12 +29,10 @@ use std/test::assert
                 s
             }
             let s_items = Set::to_array(s_snap)
-            let sum = recur 0..len(s_items) as i..end, 0 as acc {
-                if i < end {
-                    recur((i + 1)..end, acc + s_items[i])
-                } else {
-                    acc
-                }
+            let sum = loop 0..len(s_items) as i..end, 0 as acc {
+                recur((i + 1)..end, acc + s_items[i])
+            } else {
+                acc
             }
             let mut xs = [5, 2, 4, 1, 3]
             Array::sort(mut xs)
@@ -316,12 +314,10 @@ use std/test::assert
                 meta Meta::compile_error("unreachable str branch")
             } else {
                 meta {
-                    recur 1..=4 as i..=end, 0 as sum {
-                        if i <= end {
-                            recur((i + 1)..=end, sum + i)
-                        } else {
-                            sum
-                        }
+                    loop 1..=4 as i..=end, 0 as sum {
+                        recur((i + 1)..=end, sum + i)
+                    } else {
+                        sum
                     }
                 }
             }

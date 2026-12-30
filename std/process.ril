@@ -349,7 +349,7 @@ pub fn signal_sim<T, @E>(
     with Task::scope() as mut s
     let _ = Task::spawn(mut s, \-> {
         var elapsed: int = 0
-        recur in(sorted) as (at_ms, sig) {
+        for sorted as (at_ms, sig) {
             if at_ms > elapsed {
                 let dt = at_ms - elapsed
                 if in(dt, 0..=U62_MAX) {
@@ -370,7 +370,7 @@ pub fn signal_sim<T, @E>(
         if get_count(cur_counts, sig) > get_count(ref consumed, sig) {
             bump_count(mut consumed, sig)
         } else {
-            recur @diverge start_ver as ver {
+            loop @diverge start_ver as ver {
                 match Task::Watch::changed_since(rx, ver) {
                     Ok(counts, next_ver) -> {
                         if get_count(counts, sig) > get_count(ref consumed, sig) {

@@ -1092,7 +1092,7 @@ type Shelf = .{ var ^mut item: Cell }
 
 -- @case an_unreachable_loop_break_cannot_ground_a_later_write compile-fail E0527
 fn diverge() -> () {
-    recur @diverge {
+    loop @diverge {
         if false { () } else { recur() }
     }
 }
@@ -1105,7 +1105,7 @@ mut fn change(mut cell: Cell) -> () {
 -- @case each_reachable_loop_break_preserves_its_recursive_store compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
 ^mut fn publish(mut shelf: Shelf, ^mut source: Cell, again: bool) -> () {
-    recur {
+    loop {
         if again { publish(mut shelf, ^mut source, false) }
         else { shelf.item = ^mut source }
     }
@@ -1386,7 +1386,7 @@ fn run(flag: bool) -> int {
 -- @case while_let_inspects_a_nested_result_before_exiting compile-pass
 fn get(flag: bool) -> !<int, str> { if flag { Ok(1) } else { Err("failed") } }
 fn run(flag: bool) -> () {
-    recur {
+    loop {
         if let Some(Ok(_)) = Some(get(flag)) { () }
     }
 }
@@ -1521,11 +1521,9 @@ fn get(value: int) -> !<int, str> { Ok(value) }
 fn batch() -> new []!<int, str> { [get(1), get(2)] }
 fn run() -> () {
     let values = batch()
-    recur 0..len(values) as i..end {
-        if i < end {
-            match values[i] { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(values) as i..end {
+        match values[i] { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
 }
 
@@ -1535,10 +1533,9 @@ fn batch() -> new []!<int, str> { [get(1), get(2)] }
 fn run() -> () {
     let values = batch()
     -- ^ E0720
-    recur 0..len(values) as i..end {
-        if i < end {
-            match values[i] { Ok(_) -> (); Err(_) -> () }
-        }
+    loop 0..len(values) as i..end {
+        match values[i] { Ok(_) -> (); Err(_) -> () }
+        break
     }
 }
 
@@ -1576,28 +1573,25 @@ fn batch(flag: bool) -> new []!<int, str> {
 }
 fn run(flag: bool) -> () {
     let values = batch(flag)
-    recur 0..len(values) as i..end {
-        if i < end {
-            match values[i] { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(values) as i..end {
+        match values[i] { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
 }
 
 -- @case a_break_cannot_inspect_the_rest_of_a_variable_length_array compile-fail E0720
 fn run(values: []!<int, str>) -> () {
 -- ^ E0720
-    recur 0..len(values) as i..end {
-        if i < end {
-            match values[i] { Ok(_) -> (); Err(_) -> () }
-        }
+    loop 0..len(values) as i..end {
+        match values[i] { Ok(_) -> (); Err(_) -> () }
+        break
     }
 }
 
 -- @case continuing_before_inspection_leaves_a_variable_array_pending compile-fail E0720
 fn run(values: []!<int, str>, skip: bool) -> () {
 -- ^ E0720
-    recur 0..len(values) as i..end {
+    loop 0..len(values) as i..end {
         if i < end {
             if skip { recur((i + 1)..end) }
             match values[i] { Ok(_) -> (); Err(_) -> () }
@@ -1608,12 +1602,10 @@ fn run(values: []!<int, str>, skip: bool) -> () {
 
 -- @case continuing_after_inspection_preserves_array_coverage compile-pass
 fn run(values: []!<int, str>) -> () {
-    recur 0..len(values) as i..end {
-        if i < end {
-            match values[i] {
-                Ok(_) -> recur((i + 1)..end)
-                Err(_) -> recur((i + 1)..end)
-            }
+    loop 0..len(values) as i..end {
+        match values[i] {
+            Ok(_) -> recur((i + 1)..end)
+            Err(_) -> recur((i + 1)..end)
         }
     }
 }
@@ -1621,7 +1613,7 @@ fn run(values: []!<int, str>) -> () {
 -- @case returning_from_array_iteration_requires_the_unvisited_results compile-fail E0720
 fn run(values: []!<int, str>) -> () {
 -- ^ E0720
-    recur 0..len(values) as i..end {
+    loop 0..len(values) as i..end {
         if i < end {
             match values[i] { Ok(_) -> (); Err(_) -> () }
             return
@@ -1631,7 +1623,7 @@ fn run(values: []!<int, str>) -> () {
 
 -- @case returning_the_array_transfers_its_unvisited_results compile-pass
 fn run(values: []!<int, str>) -> []!<int, str> {
-    recur 0..len(values) as i..end {
+    loop 0..len(values) as i..end {
         if i < end { return values }
     }
     values
@@ -1639,17 +1631,13 @@ fn run(values: []!<int, str>) -> []!<int, str> {
 
 -- @case nested_variable_arrays_can_be_inspected_by_nested_traversals compile-pass
 fn run(rows: [][]!<int, str>) -> () {
-    recur 0..len(rows) as r..rend {
-        if r < rend {
-            let row = rows[r]
-            recur 0..len(row) as i..end {
-                if i < end {
-                    match row[i] { Ok(_) -> (); Err(_) -> () }
-                    recur((i + 1)..end)
-                }
-            }
-            recur((r + 1)..rend)
+    loop 0..len(rows) as r..rend {
+        let row = rows[r]
+        loop 0..len(row) as i..end {
+            match row[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
         }
+        recur((r + 1)..rend)
     }
 }
 
@@ -1657,7 +1645,7 @@ fn run(rows: [][]!<int, str>) -> () {
 fn run(first: []!<int, str>, second: []!<int, str>, flag: bool) -> () {
 -- ^ E0720
     let chosen = if flag { first } else { second }
-    recur 0..len(chosen) as i..end {
+    loop 0..len(chosen) as i..end {
         if i < end {
             match chosen[i] { Ok(_) -> (); Err(_) -> () }
             recur((i + 1)..end)
@@ -1668,17 +1656,13 @@ fn run(first: []!<int, str>, second: []!<int, str>, flag: bool) -> () {
 -- @case traversing_both_arrays_after_a_conditional_swap_inspects_both compile-pass
 fn run(first: []!<int, str>, second: []!<int, str>, swap: bool) -> () {
     let (left, right) = if swap { (first, second) } else { (second, first) }
-    recur 0..len(left) as i..end {
-        if i < end {
-            match left[i] { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(left) as i..end {
+        match left[i] { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
-    recur 0..len(right) as i..end {
-        if i < end {
-            match right[i] { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(right) as i..end {
+        match right[i] { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
 }
 
@@ -1690,7 +1674,7 @@ fn run(swap: bool) -> () {
     let second = [get(2)]
     -- ^ E0720
     let selected = if swap { first } else { second }
-    recur 0..len(selected) as i..end {
+    loop 0..len(selected) as i..end {
         if i < end {
             match selected[i] { Ok(_) -> (); Err(_) -> () }
             recur((i + 1)..end)
@@ -1704,17 +1688,13 @@ fn run(swap: bool) -> () {
     let first = [get(1)]
     let second = [get(2)]
     let (left, right) = if swap { (first, second) } else { (second, first) }
-    recur 0..len(left) as i..end {
-        if i < end {
-            match left[i] { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(left) as i..end {
+        match left[i] { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
-    recur 0..len(right) as i..end {
-        if i < end {
-            match right[i] { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(right) as i..end {
+        match right[i] { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
 }
 
@@ -1764,7 +1744,7 @@ fn run(first: !<int, str>, second: !<int, str>, swap: bool) -> () {
 fn run(first: !<int, str>, second: !<int, str>, swap: bool, repeat: bool) -> () {
     let (left, right) = if swap { (first, second) } else { (second, first) }
     match left { Ok(_) -> (); Err(_) -> () }
-    recur @diverge repeat as again {
+    loop @diverge repeat as again {
         if again { recur(false) }
     }
     match right { Ok(_) -> (); Err(_) -> () }
@@ -1780,13 +1760,13 @@ fn run(first: !<int, str>, second: !<int, str>, swap: bool) -> !<int, str> {
 fn run(first: []!<int, str>, second: []!<int, str>, swap: bool) -> () {
 -- ^ E0720
     let selected = if swap { first } else { second }
-    recur 0..len(selected) as i..end {
+    loop 0..len(selected) as i..end {
         if i < end {
             match selected[i] { Ok(_) -> (); Err(_) -> () }
             recur((i + 1)..end)
         }
     }
-    recur 0..len(selected) as i..end {
+    loop 0..len(selected) as i..end {
         if i < end {
             match selected[i] { Ok(_) -> (); Err(_) -> () }
             recur((i + 1)..end)
@@ -1798,27 +1778,22 @@ fn run(first: []!<int, str>, second: []!<int, str>, swap: bool) -> () {
 fn run(first: []!<int, str>, second: []!<int, str>, swap: bool) -> () {
 -- ^ E0720
     let (left, right) = if swap { (first, second) } else { (second, first) }
-    recur 0..len(left) as i..end {
-        if i < end {
-            match left[i] { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(left) as i..end {
+        match left[i] { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
-    recur 0..len(right) as i..end {
-        if i < end {
-            match right[i] { Ok(_) -> (); Err(_) -> () }
-        }
+    loop 0..len(right) as i..end {
+        match right[i] { Ok(_) -> (); Err(_) -> () }
+        break
     }
 }
 
 -- @case returning_the_other_swapped_array_transfers_the_remaining_obligation compile-pass
 fn run(first: []!<int, str>, second: []!<int, str>, swap: bool) -> []!<int, str> {
     let (left, right) = if swap { (first, second) } else { (second, first) }
-    recur 0..len(left) as i..end {
-        if i < end {
-            match left[i] { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(left) as i..end {
+        match left[i] { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
     right
 }
@@ -1850,16 +1825,14 @@ fn run() -> () {
 -- @case exhausting_map_entries_discharges_received_results compile-pass
 fn run(batch: [str: !<int, str>]) -> int {
     let entries = Map::entries(batch)
-    recur 0..len(entries) as i..end, 0 as sum {
-        if i < end {
-            let (_, value) = entries[i]
-            match value {
-                Ok(n) -> recur((i + 1)..end, sum + n)
-                Err(_) -> recur((i + 1)..end, sum)
-            }
-        } else {
-            sum
+    loop 0..len(entries) as i..end, 0 as sum {
+        let (_, value) = entries[i]
+        match value {
+            Ok(n) -> recur((i + 1)..end, sum + n)
+            Err(_) -> recur((i + 1)..end, sum)
         }
+    } else {
+        sum
     }
 }
 
@@ -1867,12 +1840,10 @@ fn run(batch: [str: !<int, str>]) -> int {
 fn run() -> () {
     let table: [str: !<int, str>] = ["one": Ok(1), "two": Err("failed")]
     let entries = Map::entries(table)
-    recur 0..len(entries) as i..end {
-        if i < end {
-            let (_, value) = entries[i]
-            match value { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(entries) as i..end {
+        let (_, value) = entries[i]
+        match value { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
 }
 
@@ -1881,7 +1852,7 @@ fn run() -> () {
     let table: [str: !<int, str>] = ["one": Ok(1), "one": Ok(2)]
     -- ^ E0720
     let entries = Map::entries(table)
-    recur 0..len(entries) as i..end {
+    loop 0..len(entries) as i..end {
         if i < end {
             let (_, value) = entries[i]
             match value { Ok(_) -> (); Err(_) -> () }
@@ -1895,12 +1866,10 @@ fn run() -> () {
     let key: !<int, str> = Ok(1)
     let table = [key: 3]
     let entries = Map::entries(table)
-    recur 0..len(entries) as i..end {
-        if i < end {
-            let (item, _) = entries[i]
-            match item { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(entries) as i..end {
+        let (item, _) = entries[i]
+        match item { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
 }
 
@@ -1908,18 +1877,17 @@ fn run() -> () {
 fn run(batch: [str: !<int, str>]) -> () {
 -- ^ E0720
     let entries = Map::entries(batch)
-    recur 0..len(entries) as i..end {
-        if i < end {
-            let (_, value) = entries[i]
-            match value { Ok(_) -> (); Err(_) -> () }
-        }
+    loop 0..len(entries) as i..end {
+        let (_, value) = entries[i]
+        match value { Ok(_) -> (); Err(_) -> () }
+        break
     }
 }
 
 -- @case exhausting_a_map_requires_inspection_of_its_keys_and_values compile-fail E0720
 fn run(batch: [!<int, str>: !<bool, str>]) -> () {
     let entries = Map::entries(batch)
-    recur 0..len(entries) as i..end {
+    loop 0..len(entries) as i..end {
         if i < end {
             let (_key, value) = entries[i]
             match value { Ok(_) -> (); Err(_) -> () }
@@ -1931,24 +1899,20 @@ fn run(batch: [!<int, str>: !<bool, str>]) -> () {
 -- @case inspecting_both_halves_of_every_map_entry_discharges_its_results compile-pass
 fn run(batch: [!<int, str>: !<bool, str>]) -> () {
     let entries = Map::entries(batch)
-    recur 0..len(entries) as i..end {
-        if i < end {
-            let (key, value) = entries[i]
-            match key { Ok(_) -> (); Err(_) -> () }
-            match value { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(entries) as i..end {
+        let (key, value) = entries[i]
+        match key { Ok(_) -> (); Err(_) -> () }
+        match value { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
 }
 
 -- @case exhausting_a_received_set_discharges_its_results compile-pass
 fn run(batch: Set<!<int, str>>) -> () {
     let items = Set::to_array(batch)
-    recur 0..len(items) as i..end {
-        if i < end {
-            match items[i] { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(items) as i..end {
+        match items[i] { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
 }
 
@@ -1956,7 +1920,7 @@ fn run(batch: Set<!<int, str>>) -> () {
 fn run(values: []!<int, str>, flag: bool) -> () {
 -- ^ E0720
     let chosen: []!<int, str> = if flag { values } else { [] }
-    recur 0..len(chosen) as i..end {
+    loop 0..len(chosen) as i..end {
         if i < end {
             match chosen[i] { Ok(_) -> (); Err(_) -> () }
             recur((i + 1)..end)
@@ -1970,11 +1934,9 @@ fn batch(flag: bool) -> new []!<int, str> {
 }
 fn run(flag: bool) -> () {
     let chosen = if flag { batch(true) } else { batch(false) }
-    recur 0..len(chosen) as i..end {
-        if i < end {
-            match chosen[i] { Ok(_) -> (); Err(_) -> () }
-            recur((i + 1)..end)
-        }
+    loop 0..len(chosen) as i..end {
+        match chosen[i] { Ok(_) -> (); Err(_) -> () }
+        recur((i + 1)..end)
     }
 }
 
@@ -1982,7 +1944,7 @@ fn run(flag: bool) -> () {
 fn run(new values: []!<int, str>) -> () {
 -- ^ E0720
     if len(ref values) > 0 { values[0] = Ok(1) }
-    recur 0..len(ref values) as i..end {
+    loop 0..len(ref values) as i..end {
         if i < end {
             match values[i] { Ok(_) -> (); Err(_) -> () }
             recur((i + 1)..end)
@@ -2045,7 +2007,7 @@ fn compute(value: int) -> !<int, str> { Ok(value) }
 fn checked() -> () {
     var pending = compute(0)
     assert(pending == Ok(0))
-    recur 1..3 as index..end {
+    loop 1..3 as index..end {
         if index < end {
             pending = compute(index)
             -- ^ E0720
@@ -2059,7 +2021,7 @@ fn checked() -> () {
 fn compute(value: int) -> !<int, str> { Ok(value) }
 fn checked() -> () {
     var pending = compute(0)
-    recur 1..3 as index..end {
+    loop 1..3 as index..end {
         if index < end {
             let previous = pending
             pending = compute(index)
@@ -2077,7 +2039,7 @@ fn checked() -> () {
     var newer = compute(0)
     assert(older == Ok(-1))
     assert(newer == Ok(0))
-    recur 1..4 as index..end {
+    loop 1..4 as index..end {
         if index < end {
             older = newer
             newer = compute(index)
@@ -2094,7 +2056,7 @@ fn compute(value: int) -> !<int, str> { Ok(value) }
 fn checked() -> () {
     var older = compute(-1)
     var newer = compute(0)
-    recur 1..4 as index..end {
+    loop 1..4 as index..end {
         if index < end {
             assert(older == Ok(index - 2))
             older = newer
@@ -2681,7 +2643,7 @@ fn update() -> () {
 }
 
 -- @case loops_and_recursion_with_no_exit_typecheck_as_never compile-pass
-fn loop_forever() -> never { recur @diverge { recur() } }
+fn loop_forever() -> never { loop @diverge { recur() } }
 fn recurse_forever() -> never { recurse_forever() }
 
 -- @case exclusive_arguments_remain_disjoint_when_branches_swap_them compile-pass
@@ -2740,7 +2702,7 @@ fn update(again: bool) -> int {
     let mut target = Cell.{ var count: 0 }
     let other = Cell.{ var count: 1 }
     var ref reader = other
-    recur @diverge {
+    loop @diverge {
         if again {
             copy(mut target, ref reader)
             -- ^ E0524
@@ -2757,7 +2719,7 @@ fn update() -> int {
     let mut target = Cell.{ var count: 0 }
     let other = Cell.{ var count: 1 }
     var ref reader = other
-    recur 0..4 as i..end {
+    loop 0..4 as i..end {
         if i < end {
             copy(mut target, ref reader)
             -- ^ E0524
@@ -2774,7 +2736,7 @@ fn update() -> int {
     let mut target = Cell.{ var count: 0 }
     let other = Cell.{ var count: 1 }
     var ref reader = other
-    recur 0..1 as i..end {
+    loop 0..1 as i..end {
         if i < end {
             copy(mut target, ref reader)
             reader = ref target
@@ -2792,7 +2754,7 @@ fn update(again: bool) -> int {
     other.count += 1
     var ^mut reader = other
     var ^mut queued = other
-    recur @diverge {
+    loop @diverge {
         if again {
             copy(mut target, ref reader)
             -- ^ E0524
@@ -2809,7 +2771,7 @@ fn update(again: bool) -> int {
 -- @case only_break_paths_contribute_to_normal_loop_storage compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
 ^mut fn replace(mut shelf: Shelf, ^mut replacement: Cell, again: bool) -> () {
-    recur @diverge {
+    loop @diverge {
         if again { recur() }
         shelf.item = ^mut replacement
     }
@@ -2830,7 +2792,7 @@ fn update(again: bool, swap: bool) -> () {
     let mut second = Cell.{ var count: 2 }
     var ^mut left = first
     var ^mut right = second
-    recur @diverge {
+    loop @diverge {
         if again {
             add(mut left, mut right)
             if swap {
@@ -2857,7 +2819,7 @@ fn run(count: int) -> int {
     let mut initial = Node::(.{ var value: 7, var ^mut next: Some(^mut tail) })
     initial._.value += 1
     var ^mut head = initial
-    recur 0..count as i..end {
+    loop 0..count as i..end {
         if i < end {
             let mut node = Node::(.{ var value: i, var ^mut next: Some(^mut head) })
             node._.value += 1
@@ -3432,7 +3394,7 @@ fn bad() -> () {
         let _ = ready[0]
         -- ^ E0553
     }
-    recur {
+    loop {
         if let Some(k) = Array::pop(mut ready) {
             Ctl::unwind(k)
             recur()
@@ -3585,7 +3547,7 @@ fn use_file() -> !<str, str> {
 fn use_pool() -> int {
     let mut pool: [str: Net::Conn<Net::Connected>] = [:]
     defer {
-        recur {
+        loop {
             if let Some((_, c)) = Map::pop_entry(mut pool) {
                 let _ = Net::close_connected(c)
                 recur()
@@ -3600,36 +3562,32 @@ fn use_pool() -> int {
     }
     let _ = in("primary", pool)
     let ks = Map::keys(ref pool)
-    recur 0..len(ks) as i..end {
-        if i < end {
-            let k = ks[i]
-            if let Some(conn) = Map::remove(mut pool, k) {
-                let mut c2 = conn
-                Net::send(mut c2, 2)
-                if let Some(old) = Map::replace(mut pool, k, c2) {
-                    let _ = Net::close_connected(old)
-                }
+    loop 0..len(ks) as i..end {
+        let k = ks[i]
+        if let Some(conn) = Map::remove(mut pool, k) {
+            let mut c2 = conn
+            Net::send(mut c2, 2)
+            if let Some(old) = Map::replace(mut pool, k, c2) {
+                let _ = Net::close_connected(old)
             }
-            recur((i + 1)..end)
         }
+        recur((i + 1)..end)
     }
     let ks2 = Map::keys(ref pool)
-    recur 0..len(ks2) as i..end, 0 as total {
-        if i < end {
-            let k = ks2[i]
-            let next = if let Some(conn) = Map::remove(mut pool, k) {
-                let id = Net::id(ref conn)
-                if let Some(old) = Map::replace(mut pool, k, conn) {
-                    let _ = Net::close_connected(old)
-                }
-                total + id
-            } else {
-                total
+    loop 0..len(ks2) as i..end, 0 as total {
+        let k = ks2[i]
+        let next = if let Some(conn) = Map::remove(mut pool, k) {
+            let id = Net::id(ref conn)
+            if let Some(old) = Map::replace(mut pool, k, conn) {
+                let _ = Net::close_connected(old)
             }
-            recur((i + 1)..end, next)
+            total + id
         } else {
             total
         }
+        recur((i + 1)..end, next)
+    } else {
+        total
     }
 }
 
@@ -3802,7 +3760,7 @@ linear type nom Ticket(int)
 fn spend(t: Ticket) -> int { t._ }
 fn bad() -> () {
     let mut xs: []Ticket = [Ticket::(1)]
-    recur 0..len(ref xs) as i..end {
+    loop 0..len(ref xs) as i..end {
         if i < end {
             let t = xs[i]
             -- ^ E0553
@@ -3810,7 +3768,7 @@ fn bad() -> () {
             recur((i + 1)..end)
         }
     }
-    recur {
+    loop {
         if let Some(t) = Array::pop(mut xs) {
             let _ = spend(t)
             recur()
@@ -3834,7 +3792,7 @@ fn bad() -> () {
 -- @case linear_generic_while_dup_rejected compile-fail E0553
 linear type nom Ticket(int)
 fn loop_use<T>(n: int, x: T) -> () {
-    recur 0..n as i..end {
+    loop 0..n as i..end {
         if i < end {
             let y = x
             let _ = y
@@ -3851,7 +3809,7 @@ fn bad() -> () {
 -- @case recur_collection_traversal_with_in_range_guard compile-pass
 type Box = .{ var value: int }
 mut fn bump_all(mut xs: [mut]Box) -> () {
-    recur 0..len(ref xs) as i..n {
+    loop 0..len(ref xs) as i..n {
         if in(i, 0..n) {
             xs[i].value += 1
             recur((i + 1)..n)
@@ -3865,7 +3823,7 @@ mut fn bump_three(mut xs: [mut]Box) -> ()
 where
     (Len<xs> == 3)
 {
-    recur 0..3 as i..n {
+    loop 0..3 as i..n {
         if in(i, 0..n) {
             xs[i].value += 1
             recur((i + 1)..n)
@@ -3944,7 +3902,7 @@ fn caller<@E>(f: fn() @E -> ()) @E -> int {
 
 -- @case fixed_len_mut_array_view_and_length_preservation run-pass
 mut fn fill_fixed(n |> Nat, mut out: [n]int) -> () {
-    recur 0..n as i {
+    loop 0..n as i {
         out[i] = i * 2
         recur(i + 1)
     }
@@ -3958,7 +3916,7 @@ fn main() -> () {
 
 -- @case fixed_len_mut_array_unproved_len_rejected compile-fail E0364
 mut fn fill_fixed(n |> Nat, mut out: [n]int) -> () {
-    recur 0..n as i {
+    loop 0..n as i {
         out[i] = i
         recur(i + 1)
     }
@@ -4001,8 +3959,8 @@ fn main() -> () {
         Body.{ var x: 5, var vx: 0 },
         Body.{ var x: 12, var vx: 0 },
     ]
-    recur 0..len(ref bodies) as i {
-        recur (i + 1)..len(ref bodies) as j {
+    loop 0..len(ref bodies) as i {
+        loop (i + 1)..len(ref bodies) as j {
             interact(mut bodies[i], mut bodies[j])
             recur(j + 1)
         }
@@ -4239,7 +4197,7 @@ type sum Wrap { Mk([]int) }
 mut fn make_and_touch<T>(mut st: State, f: fn(mut State) @& -> !<T, str>) -> new !<[]T, str> {
     st.last = Span::(.{ s: 1, e: 2 })
     let mut out: []T = []
-    recur @diverge {
+    loop @diverge {
         if st.n > 0 {
             st.n -= 1
             let x = f(mut st)?
@@ -4358,7 +4316,7 @@ fn bad(b: Box) -> !<int, Box> {
 -- @case derive_recur_jump_out_rejected compile-fail E0707
 type Box = .{ v: int }
 fn bad(b: Box) -> Box {
-    recur 0..2 as i, b as cur {
+    loop 0..2 as i, b as cur {
         derive(cur, d) {
             d.v = i
             if i == 0 {
@@ -4881,7 +4839,7 @@ mut fn bad(mut xs: []Box |> (\a -> len(a) > 0)) -> int {
 
 -- @case recur_in_push_mutation_during_iteration_e0537 compile-fail E0537
 mut fn bad(mut xs: []int) -> () {
-    recur in(xs) as x {
+    for xs as x {
         if x > 0 {
             Array::push(mut xs, x)
             --              ^ E0537
@@ -4891,7 +4849,7 @@ mut fn bad(mut xs: []int) -> () {
 
 -- @case recur_in_index_mutation_during_iteration_e0537 compile-fail E0537
 mut fn bad(mut xs: []int |> (\a -> len(a) > 0)) -> () {
-    recur in(xs) as x {
+    for xs as x {
         xs[0] = x
         -- ^ E0537
     }
@@ -4900,7 +4858,7 @@ mut fn bad(mut xs: []int |> (\a -> len(a) > 0)) -> () {
 -- @case recur_in_linear_container_rejected_e0548 compile-fail E0553
 linear type nom Handle(int)
 fn bad(xs: []Handle) -> []Handle {
-    recur in(xs) as _h {
+    for xs as _h {
     --               ^ E0553
         ()
     }
@@ -4911,7 +4869,7 @@ fn bad(xs: []Handle) -> []Handle {
 linear type nom Token(int)
 fn make_tok(n: int) -> Token { Token::(n) }
 fn bad(flag: bool) -> new !<[]Token, str> {
-    let out = [in(0..3) as i -> {
+    let out = [for 0..3 as i -> {
     --        ^ E0625
         if flag && i == 1 {
             return Err("stop")
@@ -4923,27 +4881,29 @@ fn bad(flag: bool) -> new !<[]Token, str> {
 
 -- @case recur_in_wrong_recur_arity_e0314 compile-fail E0314
 fn bad() -> () {
-    recur in(0..3) as i {
+    let _ = loop 0..3 as i, 0 as acc {
         recur(i + 1)
         -- ^ E0314
+    } else {
+        acc
     }
 }
 
 -- @case mapped_tuple_rejects_storage_mode_e0356 compile-fail E0356
-type BadTuple = (in(0..3) as _ -> mut int)
+type BadTuple = (for 0..3 as _ -> mut int)
 --                                      ^ E0356
 
 -- @case map_comp_rejects_linear_value_e0625 compile-fail E0625
 linear type nom Token(int)
 fn bad() -> new [int: Token] {
-    [in(0..3) as i -> i % 2: Token::(i)]
+    [for 0..3 as i -> i % 2: Token::(i)]
     -- ^ E0625
 }
 
 -- @case map_comp_rejects_generic_linear_value_e0625 compile-fail E0625
 linear type nom Token(int)
 fn build_map<V>(n: int, make: fn(int) -> V) -> new [int: V] {
-    [in(0..n) as i -> i % 2: make(i)]
+    [for 0..n as i -> i % 2: make(i)]
 }
 fn bad() -> new [int: Token] {
     build_map(3, \i -> Token::(i))
@@ -4953,7 +4913,7 @@ fn bad() -> new [int: Token] {
 -- @case map_comp_forbids_mutation_during_iteration_e0537 compile-fail E0537
 fn bad() -> new [int: int] {
     let mut xs = [1, 2, 3]
-    [in(ref xs) as x -> x: {
+    [for ref xs as x -> x: {
         Array::push(mut xs, x)
         --          ^ E0537
         x
@@ -4963,27 +4923,27 @@ fn bad() -> new [int: int] {
 -- @case map_comp_rejects_uninspected_result_value_e0720 compile-fail E0720
 fn fallible(n: int) -> !<int, str> { Ok(n) }
 fn bad() -> new [int: !<int, str>] {
-    [in(0..3) as i -> i % 2: fallible(i)]
+    [for 0..3 as i -> i % 2: fallible(i)]
     --                         ^ E0720
 }
 
 -- @case in_let_nested_mut_rejected_e0120 compile-fail E0120
 mut fn bad(mut m: [str: mut []int]) -> () {
-    recur in(ref m) as (k, mut v) {
+    for ref m as (k, mut v) {
         Array::push(mut v, len(k))
     }
 }
 
 -- @case in_let_shared_rejected_e0120 compile-fail E0120
 mut fn bad(mut xs: [^mut][]int) -> () {
-    recur in(ref xs) as ^mut x {
+    for ref xs as ^mut x {
         Array::push(^mut x, 1)
     }
 }
 
 -- @case in_let_via_non_writable_rejected_e0550 compile-fail E0550
 fn bad(via xs: []int) -> () {
-    recur in(xs) as via x {
+    for xs as via x {
         let _ = x
     }
 }
@@ -4991,7 +4951,7 @@ fn bad(via xs: []int) -> () {
 -- @case in_let_field_ref_on_value_rejected_e0410 compile-fail E0401
 type Row = .{ id: int, items: []int }
 fn bad(rows: []Row) -> () {
-    recur in(rows) as .{ ref id, items } {
+    for rows as .{ ref id, items } {
         let _ = (id, items)
     }
 }
@@ -4999,13 +4959,13 @@ fn bad(rows: []Row) -> () {
 -- @case in_let_field_ref_escape_in_array_comp_e0535 compile-fail E0535
 type Row = .{ id: int, items: []int }
 fn bad(rows: []Row) -> new [][]int {
-    [in(rows) as .{ id: _, ref items } -> items]
+    [for rows as .{ id: _, ref items } -> items]
 }
 
 -- @case in_let_unproved_guard_rejected_e0323 compile-fail E0364
 fn bad() -> int {
     var acc = 0
-    recur in(0..5) as x |> Positive {
+    for 0..5 as x |> Positive {
         acc += x
     }
     acc
@@ -5265,14 +5225,14 @@ ref fn bad(ref fd: Sys::Io::Fd) @AsyncIo::AsyncIo @io -> () {
 
 -- @case d1_recur_in_diverge_rejected_e0120 compile-fail E0120
 fn bad() -> () {
-    recur @diverge in(0..3) as i {
+    loop @diverge for 0..3 as i {
         let _ = i
     }
 }
 
 -- @case d1_recur_in_where_recur_rejected_e0120 compile-fail E0120
 fn bad(n: int) -> () {
-    recur in(0..3) as i
+    for 0..3 as i
     where recur(n) {
         let _ = i
     }
@@ -5280,8 +5240,8 @@ fn bad(n: int) -> () {
 
 -- @case d1_recur_in_iter_var_out_of_scope_in_else_e0204 compile-fail E0204
 fn bad(xs: []int) -> int {
-    recur in(xs) as x, 0 as acc {
-        recur(acc + x)
+    for xs as x {
+        if x > 0 { break x }
     } else {
         x
     }
@@ -5289,8 +5249,8 @@ fn bad(xs: []int) -> int {
 
 -- @case d1_recur_in_state_without_else_early_exit_e0707 compile-fail E0707
 fn bad(xs: []int) -> int {
-    recur in(xs) as x, 0 as acc {
-        acc + x
+    for xs as x, 0 as acc {
+        recur(acc + x)
     }
 }
 
@@ -6156,7 +6116,7 @@ fn bad() -> new Boxed {
 -- @case mapped_record_requires_explicit_mode_e0357 compile-fail E0357
 type TwoVars = .{ var a: int, var b: int }
 fn bad() -> TwoVars {
-    .{ in(["a", "b"]) as k -> (k): 1 }
+    .{ for ["a", "b"] as k -> (k): 1 }
 }
 
 -- @case shorthand_record_field_propagates_expected_detach_fn_pass compile-pass
@@ -6169,11 +6129,9 @@ fn ok() -> Ops {
 -- @case recur_in_else_releases_iteration_hold_pass compile-pass
 fn ok(target: int) -> int {
     let mut xs: []int = [1, 2, 3]
-    recur in(xs) as x {
+    for xs as x {
         if x == target {
-            x
-        } else {
-            recur()
+            break x
         }
     } else {
         Array::push(mut xs, target)
@@ -6184,13 +6142,11 @@ fn ok(target: int) -> int {
 -- @case recur_in_body_keeps_iteration_hold_e0537 compile-fail E0537
 fn bad(target: int) -> int {
     let mut xs: []int = [1, 2, 3]
-    recur in(xs) as x {
+    for xs as x {
         if x == target {
             Array::push(mut xs, target)
             --              ^ E0537
-            x
-        } else {
-            recur()
+            break x
         }
     } else {
         target
@@ -6344,5 +6300,57 @@ type nom Range(.{ lo: int, hi: int }) |> (\r -> r.lo <= r.hi)
 fn bad(r: Range) -> Range {
     derive(r, d) {
         let _ = d._
+    }
+}
+
+-- @case track_b_linear_and_pending_results_across_break_continue_pass compile-pass
+linear type nom Handle(int)
+fn close(h: Handle) -> () {
+    let Handle::(_) = h
+}
+fn ok(xs: []!<int, str>) -> int {
+    for 0..5 as i {
+        let h = Handle::(i)
+        defer close(h)
+        if i == 1 {
+            continue
+        }
+        if i == 3 {
+            break
+        }
+    }
+    for xs as item {
+        match item {
+            Ok(_) -> continue
+            Err(_) -> ()
+        }
+    }
+    0
+}
+
+-- @case track_b_for_break_leaves_pending_results_e0720 compile-fail E0720
+fn bad(xs: []!<int, str>) -> () {
+-- ^ E0720
+    for xs as item {
+        match item {
+            Ok(_) -> break
+            Err(_) -> ()
+        }
+    }
+}
+
+-- @case track_b_linear_unconsumed_on_break_e0625 compile-fail E0625
+linear type nom Handle(int)
+fn close(h: Handle) -> () {
+    let Handle::(_) = h
+}
+fn bad() -> () {
+    for 0..4 as i {
+        let h = Handle::(i)
+        -- ^ E0625
+        if i == 2 {
+            break
+        }
+        close(h)
     }
 }

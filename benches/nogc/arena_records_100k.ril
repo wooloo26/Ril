@@ -11,18 +11,17 @@ type Pt = .{ x: U32, y: U32 }
 
 mut fn run_batch(mut arena: Sys::Arena) -> !<U32, Sys::AllocError> {
     Sys::Arena::frame(mut arena, \ref _ -> {
-        let pts: []Pt = [in(0..1000) as k -> .{ x: k, y: k * 3 + 1 }]
-        recur in(0..1000) as i, 0 as acc
+        let pts: []Pt = [for 0..1000 as k -> .{ x: k, y: k * 3 + 1 }]
+        for 0..1000 as i, 0 as acc
         where 0 <= acc && acc <= 10000000 {
             let p = pts[i]
             let sum = (p.x + p.y) & 0xFFFF
             let next = acc + sum
             if next <= 10000000 {
-                recur(next)
+                next
+            } else {
+                break acc
             }
-            acc
-        } else {
-            acc
         }
     })
 }
@@ -33,12 +32,10 @@ fn main() @io -> () {
     }
     defer Sys::Arena::free(arena)
 
-    let total = recur in(0..100), 0 as acc
+    let total = for 0..100, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
         let batch = Result::to_option(run_batch(mut arena)) ?? 0
-        recur(Bits::wrapping_add_u32(acc, batch))
-    } else {
-        acc
+        Bits::wrapping_add_u32(acc, batch)
     }
     if total != 199900000 || Sys::Arena::used(ref arena) != 0 {
         Sys::exit(1)

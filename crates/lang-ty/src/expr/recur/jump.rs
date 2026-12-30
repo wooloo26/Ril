@@ -802,4 +802,274 @@ impl Checker<'_> {
         }
         Ty::Never
     }
+
+    pub(in crate::expr) fn check_loop_break(
+        &mut self,
+        env: &mut Env,
+        value: Option<ExprId>,
+        span: Span,
+    ) {
+        use crate::sct::LoopFrameKind;
+        let Some(frame) = env.frame.recur_frame.clone() else {
+            if let Some(v) = value {
+                let _ = self.expr(env, v, None);
+            }
+            return;
+        };
+
+        let val_ty = match &frame.kind {
+            LoopFrameKind::For {
+                state: None,
+                has_exit: false,
+                ..
+            } => {
+                if let Some(val_expr) = value {
+                    let val_span = self.ast(env.ctx.file).expr(val_expr).span;
+                    let found = self.expr(env, val_expr, Some(&Ty::Unit));
+                    let norm = self.normalize(&found);
+                    if !matches!(norm, Ty::Unit | Ty::Never | Ty::Unknown) {
+                        self.error_diag(
+                            lang_source::diag::Diagnostic::error(
+                                Code::E0301,
+                                val_span,
+                                "'for' loop with a value-returning 'break' requires an 'else { ... }' block",
+                            )
+                            .with_help(
+                                "add 'else { <default> }' after the 'for' body, or use bare 'break'",
+                            ),
+                        );
+                    }
+                }
+                Ty::Unit
+            }
+            LoopFrameKind::For {
+                state: Some(fold_state),
+                ..
+            } => {
+                if let Some(val_expr) = value {
+                    let val_span = self.ast(env.ctx.file).expr(val_expr).span;
+                    let found = self.expr(env, val_expr, Some(&fold_state.ty));
+                    self.require(env, val_span, &found, &fold_state.ty);
+                    if !env.flags.shadow
+                        && matches!(
+                            self.normalize(&fold_state.ty),
+                            Ty::Refined(..) | Ty::Literal(_)
+                        )
+                    {
+                        self.verify_ty_refinements(
+                            env,
+                            val_expr,
+                            &fold_state.ty,
+                            val_span,
+                            "break value does not satisfy accumulator refinement",
+                        );
+                    }
+                    found
+                } else {
+                    if !self.fits(env, &Ty::Unit, &fold_state.ty) {
+                        self.error_diag(
+                            lang_source::diag::Diagnostic::error(
+                                Code::E0301,
+                                span,
+                                "fold 'for' requires 'break <value>' matching the accumulator type",
+                            )
+                            .with_help(
+                                "pass a break value matching the accumulator, e.g. 'break acc'",
+                            ),
+                        );
+                    }
+                    Ty::Unit
+                }
+            }
+            LoopFrameKind::For {
+                state: None,
+                break_expected,
+                has_exit: true,
+            }
+            | LoopFrameKind::Loop { break_expected, .. } => {
+                let eff_expected = break_expected.clone().or_else(|| {
+                    self.proof_scratch
+                        .loop_breaks
+                        .get(&frame.loop_span)
+                        .and_then(|t| t.breaks.first().map(|(ty, _, _)| ty.clone()))
+                });
+                if let Some(val_expr) = value {
+                    let val_span = self.ast(env.ctx.file).expr(val_expr).span;
+                    let found = self.expr(env, val_expr, eff_expected.as_ref());
+                    if let Some(exp) = &eff_expected {
+                        self.require(env, val_span, &found, exp);
+                        if !frame.is_fn_tail
+                            && !env.flags.shadow
+                            && matches!(self.normalize(exp), Ty::Refined(..) | Ty::Literal(_))
+                        {
+                            self.verify_ty_refinements(
+                                env,
+                                val_expr,
+                                exp,
+                                val_span,
+                                "break value does not satisfy refined type",
+                            );
+                        }
+                    }
+                    found
+                } else {
+                    if let Some(exp) = &eff_expected {
+                        self.require(env, span, &Ty::Unit, exp);
+                    }
+                    Ty::Unit
+                }
+            }
+        };
+
+        let mut post_env = env.clone();
+        if let Some(loop_defers) = env.frame.active_defers.get(frame.entry_defer_depth..) {
+            let defers_owned: Vec<ExprId> = loop_defers.to_vec();
+            for defer_expr in defers_owned {
+                self.invalidate_loop_mutations(&mut post_env, defer_expr);
+            }
+        }
+        self.repack_all_unpacked(
+            &mut post_env,
+            span,
+            "mutable invariant must be restored before 'break'",
+        );
+        if frame.is_fn_tail {
+            self.verify_fn_return_proofs(&mut post_env, value, span);
+        }
+        let mut post_dbm = (*post_env.flow.refinements.dbm).clone();
+        if let Some(val_expr) = value
+            && self.is_int_expr_in(env.ctx.file, val_expr)
+            && !post_dbm.unsat
+        {
+            self.constrain_expr(
+                post_env.dbm_ctx(),
+                &mut post_dbm,
+                &crate::solver::Atom::Temp(u32::MAX),
+                val_expr,
+            );
+        }
+        if let Some(track) = self.proof_scratch.loop_breaks.get_mut(&frame.loop_span) {
+            track.breaks.push((val_ty, span, post_dbm));
+        }
+    }
+
+    pub(in crate::expr) fn check_loop_continue(
+        &mut self,
+        env: &mut Env,
+        value: Option<ExprId>,
+        span: Span,
+    ) {
+        use crate::sct::LoopFrameKind;
+        use crate::solver::{Atom, Place};
+        let Some(frame) = env.frame.recur_frame.clone() else {
+            if let Some(v) = value {
+                let _ = self.expr(env, v, None);
+            }
+            return;
+        };
+        let LoopFrameKind::For { state, .. } = &frame.kind else {
+            if let Some(v) = value {
+                let _ = self.expr(env, v, None);
+            }
+            return;
+        };
+
+        match state {
+            None => {
+                if let Some(val_expr) = value {
+                    let val_span = self.ast(env.ctx.file).expr(val_expr).span;
+                    let found = self.expr(env, val_expr, Some(&Ty::Unit));
+                    let norm = self.normalize(&found);
+                    if !matches!(norm, Ty::Unit | Ty::Never | Ty::Unknown) {
+                        self.error_diag(
+                            lang_source::diag::Diagnostic::error(
+                                Code::E0301,
+                                val_span,
+                                "'continue' in a 0-state 'for' loop cannot take a value",
+                            )
+                            .with_help(
+                                "use bare 'continue', or add an accumulator state ', init as acc' to pass a value with 'continue'",
+                            ),
+                        );
+                    }
+                }
+            }
+            Some(fold_state) => {
+                if let Some(val_expr) = value {
+                    let val_span = self.ast(env.ctx.file).expr(val_expr).span;
+                    let found = self.expr(env, val_expr, Some(&fold_state.ty));
+                    self.require(env, val_span, &found, &fold_state.ty);
+                    if !env.flags.shadow
+                        && matches!(
+                            self.normalize(&fold_state.ty),
+                            Ty::Refined(..) | Ty::Literal(_)
+                        )
+                    {
+                        self.verify_ty_refinements(
+                            env,
+                            val_expr,
+                            &fold_state.ty,
+                            val_span,
+                            "continue value does not satisfy accumulator refinement",
+                        );
+                    }
+                } else if !self.fits(env, &Ty::Unit, &fold_state.ty) {
+                    self.error_diag(
+                        lang_source::diag::Diagnostic::error(
+                            Code::E0301,
+                            span,
+                            "fold 'for' requires 'continue <next_acc>' with the next accumulator value",
+                        )
+                        .with_help("pass the next accumulator value, e.g. 'continue acc'"),
+                    );
+                }
+            }
+        }
+
+        let mut post_env = env.clone();
+        if let Some(loop_defers) = env.frame.active_defers.get(frame.entry_defer_depth..) {
+            let defers_owned: Vec<ExprId> = loop_defers.to_vec();
+            for defer_expr in defers_owned {
+                self.invalidate_loop_mutations(&mut post_env, defer_expr);
+            }
+        }
+        self.repack_all_unpacked(
+            &mut post_env,
+            span,
+            "mutable invariant must be restored before 'continue'",
+        );
+
+        if !frame.invariants.is_empty() && !env.flags.shadow && !post_env.flow.refinements.dbm.unsat
+        {
+            let mut next_dbm = post_env.flow.refinements.dbm.clone();
+            if let Some(fold_state) = state
+                && let Some(acc_def) = fold_state.simple_def
+                && let Some(val_expr) = value
+            {
+                let tmp = next_dbm.fresh_temp();
+                if self.is_int_expr_in(env.ctx.file, val_expr) {
+                    self.constrain_expr(post_env.dbm_ctx(), &mut next_dbm, &tmp, val_expr);
+                    next_dbm.project_out(|a| matches!(a, Atom::Val(p) if p.root == acc_def));
+                    next_dbm.add_eq(Atom::Val(Place::local(acc_def)), tmp, 0);
+                } else {
+                    self.constrain_len_expr(post_env.dbm_ctx(), &mut next_dbm, &tmp, val_expr);
+                    next_dbm.project_out(|a| matches!(a, Atom::Len(p) if p.root == acc_def));
+                    next_dbm.add_eq(Atom::Len(Place::local(acc_def)), tmp, 0);
+                }
+                next_dbm.forget_temps();
+            }
+            let mut next_env = Box::new(post_env);
+            next_env.flow.refinements.dbm = next_dbm;
+            self.verify_loop_invariants(
+                &mut next_env,
+                &frame.invariants,
+                span,
+                "for loop invariant not preserved by 'continue'",
+            );
+        }
+
+        if let Some(track) = self.proof_scratch.loop_breaks.get_mut(&frame.loop_span) {
+            track.continue_count += 1;
+        }
+    }
 }

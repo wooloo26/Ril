@@ -31,7 +31,7 @@ mut fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
         ),
         Fs::message,
     )?
-    recur in(walked) as p {
+    for walked as p {
         if String::ends_with(p, ".ril") {
             Array::push(mut out, p)
         }
@@ -41,7 +41,7 @@ mut fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
 
 fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Console -> new !<[]str, int> {
     let mut files: []str = []
-    recur in(paths) as p {
+    for paths as p {
         match {
             String::ends_with(p, ".ril") -> Array::push(mut files, p)
             _ -> if let Err(msg) = collect_ril_files(p, mut files) {
@@ -75,12 +75,12 @@ fn cmd_lex(file_path: str) @Fs::Read @Io::Output -> int {
         Err(code) -> return code
     }
     let out = Lexer::lex_with_recovery(src)
-    recur in(out._.tokens) as tok {
+    for out._.tokens as tok {
         let kname = Token::kind_name(tok._.kind)
         let tl = if tok._.tight_left { "1" } else { "0" }
         Io::println("{kname}\t{tok._.span._.start}\t{tok._.span._.end}\t{tl}")
     }
-    recur in(out._.diagnostics) as d {
+    for out._.diagnostics as d {
         let code = Diag::code_str(d._.code)
         Io::eprintln("DIAG\t{code}\t{d._.span._.start}\t{d._.span._.end}\t{d._.message}")
     }
@@ -94,7 +94,7 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Output -> int {
     }
     var checked = 0
     var failed = 0
-    recur in(files) as f {
+    for files as f {
         match Fs::read_bytes(f) {
             Err(err) -> {
                 Io::eprintln("READ_ERR {f}: {Fs::message(err)}")
@@ -142,7 +142,7 @@ fn cmd_parse(file_path: str) @Fs::Read @Io::Output -> int {
     }
     let lex_out = Lexer::lex_with_recovery(src)
     if len(lex_out._.diagnostics) > 0 {
-        recur in(lex_out._.diagnostics) as d {
+        for lex_out._.diagnostics as d {
             Io::eprintln("LEX_ERR {file_path}: {Diag::code_str(d._.code)} {d._.message}")
         }
         return 1
@@ -180,7 +180,7 @@ fn cmd_parse_check(paths: []str) @Fs::Read @Io::Output -> int {
     }
     var checked = 0
     var failed = 0
-    recur in(files) as f {
+    for files as f {
         if check_single_parse_file(f) {
             checked += 1
         } else {
@@ -238,7 +238,7 @@ fn parse_fmt_kind(name: str) -> ?FileKind {
 }
 
 fn emit_fmt_diags(via diags: []Diag::Diagnostic) @Io::Console -> () {
-    recur in(diags) as d {
+    for diags as d {
         let code = Diag::code_str(d._.code)
         let msg = escape_diag_msg(d._.message)
         Io::eprintln("DIAG\t{code}\t{d._.span._.start}\t{d._.span._.end}\t{msg}")
@@ -360,11 +360,9 @@ fn find_byte(raw: bytes, start: int, target: int) -> int {
     if !in(start, 0..n) {
         return -1
     }
-    recur in(start..n) as i {
+    for start..n as i {
         if raw[i] == target {
-            i
-        } else {
-            recur()
+            break i
         }
     } else {
         -1
@@ -402,7 +400,7 @@ fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Output -> ()
         Err(diags) -> {
             let count = len(diags)
             Io::println("ERR\t{count}")
-            recur in(diags) as d {
+            for diags as d {
                 let code = Diag::code_str(d._.code)
                 let msg = escape_diag_msg(d._.message)
                 Io::println("DIAG\t{code}\t{d._.span._.start}\t{d._.span._.end}\t{msg}")
@@ -412,7 +410,7 @@ fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Output -> ()
 }
 
 fn cmd_fmt_worker() @Io::Console -> int {
-    recur @diverge {
+    loop @diverge {
         let line = match Io::read_stdin_line() {
             Ok(Some(l)) -> l
             Ok(None) -> return 0
@@ -461,7 +459,7 @@ fn cmd_fmt_stdin_batch() @Io::Console -> int {
         }
     }
     let total = len(raw)
-    recur 0..total as pos {
+    loop 0..total as pos {
         let nl = find_byte(raw, pos, 10)
         if !in(nl, pos..total) {
             Io::eprintln("error: malformed batch header")
@@ -502,7 +500,7 @@ fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Console -> int {
     var label = "<stdin>"
     let mut paths: []str = []
     let n = len(rest)
-    recur 0..n as i {
+    loop 0..n as i {
         let a = rest[i]
         match {
             a == "--stdin" -> {
@@ -547,7 +545,7 @@ fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Console -> int {
     }
     var changed = 0
     var errors = 0
-    recur in(files) as f {
+    for files as f {
         let status = format_single_file(f, kind_name, check_only, show_diff)
         match status {
             1 -> changed += 1
@@ -612,7 +610,7 @@ fn cmd_parity_check() @Io::Console -> int {
         }
     }
     let total = len(raw)
-    recur 0..total as pos {
+    loop 0..total as pos {
         let nl = find_byte(raw, pos, 10)
         if !in(nl, pos..total) {
             Io::eprintln("error: malformed parity header")

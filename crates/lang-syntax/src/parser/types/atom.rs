@@ -220,9 +220,9 @@ impl Parser<'_> {
             self.close(")")?;
             return Ok(Type::Unit);
         }
-        // Check for type-level tuple comprehension `(in(iter) as pat -> Elem)` before `has_expr_op` prescan.
-        if !pattern && self.at_in_gen_clause() {
-            let (_, _, pat, iterable) = self.parse_in_gen_clause(false)?;
+        // Check for type-level tuple comprehension `(for iter as pat -> Elem)` before `has_expr_op` prescan.
+        if !pattern && self.is("for") {
+            let (_, _, pat, iterable) = self.parse_for_clause(false)?;
             self.skip_lines();
             self.require("->")?;
             self.skip_lines();
@@ -523,8 +523,8 @@ impl Parser<'_> {
         let mut items = Vec::new();
         self.separators();
         while !self.is("}") {
-            let item = if self.at_in_gen_clause() {
-                let (_, _, pattern, iterable) = self.parse_in_gen_clause(false)?;
+            let item = if self.is("for") {
+                let (_, _, pattern, iterable) = self.parse_for_clause(false)?;
                 self.skip_lines();
                 self.require("->")?;
                 self.skip_lines();

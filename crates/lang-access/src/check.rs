@@ -131,7 +131,6 @@ struct RecurCollectionTraversal {
 #[derive(Clone)]
 struct RecurSlotAccess {
     is_range: bool,
-    single_cursor: bool,
     mode: Mode,
     name: Option<String>,
     lo_name: Option<String>,
@@ -420,6 +419,7 @@ struct Analyzer<'a> {
     mode_call_summaries: BTreeMap<Span, BTreeSet<CallbackModeCall>>,
     callback_results: Vec<calls::CallbackResult>,
     recur_jumps: BTreeMap<Span, Vec<(Ledger, Vec<Datum>)>>,
+    loop_breaks: BTreeMap<Span, Vec<(Ledger, Datum)>>,
     recur_traversal_samples: BTreeMap<Span, BTreeSet<ResultOccurrence>>,
     recur_traversal_invalid: BTreeSet<Span>,
     binding_scopes: BTreeMap<Span, Span>,
@@ -548,6 +548,7 @@ fn collect_scoped<'a>(
         mode_call_summaries: BTreeMap::new(),
         callback_results: Vec::new(),
         recur_jumps: BTreeMap::new(),
+        loop_breaks: BTreeMap::new(),
         recur_traversal_samples: BTreeMap::new(),
         recur_traversal_invalid: BTreeSet::new(),
         binding_scopes: BTreeMap::new(),
@@ -621,7 +622,7 @@ fn collect_scoped<'a>(
                             | Expr::If { is_meta: true, .. }
                             | Expr::Match { is_meta: true, .. }
                             | Expr::GuardMatch { is_meta: true, .. }
-                            | Expr::RecurLoop { is_meta: true, .. }
+                            | Expr::For { is_meta: true, .. }
                     ) =>
                 {
                     let mut meta_ctx = ContextInner::new(stmt_node.span);
@@ -1576,7 +1577,7 @@ mod stdlib_verification_tests {
             "pub fn sum_indices(xs: []int) -> int |> Nat {\n\
              \x20   var count = 0\n\
              \x20   let n = len(xs)\n\
-             \x20   recur 0 as i {\n\
+             \x20   loop 0 as i {\n\
              \x20       if i < n {\n\
              \x20           let _ = xs[i]\n\
              \x20           count += 1\n\
@@ -1649,7 +1650,7 @@ mod stdlib_verification_tests {
              \x20   mut fn bump(d: int) &up(mut st) -> () { st.n += d }\n\
              \x20   mut fn spin() &up(mut st) -> int {\n\
              \x20       st.n += 1\n\
-             \x20       recur @diverge st.n as k {\n\
+             \x20       loop @diverge st.n as k {\n\
              \x20           if k == 0 { 0 } else { recur(k + 1) }\n\
              \x20       }\n\
              \x20   }\n\
@@ -1734,7 +1735,7 @@ mod stdlib_verification_tests {
              \x20       ^mut bump: \\d -> st.n += d,\n\
              \x20       ^mut spin: \\-> {\n\
              \x20           st.n += 1\n\
-             \x20           recur @diverge st.n as k {\n\
+             \x20           loop @diverge st.n as k {\n\
              \x20               if k == 0 { 0 } else { recur(k + 1) }\n\
              \x20           }\n\
              \x20       },\n\

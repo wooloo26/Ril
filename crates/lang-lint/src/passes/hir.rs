@@ -1013,7 +1013,50 @@ fn walk_expr(
                 walk_expr(ctx, env, *n, referenced_defs, outer_live);
             }
         }
-        Expr::RecurLoop {
+        Expr::For {
+            source,
+            mode,
+            pattern,
+            state,
+            spec,
+            body,
+            exit,
+            ..
+        } => {
+            walk_expr(ctx, env, *source, referenced_defs, outer_live);
+            let mut exit_live = outer_live.clone();
+            if let Some(st) = state {
+                walk_expr(ctx, env, st.value, referenced_defs, outer_live);
+                check_pattern_binders(
+                    ctx,
+                    env,
+                    st.pattern,
+                    true,
+                    false,
+                    referenced_defs,
+                    &mut exit_live,
+                );
+            }
+            let mut body_live = exit_live.clone();
+            let iter_live = matches!(mode, Mode::Ref | Mode::Via);
+            check_pattern_binders(
+                ctx,
+                env,
+                *pattern,
+                true,
+                iter_live,
+                referenced_defs,
+                &mut body_live,
+            );
+            for &h in &spec.helpers {
+                walk_stmt(ctx, env, h, false, false, referenced_defs, &mut body_live);
+            }
+            walk_expr(ctx, env, *body, referenced_defs, &body_live);
+            if let Some(exit) = exit {
+                walk_expr(ctx, env, *exit, referenced_defs, &exit_live);
+            }
+        }
+        Expr::Loop {
             inits,
             spec,
             body,
@@ -1024,7 +1067,7 @@ fn walk_expr(
                 walk_expr(ctx, env, init.value, referenced_defs, outer_live);
             }
             let mut exit_live = outer_live.clone();
-            for init in inits.iter().filter(|i| !i.is_iter) {
+            for init in inits {
                 check_pattern_binders(
                     ctx,
                     env,
@@ -1036,18 +1079,6 @@ fn walk_expr(
                 );
             }
             let mut body_live = exit_live.clone();
-            for init in inits.iter().filter(|i| i.is_iter) {
-                let iter_live = matches!(init.mode, Mode::Ref | Mode::Via);
-                check_pattern_binders(
-                    ctx,
-                    env,
-                    init.pattern,
-                    true,
-                    iter_live,
-                    referenced_defs,
-                    &mut body_live,
-                );
-            }
             for &h in &spec.helpers {
                 walk_stmt(ctx, env, h, false, false, referenced_defs, &mut body_live);
             }
@@ -1158,7 +1189,7 @@ fn walk_expr(
                             }
                             walk_expr(ctx, env, *body, referenced_defs, &arm_live);
                         }
-                        lang_syntax::syntax::MatchArm::MetaRecur {
+                        lang_syntax::syntax::MatchArm::MetaFor {
                             pattern,
                             source,
                             arms,

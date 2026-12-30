@@ -59,8 +59,11 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("in", "in(${1:value}, ${2:target})"),
     ("else", "else {\n    $0\n}"),
     ("match", "match ${1:value} {\n    ${2:_} -> $0\n}"),
-    ("recur", "recur ${1:0..n} as ${2:i} {\n    $0\n}"),
-    ("recur in", "recur in(${1:xs}) as ${2:x} {\n    $0\n}"),
+    ("for", "for ${1:xs} as ${2:x} {\n    $0\n}"),
+    ("loop", "loop ${1:0..n} as ${2:i} {\n    $0\n}"),
+    ("recur", "recur($0)"),
+    ("break", "break"),
+    ("continue", "continue"),
     ("return", "return $0"),
     ("return recur", "return recur ${1:target}($0)"),
     ("defer", "defer $0"),
@@ -218,15 +221,15 @@ fn try_effect_completion(
     }
     let prefix = before.get(i..offset)?;
     let mut items = Vec::new();
-    let after_recur = before
+    let after_loop = before
         .get(..i.saturating_sub(1))
-        .is_some_and(|pre| pre.trim_end().ends_with("recur"));
-    if after_recur {
+        .is_some_and(|pre| pre.trim_end().ends_with("loop"));
+    if after_loop {
         if "diverge".starts_with(prefix) {
             items.push(json!({
                 "label": "diverge",
                 "kind": 14, // Keyword
-                "detail": "Allow an unproved-termination recur loop"
+                "detail": "Allow an unproved-termination loop"
             }));
         }
         return Some(items);

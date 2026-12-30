@@ -449,7 +449,7 @@ fn main() @io -> () {
     let bs = Bits::swap_bytes_u64(a)
     let c = Bits::count_ones_u64(s1) + Bits::leading_zeros_u64(bs) + Bits::trailing_zeros_u64(r)
     let out = Bits::wrapping_add_u64(s1 ^ bs, c)
-    let mut raw: [8]U8 = [in(0..8) as _ -> 0]
+    let mut raw: [8]U8 = [for 0..8 as _ -> 0]
     Endian::write_u64_be(mut raw, 0, out)
     let roundtrip = Endian::read_u64_be(ref raw, 0)
     let min_i64 |> I64 = -9223372036854775808
@@ -486,7 +486,7 @@ fn main() @io -> () {
     let rounded = p24 + 1.0 == p24
     let r = Math::sqrt<f32>(9.0) + 1.5
     let bits = Float::to_bits_u32(r)
-    let mut raw: [4]U8 = [in(0..4) as _ -> 0]
+    let mut raw: [4]U8 = [for 0..4 as _ -> 0]
     Endian::write_f32_le(mut raw, 0, Float::from_bits_u32(bits))
     let rt_bits = Float::to_bits_u32(Endian::read_f32_le(ref raw, 0))
     let f64_bits = Float::to_bits_u64(Float::to_f64(r))
@@ -515,14 +515,14 @@ type Log = .{ var a |> U8, var b |> U8 }
 mut fn inner_fill(n |> U32, mut log: Log) -> U32 {
     defer { log.a = 9 }
     let mut xs: []U32 = Array::with_capacity(n)
-    recur in(0..n) as i {
+    for 0..n as i {
         Array::push(mut xs, i)
     }
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
 fn main() @io -> () {
-    let mut small: [32]U8 = [in(0..32) as _ -> 0]
+    let mut small: [32]U8 = [for 0..32 as _ -> 0]
     let mut log: Log = Log.{ var a: 0, var b: 0 }
     let oom_res: !<U32, Sys::AllocError> = Sys::Arena::fixed(mut small, \ref _ -> {
         defer { log.b = 8 }
@@ -536,7 +536,7 @@ fn main() @io -> () {
     let mut keep: []int = Array::with_capacity(4)
     let dual_res = Sys::Arena::scoped(1024, \ref outer -> {
         let scratch: []U32 = [3, 6, 9]
-        recur in(scratch) as x {
+        for scratch as x {
             Sys::Arena::in_region(ref outer, \ -> {
                 Array::push(mut keep, x + 1)
             })
@@ -590,7 +590,7 @@ type Counter = .{ var total: int }
 mut fn par_double(mut xs: [n]int) @no(ctl, block) -> () {
     let m = len(ref xs)
     if m <= 2 {
-        recur 0..m as i {
+        loop 0..m as i {
             xs[i] = xs[i] * 2
             recur(i + 1)
         }
@@ -678,7 +678,7 @@ type Point = .{ x |> U32, y |> U32 }
 mut fn scale_seq(mut xs: [k]U32, factor |> U32) -> () {
     let n = len(ref xs)
     if n <= 2 {
-        recur 0..n as i {
+        loop 0..n as i {
             xs[i] = Bits::wrapping_mul_u32(xs[i], factor)
             recur(i + 1)
         }
@@ -696,7 +696,7 @@ mut fn scale_seq(mut xs: [k]U32, factor |> U32) -> () {
 
 ref fn sum_seq(ref xs: []U32) -> int {
     let n = len(ref xs)
-    recur 0..n as i, 0 as acc {
+    loop 0..n as i, 0 as acc {
         recur(i + 1, acc + xs[i])
     } else {
         acc
@@ -707,7 +707,7 @@ fn main() @io -> () {
     with Io::host()
     let Ok(mut buf) = Sys::Buffer::alloc<U32>(8, 0) else { return () }
     defer Sys::Buffer::free(buf)
-    recur 0..8 as i {
+    loop 0..8 as i {
         buf[i] = i + 1
         recur(i + 1)
     }
@@ -1169,7 +1169,7 @@ fn main() @io -> () {
         String::decode_utf8(got) ?? ""
     })
 
-    let mut rbuf: [16]U8 = [in(0..16) as _ -> 0]
+    let mut rbuf: [16]U8 = [for 0..16 as _ -> 0]
     match Random::fill(mut rbuf) { Ok() -> (); Err(_) -> panic("random failed") }
     let seeded_ok = {
         with Random::seeded(42)
@@ -1407,7 +1407,7 @@ use std/sys
 
 pub ref fn sum_u8(ref buf: Sys::Buffer<U8>) -> int {
     let n = len(ref buf)
-    recur 0..n as i, 0 as acc {
+    loop 0..n as i, 0 as acc {
         recur(i + 1, acc + buf[i])
     } else {
         acc
@@ -1416,7 +1416,7 @@ pub ref fn sum_u8(ref buf: Sys::Buffer<U8>) -> int {
 
 pub mut fn double_f32(mut buf: Sys::Buffer<f32>) -> () {
     let n = len(ref buf)
-    recur 0..n as i {
+    loop 0..n as i {
         buf[i] = buf[i] * 2.0
         recur(i + 1)
     } else {
@@ -1511,7 +1511,7 @@ fn main() @io -> () {
         Err(_) -> false
     }
 
-    let mut buf: [32]U8 = [in(0..32) -> 0]
+    let mut buf: [32]U8 = [for 0..32 -> 0]
     let ns = match Sys::Format::write_str(mut buf, "hi") { Ok(n) -> n; Err(_) -> 0 }
     let nf = match Sys::Format::write_f64(mut buf, 3.14) { Ok(n) -> n; Err(_) -> 0 }
     let f32_v: f32 = 1.5

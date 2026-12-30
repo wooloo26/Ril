@@ -42,80 +42,34 @@ impl Parser<'_> {
         })
     }
 
-    pub(super) fn recur_expr(
+    pub(super) fn for_expr(
         &mut self,
         is_meta: bool,
         start: lang_source::span::Span,
     ) -> Result<Expr> {
-        use crate::syntax::{LoopSpec, RecurArg, RecurInit};
-        self.bump();
-        if self.tight("(") {
-            if is_meta {
-                return Err(self.error(
-                    Code::E0120,
-                    start,
-                    "'meta recur' is a compile-time unrolling loop, not a 'recur(...)' jump",
-                ));
-            }
-            self.open("(", ")", Layout::List)?;
-            let args = self.list(")", |p| {
-                let name = if p.current().kind.word().is_some()
-                    && p.peek_token(1).is_some_and(|t| t.kind == Kind::Colon)
-                {
-                    let name = p.name(Some(Word::Value), false)?;
-                    p.require(":")?;
-                    p.skip_lines();
-                    Some(name)
-                } else {
-                    None
-                };
-                let (mode, mode_span) = p.mode_spanned(super::ARGUMENT);
-                let value = p.expression(
-                    1,
-                    ExprContext {
-                        allow_range: true,
-                        ..ExprContext::default()
-                    },
-                )?;
-                Ok(RecurArg {
-                    name,
-                    mode,
-                    mode_span,
-                    value,
-                })
-            })?;
-            return Ok(Expr::RecurJump { args });
+        use crate::syntax::{LoopInit, LoopSpec};
+        if self.peek_token(1).is_some_and(|t| t.kind == Kind::At) {
+            return Err(self.error(
+                Code::E0120,
+                self.peek_token(1).map_or(start, |t| t.span),
+                "'@diverge' is not allowed on 'for' because finite iteration is guaranteed to terminate",
+            ));
         }
+        let (mode, mode_span, pattern, source) = self.parse_for_clause(!is_meta)?;
+        self.skip_lines();
         if is_meta {
-            self.skip_lines();
-            if self.current().kind == Kind::At {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "'@diverge' is not allowed on 'meta recur'",
-                ));
-            }
-            if !self.at_in_gen_clause_in_recur() {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "'meta recur' requires a single compile-time iterator 'in(source)' or 'in(source) as pat'",
-                ));
-            }
-            let (mode, mode_span, pattern, source) = self.parse_in_gen_clause(false)?;
-            self.skip_lines();
             if self.is(",") {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "'meta recur' accepts a single 'in(source) as pat' iterator",
+                    "'meta for' does not accept an accumulator state",
                 ));
             }
             if self.is("where") {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "'where' loop clauses are not allowed on 'meta recur'",
+                    "'where' loop clauses are not allowed on 'meta for'",
                 ));
             }
             let body = self.block()?;
@@ -127,24 +81,98 @@ impl Parser<'_> {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "'else' exit block is not allowed on 'meta recur'",
+                    "'else' exit block is not allowed on 'meta for'",
                 ));
             }
-            return Ok(Expr::RecurLoop {
+            return Ok(Expr::For {
                 is_meta: true,
-                allow_diverge: false,
-                inits: vec![RecurInit {
-                    is_iter: true,
-                    value: source,
-                    mode,
-                    mode_span,
-                    pattern,
-                }],
+                source,
+                mode,
+                mode_span,
+                pattern,
+                state: None,
                 spec: LoopSpec::default(),
                 body,
                 exit: None,
             });
         }
+        let mut state = None;
+        if self.eat(",") {
+            self.skip_lines();
+            if !self.is("{") && !self.is("where") {
+                let (s_mode, s_mode_span) = self.mode_spanned(super::ARGUMENT);
+                let value = self.expression(
+                    1,
+                    ExprContext {
+                        stop_at_as: true,
+                        allow_range: false,
+                        ..ExprContext::default()
+                    },
+                )?;
+                self.require("as")?;
+                self.skip_lines();
+                let s_pat = self.pattern_for_recur()?;
+                if let Some(var_span) = Self::pattern_var_span(&self.ast, s_pat) {
+                    return Err(self.error(
+                        Code::E0120,
+                        var_span,
+                        "'var' is not allowed on 'for' accumulator bindings; update the accumulator by returning or continuing with the next value",
+                    ));
+                }
+                state = Some(Box::new(LoopInit {
+                    value,
+                    mode: s_mode,
+                    mode_span: s_mode_span,
+                    pattern: s_pat,
+                }));
+                if self.eat(",") {
+                    self.skip_lines();
+                    if !self.is("{") && !self.is("where") {
+                        return Err(self.error(
+                            Code::E0120,
+                            self.current().span,
+                            "fold 'for' accepts a single accumulator state; group multiple states into a tuple pattern or use 'loop'",
+                        ));
+                    }
+                }
+            }
+        }
+        let spec = self.loop_spec()?;
+        let body = self.block()?;
+        self.continue_lines(|rest| {
+            rest.first()
+                .is_some_and(|t| t.kind == Kind::Keyword(Kw::Else))
+        });
+        let exit = if self.eat("else") {
+            let else_span = self.last;
+            if state.is_some() {
+                return Err(self.error(
+                    Code::E0120,
+                    else_span,
+                    "fold 'for' returns its final accumulator on normal exit and does not accept an 'else' block",
+                ));
+            }
+            self.skip_lines();
+            Some(self.block()?)
+        } else {
+            None
+        };
+        Ok(Expr::For {
+            is_meta: false,
+            source,
+            mode,
+            mode_span,
+            pattern,
+            state,
+            spec,
+            body,
+            exit,
+        })
+    }
+
+    pub(super) fn loop_expr(&mut self, _start: lang_source::span::Span) -> Result<Expr> {
+        use crate::syntax::LoopInit;
+        self.bump();
         let mut allow_diverge = false;
         if self.current().kind == Kind::At {
             let is_tight_diverge = self.peek_token(1).is_some_and(|t| {
@@ -156,69 +184,42 @@ impl Parser<'_> {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "expected '@diverge' after 'recur'",
+                    "expected '@diverge' after 'loop'",
                 ));
             }
             self.bump();
             self.bump();
             allow_diverge = true;
-            if self.tight("(") {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "'@diverge' is only allowed on a 'recur' loop header, not a 'recur(...)' jump",
-                ));
-            }
         }
         self.skip_lines();
         let mut inits = Vec::new();
         if !self.is("{") && !self.is("where") {
             loop {
-                if self.at_in_gen_clause_in_recur() {
-                    let (mode, mode_span, pattern, source) = self.parse_in_gen_clause(true)?;
-                    inits.push(RecurInit {
-                        is_iter: true,
-                        value: source,
-                        mode,
-                        mode_span,
-                        pattern,
-                    });
-                } else {
-                    let started_with_paren = self.is("(");
-                    let (mode, mode_span) = self.mode_spanned(super::ARGUMENT);
-                    let value = self.expression(
-                        1,
-                        ExprContext {
-                            stop_at_as: true,
-                            allow_range: true,
-                            ..ExprContext::default()
-                        },
-                    )?;
-                    if !self.is("as") && started_with_paren && inits.is_empty() {
-                        return Err(self.error(
-                            Code::E0124,
-                            self.current().span,
-                            "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
-                        ));
-                    }
-                    self.require("as")?;
-                    self.skip_lines();
-                    let pattern = self.pattern_for_recur()?;
-                    if let Some(var_span) = Self::pattern_var_span(&self.ast, pattern) {
-                        return Err(self.error(
-                            Code::E0120,
-                            var_span,
-                            "'var' is not allowed on recur state bindings; update state via recur(...)",
-                        ));
-                    }
-                    inits.push(RecurInit {
-                        is_iter: false,
-                        value,
-                        mode,
-                        mode_span,
-                        pattern,
-                    });
+                let (mode, mode_span) = self.mode_spanned(super::ARGUMENT);
+                let value = self.expression(
+                    1,
+                    ExprContext {
+                        stop_at_as: true,
+                        allow_range: true,
+                        ..ExprContext::default()
+                    },
+                )?;
+                self.require("as")?;
+                self.skip_lines();
+                let pattern = self.pattern_for_recur()?;
+                if let Some(var_span) = Self::pattern_var_span(&self.ast, pattern) {
+                    return Err(self.error(
+                        Code::E0120,
+                        var_span,
+                        "'var' is not allowed on loop state bindings; update state via 'recur(...)'",
+                    ));
                 }
+                inits.push(LoopInit {
+                    value,
+                    mode,
+                    mode_span,
+                    pattern,
+                });
                 if !self.eat(",") {
                     break;
                 }
@@ -227,13 +228,6 @@ impl Parser<'_> {
                     break;
                 }
             }
-        }
-        if allow_diverge && inits.iter().any(|init| init.is_iter) {
-            return Err(self.error(
-                Code::E0120,
-                start,
-                "'@diverge' is not allowed on 'recur' with 'in(...)' iterators because iteration is guaranteed to terminate",
-            ));
         }
         let spec = self.loop_spec()?;
         let body = self.block()?;
@@ -247,14 +241,53 @@ impl Parser<'_> {
         } else {
             None
         };
-        Ok(Expr::RecurLoop {
-            is_meta: false,
+        Ok(Expr::Loop {
             allow_diverge,
             inits,
             spec,
             body,
             exit,
         })
+    }
+
+    pub(super) fn recur_jump_expr(&mut self, start: lang_source::span::Span) -> Result<Expr> {
+        use crate::syntax::RecurArg;
+        self.bump();
+        if !self.is("(") {
+            return Err(self.error(
+                Code::E0120,
+                start,
+                "'recur' jumps require '(...)' arguments; use 'loop' or 'for' to start a loop",
+            ));
+        }
+        self.open("(", ")", Layout::List)?;
+        let args = self.list(")", |p| {
+            let name = if p.current().kind.word().is_some()
+                && p.peek_token(1).is_some_and(|t| t.kind == Kind::Colon)
+            {
+                let name = p.name(Some(Word::Value), false)?;
+                p.require(":")?;
+                p.skip_lines();
+                Some(name)
+            } else {
+                None
+            };
+            let (mode, mode_span) = p.mode_spanned(super::ARGUMENT);
+            let value = p.expression(
+                1,
+                ExprContext {
+                    allow_range: true,
+                    ..ExprContext::default()
+                },
+            )?;
+            Ok(RecurArg {
+                name,
+                mode,
+                mode_span,
+                value,
+            })
+        })?;
+        Ok(Expr::RecurJump { args })
     }
 
     pub(super) fn match_expr(&mut self, is_meta: bool) -> Result<Expr> {
@@ -280,22 +313,13 @@ impl Parser<'_> {
         self.separators();
         let mut arms = Vec::new();
         while !self.is("}") {
-            if self.is("meta") && self.next_text() == "recur" {
+            if self.is("meta") && self.next_text() == "for" {
                 let start = self.current().span;
                 self.bump();
-                self.bump();
-                self.skip_lines();
-                if !self.at_in_gen_clause_in_recur() {
-                    return Err(self.error(
-                        Code::E0120,
-                        self.current().span,
-                        "'meta recur' inside 'match' requires 'in(source)' or 'in(source) as pat'",
-                    ));
-                }
-                let (_, _, pattern, source) = self.parse_in_gen_clause(false)?;
+                let (_, _, pattern, source) = self.parse_for_clause(false)?;
                 self.skip_lines();
                 let inner = self.parse_match_arms_block()?;
-                arms.push(MatchArm::MetaRecur {
+                arms.push(MatchArm::MetaFor {
                     pattern,
                     source,
                     arms: inner,
@@ -502,8 +526,8 @@ impl Parser<'_> {
     ) -> Result<Expr> {
         self.open(".{", "}", Layout::List)?;
         self.skip_lines();
-        if self.at_in_gen_clause() {
-            let (_, _, pattern, iterable) = self.parse_in_gen_clause(false)?;
+        if self.is("for") {
+            let (_, _, pattern, iterable) = self.parse_for_clause(false)?;
             self.skip_lines();
             self.require("->")?;
             self.skip_lines();
@@ -575,8 +599,8 @@ impl Parser<'_> {
         } else if self.is("]") {
             self.close("]")?;
             Expr::Array(Vec::new())
-        } else if self.at_in_gen_clause() {
-            let (mode, mode_span, pattern, source) = self.parse_in_gen_clause(true)?;
+        } else if self.is("for") {
+            let (mode, mode_span, pattern, source) = self.parse_for_clause(true)?;
             self.skip_lines();
             self.require("->")?;
             self.skip_lines();

@@ -13,7 +13,7 @@ fn is_less<T: Orderable>(a: T, b: T) -> bool {
 
 mut fn sift_up<T: Orderable>(mut items: []T, start |> InBounds<items>) -> ()
 where -> Len<items> == Len<Pre<items>> {
-    recur start as idx {
+    loop start as idx {
         if idx > 0 {
             let parent = (idx - 1) / 2
             if is_less(items[idx], items[parent]) {
@@ -27,7 +27,7 @@ where -> Len<items> == Len<Pre<items>> {
 mut fn sift_down<T: Orderable>(mut items: []T, start |> InBounds<items>) -> ()
 where -> Len<items> == Len<Pre<items>> {
     let n = Core::len(ref items)
-    recur start..n as idx {
+    loop start..n as idx {
         let left = idx * 2 + 1
         if left < n {
             let right = left + 1
@@ -61,7 +61,7 @@ pub ref fn from_array<T: Orderable>(ref values: []T) @gc -> new Heap<T> {
     Array::extend(mut items, ref values)
     let n = Core::len(ref items)
     if n > 1 {
-        recur n / 2 as rem
+        loop n / 2 as rem
         where 0 <= rem && rem <= n / 2 {
             if rem > 0 {
                 sift_down(mut items, rem - 1)
@@ -117,7 +117,7 @@ pub ref fn to_sorted_array<T: Orderable>(ref h: Heap<T>) @gc -> new []T {
     let mut copy = from_array(ref h._.items)
     let total = len(ref copy)
     let mut out: []T = Array::with_capacity(total)
-    recur in(0..total) {
+    for 0..total {
         if let Some(v) = pop(mut copy) {
             Array::push(mut out, v)
         }

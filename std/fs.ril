@@ -112,7 +112,7 @@ fn write_bytes_host(path: str, data: bytes) @io -> !<(), Error> {
 
 fn read_dir_host(path: str) @io -> new !<[]DirEntry, Error> {
     let raw = Result::map_error(read_dir_raw(path), decode_error)?
-    Ok([in(raw) as (name, tag) -> DirEntry::(.{ name, kind: decode_kind(tag) })])
+    Ok([for raw as (name, tag) -> DirEntry::(.{ name, kind: decode_kind(tag) })])
 }
 
 fn metadata_host(path: str) @io -> !<Metadata, Error> {
@@ -248,14 +248,14 @@ pub fn copy_file(src: str, dst: str) @FileSystem -> !<(), Error> {
 -- Recursively copies directory tree `src` into `dst`.
 pub fn copy_dir_all(src: str, dst: str) @FileSystem @gc -> !<(), Error> {
     let mut work: [](str, str) = [(src, dst)]
-    recur @diverge {
+    loop @diverge {
         let Some(cur_src, cur_dst) = Array::pop(mut work) else {
             return Ok()
         }
         Write::create_dir_all(cur_dst)?
         let entries = Read::read_dir(cur_src)?
         let mut subdirs: [](str, str) = []
-        recur in(entries) as entry {
+        for entries as entry {
             let from = Path::join(cur_src, entry._.name)
             let to = Path::join(cur_dst, entry._.name)
             match entry._.kind {
@@ -264,7 +264,7 @@ pub fn copy_dir_all(src: str, dst: str) @FileSystem @gc -> !<(), Error> {
                 _ -> ()
             }
         }
-        recur len(ref subdirs) - 1 as si {
+        loop len(ref subdirs) - 1 as si {
             if in(si, 0..len(ref subdirs)) {
                 Array::push(mut work, subdirs[si])
                 recur(si - 1)
@@ -281,13 +281,13 @@ pub fn walk(root: str, should_skip_dir: fn(str) @& -> bool) @Read @gc -> new !<[
     }
     let mut out: []str = []
     let mut work: []str = [root]
-    recur @diverge {
+    loop @diverge {
         let Some(dir) = Array::pop(mut work) else {
             return Ok(out)
         }
         let entries = Read::read_dir(dir)?
         let mut subdirs: []str = []
-        recur in(entries) as entry {
+        for entries as entry {
             let full = Path::join(dir, entry._.name)
             match entry._.kind {
                 FileKind::Dir -> {
@@ -299,7 +299,7 @@ pub fn walk(root: str, should_skip_dir: fn(str) @& -> bool) @Read @gc -> new !<[
                 _ -> ()
             }
         }
-        recur len(ref subdirs) - 1 as si {
+        loop len(ref subdirs) - 1 as si {
             if in(si, 0..len(ref subdirs)) {
                 Array::push(mut work, subdirs[si])
                 recur(si - 1)
@@ -386,11 +386,11 @@ fn dir_prefix(norm: str) -> str {
 }
 
 ref fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, Error> {
-    recur in(0..16), Path::normalize(p) as cur {
+    let _ = for 0..16, Path::normalize(p) as cur {
         match symlinks?[cur] {
             None -> return Ok(cur)
-            Some(target) -> {
-                let next = if String::starts_with(target, "/") {
+            Some(target) ->
+                if String::starts_with(target, "/") {
                     Path::normalize(target)
                 } else {
                     match Path::parent(cur) {
@@ -398,8 +398,6 @@ ref fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, Error> {
                         None -> Path::normalize(target)
                     }
                 }
-                recur(next)
-            }
         }
     }
     Err(Error::TooManyLinks)
@@ -428,7 +426,7 @@ pub use Memory::Memory
 -- Installs an in-memory `Fs::FileSystem` initialized with `initial` files and returns a `ref Memory` handle.
 pub with fn memory(initial: [str: bytes] = [:]) @gc @with(FileSystem) -> ref Memory {
     let mut state = Memory::(.{ mut store: [:], mut symlinks: [:], mut modes: [:] })
-    recur in(initial) as (k, v) {
+    for initial as (k, v) {
         Map::insert(mut state._.store, Path::normalize(k), v)
     }
     with {
@@ -475,7 +473,7 @@ where
         }
         let mut seen: Set<str> = Set::empty<str>()
         let mut entries: []DirEntry = []
-        recur in(ref state._.store) as (k, _) {
+        for ref state._.store as (k, _) {
             let rel = if prefix == "" { Some(k) } else { String::strip_prefix(k, prefix) }
             if let Some(rest) = rel && rest != "" {
                 let (name, kind) = match String::split_once(rest, "/") {
@@ -488,7 +486,7 @@ where
                 }
             }
         }
-        recur in(ref state._.symlinks) as (k, _) {
+        for ref state._.symlinks as (k, _) {
             let rel = if prefix == "" { Some(k) } else { String::strip_prefix(k, prefix) }
             if let Some(rest) = rel && rest != "" {
                 let (name, kind) = match String::split_once(rest, "/") {
@@ -521,7 +519,7 @@ where
             }
             None -> {
                 let prefix = dir_prefix(resolved)
-                recur in(ref state._.store) as (k, _) {
+                for ref state._.store as (k, _) {
                     if String::starts_with(k, prefix) {
                         return Ok(Metadata::(.{
                             kind: FileKind::Dir,
@@ -531,7 +529,7 @@ where
                         }))
                     }
                 }
-                recur in(ref state._.symlinks) as (k, _) {
+                for ref state._.symlinks as (k, _) {
                     if String::starts_with(k, prefix) {
                         return Ok(Metadata::(.{
                             kind: FileKind::Dir,
@@ -569,14 +567,14 @@ where
         let norm = Path::normalize(p)
         let prefix = dir_prefix(norm)
         let ks = Map::keys(ref state._.store)
-        recur in(ks) as k {
+        for ks as k {
             if k == norm || String::starts_with(k, prefix) {
                 let _ = Map::remove(mut state._.store, k)
                 let _ = Map::remove(mut state._.modes, k)
             }
         }
         let lks = Map::keys(ref state._.symlinks)
-        recur in(lks) as k {
+        for lks as k {
             if k == norm || String::starts_with(k, prefix) {
                 let _ = Map::remove(mut state._.symlinks, k)
             }
@@ -627,12 +625,12 @@ where
             return Ok()
         }
         let prefix = dir_prefix(norm)
-        recur in(ref state._.store) as (k, _) {
+        for ref state._.store as (k, _) {
             if String::starts_with(k, prefix) {
                 return Ok()
             }
         }
-        recur in(ref state._.symlinks) as (k, _) {
+        for ref state._.symlinks as (k, _) {
             if String::starts_with(k, prefix) {
                 return Ok()
             }

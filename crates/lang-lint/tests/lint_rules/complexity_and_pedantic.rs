@@ -58,7 +58,7 @@ fn redundant_else_after_diverge_fires_fixes_and_exempts_recur_tail() -> Result<(
         "}\n",
         "\n",
         "pub fn sum_to(n: int) -> int {\n",
-        "    recur 0 as i, 0 as acc {\n",
+        "    loop 0 as i, 0 as acc {\n",
         "        if i < n {\n",
         "            recur(i + 1, acc + i)\n",
         "        } else {\n",
@@ -170,7 +170,7 @@ fn invert_if_to_early_exit_respects_f64_nan_safety() -> Result<(), String> {
 fn prefer_let_else_handles_recur_tail_and_collapsible_if_let() -> Result<(), String> {
     let src = concat!(
         "pub fn loop_opt(opt: ?int) -> int {\n",
-        "    recur 0 as acc {\n",
+        "    loop 0 as acc {\n",
         "        if let Some(x) = opt {\n",
         "            if acc < 10 {\n",
         "                recur(acc + x)\n",
@@ -285,7 +285,7 @@ fn prefer_in_range_and_redundant_bounds_check_and_manual_result_combinator() -> 
 fn string_concat_in_loop_detects_recur_accumulator_and_recommends_builder() -> Result<(), String> {
     let src = concat!(
         "pub fn join_n(n: int) -> str {\n",
-        "    recur 0 as i, \"\" as acc {\n",
+        "    loop 0 as i, \"\" as acc {\n",
         "        if i < n {\n",
         "            recur(i + 1, \"{acc}a\")\n",
         "        } else {\n",
@@ -518,7 +518,7 @@ fn redundant_where_param_flags_immutable_and_live_but_exempts_inner_recur_and_ho
     let src = concat!(
         "pub fn demo(limit: int, items: []int) -> new []int {\n",
         "    let mut out: []int = []\n",
-        "    recur 0..len(items) as i {\n",
+        "    loop 0..len(items) as i {\n",
         "        let elem = items[i]\n",
         "        push_if_ok(limit, elem, mut out)\n",
         "        recur(i + 1)\n",

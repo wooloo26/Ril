@@ -49,11 +49,9 @@ pub ref fn matches_at(
     if !in(offset, 0..=n) || m > n - offset {
         return false
     }
-    recur in(0..m) as i {
+    for 0..m as i {
         if data[offset + i] != needle[i] {
-            false
-        } else {
-            recur()
+            break false
         }
     } else {
         true
@@ -93,11 +91,9 @@ pub ref fn index_of(
         return None
     }
     let limit = n - m
-    recur in(0..limit) as i {
+    for 0..limit as i {
         if matches_at(ref data, i, ref needle) {
-            Some(i)
-        } else {
-            recur()
+            break Some(i)
         }
     } else {
         if matches_at(ref data, limit, ref needle) {
@@ -119,7 +115,7 @@ pub ref fn last_index_of(
         return None
     }
     let limit = n - m
-    recur limit as i {
+    loop limit as i {
         match {
             matches_at(ref data, i, ref needle) -> Some(i)
             i == 0 -> None
@@ -147,7 +143,7 @@ pub ref fn from_u8(ref values: []U8) @gc -> bytes |> SameLen<values>
 
 -- Copies every byte of `data` into a new `[]int`.
 pub fn to_array(data: bytes) @gc -> new []int |> SameLen<data> {
-    [in(data) as b -> b]
+    [for data as b -> b]
 }
 
 -- Concatenates all byte chunks in `parts` in a single allocation.
@@ -318,7 +314,7 @@ pub sub Cursor {
     pub mut fn skip_until_byte(mut c: Cursor, target: U8) -> () {
         let data = c._.data
         let n = len(data)
-        recur c._.pos as cur {
+        loop c._.pos as cur {
             if cur < n && data[cur] != target {
                 recur(cur + 1)
             }
@@ -331,7 +327,7 @@ pub sub Cursor {
     pub mut fn skip_while(mut c: Cursor, pred: fn(U8) @& -> bool) -> () {
         let data = c._.data
         let n = len(data)
-        recur c._.pos as cur {
+        loop c._.pos as cur {
             if cur < n && pred(data[cur]) {
                 recur(cur + 1)
             }

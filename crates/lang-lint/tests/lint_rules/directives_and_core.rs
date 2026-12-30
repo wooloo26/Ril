@@ -620,7 +620,7 @@ fn redundant_parens_flags_where_and_pipe_predicates_but_exempts_angle_gt_and_rec
         "    (a <= b)\n",
         "    (flag)\n",
         "{\n",
-        "    recur a..b as i\n",
+        "    loop a..b as i\n",
         "    where\n",
         "        (a <= i && i <= b)\n",
         "        recur(b - i)\n",

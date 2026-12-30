@@ -109,13 +109,300 @@ fn check_needless_return_expr(
                 check_needless_return_expr(ctx, file_id, ast, src, arm_body);
             }
         }
-        Expr::RecurLoop {
+        Expr::For {
+            exit: Some(exit_expr),
+            ..
+        }
+        | Expr::Loop {
             exit: Some(exit_expr),
             ..
         } => {
             check_needless_return_expr(ctx, file_id, ast, src, *exit_expr);
         }
         _ => {}
+    }
+}
+
+pub(super) fn check_redundant_break(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    body_id: ExprId,
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_BREAK) {
+        return;
+    }
+    check_redundant_tail_transfer_value(ctx, file_id, ast, src, body_id, Transfer::Break);
+}
+
+pub(super) fn check_redundant_continue(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    is_fold: bool,
+    body_id: ExprId,
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_CONTINUE) {
+        return;
+    }
+    if is_fold {
+        check_redundant_tail_transfer_value(
+            ctx,
+            env.file_id,
+            env.ast,
+            env.src,
+            body_id,
+            Transfer::Continue,
+        );
+    } else {
+        check_redundant_unit_continue_expr(ctx, env, body_id);
+    }
+}
+
+fn check_redundant_tail_transfer_value(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    expr_id: ExprId,
+    target_kind: Transfer,
+) {
+    match &ast.expr(expr_id).value {
+        Expr::Block { statements, .. } => {
+            let has_with_ctl = statements.iter().any(|&s| {
+                matches!(&ast.stmt(s).value.kind, StmtKind::With(hs) if hs.iter().any(|h| h.is_ctl))
+            });
+            if has_with_ctl {
+                return;
+            }
+            if let Some(&last_stmt) = statements.last()
+                && let StmtKind::Expr(last_expr) = ast.stmt(last_stmt).value.kind
+            {
+                check_redundant_tail_transfer_value(ctx, file_id, ast, src, last_expr, target_kind);
+            }
+        }
+        Expr::Transfer {
+            kind,
+            value: Some(val_id),
+        } if *kind == target_kind => {
+            let tr_span = ast.expr(expr_id).span;
+            let val_span = ast.expr(*val_id).span;
+            if let Some(val_txt) = src.get(val_span.start..val_span.end) {
+                let (rule, kw, msg) = match target_kind {
+                    Transfer::Break => (
+                        &registry::REDUNDANT_BREAK,
+                        "break",
+                        "unnecessary `break` on final tail expression of `loop`",
+                    ),
+                    Transfer::Continue => (
+                        &registry::REDUNDANT_CONTINUE,
+                        "continue",
+                        "unnecessary `continue` on final tail expression of fold `for`",
+                    ),
+                    Transfer::Return => return,
+                };
+                let fix = Fix {
+                    id: format!("{}:{}:{}", rule.id, file_id.0, tr_span.start),
+                    title: format!("Remove unnecessary `{kw}` keyword"),
+                    safety: FixSafety::Safe,
+                    kind: FixKind::Lint,
+                    is_preferred: true,
+                    is_organize_imports: false,
+                    edits: vec![TextEdit::new(tr_span, val_txt.to_owned())],
+                    delta: None,
+                };
+                ctx.report(rule, tr_span, msg).with_fix(fix);
+            }
+        }
+        Expr::If {
+            yes,
+            no: Some(no_expr),
+            ..
+        } => {
+            let yes_direct = expr_ends_in_transfer(ast, *yes, target_kind);
+            let no_direct = expr_ends_in_transfer(ast, *no_expr, target_kind);
+            if !yes_direct || no_direct {
+                check_redundant_tail_transfer_value(ctx, file_id, ast, src, *yes, target_kind);
+            }
+            check_redundant_tail_transfer_value(ctx, file_id, ast, src, *no_expr, target_kind);
+        }
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                arm.for_each_case(&mut |_, _, arm_body| {
+                    check_redundant_tail_transfer_value(
+                        ctx,
+                        file_id,
+                        ast,
+                        src,
+                        arm_body,
+                        target_kind,
+                    );
+                });
+            }
+        }
+        Expr::GuardMatch { arms, .. } => {
+            for arm in arms {
+                let arm_body = match arm {
+                    lang_syntax::syntax::GuardArm::Wildcard(b)
+                    | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
+                };
+                check_redundant_tail_transfer_value(ctx, file_id, ast, src, arm_body, target_kind);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_redundant_unit_continue_expr(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    expr_id: ExprId,
+) {
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        src,
+    } = env;
+    match &ast.expr(expr_id).value {
+        Expr::Block {
+            statements,
+            helpers,
+        } => {
+            let has_with_ctl = statements.iter().any(|&s| {
+                matches!(&ast.stmt(s).value.kind, StmtKind::With(hs) if hs.iter().any(|h| h.is_ctl))
+            });
+            if has_with_ctl {
+                return;
+            }
+            let Some((&last_stmt, prefix)) = statements.split_last() else {
+                return;
+            };
+            let StmtKind::Expr(last_expr) = ast.stmt(last_stmt).value.kind else {
+                return;
+            };
+            if matches!(
+                ast.expr(last_expr).value,
+                Expr::Transfer {
+                    kind: Transfer::Continue,
+                    value: None
+                }
+            ) {
+                let safe_to_remove = helpers.is_empty()
+                    && !prefix.is_empty()
+                    && prefix
+                        .last()
+                        .is_some_and(|&prev| match ast.stmt(prev).value.kind {
+                            StmtKind::Expr(pe) => {
+                                typed.types.get(&ast.expr(pe).span) == Some(&Ty::Unit)
+                            }
+                            _ => true,
+                        });
+                if safe_to_remove {
+                    let stmt_span = ast.stmt(last_stmt).span;
+                    let mut del_start = stmt_span.start;
+                    let bytes = src.as_bytes();
+                    while del_start > 0 && matches!(bytes.get(del_start - 1), Some(b' ' | b'\t')) {
+                        del_start -= 1;
+                    }
+                    if del_start > 0 && matches!(bytes.get(del_start - 1), Some(b'\n' | b';')) {
+                        del_start -= 1;
+                    }
+                    let del_span = Span::new(file_id, del_start, stmt_span.end);
+                    let mut builder = ctx.report(
+                        &registry::REDUNDANT_CONTINUE,
+                        stmt_span,
+                        "unnecessary trailing `continue` at end of `for` body",
+                    );
+                    if src
+                        .get(del_span.start..del_span.end)
+                        .is_some_and(|s| !s.contains("--"))
+                    {
+                        builder = builder.with_fix(Fix {
+                            id: format!("redundant_continue:{}:{}", file_id.0, stmt_span.start),
+                            title: "Remove unnecessary trailing `continue`".to_owned(),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(del_span, String::new())],
+                            delta: None,
+                        });
+                    }
+                    let _ = builder;
+                }
+            } else {
+                check_redundant_unit_continue_expr(ctx, env, last_expr);
+            }
+        }
+        Expr::If { yes, no, .. } => {
+            check_redundant_unit_continue_expr(ctx, env, *yes);
+            if let Some(no_expr) = no {
+                check_redundant_unit_continue_expr(ctx, env, *no_expr);
+            }
+        }
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                arm.for_each_case(&mut |_, _, arm_body| {
+                    check_redundant_unit_continue_expr(ctx, env, arm_body);
+                });
+            }
+        }
+        Expr::GuardMatch { arms, .. } => {
+            for arm in arms {
+                let arm_body = match arm {
+                    lang_syntax::syntax::GuardArm::Wildcard(b)
+                    | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
+                };
+                check_redundant_unit_continue_expr(ctx, env, arm_body);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn expr_ends_in_transfer(ast: &Ast, expr_id: ExprId, target_kind: Transfer) -> bool {
+    match &ast.expr(expr_id).value {
+        Expr::Transfer { kind, .. } => *kind == target_kind,
+        Expr::Block { statements, .. } => {
+            let has_with_ctl = statements.iter().any(|&s| {
+                matches!(&ast.stmt(s).value.kind, StmtKind::With(hs) if hs.iter().any(|h| h.is_ctl))
+            });
+            !has_with_ctl
+                && statements.last().is_some_and(|&s| {
+                    matches!(ast.stmt(s).value.kind, StmtKind::Expr(e) if expr_ends_in_transfer(ast, e, target_kind))
+                })
+        }
+        Expr::If {
+            yes,
+            no: Some(no_expr),
+            ..
+        } => {
+            expr_ends_in_transfer(ast, *yes, target_kind)
+                && expr_ends_in_transfer(ast, *no_expr, target_kind)
+        }
+        Expr::Match { arms, .. } => {
+            let mut has_case = false;
+            let mut all_match = true;
+            for arm in arms {
+                arm.for_each_case(&mut |_, _, arm_body| {
+                    has_case = true;
+                    all_match &= expr_ends_in_transfer(ast, arm_body, target_kind);
+                });
+            }
+            has_case && all_match
+        }
+        Expr::GuardMatch { arms, .. } => {
+            !arms.is_empty()
+                && arms.iter().all(|arm| {
+                    let b = match arm {
+                        lang_syntax::syntax::GuardArm::Wildcard(b)
+                        | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
+                    };
+                    expr_ends_in_transfer(ast, b, target_kind)
+                })
+        }
+        _ => false,
     }
 }
 

@@ -54,7 +54,7 @@ meta fn factorial(n: int) -> int {
 meta Meta::assert(factorial(6) == 720)
 
 -- @case loop_budget compile-fail E0811 budget=8
-meta fn spin() -> never { recur { recur() } }
+meta fn spin() -> never { loop { recur() } }
 -- ^ E0811
 meta let _ = spin()
 
@@ -267,18 +267,18 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 }
 type fn Select<T: .{ .. }, keys: []str> -> type {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ in(chosen) as f -> f.slot f.access (f.key): T.[f.key] }>
+    <.{ for chosen as f -> f.slot f.access (f.key): T.[f.key] }>
 }
 type Model = .{ id: int, var title: str, mut rows: []int }
 type Patch = Select<Model, ["title", "rows"]>
 meta Meta::assert(<Patch> == <.{ var title: str, mut rows: []int }>)
 
 -- @case invalid_mapped_record_field_label compile-fail E0815
-type Invalid = .{ in(["where"]) as key -> (key): int }
+type Invalid = .{ for ["where"] as key -> (key): int }
 -- ^ E0815
 
 -- @case duplicate_mapped_record_field_label compile-fail E0210
-type Invalid = .{ in(["key", "key"]) as key -> (key): int }
+type Invalid = .{ for ["key", "key"] as key -> (key): int }
 -- ^ E0210
 
 -- @case static_inspection_obeys_opaque_boundaries_in_nested_values compile-pass unit=lib
@@ -469,7 +469,7 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 }
 type fn Select<T: .{ .. }, keys: []str> -> type {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ in(chosen) as f -> f.slot f.access (f.key): T.[f.key] }>
+    <.{ for chosen as f -> f.slot f.access (f.key): T.[f.key] }>
 }
 type fn Box<T> -> type { <.{ value: T }> }
 type Model = .{ id: int, var title: str, mut rows: []int }
@@ -605,7 +605,7 @@ type fn IsDirectThunk<F> -> type {
 
 type fn JoinOut<T: .{ .. }> -> type {
     let keys = Meta::field_keys(<T>)
-    <.{ in(keys) as k -> (k): ReturnOf<T.[k]> }>
+    <.{ for keys as k -> (k): ReturnOf<T.[k]> }>
 }
 
 type fn OkOf<F> -> type {
@@ -617,7 +617,7 @@ type fn OkOf<F> -> type {
 
 type fn TryJoinOut<T: .{ .. }> -> type {
     let keys = Meta::field_keys(<T>)
-    <.{ in(keys) as k -> (k): OkOf<T.[k]> }>
+    <.{ for keys as k -> (k): OkOf<T.[k]> }>
 }
 
 type Tasks = .{
@@ -882,11 +882,11 @@ fn main() -> () {
 type Point = .{ x: int, y: int }
 
 fn make_zero_point() -> Point {
-    Point.{ in(Meta::fields(<Point>)) as f -> (f.key): if f.key == "x" { 10 } else { 20 } }
+    Point.{ for Meta::fields(<Point>) as f -> (f.key): if f.key == "x" { 10 } else { 20 } }
 }
 
 fn make_anon_mapped() -> .{ a: str, b: str } {
-    .{ in(["a", "b"]) as k -> (k): "val:{k}" }
+    .{ for ["a", "b"] as k -> (k): "val:{k}" }
 }
 
 fn main() -> () {
@@ -897,9 +897,9 @@ fn main() -> () {
 }
 
 -- @case mapped_tuple_type_and_value_synthesis run-pass
-type Triple = (in(0..3) as _ -> int)
-type Empty = (in(0..0) as _ -> int)
-type Mirrored<T |> Meta::Tuple> = (in(0..Meta::tuple_arity(<T>)) as i -> T.[i])
+type Triple = (for 0..3 as _ -> int)
+type Empty = (for 0..0 as _ -> int)
+type Mirrored<T |> Meta::Tuple> = (for 0..Meta::tuple_arity(<T>) as i -> T.[i])
 
 meta Meta::assert(<Triple> == <(int, int, int)>)
 meta Meta::assert(<Empty> == <()>)
@@ -907,11 +907,11 @@ meta Meta::assert(<Mirrored<(int, str)>> == <(int, str)>)
 meta Meta::assert(<Mirrored<()>> == <()>)
 
 fn make_triple(base: int) -> Triple {
-    (in(0..3) as i -> base + i)
+    (for 0..3 as i -> base + i)
 }
 
 fn make_empty() -> Empty {
-    (in(0..0) as i -> i)
+    (for 0..0 as i -> i)
 }
 
 fn main() -> () {
@@ -922,12 +922,12 @@ fn main() -> () {
 }
 
 -- @case mapped_tuple_single_element_type_rejected_e0312 compile-fail E0312
-type Bad = (in(0..1) as _ -> int)
+type Bad = (for 0..1 as _ -> int)
 --         ^ E0312
 
 -- @case mapped_tuple_single_element_value_rejected_e0312 compile-fail E0312
 fn bad() -> () {
-    let _ = (in(0..1) as i -> i)
+    let _ = (for 0..1 as i -> i)
     --      ^ E0312
 }
 
@@ -991,7 +991,7 @@ meta Meta::assert(CASES[2].tag == "Rect" && CASES[2].arity == 2)
 
 meta fn static_describe(s: Shape) -> str {
     match s {
-        meta recur in(Meta::sum_cases(<Shape>)) as c {
+        meta for Meta::sum_cases(<Shape>) as c {
             Shape::[c.tag](_) -> "{c.tag}:{c.arity}"
         }
     }
@@ -1002,7 +1002,7 @@ meta Meta::assert(static_describe(Shape::Rect(1.0, 2.0)) == "Rect:2")
 
 fn describe_shape(s: Shape) -> str {
     match s {
-        meta recur in(Meta::sum_cases(<Shape>)) as c {
+        meta for Meta::sum_cases(<Shape>) as c {
             meta if c.arity == 0 {
                 Shape::[c.tag] -> return "{c.tag}:unit"
             } else {
@@ -1020,7 +1020,7 @@ fn describe_shape(s: Shape) -> str {
 
 fn tag_of<T |> Meta::Sum>(val: T) -> str {
     match val {
-        meta recur in(Meta::sum_cases(<T>)) as c {
+        meta for Meta::sum_cases(<T>) as c {
             T::[c.tag](_) -> "{c.tag}({c.arity})"
         }
     }
@@ -1028,7 +1028,7 @@ fn tag_of<T |> Meta::Sum>(val: T) -> str {
 
 mut fn push_tag<T |> Meta::Sum>(val: T, mut out: []str) -> () {
     match val {
-        meta recur in(Meta::sum_cases(<T>)) as c {
+        meta for Meta::sum_cases(<T>) as c {
             T::[c.tag](_) -> Array::push(mut out, c.tag)
         }
     }
@@ -1037,7 +1037,7 @@ mut fn push_tag<T |> Meta::Sum>(val: T, mut out: []str) -> () {
 fn mixed_manual_and_meta_recur(s: Shape) -> str {
     match s {
         Shape::Origin -> "origin!"
-        meta recur in(Meta::sum_cases(<Shape>)) as c {
+        meta for Meta::sum_cases(<Shape>) as c {
             meta if c.tag != "Origin" {
                 Shape::[c.tag](_) -> "other:{c.tag}"
             }
@@ -1070,7 +1070,7 @@ fn main() -> () {
 -- @case match_meta_recur_rejects_non_sum_e0301 compile-fail E0301
 fn bad(x: int) -> str {
     match x {
-        meta recur in(Meta::sum_cases(<int>)) as c {
+        meta for Meta::sum_cases(<int>) as c {
             --        ^ E0301
             _ -> c.tag
         }
@@ -1090,7 +1090,7 @@ sub Secret {
 fn bad() -> str {
     let h = Secret::make()
     match h {
-        meta recur in(Meta::sum_cases(<Secret::Hidden>)) as c {
+        meta for Meta::sum_cases(<Secret::Hidden>) as c {
             --        ^ E0308
             Secret::Hidden::[c.tag](_) -> c.tag
         }
@@ -1107,7 +1107,7 @@ type sum Color {
 fn bad(c: Color) -> str {
     match c {
         -- ^ E0303
-        meta recur in(Meta::sum_cases(<Color>)) as k {
+        meta for Meta::sum_cases(<Color>) as k {
             meta if k.tag != "Green" {
                 Color::[k.tag] -> k.tag
             }
@@ -1128,7 +1128,7 @@ meta fn load_asset(name: str) -> str {
 meta fn split_lines_nonempty(s: str) -> []str {
     let parts = String::split(s, "\n")
     let mut out: []str = []
-    recur 0..len(parts) as i {
+    loop 0..len(parts) as i {
         if len(parts[i]) > 0 {
             Array::push(mut out, parts[i])
         }
@@ -1138,7 +1138,7 @@ meta fn split_lines_nonempty(s: str) -> []str {
 }
 
 meta let ROUTE_KEYS = split_lines_nonempty(ROUTES)
-type RouteTable = .{ in(ROUTE_KEYS) as k -> (k): int }
+type RouteTable = .{ for ROUTE_KEYS as k -> (k): int }
 
 fn main() -> () {
     -- Default type is `str`, not `Ty::Literal`, so array literal unifies cleanly:
@@ -1218,7 +1218,7 @@ meta {
     Meta::assert(x == 6)
 }
 meta if true { Meta::assert(2 * 3 == 6) }
-meta recur in([1, 2, 3]) as x {
+meta for [1, 2, 3] as x {
     Meta::assert(x > 0)
 }
 
@@ -1405,7 +1405,7 @@ fn bad_lit<T: "GET" | "POST">(s: str) -> T {
 
 -- @case mapped_record_requires_string_key_e0341 compile-fail E0341
 fn bad() -> () {
-    let _ = .{ in([1, 2]) as k -> (k): k }
+    let _ = .{ for [1, 2] as k -> (k): k }
 }
 
 -- @case meta_fn_forbids_effects_e0813 compile-fail E0813
@@ -1447,18 +1447,18 @@ fn main() -> () {
 
 -- @case explicit_key_mapped_record_renaming_ranges_and_meta_map_comp run-pass
 type User = .{ var id: int, name: str }
-type Renamed<T: .{ .. }> = .{ in(Meta::fields(<T>)) as f -> f.slot ("raw_{f.key}"): T.[f.key] }
-type Indexed = .{ in(0..3) as i -> ("f{i}"): int }
+type Renamed<T: .{ .. }> = .{ for Meta::fields(<T>) as f -> f.slot ("raw_{f.key}"): T.[f.key] }
+type Indexed = .{ for 0..3 as i -> ("f{i}"): int }
 meta Meta::assert(<Renamed<User>> == <.{ var raw_id: int, raw_name: str }>)
 meta Meta::assert(<Indexed> == <.{ f0: int, f1: int, f2: int }>)
-meta let STATIC_MAP: [int: int] = [in(0..4) as i -> i % 2: i * 10]
+meta let STATIC_MAP: [int: int] = [for 0..4 as i -> i % 2: i * 10]
 meta Meta::assert(len(STATIC_MAP) == 2 && STATIC_MAP?[0] == Some(20) && STATIC_MAP?[1] == Some(30))
 
 fn main() -> () {
-    let idx: Indexed = .{ in(0..3) as i -> ("f{i}"): i * 10 }
+    let idx: Indexed = .{ for 0..3 as i -> ("f{i}"): i * 10 }
     assert(idx.f0 == 0 && idx.f1 == 10 && idx.f2 == 20)
     let u = User.{ var id: 7, name: "ada" }
-    let r: Renamed<User> = .{ in(Meta::fields(<User>)) as f -> f.slot ("raw_{f.key}"): u.[f.key] }
+    let r: Renamed<User> = .{ for Meta::fields(<User>) as f -> f.slot ("raw_{f.key}"): u.[f.key] }
     assert(r.raw_id == 7 && r.raw_name == "ada")
 }
 
@@ -1699,7 +1699,7 @@ type Point = .{ x: int, y: int, label: str }
 
 meta fn count_int_fields<T |> Meta::Record>() -> int {
     var n = 0
-    meta recur in(Meta::fields(<T>)) as f {
+    meta for Meta::fields(<T>) as f {
         meta if <T.[f.key]> == <int> {
             n = n + 1
         }
@@ -1712,7 +1712,7 @@ meta Meta::assert(INT_FIELDS == 2)
 
 fn sum_ints<T |> Meta::Record>(rec: T) -> int {
     var acc = 0
-    meta recur in(Meta::fields(<T>)) as f {
+    meta for Meta::fields(<T>) as f {
         meta if <T.[f.key]> == <int> {
             acc = acc + rec.[f.key]
         }
@@ -1722,7 +1722,7 @@ fn sum_ints<T |> Meta::Record>(rec: T) -> int {
 
 fn collect_range() -> new []int {
     let mut out: []int = []
-    meta recur in(0..4) as i {
+    meta for 0..4 as i {
         Array::push(mut out, i * 10)
     }
     out
@@ -1749,7 +1749,7 @@ fn finish(t: Ticket) -> int {
 
 fn consume_job(j: Job) -> int {
     match j {
-        meta recur in(Meta::sum_cases(<Job>)) as c {
+        meta for Meta::sum_cases(<Job>) as c {
             meta if c.arity == 0 {
                 Job::[c.tag] -> 0
             } else {
@@ -1774,7 +1774,7 @@ type sum Job {
 
 fn leak(j: Job) -> int {
     match j {
-        meta recur in(Meta::sum_cases(<Job>)) as c {
+        meta for Meta::sum_cases(<Job>) as c {
             Job::[c.tag](_t) -> c.arity
             --           ^ E0625
         }
@@ -1792,7 +1792,7 @@ type sum Cell {
 
 ref fn read_cell(ref c: Cell) -> int {
     match ref c {
-        meta recur in(Meta::sum_cases(<Cell>)) as k {
+        meta for Meta::sum_cases(<Cell>) as k {
             meta if k.arity == 0 {
                 Cell::[k.tag] -> 0
             } else {
@@ -1809,7 +1809,7 @@ ref fn read_cell(ref c: Cell) -> int {
 fn bump_cell(c: Cell) -> Cell {
     c |> derive(d) {
         match mut d {
-            meta recur in(Meta::sum_cases(<Cell>)) as k {
+            meta for Meta::sum_cases(<Cell>) as k {
                 meta if k.arity == 0 {
                     Cell::[k.tag] -> ()
                 } else {
@@ -1840,9 +1840,9 @@ fn main() -> () {
 
 -- @case meta_recur_rejects_state_init_e0120 compile-fail E0120
 fn bad() -> () {
-    meta recur 0 as i {
-        --     ^ E0120
-        let _ = i
+    meta for 0..3 as i, 0 as acc {
+        --            ^ E0120
+        let _ = (i, acc)
     }
 }
 
@@ -1940,22 +1940,22 @@ type sum QuestState { Locked; Active(int); Completed(str); Failed(str) }
 
 type fn TagOf<S |> Meta::Sum> -> type sum {
     <sum {
-        in(Meta::sum_cases(<S>)) as c -> (c.tag)
+        for Meta::sum_cases(<S>) as c -> (c.tag)
     }>
 }
 
 type fn LifecycleEvent<S |> Meta::Sum> -> type sum {
     <sum {
         Reset
-        in(Meta::sum_cases(<S>)) as c -> ("Enter{c.tag}")(S.[c.tag])
-        in(Meta::sum_cases(<S>)) as c -> ("Exit{c.tag}")(S.[c.tag])
+        for Meta::sum_cases(<S>) as c -> ("Enter{c.tag}")(S.[c.tag])
+        for Meta::sum_cases(<S>) as c -> ("Exit{c.tag}")(S.[c.tag])
     }>
 }
 
 type fn ZeroArgGraph -> type sum {
     <sum {
         Start
-        in(["Run", "Stop"]) as name -> (name)(int)
+        for ["Run", "Stop"] as name -> (name)(int)
     }>
 }
 
@@ -2086,13 +2086,13 @@ type X = Bad<int>
 
 -- @case phase2_mapped_sum_non_str_tag_e0341 compile-fail E0341
 type fn Bad -> type sum {
-    <sum { in([1, 2]) as n -> (n) }>
+    <sum { for [1, 2] as n -> (n) }>
 }
 type X = Bad
 
 -- @case phase2_mapped_sum_non_pascal_tag_e0815 compile-fail E0815
 type fn Bad -> type sum {
-    <sum { in(["bad_tag"]) as s -> (s) }>
+    <sum { for ["bad_tag"] as s -> (s) }>
 }
 type X = Bad
 
@@ -2100,7 +2100,7 @@ type X = Bad
 type fn Bad -> type sum {
     <sum {
         Dup
-        in(["Dup"]) as s -> (s)
+        for ["Dup"] as s -> (s)
     }>
 }
 type X = Bad

@@ -563,40 +563,36 @@ pub(in crate::passes::typed) fn walk_expr(
                 walk_expr(ctx, env, *n, clean_flags);
             }
         }
-        Expr::RecurLoop {
+        Expr::For {
             is_meta,
-            inits,
+            source,
+            pattern,
+            state,
             spec,
             body,
             exit,
             ..
         } => {
             if !*is_meta {
-                super::recur::check_recur_lints(ctx, env, clean_flags.file_path, expr_id);
-                for init in inits.iter().filter(|i| i.is_iter) {
-                    super::recur::check_direct_iter_alloc(ctx, env, init.value, &[*body]);
-                }
+                super::recur::check_for_lints(ctx, env, clean_flags.file_path, expr_id);
+                super::recur::check_direct_iter_alloc(ctx, env, *source, &[*body]);
+                super::control_flow::check_redundant_continue(ctx, env, state.is_some(), *body);
             }
-            for init in inits {
-                walk_pattern(ctx, env, init.pattern);
-                walk_expr(ctx, env, init.value, clean_flags);
+            walk_pattern(ctx, env, *pattern);
+            walk_expr(ctx, env, *source, clean_flags);
+            if let Some(st) = state {
+                walk_pattern(ctx, env, st.pattern);
+                walk_expr(ctx, env, st.value, clean_flags);
             }
-            let byte_iter_def = inits
-                .iter()
-                .find_map(|init| {
-                    if !init.is_iter {
-                        return None;
-                    }
-                    let src_span = ast.expr(init.value).span;
-                    if !matches!(
-                        typed.types.get(&src_span).map(unwrap_refined_ty),
-                        Some(Ty::Bytes)
-                    ) {
-                        return None;
-                    }
-                    let pat_id = match &ast.pattern(init.pattern).value {
+            let byte_iter_def = {
+                let src_span = ast.expr(*source).span;
+                if matches!(
+                    typed.types.get(&src_span).map(unwrap_refined_ty),
+                    Some(Ty::Bytes)
+                ) {
+                    let pat_id = match &ast.pattern(*pattern).value {
                         lang_syntax::syntax::Pattern::Typed { pattern, .. } => *pattern,
-                        _ => init.pattern,
+                        _ => *pattern,
                     };
                     if let lang_syntax::syntax::Pattern::Binding(_, name) =
                         &ast.pattern(pat_id).value
@@ -605,14 +601,17 @@ pub(in crate::passes::typed) fn walk_expr(
                     } else {
                         None
                     }
-                })
-                .or(clean_flags.byte_iter_def);
+                } else {
+                    None
+                }
+            }
+            .or(clean_flags.byte_iter_def);
             let loop_flags = if *is_meta {
                 clean_flags
             } else {
                 WalkFlags {
                     in_loop: true,
-                    in_recur_body_direct: true,
+                    in_recur_body_direct: false,
                     byte_iter_def,
                     ..clean_flags
                 }
@@ -621,10 +620,46 @@ pub(in crate::passes::typed) fn walk_expr(
                 super::walk_stmt(ctx, env, h, clean_flags.reset_fn());
             }
             walk_expr(ctx, env, *body, loop_flags);
-            if !*is_meta {
-                super::recur::check_recur_string_accum(ctx, typed, ast, src, span, inits, *body);
-                super::recur::check_recur_array_concat(ctx, typed, ast, src, inits, *body);
+            if let Some(exit) = exit {
+                walk_expr(ctx, env, *exit, clean_flags);
             }
+        }
+        Expr::Loop {
+            inits,
+            spec,
+            body,
+            exit,
+            ..
+        } => {
+            super::recur::check_recur_lints(ctx, env, clean_flags.file_path, expr_id);
+            let has_auto_exit = inits.iter().any(|init| {
+                matches!(
+                    ast.expr(init.value).value,
+                    Expr::Range {
+                        start: Some(_),
+                        end: Some(_),
+                        ..
+                    }
+                )
+            });
+            if !has_auto_exit || exit.is_some() {
+                super::control_flow::check_redundant_break(ctx, file_id, ast, src, *body);
+            }
+            for init in inits {
+                walk_pattern(ctx, env, init.pattern);
+                walk_expr(ctx, env, init.value, clean_flags);
+            }
+            let loop_flags = WalkFlags {
+                in_loop: true,
+                in_recur_body_direct: true,
+                ..clean_flags
+            };
+            for &h in &spec.helpers {
+                super::walk_stmt(ctx, env, h, clean_flags.reset_fn());
+            }
+            walk_expr(ctx, env, *body, loop_flags);
+            super::recur::check_recur_string_accum(ctx, typed, ast, src, span, inits, *body);
+            super::recur::check_recur_array_concat(ctx, typed, ast, src, inits, *body);
             if let Some(exit) = exit {
                 walk_expr(ctx, env, *exit, clean_flags);
             }
@@ -726,7 +761,7 @@ pub(in crate::passes::typed) fn walk_expr(
                             }
                             walk_expr(ctx, env, *body, clean_flags);
                         }
-                        lang_syntax::syntax::MatchArm::MetaRecur {
+                        lang_syntax::syntax::MatchArm::MetaFor {
                             pattern,
                             source,
                             arms,

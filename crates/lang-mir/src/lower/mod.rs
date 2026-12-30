@@ -626,6 +626,34 @@ impl<'a> Lowering<'a> {
                     self.collect_tir_tail_jumps(*n, out);
                 }
             }
+            TirExpr::For {
+                source,
+                state,
+                body,
+                exit,
+                ..
+            } => {
+                match source {
+                    lang_ty::tir::TirInSource::Range { start, end, .. } => {
+                        self.collect_tir_tail_jumps(*start, out);
+                        self.collect_tir_tail_jumps(*end, out);
+                    }
+                    lang_ty::tir::TirInSource::Array(e)
+                    | lang_ty::tir::TirInSource::FloatArray(e)
+                    | lang_ty::tir::TirInSource::Bytes(e)
+                    | lang_ty::tir::TirInSource::Map(e)
+                    | lang_ty::tir::TirInSource::Set(e) => {
+                        self.collect_tir_tail_jumps(*e, out);
+                    }
+                }
+                if let Some(st) = state {
+                    self.collect_tir_tail_jumps(st.value, out);
+                }
+                self.collect_tir_tail_jumps(*body, out);
+                if let Some(e) = exit {
+                    self.collect_tir_tail_jumps(*e, out);
+                }
+            }
             TirExpr::RecurLoop {
                 inits, body, exit, ..
             } => {
@@ -662,7 +690,7 @@ impl<'a> Lowering<'a> {
                     }
                 }
             }
-            TirExpr::Return(v) => {
+            TirExpr::Return(v) | TirExpr::Break(v) | TirExpr::Continue(v) => {
                 if let Some(e) = v {
                     self.collect_tir_tail_jumps(*e, out);
                 }
@@ -937,11 +965,22 @@ pub(super) enum RecurSlotKind {
 }
 
 #[derive(Clone)]
+pub(super) struct ForContinueInfo {
+    pub(super) idx_reg: Register,
+    pub(super) idx_is_small: bool,
+    pub(super) fold_sret_buf: Option<(Register, u32)>,
+    pub(super) is_fold: bool,
+}
+
+#[derive(Clone)]
 struct RecurFrame {
     header: BlockId,
     slots: Vec<RecurSlotKind>,
     names: Vec<DefinitionId>,
     scopes: usize,
+    break_target: BlockId,
+    break_reachable: bool,
+    for_continue: Option<ForContinueInfo>,
 }
 
 #[derive(Clone)]

@@ -38,7 +38,7 @@ pkg fn print_stmt_list(via stmts: []StmtId, container_end: int) @Fmt -> DocId {
     var prev_end: ?int = None
     let n = len(ref stmts)
 
-    recur in(0..n) as idx {
+    for 0..n as idx {
         let stmt_id = stmts[idx]
         let sp = Arena::stmt(Fmt::ast(), stmt_id)._.span
         let next_limit = if idx + 1 < n {
@@ -117,11 +117,11 @@ pkg fn build_where_clause(
         return (Docs::EMPTY, Docs::EMPTY)
     }
     let mut entries: []WhereEntry = []
-    recur in(helpers) as h {
+    for helpers as h {
         let sp = Arena::stmt(Fmt::ast(), h)._.span
         Array::push(mut entries, WhereEntry::StmtEntry(h, sp))
     }
-    recur in(proofs) as proof {
+    for proofs as proof {
         Array::push(mut entries, WhereEntry::ProofEntry(proof))
     }
     sort_where_entries(mut entries)
@@ -143,7 +143,7 @@ pkg fn build_where_clause(
     let mut body_parts: []DocId = []
     var prev_end: ?int = None
     let ne = len(ref entries)
-    recur in(0..ne) as idx {
+    for 0..ne as idx {
         let entry = entries[idx]
         let sp = where_entry_span(entry)
         let next_lim = if idx + 1 < ne {
@@ -174,7 +174,7 @@ pkg fn build_where_clause(
                 }
                 WhereProofKind::Recur(measures) -> {
                     let mut docs: []SpannedDoc = []
-                    recur in(measures) as e {
+                    for measures as e {
                         let d = FmtExpr::print_expr(e)
                         let esp = Arena::expr(Fmt::ast(), e)._.span
                         Array::push(mut docs, SpannedDoc::(.{ span: esp, doc: d }))
@@ -266,22 +266,19 @@ fn where_entry_span(entry: WhereEntry) -> Span {
 
 mut fn sort_where_entries(mut entries: []WhereEntry) -> () {
     let n = len(ref entries)
-    recur in(1..n) as i {
+    for 1..n as i {
         let key = entries[i]
         let key_start = where_entry_span(key)._.start
-        let pos = recur in(0..i) as step {
+        let pos = for 0..i as step {
             let j = i - 1 - step
-            if in(j, 0..len(ref entries)) && where_entry_span(entries[j])._.start > key_start {
-                entries[j + 1] = entries[j]
-                recur()
+            if !(in(j, 0..len(ref entries)) && where_entry_span(entries[j])._.start > key_start) {
+                break j + 1
             }
-            j + 1
+            entries[j + 1] = entries[j]
         } else {
             0
         }
-        if in(pos, 0..len(ref entries)) {
-            entries[pos] = key
-        }
+        entries[pos] = key
     }
 }
 
@@ -358,7 +355,7 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
     let mut parts: []DocId = [vis, Context::text("use ")]
     var has_prefix = false
     if let Some(file) = imp.file {
-        recur in(0..len(file)) as i {
+        for 0..len(file) as i {
             if i > 0 {
                 Array::push(mut parts, Context::text("/"))
             }
@@ -366,7 +363,7 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
         }
         has_prefix = true
     }
-    recur in(imp.modules) as m {
+    for imp.modules as m {
         if has_prefix {
             Array::push(mut parts, Context::text("::"))
         }
@@ -391,7 +388,7 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
                 }
             } else {
                 let mut docs: []SpannedDoc = []
-                recur in(items) as (nm, alias) {
+                for items as (nm, alias) {
                     let mut p: []DocId = [Context::text(nm._.value)]
                     if let Some(a) = alias {
                         Array::push(mut p, Context::text(" as "))
@@ -486,7 +483,7 @@ fn print_with_stmt(via handlers: []Handler, sp: Span) @Fmt -> DocId {
     let mut parts: []DocId = [Context::text("with {{")]
     let mut inner: []DocId = []
     var prev_end: ?int = None
-    recur in(0..nhand) as idx {
+    for 0..nhand as idx {
         let h = handlers[idx]
         let hsp = Spans::join(h.operation._.span, Arena::expr(Fmt::ast(), h.value)._.span)
         let next_lim = if idx + 1 < nhand {

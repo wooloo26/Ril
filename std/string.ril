@@ -141,11 +141,9 @@ pub sub Cursor {
         if !in(offset, 0..=n) || m > n - offset {
             return false
         }
-        recur in(0..m) as i {
+        for 0..m as i {
             if data[offset + i] != needle[i] {
-                false
-            } else {
-                recur()
+                break false
             }
         } else {
             true
@@ -233,7 +231,7 @@ pub sub Cursor {
     pub mut fn skip_while(mut c: Cursor, pred: fn(UnicodeScalar) @& -> bool) -> () {
         let data = c._.data
         let n = len(data)
-        recur c._.pos..n as cur {
+        loop c._.pos..n as cur {
             match decode_at(data, cur) {
                 Some(d) -> {
                     let w: 1..=4 = d.width
@@ -340,16 +338,16 @@ pub fn split_n(text: str, separator: str, max_parts: Positive) @gc -> new []str 
         let parts = split(text, "")
         let n = len(parts)
         if n <= max_parts {
-            return [in(0..n) as i -> parts[i]]
+            return [for 0..n as i -> parts[i]]
         }
-        let mut out: []str = [in(0..max_parts - 1) as i -> parts[i]]
+        let mut out: []str = [for 0..max_parts - 1 as i -> parts[i]]
         Array::push(mut out, join(parts[max_parts - 1..]))
         return out
     }
     let sep_len = len(separator)
     let total = len(text)
     let mut out: []str = []
-    recur 0 as pos, 1 as part
+    loop 0 as pos, 1 as part
     where 0 <= pos && pos <= total && 1 <= part && part <= max_parts {
         if part == max_parts {
             Array::push(mut out, text[pos..])
@@ -390,7 +388,7 @@ pub fn split_whitespace(text: str) @gc -> new []str {
     let sc = scalars(text)
     let n = len(sc)
     let mut out: []str = []
-    recur 0 as i {
+    loop 0 as i {
         if in(i, 0..n) {
             if is_whitespace_scalar(sc[i]) {
                 recur(i + 1)
@@ -403,7 +401,7 @@ pub fn split_whitespace(text: str) @gc -> new []str {
     out
 where
     fn scan_non_ws(start: 0..=n) -> start..=n {
-        recur start..n as j {
+        loop start..n as j {
             if !is_whitespace_scalar(sc[j]) {
                 recur(j + 1)
             } else {
@@ -530,7 +528,7 @@ pub fn lines(text: str) @gc -> new []str {
     if n == 0 {
         return out
     }
-    let final_start = recur 0..n as i, 0 as start {
+    let final_start = for 0..n as i, 0 as start {
         if tb[i] == '\n' {
             let line_end = if i > start && in(i - 1, 0..n) && tb[i - 1] == '\r' {
                 i - 1
@@ -538,11 +536,10 @@ pub fn lines(text: str) @gc -> new []str {
                 i
             }
             Array::push(mut out, decode_utf8(tb[start..line_end]) ?? "")
-            recur(i + 1, i + 1)
+            i + 1
+        } else {
+            start
         }
-        recur(i: i + 1)
-    } else {
-        start
     }
     if in(final_start, 0..n) {
         Array::push(mut out, decode_utf8(tb[final_start..n]) ?? "")

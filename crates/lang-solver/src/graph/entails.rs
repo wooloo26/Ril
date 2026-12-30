@@ -656,6 +656,44 @@ impl<R: RootId> Dbm<R> {
     pub fn is_pos(&self, atom: &Atom<R>) -> bool {
         self.entails_le(&Atom::Zero, atom, -1)
     }
+
+    /// Extracts all finite difference bounds touching `target` against caller-visible atoms
+    /// (`Zero`, `Val`, `Len`, `EntryVal`, `EntryLen`, `KeyConst`).
+    /// Each tuple `(target_is_lhs, other, bound)` means:
+    /// - `(true, None, c)` => `target <= c`
+    /// - `(false, None, c)` => `-target <= c` (i.e. `target >= -c`)
+    /// - `(true, Some(other), c)` => `target - other <= c`
+    /// - `(false, Some(other), c)` => `other - target <= c`
+    pub fn extract_atom_diff_bounds(&self, target: &Atom<R>) -> Vec<(bool, Option<Atom<R>>, i128)> {
+        let mut out = Vec::new();
+        if self.unsat {
+            return out;
+        }
+        let Some(u) = self.atom_idx(target) else {
+            return out;
+        };
+        for (v, other) in self.atoms.iter().enumerate() {
+            if v == u {
+                continue;
+            }
+            let other_opt = match other {
+                Atom::Zero => None,
+                Atom::Val(_)
+                | Atom::Len(_)
+                | Atom::EntryVal(_)
+                | Atom::EntryLen(_)
+                | Atom::KeyConst(_) => Some(other.clone()),
+                _ => continue,
+            };
+            if let Some(c) = self.get(u, v) {
+                out.push((true, other_opt.clone(), c));
+            }
+            if let Some(c) = self.get(v, u) {
+                out.push((false, other_opt, c));
+            }
+        }
+        out
+    }
 }
 
 /// Summary of provable constant and delta bounds on `post_len` relative to `pre_len`.

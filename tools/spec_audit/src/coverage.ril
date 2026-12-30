@@ -56,11 +56,11 @@ pub fn analyze_traceability(
         (sf, rf, state)
     where
         mut fn scan_files(paths: []str, flag_unknown: bool) @Fs::Read &up(mut state) -> int {
-            recur in(paths) as path {
+            for paths as path {
                 match Fs::read_text(path) {
                     Ok(text) -> {
                         let found = Spec::scan_codes(text)
-                        recur in(found) as code {
+                        for found as code {
                             match {
                                 in(code, spec_set) -> Set::insert(mut state.covered, code)
                                 flag_unknown && !in(code, ref state.unknown_seen) -> {

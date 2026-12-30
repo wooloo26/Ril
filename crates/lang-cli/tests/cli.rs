@@ -17,14 +17,12 @@ use std/io
 type Point = .{ var x: int, var y: int }
 fn main() @io -> () {
     with Io::host()
-    let total = recur 0..40 as i..end, 0 as acc {
-        if i < end {
-            let mut p = Point.{ var x: i, var y: i + 1 }
-            p.x += p.y
-            recur((i + 1)..end, acc + p.x)
-        } else {
-            acc
-        }
+    let total = loop 0..40 as i..end, 0 as acc {
+        let mut p = Point.{ var x: i, var y: i + 1 }
+        p.x += p.y
+        recur((i + 1)..end, acc + p.x)
+    } else {
+        acc
     }
     Io::println(String::repr(total))
 }

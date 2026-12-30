@@ -152,7 +152,7 @@ mut fn pop_to_len<T>(mut xs: []T, target: int) -> () {
     let cur = len(ref xs)
     if cur > target {
         let count = cur - target
-        recur in(0..count) {
+        for 0..count {
             let _ = Array::pop(mut xs)
         }
     }
@@ -293,11 +293,10 @@ pub fn skip_newlines_from(idx: int) @Parser -> Nat {
     let toks = Parser::tokens()
     let n = len(toks)
     let start = if idx < 0 { 0 } else { idx }
-    recur in(start..n) as i {
-        if toks[i]._.kind == Kind::Newline {
-            recur()
+    for start..n as i {
+        if toks[i]._.kind != Kind::Newline {
+            break i
         }
-        i
     } else {
         n
     }
@@ -433,10 +432,8 @@ pub fn bump_text_span() @Parser -> (str, Span) {
 -- Consumes `count` tokens (`count >= 1`) and returns their joined span.
 pub fn bump_tokens(count: 1..) @Parser -> Span {
     let first = bump_span()
-    let last_sp = recur in(1..count), first as acc {
-        recur(bump_span())
-    } else {
-        acc
+    let last_sp = for 1..count, first as _ {
+        bump_span()
     }
     Spans::join(first, last_sp)
 }
@@ -510,19 +507,16 @@ pub fn continue_lines(accepts: fn(int) @Parser &.. -> bool) @Parser -> () {
 pub fn separators() @Parser -> bool {
     let toks = Parser::tokens()
     let initial = Parser::pos()
-    let end = recur in(initial..len(toks)) as i {
+    let end = for initial..len(toks) as i {
         let k = toks[i]._.kind
-        if k == Kind::Semi || k == Kind::Newline {
-            recur()
+        if k != Kind::Semi && k != Kind::Newline {
+            break i
         }
-        i
     } else {
         len(toks)
     }
     if end > initial {
-        if in(end - 1, 0..len(toks)) {
-            Parser::set_last(toks[end - 1]._.span)
-        }
+        Parser::set_last(toks[end - 1]._.span)
         Parser::set_pos(end)
         true
     } else {
@@ -659,7 +653,7 @@ pub fn parse_list<T>(
 ) @Parser -> new !<[]T, Diagnostic> {
     let mut out: []T = []
     skip_lines()
-    recur @diverge {
+    loop @diverge {
         if !at_end(close_txt) {
             let item = parse_item()?
             Array::push(mut out, item)
@@ -755,7 +749,7 @@ pub fn matching_angle() @Parser -> bool {
     let total = len(toks)
     var depth = 0
     let mut groups: []Kind = []
-    recur in(start_pos..total) as idx {
+    for start_pos..total as idx {
         let tok = toks[idx]
         match tok._.kind {
             Kind::LeftParen -> Array::push(mut groups, Kind::RightParen)

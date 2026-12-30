@@ -58,19 +58,20 @@ mut fn skip_inline_ws(mut c: Bytes::Cursor) -> () {
 fn skip_to_newline(data: bytes, start |> WithinLen<data>)
     -> int |> AtLeast<start> |> WithinLen<data> {
     let n = len(data)
-    recur start..n as pos..hi {
-        if pos < hi && data[pos] != '\n' {
-            recur((pos + 1)..hi)
-        } else {
-            pos
+    loop start..n as pos {
+        if data[pos] != '\n' {
+            recur(pos + 1)
         }
+        pos
+    } else {
+        pos
     }
 }
 
 mut fn skip_ws_and_comments(mut c: Bytes::Cursor) -> () {
     let data = c._.data
     let n = len(data)
-    recur Bytes::Cursor::position(ref c) as pos
+    loop Bytes::Cursor::position(ref c) as pos
     where 0 <= pos && pos <= n {
         if pos < n {
             let b = data[pos]
@@ -120,7 +121,7 @@ mut fn parse_multiline_quoted(mut c: Bytes::Cursor, delim: bytes, err_msg: str) 
         let _ = Bytes::Cursor::consume_byte(mut c, '\n')
     }
     let body_start = Bytes::Cursor::position(ref c)
-    recur body_start as cur {
+    loop body_start as cur {
         if cur + 2 < n {
             if Bytes::matches_at(data, cur, delim) {
                 Bytes::Cursor::set_position(mut c, cur + 3)
@@ -147,7 +148,7 @@ mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
     Bytes::Cursor::advance(mut c)
     let mut b = String::Builder::create()
     let init_cur = Bytes::Cursor::position(ref c)
-    recur init_cur as cur, init_cur as seg
+    loop init_cur as cur, init_cur as seg
     where 0 <= cur && cur <= n {
         if cur < n {
             let ch = data[cur]
@@ -196,7 +197,7 @@ mut fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, str> {
     let n = len(data)
     Bytes::Cursor::advance(mut c)
     let start = Bytes::Cursor::position(ref c)
-    recur start as cur {
+    loop start as cur {
         if cur < n {
             match data[cur] {
                 '\'' -> {
@@ -231,14 +232,13 @@ mut fn parse_dotted_key(mut c: Bytes::Cursor) -> new !<[]str, str> {
     let mut parts: []str = []
     Array::push(mut parts, parse_key_part(mut c)?)
     let max_steps = len(c._.data) - Bytes::Cursor::position(ref c) + 1
-    recur in(0..max_steps) {
+    for 0..max_steps {
         skip_inline_ws(mut c)
         if Bytes::Cursor::consume_byte(mut c, '.') {
             Array::push(mut parts, parse_key_part(mut c)?)
-            recur()
+        } else {
+            break
         }
-    } else {
-        ()
     }
     Ok(parts)
 }
@@ -273,8 +273,8 @@ mut fn parse_scalar(mut c: Bytes::Cursor, pos: int) -> !<Value, str> {
 mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
     let mut ps = ParseState.{ mut frames: [], mut val_stack: [], mut key_stack: [] }
     let max_steps = 2 * (len(c._.data) - Bytes::Cursor::position(ref c)) + 4
-    recur in(0..max_steps), ParseStep::WantValue as state {
-        let next = match state {
+    let _ = for 0..max_steps, ParseStep::WantValue as state {
+        match state {
             ParseStep::WantValue -> step_want_value()?
             ParseStep::AfterValue(val) -> {
                 if len(ref ps.frames) == 0 {
@@ -283,7 +283,6 @@ mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
                 step_after_value(val)?
             }
         }
-        recur(next)
     }
     Err("unexpected end of TOML value")
 where
@@ -358,7 +357,7 @@ where
             let mut obj: [str: Value] = [:]
             if in(val_start, 0..=nv) && in(key_start, 0..=nk) {
                 let count = nv - val_start
-                recur in(0..count) as i {
+                for 0..count as i {
                     if let Some(k) = ps.key_stack?[key_start + i] &&
                         let Some(v) = ps.val_stack?[val_start + i] {
                         obj[k] = v
@@ -424,26 +423,26 @@ mut fn build_node_table(
     mut built: [int: [str: Value]],
 ) -> new [str: Value] {
     let mut tbl: [str: Value] = [:]
-    recur in(scalars) as e {
+    for scalars as e {
         if e._.node == id {
             tbl[e._.key] = e._.val
         }
     }
-    recur in(children) as e {
+    for children as e {
         if e._.parent == id && let Some(sub_t) = Map::remove(mut built, e._.child) {
             tbl[e._.key] = Value::Table(sub_t)
         }
     }
     let mut arr_keys: []str = []
-    recur in(arr_elems) as e {
+    for arr_elems as e {
         if e._.parent == id && !Array::contains(ref arr_keys, e._.key) {
             Array::push(mut arr_keys, e._.key)
         }
     }
-    recur in(ref arr_keys) as key {
+    for ref arr_keys as key {
         let arr = {
             let mut arr: []Value = []
-            recur in(arr_elems) as e {
+            for arr_elems as e {
                 if e._.parent == id &&
                     e._.key == key &&
                     let Some(t) = Map::remove(mut built, e._.elem) {
@@ -464,7 +463,7 @@ fn freeze_tables(
     arr_elems: []ArrElemEdge,
 ) -> [str: Value] {
     let mut built: [int: [str: Value]] = [:]
-    recur in(0..node_count) as step {
+    for 0..node_count as step {
         let id = node_count - 1 - step
         let tbl = build_node_table(id, scalars, children, arr_elems, mut built)
         built[id] = tbl
@@ -481,60 +480,59 @@ pub fn parse(text: str) -> !<[str: Value], str> {
         let mut children: []ChildEdge = []
         let mut arr_elems: []ArrElemEdge = []
         let max_steps = len(c._.data) + 1
-        recur in(0..max_steps), 0 as current_node {
+        let _ = for 0..max_steps, 0 as current_node {
             skip_ws_and_comments(mut c)
-            if !Bytes::Cursor::is_eof(ref c) {
-                if Bytes::Cursor::consume(mut c, bytes"[[") {
-                    let header = parse_dotted_key(mut c)?
-                    skip_inline_ws(mut c)
-                    if !Bytes::Cursor::consume(mut c, bytes"]]") {
-                        return Err("expected ']]' closing TOML array-of-tables header")
-                    }
-                    skip_rest_of_line(mut c)?
-                    let pn = len(header)
-                    let next_node = if pn > 0 {
-                        let parent = walk_path(0, header, pn - 1)
-                        let elem_id = node_count
-                        node_count += 1
-                        Array::push(
-                            mut arr_elems,
-                            ArrElemEdge::(.{ parent, key: header[pn - 1], elem: elem_id }),
-                        )
-                        elem_id
-                    } else {
-                        0
-                    }
-                    recur(next_node)
-                }
-                if Bytes::Cursor::consume_byte(mut c, '[') {
-                    let header = parse_dotted_key(mut c)?
-                    skip_inline_ws(mut c)
-                    if !Bytes::Cursor::consume_byte(mut c, ']') {
-                        return Err("expected ']' closing TOML table header")
-                    }
-                    skip_rest_of_line(mut c)?
-                    let next_node = walk_path(0, header, len(header))
-                    recur(next_node)
-                }
-                let key_parts = parse_dotted_key(mut c)?
-                skip_inline_ws(mut c)
-                if !Bytes::Cursor::consume_byte(mut c, '=') {
-                    return Err(
-                        "expected '=' after TOML key at byte {Bytes::Cursor::position(ref c)}",
-                    )
-                }
-                let val = parse_value(mut c)?
-                skip_rest_of_line(mut c)?
-                let pn = len(key_parts)
-                if pn > 0 {
-                    let target = walk_path(current_node, key_parts, pn - 1)
-                    Array::push(
-                        mut scalars,
-                        ScalarEdge::(.{ node: target, key: key_parts[pn - 1], val }),
-                    )
-                }
-                recur(current_node)
+            if Bytes::Cursor::is_eof(ref c) {
+                break current_node
             }
+            if Bytes::Cursor::consume(mut c, bytes"[[") {
+                let header = parse_dotted_key(mut c)?
+                skip_inline_ws(mut c)
+                if !Bytes::Cursor::consume(mut c, bytes"]]") {
+                    return Err("expected ']]' closing TOML array-of-tables header")
+                }
+                skip_rest_of_line(mut c)?
+                let pn = len(header)
+                let next_node = if pn > 0 {
+                    let parent = walk_path(0, header, pn - 1)
+                    let elem_id = node_count
+                    node_count += 1
+                    Array::push(
+                        mut arr_elems,
+                        ArrElemEdge::(.{ parent, key: header[pn - 1], elem: elem_id }),
+                    )
+                    elem_id
+                } else {
+                    0
+                }
+                continue next_node
+            }
+            if Bytes::Cursor::consume_byte(mut c, '[') {
+                let header = parse_dotted_key(mut c)?
+                skip_inline_ws(mut c)
+                if !Bytes::Cursor::consume_byte(mut c, ']') {
+                    return Err("expected ']' closing TOML table header")
+                }
+                skip_rest_of_line(mut c)?
+                let next_node = walk_path(0, header, len(header))
+                continue next_node
+            }
+            let key_parts = parse_dotted_key(mut c)?
+            skip_inline_ws(mut c)
+            if !Bytes::Cursor::consume_byte(mut c, '=') {
+                return Err("expected '=' after TOML key at byte {Bytes::Cursor::position(ref c)}")
+            }
+            let val = parse_value(mut c)?
+            skip_rest_of_line(mut c)?
+            let pn = len(key_parts)
+            if pn > 0 {
+                let target = walk_path(current_node, key_parts, pn - 1)
+                Array::push(
+                    mut scalars,
+                    ScalarEdge::(.{ node: target, key: key_parts[pn - 1], val }),
+                )
+            }
+            current_node
         }
         (node_count, scalars, children, arr_elems)
     where
@@ -542,13 +540,11 @@ pub fn parse(text: str) -> !<[str: Value], str> {
             &up(var node_count, mut children)
             -> int {
             let limit = if count < len(path) { count } else { len(path) }
-            recur in(0..limit) as i, start as cur {
+            for 0..limit as i, start as cur {
                 let key = path[i]
-                let next_id = recur in(children) as e {
+                for children as e {
                     if e._.parent == cur && e._.key == key {
-                        e._.child
-                    } else {
-                        recur()
+                        break e._.child
                     }
                 } else {
                     let cid = node_count
@@ -556,9 +552,6 @@ pub fn parse(text: str) -> !<[str: Value], str> {
                     Array::push(mut children, ChildEdge::(.{ parent: cur, key, child: cid }))
                     cid
                 }
-                recur(next_id)
-            } else {
-                cur
             }
         }
     }
@@ -623,7 +616,7 @@ pub ref fn get_str_array(ref tbl: [str: Value], key: str) -> new ?[]str {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: []str = []
-            recur in(items) as item {
+            for items as item {
                 match item {
                     Value::Str(s) -> Array::push(mut out, s)
                     _ -> return None
@@ -640,7 +633,7 @@ pub ref fn get_table_array(ref tbl: [str: Value], key: str) -> new ?[][str: Valu
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: [][str: Value] = []
-            recur in(items) as item {
+            for items as item {
                 match item {
                     Value::Table(t) -> Array::push(mut out, t)
                     _ -> return None

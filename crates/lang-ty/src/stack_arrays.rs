@@ -135,7 +135,23 @@ impl TypedProgram {
                     }
                 }
             }
-            Expr::RecurLoop {
+            Expr::For {
+                source,
+                state,
+                body,
+                exit,
+                ..
+            } => {
+                self.scan_expr_for_stack_arrays(file, *source, out);
+                if let Some(st) = state {
+                    self.scan_expr_for_stack_arrays(file, st.value, out);
+                }
+                self.scan_expr_for_stack_arrays(file, *body, out);
+                if let Some(e) = exit {
+                    self.scan_expr_for_stack_arrays(file, *e, out);
+                }
+            }
+            Expr::Loop {
                 inits, body, exit, ..
             } => {
                 for init in inits {
@@ -646,24 +662,38 @@ impl TypedProgram {
                     }) && self.expr_stays_local(ast, *body, aliases, value_escapes)
                 }
             }),
-            Expr::RecurLoop {
+            Expr::For {
+                source,
+                state,
+                body,
+                exit,
+                ..
+            } => {
+                let source_ok = self
+                    .expr_alias_def(ast, *source)
+                    .is_some_and(|d| aliases.contains(&d))
+                    || self.expr_stays_local(ast, *source, aliases, true);
+                let state_ok = state
+                    .as_deref()
+                    .is_none_or(|st| self.expr_stays_local(ast, st.value, aliases, true));
+                let body_escapes = if state.is_some() {
+                    value_escapes
+                } else {
+                    false
+                };
+                source_ok
+                    && state_ok
+                    && self.expr_stays_local(ast, *body, aliases, body_escapes)
+                    && exit.is_none_or(|e| self.expr_stays_local(ast, e, aliases, value_escapes))
+            }
+            Expr::Loop {
                 inits, body, exit, ..
             } => {
-                let auto_step_unit = inits.iter().any(|i| i.is_iter)
-                    && inits.iter().all(|i| i.is_iter)
-                    && exit.is_none();
-                inits.iter().all(|init| {
-                    (init.is_iter
-                        && self
-                            .expr_alias_def(ast, init.value)
-                            .is_some_and(|d| aliases.contains(&d)))
-                        || self.expr_stays_local(ast, init.value, aliases, true)
-                }) && self.expr_stays_local(
-                    ast,
-                    *body,
-                    aliases,
-                    if auto_step_unit { false } else { value_escapes },
-                ) && exit.is_none_or(|e| self.expr_stays_local(ast, e, aliases, value_escapes))
+                inits
+                    .iter()
+                    .all(|init| self.expr_stays_local(ast, init.value, aliases, true))
+                    && self.expr_stays_local(ast, *body, aliases, value_escapes)
+                    && exit.is_none_or(|e| self.expr_stays_local(ast, e, aliases, value_escapes))
             }
             Expr::Transfer { value, .. } => {
                 value.is_none_or(|v| self.expr_stays_local(ast, v, aliases, true))

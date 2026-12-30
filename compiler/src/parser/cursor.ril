@@ -64,11 +64,10 @@ pub fn cursor_glue_at(via c: TokenCursor, offset: int, a: Kind, b: Kind) -> bool
 pub fn skip_newlines_from(via c: TokenCursor, idx: int) -> Nat {
     let n = len(c._.tokens)
     let start = if idx < 0 { 0 } else { idx }
-    recur in(start..n) as i {
-        if c._.tokens[i]._.kind == Kind::Newline {
-            recur()
+    for start..n as i {
+        if c._.tokens[i]._.kind != Kind::Newline {
+            break i
         }
-        i
     } else {
         n
     }
@@ -80,7 +79,7 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
     var paren_depth = 0
     var prev_was_meta = false
     let n = len(ref tokens)
-    recur in(0..n) as i {
+    for 0..n as i {
         let tok = tokens[i]
         let at_top = brace_depth == 0 && paren_depth == 0
         match tok._.kind {

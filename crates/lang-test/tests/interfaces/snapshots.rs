@@ -443,11 +443,9 @@ pub ^mut fn appender(^mut actions: []Leaf) &env -> new(^mut actions) Writer {
 }
 pub mut fn invoke(mut action: Writer) -> () { action() }
 pub mut fn repeat(mut action: Writer, times: int) -> () {
-    recur 0..times as i..end {
-        if i < end {
-            action()
-            recur((i + 1)..end)
-        }
+    loop 0..times as i..end {
+        action()
+        recur((i + 1)..end)
     }
 }
 pub mut fn maybe_invoke(mut action: Writer, condition: bool) -> () {

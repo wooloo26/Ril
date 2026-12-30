@@ -1463,7 +1463,21 @@ impl Checker<'_> {
                         && self.var_only_nonneg_literal_adds(env, *body, target)
                 }
             }),
-            Expr::RecurLoop {
+            Expr::For {
+                source,
+                state,
+                body,
+                exit,
+                ..
+            } => {
+                self.var_only_nonneg_literal_adds(env, *source, target)
+                    && state
+                        .as_deref()
+                        .is_none_or(|st| self.var_only_nonneg_literal_adds(env, st.value, target))
+                    && self.var_only_nonneg_literal_adds(env, *body, target)
+                    && exit.is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
+            }
+            Expr::Loop {
                 inits, body, exit, ..
             } => {
                 inits

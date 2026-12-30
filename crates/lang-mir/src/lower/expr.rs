@@ -315,6 +315,13 @@ impl<'a> Builder<'_, 'a> {
                 no,
                 ..
             } => self.conditional(*is_meta, cond, *yes, *no, span),
+            TirExpr::For {
+                source,
+                pattern,
+                state,
+                body,
+                exit,
+            } => self.for_loop(source, *pattern, state.as_deref(), *body, *exit),
             TirExpr::RecurLoop { inits, body, exit } => self.recur_loop(inits, *body, *exit),
             TirExpr::MetaRecur { body } => {
                 let items =
@@ -365,6 +372,14 @@ impl<'a> Builder<'_, 'a> {
                     self.unit()
                 };
                 self.return_value(reg)?;
+                Ok(self.register())
+            }
+            TirExpr::Break(value) => {
+                self.loop_break(*value, span)?;
+                Ok(self.register())
+            }
+            TirExpr::Continue(value) => {
+                self.loop_continue(*value, span)?;
                 Ok(self.register())
             }
             TirExpr::TailJump { target, args, .. } => {

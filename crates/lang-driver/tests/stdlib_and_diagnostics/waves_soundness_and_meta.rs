@@ -19,7 +19,7 @@ use std/test::assert
         fn narrow_or(x: ?int) -> bool { x == None || x > 5 }
 
         fn exit_from_let_else(xs: []?int) -> int {
-            recur @diverge 0 as i {
+            loop @diverge 0 as i {
                 let Some(Some(v)) = xs?[i] else { return i }
                 let _ = v
                 recur(i + 1)
@@ -95,10 +95,10 @@ use std/test::assert
             Code::E0349,
         ),
         (
-            "fn main() -> () { recur Some(1) as Some(v) { let _ = v } }\n",
+            "fn main() -> () { loop Some(1) as Some(v) { let _ = v } }\n",
             Code::E0345,
         ),
-        ("fn main() -> () { recur { 42 } }\n", Code::E0301),
+        ("fn main() -> () { loop { 42 } }\n", Code::E0301),
         (
             "type sum A { Tag }\ntype sum B { Tag }\nfn f(a: A) -> () { match a { B::Tag -> ()\n _ -> () } }\nfn main() -> () {}\n",
             Code::E0301,
@@ -316,11 +316,9 @@ use std/test::assert
 
             -- mut element update in recur
             let mut boxes: [mut].{ var n: int } = [.{ var n: 1 }, .{ var n: 2 }]
-            recur 0..len(ref boxes) as i..end {
-                if i < end {
-                    boxes[i].n += 10
-                    recur((i + 1)..end)
-                }
+            loop 0..len(ref boxes) as i..end {
+                boxes[i].n += 10
+                recur((i + 1)..end)
             }
             assert(boxes[0].n == 11 && boxes[1].n == 12)
 

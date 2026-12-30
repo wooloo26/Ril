@@ -259,32 +259,77 @@ impl Walk<'_> {
                     self.expr(*no);
                 }
             }
-            Expr::RecurLoop {
+            Expr::For {
                 is_meta,
-                inits,
+                source,
+                pattern,
+                state,
                 spec,
                 body,
                 exit,
                 ..
             } => {
                 if *is_meta {
-                    for init in inits {
-                        self.expr(init.value);
-                    }
+                    self.expr(*source);
+                    let prev_recurs = std::mem::take(&mut self.recurs);
                     self.frames.push(Frame::default());
-                    for init in inits {
-                        self.bind_pattern(init.pattern, false);
-                    }
+                    self.bind_pattern(*pattern, false);
                     self.expr(*body);
                     self.frames.pop();
+                    self.recurs = prev_recurs;
                     return;
                 }
+                self.expr(*source);
+                if let Some(st) = state {
+                    self.expr(st.value);
+                }
+                self.frames.push(Frame::default());
+                if let Some(st) = state {
+                    self.bind_pattern(st.pattern, false);
+                }
+                self.hoist(&spec.helpers);
+                for &helper in &spec.helpers {
+                    self.statement(helper);
+                }
+                for inv in &spec.invariants {
+                    match &inv.kind {
+                        lang_syntax::syntax::WhereProofKind::Entry(pred)
+                        | lang_syntax::syntax::WhereProofKind::Exit(pred) => {
+                            self.refinement_pred(pred, false);
+                        }
+                        lang_syntax::syntax::WhereProofKind::Recur(measures) => {
+                            for &m in measures {
+                                self.expr(m);
+                            }
+                        }
+                    }
+                }
+                self.frames.push(Frame::default());
+                self.bind_pattern(*pattern, false);
+                let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                self.recurs.push(super::LoopTarget::For);
+                self.expr(*body);
+                self.recurs.pop();
+                self.fn_top_block = prev_top;
+                self.frames.pop();
+                if let Some(exit) = exit {
+                    self.expr(*exit);
+                }
+                self.frames.pop();
+            }
+            Expr::Loop {
+                inits,
+                spec,
+                body,
+                exit,
+                ..
+            } => {
                 for init in inits {
                     self.expr(init.value);
                 }
                 self.frames.push(Frame::default());
                 let mut slot_names: Vec<(String, DefinitionId)> = Vec::new();
-                for init in inits.iter().filter(|init| !init.is_iter) {
+                for init in inits {
                     self.bind_pattern(init.pattern, false);
                     let collect_slot_name =
                         |pat_id: PatternId,
@@ -333,56 +378,61 @@ impl Walk<'_> {
                         }
                     }
                 }
-                let has_iters = inits.iter().any(|init| init.is_iter);
-                if has_iters {
-                    self.frames.push(Frame::default());
-                    for init in inits.iter().filter(|init| init.is_iter) {
-                        self.bind_pattern(init.pattern, false);
-                    }
-                }
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
-                self.recurs.push(slot_names);
+                self.recurs.push(super::LoopTarget::Loop(slot_names));
                 self.expr(*body);
                 self.recurs.pop();
                 self.fn_top_block = prev_top;
                 self.check_recur_tail(*body, true);
-                if has_iters {
-                    self.frames.pop();
-                }
                 if let Some(exit) = exit {
                     self.expr(*exit);
                 }
                 self.frames.pop();
             }
             Expr::RecurJump { args } => {
-                if self.recurs.is_empty() {
-                    self.report(
-                        Code::E0707,
-                        node.span,
-                        "recur(...) has no enclosing recur loop",
-                    );
-                } else if args.iter().any(|a| a.name.is_some())
-                    && let Some(slots) = self.recurs.last().cloned()
-                {
-                    let passed: HashSet<&str> = args
-                        .iter()
-                        .filter_map(|a| a.name.as_ref().map(|n| n.value.as_str()))
-                        .collect();
-                    for (slot_name, slot_def) in &slots {
-                        if !passed.contains(slot_name.as_str()) {
-                            let current = self
-                                .frames
+                match self.recurs.last().cloned() {
+                    None => {
+                        self.report(
+                            Code::E0707,
+                            node.span,
+                            "'recur(...)' has no enclosing 'loop'",
+                        );
+                    }
+                    Some(super::LoopTarget::For) => {
+                        self.errors.push(
+                            Diagnostic::error(
+                                Code::E0707,
+                                node.span,
+                                "'recur(...)' is only valid inside a 'loop'",
+                            )
+                            .with_help(
+                                "use 'continue' (or let the body finish) to advance a 'for' loop",
+                            ),
+                        );
+                    }
+                    Some(super::LoopTarget::Loop(slots)) => {
+                        if args.iter().any(|a| a.name.is_some()) {
+                            let passed: HashSet<&str> = args
                                 .iter()
-                                .rev()
-                                .find_map(|f| f.bound.get(slot_name).copied());
-                            if current.is_some_and(|def| def != *slot_def) {
-                                self.report(
-                                    Code::E0203,
-                                    node.span,
-                                    format!(
-                                        "omitted recur state binding '{slot_name}' is shadowed in this scope; pass '{slot_name}: ...' explicitly"
-                                    ),
-                                );
+                                .filter_map(|a| a.name.as_ref().map(|n| n.value.as_str()))
+                                .collect();
+                            for (slot_name, slot_def) in &slots {
+                                if !passed.contains(slot_name.as_str()) {
+                                    let current = self
+                                        .frames
+                                        .iter()
+                                        .rev()
+                                        .find_map(|f| f.bound.get(slot_name).copied());
+                                    if current.is_some_and(|def| def != *slot_def) {
+                                        self.report(
+                                            Code::E0203,
+                                            node.span,
+                                            format!(
+                                                "omitted loop state binding '{slot_name}' is shadowed in this scope; pass '{slot_name}: ...' explicitly"
+                                            ),
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -438,12 +488,42 @@ impl Walk<'_> {
                     }
                 }
             }
-            Expr::Transfer {
-                kind: Transfer::Return,
-                value,
-            } => {
-                if self.funcs == 0 {
-                    self.report(Code::E0707, node.span, "control transfer has no target");
+            Expr::Transfer { kind, value } => {
+                match kind {
+                    Transfer::Return => {
+                        if self.funcs == 0 {
+                            self.report(Code::E0707, node.span, "control transfer has no target");
+                        }
+                    }
+                    Transfer::Break => {
+                        if self.recurs.is_empty() {
+                            self.report(
+                                Code::E0707,
+                                node.span,
+                                "'break' is only valid inside a 'for' or 'loop'",
+                            );
+                        }
+                    }
+                    Transfer::Continue => match self.recurs.last() {
+                        Some(super::LoopTarget::For) => {}
+                        Some(super::LoopTarget::Loop(_)) => {
+                            self.errors.push(
+                                Diagnostic::error(
+                                    Code::E0707,
+                                    node.span,
+                                    "'continue' is only valid inside a 'for' loop",
+                                )
+                                .with_help("use 'recur(...)' to advance a 'loop'"),
+                            );
+                        }
+                        None => {
+                            self.report(
+                                Code::E0707,
+                                node.span,
+                                "'continue' is only valid inside a 'for' loop",
+                            );
+                        }
+                    },
                 }
                 if let Some(value) = value {
                     self.expr(*value);
@@ -600,22 +680,37 @@ impl Walk<'_> {
                             self.visit_non_tail(ast, arg.value);
                         }
                     }
-                    Expr::RecurLoop {
+                    Expr::For {
                         is_meta,
-                        inits,
+                        source,
+                        state,
                         body,
                         exit,
                         ..
                     } => {
-                        for init in inits {
-                            self.visit_non_tail(ast, init.value);
+                        self.visit_non_tail(ast, *source);
+                        if let Some(st) = state {
+                            self.visit_non_tail(ast, st.value);
                         }
                         if *is_meta {
                             self.visit_non_tail(ast, *body);
                         } else if let Some(exit) = exit {
                             self.visit_with_tail(ast, *exit, tail);
                         }
-                        // Inner runtime `RecurLoop` validates its own body.
+                    }
+                    Expr::Loop {
+                        inits,
+                        body: _,
+                        exit,
+                        ..
+                    } => {
+                        for init in inits {
+                            self.visit_non_tail(ast, init.value);
+                        }
+                        if let Some(exit) = exit {
+                            self.visit_with_tail(ast, *exit, tail);
+                        }
+                        // Inner `Loop` validates its own body.
                     }
                     Expr::Block {
                         statements,
@@ -696,7 +791,7 @@ impl Walk<'_> {
                             }
                             self.visit_with_tail(ast, *body, tail);
                         }
-                        lang_syntax::syntax::MatchArm::MetaRecur { source, arms, .. } => {
+                        lang_syntax::syntax::MatchArm::MetaFor { source, arms, .. } => {
                             self.visit_non_tail(ast, *source);
                             self.visit_match_arms_tail(ast, arms, tail);
                         }
@@ -748,7 +843,7 @@ impl Walk<'_> {
                     self.expr(*body);
                     self.frames.pop();
                 }
-                lang_syntax::syntax::MatchArm::MetaRecur {
+                lang_syntax::syntax::MatchArm::MetaFor {
                     pattern,
                     source,
                     arms,

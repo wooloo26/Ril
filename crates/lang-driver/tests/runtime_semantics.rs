@@ -74,7 +74,7 @@ fn main() @io -> () {
         with Log::tag = \-> "outer"
         with Log::emit = \msg -> {
             if msg == "inner:7" {
-                recur @diverge { recur() }
+                loop @diverge { recur() }
             }
         }
         work(true)
@@ -197,19 +197,17 @@ eff Stop {
 
 fn main() @io -> () {
     with Io::host()
-    let acc = recur 0..100 as i..end, 0 as acc {
-        if i < end {
-            var cleaned = 0
-            let v = {
-                with @ctl Stop::halt = \n -> n
-                defer { cleaned += 1 }
-                Stop::halt(i)
-            }
-            assert(cleaned == 1)
-            recur((i + 1)..end, acc + v)
-        } else {
-            acc
+    let acc = loop 0..100 as i..end, 0 as acc {
+        var cleaned = 0
+        let v = {
+            with @ctl Stop::halt = \n -> n
+            defer { cleaned += 1 }
+            Stop::halt(i)
         }
+        assert(cleaned == 1)
+        recur((i + 1)..end, acc + v)
+    } else {
+        acc
     }
     Io::println(String::repr(acc))
 }
@@ -295,7 +293,7 @@ eff Stop {
 type Cell = .{ val: int }
 
 fn each_range(lo: int, hi: int, f: fn(int) @& -> ()) -> () {
-    recur in(lo..hi) as i {
+    for lo..hi as i {
         f(i)
     }
 }

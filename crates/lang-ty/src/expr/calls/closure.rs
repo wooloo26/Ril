@@ -1354,21 +1354,66 @@ impl Checker<'_> {
                     }
                 }
             }
-            syntax::Expr::RecurLoop {
+            syntax::Expr::For {
+                source,
+                mode,
+                pattern,
+                state,
+                body,
+                exit,
+                ..
+            } => {
+                let pat_span = self.ast(env.ctx.file).pattern(pattern).span;
+                let pat_linear = self
+                    .types
+                    .get(&pat_span)
+                    .cloned()
+                    .is_some_and(|t| self.is_must_consume_ty(env, &t));
+                let is_borrowed =
+                    matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared) || !pat_linear;
+                self.collect_closure_linear_uses(
+                    env,
+                    source,
+                    outer_linear,
+                    is_borrowed,
+                    consumed,
+                    borrowed_out,
+                );
+                if let Some(st) = state {
+                    let st_borrowed = matches!(st.mode, Mode::Ref | Mode::Mut | Mode::Shared);
+                    self.collect_closure_linear_uses(
+                        env,
+                        st.value,
+                        outer_linear,
+                        st_borrowed,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+                self.collect_closure_linear_uses(
+                    env,
+                    body,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+                if let Some(ex) = exit {
+                    self.collect_closure_linear_uses(
+                        env,
+                        ex,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::Loop {
                 inits, body, exit, ..
             } => {
                 for init in inits {
-                    let is_borrowed = if init.is_iter {
-                        let pat_span = self.ast(env.ctx.file).pattern(init.pattern).span;
-                        let pat_linear = self
-                            .types
-                            .get(&pat_span)
-                            .cloned()
-                            .is_some_and(|t| self.is_must_consume_ty(env, &t));
-                        matches!(init.mode, Mode::Ref | Mode::Mut | Mode::Shared) || !pat_linear
-                    } else {
-                        matches!(init.mode, Mode::Ref | Mode::Mut | Mode::Shared)
-                    };
+                    let is_borrowed = matches!(init.mode, Mode::Ref | Mode::Mut | Mode::Shared);
                     self.collect_closure_linear_uses(
                         env,
                         init.value,

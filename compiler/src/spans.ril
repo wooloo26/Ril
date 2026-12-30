@@ -53,12 +53,9 @@ pub fn file_id_from_path(path: str) -> FileId {
     let raw = String::encode_utf8(path)
     let mask = 0xFFFF_FFFF_FFFF_FFFF
     let prime = 0x0000_0100_0000_01B3
-    let hash = recur in(raw) as ch, 0xCBF2_9CE4_8422_2325 as h {
+    let hash = for raw as ch, 0xCBF2_9CE4_8422_2325 as h {
         let b = if ch == '\\' { '/' } else { ch }
-        let next = ((h ^ b) * prime) & mask
-        recur(next)
-    } else {
-        h
+        ((h ^ b) * prime) & mask
     }
     if hash == 0 {
         FileId::(1)
@@ -73,7 +70,7 @@ fn is_cont(b: int) -> bool {
 
 fn invalid_utf8_span(id: FileId, raw: bytes) -> Span {
     let n = len(raw)
-    recur 0 as i {
+    loop 0 as i {
         if i >= n {
             return make_span(id, n, n)
         }
@@ -124,7 +121,7 @@ fn invalid_utf8_span(id: FileId, raw: bytes) -> Span {
 
 fn compute_line_starts(data: bytes) -> new []int {
     let mut lines: []int = [0]
-    recur in(0..len(data)) as i {
+    for 0..len(data) as i {
         if data[i] == '\n' {
             Array::push(mut lines, i + 1)
         }
@@ -177,14 +174,13 @@ pub fn location(source: SourceFile, offset: int) -> ?Location {
     if !in(offset, 0..=len(source._.data)) || n == 0 {
         return None
     }
-    let line = recur 0..n as lo..hi {
-        if lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if source._.lines[mid] <= offset {
-                recur((mid + 1)..hi)
-            }
-            recur(lo..mid)
+    let line = loop 0..n as lo..hi {
+        let mid = lo + (hi - lo) / 2
+        if source._.lines[mid] <= offset {
+            recur((mid + 1)..hi)
         }
+        recur(lo..mid)
+    } else {
         lo
     }
     if !in(line - 1, 0..n) {

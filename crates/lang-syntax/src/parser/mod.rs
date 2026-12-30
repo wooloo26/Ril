@@ -229,88 +229,11 @@ impl<'a> Parser<'a> {
         Lookahead::new(self.tokens, self.pos)
     }
 
-    /// Zero-backtracking lookahead for data-first `in(source) [as [ref | via] pat]` generator clauses:
-    /// `Kw::In`, tight `(`, balanced single argument (no depth-0 `,` except trailing before `)`),
-    /// matching `)`, optional newlines, followed by `as` or `->` (and in `recur`, also `{`, `where`, `,`, or Pascal predicate).
-    fn at_in_gen_clause_inner(&self, in_recur: bool) -> bool {
-        if self.current().kind != Kind::Keyword(Kw::In) {
-            return false;
-        }
-        let Some(lp) = self.peek_token(1) else {
-            return false;
-        };
-        if lp.kind != Kind::LParen || !lp.tight_left {
-            return false;
-        }
-        let mut idx = 2usize;
-        let mut depth = 0usize;
-        while let Some(tok) = self.peek_token(idx) {
-            match tok.kind {
-                Kind::Eof => return false,
-                Kind::LParen | Kind::LBracket | Kind::LBrace | Kind::DotLBrace => {
-                    depth += 1;
-                }
-                Kind::RBracket | Kind::RBrace => {
-                    depth = depth.saturating_sub(1);
-                }
-                Kind::RParen => {
-                    if depth == 0 {
-                        let mut after = idx + 1;
-                        while let Some(next) = self.peek_token(after) {
-                            if next.kind == Kind::Newline {
-                                after += 1;
-                                continue;
-                            }
-                            return if in_recur {
-                                matches!(
-                                    next.kind,
-                                    Kind::Keyword(Kw::As | Kw::Where)
-                                        | Kind::LBrace
-                                        | Kind::Comma
-                                        | Kind::Ident(IdentKind::Pascal)
-                                )
-                            } else {
-                                matches!(next.kind, Kind::Keyword(Kw::As) | Kind::Arrow)
-                            };
-                        }
-                        return false;
-                    }
-                    depth -= 1;
-                }
-                Kind::Comma if depth == 0 => {
-                    // Only allow a trailing comma right before `)`.
-                    let mut after = idx + 1;
-                    while let Some(next) = self.peek_token(after) {
-                        if next.kind == Kind::Newline {
-                            after += 1;
-                            continue;
-                        }
-                        if next.kind != Kind::RParen {
-                            return false;
-                        }
-                        break;
-                    }
-                }
-                _ => {}
-            }
-            idx += 1;
-        }
-        false
-    }
-
-    pub(in crate::parser) fn at_in_gen_clause(&self) -> bool {
-        self.at_in_gen_clause_inner(false)
-    }
-
-    pub(in crate::parser) fn at_in_gen_clause_in_recur(&self) -> bool {
-        self.at_in_gen_clause_inner(true)
-    }
-
-    /// Parses data-first `in(source) [as [ref | via] pat]`.
-    /// Omitting `as pat` synthesizes a zero-width `Pattern::Wildcard` at the closing `)`.
+    /// Parses data-first `for <source> [as [ref | via] pat]`.
+    /// Omitting `as pat` synthesizes a zero-width `Pattern::Wildcard` at the end of `<source>`.
     /// When `allow_mode` is `true`, permits optional `ref` or `via` (rejecting `mut`/`^mut` under
     /// read-only iteration); when `false`, forbids mode modifiers before `pat`.
-    pub(in crate::parser) fn parse_in_gen_clause(
+    pub(in crate::parser) fn parse_for_clause(
         &mut self,
         allow_mode: bool,
     ) -> Result<(
@@ -319,31 +242,20 @@ impl<'a> Parser<'a> {
         crate::syntax::PatternId,
         crate::syntax::ExprId,
     )> {
-        self.require("in")?;
-        if !self.tight("(") {
-            return Err(self.error(
-                Code::E0120,
-                self.current().span,
-                "'in' requires tightly attached '(' as 'in(source)' or 'in(source) as pat'",
-            ));
-        }
-        self.open("(", ")", Layout::List)?;
+        self.require("for")?;
         self.skip_lines();
         let source = self.expression(
             1,
             expr::ExprContext {
+                stop_at_as: true,
                 allow_range: true,
                 ..expr::ExprContext::default()
             },
         )?;
-        self.skip_lines();
-        self.eat(",");
-        self.skip_lines();
-        self.close(")")?;
-        let rparen_span = self.last;
+        let src_span = self.ast.expr(source).span;
         self.skip_lines();
         if !self.eat("as") {
-            let wild_span = Span::new(rparen_span.file, rparen_span.end, rparen_span.end);
+            let wild_span = Span::new(src_span.file, src_span.end, src_span.end);
             let pattern = self
                 .ast
                 .add_pattern(wild_span, crate::syntax::Pattern::Wildcard);
@@ -361,7 +273,7 @@ impl<'a> Parser<'a> {
                 return Err(self.error(
                     Code::E0120,
                     ms.unwrap_or(self.current().span),
-                    "'in(...) as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed",
+                    "'for ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed",
                 ));
             }
             (m, ms)
@@ -376,7 +288,7 @@ impl<'a> Parser<'a> {
                 return Err(self.error(
                     Code::E0120,
                     ms.unwrap_or(self.current().span),
-                    "access modes are not allowed in mapped 'in(...) as ...' pattern",
+                    "access modes are not allowed in mapped 'for ... as ...' pattern",
                 ));
             }
             (crate::syntax::Mode::Plain, None)
@@ -386,7 +298,7 @@ impl<'a> Parser<'a> {
             return Err(self.error(
                 Code::E0120,
                 var_span,
-                "'var' is not allowed in 'in(...) as ...' pattern",
+                "'var' is not allowed in 'for ... as ...' pattern",
             ));
         }
         if let Some(bad_mode_span) =
@@ -396,9 +308,9 @@ impl<'a> Parser<'a> {
                 Code::E0120,
                 bad_mode_span,
                 if allow_mode {
-                    "'in(...) as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed"
+                    "'for ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed"
                 } else {
-                    "access modes are not allowed in mapped 'in(...) as ...' pattern"
+                    "access modes are not allowed in mapped 'for ... as ...' pattern"
                 },
             ));
         }

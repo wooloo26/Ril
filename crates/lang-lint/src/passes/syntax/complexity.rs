@@ -38,14 +38,38 @@ pub(super) fn check_deep_nesting_expr(
             }
             stack.pop();
         }
-        Expr::RecurLoop {
+        Expr::For {
+            source,
+            state,
+            body,
+            exit,
+            ..
+        } => {
+            check_deep_nesting_expr(ctx, ast, *source, depth, stack);
+            if let Some(st) = state {
+                check_deep_nesting_expr(ctx, ast, st.value, depth, stack);
+            }
+            let next = depth + 1;
+            stack.push("for");
+            if next > max_nesting {
+                report_deep_nesting(ctx, ast, expr_id, next, stack);
+                stack.pop();
+                return;
+            }
+            check_deep_nesting_expr(ctx, ast, *body, next, stack);
+            if let Some(e) = exit {
+                check_deep_nesting_expr(ctx, ast, *e, next, stack);
+            }
+            stack.pop();
+        }
+        Expr::Loop {
             inits, body, exit, ..
         } => {
             for init in inits {
                 check_deep_nesting_expr(ctx, ast, init.value, depth, stack);
             }
             let next = depth + 1;
-            stack.push("recur");
+            stack.push("loop");
             if next > max_nesting {
                 report_deep_nesting(ctx, ast, expr_id, next, stack);
                 stack.pop();
@@ -220,7 +244,7 @@ fn peak_nesting_depth(ast: &Ast, expr_id: ExprId, current: usize) -> usize {
             let n = no.map_or(current + 1, |e| peak_nesting_depth(ast, e, current + 1));
             y.max(n)
         }
-        Expr::RecurLoop { body, exit, .. } => {
+        Expr::For { body, exit, .. } | Expr::Loop { body, exit, .. } => {
             let b = peak_nesting_depth(ast, *body, current + 1);
             let ex = exit.map_or(current + 1, |e| peak_nesting_depth(ast, e, current + 1));
             b.max(ex)
@@ -401,7 +425,26 @@ fn collect_cognitive(
                 collect_cognitive(ast, src, *n, nesting + 1, total, hotspots);
             }
         }
-        Expr::RecurLoop {
+        Expr::For {
+            source,
+            state,
+            body,
+            exit,
+            ..
+        } => {
+            collect_cognitive(ast, src, *source, nesting, total, hotspots);
+            if let Some(st) = state {
+                collect_cognitive(ast, src, st.value, nesting, total, hotspots);
+            }
+            let cost = 1 + nesting;
+            *total += cost;
+            hotspots.push((line_number_at(src, node.span.start), cost, "for"));
+            collect_cognitive(ast, src, *body, nesting + 1, total, hotspots);
+            if let Some(e) = exit {
+                collect_cognitive(ast, src, *e, nesting + 1, total, hotspots);
+            }
+        }
+        Expr::Loop {
             inits, body, exit, ..
         } => {
             for init in inits {
@@ -409,7 +452,7 @@ fn collect_cognitive(
             }
             let cost = 1 + nesting;
             *total += cost;
-            hotspots.push((line_number_at(src, node.span.start), cost, "recur"));
+            hotspots.push((line_number_at(src, node.span.start), cost, "loop"));
             collect_cognitive(ast, src, *body, nesting + 1, total, hotspots);
             if let Some(e) = exit {
                 collect_cognitive(ast, src, *e, nesting + 1, total, hotspots);

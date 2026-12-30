@@ -443,7 +443,21 @@ fn walk_type(
                             walk_type(ctx, file_id, ast, src, *t, false);
                         }
                     }
-                    lang_syntax::syntax::SumLiteralItem::Mapped { payload, .. } => {
+                    lang_syntax::syntax::SumLiteralItem::Mapped {
+                        pattern,
+                        iterable,
+                        payload,
+                        ..
+                    } => {
+                        check_redundant_for_wildcard(
+                            ctx,
+                            file_id,
+                            ast,
+                            src,
+                            Mode::Plain,
+                            *iterable,
+                            *pattern,
+                        );
                         if let Some(tys) = payload {
                             for &(_, t) in tys {
                                 walk_type(ctx, file_id, ast, src, t, false);
@@ -479,7 +493,7 @@ fn walk_type(
             field,
             ..
         } => {
-            check_redundant_in_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            check_redundant_for_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
             walk_type(ctx, file_id, ast, src, *field, false);
         }
         Type::MappedTuple {
@@ -488,7 +502,7 @@ fn walk_type(
             elem,
             ..
         } => {
-            check_redundant_in_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            check_redundant_for_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
             walk_type(ctx, file_id, ast, src, *elem, false);
         }
         Type::Callable(sig) => {
@@ -907,7 +921,38 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 walk_expr(ctx, env, *n, next_nesting);
             }
         }
-        Expr::RecurLoop {
+        Expr::For {
+            source,
+            mode,
+            pattern,
+            state,
+            spec,
+            body,
+            exit,
+            ..
+        } => {
+            let next_nesting = nesting + 1;
+            check_redundant_for_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
+            walk_expr(ctx, env, *source, nesting);
+            walk_pattern(ctx, file_id, ast, src, *pattern);
+            if let Some(st) = state {
+                check_loop_init_style(ctx, file_id, ast, src, st, "for");
+                walk_expr(ctx, env, st.value, nesting);
+                walk_pattern(ctx, file_id, ast, src, st.pattern);
+            }
+            check_where_proof_parens(ctx, file_id, ast, src, &spec.invariants);
+            for &h in &spec.helpers {
+                walk_stmt(ctx, env, h, false, next_nesting);
+            }
+            walk_expr(ctx, env, *body, next_nesting);
+            if let Some(exit) = exit {
+                if state.is_none() {
+                    check_redundant_loop_unit_else(ctx, file_id, ast, src, *body, *exit);
+                }
+                walk_expr(ctx, env, *exit, next_nesting);
+            }
+        }
+        Expr::Loop {
             inits,
             spec,
             body,
@@ -916,65 +961,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
         } => {
             let next_nesting = nesting + 1;
             for init in inits {
-                if init.is_iter {
-                    check_redundant_in_wildcard(
-                        ctx,
-                        file_id,
-                        ast,
-                        src,
-                        init.mode,
-                        init.value,
-                        init.pattern,
-                    );
-                }
-                if !init.is_iter
-                    && matches!(init.mode, Mode::Ref | Mode::Shared)
-                    && let Some(mode_span) = init.mode_span
-                    && let Some(mode_kw) = init.mode.as_str()
-                {
-                    let inner_pat = match &ast.pattern(init.pattern).value {
-                        Pattern::Typed { pattern, .. } => *pattern,
-                        _ => init.pattern,
-                    };
-                    if let Pattern::Binding(st, _) = &ast.pattern(inner_pat).value
-                        && st.mode == init.mode
-                        && ctx.may_fire(&registry::REDUNDANT_BINDING_MODE)
-                    {
-                        let val_span = ast.expr(init.value).span;
-                        let remove_span = Span::new(file_id, mode_span.start, val_span.start);
-                        let fix = Fix {
-                            id: format!("redundant_binding_mode:{}:{}", file_id.0, mode_span.start),
-                            title: format!("Remove redundant `{mode_kw}`"),
-                            safety: FixSafety::Safe,
-                            kind: FixKind::Lint,
-                            is_preferred: true,
-                            is_organize_imports: false,
-                            edits: vec![TextEdit::new(remove_span, String::new())],
-                            delta: None,
-                        };
-                        ctx.report(
-                            &registry::REDUNDANT_BINDING_MODE,
-                            mode_span,
-                            format!(
-                                "redundant `{mode_kw}` on initializer of `{mode_kw}` recur state binding"
-                            ),
-                        )
-                        .with_help(format!(
-                            "the recur binding already declares `{mode_kw}`; omit `{mode_kw}` on the initializer"
-                        ))
-                        .with_fix(fix);
-                    }
-                }
-                if !init.is_iter && !expr_has_top_level_as(ast, init.value, true) {
-                    check_redundant_parens_on(
-                        ctx,
-                        file_id,
-                        ast,
-                        src,
-                        init.value,
-                        "recur initializer",
-                    );
-                }
+                check_loop_init_style(ctx, file_id, ast, src, init, "loop");
                 walk_expr(ctx, env, init.value, nesting);
                 walk_pattern(ctx, file_id, ast, src, init.pattern);
             }
@@ -984,7 +971,6 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             }
             walk_expr(ctx, env, *body, next_nesting);
             if let Some(exit) = exit {
-                check_redundant_recur_unit_else(ctx, file_id, ast, src, inits, *body, *exit);
                 walk_expr(ctx, env, *exit, next_nesting);
             }
         }
@@ -995,7 +981,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             body,
             ..
         } => {
-            check_redundant_in_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
+            check_redundant_for_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
             walk_expr(ctx, env, *source, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
             walk_expr(ctx, env, *body, nesting + 1);
@@ -1008,7 +994,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             value,
             ..
         } => {
-            check_redundant_in_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
+            check_redundant_for_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
             walk_expr(ctx, env, *source, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
             walk_expr(ctx, env, *key, nesting + 1);
@@ -1079,13 +1065,13 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                             }
                             walk_expr(ctx, env, *body, next_nesting);
                         }
-                        lang_syntax::syntax::MatchArm::MetaRecur {
+                        lang_syntax::syntax::MatchArm::MetaFor {
                             pattern,
                             source,
                             arms,
                             ..
                         } => {
-                            check_redundant_in_wildcard(
+                            check_redundant_for_wildcard(
                                 ctx,
                                 file_id,
                                 ast,
@@ -1187,11 +1173,18 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             }
         }
         Expr::Transfer {
-            kind: lang_syntax::syntax::Transfer::Return,
+            kind,
             value: Some(v),
         } => {
-            check_redundant_unit_return(ctx, file_id, ast, src, ast.expr(expr_id).span, *v);
-            check_redundant_parens_on(ctx, file_id, ast, src, *v, "return expression");
+            if *kind == lang_syntax::syntax::Transfer::Return {
+                check_redundant_unit_return(ctx, file_id, ast, src, ast.expr(expr_id).span, *v);
+            }
+            let ctx_label = match kind {
+                lang_syntax::syntax::Transfer::Return => "return expression",
+                lang_syntax::syntax::Transfer::Break => "break expression",
+                lang_syntax::syntax::Transfer::Continue => "continue expression",
+            };
+            check_redundant_parens_on(ctx, file_id, ast, src, *v, ctx_label);
             walk_expr(ctx, env, *v, nesting);
         }
         Expr::TailJump { args, .. } => {
@@ -1449,7 +1442,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             iterable,
             value,
         } => {
-            check_redundant_in_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            check_redundant_for_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
             walk_expr(ctx, env, *iterable, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
             walk_expr(ctx, env, *value, nesting + 1);
@@ -1461,7 +1454,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             value,
             ..
         } => {
-            check_redundant_in_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            check_redundant_for_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
             walk_expr(ctx, env, *iterable, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
             walk_expr(ctx, env, *key, nesting + 1);
@@ -1471,7 +1464,64 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
     }
 }
 
-fn check_redundant_in_wildcard(
+fn check_loop_init_style(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    init: &lang_syntax::syntax::LoopInit,
+    loop_kw: &str,
+) {
+    if matches!(init.mode, Mode::Ref | Mode::Shared)
+        && let Some(mode_span) = init.mode_span
+        && let Some(mode_kw) = init.mode.as_str()
+    {
+        let inner_pat = match &ast.pattern(init.pattern).value {
+            Pattern::Typed { pattern, .. } => *pattern,
+            _ => init.pattern,
+        };
+        if let Pattern::Binding(st, _) = &ast.pattern(inner_pat).value
+            && st.mode == init.mode
+            && ctx.may_fire(&registry::REDUNDANT_BINDING_MODE)
+        {
+            let val_span = ast.expr(init.value).span;
+            let remove_span = Span::new(file_id, mode_span.start, val_span.start);
+            let fix = Fix {
+                id: format!("redundant_binding_mode:{}:{}", file_id.0, mode_span.start),
+                title: format!("Remove redundant `{mode_kw}`"),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(remove_span, String::new())],
+                delta: None,
+            };
+            ctx.report(
+                &registry::REDUNDANT_BINDING_MODE,
+                mode_span,
+                format!(
+                    "redundant `{mode_kw}` on initializer of `{mode_kw}` {loop_kw} state binding"
+                ),
+            )
+            .with_help(format!(
+                "the {loop_kw} binding already declares `{mode_kw}`; omit `{mode_kw}` on the initializer"
+            ))
+            .with_fix(fix);
+        }
+    }
+    if !expr_has_top_level_as(ast, init.value, true) {
+        check_redundant_parens_on(
+            ctx,
+            file_id,
+            ast,
+            src,
+            init.value,
+            &format!("{loop_kw} initializer"),
+        );
+    }
+}
+
+fn check_redundant_for_wildcard(
     ctx: &mut LintContext<'_>,
     file_id: FileId,
     ast: &Ast,
@@ -1480,7 +1530,7 @@ fn check_redundant_in_wildcard(
     source: ExprId,
     pattern: lang_syntax::syntax::PatternId,
 ) {
-    if mode != Mode::Plain || !ctx.may_fire(&registry::REDUNDANT_IN_WILDCARD) {
+    if mode != Mode::Plain || !ctx.may_fire(&registry::REDUNDANT_FOR_WILDCARD) {
         return;
     }
     let pat_node = ast.pattern(pattern);
@@ -1488,17 +1538,7 @@ fn check_redundant_in_wildcard(
         return;
     }
     let src_end = ast.expr(source).span.end;
-    let Some(between) = src.get(src_end..pat_node.span.start) else {
-        return;
-    };
-    if between.contains("--") {
-        return;
-    }
-    let Some(rparen_rel) = between.find(')') else {
-        return;
-    };
-    let rparen_end = src_end + rparen_rel + 1;
-    let del_span = Span::new(file_id, rparen_end, pat_node.span.end);
+    let del_span = Span::new(file_id, src_end, pat_node.span.end);
     let Some(del_txt) = src.get(del_span.start..del_span.end) else {
         return;
     };
@@ -1506,7 +1546,7 @@ fn check_redundant_in_wildcard(
         return;
     }
     let fix = Fix {
-        id: format!("redundant_in_wildcard:{}:{}", file_id.0, del_span.start),
+        id: format!("redundant_for_wildcard:{}:{}", file_id.0, del_span.start),
         title: "Omit redundant `as _`".to_owned(),
         safety: FixSafety::Safe,
         kind: FixKind::Lint,
@@ -1516,9 +1556,9 @@ fn check_redundant_in_wildcard(
         delta: None,
     };
     ctx.report(
-        &registry::REDUNDANT_IN_WILDCARD,
+        &registry::REDUNDANT_FOR_WILDCARD,
         del_span,
-        "redundant `as _` on `in(...)` generator; omit `as _` directly",
+        "redundant `as _` on `for` clause; omit `as _` directly",
     )
     .with_fix(fix);
 }
@@ -1581,21 +1621,15 @@ fn check_redundant_unit_return(
     .with_fix(fix);
 }
 
-fn check_redundant_recur_unit_else(
+fn check_redundant_loop_unit_else(
     ctx: &mut LintContext<'_>,
     file_id: FileId,
     ast: &Ast,
     src: &str,
-    inits: &[lang_syntax::syntax::RecurInit],
     body: ExprId,
     exit: ExprId,
 ) {
-    if !ctx.may_fire(&registry::REDUNDANT_RECUR_UNIT_ELSE) {
-        return;
-    }
-    let has_iter = inits.iter().any(|i| i.is_iter);
-    let has_state = inits.iter().any(|i| !i.is_iter);
-    if !has_iter || !has_state {
+    if !ctx.may_fire(&registry::REDUNDANT_LOOP_UNIT_ELSE) {
         return;
     }
     let Expr::Block {
@@ -1629,7 +1663,7 @@ fn check_redundant_recur_unit_else(
         return;
     }
     let fix = Fix {
-        id: format!("redundant_recur_unit_else:{}:{}", file_id.0, del_span.start),
+        id: format!("redundant_loop_unit_else:{}:{}", file_id.0, del_span.start),
         title: "Remove redundant `else { () }`".to_owned(),
         safety: FixSafety::Safe,
         kind: FixKind::Lint,
@@ -1639,9 +1673,9 @@ fn check_redundant_recur_unit_else(
         delta: None,
     };
     ctx.report(
-        &registry::REDUNDANT_RECUR_UNIT_ELSE,
+        &registry::REDUNDANT_LOOP_UNIT_ELSE,
         del_span,
-        "redundant `else { () }` on stateful `recur in(...)` loop",
+        "redundant `else { () }` on `for` loop",
     )
     .with_fix(fix);
 }

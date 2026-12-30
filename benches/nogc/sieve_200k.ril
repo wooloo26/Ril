@@ -14,17 +14,17 @@ fn main() @io -> () {
     is_prime[0] = 0
     is_prime[1] = 0
 
-    recur in(2..448) as p {
+    for 2..448 as p {
         if is_prime[p] != 0 {
             let start = p * p
-            recur start..200000 as m {
+            loop start..200000 as m {
                 is_prime[m] = 0
                 recur(m + p)
             }
         }
     }
 
-    let count = recur 0..200000 as i, 0 as acc
+    let count = loop 0..200000 as i, 0 as acc
     where 0 <= acc && acc <= i {
         let next = if is_prime[i] != 0 { acc + 1 } else { acc }
         recur(i + 1, next)

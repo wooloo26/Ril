@@ -34,7 +34,7 @@ fn bits_and_endian_64_bit_operations() -> () {
     Test::assert_eq<int>(meta_rot, 0xEF0123456789ABCD)
     Test::assert_eq<int>(meta_add, 1)
 
-    let mut raw: [8]U8 = [in(0..8) -> 0]
+    let mut raw: [8]U8 = [for 0..8 -> 0]
     Endian::write_u64_be(mut raw, 0, v)
     Test::assert_eq<int>(Endian::read_u64_be(ref raw, 0), v)
     Test::assert_eq<int>(Endian::read_u64_le(ref raw, 0), Bits::swap_bytes_u64(v))

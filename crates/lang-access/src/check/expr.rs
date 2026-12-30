@@ -562,13 +562,27 @@ impl Analyzer<'_> {
                 base, draft, body, ..
             } => self.check_derive_expr(ctx, ledger, *base, draft, *body, span),
             Expr::If { .. } => self.check_if_access(ctx, ledger, id, None),
-            Expr::RecurLoop {
+            Expr::For {
                 is_meta,
-                inits,
+                source,
+                mode,
+                pattern,
+                state,
                 body,
                 exit,
                 ..
-            } => self.check_recur_loop(ctx, ledger, *is_meta, inits, *body, *exit, span),
+            } => self.check_for_loop(
+                ctx,
+                ledger,
+                (*is_meta, *source, *mode, *pattern),
+                state.as_deref(),
+                *body,
+                *exit,
+                span,
+            ),
+            Expr::Loop {
+                inits, body, exit, ..
+            } => self.check_loop_access(ctx, ledger, inits, *body, *exit, span),
             Expr::RecurJump { args } => self.check_recur_jump(ctx, ledger, args, span),
             Expr::Match { .. } => self.check_match_access(ctx, ledger, id, None),
             Expr::GuardMatch { .. } => self.check_guard_match_access(ctx, ledger, id, None),
@@ -608,6 +622,14 @@ impl Analyzer<'_> {
                     }
                 }
             }
+            Expr::Transfer {
+                kind: Transfer::Break,
+                value,
+            } => self.check_loop_break(ctx, ledger, *value, span),
+            Expr::Transfer {
+                kind: Transfer::Continue,
+                value,
+            } => self.check_loop_continue(ctx, ledger, *value, span),
             Expr::Transfer {
                 kind: Transfer::Return,
                 value,

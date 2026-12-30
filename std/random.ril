@@ -60,7 +60,7 @@ pub fn next_f64() @Entropy -> f64 {
 
 fn next_below_u62(bound: 1..=U62_MAX) @Entropy -> 0..bound {
     let threshold = (U62_MAX - bound + 1) % bound
-    recur @diverge {
+    loop @diverge {
         let sample: U62 = next_u64() >> 2
         if sample >= threshold {
             sample % bound
@@ -80,7 +80,7 @@ pub fn next_range(lo: int, hi: int) @Entropy @gc -> lo..hi where lo < hi {
     let words = count_words()
     let max_val = pow_word_base()
     let limit = max_val - (max_val % span)
-    recur @diverge {
+    loop @diverge {
         let sample = draw_wide()
         if sample < limit {
             lo + (sample % span)
@@ -90,7 +90,7 @@ pub fn next_range(lo: int, hi: int) @Entropy @gc -> lo..hi where lo < hi {
     }
 where
     fn count_words() -> Nat {
-        recur span as rem, 0 as count {
+        loop span as rem, 0 as count {
             if rem > 0 {
                 recur(rem / word_base, count + 1)
             } else {
@@ -100,20 +100,16 @@ where
     }
 
     fn pow_word_base() -> 1.. {
-        recur in(0..words), 1 as bound {
-            recur(bound * word_base)
-        } else {
-            bound
+        for 0..words, 1 as bound {
+            bound * word_base
         }
     }
 
     fn draw_wide() @Entropy -> Nat {
-        recur in(0..words), 0 as acc
+        for 0..words, 0 as acc
         where acc >= 0 {
             let chunk: U62 = next_u64() >> 2
-            recur(acc * word_base + chunk)
-        } else {
-            acc
+            acc * word_base + chunk
         }
     }
 }
@@ -124,7 +120,7 @@ pub mut fn shuffle<T>(mut xs: [via]T) @Entropy -> () where -> Len<xs> == Len<Pre
     if n <= 1 {
         return
     }
-    recur n - 1 as i {
+    loop n - 1 as i {
         if i > 0 {
             let j = next_below_u62(i + 1)
             if j != i {
@@ -138,7 +134,7 @@ pub mut fn shuffle<T>(mut xs: [via]T) @Entropy -> () where -> Len<xs> == Len<Pre
 -- Bridges `Random::Entropy` to the host CSPRNG.
 pub with fn host() @io @with(Entropy) -> () {
     with Entropy::next_bytes = \count -> {
-        let mut buf: []U8 = [in(0..count) -> 0]
+        let mut buf: []U8 = [for 0..count -> 0]
         match fill(mut buf) {
             Ok() -> Bytes::from_u8(ref buf)
             Err(_) -> panic("host entropy source unavailable")
@@ -150,9 +146,9 @@ pub with fn host() @io @with(Entropy) -> () {
 pub with fn seeded(seed: U64) @with(Entropy) -> () {
     let mut state = SeedState.{ var cur: seed }
     with Entropy::next_bytes = ^mut \count -> {
-        let mut buf: []U8 = [in(0..count) -> 0]
+        let mut buf: []U8 = [for 0..count -> 0]
         var offset: int = 0
-        recur {
+        loop {
             if offset >= count {
                 return Bytes::from_u8(ref buf)
             }
@@ -166,7 +162,7 @@ pub with fn seeded(seed: U64) @with(Entropy) -> () {
                 Endian::write_u64_le(mut buf, offset, word)
                 offset += 8
             } else {
-                recur in(0..8) as i {
+                for 0..8 as i {
                     let idx = offset + i
                     if in(idx, 0..n) {
                         buf[idx] = (word >> (i * 8)) & U8_MAX

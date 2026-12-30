@@ -781,6 +781,8 @@ pub enum Member {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Transfer {
     Return,
+    Break,
+    Continue,
 }
 
 #[derive(Clone, Debug)]
@@ -796,7 +798,7 @@ pub enum MatchArm {
         guard: Option<Condition>,
         body: ExprId,
     },
-    MetaRecur {
+    MetaFor {
         pattern: PatternId,
         source: ExprId,
         arms: Vec<MatchArm>,
@@ -829,7 +831,7 @@ impl MatchArm {
                 guard,
                 body,
             } => f(*pattern, guard.as_ref(), *body),
-            Self::MetaRecur { arms, .. } => {
+            Self::MetaFor { arms, .. } => {
                 for arm in arms {
                     arm.for_each_case(f);
                 }
@@ -857,7 +859,7 @@ impl MatchArm {
                 }
                 f(*body);
             }
-            Self::MetaRecur { source, arms, .. } => {
+            Self::MetaFor { source, arms, .. } => {
                 f(*source);
                 for arm in arms {
                     arm.for_each_expr(f);
@@ -891,7 +893,7 @@ impl MatchArm {
                 guard,
                 body,
             } => f(*pattern, guard.as_ref(), *body),
-            Self::MetaRecur { arms, .. } => arms.iter().any(|a| a.any_case(f)),
+            Self::MetaFor { arms, .. } => arms.iter().any(|a| a.any_case(f)),
             Self::MetaIf { yes, no, .. } => {
                 yes.iter().any(|a| a.any_case(f)) || no.iter().any(|a| a.any_case(f))
             }
@@ -907,9 +909,7 @@ impl MatchArm {
                     })
                 }) || f(*body)
             }
-            Self::MetaRecur { source, arms, .. } => {
-                f(*source) || arms.iter().any(|a| a.any_expr(f))
-            }
+            Self::MetaFor { source, arms, .. } => f(*source) || arms.iter().any(|a| a.any_expr(f)),
             Self::MetaIf {
                 condition, yes, no, ..
             } => {
@@ -929,8 +929,7 @@ pub enum GuardArm {
 }
 
 #[derive(Clone, Debug)]
-pub struct RecurInit {
-    pub is_iter: bool,
+pub struct LoopInit {
     pub value: ExprId,
     pub mode: Mode,
     pub mode_span: Option<Span>,
@@ -1114,10 +1113,20 @@ pub enum Expr {
         yes: ExprId,
         no: Option<ExprId>,
     },
-    RecurLoop {
+    For {
         is_meta: bool,
+        source: ExprId,
+        mode: Mode,
+        mode_span: Option<Span>,
+        pattern: PatternId,
+        state: Option<Box<LoopInit>>,
+        spec: LoopSpec,
+        body: ExprId,
+        exit: Option<ExprId>,
+    },
+    Loop {
         allow_diverge: bool,
-        inits: Vec<RecurInit>,
+        inits: Vec<LoopInit>,
         spec: LoopSpec,
         body: ExprId,
         exit: Option<ExprId>,

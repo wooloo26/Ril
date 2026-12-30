@@ -153,7 +153,7 @@ impl Program {
                         .is_none_or(|g| self.span_free_of_def(g.span, k_id))
                         && self.expr_is_strictly_tail_resumptive(file, *body, k_id)
                 }
-                MatchArm::MetaRecur { arms, .. } => {
+                MatchArm::MetaFor { arms, .. } => {
                     self.match_arms_strictly_tail_resumptive(file, arms, k_id)
                 }
                 MatchArm::MetaIf {

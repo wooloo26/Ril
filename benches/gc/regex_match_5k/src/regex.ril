@@ -88,7 +88,7 @@ fn parse_class(pat: bytes, start: int) -> !<(Node, int), str> {
     let neg = in(start + 1, 0..n) && pat[start + 1] == '^'
     let init_pos = if neg { start + 2 } else { start + 1 }
     let mut ranges: []CharRange = []
-    recur init_pos as pos {
+    loop init_pos as pos {
         if in(pos, 0..n) {
             let ch = pat[pos]
             if ch == ']' && len(ref ranges) > 0 {
@@ -173,7 +173,7 @@ fn parse_pattern(pat: bytes) -> !<([]Node, int), str> {
     var mut cur_seq: []int = []
     let n = len(pat)
 
-    recur 0..n as pos {
+    loop 0..n as pos {
         let ch = pat[pos]
         match ch {
             '(' -> {
@@ -276,49 +276,47 @@ fn emit_all(nodes: []Node, root: int) -> new []Inst {
     let mut work: []EmitOp = [EmitOp::Visit(root)]
     let max_steps = 4 * len(nodes) + 4
 
-    recur in(0..max_steps) {
-        if let Some(op) = Array::pop(mut work) {
-            match op {
-                EmitOp::Visit(id) -> emit_visit(id)
-                EmitOp::AltBranch(alt_id, idx) -> emit_alt_branch(alt_id, idx)
-                EmitOp::AltNext(alt_id, next_idx, split_idx) -> {
-                    let jmp_idx = len(ref out)
-                    Array::push(mut out, Inst::Jmp(0))
-                    let right_start = len(ref out)
-                    if in(split_idx, 0..len(ref out)) {
-                        out[split_idx] = Inst::Split(split_idx + 1, right_start)
-                    }
-                    Array::push(mut work, EmitOp::PatchJmp(jmp_idx))
-                    Array::push(mut work, EmitOp::AltBranch(alt_id, next_idx))
+    for 0..max_steps {
+        let Some(op) = Array::pop(mut work) else {
+            break
+        }
+        match op {
+            EmitOp::Visit(id) -> emit_visit(id)
+            EmitOp::AltBranch(alt_id, idx) -> emit_alt_branch(alt_id, idx)
+            EmitOp::AltNext(alt_id, next_idx, split_idx) -> {
+                let jmp_idx = len(ref out)
+                Array::push(mut out, Inst::Jmp(0))
+                let right_start = len(ref out)
+                if in(split_idx, 0..len(ref out)) {
+                    out[split_idx] = Inst::Split(split_idx + 1, right_start)
                 }
-                EmitOp::PatchSplitSecond(split_idx) -> {
-                    let end_idx = len(ref out)
-                    if in(split_idx, 0..len(ref out)) {
-                        out[split_idx] = Inst::Split(split_idx + 1, end_idx)
-                    }
-                }
-                EmitOp::PatchJmp(jmp_idx) -> {
-                    let end_idx = len(ref out)
-                    if in(jmp_idx, 0..len(ref out)) {
-                        out[jmp_idx] = Inst::Jmp(end_idx)
-                    }
-                }
-                EmitOp::EmitStarBack(split_idx, body_start) -> {
-                    Array::push(mut out, Inst::Jmp(split_idx))
-                    let end_idx = len(ref out)
-                    if in(split_idx, 0..len(ref out)) {
-                        out[split_idx] = Inst::Split(body_start, end_idx)
-                    }
-                }
-                EmitOp::EmitPlusBack(body_start) -> {
-                    let end_idx = len(ref out) + 1
-                    Array::push(mut out, Inst::Split(body_start, end_idx))
+                Array::push(mut work, EmitOp::PatchJmp(jmp_idx))
+                Array::push(mut work, EmitOp::AltBranch(alt_id, next_idx))
+            }
+            EmitOp::PatchSplitSecond(split_idx) -> {
+                let end_idx = len(ref out)
+                if in(split_idx, 0..len(ref out)) {
+                    out[split_idx] = Inst::Split(split_idx + 1, end_idx)
                 }
             }
-            recur()
+            EmitOp::PatchJmp(jmp_idx) -> {
+                let end_idx = len(ref out)
+                if in(jmp_idx, 0..len(ref out)) {
+                    out[jmp_idx] = Inst::Jmp(end_idx)
+                }
+            }
+            EmitOp::EmitStarBack(split_idx, body_start) -> {
+                Array::push(mut out, Inst::Jmp(split_idx))
+                let end_idx = len(ref out)
+                if in(split_idx, 0..len(ref out)) {
+                    out[split_idx] = Inst::Split(body_start, end_idx)
+                }
+            }
+            EmitOp::EmitPlusBack(body_start) -> {
+                let end_idx = len(ref out) + 1
+                Array::push(mut out, Inst::Split(body_start, end_idx))
+            }
         }
-    } else {
-        ()
     }
 
     Array::push(mut out, Inst::Match)
@@ -336,7 +334,7 @@ where
             Node::Start -> Array::push(mut out, Inst::AnchorStart)
             Node::End -> Array::push(mut out, Inst::AnchorEnd)
             Node::Seq(items) -> {
-                recur len(items) - 1 as i {
+                loop len(items) - 1 as i {
                     if in(i, 0..len(items)) {
                         Array::push(mut work, EmitOp::Visit(items[i]))
                         recur(i - 1)
@@ -403,13 +401,11 @@ pub fn compile(pattern: str, ignore_case: bool = false) -> !<Regex, str> {
 
 fn matches_class(b: int, neg: bool, ranges: []CharRange, ignore_case: bool) -> bool {
     let c = if ignore_case { lower_ascii(b) } else { b }
-    let hit = recur in(ranges) as r {
+    let hit = for ranges as r {
         let lo = if ignore_case { lower_ascii(r.lo) } else { r.lo }
         let hi = if ignore_case { lower_ascii(r.hi) } else { r.hi }
         if in(c, lo..=hi) {
-            true
-        } else {
-            recur()
+            break true
         }
     } else {
         false
@@ -418,11 +414,10 @@ fn matches_class(b: int, neg: bool, ranges: []CharRange, ignore_case: bool) -> b
 }
 
 fn has_match(insts: []Inst, states: []int) -> bool {
-    recur in(states) as pc {
+    for states as pc {
         if pc >= 0 && pc < len(insts) && let Inst::Match = insts[pc] {
-            return true
+            break true
         }
-        recur()
     } else {
         false
     }
@@ -447,7 +442,7 @@ pub fn is_match(re: Regex, text: str) -> bool {
     } else {
         n
     }
-    recur in(0..=max_start) as start_pos {
+    for 0..=max_start as start_pos {
         let init_cur: []int = {
             let mut init: []int = []
             add_state(0, start_pos, mut init)
@@ -457,7 +452,7 @@ pub fn is_match(re: Regex, text: str) -> bool {
         if has_match(insts, init_cur) {
             return true
         }
-        let matched = recur start_pos as pos, init_cur as cur {
+        let matched = loop start_pos as pos, init_cur as cur {
             if in(pos, 0..n) && len(cur) > 0 {
                 let next = step_states(cur, data[pos], pos)
                 gen += 1
@@ -471,9 +466,8 @@ pub fn is_match(re: Regex, text: str) -> bool {
             }
         }
         if matched {
-            return true
+            break true
         }
-        recur()
     } else {
         false
     }
@@ -490,7 +484,7 @@ where
         &up(mut visited, mut stack, gen)
         -> () {
         push_stack(start_pc, 0)
-        recur 1 as sp, n_insts as rem
+        loop 1 as sp, n_insts as rem
         where sp >= 0 {
             if sp > 0 && sp - 1 < len(ref stack) {
                 let next_sp = sp - 1
@@ -535,7 +529,7 @@ where
 
     fn step_states(cur: []int, b: int, pos: int) -> new []int {
         let mut nxt: []int = []
-        recur in(cur) as pc {
+        for cur as pc {
             if in(pc, 0..len(insts)) {
                 match insts[pc] {
                     Inst::Byte(expected) -> {
