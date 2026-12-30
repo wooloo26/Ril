@@ -119,6 +119,7 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
         sret_bytes: 0,
         pending_sret_bytes: 0,
         mem_policy: crate::MemPolicy::Managed,
+        draft_root_shapes: Vec::new(),
         blocks,
     }
 }
@@ -902,6 +903,7 @@ impl<'a> Lowering<'a> {
                 sret_bytes,
                 pending_sret_bytes,
                 mem_policy,
+                draft_root_shapes: Vec::new(),
                 blocks: Vec::new(),
             },
             current: None,
@@ -1342,6 +1344,7 @@ impl<'a> Lowering<'a> {
                 sret_bytes,
                 pending_sret_bytes: 0,
                 mem_policy,
+                draft_root_shapes: Vec::new(),
                 blocks: Vec::new(),
             },
             current: None,

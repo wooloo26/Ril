@@ -9,9 +9,11 @@ mod fmt;
 mod inline;
 mod lower;
 mod opt;
+mod opt_derive;
 mod specialize_ctl;
 mod specialize_fn_effects;
 mod stack_promote;
+mod stack_promote_interproc;
 mod verify;
 
 use lang_hir::DefinitionId;
@@ -29,6 +31,7 @@ pub use ffi::{
 };
 pub use lang_abi::features::RuntimeFeatures;
 pub use lang_abi::ops::RuntimeOp;
+pub use verify::verify_mem_contracts;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LowerOptions<'a> {
@@ -103,6 +106,10 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions<'_>) -> Resu
             opt::optimize_functions(lowered, &fn_dirty2);
             inline::inline_program(lowered);
         }
+    }
+    let derive_dirty = opt_derive::optimize_program(lowered);
+    if !derive_dirty.is_empty() {
+        opt::optimize_functions(lowered, &derive_dirty);
     }
 
     // Stage B — Mid-MIR ABI & memory-domain lowering: pending sret promotion, scalar unboxing,
@@ -622,6 +629,14 @@ impl MemDomain {
     }
 }
 
+/// Static root aggregate shape attached to a `DraftOp::Begin` token register so
+/// `opt_derive` can bypass the runtime draft table for root-only `Record`/`Tuple` updates.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum DraftRootShape {
+    Record { shape_id: u32 },
+    Tuple { len: usize },
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Function {
     pub name: String,
@@ -643,6 +658,8 @@ pub struct Function {
     #[serde(default)]
     pub pending_sret_bytes: u32,
     pub mem_policy: MemPolicy,
+    #[serde(default)]
+    pub draft_root_shapes: Vec<(Register, DraftRootShape)>,
     pub blocks: Vec<Block>,
 }
 

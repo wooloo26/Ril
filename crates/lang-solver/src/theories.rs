@@ -1488,16 +1488,31 @@ impl<R: RootId> Dbm<R> {
         false
     }
 
-    /// Expands an atom through `prod_eq` into flat factors (up to 4 factors).
+    /// Expands an atom through `prod_eq` into flat factors (up to 4 factors, cycle-safe).
     pub fn expand_prod_factors(&self, atom: &Atom<R>, out: &mut Vec<Atom<R>>) {
+        let mut visiting = Vec::with_capacity(4);
+        self.expand_prod_factors_inner(atom, 0, &mut visiting, out);
+    }
+
+    fn expand_prod_factors_inner(
+        &self,
+        atom: &Atom<R>,
+        depth: usize,
+        visiting: &mut Vec<Atom<R>>,
+        out: &mut Vec<Atom<R>>,
+    ) {
         if out.len() >= 4 {
             return;
         }
-        if let Some((a, b)) = self.prod_eq.get(atom)
+        if depth < 4
+            && !visiting.contains(atom)
+            && let Some((a, b)) = self.prod_eq.get(atom)
             && out.len() + 2 <= 4
         {
-            self.expand_prod_factors(a, out);
-            self.expand_prod_factors(b, out);
+            visiting.push(atom.clone());
+            self.expand_prod_factors_inner(a, depth + 1, visiting, out);
+            self.expand_prod_factors_inner(b, depth + 1, visiting, out);
+            visiting.pop();
         } else {
             out.push(atom.clone());
         }
@@ -1631,8 +1646,27 @@ impl<R: RootId> Dbm<R> {
         false
     }
 
+    fn prod_eq_reaches(&self, start: &Atom<R>, goal: &Atom<R>, depth: usize) -> bool {
+        if start == goal {
+            return true;
+        }
+        if depth >= 4 {
+            return false;
+        }
+        if let Some((a, b)) = self.prod_eq.get(start) {
+            self.prod_eq_reaches(a, goal, depth + 1) || self.prod_eq_reaches(b, goal, depth + 1)
+        } else {
+            false
+        }
+    }
+
     pub fn add_prod_eq(&mut self, target: Atom<R>, a: Atom<R>, b: Atom<R>) {
-        if self.unsat {
+        if self.unsat
+            || target == a
+            || target == b
+            || self.prod_eq_reaches(&a, &target, 0)
+            || self.prod_eq_reaches(&b, &target, 0)
+        {
             return;
         }
         let prev = self.prod_eq.insert(target.clone(), (a.clone(), b.clone()));

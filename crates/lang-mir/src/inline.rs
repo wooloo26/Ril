@@ -349,7 +349,7 @@ pub(crate) fn eliminate_dead_closure_ops(function: &mut Function) -> bool {
     changed
 }
 
-fn find_recursive_functions(program: &Program) -> BTreeSet<FunctionId> {
+pub(crate) fn find_recursive_functions(program: &Program) -> BTreeSet<FunctionId> {
     let n = program.functions.len();
     let mut edges: Vec<BTreeSet<FunctionId>> = vec![BTreeSet::new(); n];
     for (idx, func) in program.functions.iter().enumerate() {
@@ -406,7 +406,7 @@ pub(crate) fn is_root_fail_block(callee: &Function) -> bool {
     }
 }
 
-fn function_uses_environment(func: &Function) -> bool {
+pub(crate) fn function_uses_environment(func: &Function) -> bool {
     func.blocks.iter().any(|b| {
         b.instructions
             .iter()
@@ -732,6 +732,7 @@ pub(crate) fn clone_function(func: &Function) -> Function {
         sret_bytes: func.sret_bytes,
         pending_sret_bytes: func.pending_sret_bytes,
         mem_policy: func.mem_policy,
+        draft_root_shapes: func.draft_root_shapes.clone(),
         blocks: func
             .blocks
             .iter()
@@ -974,6 +975,9 @@ pub(crate) fn inline_callsite(
         }
     }
     let map_reg = |r: Register| -> Register { reg_map.get(r.0).copied().unwrap_or(r) };
+    for &(tok, shape) in &callee.draft_root_shapes {
+        caller.draft_root_shapes.push((map_reg(tok), shape));
+    }
 
     // 2. Allocate fresh blocks for every reachable callee block except `BlockId(1)` (mapped to `unwind`).
     let reachable: BTreeSet<BlockId> = callee.rpo().into_iter().collect();

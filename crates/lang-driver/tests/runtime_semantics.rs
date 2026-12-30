@@ -800,3 +800,264 @@ fn main() @io -> () {
     // run_stackful(5): (5*2 + (5+10)) + 100 = 125
     run_aot(source, "22:21:125\n")
 }
+
+#[test]
+fn h2_derive_tier1_inplace_tier2_bypass_and_soundness_guards() -> Result<(), String> {
+    let source = r#"
+use std/io
+
+type Point = .{ x: int, y: f64 }
+type Inner = .{ v: int }
+type Outer = .{ inner: Inner, tag: int }
+
+-- Tier 1: fresh local record consumed by derive, dead afterwards -> zero DraftOp
+fn tier1_fresh(n: int) -> int {
+    let p = Point.{ x: n, y: 1.5 }
+    let q = p |> derive(d) { d.x = d.x + 10; d.y = d.y + 2.5 }
+    q.x + if q.y == 4.0 { 4 } else { 0 }
+}
+
+-- Tier 1 inside loop: fresh per-iteration record reused in place
+fn tier1_loop_fresh(n: int) -> int {
+    var acc = 0
+    for 0..n as i {
+        let p = Point.{ x: i, y: 1.0 }
+        let q = p |> derive(d) { d.x = d.x * 2 }
+        acc += q.x
+    }
+    acc
+}
+
+-- Tier 2: parameter base (live in caller) with f64 field -> shallow root copy, zero DraftOp
+fn tier2_param_f64(p: Point) -> Point {
+    p |> derive(d) { d.x = d.x + 5; d.y = d.y * 2.0 }
+}
+
+-- Tier 2: live tuple base -> shallow root copy, zero DraftOp
+fn tier2_tuple(t: (int, int)) -> (int, int) {
+    t |> derive(d) { d.1 = d.0 + d.1 }
+}
+
+-- Soundness guard 1: nested child mutation must NOT corrupt shared base.inner
+fn guard_nested_child() -> (int, int) {
+    let base = Outer.{ inner: Inner.{ v: 10 }, tag: 1 }
+    let updated = base |> derive(d) { d.inner.v = 99 }
+    (base.inner.v, updated.inner.v)
+}
+
+-- Soundness guard 2: base defined outside loop must NOT be corrupted across iterations
+fn guard_outer_loop_base() -> int {
+    let base = Point.{ x: 3, y: 1.0 }
+    var sum = 0
+    for 0..4 as i {
+        let next = base |> derive(d) { d.x = d.x + i }
+        sum += next.x
+    }
+    sum + base.x
+}
+
+-- Soundness guard 3: panicking derive must leave live base untouched under Panic::recover
+fn guard_panic_recover() -> int {
+    let base = Point.{ x: 42, y: 2.0 }
+    match Panic::recover(\-> {
+        base |> derive(d) {
+            d.x = 999
+            panic("boom")
+        }
+    }) {
+        Ok(_) -> -1
+        Err(_) -> base.x
+    }
+}
+
+fn main() @io -> () {
+    with Io::host()
+    let a = tier1_fresh(5)
+    let b = tier1_loop_fresh(4)
+    let orig = Point.{ x: 10, y: 3.5 }
+    let moved = tier2_param_f64(orig)
+    let my = if moved.y == 7.0 { 7 } else { 0 }
+    let t0 = (7, 8)
+    let t1 = tier2_tuple(t0)
+    let (ov, nv) = guard_nested_child()
+    let gl = guard_outer_loop_base()
+    let gp = guard_panic_recover()
+    Io::println("{a}:{b}:{orig.x}:{moved.x}:{my}:{t0.1}:{t1.1}:{ov}:{nv}:{gl}:{gp}")
+}
+"#;
+
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    for (label, opt) in [("base", false), ("opt", true)] {
+        let mir = Driver
+            .with_options(CompileOptions {
+                opt_stack_promote: opt,
+                ..CompileOptions::default()
+            })
+            .lower(&pkg)
+            .map_err(|diags| format!("{label} MIR lower failed: {diags:?}"))?;
+        for fn_name in [
+            "tier1_fresh",
+            "tier1_loop_fresh",
+            "tier2_param_f64",
+            "tier2_tuple",
+        ] {
+            let func = find_mir_fn(&mir, fn_name)?;
+            let has_draft = func.rpo().into_iter().any(|bid| {
+                matches!(
+                    func.blocks.get(bid.0).and_then(|b| b.terminator.as_ref()),
+                    Some(Terminator::Invoke {
+                        target: Target::Draft(_),
+                        ..
+                    })
+                )
+            });
+            if has_draft {
+                return Err(format!(
+                    "{label} expected zero Target::Draft in {fn_name}, but DraftOp survived"
+                ));
+            }
+        }
+    }
+
+    // a = (5+10) + 4 = 19
+    // b = 0+2+4+6 = 12
+    // orig.x = 10, moved.x = 15, my = 7
+    // t0.1 = 8, t1.1 = 15
+    // ov = 10, nv = 99
+    // gl = (3+4+5+6) + 3 = 21
+    // gp = 42
+    run_aot(source, "19:12:10:15:7:8:15:10:99:21:42\n")
+}
+
+#[test]
+fn m1_interproc_stack_promote_scalarizes_inlines_and_uses_summary_stack_arrays()
+-> Result<(), String> {
+    let source = r#"
+use std/io
+use std/core::I32
+
+type Cfg = .{ scale: int, bias: f64 }
+type Acc = .{ var total: int, var count: int }
+
+-- Win 1: Recursive read-only record helper scalarized across direct call
+fn sum_rec(c: Cfg, n: Nat) -> int
+where recur(n)
+{
+    if n == 0 {
+        if c.bias == 2.0 { 2 } else { 0 }
+    } else {
+        c.scale * n + sum_rec(c, n - 1)
+    }
+}
+
+fn call_win1(n: Nat) -> int {
+    let cfg = Cfg.{ scale: 3, bias: 2.0 }
+    sum_rec(cfg, n)
+}
+
+-- Win 2: Non-escaping mut helper inlined & SROA'd
+mut fn bump_acc(mut a: Acc, delta: int) -> () {
+    a.total += delta
+    a.count += 1
+}
+
+fn call_win2() -> int {
+    let mut a = Acc.{ var total: 10, var count: 0 }
+    bump_acc(mut a, 5)
+    bump_acc(mut a, 7)
+    a.total + a.count
+}
+
+-- Win 3a: Summary proves plain `xs` does not escape even though return type is non-scalar `?I32`
+fn first_pos(xs: []I32) -> ?I32 {
+    for xs as x {
+        if x > 0 { return Some(x) }
+    }
+    None
+}
+
+-- Negative guard for Win 3a: mut helper that resizes array must NOT receive StackArrayInit
+mut fn push_one(mut xs: []I32, v: I32) -> () {
+    Array::push(mut xs, v)
+}
+
+fn call_win3a() -> (int, int) {
+    let fixed: []I32 = [0, -2, 9, 4]
+    let found = first_pos(fixed) ?? 0
+    let mut grow: []I32 = [1, 2]
+    push_one(mut grow, 3)
+    (found, len(ref grow))
+}
+
+fn main() @io -> () {
+    with Io::host()
+    let r1 = call_win1(4)
+    let r2 = call_win2()
+    let (f, g) = call_win3a()
+    Io::println("{r1}:{r2}:{f}:{g}")
+}
+"#;
+
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    let mir = Driver
+        .with_options(CompileOptions {
+            opt_stack_promote: true,
+            ..CompileOptions::default()
+        })
+        .lower(&pkg)
+        .map_err(|diags| format!("opt MIR lower failed: {diags:?}"))?;
+
+    // Win 1: `sum_rec` gets a `_sroa_p0_` scalarized worker and `call_win1` has zero Record allocs!
+    let has_sroa_worker = mir.functions.iter().any(|f| f.name.contains("_sroa_p"));
+    if !has_sroa_worker {
+        return Err("expected Win 1 scalarized `_sroa_p` worker in MIR".into());
+    }
+    let call_win1 = find_mir_fn(&mir, "call_win1")?;
+    let rt1 = reachable_runtime_calls(call_win1);
+    for forbidden in ["lrt_record2", "lrt_record_new"] {
+        if rt1.contains(&forbidden) {
+            return Err(format!(
+                "expected {forbidden} eliminated in call_win1, got {rt1:?}"
+            ));
+        }
+    }
+
+    // Win 2: `call_win2` eliminates local `Acc` heap allocation via targeted mini-inline + SROA!
+    let call_win2 = find_mir_fn(&mir, "call_win2")?;
+    let rt2 = reachable_runtime_calls(call_win2);
+    for forbidden in ["lrt_record2", "lrt_record_new"] {
+        if rt2.contains(&forbidden) {
+            return Err(format!(
+                "expected {forbidden} eliminated in call_win2, got {rt2:?}"
+            ));
+        }
+    }
+
+    // Win 3a: `call_win3a` uses StackArrayInit for `fixed` (`first_pos` returns `?int`),
+    // while keeping `grow` heap-allocated because `push_one` resizes it!
+    let call_win3a = find_mir_fn(&mir, "call_win3a")?;
+    let stack_arr_inits = call_win3a
+        .rpo()
+        .into_iter()
+        .flat_map(|bid| {
+            call_win3a
+                .blocks
+                .get(bid.0)
+                .into_iter()
+                .flat_map(|b| b.instructions.iter())
+        })
+        .filter(|(_, inst)| matches!(inst, lang_mir::Instruction::StackArrayInit { .. }))
+        .count();
+    if stack_arr_inits != 1 {
+        return Err(format!(
+            "expected exactly 1 StackArrayInit in call_win3a (for `fixed`, NOT `grow`), got {stack_arr_inits}"
+        ));
+    }
+
+    // r1 = 3*(4+3+2+1) + 2 = 32
+    // r2 = (10+5+7) + 2 = 24
+    // f = 9, g = 3
+    run_aot(source, "32:24:9:3\n")
+}

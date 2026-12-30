@@ -502,9 +502,10 @@ pub(crate) fn analyze_with_plan(
     no: NoProfile,
     prune_unreachable_stdlib: bool,
 ) -> (BehaviorAnalysis, lang_ty::LoweringPlan) {
+    let summary_hints = build_stack_array_summary_hints(program, analysis);
     let mut collector = Collector {
         program,
-        stack_arrays: program.compute_stack_arrays(),
+        stack_arrays: program.compute_stack_arrays_with_summaries(&summary_hints),
         analysis,
         imports,
         rules: Vec::new(),
@@ -618,4 +619,493 @@ fn build_lowering_plan(
         fn_policies,
         inferred_unmanaged_fns,
     }
+}
+
+/// Builds interprocedural non-escape and non-resizing parameter hints from `lang-access`
+/// `Summary` data so `TypedProgram::compute_stack_arrays_with_summaries` can promote
+/// fixed-size local scalar arrays passed to non-escaping helpers (even when they return
+/// non-scalars like `?int` / records) while blocking `mut` helpers that resize the array.
+fn build_stack_array_summary_hints(
+    program: &TypedProgram,
+    analysis: &Analysis,
+) -> lang_ty::StackArraySummaryHints {
+    use std::collections::{HashMap, HashSet};
+
+    use lang_hir::{Intrinsic, Resolution};
+    use lang_syntax::syntax::{Ast, Expr, ExprId, GuardArm, Mode, Pattern, StmtId, StmtKind};
+
+    let mut hints = lang_ty::StackArraySummaryHints::default();
+
+    // 1. Collect per-function formal parameter DefinitionIds + direct call edges for resizing checks.
+    let mut fn_param_defs: HashMap<DefinitionId, Vec<Option<DefinitionId>>> = HashMap::new();
+    let mut resizing_edges: Vec<(DefinitionId, usize, DefinitionId, usize)> = Vec::new();
+
+    fn is_resizing_callee(program: &TypedProgram, callee_def: DefinitionId) -> bool {
+        if let Some(intr) = program.hir.intrinsic(callee_def)
+            && matches!(intr, Intrinsic::ArrayPush | Intrinsic::ArrayPop)
+        {
+            return true;
+        }
+        if let Some(sym) = program.hir.runtime_symbol(callee_def)
+            && matches!(
+                sym,
+                "lrt_append"
+                    | "lrt_f64_array_push"
+                    | "lrt_raw64_array_push"
+                    | "lrt_array_pop"
+                    | "lrt_array_truncate"
+            )
+        {
+            return true;
+        }
+        false
+    }
+
+    fn resolve_param_slot(
+        program: &TypedProgram,
+        ast: &Ast,
+        expr_id: ExprId,
+        param_index: &HashMap<DefinitionId, usize>,
+    ) -> Option<usize> {
+        let mut cur = expr_id;
+        while let Expr::Unary { op, value } = &ast.expr(cur).value
+            && matches!(op.value.as_str(), "mut" | "ref" | "^mut")
+        {
+            cur = *value;
+        }
+        if let Expr::Path(path) = &ast.expr(cur).value
+            && let Some(def) = program
+                .hir
+                .resolve(path.span)
+                .and_then(Resolution::definition)
+        {
+            return param_index.get(&def).copied();
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_call_for_resize(
+        program: &TypedProgram,
+        ast: &Ast,
+        fn_id: DefinitionId,
+        param_index: &HashMap<DefinitionId, usize>,
+        callee_expr: ExprId,
+        arg_idx: usize,
+        arg_val: ExprId,
+        resizing: &mut HashSet<(DefinitionId, usize)>,
+        edges: &mut Vec<(DefinitionId, usize, DefinitionId, usize)>,
+    ) {
+        let Some(src_p) = resolve_param_slot(program, ast, arg_val, param_index) else {
+            return;
+        };
+        let Expr::Path(path) = &ast.expr(callee_expr).value else {
+            // Indirect/closure call receiving a `mut` array param: conservatively mark resizing.
+            resizing.insert((fn_id, src_p));
+            return;
+        };
+        let Some(callee_def) = program
+            .hir
+            .resolve(path.span)
+            .and_then(Resolution::definition)
+        else {
+            resizing.insert((fn_id, src_p));
+            return;
+        };
+        if is_resizing_callee(program, callee_def) {
+            resizing.insert((fn_id, src_p));
+            return;
+        }
+        if program.hir.intrinsic(callee_def).is_some()
+            || program.hir.runtime_op(callee_def).is_some()
+        {
+            return;
+        }
+        if program
+            .callables
+            .get(&callee_def)
+            .and_then(|c| c.parameters.get(arg_idx))
+            .is_some_and(|p| p.mode == Mode::Mut)
+        {
+            edges.push((fn_id, src_p, callee_def, arg_idx));
+        }
+    }
+
+    fn walk_expr_resize(
+        program: &TypedProgram,
+        ast: &Ast,
+        fn_id: DefinitionId,
+        param_index: &HashMap<DefinitionId, usize>,
+        expr_id: ExprId,
+        resizing: &mut HashSet<(DefinitionId, usize)>,
+        edges: &mut Vec<(DefinitionId, usize, DefinitionId, usize)>,
+    ) {
+        match &ast.expr(expr_id).value {
+            Expr::Call { callee, args } => {
+                walk_expr_resize(program, ast, fn_id, param_index, *callee, resizing, edges);
+                for (idx, a) in args.iter().enumerate() {
+                    scan_call_for_resize(
+                        program,
+                        ast,
+                        fn_id,
+                        param_index,
+                        *callee,
+                        idx,
+                        a.value,
+                        resizing,
+                        edges,
+                    );
+                    walk_expr_resize(program, ast, fn_id, param_index, a.value, resizing, edges);
+                }
+            }
+            Expr::Pipeline { value, target, .. } => {
+                walk_expr_resize(program, ast, fn_id, param_index, *value, resizing, edges);
+                match &ast.expr(*target).value {
+                    Expr::Call { callee, args } => {
+                        walk_expr_resize(
+                            program,
+                            ast,
+                            fn_id,
+                            param_index,
+                            *callee,
+                            resizing,
+                            edges,
+                        );
+                        scan_call_for_resize(
+                            program,
+                            ast,
+                            fn_id,
+                            param_index,
+                            *callee,
+                            0,
+                            *value,
+                            resizing,
+                            edges,
+                        );
+                        for (idx, a) in args.iter().enumerate() {
+                            scan_call_for_resize(
+                                program,
+                                ast,
+                                fn_id,
+                                param_index,
+                                *callee,
+                                idx + 1,
+                                a.value,
+                                resizing,
+                                edges,
+                            );
+                            walk_expr_resize(
+                                program,
+                                ast,
+                                fn_id,
+                                param_index,
+                                a.value,
+                                resizing,
+                                edges,
+                            );
+                        }
+                    }
+                    _ => {
+                        scan_call_for_resize(
+                            program,
+                            ast,
+                            fn_id,
+                            param_index,
+                            *target,
+                            0,
+                            *value,
+                            resizing,
+                            edges,
+                        );
+                        walk_expr_resize(
+                            program,
+                            ast,
+                            fn_id,
+                            param_index,
+                            *target,
+                            resizing,
+                            edges,
+                        );
+                    }
+                }
+            }
+            Expr::Block { statements, .. } => {
+                for &s in statements {
+                    walk_stmt_resize(program, ast, fn_id, param_index, s, resizing, edges);
+                }
+            }
+            Expr::If {
+                condition, yes, no, ..
+            } => {
+                for item in &condition.items {
+                    let e = match item {
+                        lang_syntax::syntax::ConditionItem::Expr(e)
+                        | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => *e,
+                    };
+                    walk_expr_resize(program, ast, fn_id, param_index, e, resizing, edges);
+                }
+                walk_expr_resize(program, ast, fn_id, param_index, *yes, resizing, edges);
+                if let Some(n) = no {
+                    walk_expr_resize(program, ast, fn_id, param_index, *n, resizing, edges);
+                }
+            }
+            Expr::Match { value, arms, .. } => {
+                walk_expr_resize(program, ast, fn_id, param_index, *value, resizing, edges);
+                for arm in arms {
+                    arm.for_each_expr(&mut |e| {
+                        walk_expr_resize(program, ast, fn_id, param_index, e, resizing, edges);
+                    });
+                }
+            }
+            Expr::GuardMatch { arms, .. } => {
+                for arm in arms {
+                    match arm {
+                        GuardArm::Wildcard(b) => {
+                            walk_expr_resize(program, ast, fn_id, param_index, *b, resizing, edges);
+                        }
+                        GuardArm::Cond { condition, body } => {
+                            for item in &condition.items {
+                                let e = match item {
+                                    lang_syntax::syntax::ConditionItem::Expr(e)
+                                    | lang_syntax::syntax::ConditionItem::Let {
+                                        value: e, ..
+                                    } => *e,
+                                };
+                                walk_expr_resize(
+                                    program,
+                                    ast,
+                                    fn_id,
+                                    param_index,
+                                    e,
+                                    resizing,
+                                    edges,
+                                );
+                            }
+                            walk_expr_resize(
+                                program,
+                                ast,
+                                fn_id,
+                                param_index,
+                                *body,
+                                resizing,
+                                edges,
+                            );
+                        }
+                    }
+                }
+            }
+            Expr::For {
+                source,
+                state,
+                body,
+                exit,
+                ..
+            } => {
+                walk_expr_resize(program, ast, fn_id, param_index, *source, resizing, edges);
+                if let Some(st) = state {
+                    walk_expr_resize(program, ast, fn_id, param_index, st.value, resizing, edges);
+                }
+                walk_expr_resize(program, ast, fn_id, param_index, *body, resizing, edges);
+                if let Some(e) = exit {
+                    walk_expr_resize(program, ast, fn_id, param_index, *e, resizing, edges);
+                }
+            }
+            Expr::Loop {
+                inits, body, exit, ..
+            } => {
+                for init in inits {
+                    walk_expr_resize(
+                        program,
+                        ast,
+                        fn_id,
+                        param_index,
+                        init.value,
+                        resizing,
+                        edges,
+                    );
+                }
+                walk_expr_resize(program, ast, fn_id, param_index, *body, resizing, edges);
+                if let Some(e) = exit {
+                    walk_expr_resize(program, ast, fn_id, param_index, *e, resizing, edges);
+                }
+            }
+            Expr::Binary { left, right, .. } => {
+                walk_expr_resize(program, ast, fn_id, param_index, *left, resizing, edges);
+                walk_expr_resize(program, ast, fn_id, param_index, *right, resizing, edges);
+            }
+            Expr::Unary { value, .. }
+            | Expr::Cast { value, .. }
+            | Expr::Raw { base: value, .. }
+            | Expr::Member { base: value, .. }
+            | Expr::Transfer {
+                value: Some(value), ..
+            } => {
+                walk_expr_resize(program, ast, fn_id, param_index, *value, resizing, edges);
+            }
+            Expr::Index { base, index, .. } => {
+                walk_expr_resize(program, ast, fn_id, param_index, *base, resizing, edges);
+                walk_expr_resize(program, ast, fn_id, param_index, *index, resizing, edges);
+            }
+            Expr::Derive { base, body, .. } => {
+                walk_expr_resize(program, ast, fn_id, param_index, *base, resizing, edges);
+                walk_expr_resize(program, ast, fn_id, param_index, *body, resizing, edges);
+            }
+            Expr::Closure { body, .. } => {
+                walk_expr_resize(program, ast, fn_id, param_index, *body, resizing, edges);
+            }
+            Expr::Array(items) | Expr::Tuple(items) => {
+                for &it in items {
+                    walk_expr_resize(program, ast, fn_id, param_index, it, resizing, edges);
+                }
+            }
+            Expr::Record { fields, spread, .. } => {
+                for f in fields {
+                    if let Some(v) = f.value {
+                        walk_expr_resize(program, ast, fn_id, param_index, v, resizing, edges);
+                    }
+                }
+                if let Some(s) = spread {
+                    walk_expr_resize(program, ast, fn_id, param_index, *s, resizing, edges);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_stmt_resize(
+        program: &TypedProgram,
+        ast: &Ast,
+        fn_id: DefinitionId,
+        param_index: &HashMap<DefinitionId, usize>,
+        stmt_id: StmtId,
+        resizing: &mut HashSet<(DefinitionId, usize)>,
+        edges: &mut Vec<(DefinitionId, usize, DefinitionId, usize)>,
+    ) {
+        match &ast.stmt(stmt_id).value.kind {
+            StmtKind::Binding(b) => {
+                if let Some(v) = b.value {
+                    walk_expr_resize(program, ast, fn_id, param_index, v, resizing, edges);
+                }
+                if let Some(fb) = b.fallback {
+                    walk_expr_resize(program, ast, fn_id, param_index, fb, resizing, edges);
+                }
+            }
+            StmtKind::Expr(e) | StmtKind::Defer { body: e, .. } => {
+                walk_expr_resize(program, ast, fn_id, param_index, *e, resizing, edges);
+            }
+            StmtKind::With(handlers) => {
+                for h in handlers {
+                    walk_expr_resize(program, ast, fn_id, param_index, h.value, resizing, edges);
+                }
+            }
+            StmtKind::WithCall { call, .. } => {
+                walk_expr_resize(program, ast, fn_id, param_index, *call, resizing, edges);
+            }
+            _ => {}
+        }
+    }
+
+    for (&def_id, summary) in &analysis.summaries {
+        let def = program.hir.definition(def_id);
+        let Some(stmt_id) = def.stmt else {
+            continue;
+        };
+        let ast = &program.hir.file(def.name.span.file).ast;
+        let StmtKind::Function(fun) = &ast.stmt(stmt_id).value.kind else {
+            continue;
+        };
+        let Some(body) = fun.body else {
+            continue;
+        };
+        let Some(callable) = program.callables.get(&def_id) else {
+            continue;
+        };
+
+        let mut pdefs = Vec::with_capacity(fun.signature.params.len());
+        let mut pmap = HashMap::new();
+        for (idx, p) in fun.signature.params.iter().enumerate() {
+            let pid = if let Some(name) = &p.name {
+                program.hir.def_by_name_span(name.span)
+            } else if let Some(pat) = p.pattern
+                && let Pattern::Binding(_, name) = &ast.pattern(pat).value
+            {
+                program.hir.def_by_name_span(name.span)
+            } else {
+                None
+            };
+            if let Some(id) = pid
+                && callable
+                    .parameters
+                    .get(idx)
+                    .is_some_and(|cp| cp.mode == Mode::Mut)
+            {
+                pmap.insert(id, idx);
+            }
+            pdefs.push(pid);
+        }
+        fn_param_defs.insert(def_id, pdefs);
+        if !pmap.is_empty() {
+            walk_expr_resize(
+                program,
+                ast,
+                def_id,
+                &pmap,
+                body,
+                &mut hints.resizing_mut_params,
+                &mut resizing_edges,
+            );
+        }
+
+        // Check `Summary` non-escape per formal parameter.
+        if summary.captures
+            || summary.storage_flow.is_some()
+            || !summary.callback_returns.is_empty()
+            || summary
+                .snapshot_returns
+                .iter()
+                .any(|p| p.origin.provider.is_some())
+        {
+            continue;
+        }
+        for (p_idx, param) in callable.parameters.iter().enumerate() {
+            if matches!(param.mode, Mode::Shared | Mode::Via) {
+                continue;
+            }
+            let escapes = summary.retained.contains(&p_idx)
+                || summary.independent_retention.contains(&p_idx)
+                || summary.invoked.contains(&p_idx)
+                || summary.return_sources.iter().any(|s| s.formal == p_idx)
+                || summary
+                    .storage_updates
+                    .iter()
+                    .any(|u| u.sources.iter().any(|s| s.formal == p_idx))
+                || summary.snapshot_inputs.iter().any(|i| i.formal == p_idx);
+            if !escapes {
+                hints.non_escaping_params.insert((def_id, p_idx));
+            }
+        }
+    }
+
+    // 2. Transitive fixpoint for `resizing_mut_params`.
+    loop {
+        let mut changed = false;
+        for &(caller, cp, callee, target_p) in &resizing_edges {
+            if hints.resizing_mut_params.contains(&(callee, target_p))
+                && hints.resizing_mut_params.insert((caller, cp))
+            {
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // Remove any resizing mut param from `non_escaping_params` as belt-and-suspenders.
+    for pair in &hints.resizing_mut_params {
+        hints.non_escaping_params.remove(pair);
+    }
+
+    let _ = fn_param_defs;
+    hints
 }

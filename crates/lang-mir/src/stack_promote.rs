@@ -8,12 +8,38 @@ use super::{
 const MAX_PASSES: usize = 8;
 
 pub(super) fn promote_program(program: &mut Program) -> BTreeSet<FunctionId> {
-    let shapes = &program.record_shapes;
     let mut dirty = BTreeSet::new();
-    for (idx, function) in program.functions.iter_mut().enumerate() {
-        if promote_function(function, shapes) {
-            dirty.insert(FunctionId(idx));
+    // Phase 1 (All 4 backends): interprocedural read-only aggregate param scalarization,
+    // targeted non-escaping mut/ref helper mini-inlining, and intra-procedural SROA.
+    for _ in 0..2 {
+        let mut round_changed = false;
+        let s_dirty = super::stack_promote_interproc::scalarize_readonly_aggregate_params(program);
+        if !s_dirty.is_empty() {
+            dirty.extend(&s_dirty);
+            round_changed = true;
         }
+        let i_dirty = super::stack_promote_interproc::inline_nonescaping_aggregate_helpers(program);
+        if !i_dirty.is_empty() {
+            dirty.extend(&i_dirty);
+            round_changed = true;
+        }
+        let shapes = program.record_shapes.clone();
+        for (idx, function) in program.functions.iter_mut().enumerate() {
+            if promote_function(function, &shapes) {
+                dirty.insert(FunctionId(idx));
+                round_changed = true;
+            }
+        }
+        if !round_changed {
+            break;
+        }
+    }
+    // Phase 2 (Native + C11 only): promote remaining non-escaping, non-cyclic, scalar-only
+    // (`ptr_mask == 0`) local aggregates to `StackCompositeInit`.
+    if !program.target.is_js() && !program.target.is_py() {
+        let c_dirty =
+            super::stack_promote_interproc::promote_nonescaping_scalar_composites(program);
+        dirty.extend(c_dirty);
     }
     dirty
 }

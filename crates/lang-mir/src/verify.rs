@@ -914,14 +914,17 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
 /// 3. `StrictFlat` / `StrictArena` functions contain zero GC heap ops/allocations,
 ///    `StrictArena` contains zero surviving `BoxF64` / `StackCompositeInit`, and `Arena*`
 ///    allocations occur only inside active arena scopes.
-/// 4. `Managed` functions (`sret_bytes == 0`) never return a `MemDomain::Stack` register or
-///    store a `MemDomain::Stack` register into a `MemDomain::GcHeap` container.
-pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> {
+/// 4. `Managed` / `InferredUnmanaged` functions (`sret_bytes == 0`) never return a
+///    `MemDomain::Stack` register, never store a `MemDomain::Stack` register into a
+///    `MemDomain::GcHeap` container, and never pass a `MemDomain::Stack` argument into a direct
+///    callee whose formal parameter escapes it.
+pub fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> {
     if program.target.is_js() || program.target.is_py() {
         return Ok(());
     }
     let reachable = crate::analysis::reachable_functions(program);
     let mut addr_taken_non_par: BTreeSet<crate::FunctionId> = BTreeSet::new();
+
     for (idx, &is_live) in reachable.iter().enumerate() {
         if !is_live {
             continue;
@@ -999,6 +1002,8 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
             }
         }
     }
+
+    let param_escapes = compute_direct_param_escapes(program);
 
     for (idx, &is_live) in reachable.iter().enumerate() {
         if !is_live {
@@ -1379,10 +1384,290 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                     ));
                 }
             }
+            // Interprocedural guard: never pass a `may_be_stack` argument (other than a callee's
+            // trailing sret out-buffer) to a direct callee formal parameter that returns it or
+            // stores it into a GC heap container.
+            for bid in &live_blocks {
+                let Some(block) = func.blocks.get(bid.0) else {
+                    continue;
+                };
+                let Some(Terminator::Invoke {
+                    target: Target::Function(cid) | Target::FunctionWithEnv { function: cid, .. },
+                    arguments,
+                    ..
+                }) = &block.terminator
+                else {
+                    continue;
+                };
+                let Some(callee) = program.functions.get(cid.0) else {
+                    continue;
+                };
+                let Some(escaping_params) = param_escapes.get(cid.0) else {
+                    continue;
+                };
+                for (arg_idx, &arg) in arguments.iter().enumerate() {
+                    if callee.sret_bytes > 0 && arg_idx + 1 == arguments.len() {
+                        continue;
+                    }
+                    if may_be_stack.get(arg.0).copied().unwrap_or(false)
+                        && escaping_params.get(arg_idx).copied().unwrap_or(false)
+                    {
+                        return Err(err(
+                            func,
+                            format!(
+                                "{} function passes escaping Stack register {arg:?} to `{}` param #{arg_idx}",
+                                func.mem_policy.label(),
+                                callee.name
+                            ),
+                        ));
+                    }
+                }
+            }
         }
     }
 
     Ok(())
+}
+
+/// Interprocedural fixpoint computing for every function `f` and formal parameter `p_idx`
+/// whether `p_idx` may escape by direct return (`sret_bytes == 0`), by being stored into a
+/// GC heap object in a non-strict function, or transitively via a direct call.
+fn compute_direct_param_escapes(program: &Program) -> Vec<Vec<bool>> {
+    use lang_abi::ops::RuntimeOp;
+    let n = program.functions.len();
+    let mut escapes: Vec<Vec<bool>> = program
+        .functions
+        .iter()
+        .map(|f| vec![false; f.arity])
+        .collect();
+
+    // Per-function propagation of which formal parameters can reach each register/slot.
+    let mut reg_taints: Vec<Vec<u64>> = Vec::with_capacity(n);
+    let mut live_lists: Vec<Vec<BlockId>> = Vec::with_capacity(n);
+
+    for func in &program.functions {
+        let live = crate::analysis::live_rpo(program, func);
+        let mut reg_mask = vec![0u64; func.registers];
+        let mut slot_mask = vec![0u64; func.stack_slots.len()];
+        if let Some(entry) = func.blocks.first() {
+            for (i, &p) in entry.params.iter().enumerate() {
+                if i < 64
+                    && let Some(m) = reg_mask.get_mut(p.0)
+                {
+                    *m |= 1u64 << i;
+                }
+            }
+        }
+        let max_iters = func
+            .registers
+            .saturating_add(func.stack_slots.len())
+            .min(64)
+            .saturating_add(1);
+        for _ in 0..max_iters {
+            let mut changed = false;
+            for &bid in &live {
+                let Some(block) = func.blocks.get(bid.0) else {
+                    continue;
+                };
+                for &(dst, ref inst) in &block.instructions {
+                    match inst {
+                        Instruction::StackStore { slot, value } => {
+                            let vm = reg_mask.get(value.0).copied().unwrap_or(0);
+                            if let Some(sm) = slot_mask.get_mut(*slot)
+                                && (*sm | vm) != *sm
+                            {
+                                *sm |= vm;
+                                changed = true;
+                            }
+                        }
+                        Instruction::StackLoad(slot) => {
+                            let sm = slot_mask.get(*slot).copied().unwrap_or(0);
+                            if let Some(rm) = reg_mask.get_mut(dst.0)
+                                && (*rm | sm) != *rm
+                            {
+                                *rm |= sm;
+                                changed = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(Terminator::Jump(target, args)) = &block.terminator
+                    && let Some(tblk) = func.blocks.get(target.0)
+                {
+                    for (&arg, &param) in args.iter().zip(&tblk.params) {
+                        let am = reg_mask.get(arg.0).copied().unwrap_or(0);
+                        if let Some(pm) = reg_mask.get_mut(param.0)
+                            && (*pm | am) != *pm
+                        {
+                            *pm |= am;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        reg_taints.push(reg_mask);
+        live_lists.push(live);
+    }
+
+    let mark_mask = |slot: &mut [bool], mask: u64| -> bool {
+        let mut changed = false;
+        let mut m = mask;
+        while m != 0 {
+            let bit = m.trailing_zeros() as usize;
+            m &= m - 1;
+            if let Some(e) = slot.get_mut(bit)
+                && !*e
+            {
+                *e = true;
+                changed = true;
+            }
+        }
+        changed
+    };
+
+    let gc_store_mask = |func: &Function, op: RuntimeOp, args: &[Register], rm: &[u64]| -> u64 {
+        if func.mem_policy.is_strict() {
+            return 0;
+        }
+        let dom_of = |r: Register| {
+            func.reg_domains
+                .get(r.0)
+                .copied()
+                .unwrap_or(crate::MemDomain::Any)
+        };
+        let mut out = 0u64;
+        match op {
+            RuntimeOp::Record1
+            | RuntimeOp::Record2
+            | RuntimeOp::Record3
+            | RuntimeOp::Record4
+            | RuntimeOp::Tag1
+            | RuntimeOp::Tag2
+            | RuntimeOp::Tag3
+            | RuntimeOp::Tag4 => {
+                for &v in args.iter().skip(1) {
+                    out |= rm.get(v.0).copied().unwrap_or(0);
+                }
+            }
+            RuntimeOp::Tuple1 | RuntimeOp::Tuple2 | RuntimeOp::Tuple3 | RuntimeOp::Tuple4 => {
+                for &v in args {
+                    out |= rm.get(v.0).copied().unwrap_or(0);
+                }
+            }
+            RuntimeOp::Closure => {
+                if let [_, _, env] = args {
+                    out |= rm.get(env.0).copied().unwrap_or(0);
+                }
+            }
+            RuntimeOp::RecordSet | RuntimeOp::Store => {
+                if let [container, _, val] = args
+                    && dom_of(*container) == crate::MemDomain::GcHeap
+                {
+                    out |= rm.get(val.0).copied().unwrap_or(0);
+                }
+            }
+            RuntimeOp::Append => {
+                if let [container, val] = args
+                    && dom_of(*container) == crate::MemDomain::GcHeap
+                {
+                    out |= rm.get(val.0).copied().unwrap_or(0);
+                }
+            }
+            _ => {}
+        }
+        out
+    };
+
+    // Seed direct escapes (Return when sret_bytes == 0, or GC store in non-strict functions).
+    for (idx, func) in program.functions.iter().enumerate() {
+        let Some(rm) = reg_taints.get(idx) else {
+            continue;
+        };
+        let Some(live) = live_lists.get(idx) else {
+            continue;
+        };
+        let mut mask = 0u64;
+        for &bid in live {
+            let Some(block) = func.blocks.get(bid.0) else {
+                continue;
+            };
+            for (_, inst) in &block.instructions {
+                if let Instruction::RuntimeCall { op, arguments } = inst {
+                    mask |= gc_store_mask(func, *op, arguments, rm);
+                }
+            }
+            match &block.terminator {
+                Some(Terminator::Return(r)) if func.sret_bytes == 0 => {
+                    mask |= rm.get(r.0).copied().unwrap_or(0);
+                }
+                Some(Terminator::Invoke {
+                    target: Target::Runtime(op),
+                    arguments,
+                    ..
+                }) => {
+                    mask |= gc_store_mask(func, *op, arguments, rm);
+                }
+                _ => {}
+            }
+        }
+        if let Some(slot) = escapes.get_mut(idx) {
+            mark_mask(slot, mask);
+        }
+    }
+
+    // Propagate escapes transitively across direct calls.
+    for _ in 0..n.min(16).saturating_add(1) {
+        let mut changed = false;
+        for idx in 0..n {
+            let Some(func) = program.functions.get(idx) else {
+                continue;
+            };
+            let Some(rm) = reg_taints.get(idx) else {
+                continue;
+            };
+            let Some(live) = live_lists.get(idx) else {
+                continue;
+            };
+            let mut add_mask = 0u64;
+            for &bid in live {
+                let Some(block) = func.blocks.get(bid.0) else {
+                    continue;
+                };
+                let Some(Terminator::Invoke {
+                    target: Target::Function(cid) | Target::FunctionWithEnv { function: cid, .. },
+                    arguments,
+                    ..
+                }) = &block.terminator
+                else {
+                    continue;
+                };
+                let Some(callee_esc) = escapes.get(cid.0) else {
+                    continue;
+                };
+                for (ai, &arg) in arguments.iter().enumerate() {
+                    if callee_esc.get(ai).copied().unwrap_or(false) {
+                        add_mask |= rm.get(arg.0).copied().unwrap_or(0);
+                    }
+                }
+            }
+            if add_mask != 0
+                && let Some(slot) = escapes.get_mut(idx)
+                && mark_mask(slot, add_mask)
+            {
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    escapes
 }
 
 #[cfg(test)]
@@ -1437,6 +1722,7 @@ mod contract_tests {
             sret_bytes: 0,
             pending_sret_bytes: 0,
             mem_policy,
+            draft_root_shapes: Vec::new(),
             blocks,
         }
     }
@@ -1951,5 +2237,65 @@ mod contract_tests {
         let err = verify_mem_contracts(&make_program(vec![f]))
             .expect_err("mismatched reg_domains length must fail");
         assert!(err.message.contains("reg_domains length"), "{err:?}");
+    }
+
+    #[test]
+    fn rejects_passing_stack_register_to_escaping_direct_callee() {
+        let mut callee_escape = make_fn(
+            "identity_escape",
+            MemPolicy::Managed,
+            vec![MirTy::Obj],
+            vec![MemDomain::Any],
+            vec![Block {
+                params: vec![Register(0)],
+                instructions: Vec::new(),
+                terminator: Some(Terminator::Return(Register(0))),
+                source_loc: None,
+            }],
+        );
+        callee_escape.arity = 1;
+        callee_escape.param_abi = vec![ScalarAbi::Value];
+
+        let caller_bad = make_fn(
+            "caller_passes_stack",
+            MemPolicy::Managed,
+            vec![MirTy::Obj, MirTy::Obj, MirTy::Unit],
+            vec![MemDomain::Stack, MemDomain::Any, MemDomain::Scalar],
+            vec![
+                Block {
+                    params: Vec::new(),
+                    instructions: vec![(
+                        Register(0),
+                        Instruction::StackCompositeInit {
+                            kind: StackCompositeKind::Tuple,
+                            len: 2,
+                            aux: 0,
+                            ptr_mask: 0,
+                        },
+                    )],
+                    terminator: Some(Terminator::Invoke {
+                        target: Target::Function(FunctionId(1)),
+                        arguments: vec![Register(0)],
+                        normal: BlockId(1),
+                        unwind: BlockId(1),
+                        cleanup: false,
+                        keep_result: true,
+                    }),
+                    source_loc: None,
+                },
+                Block {
+                    params: vec![Register(1)],
+                    instructions: vec![(Register(2), Instruction::Handle(0))],
+                    terminator: Some(Terminator::Return(Register(2))),
+                    source_loc: None,
+                },
+            ],
+        );
+        let err = verify_mem_contracts(&make_program(vec![caller_bad, callee_escape]))
+            .expect_err("must reject passing Stack register to escaping direct callee");
+        assert!(
+            err.message.contains("passes escaping Stack register"),
+            "{err:?}"
+        );
     }
 }

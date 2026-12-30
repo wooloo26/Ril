@@ -727,11 +727,13 @@ impl Checker<'_> {
         // 2. Atomic DBM update via `assign_via_temp` (preserving parent `Len` on indexed writes!).
         let (dctx, dbm) = env.split_dbm();
         self.step_assign_in_dbm(dctx, dbm, op, left, right);
-        // 3. Re-seed composite lengths, call return proofs & type invariants on `=` assignments!
+        // 3. Re-seed composite lengths, call return proofs & type invariants on `=` assignments.
+        //    Scalar `int` values were ALREADY updated atomically against pre-state in step 2
+        //    (`assign_via_temp`), so pass `seed_int = false` to avoid re-constraining `left == right(new left)`.
         if op == "="
             && let Some(place) = self.place(env, left)
         {
-            self.seed_place_from_expr(env, &place, right);
+            self.seed_place_from_expr_inner(env, &place, right, false);
             if let Some(rhs_ty) = self
                 .types
                 .get(&self.ast(env.ctx.file).expr(right).span)

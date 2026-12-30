@@ -151,7 +151,7 @@ impl<R: RootId> Dbm<R> {
                 let nk = exact_eq_atom.get(&k).cloned().unwrap_or(k);
                 let na = exact_eq_atom.get(&a).cloned().unwrap_or(a);
                 let nb = exact_eq_atom.get(&b).cloned().unwrap_or(b);
-                if !pred(&nk) && !pred(&na) && !pred(&nb) {
+                if nk != na && nk != nb && !pred(&nk) && !pred(&na) && !pred(&nb) {
                     self.prod_eq.insert(nk, (na, nb));
                 }
             }

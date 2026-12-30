@@ -169,6 +169,27 @@ impl<'a> Builder<'_, 'a> {
                     return Ok(result);
                 }
                 let token = self.draft(DraftOp::Begin, vec![base_val]);
+                let root_shape = node.ty.as_ref().and_then(|t| {
+                    let concrete = self.concrete(t);
+                    let unwrapped = self.unwrap_nominal_ty(&concrete);
+                    match unwrapped.base_ty() {
+                        Ty::Record(fields, false) if !fields.is_empty() => {
+                            let spec: Vec<(String, bool)> = fields
+                                .iter()
+                                .map(|(k, m)| (k.clone(), m.ty.erased_base() == Ty::F64))
+                                .collect();
+                            let shape_id = self.global.intern_record_shape(spec);
+                            Some(crate::DraftRootShape::Record { shape_id })
+                        }
+                        Ty::Tuple(items) if !items.is_empty() => {
+                            Some(crate::DraftRootShape::Tuple { len: items.len() })
+                        }
+                        _ => None,
+                    }
+                });
+                if let Some(shape) = root_shape {
+                    self.function.draft_root_shapes.push((token, shape));
+                }
                 let copy = self.draft(DraftOp::Read, vec![token]);
                 let scope_depth = self.scopes.len();
                 let names: Vec<_> = self.locals.keys().copied().collect();

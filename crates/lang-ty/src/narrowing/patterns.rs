@@ -947,6 +947,16 @@ impl Checker<'_> {
     }
 
     pub(crate) fn seed_place_from_expr(&self, env: &mut Env, target: &Place, expr: ExprId) {
+        self.seed_place_from_expr_inner(env, target, expr, true);
+    }
+
+    pub(crate) fn seed_place_from_expr_inner(
+        &self,
+        env: &mut Env,
+        target: &Place,
+        expr: ExprId,
+        seed_int: bool,
+    ) {
         // 1. Direct call postcondition proofs (`-> new []Cell |> Len(1)`, `-> new Shelf |> HasRows`, etc.).
         self.apply_call_proof_to_place(env, target, expr, false);
 
@@ -961,8 +971,11 @@ impl Checker<'_> {
         // 3. Composite structural seeding (tuples, records, wrap::(...), arrays, str, bytes).
         self.seed_composite_from_expr(env, target, expr);
 
-        // 4. Scalar `int` value seeding (only when `expr` is integer-typed).
+        // 4. Scalar `int` value seeding (only for fresh bindings, not post-assign where `assign_via_temp` already ran).
         if self.is_int_expr(env, expr) {
+            if !seed_int {
+                return;
+            }
             let val_atom = Atom::Val(target.clone());
             let (dctx, dbm) = env.split_dbm();
             let t = dbm.fresh_temp();
