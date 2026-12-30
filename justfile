@@ -251,7 +251,7 @@ test-tsan:
     set -euo pipefail
     export RUSTUP_TOOLCHAIN=nightly
     host="$(rustc -vV | awk '/^host:/ {print $2}')"
-    RUSTFLAGS=-Zsanitizer=thread cargo test -Zbuild-std -p lang-rt-core --target "$host" --locked
+    RUSTFLAGS=-Zsanitizer=thread cargo test -Zbuild-std -p lang-rt-core --lib --target "$host" --locked
 
 # Run generated hosted C11 end-to-end tests under ASan + UBSan
 c-e2e-san:

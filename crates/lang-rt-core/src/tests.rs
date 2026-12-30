@@ -86,7 +86,9 @@ fn sret_copy_deep_copies_nested_stack_graph_and_preserves_immediates() {
         },
         fields: [tag_small_int(7), (&raw mut boxed_f) as u64],
     };
-    let src_addr = (&raw mut tup.seq) as u64;
+    // Expose provenance over the entire `StackTuple2WithMask` allocation (including `ptr_mask` at offset 0),
+    // matching how Cranelift/C11 emit `StackCompositeInit` (`slot_base + 8`).
+    let src_addr = unsafe { (&raw mut tup).cast::<u8>().add(8) } as u64;
     let copied = unsafe { sret_copy(dst.0.as_mut_ptr(), src_addr) };
     assert_ne!(copied, src_addr);
 
