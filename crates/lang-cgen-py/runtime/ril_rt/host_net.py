@@ -15,8 +15,16 @@ if TYPE_CHECKING:
 
 
 @dataclass(slots=True)
+class _TcpEntry:
+    sock: socket.socket
+    split: bool = False
+    reader_open: bool = True
+    writer_open: bool = True
+
+
+@dataclass(slots=True)
 class _NetState:
-    tcp_streams: dict[int, socket.socket] = field(default_factory=dict)
+    tcp_streams: dict[int, _TcpEntry] = field(default_factory=dict)
     tcp_listeners: dict[int, socket.socket] = field(default_factory=dict)
     udp_sockets: dict[int, socket.socket] = field(default_factory=dict)
     unix_streams: dict[int, socket.socket] = field(default_factory=dict)
@@ -135,7 +143,7 @@ def _op_net_tcp_connect(rt: _RilRuntime, host: Any, port: int) -> Any:
                 if s is None:
                     return _err(_map_net_err(last_exc) if last_exc is not None else 0)
                 sid = _alloc_net_id(rt)
-                _net_state(rt).tcp_streams[sid] = s
+                _net_state(rt).tcp_streams[sid] = _TcpEntry(s)
                 return _ok(sid)
             except OSError as exc:
                 if s is not None:
@@ -146,7 +154,7 @@ def _op_net_tcp_connect(rt: _RilRuntime, host: Any, port: int) -> Any:
     try:
         s = socket.create_connection((h, p))
         sid = _alloc_net_id(rt)
-        _net_state(rt).tcp_streams[sid] = s
+        _net_state(rt).tcp_streams[sid] = _TcpEntry(s)
         return _ok(sid)
     except OSError as exc:
         return _err(_map_net_err(exc))
@@ -172,17 +180,32 @@ def _op_net_tcp_listen_opts(rt: _RilRuntime, host: Any, port: int, reuse_addr: b
 
 
 def _op_net_tcp_set_options(
-    rt: _RilRuntime, sid: int, nodelay: bool, send_buf: int, recv_buf: int
+    rt: _RilRuntime,
+    sid: int,
+    nodelay: bool,
+    send_buf: int,
+    recv_buf: int,
+    keep_alive_ms: int,
 ) -> Any:
-    s = _net_state(rt).tcp_streams.get(int(sid))
-    if s is None:
+    entry = _net_state(rt).tcp_streams.get(int(sid))
+    if entry is None:
         return _err(10)
+    s = entry.sock
     try:
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1 if nodelay else 0)
         if int(send_buf) >= 0:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, int(send_buf))
         if int(recv_buf) >= 0:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, int(recv_buf))
+        ka = int(keep_alive_ms)
+        if ka >= 0:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1 if ka > 0 else 0)
+            if ka > 0 and hasattr(socket, "TCP_KEEPIDLE"):
+                secs = max(1, (ka + 999) // 1000)
+                try:
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, secs)
+                except OSError:
+                    pass
         return _ok(_UNIT)
     except OSError as exc:
         return _err(_map_net_err(exc))
@@ -201,7 +224,7 @@ def _op_net_tcp_accept(rt: _RilRuntime, lid: int) -> Any:
                 conn, addr = await loop.sock_accept(listener)
                 conn.setblocking(False)
                 sid = _alloc_net_id(rt)
-                _net_state(rt).tcp_streams[sid] = conn
+                _net_state(rt).tcp_streams[sid] = _TcpEntry(conn)
                 return _ok(_RilTup([sid, _RilStr(str(addr[0])), int(addr[1])]))
             except OSError as exc:
                 return _err(_map_net_err(exc))
@@ -210,17 +233,18 @@ def _op_net_tcp_accept(rt: _RilRuntime, lid: int) -> Any:
     try:
         conn, addr = listener.accept()
         sid = _alloc_net_id(rt)
-        _net_state(rt).tcp_streams[sid] = conn
+        _net_state(rt).tcp_streams[sid] = _TcpEntry(conn)
         return _ok(_RilTup([sid, _RilStr(str(addr[0])), int(addr[1])]))
     except OSError as exc:
         return _err(_map_net_err(exc))
 
 
 def _op_net_tcp_read(rt: _RilRuntime, sid: int, max_bytes: int) -> Any:
-    s = _net_state(rt).tcp_streams.get(int(sid))
-    if s is None:
+    entry = _net_state(rt).tcp_streams.get(int(sid))
+    if entry is None or not entry.reader_open:
         return _err(10)
-    limit = max(0, int(max_bytes))
+    s = entry.sock
+    limit = min(65536, max(0, int(max_bytes)))
     if limit == 0:
         return _ok(_RilBytes(b""))
     loop = _running_loop()
@@ -241,10 +265,52 @@ def _op_net_tcp_read(rt: _RilRuntime, sid: int, max_bytes: int) -> Any:
         return _err(_map_net_err(exc))
 
 
-def _op_net_tcp_write(rt: _RilRuntime, sid: int, data: Any) -> Any:
-    s = _net_state(rt).tcp_streams.get(int(sid))
-    if s is None:
+def _op_net_tcp_read_buf(
+    rt: _RilRuntime, sid: int, buf_handle: int, offset: int, count: int
+) -> Any:
+    entry = _net_state(rt).tcp_streams.get(int(sid))
+    if entry is None or not entry.reader_open:
         return _err(10)
+    if rt._sys_buf_hooks is None:
+        return _err(8)
+    backing = rt._sys_buf_hooks.get_backing(rt, int(buf_handle))
+    if not isinstance(backing, bytearray):
+        return _err(8)
+    off = int(offset)
+    cnt = int(count)
+    if off < 0 or cnt < 0 or off + cnt > len(backing):
+        return _err(8)
+    if cnt == 0:
+        return _ok(0)
+    s = entry.sock
+    loop = _running_loop()
+    if loop is not None:
+
+        async def _read_buf() -> Any:
+            try:
+                s.setblocking(False)
+                data = await loop.sock_recv(s, cnt)
+                n = len(data)
+                backing[off : off + n] = data
+                return _ok(n)
+            except OSError as exc:
+                return _err(_map_net_err(exc))
+
+        return _read_buf()
+    try:
+        data = s.recv(cnt)
+        n = len(data)
+        backing[off : off + n] = data
+        return _ok(n)
+    except OSError as exc:
+        return _err(_map_net_err(exc))
+
+
+def _op_net_tcp_write(rt: _RilRuntime, sid: int, data: Any) -> Any:
+    entry = _net_state(rt).tcp_streams.get(int(sid))
+    if entry is None or not entry.writer_open:
+        return _err(10)
+    s = entry.sock
     payload = _unwrap_draft(data).v
     loop = _running_loop()
     if loop is not None:
@@ -265,13 +331,121 @@ def _op_net_tcp_write(rt: _RilRuntime, sid: int, data: Any) -> Any:
         return _err(_map_net_err(exc))
 
 
+def _op_net_tcp_write_slice(rt: _RilRuntime, sid: int, data: Any, offset: int, count: int) -> Any:
+    entry = _net_state(rt).tcp_streams.get(int(sid))
+    if entry is None or not entry.writer_open:
+        return _err(10)
+    payload = _unwrap_draft(data).v
+    off = int(offset)
+    cnt = int(count)
+    if off < 0 or cnt < 0 or off + cnt > len(payload):
+        return _err(8)
+    if cnt == 0:
+        return _ok(0)
+    sub = memoryview(payload)[off : off + cnt]
+    s = entry.sock
+    loop = _running_loop()
+    if loop is not None:
+
+        async def _write_slice() -> Any:
+            try:
+                s.setblocking(False)
+                await loop.sock_sendall(s, sub)
+                return _ok(cnt)
+            except OSError as exc:
+                return _err(_map_net_err(exc))
+
+        return _write_slice()
+    try:
+        n = s.send(sub)
+        return _ok(int(n))
+    except OSError as exc:
+        return _err(_map_net_err(exc))
+
+
+def _op_net_tcp_split(rt: _RilRuntime, sid: int) -> Any:
+    entry = _net_state(rt).tcp_streams.get(int(sid))
+    if entry is not None and not entry.split:
+        entry.split = True
+        entry.reader_open = True
+        entry.writer_open = True
+    return _UNIT
+
+
+def _op_net_tcp_reunite(rt: _RilRuntime, rid: int, wid: int) -> bool:
+    if int(rid) != int(wid):
+        return False
+    entry = _net_state(rt).tcp_streams.get(int(rid))
+    if entry is None or not entry.split or not entry.reader_open or not entry.writer_open:
+        return False
+    entry.split = False
+    return True
+
+
+def _op_net_tcp_shutdown(rt: _RilRuntime, sid: int, how: int) -> Any:
+    entry = _net_state(rt).tcp_streams.get(int(sid))
+    if entry is None:
+        return _err(10)
+    h = int(how)
+    if h == 0:
+        if not entry.reader_open:
+            return _err(10)
+        flag = socket.SHUT_RD
+    elif h == 1:
+        if not entry.writer_open:
+            return _err(10)
+        flag = socket.SHUT_WR
+    elif h == 2:
+        flag = socket.SHUT_RDWR
+    else:
+        return _err(8)
+    try:
+        entry.sock.shutdown(flag)
+        return _ok(_UNIT)
+    except OSError as exc:
+        return _err(_map_net_err(exc))
+
+
 def _op_net_tcp_close(rt: _RilRuntime, sid: int) -> Any:
-    s = _net_state(rt).tcp_streams.pop(int(sid), None)
-    if s is not None:
+    entry = _net_state(rt).tcp_streams.pop(int(sid), None)
+    if entry is not None:
         try:
-            s.close()
+            entry.sock.close()
         except OSError:
             pass
+    return _UNIT
+
+
+def _op_net_tcp_close_reader(rt: _RilRuntime, rid: int) -> Any:
+    key = int(rid)
+    entry = _net_state(rt).tcp_streams.get(key)
+    if entry is not None:
+        entry.reader_open = False
+        if not entry.split or not entry.writer_open:
+            _net_state(rt).tcp_streams.pop(key, None)
+            try:
+                entry.sock.close()
+            except OSError:
+                pass
+    return _UNIT
+
+
+def _op_net_tcp_close_writer(rt: _RilRuntime, wid: int) -> Any:
+    key = int(wid)
+    entry = _net_state(rt).tcp_streams.get(key)
+    if entry is not None:
+        entry.writer_open = False
+        if not entry.split or not entry.reader_open:
+            _net_state(rt).tcp_streams.pop(key, None)
+            try:
+                entry.sock.close()
+            except OSError:
+                pass
+        else:
+            try:
+                entry.sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
     return _UNIT
 
 
@@ -291,6 +465,28 @@ def _op_net_tcp_local_addr(rt: _RilRuntime, lid: int) -> Any:
         return _err(10)
     try:
         addr = s.getsockname()
+        return _ok(_RilTup([_RilStr(str(addr[0])), int(addr[1])]))
+    except OSError as exc:
+        return _err(_map_net_err(exc))
+
+
+def _op_net_tcp_stream_local_addr(rt: _RilRuntime, sid: int) -> Any:
+    entry = _net_state(rt).tcp_streams.get(int(sid))
+    if entry is None:
+        return _err(10)
+    try:
+        addr = entry.sock.getsockname()
+        return _ok(_RilTup([_RilStr(str(addr[0])), int(addr[1])]))
+    except OSError as exc:
+        return _err(_map_net_err(exc))
+
+
+def _op_net_tcp_stream_peer_addr(rt: _RilRuntime, sid: int) -> Any:
+    entry = _net_state(rt).tcp_streams.get(int(sid))
+    if entry is None:
+        return _err(10)
+    try:
+        addr = entry.sock.getpeername()
         return _ok(_RilTup([_RilStr(str(addr[0])), int(addr[1])]))
     except OSError as exc:
         return _err(_map_net_err(exc))
@@ -558,10 +754,19 @@ _register_ops(
     net_tcp_set_options=_op_net_tcp_set_options,
     net_tcp_accept=_op_net_tcp_accept,
     net_tcp_read=_op_net_tcp_read,
+    net_tcp_read_buf=_op_net_tcp_read_buf,
     net_tcp_write=_op_net_tcp_write,
+    net_tcp_write_slice=_op_net_tcp_write_slice,
+    net_tcp_split=_op_net_tcp_split,
+    net_tcp_reunite=_op_net_tcp_reunite,
+    net_tcp_shutdown=_op_net_tcp_shutdown,
     net_tcp_close=_op_net_tcp_close,
+    net_tcp_close_reader=_op_net_tcp_close_reader,
+    net_tcp_close_writer=_op_net_tcp_close_writer,
     net_tcp_listener_close=_op_net_tcp_listener_close,
     net_tcp_local_addr=_op_net_tcp_local_addr,
+    net_tcp_stream_local_addr=_op_net_tcp_stream_local_addr,
+    net_tcp_stream_peer_addr=_op_net_tcp_stream_peer_addr,
     net_udp_bind=_op_net_udp_bind,
     net_udp_send_to=_op_net_udp_send_to,
     net_udp_recv_from=_op_net_udp_recv_from,

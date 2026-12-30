@@ -546,6 +546,101 @@ def _run_sync(
 
 
 # @ril-section: ASYNC
+async def _unwind_fiber_frames(
+    rt: _RilRuntime, fiber: _FiberState, frames: list[_Frame], cleanup: bool
+) -> None:
+    if rt._conc_hooks is not None:
+        rt._conc_hooks.mark_runnable(fiber)
+    unwind_frames = list(frames)
+    for uf in unwind_frames:
+        uf.ctl_marker = -1
+    prev = rt.set_fiber(fiber)
+    try:
+        if cleanup:
+            rt.leave_cleanup()
+        fiber.unwind_state = _UNWIND_ABORT
+        fiber.panic_msg = None
+    finally:
+        rt.set_fiber(prev)
+    u_send: Any = (True, _UNIT)
+    while unwind_frames:
+        prev = rt.set_fiber(fiber)
+        try:
+            u_done, u_payload = _step_trampoline(rt, unwind_frames, u_send, True)
+        finally:
+            rt.set_fiber(prev)
+        if u_done:
+            break
+        u_await, u_clean = u_payload
+        try:
+            u_val = await u_await
+        except BaseException:
+            u_val = _UNIT
+        prev = rt.set_fiber(fiber)
+        try:
+            u_u = fiber.unwind_state != _UNWIND_NONE
+            if u_clean:
+                rt.leave_cleanup()
+            u_send = (u_u, u_val)
+        finally:
+            rt.set_fiber(prev)
+
+
+async def _resume_async_from_step(
+    rt: _RilRuntime,
+    fiber: _FiberState,
+    frames: list[_Frame],
+    awaitable: Any,
+    cleanup: bool,
+    task_info: dict[str, Any],
+    on_settled: Any = None,
+) -> Any:
+    loop = _running_loop()
+    task_info["started_async"] = True
+    try:
+        first_await: Any = awaitable
+        first_cleanup = cleanup
+        pending_send: Any = None
+        while True:
+            if first_await is not None:
+                cur_await = first_await
+                cur_cleanup = first_cleanup
+                first_await = None
+            else:
+                prev = rt.set_fiber(fiber)
+                try:
+                    done, payload = _step_trampoline(rt, frames, pending_send, True)
+                    if done:
+                        if fiber.unwind_state == _UNWIND_PANIC:
+                            raise RilAbortError(f"[RT_PANIC] {fiber.panic_msg or 'panic'}")
+                        return payload
+                finally:
+                    rt.set_fiber(prev)
+                cur_await, cur_cleanup = payload
+                if rt._conc_hooks is not None:
+                    rt._conc_hooks.mark_parked_or_done(fiber, loop)
+            try:
+                val = await cur_await
+            except asyncio.CancelledError:
+                await _unwind_fiber_frames(rt, fiber, frames, cur_cleanup)
+                raise
+            if rt._conc_hooks is not None:
+                rt._conc_hooks.mark_runnable(fiber)
+            prev = rt.set_fiber(fiber)
+            try:
+                u = fiber.unwind_state != _UNWIND_NONE
+                if cur_cleanup:
+                    rt.leave_cleanup()
+                pending_send = (u, val)
+            finally:
+                rt.set_fiber(prev)
+    finally:
+        if on_settled is not None:
+            on_settled()
+        if rt._conc_hooks is not None:
+            rt._conc_hooks.mark_parked_or_done(fiber, loop)
+
+
 async def _run_async(
     rt: _RilRuntime,
     fn: Any,
@@ -582,41 +677,7 @@ async def _run_async(
             try:
                 val = await awaitable
             except asyncio.CancelledError:
-                if rt._conc_hooks is not None:
-                    rt._conc_hooks.mark_runnable(fiber)
-                unwind_frames = list(frames)
-                for uf in unwind_frames:
-                    uf.ctl_marker = -1
-                prev = rt.set_fiber(fiber)
-                try:
-                    if cleanup:
-                        rt.leave_cleanup()
-                    fiber.unwind_state = _UNWIND_ABORT
-                    fiber.panic_msg = None
-                finally:
-                    rt.set_fiber(prev)
-                u_send: Any = (True, _UNIT)
-                while unwind_frames:
-                    prev = rt.set_fiber(fiber)
-                    try:
-                        u_done, u_payload = _step_trampoline(rt, unwind_frames, u_send, True)
-                    finally:
-                        rt.set_fiber(prev)
-                    if u_done:
-                        break
-                    u_await, u_clean = u_payload
-                    try:
-                        u_val = await u_await
-                    except BaseException:
-                        u_val = _UNIT
-                    prev = rt.set_fiber(fiber)
-                    try:
-                        u_u = fiber.unwind_state != _UNWIND_NONE
-                        if u_clean:
-                            rt.leave_cleanup()
-                        u_send = (u_u, u_val)
-                    finally:
-                        rt.set_fiber(prev)
+                await _unwind_fiber_frames(rt, fiber, frames, cleanup)
                 raise
             if rt._conc_hooks is not None:
                 rt._conc_hooks.mark_runnable(fiber)

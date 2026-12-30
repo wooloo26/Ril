@@ -333,11 +333,38 @@ crate::__define_runtime_functions! {
     fn lrt_net_tcp_listen_opts(rt, host: Value, port: Value, reuse_addr: Value) -> Value {
         crate::sys::net_tcp_listen_opts(rt, host, port, reuse_addr)
     }
-    fn lrt_net_tcp_set_options(rt, stream_id: Value, nodelay: Value, send_buf: Value, recv_buf: Value) -> Value {
-        crate::sys::net_tcp_set_options(rt, stream_id, nodelay, send_buf, recv_buf)
+    fn lrt_net_tcp_set_options(rt, stream_id: Value, nodelay: Value, send_buf: Value, recv_buf: Value, keep_alive_ms: Value) -> Value {
+        crate::sys::net_tcp_set_options(rt, stream_id, nodelay, send_buf, recv_buf, keep_alive_ms)
     }
     fn lrt_net_tcp_into_fd(rt, stream_id: Value, nonblocking: Value) -> Value {
         crate::sys::net_tcp_into_fd(rt, stream_id, nonblocking)
+    }
+    fn lrt_net_tcp_read_buf(rt, stream_id: Value, buf: Value, offset: Value, count: Value) -> Value {
+        crate::sys::net_tcp_read_buf(rt, stream_id, buf, offset, count)
+    }
+    fn lrt_net_tcp_write_slice(rt, stream_id: Value, data: Value, offset: Value, count: Value) -> Value {
+        crate::sys::net_tcp_write_slice(rt, stream_id, data, offset, count)
+    }
+    fn lrt_net_tcp_split(rt, stream_id: Value) -> Value {
+        crate::sys::net_tcp_split(rt, stream_id)
+    }
+    fn lrt_net_tcp_reunite(rt, reader_id: Value, writer_id: Value) -> Value {
+        crate::sys::net_tcp_reunite(rt, reader_id, writer_id)
+    }
+    fn lrt_net_tcp_shutdown(rt, stream_id: Value, how: Value) -> Value {
+        crate::sys::net_tcp_shutdown(rt, stream_id, how)
+    }
+    fn lrt_net_tcp_close_reader(rt, reader_id: Value) -> Value {
+        crate::sys::net_tcp_close_reader(rt, reader_id)
+    }
+    fn lrt_net_tcp_close_writer(rt, writer_id: Value) -> Value {
+        crate::sys::net_tcp_close_writer(rt, writer_id)
+    }
+    fn lrt_net_tcp_stream_local_addr(rt, stream_id: Value) -> Value {
+        crate::sys::net_tcp_stream_local_addr(rt, stream_id)
+    }
+    fn lrt_net_tcp_stream_peer_addr(rt, stream_id: Value) -> Value {
+        crate::sys::net_tcp_stream_peer_addr(rt, stream_id)
     }
     fn lrt_net_unix_connect(rt, path: Value) -> Value { crate::sys::net_unix_connect(rt, path) }
     fn lrt_net_unix_listen(rt, path: Value) -> Value { crate::sys::net_unix_listen(rt, path) }

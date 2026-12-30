@@ -366,6 +366,15 @@ pub enum Intrinsic {
     NetTcpListenOpts,
     NetTcpSetOptions,
     NetTcpIntoFd,
+    NetTcpReadBuf,
+    NetTcpWriteSlice,
+    NetTcpSplit,
+    NetTcpReunite,
+    NetTcpShutdown,
+    NetTcpCloseReader,
+    NetTcpCloseWriter,
+    NetTcpStreamLocalAddr,
+    NetTcpStreamPeerAddr,
     NetUnixConnect,
     NetUnixListen,
     NetUnixAccept,
@@ -402,20 +411,77 @@ impl Intrinsic {
         use Intrinsic::*;
         match self {
             ReadStdinBytes | ReadStdinLine | ReadStdinExact => TargetCapability::Stdin,
-            EnvArgs | EnvVar | EnvVars | EnvCurrentDir | FsReadBytes | FsWriteBytes | FsReadDir
-            | FsMetadata | FsCanonicalize | FsCreateDirAll | FsRemoveFile | FsRemoveDirAll
-            | FsRename | FsMakeTempDir | FsReadLink | FsSymlink | FsSync | FsSetMode
-            | FsSymlinkMetadata | FsFileOpen | FsFileReadChunk | FsFileReadAt
-            | FsFileWriteChunk | FsFileWriteAt | FsFileSeek | FsFileSetLen | FsFileFlush
-            | FsFileSync | FsFileMetadata | FsFileClose | ProcRun | ProcExit | ProcSpawn
-            | ProcWait | ProcTryWait | ProcKill | ProcExec | ProcSignalEnter | ProcSignalWait
-            | ProcSignalExit | NetDnsResolve | NetTcpConnect | NetTcpListenOpts
-            | NetTcpSetOptions | NetTcpAccept | NetTcpRead | NetTcpWrite | NetTcpClose
-            | NetTcpListenerClose | NetTcpLocalAddr | NetUdpBind | NetUdpSendTo
-            | NetUdpRecvFrom | NetUdpClose | NetUdpLocalAddr | NetUnixConnect | NetUnixListen
-            | NetUnixAccept | NetUnixRead | NetUnixWrite | NetUnixClose | NetUnixListenerClose => {
-                TargetCapability::OsHost
-            }
+            EnvArgs
+            | EnvVar
+            | EnvVars
+            | EnvCurrentDir
+            | FsReadBytes
+            | FsWriteBytes
+            | FsReadDir
+            | FsMetadata
+            | FsCanonicalize
+            | FsCreateDirAll
+            | FsRemoveFile
+            | FsRemoveDirAll
+            | FsRename
+            | FsMakeTempDir
+            | FsReadLink
+            | FsSymlink
+            | FsSync
+            | FsSetMode
+            | FsSymlinkMetadata
+            | FsFileOpen
+            | FsFileReadChunk
+            | FsFileReadAt
+            | FsFileWriteChunk
+            | FsFileWriteAt
+            | FsFileSeek
+            | FsFileSetLen
+            | FsFileFlush
+            | FsFileSync
+            | FsFileMetadata
+            | FsFileClose
+            | ProcRun
+            | ProcExit
+            | ProcSpawn
+            | ProcWait
+            | ProcTryWait
+            | ProcKill
+            | ProcExec
+            | ProcSignalEnter
+            | ProcSignalWait
+            | ProcSignalExit
+            | NetDnsResolve
+            | NetTcpConnect
+            | NetTcpListenOpts
+            | NetTcpSetOptions
+            | NetTcpAccept
+            | NetTcpRead
+            | NetTcpWrite
+            | NetTcpClose
+            | NetTcpListenerClose
+            | NetTcpLocalAddr
+            | NetTcpReadBuf
+            | NetTcpWriteSlice
+            | NetTcpSplit
+            | NetTcpReunite
+            | NetTcpShutdown
+            | NetTcpCloseReader
+            | NetTcpCloseWriter
+            | NetTcpStreamLocalAddr
+            | NetTcpStreamPeerAddr
+            | NetUdpBind
+            | NetUdpSendTo
+            | NetUdpRecvFrom
+            | NetUdpClose
+            | NetUdpLocalAddr
+            | NetUnixConnect
+            | NetUnixListen
+            | NetUnixAccept
+            | NetUnixRead
+            | NetUnixWrite
+            | NetUnixClose
+            | NetUnixListenerClose => TargetCapability::OsHost,
             TimeSleepMs => TargetCapability::SyncSleep,
             SysBufFree | SysBufGet | SysBufSet | SysBufFill | SysBufCopyFrom | SysBufCopyWithin
             | SysBufEqual | SysBufResize | SysWriteBuf | SysReadBuf | SysFdOpen | SysFdClose

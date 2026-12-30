@@ -59,6 +59,7 @@ enum Obligation {
     StatefulHandler,
     CtlHandler,
     Effect(String),
+    DirectEffect(String),
     EffectVar(DefinitionId),
     DirectEffectVar(DefinitionId),
     OpenEffect,

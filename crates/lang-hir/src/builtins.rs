@@ -1685,6 +1685,78 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Net",
+            "tcp_read_buf_raw",
+            Runtime,
+            Some(Op::NetTcpReadBuf),
+            Some(NetTcpReadBuf),
+            GC_BLOCK,
+        ),
+        prim(
+            "Net",
+            "tcp_write_slice_raw",
+            Runtime,
+            Some(Op::NetTcpWriteSlice),
+            Some(NetTcpWriteSlice),
+            GC_BLOCK,
+        ),
+        prim(
+            "Net",
+            "tcp_split_raw",
+            Runtime,
+            Some(Op::NetTcpSplit),
+            Some(NetTcpSplit),
+            GC,
+        ),
+        prim(
+            "Net",
+            "tcp_reunite_raw",
+            Runtime,
+            Some(Op::NetTcpReunite),
+            Some(NetTcpReunite),
+            GC,
+        ),
+        prim(
+            "Net",
+            "tcp_shutdown_raw",
+            Runtime,
+            Some(Op::NetTcpShutdown),
+            Some(NetTcpShutdown),
+            GC,
+        ),
+        prim(
+            "Net",
+            "tcp_close_reader_raw",
+            Runtime,
+            Some(Op::NetTcpCloseReader),
+            Some(NetTcpCloseReader),
+            GC,
+        ),
+        prim(
+            "Net",
+            "tcp_close_writer_raw",
+            Runtime,
+            Some(Op::NetTcpCloseWriter),
+            Some(NetTcpCloseWriter),
+            GC,
+        ),
+        prim(
+            "Net",
+            "tcp_stream_local_addr_raw",
+            Runtime,
+            Some(Op::NetTcpStreamLocalAddr),
+            Some(NetTcpStreamLocalAddr),
+            GC,
+        ),
+        prim(
+            "Net",
+            "tcp_stream_peer_addr_raw",
+            Runtime,
+            Some(Op::NetTcpStreamPeerAddr),
+            Some(NetTcpStreamPeerAddr),
+            GC,
+        ),
+        prim(
+            "Net",
             "unix_connect_raw",
             Runtime,
             Some(Op::NetUnixConnect),
@@ -3005,6 +3077,15 @@ mod tests {
             | Intrinsic::NetTcpListenOpts
             | Intrinsic::NetTcpSetOptions
             | Intrinsic::NetTcpIntoFd
+            | Intrinsic::NetTcpReadBuf
+            | Intrinsic::NetTcpWriteSlice
+            | Intrinsic::NetTcpSplit
+            | Intrinsic::NetTcpReunite
+            | Intrinsic::NetTcpShutdown
+            | Intrinsic::NetTcpCloseReader
+            | Intrinsic::NetTcpCloseWriter
+            | Intrinsic::NetTcpStreamLocalAddr
+            | Intrinsic::NetTcpStreamPeerAddr
             | Intrinsic::NetUnixConnect
             | Intrinsic::NetUnixListen
             | Intrinsic::NetUnixAccept

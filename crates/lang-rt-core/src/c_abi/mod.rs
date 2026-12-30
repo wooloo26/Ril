@@ -24,12 +24,12 @@ use crate::{
     sys_buf_resize_f64, sys_buf_set, sys_buf_set_f64, sys_buf_set_word, sys_buf_split_commit,
     sys_buf_split_view, sys_bytes_copy_slice, sys_clz_u32, sys_ctz_u32, sys_exit, sys_fd_close,
     sys_fd_datasync, sys_fd_ioctl, sys_fd_ioctl_bytes, sys_fd_open, sys_fd_poll, sys_fd_poll_many,
-    sys_fd_set_nonblocking, sys_fd_sync, sys_ffi_same_handle, sys_format_f32, sys_format_f64,
-    sys_handle_alloc, sys_handle_get, sys_handle_take, sys_mmap_fd, sys_mmap_len,
-    sys_mmap_read_into, sys_mmap_write_from, sys_mmio_read_u8, sys_mmio_read_u16,
-    sys_mmio_read_u32, sys_mmio_write_u8, sys_mmio_write_u16, sys_mmio_write_u32, sys_munmap,
-    sys_popcount_u32, sys_random_fill, sys_read_buf, sys_str_copy_bytes, sys_write_buf,
-    tag_small_int, untag_small_int,
+    sys_fd_read_at, sys_fd_seek, sys_fd_set_nonblocking, sys_fd_size, sys_fd_sync, sys_fd_truncate,
+    sys_fd_write_at, sys_ffi_same_handle, sys_format_f32, sys_format_f64, sys_handle_alloc,
+    sys_handle_get, sys_handle_take, sys_mmap_fd, sys_mmap_len, sys_mmap_read_into,
+    sys_mmap_write_from, sys_mmio_read_u8, sys_mmio_read_u16, sys_mmio_read_u32, sys_mmio_write_u8,
+    sys_mmio_write_u16, sys_mmio_write_u32, sys_munmap, sys_popcount_u32, sys_random_fill,
+    sys_read_buf, sys_str_copy_bytes, sys_write_buf, tag_small_int, untag_small_int,
 };
 
 #[unsafe(no_mangle)]

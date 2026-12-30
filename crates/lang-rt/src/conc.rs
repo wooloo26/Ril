@@ -8,7 +8,10 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 #[cfg(not(miri))]
-use std::sync::{Arc, Condvar, Mutex, OnceLock, atomic::Ordering};
+use std::sync::{
+    Arc, Condvar, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 #[cfg(not(miri))]
@@ -112,10 +115,14 @@ struct BlockingJob {
     worker_rt: Runtime,
     closure: Value,
     done: Arc<(Mutex<Option<BlockingDone>>, Condvar)>,
+    ready: Arc<AtomicBool>,
 }
 
 #[cfg(not(miri))]
-type BlockingDonePair = Arc<(Mutex<Option<BlockingDone>>, Condvar)>;
+enum PoolTask {
+    Ril(Box<BlockingJob>),
+    Rust(Box<dyn FnOnce() + Send>),
+}
 
 #[cfg(not(miri))]
 #[allow(
@@ -135,7 +142,7 @@ unsafe impl Send for BlockingDone {}
 
 #[cfg(not(miri))]
 struct BlockingPool {
-    queue: Arc<(Mutex<VecDeque<BlockingJob>>, Condvar)>,
+    queue: Arc<(Mutex<VecDeque<PoolTask>>, Condvar)>,
 }
 
 #[cfg(not(miri))]
@@ -147,7 +154,7 @@ impl BlockingPool {
     fn global() -> &'static Self {
         static POOL: OnceLock<BlockingPool> = OnceLock::new();
         POOL.get_or_init(|| {
-            let queue: Arc<(Mutex<VecDeque<BlockingJob>>, Condvar)> =
+            let queue: Arc<(Mutex<VecDeque<PoolTask>>, Condvar)> =
                 Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
             let num_threads =
                 std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
@@ -157,7 +164,7 @@ impl BlockingPool {
                     .name("ril-blocking".to_owned())
                     .spawn(move || {
                         loop {
-                            let job = {
+                            let task = {
                                 let (lock, cv) = &*q;
                                 let mut guard = lock
                                     .lock()
@@ -169,19 +176,25 @@ impl BlockingPool {
                                 }
                                 guard.pop_front()
                             };
-                            let Some(mut job) = job else { continue };
-                            let raw_rt: *mut Runtime = &raw mut job.worker_rt;
-                            // SAFETY: `raw_rt` is exclusively owned by this blocking thread.
-                            let val = unsafe { invoke_closure0(raw_rt, job.closure) };
-                            let panic = job.worker_rt.take_panic();
-                            let (done_lock, done_cv) = &*job.done;
-                            if let Ok(mut slot) = done_lock.lock() {
-                                *slot = Some(BlockingDone {
-                                    worker_rt: job.worker_rt,
-                                    result: val,
-                                    panic,
-                                });
-                                done_cv.notify_all();
+                            match task {
+                                Some(PoolTask::Ril(mut job)) => {
+                                    let raw_rt: *mut Runtime = &raw mut job.worker_rt;
+                                    // SAFETY: `raw_rt` is exclusively owned by this blocking thread.
+                                    let val = unsafe { invoke_closure0(raw_rt, job.closure) };
+                                    let panic = job.worker_rt.take_panic();
+                                    let (done_lock, done_cv) = &*job.done;
+                                    if let Ok(mut slot) = done_lock.lock() {
+                                        *slot = Some(BlockingDone {
+                                            worker_rt: job.worker_rt,
+                                            result: val,
+                                            panic,
+                                        });
+                                        job.ready.store(true, Ordering::Release);
+                                        done_cv.notify_all();
+                                    }
+                                }
+                                Some(PoolTask::Rust(work)) => work(),
+                                None => continue,
                             }
                         }
                     });
@@ -190,12 +203,78 @@ impl BlockingPool {
         })
     }
 
-    fn submit(&self, job: BlockingJob) {
+    fn submit(&self, task: PoolTask) {
         let (lock, cv) = &*self.queue;
         if let Ok(mut guard) = lock.lock() {
-            guard.push_back(job);
+            guard.push_back(task);
             cv.notify_one();
         }
+    }
+}
+
+/// Runs a pure Rust blocking operation (e.g. OS DNS resolution) on `BlockingPool` when inside
+/// `Task::host`, returning `None` immediately if the active fiber is cancelled before completion.
+pub(crate) fn run_blocking_rust<T: Send + 'static>(
+    rt: &mut Runtime,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    #[cfg(not(miri))]
+    {
+        if !rt.conc.is_host() {
+            return Some(work());
+        }
+        let result_slot: Arc<(Mutex<Option<T>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
+        let ready = Arc::new(AtomicBool::new(false));
+        let slot_bg = Arc::clone(&result_slot);
+        let ready_bg = Arc::clone(&ready);
+        BlockingPool::global().submit(PoolTask::Rust(Box::new(move || {
+            let value = work();
+            let (lock, cv) = &*slot_bg;
+            if let Ok(mut guard) = lock.lock() {
+                *guard = Some(value);
+                ready_bg.store(true, Ordering::Release);
+                cv.notify_all();
+            }
+        })));
+
+        if in_fiber()
+            && let Some(cur_tid) = rt.conc.current_fiber
+        {
+            let job_id = rt.conc.fresh_id();
+            rt.conc
+                .blocking_waiters
+                .insert(job_id, (cur_tid, Arc::clone(&ready)));
+            let cancelled = suspend_current(rt, FiberYield::WaitBlocking(job_id));
+            rt.conc.blocking_waiters.remove(&job_id);
+            if cancelled {
+                return None;
+            }
+        } else {
+            while !ready.load(Ordering::Acquire) {
+                if rt.unwinding != 0 {
+                    return None;
+                }
+                if !drive_scheduler_step(rt, Some(rt.conc.now_ms().saturating_add(5))) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+        let (lock, cv) = &*result_slot;
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while guard.is_none() {
+            guard = cv
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        guard.take()
+    }
+    #[cfg(miri)]
+    {
+        let _ = rt;
+        Some(work())
     }
 }
 
@@ -215,7 +294,7 @@ pub(crate) struct ConcState {
     #[cfg(not(miri))]
     fd_waiters: Vec<(u64, i32, i16)>,
     #[cfg(not(miri))]
-    blocking_waiters: BTreeMap<u64, (u64, BlockingDonePair)>,
+    blocking_waiters: BTreeMap<u64, (u64, Arc<AtomicBool>)>,
     #[cfg(not(miri))]
     current_fiber: Option<u64>,
     #[cfg(not(miri))]
@@ -581,7 +660,7 @@ pub(crate) fn scope_exit(rt: &mut Runtime, scope_id: Value) {
     unsafe_code,
     reason = "drives corosensei fiber stacks and POSIX poll reactor"
 )]
-fn spawn_fiber_in_scope(rt: &mut Runtime, sid: Option<u64>, task_clo: Value) -> u64 {
+fn spawn_fiber_in_scope(rt: &mut Runtime, sid: Option<u64>, task_clo: Value, enqueue: bool) -> u64 {
     let tid = rt.conc.fresh_id();
     let coro_id = CONC_CORO_ID_PREFIX | tid;
     rt.gc.pin(task_clo);
@@ -643,7 +722,9 @@ fn spawn_fiber_in_scope(rt: &mut Runtime, sid: Option<u64>, task_clo: Value) -> 
     {
         list.push(tid);
     }
-    rt.conc.ready.push_back(tid);
+    if enqueue {
+        rt.conc.ready.push_back(tid);
+    }
     tid
 }
 
@@ -1125,10 +1206,8 @@ fn poll_fd_waiters(
 #[cfg(not(miri))]
 fn poll_blocking_waiters(rt: &mut Runtime) -> bool {
     let mut ready_jobs = Vec::new();
-    for (&job_id, (tid, pair)) in &rt.conc.blocking_waiters {
-        if let Ok(guard) = pair.0.lock()
-            && guard.is_some()
-        {
+    for (&job_id, (tid, ready)) in &rt.conc.blocking_waiters {
+        if ready.load(Ordering::Acquire) {
             ready_jobs.push((job_id, *tid));
         }
     }
@@ -1309,7 +1388,10 @@ pub(crate) fn conc_spawn(rt: &mut Runtime, scope_id: Value, task_clo: Value) -> 
     let sid = scope_id.small_int().map(|v| v as u64);
     #[cfg(not(miri))]
     {
-        let tid = spawn_fiber_in_scope(rt, sid, task_clo);
+        // Eager-poll synchronously up to the child fiber's first suspension point (or completion)
+        // so moved `linear` handles always arm their `defer` cleanups before `Task::spawn` returns.
+        let tid = spawn_fiber_in_scope(rt, sid, task_clo, false);
+        step_fiber(rt, tid, FiberResume::Start);
         rt.gc.int_i64(tid as i64)
     }
     #[cfg(miri)]
@@ -1385,7 +1467,7 @@ unsafe fn race_closures(rt: &mut Runtime, closures: &[Value], out_slot: u64) -> 
         }
         let mut tids = Vec::with_capacity(closures.len());
         for &clo in closures {
-            tids.push(spawn_fiber_in_scope(rt, None, clo));
+            tids.push(spawn_fiber_in_scope(rt, None, clo, true));
         }
         for &clo in closures {
             rt.gc.unpin(clo);
@@ -1985,11 +2067,13 @@ pub(crate) fn conc_blocking(rt: &mut Runtime, work_clo: Value) -> Value {
         let worker_rt = rt.fork_worker();
         let done_pair: Arc<(Mutex<Option<BlockingDone>>, Condvar)> =
             Arc::new((Mutex::new(None), Condvar::new()));
-        BlockingPool::global().submit(BlockingJob {
+        let ready = Arc::new(AtomicBool::new(false));
+        BlockingPool::global().submit(PoolTask::Ril(Box::new(BlockingJob {
             worker_rt,
             closure: work_clo,
             done: Arc::clone(&done_pair),
-        });
+            ready: Arc::clone(&ready),
+        })));
 
         let mut cancelled = false;
         if in_fiber()
@@ -1998,7 +2082,7 @@ pub(crate) fn conc_blocking(rt: &mut Runtime, work_clo: Value) -> Value {
             let job_id = rt.conc.fresh_id();
             rt.conc
                 .blocking_waiters
-                .insert(job_id, (cur_tid, Arc::clone(&done_pair)));
+                .insert(job_id, (cur_tid, Arc::clone(&ready)));
             cancelled = suspend_current(rt, FiberYield::WaitBlocking(job_id));
             rt.conc.blocking_waiters.remove(&job_id);
         }

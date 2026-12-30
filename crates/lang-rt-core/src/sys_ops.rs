@@ -299,6 +299,31 @@ pub fn sys_write_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) ->
     }
 }
 
+/// Resolves a `Sys::Buffer<U8>` tagged handle into `(ptr + off, count)` if in bounds and 1-byte packed.
+#[allow(
+    unsafe_code,
+    reason = "bounds-checked raw pointer slice projection for Sys::Buffer<U8>"
+)]
+pub fn sys_buf_u8_ptr_len(buf_val: u64, off: usize, count: usize) -> Option<(*mut u8, usize)> {
+    if (buf_val & SMALL_INT_TAG) == 0 {
+        return None;
+    }
+    let hdr_ptr = decode_handle::<SysBufHeader>(buf_val);
+    if hdr_ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `hdr_ptr` is a live `SysBufHeader` allocated by `sys_buf_alloc`.
+    let hdr = unsafe { &*hdr_ptr };
+    if hdr.elem_size != 1 || off.checked_add(count).is_none_or(|end| end > hdr.len) {
+        return None;
+    }
+    if count == 0 {
+        return Some((core::ptr::NonNull::<u8>::dangling().as_ptr(), 0));
+    }
+    // SAFETY: `off + count <= hdr.len`, so `hdr.ptr.add(off)` is within the buffer allocation.
+    Some((unsafe { hdr.ptr.add(off) }, count))
+}
+
 #[allow(
     unsafe_code,
     reason = "zero-copy slice read from fd into MutByteSeq (Buffer<U8>, []U8, [N]U8)"

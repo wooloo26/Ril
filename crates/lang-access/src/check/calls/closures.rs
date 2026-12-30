@@ -1082,7 +1082,7 @@ impl Analyzer<'_> {
             .filter(|rule| rule.conclusion.owner == inner.owner)
         {
             match &rule.conclusion.obligation {
-                Obligation::Effect(effect) => {
+                Obligation::Effect(effect) | Obligation::DirectEffect(effect) => {
                     closure.latent_effects.insert(effect.clone());
                 }
                 Obligation::Operation(operation) => {

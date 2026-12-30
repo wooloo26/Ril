@@ -1069,9 +1069,19 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
                 "{{ op: OP_FOREIGN, invoke: (rt, s, m) => rt.host.netTcpRead ? rt.host.netTcpRead(rt, s, m) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
             )
         }
+        RuntimeOp::NetTcpReadBuf => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, s, b, o, c) => rt.host.netTcpReadBuf ? rt.host.netTcpReadBuf(rt, s, b, o, c) : $err(13n), args: [{a0}, {a1}, {a2}, {a3}], cleanup: {cl} }}"
+            )
+        }
         RuntimeOp::NetTcpWrite => {
             format!(
                 "{{ op: OP_FOREIGN, invoke: (rt, s, d) => rt.host.netTcpWrite ? rt.host.netTcpWrite(rt, s, d) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetTcpWriteSlice => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, s, d, o, c) => rt.host.netTcpWriteSlice ? rt.host.netTcpWriteSlice(rt, s, d, o, c) : $err(13n), args: [{a0}, {a1}, {a2}, {a3}], cleanup: {cl} }}"
             )
         }
         RuntimeOp::NetUdpBind => {
@@ -1565,14 +1575,35 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::NetTcpClose => {
             format!("($rt.host.netTcpClose ? $rt.host.netTcpClose($rt, {a0}) : $UNIT)")
         }
+        RuntimeOp::NetTcpCloseReader => {
+            format!("($rt.host.netTcpCloseReader ? $rt.host.netTcpCloseReader($rt, {a0}) : $UNIT)")
+        }
+        RuntimeOp::NetTcpCloseWriter => {
+            format!("($rt.host.netTcpCloseWriter ? $rt.host.netTcpCloseWriter($rt, {a0}) : $UNIT)")
+        }
+        RuntimeOp::NetTcpSplit => {
+            format!("($rt.host.netTcpSplit ? $rt.host.netTcpSplit($rt, {a0}) : $UNIT)")
+        }
+        RuntimeOp::NetTcpReunite => {
+            format!("($rt.host.netTcpReunite ? $rt.host.netTcpReunite($rt, {a0}, {a1}) : false)")
+        }
+        RuntimeOp::NetTcpShutdown => {
+            format!("($rt.host.netTcpShutdown ? $rt.host.netTcpShutdown($rt, {a0}, {a1}) : $err(13n))")
+        }
         RuntimeOp::NetTcpListenerClose => format!(
             "($rt.host.netTcpListenerClose ? $rt.host.netTcpListenerClose($rt, {a0}) : $UNIT)"
         ),
         RuntimeOp::NetTcpLocalAddr => {
             format!("($rt.host.netTcpLocalAddr ? $rt.host.netTcpLocalAddr($rt, {a0}) : $err(13n))")
         }
+        RuntimeOp::NetTcpStreamLocalAddr => format!(
+            "($rt.host.netTcpStreamLocalAddr ? $rt.host.netTcpStreamLocalAddr($rt, {a0}) : $err(13n))"
+        ),
+        RuntimeOp::NetTcpStreamPeerAddr => format!(
+            "($rt.host.netTcpStreamPeerAddr ? $rt.host.netTcpStreamPeerAddr($rt, {a0}) : $err(13n))"
+        ),
         RuntimeOp::NetTcpSetOptions => format!(
-            "($rt.host.netTcpSetOptions ? $rt.host.netTcpSetOptions($rt, {a0}, {a1}, {a2}, {a3}) : $err(13n))"
+            "($rt.host.netTcpSetOptions ? $rt.host.netTcpSetOptions($rt, {a0}, {a1}, {a2}, {a3}, {a4}) : $err(13n))"
         ),
         RuntimeOp::NetUdpClose => {
             format!("($rt.host.netUdpClose ? $rt.host.netUdpClose($rt, {a0}) : $UNIT)")
@@ -1592,7 +1623,9 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::NetTcpListenOpts
         | RuntimeOp::NetTcpAccept
         | RuntimeOp::NetTcpRead
+        | RuntimeOp::NetTcpReadBuf
         | RuntimeOp::NetTcpWrite
+        | RuntimeOp::NetTcpWriteSlice
         | RuntimeOp::NetUdpBind
         | RuntimeOp::NetUdpSendTo
         | RuntimeOp::NetUdpRecvFrom

@@ -153,6 +153,17 @@ impl Builder<'_, '_> {
         let span = node.span;
         let capture = self.collect_captures_in_spans(std::iter::once(span));
         let environment = self.environment(&capture);
+        if let Some(consumed) = self
+            .global
+            .typed
+            .closure_consumed_linear
+            .get(&span)
+            .cloned()
+        {
+            for def_id in consumed {
+                self.disarm_linear_defer(def_id);
+            }
+        }
         let mut statics = self.statics.clone();
         if let Some(arguments) = arguments {
             statics.extend(arguments.clone());

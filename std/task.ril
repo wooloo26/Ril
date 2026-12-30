@@ -52,10 +52,10 @@ pub with fn scope() @Task @gc -> mut Scope {
     s
 }
 
--- Spawns `task` as a child fiber inside `s`.
+-- Spawns `task` as a child fiber inside `s`, accepting `linear fn` closures that move linear handles.
 pub mut fn spawn<T |> Meta::Portable, @E>(
     mut s: Scope,
-    task: fn() @Task @E &detach -> T,
+    task: linear fn() @Task @E &detach -> T,
 ) @Task @E @gc -> Handle<T>
 
 -- Suspends until `task` completes and returns its result, propagating panics.
@@ -63,8 +63,8 @@ pub fn await<T>(task: Handle<T>) @Task @gc -> T
 
 -- Runs `left` and `right` concurrently in a structured scope and returns both results.
 pub fn join<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
-    left: fn() @Task @E1 &detach -> A,
-    right: fn() @Task @E2 &detach -> B,
+    left: linear fn() @Task @E1 &detach -> A,
+    right: linear fn() @Task @E2 &detach -> B,
 ) @Task @E1 @E2 @gc -> (A, B) {
     with scope() as mut s
     let t1 = spawn(mut s, left)

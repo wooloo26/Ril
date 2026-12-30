@@ -953,6 +953,33 @@ impl<'program> Analyzer<'program> {
         indirect: bool,
         span: Span,
     ) {
+        self.charge_call_effects_mode(ctx, ledger, signature, owner, indirect, false, span);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn charge_call_effects_mode(
+        &mut self,
+        ctx: &Context,
+        ledger: &Ledger,
+        signature: &Callable,
+        owner: Option<Span>,
+        indirect: bool,
+        direct_only: bool,
+        span: Span,
+    ) {
+        let charge_concrete = |this: &mut Self, eff: &str| {
+            if direct_only {
+                this.use_effect(
+                    ctx,
+                    ledger,
+                    Obligation::DirectEffect(eff.into()),
+                    span,
+                    None,
+                );
+            } else {
+                this.effect(ctx, ledger, eff, span);
+            }
+        };
         if let Some(applied_list) = self.program.effects.effect_applications.get(&span).cloned() {
             for (index, template) in signature.effects.iter().enumerate() {
                 let applied = applied_list
@@ -962,7 +989,7 @@ impl<'program> Analyzer<'program> {
                 if let Some(owner) = owner {
                     self.link_effects(ctx, ledger, owner, template, &applied, span);
                 } else {
-                    self.effect(ctx, ledger, &applied, span);
+                    charge_concrete(self, &applied);
                 }
             }
             // Any extra concrete effects came from instantiated `<@E>` effect row variables!
@@ -973,7 +1000,7 @@ impl<'program> Analyzer<'program> {
                         .iter()
                         .any(|t| self.program.effect_covers(t, &eff))
                     {
-                        self.effect(ctx, ledger, &eff, span);
+                        charge_concrete(self, &eff);
                     }
                 }
             }
@@ -983,11 +1010,12 @@ impl<'program> Analyzer<'program> {
                 if let Some(owner) = owner {
                     self.link_effects(ctx, ledger, owner, template, &applied, span);
                 } else {
-                    self.effect(ctx, ledger, &applied, span);
+                    charge_concrete(self, &applied);
                 }
             }
         }
-        let sig_direct = signature.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
+        let sig_direct =
+            direct_only || signature.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
         if let Some(applied_vars) = self
             .program
             .effects
@@ -1215,6 +1243,16 @@ impl<'program> Analyzer<'program> {
             Some(Fact {
                 owner,
                 obligation: Obligation::Effect(template.into()),
+            }),
+        );
+        self.use_effect(
+            ctx,
+            ledger,
+            Obligation::DirectEffect(applied.into()),
+            span,
+            Some(Fact {
+                owner,
+                obligation: Obligation::DirectEffect(template.into()),
             }),
         );
         let applied = self.effect_operations(applied);

@@ -1,10 +1,11 @@
 //! Minimal host OS primitives for `std/io`, `std/env`, `std/fs`, `std/time`, and `std/process`.
 
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     fs,
     io::{Read as _, Seek as _, SeekFrom, Write as _},
-    net::{TcpListener, TcpStream, ToSocketAddrs as _, UdpSocket},
+    net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _, UdpSocket},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -59,17 +60,36 @@ impl FileTable {
 }
 
 const HOST_NET_ID_BIT: u64 = 1u64 << 60;
+const NET_READ_CHUNK_CAP: usize = 64 * 1024;
+
+thread_local! {
+    static NET_READ_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TcpSplitState {
+    Whole,
+    Split {
+        reader_open: bool,
+        writer_open: bool,
+    },
+}
+
+struct TcpEntry {
+    stream: Arc<TcpStream>,
+    state: TcpSplitState,
+}
 
 #[derive(Default)]
 pub(crate) struct NetTable {
     next_id: u64,
-    tcp_streams: BTreeMap<u64, TcpStream>,
-    tcp_listeners: BTreeMap<u64, TcpListener>,
-    udp_sockets: BTreeMap<u64, UdpSocket>,
+    tcp_streams: BTreeMap<u64, TcpEntry>,
+    tcp_listeners: BTreeMap<u64, Arc<TcpListener>>,
+    udp_sockets: BTreeMap<u64, Arc<UdpSocket>>,
     #[cfg(unix)]
-    unix_streams: BTreeMap<u64, std::os::unix::net::UnixStream>,
+    unix_streams: BTreeMap<u64, Arc<std::os::unix::net::UnixStream>>,
     #[cfg(unix)]
-    unix_listeners: BTreeMap<u64, std::os::unix::net::UnixListener>,
+    unix_listeners: BTreeMap<u64, Arc<std::os::unix::net::UnixListener>>,
 }
 
 impl NetTable {
@@ -79,6 +99,48 @@ impl NetTable {
             self.next_id = 1;
         }
         self.next_id | HOST_NET_ID_BIT
+    }
+
+    fn insert_tcp_stream(&mut self, stream: TcpStream) -> u64 {
+        let id = self.alloc_id();
+        self.tcp_streams.insert(
+            id,
+            TcpEntry {
+                stream: Arc::new(stream),
+                state: TcpSplitState::Whole,
+            },
+        );
+        id
+    }
+
+    fn get_tcp_stream(&self, id: u64) -> Option<Arc<TcpStream>> {
+        self.tcp_streams.get(&id).map(|e| Arc::clone(&e.stream))
+    }
+
+    fn get_tcp_reader(&self, id: u64) -> Option<Arc<TcpStream>> {
+        let entry = self.tcp_streams.get(&id)?;
+        match entry.state {
+            TcpSplitState::Whole
+            | TcpSplitState::Split {
+                reader_open: true, ..
+            } => Some(Arc::clone(&entry.stream)),
+            TcpSplitState::Split {
+                reader_open: false, ..
+            } => None,
+        }
+    }
+
+    fn get_tcp_writer(&self, id: u64) -> Option<Arc<TcpStream>> {
+        let entry = self.tcp_streams.get(&id)?;
+        match entry.state {
+            TcpSplitState::Whole
+            | TcpSplitState::Split {
+                writer_open: true, ..
+            } => Some(Arc::clone(&entry.stream)),
+            TcpSplitState::Split {
+                writer_open: false, ..
+            } => None,
+        }
     }
 }
 
@@ -1902,13 +1964,28 @@ fn err_net(rt: &mut Runtime, code: i64) -> Value {
     })
 }
 
+fn net_resolve_addrs(rt: &mut Runtime, host: &str, port: u16) -> Result<Vec<SocketAddr>, i64> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let host_owned = host.to_owned();
+    let Some(res) = crate::conc::run_blocking_rust(rt, move || {
+        (host_owned.as_str(), port)
+            .to_socket_addrs()
+            .map(|iter| iter.collect::<Vec<_>>())
+    }) else {
+        return Err(NET_ERR_TIMED_OUT);
+    };
+    res.map_err(|e| io_err_to_net_code(&e))
+}
+
 pub(crate) fn net_dns_resolve(rt: &mut Runtime, host: Value) -> Value {
     let Ok(host_s) = read_str(rt, host) else {
         return err_net(rt, NET_ERR_INVALID_INPUT);
     };
-    let addrs = match (host_s.as_str(), 0u16).to_socket_addrs() {
-        Ok(iter) => iter,
-        Err(e) => return err_net(rt, io_err_to_net_code(&e)),
+    let addrs = match net_resolve_addrs(rt, &host_s, 0) {
+        Ok(list) => list,
+        Err(code) => return err_net(rt, code),
     };
     let mut seen = Vec::new();
     for addr in addrs {
@@ -1937,10 +2014,41 @@ pub(crate) fn net_tcp_connect(rt: &mut Runtime, host: Value, port: Value) -> Val
     let Ok(port_u) = read_u16(rt, port) else {
         return err_net(rt, NET_ERR_INVALID_ADDR);
     };
+    #[cfg(unix)]
+    if crate::conc::is_in_host_fiber(rt) {
+        let addrs = match net_resolve_addrs(rt, &host_s, port_u) {
+            Ok(list) => list,
+            Err(code) => return err_net(rt, code),
+        };
+        let mut last_code = NET_ERR_INVALID_ADDR;
+        for addr in addrs {
+            match unix_sock_opts::connect_nonblocking(rt, addr) {
+                Ok(stream) => {
+                    let Ok(mut net) = rt.gc.shared.net.lock() else {
+                        return err_net(rt, NET_ERR_CLOSED);
+                    };
+                    let id = net.insert_tcp_stream(stream);
+                    drop(net);
+                    let id_val = rt.gc.int_i64(id as i64);
+                    return ok(rt, id_val);
+                }
+                Err(code) => {
+                    if code == NET_ERR_TIMED_OUT && rt.unwinding != 0 {
+                        return err_net(rt, NET_ERR_TIMED_OUT);
+                    }
+                    last_code = code;
+                }
+            }
+        }
+        return err_net(rt, last_code);
+    }
     match TcpStream::connect((host_s.as_str(), port_u)) {
         Ok(stream) => {
-            let id = rt.net.alloc_id();
-            rt.net.tcp_streams.insert(id, stream);
+            let Ok(mut net) = rt.gc.shared.net.lock() else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            let id = net.insert_tcp_stream(stream);
+            drop(net);
             let id_val = rt.gc.int_i64(id as i64);
             ok(rt, id_val)
         }
@@ -1957,8 +2065,12 @@ pub(crate) fn net_tcp_listen(rt: &mut Runtime, host: Value, port: Value) -> Valu
     };
     match TcpListener::bind((host_s.as_str(), port_u)) {
         Ok(listener) => {
-            let id = rt.net.alloc_id();
-            rt.net.tcp_listeners.insert(id, listener);
+            let Ok(mut net) = rt.gc.shared.net.lock() else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            let id = net.alloc_id();
+            net.tcp_listeners.insert(id, Arc::new(listener));
+            drop(net);
             let id_val = rt.gc.int_i64(id as i64);
             ok(rt, id_val)
         }
@@ -1972,37 +2084,41 @@ pub(crate) fn net_tcp_accept(rt: &mut Runtime, listener_id: Value) -> Value {
     };
     let in_fiber = crate::conc::is_in_host_fiber(rt);
     let accepted = loop {
-        let step = match rt.net.tcp_listeners.get(&lid) {
-            Some(listener) => {
-                #[cfg(unix)]
-                let raw_fd = {
-                    use std::os::fd::AsRawFd as _;
-                    if in_fiber {
-                        let _ = listener.set_nonblocking(true);
-                    }
-                    listener.as_raw_fd()
-                };
-                #[cfg(not(unix))]
-                let raw_fd = -1i32;
-                (listener.accept(), raw_fd)
-            }
-            None => return err_net(rt, NET_ERR_CLOSED),
+        let listener = {
+            let Ok(net) = rt.gc.shared.net.lock() else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            net.tcp_listeners.get(&lid).cloned()
         };
-        match step {
-            (Err(ref e), raw_fd)
-                if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 =>
-            {
+        let Some(listener) = listener else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        #[cfg(unix)]
+        let raw_fd = {
+            use std::os::fd::AsRawFd as _;
+            if in_fiber {
+                let _ = listener.set_nonblocking(true);
+            }
+            listener.as_raw_fd()
+        };
+        #[cfg(not(unix))]
+        let raw_fd = -1i32;
+        match listener.accept() {
+            Err(ref e) if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 => {
                 if crate::conc::yield_wait_fd(rt, raw_fd, 1) {
                     return err_net(rt, NET_ERR_TIMED_OUT);
                 }
             }
-            (res, _) => break res,
+            res => break res,
         }
     };
     match accepted {
         Ok((stream, peer)) => {
-            let sid = rt.net.alloc_id();
-            rt.net.tcp_streams.insert(sid, stream);
+            let Ok(mut net) = rt.gc.shared.net.lock() else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            let sid = net.insert_tcp_stream(stream);
+            drop(net);
             let sid_v = rt.gc.int_i64(sid as i64);
             let host_v = rt.gc.alloc(Object::Str(RtStr::new(peer.ip().to_string())));
             rt.gc.pin(host_v);
@@ -2024,42 +2140,172 @@ pub(crate) fn net_tcp_read(rt: &mut Runtime, stream_id: Value, max_bytes: Value)
         .integer(max_bytes)
         .and_then(|n| n.to_usize())
         .unwrap_or(0)
-        .min(16 * 1024 * 1024);
-    let mut buf = vec![0u8; max_n];
+        .min(NET_READ_CHUNK_CAP);
+    if max_n == 0 {
+        let empty = rt
+            .gc
+            .alloc(Object::Bytes(std::borrow::Cow::Owned(Vec::new())));
+        return ok(rt, empty);
+    }
     let in_fiber = crate::conc::is_in_host_fiber(rt);
     let res = loop {
-        let step = match rt.net.tcp_streams.get_mut(&sid) {
-            Some(stream) => {
-                #[cfg(unix)]
-                let raw_fd = {
-                    use std::os::fd::AsRawFd as _;
-                    if in_fiber {
-                        let _ = stream.set_nonblocking(true);
-                    }
-                    stream.as_raw_fd()
-                };
-                #[cfg(not(unix))]
-                let raw_fd = -1i32;
-                (stream.read(&mut buf), raw_fd)
-            }
-            None => return err_net(rt, NET_ERR_CLOSED),
+        let stream = {
+            let Ok(net) = rt.gc.shared.net.lock() else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            net.get_tcp_reader(sid)
         };
+        let Some(stream) = stream else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        #[cfg(unix)]
+        let raw_fd = {
+            use std::os::fd::AsRawFd as _;
+            if in_fiber {
+                let _ = stream.set_nonblocking(true);
+            }
+            stream.as_raw_fd()
+        };
+        #[cfg(not(unix))]
+        let raw_fd = -1i32;
+        let step = NET_READ_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            if scratch.len() < max_n {
+                scratch.resize(max_n, 0);
+            }
+            let Some(buf_slice) = scratch.get_mut(..max_n) else {
+                return Ok(Vec::new());
+            };
+            (&*stream)
+                .read(buf_slice)
+                .map(|n| buf_slice.get(..n).unwrap_or(&[]).to_vec())
+        });
         match step {
-            (Err(ref e), raw_fd)
-                if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 =>
-            {
+            Err(ref e) if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 => {
                 if crate::conc::yield_wait_fd(rt, raw_fd, 1) {
                     return err_net(rt, NET_ERR_TIMED_OUT);
                 }
             }
-            (res, _) => break res,
+            res => break res,
+        }
+    };
+    match res {
+        Ok(data) => {
+            let b = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(data)));
+            ok(rt, b)
+        }
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "reads directly into bounds-checked Sys::Buffer<U8> backing storage"
+)]
+pub(crate) fn net_tcp_read_buf(
+    rt: &mut Runtime,
+    stream_id: Value,
+    buf_val: Value,
+    offset: Value,
+    count: Value,
+) -> Value {
+    let Ok(sid) = read_u64(rt, stream_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    let Some(off) = rt.gc.integer(offset).and_then(|n| n.to_usize()) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    let Some(cnt) = rt.gc.integer(count).and_then(|n| n.to_usize()) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    let Some((dst_ptr, dst_len)) = lang_rt_core::sys_buf_u8_ptr_len(buf_val.0, off, cnt) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    if dst_len == 0 {
+        let zero = rt.gc.int_i64(0);
+        return ok(rt, zero);
+    }
+    let in_fiber = crate::conc::is_in_host_fiber(rt);
+    let res = loop {
+        let stream = {
+            let Ok(net) = rt.gc.shared.net.lock() else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            net.get_tcp_reader(sid)
+        };
+        let Some(stream) = stream else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        #[cfg(unix)]
+        let raw_fd = {
+            use std::os::fd::AsRawFd as _;
+            if in_fiber {
+                let _ = stream.set_nonblocking(true);
+            }
+            stream.as_raw_fd()
+        };
+        #[cfg(not(unix))]
+        let raw_fd = -1i32;
+        // SAFETY: `dst_ptr..dst_ptr+dst_len` is a valid non-GC `Sys::Buffer<U8>` slice owned
+        // exclusively by the caller for the entire duration of this call.
+        let dst = unsafe { std::slice::from_raw_parts_mut(dst_ptr, dst_len) };
+        match (&*stream).read(dst) {
+            Err(ref e) if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 => {
+                if crate::conc::yield_wait_fd(rt, raw_fd, 1) {
+                    return err_net(rt, NET_ERR_TIMED_OUT);
+                }
+            }
+            res => break res,
         }
     };
     match res {
         Ok(n) => {
-            buf.truncate(n);
-            let b = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
-            ok(rt, b)
+            let v = rt.gc.int_i64(n as i64);
+            ok(rt, v)
+        }
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
+    }
+}
+
+fn net_tcp_write_bytes_slice(rt: &mut Runtime, sid: u64, slice: &[u8]) -> Value {
+    if slice.is_empty() {
+        let zero = rt.gc.int_i64(0);
+        return ok(rt, zero);
+    }
+    let in_fiber = crate::conc::is_in_host_fiber(rt);
+    let res = loop {
+        let stream = {
+            let Ok(net) = rt.gc.shared.net.lock() else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            net.get_tcp_writer(sid)
+        };
+        let Some(stream) = stream else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        #[cfg(unix)]
+        let raw_fd = {
+            use std::os::fd::AsRawFd as _;
+            if in_fiber {
+                let _ = stream.set_nonblocking(true);
+            }
+            stream.as_raw_fd()
+        };
+        #[cfg(not(unix))]
+        let raw_fd = -1i32;
+        match (&*stream).write(slice) {
+            Err(ref e) if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 => {
+                if crate::conc::yield_wait_fd(rt, raw_fd, 4) {
+                    return err_net(rt, NET_ERR_TIMED_OUT);
+                }
+            }
+            res => break res,
+        }
+    };
+    match res {
+        Ok(n) => {
+            let v = rt.gc.int_i64(n as i64);
+            ok(rt, v)
         }
         Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
@@ -2072,75 +2318,238 @@ pub(crate) fn net_tcp_write(rt: &mut Runtime, stream_id: Value, data: Value) -> 
     let Ok(bytes) = read_bytes(rt, data) else {
         return err_net(rt, NET_ERR_INVALID_INPUT);
     };
-    let in_fiber = crate::conc::is_in_host_fiber(rt);
-    let res = loop {
-        let step = match rt.net.tcp_streams.get_mut(&sid) {
-            Some(stream) => {
-                #[cfg(unix)]
-                let raw_fd = {
-                    use std::os::fd::AsRawFd as _;
-                    if in_fiber {
-                        let _ = stream.set_nonblocking(true);
-                    }
-                    stream.as_raw_fd()
-                };
-                #[cfg(not(unix))]
-                let raw_fd = -1i32;
-                (stream.write(&bytes), raw_fd)
-            }
-            None => return err_net(rt, NET_ERR_CLOSED),
+    net_tcp_write_bytes_slice(rt, sid, &bytes)
+}
+
+pub(crate) fn net_tcp_write_slice(
+    rt: &mut Runtime,
+    stream_id: Value,
+    data: Value,
+    offset: Value,
+    count: Value,
+) -> Value {
+    let Ok(sid) = read_u64(rt, stream_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    let Ok(bytes) = read_bytes(rt, data) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    let Some(off) = rt.gc.integer(offset).and_then(|n| n.to_usize()) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    let Some(cnt) = rt.gc.integer(count).and_then(|n| n.to_usize()) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    let Some(end) = off.checked_add(cnt) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    let Some(sub) = bytes.get(off..end) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    net_tcp_write_bytes_slice(rt, sid, sub)
+}
+
+pub(crate) fn net_tcp_split(rt: &mut Runtime, stream_id: Value) -> Value {
+    if let Ok(sid) = read_u64(rt, stream_id)
+        && let Ok(mut net) = rt.gc.shared.net.lock()
+        && let Some(entry) = net.tcp_streams.get_mut(&sid)
+        && entry.state == TcpSplitState::Whole
+    {
+        entry.state = TcpSplitState::Split {
+            reader_open: true,
+            writer_open: true,
         };
-        match step {
-            (Err(ref e), raw_fd)
-                if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 =>
-            {
-                if crate::conc::yield_wait_fd(rt, raw_fd, 4) {
-                    return err_net(rt, NET_ERR_TIMED_OUT);
-                }
-            }
-            (res, _) => break res,
+    }
+    Value::UNIT
+}
+
+pub(crate) fn net_tcp_reunite(rt: &mut Runtime, reader_id: Value, writer_id: Value) -> Value {
+    let (Ok(rid), Ok(wid)) = (read_u64(rt, reader_id), read_u64(rt, writer_id)) else {
+        return Value::boolean(false);
+    };
+    if rid != wid {
+        return Value::boolean(false);
+    }
+    if let Ok(mut net) = rt.gc.shared.net.lock()
+        && let Some(entry) = net.tcp_streams.get_mut(&rid)
+        && entry.state
+            == (TcpSplitState::Split {
+                reader_open: true,
+                writer_open: true,
+            })
+    {
+        entry.state = TcpSplitState::Whole;
+        return Value::boolean(true);
+    }
+    Value::boolean(false)
+}
+
+pub(crate) fn net_tcp_shutdown(rt: &mut Runtime, stream_id: Value, how_val: Value) -> Value {
+    let Ok(sid) = read_u64(rt, stream_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    let how = match how_val.small_int() {
+        Some(0) => Shutdown::Read,
+        Some(1) => Shutdown::Write,
+        Some(2) => Shutdown::Both,
+        _ => return err_net(rt, NET_ERR_INVALID_INPUT),
+    };
+    let stream = {
+        let Ok(net) = rt.gc.shared.net.lock() else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        match how {
+            Shutdown::Read => net.get_tcp_reader(sid),
+            Shutdown::Write => net.get_tcp_writer(sid),
+            Shutdown::Both => net.get_tcp_stream(sid),
         }
     };
-    match res {
-        Ok(n) => {
-            let v = rt.gc.int_i64(n as i64);
-            ok(rt, v)
-        }
+    let Some(stream) = stream else {
+        return err_net(rt, NET_ERR_CLOSED);
+    };
+    match stream.shutdown(how) {
+        Ok(()) => ok(rt, Value::UNIT),
         Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
 
 pub(crate) fn net_tcp_close(rt: &mut Runtime, stream_id: Value) -> Value {
-    if let Ok(sid) = read_u64(rt, stream_id) {
-        let _ = rt.net.tcp_streams.remove(&sid);
+    if let Ok(sid) = read_u64(rt, stream_id)
+        && let Ok(mut net) = rt.gc.shared.net.lock()
+    {
+        let _ = net.tcp_streams.remove(&sid);
+    }
+    Value::UNIT
+}
+
+pub(crate) fn net_tcp_close_reader(rt: &mut Runtime, reader_id: Value) -> Value {
+    if let Ok(rid) = read_u64(rt, reader_id)
+        && let Ok(mut net) = rt.gc.shared.net.lock()
+    {
+        let remove = match net.tcp_streams.get_mut(&rid) {
+            Some(entry) => match &mut entry.state {
+                TcpSplitState::Whole => true,
+                TcpSplitState::Split {
+                    reader_open,
+                    writer_open,
+                } => {
+                    *reader_open = false;
+                    !*writer_open
+                }
+            },
+            None => false,
+        };
+        if remove {
+            let _ = net.tcp_streams.remove(&rid);
+        }
+    }
+    Value::UNIT
+}
+
+pub(crate) fn net_tcp_close_writer(rt: &mut Runtime, writer_id: Value) -> Value {
+    let mut to_shutdown = None;
+    if let Ok(wid) = read_u64(rt, writer_id)
+        && let Ok(mut net) = rt.gc.shared.net.lock()
+    {
+        let remove = match net.tcp_streams.get_mut(&wid) {
+            Some(entry) => match &mut entry.state {
+                TcpSplitState::Whole => true,
+                TcpSplitState::Split {
+                    reader_open,
+                    writer_open,
+                } => {
+                    *writer_open = false;
+                    if *reader_open {
+                        to_shutdown = Some(Arc::clone(&entry.stream));
+                        false
+                    } else {
+                        true
+                    }
+                }
+            },
+            None => false,
+        };
+        if remove {
+            let _ = net.tcp_streams.remove(&wid);
+        }
+    }
+    if let Some(stream) = to_shutdown {
+        let _ = stream.shutdown(Shutdown::Write);
     }
     Value::UNIT
 }
 
 pub(crate) fn net_tcp_listener_close(rt: &mut Runtime, listener_id: Value) -> Value {
-    if let Ok(lid) = read_u64(rt, listener_id) {
-        let _ = rt.net.tcp_listeners.remove(&lid);
+    if let Ok(lid) = read_u64(rt, listener_id)
+        && let Ok(mut net) = rt.gc.shared.net.lock()
+    {
+        let _ = net.tcp_listeners.remove(&lid);
     }
     Value::UNIT
+}
+
+fn format_socket_addr_ok(rt: &mut Runtime, addr: SocketAddr) -> Value {
+    let host_v = rt.gc.alloc(Object::Str(RtStr::new(addr.ip().to_string())));
+    rt.gc.pin(host_v);
+    let port_v = rt.gc.int_i64(i64::from(addr.port()));
+    let tup = rt.gc.alloc(Object::Tuple(vec![host_v, port_v]));
+    rt.gc.unpin(host_v);
+    ok(rt, tup)
 }
 
 pub(crate) fn net_tcp_local_addr(rt: &mut Runtime, listener_id: Value) -> Value {
     let Ok(lid) = read_u64(rt, listener_id) else {
         return err_net(rt, NET_ERR_INVALID_INPUT);
     };
-    let res = match rt.net.tcp_listeners.get(&lid) {
-        Some(listener) => listener.local_addr(),
-        None => return err_net(rt, NET_ERR_CLOSED),
+    let listener = {
+        let Ok(net) = rt.gc.shared.net.lock() else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        net.tcp_listeners.get(&lid).cloned()
     };
-    match res {
-        Ok(addr) => {
-            let host_v = rt.gc.alloc(Object::Str(RtStr::new(addr.ip().to_string())));
-            rt.gc.pin(host_v);
-            let port_v = rt.gc.int_i64(i64::from(addr.port()));
-            let tup = rt.gc.alloc(Object::Tuple(vec![host_v, port_v]));
-            rt.gc.unpin(host_v);
-            ok(rt, tup)
-        }
+    let Some(listener) = listener else {
+        return err_net(rt, NET_ERR_CLOSED);
+    };
+    match listener.local_addr() {
+        Ok(addr) => format_socket_addr_ok(rt, addr),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
+    }
+}
+
+pub(crate) fn net_tcp_stream_local_addr(rt: &mut Runtime, stream_id: Value) -> Value {
+    let Ok(sid) = read_u64(rt, stream_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    let stream = {
+        let Ok(net) = rt.gc.shared.net.lock() else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        net.get_tcp_stream(sid)
+    };
+    let Some(stream) = stream else {
+        return err_net(rt, NET_ERR_CLOSED);
+    };
+    match stream.local_addr() {
+        Ok(addr) => format_socket_addr_ok(rt, addr),
+        Err(e) => err_net(rt, io_err_to_net_code(&e)),
+    }
+}
+
+pub(crate) fn net_tcp_stream_peer_addr(rt: &mut Runtime, stream_id: Value) -> Value {
+    let Ok(sid) = read_u64(rt, stream_id) else {
+        return err_net(rt, NET_ERR_INVALID_INPUT);
+    };
+    let stream = {
+        let Ok(net) = rt.gc.shared.net.lock() else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        net.get_tcp_stream(sid)
+    };
+    let Some(stream) = stream else {
+        return err_net(rt, NET_ERR_CLOSED);
+    };
+    match stream.peer_addr() {
+        Ok(addr) => format_socket_addr_ok(rt, addr),
         Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
@@ -2154,8 +2563,12 @@ pub(crate) fn net_udp_bind(rt: &mut Runtime, host: Value, port: Value) -> Value 
     };
     match UdpSocket::bind((host_s.as_str(), port_u)) {
         Ok(sock) => {
-            let id = rt.net.alloc_id();
-            rt.net.udp_sockets.insert(id, sock);
+            let Ok(mut net) = rt.gc.shared.net.lock() else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            let id = net.alloc_id();
+            net.udp_sockets.insert(id, Arc::new(sock));
+            drop(net);
             let id_val = rt.gc.int_i64(id as i64);
             ok(rt, id_val)
         }
@@ -2182,11 +2595,16 @@ pub(crate) fn net_udp_send_to(
     let Ok(port_u) = read_u16(rt, port) else {
         return err_net(rt, NET_ERR_INVALID_ADDR);
     };
-    let res = match rt.net.udp_sockets.get(&sid) {
-        Some(sock) => sock.send_to(&bytes, (host_s.as_str(), port_u)),
-        None => return err_net(rt, NET_ERR_CLOSED),
+    let sock = {
+        let Ok(net) = rt.gc.shared.net.lock() else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        net.udp_sockets.get(&sid).cloned()
     };
-    match res {
+    let Some(sock) = sock else {
+        return err_net(rt, NET_ERR_CLOSED);
+    };
+    match sock.send_to(&bytes, (host_s.as_str(), port_u)) {
         Ok(n) => {
             let v = rt.gc.int_i64(n as i64);
             ok(rt, v)
@@ -2208,31 +2626,32 @@ pub(crate) fn net_udp_recv_from(rt: &mut Runtime, sock_id: Value, max_bytes: Val
     let mut buf = vec![0u8; max_n];
     let in_fiber = crate::conc::is_in_host_fiber(rt);
     let res = loop {
-        let step = match rt.net.udp_sockets.get(&sid) {
-            Some(sock) => {
-                #[cfg(unix)]
-                let raw_fd = {
-                    use std::os::fd::AsRawFd as _;
-                    if in_fiber {
-                        let _ = sock.set_nonblocking(true);
-                    }
-                    sock.as_raw_fd()
-                };
-                #[cfg(not(unix))]
-                let raw_fd = -1i32;
-                (sock.recv_from(&mut buf), raw_fd)
-            }
-            None => return err_net(rt, NET_ERR_CLOSED),
+        let sock = {
+            let Ok(net) = rt.gc.shared.net.lock() else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            net.udp_sockets.get(&sid).cloned()
         };
-        match step {
-            (Err(ref e), raw_fd)
-                if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 =>
-            {
+        let Some(sock) = sock else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        #[cfg(unix)]
+        let raw_fd = {
+            use std::os::fd::AsRawFd as _;
+            if in_fiber {
+                let _ = sock.set_nonblocking(true);
+            }
+            sock.as_raw_fd()
+        };
+        #[cfg(not(unix))]
+        let raw_fd = -1i32;
+        match sock.recv_from(&mut buf) {
+            Err(ref e) if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 => {
                 if crate::conc::yield_wait_fd(rt, raw_fd, 1) {
                     return err_net(rt, NET_ERR_TIMED_OUT);
                 }
             }
-            (res, _) => break res,
+            res => break res,
         }
     };
     match res {
@@ -2253,8 +2672,10 @@ pub(crate) fn net_udp_recv_from(rt: &mut Runtime, sock_id: Value, max_bytes: Val
 }
 
 pub(crate) fn net_udp_close(rt: &mut Runtime, sock_id: Value) -> Value {
-    if let Ok(sid) = read_u64(rt, sock_id) {
-        let _ = rt.net.udp_sockets.remove(&sid);
+    if let Ok(sid) = read_u64(rt, sock_id)
+        && let Ok(mut net) = rt.gc.shared.net.lock()
+    {
+        let _ = net.udp_sockets.remove(&sid);
     }
     Value::UNIT
 }
@@ -2263,19 +2684,17 @@ pub(crate) fn net_udp_local_addr(rt: &mut Runtime, sock_id: Value) -> Value {
     let Ok(sid) = read_u64(rt, sock_id) else {
         return err_net(rt, NET_ERR_INVALID_INPUT);
     };
-    let res = match rt.net.udp_sockets.get(&sid) {
-        Some(sock) => sock.local_addr(),
-        None => return err_net(rt, NET_ERR_CLOSED),
+    let sock = {
+        let Ok(net) = rt.gc.shared.net.lock() else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        net.udp_sockets.get(&sid).cloned()
     };
-    match res {
-        Ok(addr) => {
-            let host_v = rt.gc.alloc(Object::Str(RtStr::new(addr.ip().to_string())));
-            rt.gc.pin(host_v);
-            let port_v = rt.gc.int_i64(i64::from(addr.port()));
-            let tup = rt.gc.alloc(Object::Tuple(vec![host_v, port_v]));
-            rt.gc.unpin(host_v);
-            ok(rt, tup)
-        }
+    let Some(sock) = sock else {
+        return err_net(rt, NET_ERR_CLOSED);
+    };
+    match sock.local_addr() {
+        Ok(addr) => format_socket_addr_ok(rt, addr),
         Err(e) => err_net(rt, io_err_to_net_code(&e)),
     }
 }
@@ -2286,7 +2705,7 @@ pub(crate) fn net_udp_local_addr(rt: &mut Runtime, sock_id: Value) -> Value {
     reason = "POSIX setsockopt/socket/bind/listen for Net TCP options"
 )]
 mod unix_sock_opts {
-    use std::net::{SocketAddr, TcpListener};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::os::fd::FromRawFd as _;
 
     #[cfg(target_os = "macos")]
@@ -2300,6 +2719,11 @@ mod unix_sock_opts {
     const SO_REUSEADDR: i32 = 2;
 
     #[cfg(target_os = "macos")]
+    const SO_ERROR: i32 = 0x1007;
+    #[cfg(not(target_os = "macos"))]
+    const SO_ERROR: i32 = 4;
+
+    #[cfg(target_os = "macos")]
     const SO_SNDBUF: i32 = 0x1001;
     #[cfg(not(target_os = "macos"))]
     const SO_SNDBUF: i32 = 7;
@@ -2308,6 +2732,32 @@ mod unix_sock_opts {
     const SO_RCVBUF: i32 = 0x1002;
     #[cfg(not(target_os = "macos"))]
     const SO_RCVBUF: i32 = 8;
+
+    #[cfg(target_os = "macos")]
+    const SO_KEEPALIVE: i32 = 0x0008;
+    #[cfg(not(target_os = "macos"))]
+    const SO_KEEPALIVE: i32 = 9;
+
+    const IPPROTO_TCP: i32 = 6;
+    #[cfg(target_os = "macos")]
+    const TCP_KEEPIDLE: i32 = 0x10;
+    #[cfg(not(target_os = "macos"))]
+    const TCP_KEEPIDLE: i32 = 4;
+
+    const F_GETFD: i32 = 1;
+    const F_SETFD: i32 = 2;
+    const F_GETFL: i32 = 3;
+    const F_SETFL: i32 = 4;
+    const FD_CLOEXEC: i32 = 1;
+    #[cfg(target_os = "macos")]
+    const O_NONBLOCK: i32 = 0x0004;
+    #[cfg(not(target_os = "macos"))]
+    const O_NONBLOCK: i32 = 0x0800;
+
+    #[cfg(target_os = "macos")]
+    const EINPROGRESS: i32 = 36;
+    #[cfg(not(target_os = "macos"))]
+    const EINPROGRESS: i32 = 115;
 
     const AF_INET: i32 = 2;
     #[cfg(target_os = "macos")]
@@ -2352,12 +2802,26 @@ mod unix_sock_opts {
             optval: *const std::ffi::c_void,
             optlen: u32,
         ) -> i32;
+        fn getsockopt(
+            fd: i32,
+            level: i32,
+            optname: i32,
+            optval: *mut std::ffi::c_void,
+            optlen: *mut u32,
+        ) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         fn bind(fd: i32, addr: *const std::ffi::c_void, addrlen: u32) -> i32;
+        fn connect(fd: i32, addr: *const std::ffi::c_void, addrlen: u32) -> i32;
         fn listen(fd: i32, backlog: i32) -> i32;
         fn close(fd: i32) -> i32;
     }
 
-    pub(super) fn set_buf_sizes(fd: i32, send_buf: i64, recv_buf: i64) -> std::io::Result<()> {
+    pub(super) fn set_buf_and_keepalive(
+        fd: i32,
+        send_buf: i64,
+        recv_buf: i64,
+        keep_alive_ms: i64,
+    ) -> std::io::Result<()> {
         if send_buf >= 0 {
             let v = i32::try_from(send_buf).unwrap_or(i32::MAX);
             // SAFETY: valid `int` option value for `SO_SNDBUF`.
@@ -2390,7 +2854,160 @@ mod unix_sock_opts {
                 return Err(std::io::Error::last_os_error());
             }
         }
+        if keep_alive_ms >= 0 {
+            let enable: i32 = i32::from(keep_alive_ms > 0);
+            // SAFETY: valid `int` option value for `SO_KEEPALIVE`.
+            let rc = unsafe {
+                setsockopt(
+                    fd,
+                    SOL_SOCKET,
+                    SO_KEEPALIVE,
+                    (&raw const enable).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                )
+            };
+            if rc < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if keep_alive_ms > 0 {
+                let secs = i32::try_from(keep_alive_ms.saturating_add(999) / 1000)
+                    .unwrap_or(i32::MAX)
+                    .max(1);
+                // SAFETY: valid `int` seconds value for `TCP_KEEPIDLE` / `TCP_KEEPALIVE`.
+                let _ = unsafe {
+                    setsockopt(
+                        fd,
+                        IPPROTO_TCP,
+                        TCP_KEEPIDLE,
+                        (&raw const secs).cast(),
+                        std::mem::size_of::<i32>() as u32,
+                    )
+                };
+            }
+        }
         Ok(())
+    }
+
+    pub(super) fn connect_nonblocking(
+        rt: &mut crate::Runtime,
+        addr: SocketAddr,
+    ) -> Result<TcpStream, i64> {
+        let domain = match addr {
+            SocketAddr::V4(_) => AF_INET,
+            SocketAddr::V6(_) => AF_INET6,
+        };
+        // SAFETY: create TCP socket.
+        let fd = unsafe { socket(domain, SOCK_STREAM, 0) };
+        if fd < 0 {
+            return Err(super::io_err_to_net_code(&std::io::Error::last_os_error()));
+        }
+        // SAFETY: configure `FD_CLOEXEC` and `O_NONBLOCK` on newly created socket `fd`.
+        unsafe {
+            let fd_fl = fcntl(fd, F_GETFD);
+            if fd_fl >= 0 {
+                let _ = fcntl(fd, F_SETFD, fd_fl | FD_CLOEXEC);
+            }
+            let fl = fcntl(fd, F_GETFL);
+            if fl >= 0 {
+                let _ = fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+            }
+        }
+        let conn_rc = match addr {
+            SocketAddr::V4(v4) => {
+                let sa = SockAddrIn {
+                    #[cfg(target_os = "macos")]
+                    sin_len: std::mem::size_of::<SockAddrIn>() as u8,
+                    #[cfg(target_os = "macos")]
+                    sin_family: AF_INET as u8,
+                    #[cfg(not(target_os = "macos"))]
+                    sin_family: AF_INET as u16,
+                    sin_port: v4.port().to_be(),
+                    sin_addr: v4.ip().octets(),
+                    sin_zero: [0; 8],
+                };
+                // SAFETY: `sa` is a valid IPv4 `sockaddr_in`.
+                unsafe {
+                    connect(
+                        fd,
+                        (&raw const sa).cast(),
+                        std::mem::size_of::<SockAddrIn>() as u32,
+                    )
+                }
+            }
+            SocketAddr::V6(v6) => {
+                let sa = SockAddrIn6 {
+                    #[cfg(target_os = "macos")]
+                    sin6_len: std::mem::size_of::<SockAddrIn6>() as u8,
+                    #[cfg(target_os = "macos")]
+                    sin6_family: AF_INET6 as u8,
+                    #[cfg(not(target_os = "macos"))]
+                    sin6_family: AF_INET6 as u16,
+                    sin6_port: v6.port().to_be(),
+                    sin6_flowinfo: v6.flowinfo(),
+                    sin6_addr: v6.ip().octets(),
+                    sin6_scope_id: v6.scope_id(),
+                };
+                // SAFETY: `sa` is a valid IPv6 `sockaddr_in6`.
+                unsafe {
+                    connect(
+                        fd,
+                        (&raw const sa).cast(),
+                        std::mem::size_of::<SockAddrIn6>() as u32,
+                    )
+                }
+            }
+        };
+        if conn_rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(EINPROGRESS)
+                || err.kind() == std::io::ErrorKind::WouldBlock
+            {
+                if crate::conc::yield_wait_fd(rt, fd, 4) {
+                    // SAFETY: close connecting socket on fiber cancellation.
+                    unsafe {
+                        let _ = close(fd);
+                    }
+                    return Err(super::NET_ERR_TIMED_OUT);
+                }
+                let mut so_err: i32 = 0;
+                let mut opt_len = std::mem::size_of::<i32>() as u32;
+                // SAFETY: query `SO_ERROR` after non-blocking `connect` readiness.
+                let grc = unsafe {
+                    getsockopt(
+                        fd,
+                        SOL_SOCKET,
+                        SO_ERROR,
+                        (&raw mut so_err).cast(),
+                        &raw mut opt_len,
+                    )
+                };
+                if grc < 0 {
+                    let gerr = std::io::Error::last_os_error();
+                    // SAFETY: close socket on getsockopt error.
+                    unsafe {
+                        let _ = close(fd);
+                    }
+                    return Err(super::io_err_to_net_code(&gerr));
+                }
+                if so_err != 0 {
+                    // SAFETY: close socket on failed async connect.
+                    unsafe {
+                        let _ = close(fd);
+                    }
+                    return Err(super::io_err_to_net_code(
+                        &std::io::Error::from_raw_os_error(so_err),
+                    ));
+                }
+            } else {
+                // SAFETY: close socket on immediate connect failure.
+                unsafe {
+                    let _ = close(fd);
+                }
+                return Err(super::io_err_to_net_code(&err));
+            }
+        }
+        // SAFETY: `fd` is a valid connected TCP socket uniquely owned here.
+        Ok(unsafe { TcpStream::from_raw_fd(fd) })
     }
 
     pub(super) fn listen_with_reuse(
@@ -2517,8 +3134,12 @@ pub(crate) fn net_tcp_listen_opts(
         for addr in addrs {
             match unix_sock_opts::listen_with_reuse(addr, reuse) {
                 Ok(listener) => {
-                    let id = rt.net.alloc_id();
-                    rt.net.tcp_listeners.insert(id, listener);
+                    let Ok(mut net) = rt.gc.shared.net.lock() else {
+                        return err_net(rt, NET_ERR_CLOSED);
+                    };
+                    let id = net.alloc_id();
+                    net.tcp_listeners.insert(id, Arc::new(listener));
+                    drop(net);
                     let id_val = rt.gc.int_i64(id as i64);
                     return ok(rt, id_val);
                 }
@@ -2543,6 +3164,7 @@ pub(crate) fn net_tcp_set_options(
     nodelay: Value,
     send_buf: Value,
     recv_buf: Value,
+    keep_alive_ms: Value,
 ) -> Value {
     let Ok(sid) = read_u64(rt, stream_id) else {
         return err_net(rt, NET_ERR_INVALID_INPUT);
@@ -2560,7 +3182,18 @@ pub(crate) fn net_tcp_set_options(
         .integer(recv_buf)
         .and_then(|n| n.to_i64())
         .unwrap_or(-1);
-    let Some(stream) = rt.net.tcp_streams.get(&sid) else {
+    let ka_ms = rt
+        .gc
+        .integer(keep_alive_ms)
+        .and_then(|n| n.to_i64())
+        .unwrap_or(-1);
+    let stream = {
+        let Ok(net) = rt.gc.shared.net.lock() else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        net.get_tcp_stream(sid)
+    };
+    let Some(stream) = stream else {
         return err_net(rt, NET_ERR_CLOSED);
     };
     if let Err(e) = stream.set_nodelay(nd) {
@@ -2569,13 +3202,14 @@ pub(crate) fn net_tcp_set_options(
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd as _;
-        if let Err(e) = unix_sock_opts::set_buf_sizes(stream.as_raw_fd(), sbuf, rbuf) {
+        if let Err(e) = unix_sock_opts::set_buf_and_keepalive(stream.as_raw_fd(), sbuf, rbuf, ka_ms)
+        {
             return err_net(rt, io_err_to_net_code(&e));
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (sbuf, rbuf);
+        let _ = (sbuf, rbuf, ka_ms);
     }
     ok(rt, Value::UNIT)
 }
@@ -2590,8 +3224,24 @@ pub(crate) fn net_tcp_into_fd(rt: &mut Runtime, stream_id: Value, nonblocking: V
     let Some(nb) = nonblocking.as_bool() else {
         return err_net(rt, NET_ERR_INVALID_INPUT);
     };
-    let Some(stream) = rt.net.tcp_streams.remove(&sid) else {
+    let entry = {
+        let Ok(mut net) = rt.gc.shared.net.lock() else {
+            return err_net(rt, NET_ERR_CLOSED);
+        };
+        match net.tcp_streams.get(&sid) {
+            Some(e) if e.state == TcpSplitState::Whole => net.tcp_streams.remove(&sid),
+            _ => None,
+        }
+    };
+    let Some(entry) = entry else {
         return err_net(rt, NET_ERR_CLOSED);
+    };
+    let stream = match Arc::try_unwrap(entry.stream) {
+        Ok(s) => s,
+        Err(arc) => match arc.try_clone() {
+            Ok(s) => s,
+            Err(e) => return err_net(rt, io_err_to_net_code(&e)),
+        },
     };
     #[cfg(unix)]
     {
@@ -2618,8 +3268,12 @@ pub(crate) fn net_unix_connect(rt: &mut Runtime, path: Value) -> Value {
     {
         match std::os::unix::net::UnixStream::connect(&path_s) {
             Ok(stream) => {
-                let id = rt.net.alloc_id();
-                rt.net.unix_streams.insert(id, stream);
+                let Ok(mut net) = rt.gc.shared.net.lock() else {
+                    return err_net(rt, NET_ERR_CLOSED);
+                };
+                let id = net.alloc_id();
+                net.unix_streams.insert(id, Arc::new(stream));
+                drop(net);
                 let id_val = rt.gc.int_i64(id as i64);
                 ok(rt, id_val)
             }
@@ -2641,8 +3295,12 @@ pub(crate) fn net_unix_listen(rt: &mut Runtime, path: Value) -> Value {
     {
         match std::os::unix::net::UnixListener::bind(&path_s) {
             Ok(listener) => {
-                let id = rt.net.alloc_id();
-                rt.net.unix_listeners.insert(id, listener);
+                let Ok(mut net) = rt.gc.shared.net.lock() else {
+                    return err_net(rt, NET_ERR_CLOSED);
+                };
+                let id = net.alloc_id();
+                net.unix_listeners.insert(id, Arc::new(listener));
+                drop(net);
                 let id_val = rt.gc.int_i64(id as i64);
                 ok(rt, id_val)
             }
@@ -2665,30 +3323,38 @@ pub(crate) fn net_unix_accept(rt: &mut Runtime, listener_id: Value) -> Value {
         use std::os::fd::AsRawFd as _;
         let in_fiber = crate::conc::is_in_host_fiber(rt);
         let accepted = loop {
-            let step = match rt.net.unix_listeners.get(&lid) {
-                Some(listener) => {
-                    if in_fiber {
-                        let _ = listener.set_nonblocking(true);
-                    }
-                    (listener.accept(), listener.as_raw_fd())
-                }
-                None => return err_net(rt, NET_ERR_CLOSED),
+            let listener = {
+                let Ok(net) = rt.gc.shared.net.lock() else {
+                    return err_net(rt, NET_ERR_CLOSED);
+                };
+                net.unix_listeners.get(&lid).cloned()
             };
-            match step {
-                (Err(ref e), raw_fd)
+            let Some(listener) = listener else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            if in_fiber {
+                let _ = listener.set_nonblocking(true);
+            }
+            let raw_fd = listener.as_raw_fd();
+            match listener.accept() {
+                Err(ref e)
                     if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 =>
                 {
                     if crate::conc::yield_wait_fd(rt, raw_fd, 1) {
                         return err_net(rt, NET_ERR_TIMED_OUT);
                     }
                 }
-                (res, _) => break res,
+                res => break res,
             }
         };
         match accepted {
             Ok((stream, _addr)) => {
-                let sid = rt.net.alloc_id();
-                rt.net.unix_streams.insert(sid, stream);
+                let Ok(mut net) = rt.gc.shared.net.lock() else {
+                    return err_net(rt, NET_ERR_CLOSED);
+                };
+                let sid = net.alloc_id();
+                net.unix_streams.insert(sid, Arc::new(stream));
+                drop(net);
                 let sid_v = rt.gc.int_i64(sid as i64);
                 ok(rt, sid_v)
             }
@@ -2714,35 +3380,54 @@ pub(crate) fn net_unix_read(rt: &mut Runtime, stream_id: Value, max_bytes: Value
             .integer(max_bytes)
             .and_then(|n| n.to_usize())
             .unwrap_or(0)
-            .min(16 * 1024 * 1024);
-        let mut buf = vec![0u8; max_n];
+            .min(NET_READ_CHUNK_CAP);
+        if max_n == 0 {
+            let empty = rt
+                .gc
+                .alloc(Object::Bytes(std::borrow::Cow::Owned(Vec::new())));
+            return ok(rt, empty);
+        }
         let in_fiber = crate::conc::is_in_host_fiber(rt);
         let res = loop {
-            let step = match rt.net.unix_streams.get_mut(&sid) {
-                Some(stream) => {
-                    if in_fiber {
-                        let _ = stream.set_nonblocking(true);
-                    }
-                    let raw_fd = stream.as_raw_fd();
-                    (stream.read(&mut buf), raw_fd)
-                }
-                None => return err_net(rt, NET_ERR_CLOSED),
+            let stream = {
+                let Ok(net) = rt.gc.shared.net.lock() else {
+                    return err_net(rt, NET_ERR_CLOSED);
+                };
+                net.unix_streams.get(&sid).cloned()
             };
+            let Some(stream) = stream else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            if in_fiber {
+                let _ = stream.set_nonblocking(true);
+            }
+            let raw_fd = stream.as_raw_fd();
+            let step = NET_READ_SCRATCH.with(|cell| {
+                let mut scratch = cell.borrow_mut();
+                if scratch.len() < max_n {
+                    scratch.resize(max_n, 0);
+                }
+                let Some(buf_slice) = scratch.get_mut(..max_n) else {
+                    return Ok(Vec::new());
+                };
+                (&*stream)
+                    .read(buf_slice)
+                    .map(|n| buf_slice.get(..n).unwrap_or(&[]).to_vec())
+            });
             match step {
-                (Err(ref e), raw_fd)
+                Err(ref e)
                     if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 =>
                 {
                     if crate::conc::yield_wait_fd(rt, raw_fd, 1) {
                         return err_net(rt, NET_ERR_TIMED_OUT);
                     }
                 }
-                (res, _) => break res,
+                res => break res,
             }
         };
         match res {
-            Ok(n) => {
-                buf.truncate(n);
-                let b = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
+            Ok(data) => {
+                let b = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(data)));
                 ok(rt, b)
             }
             Err(e) => err_net(rt, io_err_to_net_code(&e)),
@@ -2767,25 +3452,28 @@ pub(crate) fn net_unix_write(rt: &mut Runtime, stream_id: Value, data: Value) ->
         use std::os::fd::AsRawFd as _;
         let in_fiber = crate::conc::is_in_host_fiber(rt);
         let res = loop {
-            let step = match rt.net.unix_streams.get_mut(&sid) {
-                Some(stream) => {
-                    if in_fiber {
-                        let _ = stream.set_nonblocking(true);
-                    }
-                    let raw_fd = stream.as_raw_fd();
-                    (stream.write(&bytes), raw_fd)
-                }
-                None => return err_net(rt, NET_ERR_CLOSED),
+            let stream = {
+                let Ok(net) = rt.gc.shared.net.lock() else {
+                    return err_net(rt, NET_ERR_CLOSED);
+                };
+                net.unix_streams.get(&sid).cloned()
             };
-            match step {
-                (Err(ref e), raw_fd)
+            let Some(stream) = stream else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            if in_fiber {
+                let _ = stream.set_nonblocking(true);
+            }
+            let raw_fd = stream.as_raw_fd();
+            match (&*stream).write(&bytes) {
+                Err(ref e)
                     if in_fiber && e.kind() == std::io::ErrorKind::WouldBlock && raw_fd >= 0 =>
                 {
                     if crate::conc::yield_wait_fd(rt, raw_fd, 4) {
                         return err_net(rt, NET_ERR_TIMED_OUT);
                     }
                 }
-                (res, _) => break res,
+                res => break res,
             }
         };
         match res {
@@ -2805,8 +3493,10 @@ pub(crate) fn net_unix_write(rt: &mut Runtime, stream_id: Value, data: Value) ->
 
 pub(crate) fn net_unix_close(rt: &mut Runtime, stream_id: Value) -> Value {
     #[cfg(unix)]
-    if let Ok(sid) = read_u64(rt, stream_id) {
-        let _ = rt.net.unix_streams.remove(&sid);
+    if let Ok(sid) = read_u64(rt, stream_id)
+        && let Ok(mut net) = rt.gc.shared.net.lock()
+    {
+        let _ = net.unix_streams.remove(&sid);
     }
     #[cfg(not(unix))]
     let _ = (rt, stream_id);
@@ -2815,8 +3505,10 @@ pub(crate) fn net_unix_close(rt: &mut Runtime, stream_id: Value) -> Value {
 
 pub(crate) fn net_unix_listener_close(rt: &mut Runtime, listener_id: Value) -> Value {
     #[cfg(unix)]
-    if let Ok(lid) = read_u64(rt, listener_id) {
-        let _ = rt.net.unix_listeners.remove(&lid);
+    if let Ok(lid) = read_u64(rt, listener_id)
+        && let Ok(mut net) = rt.gc.shared.net.lock()
+    {
+        let _ = net.unix_listeners.remove(&lid);
     }
     #[cfg(not(unix))]
     let _ = (rt, listener_id);
@@ -2836,8 +3528,21 @@ pub(crate) fn net_unix_into_fd(rt: &mut Runtime, stream_id: Value, nonblocking: 
     #[cfg(unix)]
     {
         use std::os::fd::IntoRawFd as _;
-        let Some(stream) = rt.net.unix_streams.remove(&sid) else {
+        let stream = {
+            let Ok(mut net) = rt.gc.shared.net.lock() else {
+                return err_net(rt, NET_ERR_CLOSED);
+            };
+            net.unix_streams.remove(&sid)
+        };
+        let Some(arc) = stream else {
             return err_net(rt, NET_ERR_CLOSED);
+        };
+        let stream = match Arc::try_unwrap(arc) {
+            Ok(s) => s,
+            Err(arc) => match arc.try_clone() {
+                Ok(s) => s,
+                Err(e) => return err_net(rt, io_err_to_net_code(&e)),
+            },
         };
         if let Err(e) = stream.set_nonblocking(nb) {
             return err_net(rt, io_err_to_net_code(&e));

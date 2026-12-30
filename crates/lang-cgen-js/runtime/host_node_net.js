@@ -54,6 +54,9 @@ registerNodeHostExtender((adapter) => {
             chunks: [],
             eof: false,
             closed: false,
+            split: false,
+            readerOpen: true,
+            writerOpen: true,
             errCode: null,
             readWaiter: null,
         };
@@ -119,7 +122,7 @@ registerNodeHostExtender((adapter) => {
             let socket = null;
             const promise = new Promise((resolve) => {
                 try {
-                    socket = net.createConnection({ host: h, port: p });
+                    socket = net.createConnection({ host: h, port: p, allowHalfOpen: true });
                 }
                 catch (e) {
                     resolve($err(mapNetErr(e)));
@@ -158,7 +161,7 @@ registerNodeHostExtender((adapter) => {
         netTcpListen(_rt, host, port) {
             const h = $unwrapDraft(host).s;
             const p = Number(port);
-            const server = net.createServer();
+            const server = net.createServer({ allowHalfOpen: true });
             const st = {
                 server,
                 queue: [],
@@ -221,12 +224,19 @@ registerNodeHostExtender((adapter) => {
         netTcpListenOpts(rt, host, port, _reuseAddr) {
             return adapter.netTcpListen(rt, host, port);
         },
-        netTcpSetOptions(_rt, streamId, nodelay, _sendBuf, _recvBuf) {
+        netTcpSetOptions(_rt, streamId, nodelay, _sendBuf, _recvBuf, keepAliveMs) {
             const st = tcpStreams.get(streamId);
             if (!st || st.closed)
                 return $err(10n);
             try {
                 st.socket.setNoDelay(Boolean(nodelay));
+                const ka = Number(keepAliveMs);
+                if (ka === 0) {
+                    st.socket.setKeepAlive(false);
+                }
+                else if (ka > 0) {
+                    st.socket.setKeepAlive(true, ka);
+                }
                 return $ok($UNIT);
             }
             catch (e) {
@@ -264,7 +274,7 @@ registerNodeHostExtender((adapter) => {
         },
         netTcpRead(_rt, streamId, maxBytes) {
             const st = tcpStreams.get(streamId);
-            if (!st || st.closed)
+            if (!st || st.closed || !st.readerOpen)
                 return $err(10n);
             const limit = Math.max(0, Number(maxBytes));
             if (limit === 0)
@@ -281,7 +291,7 @@ registerNodeHostExtender((adapter) => {
                 return $ok($mkBytes(new Uint8Array(0)));
             const promise = new Promise((resolve) => {
                 st.readWaiter = () => {
-                    if (st.closed) {
+                    if (st.closed || !st.readerOpen) {
                         resolve($err(10n));
                     }
                     else if (st.chunks.length > 0) {
@@ -305,9 +315,68 @@ registerNodeHostExtender((adapter) => {
                 },
             };
         },
+        netTcpReadBuf(rt, streamId, bufHandle, offset, count) {
+            const st = tcpStreams.get(streamId);
+            if (!st || st.closed || !st.readerOpen)
+                return $err(10n);
+            const entry = rt.sysBufs.get(Number(bufHandle));
+            if (!entry || !(entry.typed instanceof Uint8Array))
+                return $err(8n);
+            const off = Number(offset);
+            const cnt = Number(count);
+            if (!Number.isFinite(off) ||
+                !Number.isFinite(cnt) ||
+                off < 0 ||
+                cnt < 0 ||
+                off + cnt > entry.len) {
+                return $err(8n);
+            }
+            if (cnt === 0)
+                return $ok(0n);
+            const dst = entry.typed;
+            const copyOut = (chunk) => {
+                dst.set(chunk, off);
+                return $ok(BigInt(chunk.byteLength));
+            };
+            if (st.chunks.length > 0) {
+                return copyOut(consumeTcpBytes(st, cnt));
+            }
+            if (st.errCode !== null) {
+                const code = st.errCode;
+                st.errCode = null;
+                return $err(code);
+            }
+            if (st.eof)
+                return $ok(0n);
+            const promise = new Promise((resolve) => {
+                st.readWaiter = () => {
+                    if (st.closed || !st.readerOpen) {
+                        resolve($err(10n));
+                    }
+                    else if (st.chunks.length > 0) {
+                        resolve(copyOut(consumeTcpBytes(st, cnt)));
+                    }
+                    else if (st.errCode !== null) {
+                        const code = st.errCode;
+                        st.errCode = null;
+                        resolve($err(code));
+                    }
+                    else {
+                        resolve($ok(0n));
+                    }
+                };
+            });
+            return {
+                $rilAwait: true,
+                promise,
+                cancel: () => {
+                    st.readWaiter = null;
+                },
+            };
+        },
         netTcpWrite(_rt, streamId, data) {
             const st = tcpStreams.get(streamId);
-            if (!st || st.closed)
+            if (!st || st.closed || !st.writerOpen)
                 return $err(10n);
             const bytes = $unwrapDraft(data).b;
             const promise = new Promise((resolve) => {
@@ -325,17 +394,152 @@ registerNodeHostExtender((adapter) => {
             });
             return { $rilAwait: true, promise };
         },
+        netTcpWriteSlice(_rt, streamId, data, offset, count) {
+            const st = tcpStreams.get(streamId);
+            if (!st || st.closed || !st.writerOpen)
+                return $err(10n);
+            const bytes = $unwrapDraft(data).b;
+            const off = Number(offset);
+            const cnt = Number(count);
+            if (!Number.isFinite(off) ||
+                !Number.isFinite(cnt) ||
+                off < 0 ||
+                cnt < 0 ||
+                off + cnt > bytes.byteLength) {
+                return $err(8n);
+            }
+            if (cnt === 0)
+                return $ok(0n);
+            const sub = bytes.subarray(off, off + cnt);
+            const promise = new Promise((resolve) => {
+                try {
+                    st.socket.write(Buffer.from(sub.buffer, sub.byteOffset, sub.byteLength), (err) => {
+                        if (err)
+                            resolve($err(mapNetErr(err)));
+                        else
+                            resolve($ok(BigInt(sub.byteLength)));
+                    });
+                }
+                catch (e) {
+                    resolve($err(mapNetErr(e)));
+                }
+            });
+            return { $rilAwait: true, promise };
+        },
+        netTcpSplit(_rt, streamId) {
+            const st = tcpStreams.get(streamId);
+            if (st && !st.closed && !st.split) {
+                st.split = true;
+                st.readerOpen = true;
+                st.writerOpen = true;
+            }
+            return $UNIT;
+        },
+        netTcpReunite(_rt, readerId, writerId) {
+            const rid = readerId;
+            const wid = writerId;
+            if (rid !== wid)
+                return false;
+            const st = tcpStreams.get(rid);
+            if (!st || st.closed || !st.split || !st.readerOpen || !st.writerOpen)
+                return false;
+            st.split = false;
+            return true;
+        },
+        netTcpShutdown(_rt, streamId, how) {
+            const st = tcpStreams.get(streamId);
+            if (!st || st.closed)
+                return $err(10n);
+            const h = Number(how);
+            try {
+                if (h === 0) {
+                    if (!st.readerOpen)
+                        return $err(10n);
+                    st.eof = true;
+                    st.socket.pause();
+                    const w = st.readWaiter;
+                    st.readWaiter = null;
+                    if (w)
+                        w();
+                    return $ok($UNIT);
+                }
+                if (h === 1) {
+                    if (!st.writerOpen)
+                        return $err(10n);
+                    st.socket.end();
+                    return $ok($UNIT);
+                }
+                if (h === 2) {
+                    st.eof = true;
+                    st.socket.end();
+                    st.socket.pause();
+                    const w = st.readWaiter;
+                    st.readWaiter = null;
+                    if (w)
+                        w();
+                    return $ok($UNIT);
+                }
+                return $err(8n);
+            }
+            catch (e) {
+                return $err(mapNetErr(e));
+            }
+        },
         netTcpClose(_rt, streamId) {
             const id = streamId;
             const st = tcpStreams.get(id);
             if (st) {
                 st.closed = true;
+                st.readerOpen = false;
+                st.writerOpen = false;
                 tcpStreams.delete(id);
                 const w = st.readWaiter;
                 st.readWaiter = null;
                 st.socket.destroy();
                 if (w)
                     w();
+            }
+            return $UNIT;
+        },
+        netTcpCloseReader(_rt, readerId) {
+            const id = readerId;
+            const st = tcpStreams.get(id);
+            if (st) {
+                st.readerOpen = false;
+                const w = st.readWaiter;
+                st.readWaiter = null;
+                if (w)
+                    w();
+                if (!st.split || !st.writerOpen) {
+                    st.closed = true;
+                    tcpStreams.delete(id);
+                    st.socket.destroy();
+                }
+            }
+            return $UNIT;
+        },
+        netTcpCloseWriter(_rt, writerId) {
+            const id = writerId;
+            const st = tcpStreams.get(id);
+            if (st) {
+                st.writerOpen = false;
+                if (!st.split || !st.readerOpen) {
+                    st.closed = true;
+                    tcpStreams.delete(id);
+                    const w = st.readWaiter;
+                    st.readWaiter = null;
+                    st.socket.destroy();
+                    if (w)
+                        w();
+                }
+                else {
+                    try {
+                        st.socket.end();
+                    }
+                    catch {
+                        // ignore
+                    }
+                }
             }
             return $UNIT;
         },
@@ -361,6 +565,26 @@ registerNodeHostExtender((adapter) => {
             if (!addr || typeof addr === "string")
                 return $err(9n);
             return $ok($mkTup([$mkStr(addr.address), BigInt(addr.port)]));
+        },
+        netTcpStreamLocalAddr(_rt, streamId) {
+            const st = tcpStreams.get(streamId);
+            if (!st || st.closed)
+                return $err(10n);
+            const addr = st.socket.localAddress;
+            const port = st.socket.localPort;
+            if (!addr || typeof port !== "number")
+                return $err(9n);
+            return $ok($mkTup([$mkStr(addr), BigInt(port)]));
+        },
+        netTcpStreamPeerAddr(_rt, streamId) {
+            const st = tcpStreams.get(streamId);
+            if (!st || st.closed)
+                return $err(10n);
+            const addr = st.socket.remoteAddress;
+            const port = st.socket.remotePort;
+            if (!addr || typeof port !== "number")
+                return $err(9n);
+            return $ok($mkTup([$mkStr(addr), BigInt(port)]));
         },
         netUdpBind(_rt, host, port) {
             const h = $unwrapDraft(host).s;
@@ -526,7 +750,7 @@ registerNodeHostExtender((adapter) => {
             let socket = null;
             const promise = new Promise((resolve) => {
                 let settled = false;
-                const s = net.createConnection({ path: sockPath });
+                const s = net.createConnection({ path: sockPath, allowHalfOpen: true });
                 socket = s;
                 const onConnect = () => {
                     if (settled)
@@ -557,7 +781,7 @@ registerNodeHostExtender((adapter) => {
         },
         netUnixListen(_rt, p) {
             const sockPath = $unwrapDraft(p).s;
-            const server = net.createServer();
+            const server = net.createServer({ allowHalfOpen: true });
             const st = {
                 server,
                 queue: [],

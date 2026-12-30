@@ -853,8 +853,14 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
         RuntimeOp::NetTcpRead => {
             format!("(_OP_FOREIGN, _Ops.net_tcp_read, [{a0}, {a1}], {cl})")
         }
+        RuntimeOp::NetTcpReadBuf => {
+            format!("(_OP_FOREIGN, _Ops.net_tcp_read_buf, [{a0}, {a1}, {a2}, {a3}], {cl})")
+        }
         RuntimeOp::NetTcpWrite => {
             format!("(_OP_FOREIGN, _Ops.net_tcp_write, [{a0}, {a1}], {cl})")
+        }
+        RuntimeOp::NetTcpWriteSlice => {
+            format!("(_OP_FOREIGN, _Ops.net_tcp_write_slice, [{a0}, {a1}, {a2}, {a3}], {cl})")
         }
         RuntimeOp::NetUdpSendTo => {
             format!("(_OP_FOREIGN, _Ops.net_udp_send_to, [{a0}, {a1}, {a2}, {a3}], {cl})")
@@ -1313,14 +1319,27 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::NetTcpListen => format!("_Ops.net_tcp_listen(_rt, {a0}, {a1})"),
         RuntimeOp::NetTcpListenOpts => format!("_Ops.net_tcp_listen_opts(_rt, {a0}, {a1}, {a2})"),
         RuntimeOp::NetTcpSetOptions => {
-            format!("_Ops.net_tcp_set_options(_rt, {a0}, {a1}, {a2}, {a3})")
+            format!("_Ops.net_tcp_set_options(_rt, {a0}, {a1}, {a2}, {a3}, {a4})")
         }
         RuntimeOp::NetTcpAccept => format!("_Ops.net_tcp_accept(_rt, {a0})"),
         RuntimeOp::NetTcpRead => format!("_Ops.net_tcp_read(_rt, {a0}, {a1})"),
+        RuntimeOp::NetTcpReadBuf => {
+            format!("_Ops.net_tcp_read_buf(_rt, {a0}, {a1}, {a2}, {a3})")
+        }
         RuntimeOp::NetTcpWrite => format!("_Ops.net_tcp_write(_rt, {a0}, {a1})"),
+        RuntimeOp::NetTcpWriteSlice => {
+            format!("_Ops.net_tcp_write_slice(_rt, {a0}, {a1}, {a2}, {a3})")
+        }
+        RuntimeOp::NetTcpSplit => format!("_Ops.net_tcp_split(_rt, {a0})"),
+        RuntimeOp::NetTcpReunite => format!("_Ops.net_tcp_reunite(_rt, {a0}, {a1})"),
+        RuntimeOp::NetTcpShutdown => format!("_Ops.net_tcp_shutdown(_rt, {a0}, {a1})"),
         RuntimeOp::NetTcpClose => format!("_Ops.net_tcp_close(_rt, {a0})"),
+        RuntimeOp::NetTcpCloseReader => format!("_Ops.net_tcp_close_reader(_rt, {a0})"),
+        RuntimeOp::NetTcpCloseWriter => format!("_Ops.net_tcp_close_writer(_rt, {a0})"),
         RuntimeOp::NetTcpListenerClose => format!("_Ops.net_tcp_listener_close(_rt, {a0})"),
         RuntimeOp::NetTcpLocalAddr => format!("_Ops.net_tcp_local_addr(_rt, {a0})"),
+        RuntimeOp::NetTcpStreamLocalAddr => format!("_Ops.net_tcp_stream_local_addr(_rt, {a0})"),
+        RuntimeOp::NetTcpStreamPeerAddr => format!("_Ops.net_tcp_stream_peer_addr(_rt, {a0})"),
         RuntimeOp::NetUdpBind => format!("_Ops.net_udp_bind(_rt, {a0}, {a1})"),
         RuntimeOp::NetUdpSendTo => format!("_Ops.net_udp_send_to(_rt, {a0}, {a1}, {a2}, {a3})"),
         RuntimeOp::NetUdpRecvFrom => format!("_Ops.net_udp_recv_from(_rt, {a0}, {a1})"),

@@ -5,6 +5,7 @@ impl Analyzer<'_> {
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
+        intrinsic: Option<lang_hir::Intrinsic>,
         sig: Option<&lang_ty::Callable>,
         args: &[(usize, Mode, Datum)],
         span: Span,
@@ -12,7 +13,11 @@ impl Analyzer<'_> {
         let Some(sig) = sig else {
             return;
         };
-        self.charge_call_effects(ctx, ledger, sig, None, false, span);
+        let direct_only = matches!(
+            intrinsic,
+            Some(lang_hir::Intrinsic::ConcScopeEnter | lang_hir::Intrinsic::ConcSpawn)
+        );
+        self.charge_call_effects_mode(ctx, ledger, sig, None, false, direct_only, span);
         for (index, _, value) in args {
             if sig
                 .parameters
@@ -120,7 +125,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         use lang_hir::Intrinsic;
-        self.apply_primitive_signature(ctx, ledger, sig, args, span);
+        self.apply_primitive_signature(ctx, ledger, intrinsic, sig, args, span);
         let first = args
             .iter()
             .find(|(index, _, _)| *index == 0)

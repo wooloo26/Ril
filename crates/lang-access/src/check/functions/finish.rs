@@ -91,7 +91,7 @@ impl Analyzer<'_> {
                 Obligation::DirectOpenEffect => {
                     used_direct_open_effect = true;
                 }
-                Obligation::Effect(effect) => {
+                Obligation::Effect(effect) | Obligation::DirectEffect(effect) => {
                     self.record_effect_use(fun, &mut summary, effect, None);
                 }
                 Obligation::Operation(operation) => {

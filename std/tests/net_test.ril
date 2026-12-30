@@ -512,3 +512,372 @@ fn test_net_standalone_host_handlers_and_error_paths() @io -> () {
         }
     }
 }
+
+meta[Test::Case]
+fn test_net_sim_split_full_duplex_reunite_shutdown_eof_and_read_buffer() -> () {
+    Task::simulate(42, 0, \-> {
+        Net::simulate(Net::SimulationConfig::(.{ latency_ms: 0 }), \-> {
+            let listener = match Net::Tcp::listen(Net::SocketAddress::(.{
+                host: "127.0.0.1",
+                port: 0,
+            })) {
+                Ok(l) -> l
+                Err(e) -> panic(Net::message(e))
+            }
+            let bound = match Net::Tcp::local_address(ref listener) {
+                Ok(a) -> a
+                Err(e) -> {
+                    Net::Tcp::close_listener(listener)
+                    panic(Net::message(e))
+                }
+            }
+
+            -- 1. Move `listener` into `server_task`; cooperative `accept` suspends until client connects.
+            with Task::scope() as mut s
+            let server_task = Task::spawn(mut s, \-> {
+                defer Net::Tcp::close_listener(listener)
+                let (srv, peer_addr) = match Net::Tcp::accept(ref listener) {
+                    Ok(pair) -> pair
+                    Err(e) -> panic(Net::message(e))
+                }
+                defer Net::Tcp::close_stream(srv)
+
+                let srv_local = match Net::Tcp::stream_local_address(ref srv) {
+                    Ok(a) -> a
+                    Err(e) -> panic(Net::message(e))
+                }
+                let srv_peer = match Net::Tcp::stream_peer_address(ref srv) {
+                    Ok(a) -> a
+                    Err(e) -> panic(Net::message(e))
+                }
+                Test::assert_eq(srv_local._.port, bound._.port)
+                Test::assert_eq(srv_peer._.port, peer_addr._.port)
+
+                -- Read client chunks until EOF (`Ok(bytes"")`) after client's `shutdown_writer`.
+                let mut acc = Bytes::Builder::create()
+                loop @diverge {
+                    let chunk = match Net::Tcp::read(ref srv, 64) {
+                        Ok(b) -> b
+                        Err(e) -> panic(Net::message(e))
+                    }
+                    if len(chunk) == 0 {
+                        break
+                    }
+                    Bytes::Builder::push_slice(mut acc, chunk)
+                    recur()
+                }
+                let received = Bytes::Builder::finish(ref acc)
+                -- Client shut down write only, so server can still write its reply back!
+                let _ = match Net::Tcp::write(
+                    ref srv,
+                    Bytes::concat_all([bytes"echo:", received]),
+                ) {
+                    Ok(n) -> n
+                    Err(e) -> panic(Net::message(e))
+                }
+                match Net::Tcp::shutdown(ref srv, Net::Shutdown::Write) {
+                    Ok() -> ()
+                    Err(e) -> panic(Net::message(e))
+                }
+                received
+            })
+
+            -- Delay connect slightly so server's `accept` genuinely suspends cooperatively first.
+            Time::sleep_ms(5)
+            let cli1 = match Net::Tcp::connect(bound) {
+                Ok(c) -> c
+                Err(e) -> panic(Net::message(e))
+            }
+            defer(cli1) Net::Tcp::close_stream(cli1)
+            let cli_peer = match Net::Tcp::stream_peer_address(ref cli1) {
+                Ok(a) -> a
+                Err(e) -> panic(Net::message(e))
+            }
+            Test::assert_eq(cli_peer._.port, bound._.port)
+
+            -- 2. Split + mismatched reunite (`Err((r, w))`) + matched reunite (`Ok(stream)`).
+            let dummy_l = match Net::Tcp::listen(Net::SocketAddress::(.{
+                host: "127.0.0.1",
+                port: 0,
+            })) {
+                Ok(l) -> l
+                Err(e) -> panic(Net::message(e))
+            }
+            defer Net::Tcp::close_listener(dummy_l)
+            let dummy_addr = match Net::Tcp::local_address(ref dummy_l) {
+                Ok(a) -> a
+                Err(e) -> panic(Net::message(e))
+            }
+            let cli2 = match Net::Tcp::connect(dummy_addr) {
+                Ok(c) -> c
+                Err(e) -> panic(Net::message(e))
+            }
+            defer(cli2) Net::Tcp::close_stream(cli2)
+            let (srv2, _) = match Net::Tcp::accept(ref dummy_l) {
+                Ok(p) -> p
+                Err(e) -> panic(Net::message(e))
+            }
+            defer Net::Tcp::close_stream(srv2)
+            let (r1, w1) = Net::Tcp::split(cli1)
+            let (r2, w2) = Net::Tcp::split(cli2)
+            let (r1_back, w2_back) = match Net::Tcp::reunite(r1, w2) {
+                Err(r, w) -> (r, w)
+                Ok(bad) -> {
+                    Net::Tcp::close_stream(bad)
+                    panic("mismatched reunite must fail")
+                }
+            }
+            let cli2_reunited = match Net::Tcp::reunite(r2, w2_back) {
+                Ok(st) -> st
+                Err(r, w) -> {
+                    Net::Tcp::close_reader(r)
+                    Net::Tcp::close_writer(w)
+                    panic("matched reunite failed")
+                }
+            }
+            Net::Tcp::close_stream(cli2_reunited)
+            let cli1_reunited = match Net::Tcp::reunite(r1_back, w1) {
+                Ok(st) -> st
+                Err(r, w) -> {
+                    Net::Tcp::close_reader(r)
+                    Net::Tcp::close_writer(w)
+                    panic("matched reunite 1 failed")
+                }
+            }
+
+            -- 3. Full-duplex split moved across two `Task::spawn` fibers via `linear fn`.
+            let (reader, writer) = Net::Tcp::split(cli1_reunited)
+            defer(reader) Net::Tcp::close_reader(reader)
+            defer(writer) Net::Tcp::close_writer(writer)
+            let writer_task = Task::spawn(mut s, \-> {
+                defer Net::Tcp::close_writer(writer)
+                match Net::Tcp::write_half_slice(ref writer, bytes"xxFULL_DUPLEXyy", 2, 11) {
+                    Ok(n) -> Test::assert_eq(n, 11)
+                    Err(e) -> panic(Net::message(e))
+                }
+                match Net::Tcp::write_half_slice(ref writer, bytes"abc", 2, 5) {
+                    Err(Net::Error::InvalidInput) -> ()
+                    Ok(_) -> panic("expected InvalidInput on out-of-bounds write_half_slice")
+                    Err(e) -> panic("unexpected err: {Net::message(e)}")
+                }
+                match Net::Tcp::shutdown_writer(ref writer) {
+                    Ok() -> ()
+                    Err(e) -> panic(Net::message(e))
+                }
+            })
+            let reader_task = Task::spawn(mut s, \-> {
+                defer Net::Tcp::close_reader(reader)
+                let Ok(buf) = Sys::Buffer::alloc<U8>(32, 0) else {
+                    panic("alloc read_half_buffer failed")
+                }
+                match Net::Tcp::read_half_buffer(ref reader, buf, 0, 32) {
+                    Ok(n, b) -> {
+                        defer Sys::Buffer::free(b)
+                        let reply = if n <= len(ref b) {
+                            Bytes::from_slice(ref b, 0, n)
+                        } else {
+                            bytes""
+                        }
+                        -- Next read must observe EOF (`0` bytes).
+                        let eof_chunk = match Net::Tcp::read_half(ref reader, 16) {
+                            Ok(e) -> e
+                            Err(e) -> panic(Net::message(e))
+                        }
+                        Test::assert_eq(len(eof_chunk), 0)
+                        reply
+                    }
+                    Err(e, b) -> {
+                        Sys::Buffer::free(b)
+                        panic(Net::message(e))
+                    }
+                }
+            })
+
+            Task::await(writer_task)
+            let reply = Task::await(reader_task)
+            let srv_got = Task::await(server_task)
+            Test::assert_eq(srv_got, bytes"FULL_DUPLEX")
+            Test::assert_eq(reply, bytes"echo:FULL_DUPLEX")
+
+            -- 4. `Task::timeout` cancels stalled `Tcp::accept` cleanly.
+            let idle_listener = match Net::Tcp::listen(Net::SocketAddress::(.{
+                host: "127.0.0.1",
+                port: 0,
+            })) {
+                Ok(l) -> l
+                Err(e) -> panic(Net::message(e))
+            }
+            defer Net::Tcp::close_listener(idle_listener)
+            match Task::timeout(10, \-> {
+                match Net::Tcp::accept(ref idle_listener) {
+                    Ok(st, _) -> {
+                        Net::Tcp::close_stream(st)
+                        1
+                    }
+                    Err(_) -> 0
+                }
+            }) {
+                Time::Timeout::TimedOut -> ()
+                Time::Timeout::Completed(_) -> panic("expected simulated accept timeout")
+            }
+        })
+    })
+}
+
+meta[Test::Case, Test::tag("io")]
+fn test_net_host_split_full_duplex_reunite_shutdown_keepalive_and_read_buffer() @io -> () {
+    Task::host(\-> {
+        with Net::host()
+        let listener = match Net::Tcp::listen(Net::SocketAddress::(.{
+            host: "127.0.0.1",
+            port: 0,
+        })) {
+            Ok(l) -> l
+            Err(e) -> panic(Net::message(e))
+        }
+        let bound = match Net::Tcp::local_address(ref listener) {
+            Ok(a) -> a
+            Err(e) -> {
+                Net::Tcp::close_listener(listener)
+                panic(Net::message(e))
+            }
+        }
+
+        with Task::scope() as mut s
+        let server_task = Task::spawn(mut s, \-> {
+            defer Net::Tcp::close_listener(listener)
+            let (srv, _) = match Net::Tcp::accept(ref listener) {
+                Ok(p) -> p
+                Err(e) -> panic(Net::message(e))
+            }
+            defer Net::Tcp::close_stream(srv)
+
+            let mut acc = Bytes::Builder::create()
+            loop @diverge {
+                let chunk = match Net::Tcp::read(ref srv, 64) {
+                    Ok(b) -> b
+                    Err(e) -> panic(Net::message(e))
+                }
+                if len(chunk) == 0 {
+                    break
+                }
+                Bytes::Builder::push_slice(mut acc, chunk)
+                recur()
+            }
+            let got = Bytes::Builder::finish(ref acc)
+            let _ = match Net::Tcp::write(ref srv, Bytes::concat_all([bytes"host:", got])) {
+                Ok(n) -> n
+                Err(e) -> panic(Net::message(e))
+            }
+            match Net::Tcp::shutdown(ref srv, Net::Shutdown::Write) {
+                Ok() -> ()
+                Err(e) -> panic(Net::message(e))
+            }
+            got
+        })
+
+        let cli = match Net::Tcp::connect(bound) {
+            Ok(c) -> c
+            Err(e) -> panic(Net::message(e))
+        }
+        match Net::Tcp::set_options(
+            ref cli,
+            Net::TcpOptions::(.{
+                no_delay: true,
+                keep_alive_ms: Some(15000),
+            }),
+        ) {
+            Ok() -> ()
+            Err(e) -> panic(Net::message(e))
+        }
+        let local_a = match Net::Tcp::stream_local_address(ref cli) {
+            Ok(a) -> a
+            Err(e) -> panic(Net::message(e))
+        }
+        let peer_a = match Net::Tcp::stream_peer_address(ref cli) {
+            Ok(a) -> a
+            Err(e) -> panic(Net::message(e))
+        }
+        Test::assert(local_a._.port > 0)
+        Test::assert_eq(peer_a._.port, bound._.port)
+
+        -- Split -> reunite -> re-split into full-duplex fibers.
+        let (r0, w0) = Net::Tcp::split(cli)
+        let cli_again = match Net::Tcp::reunite(r0, w0) {
+            Ok(st) -> st
+            Err(r, w) -> {
+                Net::Tcp::close_reader(r)
+                Net::Tcp::close_writer(w)
+                panic("host reunite failed")
+            }
+        }
+        let (reader, writer) = Net::Tcp::split(cli_again)
+        defer(reader) Net::Tcp::close_reader(reader)
+        defer(writer) Net::Tcp::close_writer(writer)
+        let writer_task = Task::spawn(mut s, \-> {
+            defer Net::Tcp::close_writer(writer)
+            match Net::Tcp::write_half_slice(ref writer, bytes"--SPLIT_OK--", 2, 8) {
+                Ok(n) -> Test::assert_eq(n, 8)
+                Err(e) -> panic(Net::message(e))
+            }
+            match Net::Tcp::shutdown_writer(ref writer) {
+                Ok() -> ()
+                Err(e) -> panic(Net::message(e))
+            }
+        })
+        let reader_task = Task::spawn(mut s, \-> {
+            defer Net::Tcp::close_reader(reader)
+            let mut out = Bytes::Builder::create()
+            let Ok(buf0) = Sys::Buffer::alloc<U8>(32, 0) else {
+                panic("alloc host read_half_buffer")
+            }
+            loop @diverge buf0 as cur_buf {
+                match Net::Tcp::read_half_buffer(ref reader, cur_buf, 0, 32) {
+                    Ok(n, b) -> {
+                        if n == 0 {
+                            Sys::Buffer::free(b)
+                            break
+                        }
+                        if n <= len(ref b) {
+                            Bytes::Builder::push_slice(mut out, Bytes::from_slice(ref b, 0, n))
+                        }
+                        recur(b)
+                    }
+                    Err(e, b) -> {
+                        Sys::Buffer::free(b)
+                        panic(Net::message(e))
+                    }
+                }
+            }
+            Bytes::Builder::finish(ref out)
+        })
+
+        Task::await(writer_task)
+        let host_reply = Task::await(reader_task)
+        let srv_got = Task::await(server_task)
+        Test::assert_eq(srv_got, bytes"SPLIT_OK")
+        Test::assert_eq(host_reply, bytes"host:SPLIT_OK")
+
+        -- Verify `Task::timeout` cancels a stalled `Tcp::accept` cleanly.
+        let idle_listener = match Net::Tcp::listen(Net::SocketAddress::(.{
+            host: "127.0.0.1",
+            port: 0,
+        })) {
+            Ok(l) -> l
+            Err(e) -> panic(Net::message(e))
+        }
+        defer Net::Tcp::close_listener(idle_listener)
+        match Task::timeout(30, \-> {
+            match Net::Tcp::accept(ref idle_listener) {
+                Ok(st, _) -> {
+                    Net::Tcp::close_stream(st)
+                    1
+                }
+                Err(_) -> 0
+            }
+        }) {
+            Time::Timeout::TimedOut -> ()
+            Time::Timeout::Completed(_) -> panic("expected host accept timeout")
+        }
+    })
+}

@@ -51,8 +51,21 @@ pub type nom SocketAddress(.{ host: str, port: U16 })
 -- Received UDP datagram payload paired with the sender's address.
 pub type nom UdpPacket(.{ data: bytes, from: SocketAddress })
 
--- Must-consume TCP stream handle; close with `Net::Tcp::close_stream`.
+-- Must-consume TCP stream handle; close with `Net::Tcp::close_stream` or split via `Net::Tcp::split`.
 pub linear type(sub) nom TcpStream(U64)
+
+-- Must-consume read half of a split TCP stream; close with `Net::Tcp::close_reader` or recombine via `Net::Tcp::reunite`.
+pub linear type(sub) nom TcpReader(U64)
+
+-- Must-consume write half of a split TCP stream; close with `Net::Tcp::close_writer` or recombine via `Net::Tcp::reunite`.
+pub linear type(sub) nom TcpWriter(U64)
+
+-- Shutdown direction passed to `Net::Tcp::shutdown`.
+pub type sum Shutdown {
+    Read
+    Write
+    Both
+}
 
 -- Must-consume TCP listener handle; close with `Net::Tcp::close_listener`.
 pub linear type(sub) nom TcpListener(U64)
@@ -71,6 +84,7 @@ pub type nom TcpOptions(.{
     no_delay: bool = false,
     send_buffer_bytes: ?U32 = None,
     receive_buffer_bytes: ?U32 = None,
+    keep_alive_ms: ?U32 = None,
 })
 
 -- TCP listener socket options applied prior to binding via `Net::Tcp::listen`.
@@ -90,15 +104,26 @@ fn tcp_connect_raw(hostname: str, port: U16) @io @gc -> !<int, int>
 fn tcp_listen_opts_raw(hostname: str, port: U16, reuse_address: bool) @io @gc -> !<int, int>
 fn tcp_accept_raw(listener_id: U64) @io @gc -> !<(int, str, int), int>
 fn tcp_read_raw(stream_id: U64, max_bytes: Nat) @io @gc -> !<bytes, int>
+mut fn tcp_read_buf_raw(stream_id: U64, mut buf: Sys::Buffer<U8>, offset: U62, count: U62)
+    @io @gc -> !<int, int>
 fn tcp_write_raw(stream_id: U64, data: bytes) @io @gc -> !<int, int>
+fn tcp_write_slice_raw(stream_id: U64, data: bytes, offset: U62, count: U62) @io @gc -> !<int, int>
+fn tcp_split_raw(stream_id: U64) @io @gc -> ()
+fn tcp_reunite_raw(reader_id: U64, writer_id: U64) @io @gc -> bool
+fn tcp_shutdown_raw(stream_id: U64, how: I32) @io @gc -> !<(), int>
 fn tcp_close_raw(stream_id: U64) @io @gc -> ()
+fn tcp_close_reader_raw(reader_id: U64) @io @gc -> ()
+fn tcp_close_writer_raw(writer_id: U64) @io @gc -> ()
 fn tcp_listener_close_raw(listener_id: U64) @io @gc -> ()
 fn tcp_local_addr_raw(listener_id: U64) @io @gc -> !<(str, int), int>
+fn tcp_stream_local_addr_raw(stream_id: U64) @io @gc -> !<(str, int), int>
+fn tcp_stream_peer_addr_raw(stream_id: U64) @io @gc -> !<(str, int), int>
 fn tcp_set_options_raw(
     stream_id: U64,
     no_delay: bool,
     send_buffer: int,
     receive_buffer: int,
+    keep_alive_ms: int,
 ) @io @gc -> !<(), int>
 fn tcp_into_fd_raw(stream_id: U64, nonblocking: bool) @io @gc -> !<int, int>
 fn udp_bind_raw(hostname: str, port: U16) @io @gc -> !<int, int>
@@ -177,11 +202,45 @@ pub eff Tcp {
     ) -> !<TcpListener, Error>
     ref fn accept(ref listener: TcpListener) @ctl -> !<(TcpStream, SocketAddress), Error>
     ref fn read(ref stream: TcpStream, max_bytes: Nat) @ctl -> !<bytes, Error>
+    ref fn read_buffer(
+        ref stream: TcpStream,
+        buf: Sys::Buffer<U8>,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @ctl -> !<(U62, Sys::Buffer<U8>), (Error, Sys::Buffer<U8>)>
     ref fn write(ref stream: TcpStream, data: bytes) @ctl -> !<U62, Error>
+    ref fn write_slice(
+        ref stream: TcpStream,
+        data: bytes,
+        offset: U62,
+        count: U62,
+    ) @ctl -> !<U62, Error>
+    fn split(stream: TcpStream) -> (TcpReader, TcpWriter)
+    fn reunite(reader: TcpReader, writer: TcpWriter) -> !<TcpStream, (TcpReader, TcpWriter)>
+    ref fn read_half(ref reader: TcpReader, max_bytes: Nat) @ctl -> !<bytes, Error>
+    ref fn read_half_buffer(
+        ref reader: TcpReader,
+        buf: Sys::Buffer<U8>,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @ctl -> !<(U62, Sys::Buffer<U8>), (Error, Sys::Buffer<U8>)>
+    ref fn write_half(ref writer: TcpWriter, data: bytes) @ctl -> !<U62, Error>
+    ref fn write_half_slice(
+        ref writer: TcpWriter,
+        data: bytes,
+        offset: U62,
+        count: U62,
+    ) @ctl -> !<U62, Error>
+    ref fn shutdown(ref stream: TcpStream, how: Shutdown) -> !<(), Error>
+    ref fn shutdown_writer(ref writer: TcpWriter) -> !<(), Error>
     ref fn set_options(ref stream: TcpStream, options: TcpOptions) -> !<(), Error>
     fn close_stream(stream: TcpStream) -> ()
+    fn close_reader(reader: TcpReader) -> ()
+    fn close_writer(writer: TcpWriter) -> ()
     fn close_listener(listener: TcpListener) -> ()
     ref fn local_address(ref listener: TcpListener) -> !<SocketAddress, Error>
+    ref fn stream_local_address(ref stream: TcpStream) -> !<SocketAddress, Error>
+    ref fn stream_peer_address(ref stream: TcpStream) -> !<SocketAddress, Error>
 }
 
 -- UDP datagram socket capability effect.
@@ -257,6 +316,37 @@ pub with fn dns_host() @io @with(Dns) -> () {
     }
 }
 
+fn shutdown_code(how: Shutdown) -> I32 {
+    match how {
+        Shutdown::Read -> 0
+        Shutdown::Write -> 1
+        Shutdown::Both -> 2
+    }
+}
+
+fn read_buf_host_impl(
+    stream_id: U64,
+    buf: Sys::Buffer<U8>,
+    offset: U62,
+    count: U62,
+) @io @gc -> !<(U62, Sys::Buffer<U8>), (Error, Sys::Buffer<U8>)> {
+    let mut b = buf
+    defer(b) Sys::Buffer::free(b)
+    let cap = len(ref b)
+    if offset > cap {
+        return Err(Error::InvalidInput, b)
+    }
+    let rem = cap - offset
+    let want = if count < rem { count } else { rem }
+    match tcp_read_buf_raw(stream_id, mut b, offset, want) {
+        Ok(raw_n) -> match clamp_u62(raw_n) {
+            Ok(n) -> Ok(n, b)
+            Err(e) -> Err(e, b)
+        }
+        Err(code) -> Err(decode_error(code), b)
+    }
+}
+
 -- Bridges `Net::Tcp` to the host TCP stack.
 meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn tcp_host() @io @with(Tcp) -> () {
@@ -300,6 +390,10 @@ pub with fn tcp_host() @io @with(Tcp) -> () {
             }
             Ctl::resume(k, res)
         }
+        @ctl Tcp::read_buffer = \ref stream, buf, offset, count, k -> {
+            let res = read_buf_host_impl(stream._, buf, offset, count)
+            Ctl::resume(k, res)
+        }
         @ctl Tcp::write = \ref stream, data, k -> {
             let res = match tcp_write_raw(stream._, data) {
                 Ok(n) -> clamp_u62(n)
@@ -307,10 +401,69 @@ pub with fn tcp_host() @io @with(Tcp) -> () {
             }
             Ctl::resume(k, res)
         }
+        @ctl Tcp::write_slice = \ref stream, data, offset, count, k -> {
+            let res = match tcp_write_slice_raw(stream._, data, offset, count) {
+                Ok(n) -> clamp_u62(n)
+                Err(code) -> Err(decode_error(code))
+            }
+            Ctl::resume(k, res)
+        }
+        Tcp::split = \stream -> {
+            let TcpStream::(id) = stream
+            tcp_split_raw(id)
+            (TcpReader::(id), TcpWriter::(id))
+        }
+        Tcp::reunite = \reader, writer -> {
+            let TcpReader::(rid) = reader
+            let TcpWriter::(wid) = writer
+            if tcp_reunite_raw(rid, wid) {
+                Ok(TcpStream::(rid))
+            } else {
+                Err(TcpReader::(rid), TcpWriter::(wid))
+            }
+        }
+        @ctl Tcp::read_half = \ref reader, max_bytes, k -> {
+            let res = match tcp_read_raw(reader._, max_bytes) {
+                Ok(data) -> Ok(data)
+                Err(code) -> Err(decode_error(code))
+            }
+            Ctl::resume(k, res)
+        }
+        @ctl Tcp::read_half_buffer = \ref reader, buf, offset, count, k -> {
+            let res = read_buf_host_impl(reader._, buf, offset, count)
+            Ctl::resume(k, res)
+        }
+        @ctl Tcp::write_half = \ref writer, data, k -> {
+            let res = match tcp_write_raw(writer._, data) {
+                Ok(n) -> clamp_u62(n)
+                Err(code) -> Err(decode_error(code))
+            }
+            Ctl::resume(k, res)
+        }
+        @ctl Tcp::write_half_slice = \ref writer, data, offset, count, k -> {
+            let res = match tcp_write_slice_raw(writer._, data, offset, count) {
+                Ok(n) -> clamp_u62(n)
+                Err(code) -> Err(decode_error(code))
+            }
+            Ctl::resume(k, res)
+        }
+        Tcp::shutdown = \ref stream, how -> {
+            match tcp_shutdown_raw(stream._, shutdown_code(how)) {
+                Ok() -> Ok()
+                Err(code) -> Err(decode_error(code))
+            }
+        }
+        Tcp::shutdown_writer = \ref writer -> {
+            match tcp_shutdown_raw(writer._, 1) {
+                Ok() -> Ok()
+                Err(code) -> Err(decode_error(code))
+            }
+        }
         Tcp::set_options = \ref stream, options -> {
             let sbuf = options._.send_buffer_bytes ?? -1
             let rbuf = options._.receive_buffer_bytes ?? -1
-            match tcp_set_options_raw(stream._, options._.no_delay, sbuf, rbuf) {
+            let ka = options._.keep_alive_ms ?? -1
+            match tcp_set_options_raw(stream._, options._.no_delay, sbuf, rbuf, ka) {
                 Ok() -> Ok()
                 Err(code) -> Err(decode_error(code))
             }
@@ -319,12 +472,32 @@ pub with fn tcp_host() @io @with(Tcp) -> () {
             let TcpStream::(id) = stream
             tcp_close_raw(id)
         }
+        Tcp::close_reader = \reader -> {
+            let TcpReader::(id) = reader
+            tcp_close_reader_raw(id)
+        }
+        Tcp::close_writer = \writer -> {
+            let TcpWriter::(id) = writer
+            tcp_close_writer_raw(id)
+        }
         Tcp::close_listener = \listener -> {
             let TcpListener::(id) = listener
             tcp_listener_close_raw(id)
         }
         Tcp::local_address = \ref listener -> {
             match tcp_local_addr_raw(listener._) {
+                Ok(hostname, raw_port) -> make_socket_address(hostname, raw_port)
+                Err(code) -> Err(decode_error(code))
+            }
+        }
+        Tcp::stream_local_address = \ref stream -> {
+            match tcp_stream_local_addr_raw(stream._) {
+                Ok(hostname, raw_port) -> make_socket_address(hostname, raw_port)
+                Err(code) -> Err(decode_error(code))
+            }
+        }
+        Tcp::stream_peer_address = \ref stream -> {
+            match tcp_stream_peer_addr_raw(stream._) {
                 Ok(hostname, raw_port) -> make_socket_address(hostname, raw_port)
                 Err(code) -> Err(decode_error(code))
             }
@@ -455,6 +628,12 @@ type SimulatedNetState = .{
     mut tcp_accept_queues: [U64: [](U64, SocketAddress)],
     mut tcp_peers: [U64: U64],
     mut tcp_rx: [U64: bytes],
+    mut tcp_stream_local_addrs: [U64: SocketAddress],
+    mut tcp_stream_peer_addrs: [U64: SocketAddress],
+    -- `0` = Whole, `1` = Split(reader+writer), `2` = Split(reader only), `3` = Split(writer only)
+    mut tcp_split_state: [U64: int],
+    mut tcp_write_closed: [U64: bool],
+    mut tcp_read_closed: [U64: bool],
     mut udp_by_addr: [str: U64],
     mut udp_addrs: [U64: SocketAddress],
     mut udp_queues: [U64: []UdpPacket],
@@ -512,6 +691,109 @@ mut fn simulate_tcp_listen(mut s: SimulatedNetState, address: SocketAddress)
     }
 }
 
+ref fn sim_tcp_reader_open(ref s: SimulatedNetState, sid: U64) @gc -> bool {
+    match s.tcp_split_state?[sid] {
+        Some(st) -> st == 0 || st == 1 || st == 2
+        None -> false
+    }
+}
+
+ref fn sim_tcp_writer_open(ref s: SimulatedNetState, sid: U64) @gc -> bool {
+    match s.tcp_split_state?[sid] {
+        Some(st) -> st == 0 || st == 1 || st == 3
+        None -> false
+    }
+}
+
+mut fn sim_tcp_close_full(mut s: SimulatedNetState, id: U64) @gc -> () {
+    s.tcp_write_closed[id] = true
+    s.tcp_read_closed[id] = true
+    let _ = Map::remove(mut s.tcp_rx, id)
+    let _ = Map::remove(mut s.tcp_peers, id)
+    let _ = Map::remove(mut s.tcp_split_state, id)
+    let _ = Map::remove(mut s.tcp_stream_local_addrs, id)
+    let _ = Map::remove(mut s.tcp_stream_peer_addrs, id)
+}
+
+mut fn sim_tcp_write_bytes(mut s: SimulatedNetState, sid: U64, data: bytes) @gc -> !<U62, Error> {
+    if !sim_tcp_writer_open(ref s, sid) {
+        return Err(Error::Closed)
+    }
+    if s.tcp_write_closed?[sid] == Some(true) {
+        return Err(Error::BrokenPipe)
+    }
+    match s.tcp_peers?[sid] {
+        None -> Err(Error::Closed)
+        Some(peer_id) -> {
+            if s.tcp_read_closed?[peer_id] == Some(true) {
+                return Err(Error::BrokenPipe)
+            }
+            match s.tcp_rx?[peer_id] {
+                None -> Err(Error::BrokenPipe)
+                Some(prev) -> {
+                    s.tcp_rx[peer_id] = Bytes::concat_all([prev, data])
+                    clamp_u62(len(data))
+                }
+            }
+        }
+    }
+}
+
+mut fn sim_tcp_write_slice(
+    mut s: SimulatedNetState,
+    sid: U64,
+    data: bytes,
+    offset: U62,
+    count: U62,
+) @gc -> !<U62, Error> {
+    let total = len(data)
+    if offset > total || count > total - offset {
+        return Err(Error::InvalidInput)
+    }
+    if count == 0 {
+        if !sim_tcp_writer_open(ref s, sid) {
+            return Err(Error::Closed)
+        }
+        return Ok(0)
+    }
+    sim_tcp_write_bytes(mut s, sid, data[offset..(offset + count)])
+}
+
+mut fn sim_tcp_read_step(
+    mut s: SimulatedNetState,
+    sid: U64,
+    max_bytes: Nat,
+) @gc -> ?!<bytes, Error> {
+    if !sim_tcp_reader_open(ref s, sid) {
+        return Some(Err(Error::Closed))
+    }
+    match s.tcp_rx?[sid] {
+        None -> Some(Err(Error::Closed))
+        Some(buf) -> {
+            if max_bytes == 0 {
+                return Some(Ok(bytes""))
+            }
+            let n = len(buf)
+            if n > 0 {
+                let take = if max_bytes < n { max_bytes } else { n }
+                let chunk = buf[..take]
+                let rem = buf[take..n]
+                s.tcp_rx[sid] = rem
+                return Some(Ok(chunk))
+            }
+            if s.tcp_read_closed?[sid] == Some(true) {
+                return Some(Ok(bytes""))
+            }
+            let peer_closed = match s.tcp_peers?[sid] {
+                None -> true
+                Some(peer_id) ->
+                    s.tcp_write_closed?[peer_id] == Some(true) || s.tcp_rx?[peer_id] == None
+            }
+            if peer_closed { Some(Ok(bytes"")) } else { None }
+        }
+    }
+}
+
 -- Runs `action` against a deterministic virtual network simulator with optional latency and UDP drops.
 pub fn simulate<T, @E>(
     config: SimulationConfig = SimulationConfig::(.{}),
@@ -526,6 +808,11 @@ pub fn simulate<T, @E>(
         mut tcp_accept_queues: [:],
         mut tcp_peers: [:],
         mut tcp_rx: [:],
+        mut tcp_stream_local_addrs: [:],
+        mut tcp_stream_peer_addrs: [:],
+        mut tcp_split_state: [:],
+        mut tcp_write_closed: [:],
+        mut tcp_read_closed: [:],
         mut udp_by_addr: [:],
         mut udp_addrs: [:],
         mut udp_queues: [:],
@@ -562,10 +849,21 @@ pub fn simulate<T, @E>(
                     let sid = alloc_id(mut s)
                     let cport = alloc_port(mut s, 0)
                     let caddr = SocketAddress::(.{ host: "127.0.0.1", port: cport })
+                    let laddr = s.tcp_listener_addrs?[lid] ?? address
                     s.tcp_peers[cid] = sid
                     s.tcp_peers[sid] = cid
                     s.tcp_rx[cid] = bytes""
                     s.tcp_rx[sid] = bytes""
+                    s.tcp_stream_local_addrs[cid] = caddr
+                    s.tcp_stream_peer_addrs[cid] = laddr
+                    s.tcp_stream_local_addrs[sid] = laddr
+                    s.tcp_stream_peer_addrs[sid] = caddr
+                    s.tcp_split_state[cid] = 0
+                    s.tcp_split_state[sid] = 0
+                    s.tcp_write_closed[cid] = false
+                    s.tcp_write_closed[sid] = false
+                    s.tcp_read_closed[cid] = false
+                    s.tcp_read_closed[sid] = false
                     let next_q = {
                         let mut q = match s.tcp_accept_queues?[lid] {
                             Some(existing) -> clone(existing)
@@ -586,18 +884,20 @@ pub fn simulate<T, @E>(
             if config._.latency_ms > 0 {
                 Time::sleep_ms(config._.latency_ms)
             }
-            let res = match s.tcp_accept_queues?[lid] {
-                None -> Err(Error::Closed)
-                Some(existing) -> {
-                    if len(existing) == 0 {
-                        Err(Error::WouldBlock)
-                    } else {
-                        let first = existing[0]
-                        let rest = existing[1..]
-                        s.tcp_accept_queues[lid] = rest
-                        let (sid, peer_addr) = first
-                        Ok(TcpStream::(sid), peer_addr)
-                    }
+            let res = loop @diverge {
+                match s.tcp_accept_queues?[lid] {
+                    None -> Err(Error::Closed)
+                    Some(existing) ->
+                        if len(existing) == 0 {
+                            Time::sleep_ms(1)
+                            recur()
+                        } else {
+                            let first = existing[0]
+                            let rest = existing[1..]
+                            s.tcp_accept_queues[lid] = rest
+                            let (sid, peer_addr) = first
+                            Ok(TcpStream::(sid), peer_addr)
+                        }
                 }
             }
             Ctl::resume(k, res)
@@ -608,18 +908,16 @@ pub fn simulate<T, @E>(
             if config._.latency_ms > 0 {
                 Time::sleep_ms(config._.latency_ms)
             }
-            let res = match s.tcp_peers?[sid] {
-                None -> Err(Error::Closed)
-                Some(peer_id) -> {
-                    match s.tcp_rx?[peer_id] {
-                        None -> Err(Error::BrokenPipe)
-                        Some(prev) -> {
-                            s.tcp_rx[peer_id] = Bytes::concat_all([prev, data])
-                            clamp_u62(len(data))
-                        }
-                    }
-                }
+            let res = sim_tcp_write_bytes(mut s, sid, data)
+            Ctl::resume(k, res)
+        }
+        @ctl Tcp::write_slice = ^mut \ref stream, data, offset, count, k -> {
+            defer(k) Ctl::unwind(k)
+            let sid = stream._
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
+            let res = sim_tcp_write_slice(mut s, sid, data, offset, count)
             Ctl::resume(k, res)
         }
         @ctl Tcp::read = ^mut \ref stream, max_bytes, k -> {
@@ -628,23 +926,134 @@ pub fn simulate<T, @E>(
             if config._.latency_ms > 0 {
                 Time::sleep_ms(config._.latency_ms)
             }
-            let res = match s.tcp_rx?[sid] {
-                None -> Err(Error::Closed)
-                Some(buf) -> {
-                    let n = len(buf)
-                    let take = if max_bytes < n { max_bytes } else { n }
-                    let chunk = buf[..take]
-                    let rem = buf[take..n]
-                    s.tcp_rx[sid] = rem
-                    Ok(chunk)
+            let res = loop @diverge {
+                match sim_tcp_read_step(mut s, sid, max_bytes) {
+                    Some(done) -> done
+                    None -> {
+                        Time::sleep_ms(1)
+                        recur()
+                    }
                 }
             }
             Ctl::resume(k, res)
         }
+        @ctl Tcp::read_buffer = ^mut \ref stream, buf, offset, count, k -> {
+            defer(k) Ctl::unwind(k)
+            let res = sim_tcp_read_buffer_impl(stream._, buf, offset, count)
+            Ctl::resume(k, res)
+        }
+        Tcp::split = ^mut \stream -> {
+            let TcpStream::(id) = stream
+            if s.tcp_split_state?[id] == Some(0) {
+                s.tcp_split_state[id] = 1
+            }
+            (TcpReader::(id), TcpWriter::(id))
+        }
+        Tcp::reunite = ^mut \reader, writer -> {
+            let TcpReader::(rid) = reader
+            let TcpWriter::(wid) = writer
+            if rid == wid && s.tcp_split_state?[rid] == Some(1) {
+                s.tcp_split_state[rid] = 0
+                Ok(TcpStream::(rid))
+            } else {
+                Err(TcpReader::(rid), TcpWriter::(wid))
+            }
+        }
+        @ctl Tcp::read_half = ^mut \ref reader, max_bytes, k -> {
+            defer(k) Ctl::unwind(k)
+            let sid = reader._
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
+            }
+            let res = loop @diverge {
+                match sim_tcp_read_step(mut s, sid, max_bytes) {
+                    Some(done) -> done
+                    None -> {
+                        Time::sleep_ms(1)
+                        recur()
+                    }
+                }
+            }
+            Ctl::resume(k, res)
+        }
+        @ctl Tcp::read_half_buffer = ^mut \ref reader, buf, offset, count, k -> {
+            defer(k) Ctl::unwind(k)
+            let res = sim_tcp_read_buffer_impl(reader._, buf, offset, count)
+            Ctl::resume(k, res)
+        }
+        @ctl Tcp::write_half = ^mut \ref writer, data, k -> {
+            defer(k) Ctl::unwind(k)
+            let sid = writer._
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
+            }
+            let res = sim_tcp_write_bytes(mut s, sid, data)
+            Ctl::resume(k, res)
+        }
+        @ctl Tcp::write_half_slice = ^mut \ref writer, data, offset, count, k -> {
+            defer(k) Ctl::unwind(k)
+            let sid = writer._
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
+            }
+            let res = sim_tcp_write_slice(mut s, sid, data, offset, count)
+            Ctl::resume(k, res)
+        }
+        Tcp::shutdown = ^mut \ref stream, how -> {
+            let sid = stream._
+            match s.tcp_split_state?[sid] {
+                None -> Err(Error::Closed)
+                Some(_) -> {
+                    match how {
+                        Shutdown::Read -> {
+                            s.tcp_read_closed[sid] = true
+                        }
+                        Shutdown::Write -> {
+                            s.tcp_write_closed[sid] = true
+                        }
+                        Shutdown::Both -> {
+                            s.tcp_read_closed[sid] = true
+                            s.tcp_write_closed[sid] = true
+                        }
+                    }
+                    Ok()
+                }
+            }
+        }
+        Tcp::shutdown_writer = ^mut \ref writer -> {
+            let sid = writer._
+            if sim_tcp_writer_open(ref s, sid) {
+                s.tcp_write_closed[sid] = true
+                Ok()
+            } else {
+                Err(Error::Closed)
+            }
+        }
         Tcp::close_stream = ^mut \stream -> {
             let TcpStream::(id) = stream
-            let _ = Map::remove(mut s.tcp_rx, id)
-            let _ = Map::remove(mut s.tcp_peers, id)
+            sim_tcp_close_full(mut s, id)
+        }
+        Tcp::close_reader = ^mut \reader -> {
+            let TcpReader::(id) = reader
+            match s.tcp_split_state?[id] {
+                Some(1) -> {
+                    s.tcp_split_state[id] = 3
+                    s.tcp_read_closed[id] = true
+                }
+                Some(_) -> sim_tcp_close_full(mut s, id)
+                None -> ()
+            }
+        }
+        Tcp::close_writer = ^mut \writer -> {
+            let TcpWriter::(id) = writer
+            match s.tcp_split_state?[id] {
+                Some(1) -> {
+                    s.tcp_split_state[id] = 2
+                    s.tcp_write_closed[id] = true
+                }
+                Some(_) -> sim_tcp_close_full(mut s, id)
+                None -> ()
+            }
         }
         Tcp::close_listener = ^mut \listener -> {
             let TcpListener::(id) = listener
@@ -656,6 +1065,18 @@ pub fn simulate<T, @E>(
         Tcp::local_address = ^mut \ref listener -> {
             match s.tcp_listener_addrs?[listener._] {
                 Some(bound) -> Ok(bound)
+                None -> Err(Error::Closed)
+            }
+        }
+        Tcp::stream_local_address = ^mut \ref stream -> {
+            match s.tcp_stream_local_addrs?[stream._] {
+                Some(addr) -> Ok(addr)
+                None -> Err(Error::Closed)
+            }
+        }
+        Tcp::stream_peer_address = ^mut \ref stream -> {
+            match s.tcp_stream_peer_addrs?[stream._] {
+                Some(addr) -> Ok(addr)
                 None -> Err(Error::Closed)
             }
         }
@@ -863,4 +1284,46 @@ pub fn simulate<T, @E>(
         }
     }
     action()
+where
+    mut fn sim_tcp_read_buffer_impl(
+        sid: U64,
+        buf: Sys::Buffer<U8>,
+        offset: U62,
+        count: U62,
+    ) @Time::Sleep @gc &up(mut s) -> !<(U62, Sys::Buffer<U8>), (Error, Sys::Buffer<U8>)> {
+        let mut b = buf
+        defer(b) Sys::Buffer::free(b)
+        if config._.latency_ms > 0 {
+            Time::sleep_ms(config._.latency_ms)
+        }
+        let cap = len(ref b)
+        if offset > cap {
+            return Err(Error::InvalidInput, b)
+        }
+        let rem = cap - offset
+        let want = if count < rem { count } else { rem }
+        let chunk_res = loop @diverge {
+            match sim_tcp_read_step(mut s, sid, want) {
+                Some(done) -> done
+                None -> {
+                    Time::sleep_ms(1)
+                    recur()
+                }
+            }
+        }
+        match chunk_res {
+            Ok(chunk) -> {
+                let got = len(chunk)
+                let copy_n = if got <= want { got } else { want }
+                if copy_n > 0 {
+                    Bytes::copy_slice(mut b, offset, chunk, 0, copy_n)
+                }
+                match clamp_u62(copy_n) {
+                    Ok(n) -> Ok(n, b)
+                    Err(e) -> Err(e, b)
+                }
+            }
+            Err(e) -> Err(e, b)
+        }
+    }
 }

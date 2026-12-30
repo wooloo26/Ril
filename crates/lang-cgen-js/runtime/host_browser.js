@@ -108,16 +108,43 @@ export function createBrowserHost() {
         netTcpRead() {
             return $err(13n);
         },
+        netTcpReadBuf() {
+            return $err(13n);
+        },
         netTcpWrite() {
             return $err(13n);
         },
+        netTcpWriteSlice() {
+            return $err(13n);
+        },
+        netTcpSplit() {
+            return $UNIT;
+        },
+        netTcpReunite() {
+            return false;
+        },
+        netTcpShutdown() {
+            return $err(13n);
+        },
         netTcpClose() {
+            return $UNIT;
+        },
+        netTcpCloseReader() {
+            return $UNIT;
+        },
+        netTcpCloseWriter() {
             return $UNIT;
         },
         netTcpListenerClose() {
             return $UNIT;
         },
         netTcpLocalAddr() {
+            return $err(13n);
+        },
+        netTcpStreamLocalAddr() {
+            return $err(13n);
+        },
+        netTcpStreamPeerAddr() {
             return $err(13n);
         },
         netUdpBind() {

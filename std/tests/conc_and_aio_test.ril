@@ -1204,3 +1204,70 @@ fn test_task_notify_sync_mutex_and_parallel_join_panic() @io -> () {
         start_seed: 1,
     )
 }
+
+linear type nom TrackedLinearHandle(int)
+
+fn release_tracked_handle(h: TrackedLinearHandle, log: Sync::SharedCell<CounterSnap>) @Sync -> () {
+    let TrackedLinearHandle::(id) = h
+    push_event(log, id)
+}
+
+meta[Test::Case]
+fn test_task_spawn_and_join_linear_move_and_prestart_cancel_zero_leak() -> () {
+    Task::simulate(2026, 0, \-> {
+        let log = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
+
+        -- 1. Move linear handle into `Task::spawn` and immediately exit scope WITHOUT yielding:
+        --    outer `defer(h)` is disarmed and the child fiber's armed `defer` MUST run (zero leak).
+        {
+            let h1 = TrackedLinearHandle::(101)
+            defer(h1) release_tracked_handle(h1, log)
+            with Task::scope() as mut s
+            let _child = Task::spawn(mut s, \-> {
+                defer release_tracked_handle(h1, log)
+                Time::sleep_ms(500)
+                1
+            })
+        }
+        Test::assert_eq(Sync::SharedCell::load(log).events, [101])
+
+        -- 2. Move a linear `Sys::Buffer<U8>` into `Task::spawn` and immediately exit scope.
+        {
+            let Ok(buf) = Sys::Buffer::alloc<U8>(32, 7) else {
+                panic("alloc buf failed")
+            }
+            defer(buf) Sys::Buffer::free(buf)
+            with Task::scope() as mut s
+            let _child = Task::spawn(mut s, \-> {
+                defer {
+                    push_event(log, 202)
+                    Sys::Buffer::free(buf)
+                }
+                Time::sleep_ms(500)
+                2
+            })
+        }
+        Test::assert_eq(Sync::SharedCell::load(log).events, [101, 202])
+
+        -- 3. `Task::join` accepts two `linear fn` branches moving distinct linear handles.
+        let h_left = TrackedLinearHandle::(301)
+        let h_right = TrackedLinearHandle::(302)
+        let (lv, rv) = Task::join(
+            \-> {
+                defer release_tracked_handle(h_left, log)
+                Time::sleep_ms(10)
+                19
+            },
+            \-> {
+                defer release_tracked_handle(h_right, log)
+                Time::sleep_ms(5)
+                23
+            },
+        )
+        Test::assert_eq(lv + rv, 42)
+        let final_events = Sync::SharedCell::load(log).events
+        Test::assert_eq(len(final_events), 4)
+        Test::assert(Array::contains(final_events, 301))
+        Test::assert(Array::contains(final_events, 302))
+    })
+}

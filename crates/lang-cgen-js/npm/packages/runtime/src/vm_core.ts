@@ -305,13 +305,35 @@ export interface RilHostAdapter {
     nodelay: RilValue,
     sendBuf: RilValue,
     recvBuf: RilValue,
+    keepAliveMs: RilValue,
   ): RilValue;
   netTcpAccept?(rt: RilRuntime, listenerId: RilValue): RilValue | AwaitSignal;
   netTcpRead?(rt: RilRuntime, streamId: RilValue, maxBytes: RilValue): RilValue | AwaitSignal;
+  netTcpReadBuf?(
+    rt: RilRuntime,
+    streamId: RilValue,
+    bufHandle: RilValue,
+    offset: RilValue,
+    count: RilValue,
+  ): RilValue | AwaitSignal;
   netTcpWrite?(rt: RilRuntime, streamId: RilValue, data: RilValue): RilValue | AwaitSignal;
+  netTcpWriteSlice?(
+    rt: RilRuntime,
+    streamId: RilValue,
+    data: RilValue,
+    offset: RilValue,
+    count: RilValue,
+  ): RilValue | AwaitSignal;
+  netTcpSplit?(rt: RilRuntime, streamId: RilValue): RilValue;
+  netTcpReunite?(rt: RilRuntime, readerId: RilValue, writerId: RilValue): boolean;
+  netTcpShutdown?(rt: RilRuntime, streamId: RilValue, how: RilValue): RilValue;
   netTcpClose?(rt: RilRuntime, streamId: RilValue): RilValue;
+  netTcpCloseReader?(rt: RilRuntime, readerId: RilValue): RilValue;
+  netTcpCloseWriter?(rt: RilRuntime, writerId: RilValue): RilValue;
   netTcpListenerClose?(rt: RilRuntime, listenerId: RilValue): RilValue;
   netTcpLocalAddr?(rt: RilRuntime, listenerId: RilValue): RilValue;
+  netTcpStreamLocalAddr?(rt: RilRuntime, streamId: RilValue): RilValue;
+  netTcpStreamPeerAddr?(rt: RilRuntime, streamId: RilValue): RilValue;
   netUdpBind?(rt: RilRuntime, host: RilValue, port: RilValue): RilValue | AwaitSignal;
   netUdpSendTo?(
     rt: RilRuntime,

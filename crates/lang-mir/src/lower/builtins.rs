@@ -380,12 +380,14 @@ impl Builder<'_, '_> {
             let slot0 = self.instruction(Instruction::RawU64(0));
             let scope_id = self.runtime(RuntimeOp::RecordGet, vec![scope_val, slot0]);
             let task_clo = self.expr(task_arg.value)?;
+            self.disarm_consumed_args(args);
             return Ok(self.runtime(RuntimeOp::ConcSpawn, vec![scope_id, task_clo]));
         }
         if intrinsic == Some(Intrinsic::ConcJoin)
             && let [task_arg] = args
         {
             let tid = self.expr(task_arg.value)?;
+            self.disarm_consumed_args(args);
             return Ok(self.runtime(RuntimeOp::ConcJoin, vec![tid]));
         }
         if intrinsic == Some(Intrinsic::ConcRace)
@@ -432,6 +434,7 @@ impl Builder<'_, '_> {
             && let [work_arg] = args
         {
             let work_clo = self.expr(work_arg.value)?;
+            self.disarm_consumed_args(args);
             return Ok(self.runtime(RuntimeOp::ConcBlocking, vec![work_clo]));
         }
         if intrinsic == Some(Intrinsic::AioSubmitRead)
@@ -2091,6 +2094,17 @@ impl Builder<'_, '_> {
                 };
                 let captures = self.collect_captures_in_spans(std::iter::once(side_span));
                 let env = self.scoped_stack_environment(&captures);
+                if let Some(consumed) = self
+                    .global
+                    .typed
+                    .closure_consumed_linear
+                    .get(&side_span)
+                    .cloned()
+                {
+                    for def_id in consumed {
+                        self.disarm_linear_defer(def_id);
+                    }
+                }
                 let fn_id = self.global.queue_inherited(
                     super::Work::ParThunk {
                         expr: expr_id,
@@ -2116,6 +2130,8 @@ impl Builder<'_, '_> {
         };
         let (l_fn, l_env, l_buf, l_thunk, l_sret) = prepare_side(left_expr, &left_ty)?;
         let (r_fn, r_env, r_buf, r_thunk, r_sret) = prepare_side(right_expr, &right_ty)?;
+        self.disarm_consumed_expr(left_expr);
+        self.disarm_consumed_expr(right_expr);
         let mut flags = 0u64;
         if l_sret > 0 {
             flags |= 1;

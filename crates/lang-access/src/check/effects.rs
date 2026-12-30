@@ -148,9 +148,12 @@ impl Analyzer<'_> {
         if ctx.probing_defer || !ctx.reachable {
             return;
         }
+        let is_direct_effect = matches!(&obligation, Obligation::DirectEffect(_));
         let (label, operations) = match &obligation {
             Obligation::Operation(operation) => (operation.effect.clone(), vec![operation.clone()]),
-            Obligation::Effect(effect) => (effect.clone(), self.effect_operations(effect)),
+            Obligation::Effect(effect) | Obligation::DirectEffect(effect) => {
+                (effect.clone(), self.effect_operations(effect))
+            }
             _ => lang_source::ice!("expected effect obligation"),
         };
         let is_handled = if operations.is_empty() {
@@ -159,7 +162,8 @@ impl Analyzer<'_> {
             operations.iter().all(|id| ctx.handlers.contains_key(id))
         };
         if is_handled {
-            if ctx.no_ctl.is_some()
+            if !is_direct_effect
+                && ctx.no_ctl.is_some()
                 && operations
                     .iter()
                     .any(|op| ctx.outer_ctl_handlers.contains(op))
@@ -176,7 +180,8 @@ impl Analyzer<'_> {
                 }
             }
             for op in &operations {
-                if self.program.hir.is_ctl_operation(op.id)
+                if !is_direct_effect
+                    && self.program.hir.is_ctl_operation(op.id)
                     && ctx.ctl_boundary.is_none_or(|b| {
                         b.file != ctx.owner.file
                             || b.start < ctx.owner.start

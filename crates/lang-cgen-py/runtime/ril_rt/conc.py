@@ -21,10 +21,12 @@ from .vm import (
     _Frame,
     _register_ops,
     _register_rt_init,
+    _resume_async_from_step,
     _run_async,
     _run_sync,
     _running_loop,
     _step_trampoline,
+    _unwind_fiber_frames,
 )
 
 if TYPE_CHECKING:
@@ -299,26 +301,44 @@ def _op_conc_scope_exit(rt: _RilRuntime, scope_id: int) -> Any:
     tids = _conc_state(rt).scopes.pop(int(scope_id), [])
     parent_fiber = rt.fiber
     sim_ctx = parent_fiber.sim_ctx
-    pending: list[tuple[asyncio.Task[Any], _FiberState | None]] = []
+    pending: list[tuple[asyncio.Task[Any] | None, dict[str, Any]]] = []
     for tid in reversed(tids):
         info = _conc_state(rt).tasks.pop(tid, None)
         if info is not None:
             t = info["task"]
             cf: _FiberState | None = info.get("fiber")
             if t is not None and not t.done():
-                if cf is not None and sim_ctx is not None:
-                    _sim_mark_runnable(cf, sim_ctx)
-                t.cancel()
-                pending.append((t, cf))
+                if not info.get("started_async", True) and info.get("frames"):
+                    t.cancel()
+                    aw = info.get("awaitable")
+                    if aw is not None and hasattr(aw, "close"):
+                        try:
+                            aw.close()
+                        except Exception:
+                            pass
+                    pending.append((None, info))
+                else:
+                    if cf is not None and sim_ctx is not None:
+                        _sim_mark_runnable(cf, sim_ctx)
+                    t.cancel()
+                    pending.append((t, info))
     if not pending or _running_loop() is None:
         return _UNIT
 
     async def _drain() -> Any:
-        for t, _ in pending:
-            try:
-                await t
-            except BaseException:
-                pass
+        for t, info in pending:
+            if t is None:
+                cf = info.get("fiber")
+                frames = info.get("frames")
+                if cf is not None and frames:
+                    await _unwind_fiber_frames(rt, cf, frames, bool(info.get("cleanup", False)))
+                    if sim_ctx is not None:
+                        _sim_mark_parked_or_done(cf, _running_loop())
+            else:
+                try:
+                    await t
+                except BaseException:
+                    pass
         if sim_ctx is not None:
             _sim_mark_runnable(parent_fiber, sim_ctx)
         return _UNIT
@@ -338,36 +358,69 @@ def _op_conc_spawn(rt: _RilRuntime, scope_id: int, task_clo: Any) -> int:
         child_fiber.handler_stack.extend(inherited)
         if sim_ctx is not None:
             _sim_mark_runnable(child_fiber, sim_ctx)
-        waiters: list[tuple[_FiberState, asyncio.Future[Any]]] = []
-
-        def _on_settled() -> None:
-            for w_fiber, w_fut in waiters:
-                if sim_ctx is not None:
-                    sim_ctx.waiters.pop(w_fiber, None)
-                    _sim_mark_runnable(w_fiber, sim_ctx)
-                if not w_fut.done():
-                    w_fut.set_result(None)
-            waiters.clear()
-
-        task = loop.create_task(
-            _run_async(
-                rt,
-                clo.fn,
-                clo.env,
-                [],
-                False,
-                None,
-                fiber=child_fiber,
-                on_settled=_on_settled,
+        frames = [_Frame(clo.fn(rt, clo.env))]
+        prev = rt.set_fiber(child_fiber)
+        try:
+            done, payload = _step_trampoline(rt, frames, None, True)
+        finally:
+            rt.set_fiber(prev)
+        if done:
+            if sim_ctx is not None:
+                _sim_mark_parked_or_done(child_fiber, loop)
+            panic_msg = (
+                (child_fiber.panic_msg or "panic")
+                if child_fiber.unwind_state == _UNWIND_PANIC
+                else None
             )
-        )
-        _conc_state(rt).tasks[tid] = {
-            "task": task,
-            "fiber": child_fiber,
-            "waiters": waiters,
-            "sync_val": _UNIT,
-            "sync_done": False,
-        }
+            _conc_state(rt).tasks[tid] = {
+                "task": None,
+                "fiber": child_fiber,
+                "waiters": [],
+                "sync_val": payload,
+                "sync_panic": panic_msg,
+                "sync_done": True,
+                "started_async": True,
+            }
+        else:
+            awaitable, cleanup = payload
+            if sim_ctx is not None:
+                _sim_mark_parked_or_done(child_fiber, loop)
+            waiters: list[tuple[_FiberState, asyncio.Future[Any]]] = []
+
+            def _on_settled() -> None:
+                for w_fiber, w_fut in waiters:
+                    if sim_ctx is not None:
+                        sim_ctx.waiters.pop(w_fiber, None)
+                        _sim_mark_runnable(w_fiber, sim_ctx)
+                    if not w_fut.done():
+                        w_fut.set_result(None)
+                waiters.clear()
+
+            info: dict[str, Any] = {
+                "task": None,
+                "fiber": child_fiber,
+                "frames": frames,
+                "awaitable": awaitable,
+                "cleanup": cleanup,
+                "started_async": False,
+                "waiters": waiters,
+                "sync_val": _UNIT,
+                "sync_panic": None,
+                "sync_done": False,
+            }
+            task = loop.create_task(
+                _resume_async_from_step(
+                    rt,
+                    child_fiber,
+                    frames,
+                    awaitable,
+                    cleanup,
+                    info,
+                    on_settled=_on_settled,
+                )
+            )
+            info["task"] = task
+            _conc_state(rt).tasks[tid] = info
     else:
         val = _run_sync(rt, clo.fn, clo.env, [])
         _conc_state(rt).tasks[tid] = {
@@ -375,7 +428,9 @@ def _op_conc_spawn(rt: _RilRuntime, scope_id: int, task_clo: Any) -> int:
             "fiber": None,
             "waiters": [],
             "sync_val": val,
+            "sync_panic": None,
             "sync_done": True,
+            "started_async": True,
         }
     sc = _conc_state(rt).scopes.get(int(scope_id))
     if sc is not None:
@@ -389,6 +444,9 @@ def _op_conc_join(rt: _RilRuntime, task_id: int) -> Any:
         rt.raise_panic("Task::Task handle no longer exists")
         return _UNIT
     if info["sync_done"]:
+        if info.get("sync_panic") is not None:
+            rt.raise_panic(str(info["sync_panic"]))
+            return _UNIT
         return info["sync_val"]
     task = info["task"]
     parent_fiber = rt.fiber

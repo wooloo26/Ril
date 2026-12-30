@@ -120,16 +120,43 @@ export function createBrowserHost(): RilHostAdapter {
     netTcpRead(): RilValue {
       return $err(13n);
     },
+    netTcpReadBuf(): RilValue {
+      return $err(13n);
+    },
     netTcpWrite(): RilValue {
       return $err(13n);
     },
+    netTcpWriteSlice(): RilValue {
+      return $err(13n);
+    },
+    netTcpSplit(): RilValue {
+      return $UNIT;
+    },
+    netTcpReunite(): boolean {
+      return false;
+    },
+    netTcpShutdown(): RilValue {
+      return $err(13n);
+    },
     netTcpClose(): RilValue {
+      return $UNIT;
+    },
+    netTcpCloseReader(): RilValue {
+      return $UNIT;
+    },
+    netTcpCloseWriter(): RilValue {
       return $UNIT;
     },
     netTcpListenerClose(): RilValue {
       return $UNIT;
     },
     netTcpLocalAddr(): RilValue {
+      return $err(13n);
+    },
+    netTcpStreamLocalAddr(): RilValue {
+      return $err(13n);
+    },
+    netTcpStreamPeerAddr(): RilValue {
       return $err(13n);
     },
     netUdpBind(): RilValue {
