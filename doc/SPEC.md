@@ -1470,6 +1470,7 @@ let _: bool = find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1)
     - *0-state `for`*: Body must yield `()` (or diverge); `continue` (without value; `continue expr` fails `E0301`) advances to the next element; `break` exits early with `()`, or `break expr` exits early with value `expr` when paired with `else { ... }` (which handles exhaustion and joins its type with all `break expr` exits; `break expr` without `else` fails `E0301`).
     - *1-state fold `for`* (`for source as pat, init as acc { ... }`): At most one accumulator slot is permitted (`E0120` on multiple state slots or `else`). Each iteration evaluates to the next state value (via body tail expression or `continue next_state`; bare `continue` fails `E0301`), `break expr` exits early with a value compatible with the state type, and exhaustion yields the final state value.
     - `recur(...)` is forbidden inside `for` (`E0707`).
+    - *Range `where` cursor scoping & implicit collection counter widening*: In a range `for a..b as i` (or `a..=b as i`) with a simple identifier pattern `i`, `i` is in scope in `where` clauses (with entry value `a`, stepped to `i + 1` on body fallthrough and `continue`, and exact exhaustion join at loop exit; `i` remains out of scope in `else`). For collection/bytes `for xs as x` loops, the solver synthesizes an implicit iteration counter so length-preserving or filtering builds (e.g. `Len<out> == Len<xs>` or `Len<out> <= Len<xs>`) prove automatically without manual invariants.
   - **Compile-time `meta for` & comprehensions (`[for ... -> elem]`, `[for ... -> k: v]`)**:
     - `meta for source [as pat] { ... }` unrolls over a compile-time collection or range in runtime blocks and `match` arm blocks (`meta for Meta::sum_cases(<T>) as c { S::[c.tag](payload) -> ... }`).
     - Array comprehension `[for ForClause -> expr]` constructs `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative ranges), checks `expr` under a multi-iteration fixpoint (`E0549`/`E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
@@ -3183,12 +3184,11 @@ pub fn make_span(lo |> Below<hi>, hi: Positive) -> Span |> NonEmptySpan {
 
 pub fn build_range(n: Nat) -> new [n]int {
     let mut out: []int = []
-    loop 0..n as i
+    for 0..n as i
     where
         (Len<out> == i)
     {
         out |> mut Array::push(i)
-        recur(i + 1)
     }
     out
 }
@@ -3464,7 +3464,7 @@ meta Meta::assert(len(Meta::attributes(<Args._.query>, <Doc>)) == 1)
   - `S::[tag](args)` constructs or pattern-matches a sum case dynamically from a compile-time `str` tag (`E0301` non-sum, `E0336` unknown case).
   - Exhaustive generic sum dispatch composes `match` with `meta for Meta::sum_cases(<T>) as c { T::[c.tag](payload) -> ... }` (using `meta if c.arity == 0 { T::[c.tag] -> ... } else { T::[c.tag](payload) -> ... }`), specializing each case statically with full access to outer `mut` captures, `return`, and linear sum consumption (`E0625`).
   - `Namespace::[name]` / `Namespace::[name](args)` resolves a member statically on a `sub` or module namespace by compile-time `str` name (`E0201` private, `E0202` missing).
-- **Metadata, defaults, resource embedding & declaration reflection (`Meta`)**: `Meta::attributes(target, <A>)` (accepting quoted `<T>`, `<T.field>`, `<T.[key]>`, `<Sum::Variant>`, `<Sum::[tag]>`, `<fn>`, `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`, or `<Sub::["fn"]>`), `Meta::operations(<@Eff>)`, `Meta::functions(<Sub>)`, self-hosted `Meta::has_default<T |> Meta::NominalRecord>(<T>, key)`, `Meta::default_value<T |> Meta::NominalRecord>(<T>, key) -> ?T.[key]`, and `Meta::embed_text(path)` / `Meta::embed_bytes(path)`.
+- **Metadata, defaults, resource embedding & declaration reflection (`Meta`)**: `Meta::attributes(target, <A>)` (accepting quoted `<T>`, `<T._.field>`, `<T._.[key]>`, `<Sum::Variant>`, `<Sum::[tag]>`, `<fn>`, `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`, or `<Sub::["fn"]>`), `Meta::operations(<@Eff>)`, `Meta::functions(<Sub>)`, self-hosted `Meta::has_default<T |> Meta::NominalRecord>(<T>, key)`, `Meta::default_value<T |> Meta::NominalRecord>(<T>, key) -> ?T._.[key]`, and `Meta::embed_text(path)` / `Meta::embed_bytes(path)`.
 
 ```ebnf
 MappedRecordType          ::= ".{" MappedComprehensionClause "->" [ ModeModifier ] "(" Expression ")" ":" TypeExpression "}"
@@ -3664,9 +3664,9 @@ The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inl
 | `Meta::field_keys` / `fields` | `pub meta fn field_keys<T \|> Meta::Record>(target: type<T>) -> []str`<br>`pub meta fn fields<T \|> Meta::Record>(target: type<T>) -> []Meta::Field` | Static only: field key array (`[]str`) or `Field` descriptors (`key`, `slot`, `access`, `has_default`) of fully accessible record `T` (`E0301` non-record, `E0308` sealed representation/field) |
 | `Meta::tuple_arity` | `pub meta fn tuple_arity<T \|> Meta::Tuple>(target: type<T>) -> Nat` | Static only: tuple element count (`0` for `()`; `E0301` non-tuple, `E0308` sealed representation) |
 | `Meta::sum_tags` / `sum_cases` | `pub meta fn sum_tags<T \|> Meta::Sum>(target: type<T>) -> []str`<br>`pub meta fn sum_cases<T \|> Meta::Sum>(target: type<T>) -> []Meta::SumCase` | Static only: case tags (`[]str`) or `SumCase` descriptors (`tag`, `arity`) of accessible sum `T` (`E0301` non-sum, `E0308` sealed sum) |
-| `Meta::attributes` | `pub meta fn attributes<E, A>(target: E, attribute: type<A>) -> []A` | Static only: unified declaration-level (`<T>`, `<fn>`, `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`, `<Sub::["fn"]>`) and member-level (`<T.field>`, `<T.[key]>`, `<Sum::Variant>`, `<Sum::[tag]>`) attribute reflection in source order |
+| `Meta::attributes` | `pub meta fn attributes<E, A>(target: E, attribute: type<A>) -> []A` | Static only: unified declaration-level (`<T>`, `<fn>`, `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`, `<Sub::["fn"]>`) and member-level (`<T._.field>`, `<T._.[key]>`, `<Sum::Variant>`, `<Sum::[tag]>`) attribute reflection in source order |
 | `Meta::operations` / `functions` | `pub meta fn operations<E>(target: E) -> []str`<br>`pub meta fn functions<S>(target: S) -> []str` | Static only: enumerates declared operation names of quoted effect `<@Eff>` or visible function names of quoted `sub`/module `<Sub>` in UTF-8 byte order |
-| `Meta::default_value` | `pub meta fn default_value<T \|> Meta::NominalRecord>(target: type<T>, meta key: str \|> Meta::KeyOf<T>) -> ?T.[key]` | Static only: evaluates static default value of root field `key` (`Some(val)` / `None`; `E0814` non-static default, `E0816` non-meta value) |
+| `Meta::default_value` | `pub meta fn default_value<T \|> Meta::NominalRecord>(target: type<T>, meta key: str \|> Meta::KeyOf<T>) -> ?T._.[key]` | Static only: evaluates static default value of root field `key` (`Some(val)` / `None`; `E0814` non-static default, `E0816` non-meta value) |
 | `Meta::embed_text` / `embed_bytes` | `pub meta fn embed_text(path: str) -> str`<br>`pub meta fn embed_bytes(path: str) -> bytes` | Static only: embeds a static asset file relative to `[resources] roots` as a UTF-8 string (`\r\n -> \n`) or raw bytes (`E0208`, `E0815`) |
 | `Meta::compile_error` | `pub meta fn Meta::compile_error(message: str) -> never` | Static only: emits compile-time diagnostic `E0832` with `message`, anchored at the enclosing type/meta instantiation site |
 | `Meta::assert` | `pub meta fn Meta::assert(condition: bool, message: str = "static assertion failed") -> () where -> (condition)` | Static only (`std/meta`): emits compile-time diagnostic `E0830` with `message` when `false` and injects `condition` as a postcondition fact |

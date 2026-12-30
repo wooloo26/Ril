@@ -4660,3 +4660,124 @@ fn main() @io -> () {
     );
     Ok(())
 }
+
+#[test]
+fn c_e2e_for_loop_break_continue_lifo_defer_and_linear_cleanup() -> Result<(), String> {
+    let source = r#"
+use std/sys
+
+linear type nom Tok(I32)
+
+mut fn record_close(mut trace: [16]I32, mut pos: .{ var i: 0..=16 }, t: Tok) -> () {
+    let Tok::(v) = t
+    if pos.i < 16 {
+        trace[pos.i] = v
+        pos.i += 1
+    }
+}
+
+mut fn write_int(mut buf: [64]U8, n: I32) @io -> () {
+    let Ok(len_n) = Sys::Format::write_i32(mut buf, n) else { Sys::exit(2) }
+    let _ = Result::to_option(Sys::Io::write_stdout(ref buf, 0, len_n))
+}
+
+fn main() @io -> () {
+    let mut trace: [16]I32 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut pos: .{ var i: 0..=16 } = .{ var i: 0 }
+
+    -- Fold `for` with `continue`, `break`, LIFO `defer`, and `linear` cleanup on every path.
+    let fold_sum = for 1..=6 as i, 0 as acc: 0..=1000 {
+        let t1 = Tok::(i * 10 + 1)
+        defer record_close(mut trace, mut pos, t1)
+        let t2 = Tok::(i * 10 + 2)
+        defer record_close(mut trace, mut pos, t2)
+        match {
+            acc > 800 -> break acc
+            i == 2 -> continue acc + 100
+            i == 4 -> break acc + i
+            _ -> acc + i
+        }
+    }
+
+    -- Search `for ... else` (hit and miss) + range `in(x, a..b)`.
+    let hit: I32 = for 0..5 as i {
+        if i == 3 && in(i, 1..5) {
+            break i * 10
+        }
+    } else {
+        -1
+    }
+    let miss: I32 = for 0..3 as i {
+        if i == 9 {
+            break i
+        }
+    } else {
+        -7
+    }
+
+    -- Dual-endpoint `loop` with `recur(lo: ...)` and `else`.
+    let dual: I32 = loop 0..5 as lo..hi, 0 as s: 0..=100 {
+        if lo == 2 || s > 50 {
+            break s + hi
+        }
+        recur(lo: lo + 1, s: s + lo)
+    } else {
+        -99
+    }
+
+    -- Expected LIFO trace for i=1 (normal), i=2 (continue), i=3 (normal), i=4 (break):
+    -- [12, 11, 22, 21, 32, 31, 42, 41], count = 8.
+    let lifo_ok = pos.i == 8 &&
+        trace[0] == 12 &&
+        trace[1] == 11 &&
+        trace[2] == 22 &&
+        trace[3] == 21 &&
+        trace[4] == 32 &&
+        trace[5] == 31 &&
+        trace[6] == 42 &&
+        trace[7] == 41
+
+    let mut buf: [64]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    write_int(mut buf, fold_sum)
+    let _ = Result::to_option(Sys::Io::write_stdout(bytes"|", 0, 1))
+    write_int(mut buf, hit)
+    let _ = Result::to_option(Sys::Io::write_stdout(bytes"|", 0, 1))
+    write_int(mut buf, miss)
+    let _ = Result::to_option(Sys::Io::write_stdout(bytes"|", 0, 1))
+    write_int(mut buf, dual)
+    let _ = Result::to_option(Sys::Io::write_stdout(bytes"|", 0, 1))
+    write_int(mut buf, if lifo_ok { 1 } else { 0 })
+    let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "track_b_loops".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &opts)
+        .map_err(|diags| format!("build_c_to_dir failed: {diags:#?}"))?;
+    let output = strict_compile_and_run(dir.path(), &[&artifacts.c_path], "track_b_loops")?;
+    assert!(
+        output.status.success(),
+        "track_b_loops exited {:?}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // fold_sum = 0 + 1 (i=1) + 100 (i=2 continue) + 3 (i=3) + 4 (i=4 break) = 108
+    // hit = 30, miss = -7, dual = (0 + 1) + 5 = 6, lifo_ok = 1
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "108|30|-7|6|1"
+    );
+    Ok(())
+}

@@ -9,7 +9,7 @@ Operational reference for the `ril` CLI, package/workspace manifests (`ril.toml`
 | Command | Purpose |
 | :--- | :--- |
 | `ril check [PATH] [--with-lint] [--stage parse\|hir\|type\|access\|mir]` | Fast static verification (batched multi-stage diagnostics; `--with-lint` combines compiler checks + lints in one pass) |
-| `ril doc [std\|std/<mod>\|PATH] [--search Q] [--symbol S] [--no LIST] [--format text\|json]` | Fast AST-based API reference for embedded stdlib modules and local packages (`--no gc` filters `@no(gc)`-compatible APIs) |
+| `ril doc [std\|std/<mod>\|PATH] [--search Q] [--symbol S] [--no LIST] [--signatures-only] [--expand] [--format text\|json]` | Fast AST-based API reference for embedded stdlib modules and local packages (`--no gc` filters `@no(gc)`-compatible APIs; `--signatures-only` omits prose; `--expand` recursively expands `pub use`) |
 | `ril fix [PATH] [--check\|--diff\|--dry-run] [--allow-api-change] [--fmt]` | Multi-pass semantic auto-fixer with default incremental cache and remaining-error reporting |
 | `ril lint [PATH] [--strict] [--deny warnings] [--list-rules] [--message-format human\|compact\|json]` | Style, idiom, complexity, and proof-ergonomics linter |
 | `ril fmt [PATH] [--check]` | Canonical self-hosted source formatter |

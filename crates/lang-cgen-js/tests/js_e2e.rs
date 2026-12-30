@@ -1819,3 +1819,89 @@ fn main() @io -> () {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "true|true|true|true");
 }
+
+#[test]
+fn js_e2e_for_loop_break_continue_lifo_defer_linear_and_ctl() {
+    let source = r#"
+use std/io
+
+linear type nom Tok(int)
+eff Step { fn bonus(x: int) @ctl -> int }
+
+mut fn release(mut log: []int, t: Tok) -> () {
+    let Tok::(v) = t
+    Array::push(mut log, v)
+}
+
+fn build_range(n: Nat) -> new [n]int {
+    let mut out: []int = []
+    for 0..n as i
+    where Len<out> == i {
+        Array::push(mut out, i)
+    }
+    out
+}
+
+fn double_same_len(xs: []int) -> new []int |> SameLen<xs> {
+    let mut out: []int = []
+    for xs as x {
+        Array::push(mut out, x * 2)
+    }
+    out
+}
+
+fn main() @io -> () {
+    with Io::output_host()
+    let seq = build_range(4)
+    let doubled = double_same_len(seq)
+    let proof_ok = seq[3] == 3 && doubled[3] == 6
+
+    let mut log: []int = []
+    with @ctl Step::bonus = \x, k -> Ctl::resume(k, x * 10)
+    let fold_sum = for 1..=5 as i, 0 as acc {
+        let t1 = Tok::(i * 10 + 1)
+        defer release(mut log, t1)
+        let t2 = Tok::(i * 10 + 2)
+        defer release(mut log, t2)
+        let add = Step::bonus(i)
+        match {
+            i == 2 -> continue acc + add
+            i == 4 -> break acc + add
+            _ -> acc + add + 1
+        }
+    }
+
+    let hit = for 0..5 as i {
+        if i == 3 && in(i, 1..5) {
+            break i * 10
+        }
+    } else {
+        -1
+    }
+    let miss = for 0..3 as i {
+        if i == 9 {
+            break i
+        }
+    } else {
+        -7
+    }
+    let dual = loop 0..5 as lo..hi, 0 as s {
+        if lo == 2 {
+            break s + hi
+        }
+        recur(lo: lo + 1, s: s + lo)
+    } else {
+        -99
+    }
+
+    let lifo_ok = log == [12, 11, 22, 21, 32, 31, 42, 41]
+    Io::println("{proof_ok}|{fold_sum}|{hit}|{miss}|{dual}|{lifo_ok}")
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "track_b_js.ril")
+        .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    // fold_sum = (10+1) + 20 + (30+1) + 40 = 102
+    assert_eq!(stdout.trim(), "true|102|30|-7|6|true");
+}

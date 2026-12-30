@@ -13,7 +13,6 @@ use lang_mir::{
 use lang_source::diag::Diagnostic;
 
 use crate::{CEmitOptions, ffi, header};
-use lang_mir::live_rpo;
 
 fn c_reg_type(ty: MirTy) -> &'static str {
     match ty {
@@ -662,6 +661,64 @@ fn emit_static_slots(out: &mut String, program: &Program) {
     out.push('\n');
 }
 
+/// Computes the C11-live reachable function set over `c_live_rpo` blocks after C11-specific
+/// nounwind pruning so dead unwind thunks (e.g. unreachable `defer` pads) are never emitted as
+/// unused `static` functions under strict `-Werror=unused-function`.
+fn compute_c_live_reachable(
+    program: &Program,
+    reachable: &[bool],
+    c_fn_nounwind: &[bool],
+    options: &CEmitOptions,
+) -> Vec<bool> {
+    let n = program.functions.len();
+    let mut live = vec![false; n];
+    let mut queue = std::collections::VecDeque::new();
+    let enqueue = |fid: lang_mir::FunctionId,
+                   vis: &mut [bool],
+                   q: &mut std::collections::VecDeque<lang_mir::FunctionId>| {
+        if reachable.get(fid.0).copied().unwrap_or(false)
+            && let Some(slot) = vis.get_mut(fid.0)
+            && !*slot
+        {
+            *slot = true;
+            q.push_back(fid);
+        }
+    };
+    if options.is_executable || (program.exports.is_empty() && program.interrupts.is_empty()) {
+        enqueue(program.entry, &mut live, &mut queue);
+    }
+    for exp in &program.exports {
+        enqueue(exp.function, &mut live, &mut queue);
+    }
+    for isr in &program.interrupts {
+        enqueue(isr.function, &mut live, &mut queue);
+    }
+    while let Some(fid) = queue.pop_front() {
+        let Some(func) = program.functions.get(fid.0) else {
+            continue;
+        };
+        for bid in c_live_rpo(func, c_fn_nounwind) {
+            let Some(block) = func.blocks.get(bid.0) else {
+                continue;
+            };
+            for (_, inst) in &block.instructions {
+                if let Instruction::FunctionAddress(target) = inst {
+                    enqueue(*target, &mut live, &mut queue);
+                }
+            }
+            if let Some(Terminator::Invoke { target, .. }) = &block.terminator
+                && let Target::Function(callee)
+                | Target::FunctionWithEnv {
+                    function: callee, ..
+                } = target
+            {
+                enqueue(*callee, &mut live, &mut queue);
+            }
+        }
+    }
+    live
+}
+
 pub(crate) fn emit_program(
     program: &Program,
     reachable: &[bool],
@@ -669,6 +726,11 @@ pub(crate) fn emit_program(
     runtime_header: &str,
     options: &CEmitOptions,
 ) -> Result<(String, Option<String>), Diagnostic> {
+    // C11-specific nounwind analysis and live-CFG reachability (pruning dead unwind pads/thunks).
+    let c_fn_nounwind = compute_c_fn_nounwind(program, reachable);
+    let c_reachable = compute_c_live_reachable(program, reachable, &c_fn_nounwind, options);
+    let reachable = c_reachable.as_slice();
+
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -697,7 +759,7 @@ pub(crate) fn emit_program(
         if !reachable.get(fid).copied().unwrap_or(false) {
             continue;
         }
-        for bid in live_rpo(program, func) {
+        for bid in c_live_rpo(func, &c_fn_nounwind) {
             let Some(block) = func.blocks.get(bid.0) else {
                 continue;
             };
@@ -751,9 +813,6 @@ pub(crate) fn emit_program(
         }
     }
     out.push('\n');
-
-    // C11-specific nounwind analysis (zero-GC record get/set never unwind or touch `rt`).
-    let c_fn_nounwind = compute_c_fn_nounwind(program, reachable);
 
     // Function definitions.
     for (fid, func) in program.functions.iter().enumerate() {

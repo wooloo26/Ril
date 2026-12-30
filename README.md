@@ -8,15 +8,6 @@ It cares about the big things and cuts out the noise. There are no lifetimes, bo
 
 Access modes, refinements, and static proofs are all erased at compile time: `@no(gc)` native/C11 code runs at ~1x–2x of C/Rust, and GC native code runs at ~1x–5x.
 
-## 30 keywords
-
-Throwing this many ideas into one language only works if the syntax stays small and distinct concepts stay distinct:
-
-- `type` unifies every type declaration (`type A = B` aliases, `type fn` erased type functions including `-> type nom | sum` and mapped `<sum { ... }>`, `type nom` nominal wrappers with explicit `T::(...)` / `._`, and `type sum` algebraic & GADT sums); `meta[...]` attaches metadata and `ffi(...)` declares foreign boundary namespaces.
-- `for`, `loop`, `recur`, `break`, `continue` give loops clean roles: `for` handles terminating iteration and folds, `loop` + `recur(...)` + `break` handles general state/cursor/dual-endpoint loops (termination-checked unless `loop @diverge`), and `return recur target(...)` guarantees constant-stack tail jumps.
-- `eff`, `with`, and `with fn` handle dependency injection, local state, and one-shot resumable control flow (`@ctl`) without exceptions or colored async functions.
-- `meta` and `<T>` handle compile-time evaluation and reflection in normal Ril syntax — no macros and no separate type-level language.
-
 ## Access modes, `derive`, and effects
 
 Deep immutability is the default: plain `let` values and types without `var`/`mut`/`^mut` fields stay immutable automatically. `derive` updates an immutable snapshot through a confined local draft and re-verifies invariants on exit. Function headers carry a 4-level access prefix (`fn`, `ref fn`, `mut fn`, `^mut fn`), live arguments mark `ref`/`mut`/`^mut` at call sites, and effects must match the signature exactly.
@@ -73,10 +64,9 @@ pub fn inspect_file(id: int) -> !<int, str> {
 -- Loop invariant proves exact output length `n`; `for` fold proves `xs[i]` in-bounds
 pub fn build_range(n: Nat) -> new [n]int {
     let mut out: []int = []
-    loop 0..n as i
+    for 0..n as i
     where Len<out> == i {
         Array::push(mut out, i)
-        recur(i + 1)
     }
     out
 }
