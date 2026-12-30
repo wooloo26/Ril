@@ -1,4 +1,4 @@
--- Pure-Ril Lean 4 formal verification and negative-audit runner for `formal/`.
+-- Lean 4 formal verification and negative-audit runner for `formal/`.
 
 use std/env
 use std/fs
@@ -10,22 +10,18 @@ use pkg/audit
 
 fn main() @io -> () {
     with Os::host()
-    let argv: []str = match Env::args() {
-        [_, ..rest] -> rest
-        _ -> []
-    }
     let spec = Cli::Spec::(.{
         flags: ["help", "h"],
         options: ["formal-dir"],
     })
-    let parsed = match Cli::parse(argv, spec) {
+    let parsed = match Cli::parse(Cli::args_tail(Env::args()), spec) {
         Ok(p) -> p
         Err(e) -> {
             Io::eprintln("formal_check: {e}")
             Process::exit(2)
         }
     }
-    if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
+    if Cli::is_help(parsed) {
         Io::println("Usage: formal_check [--formal-dir DIR]")
         return
     }

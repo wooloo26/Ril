@@ -15,6 +15,19 @@ pub type nom Parsed(.{
     positionals: []str,
 })
 
+-- Returns `argv` without the leading program name (`argv[0]`).
+pub fn args_tail(argv: []str) -> new []str {
+    match argv {
+        [_, ..rest] -> rest
+        _ -> []
+    }
+}
+
+-- Reports whether `--help` or `-h` was passed.
+pub fn is_help(p: Parsed) -> bool {
+    has_flag(p, "help") || has_flag(p, "h")
+}
+
 -- Reports whether boolean flag `name` (without leading `--`) was present in `p`.
 pub fn has_flag(p: Parsed, name: str) -> bool {
     in(name, p._.flags)
@@ -23,6 +36,17 @@ pub fn has_flag(p: Parsed, name: str) -> bool {
 -- Returns the single value for option `name`, or `None`.
 pub fn option(p: Parsed, name: str) -> ?str {
     p._.options?[name]
+}
+
+-- Parses option `name` as an integer, returning `default` when absent or `Err` when malformed.
+pub fn option_int(p: Parsed, name: str, default: int) -> !<int, str> {
+    let Some(raw) = option(p, name) else {
+        return Ok(default)
+    }
+    match Int::parse(raw) {
+        Some(n) -> Ok(n)
+        None -> Err("invalid integer for '--{name}': '{raw}'")
+    }
 }
 
 -- Returns all values recorded for repeatable option `name`.

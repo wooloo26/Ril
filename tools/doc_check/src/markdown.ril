@@ -1,11 +1,13 @@
--- Pure-Ril Markdown structural checker (MD001-MD004) and local link/anchor resolver.
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC heading-prefix byte scanner
+
+-- Markdown structural checker (MD001-MD004) and local link/anchor resolver.
 
 use std/fs
 use std/path
 use pkg/diag
 use pkg/markdown_inline
 
-pub type nom Document(.{
+pkg type nom Document(.{
     path: str,
     anchors: Set<str>,
     links: []MarkdownInline::Link,
@@ -31,6 +33,18 @@ type ParseScratch = .{
     var mut fence_body: String::Builder,
 }
 
+fn count_heading_hashes(tdata: bytes) @no(gc) -> 0..=7 {
+    let n = len(tdata)
+    let limit = if n < 7 { n } else { 7 }
+    for 0..limit as lv {
+        if tdata[lv] != '#' {
+            break lv
+        }
+    } else {
+        limit
+    }
+}
+
 fn detect_fence_line(tdata: bytes) -> FenceLine {
     let tlen = len(tdata)
     if tlen < 3 || (tdata[0] != '`' && tdata[0] != '~') {
@@ -45,8 +59,7 @@ fn detect_fence_line(tdata: bytes) -> FenceLine {
     FenceLine.{ is_fence: true, ch: c0, run, info }
 }
 
--- Parses a Markdown file once, collecting anchors, links, fenced blocks, and MD001-MD003 diags.
-pub fn parse_document(path: str, text: str) -> Document {
+pkg fn parse_document(path: str, text: str) -> Document {
     let lines = String::lines(text)
     Document::(.{
         path,
@@ -154,17 +167,7 @@ pub fn parse_document(path: str, text: str) -> Document {
 
             mut fn handle_heading(tdata: bytes, line_no: int) &up(mut doc, mut sc) -> () {
                 let tlen = len(tdata)
-                if tlen == 0 || tdata[0] != '#' {
-                    return
-                }
-                let level = loop 0..tlen as lv {
-                    if lv < 7 && tdata[lv] == '#' {
-                        recur(lv + 1)
-                    }
-                    lv
-                } else {
-                    lv
-                }
+                let level = count_heading_hashes(tdata)
                 if !in(level, 1..=6) {
                     return
                 }
@@ -207,8 +210,7 @@ mut fn doc_has_anchor(
     in(frag, cached)
 }
 
--- Resolves all local file and `#anchor` links across parsed documents (MD004).
-pub fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> () {
+pkg fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> () {
     let mut extra_anchors: [str: Set<str>] = [:]
 
     for docs as (doc_path, doc) {

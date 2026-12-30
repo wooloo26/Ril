@@ -1,23 +1,27 @@
 --! lint: allow(explicit_forbid_alloc_gc) -- zero-GC single-pass commit-message byte scanner
 
--- Pure commit-message validation logic (zero-GC byte scanner core + effect-mockable CLI runner).
+-- Commit-message validator (`validate_bytes` zero-GC core + effect-polymorphic CLI runner).
 
 use std/env
 use std/fs
 use std/io
 
--- Zero-GC single-pass byte scanner for Git commit messages.
--- Returns `0` = valid, `1` = missing uppercase ASCII first character, `2` = contains colon (`:`).
-pkg fn validate_bytes(data: bytes, strip_comments: bool) @no(gc) -> 0..=2 {
+pkg type sum ScanStatus {
+    Valid
+    MissingUppercase
+    HasColon
+}
+
+-- Single-pass `@no(gc)` validator enforcing uppercase ASCII first line and no `:` before scissors.
+pkg fn validate_bytes(data: bytes, strip_comments: bool) @no(gc) -> ScanStatus {
     let n = len(data)
     let scissors = bytes"# ------------------------ >8 ------------------------"
-    let slen = len(scissors)
     var saw_first = false
     loop 0..n as pos {
         let line_end = find_nl(pos)
         let next_pos = if line_end < n { line_end + 1 } else { n }
-        if strip_comments && is_scissors(pos, line_end) {
-            return if saw_first { 0 } else { 1 }
+        if strip_comments && Bytes::matches_at(data, pos, scissors) {
+            return if saw_first { ScanStatus::Valid } else { ScanStatus::MissingUppercase }
         }
         if strip_comments && pos < line_end && data[pos] == '#' {
             recur(next_pos)
@@ -27,15 +31,15 @@ pkg fn validate_bytes(data: bytes, strip_comments: bool) @no(gc) -> 0..=2 {
             recur(next_pos)
         }
         if !saw_first && !(pos < trimmed_end && in(data[pos], 'A'..='Z')) {
-            return 1
+            return ScanStatus::MissingUppercase
         }
         if has_colon(pos, trimmed_end) {
-            return 2
+            return ScanStatus::HasColon
         }
         saw_first = true
         recur(next_pos)
     } else {
-        if saw_first { 0 } else { 1 }
+        if saw_first { ScanStatus::Valid } else { ScanStatus::MissingUppercase }
     }
 where
     fn find_nl(start: 0..n) @no(gc) -> start..=n {
@@ -43,21 +47,6 @@ where
             if data[p] == '\n' { break p }
         } else {
             n
-        }
-    }
-
-    fn is_scissors(pos: 0..n, line_end: pos..=n) @no(gc) -> bool {
-        if line_end - pos < slen {
-            return false
-        }
-        loop 0..slen as i, pos as j: int
-        where j >= 0 && j <= n - (slen - i) {
-            if data[j] != scissors[i] {
-                return false
-            }
-            recur(i + 1, j + 1)
-        } else {
-            true
         }
     }
 
@@ -83,18 +72,15 @@ where
     }
 }
 
--- Validates a Git commit message against repository rules:
--- uppercase ASCII first non-blank line, and no colons (`:`).
 pkg fn validate(raw: str, strip_comments: bool) -> !<(), str> {
     match validate_bytes(String::encode_utf8(raw), strip_comments) {
-        0 -> Ok()
-        1 -> Err("Start the commit message with an uppercase ASCII letter.")
-        _ -> Err("Remove colons (:) from the commit message.")
+        ScanStatus::Valid -> Ok()
+        ScanStatus::MissingUppercase ->
+            Err("Start the commit message with an uppercase ASCII letter.")
+        ScanStatus::HasColon -> Err("Remove colons (:) from the commit message.")
     }
 }
 
--- Effect-polymorphic CLI entry point testable purely with `Env::fake`,
--- `Fs::memory`, and `Io::captured` (no `@io` required).
 pkg fn run_cli() @Env::Environment @Fs::Read @Io::Console -> int {
     let [_, path, ..] = Env::args() else {
         Io::eprintln("Usage: commit_msg <COMMIT_MSG_FILE>")
@@ -107,6 +93,7 @@ pkg fn run_cli() @Env::Environment @Fs::Read @Io::Console -> int {
             return 2
         }
     }
+    -- Git sets `GIT_EDITOR=:` for non-interactive commits (`-m`), where `#` lines are literal.
     let strip_comments = Env::get("GIT_EDITOR") != Some(":")
     match validate(text, strip_comments) {
         Ok() -> 0

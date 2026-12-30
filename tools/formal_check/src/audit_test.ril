@@ -27,7 +27,7 @@ fn extracts_audited_modules_and_verifies_imports() -> () {
         with Fs::memory(files_ok) as ref _mem
         Audit::verify_imports(output, "/formal")
     }
-    let () = expect_ok(res_ok)
+    expect_ok(res_ok)
 
     let files_missing: [str: bytes] = [
         "/formal/AccessModel/Core.lean": bytes"def x := 0",
@@ -48,7 +48,7 @@ fn run_all_executes_full_audit_pipeline_with_fakes() -> () {
     with Io::capture(bytes"") as ref cap
     let res = Audit::run_all("/formal", "/tmp/scratch")
     let captured = Io::Capture::finish(ref cap)
-    let () = expect_ok(res)
+    expect_ok(res)
     assert_contains(captured._.stdout, "PASS audit rejects declaration after source-local audit")
     assert_contains(captured._.stdout, "PASS audit rejects unaudited source module")
 where

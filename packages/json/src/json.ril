@@ -990,6 +990,14 @@ pub ref fn get(ref val: Value, key: str) -> ?Value {
     }
 }
 
+-- Looks up field `key` on a `Json::Value::Object` and decodes it as `T`, returning `None` if absent or mismatched.
+pub ref fn get_as<T>(ref val: Value, key: str) -> new ?T {
+    let Some(found) = get(ref val, key) else {
+        return None
+    }
+    Result::to_option(from_value<T>(found))
+}
+
 -- Looks up element `idx` on a `Json::Value::Array`, returning `None` if out of bounds.
 pub ref fn index(ref val: Value, idx: int) -> ?Value {
     match val {

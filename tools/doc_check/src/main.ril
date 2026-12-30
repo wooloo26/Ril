@@ -1,4 +1,4 @@
--- Pure-Ril Markdown and EBNF documentation validator (IO001, MD001-MD004, EBNF001-EBNF004).
+-- Markdown and EBNF documentation validator CLI (IO001, MD001-MD004, EBNF001-EBNF004).
 
 use std/env
 use std/fs
@@ -99,22 +99,18 @@ fn render_diag(d: Diag::Diag, root: str) -> str {
 
 fn main() @io -> () {
     with Os::host()
-    let argv: []str = match Env::args() {
-        [_, ..rest] -> rest
-        _ -> []
-    }
     let spec = Cli::Spec::(.{
         flags: ["help", "h"],
         options: ["root"],
     })
-    let parsed = match Cli::parse(argv, spec) {
+    let parsed = match Cli::parse(Cli::args_tail(Env::args()), spec) {
         Ok(p) -> p
         Err(e) -> {
             Io::eprintln("doc_check: {e}")
             Process::exit(2)
         }
     }
-    if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
+    if Cli::is_help(parsed) {
         Io::println("Usage: doc_check [--root DIR] [PATH...]")
         return
     }

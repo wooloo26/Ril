@@ -3,7 +3,7 @@
 use std/fs
 use pkg/spec
 
-pub type nom TraceReport(.{
+pkg type nom TraceReport(.{
     spec_code_count: int,
     rust_code_count: int,
     covered_code_count: int,
@@ -21,7 +21,7 @@ type ScanState = .{
     mut errors: []str,
 }
 
-pub fn analyze_traceability(
+pkg fn analyze_traceability(
     spec_codes: []str,
     rust_codes: []str,
     suite_paths: []str,

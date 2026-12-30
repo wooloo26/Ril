@@ -1,12 +1,12 @@
--- Pure in-memory unit & integration tests for `tools/bench` (`bench` and `bench compare`).
+-- Unit and in-memory integration tests for `tools/bench`.
 
-use json/json
 use std/env
 use std/fs
 use std/io
 use std/process
 use std/test
 use std/time
+use json/json
 use pkg/bench
 use pkg/common
 use pkg/compare
@@ -236,4 +236,21 @@ where
             }))
         }
     }
+}
+
+meta[Test::Case]
+fn test_bench_and_compare_reject_invalid_int_options() -> () {
+    let init_files: [str: bytes] = ["/repo/target/release/ril": bytes"bin"]
+    with Time::clock_fake(0, 1000000)
+    with Fs::memory(init_files) as ref _mem
+    with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
+    with Process::fake(\_ -> Err(Process::Error::NotFound))
+    with Io::capture(bytes"") as ref cap
+    let c1 = Bench::run_bench_cli(["--root", "/repo", "--warmup", "bad"], "/tmp")
+    let c2 = Compare::run_compare_cli(["--root", "/repo", "--runs", "bad"], "/tmp")
+    let captured = Io::Capture::finish(ref cap)
+    Test::assert_eq(c1, 2)
+    Test::assert_eq(c2, 2)
+    Test::assert_contains(captured._.stderr, "invalid integer for '--warmup'")
+    Test::assert_contains(captured._.stderr, "invalid integer for '--runs'")
 }

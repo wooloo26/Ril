@@ -1,8 +1,12 @@
--- Pure-Ril lexer for EBNF production bodies.
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC byte scanners for EBNF identifiers, strings, and char classes
 
+-- Lexer for EBNF production bodies.
+
+use std/core::U62_MAX
 use pkg/diag
+use pkg/markdown_inline
 
-pub type sum TokKind {
+pkg type sum TokKind {
     Name(str)
     StrLit
     CharClass(str)
@@ -18,21 +22,21 @@ pub type sum TokKind {
     Eof
 }
 
-pub type nom Tok(.{
+pkg type nom Tok(.{
     kind: TokKind,
     line: int,
     col: int,
 })
 
-pub fn is_ident_start(b: int) -> bool {
+pkg fn is_ident_start(b: int) @no(gc) -> bool {
     in(b, 'A'..='Z') || in(b, 'a'..='z') || b == '_'
 }
 
-pub fn is_ident_cont(b: int) -> bool {
+pkg fn is_ident_cont(b: int) @no(gc) -> bool {
     is_ident_start(b) || in(b, '0'..='9')
 }
 
-fn is_ws(b: int) -> bool {
+fn is_ws(b: int) @no(gc) -> bool {
     b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
@@ -50,60 +54,57 @@ fn single_char_tok(b: int) -> ?TokKind {
     }
 }
 
--- Checks if `[...]` starting at `pos` is a compact lexical character class
--- (contains `-`, `\`, or `^` before the closing `]` with no whitespace).
-fn scan_char_class(data: bytes, pos: int) -> int {
+-- Distinguishes compact lexical char classes (`[a-z]`, `[^x]`, `[\n]`) from optional EBNF `[ ... ]`.
+fn scan_char_class(data: bytes, pos |> InBounds<data>) @no(gc) -> -1..=U62_MAX {
     let n = len(data)
-    loop pos + 1 as cur, false as has_meta, 0 as count {
-        if in(cur, 0..n) {
-            let b = data[cur]
-            match {
-                b == ']' && count > 0 -> if has_meta { cur + 1 } else { -1 }
-                is_ws(b) -> -1
-                b == '\\' -> {
-                    let next = cur + 1
-                    if next >= n || data[next] == '\n' || data[next] == '\r' {
-                        -1
-                    } else {
-                        recur(next + 1, true, count + 1)
-                    }
-                }
-                _ -> {
-                    let next_meta = has_meta || b == '-' || b == '^'
-                    recur(cur + 1, next_meta, count + 1)
+    loop pos + 1 as cur, false as has_meta, false as has_any
+    where 0 <= cur && cur <= n {
+        if cur >= n {
+            return -1
+        }
+        let b = data[cur]
+        match {
+            b == ']' && has_any -> if has_meta { cur + 1 } else { -1 }
+            is_ws(b) -> -1
+            b == '\\' -> {
+                let next = cur + 1
+                if next >= n || data[next] == '\n' || data[next] == '\r' {
+                    -1
+                } else {
+                    recur(next + 1, true, true)
                 }
             }
-        } else {
-            -1
+            _ -> recur(cur + 1, has_meta || b == '-' || b == '^', true)
         }
     }
 }
 
-fn scan_string_end(data: bytes, start: int, quote: int) -> int {
+fn scan_string_end(data: bytes, start: int, quote: int) @no(gc) -> U62 {
     let n = len(data)
-    loop start..n as cur {
-        if cur >= 0 && data[cur] != quote && data[cur] != '\n' && data[cur] != '\r' {
-            recur(cur + 1)
+    let lo = if in(start, 0..n) { start } else { n }
+    for lo..n as cur {
+        let b = data[cur]
+        if b == quote || b == '\n' || b == '\r' {
+            break cur
         }
-        cur
     } else {
-        cur
+        n
     }
 }
 
-fn scan_ident_end(data: bytes, start: int) -> int {
+fn scan_ident_end(data: bytes, start: int) @no(gc) -> U62 {
     let n = len(data)
-    loop start..n as cur {
-        if cur >= 0 && is_ident_cont(data[cur]) {
-            recur(cur + 1)
+    let lo = if in(start, 0..n) { start } else { n }
+    for lo..n as cur {
+        if !is_ident_cont(data[cur]) {
+            break cur
         }
-        cur
     } else {
-        cur
+        n
     }
 }
 
-pub fn tokenize_body(
+pkg fn tokenize_body(
     body: str,
     start_line: int,
     start_col: int,
@@ -126,7 +127,7 @@ pub fn tokenize_body(
                 b == '[' -> {
                     let cc_end = scan_char_class(data, i)
                     if cc_end > i {
-                        let text = String::decode_utf8(data[i..cc_end]) ?? ""
+                        let text = MarkdownInline::slice_utf8(data, i, cc_end)
                         Array::push(mut toks, Tok::(.{ kind: TokKind::CharClass(text), line, col }))
                         recur(cc_end, line, col + (cc_end - i))
                     }
@@ -150,7 +151,7 @@ pub fn tokenize_body(
                 is_ident_start(b) -> {
                     let raw_cur = scan_ident_end(data, i + 1)
                     let end_i = if raw_cur > i { raw_cur } else { i + 1 }
-                    let name = String::decode_utf8(data?[i..end_i] ?? bytes"") ?? ""
+                    let name = MarkdownInline::slice_utf8(data, i, end_i)
                     Array::push(mut toks, Tok::(.{ kind: TokKind::Name(name), line, col }))
                     recur(end_i, line, col + (end_i - i))
                 }

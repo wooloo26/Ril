@@ -1,23 +1,35 @@
 -- Unit tests for `packages/cli`.
 
-use pkg/cli
 use std/test::(Case, assert_contains, assert_eq, expect_err, expect_ok)
+use pkg/cli
 
 meta[Case]
 fn cli_flag_option_and_error_parsing() -> () {
     let spec = Cli::Spec::(.{
-        flags: ["verbose", "v"],
-        options: ["out"],
+        flags: ["verbose", "v", "help", "h"],
+        options: ["out", "runs"],
         multi_options: ["tag"],
     })
+    assert_eq(Cli::args_tail(["prog", "--verbose"]), ["--verbose"])
+    assert_eq(Cli::args_tail([]), [])
+
     let parsed = expect_ok(Cli::parse(
-        ["--verbose", "--out", "a.txt", "--tag=x", "--tag", "y", "--", "-pos"],
+        ["--verbose", "--out", "a.txt", "--runs", "5", "--tag=x", "--tag", "y", "--", "-pos"],
         spec,
     ))
     assert_eq(Cli::has_flag(parsed, "verbose"), true)
+    assert_eq(Cli::is_help(parsed), false)
     assert_eq(Cli::option(parsed, "out"), Some("a.txt"))
+    assert_eq(expect_ok(Cli::option_int(parsed, "runs", 1)), 5)
+    assert_eq(expect_ok(Cli::option_int(parsed, "missing", 3)), 3)
     assert_eq(Cli::multi_option(parsed, "tag"), ["x", "y"])
     assert_eq(parsed._.positionals, ["-pos"])
+
+    let help_parsed = expect_ok(Cli::parse(["-h"], spec))
+    assert_eq(Cli::is_help(help_parsed), true)
+
+    let bad_int_parsed = expect_ok(Cli::parse(["--runs", "abc"], spec))
+    assert_contains(expect_err(Cli::option_int(bad_int_parsed, "runs", 1)), "invalid integer")
 
     let bad = expect_err(Cli::parse(["--unknown-flag"], spec))
     assert_contains(bad, "unknown")

@@ -1,4 +1,4 @@
--- Capability-polymorphic Lean 4 formal verification and negative-audit runner (zero `@io`).
+-- Lean 4 formal verification and negative-audit pipeline.
 
 use std/fs
 use std/io
@@ -125,6 +125,9 @@ fn audit_rejection(
     Ok()
 }
 
+-- Compiles a probe module directly inside `.lake/build/lib/lean/AccessModel/` so `audit_entrypoint`
+-- can import its `.olean` and verify completed-module auditing catches declarations added after
+-- a source-local `audit_access`.
 fn trailing_declaration_rejection(
     formal_dir: str,
     scratch_root: str,

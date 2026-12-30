@@ -1,5 +1,4 @@
--- Cross-language benchmark harness comparing Ril AOT against C (gcc -O3),
--- Rust (rustc -O), and Python 3.
+-- Cross-language benchmark harness comparing Ril AOT against C (gcc -O3), Rust (rustc -O), and Python 3.
 
 use std/env
 use std/fs
@@ -183,19 +182,18 @@ fn run_compare_one(
     entry: Common::BenchEntry,
 ) @Fs::Read @Time::Clock @Process::Runner -> !<CompareRecord, str> {
     let ril_exe = Path::join(cfg._.tmp_root, "{entry._.suite}_{entry._.stem}_ril")
-    let flags = Common::build_flags_for_suite(cfg._.build_flags, entry._.suite)
-    let compile_ms = Common::build_ril_bench(cfg._.ril_bin, flags, entry._.path, ril_exe)?
-    let bin_kb = Common::binary_size_kb(ril_exe)
-    let ril_stats = Common::run_timed_cmd(ril_exe, [], cfg._.warmup, cfg._.runs, entry._.key)?
+    let run_cfg = Common::RilRunConfig::(.{
+        ril_bin: cfg._.ril_bin,
+        build_flags: cfg._.build_flags,
+        warmup: cfg._.warmup,
+        runs: cfg._.runs,
+        gc_stats: cfg._.gc_stats,
+    })
+    let m = Common::run_ril_entry(run_cfg, ril_exe, entry)?
     let (ril_c_median_ms, ril_c_bin_kb) = if cfg._.ril_only {
         (None, None)
     } else {
         run_ril_c_target(cfg, entry)?
-    }
-    let gc = if cfg._.gc_stats && entry._.suite != "nogc" {
-        Common::collect_gc_stats(ril_exe, entry._.key)?
-    } else {
-        None
     }
     let compare_dir = Path::join(Path::join(cfg._.root, "benches"), "compare")
     let c_median_ms = if cfg._.ril_only {
@@ -216,18 +214,18 @@ fn run_compare_one(
     Ok(CompareRecord::(.{
         name: entry._.key,
         suite: entry._.suite,
-        compile_ms,
-        bin_kb,
-        ril_median_ms: ril_stats._.median_ms,
-        ril_min_ms: ril_stats._.min_ms,
-        ril_p95_ms: ril_stats._.p95_ms,
-        ril_mean_ms: ril_stats._.mean_ms,
+        compile_ms: m._.compile_ms,
+        bin_kb: m._.bin_kb,
+        ril_median_ms: m._.stats._.median_ms,
+        ril_min_ms: m._.stats._.min_ms,
+        ril_p95_ms: m._.stats._.p95_ms,
+        ril_mean_ms: m._.stats._.mean_ms,
         ril_c_median_ms,
         ril_c_bin_kb,
         c_median_ms,
         rust_median_ms,
         python_median_ms,
-        gc,
+        gc: m._.gc,
     }))
 }
 
@@ -238,23 +236,39 @@ fn opt_ms_txt(v: ?f64) -> str {
     }
 }
 
-pkg fn format_compare_header(markdown: bool) -> str {
+fn format_compare_cells(cells: [11]str, markdown: bool, code_first: bool) -> str {
     if markdown {
-        "| Benchmark | Ril(ms) | Ril-C(ms) | Bin(KB) | Base | C -O3 | Rust -O | Py3 | Ril/C | Allocs | GC(ms) |"
+        let first = if code_first { "`{cells[0]}`" } else { cells[0] }
+        "| {first} | {cells[1]} | {cells[2]} | {cells[3]} | {cells[4]} | {cells[5]} | {cells[6]} | {cells[7]} | {cells[8]} | {cells[9]} | {cells[10]} |"
     } else {
-        let c0 = String::pad_end("Benchmark", 26)
-        let c1 = String::pad_start("Ril(ms)", 9)
-        let cc = String::pad_start("Ril-C(ms)", 10)
-        let cb = String::pad_start("Bin(KB)", 8)
-        let c2 = String::pad_start("Base", 10)
-        let c3 = String::pad_start("C -O3", 9)
-        let c4 = String::pad_start("Rust -O", 9)
-        let c5 = String::pad_start("Py3", 9)
-        let c6 = String::pad_start("Ril/C", 8)
-        let c7 = String::pad_start("Allocs", 10)
-        let c8 = String::pad_start("GC(ms)", 10)
-        "{c0} {c1} {cc} {cb} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
+        let widths: [11]Nat = [26, 9, 10, 8, 10, 9, 9, 9, 8, 10, 10]
+        let padded = [for 0..11 as i -> if i == 0 {
+            String::pad_end(cells[i], widths[i])
+        } else {
+            String::pad_start(cells[i], widths[i])
+        }]
+        String::join(padded, " ")
     }
+}
+
+pkg fn format_compare_header(markdown: bool) -> str {
+    format_compare_cells(
+        [
+            "Benchmark",
+            "Ril(ms)",
+            "Ril-C(ms)",
+            "Bin(KB)",
+            "Base",
+            "C -O3",
+            "Rust -O",
+            "Py3",
+            "Ril/C",
+            "Allocs",
+            "GC(ms)",
+        ],
+        markdown,
+        false,
+    )
 }
 
 pkg fn format_compare_row(
@@ -291,22 +305,23 @@ pkg fn format_compare_row(
         Some(g) -> ("{g._.allocs}", "{Common::fmt_fixed_safe(g._.gc_pause_ms, 2)}({g._.gc_cycles})")
         None -> ("-", "-")
     }
-    if markdown {
-        "| `{rec._.name}` | {ril_txt} | {ril_c_txt} | {bin_txt} | {base_txt} | {c_txt} | {rs_txt} | {py_txt} | {ratio_txt} | {allocs_txt} | {gc_ms_txt} |"
-    } else {
-        let c0 = String::pad_end(rec._.name, 26)
-        let c1 = String::pad_start(ril_txt, 9)
-        let cc = String::pad_start(ril_c_txt, 10)
-        let cb = String::pad_start(bin_txt, 8)
-        let c2 = String::pad_start(base_txt, 10)
-        let c3 = String::pad_start(c_txt, 9)
-        let c4 = String::pad_start(rs_txt, 9)
-        let c5 = String::pad_start(py_txt, 9)
-        let c6 = String::pad_start(ratio_txt, 8)
-        let c7 = String::pad_start(allocs_txt, 10)
-        let c8 = String::pad_start(gc_ms_txt, 10)
-        "{c0} {c1} {cc} {cb} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
-    }
+    format_compare_cells(
+        [
+            rec._.name,
+            ril_txt,
+            ril_c_txt,
+            bin_txt,
+            base_txt,
+            c_txt,
+            rs_txt,
+            py_txt,
+            ratio_txt,
+            allocs_txt,
+            gc_ms_txt,
+        ],
+        markdown,
+        true,
+    )
 }
 
 pkg fn compare_records_to_json(records: []CompareRecord) -> str {
@@ -339,7 +354,7 @@ pkg fn run_compare_cli(
             return 2
         }
     }
-    if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
+    if Cli::is_help(parsed) {
         Io::println(
             "Usage: bench compare [--suite gc|nogc|all] [--root DIR] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--ril-only] [--no-gc-stats] [--format table|markdown] [--json OUT] [--compare BASE.json]"
         )
@@ -369,8 +384,20 @@ pkg fn run_compare_cli(
 
     let flags_str = Cli::option(parsed, "flags") ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
     let build_flags = String::split_whitespace(flags_str)
-    let warmup = Option::and_then(Cli::option(parsed, "warmup"), \s -> Int::parse(s)) ?? 2
-    let runs = Option::and_then(Cli::option(parsed, "runs"), \s -> Int::parse(s)) ?? 7
+    let warmup = match Cli::option_int(parsed, "warmup", 2) {
+        Ok(n) -> n
+        Err(e) -> {
+            Io::eprintln("bench compare: {e}")
+            return 2
+        }
+    }
+    let runs = match Cli::option_int(parsed, "runs", 7) {
+        Ok(n) -> n
+        Err(e) -> {
+            Io::eprintln("bench compare: {e}")
+            return 2
+        }
+    }
     let filter_substr = Cli::option(parsed, "filter") ?? ""
     let suite = Cli::option(parsed, "suite") ?? "all"
     let ril_only = Cli::has_flag(parsed, "ril-only")

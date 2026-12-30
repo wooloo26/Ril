@@ -1,4 +1,4 @@
--- Pure-Ril EBNF parser and cross-reference validator (EBNF001-EBNF003).
+-- EBNF parser and cross-reference validator (EBNF001-EBNF004).
 
 use pkg/diag
 use pkg/ebnf_lexer
@@ -22,8 +22,7 @@ type sum Closer {
     Paren
 }
 
--- Iterative LL(1) validator for `choice ::= sequence ('|' sequence)*`,
--- `sequence ::= term+`, `term ::= atom ('*' | '+')?`, collecting all nonterminal refs.
+-- Iterative LL(1) validator collecting all nonterminal references in a production body.
 fn validate_tokens(
     toks: []EbnfLexer::Tok,
     path: str,
@@ -112,7 +111,6 @@ where
     }
 }
 
--- Matches a production header `Name ::= ...` at the start of a line.
 fn match_production_header(line: str) -> ?(str, str, int) {
     let mut c = Bytes::Cursor::create(String::encode_utf8(line))
     let Some(first) = Bytes::Cursor::peek(ref c) else {
@@ -131,56 +129,61 @@ fn match_production_header(line: str) -> ?(str, str, int) {
     None
 }
 
+type BlockParseState = .{
+    has_any: bool,
+    saw_prefix_content: bool,
+    cur_name: str,
+    cur_line: int,
+    cur_col: int,
+    active: bool,
+}
+
 mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Report -> () {
     let lines = String::lines(block._.content)
-    let n = len(lines)
     var mut cur_body = String::Builder::create()
 
-    let (has_any, saw_prefix_content, cur_name, cur_line, cur_col, active) = loop
-        0..n as i,
-        false as has_any,
-        false as saw_prefix_content,
-        "" as cur_name,
-        0 as cur_line,
-        1 as cur_col,
-        false as active,
-    {
+    let st = for 0..len(lines) as i, BlockParseState.{
+        has_any: false,
+        saw_prefix_content: false,
+        cur_name: "",
+        cur_line: 0,
+        cur_col: 1,
+        active: false,
+    } as s {
         let line = lines[i]
         let line_no = block._.line + i
         match match_production_header(line) {
             Some(name, rest, start_col) -> {
-                if active {
+                if s.active {
                     let body = String::Builder::finish(ref cur_body)
-                    finish_production(body, cur_line, cur_col, cur_name)
+                    finish_production(body, s.cur_line, s.cur_col, s.cur_name)
                 }
                 cur_body = String::Builder::create()
                 String::Builder::push(mut cur_body, rest)
-                recur(
-                    i: i + 1,
+                BlockParseState.{
                     has_any: true,
+                    saw_prefix_content: s.saw_prefix_content,
                     cur_name: name,
                     cur_line: line_no,
                     cur_col: start_col,
                     active: true,
-                )
+                }
             }
-            None -> {
-                if active {
+            None ->
+                if s.active {
                     String::Builder::push(mut cur_body, "\n")
                     String::Builder::push(mut cur_body, line)
-                    recur(i: i + 1)
+                    s
+                } else {
+                    BlockParseState.{
+                        saw_prefix_content: s.saw_prefix_content || String::trim(line) != "",
+                        ..s,
+                    }
                 }
-                recur(
-                    i: i + 1,
-                    saw_prefix_content: saw_prefix_content || String::trim(line) != "",
-                )
-            }
         }
-    } else {
-        (has_any, saw_prefix_content, cur_name, cur_line, cur_col, active)
     }
 
-    if !has_any || saw_prefix_content {
+    if !st.has_any || st.saw_prefix_content {
         Diag::emit(
             block._.path,
             block._.line,
@@ -190,9 +193,9 @@ mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Repor
         )
     }
 
-    if active {
+    if st.active {
         let body = String::Builder::finish(ref cur_body)
-        finish_production(body, cur_line, cur_col, cur_name)
+        finish_production(body, st.cur_line, st.cur_col, st.cur_name)
     }
 where
     mut fn finish_production(
@@ -216,13 +219,10 @@ where
     }
 }
 
--- Validates all `ebnf` code blocks across the document set (EBNF001-EBNF004).
-pub fn check_grammar(
+fn collect_grammar_defs(
     blocks: []Diag::CodeBlock,
-    externals: Set<str>,
     notation_sections: Set<str>,
-    roots: Set<str>,
-) @Diag::Report -> () {
+) @Diag::Report -> ([]Production, [str: (str, int)], [str: []str]) {
     let mut all_prods: []Production = []
     let mut defs: [str: (str, int)] = [:]
     let mut edges: [str: []str] = [:]
@@ -245,14 +245,22 @@ pub fn check_grammar(
                     "EBNF002",
                     "duplicate production {prod._.name} (first at {prev_path}:{prev_line})",
                 )
+                continue
             }
             defs[prod._.name] = (block._.path, prod._.line)
             edges[prod._.name] = [for prod._.refs as r -> r._.name]
             Array::push(mut all_prods, prod)
         }
     }
+    (all_prods, defs, edges)
+}
 
-    for ref all_prods as prod {
+fn check_undefined_refs(
+    all_prods: []Production,
+    defs: [str: (str, int)],
+    externals: Set<str>,
+) @Diag::Report -> () {
+    for all_prods as prod {
         for prod._.refs as r {
             if defs?[r._.name] == None && !in(r._.name, externals) {
                 Diag::emit(
@@ -265,8 +273,15 @@ pub fn check_grammar(
             }
         }
     }
+}
 
-    if len(roots) == 0 || len(ref all_prods) == 0 {
+fn check_reachability(
+    all_prods: []Production,
+    defs: [str: (str, int)],
+    edges: [str: []str],
+    roots: Set<str>,
+) @Diag::Report -> () {
+    if len(roots) == 0 || len(all_prods) == 0 {
         return
     }
     let mut reachable: Set<str> = Set::empty<str>()
@@ -291,7 +306,7 @@ pub fn check_grammar(
             recur()
         }
     }
-    for ref all_prods as prod {
+    for all_prods as prod {
         if !in(prod._.name, ref reachable) {
             Diag::emit(
                 prod._.path,
@@ -302,4 +317,15 @@ pub fn check_grammar(
             )
         }
     }
+}
+
+pkg fn check_grammar(
+    blocks: []Diag::CodeBlock,
+    externals: Set<str>,
+    notation_sections: Set<str>,
+    roots: Set<str>,
+) @Diag::Report -> () {
+    let (all_prods, defs, edges) = collect_grammar_defs(blocks, notation_sections)
+    check_undefined_refs(all_prods, defs, externals)
+    check_reachability(all_prods, defs, edges, roots)
 }

@@ -1,55 +1,62 @@
--- Pure-Ril specification, diagnostic code table, and stdlib doc-comment auditor.
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC byte scanners for diagnostic code matching, fence ticks, and bracket balance
 
-pub type nom SpecReport(.{
+-- Specification, `codes.rs` parity, and stdlib doc-comment auditor.
+
+pkg type nom SpecReport(.{
     codes: []str,
     code_fences: int,
     ebnf_fences: int,
     errors: []str,
 })
 
-fn is_digit(b: int) -> bool {
+fn is_digit(b: int) @no(gc) -> bool {
     in(b, '0'..='9')
 }
 
--- Extracts an `E0xxx` diagnostic code starting at byte index `pos` if present.
-pub fn code_at(data: bytes, pos: int) -> ?str {
+fn is_word_byte(b: int) @no(gc) -> bool {
+    in(b, 'A'..='Z') || in(b, 'a'..='z') || in(b, '0'..='9') || b == '_'
+}
+
+-- Matches a word-bounded `E0xxx` code starting at byte index `pos`.
+pkg fn code_id_at(data: bytes, pos: int) @no(gc) -> bool {
     let n = len(data)
-    if pos < 0 || pos + 5 > n {
-        return None
+    if n < 5 || !in(pos, 0..=n - 5) {
+        return false
     }
     if data[pos] != 'E' || data[pos + 1] != '0' {
-        return None
+        return false
     }
     if !is_digit(data[pos + 2]) || !is_digit(data[pos + 3]) || !is_digit(data[pos + 4]) {
+        return false
+    }
+    if pos > 0 && is_word_byte(data[pos - 1]) {
+        return false
+    }
+    if pos + 5 < n && is_word_byte(data[pos + 5]) {
+        return false
+    }
+    true
+}
+
+pkg fn code_at(data: bytes, pos: int) -> ?str {
+    let n = len(data)
+    if n < 5 || !in(pos, 0..=n - 5) || !code_id_at(data, pos) {
         return None
-    }
-    if pos > 0 {
-        let prev = data[pos - 1]
-        if String::is_ascii_alphanumeric(prev) || prev == '_' {
-            return None
-        }
-    }
-    if pos + 5 < n {
-        let next = data[pos + 5]
-        if String::is_ascii_alphanumeric(next) || next == '_' {
-            return None
-        }
     }
     String::decode_utf8(data[pos..pos + 5])
 }
 
--- Scans arbitrary text and returns all distinct `E0xxx` codes in order of appearance.
-pub fn scan_codes(text: str) -> new []str {
+pkg fn scan_codes(text: str) -> new []str {
     let data = String::encode_utf8(text)
     let n = len(data)
     let mut seen: Set<str> = Set::empty<str>()
     let mut out: []str = []
     loop 0..n as i..end_n {
-        if i + 5 > end_n {
+        if end_n < 5 || i > end_n - 5 {
             break
         }
-        if data[i] == 'E' && data[i + 1] == '0' && let Some(code) = code_at(data, i) {
-            if !in(code, seen) {
+        if code_id_at(data, i) && let Some(code) = String::decode_utf8(data[i..i + 5]) {
+            if !in(code, ref seen) {
                 Set::insert(mut seen, code)
                 Array::push(mut out, code)
             }
@@ -60,22 +67,42 @@ pub fn scan_codes(text: str) -> new []str {
     out
 }
 
--- Extracts all `(E0xxx, ...)` diagnostic codes defined in `crates/lang-source/src/codes.rs`.
-pub fn extract_rust_codes(src: str) -> new []str {
-    let lines = String::lines(src)
+-- Extracts `(E0xxx, ...)` definitions from `crates/lang-source/src/codes.rs`.
+pkg fn extract_rust_codes(src: str) -> new []str {
     let mut seen: Set<str> = Set::empty<str>()
     let mut out: []str = []
-    for lines as raw_line {
+    for String::lines(src) as raw_line {
         let line = String::trim(raw_line)
         if String::starts_with(line, "(E0") {
             let data = String::encode_utf8(line)
-            if let Some(code) = code_at(data, 1) && !in(code, seen) {
+            if let Some(code) = code_at(data, 1) && !in(code, ref seen) {
                 Set::insert(mut seen, code)
                 Array::push(mut out, code)
             }
         }
     }
     out
+}
+
+fn count_leading_ticks(data: bytes) @no(gc) -> U62 {
+    let n = len(data)
+    for 0..n as t {
+        if data[t] != '`' {
+            break t
+        }
+    } else {
+        n
+    }
+}
+
+fn bracket_delta(bs: bytes, init: U62) @no(gc) -> U62 {
+    for bs as b, init as d {
+        match b {
+            '[' -> if d < 1000000 { d + 1 } else { d }
+            ']' -> if d > 0 { d - 1 } else { 0 }
+            _ -> d
+        }
+    }
 }
 
 fn fence_language(info: str) -> str {
@@ -91,8 +118,7 @@ type FenceState = .{
     var open_line: int,
 }
 
--- Audits `doc/SPEC.md`: extracts canonical `E0xxx` table entries and validates code fences.
-pub fn audit_spec(spec_text: str) -> SpecReport {
+pkg fn audit_spec(spec_text: str) -> SpecReport {
     let lines = String::lines(spec_text)
     SpecReport::(.{ codes: [], code_fences: 0, ebnf_fences: 0, errors: [] })
         |> derive(rep) {
@@ -129,18 +155,8 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
         where
             mut fn handle_fence(trimmed: str, line_no: int) &up(mut rep, mut fence) -> () {
                 let data = String::encode_utf8(trimmed)
-                let ticks = loop 0..len(data) as t {
-                    if data[t] == '`' {
-                        recur(t + 1)
-                    } else {
-                        t
-                    }
-                } else {
-                    t
-                }
-                let info = String::trim(
-                    String::decode_utf8(data?[ticks..len(data)] ?? bytes"") ?? ""
-                )
+                let ticks = count_leading_ticks(data)
+                let info = String::trim(String::decode_utf8(data[ticks..]) ?? "")
                 match {
                     !fence.in_fence -> {
                         match fence_language(info) {
@@ -167,27 +183,24 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
         }
 }
 
--- Audits a `std/*.ril` file, ensuring every public top-level declaration has a `--` doc comment.
-pub fn audit_std_docs(path: str, src: str) -> new []str {
+-- Verifies every top-level `pub` declaration in `std/*.ril` has a leading `--` doc comment.
+pkg fn audit_std_docs(path: str, src: str) -> new []str {
     let lines = String::lines(src)
     let mut errors: []str = []
-    let _ = for 0..len(lines) as li, (false, 0) as (prev_is_doc, meta_depth) {
-        let raw = lines[li]
+    let _ = for 0..len(lines) as li, (false, 0) as (prev_is_doc, meta_depth): (bool, U62) {
         let line_no = li + 1
-        let trimmed = String::trim(raw)
+        let trimmed = String::trim(lines[li])
         if meta_depth > 0 {
-            let next_depth = bracket_delta(trimmed, meta_depth)
-            continue (prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
+            continue (prev_is_doc, bracket_delta(String::encode_utf8(trimmed), meta_depth))
         }
-        if String::starts_with(trimmed, "-- lint:") {
+        if String::starts_with(trimmed, "-- lint:") || String::starts_with(trimmed, "--! lint:") {
             continue (prev_is_doc, 0)
         }
         if String::starts_with(trimmed, "--") {
             continue (true, 0)
         }
         if String::starts_with(trimmed, "meta[") {
-            let next_depth = bracket_delta(trimmed, 0)
-            continue (prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
+            continue (prev_is_doc, bracket_delta(String::encode_utf8(trimmed), 0))
         }
         let is_pub_decl = String::starts_with(trimmed, "pub fn ") ||
             String::starts_with(trimmed, "pub ref fn ") ||
@@ -219,17 +232,4 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
         (false, 0)
     }
     errors
-where
-    fn bracket_delta(line: str, init: int) -> int {
-        let bs = String::encode_utf8(line)
-        var d = init
-        for bs as b {
-            match b {
-                '[' -> d += 1
-                ']' -> d -= 1
-                _ -> ()
-            }
-        }
-        d
-    }
 }

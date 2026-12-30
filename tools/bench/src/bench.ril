@@ -1,4 +1,4 @@
--- Default Ril-only benchmark runner over `benches/*.ril`.
+-- Ril-only benchmark runner over `benches/*.ril`.
 
 use std/env
 use std/fs
@@ -55,24 +55,23 @@ fn run_one(
     entry: Common::BenchEntry,
 ) @Fs::Read @Time::Clock @Process::Runner -> !<BenchResult, str> {
     let exe = Path::join(cfg._.tmp_root, "{entry._.suite}_{entry._.stem}.bin")
-    let flags = Common::build_flags_for_suite(cfg._.build_flags, entry._.suite)
-    let compile_ms = Common::build_ril_bench(cfg._.ril_bin, flags, entry._.path, exe)?
-    let bin_kb = Common::binary_size_kb(exe)
-    let stats = Common::run_timed_cmd(exe, [], cfg._.warmup, cfg._.runs, entry._.key)?
-    let gc = if cfg._.gc_stats && entry._.suite != "nogc" {
-        Common::collect_gc_stats(exe, entry._.key)?
-    } else {
-        None
-    }
+    let run_cfg = Common::RilRunConfig::(.{
+        ril_bin: cfg._.ril_bin,
+        build_flags: cfg._.build_flags,
+        warmup: cfg._.warmup,
+        runs: cfg._.runs,
+        gc_stats: cfg._.gc_stats,
+    })
+    let m = Common::run_ril_entry(run_cfg, exe, entry)?
     Ok(BenchResult::(.{
         name: entry._.key,
         suite: entry._.suite,
-        compile_ms,
-        median_ms: stats._.median_ms,
-        min_ms: stats._.min_ms,
-        p95_ms: stats._.p95_ms,
-        bin_kb,
-        gc,
+        compile_ms: m._.compile_ms,
+        median_ms: m._.stats._.median_ms,
+        min_ms: m._.stats._.min_ms,
+        p95_ms: m._.stats._.p95_ms,
+        bin_kb: m._.bin_kb,
+        gc: m._.gc,
     }))
 }
 
@@ -120,7 +119,7 @@ pkg fn run_bench_cli(
             return 2
         }
     }
-    if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
+    if Cli::is_help(parsed) {
         Io::println(
             "Usage: bench [compare] [--suite gc|nogc|all] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--gc-stats] [--json OUT] [--compare BASE.json] [--root DIR]"
         )
@@ -145,8 +144,20 @@ pkg fn run_bench_cli(
 
     let flags_str = Cli::option(parsed, "flags") ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
     let build_flags = String::split_whitespace(flags_str)
-    let warmup = Option::and_then(Cli::option(parsed, "warmup"), \s -> Int::parse(s)) ?? 1
-    let runs = Option::and_then(Cli::option(parsed, "runs"), \s -> Int::parse(s)) ?? 5
+    let warmup = match Cli::option_int(parsed, "warmup", 1) {
+        Ok(n) -> n
+        Err(e) -> {
+            Io::eprintln("bench: {e}")
+            return 2
+        }
+    }
+    let runs = match Cli::option_int(parsed, "runs", 5) {
+        Ok(n) -> n
+        Err(e) -> {
+            Io::eprintln("bench: {e}")
+            return 2
+        }
+    }
     let filter_substr = Cli::option(parsed, "filter") ?? ""
     let suite = Cli::option(parsed, "suite") ?? "all"
     let gc_stats = Cli::has_flag(parsed, "gc-stats")

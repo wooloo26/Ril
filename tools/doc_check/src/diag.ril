@@ -1,6 +1,6 @@
 -- Shared diagnostic and fenced code block records for `doc_check`.
 
-pub type nom CodeBlock(.{
+pkg type nom CodeBlock(.{
     path: str,
     line: int,
     language: str,
@@ -8,7 +8,7 @@ pub type nom CodeBlock(.{
     sections: []str,
 })
 
-pub type nom Diag(.{
+pkg type nom Diag(.{
     path: str,
     line: int,
     col: int,
@@ -16,21 +16,19 @@ pub type nom Diag(.{
     message: str,
 })
 
-pub fn make(path: str, line: int, col: int, code: str, message: str) -> Diag {
+pkg fn make(path: str, line: int, col: int, code: str, message: str) -> Diag {
     Diag::(.{ path, line, col, code, message })
 }
 
--- Ambient diagnostic reporting effect shared across Markdown and EBNF passes.
-pub eff Report {
+pkg eff Report {
     fn emit(d: Diag) -> ()
 }
 
-pub fn emit(path: str, line: int, col: int, code: str, message: str) @Report -> () {
+pkg fn emit(path: str, line: int, col: int, code: str, message: str) @Report -> () {
     Report::emit(make(path, line, col, code, message))
 }
 
--- Runs `action` under a local `Report` handler and returns its result alongside all diagnostics.
-pub fn collect<T, @E>(action: fn() @Report @E &.. -> T) @E -> (T, []Diag) {
+pkg fn collect<T, @E>(action: fn() @Report @E &.. -> T) @E -> (T, []Diag) {
     let mut out: []Diag = []
     let result = {
         with Report::emit = \d -> Array::push(mut out, d)

@@ -1,3 +1,5 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC benchmark sample summary math
+
 -- Shared benchmark statistics, compiler resolution, timed execution, and JSON helpers.
 
 use std/env
@@ -23,7 +25,30 @@ pkg type nom SampleStats(.{
     mean_ms: f64,
 })
 
-pkg fn ns_to_ms(ns: int) -> f64 {
+pkg type nom BenchEntry(.{
+    suite: str,
+    stem: str,
+    key: str,
+    path: str,
+})
+
+pkg type nom RilRunConfig(.{
+    ril_bin: str,
+    build_flags: []str,
+    warmup: int,
+    runs: int,
+    gc_stats: bool,
+})
+
+pkg type nom RilRunMetrics(.{
+    exe: str,
+    compile_ms: f64,
+    bin_kb: f64,
+    stats: SampleStats,
+    gc: ?GcReport,
+})
+
+pkg fn ns_to_ms(ns: int) @no(gc) -> f64 {
     Int::to_float<f64>(ns) / 1000000.0
 }
 
@@ -35,6 +60,7 @@ pkg fn fmt_fixed_safe(v: f64, decimals: 0..=12) -> str {
     }
 }
 
+-- Parses runtime `RIL_GC_STATS <json>` lines emitted to stderr when `RIL_GC_STATS=1`.
 pkg fn parse_gc_stats(stderr_text: str) -> ?GcReport {
     for String::lines(stderr_text) as line {
         if let Some(rest) = String::strip_prefix(line, "RIL_GC_STATS ") &&
@@ -45,13 +71,7 @@ pkg fn parse_gc_stats(stderr_text: str) -> ?GcReport {
     None
 }
 
-fn json_get_as<T>(val: Json::Value, key: str) -> new ?T {
-    let Some(found) = Json::get(val, key) else {
-        return None
-    }
-    Result::to_option(Json::from_value<T>(found))
-}
-
+-- Loads either `bench compare` (`{"benchmarks": [...]}`) or `bench` (`[...]`) JSON baselines.
 pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
     let mut out: [str: (f64, f64)] = [:]
     let Ok(text) = Fs::read_text(path) else {
@@ -60,16 +80,16 @@ pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
     let Ok(root) = Json::parse(text) else {
         return out
     }
-    let items = Json::as_array(root) ?? json_get_as<[]Json::Value>(root, "benchmarks") ?? []
+    let items = Json::as_array(root) ?? Json::get_as<[]Json::Value>(root, "benchmarks") ?? []
     for items as item {
-        let name = json_get_as<str>(item, "name") ?? ""
-        let c_ms = json_get_as<f64>(item, "compile_ms") ?? 0.0
-        let r_med = json_get_as<f64>(item, "ril_median_ms") ?? 0.0
-        let med = json_get_as<f64>(item, "median_ms") ?? 0.0
+        let name = Json::get_as<str>(item, "name") ?? ""
+        let c_ms = Json::get_as<f64>(item, "compile_ms") ?? 0.0
+        let r_med = Json::get_as<f64>(item, "ril_median_ms") ?? 0.0
+        let med = Json::get_as<f64>(item, "median_ms") ?? 0.0
         let r_ms = match {
             r_med > 0.0 -> r_med
             med > 0.0 -> med
-            _ -> json_get_as<f64>(item, "run_ms") ?? 0.0
+            _ -> Json::get_as<f64>(item, "run_ms") ?? 0.0
         }
         if name != "" {
             out[name] = (c_ms, r_ms)
@@ -78,7 +98,7 @@ pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
     out
 }
 
-pkg mut fn summarize_samples(mut samples: []int) -> SampleStats {
+pkg mut fn summarize_samples(mut samples: []int) @no(gc) -> SampleStats {
     Array::sort(mut samples)
     let n = len(ref samples)
     if n == 0 {
@@ -91,10 +111,15 @@ pkg mut fn summarize_samples(mut samples: []int) -> SampleStats {
     } else {
         (ns_to_ms(samples[mid - 1]) + ns_to_ms(samples[mid])) / 2.0
     }
-    let p95_idx = ((n - 1) * 95) / 100
+    -- Exact `floor((n - 1) * 95 / 100)` without intermediate multiplication overflow.
+    let m = n - 1
+    let drop = m / 20 + (if m % 20 > 0 { 1 } else { 0 })
+    let p95_idx = if drop <= m { m - drop } else { 0 }
     let p95_ms = ns_to_ms(samples[p95_idx])
-    let total_ns = Array::fold(ref samples, 0, \acc, s -> acc + s)
-    let mean_ms = ns_to_ms(total_ns) / Int::to_float<f64>(n)
+    let total_ms = for ref samples as s, 0.0 as acc {
+        acc + ns_to_ms(s)
+    }
+    let mean_ms = total_ms / Int::to_float<f64>(n)
     SampleStats::(.{ median_ms, min_ms, p95_ms, mean_ms })
 }
 
@@ -132,8 +157,7 @@ pkg fn run_timed_cmd(
         }
         Array::push(mut samples, rt1 - rt0)
     }
-    let stats = summarize_samples(mut samples)
-    Ok(stats)
+    Ok(summarize_samples(mut samples))
 }
 
 pkg fn collect_gc_stats(exe: str, label: str) @Process::Runner -> !<?GcReport, str> {
@@ -173,6 +197,23 @@ pkg fn build_ril_bench(
     Ok(ns_to_ms(t1 - t0))
 }
 
+pkg fn run_ril_entry(
+    cfg: RilRunConfig,
+    exe: str,
+    entry: BenchEntry,
+) @Fs::Read @Time::Clock @Process::Runner -> !<RilRunMetrics, str> {
+    let flags = build_flags_for_suite(cfg._.build_flags, entry._.suite)
+    let compile_ms = build_ril_bench(cfg._.ril_bin, flags, entry._.path, exe)?
+    let bin_kb = binary_size_kb(exe)
+    let stats = run_timed_cmd(exe, [], cfg._.warmup, cfg._.runs, entry._.key)?
+    let gc = if cfg._.gc_stats && entry._.suite != "nogc" {
+        collect_gc_stats(exe, entry._.key)?
+    } else {
+        None
+    }
+    Ok(RilRunMetrics::(.{ exe, compile_ms, bin_kb, stats, gc }))
+}
+
 pkg fn resolve_compiler(root: str, cli_opt: ?str) @Env::Environment @Fs::Read -> str {
     if let Some(p) = cli_opt {
         return p
@@ -186,13 +227,6 @@ pkg fn resolve_compiler(root: str, cli_opt: ?str) @Env::Environment @Fs::Read ->
     }
     Path::join(root, "target/debug/ril")
 }
-
-pkg type nom BenchEntry(.{
-    suite: str,
-    stem: str,
-    key: str,
-    path: str,
-})
 
 pkg fn build_flags_for_suite(build_flags: []str, suite: str) -> new []str {
     let mut out = Array::filter(build_flags, \flag -> flag != "")
@@ -210,6 +244,7 @@ pkg fn binary_size_kb(exe: str) @Fs::Read -> f64 {
     }
 }
 
+-- Prefers suite-qualified `"suite/stem"` baseline entries over bare `"stem"`.
 pkg fn lookup_baseline(baseline: [str: (f64, f64)], key: str, stem: str) -> ?(f64, f64) {
     match baseline?[key] {
         Some(v) -> Some(v)
@@ -236,23 +271,19 @@ fn discover_suite_dir(
     let mut found: [](str, str) = entries
         |> Array::filter_map(\entry -> {
             let full = Path::join(dir, entry._.name)
-            match entry._.kind {
-                Fs::FileKind::File if Path::extension(full) == Some("ril") -> {
-                    let stem = Path::file_stem(full) ?? entry._.name
-                    let key = "{suite}/{stem}"
-                    let ok = filter_substr == "" || String::contains(stem, filter_substr) ||
-                        String::contains(key, filter_substr)
-                    if ok { Some(stem, full) } else { None }
-                }
-                Fs::FileKind::Dir if Fs::is_file(Path::join(full, "ril.toml")) -> {
-                    let stem = entry._.name
-                    let key = "{suite}/{stem}"
-                    let ok = filter_substr == "" || String::contains(stem, filter_substr) ||
-                        String::contains(key, filter_substr)
-                    if ok { Some(stem, full) } else { None }
-                }
+            let stem_opt = match entry._.kind {
+                Fs::FileKind::File if Path::extension(full) == Some("ril") ->
+                    Some(Path::file_stem(full) ?? entry._.name)
+                Fs::FileKind::Dir if Fs::is_file(Path::join(full, "ril.toml")) -> Some(entry._.name)
                 _ -> None
             }
+            let Some(stem) = stem_opt else {
+                return None
+            }
+            let key = "{suite}/{stem}"
+            let ok = filter_substr == "" || String::contains(stem, filter_substr) ||
+                String::contains(key, filter_substr)
+            if ok { Some(stem, full) } else { None }
         })
     Array::sort_by(mut found, \a, b -> String::compare(a.0, b.0))
     Ok(

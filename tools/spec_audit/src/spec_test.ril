@@ -1,12 +1,13 @@
--- White-box unit tests for `spec_audit` diagnostic code and stdlib doc auditing.
+-- Unit tests for `spec_audit` diagnostic code, fence, traceability, and stdlib doc auditing.
 
-use std/test::(Case, assert_eq)
-
+use std/fs
+use std/test::(Case, assert_contains, assert_eq)
+use pkg/coverage
 use pkg/spec
 
 meta[Case]
 fn extracts_diagnostic_codes_from_spec_and_rust() -> () {
-    let codes = Spec::scan_codes("See E0101 and E0323 and E0101 again.")
+    let codes = Spec::scan_codes("See E0101 and E0323 and fooE0999 and E0101 again.")
     assert_eq(codes, ["E0101", "E0323"])
 
     let rust = "    (E0208, \"cycle\"),\n    (E0905, \"vis\"),\n"
@@ -15,10 +16,44 @@ fn extracts_diagnostic_codes_from_spec_and_rust() -> () {
 }
 
 meta[Case]
+fn audits_spec_codes_and_fences() -> () {
+    let spec_text = String::join(
+        [
+            "| **`E0101`** | Naming |",
+            "| **`E0101`** | Duplicate |",
+            "```ril",
+            "let x = 1",
+            "```",
+            "```ebnf",
+            "A ::= \"a\"",
+            "```",
+            "```",
+            "missing lang and unclosed",
+        ],
+        "\n",
+    )
+    let rep = Spec::audit_spec(spec_text)
+    assert_eq(rep._.codes, ["E0101"])
+    assert_eq(rep._.code_fences, 1)
+    assert_eq(rep._.ebnf_fences, 1)
+    assert_eq(len(rep._.errors), 3)
+    if let [e0, e1, e2] = rep._.errors {
+        assert_contains(e0, "duplicate diagnostic code E0101")
+        assert_contains(e1, "missing language tag")
+        assert_contains(e2, "unclosed code fence")
+    }
+}
+
+meta[Case]
 fn audits_std_doc_comments_for_public_items() -> () {
     let documented = String::join(
         [
             "-- Adds two ints.",
+            "--! lint: allow(explicit_forbid_alloc_gc) -- kernel",
+            "-- lint: allow(unused_binding) -- demo",
+            "meta[",
+            "    Tag,",
+            "]",
             "pub fn add(a: int, b: int) -> int {{ a + b }}",
         ],
         "\n",
@@ -27,4 +62,28 @@ fn audits_std_doc_comments_for_public_items() -> () {
 
     let missing = "pub fn undocumented() -> () {{ () }}\n"
     assert_eq(len(Spec::audit_std_docs("std/sample.ril", missing)), 1)
+}
+
+meta[Case]
+fn analyzes_traceability_and_parity() -> () {
+    let files: [str: bytes] = [
+        "/tests/suite.ril": bytes"-- E0101\n-- E0999\n",
+        "/crates/a/tests/t.rs": bytes"// E0102\n",
+    ]
+    let trace = {
+        with Fs::memory(files) as ref _mem
+        Coverage::analyze_traceability(
+            ["E0101", "E0102", "E0103"],
+            ["E0101", "E0102", "E0104"],
+            ["/tests/suite.ril"],
+            ["/crates/a/tests/t.rs"],
+        )
+    }
+    assert_eq(trace._.covered_code_count, 2)
+    assert_eq(trace._.uncovered_codes, ["E0103"])
+    assert_eq(len(trace._.unknown_codes), 1)
+    if let [u0] = trace._.unknown_codes {
+        assert_contains(u0, "E0999")
+    }
+    assert_eq(len(trace._.errors), 2)
 }

@@ -1,7 +1,7 @@
 -- Unit tests for `packages/json`.
 
-use pkg/json
 use std/test::(Case, assert_contains, assert_eq, expect_err, expect_some, tag)
+use pkg/json
 
 type sum JsonRole {
     Admin
@@ -38,13 +38,6 @@ type nom JsonEnvelope(.{
     payload: Json::Value,
 })
 
-fn get_as<T>(val: Json::Value, key: str) -> new ?T {
-    let Some(found) = Json::get(val, key) else {
-        return None
-    }
-    Result::to_option(Json::from_value<T>(found))
-}
-
 fn query<T>(val: Json::Value, pointer: str) -> new ?T {
     let Some(found) = Json::at(val, pointer) else {
         return None
@@ -58,8 +51,8 @@ fn json_roundtrip_escapes_and_errors() -> !<(), str> {
     let src = "{{\"name\":\"ril\\nlang\",\"nums\":[1,2,3],\"pi\":3.5,\"ok\":true,\"nil\":null,\"nested\":{{\"k\":\"\\u0041\"}}}}"
     let val = Json::parse(src)?
     assert_eq(Json::get(val, "name"), Some(Json::Value::Str("ril\nlang")))
-    assert_eq(get_as<str>(val, "name"), Some("ril\nlang"))
-    assert_eq(get_as<f64>(val, "pi"), Some(3.5))
+    assert_eq(Json::get_as<str>(val, "name"), Some("ril\nlang"))
+    assert_eq(Json::get_as<f64>(val, "pi"), Some(3.5))
     assert_eq(Json::as_f64(expect_some(Json::get(val, "pi"))), Some(3.5))
     assert_eq(query<str>(val, "/nested/k"), Some("A"))
     assert_eq(query<int>(val, "/nums/1"), Some(2))
@@ -87,7 +80,7 @@ fn json_roundtrip_escapes_and_errors() -> !<(), str> {
         |> Json::set("c", "hi")
         |> Json::remove("a")
     assert_eq(Json::get(updated, "a"), None)
-    assert_eq(get_as<str>(updated, "c"), Some("hi"))
+    assert_eq(Json::get_as<str>(updated, "c"), Some("hi"))
     assert_eq(Json::is_null(expect_some(Json::get(updated, "b"))), true)
     let pushed = Json::to_value([1, 2]) |> Json::push(3)
     assert_eq(query<int>(pushed, "/2"), Some(3))
@@ -108,7 +101,7 @@ fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
 
     let encoded_omit = Json::encode(u, omit_none: true)
     let parsed_omit = Json::parse(encoded_omit)?
-    assert_eq(get_as<str>(parsed_omit, "display-name"), Some("Ada"))
+    assert_eq(Json::get_as<str>(parsed_omit, "display-name"), Some("Ada"))
     assert_eq(Json::get(parsed_omit, "bio"), None)
     assert_eq(Json::get(parsed_omit, "local_cache"), None)
 
@@ -141,7 +134,7 @@ fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
 
     let env = Json::decode<JsonEnvelope>("{{\"kind\":\"ping\",\"payload\":{{\"ms\":12}}}}")?
     assert_eq(env._.kind, "ping")
-    assert_eq(get_as<int>(env._.payload, "ms"), Some(12))
+    assert_eq(Json::get_as<int>(env._.payload, "ms"), Some(12))
 
     let patch = Json::decode<JsonPatchDemo>("{{\"bio\":null}}")?
     assert_eq(patch._.nickname, Json::Patch::Absent)
@@ -167,14 +160,14 @@ fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
         },
         omit_none: true,
     )
-    assert_eq(get_as<bool>(dyn_obj, "ok"), Some(true))
-    assert_eq(get_as<int>(dyn_obj, "code"), Some(200))
+    assert_eq(Json::get_as<bool>(dyn_obj, "ok"), Some(true))
+    assert_eq(Json::get_as<int>(dyn_obj, "code"), Some(200))
     assert_eq(query<str>(dyn_obj, "/info/trace_id"), Some("t-1"))
     assert_eq(query<str>(dyn_obj, "/tags/1"), Some("b"))
     assert_eq(Json::get(dyn_obj, "raw"), Some(Json::Value::Null))
     assert_eq(Json::get(dyn_obj, "bio"), None)
     let nom_obj = Json::to_value(u, omit_none: true)
-    assert_eq(get_as<str>(nom_obj, "display-name"), Some("Ada"))
+    assert_eq(Json::get_as<str>(nom_obj, "display-name"), Some("Ada"))
     assert_eq(Json::get(nom_obj, "local_cache"), None)
     Ok()
 }

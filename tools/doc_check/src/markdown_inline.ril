@@ -1,35 +1,55 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC byte scanners for Markdown links, code spans, and URL schemes
+
 -- Inline Markdown scanning helpers: heading slugifier, HTML anchors, and link extraction.
 
-pub type nom Link(.{
+pkg type nom Link(.{
     target: str,
     line: int,
 })
 
-pub fn slice_utf8(data: bytes, lo: int, hi: int) -> str {
+pkg fn slice_utf8(data: bytes, lo: int, hi: int) -> str {
     String::decode_utf8(data?[lo..hi] ?? bytes"") ?? ""
 }
 
-fn find_byte(data: bytes, start: int, target: int) -> int {
+fn find_byte(data: bytes, start: int, target: int) @no(gc) -> U62 {
     let n = len(data)
-    loop start..n as cur {
-        if cur >= 0 && data[cur] != target {
-            recur(cur + 1)
+    let lo = if in(start, 0..n) { start } else { n }
+    for lo..n as cur {
+        if data[cur] == target {
+            break cur
         }
-        cur
     } else {
-        cur
+        n
     }
 }
 
-pub fn count_byte_run(data: bytes, start: int, target: int) -> (int, int) {
+pkg fn count_byte_run(data: bytes, start: int, target: int) @no(gc) -> (U62, U62) {
     let n = len(data)
-    loop start..n as cur, 0 as count {
-        if cur >= 0 && data[cur] == target {
-            recur(cur + 1, count + 1)
+    let lo = if in(start, 0..n) { start } else { n }
+    let end = for lo..n as cur {
+        if data[cur] != target {
+            break cur
         }
-        (cur, count)
     } else {
-        (cur, count)
+        n
+    }
+    (end, end - lo)
+}
+
+fn is_attr_boundary(data: bytes, pos: int) @no(gc) -> bool {
+    if pos <= 0 || pos > len(data) {
+        return true
+    }
+    let prev = data[pos - 1]
+    prev == ' ' || prev == '\t' || prev == '<'
+}
+
+fn hex_val(b: int) @no(gc) -> -1..=15 {
+    match b {
+        '0'..='9' -> b - '0'
+        'A'..='F' -> b - 'A' + 10
+        'a'..='f' -> b - 'a' + 10
+        _ -> -1
     }
 }
 
@@ -45,8 +65,8 @@ mut fn push_stripped_range(data: bytes, lo: int, hi: int, mut b: Bytes::Builder)
     }
 }
 
--- Strips inline Markdown formatting (`code`, **bold**, *em*, [text](url)) to plain heading text.
-pub fn strip_heading_inline(text: str) -> str {
+-- Strips inline formatting (`code`, **bold**, *em*, [text](url)) to plain heading text.
+pkg fn strip_heading_inline(text: str) -> str {
     let data = String::encode_utf8(text)
     let n = len(data)
     let mut b = Bytes::Builder::create()
@@ -56,7 +76,6 @@ pub fn strip_heading_inline(text: str) -> str {
             recur(i + 1)
         }
         if c == '[' {
-            -- Keep link label (with inline code/emphasis stripped), skip `](url)`.
             let j = find_byte(data, i + 1, ']')
             if j >= i + 1 && j + 1 < n && data[j] == ']' && data[j + 1] == '(' {
                 let k = find_byte(data, j + 2, ')')
@@ -73,8 +92,8 @@ pub fn strip_heading_inline(text: str) -> str {
     }
 }
 
--- GitHub-style heading anchor slugifier.
-pub mut fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
+-- GitHub-style heading anchor slugifier with `-N` deduplication against `used`.
+pkg mut fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
     let plain = String::to_ascii_lower(strip_heading_inline(raw_heading))
     let data = String::encode_utf8(plain)
     let n = len(data)
@@ -104,15 +123,15 @@ pub mut fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
     anchor
 }
 
--- Extracts HTML `id="..."` and `<a name="...">` anchors from a non-code Markdown line.
-pub mut fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
+-- Extracts HTML `id="..."` and `<a name="...">` anchors on attribute boundaries.
+pkg mut fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
     let data = String::encode_utf8(line)
     let n = len(data)
     loop 0..n as i..end_n {
-        if i + 5 >= end_n {
+        if i + 4 >= end_n {
             return
         }
-        if data[i] == 'i' && data[i + 1] == 'd' && data[i + 2] == '=' && data[i + 3] == '"' {
+        if is_attr_boundary(data, i) && Bytes::matches_at(data, i, bytes"id=\"") {
             let start = i + 4
             let end = find_byte(data, start, '"')
             if in(end, start..n) {
@@ -120,9 +139,8 @@ pub mut fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
                 recur((end + 1)..end_n)
             }
         }
-        if data[i] == 'n' && data[i + 1] == 'a' && data[i + 2] == 'm' && data[i + 3] == 'e' &&
-            data[i + 4] == '=' &&
-            data[i + 5] == '"' {
+        if i + 6 < end_n && is_attr_boundary(data, i) &&
+            Bytes::matches_at(data, i, bytes"name=\"") {
             let start = i + 6
             let end = find_byte(data, start, '"')
             if in(end, start..n) {
@@ -134,12 +152,12 @@ pub mut fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
     }
 }
 
-fn skip_inline_code(data: bytes, start: int) -> int {
+fn skip_inline_code(data: bytes, start: int) @no(gc) -> U62 {
     let n = len(data)
     let (after_open, ticks) = count_byte_run(data, start, '`')
     loop after_open as cur {
-        if !in(cur, 0..n) {
-            return cur
+        if cur >= n {
+            return n
         }
         if data[cur] != '`' {
             recur(cur + 1)
@@ -153,27 +171,34 @@ fn skip_inline_code(data: bytes, start: int) -> int {
     }
 }
 
-fn scan_link_target(data: bytes, start_pos: int) -> (int, str) {
+fn scan_link_target_span(data: bytes, start_pos: int) @no(gc) -> (U62, U62, 0..=1) {
     let n = len(data)
-    let start = loop start_pos..n as cur {
-        if cur >= 0 && (data[cur] == ' ' || data[cur] == '\t') {
-            recur(cur + 1)
+    let lo = if in(start_pos, 0..n) { start_pos } else { n }
+    let start = for lo..n as cur {
+        if data[cur] != ' ' && data[cur] != '\t' {
+            break cur
         }
-        cur
     } else {
-        cur
+        n
     }
-    let end = loop start as end, 0 as depth {
-        if !in(end, 0..n) {
-            return (end, "")
+    loop start as end, 0 as depth {
+        if end >= n {
+            return (start, end, 0)
         }
         let ch = data[end]
         match {
             ch == '(' -> recur(end + 1, depth + 1)
-            ch == ')' -> if depth == 0 { end } else { recur(end + 1, depth - 1) }
-            (ch == ' ' || ch == '\t') && depth == 0 -> end
+            ch == ')' -> if depth == 0 { (start, end, 1) } else { recur(end + 1, depth - 1) }
+            (ch == ' ' || ch == '\t') && depth == 0 -> (start, end, 1)
             _ -> recur(end + 1, depth)
         }
+    }
+}
+
+fn scan_link_target(data: bytes, start_pos: int) -> (int, str) {
+    let (start, end, ok) = scan_link_target_span(data, start_pos)
+    if ok == 0 {
+        return (end, "")
     }
     let raw_target = slice_utf8(data, start, end)
     let target = match raw_target {
@@ -183,8 +208,7 @@ fn scan_link_target(data: bytes, start_pos: int) -> (int, str) {
     (end, target)
 }
 
--- Extracts `[text](target)` and `![alt](target)` links from a line outside inline code spans.
-pub mut fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
+pkg mut fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
     let data = String::encode_utf8(line)
     let n = len(data)
     loop 0..n as i..end_n {
@@ -210,15 +234,17 @@ pub mut fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
     }
 }
 
-pub fn percent_decode(s: str) -> str {
+-- Decodes RFC 3986 `%XX` sequences into raw UTF-8 bytes so multi-byte characters round-trip cleanly.
+pkg fn percent_decode(s: str) -> str {
     let data = String::encode_utf8(s)
     let n = len(data)
     let mut b = Bytes::Builder::create()
     loop 0..n as i..end_n {
         if data[i] == '%' && i + 2 < end_n {
-            let hex = slice_utf8(data, i + 1, i + 3)
-            if let Some(code) = Int::parse(hex, 16) && let Some(ch) = String::from_scalar(code) {
-                Bytes::Builder::push(mut b, String::encode_utf8(ch))
+            let hi = hex_val(data[i + 1])
+            let lo = hex_val(data[i + 2])
+            if hi >= 0 && lo >= 0 {
+                Bytes::Builder::push_byte(mut b, hi * 16 + lo)
                 recur((i + 3)..end_n)
             }
         }
@@ -228,20 +254,28 @@ pub fn percent_decode(s: str) -> str {
     String::decode_utf8(Bytes::Builder::finish(ref b)) ?? ""
 }
 
-pub fn has_url_scheme(target: str) -> bool {
-    let data = String::encode_utf8(target)
+fn is_ascii_alpha(b: int) @no(gc) -> bool {
+    in(b, 'A'..='Z') || in(b, 'a'..='z')
+}
+
+fn has_url_scheme_bytes(data: bytes) @no(gc) -> bool {
     let n = len(data)
-    if n == 0 || !String::is_ascii_alphabetic(data[0]) {
+    if n == 0 || !is_ascii_alpha(data[0]) {
         return false
     }
     for 1..n as i {
         let c = data[i]
         match {
             c == ':' -> break true
-            !String::is_ascii_alphanumeric(c) && c != '+' && c != '-' && c != '.' -> break false
+            !is_ascii_alpha(c) && !in(c, '0'..='9') && c != '+' && c != '-' &&
+                c != '.' -> break false
             _ -> ()
         }
     } else {
         false
     }
+}
+
+pkg fn has_url_scheme(target: str) -> bool {
+    has_url_scheme_bytes(String::encode_utf8(target))
 }
