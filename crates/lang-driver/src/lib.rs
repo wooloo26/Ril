@@ -385,7 +385,31 @@ impl Compiler {
                     .find(|(_, p)| p == &pkg.entry)
                     .map(|(id, _)| id)
             });
-        inspect::build_report(&partial, entry, query)
+        #[cfg(feature = "native")]
+        let mir_info = if query.wants_effect_tiers()
+            && !partial
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == lang_source::diag::Severity::Error)
+            && let Some(typed) = partial.typed.as_deref()
+        {
+            let opts = lang_mir::LowerOptions {
+                stack_promote: self.options.opt_stack_promote,
+                no: pkg.no,
+                lowering_plan: partial.analysis.as_deref().map(|a| &a.lowering_plan),
+            };
+            let lowered = match pkg.unit {
+                Unit::Bin => lang_mir::lower_with_options(typed, opts),
+                Unit::Lib | Unit::Cdylib => lang_mir::lower_library_with_options(typed, opts),
+                Unit::Snippet => Err(Diagnostic::unsupported("snippet")),
+            };
+            lowered.ok().map(|prog| collect_mir_effect_info(&prog))
+        } else {
+            None
+        };
+        #[cfg(not(feature = "native"))]
+        let mir_info: Option<inspect::MirEffectInfo> = None;
+        inspect::build_report_with_mir(&partial, entry, query, mir_info.as_ref())
     }
 
     /// Runs read-only compilation analysis followed by `lang-lint` over all user source files in `pkg`.
@@ -1516,4 +1540,56 @@ pub fn verify_rili_compat(
     } else {
         Err(diagnostics)
     }
+}
+
+#[cfg(feature = "native")]
+fn collect_mir_effect_info(program: &lang_mir::Program) -> inspect::MirEffectInfo {
+    use lang_mir::{RuntimeOp, Target, Terminator};
+
+    let mut info = inspect::MirEffectInfo::default();
+    let rank = |tag: &str| match tag {
+        "stackful" => 3u8,
+        "fast" => 2,
+        _ => 1,
+    };
+    for func in &program.functions {
+        if let Some(loc_id) = func.source_loc
+            && let Some(entry) = program.source_locs.get(loc_id.saturating_sub(1) as usize)
+        {
+            info.lowered_fn_locs
+                .insert((entry.file.replace('\\', "/"), entry.line));
+        }
+        for bid in func.rpo() {
+            let Some(block) = func.blocks.get(bid.0) else {
+                continue;
+            };
+            let Some(Terminator::Invoke {
+                target: Target::Runtime(op),
+                ..
+            }) = &block.terminator
+            else {
+                continue;
+            };
+            let tag = match op {
+                RuntimeOp::WithCtl => "stackful",
+                RuntimeOp::WithCtlFast => "fast",
+                RuntimeOp::HandlerPushFn | RuntimeOp::HandlerPushFnFrame => "direct",
+                _ => continue,
+            };
+            if let Some(loc_id) = block.source_loc
+                && let Some(entry) = program.source_locs.get(loc_id.saturating_sub(1) as usize)
+            {
+                let key = (entry.file.replace('\\', "/"), entry.line, entry.column);
+                info.surviving_handlers
+                    .entry(key)
+                    .and_modify(|prev| {
+                        if rank(tag) > rank(prev) {
+                            *prev = tag;
+                        }
+                    })
+                    .or_insert(tag);
+            }
+        }
+    }
+    info
 }

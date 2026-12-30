@@ -754,3 +754,103 @@ fn prefer_open_both_lint_warns_and_fixes_split_open_rows() -> Result<(), String>
     );
     Ok(())
 }
+
+#[test]
+fn accidental_stackful_ctl_warns_on_non_tail_and_unguarded_defer_exempts_defer_k_and_requires_reason()
+-> Result<(), String> {
+    let src = concat!(
+        "pub eff Emit {\n",
+        "    fn send(x: int) @ctl -> int\n",
+        "    fn fail(msg: str) @ctl -> never\n",
+        "}\n",
+        "\n",
+        "-- 1. Non-tail resume -> WARN\n",
+        "pub fn bad_non_tail() -> int {\n",
+        "    with @ctl Emit::send = \\v, k -> {\n",
+        "        let r = Ctl::resume(k, v)\n",
+        "        r + 1\n",
+        "    }\n",
+        "    Emit::send(5)\n",
+        "}\n",
+        "\n",
+        "-- 2. Preceded by unguarded defer -> WARN\n",
+        "pub fn bad_defer() -> int {\n",
+        "    var n = 0\n",
+        "    with @ctl Emit::send = \\v, k -> {\n",
+        "        defer n += 1\n",
+        "        Ctl::resume(k, v)\n",
+        "    }\n",
+        "    Emit::send(5)\n",
+        "}\n",
+        "\n",
+        "-- 3. Guarded defer(k) before tail resume -> OK (exempt)\n",
+        "pub fn ok_guarded_defer() -> int {\n",
+        "    with @ctl Emit::send = \\v, k -> {\n",
+        "        defer(k) Ctl::unwind(k)\n",
+        "        Ctl::resume(k, v)\n",
+        "    }\n",
+        "    Emit::send(5)\n",
+        "}\n",
+        "\n",
+        "-- 4. Strictly tail-resumptive -> OK\n",
+        "pub fn ok_tail() -> int {\n",
+        "    with @ctl Emit::send = \\v, k -> Ctl::resume(k, v + 1)\n",
+        "    Emit::send(5)\n",
+        "}\n",
+        "\n",
+        "-- 5. Abort-only ctl -> OK\n",
+        "pub fn ok_abort() -> int {\n",
+        "    with @ctl Emit::fail = \\_ -> 0\n",
+        "    Emit::fail(\"stop\")\n",
+        "}\n",
+        "\n",
+        "-- 6. Justified allow with reason -> suppressed cleanly\n",
+        "pub fn ok_justified() -> int {\n",
+        "    -- lint: allow(accidental_stackful_ctl) -- accumulate post-resume sum\n",
+        "    with @ctl Emit::send = \\v, k -> {\n",
+        "        let r = Ctl::resume(k, v)\n",
+        "        r + v\n",
+        "    }\n",
+        "    Emit::send(5)\n",
+        "}\n",
+        "\n",
+        "-- 7. Bare allow without `-- <reason>` -> rejected by malformed_lint_directive and NOT suppressed\n",
+        "pub fn bad_bare_allow() -> int {\n",
+        "    -- lint: allow(accidental_stackful_ctl)\n",
+        "    with @ctl Emit::send = \\v, k -> {\n",
+        "        let r = Ctl::resume(k, v)\n",
+        "        r + v\n",
+        "    }\n",
+        "    Emit::send(5)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "accidental_stackful_ctl")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        3,
+        "expected accidental_stackful_ctl on bad_non_tail, bad_defer, and bad_bare_allow only, got: {hits:?}"
+    );
+    assert!(
+        hits.iter().any(|d| d.message.contains("non-tail position")),
+        "expected non-tail reason in {hits:?}"
+    );
+    assert!(
+        hits.iter().any(|d| d.message.contains("unguarded `defer`")),
+        "expected unguarded defer reason in {hits:?}"
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "malformed_lint_directive"
+                && d.message.contains("accidental_stackful_ctl")),
+        "bare allow(accidental_stackful_ctl) must trigger malformed_lint_directive, got: {:?}",
+        report.diagnostics
+    );
+    Ok(())
+}

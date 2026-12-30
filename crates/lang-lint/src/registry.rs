@@ -34,6 +34,7 @@ impl LintDescriptor {
                 | b"unhandled_panic_in_main"
                 | b"explicit_forbid_implicit_behavior"
                 | b"explicit_forbid_alloc_gc"
+                | b"accidental_stackful_ctl"
         )
     }
 }
@@ -943,6 +944,16 @@ pub const UNNECESSARY_CTL_OP: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const ACCIDENTAL_STACKFUL_CTL: LintDescriptor = LintDescriptor {
+    id: "accidental_stackful_ctl",
+    category: LintCategory::Perf,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`@ctl` handler invokes `Ctl::resume` in a non-tail position or behind an unguarded `defer`/`with`, forcing stackful fiber capture",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
 pub const IO_IN_UNTAGGED_TEST: LintDescriptor = LintDescriptor {
     id: "io_in_untagged_test",
     category: LintCategory::Idiom,
@@ -1525,6 +1536,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &PREFER_MATCH_OVER_IF_CHAIN,
     &MIXED_AMBIENT_IO_AND_CAPABILITY,
     &UNNECESSARY_CTL_OP,
+    &ACCIDENTAL_STACKFUL_CTL,
     &IO_IN_UNTAGGED_TEST,
     &MISSING_OPEN_EFFECT_ON_CALLBACK,
     &AMBIENT_IO_IN_PUB_FN,

@@ -15,6 +15,7 @@ pub use builtins::{
 };
 pub use builtins::{stdlib_module_specs, stdlib_source};
 pub use collect::{lower, lower_for_target, lower_partial, lower_partial_for_target, module_key};
+pub use effects::StackfulCtlReason;
 pub use resources::{
     MAX_PACKAGE_RESOURCE_BYTES, MAX_RESOURCE_FILE_BYTES, ResourceContext,
     default_root_resource_roots, validate_resource_path, verify_case_sensitive_path,

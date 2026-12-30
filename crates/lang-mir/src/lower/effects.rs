@@ -258,6 +258,12 @@ impl<'a> Builder<'_, 'a> {
         } else {
             RuntimeOp::WithCtlFast
         };
+        if let Some(cur) = self.current {
+            let loc_id = self.global.record_source_loc(span);
+            if let Some(blk) = self.function.blocks.get_mut(cur.0) {
+                blk.source_loc = loc_id;
+            }
+        }
         Ok(self.runtime(runtime_fn, vec![entries, body_thunk]))
     }
 }

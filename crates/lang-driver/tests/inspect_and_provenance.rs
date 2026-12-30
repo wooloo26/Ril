@@ -1059,3 +1059,76 @@ pub fn caller() -> int {
         hole_diags
     );
 }
+
+#[test]
+fn inspect_effect_tiers_reports_static_tiers_reasons_and_post_mir_outcomes() {
+    let src = r#"
+eff Log { fn emit(x: int) -> int }
+eff Step { fn step(x: int) @ctl -> int }
+eff Stop { fn stop() @ctl -> never }
+
+fn run_direct() -> int {
+    with Log::emit = \x -> x + 1
+    Log::emit(10)
+}
+
+fn run_tail() -> int {
+    with @ctl Step::step = \x, k -> Ctl::resume(k, x + 2)
+    Step::step(10)
+}
+
+fn run_abort() -> int {
+    with @ctl Stop::stop = \-> 42
+    Stop::stop()
+}
+
+fn run_stackful() -> int {
+    with @ctl Step::step = \x, k -> {
+        let r = Ctl::resume(k, x)
+        r + 1
+    }
+    Step::step(10)
+}
+
+fn main() -> () {
+    let _ = run_direct() + run_tail() + run_abort() + run_stackful()
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.entry = Path::new("src/main.ril").into();
+    pkg.insert(Path::new("src/main.ril").into(), src.as_bytes().to_vec());
+    let query = InspectQuery {
+        includes: vec!["effect_tiers".to_owned()],
+        ..InspectQuery::default()
+    };
+    query
+        .validate()
+        .expect("effect_tiers include must validate");
+    let report = Driver
+        .with_options(CompileOptions::default())
+        .inspect_package(&pkg, &query);
+    assert!(report.ok, "unexpected errors: {:?}", report.diagnostics);
+    assert_eq!(
+        report.effect_tiers.len(),
+        4,
+        "expected 4 handler tiers, got: {:#?}",
+        report.effect_tiers
+    );
+    let find = |enclosing: &str| {
+        report
+            .effect_tiers
+            .iter()
+            .find(|t| t.enclosing.as_deref() == Some(enclosing))
+            .unwrap_or_else(|| panic!("missing tier for {enclosing}: {:#?}", report.effect_tiers))
+    };
+    assert_eq!(find("run_direct").static_tier, "direct_fn");
+    assert_eq!(find("run_direct").mir_outcome, Some("eliminated"));
+    assert_eq!(find("run_tail").static_tier, "ctl_tail_resumptive");
+    assert_eq!(find("run_tail").mir_outcome, Some("eliminated"));
+    assert_eq!(find("run_abort").static_tier, "ctl_abort_only");
+    assert_eq!(find("run_abort").mir_outcome, Some("eliminated"));
+    let st = find("run_stackful");
+    assert_eq!(st.static_tier, "ctl_stackful");
+    assert_eq!(st.stackful_reason, Some("non_tail_resume"));
+    assert_eq!(st.mir_outcome, Some("stackful_runtime"));
+}

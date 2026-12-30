@@ -711,3 +711,92 @@ fn main() @io -> () {
     // run_wide_factory(): st.v starts 1, bump(2) -> 3, sum(3..=10) = 52
     run_aot(source, "33:21:30:1040:41:52\n")
 }
+
+#[test]
+fn h1_ctl_unused_arm_pruning_demotes_stackful_and_isolates_callers() -> Result<(), String> {
+    let source = r#"
+use std/io
+
+eff Dual {
+    fn fast_op(x: int) @ctl -> int
+    fn slow_op(x: int) @ctl -> int
+}
+
+-- Shared helper only calls fast_op; slow_op is never called on this path.
+fn only_fast(n: int) @Dual -> int {
+    Dual::fast_op(n) + Dual::fast_op(n + 1)
+}
+
+-- Another helper uses slow_op (genuinely stackful).
+fn uses_slow(n: int) @Dual -> int {
+    Dual::fast_op(n) + Dual::slow_op(n)
+}
+
+-- Fast caller installs BOTH arms (including a stackful slow_op arm),
+-- but `only_fast` never invokes `slow_op`: H1 prunes `slow_op`, demotes
+-- `WithCtl` -> `WithCtlFast`, and eliminates handler setup completely!
+fn run_pruned_fast(x: int) -> int {
+    with {
+        @ctl Dual::fast_op = \v, k -> Ctl::resume(k, v * 2)
+        @ctl Dual::slow_op = \v, k -> {
+            let r = Ctl::resume(k, v + 10)
+            r + 100
+        }
+    }
+    only_fast(x)
+}
+
+-- Completely unused `with @ctl` frame around pure code is eliminated directly.
+fn run_completely_unused(x: int) -> int {
+    with @ctl Dual::slow_op = \v, k -> {
+        let r = Ctl::resume(k, v)
+        r + 999
+    }
+    x * 3
+}
+
+-- Stackful caller uses the genuinely non-tail slow_op arm; must remain intact!
+fn run_stackful(x: int) -> int {
+    with {
+        @ctl Dual::fast_op = \v, k -> Ctl::resume(k, v * 2)
+        @ctl Dual::slow_op = \v, k -> {
+            let r = Ctl::resume(k, v + 10)
+            r + 100
+        }
+    }
+    uses_slow(x)
+}
+
+fn main() @io -> () {
+    with Io::host()
+    let a = run_pruned_fast(5)
+    let b = run_completely_unused(7)
+    let c = run_stackful(5)
+    Io::println("{a}:{b}:{c}")
+}
+"#;
+
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    let mir = Driver
+        .with_options(CompileOptions::default())
+        .lower(&pkg)
+        .map_err(|diags| format!("MIR lower failed: {diags:?}"))?;
+
+    for fn_name in ["run_pruned_fast", "run_completely_unused"] {
+        let func = find_mir_fn(&mir, fn_name)?;
+        let rt = reachable_runtime_calls(func);
+        for forbidden in ["lrt_with_ctl", "lrt_with_ctl_fast"] {
+            if rt.contains(&forbidden) {
+                return Err(format!(
+                    "expected {forbidden} eliminated in {fn_name}, got runtime calls: {rt:?}"
+                ));
+            }
+        }
+    }
+
+    // run_pruned_fast(5): 5*2 + 6*2 = 22
+    // run_completely_unused(7): 21
+    // run_stackful(5): (5*2 + (5+10)) + 100 = 125
+    run_aot(source, "22:21:125\n")
+}

@@ -35,7 +35,7 @@ const RESERVED_INCLUDES: &[&str] = &[
     "mir_summary",
 ];
 
-const SUPPORTED_INCLUDES: &[&str] = &["fix_hints", "proofs"];
+const SUPPORTED_INCLUDES: &[&str] = &["fix_hints", "proofs", "effect_tiers"];
 
 #[derive(Clone, Debug, Default)]
 pub struct AtQuery {
@@ -147,6 +147,14 @@ impl InspectQuery {
             .any(|item| item == "proofs")
     }
 
+    pub fn wants_effect_tiers(&self) -> bool {
+        self.includes
+            .iter()
+            .flat_map(|raw| raw.split(','))
+            .map(str::trim)
+            .any(|item| item == "effect_tiers")
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         for raw in &self.includes {
             for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -195,6 +203,28 @@ pub struct InspectProofSummary {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct InspectEffectTier {
+    pub loc: String,
+    #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
+    pub enclosing: Option<String>,
+    pub op: String,
+    pub static_tier: &'static str,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stackful_reason: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mir_outcome: Option<&'static str>,
+}
+
+/// Optional post-MIR handler survival summary passed into `build_report_with_mir`.
+#[derive(Clone, Debug, Default)]
+pub struct MirEffectInfo {
+    /// Normalized `(file, line, col)` of each surviving handler block -> `"stackful"` | `"fast"` | `"direct"`.
+    pub surviving_handlers: BTreeMap<(String, u32, u32), &'static str>,
+    /// Normalized `(file, line)` of every lowered user function in MIR.
+    pub lowered_fn_locs: BTreeSet<(String, u32)>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct InspectReport {
     pub schema_version: u32,
     pub ok: bool,
@@ -210,6 +240,8 @@ pub struct InspectReport {
     pub fix_hints: Vec<InspectFixHint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proofs: Option<InspectProofSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effect_tiers: Vec<InspectEffectTier>,
 }
 
 impl InspectReport {
@@ -529,6 +561,16 @@ pub fn build_report(
     partial: &PartialAnalysis,
     entry: Option<FileId>,
     query: &InspectQuery,
+) -> InspectReport {
+    build_report_with_mir(partial, entry, query, None)
+}
+
+/// Builds a complete `InspectReport`, optionally enriched with post-MIR handler outcomes for `--include effect_tiers`.
+pub fn build_report_with_mir(
+    partial: &PartialAnalysis,
+    entry: Option<FileId>,
+    query: &InspectQuery,
+    mir_info: Option<&MirEffectInfo>,
 ) -> InspectReport {
     let hir = partial.typed.as_deref().map(|t| &t.hir);
     let mut index = FileIndex::new(&partial.sources, hir, entry);
@@ -909,6 +951,14 @@ pub fn build_report(
         None
     };
 
+    let effect_tiers = if query.wants_effect_tiers()
+        && let Some(typed) = &partial.typed
+    {
+        collect_effect_tiers(&mut index, typed, query, mir_info)
+    } else {
+        Vec::new()
+    };
+
     InspectReport {
         schema_version: SCHEMA_VERSION,
         ok,
@@ -919,5 +969,339 @@ pub fn build_report(
         sites: sites.into_iter().map(|(_, s)| s).collect(),
         fix_hints,
         proofs,
+        effect_tiers,
     }
+}
+
+fn collect_effect_tiers(
+    index: &mut FileIndex<'_>,
+    typed: &lang_ty::TypedProgram,
+    query: &InspectQuery,
+    mir_info: Option<&MirEffectInfo>,
+) -> Vec<InspectEffectTier> {
+    use lang_hir::Resolution;
+    use lang_syntax::syntax::{Ast, Expr, ExprId, GuardArm, Pattern, StmtId, StmtKind};
+
+    struct RawHandlerSite {
+        file_id: FileId,
+        stmt_span: Span,
+        op_span: Span,
+        is_ctl: bool,
+        value: ExprId,
+    }
+
+    fn walk_stmt(ast: &Ast, file_id: FileId, stmt_id: StmtId, out: &mut Vec<RawHandlerSite>) {
+        let spanned = ast.stmt(stmt_id);
+        match &spanned.value.kind {
+            StmtKind::Function(fun) => {
+                for &h in &fun.helpers {
+                    walk_stmt(ast, file_id, h, out);
+                }
+                if let Some(body) = fun.body {
+                    walk_expr(ast, file_id, body, out);
+                }
+            }
+            StmtKind::Sub { items, .. } => {
+                for &it in items {
+                    walk_stmt(ast, file_id, it, out);
+                }
+            }
+            StmtKind::With(handlers) => {
+                for h in handlers {
+                    out.push(RawHandlerSite {
+                        file_id,
+                        stmt_span: spanned.span,
+                        op_span: h.operation.span,
+                        is_ctl: h.is_ctl,
+                        value: h.value,
+                    });
+                    walk_expr(ast, file_id, h.value, out);
+                }
+            }
+            StmtKind::WithCall { call, .. } => walk_expr(ast, file_id, *call, out),
+            StmtKind::Binding(b) => {
+                if let Some(v) = b.value {
+                    walk_expr(ast, file_id, v, out);
+                }
+                if let Some(f) = b.fallback {
+                    walk_expr(ast, file_id, f, out);
+                }
+            }
+            StmtKind::Defer { body: e, .. } | StmtKind::Expr(e) => walk_expr(ast, file_id, *e, out),
+            _ => {}
+        }
+    }
+
+    fn walk_expr(ast: &Ast, file_id: FileId, expr_id: ExprId, out: &mut Vec<RawHandlerSite>) {
+        match &ast.expr(expr_id).value {
+            Expr::Block {
+                statements,
+                helpers,
+            } => {
+                for &s in statements.iter().chain(helpers) {
+                    walk_stmt(ast, file_id, s, out);
+                }
+            }
+            Expr::Derive { base, body, .. } => {
+                walk_expr(ast, file_id, *base, out);
+                walk_expr(ast, file_id, *body, out);
+            }
+            Expr::If {
+                condition, yes, no, ..
+            } => {
+                for item in &condition.items {
+                    let e = match item {
+                        lang_syntax::syntax::ConditionItem::Expr(e)
+                        | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => *e,
+                    };
+                    walk_expr(ast, file_id, e, out);
+                }
+                walk_expr(ast, file_id, *yes, out);
+                if let Some(n) = no {
+                    walk_expr(ast, file_id, *n, out);
+                }
+            }
+            Expr::Match { value, arms, .. } => {
+                walk_expr(ast, file_id, *value, out);
+                for arm in arms {
+                    arm.for_each_expr(&mut |e| walk_expr(ast, file_id, e, out));
+                }
+            }
+            Expr::GuardMatch { arms, .. } => {
+                for arm in arms {
+                    match arm {
+                        GuardArm::Wildcard(b) => walk_expr(ast, file_id, *b, out),
+                        GuardArm::Cond { condition, body } => {
+                            for item in &condition.items {
+                                let e = match item {
+                                    lang_syntax::syntax::ConditionItem::Expr(e)
+                                    | lang_syntax::syntax::ConditionItem::Let {
+                                        value: e, ..
+                                    } => *e,
+                                };
+                                walk_expr(ast, file_id, e, out);
+                            }
+                            walk_expr(ast, file_id, *body, out);
+                        }
+                    }
+                }
+            }
+            Expr::For {
+                source,
+                state,
+                body,
+                exit,
+                ..
+            } => {
+                walk_expr(ast, file_id, *source, out);
+                if let Some(st) = state {
+                    walk_expr(ast, file_id, st.value, out);
+                }
+                walk_expr(ast, file_id, *body, out);
+                if let Some(e) = exit {
+                    walk_expr(ast, file_id, *e, out);
+                }
+            }
+            Expr::Loop {
+                inits, body, exit, ..
+            } => {
+                for init in inits {
+                    walk_expr(ast, file_id, init.value, out);
+                }
+                walk_expr(ast, file_id, *body, out);
+                if let Some(e) = exit {
+                    walk_expr(ast, file_id, *e, out);
+                }
+            }
+            Expr::Closure { body, .. } => walk_expr(ast, file_id, *body, out),
+            Expr::Call { callee, args } => {
+                walk_expr(ast, file_id, *callee, out);
+                for a in args {
+                    walk_expr(ast, file_id, a.value, out);
+                }
+            }
+            Expr::Pipeline { value, target, .. } => {
+                walk_expr(ast, file_id, *value, out);
+                walk_expr(ast, file_id, *target, out);
+            }
+            Expr::Binary { left, right, .. } => {
+                walk_expr(ast, file_id, *left, out);
+                walk_expr(ast, file_id, *right, out);
+            }
+            Expr::Unary { value, .. }
+            | Expr::Cast { value, .. }
+            | Expr::Meta(value)
+            | Expr::Member { base: value, .. }
+            | Expr::Raw { base: value, .. }
+            | Expr::Transfer {
+                value: Some(value), ..
+            } => walk_expr(ast, file_id, *value, out),
+            Expr::Index { base, index, .. } => {
+                walk_expr(ast, file_id, *base, out);
+                walk_expr(ast, file_id, *index, out);
+            }
+            Expr::Array(items) | Expr::Tuple(items) => {
+                for &it in items {
+                    walk_expr(ast, file_id, it, out);
+                }
+            }
+            Expr::Record { fields, spread, .. } => {
+                for f in fields {
+                    if let Some(v) = f.value {
+                        walk_expr(ast, file_id, v, out);
+                    }
+                }
+                if let Some(s) = spread {
+                    walk_expr(ast, file_id, *s, out);
+                }
+            }
+            Expr::Map(entries) => {
+                for &(k, v) in entries {
+                    walk_expr(ast, file_id, k, out);
+                    walk_expr(ast, file_id, v, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut raw = Vec::new();
+    for file in typed.hir.files() {
+        if typed.hir.is_embedded_stdlib_file(file.id) {
+            continue;
+        }
+        if !index.file_matches_filter(file.id, &query.files) {
+            continue;
+        }
+        for &stmt_id in &file.ast.items {
+            walk_stmt(&file.ast, file.id, stmt_id, &mut raw);
+        }
+    }
+
+    let mut rows: Vec<((usize, usize, usize), InspectEffectTier)> = Vec::new();
+    for site in raw {
+        if !index.span_matches_at(site.op_span, &query.at)
+            && !index.span_matches_at(site.stmt_span, &query.at)
+        {
+            continue;
+        }
+        let enclosing_id = find_enclosing_fn(typed, site.stmt_span);
+        let enc_name = enclosing_id.map(|id| display_symbol_name(typed, id));
+        if !query.symbols.is_empty()
+            && !enc_name.as_deref().is_some_and(|n| {
+                let bare = n.rsplit("::").next().unwrap_or(n);
+                symbol_matches_filter(n, bare, &query.symbols)
+            })
+        {
+            continue;
+        }
+        let Some(loc) = index.format_span(site.op_span) else {
+            continue;
+        };
+        let file = typed.hir.file(site.file_id);
+        let op_def = typed
+            .hir
+            .resolve(site.op_span)
+            .and_then(Resolution::definition);
+        let op = op_def
+            .map(|id| display_symbol_name(typed, id))
+            .unwrap_or_else(|| {
+                file.source_text()
+                    .get(site.op_span.start..site.op_span.end)
+                    .unwrap_or("?")
+                    .to_owned()
+            });
+
+        let (static_tier, stackful_reason) = if !site.is_ctl {
+            ("direct_fn", None)
+        } else {
+            let is_abort_op = op_def.is_some_and(|id| typed.hir.is_abort_only_ctl_operation(id));
+            let ast = &file.ast;
+            let mut inner_val = site.value;
+            while let Expr::Unary { op, value } = &ast.expr(inner_val).value
+                && matches!(op.value.as_str(), "ref" | "mut" | "^mut" | "new")
+            {
+                inner_val = *value;
+            }
+            let ignores_k = matches!(
+                &ast.expr(inner_val).value,
+                Expr::Closure { params, .. }
+                    if params.last().is_some_and(|p| {
+                        p.name.as_ref().is_some_and(|n| n.value == "_")
+                            || p.pattern.is_some_and(|pat| {
+                                matches!(ast.pattern(pat).value, Pattern::Wildcard)
+                            })
+                    })
+            );
+            if is_abort_op || ignores_k {
+                ("ctl_abort_only", None)
+            } else if typed
+                .hir
+                .tail_resumptive_ctl_k(site.file_id, site.value)
+                .is_some()
+            {
+                ("ctl_tail_resumptive", None)
+            } else {
+                let reasons = typed
+                    .hir
+                    .find_accidental_stackful_ctl_resumes(site.file_id, site.value);
+                let reason = reasons
+                    .first()
+                    .map(|(_, r)| r.as_str())
+                    .unwrap_or("continuation_captured_or_indirect");
+                ("ctl_stackful", Some(reason))
+            }
+        };
+
+        let mir_outcome = mir_info.and_then(|info| {
+            let norm_file = normalize_path(&file.path);
+            let stmt_loc = file.source().location(site.stmt_span.start)?;
+            let key = (
+                norm_file.clone(),
+                u32::try_from(stmt_loc.line).ok()?,
+                u32::try_from(stmt_loc.column).ok()?,
+            );
+            if let Some(&surviving) = info.surviving_handlers.get(&key) {
+                return Some(match surviving {
+                    "stackful" => "stackful_runtime",
+                    "fast" => {
+                        if static_tier == "ctl_stackful" {
+                            "demoted_fast"
+                        } else {
+                            "fast_runtime"
+                        }
+                    }
+                    _ => "direct_runtime",
+                });
+            }
+            let fn_lowered = enclosing_id.is_some_and(|id| {
+                let fn_span = typed.hir.definition(id).name.span;
+                let fn_file = typed.hir.file(fn_span.file);
+                fn_file.source().location(fn_span.start).is_some_and(|fl| {
+                    u32::try_from(fl.line).is_ok_and(|line| {
+                        info.lowered_fn_locs
+                            .contains(&(normalize_path(&fn_file.path), line))
+                    })
+                })
+            });
+            fn_lowered.then_some("eliminated")
+        });
+
+        let sort_key = index
+            .span_coords(site.op_span)
+            .map_or((usize::MAX, 0, 0), |(f, l, c, _, _)| (f, l, c));
+        rows.push((
+            sort_key,
+            InspectEffectTier {
+                loc,
+                enclosing: enc_name,
+                op,
+                static_tier,
+                stackful_reason,
+                mir_outcome,
+            },
+        ));
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.op.cmp(&b.1.op)));
+    rows.into_iter().map(|(_, r)| r).collect()
 }

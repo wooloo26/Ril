@@ -1073,6 +1073,12 @@ impl<'a> Builder<'_, 'a> {
                             self.read_record_field(rec_val, rec_ty.as_ref(), op_name)
                         };
                         let push_blk = self.current;
+                        if let Some(cur) = push_blk {
+                            let loc_id = self.global.record_source_loc(span);
+                            if let Some(blk) = self.function.blocks.get_mut(cur.0) {
+                                blk.source_loc = loc_id;
+                            }
+                        }
                         self.runtime(RuntimeOp::HandlerPushFn, vec![key, field_val]);
                         self.scopes.push(ScopeAction::PopHandler(push_blk));
                     }
@@ -1080,6 +1086,12 @@ impl<'a> Builder<'_, 'a> {
                         let entries = self.runtime(RuntimeOp::ArrayNew, Vec::new());
                         self.append_whole_effect_entries(handler, entries, false)?;
                         let push_blk = self.current;
+                        if let Some(cur) = push_blk {
+                            let loc_id = self.global.record_source_loc(span);
+                            if let Some(blk) = self.function.blocks.get_mut(cur.0) {
+                                blk.source_loc = loc_id;
+                            }
+                        }
                         self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
                         self.scopes.push(ScopeAction::PopHandler(push_blk));
                     }
@@ -1098,12 +1110,24 @@ impl<'a> Builder<'_, 'a> {
             let key = self.instruction(Instruction::RawU64(op_id));
             let value = self.expr(handler.value)?;
             let push_blk = self.current;
+            if let Some(cur) = push_blk {
+                let loc_id = self.global.record_source_loc(span);
+                if let Some(blk) = self.function.blocks.get_mut(cur.0) {
+                    blk.source_loc = loc_id;
+                }
+            }
             self.runtime(RuntimeOp::HandlerPushFn, vec![key, value]);
             self.scopes.push(ScopeAction::PopHandler(push_blk));
             return Ok(());
         }
         if let Some(entries) = self.encode_fn_frame(handlers, span)? {
             let push_blk = self.current;
+            if let Some(cur) = push_blk {
+                let loc_id = self.global.record_source_loc(span);
+                if let Some(blk) = self.function.blocks.get_mut(cur.0) {
+                    blk.source_loc = loc_id;
+                }
+            }
             self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
             self.scopes.push(ScopeAction::PopHandler(push_blk));
         }

@@ -28,7 +28,9 @@ pub fn run(ctx: &mut LintContext<'_>) {
         let src = ctx.source_text(file_id);
 
         let mut ctl_handlers: HashMap<DefinitionId, Vec<ExprId>> = HashMap::new();
-        if ctx.may_fire(&registry::UNNECESSARY_CTL_OP) {
+        let collect_all_ctl = ctx.may_fire(&registry::UNNECESSARY_CTL_OP)
+            || ctx.may_fire(&registry::ACCIDENTAL_STACKFUL_CTL);
+        if collect_all_ctl {
             for &item in &ast.items {
                 collect_ctl_handlers_stmt(typed, &ast, item, &mut ctl_handlers);
             }
@@ -40,6 +42,9 @@ pub fn run(ctx: &mut LintContext<'_>) {
             ast: &ast,
             src,
         };
+        if ctx.may_fire(&registry::ACCIDENTAL_STACKFUL_CTL) {
+            check_accidental_stackful_ctl(ctx, env, &ctl_handlers);
+        }
         for &stmt_id in &ast.items {
             walk_stmt(ctx, env, stmt_id, false, false, false, &ctl_handlers);
         }
@@ -1056,5 +1061,59 @@ fn collect_ctl_handlers_expr(
             }
         }
         _ => {}
+    }
+}
+
+fn check_accidental_stackful_ctl(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    ctl_handlers: &HashMap<DefinitionId, Vec<ExprId>>,
+) {
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        ..
+    } = env;
+    let mut entries: Vec<(DefinitionId, ExprId)> = ctl_handlers
+        .iter()
+        .flat_map(|(&op_id, arms)| arms.iter().map(move |&arm| (op_id, arm)))
+        .collect();
+    entries.sort_by_key(|&(_, arm)| ast.expr(arm).span.start);
+    for (op_id, arm_expr) in entries {
+        if typed.hir.is_abort_only_ctl_operation(op_id) {
+            continue;
+        }
+        let arm_span = ast.expr(arm_expr).span;
+        if ctx.is_in_pruned_meta_branch(arm_span) {
+            continue;
+        }
+        let op_name = &typed.hir.definition(op_id).name.value;
+        for (resume_span, reason) in typed
+            .hir
+            .find_accidental_stackful_ctl_resumes(file_id, arm_expr)
+        {
+            let detail = match reason {
+                lang_hir::StackfulCtlReason::NonTailResume => {
+                    "in a non-tail position (extra work remains after resumption)"
+                }
+                lang_hir::StackfulCtlReason::PostResumeDefer => {
+                    "behind an unguarded `defer` (cleanup must run after resumption)"
+                }
+                lang_hir::StackfulCtlReason::InnerWithHandler => {
+                    "behind an inner `with` handler (handler frame must stay active across resumption)"
+                }
+            };
+            ctx.report(
+                &registry::ACCIDENTAL_STACKFUL_CTL,
+                resume_span,
+                format!(
+                    "`@ctl` handler for `{op_name}` calls `Ctl::resume` {detail}, forcing stackful fiber capture"
+                ),
+            )
+            .with_help(
+                "move `Ctl::resume` into strict tail position (with no preceding unguarded `defer` or `with`), or justify stackful capture with `-- lint: allow(accidental_stackful_ctl) -- <reason>`",
+            );
+        }
     }
 }

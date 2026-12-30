@@ -38,15 +38,23 @@ pub(crate) fn specialize_program(program: &mut Program) -> BTreeSet<FunctionId> 
 
 /// Computes for each function `Some(op_ids)` if we know the exact set of effect op IDs
 /// (`PerformCtl*` and `CallFnHandler*` / `HandlerEnterFn`) it may invoke transitively, or `None`
-/// if it may invoke unknown ops (via `Target::Indirect`, `lrt_with_ctl*`, `HandlerPush*`, etc.).
+/// if it may invoke unknown ops (via `Target::Indirect`, concurrent handler inheritance, or
+/// unresolved dynamic handlers).
 fn compute_transitive_effect_ops(program: &Program) -> Vec<Option<BTreeSet<u64>>> {
+    struct NestedWithEdge {
+        handled: BTreeSet<u64>,
+        body: FunctionId,
+        handlers: Vec<FunctionId>,
+    }
+
     let n = program.functions.len();
     let mut direct: Vec<Option<BTreeSet<u64>>> = vec![Some(BTreeSet::new()); n];
     let mut call_edges: Vec<BTreeSet<FunctionId>> = vec![BTreeSet::new(); n];
+    let mut nested_withs: Vec<Vec<NestedWithEdge>> = (0..n).map(|_| Vec::new()).collect();
 
     for (idx, func) in program.functions.iter().enumerate() {
-        let int_consts = collect_int_consts(func);
-        for bid in func.rpo() {
+        let setup = collect_ctl_setup(func);
+        for &bid in &setup.order {
             let Some(block) = func.blocks.get(bid.0) else {
                 continue;
             };
@@ -68,7 +76,7 @@ fn compute_transitive_effect_ops(program: &Program) -> Vec<Option<BTreeSet<u64>>
                     | RuntimeOp::HandlerEnterFn,
                 ) => {
                     if let Some(op_reg) = arguments.first()
-                        && let Some(&op_id) = int_consts.get(op_reg)
+                        && let Some(&op_id) = setup.int_consts.get(op_reg)
                     {
                         if let Some(Some(set)) = direct.get_mut(idx) {
                             set.insert(op_id);
@@ -77,13 +85,65 @@ fn compute_transitive_effect_ops(program: &Program) -> Vec<Option<BTreeSet<u64>>
                         *slot = None;
                     }
                 }
+                Target::Runtime(RuntimeOp::WithCtl | RuntimeOp::WithCtlFast) => {
+                    if let Some((body_fn, _body_env, arms)) =
+                        resolve_with_ctl_call(arguments, &setup, program)
+                    {
+                        let mut handled = BTreeSet::new();
+                        let mut handlers = Vec::with_capacity(arms.len());
+                        for arm in arms {
+                            handled.insert(arm.op_id);
+                            handlers.push(arm.handler_fn);
+                        }
+                        if let Some(edges) = nested_withs.get_mut(idx) {
+                            edges.push(NestedWithEdge {
+                                handled,
+                                body: body_fn,
+                                handlers,
+                            });
+                        }
+                    } else if let Some(slot) = direct.get_mut(idx) {
+                        *slot = None;
+                    }
+                }
+                Target::Runtime(RuntimeOp::HandlerPushFn) => {
+                    if let [op_r, clos_r] = arguments.as_slice()
+                        && setup.int_consts.contains_key(op_r)
+                        && let Some(&(h_fn, _, _)) = setup.known_closures.get(clos_r)
+                    {
+                        if h_fn.0 < n
+                            && let Some(adj) = call_edges.get_mut(idx)
+                        {
+                            adj.insert(h_fn);
+                        }
+                    } else if let Some(slot) = direct.get_mut(idx) {
+                        *slot = None;
+                    }
+                }
+                Target::Runtime(RuntimeOp::HandlerPushFnFrame) => {
+                    if let [entries_r] = arguments.as_slice()
+                        && let Some(arms) = resolve_handler_entries(*entries_r, &setup)
+                    {
+                        for arm in arms {
+                            if arm.handler_fn.0 < n
+                                && let Some(adj) = call_edges.get_mut(idx)
+                            {
+                                adj.insert(arm.handler_fn);
+                            }
+                        }
+                    } else if let Some(slot) = direct.get_mut(idx) {
+                        *slot = None;
+                    }
+                }
+                Target::Runtime(RuntimeOp::HandlerPop | RuntimeOp::HandlerLeaveFn) => {}
+                // Concurrent spawns inherit `rt.ctl.handler_stack` dynamically via
+                // `run_with_inherited_handlers`, so spawned tasks may invoke arbitrary outer ops.
                 Target::Runtime(
-                    RuntimeOp::WithCtl
-                    | RuntimeOp::WithCtlFast
-                    | RuntimeOp::HandlerPushFn
-                    | RuntimeOp::HandlerPushFnFrame
-                    | RuntimeOp::HandlerPop
-                    | RuntimeOp::HandlerLeaveFn,
+                    RuntimeOp::ParJoin
+                    | RuntimeOp::ConcSpawn
+                    | RuntimeOp::ConcRace
+                    | RuntimeOp::ConcRaceAny
+                    | RuntimeOp::ConcBlocking,
                 )
                 | Target::Indirect { .. } => {
                     if let Some(slot) = direct.get_mut(idx) {
@@ -112,6 +172,7 @@ fn compute_transitive_effect_ops(program: &Program) -> Vec<Option<BTreeSet<u64>>
             let Some(callees) = call_edges.get(idx) else {
                 continue;
             };
+            let mut became_none = false;
             for &callee in callees {
                 match result.get(callee.0) {
                     Some(None) | None => {
@@ -119,6 +180,7 @@ fn compute_transitive_effect_ops(program: &Program) -> Vec<Option<BTreeSet<u64>>
                             *slot = None;
                         }
                         changed = true;
+                        became_none = true;
                         break;
                     }
                     Some(Some(callee_ops)) => {
@@ -133,12 +195,251 @@ fn compute_transitive_effect_ops(program: &Program) -> Vec<Option<BTreeSet<u64>>
                     }
                 }
             }
+            if became_none {
+                continue;
+            }
+            let Some(edges) = nested_withs.get(idx) else {
+                continue;
+            };
+            for edge in edges {
+                let mut escaped = BTreeSet::new();
+                let mut edge_unknown = false;
+                match result.get(edge.body.0) {
+                    Some(Some(body_ops)) => {
+                        for &op in body_ops {
+                            if !edge.handled.contains(&op) {
+                                escaped.insert(op);
+                            }
+                        }
+                    }
+                    Some(None) | None => {
+                        if let Some(slot) = result.get_mut(idx) {
+                            *slot = None;
+                        }
+                        changed = true;
+                        break;
+                    }
+                }
+                for &h_fn in &edge.handlers {
+                    match result.get(h_fn.0) {
+                        Some(Some(h_ops)) => {
+                            escaped.extend(h_ops.iter().copied());
+                        }
+                        Some(None) | None => {
+                            if let Some(slot) = result.get_mut(idx) {
+                                *slot = None;
+                            }
+                            changed = true;
+                            edge_unknown = true;
+                            break;
+                        }
+                    }
+                }
+                if edge_unknown {
+                    break;
+                }
+                if let Some(Some(cur)) = result.get_mut(idx) {
+                    let before = cur.len();
+                    cur.extend(escaped);
+                    if cur.len() != before {
+                        changed = true;
+                    }
+                }
+            }
         }
         if !changed {
             break;
         }
     }
     result
+}
+
+#[derive(Clone, Copy)]
+struct ResolvedArm {
+    op_id: u64,
+    tag: u64,
+    handler_fn: FunctionId,
+    handler_arity: usize,
+    handler_env: Register,
+}
+
+struct CtlSetup {
+    order: Vec<BlockId>,
+    int_consts: HashMap<Register, u64>,
+    known_closures: HashMap<Register, (FunctionId, usize, Register)>,
+    zero_handles: BTreeSet<Register>,
+    tuple_slot0: HashMap<Register, Register>,
+    array_appends: HashMap<Register, Vec<Register>>,
+    array_append_blocks: HashMap<Register, Vec<(BlockId, BlockId)>>,
+    reg_use_count: HashMap<Register, usize>,
+}
+
+fn collect_ctl_setup(func: &Function) -> CtlSetup {
+    let order = func.rpo();
+    let int_consts = collect_int_consts(func);
+    let mut fn_addrs: HashMap<Register, FunctionId> = HashMap::new();
+    let mut raw_u64s: HashMap<Register, u64> = HashMap::new();
+    let mut known_closures: HashMap<Register, (FunctionId, usize, Register)> = HashMap::new();
+    let mut zero_handles: BTreeSet<Register> = BTreeSet::new();
+    let mut tuple_slot0: HashMap<Register, Register> = HashMap::new();
+    let mut array_appends: HashMap<Register, Vec<Register>> = HashMap::new();
+    let mut array_append_blocks: HashMap<Register, Vec<(BlockId, BlockId)>> = HashMap::new();
+    let mut reg_use_count: HashMap<Register, usize> = HashMap::new();
+
+    for &bid in &order {
+        let Some(block) = func.blocks.get(bid.0) else {
+            continue;
+        };
+        for &(dst, ref inst) in &block.instructions {
+            inst.visit_reads(|r| {
+                *reg_use_count.entry(r).or_insert(0) += 1;
+            });
+            match inst {
+                Instruction::FunctionAddress(fid) => {
+                    fn_addrs.insert(dst, *fid);
+                }
+                Instruction::Handle(0) => {
+                    zero_handles.insert(dst);
+                }
+                Instruction::RawU64(val) => {
+                    raw_u64s.insert(dst, *val);
+                }
+                Instruction::RuntimeCall {
+                    op: RuntimeOp::Tuple1,
+                    arguments,
+                } => {
+                    if let [v0] = arguments.as_slice() {
+                        tuple_slot0.insert(dst, *v0);
+                    }
+                }
+                Instruction::RuntimeCall {
+                    op: RuntimeOp::ArrayNew,
+                    arguments,
+                } if arguments.is_empty() => {
+                    array_appends.insert(dst, Vec::new());
+                }
+                Instruction::RuntimeCall {
+                    op: RuntimeOp::Closure,
+                    arguments,
+                } => {
+                    if let [addr_r, arity_r, env_r] = arguments.as_slice()
+                        && let (Some(&fid), Some(&arity)) =
+                            (fn_addrs.get(addr_r), raw_u64s.get(arity_r))
+                        && let Ok(arity_usize) = usize::try_from(arity)
+                    {
+                        known_closures.insert(dst, (fid, arity_usize, *env_r));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(term) = &block.terminator {
+            term.visit_reads(|r| {
+                *reg_use_count.entry(r).or_insert(0) += 1;
+            });
+        }
+        if let Some(Terminator::Invoke {
+            target: Target::Runtime(op),
+            arguments,
+            normal,
+            ..
+        }) = &block.terminator
+        {
+            let res = func
+                .blocks
+                .get(normal.0)
+                .and_then(|b| b.params.first().copied());
+            match (*op, arguments.as_slice(), res) {
+                (RuntimeOp::Tuple1, [v0], Some(tup_r)) => {
+                    tuple_slot0.insert(tup_r, *v0);
+                }
+                (RuntimeOp::ArrayNew, [], Some(arr_r)) => {
+                    array_appends.insert(arr_r, Vec::new());
+                }
+                (RuntimeOp::Append, [arr_r, item_r], _) => {
+                    if let Some(items) = array_appends.get_mut(arr_r) {
+                        items.push(*item_r);
+                        array_append_blocks
+                            .entry(*arr_r)
+                            .or_default()
+                            .push((bid, *normal));
+                    }
+                }
+                (RuntimeOp::Closure, [addr_r, arity_r, env_r], Some(clos_r)) => {
+                    if let (Some(&fid), Some(&arity)) =
+                        (fn_addrs.get(addr_r), raw_u64s.get(arity_r))
+                        && let Ok(arity_usize) = usize::try_from(arity)
+                    {
+                        known_closures.insert(clos_r, (fid, arity_usize, *env_r));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    CtlSetup {
+        order,
+        int_consts,
+        known_closures,
+        zero_handles,
+        tuple_slot0,
+        array_appends,
+        array_append_blocks,
+        reg_use_count,
+    }
+}
+
+fn resolve_handler_entries(entries_r: Register, setup: &CtlSetup) -> Option<Vec<ResolvedArm>> {
+    let items = setup.array_appends.get(&entries_r)?;
+    if items.is_empty() || items.len() % 3 != 0 {
+        return None;
+    }
+    let mut arms = Vec::with_capacity(items.len() / 3);
+    for chunk in items.chunks_exact(3) {
+        let [op_r, tag_r, clos_r] = chunk else {
+            return None;
+        };
+        let (&op_id, &tag, &(handler_fn, handler_arity, handler_env)) = (
+            setup.int_consts.get(op_r)?,
+            setup.int_consts.get(tag_r)?,
+            setup.known_closures.get(clos_r)?,
+        );
+        arms.push(ResolvedArm {
+            op_id,
+            tag,
+            handler_fn,
+            handler_arity,
+            handler_env,
+        });
+    }
+    Some(arms)
+}
+
+fn resolve_with_ctl_call(
+    arguments: &[Register],
+    setup: &CtlSetup,
+    program: &Program,
+) -> Option<(FunctionId, Register, Vec<ResolvedArm>)> {
+    let [entries_r, thunk_r] = arguments else {
+        return None;
+    };
+    let arms = resolve_handler_entries(*entries_r, setup)?;
+    let &(mut body_fn, 0, mut body_env) = setup.known_closures.get(thunk_r)? else {
+        return None;
+    };
+    if let Some(raw_thunk) = program.functions.get(body_fn.0)
+        && let Some((unwrapped_fn, unwrapped_env)) = unwrap_forwarding_thunk(
+            raw_thunk,
+            body_env,
+            &setup.tuple_slot0,
+            &setup.known_closures,
+        )
+    {
+        body_fn = unwrapped_fn;
+        body_env = unwrapped_env;
+    }
+    Some((body_fn, body_env, arms))
 }
 
 fn collect_int_consts(func: &Function) -> HashMap<Register, u64> {
@@ -382,113 +683,9 @@ fn find_abort_ctl_site(
     program: &Program,
     performs: &[Option<BTreeSet<u64>>],
 ) -> Option<AbortCtlSite> {
-    let order = caller.rpo();
-    let int_consts = collect_int_consts(caller);
-    let mut fn_addrs: HashMap<Register, FunctionId> = HashMap::new();
-    let mut raw_u64s: HashMap<Register, u64> = HashMap::new();
-    let mut known_closures: HashMap<Register, (FunctionId, usize, Register)> = HashMap::new();
-    let mut zero_handles: BTreeSet<Register> = BTreeSet::new();
-    let mut tuple_slot0: HashMap<Register, Register> = HashMap::new();
-    let mut array_appends: HashMap<Register, Vec<Register>> = HashMap::new();
-    let mut array_append_blocks: HashMap<Register, Vec<(BlockId, BlockId)>> = HashMap::new();
-    let mut reg_use_count: HashMap<Register, usize> = HashMap::new();
-    let mut valid_arrays: BTreeSet<Register> = BTreeSet::new();
+    let setup = collect_ctl_setup(caller);
 
-    for &bid in &order {
-        let Some(block) = caller.blocks.get(bid.0) else {
-            continue;
-        };
-        for &(dst, ref inst) in &block.instructions {
-            inst.visit_reads(|r| {
-                *reg_use_count.entry(r).or_insert(0) += 1;
-            });
-            match inst {
-                Instruction::FunctionAddress(fid) => {
-                    fn_addrs.insert(dst, *fid);
-                }
-                Instruction::Handle(0) => {
-                    zero_handles.insert(dst);
-                }
-                Instruction::RawU64(val) => {
-                    raw_u64s.insert(dst, *val);
-                }
-                Instruction::RuntimeCall {
-                    op: RuntimeOp::Tuple1,
-                    arguments,
-                } => {
-                    if let [v0] = arguments.as_slice() {
-                        tuple_slot0.insert(dst, *v0);
-                    }
-                }
-                Instruction::RuntimeCall {
-                    op: RuntimeOp::ArrayNew,
-                    arguments,
-                } if arguments.is_empty() => {
-                    valid_arrays.insert(dst);
-                    array_appends.insert(dst, Vec::new());
-                }
-                Instruction::RuntimeCall {
-                    op: RuntimeOp::Closure,
-                    arguments,
-                } => {
-                    if let [addr_r, arity_r, env_r] = arguments.as_slice()
-                        && let (Some(&fid), Some(&arity)) =
-                            (fn_addrs.get(addr_r), raw_u64s.get(arity_r))
-                        && let Ok(arity_usize) = usize::try_from(arity)
-                    {
-                        known_closures.insert(dst, (fid, arity_usize, *env_r));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(term) = &block.terminator {
-            term.visit_reads(|r| {
-                *reg_use_count.entry(r).or_insert(0) += 1;
-            });
-        }
-        if let Some(Terminator::Invoke {
-            target: Target::Runtime(op),
-            arguments,
-            normal,
-            ..
-        }) = &block.terminator
-        {
-            let res = caller
-                .blocks
-                .get(normal.0)
-                .and_then(|b| b.params.first().copied());
-            match (*op, arguments.as_slice(), res) {
-                (RuntimeOp::Tuple1, [v0], Some(tup_r)) => {
-                    tuple_slot0.insert(tup_r, *v0);
-                }
-                (RuntimeOp::ArrayNew, [], Some(arr_r)) => {
-                    valid_arrays.insert(arr_r);
-                    array_appends.insert(arr_r, Vec::new());
-                }
-                (RuntimeOp::Append, [arr_r, item_r], _) => {
-                    if let Some(items) = array_appends.get_mut(arr_r) {
-                        items.push(*item_r);
-                        array_append_blocks
-                            .entry(*arr_r)
-                            .or_default()
-                            .push((bid, *normal));
-                    }
-                }
-                (RuntimeOp::Closure, [addr_r, arity_r, env_r], Some(clos_r)) => {
-                    if let (Some(&fid), Some(&arity)) =
-                        (fn_addrs.get(addr_r), raw_u64s.get(arity_r))
-                        && let Ok(arity_usize) = usize::try_from(arity)
-                    {
-                        known_closures.insert(clos_r, (fid, arity_usize, *env_r));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    for &bid in &order {
+    for &bid in &setup.order {
         let Some(block) = caller.blocks.get(bid.0) else {
             continue;
         };
@@ -503,25 +700,13 @@ fn find_abort_ctl_site(
         else {
             continue;
         };
-        let [entries_r, thunk_r] = arguments.as_slice() else {
+        let [entries_r, _thunk_r] = arguments.as_slice() else {
             continue;
         };
-        let Some(items) = array_appends.get(entries_r) else {
+        let Some((body_fn, body_env, arms)) = resolve_with_ctl_call(arguments, &setup, program)
+        else {
             continue;
         };
-        if items.is_empty() || items.len() % 3 != 0 {
-            continue;
-        }
-        let Some(&(mut body_fn, 0, mut body_env)) = known_closures.get(thunk_r) else {
-            continue;
-        };
-        if let Some(raw_thunk) = program.functions.get(body_fn.0)
-            && let Some((unwrapped_fn, unwrapped_env)) =
-                unwrap_forwarding_thunk(raw_thunk, body_env, &tuple_slot0, &known_closures)
-        {
-            body_fn = unwrapped_fn;
-            body_env = unwrapped_env;
-        }
         if body_fn == caller_id {
             continue;
         }
@@ -545,46 +730,34 @@ fn find_abort_ctl_site(
 
         let mut handlers = BTreeMap::new();
         let mut all_specializable = true;
-        for chunk in items.chunks_exact(3) {
-            let [op_r, tag_r, clos_r] = chunk else {
-                all_specializable = false;
-                break;
-            };
-            let (Some(&op_id), Some(&tag), Some(&(h_fn, h_arity, h_env))) = (
-                int_consts.get(op_r),
-                int_consts.get(tag_r),
-                known_closures.get(clos_r),
-            ) else {
-                all_specializable = false;
-                break;
-            };
-            let fast = match (tag, h_arity) {
+        for arm in arms {
+            let fast = match (arm.tag, arm.handler_arity) {
                 (0, a) if a <= 2 => FastHandler::Fn {
-                    func: h_fn,
-                    env: h_env,
+                    func: arm.handler_fn,
+                    env: arm.handler_env,
                     arity: a,
                 },
                 (2, 2) => FastHandler::TailPackedCtl {
-                    func: h_fn,
-                    env: h_env,
+                    func: arm.handler_fn,
+                    env: arm.handler_env,
                 },
                 (3, 2) => FastHandler::AbortCtl {
-                    func: h_fn,
-                    env: h_env,
+                    func: arm.handler_fn,
+                    env: arm.handler_env,
                 },
                 (4, 1) => FastHandler::TailDirectCtl {
-                    func: h_fn,
-                    env: h_env,
+                    func: arm.handler_fn,
+                    env: arm.handler_env,
                     op_arity: 0,
                 },
                 (5, 2) => FastHandler::TailDirectCtl {
-                    func: h_fn,
-                    env: h_env,
+                    func: arm.handler_fn,
+                    env: arm.handler_env,
                     op_arity: 1,
                 },
                 (6, 3) => FastHandler::TailDirectCtl {
-                    func: h_fn,
-                    env: h_env,
+                    func: arm.handler_fn,
+                    env: arm.handler_env,
                     op_arity: 2,
                 },
                 _ => {
@@ -592,7 +765,7 @@ fn find_abort_ctl_site(
                     break;
                 }
             };
-            handlers.insert(op_id, fast);
+            handlers.insert(arm.op_id, fast);
         }
         if !all_specializable || handlers.is_empty() {
             continue;
@@ -613,36 +786,58 @@ fn find_abort_ctl_site(
             continue;
         }
 
+        let outer_handlers_effect_free = handlers.values().all(|h| {
+            performs
+                .get(h.func().0)
+                .is_some_and(|opt| opt.as_ref().is_some_and(BTreeSet::is_empty))
+        });
+
         // Check whether we can specialize via stateless transitive callee-subgraph cloning
         // (supports HOF bridges like `Aio::host` with nested user closures & `defer` helpers),
         // or via direct single-body inlining (required when abort-only `ctl` jumps are present).
         let all_stateless_direct = handlers.values().all(|h| match *h {
             FastHandler::Fn { env, .. }
             | FastHandler::TailDirectCtl { env, .. }
-            | FastHandler::TailPackedCtl { env, .. } => zero_handles.contains(&env),
+            | FastHandler::TailPackedCtl { env, .. } => setup.zero_handles.contains(&env),
             FastHandler::AbortCtl { .. } => false,
         });
         let stateless_subgraph = if all_stateless_direct {
-            collect_specializable_subgraph(body_fn, program, &handlers, &handled_ops, performs)
+            collect_specializable_subgraph(
+                body_fn,
+                program,
+                &handlers,
+                &handled_ops,
+                outer_handlers_effect_free,
+                performs,
+            )
         } else {
             None
         };
         if stateless_subgraph.is_none()
-            && !body_is_specializable(body_func, &handlers, &handled_ops, performs)
+            && !body_is_specializable(
+                body_func,
+                program,
+                &handlers,
+                &handled_ops,
+                outer_handlers_effect_free,
+                performs,
+            )
         {
             continue;
         }
 
-        let append_blocks = array_append_blocks
+        let append_blocks = setup
+            .array_append_blocks
             .get(entries_r)
             .cloned()
             .unwrap_or_default();
-        let dead_append_blocks =
-            if reg_use_count.get(entries_r).copied().unwrap_or(0) == append_blocks.len() + 1 {
-                append_blocks
-            } else {
-                Vec::new()
-            };
+        let dead_append_blocks = if setup.reg_use_count.get(entries_r).copied().unwrap_or(0)
+            == append_blocks.len() + 1
+        {
+            append_blocks
+        } else {
+            Vec::new()
+        };
 
         return Some(AbortCtlSite {
             call_block: bid,
@@ -660,15 +855,80 @@ fn find_abort_ctl_site(
     None
 }
 
+/// Checks whether an inner `WithCtl*` or `HandlerPushFn*` inside a body being specialized by an
+/// outer `WithCtlFast` is completely orthogonal: outer handlers are effect-free (so inner handler
+/// detachment is unobservable), inner handled ops do not shadow outer `handled_ops`, and neither
+/// the inner body nor inner handlers perform any op in `handled_ops`.
+#[allow(clippy::too_many_arguments)]
+fn inner_handler_is_orthogonal(
+    target: &Target,
+    arguments: &[Register],
+    setup: &CtlSetup,
+    program: &Program,
+    handled_ops: &BTreeSet<u64>,
+    outer_handlers_effect_free: bool,
+    outer_has_abort_ctl: bool,
+    performs: &[Option<BTreeSet<u64>>],
+) -> bool {
+    if !outer_handlers_effect_free {
+        return false;
+    }
+    let fn_disjoint = |fid: FunctionId| {
+        performs
+            .get(fid.0)
+            .is_some_and(|opt| opt.as_ref().is_some_and(|ops| ops.is_disjoint(handled_ops)))
+    };
+    match target {
+        Target::Runtime(op @ (RuntimeOp::WithCtl | RuntimeOp::WithCtlFast)) => {
+            if *op == RuntimeOp::WithCtl && outer_has_abort_ctl {
+                return false;
+            }
+            let Some((inner_body, _, inner_arms)) =
+                resolve_with_ctl_call(arguments, setup, program)
+            else {
+                return false;
+            };
+            inner_arms
+                .iter()
+                .all(|a| !handled_ops.contains(&a.op_id) && fn_disjoint(a.handler_fn))
+                && fn_disjoint(inner_body)
+        }
+        Target::Runtime(RuntimeOp::HandlerPushFn) => {
+            let [op_r, clos_r] = arguments else {
+                return false;
+            };
+            let (Some(&op_id), Some(&(h_fn, _, _))) =
+                (setup.int_consts.get(op_r), setup.known_closures.get(clos_r))
+            else {
+                return false;
+            };
+            !handled_ops.contains(&op_id) && fn_disjoint(h_fn)
+        }
+        Target::Runtime(RuntimeOp::HandlerPushFnFrame) => {
+            let [entries_r] = arguments else {
+                return false;
+            };
+            let Some(inner_arms) = resolve_handler_entries(*entries_r, setup) else {
+                return false;
+            };
+            inner_arms
+                .iter()
+                .all(|a| !handled_ops.contains(&a.op_id) && fn_disjoint(a.handler_fn))
+        }
+        _ => false,
+    }
+}
+
 /// Collects the minimal set of functions reachable via direct calls from `root_fn` that
 /// transitively invoke at least one op in `handled_ops`, verifying that every function in the
-/// subgraph has statically known effect ops compatible with `handlers` (no `Indirect`, no nested
-/// `WithCtl*`, no unknown ops). Always includes `root_fn`.
+/// subgraph has statically known effect ops compatible with `handlers` (no `Indirect`, no
+/// overlapping inner handlers, no unknown ops). Always includes `root_fn`.
 fn collect_specializable_subgraph(
     root_fn: FunctionId,
     program: &Program,
     handlers: &BTreeMap<u64, FastHandler>,
     handled_ops: &BTreeSet<u64>,
+    outer_handlers_effect_free: bool,
     performs: &[Option<BTreeSet<u64>>],
 ) -> Option<Vec<FunctionId>> {
     let mut visited = BTreeSet::new();
@@ -681,8 +941,8 @@ fn collect_specializable_subgraph(
         let Some(Some(_)) = performs.get(fid.0) else {
             return None;
         };
-        let body_consts = collect_int_consts(func);
-        for bid in func.rpo() {
+        let setup = collect_ctl_setup(func);
+        for &bid in &setup.order {
             let Some(block) = func.blocks.get(bid.0) else {
                 continue;
             };
@@ -699,7 +959,7 @@ fn collect_specializable_subgraph(
                     | RuntimeOp::CallFnHandler2),
                 ) => {
                     let op_r = arguments.first()?;
-                    let op_id = body_consts.get(op_r)?;
+                    let op_id = setup.int_consts.get(op_r)?;
                     let call_arity = match op {
                         RuntimeOp::CallFnHandler0 => 0,
                         RuntimeOp::CallFnHandler1 => 1,
@@ -713,7 +973,7 @@ fn collect_specializable_subgraph(
                 }
                 Target::Runtime(RuntimeOp::HandlerEnterFn) => {
                     let op_r = arguments.first()?;
-                    let op_id = body_consts.get(op_r)?;
+                    let op_id = setup.int_consts.get(op_r)?;
                     if handled_ops.contains(op_id) {
                         return None;
                     }
@@ -722,7 +982,7 @@ fn collect_specializable_subgraph(
                     op @ (RuntimeOp::PerformCtl0 | RuntimeOp::PerformCtl1 | RuntimeOp::PerformCtl2),
                 ) => {
                     let op_r = arguments.first()?;
-                    let op_id = body_consts.get(op_r)?;
+                    let op_id = setup.int_consts.get(op_r)?;
                     let call_arity = match op {
                         RuntimeOp::PerformCtl0 => 0,
                         RuntimeOp::PerformCtl1 => 1,
@@ -739,7 +999,7 @@ fn collect_specializable_subgraph(
                 }
                 Target::Runtime(RuntimeOp::PerformCtl) => {
                     let op_r = arguments.first()?;
-                    let op_id = body_consts.get(op_r)?;
+                    let op_id = setup.int_consts.get(op_r)?;
                     if let Some(h) = handlers.get(op_id)
                         && !matches!(h, FastHandler::TailPackedCtl { .. })
                     {
@@ -751,6 +1011,26 @@ fn collect_specializable_subgraph(
                     | RuntimeOp::WithCtlFast
                     | RuntimeOp::HandlerPushFn
                     | RuntimeOp::HandlerPushFnFrame,
+                ) => {
+                    if !inner_handler_is_orthogonal(
+                        target,
+                        arguments,
+                        &setup,
+                        program,
+                        handled_ops,
+                        outer_handlers_effect_free,
+                        false,
+                        performs,
+                    ) {
+                        return None;
+                    }
+                }
+                Target::Runtime(
+                    RuntimeOp::ParJoin
+                    | RuntimeOp::ConcSpawn
+                    | RuntimeOp::ConcRace
+                    | RuntimeOp::ConcRaceAny
+                    | RuntimeOp::ConcBlocking,
                 )
                 | Target::Indirect { .. } => {
                     return None;
@@ -779,12 +1059,17 @@ fn collect_specializable_subgraph(
 
 fn body_is_specializable(
     body: &Function,
+    program: &Program,
     handlers: &BTreeMap<u64, FastHandler>,
     handled_ops: &BTreeSet<u64>,
+    outer_handlers_effect_free: bool,
     performs: &[Option<BTreeSet<u64>>],
 ) -> bool {
-    let body_consts = collect_int_consts(body);
-    for bid in body.rpo() {
+    let setup = collect_ctl_setup(body);
+    let has_abort_ctl = handlers
+        .values()
+        .any(|h| matches!(h, FastHandler::AbortCtl { .. }));
+    for &bid in &setup.order {
         let Some(block) = body.blocks.get(bid.0) else {
             continue;
         };
@@ -803,7 +1088,7 @@ fn body_is_specializable(
                 let Some(op_r) = arguments.first() else {
                     return false;
                 };
-                let Some(op_id) = body_consts.get(op_r) else {
+                let Some(op_id) = setup.int_consts.get(op_r) else {
                     return false;
                 };
                 let call_arity = match op {
@@ -821,7 +1106,7 @@ fn body_is_specializable(
                 let Some(op_r) = arguments.first() else {
                     return false;
                 };
-                let Some(op_id) = body_consts.get(op_r) else {
+                let Some(op_id) = setup.int_consts.get(op_r) else {
                     return false;
                 };
                 if handled_ops.contains(op_id) {
@@ -834,7 +1119,7 @@ fn body_is_specializable(
                 let Some(op_r) = arguments.first() else {
                     return false;
                 };
-                let Some(op_id) = body_consts.get(op_r) else {
+                let Some(op_id) = setup.int_consts.get(op_r) else {
                     return false;
                 };
                 let call_arity = match op {
@@ -855,7 +1140,7 @@ fn body_is_specializable(
                 let Some(op_r) = arguments.first() else {
                     return false;
                 };
-                let Some(op_id) = body_consts.get(op_r) else {
+                let Some(op_id) = setup.int_consts.get(op_r) else {
                     return false;
                 };
                 if let Some(h) = handlers.get(op_id)
@@ -872,6 +1157,26 @@ fn body_is_specializable(
                 | RuntimeOp::WithCtlFast
                 | RuntimeOp::HandlerPushFn
                 | RuntimeOp::HandlerPushFnFrame,
+            ) => {
+                if !inner_handler_is_orthogonal(
+                    target,
+                    arguments,
+                    &setup,
+                    program,
+                    handled_ops,
+                    outer_handlers_effect_free,
+                    has_abort_ctl,
+                    performs,
+                ) {
+                    return false;
+                }
+            }
+            Target::Runtime(
+                RuntimeOp::ParJoin
+                | RuntimeOp::ConcSpawn
+                | RuntimeOp::ConcRace
+                | RuntimeOp::ConcRaceAny
+                | RuntimeOp::ConcBlocking,
             )
             | Target::Indirect { .. } => {
                 return false;
@@ -890,6 +1195,160 @@ fn body_is_specializable(
     true
 }
 
+/// Phase 0: for any `WithCtl` or `WithCtlFast` callsite whose body has a known transitive effect
+/// set `Some(body_ops)`, prunes handler arms whose `op_id` is never performed by `body_fn`.
+/// - If zero arms remain active, replaces `WithCtl*` with a direct call to `body_fn(body_env)`
+///   and elides the dead `entries` setup.
+/// - If dead arms are pruned from a `WithCtl` and no remaining active arm requires a coroutine
+///   stack (`tag == 1`), demotes `RuntimeOp::WithCtl` to `RuntimeOp::WithCtlFast` so Tier 1
+///   specialization can run on the next iteration.
+fn prune_and_demote_with_ctl(
+    program: &mut Program,
+    caller_id: FunctionId,
+    performs: &[Option<BTreeSet<u64>>],
+) -> bool {
+    enum PrunePlan {
+        ElideAll {
+            call_block: BlockId,
+            body_fn: FunctionId,
+            body_env: Register,
+            entries_r: Register,
+            dead_appends: Vec<(BlockId, BlockId)>,
+        },
+        PruneArms {
+            call_block: BlockId,
+            demote_to_fast: bool,
+            dead_appends: Vec<(BlockId, BlockId)>,
+        },
+    }
+
+    let plan = {
+        let Some(caller) = program.functions.get(caller_id.0) else {
+            return false;
+        };
+        let setup = collect_ctl_setup(caller);
+        let mut found = None;
+        for &bid in &setup.order {
+            let Some(block) = caller.blocks.get(bid.0) else {
+                continue;
+            };
+            let Some(Terminator::Invoke {
+                target: Target::Runtime(op @ (RuntimeOp::WithCtl | RuntimeOp::WithCtlFast)),
+                arguments,
+                ..
+            }) = &block.terminator
+            else {
+                continue;
+            };
+            let [entries_r, _thunk_r] = arguments.as_slice() else {
+                continue;
+            };
+            let Some((body_fn, body_env, arms)) = resolve_with_ctl_call(arguments, &setup, program)
+            else {
+                continue;
+            };
+            if body_fn == caller_id {
+                continue;
+            }
+            let Some(Some(body_ops)) = performs.get(body_fn.0) else {
+                continue;
+            };
+            let Some(append_blocks) = setup.array_append_blocks.get(entries_r) else {
+                continue;
+            };
+            if append_blocks.len() != arms.len() * 3 {
+                continue;
+            }
+            let entries_exclusive =
+                setup.reg_use_count.get(entries_r).copied().unwrap_or(0) == append_blocks.len() + 1;
+
+            let mut active_has_stackful = false;
+            let mut active_count = 0usize;
+            let mut dead_appends = Vec::new();
+            for (arm_idx, arm) in arms.iter().enumerate() {
+                if body_ops.contains(&arm.op_id) {
+                    active_count += 1;
+                    if arm.tag == 1 {
+                        active_has_stackful = true;
+                    }
+                } else if let Some(triple) = append_blocks.get(arm_idx * 3..arm_idx * 3 + 3) {
+                    dead_appends.extend_from_slice(triple);
+                }
+            }
+
+            if active_count == 0 {
+                found = Some(PrunePlan::ElideAll {
+                    call_block: bid,
+                    body_fn,
+                    body_env,
+                    entries_r: *entries_r,
+                    dead_appends: if entries_exclusive {
+                        append_blocks.clone()
+                    } else {
+                        Vec::new()
+                    },
+                });
+                break;
+            }
+
+            let demote_to_fast = *op == RuntimeOp::WithCtl && !active_has_stackful;
+            if entries_exclusive && (!dead_appends.is_empty() || demote_to_fast) {
+                found = Some(PrunePlan::PruneArms {
+                    call_block: bid,
+                    demote_to_fast,
+                    dead_appends,
+                });
+                break;
+            }
+        }
+        found
+    };
+
+    let Some(plan) = plan else {
+        return false;
+    };
+    let Some(caller) = program.functions.get_mut(caller_id.0) else {
+        return false;
+    };
+    match plan {
+        PrunePlan::ElideAll {
+            call_block,
+            body_fn,
+            body_env,
+            entries_r,
+            dead_appends,
+        } => {
+            if let Some(block) = caller.blocks.get_mut(call_block.0)
+                && let Some(Terminator::Invoke {
+                    target, arguments, ..
+                }) = &mut block.terminator
+            {
+                *target = Target::FunctionWithEnv {
+                    function: body_fn,
+                    environment: body_env,
+                };
+                arguments.clear();
+            }
+            elide_append_blocks_and_dead_setup(caller, &dead_appends, Some(entries_r));
+            true
+        }
+        PrunePlan::PruneArms {
+            call_block,
+            demote_to_fast,
+            dead_appends,
+        } => {
+            if demote_to_fast
+                && let Some(block) = caller.blocks.get_mut(call_block.0)
+                && let Some(Terminator::Invoke { target, .. }) = &mut block.terminator
+            {
+                *target = Target::Runtime(RuntimeOp::WithCtlFast);
+            }
+            elide_append_blocks_and_dead_setup(caller, &dead_appends, None);
+            true
+        }
+    }
+}
+
 fn specialize_function(
     program: &mut Program,
     caller_id: FunctionId,
@@ -897,6 +1356,10 @@ fn specialize_function(
 ) -> bool {
     let mut changed = false;
     for _ in 0..8 {
+        if prune_and_demote_with_ctl(program, caller_id, performs) {
+            changed = true;
+            continue;
+        }
         let site = {
             let Some(caller) = program.functions.get(caller_idx(caller_id)) else {
                 break;
@@ -924,10 +1387,15 @@ fn specialize_function(
 }
 
 fn elide_dead_entries_setup(caller: &mut Function, site: &AbortCtlSite) {
-    if site.dead_append_blocks.is_empty() {
-        return;
-    }
-    for &(append_bid, append_normal) in &site.dead_append_blocks {
+    elide_append_blocks_and_dead_setup(caller, &site.dead_append_blocks, Some(site.entries_r));
+}
+
+fn elide_append_blocks_and_dead_setup(
+    caller: &mut Function,
+    dead_append_blocks: &[(BlockId, BlockId)],
+    dead_entries_reg: Option<Register>,
+) {
+    for &(append_bid, append_normal) in dead_append_blocks {
         let param_count = caller
             .blocks
             .get(append_normal.0)
@@ -944,23 +1412,28 @@ fn elide_dead_entries_setup(caller: &mut Function, site: &AbortCtlSite) {
             blk.terminator = Some(Terminator::Jump(append_normal, jump_args));
         }
     }
-    // Remove the now-dead `ArrayNew` instruction (or Invoke) that produced `site.entries_r`.
-    for blk in &mut caller.blocks {
-        blk.instructions.retain(|(dst, inst)| {
-            !(*dst == site.entries_r
-                && matches!(
-                    inst,
-                    Instruction::RuntimeCall {
-                        op: RuntimeOp::ArrayNew,
-                        ..
-                    }
-                ))
-        });
+    // Remove the now-dead `ArrayNew` instruction that produced `dead_entries_reg`, if any.
+    if let Some(entries_r) = dead_entries_reg {
+        for blk in &mut caller.blocks {
+            blk.instructions.retain(|(dst, inst)| {
+                !(*dst == entries_r
+                    && matches!(
+                        inst,
+                        Instruction::RuntimeCall {
+                            op: RuntimeOp::ArrayNew,
+                            ..
+                        }
+                    ))
+            });
+        }
     }
-    // Also clean up any now-dead `Closure` instructions whose results are no longer read.
+    // Also clean up any now-dead `Closure` / `ArrayNew` instructions whose results are no longer read.
     for _ in 0..3 {
         let mut read_regs: BTreeSet<Register> = BTreeSet::new();
-        for blk in &caller.blocks {
+        for bid in caller.rpo() {
+            let Some(blk) = caller.blocks.get(bid.0) else {
+                continue;
+            };
             for (_, inst) in &blk.instructions {
                 inst.visit_reads(|r| {
                     read_regs.insert(r);
