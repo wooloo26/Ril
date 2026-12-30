@@ -35,7 +35,7 @@ fn validate_tokens(
         let mut refs: []RefUse = []
         recur in(0..n) as idx, true as expect_atom {
             let tok = toks[idx]
-            match tok.kind {
+            match tok._.kind {
                 EbnfLexer::TokKind::Eof -> {
                     if expect_atom || len(ref closers) > 0 {
                         return Err(ebnf_err(tok, "expected a valid expression or delimiter"))
@@ -43,7 +43,7 @@ fn validate_tokens(
                     recur(expect_atom)
                 }
                 EbnfLexer::TokKind::Name(name) -> {
-                    Array::push(mut refs, RefUse::(.{ name, line: tok.line, col: tok.col }))
+                    Array::push(mut refs, RefUse::(.{ name, line: tok._.line, col: tok._.col }))
                     recur(false)
                 }
                 EbnfLexer::TokKind::StrLit | EbnfLexer::TokKind::CharClass(_) -> recur(false)
@@ -96,7 +96,7 @@ fn validate_tokens(
     Ok(frozen)
 where
     fn ebnf_err(tok: EbnfLexer::Tok, detail: str) -> Diag::Diag {
-        Diag::make(path, tok.line, tok.col, "EBNF001", "invalid EBNF in {prod_name}: {detail}")
+        Diag::make(path, tok._.line, tok._.col, "EBNF001", "invalid EBNF in {prod_name}: {detail}")
     }
 
     mut fn expect_close(
@@ -132,7 +132,7 @@ fn match_production_header(line: str) -> ?(str, str, int) {
 }
 
 mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Report -> () {
-    let lines = String::lines(block.content)
+    let lines = String::lines(block._.content)
     let n = len(lines)
     var mut cur_body = String::Builder::create()
 
@@ -146,7 +146,7 @@ mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Repor
         false as active,
     {
         let line = lines[i]
-        let line_no = block.line + i
+        let line_no = block._.line + i
         match match_production_header(line) {
             Some(name, rest, start_col) -> {
                 if active {
@@ -182,8 +182,8 @@ mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Repor
 
     if !has_any || saw_prefix_content {
         Diag::emit(
-            block.path,
-            block.line,
+            block._.path,
+            block._.line,
             1,
             "EBNF001",
             "expected a Name ::= expression production",
@@ -201,16 +201,16 @@ where
         col: int,
         name: str,
     ) @Diag::Report &up(mut prods) -> () {
-        let toks = match EbnfLexer::tokenize_body(body, line, col, block.path, name) {
+        let toks = match EbnfLexer::tokenize_body(body, line, col, block._.path, name) {
             Ok(t) -> t
             Err(d) -> {
                 Diag::Report::emit(d)
                 return
             }
         }
-        match validate_tokens(toks, block.path, name) {
+        match validate_tokens(toks, block._.path, name) {
             Ok(refs) ->
-                Array::push(mut prods, Production::(.{ name, path: block.path, line, refs }))
+                Array::push(mut prods, Production::(.{ name, path: block._.path, line, refs }))
             Err(d) -> Diag::Report::emit(d)
         }
     }
@@ -228,39 +228,39 @@ pub fn check_grammar(
     let mut edges: [str: []str] = [:]
 
     recur in(blocks) as block {
-        if block.language != "ebnf" {
+        if block._.language != "ebnf" {
             recur()
         }
         let mut parsed: []Production = []
         parse_block(block, mut parsed)
-        if Array::any(block.sections, \s -> in(s, notation_sections)) {
+        if Array::any(block._.sections, \s -> in(s, notation_sections)) {
             recur()
         }
         recur in(ref parsed) as prod {
-            if let Some(prev_path, prev_line) = defs?[prod.name] {
+            if let Some(prev_path, prev_line) = defs?[prod._.name] {
                 Diag::emit(
-                    block.path,
-                    prod.line,
+                    block._.path,
+                    prod._.line,
                     1,
                     "EBNF002",
-                    "duplicate production {prod.name} (first at {prev_path}:{prev_line})",
+                    "duplicate production {prod._.name} (first at {prev_path}:{prev_line})",
                 )
             }
-            defs[prod.name] = (block.path, prod.line)
-            edges[prod.name] = [in(prod.refs) as r -> r.name]
+            defs[prod._.name] = (block._.path, prod._.line)
+            edges[prod._.name] = [in(prod._.refs) as r -> r._.name]
             Array::push(mut all_prods, prod)
         }
     }
 
     recur in(ref all_prods) as prod {
-        recur in(prod.refs) as r {
-            if defs?[r.name] == None && !in(r.name, externals) {
+        recur in(prod._.refs) as r {
+            if defs?[r._.name] == None && !in(r._.name, externals) {
                 Diag::emit(
-                    prod.path,
-                    r.line,
-                    r.col,
+                    prod._.path,
+                    r._.line,
+                    r._.col,
                     "EBNF003",
-                    "undefined nonterminal {r.name} in {prod.name}",
+                    "undefined nonterminal {r._.name} in {prod._.name}",
                 )
             }
         }
@@ -292,13 +292,13 @@ pub fn check_grammar(
         }
     }
     recur in(ref all_prods) as prod {
-        if !in(prod.name, ref reachable) {
+        if !in(prod._.name, ref reachable) {
             Diag::emit(
-                prod.path,
-                prod.line,
+                prod._.path,
+                prod._.line,
                 1,
                 "EBNF004",
-                "unreachable grammar production {prod.name} (not reachable from configured roots)",
+                "unreachable grammar production {prod._.name} (not reachable from configured roots)",
             )
         }
     }

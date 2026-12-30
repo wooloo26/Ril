@@ -314,7 +314,10 @@ impl Checker<'_> {
                 base,
                 member: syntax::Member::Name(_) | syntax::Member::Index(_),
                 safe: false,
-            } => self.validate_static_proof_arg_expr(file, *base),
+            }
+            | syntax::Expr::Raw { base, safe: false } => {
+                self.validate_static_proof_arg_expr(file, *base)
+            }
             syntax::Expr::Range { start, end, .. } => {
                 if start.is_none() && end.is_none() {
                     self.error(

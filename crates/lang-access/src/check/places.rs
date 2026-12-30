@@ -60,10 +60,17 @@ impl<'a> Analyzer<'a> {
                 let coordinate = self.coordinate(ctx, ledger, member);
                 let (_, variable) = self.member_schema(ast.expr(*base).span, &coordinate);
                 if variable || value.origins().any(|origin| origin.draft.is_some()) {
+                    let check_ty = match ast.expr(*base).value {
+                        Expr::Raw {
+                            base: raw_base,
+                            safe: false,
+                        } => self.ty(ast.expr(raw_base).span),
+                        _ => self.ty(ast.expr(*base).span),
+                    };
                     if value
                         .origins()
                         .any(|origin| origin.draft.is_some() && !origin.region.selection.is_empty())
-                        && let Ty::Adt(adt) = self.ty(ast.expr(*base).span)
+                        && let Ty::Adt(adt) = check_ty
                         && self.program.has_type_invariants(adt.definition)
                     {
                         self.error(
@@ -197,6 +204,9 @@ impl<'a> Analyzer<'a> {
             && let Ty::Adt(adt) = self.ty(self.ast(ctx.file).expr(raw_base).span)
             && self.program.has_type_invariants(adt.definition)
             && !self.program.is_mutable_invariant_adt(adt.definition)
+            && !prior
+                .origins()
+                .any(|o| o.draft.is_some() && o.region.selection.len() <= 1)
         {
             self.error(
                 Code::E0406,

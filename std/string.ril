@@ -66,18 +66,18 @@ pub sub Builder {
 
     -- Appends `chunk` to `b`.
     pub mut fn push(mut b: Builder, chunk: str) @gc -> () {
-        Array::push(mut b.chunks, chunk)
+        Array::push(mut b._.chunks, chunk)
     }
 
     -- Appends `line` followed by `\n` to `b`.
     pub mut fn push_line(mut b: Builder, line: str) @gc -> () {
-        Array::push(mut b.chunks, line)
-        Array::push(mut b.chunks, "\n")
+        Array::push(mut b._.chunks, line)
+        Array::push(mut b._.chunks, "\n")
     }
 
     -- Materializes all pushed chunks into a single `str`.
     pub ref fn finish(ref b: Builder) @gc -> str {
-        Super::join(ref b.chunks)
+        Super::join(ref b._.chunks)
     }
 }
 
@@ -158,23 +158,23 @@ pub sub Cursor {
     }
 
     -- Returns the current UTF-8 byte offset of `c`.
-    pub ref fn position(ref c: Cursor) -> int |> WithinLen<c.data> {
-        c.pos
+    pub ref fn position(ref c: Cursor) -> int |> WithinLen<c._.data> {
+        c._.pos
     }
 
     -- Reports whether `c` has reached EOF.
     pub ref fn is_eof(ref c: Cursor) -> bool {
-        c.pos >= len(c.data)
+        c._.pos >= len(c._.data)
     }
 
     -- Returns the number of unread UTF-8 bytes remaining in `c`.
     pub ref fn remaining_bytes(ref c: Cursor) -> Nat {
-        len(c.data) - c.pos
+        len(c._.data) - c._.pos
     }
 
     -- Peeks the next Unicode scalar without advancing, returning `None` at EOF.
     pub ref fn peek(ref c: Cursor) -> ?UnicodeScalar {
-        match decode_at(c.data, c.pos) {
+        match decode_at(c._.data, c._.pos) {
             Some(d) -> as_scalar(d.scalar)
             None -> None
         }
@@ -182,19 +182,19 @@ pub sub Cursor {
 
     -- Reports whether `c` starts with `prefix` at the current position.
     pub ref fn peek_matches(ref c: Cursor, prefix: str) @gc -> bool {
-        bytes_match_at(c.data, c.pos, Super::encode_utf8(prefix))
+        bytes_match_at(c._.data, c._.pos, Super::encode_utf8(prefix))
     }
 
     -- Consumes and returns the next Unicode scalar in O(1), returning `None` at EOF.
     pub mut fn next(mut c: Cursor) -> ?UnicodeScalar {
-        match decode_at(c.data, c.pos) {
+        match decode_at(c._.data, c._.pos) {
             Some(d) -> {
                 let Some(cp) = as_scalar(d.scalar) else {
                     return None
                 }
                 let w: 1..=4 = d.width
-                if w <= len(c.data) - c.pos {
-                    c.pos += w
+                if w <= len(c._.data) - c._.pos {
+                    c._.pos += w
                 }
                 Some(cp)
             }
@@ -204,11 +204,11 @@ pub sub Cursor {
 
     -- Consumes `expected` if it is the next scalar, returning whether it matched.
     pub mut fn consume_scalar(mut c: Cursor, expected |> UnicodeScalar) -> bool {
-        match decode_at(c.data, c.pos) {
+        match decode_at(c._.data, c._.pos) {
             Some(d) if d.scalar == expected -> {
                 let w: 1..=4 = d.width
-                if w <= len(c.data) - c.pos {
-                    c.pos += w
+                if w <= len(c._.data) - c._.pos {
+                    c._.pos += w
                     true
                 } else {
                     false
@@ -221,8 +221,8 @@ pub sub Cursor {
     -- Consumes `prefix` if present at the current position, returning whether it matched.
     pub mut fn consume(mut c: Cursor, prefix: str) @gc -> bool {
         let pb = Super::encode_utf8(prefix)
-        if bytes_match_at(c.data, c.pos, pb) && len(pb) <= len(c.data) - c.pos {
-            c.pos += len(pb)
+        if bytes_match_at(c._.data, c._.pos, pb) && len(pb) <= len(c._.data) - c._.pos {
+            c._.pos += len(pb)
             true
         } else {
             false
@@ -231,25 +231,25 @@ pub sub Cursor {
 
     -- Advances `c` past all consecutive scalars satisfying `pred`.
     pub mut fn skip_while(mut c: Cursor, pred: fn(UnicodeScalar) @& -> bool) -> () {
-        let data = c.data
+        let data = c._.data
         let n = len(data)
-        recur c.pos..n as cur {
+        recur c._.pos..n as cur {
             match decode_at(data, cur) {
                 Some(d) -> {
                     let w: 1..=4 = d.width
                     if let Some(cp) = as_scalar(d.scalar) && pred(cp) && w <= n - cur {
                         recur(cur + w)
                     }
-                    c.pos = cur
+                    c._.pos = cur
                     ()
                 }
                 None -> {
-                    c.pos = cur
+                    c._.pos = cur
                     ()
                 }
             }
         } else {
-            c.pos = n
+            c._.pos = n
         }
     }
 
@@ -260,7 +260,7 @@ pub sub Cursor {
 
     -- Returns the substring between byte offset `start` and the current cursor position.
     pub ref fn slice_from(ref c: Cursor, start: int) @gc -> str {
-        match c.data?[start..c.pos] {
+        match c._.data?[start..c._.pos] {
             Some(chunk) -> Super::decode_utf8(chunk) ?? ""
             None -> ""
         }
@@ -268,24 +268,24 @@ pub sub Cursor {
 
     -- Advances `c` past scalars satisfying `pred` and returns the consumed substring.
     pub mut fn take_while(mut c: Cursor, pred: fn(UnicodeScalar) @& -> bool) @gc -> str {
-        let start = c.pos
+        let start = c._.pos
         skip_while(mut c, pred)
         slice_from(ref c, start)
     }
 
     -- Advances `c` until `target` or EOF and returns the consumed substring.
     pub mut fn take_until(mut c: Cursor, target |> UnicodeScalar) @gc -> str {
-        let start = c.pos
+        let start = c._.pos
         skip_until(mut c, target)
         slice_from(ref c, start)
     }
 
     -- Consumes and returns all remaining text to EOF.
     pub mut fn take_rest(mut c: Cursor) @gc -> str {
-        let start = c.pos
-        let total = len(c.data)
-        c.pos = total
-        match c.data?[start..total] {
+        let start = c._.pos
+        let total = len(c._.data)
+        c._.pos = total
+        match c._.data?[start..total] {
             Some(chunk) -> Super::decode_utf8(chunk) ?? ""
             None -> ""
         }

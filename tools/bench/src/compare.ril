@@ -78,22 +78,28 @@ fn run_compiled_ref(
     spec: RefSpec,
     name: str,
 ) @Fs::Read @Time::Clock @Process::Runner -> !<?f64, str> {
-    if !spec.available || !Fs::is_file(spec.src) {
+    if !spec._.available || !Fs::is_file(spec._.src) {
         return Ok(None)
     }
     let out = Result::map_error(
         Process::run(Process::Command::(.{
-            program: spec.compiler,
-            args: spec.compile_args,
+            program: spec._.compiler,
+            args: spec._.compile_args,
         })),
         Process::message,
     )?
     if !Process::is_ok(out) {
         let err = Process::stderr_text(out) ?? ""
-        return Err("failed compiling {spec.lang} reference {spec.src}: {err}")
+        return Err("failed compiling {spec._.lang} reference {spec._.src}: {err}")
     }
-    let stats = Common::run_timed_cmd(spec.exe, [], cfg.warmup, cfg.runs, "{name} ({spec.lang})")?
-    Ok(Some(stats.median_ms))
+    let stats = Common::run_timed_cmd(
+        spec._.exe,
+        [],
+        cfg._.warmup,
+        cfg._.runs,
+        "{name} ({spec._.lang})",
+    )?
+    Ok(Some(stats._.median_ms))
 }
 
 fn run_c_ref(
@@ -102,11 +108,11 @@ fn run_c_ref(
     compare_dir: str,
 ) @Fs::Read @Time::Clock @Process::Runner -> !<?f64, str> {
     let src = Path::join(Path::join(compare_dir, "c"), "{name}.c")
-    let exe = Path::join(cfg.tmp_root, "{name}_c")
+    let exe = Path::join(cfg._.tmp_root, "{name}_c")
     run_compiled_ref(
         cfg,
         RefSpec::(.{
-            available: cfg.tools.has_gcc,
+            available: cfg._.tools._.has_gcc,
             src,
             exe,
             compiler: "gcc",
@@ -123,11 +129,11 @@ fn run_rust_ref(
     compare_dir: str,
 ) @Fs::Read @Time::Clock @Process::Runner -> !<?f64, str> {
     let src = Path::join(Path::join(compare_dir, "rust"), "{name}.rs")
-    let exe = Path::join(cfg.tmp_root, "{name}_rs")
+    let exe = Path::join(cfg._.tmp_root, "{name}_rs")
     run_compiled_ref(
         cfg,
         RefSpec::(.{
-            available: cfg.tools.has_rustc,
+            available: cfg._.tools._.has_rustc,
             src,
             exe,
             compiler: "rustc",
@@ -144,78 +150,78 @@ fn run_python_ref(
     compare_dir: str,
 ) @Fs::Read @Time::Clock @Process::Runner -> !<?f64, str> {
     let py_src = Path::join(Path::join(compare_dir, "python"), "{name}.py")
-    if !cfg.tools.has_python || !Fs::is_file(py_src) {
+    if !cfg._.tools._.has_python || !Fs::is_file(py_src) {
         return Ok(None)
     }
     let py_warmup = match {
-        cfg.warmup <= 0 -> 0
-        cfg.warmup - 1 > 1 -> cfg.warmup - 1
+        cfg._.warmup <= 0 -> 0
+        cfg._.warmup - 1 > 1 -> cfg._.warmup - 1
         _ -> 1
     }
-    let py_runs = Int::min(cfg.runs, 5)
+    let py_runs = Int::min(cfg._.runs, 5)
     let stats = Common::run_timed_cmd("python3", [py_src], py_warmup, py_runs, "{name} (Python)")?
-    Ok(Some(stats.median_ms))
+    Ok(Some(stats._.median_ms))
 }
 
 fn run_ril_c_target(
     cfg: CompareCfg,
     entry: Common::BenchEntry,
 ) @Fs::Read @Time::Clock @Process::Runner -> !<(?f64, ?f64), str> {
-    if entry.suite != "nogc" || !cfg.tools.has_gcc {
+    if entry._.suite != "nogc" || !cfg._.tools._.has_gcc {
         return Ok(None, None)
     }
-    let exe = Path::join(cfg.tmp_root, "{entry.suite}_{entry.stem}_ril_c")
+    let exe = Path::join(cfg._.tmp_root, "{entry._.suite}_{entry._.stem}_ril_c")
     let flags: []str = ["--target", "c", "--emit-bin", "--release"]
-    let _ = Common::build_ril_bench(cfg.ril_bin, flags, entry.path, exe)?
+    let _ = Common::build_ril_bench(cfg._.ril_bin, flags, entry._.path, exe)?
     let kb = Common::binary_size_kb(exe)
-    let stats = Common::run_timed_cmd(exe, [], cfg.warmup, cfg.runs, "{entry.key} (Ril->C)")?
-    Ok(Some(stats.median_ms), Some(kb))
+    let stats = Common::run_timed_cmd(exe, [], cfg._.warmup, cfg._.runs, "{entry._.key} (Ril->C)")?
+    Ok(Some(stats._.median_ms), Some(kb))
 }
 
 fn run_compare_one(
     cfg: CompareCfg,
     entry: Common::BenchEntry,
 ) @Fs::Read @Time::Clock @Process::Runner -> !<CompareRecord, str> {
-    let ril_exe = Path::join(cfg.tmp_root, "{entry.suite}_{entry.stem}_ril")
-    let flags = Common::build_flags_for_suite(cfg.build_flags, entry.suite)
-    let compile_ms = Common::build_ril_bench(cfg.ril_bin, flags, entry.path, ril_exe)?
+    let ril_exe = Path::join(cfg._.tmp_root, "{entry._.suite}_{entry._.stem}_ril")
+    let flags = Common::build_flags_for_suite(cfg._.build_flags, entry._.suite)
+    let compile_ms = Common::build_ril_bench(cfg._.ril_bin, flags, entry._.path, ril_exe)?
     let bin_kb = Common::binary_size_kb(ril_exe)
-    let ril_stats = Common::run_timed_cmd(ril_exe, [], cfg.warmup, cfg.runs, entry.key)?
-    let (ril_c_median_ms, ril_c_bin_kb) = if cfg.ril_only {
+    let ril_stats = Common::run_timed_cmd(ril_exe, [], cfg._.warmup, cfg._.runs, entry._.key)?
+    let (ril_c_median_ms, ril_c_bin_kb) = if cfg._.ril_only {
         (None, None)
     } else {
         run_ril_c_target(cfg, entry)?
     }
-    let gc = if cfg.gc_stats && entry.suite != "nogc" {
-        Common::collect_gc_stats(ril_exe, entry.key)?
+    let gc = if cfg._.gc_stats && entry._.suite != "nogc" {
+        Common::collect_gc_stats(ril_exe, entry._.key)?
     } else {
         None
     }
-    let compare_dir = Path::join(Path::join(cfg.root, "benches"), "compare")
-    let c_median_ms = if cfg.ril_only {
+    let compare_dir = Path::join(Path::join(cfg._.root, "benches"), "compare")
+    let c_median_ms = if cfg._.ril_only {
         None
     } else {
-        run_c_ref(cfg, entry.stem, compare_dir)?
+        run_c_ref(cfg, entry._.stem, compare_dir)?
     }
-    let rust_median_ms = if cfg.ril_only {
+    let rust_median_ms = if cfg._.ril_only {
         None
     } else {
-        run_rust_ref(cfg, entry.stem, compare_dir)?
+        run_rust_ref(cfg, entry._.stem, compare_dir)?
     }
-    let python_median_ms = if cfg.ril_only {
+    let python_median_ms = if cfg._.ril_only {
         None
     } else {
-        run_python_ref(cfg, entry.stem, compare_dir)?
+        run_python_ref(cfg, entry._.stem, compare_dir)?
     }
     Ok(CompareRecord::(.{
-        name: entry.key,
-        suite: entry.suite,
+        name: entry._.key,
+        suite: entry._.suite,
         compile_ms,
         bin_kb,
-        ril_median_ms: ril_stats.median_ms,
-        ril_min_ms: ril_stats.min_ms,
-        ril_p95_ms: ril_stats.p95_ms,
-        ril_mean_ms: ril_stats.mean_ms,
+        ril_median_ms: ril_stats._.median_ms,
+        ril_min_ms: ril_stats._.min_ms,
+        ril_p95_ms: ril_stats._.p95_ms,
+        ril_mean_ms: ril_stats._.mean_ms,
         ril_c_median_ms,
         ril_c_bin_kb,
         c_median_ms,
@@ -258,37 +264,37 @@ pkg fn format_compare_row(
 ) -> str {
     let base_txt = match base_ms {
         Some(b) ->
-            if b > 0.0 && rec.ril_median_ms > 0.0 {
-                "{Common::fmt_fixed_safe(b / rec.ril_median_ms, 2)}x"
+            if b > 0.0 && rec._.ril_median_ms > 0.0 {
+                "{Common::fmt_fixed_safe(b / rec._.ril_median_ms, 2)}x"
             } else {
                 "-"
             }
         None -> "-"
     }
-    let ril_txt = Common::fmt_fixed_safe(rec.ril_median_ms, 2)
-    let ril_c_txt = opt_ms_txt(rec.ril_c_median_ms)
-    let bin_kb_val = rec.ril_c_bin_kb ?? rec.bin_kb
+    let ril_txt = Common::fmt_fixed_safe(rec._.ril_median_ms, 2)
+    let ril_c_txt = opt_ms_txt(rec._.ril_c_median_ms)
+    let bin_kb_val = rec._.ril_c_bin_kb ?? rec._.bin_kb
     let bin_txt = if bin_kb_val > 0.0 { Common::fmt_fixed_safe(bin_kb_val, 0) } else { "-" }
-    let c_txt = opt_ms_txt(rec.c_median_ms)
-    let rs_txt = opt_ms_txt(rec.rust_median_ms)
-    let py_txt = opt_ms_txt(rec.python_median_ms)
-    let ratio_txt = match rec.c_median_ms {
+    let c_txt = opt_ms_txt(rec._.c_median_ms)
+    let rs_txt = opt_ms_txt(rec._.rust_median_ms)
+    let py_txt = opt_ms_txt(rec._.python_median_ms)
+    let ratio_txt = match rec._.c_median_ms {
         Some(c) ->
             if c > 0.0 {
-                "{Common::fmt_fixed_safe(rec.ril_median_ms / c, 1)}x"
+                "{Common::fmt_fixed_safe(rec._.ril_median_ms / c, 1)}x"
             } else {
                 "-"
             }
         None -> "-"
     }
-    let (allocs_txt, gc_ms_txt) = match rec.gc {
-        Some(g) -> ("{g.allocs}", "{Common::fmt_fixed_safe(g.gc_pause_ms, 2)}({g.gc_cycles})")
+    let (allocs_txt, gc_ms_txt) = match rec._.gc {
+        Some(g) -> ("{g._.allocs}", "{Common::fmt_fixed_safe(g._.gc_pause_ms, 2)}({g._.gc_cycles})")
         None -> ("-", "-")
     }
     if markdown {
-        "| `{rec.name}` | {ril_txt} | {ril_c_txt} | {bin_txt} | {base_txt} | {c_txt} | {rs_txt} | {py_txt} | {ratio_txt} | {allocs_txt} | {gc_ms_txt} |"
+        "| `{rec._.name}` | {ril_txt} | {ril_c_txt} | {bin_txt} | {base_txt} | {c_txt} | {rs_txt} | {py_txt} | {ratio_txt} | {allocs_txt} | {gc_ms_txt} |"
     } else {
-        let c0 = String::pad_end(rec.name, 26)
+        let c0 = String::pad_end(rec._.name, 26)
         let c1 = String::pad_start(ril_txt, 9)
         let cc = String::pad_start(ril_c_txt, 10)
         let cb = String::pad_start(bin_txt, 8)
@@ -339,8 +345,8 @@ pkg fn run_compare_cli(
         )
         return 0
     }
-    if len(parsed.positionals) > 0 {
-        Io::eprintln("bench compare: unexpected argument '{parsed.positionals[0]}'")
+    if len(parsed._.positionals) > 0 {
+        Io::eprintln("bench compare: unexpected argument '{parsed._.positionals[0]}'")
         return 2
     }
 
@@ -417,7 +423,11 @@ pkg fn run_compare_cli(
         recur in(bench_entries) as entry {
             match run_compare_one(cfg, entry) {
                 Ok(rec) -> {
-                    let base_ms = match Common::lookup_baseline(baseline, entry.key, entry.stem) {
+                    let base_ms = match Common::lookup_baseline(
+                        baseline,
+                        entry._.key,
+                        entry._.stem,
+                    ) {
                         Some(_, b) -> Some(b)
                         None -> None
                     }

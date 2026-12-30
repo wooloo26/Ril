@@ -36,7 +36,7 @@ use pkg/token
 use pkg/token::(ContextualTypeModifier, IdentKind, Kind, Kw, Word)
 
 pkg fn is_fatal_recovery_diag(diag: Diagnostic) -> bool {
-    diag.code == Code::E0122 || diag.code == Code::E0123
+    diag._.code == Code::E0122 || diag._.code == Code::E0123
 }
 
 pkg fn parse_statement_nested(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
@@ -59,7 +59,7 @@ fn check_module_forbid_order(
     start: Span,
     saw_module_decl: bool,
 ) @Parser -> !<bool, Diagnostic> {
-    match Parser::stmt(stmt).value.kind {
+    match Parser::stmt(stmt)._.value.kind {
         StmtKind::Import(_) | StmtKind::Error -> Ok(saw_module_decl)
         StmtKind::ModuleForbids(_) -> {
             if !saw_module_decl {
@@ -286,7 +286,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         cur_t == "@" &&
             match State::peek_token(1) {
                 Some(t) ->
-                    t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                    t._.tight_left && t._.kind == Kind::Ident(IdentKind::Value) &&
                         Token::token_text(Parser::source(), t) == "no"
                 None -> false
             } -> {
@@ -312,7 +312,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                 let more = State::is_text("@") &&
                     match State::peek_token(1) {
                         Some(t) ->
-                            t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                            t._.tight_left && t._.kind == Kind::Ident(IdentKind::Value) &&
                                 Token::token_text(Parser::source(), t) == "no"
                         None -> false
                     }
@@ -354,18 +354,18 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                 Lookahead::is_handler_arm() -> StmtKind::With([parse_handler()?])
                 _ -> {
                     let call = ParseExpr::parse_expression(2, ExprContext::(.{ stop_at_as: true }))?
-                    let target_expr = match Parser::expr(call).value {
-                        Expr::Unary(op, inner) -> if op.value == "?" { inner } else { call }
+                    let target_expr = match Parser::expr(call)._.value {
+                        Expr::Unary(op, inner) -> if op._.value == "?" { inner } else { call }
                         _ -> call
                     }
-                    let is_call = match Parser::expr(target_expr).value {
+                    let is_call = match Parser::expr(target_expr)._.value {
                         Expr::Call(..) -> true
                         _ -> false
                     }
                     if !is_call {
                         return Err(Diag::error(
                             Code::E0120,
-                            Parser::expr(call).span,
+                            Parser::expr(call)._.span,
                             "with statement requires explicit call parentheses (e.g. 'with Io::host()')",
                         ))
                     }
@@ -387,8 +387,8 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
             len(attrs) == 0 -> {
             let next_is_meta_ctrl = match State::peek_token(1) {
                 Some(t) ->
-                    t.kind == Kind::Keyword(Kw::If) || t.kind == Kind::Keyword(Kw::Match) ||
-                        t.kind == Kind::Keyword(Kw::Recur)
+                    t._.kind == Kind::Keyword(Kw::If) || t._.kind == Kind::Keyword(Kw::Match) ||
+                        t._.kind == Kind::Keyword(Kw::Recur)
                 None -> false
             }
             let expr = if next_is_meta_ctrl {
@@ -441,7 +441,7 @@ pkg fn parse_attributes() @Parser -> new !<[]ExprId, Diagnostic> {
     recur @diverge {
         let is_meta_attr = State::is_text("meta") &&
             match State::peek_token(1) {
-                Some(t) -> t.kind == Kind::LeftBracket && t.tight_left
+                Some(t) -> t._.kind == Kind::LeftBracket && t._.tight_left
                 None -> false
             }
         if is_meta_attr {
@@ -460,11 +460,11 @@ pkg fn parse_member_attributes() @Parser -> !<[]ExprId, Diagnostic> {
     let attrs = parse_attributes()?
     if State::is_text("meta") &&
         let Some(next_t) = State::peek_token(1) &&
-        next_t.kind == Kind::LeftBracket &&
-        !next_t.tight_left {
+        next_t._.kind == Kind::LeftBracket &&
+        !next_t._.tight_left {
         return Err(Diag::error(
             Code::E0120,
-            Spans::join(State::cur_span(), next_t.span),
+            Spans::join(State::cur_span(), next_t._.span),
             "attribute requires tightly attached brackets, e.g. 'meta[...]'",
         ))
     }
@@ -501,8 +501,8 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
         } else {
             State::parse_name(Some(Word::Value), true)?
         }
-        let bspan = bname.span
-        let pkind = if bname.value == "_" {
+        let bspan = bname._.span
+        let pkind = if bname._.value == "_" {
             Pattern::Wildcard
         } else {
             Pattern::Binding(Nodes::plain_storage(), bname)
@@ -627,7 +627,8 @@ pkg fn parse_handler() @Parser -> !<Handler, Diagnostic> {
     let is_ctl = if State::eat_text("@") {
         let at_span = State::last_span()
         let cur = State::current()
-        if cur.tight_left && cur.kind == Kind::Ident(IdentKind::Value) && State::text() == "ctl" {
+        if cur._.tight_left && cur._.kind == Kind::Ident(IdentKind::Value) &&
+            State::text() == "ctl" {
             let _ = State::bump_span()
             true
         } else {

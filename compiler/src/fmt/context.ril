@@ -155,13 +155,13 @@ pkg fn indent_concat(via parts: []DocId) @Fmt -> DocId {
 
 pkg fn line_of(byte_offset: int) @Fmt -> int {
     match Spans::location(Fmt::source(), byte_offset) {
-        Some(loc) -> loc.line
+        Some(loc) -> loc._.line
         None -> 1
     }
 }
 
 pkg fn end_line_of(sp: Span) @Fmt -> int {
-    let pos = if sp.end > sp.start { sp.end - 1 } else { sp.start }
+    let pos = if sp._.end > sp._.start { sp._.end - 1 } else { sp._.start }
     line_of(pos)
 }
 
@@ -170,7 +170,7 @@ pkg fn sat_sub(a: int, b: int) -> int {
 }
 
 pkg fn is_bare_refinement(ty_id: TypeId) @Fmt -> bool {
-    match Arena::ty(Fmt::ast(), ty_id).value {
+    match Arena::ty(Fmt::ast(), ty_id)._.value {
         TypeNode::Refined(None, _) -> true
         _ -> false
     }
@@ -190,9 +190,9 @@ pkg fn wrap_parens(doc: DocId, depth: int) @Fmt -> DocId {
 }
 
 pkg fn print_literal(lit: Literal) @Fmt -> DocId {
-    match lit.kind {
-        LiteralKind::String -> text("\"{lit.text}\"")
-        _ -> text(lit.text)
+    match lit._.kind {
+        LiteralKind::String -> text("\"{lit._.text}\"")
+        _ -> text(lit._.text)
     }
 }
 
@@ -239,11 +239,11 @@ pkg ref fn delimited_list(
 
     recur in(0..n) as idx {
         let item = items[idx]
-        let (leading, had_leading) = Fmt::emit_leading(item.span.start, idx > 0)
+        let (leading, had_leading) = Fmt::emit_leading(item._.span._.start, idx > 0)
         if had_leading {
             Array::push(mut inner, leading)
         }
-        Array::push(mut inner, item.doc)
+        Array::push(mut inner, item._.doc)
         let comma = text(",")
         if idx + 1 < n {
             Array::push(mut inner, comma)

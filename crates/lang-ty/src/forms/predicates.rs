@@ -334,13 +334,15 @@ impl Checker<'_> {
     ) -> bool {
         let mut cur = self.normalize(base).erased_base();
         for step in path {
-            if let Ty::Adt(adt) = &cur
-                && adt.kind == crate::AdtKind::Nominal
-                && let Some(rep) = self.representation(env, adt)
-            {
-                cur = self.normalize(&rep).erased_base();
-            }
             match (step, &cur) {
+                (crate::solver::PathStep::Inner, Ty::Adt(adt))
+                    if adt.kind == crate::AdtKind::Nominal =>
+                {
+                    let Some(rep) = self.representation(env, adt) else {
+                        return false;
+                    };
+                    cur = self.normalize(&rep).erased_base();
+                }
                 (crate::solver::PathStep::Field(name), Ty::Record(fields, _)) => {
                     let Some(m) = fields.get(name.as_str()) else {
                         return false;

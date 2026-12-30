@@ -454,31 +454,31 @@ fn main() -> () {
 
 -- @case loops_can_grow_shared_recursive_data run-pass backend=both
 type nom Node(.{ var value: int, var ^mut next: ?Node })
-mut fn copy(mut target: Node, ref reader: Node) -> () { target.value = reader.value }
+mut fn copy(mut target: Node, ref reader: Node) -> () { target._.value = reader._.value }
 fn read(count: int) -> int {
     let mut tail = Node::(.{ var value: 4, var ^mut next: None })
-    tail.value += 1
+    tail._.value += 1
     let mut initial = Node::(.{ var value: 7, var ^mut next: Some(^mut tail) })
-    initial.value += 1
+    initial._.value += 1
     var ^mut head = initial
     recur 0..count as i..end {
         if i < end {
             let mut node = Node::(.{ var value: i, var ^mut next: Some(^mut head) })
-            node.value += 1
+            node._.value += 1
             head = ^mut node
             recur((i + 1)..end)
         }
     }
-    head.value += 1
+    head._.value += 1
     let mut spare = Node::(.{ var value: 0, var ^mut next: None })
-    match ref head.next {
-        Some(first) -> match ref first.next {
+    match ref head._.next {
+        Some(first) -> match ref first._.next {
             Some(second) -> copy(mut spare, ref second)
             None -> panic("missing second link")
         }
         None -> panic("missing first link")
     }
-    spare.value
+    spare._.value
 }
 fn main() -> () { assert(read(80) == 78) }
 
@@ -489,12 +489,12 @@ type nom Link(.{ var value: int, var ^mut next: ?Link })
     recur 0..count as i..end {
         if i < end {
             let mut node = Link::(.{ var value: i, var ^mut next: Some(^mut head) })
-            node.value += 1
+            node._.value += 1
             head = ^mut node
             recur((i + 1)..end)
         }
     }
-    head.value += 1
+    head._.value += 1
     Link::(.{ var value: 0, var ^mut next: Some(^mut head) })
 }
 ^mut fn forward(action: fn(via Link) @& -> via Link, ^mut tail: Link, count: int) -> via(action) Link {
@@ -502,8 +502,8 @@ type nom Link(.{ var value: int, var ^mut next: ?Link })
 }
 fn identity(via chain: Link) -> via(chain) Link { chain }
 ref fn read(ref head: Link, depth: int) -> int {
-    if depth == 0 { head.value } else {
-        match ref head.next {
+    if depth == 0 { head._.value } else {
+        match ref head._.next {
             Some(next) -> read(ref next, depth - 1)
             None -> panic("short chain")
         }
@@ -512,8 +512,8 @@ ref fn read(ref head: Link, depth: int) -> int {
 fn main() -> () {
     let mut tail = Link::(.{ var value: 41, var ^mut next: None })
     let mut head = forward(identity, ^mut tail, 8)
-    head.value += 1
-    tail.value += 1
+    head._.value += 1
+    tail._.value += 1
     assert(read(ref head, 9) == 42)
 }
 
@@ -522,13 +522,13 @@ type nom Node(.{ var value: int, var ^mut next: ?Node })
 fn main() -> () {
     let mut first = Node::(.{ var value: 20, var ^mut next: None })
     let mut second = Node::(.{ var value: 22, var ^mut next: None })
-    first.next = ^mut Some(^mut second)
-    second.next = ^mut Some(^mut first)
+    first._.next = ^mut Some(^mut second)
+    second._.next = ^mut Some(^mut first)
     let snapshot = clone(ref first)
     let another = clone(ref first)
     assert(snapshot == another)
     assert(String::repr(snapshot) == #".{ next: Some(.{ next: Some(...), value: 22 }), value: 20 }"#)
-    first.value += 1
+    first._.value += 1
     let changed = clone(ref first)
     assert(snapshot != changed)
 }
@@ -994,7 +994,7 @@ type nom Settings(.{ start: int, finish: int = start + 10 })
 fn main() @io -> () {
     with Io::host()
     let settings = Settings::(.{ start: 12 })
-    Io::println("{settings.finish}")
+    Io::println("{settings._.finish}")
 }
 
 -- @case let_and_signature_static_proofs_run run-pass backend=both
@@ -1111,7 +1111,7 @@ fn main() -> () {
 type nom Open
 type(sub) nom Resource<Flag>(.{ value: int })
 fn make() -> Resource<Open> { Resource::(.{ value: 42 }) }
-fn main() -> () { assert(make().value == 42) }
+fn main() -> () { assert(make()._.value == 42) }
 
 -- @case draft_nominal_raw_projects_into_working_copy run-pass backend=both
 type nom Bag([]int)
@@ -1361,7 +1361,7 @@ fn main() -> () {
     live.count += 1
     let Out::Frozen(observed) = freeze(build(1))
     live.count += 8
-    assert(observed.value.count == 5)
+    assert(observed._.value.count == 5)
 }
 
 -- @case returned_snapshot_callbacks_call_their_runtime_targets run-pass backend=both no-prelude
@@ -1412,9 +1412,9 @@ fn main() -> () {
         _ -> ""
     }
     assert(Marker._ == () && id1 == 1 && name1 == "anon" && id2 == 2 && name2 == "ada")
-    assert(len(mapped) == 2 && mapped[0].id == 3 && mapped[1].name == "cat")
+    assert(len(mapped) == 2 && mapped[0]._.id == 3 && mapped[1]._.name == "cat")
     assert(p1 == p2 && px == 3 && py == 4 && raw_id == 7)
-    assert(tag == "ok" && count == 5 && tok.code == 9 && matched == "ada")
+    assert(tag == "ok" && count == 5 && tok._.code == 9 && matched == "ada")
 }
 
 -- @case meta_match_guard_skips_untaken_branches run-pass backend=both
@@ -2603,34 +2603,34 @@ fn main() -> () {
 
     let s = Span::(.{ lo: Pos::(.{ line: 1, col: 1 }), hi: Pos::(.{ line: 1, col: 5 }) })
     let s_spread = Span::(.{ hi: Pos::(.{ line: 2, col: 9 }), ..s })
-    assert(s_spread.lo.line == 1 && s_spread.hi.line == 2 && s_spread.hi.col == 9)
+    assert(s_spread._.lo._.line == 1 && s_spread._.hi._.line == 2 && s_spread._.hi._.col == 9)
 
     let s2 = derive s {
-        s.hi.col = 10
+        s._.hi._.col = 10
     }
-    assert(s.hi.col == 5 && s2.hi.col == 10)
+    assert(s._.hi._.col == 5 && s2._.hi._.col == 10)
 
     let cfg = Config::(.{ items: [1, 2], span: s })
     let cfg2 = cfg |> derive(d) {
-        Array::push(mut d.items, 3)
-        d.span.lo.line = 99
+        Array::push(mut d._.items, 3)
+        d._.span._.lo._.line = 99
     }
-    assert(len(cfg.items) == 2 && cfg.span.lo.line == 1)
-    assert(len(cfg2.items) == 3 && cfg2.items[2] == 3 && cfg2.span.lo.line == 99)
+    assert(len(cfg._.items) == 2 && cfg._.span._.lo._.line == 1)
+    assert(len(cfg2._.items) == 3 && cfg2._.items[2] == 3 && cfg2._.span._.lo._.line == 99)
 
     let mut toks: []Tok = [Tok::Word("hi", s), Tok::Eof]
     Array::push(mut toks, Tok::Word("ok", s2))
     let t0 = extract_tok(ref toks, 0)
     match t0 {
-        Tok::Word(w, sp) -> assert(w == "hi" && sp.hi.col == 5)
+        Tok::Word(w, sp) -> assert(w == "hi" && sp._.hi._.col == 5)
         Tok::Eof -> panic("unexpected eof")
     }
     let copied_spans = clone([s, s2])
-    assert(len(copied_spans) == 2 && copied_spans[1].hi.col == 10)
+    assert(len(copied_spans) == 2 && copied_spans[1]._.hi._.col == 10)
 
     let bailed = with_ctl_span(true)
     let ok_sp = with_ctl_span(false)
-    assert(bailed.lo.line == 0 && ok_sp.hi.col == 4)
+    assert(bailed._.lo._.line == 0 && ok_sp._.hi._.col == 4)
 }
 
 -- @case positional_rest_patterns_runtime_and_meta run-pass backend=both
@@ -2744,11 +2744,11 @@ fn run_derive(base: Counter) -> Counter {
         push_val(10)
         push_val(peek() + 5)
     where
-        ref fn peek() &up(ref c) -> int { c.total }
+        ref fn peek() &up(ref c) -> int { c._.total }
         mut fn push_val(n: int) &up(mut c, var bonus) -> () {
-            c.total += n + bonus
+            c._.total += n + bonus
             bonus += 1
-            Array::push(mut c.log, n)
+            Array::push(mut c._.log, n)
         }
     }
     assert(bonus == 3)
@@ -2758,10 +2758,10 @@ fn run_derive(base: Counter) -> Counter {
 fn main() -> () {
     let base = Counter::(.{ total: 0, log: [] })
     let out = run_derive(base)
-    assert(base.total == 0)
-    assert(len(base.log) == 0)
-    assert(out.total == 29)
-    assert(out.log == [10, 16])
+    assert(base._.total == 0)
+    assert(len(base._.log) == 0)
+    assert(out._.total == 29)
+    assert(out._.log == [10, 16])
 }
 
 -- @case via_readonly_fn_passed_as_callback_runtime run-pass

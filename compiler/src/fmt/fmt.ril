@@ -23,14 +23,14 @@ pub fn format_source_with_lex(
     kind: FileKind,
     lexed: LexOutput,
 ) -> !<str, []Diagnostic> {
-    if len(lexed.diagnostics) > 0 {
-        return Err(lexed.diagnostics)
+    if len(lexed._.diagnostics) > 0 {
+        return Err(lexed._.diagnostics)
     }
-    let parsed = Parser::parse_with_recovery(source, lexed.tokens, kind)
+    let parsed = Parser::parse_with_recovery(source, lexed._.tokens, kind)
     if len(parsed.diagnostics) > 0 {
         return Err(parsed.diagnostics)
     }
-    let mut pr = Context::new_printer(source, parsed.ast, lexed.tokens, lexed.trivia)
+    let mut pr = Context::new_printer(source, parsed.ast, lexed._.tokens, lexed._.trivia)
     let root = {
         with Fmt = mut pr
         Decl::print_file()
@@ -41,10 +41,10 @@ pub fn format_source_with_lex(
 -- Formats `source` while inferring `FileKind` from its top-level token stream.
 pub fn format_source_auto(source: SourceFile) -> !<str, []Diagnostic> {
     let lexed = Lexer::lex_with_recovery(source)
-    if len(lexed.diagnostics) > 0 {
-        return Err(lexed.diagnostics)
+    if len(lexed._.diagnostics) > 0 {
+        return Err(lexed._.diagnostics)
     }
-    let kind = Parser::infer_file_kind(source, lexed.tokens)
+    let kind = Parser::infer_file_kind(source, lexed._.tokens)
     format_source_with_lex(source, kind, lexed)
 }
 

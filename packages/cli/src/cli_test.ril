@@ -17,7 +17,7 @@ fn cli_flag_option_and_error_parsing() -> () {
     assert_eq(Cli::has_flag(parsed, "verbose"), true)
     assert_eq(Cli::option(parsed, "out"), Some("a.txt"))
     assert_eq(Cli::multi_option(parsed, "tag"), ["x", "y"])
-    assert_eq(parsed.positionals, ["-pos"])
+    assert_eq(parsed._.positionals, ["-pos"])
 
     let bad = expect_err(Cli::parse(["--unknown-flag"], spec))
     assert_contains(bad, "unknown")

@@ -112,19 +112,19 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
                     let Some(code) = code_at(String::encode_utf8(trimmed), 5) {
                     if in(code, ref code_seen) {
                         Array::push(
-                            mut rep.errors,
+                            mut rep._.errors,
                             "doc/SPEC.md:{line_no}: duplicate diagnostic code {code}",
                         )
                     } else {
                         Set::insert(mut code_seen, code)
-                        Array::push(mut rep.codes, code)
+                        Array::push(mut rep._.codes, code)
                     }
                 }
                 recur()
             }
 
             if fence.in_fence {
-                Array::push(mut rep.errors, "doc/SPEC.md:{fence.open_line}: unclosed code fence")
+                Array::push(mut rep._.errors, "doc/SPEC.md:{fence.open_line}: unclosed code fence")
             }
         where
             mut fn handle_fence(trimmed: str, line_no: int) &up(mut rep, mut fence) -> () {
@@ -146,11 +146,11 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
                         match fence_language(info) {
                             "" ->
                                 Array::push(
-                                    mut rep.errors,
+                                    mut rep._.errors,
                                     "doc/SPEC.md:{line_no}: code fence missing language tag",
                                 )
-                            "ril" -> rep.code_fences += 1
-                            "ebnf" -> rep.ebnf_fences += 1
+                            "ril" -> rep._.code_fences += 1
+                            "ebnf" -> rep._.ebnf_fences += 1
                             _ -> ()
                         }
                         fence.in_fence = true

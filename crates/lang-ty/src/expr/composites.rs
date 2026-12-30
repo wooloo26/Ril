@@ -38,12 +38,52 @@ impl Checker<'_> {
         let mut ty = self.expr(env, base, None);
         let mut last_was_safe_index_on_non_option = false;
         let mut had_option_unwrap = false;
-        for &step in steps {
+        let mut idx = 0;
+        while let Some(&step) = steps.get(idx) {
             let node = self.ast(env.ctx.file).expr(step);
             ty = self.normalize(&ty);
             last_was_safe_index_on_non_option = false;
+            if let Expr::Raw { safe, .. } = &node.value
+                && let Some(&next_step) = steps.get(idx + 1)
+                && let next_node = self.ast(env.ctx.file).expr(next_step)
+                && let Expr::Member {
+                    member,
+                    safe: false,
+                    ..
+                } = &next_node.value
+            {
+                let raw_span = node.span;
+                let member_span = next_node.span;
+                let member = member.clone();
+                if *safe {
+                    had_option_unwrap = true;
+                    ty = if let Some(inner) = ty.as_option(self.hir) {
+                        inner.clone()
+                    } else if matches!(ty, Ty::Unknown | Ty::Never) {
+                        Ty::Unknown
+                    } else {
+                        self.error(Code::E0714, raw_span, "safe unwrap '._' requires an option");
+                        Ty::Unknown
+                    };
+                }
+                let (rep_ty, field_ty) =
+                    self.project_raw_nominal(env, &ty, &member, raw_span, member_span, false);
+                self.types.insert(raw_span, rep_ty.clone());
+                self.navigation_values.insert(raw_span, rep_ty);
+                ty = field_ty;
+                self.types.insert(member_span, ty.clone());
+                self.navigation_values.insert(member_span, ty.clone());
+                idx += 2;
+                continue;
+            }
             ty = match &node.value {
-                Expr::Member { member, safe, .. } => {
+                Expr::Member {
+                    base: step_base,
+                    member,
+                    safe,
+                } => {
+                    let base_end = self.ast(env.ctx.file).expr(*step_base).span.end;
+                    let member = member.clone();
                     if *safe {
                         had_option_unwrap = true;
                         ty = if let Some(inner) = ty.as_option(self.hir) {
@@ -59,7 +99,7 @@ impl Checker<'_> {
                             Ty::Unknown
                         };
                     }
-                    self.project(env, member, &ty, node.span, false)
+                    self.project_with_base_end(env, &member, &ty, node.span, Some(base_end), false)
                 }
                 Expr::Raw {
                     base: step_base,
@@ -116,6 +156,7 @@ impl Checker<'_> {
             };
             self.types.insert(node.span, ty.clone());
             self.navigation_values.insert(node.span, ty.clone());
+            idx += 1;
         }
         let ty = self.normalize(&ty);
         if ty == Ty::Unknown {

@@ -421,7 +421,7 @@ pub fn kind_word(kind: Kind) -> ?Word {
 
 -- Extracts the source slice for `tok`.
 pub fn token_text(source: SourceFile, tok: Token) -> str {
-    Spans::slice_span(source, tok.span)
+    Spans::slice_span(source, tok._.span)
 }
 
 -- Classifies a contextual `linear` modifier introducing a `type` declaration at `idx`.
@@ -434,12 +434,12 @@ pub fn contextual_type_modifier_at(
     if !in(idx, 0..n) || idx + 1 >= n {
         return None
     }
-    let next_k = tokens[idx + 1].kind
+    let next_k = tokens[idx + 1]._.kind
     if next_k != Kind::Keyword(Kw::TypeKw) {
         return None
     }
     let tok = tokens[idx]
-    if tok.kind == Kind::Ident(IdentKind::Value) && token_text(source, tok) == "linear" {
+    if tok._.kind == Kind::Ident(IdentKind::Value) && token_text(source, tok) == "linear" {
         return Some(ContextualTypeModifier::Linear)
     }
     None
@@ -455,10 +455,10 @@ fn amp_sigil_modifier_at(
         return None
     }
     let next = tokens[idx + 1]
-    if !next.tight_left {
+    if !next._.tight_left {
         return None
     }
-    match next.kind {
+    match next._.kind {
         Kind::Ident(IdentKind::Value) -> match token_text(source, next) {
             "up" -> Some(SigilModifier::StateUp, 2)
             "no" -> Some(SigilModifier::StateNoUp, 2)
@@ -481,27 +481,27 @@ pub fn sigil_modifier_at(
     }
     let tok = tokens[idx]
     let next = tokens[idx + 1]
-    if !next.tight_left {
+    if !next._.tight_left {
         return None
     }
-    match tok.kind {
+    match tok._.kind {
         Kind::Caret -> {
-            if next.kind == Kind::Keyword(Kw::Mut) {
+            if next._.kind == Kind::Keyword(Kw::Mut) {
                 Some(SigilModifier::SharedMut, 2)
             } else {
                 None
             }
         }
         Kind::Amp -> amp_sigil_modifier_at(tokens, source, idx)
-        Kind::At -> match next.kind {
+        Kind::At -> match next._.kind {
             Kind::Keyword(Kw::Fn) -> Some(SigilModifier::EffectFn, 2)
             Kind::Ident(IdentKind::Value) -> {
                 let name = token_text(source, next)
                 match {
                     name == "io" -> Some(SigilModifier::EffectIo, 2)
                     name == "ctl" -> Some(SigilModifier::EffectCtl, 2)
-                    name == "no" && idx + 2 < n && tokens[idx + 2].tight_left &&
-                        tokens[idx + 2].kind == Kind::LeftParen -> Some(
+                    name == "no" && idx + 2 < n && tokens[idx + 2]._.tight_left &&
+                        tokens[idx + 2]._.kind == Kind::LeftParen -> Some(
                         SigilModifier::NoBehavior,
                         2,
                     )

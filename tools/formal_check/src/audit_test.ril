@@ -49,11 +49,11 @@ fn run_all_executes_full_audit_pipeline_with_fakes() -> () {
     let res = Audit::run_all("/formal", "/tmp/scratch")
     let captured = Io::Capture::finish(ref cap)
     let () = expect_ok(res)
-    assert_contains(captured.stdout, "PASS audit rejects declaration after source-local audit")
-    assert_contains(captured.stdout, "PASS audit rejects unaudited source module")
+    assert_contains(captured._.stdout, "PASS audit rejects declaration after source-local audit")
+    assert_contains(captured._.stdout, "PASS audit rejects unaudited source module")
 where
     fn fake_lake(cmd: Process::Command) -> !<Process::Output, Process::Error> {
-        let arg_line = String::join(cmd.args, " ")
+        let arg_line = String::join(cmd._.args, " ")
         match {
             arg_line == "build" || arg_line == "exe access-check" -> Ok(Process::Output::(.{
                 status: 0,

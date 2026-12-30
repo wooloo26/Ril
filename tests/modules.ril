@@ -493,8 +493,8 @@ pub sub Inner {
 sub Inner {
     pub ref fn read_token(ref t: Super::Token) -> int { t._ }
     pub mut fn step(mut c: Super::Cursor) -> () {
-        if c.pos < len(c.data) {
-            c.pos = c.pos + 1
+        if c._.pos < len(c._.data) {
+            c._.pos = c._.pos + 1
         }
     }
 }
@@ -506,7 +506,7 @@ pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <=
 sub Inner {
     pub mut fn break_inv(mut c: Super::Cursor) -> () {
     --                                           ^ E0364
-        c.pos = -1
+        c._.pos = -1
     }
 }
 pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <= Len<data>)

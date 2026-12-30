@@ -898,7 +898,7 @@ fn test_piped_child_wait_fd_poll_many_and_host_signal() @io -> () {
             Ok(o) -> o
             Err(e) -> panic("wait piped child failed: {Process::message(e)}")
         }
-        Test::assert_eq(out.status, 0)
+        Test::assert_eq(out._.status, 0)
 
         -- 2. Host OS signal delivery (`Process::signal_host` via self-pipe + `SIGUSR1`).
         let got_usr1 = Process::signal_host(\-> {

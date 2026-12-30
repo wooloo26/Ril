@@ -36,7 +36,7 @@ use pkg/token::(IdentKind, Kind, Kw, Word)
 
 pkg fn member_span(member: Member, fallback: Span) -> Span {
     match member {
-        Member::Name(n) | Member::Index(n) -> n.span
+        Member::Name(n) | Member::Index(n) -> n._.span
         Member::Computed(_) -> fallback
     }
 }
@@ -101,7 +101,7 @@ pkg fn parse_expr() @Parser -> !<ExprId, Diagnostic> {
 
 pkg fn parse_type_static_expr() @Parser -> !<ExprId, Diagnostic> {
     let angle = match Parser::top_delimiter() {
-        Some(d) -> d.close == ">"
+        Some(d) -> d._.close == ">"
         None -> false
     }
     parse_expression(3, ExprContext::(.{ angle, static_only: true }))
@@ -109,7 +109,7 @@ pkg fn parse_type_static_expr() @Parser -> !<ExprId, Diagnostic> {
 
 pkg fn parse_type_static_expr_allow_piped_in() @Parser -> !<ExprId, Diagnostic> {
     let angle = match Parser::top_delimiter() {
-        Some(d) -> d.close == ">"
+        Some(d) -> d._.close == ">"
         None -> false
     }
     parse_expression(3, ExprContext::(.{ angle, static_only: true, allow_piped_in: true }))
@@ -149,7 +149,7 @@ pkg fn parse_expr_tail(
     var left = init_left
     var previous_nonassoc: ?int = None
     recur @diverge {
-        if !context.static_only {
+        if !context._.static_only {
             State::layout()
             State::continue_lines(\idx -> {
                 State::is_token_kind_at(idx, Kind::PipeGt) ||
@@ -157,16 +157,17 @@ pkg fn parse_expr_tail(
                     Cursor::is_glue_at(Parser::tokens(), idx, Kind::Question, Kind::Question)
             })
         }
-        if (context.angle && State::at_kind(Kind::Gt)) ||
-            (context.stop_at_as && State::at_kind(Kind::Keyword(Kw::As))) {
+        if (context._.angle && State::at_kind(Kind::Gt)) ||
+            (context._.stop_at_as && State::at_kind(Kind::Keyword(Kw::As))) {
             return Ok(left)
         }
         let Some(op_str, op_count) = State::peek_binary_op() else {
             return Ok(left)
         }
-        if context.static_only &&
+        if context._.static_only &&
             (is_static_forbidden_op(op_str) ||
-                (op_str == "|>" && !(context.allow_piped_in && Lookahead::peek_pipe_gt_is_in()))) {
+                (op_str == "|>" &&
+                    !(context._.allow_piped_in && Lookahead::peek_pipe_gt_is_in()))) {
             return Ok(left)
         }
         let Some(power, assoc) = precedence(op_str) else {
@@ -178,7 +179,7 @@ pkg fn parse_expr_tail(
         if previous_nonassoc == Some(power) {
             let code = if power == 1 { Code::E0701 } else { Code::E0120 }
             let end_sp = match State::peek_token(op_count - 1) {
-                Some(t) -> t.span
+                Some(t) -> t._.span
                 None -> State::cur_span()
             }
             return Err(Diag::error(
@@ -192,12 +193,12 @@ pkg fn parse_expr_tail(
         let op_span = State::bump_tokens(safe_count)
         let op = Ids::spanned(op_str, op_span)
         State::skip_lines()
-        let start = Parser::expr(left).span
+        let start = Parser::expr(left)._.span
         let node = match op_str {
             "as" -> Expr::Cast(left, Ty::parse_type_prefix(false)?)
             "|>" -> parse_pipe_rhs(left, op_span, context)?
             ".." | "..=" -> {
-                if !context.allow_range && !context.slice && !context.in_range {
+                if !context._.allow_range && !context._.slice && !context._.in_range {
                     return Err(Diag::error(
                         Code::E0120,
                         op_span,
@@ -205,12 +206,12 @@ pkg fn parse_expr_tail(
                     ))
                 }
                 let inclusive = op_str == "..="
-                let at_open_end = (context.slice && State::is_text("]")) ||
-                    (context.in_range &&
+                let at_open_end = (context._.slice && State::is_text("]")) ||
+                    (context._.in_range &&
                         (State::is_text(")") || State::is_text(",") ||
-                            (context.angle && (State::at_end(">") || State::is_text("->")))))
+                            (context._.angle && (State::at_end(">") || State::is_text("->")))))
                 let end = if at_open_end {
-                    if inclusive && !context.slice {
+                    if inclusive && !context._.slice {
                         return Err(Diag::error(
                             Code::E0120,
                             op_span,
@@ -228,11 +229,11 @@ pkg fn parse_expr_tail(
                 let right = parse_expression(next_min, context)?
                 if op_str == "??" {
                     let rnode = Parser::expr(right)
-                    match rnode.value {
+                    match rnode._.value {
                         Expr::TransferExpr(..) | Expr::TailJump(..) ->
                             return Err(Diag::error(
                                 Code::E0120,
-                                rnode.span,
+                                rnode._.span,
                                 "control transfer is not allowed in '??' fallback; use 'let ... else {{ ... }}'",
                             ))
                         _ -> ()
@@ -263,11 +264,11 @@ fn eat_tight_propagate() @Parser -> bool {
 fn parse_prefix(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     let next_is_meta_ctrl = match State::peek_token(1) {
         Some(t) ->
-            t.kind == Kind::Keyword(Kw::If) || t.kind == Kind::Keyword(Kw::Match) ||
-                t.kind == Kind::Keyword(Kw::Recur)
+            t._.kind == Kind::Keyword(Kw::If) || t._.kind == Kind::Keyword(Kw::Match) ||
+                t._.kind == Kind::Keyword(Kw::Recur)
         None -> false
     }
-    if !context.static_only && State::at_kind(Kind::Keyword(Kw::Meta)) && !next_is_meta_ctrl {
+    if !context._.static_only && State::at_kind(Kind::Keyword(Kw::Meta)) && !next_is_meta_ctrl {
         let tok_sp = State::bump_span()
         if State::tight_text("[") {
             return Err(Diag::error(
@@ -283,7 +284,8 @@ fn parse_prefix(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
             Expr::MetaExpr(value),
         ))
     }
-    if !context.static_only && (State::at_kind(Kind::Keyword(Kw::Ref)) || State::at_shared_mut()) {
+    if !context._.static_only &&
+        (State::at_kind(Kind::Keyword(Kw::Ref)) || State::at_shared_mut()) {
         let (op_str, op_span) = match State::eat_shared_mut() {
             Some(sp) -> ("^mut", sp)
             None -> ("ref", State::bump_span())
@@ -297,14 +299,14 @@ fn parse_prefix(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
             Expr::Unary(op, value),
         ))
     }
-    let cur_k = State::current().kind
+    let cur_k = State::current()._.kind
     if cur_k == Kind::Minus || cur_k == Kind::Bang || cur_k == Kind::Tilde {
         let tok_sp = State::bump_span()
         let op = State::owned_name_from_span(tok_sp)
-        if !context.static_only {
+        if !context._.static_only {
             State::skip_lines()
         }
-        let value = if context.static_only {
+        let value = if context._.static_only {
             State::enter_nested()?
             defer {
                 State::exit_nested()
@@ -329,19 +331,19 @@ fn parse_postfix(
 ) @Parser -> !<ExprId, Diagnostic> {
     var value = init_value
     recur @diverge {
-        if !context.static_only {
+        if !context._.static_only {
             State::layout()
             State::continue_lines(\idx -> {
                 State::is_token_kind_at(idx, Kind::Dot) ||
                     Cursor::is_glue_at(Parser::tokens(), idx, Kind::Question, Kind::Dot)
             })
         }
-        let start = Parser::expr(value).span
+        let start = Parser::expr(value)._.span
         let next_expr: ?Expr = match {
             State::tight_text("(") -> {
                 let _ = State::open_delim("(", ")", Layout::List)?
                 let mut args = State::parse_list(")", parse_argument)?
-                if !context.static_only && State::is_text("\\") {
+                if !context._.static_only && State::is_text("\\") {
                     Array::push(
                         mut args,
                         Argument.{
@@ -356,19 +358,19 @@ fn parse_postfix(
                 Some(Expr::Call(value, args))
             }
             State::tight_text("[") ||
-                (!context.static_only && State::tight_kind(Kind::Question) &&
+                (!context._.static_only && State::tight_kind(Kind::Question) &&
                     State::at_glue(Kind::Question, Kind::LeftBracket)) -> {
                 let safe = State::eat_kind(Kind::Question)
                 let _ = State::open_delim("[", "]", Layout::List)?
                 State::skip_lines()
-                let index = parse_index_inner_expr(context.static_only)?
+                let index = parse_index_inner_expr(context._.static_only)?
                 State::skip_lines()
                 State::close_delim("]")?
                 Some(Expr::Index(value, index, safe))
             }
-            (!context.static_only &&
+            (!context._.static_only &&
                 (State::at_kind(Kind::Dot) || State::at_glue(Kind::Question, Kind::Dot))) ||
-                (context.static_only && State::tight_kind(Kind::Dot)) -> {
+                (context._.static_only && State::tight_kind(Kind::Dot)) -> {
                 let safe = match State::eat_glue(Kind::Question, Kind::Dot) {
                     Some(_) -> true
                     None -> {
@@ -376,7 +378,7 @@ fn parse_postfix(
                         false
                     }
                 }
-                if !context.static_only {
+                if !context._.static_only {
                     State::skip_lines()
                 }
                 if State::eat_kind(Kind::Ident(IdentKind::Wildcard)) {
@@ -397,17 +399,17 @@ fn parse_postfix(
                     }
                 }
             }
-            !context.static_only && State::tight_text(".{{") -> {
-                match Parser::expr(value).value {
+            !context._.static_only && State::tight_text(".{{") -> {
+                match Parser::expr(value)._.value {
                     Expr::PathExpr(name) -> Some(parse_record_or_mapped(Some(name))?)
                     _ -> None
                 }
             }
-            !context.static_only && propagate && eat_tight_propagate() -> {
+            !context._.static_only && propagate && eat_tight_propagate() -> {
                 let op = Ids::spanned("?", State::last_span())
                 Some(Expr::Unary(op, value))
             }
-            !context.static_only && State::is_text("\\") -> {
+            !context._.static_only && State::is_text("\\") -> {
                 let cl = parse_closure(context)?
                 Some(Expr::Call(
                     value,
@@ -435,9 +437,9 @@ fn parse_postfix(
 }
 
 pkg fn has_word_before_colon() @Parser -> bool {
-    let has_word = Token::kind_word(State::current().kind) != None
+    let has_word = Token::kind_word(State::current()._.kind) != None
     let next_colon = match State::peek_token(1) {
-        Some(t) -> t.kind == Kind::Colon
+        Some(t) -> t._.kind == Kind::Colon
         None -> false
     }
     has_word && next_colon
@@ -507,8 +509,8 @@ pkg fn parse_members(type_member: bool) @Parser -> !<(Member, ?Member), Diagnost
         }
         let _ = State::bump_span()
         let first_len = len(String::encode_utf8(first))
-        let first_span = Spans::make_span(sp.file, sp.start, sp.start + first_len)
-        let second_span = Spans::make_span(sp.file, sp.start + first_len + 1, sp.end)
+        let first_span = Spans::make_span(sp._.file, sp._.start, sp._.start + first_len)
+        let second_span = Spans::make_span(sp._.file, sp._.start + first_len + 1, sp._.end)
         Parser::set_last(second_span)
         return Ok((
             Member::Index(Ids::spanned(first, first_span)),
@@ -534,8 +536,8 @@ pkg fn is_literal_kind(k: Kind) -> bool {
 
 pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     let start = State::cur_span()
-    if context.static_only {
-        let k = State::current().kind
+    if context._.static_only {
+        let k = State::current()._.kind
         let expr = match k {
             Kind::LeftParen -> {
                 let _ = State::open_delim("(", ")", Layout::List)?
@@ -601,7 +603,7 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
                 let args = State::parse_list(")", parse_argument)?
                 Expr::TailJump(target, args)
             } else {
-                let ck = State::current().kind
+                let ck = State::current()._.kind
                 let ct = State::text()
                 let at_stop = ck == Kind::Newline || ck == Kind::Eof ||
                     match ct {
@@ -659,7 +661,7 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
 fn skip_balanced_angle_at(toks: []Token::Token, start: Nat) -> ?Nat {
     let total = len(toks)
     recur in((start + 1)..total) as idx, 1 as depth {
-        match toks[idx].kind {
+        match toks[idx]._.kind {
             Kind::Eof | Kind::Semi | Kind::LeftBrace | Kind::RightBrace -> None
             Kind::Lt -> recur(depth + 1)
             Kind::Gt -> if depth == 1 { Some(idx + 1) } else { recur(depth - 1) }
@@ -673,7 +675,7 @@ fn skip_balanced_angle_at(toks: []Token::Token, start: Nat) -> ?Nat {
 fn skip_balanced_parens_at(toks: []Token::Token, start: Nat) -> ?Nat {
     let total = len(toks)
     recur in((start + 1)..total) as idx, 1 as depth {
-        match toks[idx].kind {
+        match toks[idx]._.kind {
             Kind::Eof -> None
             Kind::LeftParen -> recur(depth + 1)
             Kind::RightParen -> if depth == 1 { Some(idx + 1) } else { recur(depth - 1) }
@@ -689,7 +691,7 @@ fn tail_jump_after_ok(toks: []Token::Token, after: Nat) -> bool {
     if after >= total {
         return true
     }
-    match toks[after].kind {
+    match toks[after]._.kind {
         | Kind::Eof
         | Kind::Semi
         | Kind::Comma
@@ -698,7 +700,7 @@ fn tail_jump_after_ok(toks: []Token::Token, after: Nat) -> bool {
         | Kind::RightBrace -> true
         Kind::Newline -> {
             let k: Nat = recur after as idx: Nat {
-                if idx < total && toks[idx].kind == Kind::Newline {
+                if idx < total && toks[idx]._.kind == Kind::Newline {
                     recur(idx + 1)
                 } else {
                     idx
@@ -707,11 +709,12 @@ fn tail_jump_after_ok(toks: []Token::Token, after: Nat) -> bool {
             if k >= total {
                 return true
             }
-            match toks[k].kind {
+            match toks[k]._.kind {
                 Kind::Keyword(Kw::As) | Kind::Keyword(Kw::Where) | Kind::LeftBrace | Kind::PipeGt ->
                     false
                 Kind::Question ->
-                    !(k + 1 < total && toks[k + 1].kind == Kind::Question && toks[k + 1].tight_left)
+                    !(k + 1 < total && toks[k + 1]._.kind == Kind::Question &&
+                        toks[k + 1]._.tight_left)
                 _ -> true
             }
         }
@@ -729,13 +732,13 @@ fn looks_like_tail_jump() @Parser -> bool {
     if first_idx >= total {
         return false
     }
-    let init_is_val = match toks[first_idx].kind {
+    let init_is_val = match toks[first_idx]._.kind {
         Kind::Ident(IdentKind::Value) -> true
         Kind::Ident(IdentKind::Pascal) -> false
         _ -> return false
     }
     let (idx, last_is_value) = recur @diverge first_idx + 1 as i: Nat, init_is_val as is_val {
-        let i2: Nat = if i < total && toks[i].kind == Kind::Lt && toks[i].tight_left {
+        let i2: Nat = if i < total && toks[i]._.kind == Kind::Lt && toks[i]._.tight_left {
             let Some(next_i) = skip_balanced_angle_at(toks, i) else {
                 return false
             }
@@ -743,8 +746,8 @@ fn looks_like_tail_jump() @Parser -> bool {
         } else {
             i
         }
-        if i2 + 1 < total && toks[i2].kind == Kind::ColonColon {
-            match toks[i2 + 1].kind {
+        if i2 + 1 < total && toks[i2]._.kind == Kind::ColonColon {
+            match toks[i2 + 1]._.kind {
                 Kind::Ident(IdentKind::Value) -> recur(i2 + 2, true)
                 Kind::Ident(IdentKind::Pascal) -> recur(i2 + 2, false)
                 _ -> return false
@@ -752,8 +755,8 @@ fn looks_like_tail_jump() @Parser -> bool {
         }
         (i2, is_val)
     }
-    if !last_is_value || idx >= total || toks[idx].kind != Kind::LeftParen ||
-        !toks[idx].tight_left {
+    if !last_is_value || idx >= total || toks[idx]._.kind != Kind::LeftParen ||
+        !toks[idx]._.tight_left {
         return false
     }
     let Some(after) = skip_balanced_parens_at(toks, idx) else {
@@ -768,14 +771,14 @@ fn has_top_level_quote_dynamic_member() @Parser -> bool {
     let start = Parser::pos()
     recur in(start..total) as idx, 0 as depth {
         let tok = toks[idx]
-        match tok.kind {
+        match tok._.kind {
             Kind::Eof | Kind::Semi | Kind::RightBrace -> false
             Kind::Gt if depth == 0 -> false
             Kind::ColonColon if depth == 0 && idx + 1 < total &&
-                toks[idx + 1].kind == Kind::LeftBracket -> true
+                toks[idx + 1]._.kind == Kind::LeftBracket -> true
             Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace | Kind::DotLeftBrace ->
                 recur(depth + 1)
-            Kind::Lt if tok.tight_left -> recur(depth + 1)
+            Kind::Lt if tok._.tight_left -> recur(depth + 1)
             Kind::RightParen | Kind::RightBracket -> recur(if depth > 0 { depth - 1 } else { 0 })
             Kind::Gt if depth > 0 -> recur(depth - 1)
             _ -> recur(depth)
@@ -791,7 +794,7 @@ fn parse_quote_target() @Parser -> !<QuoteTarget, Diagnostic> {
         let path = ParsePath::parse_path(Angle::TypeAngle, false)?
         if State::is_text("::") &&
             match State::peek_token(1) {
-                Some(t) -> t.kind == Kind::LeftBracket
+                Some(t) -> t._.kind == Kind::LeftBracket
                 None -> false
             } {
             if !State::tight_text("::") {
@@ -817,7 +820,7 @@ fn parse_quote_target() @Parser -> !<QuoteTarget, Diagnostic> {
         }
         return Ok(QuoteTarget::EffectTarget(path))
     }
-    let k = State::current().kind
+    let k = State::current()._.kind
     if (k == Kind::Ident(IdentKind::Pascal) || k == Kind::Ident(IdentKind::Value)) &&
         has_top_level_quote_dynamic_member() {
         let path = ParsePath::parse_path(Angle::TypeAngle, false)?
@@ -846,7 +849,7 @@ fn parse_quote_target() @Parser -> !<QuoteTarget, Diagnostic> {
 }
 
 fn parse_atom_fallback() @Parser -> !<Expr, Diagnostic> {
-    let k = State::current().kind
+    let k = State::current()._.kind
     match k {
         _ if is_literal_kind(k) -> Ok(Expr::LiteralExpr(parse_literal()?))
         Kind::Ident(IdentKind::Wildcard) ->
@@ -960,7 +963,7 @@ fn parse_in_expr_piped(value: ExprId, pipe_span: Span) @Parser -> new !<Expr, Di
 }
 
 fn parse_derive_draft_name(message: str) @Parser -> !<Name, Diagnostic> {
-    let ck = State::current().kind
+    let ck = State::current()._.kind
     if ck == Kind::Ident(IdentKind::Value) || ck == Kind::Ident(IdentKind::Wildcard) {
         let (txt, sp) = State::bump_text_span()
         Ok(Name::(.{ value: txt, span: sp }))
@@ -1064,12 +1067,12 @@ pkg fn parse_in_target() @Parser -> !<InTarget, Diagnostic> {
         ExprContext::(.{ allow_range: true, in_range: true }),
     )?
     let node = Parser::expr(expr)
-    match node.value {
+    match node._.value {
         Expr::RangeExpr(
             start,
             end,
             inclusive,
-        ) -> Ok(InTarget::RangeTarget(start, end, inclusive, node.span))
+        ) -> Ok(InTarget::RangeTarget(start, end, inclusive, node._.span))
         _ -> Ok(InTarget::ExprTarget(expr))
     }
 }
@@ -1095,7 +1098,7 @@ pkg fn parse_in_gen_clause(allow_mode: bool)
     let rparen_span = State::last_span()
     State::skip_lines()
     if !State::eat_text("as") {
-        let wild_span = Spans::make_span(rparen_span.file, rparen_span.end, rparen_span.end)
+        let wild_span = Spans::make_span(rparen_span._.file, rparen_span._.end, rparen_span._.end)
         let pat = Parser::add_pattern(wild_span, Nodes::Pattern::Wildcard)
         return Ok(Mode::Plain, None, pat, source)
     }
@@ -1317,7 +1320,7 @@ fn parse_closure(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
 }
 
 pkg fn parse_literal() @Parser -> !<Literal, Diagnostic> {
-    let kind = match State::current().kind {
+    let kind = match State::current()._.kind {
         Kind::Int -> LiteralKind::Int
         Kind::Char -> LiteralKind::Char
         Kind::Float -> LiteralKind::F64
@@ -1337,7 +1340,7 @@ pkg fn parse_string() @Parser -> !<ExprId, Diagnostic> {
     let parts = {
         let mut parts: []StringPart = []
         recur @diverge {
-            match State::current().kind {
+            match State::current()._.kind {
                 Kind::StringChunk -> {
                     let (txt, _) = State::bump_text_span()
                     Array::push(mut parts, StringPart::Text(txt))
@@ -1370,7 +1373,7 @@ pkg fn parse_string() @Parser -> !<ExprId, Diagnostic> {
     let node = if interpolated {
         Expr::Interpolated(parts)
     } else {
-        let body_span = Spans::make_span(start.file, start.end, Parser::last().start)
+        let body_span = Spans::make_span(start._.file, start._.end, Parser::last()._.start)
         let txt = Spans::slice_span(Parser::source(), body_span)
         Expr::LiteralExpr(Literal::(.{ kind: LiteralKind::String, text: txt }))
     }
@@ -1417,7 +1420,7 @@ fn parse_index_inner_expr(static_only: bool) @Parser -> !<ExprId, Diagnostic> {
         return parse_type_static_expr()
     }
     let index_ctx = ExprContext::(.{ slice: true })
-    let ck = State::current().kind
+    let ck = State::current()._.kind
     if ck == Kind::DotDot || ck == Kind::DotDotEq {
         let tok_sp = State::bump_span()
         State::skip_lines()

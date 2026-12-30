@@ -247,7 +247,7 @@ pub type fn SumTagOf<tag: str, T |> Sum> -> bool { str_contains(sum_tags(<T>), t
 -- meta[Doc::("user")]
 -- type nom User(.{ meta[Doc::("pk")] id: int })
 -- meta let DOCS = Meta::attributes(<User>, <Doc>)
--- meta let ID_DOCS = Meta::attributes(<User.id>, <Doc>)
+-- meta let ID_DOCS = Meta::attributes(<User._.id>, <Doc>)
 -- ```
 pub meta fn attributes<E, A>(target: E, attribute: type<A>) -> []A
 
@@ -284,7 +284,7 @@ pub meta fn has_default<T |> NominalRecord>(
 pub meta fn default_value<T |> NominalRecord>(
     target: type<T>,
     meta key: str |> KeyOf<T>,
-) -> ?T.[key]
+) -> ?T._.[key]
 
 -- Embeds a UTF-8 text file from configured `[resources]` roots with CRLF normalized to LF.
 pub meta fn embed_text(path: str) -> str

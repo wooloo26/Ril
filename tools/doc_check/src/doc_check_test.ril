@@ -26,12 +26,12 @@ fn markdown_parses_headings_anchors_and_code_blocks() -> () {
         "\n",
     )
     let doc = Markdown::parse_document("doc/sample.md", src)
-    assert_eq(len(doc.diagnostics), 0)
-    assert_eq(in("top-heading", doc.anchors), true)
-    assert_eq(in("grammar-rules", doc.anchors), true)
-    assert_eq(in("see-foo-bar", doc.anchors), true)
-    assert_eq(len(doc.blocks), 1)
-    assert_eq(len(doc.links), 2)
+    assert_eq(len(doc._.diagnostics), 0)
+    assert_eq(in("top-heading", doc._.anchors), true)
+    assert_eq(in("grammar-rules", doc._.anchors), true)
+    assert_eq(in("see-foo-bar", doc._.anchors), true)
+    assert_eq(len(doc._.blocks), 1)
+    assert_eq(len(doc._.links), 2)
 }
 
 meta[Case]
@@ -50,7 +50,7 @@ fn ebnf_accepts_valid_grammar_and_detects_undefined_and_duplicate_rules() -> () 
     let notation = Set::empty<str>()
     let roots = Set::from_array(["Program"])
     let (_, good_diags) = Diag::collect(
-        \-> Ebnf::check_grammar(good_doc.blocks, externals, notation, roots),
+        \-> Ebnf::check_grammar(good_doc._.blocks, externals, notation, roots),
     )
     assert_eq(len(good_diags), 0)
 
@@ -66,10 +66,10 @@ fn ebnf_accepts_valid_grammar_and_detects_undefined_and_duplicate_rules() -> () 
     )
     let bad_doc = Markdown::parse_document("bad.md", bad)
     let (_, bad_diags) = Diag::collect(
-        \-> Ebnf::check_grammar(bad_doc.blocks, externals, notation, roots),
+        \-> Ebnf::check_grammar(bad_doc._.blocks, externals, notation, roots),
     )
     assert_eq(len(bad_diags) >= 3, true)
-    assert_eq(Array::any(bad_diags, \d -> d.code == "EBNF004"), true)
+    assert_eq(Array::any(bad_diags, \d -> d._.code == "EBNF004"), true)
 }
 
 meta[Case]

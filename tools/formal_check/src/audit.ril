@@ -45,7 +45,7 @@ fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Runner -> !<(int, 
     })
     let out = Result::map_error(Process::run(cmd), Process::message)?
     let combined = "{Process::stdout_text(out) ?? ""}{Process::stderr_text(out) ?? ""}"
-    Ok(out.status, combined)
+    Ok(out._.status, combined)
 }
 
 fn run_lake(formal_dir: str, args: []str) @Process::Runner -> !<str, str> {
@@ -123,13 +123,13 @@ fn audit_rejection(
     probe: RejectionProbe,
 ) @Fs::FileSystem @Process::Runner @Io::Output -> !<(), str> {
     let probe_path = Path::join(scratch_root, "Probe_{idx}.lean")
-    let src = "import AccessModel\nimport AuditSupport\nnamespace {probe.namespace}\n{probe.body}\nend {probe.namespace}\naudit_access\n"
+    let src = "import AccessModel\nimport AuditSupport\nnamespace {probe._.namespace}\n{probe._.body}\nend {probe._.namespace}\naudit_access\n"
     Result::map_error(Fs::write_text(probe_path, src), Fs::message)?
     let (status, output) = run_lake_unchecked(formal_dir, ["env", "lean", probe_path])?
-    if status == 0 || !String::contains(output, probe.expected) {
-        return Err("Audit self-test did not reject as expected ({probe.expected}):\n{output}")
+    if status == 0 || !String::contains(output, probe._.expected) {
+        return Err("Audit self-test did not reject as expected ({probe._.expected}):\n{output}")
     }
-    Io::println("PASS audit rejects {probe.expected} ({probe.namespace})")
+    Io::println("PASS audit rejects {probe._.expected} ({probe._.namespace})")
     Ok()
 }
 

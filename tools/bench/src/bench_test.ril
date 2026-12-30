@@ -15,21 +15,21 @@ meta[Test::Case]
 fn test_summarize_samples_and_gc_parse() -> () {
     let mut odd = [3000000, 1000000, 2000000]
     let s1 = Common::summarize_samples(mut odd)
-    Test::assert_eq(s1.min_ms, 1.0)
-    Test::assert_eq(s1.median_ms, 2.0)
-    Test::assert_eq(s1.mean_ms, 2.0)
+    Test::assert_eq(s1._.min_ms, 1.0)
+    Test::assert_eq(s1._.median_ms, 2.0)
+    Test::assert_eq(s1._.mean_ms, 2.0)
 
     let mut even = [4000000, 1000000, 2000000, 3000000]
     let s2 = Common::summarize_samples(mut even)
-    Test::assert_eq(s2.median_ms, 2.5)
+    Test::assert_eq(s2._.median_ms, 2.5)
 
     let stderr = #"noise
 RIL_GC_STATS {"allocs": 42, "gc_cycles": 2, "gc_pause_ms": 0.75, "gc_max_pause_ms": 0.5, "peak_live": 12, "peak_slots": 8}
 more"#
     let gc = Test::expect_some(Common::parse_gc_stats(stderr))
-    Test::assert_eq(gc.allocs, 42)
-    Test::assert_eq(gc.gc_cycles, 2)
-    Test::assert_eq(gc.peak_live, 12)
+    Test::assert_eq(gc._.allocs, 42)
+    Test::assert_eq(gc._.gc_cycles, 2)
+    Test::assert_eq(gc._.peak_live, 12)
 }
 
 meta[Test::Case]
@@ -87,9 +87,9 @@ fn test_compare_end_to_end_with_fakes() -> () {
     let captured = Io::Capture::finish(ref cap)
     let final_files = Fs::Memory::snapshot(ref mem)
     Test::assert_eq(code, 0)
-    Test::assert_eq(captured.stderr, "")
+    Test::assert_eq(captured._.stderr, "")
     Test::assert_contains(
-        captured.stdout,
+        captured._.stdout,
         "| `gc/nbody` | 5.00 | - | - | 4.00x | 5.00 | 5.00 | 5.00 | 1.0x | 100 | 0.25(1) |",
     )
     let raw_bytes = Test::expect_some(final_files?["/out/report.json"])
@@ -102,7 +102,7 @@ fn test_compare_end_to_end_with_fakes() -> () {
     Test::assert_eq(len(arr), 1)
 where
     fn fake_run(cmd: Process::Command) -> !<Process::Output, Process::Error> {
-        if cmd.env?["RIL_GC_STATS"] == Some("1") {
+        if cmd._.env?["RIL_GC_STATS"] == Some("1") {
             let stats_line = #"RIL_GC_STATS {"allocs": 100, "gc_cycles": 1, "gc_pause_ms": 0.25, "gc_max_pause_ms": 0.25, "peak_live": 20, "peak_slots": 4}"#
             Ok(Process::Output::(.{
                 status: 0,
@@ -153,14 +153,14 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
     }
     let captured = Io::Capture::finish(ref cap)
     Test::assert_eq(code, 0)
-    Test::assert_contains(captured.stdout, "nogc/sieve")
+    Test::assert_contains(captured._.stdout, "nogc/sieve")
     Test::assert(!Array::contains(ref invoked, "gcc"))
     Test::assert(!Array::contains(ref invoked, "rustc"))
     Test::assert(!Array::contains(ref invoked, "python3"))
 where
     mut fn fake_run(cmd: Process::Command) &up(mut invoked) -> !<Process::Output, Process::Error> {
-        Array::push(mut invoked, cmd.program)
-        if cmd.program == "gcc" || cmd.program == "rustc" {
+        Array::push(mut invoked, cmd._.program)
+        if cmd._.program == "gcc" || cmd._.program == "rustc" {
             Err(Process::Error::NotFound)
         } else {
             Ok(Process::Output::(.{
@@ -207,9 +207,9 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
     let cap_out = Io::Capture::finish(ref cap)
     let final_files = Fs::Memory::snapshot(ref mem)
     Test::assert_eq(code, 0)
-    Test::assert_eq(cap_out.stderr, "")
-    Test::assert_contains(cap_out.stdout, "gc/fib")
-    Test::assert_contains(cap_out.stdout, "allocs=50")
+    Test::assert_eq(cap_out._.stderr, "")
+    Test::assert_contains(cap_out._.stdout, "gc/fib")
+    Test::assert_contains(cap_out._.stdout, "allocs=50")
     let raw_bytes = Test::expect_some(final_files?["/out/bench.json"])
     let raw_json = Test::expect_some(String::decode_utf8(raw_bytes))
     let parsed = Test::expect_ok(Json::parse(raw_json))
@@ -217,7 +217,7 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
     Test::assert_eq(len(arr), 1)
 where
     fn fake_run(cmd: Process::Command) -> !<Process::Output, Process::Error> {
-        if cmd.env?["RIL_GC_STATS"] == Some("1") {
+        if cmd._.env?["RIL_GC_STATS"] == Some("1") {
             let stats_line = #"RIL_GC_STATS {"allocs": 50, "gc_cycles": 1, "gc_pause_ms": 0.10, "gc_max_pause_ms": 0.10, "peak_live": 10, "peak_slots": 2}"#
             Ok(Process::Output::(.{
                 status: 0,

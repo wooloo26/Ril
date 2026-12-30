@@ -32,16 +32,16 @@ pub fn build(via tokens: []Token) -> TokenIndex {
     let mut starts = []
     let mut matching_close = []
     recur in(tokens) as tok {
-        if tok.kind != Kind::Newline && tok.kind != Kind::Eof {
+        if tok._.kind != Kind::Newline && tok._.kind != Kind::Eof {
             Array::push(mut code_tokens, tok)
-            Array::push(mut starts, tok.span.start)
+            Array::push(mut starts, tok._.span._.start)
             Array::push(mut matching_close, -1)
         }
     }
 
     let mut stack = []
     recur in(0..len(ref code_tokens)) as idx {
-        let k = code_tokens[idx].kind
+        let k = code_tokens[idx]._.kind
         match k {
             Kind::LeftParen ->
                 Array::push(
@@ -78,7 +78,7 @@ pub fn build(via tokens: []Token) -> TokenIndex {
 -- Returns the token kind at `idx`, or `None` if out of bounds.
 pub fn kind(ti: TokenIndex, idx: int) -> ?Kind {
     if in(idx, 0..len(ti._.code_tokens)) {
-        Some(ti._.code_tokens[idx].kind)
+        Some(ti._.code_tokens[idx]._.kind)
     } else {
         None
     }
@@ -117,7 +117,7 @@ pub fn last_ending_at_or_before(ti: TokenIndex, byte_end: int) -> ?int {
     let n = len(ti._.code_tokens)
     recur in(0..pos) as step {
         let idx = pos - 1 - step
-        if in(idx, 0..n) && ti._.code_tokens[idx].span.end <= byte_end {
+        if in(idx, 0..n) && ti._.code_tokens[idx]._.span._.end <= byte_end {
             Some(idx)
         } else {
             recur()
@@ -129,8 +129,8 @@ pub fn last_ending_at_or_before(ti: TokenIndex, byte_end: int) -> ?int {
 
 -- Exact number of redundant outer parenthesizations wrapping `span`.
 pub fn paren_depth(ti: TokenIndex, sp: Span, self_is_parens: bool) -> int {
-    let start_lo = first_at_or_after(ti, sp.start)
-    let Some(start_hi) = last_ending_at_or_before(ti, sp.end) else {
+    let start_lo = first_at_or_after(ti, sp._.start)
+    let Some(start_hi) = last_ending_at_or_before(ti, sp._.end) else {
         return 0
     }
     let max_steps = if start_hi > start_lo { start_hi - start_lo } else { 0 }
@@ -176,10 +176,10 @@ pub fn has_trailing_comma_in(
     let n = len(ti._.code_tokens)
     recur in(start_idx..n) as idx {
         let tok = ti._.code_tokens[idx]
-        if tok.span.start >= limit_end {
+        if tok._.span._.start >= limit_end {
             return false
         }
-        if tok.kind == target {
+        if tok._.kind == target {
             if target == Kind::Lt {
                 return angle_has_trailing_comma(ti, idx, limit_end)
             }
@@ -219,11 +219,11 @@ fn angle_has_trailing_comma(ti: TokenIndex, open_idx: Nat, limit_end: int) -> bo
     let n = len(ti._.code_tokens)
     recur in(open_idx..n) as idx, 0 as depth, false as prev_comma {
         let tok = ti._.code_tokens[idx]
-        if tok.span.start > limit_end {
+        if tok._.span._.start > limit_end {
             return false
         }
         let gn = len(ref groups)
-        match tok.kind {
+        match tok._.kind {
             Kind::LeftParen -> {
                 Array::push(mut groups, Kind::RightParen)
                 recur(depth, false)
@@ -237,7 +237,7 @@ fn angle_has_trailing_comma(ti: TokenIndex, open_idx: Nat, limit_end: int) -> bo
                 recur(depth, false)
             }
             Kind::RightParen | Kind::RightBracket | Kind::RightBrace -> {
-                if gn > 0 && groups[gn - 1] == tok.kind {
+                if gn > 0 && groups[gn - 1] == tok._.kind {
                     let _ = Array::pop(mut groups)
                 }
                 recur(depth, false)
@@ -246,7 +246,7 @@ fn angle_has_trailing_comma(ti: TokenIndex, open_idx: Nat, limit_end: int) -> bo
                 if gn > 0 {
                     recur(depth, false)
                 } else {
-                    match step_angle_outside(tok.kind, depth, prev_comma) {
+                    match step_angle_outside(tok._.kind, depth, prev_comma) {
                         AngleStep::Done(res) -> res
                         AngleStep::Cont(next_d, next_pc) -> recur(next_d, next_pc)
                     }
@@ -263,10 +263,10 @@ pub fn find_angle_close(ti: TokenIndex, search_start: int, limit_end: int) -> ?i
     let n = len(ti._.code_tokens)
     recur in(start_idx..n) as idx {
         let tok = ti._.code_tokens[idx]
-        if tok.span.start >= limit_end {
+        if tok._.span._.start >= limit_end {
             return None
         }
-        if tok.kind == Kind::Lt {
+        if tok._.kind == Kind::Lt {
             return angle_close_byte(ti, idx, limit_end)
         }
         recur()
@@ -280,11 +280,11 @@ fn angle_close_byte(ti: TokenIndex, open_idx: Nat, limit_end: int) -> ?int {
     let n = len(ti._.code_tokens)
     recur in(open_idx..n) as idx, 0 as depth {
         let tok = ti._.code_tokens[idx]
-        if tok.span.start > limit_end {
+        if tok._.span._.start > limit_end {
             return None
         }
         let gn = len(ref groups)
-        match tok.kind {
+        match tok._.kind {
             Kind::LeftParen -> {
                 Array::push(mut groups, Kind::RightParen)
                 recur(depth)
@@ -298,14 +298,14 @@ fn angle_close_byte(ti: TokenIndex, open_idx: Nat, limit_end: int) -> ?int {
                 recur(depth)
             }
             Kind::RightParen | Kind::RightBracket | Kind::RightBrace -> {
-                if gn > 0 && groups[gn - 1] == tok.kind {
+                if gn > 0 && groups[gn - 1] == tok._.kind {
                     let _ = Array::pop(mut groups)
                 }
                 recur(depth)
             }
             _ if gn > 0 -> recur(depth)
             Kind::Lt -> recur(depth + 1)
-            Kind::Gt if depth == 1 -> Some(tok.span.end)
+            Kind::Gt if depth == 1 -> Some(tok._.span._.end)
             Kind::Gt if depth > 1 -> recur(depth - 1)
             _ -> recur(depth)
         }
@@ -332,15 +332,15 @@ pub fn find_bracket_span(
     let n = len(ti._.code_tokens)
     recur in(start_idx..n) as idx {
         let tok = ti._.code_tokens[idx]
-        if tok.span.start >= limit_end {
+        if tok._.span._.start >= limit_end {
             return None
         }
-        if tok.kind == target {
+        if tok._.kind == target {
             let Some(close_idx) = match_close(ti, idx) else {
                 return None
             }
             if in(close_idx, 0..n) {
-                return Some(tok.span.start, ti._.code_tokens[close_idx].span.end)
+                return Some(tok._.span._.start, ti._.code_tokens[close_idx]._.span._.end)
             }
             return None
         }
@@ -357,12 +357,12 @@ pub fn has_newline_in_span(source: SourceFile, sp: Span) -> bool {
 
 -- Returns true if there is at least one blank line in `prev_end..next_start`.
 pub fn has_blank_line_between(source: SourceFile, prev_end: int, next_start: int) -> bool {
-    let n = len(source.data)
+    let n = len(source._.data)
     if !in(prev_end, 0..next_start) || next_start > n {
         return false
     }
     recur in(prev_end..next_start) as i, 0 as nl_count {
-        let b = source.data[i]
+        let b = source._.data[i]
         match {
             b == '\n' -> {
                 let next_nl = nl_count + 1
@@ -409,7 +409,7 @@ fn slice_expr_ids(via xs: []ExprId, start: int, end: int) -> new []ExprId {
 fn scan_attr_end(via ast: Ast, via attrs: []ExprId, start_cur: int, group_end: int) -> int {
     let ac_start = if start_cur >= 0 { start_cur } else { 0 }
     recur in(ac_start..len(ref attrs)) as ac {
-        if in(ac, 0..len(ref attrs)) && Arena::expr(ast, attrs[ac]).span.end <= group_end {
+        if in(ac, 0..len(ref attrs)) && Arena::expr(ast, attrs[ac])._.span._.end <= group_end {
             recur()
         }
         ac
@@ -433,7 +433,7 @@ pub fn attr_group_start_before(ti: TokenIndex, first_attr_start: int) -> int {
             return first_attr_start
         }
         let i = cur - 1
-        let k = ti._.code_tokens[i].kind
+        let k = ti._.code_tokens[i]._.kind
         match k {
             Kind::RightBracket -> {
                 depth += 1
@@ -445,8 +445,8 @@ pub fn attr_group_start_before(ti: TokenIndex, first_attr_start: int) -> int {
                         depth -= 1
                         recur(i)
                     }
-                    i > 0 && ti._.code_tokens[i - 1].kind == Kind::Keyword(Kw::Meta) &&
-                        ti._.code_tokens[i].tight_left -> ti._.code_tokens[i - 1].span.start
+                    i > 0 && ti._.code_tokens[i - 1]._.kind == Kind::Keyword(Kw::Meta) &&
+                        ti._.code_tokens[i]._.tight_left -> ti._.code_tokens[i - 1]._.span._.start
                     _ -> first_attr_start
                 }
             _ -> recur(i)
@@ -474,18 +474,18 @@ pub fn meta_attr_groups(
             return groups
         }
         let tok = ti._.code_tokens[idx]
-        if tok.span.start >= limit_end {
+        if tok._.span._.start >= limit_end {
             break_with_tail(attr_cursor)
             return groups
         }
-        if tok.kind == Kind::Keyword(Kw::Meta) &&
+        if tok._.kind == Kind::Keyword(Kw::Meta) &&
             idx + 1 < nt &&
-            ti._.code_tokens[idx + 1].kind == Kind::LeftBracket &&
-            ti._.code_tokens[idx + 1].tight_left &&
+            ti._.code_tokens[idx + 1]._.kind == Kind::LeftBracket &&
+            ti._.code_tokens[idx + 1]._.tight_left &&
             let Some(close_idx) = match_close(ti, idx + 1) &&
             in(close_idx, 0..nt) {
-            let group_start = tok.span.start
-            let group_end = ti._.code_tokens[close_idx].span.end
+            let group_start = tok._.span._.start
+            let group_end = ti._.code_tokens[close_idx]._.span._.end
             let end_cursor = scan_attr_end(ast, attrs, attr_cursor, group_end)
             let slice = slice_expr_ids(attrs, attr_cursor, end_cursor)
             Array::push(mut groups, AttrGroup::(.{ group_start, group_end, attrs: slice }))
@@ -512,13 +512,13 @@ where
 
 -- True if `use M::(foo)` wrote parentheses around a single imported item.
 pub fn import_list_is_parenthesized(ti: TokenIndex, stmt_span: Span) -> bool {
-    let start_idx = first_at_or_after(ti, stmt_span.start)
+    let start_idx = first_at_or_after(ti, stmt_span._.start)
     let n = len(ti._.code_tokens)
     recur in(start_idx..n) as idx {
         let tok = ti._.code_tokens[idx]
         match {
-            tok.span.start >= stmt_span.end -> false
-            tok.kind == Kind::LeftParen -> true
+            tok._.span._.start >= stmt_span._.end -> false
+            tok._.kind == Kind::LeftParen -> true
             _ -> recur()
         }
     } else {
@@ -537,7 +537,7 @@ pub fn nominal_tuple_is_unwrapped(ti: TokenIndex, open_paren_search: int) -> boo
     let start_idx = first_at_or_after(ti, open_paren_search)
     let n = len(ti._.code_tokens)
     recur in(start_idx..n) as idx {
-        if ti._.code_tokens[idx].kind == Kind::LeftParen {
+        if ti._.code_tokens[idx]._.kind == Kind::LeftParen {
             kind(ti, idx + 1) != Some(Kind::LeftParen)
         } else {
             recur()
@@ -554,8 +554,8 @@ pub fn tail_has_let(ti: TokenIndex, search_start: int, search_end: int) -> bool 
     recur in(start_idx..n) as idx {
         let tok = ti._.code_tokens[idx]
         match {
-            tok.span.start >= search_end -> false
-            tok.kind == Kind::DotDot -> kind(ti, idx + 1) == Some(Kind::Keyword(Kw::Let))
+            tok._.span._.start >= search_end -> false
+            tok._.kind == Kind::DotDot -> kind(ti, idx + 1) == Some(Kind::Keyword(Kw::Let))
             _ -> recur()
         }
     } else {
@@ -573,8 +573,9 @@ pub fn prev_where_keyword_start(ti: TokenIndex, first_item_start: int) -> ?int {
     let Some(idx) = last_ending_at_or_before(ti, first_item_start) else {
         return None
     }
-    if in(idx, 0..len(ti._.code_tokens)) && ti._.code_tokens[idx].kind == Kind::Keyword(Kw::Where) {
-        Some(ti._.code_tokens[idx].span.start)
+    if in(idx, 0..len(ti._.code_tokens)) &&
+        ti._.code_tokens[idx]._.kind == Kind::Keyword(Kw::Where) {
+        Some(ti._.code_tokens[idx]._.span._.start)
     } else {
         None
     }
@@ -586,10 +587,10 @@ pub fn wildcard_arm_start(ti: TokenIndex, source: SourceFile, body_start: int) -
         return body_start
     }
     let n = len(ti._.code_tokens)
-    if arrow_idx > 0 && in(arrow_idx, 0..n) && ti._.code_tokens[arrow_idx].kind == Kind::Arrow {
+    if arrow_idx > 0 && in(arrow_idx, 0..n) && ti._.code_tokens[arrow_idx]._.kind == Kind::Arrow {
         let under = ti._.code_tokens[arrow_idx - 1]
-        if raw_slice(source, under.span) == "_" {
-            return under.span.start
+        if raw_slice(source, under._.span) == "_" {
+            return under._.span._.start
         }
     }
     body_start

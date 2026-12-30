@@ -23,18 +23,18 @@ fn lex_with_recovery_collects_multiple_errors_and_preserves_trivia() -> () {
         "-- header comment\nlet a = 1.0e+\n-- middle comment\nlet b = 2.0e+\n",
     )
     let out = Lexer::lex_with_recovery(src)
-    Test::assert(len(out.diagnostics) == 2)
-    Test::assert_eq(out.diagnostics[0].code, Code::E0111)
-    Test::assert_eq(out.diagnostics[1].code, Code::E0111)
-    let comment_count = recur 0..len(out.trivia) as i, 0 as c {
-        let next = if out.trivia[i].kind == TriviaKind::LineComment { c + 1 } else { c }
+    Test::assert(len(out._.diagnostics) == 2)
+    Test::assert_eq(out._.diagnostics[0]._.code, Code::E0111)
+    Test::assert_eq(out._.diagnostics[1]._.code, Code::E0111)
+    let comment_count = recur 0..len(out._.trivia) as i, 0 as c {
+        let next = if out._.trivia[i]._.kind == TriviaKind::LineComment { c + 1 } else { c }
         recur(i + 1, next)
     } else {
         c
     }
     Test::assert_eq(comment_count, 2)
-    let has_ws = recur 0..len(out.trivia) as i {
-        if out.trivia[i].kind == TriviaKind::Whitespace {
+    let has_ws = recur 0..len(out._.trivia) as i {
+        if out._.trivia[i]._.kind == TriviaKind::Whitespace {
             true
         } else {
             recur(i + 1)
@@ -51,7 +51,7 @@ fn tight_brace_unary_minus_lexes_as_brace_and_minus() -> () {
     let tokens = Test::expect_ok(Lexer::lex(src))
     let mut texts: []str = []
     recur in(tokens) as t {
-        if t.kind != Kind::Newline && t.kind != Kind::Eof {
+        if t._.kind != Kind::Newline && t._.kind != Kind::Eof {
             Array::push(mut texts, Token::token_text(src, t))
         }
     }
@@ -79,12 +79,12 @@ meta[Test::Case]
 fn bare_cr_is_rejected_with_e0105_and_bom_with_e0104() -> () {
     let src = make_src(3, "pkg/cr.ril", "let a = 1\rlet b = 2\n")
     let err = Test::expect_err(Lexer::lex(src))
-    Test::assert_eq(err.code, Code::E0105)
+    Test::assert_eq(err._.code, Code::E0105)
 
     let bom_bytes = bytes"\xEF\xBB\xBFlet a = 1\n"
     let bom_err = Test::expect_err(Spans::from_bytes(FileId::(9), "pkg/bom.ril", bom_bytes))
-    Test::assert_eq(bom_err.span.start, 0)
-    Test::assert_eq(bom_err.span.end, 3)
+    Test::assert_eq(bom_err._.span._.start, 0)
+    Test::assert_eq(bom_err._.span._.end, 3)
 }
 
 meta[Test::Case]
@@ -93,7 +93,7 @@ fn hybrid_atomic_splits_conflict_tokens_and_preserves_unambiguous_ops() -> () {
     let tokens = Test::expect_ok(Lexer::lex(src))
     let mut kinds: []Kind = []
     recur in(tokens) as tok {
-        let k = tok.kind
+        let k = tok._.kind
         if k != Kind::Newline && k != Kind::Eof {
             Array::push(mut kinds, k)
         }
@@ -145,7 +145,7 @@ fn char_literals_and_nested_interpolation_lex_cleanly() -> () {
     let tokens = Test::expect_ok(Lexer::lex(valid))
     let mut chars: []str = []
     recur in(tokens) as t {
-        if t.kind == Kind::Char {
+        if t._.kind == Kind::Char {
             Array::push(mut chars, Token::token_text(valid, t))
         }
     }
@@ -179,8 +179,8 @@ fn char_literals_and_nested_interpolation_lex_cleanly() -> () {
         let (text, want) = bad_cases[i]
         let file = make_src(20 + i, "pkg/bad.ril", text)
         let out = Lexer::lex_with_recovery(file)
-        let found = recur 0..len(out.diagnostics) as j {
-            if out.diagnostics[j].code == want {
+        let found = recur 0..len(out._.diagnostics) as j {
+            if out._.diagnostics[j]._.code == want {
                 true
             } else {
                 recur(j + 1)
@@ -254,7 +254,7 @@ fn directives_and_deterministic_prng_cst_reconstruct_are_lossless() -> () {
         let text = String::Builder::finish(ref sb)
         let src = make_src(100 + case_idx, "pkg/prop.ril", text)
         let cst = Cst::lex_cst(src)
-        Test::assert_eq(Cst::reconstruct(cst, src), src.text)
+        Test::assert_eq(Cst::reconstruct(cst, src), src._.text)
     }
 }
 
@@ -266,8 +266,8 @@ fn bounded_lexer_recovers_unterminated_strings_raw_literals_and_escapes() -> () 
         "let a = \"unterminated\nlet b = #\"raw\nline2\"#\nlet c = bytes\"\\x41\\n\"\nlet d = 'ab'\n",
     )
     let out = Lexer::lex_with_recovery(src)
-    Test::assert(len(out.diagnostics) >= 2)
-    Test::assert_eq(out.diagnostics[0].code, Code::E0107)
+    Test::assert(len(out._.diagnostics) >= 2)
+    Test::assert_eq(out._.diagnostics[0]._.code, Code::E0107)
     let cst = Cst::lex_cst(src)
-    Test::assert_eq(Cst::reconstruct(cst, src), src.text)
+    Test::assert_eq(Cst::reconstruct(cst, src), src._.text)
 }

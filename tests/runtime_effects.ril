@@ -58,7 +58,7 @@ fn main() -> () {
 use std/io
 type(sub) nom Resource(.{ message: str })
 fn acquire(message: str) -> Resource { Resource::(.{ message }) }
-fn close(resource: Resource) @Io::Console -> () { Io::println(resource.message) }
+fn close(resource: Resource) @Io::Console -> () { Io::println(resource._.message) }
 fn main() @io -> () {
     with Io::host()
     let first = acquire("first")
@@ -85,7 +85,7 @@ fn main() @io -> () {
 use std/io
 eff Finalize { fn report(message: str) -> () }
 type(sub) nom Resource(.{ message: str })
-fn close(resource: Resource) @Finalize -> () { Finalize::report(resource.message) }
+fn close(resource: Resource) @Finalize -> () { Finalize::report(resource._.message) }
 fn main() @io -> () {
     with Io::host()
     with Finalize::report = \message: str -> Io::println(message)
@@ -519,7 +519,7 @@ fn main() -> () {
 use std/io
 eff Report { fn emit(value: int) -> () }
 type(sub) nom Event(.{ value: int })
-fn record(event: Event) @Report -> () { Report::emit(event.value) }
+fn record(event: Event) @Report -> () { Report::emit(event._.value) }
 fn main() @io -> () {
     with Io::host()
     with Report::emit = \value: int -> {
@@ -552,16 +552,16 @@ fn main() -> () {
 
 -- @case mutable_cleanup_changes_the_callers_resource run-pass backend=both
 type(sub) nom Handle(.{ var id: int })
-mut fn close(mut handle: Handle) -> () { handle.id = 42 }
+mut fn close(mut handle: Handle) -> () { handle._.id = 42 }
 mut fn scope(mut handle: Handle) -> () {
     defer close(mut handle)
-    let before = handle.id
+    let before = handle._.id
     assert(before == 41)
 }
 fn main() -> () {
     let mut handle = Handle::(.{ var id: 41 })
     scope(mut handle)
-    assert(handle.id == 42)
+    assert(handle._.id == 42)
 }
 
 -- @case draft_raw_writes_nominal_tuple_coordinates run-pass backend=both
@@ -607,9 +607,9 @@ fn main() -> () {
 
     let p = Port::(8080)
     let sp = Span::(.{ lo: 2, hi: 5 })
-    let span_len = if sp.lo <= sp.hi { sp.hi - sp.lo }
+    let span_len = if sp._.lo <= sp._.hi { sp._.hi - sp._.lo }
     let xs = [10, 20, 30, 40, 50]
-    let win = slice_window(xs, sp.lo, sp.hi)
+    let win = slice_window(xs, sp._.lo, sp._.hi)
     assert(p._ == 8080 && span_len == 3 && len(win) == 3 && win[0] == 30 && win[2] == 50)
 }
 

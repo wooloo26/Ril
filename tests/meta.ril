@@ -216,8 +216,8 @@ type nom Request(.{ meta[Role::("private")] email: str })
 type sum ApiError { meta[Role::("log")] Missing; Unused }
 type sum NestedError { ..ApiError; Bad }
 meta let ROLES = Meta::attributes(<Request>, <Role>)
-meta let FIELD_ROLES = Meta::attributes(<Request.email>, <Role>)
-meta let DYN_FIELD_ROLES = Meta::attributes(<Request.["email"]>, <Role>)
+meta let FIELD_ROLES = Meta::attributes(<Request._.email>, <Role>)
+meta let DYN_FIELD_ROLES = Meta::attributes(<Request._.["email"]>, <Role>)
 meta let DIRECT_VARIANT_ROLES = Meta::attributes(<ApiError::Missing>, <Role>)
 meta let VARIANT_ROLES = Meta::attributes(<NestedError::["Missing"]>, <Role>)
 meta Meta::assert(ROLES == [Role::("admin"), Role::("writer")])
@@ -1499,8 +1499,8 @@ fn dial(c: Conn<Disconnected>, fd |> Nat) -> Conn<Connected> {
     let Conn::(.{ fd: _ }) = c
     Conn::(.{ fd })
 }
-ref fn read_fd(ref c: Conn<Connected>) -> Nat { c.fd }
-ref fn read_disc(ref c: Conn<Disconnected>) -> -1 { c.fd }
+ref fn read_fd(ref c: Conn<Connected>) -> Nat { c._.fd }
+ref fn read_disc(ref c: Conn<Disconnected>) -> -1 { c._.fd }
 fn close_conn(c: Conn<Connected>) -> () {
     let Conn::(_) = c
 }
@@ -1522,7 +1522,7 @@ fn main() -> () {
     let b_f64: NumBox<Disconnected> = NumBox::(.{ val: 2.5 })
     let b_int: NumBox<Connected> = NumBox::(.{ val: 10 })
     assert(d0 == -1 && n == 3 && w0._ == -1 && w1._ == 7 && mv == 9)
-    assert(b_f64.val == 2.5 && b_int.val == 10)
+    assert(b_f64._.val == 2.5 && b_int._.val == 10)
 }
 
 -- @case dependent_type_fn_nominal_disconnected_bad_literal compile-fail E0364
@@ -1873,9 +1873,9 @@ meta[Meta::MustHandle]
 type sum MustCheck { OkVal(int); ErrVal(str) }
 
 meta Meta::assert(Meta::attributes(<User>, <Tag>) == [Tag::("user")])
-meta Meta::assert(Meta::attributes(<User.id>, <Tag>) == [Tag::("pk")])
-meta Meta::assert(Meta::attributes(<User.["id"]>, <Tag>) == [Tag::("pk")])
-meta Meta::assert(Meta::attributes(<User.name>, <Tag>) == [])
+meta Meta::assert(Meta::attributes(<User._.id>, <Tag>) == [Tag::("pk")])
+meta Meta::assert(Meta::attributes(<User._.["id"]>, <Tag>) == [Tag::("pk")])
+meta Meta::assert(Meta::attributes(<User._.name>, <Tag>) == [])
 meta Meta::assert(Meta::attributes(<Shape::Circle>, <Tag>) == [Tag::("round")])
 meta Meta::assert(Meta::attributes(<Shape::["Circle"]>, <Tag>) == [Tag::("round")])
 meta Meta::assert(Meta::attributes(<Shape::Unit>, <Tag>) == [])

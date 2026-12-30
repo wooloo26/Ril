@@ -102,8 +102,8 @@ fn collect_markdown_files(inputs: []str) @Fs::Read -> !<[]str, str> {
 }
 
 fn render_diag(d: Diag::Diag, root: str) -> str {
-    let display = Path::relative_to(d.path, root) ?? d.path
-    "{display}:{d.line}:{d.col}: {d.code}: {d.message}"
+    let display = Path::relative_to(d._.path, root) ?? d._.path
+    "{display}:{d._.line}:{d._.col}: {d._.code}: {d._.message}"
 }
 
 fn main() @io -> () {
@@ -133,8 +133,8 @@ fn main() @io -> () {
         None -> find_root(cwd)
     }
     let default_inputs: []str = [root]
-    let inputs: []str = if len(parsed.positionals) > 0 {
-        parsed.positionals
+    let inputs: []str = if len(parsed._.positionals) > 0 {
+        parsed._.positionals
     } else {
         default_inputs
     }
@@ -166,8 +166,8 @@ fn main() @io -> () {
                     match Fs::read_text(p) {
                         Ok(text) -> {
                             let doc = Markdown::parse_document(p, text)
-                            Array::each(doc.diagnostics, Diag::Report::emit)
-                            Array::extend(mut all_blocks, doc.blocks)
+                            Array::each(doc._.diagnostics, Diag::Report::emit)
+                            Array::extend(mut all_blocks, doc._.blocks)
                             dmap[p] = doc
                         }
                         Err(err) ->
@@ -185,7 +185,7 @@ fn main() @io -> () {
 
             Markdown::check_links(docs, root)
             Ebnf::check_grammar(blocks_snap, externals, notation, roots)
-            blocks_snap |> Array::count(\b -> b.language == "ebnf")
+            blocks_snap |> Array::count(\b -> b._.language == "ebnf")
         },
     )
 

@@ -42,20 +42,20 @@ pkg type nom MatchSpec(.{
 
 pkg fn print_block(id: ExprId, always_multiline: bool) @Fmt -> DocId {
     let spanned = Arena::expr(Fmt::ast(), id)
-    let sp = spanned.span
-    let Expr::Block(statements, helpers) = spanned.value else {
+    let sp = spanned._.span
+    let Expr::Block(statements, helpers) = spanned._.value else {
         return FmtExpr::print_expr(id)
     }
     let ns = len(statements)
     let nh = len(helpers)
-    let has_comments = Fmt::has_comment_in(sp.start, sp.end)
+    let has_comments = Fmt::has_comment_in(sp._.start, sp._.end)
     if ns == 0 && nh == 0 && !has_comments {
         return Context::text("{{}}")
     }
 
     if !always_multiline && nh == 0 && !has_comments && ns == 1 &&
         !Tokens::has_newline_in_span(Fmt::source(), sp) {
-        let only_stmt = Arena::stmt(Fmt::ast(), statements[0]).value
+        let only_stmt = Arena::stmt(Fmt::ast(), statements[0])._.value
         if let StmtKind::ExprStmt(e_id) = only_stmt.kind && len(only_stmt.attrs) == 0 {
             let inner = FmtExpr::print_expr(e_id)
             let o = Context::text("{{")
@@ -68,9 +68,9 @@ pkg fn print_block(id: ExprId, always_multiline: bool) @Fmt -> DocId {
     }
 
     let helpers_start = if nh > 0 {
-        Arena::stmt(Fmt::ast(), helpers[0]).span.start
+        Arena::stmt(Fmt::ast(), helpers[0])._.span._.start
     } else {
-        sp.end
+        sp._.end
     }
     let mut parts: []DocId = [Context::text("{{")]
     if ns > 0 {
@@ -80,10 +80,10 @@ pkg fn print_block(id: ExprId, always_multiline: bool) @Fmt -> DocId {
         Array::push(mut parts, Context::indent(inner))
     }
 
-    Stmt::append_where_helpers(mut parts, helpers, helpers_start, sp.end)
+    Stmt::append_where_helpers(mut parts, helpers, helpers_start, sp._.end)
 
     let (dangling, had_d) = Fmt::emit_dangling(
-        sp.end,
+        sp._.end,
         ns > 0 || nh > 0,
     )
     if had_d {
@@ -114,21 +114,21 @@ pkg fn print_if(
     Array::push(mut parts, print_condition(condition))
     Array::push(mut parts, Context::text(" "))
 
-    let yes_span = Arena::expr(Fmt::ast(), yes).span
+    let yes_span = Arena::expr(Fmt::ast(), yes)._.span
     let no_has_nl = match no {
-        Some(n) -> Tokens::has_newline_in_span(Fmt::source(), Arena::expr(Fmt::ast(), n).span)
+        Some(n) -> Tokens::has_newline_in_span(Fmt::source(), Arena::expr(Fmt::ast(), n)._.span)
         None -> false
     }
     let total_span = match no {
-        Some(n) -> Spans::join(yes_span, Arena::expr(Fmt::ast(), n).span)
+        Some(n) -> Spans::join(yes_span, Arena::expr(Fmt::ast(), n)._.span)
         None -> yes_span
     }
     let force_multiline = Tokens::has_newline_in_span(Fmt::source(), yes_span) || no_has_nl ||
-        Context::sat_sub(total_span.end, total_span.start) > 80
+        Context::sat_sub(total_span._.end, total_span._.start) > 80
 
     Array::push(mut parts, print_block(yes, force_multiline))
     if let Some(no_id) = no {
-        let no_start = Arena::expr(Fmt::ast(), no_id).span.start
+        let no_start = Arena::expr(Fmt::ast(), no_id)._.span._.start
         let (leading, had_l) = Fmt::emit_leading(no_start, false)
         if had_l {
             Array::push(mut parts, Context::hard_line())
@@ -158,8 +158,8 @@ pkg fn print_recur_loop(
     if allow_diverge {
         Array::push(mut parts, Context::text(" @diverge"))
     }
-    let body_start = Arena::expr(Fmt::ast(), body).span.start
-    let has_where = len(spec.helpers) > 0 || len(spec.invariants) > 0
+    let body_start = Arena::expr(Fmt::ast(), body)._.span._.start
+    let has_where = len(spec._.helpers) > 0 || len(spec._.invariants) > 0
     match {
         len(ref inits) == 1 -> {
             Array::push(mut parts, Context::text(" "))
@@ -176,7 +176,10 @@ pkg fn print_recur_loop(
                     Array::push(mut init_parts, Context::if_break(Context::text(","), Docs::EMPTY))
                 }
             }
-            let last_end = Arena::pattern(Fmt::ast(), inits[len(ref inits) - 1].pattern).span.end
+            let last_end = Arena::pattern(
+                Fmt::ast(),
+                inits[len(ref inits) - 1].pattern,
+            )._.span._.end
             let has_body_comment = Fmt::has_comment_in(last_end, body_start)
             let indented = Context::indent(Context::concat(ref init_parts))
             let header_doc = if has_where || has_body_comment {
@@ -191,8 +194,8 @@ pkg fn print_recur_loop(
     if has_where {
         let header_doc = Context::group_concat(ref parts)
         let (prefix_sep, where_doc) = Stmt::build_where_clause(
-            spec.helpers,
-            spec.invariants,
+            spec._.helpers,
+            spec._.invariants,
             body_start,
             true,
             true,
@@ -231,8 +234,8 @@ mut fn append_recur_init(mut parts: []DocId, init: RecurInit) @Fmt -> () {
     if init.is_iter {
         Array::push(mut parts, Context::text("in("))
         Array::push(mut parts, FmtExpr::print_expr(init.value))
-        let pat_sp = Arena::pattern(Fmt::ast(), init.pattern).span
-        if pat_sp.start < pat_sp.end {
+        let pat_sp = Arena::pattern(Fmt::ast(), init.pattern)._.span
+        if pat_sp._.start < pat_sp._.end {
             Array::push(mut parts, Context::text(") as "))
             if let Some(m) = Ids::mode_as_str(init.mode) {
                 Array::push(mut parts, Context::text(m))
@@ -257,14 +260,14 @@ pkg fn print_recur_jump(via args: []RecurArg, sp: Span) @Fmt -> DocId {
     let kw = Context::text("recur")
     let mut docs: []SpannedDoc = []
     recur in(args) as arg {
-        let end_span = Arena::expr(Fmt::ast(), arg.value).span
+        let end_span = Arena::expr(Fmt::ast(), arg.value)._.span
         let start_span = match arg.name {
-            Some(n) -> n.span
+            Some(n) -> n._.span
             None -> arg.mode_span ?? end_span
         }
         let mut aparts: []DocId = []
         if let Some(nm) = arg.name {
-            Array::push(mut aparts, Context::text(nm.value))
+            Array::push(mut aparts, Context::text(nm._.value))
             Array::push(mut aparts, Context::text(": "))
         }
         if let Some(m) = Ids::mode_as_str(arg.mode) {
@@ -280,23 +283,23 @@ pkg fn print_recur_jump(via args: []RecurArg, sp: Span) @Fmt -> DocId {
             }),
         )
     }
-    let list = Context::delimited_list("(", ")", ref docs, (sp.start, sp.end))
+    let list = Context::delimited_list("(", ")", ref docs, (sp._.start, sp._.end))
     Context::concat([kw, list])
 }
 
 pkg fn print_match(spec: MatchSpec) @Fmt -> DocId {
     let mut parts: []DocId = []
-    if spec.is_meta {
+    if spec._.is_meta {
         Array::push(mut parts, Context::text("meta "))
     }
     Array::push(mut parts, Context::text("match "))
-    if let Some(m) = Ids::mode_as_str(spec.mode) {
+    if let Some(m) = Ids::mode_as_str(spec._.mode) {
         Array::push(mut parts, Context::text(m))
         Array::push(mut parts, Context::text(" "))
     }
-    let open_start = Arena::expr(Fmt::ast(), spec.value).span.end
-    Array::push(mut parts, FmtExpr::print_expr(spec.value))
-    Array::push(mut parts, print_match_arms_block(spec.arms, open_start, spec.sp.end))
+    let open_start = Arena::expr(Fmt::ast(), spec._.value)._.span._.end
+    Array::push(mut parts, FmtExpr::print_expr(spec._.value))
+    Array::push(mut parts, print_match_arms_block(spec._.arms, open_start, spec._.sp._.end))
     Context::concat(ref parts)
 }
 
@@ -304,8 +307,8 @@ fn match_arm_span(arm: MatchArm) @Fmt -> Span {
     match arm {
         MatchArm::Case(pat, _, body) ->
             Spans::join(
-                Arena::pattern(Fmt::ast(), pat).span,
-                Arena::expr(Fmt::ast(), body).span,
+                Arena::pattern(Fmt::ast(), pat)._.span,
+                Arena::expr(Fmt::ast(), body)._.span,
             )
         MatchArm::MetaRecur(.., sp) | MatchArm::MetaIf(.., sp) -> sp
     }
@@ -322,17 +325,17 @@ fn print_match_arms_block(arms: []MatchArm, open_start: int, block_end: int) @Fm
         let arm = arms[idx]
         let arm_span = match_arm_span(arm)
         let next_lim = if idx + 1 < na {
-            match_arm_span(arms[idx + 1]).start
+            match_arm_span(arms[idx + 1])._.start
         } else {
             block_end
         }
-        Context::push_braced_entry_prefix(mut inner, arm_span.start, prev_end)
+        Context::push_braced_entry_prefix(mut inner, arm_span._.start, prev_end)
         Array::push(mut inner, print_match_arm(arm))
         let end_line = Context::end_line_of(arm_span)
         if let Some(trailing) = Fmt::emit_trailing_on_line(end_line, next_lim) {
             Array::push(mut inner, trailing)
         }
-        prev_end = Some(arm_span.end)
+        prev_end = Some(arm_span._.end)
     }
     Context::finish_braced_block(mut inner, block_end, na > 0)
 }
@@ -347,7 +350,7 @@ pkg fn print_guard_match(
         Array::push(mut parts, Context::text("meta "))
     }
     let na = len(ref arms)
-    if na == 0 && !Fmt::has_comment_in(sp.start, sp.end) {
+    if na == 0 && !Fmt::has_comment_in(sp._.start, sp._.end) {
         Array::push(mut parts, Context::text("match {{}}"))
         return Context::concat(ref parts)
     }
@@ -359,11 +362,11 @@ pkg fn print_guard_match(
             let arm = arms[idx]
             let asp = guard_arm_span(arm)
             let next_lim = if idx + 1 < na {
-                guard_arm_span(arms[idx + 1]).start
+                guard_arm_span(arms[idx + 1])._.start
             } else {
-                sp.end
+                sp._.end
             }
-            Context::push_braced_entry_prefix(mut inner, asp.start, prev_end)
+            Context::push_braced_entry_prefix(mut inner, asp._.start, prev_end)
             let adoc = match arm {
                 GuardArm::Wildcard(e) -> {
                     let p = Context::text("_ -> ")
@@ -385,13 +388,13 @@ pkg fn print_guard_match(
             ) {
                 Array::push(mut inner, trailing)
             }
-            prev_end = Some(asp.end)
+            prev_end = Some(asp._.end)
         }
         let inner_doc = Context::concat(ref inner)
         Array::push(mut parts, Context::indent(inner_doc))
     }
     let (dangling, had_d) = Fmt::emit_dangling(
-        sp.end,
+        sp._.end,
         na > 0,
     )
     if had_d {
@@ -432,7 +435,7 @@ pkg fn print_closure(
         Array::push(mut parts, Context::text(" "))
     }
     Array::push(mut parts, Context::text("->"))
-    let body_is_block = match Arena::expr(Fmt::ast(), body).value {
+    let body_is_block = match Arena::expr(Fmt::ast(), body)._.value {
         Expr::Block(..) -> true
         _ -> false
     }
@@ -478,8 +481,8 @@ fn print_condition(cond: Condition) @Fmt -> DocId {
             Array::push(mut parts, print_condition_item(item))
         } else {
             let item_start = match item {
-                ConditionItem::ExprCond(e) -> Arena::expr(Fmt::ast(), e).span.start
-                ConditionItem::LetCond(.., lsp) -> lsp.start
+                ConditionItem::ExprCond(e) -> Arena::expr(Fmt::ast(), e)._.span._.start
+                ConditionItem::LetCond(.., lsp) -> lsp._.start
             }
             let (leading, had_l) = Fmt::emit_leading(
                 item_start,
@@ -508,7 +511,7 @@ fn print_match_arm(arm: MatchArm) @Fmt -> DocId {
                 Array::push(mut arm_parts, print_condition(g))
             }
             let arrow = Context::text(" ->")
-            let body_is_block = match Arena::expr(Fmt::ast(), body).value {
+            let body_is_block = match Arena::expr(Fmt::ast(), body)._.value {
                 Expr::Block(..) | Expr::MatchExpr(..) | Expr::DeriveExpr(.., None) -> true
                 _ -> false
             }
@@ -526,31 +529,31 @@ fn print_match_arm(arm: MatchArm) @Fmt -> DocId {
             }
         }
         MatchArm::MetaRecur(pattern, source, inner, sp) -> {
-            let pat_sp = Arena::pattern(Fmt::ast(), pattern).span
+            let pat_sp = Arena::pattern(Fmt::ast(), pattern)._.span
             let mut parts: []DocId = [
                 Context::text("meta recur in("),
                 FmtExpr::print_expr(source),
             ]
-            if pat_sp.start < pat_sp.end {
+            if pat_sp._.start < pat_sp._.end {
                 Array::push(mut parts, Context::text(") as "))
                 Array::push(mut parts, Pat::print_pattern(pattern))
             } else {
                 Array::push(mut parts, Context::text(")"))
             }
-            Array::push(mut parts, print_match_arms_block(inner, pat_sp.end, sp.end))
+            Array::push(mut parts, print_match_arms_block(inner, pat_sp._.end, sp._.end))
             Context::concat(ref parts)
         }
         MatchArm::MetaIf(cond, yes, no, sp) -> {
             let mut parts: []DocId = [Context::text("meta if "), print_condition(cond)]
             let yes_end = if len(no) > 0 {
-                match_arm_span(no[0]).start
+                match_arm_span(no[0])._.start
             } else {
-                sp.end
+                sp._.end
             }
-            Array::push(mut parts, print_match_arms_block(yes, cond.span.end, yes_end))
+            Array::push(mut parts, print_match_arms_block(yes, cond.span._.end, yes_end))
             if len(no) > 0 {
                 Array::push(mut parts, Context::text(" else"))
-                Array::push(mut parts, print_match_arms_block(no, yes_end, sp.end))
+                Array::push(mut parts, print_match_arms_block(no, yes_end, sp._.end))
             }
             Context::concat(ref parts)
         }
@@ -560,16 +563,16 @@ fn print_match_arm(arm: MatchArm) @Fmt -> DocId {
 fn guard_arm_span(arm: GuardArm) @Fmt -> Span {
     match arm {
         GuardArm::Wildcard(e) -> {
-            let e_span = Arena::expr(Fmt::ast(), e).span
+            let e_span = Arena::expr(Fmt::ast(), e)._.span
             Spans::make_span(
-                e_span.file,
-                Tokens::wildcard_arm_start(Fmt::tokens(), Fmt::source(), e_span.start),
-                e_span.end,
+                e_span._.file,
+                Tokens::wildcard_arm_start(Fmt::tokens(), Fmt::source(), e_span._.start),
+                e_span._.end,
             )
         }
         GuardArm::Cond(
             condition,
             arm_body,
-        ) -> Spans::join(condition.span, Arena::expr(Fmt::ast(), arm_body).span)
+        ) -> Spans::join(condition.span, Arena::expr(Fmt::ast(), arm_body)._.span)
     }
 }

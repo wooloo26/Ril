@@ -59,16 +59,16 @@ fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
 
 fn config_to_json(cfg: ServiceConfig) -> Json::Value {
     Json::to_value(.{
-        name: cfg.name,
-        port: cfg.port,
-        tls: cfg.tls,
-        tags: cfg.tags,
+        name: cfg._.name,
+        port: cfg._.port,
+        tls: cfg._.tls,
+        tags: cfg._.tags,
     })
 }
 
 fn config_from_json(val: Json::Value) -> !<ServiceConfig, str> {
     let raw = .{ in(Meta::fields(<ServiceConfig>)) as f -> (f.key): match Json::get(val, f.key) {
-        Some(field_val) -> decode_field<ServiceConfig.[f.key]>(field_val, f.key)?
+        Some(field_val) -> decode_field<ServiceConfig._.[f.key]>(field_val, f.key)?
         None ->
             meta if f.has_default {
                 match meta Meta::default_value(<ServiceConfig>, f.key) {
@@ -113,16 +113,16 @@ fn main() @io -> () {
         name: "gateway",
         tags: ["edge", "ril"],
     })
-    Test::assert(base.port == 8080 && base.tls)
+    Test::assert(base._.port == 8080 && base._.tls)
 
     -- Functional snapshot update via `derive` leaves `base` untouched.
     let canary = base
         |> derive(draft) {
-            draft.port = 9090
-            Array::push(mut draft.tags, "canary")
+            draft._.port = 9090
+            Array::push(mut draft._.tags, "canary")
         }
-    Test::assert(base.port == 8080 && len(base.tags) == 2)
-    Test::assert(canary.port == 9090 && len(canary.tags) == 3)
+    Test::assert(base._.port == 8080 && len(base._.tags) == 2)
+    Test::assert(canary._.port == 9090 && len(canary._.tags) == 3)
 
     let encoded = Json::encode(canary)
     let decoded = match Json::decode<ServiceConfig>(encoded) {
@@ -138,14 +138,14 @@ fn main() @io -> () {
         Ok(c) -> c
         Err(e) -> panic("manual decode failed: {e}")
     }
-    Test::assert(manual.name == decoded.name && manual.port == decoded.port)
+    Test::assert(manual._.name == decoded._.name && manual._.port == decoded._.port)
     let manual_encoded = Json::encode(config_to_json(canary))
     Test::assert(len(manual_encoded) > 0)
     let wrapped = rewrap_nominal(decoded)
-    Test::assert(wrapped.name == "gateway")
-    Test::assert(wrapped.port == 9090)
-    Test::assert(wrapped.tls)
-    Test::assert(len(wrapped.tags) == 3 && wrapped.tags[2] == "canary")
+    Test::assert(wrapped._.name == "gateway")
+    Test::assert(wrapped._.port == 9090)
+    Test::assert(wrapped._.tls)
+    Test::assert(len(wrapped._.tags) == 3 && wrapped._.tags[2] == "canary")
 
     -- Sum dynamic variant construction and `meta [...]` match expansion.
     let m0 = Mode::["Standby"]

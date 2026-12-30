@@ -780,8 +780,8 @@ pub type nom Span(.{ start: int, end: int }) |> ValidSpan
 pub fn bad(s: Span) -> Span {
     derive(s, d) {
     -- ^ E0364
-        d.start = 10
-        d.end = 5
+        d._.start = 10
+        d._.end = 5
     }
 }
 
@@ -790,12 +790,12 @@ pub type fn ValidSpan<s: .{ start: int, end: int }> -> bool { s.start <= s.end }
 pub type nom Span(.{ start: int, end: int }) |> ValidSpan
 pub fn abort_early(s: Span, flag: bool) -> Span {
     derive(s, d) {
-        d.start = 10
-        d.end = 5
+        d._.start = 10
+        d._.end = 5
         if flag {
             return s
         }
-        d.end = 15
+        d._.end = 15
     }
 }
 
@@ -855,7 +855,7 @@ sub ClosureBad {
     pub fn bad() -> () {
         let mut b = Balanced::(.{ a: 4, b: 6 })
         run(mut b, \mut x -> {
-            x.a = 100
+            x._.a = 100
         })
     }
 }
@@ -869,8 +869,8 @@ sub ClosureOk {
     pub fn ok() -> () {
         let mut b = Balanced::(.{ var a: 4, var b: 6 })
         run(mut b, \mut x -> {
-            x.a = 3
-            x.b = 7
+            x._.a = 3
+            x._.b = 7
         })
     }
 }
@@ -880,7 +880,7 @@ sub NestedFieldBad {
     pub type nom Account(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
     pub type State = .{ mut acc: Account }
     pub mut fn bad(mut s: State) -> () {
-        s.acc.a -= 5
+        s.acc._.a -= 5
     }
 }
 
@@ -888,8 +888,8 @@ sub NestedFieldBad {
 sub NestedIndexBad {
     pub type nom NonNegList(.{ sub mut items: []int }) |> (All<items, Nat>)
     pub mut fn bad(mut xs: NonNegList) -> () {
-        if len(ref xs.items) > 0 {
-            xs.items[0] = -1
+        if len(ref xs._.items) > 0 {
+            xs._.items[0] = -1
         }
     }
 }
@@ -1217,4 +1217,41 @@ fn bad() -> []Nat {
     let mut xs = []
     Array::push(mut xs, -1)
     xs
+}
+
+-- @case track_a_direct_nominal_field_projection_rejected_e0337 compile-fail E0337 stage=type
+type nom User(.{ name: str })
+fn bad(u: User) -> str {
+    u.name
+    -- ^ E0337
+}
+
+-- @case track_a_direct_nominal_tuple_projection_rejected_e0337 compile-fail E0337 stage=type
+type nom Pair(int, str)
+fn bad(p: Pair) -> int {
+    p.0
+    -- ^ E0337
+}
+
+-- @case track_a_direct_nominal_type_projection_rejected_e0337 compile-fail E0337 stage=type
+type nom User(.{ name: str })
+type Bad = User.name
+
+-- @case track_a_direct_nominal_meta_attributes_rejected_e0337 compile-fail E0337 stage=type
+type nom Tag
+type nom User(.{ meta[Tag] name: str })
+meta let ATTRS = Meta::attributes(<User.name>, <Tag>)
+
+-- @case track_a_nominal_dot_underscore_chain_and_safe_nav run-pass
+use std/test::assert
+type nom Inner(.{ x: int })
+type nom Outer(.{ inner: Inner })
+fn main() -> () {
+    let o = Outer::(.{ inner: Inner::(.{ x: 42 }) })
+    let opt: ?Outer = Some(o)
+    let f = \._.inner._.x
+    let v: Outer._.inner._.x = o._.inner._.x
+    assert(v == 42)
+    assert(opt?._.inner._.x == Some(42))
+    assert(f(o) == 42)
 }

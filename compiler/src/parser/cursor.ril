@@ -52,7 +52,7 @@ pub fn is_glue_at(via tokens: []Token, idx: int, a: Kind, b: Kind) -> bool {
     if !in(idx, 0..n) || idx + 1 >= n {
         return false
     }
-    tokens[idx].kind == a && tokens[idx + 1].kind == b && tokens[idx + 1].tight_left
+    tokens[idx]._.kind == a && tokens[idx + 1]._.kind == b && tokens[idx + 1]._.tight_left
 }
 
 -- Reports whether cursor `c` at `pos + offset` has `a` followed tightly by `b`.
@@ -65,7 +65,7 @@ pub fn skip_newlines_from(via c: TokenCursor, idx: int) -> Nat {
     let n = len(c._.tokens)
     let start = if idx < 0 { 0 } else { idx }
     recur in(start..n) as i {
-        if c._.tokens[i].kind == Kind::Newline {
+        if c._.tokens[i]._.kind == Kind::Newline {
             recur()
         }
         i
@@ -83,7 +83,7 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
     recur in(0..n) as i {
         let tok = tokens[i]
         let at_top = brace_depth == 0 && paren_depth == 0
-        match tok.kind {
+        match tok._.kind {
             Kind::LeftParen | Kind::LeftBracket -> {
                 paren_depth += 1
                 prev_was_meta = false
@@ -113,7 +113,7 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
                 prev_was_meta = true
             }
             Kind::Keyword(Kw::Fn) if at_top && !prev_was_meta -> {
-                if i + 1 < n && tokens[i + 1].kind == Kind::Ident(IdentKind::Value) &&
+                if i + 1 < n && tokens[i + 1]._.kind == Kind::Ident(IdentKind::Value) &&
                     Token::token_text(source, tokens[i + 1]) == "main" {
                     return FileKind::Executable
                 }

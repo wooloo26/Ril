@@ -40,19 +40,19 @@ pkg fn print_stmt_list(via stmts: []StmtId, container_end: int) @Fmt -> DocId {
 
     recur in(0..n) as idx {
         let stmt_id = stmts[idx]
-        let sp = Arena::stmt(Fmt::ast(), stmt_id).span
+        let sp = Arena::stmt(Fmt::ast(), stmt_id)._.span
         let next_limit = if idx + 1 < n {
-            Arena::stmt(Fmt::ast(), stmts[idx + 1]).span.start
+            Arena::stmt(Fmt::ast(), stmts[idx + 1])._.span._.start
         } else {
             container_end
         }
 
         let has_prev = prev_end != None
-        let (leading, had_leading) = Fmt::emit_leading(sp.start, has_prev)
+        let (leading, had_leading) = Fmt::emit_leading(sp._.start, has_prev)
 
         if let Some(pe) = prev_end {
             let sep = if !had_leading &&
-                Tokens::has_blank_line_between(Fmt::source(), pe, sp.start) {
+                Tokens::has_blank_line_between(Fmt::source(), pe, sp._.start) {
                 Context::blank_line()
             } else {
                 Context::hard_line()
@@ -66,7 +66,7 @@ pkg fn print_stmt_list(via stmts: []StmtId, container_end: int) @Fmt -> DocId {
         let stmt_doc = print_stmt(stmt_id)
         let end_line = Context::end_line_of(sp)
         let wraps = Tokens::has_newline_in_span(Fmt::source(), sp) ||
-            Context::sat_sub(sp.end, sp.start) > 90
+            Context::sat_sub(sp._.end, sp._.start) > 90
         let hoisted = if wraps {
             Fmt::take_trailing_directive(end_line, next_limit)
         } else {
@@ -74,7 +74,7 @@ pkg fn print_stmt_list(via stmts: []StmtId, container_end: int) @Fmt -> DocId {
         }
         match hoisted {
             Some(dir) -> {
-                Array::push(mut parts, Context::text(dir.text))
+                Array::push(mut parts, Context::text(dir._.text))
                 Array::push(mut parts, Context::hard_line())
                 Array::push(mut parts, stmt_doc)
             }
@@ -85,7 +85,7 @@ pkg fn print_stmt_list(via stmts: []StmtId, container_end: int) @Fmt -> DocId {
                 }
             }
         }
-        prev_end = Some(sp.end)
+        prev_end = Some(sp._.end)
     }
 
     Context::concat(ref parts)
@@ -118,7 +118,7 @@ pkg fn build_where_clause(
     }
     let mut entries: []WhereEntry = []
     recur in(helpers) as h {
-        let sp = Arena::stmt(Fmt::ast(), h).span
+        let sp = Arena::stmt(Fmt::ast(), h)._.span
         Array::push(mut entries, WhereEntry::StmtEntry(h, sp))
     }
     recur in(proofs) as proof {
@@ -127,7 +127,7 @@ pkg fn build_where_clause(
     sort_where_entries(mut entries)
 
     let first_start = if len(ref entries) > 0 {
-        let s = where_entry_span(entries[0]).start
+        let s = where_entry_span(entries[0])._.start
         if s < end_limit { s } else { end_limit }
     } else {
         end_limit
@@ -147,13 +147,13 @@ pkg fn build_where_clause(
         let entry = entries[idx]
         let sp = where_entry_span(entry)
         let next_lim = if idx + 1 < ne {
-            where_entry_span(entries[idx + 1]).start
+            where_entry_span(entries[idx + 1])._.start
         } else {
             end_limit
         }
-        let (leading, had_l) = Fmt::emit_leading(sp.start, prev_end != None)
+        let (leading, had_l) = Fmt::emit_leading(sp._.start, prev_end != None)
         if let Some(pe) = prev_end {
-            let sep = if !had_l && Tokens::has_blank_line_between(Fmt::source(), pe, sp.start) {
+            let sep = if !had_l && Tokens::has_blank_line_between(Fmt::source(), pe, sp._.start) {
                 Context::blank_line()
             } else {
                 Context::hard_line()
@@ -176,14 +176,14 @@ pkg fn build_where_clause(
                     let mut docs: []SpannedDoc = []
                     recur in(measures) as e {
                         let d = FmtExpr::print_expr(e)
-                        let esp = Arena::expr(Fmt::ast(), e).span
+                        let esp = Arena::expr(Fmt::ast(), e)._.span
                         Array::push(mut docs, SpannedDoc::(.{ span: esp, doc: d }))
                     }
                     Context::delimited_list(
                         "recur(",
                         ")",
                         ref docs,
-                        (wp.span.start, wp.span.end),
+                        (wp.span._.start, wp.span._.end),
                         false,
                     )
                 }
@@ -194,7 +194,7 @@ pkg fn build_where_clause(
         if let Some(trailing) = Fmt::emit_trailing_on_line(end_line, next_lim) {
             Array::push(mut body_parts, trailing)
         }
-        prev_end = Some(sp.end)
+        prev_end = Some(sp._.end)
     }
 
     let (dangling, had_d) = Fmt::emit_dangling(end_limit, false)
@@ -268,10 +268,10 @@ mut fn sort_where_entries(mut entries: []WhereEntry) -> () {
     let n = len(ref entries)
     recur in(1..n) as i {
         let key = entries[i]
-        let key_start = where_entry_span(key).start
+        let key_start = where_entry_span(key)._.start
         let pos = recur in(0..i) as step {
             let j = i - 1 - step
-            if in(j, 0..len(ref entries)) && where_entry_span(entries[j]).start > key_start {
+            if in(j, 0..len(ref entries)) && where_entry_span(entries[j])._.start > key_start {
                 entries[j + 1] = entries[j]
                 recur()
             }
@@ -295,12 +295,12 @@ pkg fn print_visibility(vis: Visibility) @Fmt -> DocId {
 
 pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
     let spanned = Arena::stmt(Fmt::ast(), id)
-    let stmt_span = spanned.span
-    let stmt = spanned.value
+    let stmt_span = spanned._.span
+    let stmt = spanned._.value
     let mut parts: []DocId = []
 
     if len(stmt.attrs) > 0 {
-        let attrs_doc = Decl::print_meta_attrs(stmt_span.start, stmt_span.end, stmt.attrs)
+        let attrs_doc = Decl::print_meta_attrs(stmt_span._.start, stmt_span._.end, stmt.attrs)
         Array::push(mut parts, attrs_doc)
         Array::push(mut parts, Context::hard_line())
     }
@@ -330,7 +330,7 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
                 Some(g) ->
                     Context::concat([
                         Context::text("defer("),
-                        Context::text(g.value),
+                        Context::text(g._.value),
                         Context::text(") "),
                     ])
                 None -> Context::text("defer ")
@@ -362,7 +362,7 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
             if i > 0 {
                 Array::push(mut parts, Context::text("/"))
             }
-            Array::push(mut parts, Context::text(file[i].value))
+            Array::push(mut parts, Context::text(file[i]._.value))
         }
         has_prefix = true
     }
@@ -370,37 +370,37 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
         if has_prefix {
             Array::push(mut parts, Context::text("::"))
         }
-        Array::push(mut parts, Context::text(m.value))
+        Array::push(mut parts, Context::text(m._.value))
         has_prefix = true
     }
     match imp.target {
         ImportTarget::Module(alias) ->
             if let Some(a) = alias {
                 Array::push(mut parts, Context::text(" as "))
-                Array::push(mut parts, Context::text(a.value))
+                Array::push(mut parts, Context::text(a._.value))
             }
         ImportTarget::Glob -> Array::push(mut parts, Context::text("::*"))
         ImportTarget::Items(items) -> {
             Array::push(mut parts, Context::text("::"))
             if len(items) == 1 && !Tokens::import_list_is_parenthesized(Fmt::tokens(), stmt_span) {
                 let (nm, alias) = items[0]
-                Array::push(mut parts, Context::text(nm.value))
+                Array::push(mut parts, Context::text(nm._.value))
                 if let Some(a) = alias {
                     Array::push(mut parts, Context::text(" as "))
-                    Array::push(mut parts, Context::text(a.value))
+                    Array::push(mut parts, Context::text(a._.value))
                 }
             } else {
                 let mut docs: []SpannedDoc = []
                 recur in(items) as (nm, alias) {
-                    let mut p: []DocId = [Context::text(nm.value)]
+                    let mut p: []DocId = [Context::text(nm._.value)]
                     if let Some(a) = alias {
                         Array::push(mut p, Context::text(" as "))
-                        Array::push(mut p, Context::text(a.value))
+                        Array::push(mut p, Context::text(a._.value))
                     }
                     Array::push(
                         mut docs,
                         SpannedDoc::(.{
-                            span: nm.span,
+                            span: nm._.span,
                             doc: Context::concat(ref p),
                         }),
                     )
@@ -411,7 +411,7 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
                         "(",
                         ")",
                         ref docs,
-                        (stmt_span.start, stmt_span.end),
+                        (stmt_span._.start, stmt_span._.end),
                     ),
                 )
             }
@@ -427,9 +427,9 @@ fn print_binding(vis: DocId, binding: Binding) @Fmt -> DocId {
     }
     Array::push(
         mut parts,
-        Context::text(if binding.storage.variable { "var " } else { "let " }),
+        Context::text(if binding.storage._.variable { "var " } else { "let " }),
     )
-    if let Some(m) = Ids::mode_as_str(binding.storage.mode) {
+    if let Some(m) = Ids::mode_as_str(binding.storage._.mode) {
         Array::push(mut parts, Context::text(m))
         Array::push(mut parts, Context::text(" "))
     }
@@ -454,11 +454,11 @@ fn print_with_stmt(via handlers: []Handler, sp: Span) @Fmt -> DocId {
     let nhand = len(ref handlers)
     if nhand == 1 {
         let h = handlers[0]
-        let hsp = Spans::join(h.operation.span, Arena::expr(Fmt::ast(), h.value).span)
-        let (leading, had_l) = Fmt::emit_leading(hsp.start, false)
+        let hsp = Spans::join(h.operation._.span, Arena::expr(Fmt::ast(), h.value)._.span)
+        let (leading, had_l) = Fmt::emit_leading(hsp._.start, false)
         let hdoc = print_handler(h)
-        let (dangling, had_d) = if sp.end > hsp.end {
-            Fmt::emit_dangling(sp.end, true)
+        let (dangling, had_d) = if sp._.end > hsp._.end {
+            Fmt::emit_dangling(sp._.end, true)
         } else {
             (Docs::EMPTY, false)
         }
@@ -488,24 +488,27 @@ fn print_with_stmt(via handlers: []Handler, sp: Span) @Fmt -> DocId {
     var prev_end: ?int = None
     recur in(0..nhand) as idx {
         let h = handlers[idx]
-        let hsp = Spans::join(h.operation.span, Arena::expr(Fmt::ast(), h.value).span)
+        let hsp = Spans::join(h.operation._.span, Arena::expr(Fmt::ast(), h.value)._.span)
         let next_lim = if idx + 1 < nhand {
             let nh_item = handlers[idx + 1]
-            Spans::join(nh_item.operation.span, Arena::expr(Fmt::ast(), nh_item.value).span).start
+            Spans::join(
+                nh_item.operation._.span,
+                Arena::expr(Fmt::ast(), nh_item.value)._.span,
+            )._.start
         } else {
-            sp.end
+            sp._.end
         }
-        Context::push_braced_entry_prefix(mut inner, hsp.start, prev_end)
+        Context::push_braced_entry_prefix(mut inner, hsp._.start, prev_end)
         Array::push(mut inner, print_handler(h))
         let end_line = Context::end_line_of(hsp)
         if let Some(trailing) = Fmt::emit_trailing_on_line(end_line, next_lim) {
             Array::push(mut inner, trailing)
         }
-        prev_end = Some(hsp.end)
+        prev_end = Some(hsp._.end)
     }
     let inner_doc = Context::concat(ref inner)
     Array::push(mut parts, Context::indent(inner_doc))
-    let (dangling, had_d) = Fmt::emit_dangling(sp.end, nhand > 0)
+    let (dangling, had_d) = Fmt::emit_dangling(sp._.end, nhand > 0)
     if had_d {
         Array::push(mut parts, Context::indent(dangling))
     }

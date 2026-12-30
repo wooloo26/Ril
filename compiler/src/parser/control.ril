@@ -117,7 +117,7 @@ pkg fn parse_recur_expr(is_meta: bool, start: Span) @Parser -> !<Expr, Diagnosti
     if State::at_kind(Kind::At) {
         let is_tight_diverge = match State::peek_token(1) {
             Some(t) ->
-                t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                t._.tight_left && t._.kind == Kind::Ident(IdentKind::Value) &&
                     Token::token_text(Parser::source(), t) == "diverge"
             None -> false
         }
@@ -388,7 +388,7 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
         }
         if State::at_glue(Kind::Question, Kind::Question) {
             let end_sp = match State::peek_token(1) {
-                Some(t) -> t.span
+                Some(t) -> t._.span
                 None -> State::cur_span()
             }
             return Err(Diag::error(
@@ -411,8 +411,8 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
         }
         let op = State::owned_name_from_span(op_spans[i])
         let sp = Spans::join(
-            Parser::expr(acc).span,
-            Parser::expr(right).span,
+            Parser::expr(acc)._.span,
+            Parser::expr(right)._.span,
         )
         let next = Parser::add_expr(sp, Expr::Binary(op, acc, right))
         recur(next)
@@ -420,7 +420,7 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
         acc
     }
     let full = ParseExpr::parse_expr_tail(folded, 1, State::default_expr_ctx())?
-    let full_sp = Parser::expr(full).span
+    let full_sp = Parser::expr(full)._.span
     Ok(Condition.{ items: [ConditionItem::ExprCond(full)], span: full_sp })
 }
 

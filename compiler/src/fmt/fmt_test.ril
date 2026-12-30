@@ -383,7 +383,7 @@ fn comments_multiline_tokens_and_where_sorting_and_multi_hunk_diff() -> () {
     ])
     let source = Spans::from_str(FileId::(1), "pkg/multiline_test.ril", multiline_src)
     let lexed = Lexer::lex_with_recovery(source)
-    let store = Comments::build(source, lexed.tokens, lexed.trivia)
+    let store = Comments::build(source, lexed._.tokens, lexed._.trivia)
     let first = Comments::peek(store)
     Test::assert(first != None)
     Test::assert_eq(fmt_idempotent(multiline_src), multiline_src)

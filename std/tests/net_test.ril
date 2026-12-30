@@ -103,7 +103,7 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
                 Ok(p) -> p
                 Err(e) -> panic(Net::message(e))
             }
-            Test::assert_eq(String::decode_utf8(pkt1.data), Some("one"))
+            Test::assert_eq(String::decode_utf8(pkt1._.data), Some("one"))
 
             -- Packet #2 is dropped by `drop_udp_every: 2`
             let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("two"), u2_addr) {
@@ -125,7 +125,7 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
                 Ok(p) -> p
                 Err(e) -> panic(Net::message(e))
             }
-            Test::assert_eq(String::decode_utf8(pkt3.data), Some("three"))
+            Test::assert_eq(String::decode_utf8(pkt3._.data), Some("three"))
         })
     }
 
@@ -222,7 +222,7 @@ fn test_net_host_loopback_tcp_and_udp() @io -> () {
         Ok(p) -> p
         Err(e) -> panic(Net::message(e))
     }
-    Test::assert_eq(String::decode_utf8(pkt.data), Some("udp_ok"))
+    Test::assert_eq(String::decode_utf8(pkt._.data), Some("udp_ok"))
 }
 
 meta[Test::Case]

@@ -98,13 +98,13 @@ meta[Case, tag("json")]
 fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
     let raw = "{{\"id\":7,\"name\":\"Ada\",\"score\":10,\"bio\":null}}"
     let u = Json::decode<JsonUser>(raw)?
-    assert_eq(u.id, JsonUserId::(7))
-    assert_eq(u.display_name, "Ada")
-    assert_eq(u.score, 10.0)
-    assert_eq(u.bio, None)
-    assert_eq(u.role, JsonRole::Member)
-    assert_eq(u.tags, [])
-    assert_eq(u.local_cache, "init")
+    assert_eq(u._.id, JsonUserId::(7))
+    assert_eq(u._.display_name, "Ada")
+    assert_eq(u._.score, 10.0)
+    assert_eq(u._.bio, None)
+    assert_eq(u._.role, JsonRole::Member)
+    assert_eq(u._.tags, [])
+    assert_eq(u._.local_cache, "init")
 
     let encoded_omit = Json::encode(u, omit_none: true)
     let parsed_omit = Json::parse(encoded_omit)?
@@ -140,12 +140,12 @@ fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
     assert_eq(decoded_modes, modes)
 
     let env = Json::decode<JsonEnvelope>("{{\"kind\":\"ping\",\"payload\":{{\"ms\":12}}}}")?
-    assert_eq(env.kind, "ping")
-    assert_eq(get_as<int>(env.payload, "ms"), Some(12))
+    assert_eq(env._.kind, "ping")
+    assert_eq(get_as<int>(env._.payload, "ms"), Some(12))
 
     let patch = Json::decode<JsonPatchDemo>("{{\"bio\":null}}")?
-    assert_eq(patch.nickname, Json::Patch::Absent)
-    assert_eq(patch.bio, Json::Patch::Null)
+    assert_eq(patch._.nickname, Json::Patch::Absent)
+    assert_eq(patch._.bio, Json::Patch::Null)
     let patch_out = Json::parse(Json::encode(patch))?
     assert_eq(Json::get(patch_out, "nickname"), None)
     assert_eq(Json::get(patch_out, "bio"), Some(Json::Value::Null))

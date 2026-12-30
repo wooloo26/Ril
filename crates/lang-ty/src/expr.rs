@@ -173,25 +173,69 @@ impl Checker<'_> {
                 }
             }
             Expr::Member { base, member, .. } => {
-                let receiver = self.expr(env, *base, None);
-                if receiver.is_option(self.hir)
-                    && let Some((code, cause_span)) = self
-                        .proof_scratch
-                        .narrow_errors
-                        .get(&self.ast(env.ctx.file).expr(*base).span)
-                        .copied()
-                {
-                    self.error_diag(
-                        lang_source::diag::Diagnostic::error(
-                            code,
-                            span,
-                            "projection depends on an invalidated narrowing",
-                        )
-                        .with_label(cause_span, "narrowing invalidated here"),
+                let base_node = self.ast(env.ctx.file).expr(*base);
+                let base_span = base_node.span;
+                let raw_inner = match &base_node.value {
+                    Expr::Raw {
+                        base: raw_base,
+                        safe: false,
+                    } => Some(*raw_base),
+                    _ => None,
+                };
+                let projected = if let Some(raw_base) = raw_inner {
+                    let raw_receiver = self.expr(env, raw_base, None);
+                    if raw_receiver.is_option(self.hir)
+                        && let Some((code, cause_span)) = self
+                            .proof_scratch
+                            .narrow_errors
+                            .get(&self.ast(env.ctx.file).expr(raw_base).span)
+                            .copied()
+                    {
+                        self.error_diag(
+                            lang_source::diag::Diagnostic::error(
+                                code,
+                                span,
+                                "projection depends on an invalidated narrowing",
+                            )
+                            .with_label(cause_span, "narrowing invalidated here"),
+                        );
+                        return Ty::Unknown;
+                    }
+                    let (rep_ty, field_ty) = self.project_raw_nominal(
+                        env,
+                        &raw_receiver,
+                        member,
+                        base_span,
+                        span,
+                        false,
                     );
-                    return Ty::Unknown;
-                }
-                let projected = self.project(env, member, &receiver, span, false);
+                    self.types.insert(base_span, rep_ty);
+                    field_ty
+                } else {
+                    let receiver = self.expr(env, *base, None);
+                    if receiver.is_option(self.hir)
+                        && let Some((code, cause_span)) =
+                            self.proof_scratch.narrow_errors.get(&base_span).copied()
+                    {
+                        self.error_diag(
+                            lang_source::diag::Diagnostic::error(
+                                code,
+                                span,
+                                "projection depends on an invalidated narrowing",
+                            )
+                            .with_label(cause_span, "narrowing invalidated here"),
+                        );
+                        return Ty::Unknown;
+                    }
+                    self.project_with_base_end(
+                        env,
+                        member,
+                        &receiver,
+                        span,
+                        Some(base_span.end),
+                        false,
+                    )
+                };
                 if projected.mentions_self_fields() {
                     if let Some(base_place) = self.resolve_place(env, *base) {
                         projected.instantiate_self_fields(&base_place)
@@ -538,13 +582,43 @@ impl Checker<'_> {
                 };
                 let mut optional = false;
                 let mut flattens = Vec::with_capacity(segments.len());
-                for (safe, step) in segments {
+                let mut idx = 0;
+                while let Some((safe, step)) = segments.get(idx) {
+                    if matches!(step, syntax::AccessorStep::Raw)
+                        && let Some((false, syntax::AccessorStep::Member(coord))) =
+                            segments.get(idx + 1)
+                    {
+                        optional |= *safe;
+                        let mut raw_flattens = false;
+                        base = if optional && let Some(inner) = base.as_option(self.hir).cloned() {
+                            let (rep_ty, field_ty) =
+                                self.project_raw_nominal(env, &inner, coord, span, span, false);
+                            if *safe && self.normalize(&rep_ty).is_option(self.hir) {
+                                raw_flattens = true;
+                            }
+                            let next_norm = self.normalize(&field_ty);
+                            self.make_option(next_norm)
+                        } else {
+                            self.project_raw_nominal(env, &base, coord, span, span, false)
+                                .1
+                        };
+                        flattens.push(raw_flattens);
+                        flattens.push(false);
+                        idx += 2;
+                        continue;
+                    }
                     optional |= *safe;
                     let mut step_flattens = false;
+                    let search_start = (idx == 0).then_some(span.start + 1);
                     let apply_step = |this: &mut Self, env: &mut Env, ty: &Ty| match step {
-                        syntax::AccessorStep::Member(coordinate) => {
-                            this.project(env, coordinate, ty, span, false)
-                        }
+                        syntax::AccessorStep::Member(coordinate) => this.project_with_base_end(
+                            env,
+                            coordinate,
+                            ty,
+                            span,
+                            search_start,
+                            false,
+                        ),
                         syntax::AccessorStep::Raw => this.unwrap_raw_ty(env, ty, span),
                     };
                     base = if optional && let Some(inner) = base.as_option(self.hir).cloned() {
@@ -560,6 +634,7 @@ impl Checker<'_> {
                         apply_step(self, env, &base)
                     };
                     flattens.push(step_flattens);
+                    idx += 1;
                 }
                 self.accessor_flattens.insert(span, flattens);
                 Ty::Callable(Arc::new(Callable {

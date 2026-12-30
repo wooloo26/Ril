@@ -2704,14 +2704,14 @@ fn update(swap: bool) -> () {
 -- @case cyclic_arguments_share_a_reachable_descendant compile-fail E0523
 type nom Node(.{ var count: int, var ^mut next: ?Node })
 mut fn edit(mut left: Node, mut right: Node) -> () {
-    left.count += 1
-    right.count += 1
+    left._.count += 1
+    right._.count += 1
 }
 fn update() -> () {
     let mut first = Node::(.{ var count: 20, var ^mut next: None })
     let mut second = Node::(.{ var count: 22, var ^mut next: None })
-    first.next = ^mut Some(^mut second)
-    second.next = ^mut Some(^mut first)
+    first._.next = ^mut Some(^mut second)
+    second._.next = ^mut Some(^mut first)
     edit(mut first, mut second)
     -- ^ E0523
 }
@@ -2850,28 +2850,28 @@ fn update(again: bool, swap: bool) -> () {
 -- @forbid E0531
 type nom Node(.{ var value: int, var ^mut next: ?Node })
 mut fn copy(mut target: Node, ref reader: Node) -> () {
-    target.value = reader.value
+    target._.value = reader._.value
 }
 fn run(count: int) -> int {
     let mut tail = Node::(.{ var value: 4, var ^mut next: None })
     let mut initial = Node::(.{ var value: 7, var ^mut next: Some(^mut tail) })
-    initial.value += 1
+    initial._.value += 1
     var ^mut head = initial
     recur 0..count as i..end {
         if i < end {
             let mut node = Node::(.{ var value: i, var ^mut next: Some(^mut head) })
-            node.value += 1
+            node._.value += 1
             head = ^mut node
             recur((i + 1)..end)
         }
     }
-    head.value += 1
-    match ref head.next {
-        Some(first) -> match ref first.next {
+    head._.value += 1
+    match ref head._.next {
+        Some(first) -> match ref first._.next {
             Some(second) -> {
                 copy(mut tail, ref second)
                 -- ^ E0524
-                second.value
+                second._.value
             }
             None -> 0
         }
@@ -2887,9 +2887,9 @@ type nom Node(.{ action: fn(new Shelf) -> new Out, next: ?Node })
 fn freeze(new source: Shelf) -> new Out { Out::Frozen(source) }
 fn count(new source: Shelf) -> new Out { Out::Count(source.item.count) }
 ref fn visit(node: Node, ref live: Cell) -> int {
-    match node.next {
+    match node._.next {
         Some(tail) -> visit(tail, ref live)
-        None -> match node.action(Shelf.{ ref item: live }) {
+        None -> match node._.action(Shelf.{ ref item: live }) {
         -- ^ E0535
             Out::Frozen(_) -> 0
             Out::Count(n) -> n
@@ -2935,7 +2935,7 @@ fn apply(action: fn(Node) -> int, node: Node, depth: int) -> int {
     if depth == 0 { action(node) } else { apply(action, Node::(.{ action: count, next: Some(node) }), depth - 1) }
 }
 fn dispatch(node: Node) -> int {
-    let _ = node.action(Shelf.{ ^mut item: Cell.{ var count: 1 } })
+    let _ = node._.action(Shelf.{ ^mut item: Cell.{ var count: 1 } })
     1
 }
 fn run() -> int {
@@ -3284,7 +3284,7 @@ fn bad() -> () {
     r.id += 1
     let mut u = User::(ref r)
     -- ^ E0520
-    u.id += 1
+    u._.id += 1
 }
 
 -- @case sum_variant_with_ref_clamps_mut_access compile-fail E0520
@@ -3304,7 +3304,7 @@ type nom User(.{ var id: int })
 fn bad() -> int {
     let ref u = User::(ref .{ var id: 1 })
     -- ^ E0531
-    u.id
+    u._.id
 }
 
 -- @case opaque_result_wrapper_enforces_e0720_in_defining_scope compile-fail E0720
@@ -4077,7 +4077,7 @@ fn bad() -> int {
     let b = Box::(.{ items: xs })
     --                      ^ E0535
     Array::push(mut xs, 4)
-    len(b.items)
+    len(b._.items)
 }
 
 -- @case plain_nominal_wrap_promotes_exiting_mut_local compile-pass
@@ -4094,7 +4094,7 @@ type State = .{ var tag: int, cfg: Cfg }
 fn bad(s: State) -> int {
     let mut c = clone(s).cfg
     --  ^ E0401
-    len(c.items)
+    len(c._.items)
 }
 
 -- @case plain_nominal_non_pure_result_box_preserves_e0720 compile-fail E0720
@@ -4110,10 +4110,10 @@ ref fn bad(ref xs: []Box<!<int, str>>) -> int {
 type nom Pos(.{ line: int, col: int })
 type nom Span(.{ lo: Pos, hi: Pos })
 fn bad(s: Span) -> Pos {
-    var escaped = s.hi
+    var escaped = s._.hi
     let _ = derive(s, d) {
-        d.hi.col = 10
-        escaped = d.hi
+        d._.hi._.col = 10
+        escaped = d._.hi
         --        ^ E0607
     }
     escaped
@@ -4390,10 +4390,10 @@ fn build(base: Doc) -> Doc {
         add(10)
         add(read() + 5)
     where
-        ref fn read() &up(ref d) -> int { d.total }
+        ref fn read() &up(ref d) -> int { d._.total }
         mut fn add(n: int) &up(mut d) -> () {
-            d.total += n
-            Array::push(mut d.items, n)
+            d._.total += n
+            Array::push(mut d._.items, n)
         }
     }
 }
@@ -6314,4 +6314,35 @@ fn bad(opt: ?int) -> ?LinearTicket {
     let t = LinearTicket::(1)
     leak_on_else(t, opt)
     -- ^ E0625
+}
+
+-- @case track_a_invariant_nominal_derive_dot_underscore_field_write run-pass
+type nom Range(.{ lo: int, hi: int }) |> (\r -> r.lo <= r.hi)
+fn shift(r: Range) -> Range {
+    derive(r, d) {
+        d._.lo += 1
+        d._.hi += 1
+    }
+}
+fn main() -> () {
+    let r = Range::(.{ lo: 2, hi: 5 })
+    let r2 = shift(r)
+    assert(r._.lo == 2 && r._.hi == 5)
+    assert(r2._.lo == 3 && r2._.hi == 6)
+}
+
+-- @case track_a_invariant_nominal_derive_dot_underscore_violation_e0364 compile-fail E0364 stage=type
+type nom Range(.{ lo: int, hi: int }) |> (\r -> r.lo <= r.hi)
+fn bad(r: Range) -> Range {
+    derive(r, d) {
+        d._.lo = d._.hi + 1
+    }
+}
+
+-- @case track_a_invariant_nominal_derive_standalone_raw_rejected_e0536 compile-fail E0536
+type nom Range(.{ lo: int, hi: int }) |> (\r -> r.lo <= r.hi)
+fn bad(r: Range) -> Range {
+    derive(r, d) {
+        let _ = d._
+    }
 }

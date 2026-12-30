@@ -400,10 +400,14 @@ impl Checker<'_> {
         if let Some(actual_ty) = self.types.get(&node.span).map(|t| self.normalize(t)) {
             self.seed_ty_preds_into_scratch(env.dbm_ctx(), scratch, synth, &actual_ty);
         }
-        // 2. Unwrap `Expr::Wrap { args: [payload], .. }` and seed record fields directly.
-        let inner = match &node.value {
-            Expr::Wrap { args, .. } if args.len() == 1 => args.first().map_or(expr, |a| a.value),
-            _ => expr,
+        // 2. Unwrap `Expr::Wrap { args: [payload], .. }` and seed record fields on `synth._`.
+        let (inner, target) = match &node.value {
+            Expr::Wrap { args, .. } if args.len() == 1 => {
+                let mut inner_place = synth.clone();
+                inner_place.path.push(crate::solver::PathStep::Inner);
+                (args.first().map_or(expr, |a| a.value), inner_place)
+            }
+            _ => (expr, synth.clone()),
         };
         let inner_node = ast.expr(inner);
         match &inner_node.value {
@@ -420,7 +424,7 @@ impl Checker<'_> {
                         fields.iter().map(|f| f.name.value.as_str()).collect();
                     for fname in sp_fields.keys() {
                         if !explicit.contains(fname.as_str()) {
-                            let mut dst = synth.clone();
+                            let mut dst = target.clone();
                             dst.path.push(crate::solver::PathStep::field(fname));
                             let mut src = sp_place.clone();
                             src.path.push(crate::solver::PathStep::field(fname));
@@ -430,7 +434,7 @@ impl Checker<'_> {
                     }
                 }
                 for field in fields {
-                    let mut dst = synth.clone();
+                    let mut dst = target.clone();
                     dst.path
                         .push(crate::solver::PathStep::field(&field.name.value));
                     if let Some(val_expr) = field.value {
@@ -439,7 +443,7 @@ impl Checker<'_> {
                 }
             }
             _ => {
-                self.seed_field_expr_into_scratch(env, scratch, synth, inner);
+                self.seed_field_expr_into_scratch(env, scratch, &target, inner);
             }
         }
     }

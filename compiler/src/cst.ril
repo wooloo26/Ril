@@ -21,8 +21,8 @@ pub type nom CstFile(.{
 -- Returns the byte span of a concrete syntax element.
 pub fn element_span(elem: CstElement) -> Span {
     match elem {
-        CstElement::Tok(t) -> t.span
-        CstElement::Triv(tr) -> tr.span
+        CstElement::Tok(t) -> t._.span
+        CstElement::Triv(tr) -> tr._.span
     }
 }
 
@@ -35,25 +35,25 @@ pub fn element_text(source: SourceFile, elem: CstElement) -> str {
 -- into a single byte-exact ordered stream.
 pub fn lex_cst(source: SourceFile) -> CstFile {
     let lexed = Lexer::lex_with_recovery(source)
-    let tokens = lexed.tokens
-    let trivia = lexed.trivia
+    let tokens = lexed._.tokens
+    let trivia = lexed._.trivia
     let nt = len(tokens)
     let ntr = len(trivia)
     let mut elements: []CstElement = []
     recur 0 as t_idx, 0 as tr_idx, 0 as cursor {
         if t_idx < nt || tr_idx < ntr {
             let take_trivia = match {
-                t_idx < nt && tr_idx < ntr -> tokens[t_idx].kind == Kind::Eof ||
-                    trivia[tr_idx].span.start < tokens[t_idx].span.start
+                t_idx < nt && tr_idx < ntr -> tokens[t_idx]._.kind == Kind::Eof ||
+                    trivia[tr_idx]._.span._.start < tokens[t_idx]._.span._.start
                 tr_idx < ntr -> true
                 _ -> false
             }
             match {
                 take_trivia && tr_idx < ntr -> {
                     let triv = trivia[tr_idx]
-                    let next_cur = if in(triv.span.start, cursor..triv.span.end) {
+                    let next_cur = if in(triv._.span._.start, cursor..triv._.span._.end) {
                         Array::push(mut elements, CstElement::Triv(triv))
-                        triv.span.end
+                        triv._.span._.end
                     } else {
                         cursor
                     }
@@ -62,13 +62,13 @@ pub fn lex_cst(source: SourceFile) -> CstFile {
                 t_idx < nt -> {
                     let tok = tokens[t_idx]
                     let next_cur = match {
-                        tok.kind == Kind::Eof -> {
+                        tok._.kind == Kind::Eof -> {
                             Array::push(mut elements, CstElement::Tok(tok))
                             cursor
                         }
-                        in(tok.span.start, cursor..=tok.span.end) -> {
+                        in(tok._.span._.start, cursor..=tok._.span._.end) -> {
                             Array::push(mut elements, CstElement::Tok(tok))
-                            tok.span.end
+                            tok._.span._.end
                         }
                         _ -> cursor
                     }
@@ -78,21 +78,21 @@ pub fn lex_cst(source: SourceFile) -> CstFile {
             }
         }
     }
-    CstFile::(.{ elements, diagnostics: lexed.diagnostics })
+    CstFile::(.{ elements, diagnostics: lexed._.diagnostics })
 }
 
 -- Reconstructs the exact source text from the concrete syntax stream.
 pub fn reconstruct(cst: CstFile, source: SourceFile) -> str {
     let mut sb = String::Builder::create()
-    let total = len(source.data)
-    let end_cursor = recur in(0..len(cst.elements)) as i, 0 as cursor {
-        let sp = element_span(cst.elements[i])
-        if sp.start > cursor {
-            String::Builder::push(mut sb, Spans::slice(source, cursor, sp.start))
+    let total = len(source._.data)
+    let end_cursor = recur in(0..len(cst._.elements)) as i, 0 as cursor {
+        let sp = element_span(cst._.elements[i])
+        if sp._.start > cursor {
+            String::Builder::push(mut sb, Spans::slice(source, cursor, sp._.start))
         }
-        let next_cur = if sp.end > sp.start {
-            String::Builder::push(mut sb, Spans::slice(source, sp.start, sp.end))
-            sp.end
+        let next_cur = if sp._.end > sp._.start {
+            String::Builder::push(mut sb, Spans::slice(source, sp._.start, sp._.end))
+            sp._.end
         } else {
             cursor
         }

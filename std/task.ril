@@ -180,11 +180,11 @@ pub sub Watch {
 
     -- Publishes `value` as the latest snapshot and wakes all waiting observers.
     pub fn send<T>(tx: Sender<T>, value: T) @Sync @gc &detach(value) -> () {
-        let cur_snap = SyncMod::SharedCell::load(tx.cell)
+        let cur_snap = SyncMod::SharedCell::load(tx._.cell)
         if cur_snap.closed {
             return
         }
-        let wrote = SyncMod::SharedCell::update(tx.cell, \cur -> {
+        let wrote = SyncMod::SharedCell::update(tx._.cell, \cur -> {
             if cur.closed {
                 (cur, false)
             } else {
@@ -197,13 +197,13 @@ pub sub Watch {
             }
         })
         if wrote {
-            Super::Notify::notify_all(tx.notify)
+            Super::Notify::notify_all(tx._.notify)
         }
     }
 
     -- Returns `(current_snapshot, current_version)` immediately without suspending.
     pub fn latest<T>(rx: Receiver<T>) @Sync @gc -> (T, Version) {
-        let snap = SyncMod::SharedCell::load(rx.cell)
+        let snap = SyncMod::SharedCell::load(rx._.cell)
         (snap.value, Version::(snap.version))
     }
 
@@ -213,13 +213,13 @@ pub sub Watch {
         since: Version,
     ) @Super::Task @Sync @gc -> !<(T, Version), ClosedError> {
         recur @diverge {
-            let ep = Super::Notify::epoch(rx.notify)
-            let snap = SyncMod::SharedCell::load(rx.cell)
+            let ep = Super::Notify::epoch(rx._.notify)
+            let snap = SyncMod::SharedCell::load(rx._.cell)
             match {
                 snap.version > since._ -> Ok(snap.value, Version::(snap.version))
                 snap.closed || ep < 0 -> Err(ClosedError::Closed)
-                Super::Notify::wait_since(rx.notify, ep) < 0 -> {
-                    let final_snap = SyncMod::SharedCell::load(rx.cell)
+                Super::Notify::wait_since(rx._.notify, ep) < 0 -> {
+                    let final_snap = SyncMod::SharedCell::load(rx._.cell)
                     if final_snap.version > since._ {
                         Ok(final_snap.value, Version::(final_snap.version))
                     } else {
@@ -233,10 +233,10 @@ pub sub Watch {
 
     -- Closes `tx`, waking all fibers waiting in `changed_since`.
     pub fn close<T>(tx: Sender<T>) @Sync @gc -> () {
-        SyncMod::SharedCell::update(tx.cell, \cur -> {
+        SyncMod::SharedCell::update(tx._.cell, \cur -> {
             (.{ value: cur.value, version: cur.version, closed: true }, ())
         })
-        Super::Notify::close(tx.notify)
+        Super::Notify::close(tx._.notify)
     }
 }
 

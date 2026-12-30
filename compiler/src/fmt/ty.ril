@@ -44,8 +44,8 @@ type nom CallablePatSpec(.{
 
 pkg fn print_type(id: TypeId) @Fmt -> DocId {
     let spanned = Arena::ty(Fmt::ast(), id)
-    let sp = spanned.span
-    let ty = spanned.value
+    let sp = spanned._.span
+    let ty = spanned._.value
     let self_is_parens = match ty {
         TypeNode::Unit | TypeNode::Tuple(_) | TypeNode::TupleAny | TypeNode::MappedTuple(..) -> true
         _ -> false
@@ -55,7 +55,7 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
     let doc = match ty {
         TypeNode::PatternBinding(name) -> {
             let l = Context::text("let ")
-            let n = Context::text(name.value)
+            let n = Context::text(name._.value)
             Context::concat([l, n])
         }
         TypeNode::PatternWildcard -> Context::text("_")
@@ -81,15 +81,15 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
             Context::concat([l, kd, col, st, vd, r])
         }
         TypeNode::ResultTy(ok, err) -> {
-            let ok_sp = Arena::ty(Fmt::ast(), ok).span
-            let err_sp = Arena::ty(Fmt::ast(), err).span
+            let ok_sp = Arena::ty(Fmt::ast(), ok)._.span
+            let err_sp = Arena::ty(Fmt::ast(), err)._.span
             let ok_doc = print_type(ok)
             let err_doc = print_type(err)
             let items: []SpannedDoc = [
                 SpannedDoc::(.{ span: ok_sp, doc: ok_doc }),
                 SpannedDoc::(.{ span: err_sp, doc: err_doc }),
             ]
-            Context::delimited_list("!<", ">", items, (sp.start, sp.end), false)
+            Context::delimited_list("!<", ">", items, (sp._.start, sp._.end), false)
         }
         TypeNode::OptionTy(inner) -> {
             let q = Context::text("?")
@@ -98,9 +98,9 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
         }
         TypeNode::Record(fields, tail) -> print_record_type(fields, tail, sp)
         TypeNode::Mapped(storage, pattern, iterable, key, field) -> {
-            let pat_sp = Arena::pattern(Fmt::ast(), pattern).span
+            let pat_sp = Arena::pattern(Fmt::ast(), pattern)._.span
             let mut parts: []DocId = [Context::text(".{{ in("), FmtExpr::print_expr(iterable)]
-            if pat_sp.start < pat_sp.end {
+            if pat_sp._.start < pat_sp._.end {
                 Array::push(mut parts, Context::text(") as "))
                 Array::push(mut parts, Pat::print_pattern(pattern))
                 Array::push(mut parts, Context::text(" -> "))
@@ -116,9 +116,9 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
             Context::concat(ref parts)
         }
         TypeNode::MappedTuple(storage, pattern, iterable, elem) -> {
-            let pat_sp = Arena::pattern(Fmt::ast(), pattern).span
+            let pat_sp = Arena::pattern(Fmt::ast(), pattern)._.span
             let mut parts: []DocId = [Context::text("(in("), FmtExpr::print_expr(iterable)]
-            if pat_sp.start < pat_sp.end {
+            if pat_sp._.start < pat_sp._.end {
                 Array::push(mut parts, Context::text(") as "))
                 Array::push(mut parts, Pat::print_pattern(pattern))
                 Array::push(mut parts, Context::text(" -> "))
@@ -132,7 +132,7 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
         }
         TypeNode::Callable(sig) -> {
             let kw = Context::text(if sig.is_linear { "linear fn" } else { "fn" })
-            let rest = Decl::print_signature_parts(sig, sp.start)
+            let rest = Decl::print_signature_parts(sig, sp._.start)
             Context::group_concat([kw, rest])
         }
         TypeNode::TypeFn(
@@ -214,8 +214,8 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
 
 pkg fn print_path(path: Path) @Fmt -> DocId {
     let mut parts: []DocId = []
-    let segs = path.segments
-    let path_end = path.span.end
+    let segs = path._.segments
+    let path_end = path._.span._.end
     recur in(0..len(segs)) as idx {
         if idx > 0 {
             Array::push(mut parts, Context::text("::"))
@@ -236,7 +236,7 @@ pkg fn print_generic_params(
         if g.is_effect {
             Array::push(mut parts, Context::text("@"))
         }
-        Array::push(mut parts, Context::text(g.name.value))
+        Array::push(mut parts, Context::text(g.name._.value))
         if len(g.bound) > 0 {
             let sep = if len(g.bound) == 1 && Context::is_bare_refinement(g.bound[0]) {
                 " "
@@ -258,7 +258,7 @@ pkg fn print_generic_params(
         Array::push(
             mut items,
             SpannedDoc::(.{
-                span: g.name.span,
+                span: g.name._.span,
                 doc: Context::concat(ref parts),
             }),
         )
@@ -268,8 +268,8 @@ pkg fn print_generic_params(
 
 pkg fn refinement_pred_span(pred: RefinementPred) @Fmt -> Span {
     match pred {
-        RefinementPred::Named(path) -> path.span
-        RefinementPred::ExprPred(expr) -> Arena::expr(Fmt::ast(), expr).span
+        RefinementPred::Named(path) -> path._.span
+        RefinementPred::ExprPred(expr) -> Arena::expr(Fmt::ast(), expr)._.span
         RefinementPred::Lambda(.., sp) -> sp
         RefinementPred::RangePred(.., sp) -> sp
         RefinementPred::InPred(.., sp) -> sp
@@ -282,7 +282,7 @@ pkg fn print_refinement_pred(pred: RefinementPred) @Fmt -> DocId {
         RefinementPred::ExprPred(expr) -> FmtExpr::print_expr(expr)
         RefinementPred::Lambda(param, body, sp) -> {
             let bs = Context::text("\\")
-            let p = Context::text(param.value)
+            let p = Context::text(param._.value)
             let arr = Context::text(" -> ")
             let e = FmtExpr::print_expr(body)
             let doc = Context::concat([bs, p, arr, e])
@@ -299,11 +299,11 @@ pkg fn print_refinement_pred(pred: RefinementPred) @Fmt -> DocId {
             let prefix = Context::text("in")
             let target_span = match target {
                 InTarget::RangeTarget(.., rsp) -> rsp
-                InTarget::ExprTarget(e) -> Arena::expr(Fmt::ast(), e).span
+                InTarget::ExprTarget(e) -> Arena::expr(Fmt::ast(), e)._.span
             }
             let target_doc = FmtExpr::print_in_target(target)
             let items: []SpannedDoc = [SpannedDoc::(.{ span: target_span, doc: target_doc })]
-            let list = Context::delimited_list("(", ")", items, (sp.start + 2, sp.end))
+            let list = Context::delimited_list("(", ")", items, (sp._.start + 2, sp._.end))
             Context::concat([prefix, list])
         }
     }
@@ -322,44 +322,45 @@ pkg fn print_forbids(via items: []Path) @Fmt -> DocId {
 }
 
 pkg fn print_obligations(ob: Obligations, is_ctl: bool = false) @Fmt -> DocId {
-    let has_visible_state = len(ob.state) > 0
-    if !is_ctl && ob.open_effects && ob.open_state && len(ob.effects) == 0 && !has_visible_state &&
-        len(ob.forbids) == 0 &&
-        len(ob.with_effects) == 0 {
+    let has_visible_state = len(ob._.state) > 0
+    if !is_ctl && ob._.open_effects && ob._.open_state && len(ob._.effects) == 0 &&
+        !has_visible_state &&
+        len(ob._.forbids) == 0 &&
+        len(ob._.with_effects) == 0 {
         return Context::text("@&")
     }
     let mut parts: []DocId = []
     if is_ctl {
         push_spaced(mut parts, Context::text("@ctl"))
     }
-    recur in(ob.effects) as eff_path {
+    recur in(ob._.effects) as eff_path {
         let at = Context::text("@")
         let p = print_path(eff_path)
         push_spaced(mut parts, Context::concat([at, p]))
     }
     match {
-        ob.open_effects && ob.open_state -> push_spaced(mut parts, Context::text("@&"))
-        ob.open_effects -> push_spaced(mut parts, Context::text("@.."))
+        ob._.open_effects && ob._.open_state -> push_spaced(mut parts, Context::text("@&"))
+        ob._.open_effects -> push_spaced(mut parts, Context::text("@.."))
         _ -> ()
     }
-    if len(ob.forbids) > 0 {
-        push_spaced(mut parts, print_forbids(ob.forbids))
+    if len(ob._.forbids) > 0 {
+        push_spaced(mut parts, print_forbids(ob._.forbids))
     }
-    if len(ob.with_effects) > 0 {
+    if len(ob._.with_effects) > 0 {
         let mut wparts: []DocId = [Context::text("@with(")]
-        recur in(0..len(ob.with_effects)) as i {
+        recur in(0..len(ob._.with_effects)) as i {
             if i > 0 {
                 Array::push(mut wparts, Context::text(", "))
             }
-            Array::push(mut wparts, print_path(ob.with_effects[i]))
+            Array::push(mut wparts, print_path(ob._.with_effects[i]))
         }
         Array::push(mut wparts, Context::text(")"))
         push_spaced(mut parts, Context::concat(ref wparts))
     }
-    if ob.open_state && !ob.open_effects {
+    if ob._.open_state && !ob._.open_effects {
         push_spaced(mut parts, Context::text("&.."))
     }
-    recur in(ob.state) as clause {
+    recur in(ob._.state) as clause {
         let clause_doc = print_state_clause(clause)
         push_spaced(mut parts, clause_doc)
     }
@@ -368,38 +369,38 @@ pkg fn print_obligations(ob: Obligations, is_ctl: bool = false) @Fmt -> DocId {
 
 pkg fn print_storage(storage: Storage, trailing_space: bool) @Fmt -> DocId {
     let mut parts: []DocId = []
-    if storage.bind_slot {
+    if storage._.bind_slot {
         Array::push(mut parts, Context::text("let "))
-        match storage.slot_path {
+        match storage._.slot_path {
             Some(path) -> Array::push(mut parts, print_path(path))
             None -> Array::push(mut parts, Context::text("_"))
         }
     }
-    if storage.bind_mode {
+    if storage._.bind_mode {
         push_spaced(mut parts, Context::text("let"))
-        let target = match storage.mode_path {
+        let target = match storage._.mode_path {
             Some(path) -> print_path(path)
             None -> Context::text("_")
         }
         Array::push(mut parts, Context::text(" "))
         Array::push(mut parts, target)
     } else {
-        if storage.variable {
+        if storage._.variable {
             Array::push(mut parts, Context::text("var"))
         }
-        if let Some(path) = storage.slot_path {
+        if let Some(path) = storage._.slot_path {
             push_spaced(mut parts, print_path(path))
         }
-        if let Some(expr) = storage.slot_expr {
+        if let Some(expr) = storage._.slot_expr {
             push_spaced(mut parts, FmtExpr::print_expr(expr))
         }
-        if let Some(m) = Ids::mode_as_str(storage.mode) {
+        if let Some(m) = Ids::mode_as_str(storage._.mode) {
             push_spaced(mut parts, Context::text(m))
         }
-        if let Some(path) = storage.mode_path {
+        if let Some(path) = storage._.mode_path {
             push_spaced(mut parts, print_path(path))
         }
-        if let Some(expr) = storage.access_expr {
+        if let Some(expr) = storage._.access_expr {
             push_spaced(mut parts, FmtExpr::print_expr(expr))
         }
     }
@@ -420,12 +421,12 @@ mut fn push_spaced(mut parts: []DocId, doc: DocId) @Fmt -> () {
 }
 
 fn print_segment(seg: Segment, path_end: int) @Fmt -> DocId {
-    let mut parts: []DocId = [Context::text(seg.name.value)]
-    let tail_slice = Spans::slice(Fmt::source(), seg.name.span.end, path_end)
-    if len(seg.arguments) > 0 || String::starts_with(tail_slice, "<>") {
+    let mut parts: []DocId = [Context::text(seg._.name._.value)]
+    let tail_slice = Spans::slice(Fmt::source(), seg._.name._.span._.end, path_end)
+    if len(seg._.arguments) > 0 || String::starts_with(tail_slice, "<>") {
         let mut items: []SpannedDoc = []
-        recur in(seg.arguments) as arg {
-            let sp = generic_arg_span(arg, seg.name.span)
+        recur in(seg._.arguments) as arg {
+            let sp = generic_arg_span(arg, seg._.name._.span)
             let doc = print_generic_arg(arg)
             Array::push(mut items, SpannedDoc::(.{ span: sp, doc }))
         }
@@ -433,7 +434,7 @@ fn print_segment(seg: Segment, path_end: int) @Fmt -> DocId {
             "<",
             ">",
             ref items,
-            (seg.name.span.end, path_end),
+            (seg._.name._.span._.end, path_end),
             false,
         )
         Array::push(mut parts, list)
@@ -443,9 +444,9 @@ fn print_segment(seg: Segment, path_end: int) @Fmt -> DocId {
 
 fn generic_arg_span(arg: GenericArg, fallback: Span) @Fmt -> Span {
     match arg {
-        GenericArg::TypeArg(t) -> Arena::ty(Fmt::ast(), t).span
-        GenericArg::ValueArg(e) -> Arena::expr(Fmt::ast(), e).span
-        GenericArg::ModeArg(s) -> s.mode_span ?? s.keyword_span ?? fallback
+        GenericArg::TypeArg(t) -> Arena::ty(Fmt::ast(), t)._.span
+        GenericArg::ValueArg(e) -> Arena::expr(Fmt::ast(), e)._.span
+        GenericArg::ModeArg(s) -> s._.mode_span ?? s._.keyword_span ?? fallback
         GenericArg::EffectArg(_, sp) -> sp
     }
 }
@@ -455,7 +456,7 @@ fn print_generic_arg(arg: GenericArg) @Fmt -> DocId {
         GenericArg::TypeArg(t) -> print_type(t)
         GenericArg::ValueArg(e) -> FmtExpr::print_expr(e)
         GenericArg::ModeArg(s) ->
-            if !s.variable && s.mode == Mode::Plain && s.mode_path == None && !s.bind_mode {
+            if !s._.variable && s._.mode == Mode::Plain && s._.mode_path == None && !s._.bind_mode {
                 Context::text("let")
             } else {
                 print_storage(s, false)
@@ -485,9 +486,9 @@ fn print_state_clause(clause: StateClause) @Fmt -> DocId {
             }
             let mut items: []SpannedDoc = []
             recur in(clause.bindings) as (storage, path) {
-                let psp = path.span
-                let d = if len(path.segments) == 0 {
-                    match storage.mode {
+                let psp = path._.span
+                let d = if len(path._.segments) == 0 {
+                    match storage._.mode {
                         Mode::Mut -> Context::text("mut")
                         Mode::Shared -> Context::text("^mut")
                         _ -> Context::text("ref")
@@ -503,7 +504,7 @@ fn print_state_clause(clause: StateClause) @Fmt -> DocId {
                 "&up(",
                 ")",
                 ref items,
-                (clause.span.start, clause.span.end),
+                (clause.span._.start, clause.span._.end),
                 false,
             )
         }
@@ -515,7 +516,7 @@ fn print_state_clause(clause: StateClause) @Fmt -> DocId {
             }
             let mut items: []SpannedDoc = []
             recur in(clause.bindings) as (storage, path) {
-                let psp = path.span
+                let psp = path._.span
                 let s = print_storage(storage, true)
                 let p = print_path(path)
                 Array::push(
@@ -527,7 +528,7 @@ fn print_state_clause(clause: StateClause) @Fmt -> DocId {
                 "&detach(",
                 ")",
                 ref items,
-                (clause.span.start, clause.span.end),
+                (clause.span._.start, clause.span._.end),
                 false,
             )
         }
@@ -539,13 +540,13 @@ fn print_tuple_type(via elems: [](Storage, TypeId), sp: Span) @Fmt -> DocId {
     recur in(elems) as (st, tid) {
         let s = print_storage(st, true)
         let t = print_type(tid)
-        let tsp = Arena::ty(Fmt::ast(), tid).span
+        let tsp = Arena::ty(Fmt::ast(), tid)._.span
         Array::push(
             mut items,
             SpannedDoc::(.{ span: tsp, doc: Context::concat([s, t]) }),
         )
     }
-    Context::delimited_list("(", ")", ref items, (sp.start, sp.end))
+    Context::delimited_list("(", ")", ref items, (sp._.start, sp._.end))
 }
 
 fn print_type_fn(any_params: bool, via params: []TypeId, result: TypeId) @Fmt -> DocId {
@@ -584,14 +585,14 @@ fn print_callable_pattern(spec: CallablePatSpec) @Fmt -> DocId {
 
 fn print_callable_pattern_parts(spec: CallablePatSpec) @Fmt -> DocId {
     let mut parts: []DocId = [Context::text("(")]
-    if spec.any_params {
+    if spec._.any_params {
         Array::push(mut parts, Context::text(".."))
     } else {
-        recur in(0..len(spec.params)) as idx {
+        recur in(0..len(spec._.params)) as idx {
             if idx > 0 {
                 Array::push(mut parts, Context::text(", "))
             }
-            let (m, tid) = spec.params[idx]
+            let (m, tid) = spec._.params[idx]
             let mt = callable_pattern_mode_text(m)
             if mt != "" {
                 Array::push(mut parts, Context::text(mt))
@@ -600,19 +601,19 @@ fn print_callable_pattern_parts(spec: CallablePatSpec) @Fmt -> DocId {
         }
     }
     Array::push(mut parts, Context::text(")"))
-    let ob_doc = print_obligations(spec.obligations)
+    let ob_doc = print_obligations(spec._.obligations)
     if ob_doc != Docs::EMPTY {
         Array::push(mut parts, Context::text(" "))
         Array::push(mut parts, ob_doc)
     }
     Array::push(mut parts, Context::text(" -> "))
-    if let Some(rm) = spec.result_mode {
+    if let Some(rm) = spec._.result_mode {
         let mt = callable_pattern_mode_text(rm)
         if mt != "" {
             Array::push(mut parts, Context::text(mt))
         }
     }
-    Array::push(mut parts, print_type(spec.result))
+    Array::push(mut parts, print_type(spec._.result))
     Context::concat(ref parts)
 }
 
@@ -621,12 +622,12 @@ fn print_nominal_pattern(outer: ?Name, payload: TypeId) @Fmt -> DocId {
     match outer {
         Some(name) -> {
             Array::push(mut parts, Context::text("let "))
-            Array::push(mut parts, Context::text(name.value))
+            Array::push(mut parts, Context::text(name._.value))
         }
         None -> Array::push(mut parts, Context::text("_"))
     }
     Array::push(mut parts, Context::text("::("))
-    let is_unit = Arena::ty(Fmt::ast(), payload).value == TypeNode::Unit
+    let is_unit = Arena::ty(Fmt::ast(), payload)._.value == TypeNode::Unit
     if !is_unit {
         Array::push(mut parts, print_type(payload))
     }
@@ -643,7 +644,7 @@ fn print_sum_pattern(
     match outer {
         Some(name) -> {
             Array::push(mut parts, Context::text("let "))
-            Array::push(mut parts, Context::text(name.value))
+            Array::push(mut parts, Context::text(name._.value))
         }
         None -> Array::push(mut parts, Context::text("_"))
     }
@@ -653,7 +654,7 @@ fn print_sum_pattern(
             Array::push(mut parts, Context::text(", "))
         }
         let v = variants[i]
-        Array::push(mut parts, Context::text(v.name.value))
+        Array::push(mut parts, Context::text(v.name._.value))
         if let Some(args) = v.payload {
             Array::push(mut parts, Context::text("("))
             recur in(0..len(args)) as j {
@@ -678,12 +679,12 @@ fn print_sum_pattern(
 fn print_refined_type(base: ?TypeId, via preds: []RefinementPred, sp: Span) @Fmt -> DocId {
     let n = len(ref preds)
     let tail_start = match base {
-        Some(b) -> Arena::ty(Fmt::ast(), b).span.end
-        None -> sp.start
+        Some(b) -> Arena::ty(Fmt::ast(), b)._.span._.end
+        None -> sp._.start
     }
-    let tail_span = Spans::make_span(sp.file, tail_start, sp.end)
+    let tail_span = Spans::make_span(sp._.file, tail_start, sp._.end)
     let force_break = n >= 3 || (n >= 2 && Tokens::has_newline_in_span(Fmt::source(), tail_span)) ||
-        Fmt::has_comment_in(tail_start, sp.end)
+        Fmt::has_comment_in(tail_start, sp._.end)
     let mut head_parts: []DocId = []
     if let Some(b) = base {
         Array::push(mut head_parts, print_type(b))
@@ -693,7 +694,7 @@ fn print_refined_type(base: ?TypeId, via preds: []RefinementPred, sp: Span) @Fmt
         let pred = preds[idx]
         let psp = refinement_pred_span(pred)
         if base != None || idx > 0 {
-            let (leading, had) = Fmt::emit_leading(psp.start, false)
+            let (leading, had) = Fmt::emit_leading(psp._.start, false)
             if had {
                 Array::push(mut tail_parts, Context::hard_line())
                 Array::push(mut tail_parts, leading)
@@ -732,7 +733,7 @@ fn print_sized_array_type(
         ) -> Array::push(mut parts, FmtExpr::print_type_range_parts(start, end, inclusive))
         ArrayLen::PatternBinding(name) -> {
             Array::push(mut parts, Context::text("let "))
-            Array::push(mut parts, Context::text(name.value))
+            Array::push(mut parts, Context::text(name._.value))
         }
         ArrayLen::PatternWildcard -> Array::push(mut parts, Context::text("_"))
     }
@@ -755,11 +756,11 @@ fn print_record_type(
             has_attrs = true
             let a_start = Tokens::attr_group_start_before(
                 Fmt::tokens(),
-                Arena::expr(Fmt::ast(), f.attrs[0]).span.start,
+                Arena::expr(Fmt::ast(), f.attrs[0])._.span._.start,
             )
             Array::push(
                 mut fparts,
-                Decl::print_meta_attrs(a_start, f.name.span.start, f.attrs),
+                Decl::print_meta_attrs(a_start, f.name._.span._.start, f.attrs),
             )
             Array::push(mut fparts, Context::hard_line())
         }
@@ -768,7 +769,7 @@ fn print_record_type(
             Array::push(mut fparts, Context::text(" "))
         }
         Array::push(mut fparts, print_storage(f.storage, true))
-        Array::push(mut fparts, Context::text(f.name.value))
+        Array::push(mut fparts, Context::text(f.name._.value))
         let sep = if Context::is_bare_refinement(f.ty) { " " } else { ": " }
         Array::push(mut fparts, Context::text(sep))
         Array::push(mut fparts, print_type(f.ty))
@@ -779,7 +780,7 @@ fn print_record_type(
         Array::push(
             mut items,
             SpannedDoc::(.{
-                span: f.name.span,
+                span: f.name._.span,
                 doc: Context::concat(ref fparts),
             }),
         )
@@ -790,34 +791,38 @@ fn print_record_type(
                 Array::push(
                     mut items,
                     SpannedDoc::(.{
-                        span: Spans::make_span(sp.file, Context::sat_sub(sp.end, 3), sp.end),
+                        span: Spans::make_span(sp._.file, Context::sat_sub(sp._.end, 3), sp._.end),
                         doc: Context::text(".."),
                     }),
                 )
             FieldTail::Named(name) -> {
                 let search_from = if nf > 0 {
-                    Arena::ty(Fmt::ast(), fields[nf - 1].ty).span.end
+                    Arena::ty(Fmt::ast(), fields[nf - 1].ty)._.span._.end
                 } else {
-                    sp.start
+                    sp._.start
                 }
-                let prefix = if Tokens::tail_has_let(Fmt::tokens(), search_from, name.span.start) {
+                let prefix = if Tokens::tail_has_let(
+                    Fmt::tokens(),
+                    search_from,
+                    name._.span._.start,
+                ) {
                     "..let "
                 } else {
                     ".."
                 }
                 let p = Context::text(prefix)
-                let n = Context::text(name.value)
+                let n = Context::text(name._.value)
                 Array::push(
                     mut items,
                     SpannedDoc::(.{
-                        span: name.span,
+                        span: name._.span,
                         doc: Context::concat([p, n]),
                     }),
                 )
             }
         }
     }
-    let doc = Context::delimited_list(".{{", "}}", ref items, (sp.start, sp.end))
+    let doc = Context::delimited_list(".{{", "}}", ref items, (sp._.start, sp._.end))
     if has_attrs { Context::group_forced(doc, true) } else { doc }
 }
 
@@ -833,14 +838,14 @@ fn print_sum_literal_type(via items: []SumLiteralItem, sp: Span) @Fmt -> DocId {
         let mut body: []DocId = []
         recur in(0..n) as i {
             Array::push(mut body, Context::hard_line())
-            Array::push(mut body, print_sum_literal_item(items[i], sp.end))
+            Array::push(mut body, print_sum_literal_item(items[i], sp._.end))
         }
         Array::push(mut parts, Context::indent_concat(ref body))
         Array::push(mut parts, Context::hard_line())
         Array::push(mut parts, Context::text("}}"))
     } else {
         Array::push(mut parts, Context::text("sum {{ "))
-        Array::push(mut parts, print_sum_literal_item(items[0], sp.end))
+        Array::push(mut parts, print_sum_literal_item(items[0], sp._.end))
         Array::push(mut parts, Context::text(" }}"))
     }
     Context::concat(ref parts)
@@ -850,9 +855,9 @@ fn print_sum_literal_item(item: SumLiteralItem, limit: int) @Fmt -> DocId {
     match item {
         SumLiteralItem::StaticItem(v) -> Decl::print_variant(v, limit)
         SumLiteralItem::MappedItem(pat, iterable, tag, payload) -> {
-            let pat_sp = Arena::pattern(Fmt::ast(), pat).span
+            let pat_sp = Arena::pattern(Fmt::ast(), pat)._.span
             let mut parts: []DocId = [Context::text("in("), FmtExpr::print_expr(iterable)]
-            if pat_sp.start < pat_sp.end {
+            if pat_sp._.start < pat_sp._.end {
                 Array::push(mut parts, Context::text(") as "))
                 Array::push(mut parts, Pat::print_pattern(pat))
                 Array::push(mut parts, Context::text(" -> ("))

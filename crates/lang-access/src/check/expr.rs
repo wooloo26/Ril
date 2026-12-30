@@ -452,8 +452,15 @@ impl Analyzer<'_> {
                 };
                 let mut projected =
                     self.project_observed(ctx, ledger, &value, (coordinate, mode, span));
+                let invariant_ty = match ast.expr(*base).value {
+                    Expr::Raw {
+                        base: raw_base,
+                        safe: false,
+                    } => self.ty(ast.expr(raw_base).span),
+                    _ => self.ty(ast.expr(*base).span),
+                };
                 if value.origins().any(|origin| origin.draft.is_some())
-                    && let Ty::Adt(adt) = self.ty(ast.expr(*base).span)
+                    && let Ty::Adt(adt) = invariant_ty
                     && self.program.has_type_invariants(adt.definition)
                 {
                     projected.transform(&mut |origin| {

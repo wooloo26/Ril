@@ -75,16 +75,16 @@ fn cmd_lex(file_path: str) @Fs::Read @Io::Output -> int {
         Err(code) -> return code
     }
     let out = Lexer::lex_with_recovery(src)
-    recur in(out.tokens) as tok {
-        let kname = Token::kind_name(tok.kind)
-        let tl = if tok.tight_left { "1" } else { "0" }
-        Io::println("{kname}\t{tok.span.start}\t{tok.span.end}\t{tl}")
+    recur in(out._.tokens) as tok {
+        let kname = Token::kind_name(tok._.kind)
+        let tl = if tok._.tight_left { "1" } else { "0" }
+        Io::println("{kname}\t{tok._.span._.start}\t{tok._.span._.end}\t{tl}")
     }
-    recur in(out.diagnostics) as d {
-        let code = Diag::code_str(d.code)
-        Io::eprintln("DIAG\t{code}\t{d.span.start}\t{d.span.end}\t{d.message}")
+    recur in(out._.diagnostics) as d {
+        let code = Diag::code_str(d._.code)
+        Io::eprintln("DIAG\t{code}\t{d._.span._.start}\t{d._.span._.end}\t{d._.message}")
     }
-    if len(out.diagnostics) > 0 { 1 } else { 0 }
+    if len(out._.diagnostics) > 0 { 1 } else { 0 }
 }
 
 fn cmd_cst_check(paths: []str) @Fs::Read @Io::Output -> int {
@@ -104,19 +104,21 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Output -> int {
                 let id = Spans::file_id_from_path(f)
                 match Spans::from_bytes(id, f, raw) {
                     Err(err) -> {
-                        Io::eprintln("ENC_ERR {f}: {err.message}")
+                        Io::eprintln("ENC_ERR {f}: {err._.message}")
                         failed += 1
                     }
                     Ok(src) -> {
                         let cst = Cst::lex_cst(src)
                         let rebuilt = Cst::reconstruct(cst, src)
                         match {
-                            len(cst.diagnostics) > 0 -> {
-                                let d = cst.diagnostics[0]
-                                Io::eprintln("LEX_ERR {f}: {Diag::code_str(d.code)} {d.message}")
+                            len(cst._.diagnostics) > 0 -> {
+                                let d = cst._.diagnostics[0]
+                                Io::eprintln(
+                                    "LEX_ERR {f}: {Diag::code_str(d._.code)} {d._.message}",
+                                )
                                 failed += 1
                             }
-                            rebuilt != src.text -> {
+                            rebuilt != src._.text -> {
                                 Io::eprintln("CST_MISMATCH {f}")
                                 failed += 1
                             }
@@ -139,31 +141,33 @@ fn cmd_parse(file_path: str) @Fs::Read @Io::Output -> int {
         Err(code) -> return code
     }
     let lex_out = Lexer::lex_with_recovery(src)
-    if len(lex_out.diagnostics) > 0 {
-        recur in(lex_out.diagnostics) as d {
-            Io::eprintln("LEX_ERR {file_path}: {Diag::code_str(d.code)} {d.message}")
+    if len(lex_out._.diagnostics) > 0 {
+        recur in(lex_out._.diagnostics) as d {
+            Io::eprintln("LEX_ERR {file_path}: {Diag::code_str(d._.code)} {d._.message}")
         }
         return 1
     }
-    let kind = Parser::infer_file_kind(src, lex_out.tokens)
-    match Parser::parse(src, lex_out.tokens, kind) {
+    let kind = Parser::infer_file_kind(src, lex_out._.tokens)
+    match Parser::parse(src, lex_out._.tokens, kind) {
         Ok(ast) -> {
             let items = Arena::items(ast)
             let counts = Arena::snapshot_len(ast)
             let ni = len(items)
-            let ne = counts.exprs
-            let nt = counts.types
-            let np = counts.patterns
-            let ns = counts.statements
+            let ne = counts._.exprs
+            let nt = counts._.types
+            let np = counts._.patterns
+            let ns = counts._.statements
             Io::println("ok: {ni} items, {ne} exprs, {nt} types, {np} patterns, {ns} stmts")
             0
         }
         Err(d) -> {
-            let (line, col) = match Spans::location(src, d.span.start) {
-                Some(loc) -> (loc.line, loc.column)
+            let (line, col) = match Spans::location(src, d._.span._.start) {
+                Some(loc) -> (loc._.line, loc._.column)
                 None -> (0, 0)
             }
-            Io::eprintln("PARSE_ERR {file_path}:{line}:{col}: {Diag::code_str(d.code)} {d.message}")
+            Io::eprintln(
+                "PARSE_ERR {file_path}:{line}:{col}: {Diag::code_str(d._.code)} {d._.message}",
+            )
             1
         }
     }
@@ -199,25 +203,25 @@ fn check_single_parse_file(f: str) @Fs::Read @Io::Output -> bool {
     let src = match Spans::from_bytes(id, f, raw) {
         Ok(s) -> s
         Err(err) -> {
-            Io::eprintln("ENC_ERR {f}: {err.message}")
+            Io::eprintln("ENC_ERR {f}: {err._.message}")
             return false
         }
     }
     let lex_out = Lexer::lex_with_recovery(src)
-    if len(lex_out.diagnostics) > 0 {
-        let d = lex_out.diagnostics[0]
-        Io::eprintln("LEX_ERR {f}: {Diag::code_str(d.code)} {d.message}")
+    if len(lex_out._.diagnostics) > 0 {
+        let d = lex_out._.diagnostics[0]
+        Io::eprintln("LEX_ERR {f}: {Diag::code_str(d._.code)} {d._.message}")
         return false
     }
-    let kind = Parser::infer_file_kind(src, lex_out.tokens)
-    match Parser::parse(src, lex_out.tokens, kind) {
+    let kind = Parser::infer_file_kind(src, lex_out._.tokens)
+    match Parser::parse(src, lex_out._.tokens, kind) {
         Ok(_) -> true
         Err(d) -> {
-            let (line, col) = match Spans::location(src, d.span.start) {
-                Some(loc) -> (loc.line, loc.column)
+            let (line, col) = match Spans::location(src, d._.span._.start) {
+                Some(loc) -> (loc._.line, loc._.column)
                 None -> (0, 0)
             }
-            Io::eprintln("PARSE_ERR {f}:{line}:{col}: {Diag::code_str(d.code)} {d.message}")
+            Io::eprintln("PARSE_ERR {f}:{line}:{col}: {Diag::code_str(d._.code)} {d._.message}")
             false
         }
     }
@@ -235,9 +239,9 @@ fn parse_fmt_kind(name: str) -> ?FileKind {
 
 fn emit_fmt_diags(via diags: []Diag::Diagnostic) @Io::Console -> () {
     recur in(diags) as d {
-        let code = Diag::code_str(d.code)
-        let msg = escape_diag_msg(d.message)
-        Io::eprintln("DIAG\t{code}\t{d.span.start}\t{d.span.end}\t{msg}")
+        let code = Diag::code_str(d._.code)
+        let msg = escape_diag_msg(d._.message)
+        Io::eprintln("DIAG\t{code}\t{d._.span._.start}\t{d._.span._.end}\t{msg}")
     }
 }
 
@@ -283,8 +287,8 @@ fn cmd_fmt_stdin(
     let src = match Spans::from_bytes(id, label, raw) {
         Ok(s) -> s
         Err(err) -> {
-            let msg = escape_diag_msg(err.message)
-            Io::eprintln("DIAG\tE0104\t{err.span.start}\t{err.span.end}\t{msg}")
+            let msg = escape_diag_msg(err._.message)
+            Io::eprintln("DIAG\tE0104\t{err._.span._.start}\t{err._.span._.end}\t{msg}")
             return 1
         }
     }
@@ -293,9 +297,9 @@ fn cmd_fmt_stdin(
         Err(code) -> return code
     }
     if check_only || show_diff {
-        if out != src.text {
+        if out != src._.text {
             if show_diff {
-                Io::print(Fmt::unified_diff(label, src.text, out))
+                Io::print(Fmt::unified_diff(label, src._.text, out))
             }
             return 1
         }
@@ -322,22 +326,22 @@ fn format_single_file(
     let src = match Spans::from_bytes(id, f, raw) {
         Ok(s) -> s
         Err(err) -> {
-            Io::eprintln("error: {f}: {err.message}")
+            Io::eprintln("error: {f}: {err._.message}")
             return 2
         }
     }
-    if Cst::is_suite_file(src.text) {
+    if Cst::is_suite_file(src._.text) {
         return 0
     }
     let out = match format_source_by_kind(src, kind_name, 2) {
         Ok(s) -> s
         Err(code) -> return code
     }
-    if out == src.text {
+    if out == src._.text {
         return 0
     }
     if show_diff {
-        Io::print(Fmt::unified_diff(f, src.text, out))
+        Io::print(Fmt::unified_diff(f, src._.text, out))
     }
     if check_only || show_diff {
         return 1
@@ -372,9 +376,9 @@ fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Output -> ()
     let src = match Spans::from_bytes(id, label, slice) {
         Ok(s) -> s
         Err(err) -> {
-            let msg = escape_diag_msg(err.message)
+            let msg = escape_diag_msg(err._.message)
             Io::println("ERR\t1")
-            Io::println("DIAG\tE0104\t{err.span.start}\t{err.span.end}\t{msg}")
+            Io::println("DIAG\tE0104\t{err._.span._.start}\t{err._.span._.end}\t{msg}")
             return
         }
     }
@@ -399,9 +403,9 @@ fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Output -> ()
             let count = len(diags)
             Io::println("ERR\t{count}")
             recur in(diags) as d {
-                let code = Diag::code_str(d.code)
-                let msg = escape_diag_msg(d.message)
-                Io::println("DIAG\t{code}\t{d.span.start}\t{d.span.end}\t{msg}")
+                let code = Diag::code_str(d._.code)
+                let msg = escape_diag_msg(d._.message)
+                Io::println("DIAG\t{code}\t{d._.span._.start}\t{d._.span._.end}\t{msg}")
             }
         }
     }
@@ -563,19 +567,19 @@ fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Output -> ()
     let src = match Spans::from_bytes(id, label, slice) {
         Ok(s) -> s
         Err(err) -> {
-            Io::println("ENC_ERR\tE0104\t{err.span.start}\t{err.span.end}")
+            Io::println("ENC_ERR\tE0104\t{err._.span._.start}\t{err._.span._.end}")
             return
         }
     }
     let lex_out = Lexer::lex_with_recovery(src)
-    if len(lex_out.diagnostics) > 0 {
-        let d = lex_out.diagnostics[0]
-        let code = Diag::code_str(d.code)
-        Io::println("LEX_ERR\t{code}\t{d.span.start}\t{d.span.end}")
+    if len(lex_out._.diagnostics) > 0 {
+        let d = lex_out._.diagnostics[0]
+        let code = Diag::code_str(d._.code)
+        Io::println("LEX_ERR\t{code}\t{d._.span._.start}\t{d._.span._.end}")
         return
     }
     let kind = if kind_name == "auto" {
-        Parser::infer_file_kind(src, lex_out.tokens)
+        Parser::infer_file_kind(src, lex_out._.tokens)
     } else {
         match parse_fmt_kind(kind_name) {
             Some(k) -> k
@@ -585,16 +589,16 @@ fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Output -> ()
             }
         }
     }
-    match Parser::parse(src, lex_out.tokens, kind) {
+    match Parser::parse(src, lex_out._.tokens, kind) {
         Ok(ast) -> {
-            let tok_count = len(lex_out.tokens)
+            let tok_count = len(lex_out._.tokens)
             let ni = len(Arena::items(ast))
             let digest = Hash::hash_ast(ast)
             Io::println("OK\t{tok_count}\t{ni}\t{digest}")
         }
         Err(d) -> {
-            let code = Diag::code_str(d.code)
-            Io::println("PARSE_ERR\t{code}\t{d.span.start}\t{d.span.end}")
+            let code = Diag::code_str(d._.code)
+            Io::println("PARSE_ERR\t{code}\t{d._.span._.start}\t{d._.span._.end}")
         }
     }
 }

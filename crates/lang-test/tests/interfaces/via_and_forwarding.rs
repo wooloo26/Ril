@@ -44,8 +44,8 @@ pub fn visit(node: Node) -> int {
     let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     alias.count += 1
-    node.action(^mut cell, ^mut alias)
-    match node.next { Some(tail) -> visit(tail); None -> cell.count }
+    node._.action(^mut cell, ^mut alias)
+    match node._.next { Some(tail) -> visit(tail); None -> cell.count }
 }
 "#;
     let mut provider = VirtualPackage::new(Unit::Lib);
@@ -430,12 +430,12 @@ pub ^mut fn build(^mut tail: Node, count: int) -> new(^mut tail) Node {
     recur 0..count as i..end {
         if i < end {
             let mut node = Node::(.{ var value: i, var ^mut next: Some(^mut head) })
-            node.value += 1
+            node._.value += 1
             head = ^mut node
             recur((i + 1)..end)
         }
     }
-    head.value += 1
+    head._.value += 1
     Node::(.{ var value: 0, var ^mut next: Some(^mut head) })
 }
 pub ^mut fn store(mut shelf: Shelf, ^mut tail: Node, count: int) -> () {
@@ -443,7 +443,7 @@ pub ^mut fn store(mut shelf: Shelf, ^mut tail: Node, count: int) -> () {
 }
 pub ^mut fn publish(mut pair: Pair, ^mut tail: Node, count: int) -> () {
     let mut head = build(^mut tail, count)
-    head.value += 1
+    head._.value += 1
     pair.left = ^mut head
     pair.right = ^mut head
 }
@@ -527,8 +527,9 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
             } else {
                 format!("link{}", depth - 1)
             };
-            read =
-                format!("match ref {parent}.next {{ Some(link{depth}) -> {read}; None -> {end} }}");
+            read = format!(
+                "match ref {parent}._.next {{ Some(link{depth}) -> {read}; None -> {end} }}"
+            );
         }
         read
     };
@@ -542,7 +543,7 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
     ] {
         for (setup, head) in [
             (
-                "let mut head = Chain::build(^mut tail, count)\nhead.value += 1",
+                "let mut head = Chain::build(^mut tail, count)\nhead._.value += 1",
                 "head",
             ),
             (
@@ -550,7 +551,7 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
                 "shelf.head",
             ),
             (
-                "let mut head = Chain::relay(identity, ^mut tail, count)\nhead.value += 1",
+                "let mut head = Chain::relay(identity, ^mut tail, count)\nhead._.value += 1",
                 "head",
             ),
         ] {
@@ -566,7 +567,7 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
                 let source = format!(
                     "use library/chain\n\
                      fn identity(via node: Chain::Node) -> via(node) Chain::Node {{ node }}\n\
-                     mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target.value = reader.value }}\n\
+                     mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target._.value = reader._.value }}\n\
                      fn run(count: int) -> () {{\n\
                         let mut tail = Chain::Node::(.{{ var value: 1, var ^mut next: None }})\n\
                         {setup}\n{spare}\n{read}\n\
@@ -598,7 +599,7 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
             let source = format!(
                 "use library/chain\n\
                  fn project(via head: Chain::Node) -> via(head) Chain::Node {{ {projection} }}\n\
-                 mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target.value = reader.value }}\n\
+                 mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target._.value = reader._.value }}\n\
                  fn run(count: int) -> () {{\n\
                     let mut tail = Chain::Node::(.{{ var value: 1, var ^mut next: None }})\n\
                     let ref found = ref Chain::relay(project, ^mut tail, count)\n\
@@ -627,13 +628,13 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
             client.entry.clone(),
             br#"
 use library/chain
-mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () { target.value = reader.value }
+mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () { target._.value = reader._.value }
 fn run(count: int) -> () {
     let mut tail = Chain::Node::(.{ var value: 1, var ^mut next: None })
     let mut first = Chain::Node::(.{ var value: 2, var ^mut next: None })
     let mut second = Chain::Node::(.{ var value: 3, var ^mut next: None })
-    first.value += 1
-    second.value += 1
+    first._.value += 1
+    second._.value += 1
     let mut pair = Chain::Pair.{ var ^mut left: first, var ^mut right: second }
     Chain::publish(mut pair, ^mut tail, count)
     copy(mut pair.left, ref pair.right)

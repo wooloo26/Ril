@@ -127,13 +127,13 @@ fn decode_output(raw: (int, ?int, bool, bytes, bytes)) -> Output {
 fn run_host(cmd: Command) @io -> !<Output, Error> {
     let raw = Result::map_error(
         run_raw(
-            cmd.program,
-            cmd.args,
-            cmd.cwd,
-            cmd.env,
-            cmd.clear_env,
-            cmd.stdin,
-            cmd.timeout_ms,
+            cmd._.program,
+            cmd._.args,
+            cmd._.cwd,
+            cmd._.env,
+            cmd._.clear_env,
+            cmd._.stdin,
+            cmd._.timeout_ms,
         ),
         decode_error,
     )?
@@ -149,17 +149,17 @@ pub use Runner::*
 
 -- Reports whether `out` exited normally with status `0`.
 pub fn is_ok(out: Output) -> bool {
-    !out.timed_out && out.signal == None && out.status == 0
+    !out._.timed_out && out._.signal == None && out._.status == 0
 }
 
 -- Decodes `out.stdout` as UTF-8, returning `None` on invalid UTF-8.
 pub fn stdout_text(out: Output) @gc -> ?str {
-    String::decode_utf8(out.stdout)
+    String::decode_utf8(out._.stdout)
 }
 
 -- Decodes `out.stderr` as UTF-8, returning `None` on invalid UTF-8.
 pub fn stderr_text(out: Output) @gc -> ?str {
-    String::decode_utf8(out.stderr)
+    String::decode_utf8(out._.stderr)
 }
 
 -- Linear child subprocess handles and lifecycle operations.
@@ -185,12 +185,12 @@ pub sub Child {
     pub fn spawn(cmd: Super::Command) @io @gc -> !<Child, Super::Error> {
         let id = Result::map_error(
             Super::spawn_raw(
-                cmd.program,
-                cmd.args,
-                cmd.cwd,
-                cmd.env,
-                cmd.clear_env,
-                cmd.stdin,
+                cmd._.program,
+                cmd._.args,
+                cmd._.cwd,
+                cmd._.env,
+                cmd._.clear_env,
+                cmd._.stdin,
             ),
             Super::decode_error,
         )?
@@ -241,11 +241,11 @@ pub sub Child {
         let f_err = if pipe_stderr { 4 } else { 0 }
         let (id, raw_in, raw_out, raw_err) = Result::map_error(
             Super::spawn_piped_raw(
-                cmd.program,
-                cmd.args,
-                cmd.cwd,
-                cmd.env,
-                cmd.clear_env,
+                cmd._.program,
+                cmd._.args,
+                cmd._.cwd,
+                cmd._.env,
+                cmd._.clear_env,
                 f_in | f_out | f_err,
             ),
             Super::decode_error,
@@ -277,7 +277,7 @@ pub use Child::(Child, PipedChild)
 meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub fn exec(cmd: Command) @io @gc -> !<never, Error> {
     Result::map_error(
-        exec_raw(cmd.program, cmd.args, cmd.cwd, cmd.env, cmd.clear_env),
+        exec_raw(cmd._.program, cmd._.args, cmd._.cwd, cmd._.env, cmd._.clear_env),
         decode_error,
     )
 }

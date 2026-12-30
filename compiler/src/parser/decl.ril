@@ -69,8 +69,8 @@ pkg fn is_fn_decl_start_at(idx: int) @Parser -> bool {
     if text == "mut" || text == "ref" {
         return in(idx + 1, 0..n) && Token::token_text(Parser::source(), toks[idx + 1]) == "fn"
     }
-    if tok.kind == Kind::Caret && in(idx + 1, 0..n) && toks[idx + 1].tight_left &&
-        toks[idx + 1].kind == Kind::Keyword(Kw::Mut) {
+    if tok._.kind == Kind::Caret && in(idx + 1, 0..n) && toks[idx + 1]._.tight_left &&
+        toks[idx + 1]._.kind == Kind::Keyword(Kw::Mut) {
         return in(idx + 2, 0..n) && Token::token_text(Parser::source(), toks[idx + 2]) == "fn"
     }
     false
@@ -107,9 +107,10 @@ pkg fn parse_function(
             let spans = raw_sig.obligations._.effect_spans
             recur in(0..len(effs)) as i {
                 let path = effs[i]
-                let eff_span = spans?[i] ?? path.span
-                let is_bare_ctl = len(path.segments) == 1 && len(path.segments[0].arguments) == 0 &&
-                    path.segments[0].name.value == "ctl"
+                let eff_span = spans?[i] ?? path._.span
+                let is_bare_ctl = len(path._.segments) == 1 &&
+                    len(path._.segments[0]._.arguments) == 0 &&
+                    path._.segments[0]._.name._.value == "ctl"
                 if is_bare_ctl {
                     if found_ctl {
                         return Err(Diag::error(
@@ -148,7 +149,7 @@ pkg fn parse_function(
     let body = if State::is_text("{{") && !operation {
         let block = Control::parse_block()?
         let is_empty_iface_block = !is_meta && Parser::kind() == FileKind::Interface &&
-            match Parser::expr(block).value {
+            match Parser::expr(block)._.value {
                 Expr::Block(stmts, h) -> len(stmts) == 0 && len(h) == 0
                 _ -> false
             }
@@ -191,7 +192,7 @@ fn is_bodyless_stop_tok() @Parser -> bool {
     }
     let is_meta_attr = t == "meta" &&
         match State::peek_token(1) {
-            Some(tok) -> tok.kind == Kind::LeftBracket && tok.tight_left
+            Some(tok) -> tok._.kind == Kind::LeftBracket && tok._.tight_left
             None -> false
         }
     if !is_meta_attr {
@@ -200,9 +201,9 @@ fn is_bodyless_stop_tok() @Parser -> bool {
     let toks = Parser::tokens()
     let n = len(toks)
     let end_idx = recur @diverge Parser::pos() as idx {
-        if idx + 1 < n && toks[idx].kind == Kind::Keyword(Kw::Meta) &&
-            toks[idx + 1].kind == Kind::LeftBracket &&
-            toks[idx + 1].tight_left {
+        if idx + 1 < n && toks[idx]._.kind == Kind::Keyword(Kw::Meta) &&
+            toks[idx + 1]._.kind == Kind::LeftBracket &&
+            toks[idx + 1]._.tight_left {
             let after_group = skip_bracket_group(ref toks, idx + 2)
             recur(State::skip_newlines_from(after_group))
         } else {
@@ -210,9 +211,9 @@ fn is_bodyless_stop_tok() @Parser -> bool {
         }
     }
     end_idx < n &&
-        (toks[end_idx].kind == Kind::Keyword(Kw::Pub) ||
-            toks[end_idx].kind == Kind::Keyword(Kw::Pkg) ||
-            toks[end_idx].kind == Kind::RightBrace)
+        (toks[end_idx]._.kind == Kind::Keyword(Kw::Pub) ||
+            toks[end_idx]._.kind == Kind::Keyword(Kw::Pkg) ||
+            toks[end_idx]._.kind == Kind::RightBrace)
 }
 
 fn parse_signature_where_proof(operation: bool) @Parser -> !<WhereProof, Diagnostic> {
@@ -374,10 +375,10 @@ pkg fn parse_signature(
             let _ = State::open_delim("(", ")", Layout::List)?
             let items = State::parse_list(")", \-> {
                 let st = ParsePath::parse_storage(false)?
-                if st.variable {
+                if st._.variable {
                     return Err(Diag::error(
                         Code::E0120,
-                        st.keyword_span ?? State::last_span(),
+                        st._.keyword_span ?? State::last_span(),
                         "'-> new(...)' provenance sources cannot be 'var'",
                     ))
                 }
@@ -442,12 +443,12 @@ pkg fn parse_parameter(named: bool, types_only: bool) @Parser -> !<Parameter, Di
         None
     }
     let name = match pat {
-        Some(pid) -> match Parser::pattern(pid).value {
+        Some(pid) -> match Parser::pattern(pid)._.value {
             Pattern::Binding(_, n) -> Some(n)
             _ -> None
         }
         None -> {
-            let ck = State::current().kind
+            let ck = State::current()._.kind
             let nt = State::next_text()
             let is_val_or_wild = ck == Kind::Ident(IdentKind::Value) ||
                 ck == Kind::Ident(IdentKind::Wildcard)
@@ -458,7 +459,7 @@ pkg fn parse_parameter(named: bool, types_only: bool) @Parser -> !<Parameter, Di
             }
         }
     }
-    let cur_k = State::current().kind
+    let cur_k = State::current()._.kind
     let is_prim_or_pascal = match cur_k {
         Kind::Primitive(_) | Kind::Ident(IdentKind::Pascal) -> true
         _ -> false
@@ -513,8 +514,8 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
                     ))
                 }
                 let after = State::current()
-                let is_tight_word = after.tight_left &&
-                    match after.kind {
+                let is_tight_word = after._.tight_left &&
+                    match after._.kind {
                         Kind::Ident(_) | Kind::Keyword(_) | Kind::Primitive(_) -> true
                         _ -> false
                     }
@@ -530,15 +531,15 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
                 recur()
             }
             let cur_tok = State::current()
-            if State::text() == "fn" && cur_tok.tight_left {
+            if State::text() == "fn" && cur_tok._.tight_left {
                 return Err(Diag::error(
                     Code::E0120,
                     Spans::join(at_span, State::cur_span()),
                     "unexpected keyword 'fn' after '@'; use '@.. @no(ctl)' for direct-only open effects",
                 ))
             }
-            if State::text() == "with" && cur_tok.tight_left &&
-                cur_tok.kind == Kind::Keyword(Kw::With) {
+            if State::text() == "with" && cur_tok._.tight_left &&
+                cur_tok._.kind == Kind::Keyword(Kw::With) {
                 if !allow_with {
                     return Err(Diag::error(
                         Code::E0120,
@@ -549,20 +550,20 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
                 parse_with_clause(at_span, mut with_effects, mut with_effect_spans)?
                 recur()
             }
-            if State::text() == "no" && cur_tok.tight_left &&
-                cur_tok.kind == Kind::Ident(IdentKind::Value) {
+            if State::text() == "no" && cur_tok._.tight_left &&
+                cur_tok._.kind == Kind::Ident(IdentKind::Value) {
                 parse_no_clause(at_span, mut forbids)?
                 recur()
             }
-            let is_eff = match cur_tok.kind {
+            let is_eff = match cur_tok._.kind {
                 | Kind::Ident(IdentKind::Value)
                 | Kind::Ident(IdentKind::Pascal)
                 | Kind::Primitive(_) -> true
                 _ -> false
             }
-            if is_eff && cur_tok.tight_left {
+            if is_eff && cur_tok._.tight_left {
                 let path = ParsePath::parse_path(Angle::TypeAngle, true)?
-                Array::push(mut effect_spans, Spans::join(at_span, path.span))
+                Array::push(mut effect_spans, Spans::join(at_span, path._.span))
                 Array::push(mut effects, path)
                 recur()
             }
@@ -581,9 +582,9 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
             }
             let cur_tok = State::current()
             let bad_clause = State::tight_kind(Kind::Keyword(Kw::Mut)) ||
-                (cur_tok.tight_left && State::at_shared_mut()) ||
+                (cur_tok._.tight_left && State::at_shared_mut()) ||
                 State::tight_kind(Kind::Keyword(Kw::Return)) ||
-                (cur_tok.tight_left && cur_tok.kind == Kind::Ident(IdentKind::Value) &&
+                (cur_tok._.tight_left && cur_tok._.kind == Kind::Ident(IdentKind::Value) &&
                     State::text() == "capture")
             if bad_clause {
                 return Err(Diag::error(
@@ -592,8 +593,8 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
                     "invalid state clause; expected '&up', '&up(ref|mut|^mut|...)', '&no(up)', '&detach', or open '&..'",
                 ))
             }
-            let kind: ?StateKind = if cur_tok.tight_left {
-                let k: ?StateKind = match cur_tok.kind {
+            let kind: ?StateKind = if cur_tok._.tight_left {
+                let k: ?StateKind = match cur_tok._.kind {
                     Kind::Ident(IdentKind::Value) if State::text() == "up" ->
                         Some(StateKind::Environment)
                     Kind::Ident(IdentKind::Value) if State::text() == "no" -> Some(StateKind::NoUp)
@@ -626,7 +627,8 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
                 }
                 let _ = State::open_delim("(", ")", Layout::List)?
                 State::skip_lines()
-                if State::current().kind == Kind::Ident(IdentKind::Value) && State::text() == "up" {
+                if State::current()._.kind == Kind::Ident(IdentKind::Value) &&
+                    State::text() == "up" {
                     let _ = State::bump_span()
                 } else {
                     return Err(Diag::error(
@@ -699,12 +701,12 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
 fn parse_state_binding(sk: StateKind) @Parser -> !<(Storage, Path), Diagnostic> {
     let st = ParsePath::parse_storage(false)?
     let mode_only = sk == StateKind::Environment && (State::is_text(")") || State::is_text(",")) &&
-        !st.variable &&
-        st.keyword_span == None &&
-        (st.mode == Mode::Ref || st.mode == Mode::Mut || st.mode == Mode::Shared)
+        !st._.variable &&
+        st._.keyword_span == None &&
+        (st._.mode == Mode::Ref || st._.mode == Mode::Mut || st._.mode == Mode::Shared)
     if !mode_only {
-        if sk == StateKind::Detach && (st.variable || st.mode != Mode::Plain) {
-            let err_span = st.mode_span ?? st.keyword_span ?? State::last_span()
+        if sk == StateKind::Detach && (st._.variable || st._.mode != Mode::Plain) {
+            let err_span = st._.mode_span ?? st._.keyword_span ?? State::last_span()
             return Err(Diag::error(
                 Code::E0120,
                 err_span,
@@ -773,11 +775,11 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
         }
         return parse_type_fn_decl()
     }
-    if State::current().kind == Kind::Ident(IdentKind::Value) && State::text() == "nom" {
+    if State::current()._.kind == Kind::Ident(IdentKind::Value) && State::text() == "nom" {
         let _ = State::bump_span()
         return parse_nominal_type_decl(is_linear, rep_vis, rep_vis_start)
     }
-    if State::current().kind == Kind::Ident(IdentKind::Value) && State::text() == "sum" {
+    if State::current()._.kind == Kind::Ident(IdentKind::Value) && State::text() == "sum" {
         let _ = State::bump_span()
         return parse_sum_type_decl(is_linear, rep_vis)
     }
@@ -831,12 +833,12 @@ fn parse_type_fn_decl() @Parser -> !<TypeDecl, Diagnostic> {
     let params = ParsePath::parse_generics()?
     recur in(params) as param {
         if param.is_effect {
-            return Err(Diag::error(Code::E0335, param.name.span, "type functions are pure"))
+            return Err(Diag::error(Code::E0335, param.name._.span, "type functions are pure"))
         }
-        if starts_with_ascii_lower(param.name.value) && len(param.bound) == 0 {
+        if starts_with_ascii_lower(param.name._.value) && len(param.bound) == 0 {
             return Err(Diag::error(
                 Code::E0544,
-                param.name.span,
+                param.name._.span,
                 "value type-function parameter requires a type or guard",
             ))
         }
@@ -885,7 +887,7 @@ fn parse_type_fn_decl() @Parser -> !<TypeDecl, Diagnostic> {
 fn parse_type_fn_return()
     @Parser
     -> !<(TypeFnReturn, TypeKind, RepVisibility, Span, bool), Diagnostic> {
-    let is_linear_type = State::current().kind == Kind::Ident(IdentKind::Value) &&
+    let is_linear_type = State::current()._.kind == Kind::Ident(IdentKind::Value) &&
         State::text() == "linear" &&
         State::next_text() == "type"
     let starts_nom_or_sum = match {
@@ -893,8 +895,8 @@ fn parse_type_fn_return()
         State::is_text("type") -> {
             let p1 = State::peek_token(1)
             match p1 {
-                Some(t) if t.kind == Kind::LeftParen && t.tight_left -> true
-                Some(t) if t.kind == Kind::Ident(IdentKind::Value) -> {
+                Some(t) if t._.kind == Kind::LeftParen && t._.tight_left -> true
+                Some(t) if t._.kind == Kind::Ident(IdentKind::Value) -> {
                     let nt = State::next_text()
                     nt == "nom" || nt == "sum"
                 }
@@ -923,11 +925,11 @@ fn parse_type_fn_return()
     let rep_vis_start = State::cur_span()
     let rep_vis = parse_decl_rep_vis("type")?
     match {
-        State::current().kind == Kind::Ident(IdentKind::Value) && State::text() == "nom" -> {
+        State::current()._.kind == Kind::Ident(IdentKind::Value) && State::text() == "nom" -> {
             let _ = State::bump_span()
             Ok(TypeFnReturn::RetNominal, TypeKind::Nominal, rep_vis, rep_vis_start, is_linear)
         }
-        State::current().kind == Kind::Ident(IdentKind::Value) && State::text() == "sum" -> {
+        State::current()._.kind == Kind::Ident(IdentKind::Value) && State::text() == "sum" -> {
             let _ = State::bump_span()
             Ok(TypeFnReturn::RetSum, TypeKind::Alias, rep_vis, rep_vis_start, is_linear)
         }
@@ -1161,14 +1163,14 @@ fn parse_data_type_definition() @Parser -> new !<TypeDefinition, Diagnostic> {
 
 fn parse_forbid_item() @Parser -> !<Path, Diagnostic> {
     let tok = State::current()
-    let is_ident = match tok.kind {
+    let is_ident = match tok._.kind {
         Kind::Ident(IdentKind::Value) | Kind::Ident(IdentKind::Pascal) -> true
         _ -> false
     }
     if !is_ident {
         return Err(Diag::error(
             Code::E0120,
-            tok.span,
+            tok._.span,
             "expected effect or behavior name in '@no(...)'",
         ))
     }
@@ -1195,9 +1197,9 @@ pkg mut fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> !<(), 
     }
     let src = Parser::source()
     recur in(items) as item {
-        let item_text = String::trim(Spans::slice_span(src, item.span))
+        let item_text = String::trim(Spans::slice_span(src, item._.span))
         let dup = recur in(forbids) as existing {
-            if String::trim(Spans::slice_span(src, existing.span)) == item_text {
+            if String::trim(Spans::slice_span(src, existing._.span)) == item_text {
                 true
             } else {
                 recur()
@@ -1208,7 +1210,7 @@ pkg mut fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> !<(), 
         if dup {
             return Err(Diag::error(
                 Code::E0120,
-                item.span,
+                item._.span,
                 "duplicate entry '{item_text}' in '@no(...)'",
             ))
         }
@@ -1241,9 +1243,9 @@ mut fn parse_with_clause(
     }
     let src = Parser::source()
     recur in(items) as item {
-        let item_text = String::trim(Spans::slice_span(src, item.span))
+        let item_text = String::trim(Spans::slice_span(src, item._.span))
         let dup = recur in(with_effects) as existing {
-            if String::trim(Spans::slice_span(src, existing.span)) == item_text {
+            if String::trim(Spans::slice_span(src, existing._.span)) == item_text {
                 true
             } else {
                 recur()
@@ -1254,11 +1256,11 @@ mut fn parse_with_clause(
         if dup {
             return Err(Diag::error(
                 Code::E0120,
-                item.span,
+                item._.span,
                 "duplicate entry '{item_text}' in '@with(...)'",
             ))
         }
-        Array::push(mut with_effect_spans, item.span)
+        Array::push(mut with_effect_spans, item._.span)
         Array::push(mut with_effects, item)
     }
     Ok()
@@ -1282,23 +1284,23 @@ fn parse_effect_alias_items() @Parser -> new !<[]Path, Diagnostic> {
             ))
         }
         let tok = State::current()
-        let is_ident = match tok.kind {
+        let is_ident = match tok._.kind {
             Kind::Ident(IdentKind::Value) | Kind::Ident(IdentKind::Pascal) -> true
             _ -> false
         }
         if !is_ident {
             return Err(Diag::error(
                 Code::E0120,
-                tok.span,
+                tok._.span,
                 "expected effect or behavior name in effect alias",
             ))
         }
         let path = ParsePath::parse_path(Angle::TypeAngle, true)?
-        if len(path.segments) == 1 && len(path.segments[0].arguments) == 0 &&
-            path.segments[0].name.value == "all" {
+        if len(path._.segments) == 1 && len(path._.segments[0]._.arguments) == 0 &&
+            path._.segments[0]._.name._.value == "all" {
             return Err(Diag::error(
                 Code::E0120,
-                path.span,
+                path._.span,
                 "'all' is only valid inside '@no(all)', not in an effect alias",
             ))
         }
@@ -1334,7 +1336,7 @@ pkg fn parse_effect() @Parser -> !<StmtKind, Diagnostic> {
         ))
     }
     let next_tight_ctl = match State::peek_token(1) {
-        Some(t) -> t.tight_left && Token::token_text(Parser::source(), t) == "ctl"
+        Some(t) -> t._.tight_left && Token::token_text(Parser::source(), t) == "ctl"
         None -> false
     }
     let is_ctl = if State::is_text("@") && next_tight_ctl {
@@ -1406,10 +1408,10 @@ pkg fn parse_effect() @Parser -> !<StmtKind, Diagnostic> {
 
 fn parse_decl_target_segment() @Parser -> !<Name, Diagnostic> {
     let name = State::parse_name(Some(Word::Value), false)?
-    if String::starts_with(name.value, "_") {
+    if String::starts_with(name._.value, "_") {
         return Err(Diag::error(
             Code::E0101,
-            name.span,
+            name._.span,
             "target path segment must be snake_case without a leading underscore",
         ))
     }
@@ -1420,7 +1422,7 @@ fn parse_decl_function() @Parser -> !<Function, Diagnostic> {
     let write_mode = parse_fn_write_mode()?
     let fn_span = State::require_text("fn")?
     let name = State::parse_name(Some(Word::Value), false)?
-    if name.value == "main" {
+    if name._.value == "main" {
         return Err(Diag::error(
             Code::E0904,
             fn_span,
@@ -1431,7 +1433,7 @@ fn parse_decl_function() @Parser -> !<Function, Diagnostic> {
     if len(generics) > 0 {
         return Err(Diag::error(
             Code::E0120,
-            name.span,
+            name._.span,
             "generic parameters are not allowed on 'ffi' functions",
         ))
     }
@@ -1467,7 +1469,7 @@ fn parse_decl_function() @Parser -> !<Function, Diagnostic> {
 }
 
 fn parse_plain_string_spec(what: str) @Parser -> !<(str, Span), Diagnostic> {
-    let k = State::current().kind
+    let k = State::current()._.kind
     if k == Kind::RawString || k == Kind::Bytes || k == Kind::RawBytes {
         let sp = State::bump_span()
         return Err(Diag::error(
@@ -1485,10 +1487,10 @@ fn parse_plain_string_spec(what: str) @Parser -> !<(str, Span), Diagnostic> {
     }
     let expr_id = ParseExpr::parse_string()?
     let expr_node = Parser::expr(expr_id)
-    let path_span = expr_node.span
-    let path_raw = match expr_node.value {
+    let path_span = expr_node._.span
+    let path_raw = match expr_node._.value {
         Expr::LiteralExpr(lit) -> {
-            let raw = lit.text
+            let raw = lit._.text
             let inner = match String::strip_prefix(raw, "\"") {
                 Some(s1) -> String::strip_suffix(s1, "\"") ?? raw
                 None -> raw
@@ -1532,12 +1534,12 @@ pkg fn parse_ffi_block() @Parser -> new !<StmtKind, Diagnostic> {
         ))
     }
     let first = parse_decl_target_segment()?
-    var target_span = first.span
+    var target_span = first._.span
     let mut target: []Name = [first]
     recur @diverge {
-        if State::is_text("/") && State::current().tight_left {
+        if State::is_text("/") && State::current()._.tight_left {
             let _ = State::bump_span()
-            if !State::current().tight_left {
+            if !State::current()._.tight_left {
                 return Err(Diag::error(
                     Code::E0120,
                     State::cur_span(),
@@ -1545,18 +1547,18 @@ pkg fn parse_ffi_block() @Parser -> new !<StmtKind, Diagnostic> {
                 ))
             }
             let seg = parse_decl_target_segment()?
-            target_span = Spans::join(target_span, seg.span)
+            target_span = Spans::join(target_span, seg._.span)
             Array::push(mut target, seg)
             recur()
         }
     }
     State::skip_lines()
-    let k = State::current().kind
+    let k = State::current()._.kind
     let module_override: ?(str, Span) = match {
         State::eat_text(":") -> {
             State::skip_lines()
             let (spec, spec_span) = parse_plain_string_spec("foreign module specifier")?
-            if len(ref target) == 1 && target[0].value == "c" {
+            if len(ref target) == 1 && target[0]._.value == "c" {
                 return Err(Diag::error(
                     Code::E0120,
                     spec_span,
@@ -1651,7 +1653,7 @@ pkg fn parse_import() @Parser -> !<Import, Diagnostic> {
                 let mut segs: []Name = [root]
                 recur @diverge {
                     if State::eat_text("/") {
-                        let is_kw_or_prim = match State::current().kind {
+                        let is_kw_or_prim = match State::current()._.kind {
                             Kind::Primitive(_) | Kind::Keyword(_) -> true
                             _ -> false
                         }
@@ -1748,7 +1750,7 @@ fn parse_sum_constructor(attrs: []ExprId, allow_gadt: bool) @Parser -> !<Variant
             State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
             if State::eat_text("->") {
                 State::skip_lines()
-                let is_mode = match State::current().kind {
+                let is_mode = match State::current()._.kind {
                     | Kind::Keyword(Kw::Ref)
                     | Kind::Keyword(Kw::Mut)
                     | Kind::Keyword(Kw::New)
@@ -1809,14 +1811,14 @@ fn parse_variant_payload_item() @Parser -> !<(Storage, TypeId), Diagnostic> {
 }
 
 fn check_tuple_elem_record_vis(elem_ty: TypeId) @Parser -> !<(), Diagnostic> {
-    let TypeNode::Record(fields, _) = Parser::ty(elem_ty).value else {
+    let TypeNode::Record(fields, _) = Parser::ty(elem_ty)._.value else {
         return Ok()
     }
     recur in(fields) as f {
         if f.visibility != RepVisibility::Transparent {
             return Err(Diag::error(
                 Code::E0120,
-                f.name.span,
+                f.name._.span,
                 "field visibility 'sub'/'pkg' is only allowed on root fields of a nominal record type",
             ))
         }

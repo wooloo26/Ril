@@ -43,8 +43,8 @@ fn pure_effect_mocks_run_without_io() -> () {
         render_banner()
     }
     assert_eq(res, "hello ada dt=250")
-    assert_eq(captured.stdout, "hello ada dt=250\n")
-    assert_eq(captured.stderr, "")
+    assert_eq(captured._.stdout, "hello ada dt=250\n")
+    assert_eq(captured._.stderr, "")
 }
 
 meta[Case, tag("effects")]
@@ -61,7 +61,7 @@ fn pure_in_memory_fs_mock_reads_writes_and_lists() -> !<(), str> {
     let final_files = Fs::Memory::snapshot(ref mem)
     assert_eq(raw, bytes"alpha")
     assert_eq(len(entries), 3)
-    assert_eq(meta_dir.kind, Fs::FileKind::Dir)
+    assert_eq(meta_dir._.kind, Fs::FileKind::Dir)
     assert_eq(final_files?["/app/c.txt"], Some(bytes"gamma"))
     Ok()
 }
@@ -80,7 +80,7 @@ fn with_fn_handlers_compose_flat_without_nesting() -> () {
     let captured = Io::Capture::finish(ref cap)
     let files = Fs::Memory::snapshot(ref mem)
     assert_eq(res, "hello grace dt=100")
-    assert_eq(captured.stdout, "hello grace dt=100\n")
+    assert_eq(captured._.stdout, "hello grace dt=100\n")
     assert_eq(files?["/cfg/out.txt"], Some(bytes"ril"))
 }
 
@@ -93,7 +93,7 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
                 status: 0,
                 signal: None,
                 timed_out: false,
-                stdout: String::encode_utf8("ran:{cmd.program}"),
+                stdout: String::encode_utf8("ran:{cmd._.program}"),
                 stderr: bytes"",
             })),
     )
@@ -168,7 +168,7 @@ fn temp_dir_and_process_io_integration() @io -> !<(), str> {
         })),
         Process::message,
     )?
-    assert_eq(out.status, 0)
+    assert_eq(out._.status, 0)
     assert_eq(Process::stdout_text(out), Some("proc-ok"))
 
     let (_, elapsed) = Time::measure_ms(\-> 1 + 1)

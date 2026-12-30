@@ -69,7 +69,7 @@ fn parse_pattern_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
     if len(alts) == 1 {
         return Ok(first)
     }
-    let first_span = Parser::pattern(first).span
+    let first_span = Parser::pattern(first)._.span
     Ok(Parser::add_pattern(State::join_last(first_span), Pattern::Or(alts)))
 }
 
@@ -114,7 +114,7 @@ fn parse_range_pattern(
         let (op_txt, op_sp) = State::bump_text_span()
         let inclusive = op_txt == "..="
         let cur_t = State::text()
-        let cur_k = State::current().kind
+        let cur_k = State::current()._.kind
         let at_end = cur_k == Kind::Newline || cur_k == Kind::Eof ||
             match cur_t {
                 "|" | "->" | "if" | "=" | "," | ";" | ")" | "]" | "}}" | "|>" | ":" | "" -> true
@@ -143,7 +143,7 @@ fn is_pattern_storage_start() @Parser -> bool {
     if State::at_shared_mut() {
         return true
     }
-    match State::current().kind {
+    match State::current()._.kind {
         | Kind::Keyword(Kw::Var)
         | Kind::Keyword(Kw::Mut)
         | Kind::Keyword(Kw::Ref)
@@ -242,7 +242,7 @@ fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
             #"record patterns do not use 'Type.{ ... }'; write 'Type::(.{ ... })' for nominal types or '.{ ... }' for records"#,
         ))
         State::eat_text("as") -> {
-            let ty = Parser::add_ty(path.span, TypeNode::Named(path))
+            let ty = Parser::add_ty(path._.span, TypeNode::Named(path))
             State::enter_nested()?
             defer {
                 State::exit_nested()
@@ -263,7 +263,7 @@ fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
     let tok_txt = State::text()
     let is_str_slice = tok_txt == "str" &&
         match State::peek_token(1) {
-            Some(t) -> t.tight_left && Token::token_text(Parser::source(), t) == "["
+            Some(t) -> t._.tight_left && Token::token_text(Parser::source(), t) == "["
             None -> false
         }
     let kind = match {
@@ -287,7 +287,7 @@ fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
             let n_ch = len(children)
             match {
                 n_ch == 0 -> Pattern::Unit
-                n_ch == 1 -> match Parser::pattern(children[0]).value {
+                n_ch == 1 -> match Parser::pattern(children[0])._.value {
                     Pattern::Rest(_) -> Pattern::TuplePat(children)
                     other -> other
                 }
@@ -331,7 +331,7 @@ fn parse_pattern_atom_fallback(
     start: Span,
     allow_range_bind: bool,
 ) @Parser -> !<Pattern, Diagnostic> {
-    let k = State::current().kind
+    let k = State::current()._.kind
     match k {
         Kind::Ident(IdentKind::Pascal) -> parse_pascal_pattern()
         Kind::Ident(IdentKind::Value) -> {
@@ -346,7 +346,7 @@ fn parse_pattern_atom_fallback(
         }
         Kind::StringStart -> {
             let expr_id = ParseExpr::parse_string()?
-            match Parser::expr(expr_id).value {
+            match Parser::expr(expr_id)._.value {
                 Expr::LiteralExpr(lit) -> Ok(Pattern::LiteralPat(lit))
                 _ ->
                     Err(Diag::error(
@@ -370,10 +370,10 @@ fn parse_pattern_literal() @Parser -> !<Literal, Diagnostic> {
     let minus = State::eat_text("-")
     let val = ParseExpr::parse_literal()?
     if minus {
-        if val.kind != LiteralKind::Int && val.kind != LiteralKind::F64 {
+        if val._.kind != LiteralKind::Int && val._.kind != LiteralKind::F64 {
             return Err(State::unexpected("minus in pattern must precede a number"))
         }
-        return Ok(Literal::(.{ kind: val.kind, text: "-{val.text}" }))
+        return Ok(Literal::(.{ kind: val._.kind, text: "-{val._.text}" }))
     }
     Ok(val)
 }
@@ -431,8 +431,9 @@ fn pattern_list_var_span(items: []PatternId) @Parser -> ?Span {
 
 pkg fn pattern_var_span(id: PatternId) @Parser -> ?Span {
     let node = Parser::pattern(id)
-    match node.value {
-        Pattern::Binding(storage, _) if storage.variable -> Some(storage.keyword_span ?? node.span)
+    match node._.value {
+        Pattern::Binding(storage, _) if storage._.variable ->
+            Some(storage._.keyword_span ?? node._.span)
         Pattern::TuplePat(items) | Pattern::Wrap(_, items) | Pattern::Or(items) ->
             pattern_list_var_span(items)
         Pattern::Slice(_, elems) -> pattern_list_var_span(elems)
@@ -442,8 +443,8 @@ pkg fn pattern_var_span(id: PatternId) @Parser -> ?Span {
             let n = len(fields)
             recur in(0..n) as i {
                 let f = fields[i]
-                if f.storage.variable {
-                    return Some(f.storage.keyword_span ?? f.name.span)
+                if f.storage._.variable {
+                    return Some(f.storage._.keyword_span ?? f.name._.span)
                 }
                 match f.pattern {
                     Some(pid) -> match pattern_var_span(pid) {
@@ -477,9 +478,9 @@ fn pattern_list_forbidden_mode_span(items: []PatternId, allow_ref: bool) @Parser
 
 pkg fn pattern_forbidden_mode_span(id: PatternId, allow_ref: bool) @Parser -> ?Span {
     let node = Parser::pattern(id)
-    match node.value {
-        Pattern::Binding(storage, _) if mode_forbidden_in_let(storage.mode, allow_ref) ->
-            Some(storage.mode_span ?? node.span)
+    match node._.value {
+        Pattern::Binding(storage, _) if mode_forbidden_in_let(storage._.mode, allow_ref) ->
+            Some(storage._.mode_span ?? node._.span)
         Pattern::TuplePat(items) | Pattern::Wrap(_, items) | Pattern::Or(items) ->
             pattern_list_forbidden_mode_span(items, allow_ref)
         Pattern::Slice(_, elems) -> pattern_list_forbidden_mode_span(elems, allow_ref)
@@ -487,8 +488,8 @@ pkg fn pattern_forbidden_mode_span(id: PatternId, allow_ref: bool) @Parser -> ?S
         Pattern::DynamicConstructor(.., Some(pid)) -> pattern_forbidden_mode_span(pid, allow_ref)
         Pattern::RecordPat(fields, _) -> {
             recur in(fields) as f {
-                if mode_forbidden_in_let(f.storage.mode, allow_ref) {
-                    return Some(f.storage.mode_span ?? f.name.span)
+                if mode_forbidden_in_let(f.storage._.mode, allow_ref) {
+                    return Some(f.storage._.mode_span ?? f.name._.span)
                 }
                 if let Some(pid) = f.pattern &&
                     let Some(sp) = pattern_forbidden_mode_span(pid, allow_ref) {

@@ -764,7 +764,7 @@ impl Checker<'_> {
         loop {
             match &ast.expr(expr).value {
                 Expr::Index { .. } => return true,
-                Expr::Member { base, .. } => expr = *base,
+                Expr::Member { base, .. } | Expr::Raw { base, safe: false } => expr = *base,
                 _ => return false,
             }
         }
@@ -788,7 +788,7 @@ impl Checker<'_> {
                     }
                     expr = *base;
                 }
-                Expr::Member { base, .. } => expr = *base,
+                Expr::Member { base, .. } | Expr::Raw { base, safe: false } => expr = *base,
                 _ => return self.place_in(file, expr),
             }
         }
@@ -892,11 +892,21 @@ impl Checker<'_> {
                 .map(|ty| self.immutable_value_record_fields(env, &ty))
                 .unwrap_or_default();
             let is_preserved_field = |p: &Place| -> bool {
-                !preserved_fields.is_empty()
-                    && p.root == place.root
-                    && p.path.len() == place.path.len() + 1
-                    && p.path.starts_with(&place.path)
-                    && matches!(p.path.last(), Some(crate::solver::PathStep::Field(name)) if preserved_fields.contains(name.as_str()))
+                if preserved_fields.is_empty()
+                    || p.root != place.root
+                    || !p.path.starts_with(&place.path)
+                {
+                    return false;
+                }
+                let Some(tail) = p.path.get(place.path.len()..) else {
+                    return false;
+                };
+                matches!(
+                    tail,
+                    [crate::solver::PathStep::Field(name)]
+                        | [crate::solver::PathStep::Inner, crate::solver::PathStep::Field(name)]
+                        if preserved_fields.contains(name.as_str())
+                )
             };
             // Soundness fix: ALWAYS invalidate `Len(place.*)` when `!preserve_len`, even when
             // `place` is an indexed sub-collection `xs.0` (since `p.extends(&place)` preserves

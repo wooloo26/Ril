@@ -1263,14 +1263,13 @@ impl Checker<'_> {
             }
         }
         let is_preserved_field = |p: &Place| -> bool {
-            p.path.len() == 1
-                && matches!(
-                    p.path.first(),
-                    Some(PathStep::Field(name))
-                        if preserved_by_root
-                            .get(&p.root)
-                            .is_some_and(|fs| fs.contains(name.as_str()))
-                )
+            matches!(
+                p.path.as_slice(),
+                [PathStep::Field(name)] | [PathStep::Inner, PathStep::Field(name)]
+                    if preserved_by_root
+                        .get(&p.root)
+                        .is_some_and(|fs| fs.contains(name.as_str()))
+            )
         };
         if !muts.mutated_places.is_empty()
             || !muts.indexed_places.is_empty()

@@ -38,7 +38,7 @@ use std/test::assert
             assert(len("abc") == 3)
 
             -- Static record defaults evaluated
-            assert(DEFAULT_CFG.host == "localhost" && DEFAULT_CFG.port == 9000)
+            assert(DEFAULT_CFG._.host == "localhost" && DEFAULT_CFG._.port == 9000)
 
             -- Safe map indexing preserves ??int
             let m: [str: ?int] = ["a": None, "b": Some(7)]

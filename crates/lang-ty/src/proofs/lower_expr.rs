@@ -201,7 +201,7 @@ impl Checker<'_> {
                     reason: "boolean variable is outside the decidable proof fragment",
                 })
             }
-            Expr::Member { safe: false, .. } => {
+            Expr::Member { safe: false, .. } | Expr::Raw { safe: false, .. } => {
                 if let Some(p) = self.lower_tf_place(file, expr, locals) {
                     return Ok(ProofPred::Bool {
                         atom: ProofAtom::Val(p),

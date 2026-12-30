@@ -88,13 +88,13 @@ mut fn mix_str(mut h: Hasher, s: str) -> () {
 }
 
 mut fn mix_span(mut h: Hasher, sp: Span) -> () {
-    mix(mut h, sp.start)
-    mix(mut h, sp.end)
+    mix(mut h, sp._.start)
+    mix(mut h, sp._.end)
 }
 
 mut fn mix_name(mut h: Hasher, name: Name) -> () {
-    mix_str(mut h, name.value)
-    mix_span(mut h, name.span)
+    mix_str(mut h, name._.value)
+    mix_span(mut h, name._.span)
 }
 
 mut fn mix_opt_name(mut h: Hasher, opt: ?Name) -> () {
@@ -168,7 +168,7 @@ mut fn mix_type_kind(mut h: Hasher, k: TypeKind) -> () {
 mut fn mix_literal(mut h: Hasher, lit: Literal) -> () {
     mix(
         mut h,
-        match lit.kind {
+        match lit._.kind {
             LiteralKind::Bool -> 0
             LiteralKind::Int -> 1
             LiteralKind::Char -> 2
@@ -179,16 +179,16 @@ mut fn mix_literal(mut h: Hasher, lit: Literal) -> () {
             LiteralKind::RawBytes -> 7
         },
     )
-    mix_str(mut h, lit.text)
+    mix_str(mut h, lit._.text)
 }
 
 mut fn hash_path(via ast: Ast, mut h: Hasher, p: Path) -> () {
-    mix_span(mut h, p.span)
-    let segs = p.segments
+    mix_span(mut h, p._.span)
+    let segs = p._.segments
     mix(mut h, len(segs))
     recur in(segs) as seg {
-        mix_name(mut h, seg.name)
-        let args = seg.arguments
+        mix_name(mut h, seg._.name)
+        let args = seg._.arguments
         mix(mut h, len(args))
         recur in(args) as arg {
             hash_generic_arg(ast, mut h, arg)
@@ -272,14 +272,14 @@ mut fn hash_stmts(via ast: Ast, mut h: Hasher, xs: []StmtId) -> () {
 }
 
 mut fn hash_storage(via ast: Ast, mut h: Hasher, st: Storage) -> () {
-    mix_bool(mut h, st.variable)
-    mix_mode(mut h, st.mode)
-    hash_opt_path(ast, mut h, st.slot_path)
-    hash_opt_path(ast, mut h, st.mode_path)
-    hash_opt_expr(ast, mut h, st.slot_expr)
-    hash_opt_expr(ast, mut h, st.access_expr)
-    mix_bool(mut h, st.bind_slot)
-    mix_bool(mut h, st.bind_mode)
+    mix_bool(mut h, st._.variable)
+    mix_mode(mut h, st._.mode)
+    hash_opt_path(ast, mut h, st._.slot_path)
+    hash_opt_path(ast, mut h, st._.mode_path)
+    hash_opt_expr(ast, mut h, st._.slot_expr)
+    hash_opt_expr(ast, mut h, st._.access_expr)
+    mix_bool(mut h, st._.bind_slot)
+    mix_bool(mut h, st._.bind_mode)
 }
 
 mut fn hash_generic_arg(via ast: Ast, mut h: Hasher, arg: GenericArg) -> () {
@@ -342,11 +342,11 @@ mut fn hash_params(via ast: Ast, mut h: Hasher, params: []Parameter) -> () {
 }
 
 mut fn hash_obligations(via ast: Ast, mut h: Hasher, ob: Obligations) -> () {
-    hash_paths(ast, mut h, ob.effects)
-    mix_bool(mut h, ob.open_effects)
-    hash_paths(ast, mut h, ob.forbids)
-    hash_paths(ast, mut h, ob.with_effects)
-    let st = ob.state
+    hash_paths(ast, mut h, ob._.effects)
+    mix_bool(mut h, ob._.open_effects)
+    hash_paths(ast, mut h, ob._.forbids)
+    hash_paths(ast, mut h, ob._.with_effects)
+    let st = ob._.state
     mix(mut h, len(st))
     recur in(st) as cl {
         mix_state_kind(mut h, cl.kind)
@@ -358,7 +358,7 @@ mut fn hash_obligations(via ast: Ast, mut h: Hasher, ob: Obligations) -> () {
             hash_path(ast, mut h, p)
         }
     }
-    mix_bool(mut h, ob.open_state)
+    mix_bool(mut h, ob._.open_state)
 }
 
 mut fn hash_refinement_pred(via ast: Ast, mut h: Hasher, pred: RefinementPred) -> () {
@@ -573,8 +573,8 @@ mut fn hash_variant(via ast: Ast, mut h: Hasher, v: Variant) -> () {
 
 mut fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
     let node = Arena::stmt(ast, id)
-    mix_span(mut h, node.span)
-    let st = node.value
+    mix_span(mut h, node._.span)
+    let st = node._.value
     mix_vis(mut h, st.visibility)
     hash_exprs(ast, mut h, st.attrs)
     match st.kind {
@@ -745,8 +745,8 @@ mut fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
 
 mut fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
     let node = Arena::ty(ast, id)
-    mix_span(mut h, node.span)
-    match node.value {
+    mix_span(mut h, node._.span)
+    match node._.value {
         TypeNode::PatternBinding(n) -> {
             mix(mut h, 1)
             mix_name(mut h, n)
@@ -968,9 +968,9 @@ mut fn hash_sum_literal_item(via ast: Ast, mut h: Hasher, item: SumLiteralItem) 
 
 mut fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
     let node = Arena::expr(ast, id)
-    mix_span(mut h, node.span)
+    mix_span(mut h, node._.span)
     mix_bool(mut h, Arena::is_grouped(ast, id))
-    match node.value {
+    match node._.value {
         Expr::PathExpr(p) -> {
             mix(mut h, 1)
             hash_path(ast, mut h, p)
@@ -1194,8 +1194,8 @@ mut fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
                 mix_mode(mut h, init.mode)
                 hash_pat(ast, mut h, init.pattern)
             }
-            hash_where_proofs(ast, mut h, spec.invariants)
-            hash_stmts(ast, mut h, spec.helpers)
+            hash_where_proofs(ast, mut h, spec._.invariants)
+            hash_stmts(ast, mut h, spec._.helpers)
             hash_expr(ast, mut h, body)
             hash_opt_expr(ast, mut h, exit)
         }
@@ -1274,8 +1274,8 @@ mut fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
 
 mut fn hash_pat(via ast: Ast, mut h: Hasher, id: PatternId) -> () {
     let node = Arena::pattern(ast, id)
-    mix_span(mut h, node.span)
-    match node.value {
+    mix_span(mut h, node._.span)
+    match node._.value {
         Pattern::Wildcard -> mix(mut h, 1)
         Pattern::Unit -> mix(mut h, 2)
         Pattern::Binding(st, n) -> {

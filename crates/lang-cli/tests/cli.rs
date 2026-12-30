@@ -608,7 +608,7 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     .unwrap();
     fs::write(
         prov.join("src/helper.ril"),
-        "use pkg/token\npub fn read_id(t: Token::Token) -> int { t.id }\n",
+        "use pkg/token\npub fn read_id(t: Token::Token) -> int { t._.id }\n",
     )
     .unwrap();
     let iface_dir = opaque_root.join("provider_ifaces");
@@ -642,7 +642,7 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     .unwrap();
     fs::write(
         cons.join("src/lib.ril"),
-        "use provider/token\nuse provider/helper\npub fn ok() -> int { Helper::read_id(Token::make(7)) }\npub fn bad() -> int { let t = Token::make(7)\n t.id }\n",
+        "use provider/token\nuse provider/helper\npub fn ok() -> int { Helper::read_id(Token::make(7)) }\npub fn bad() -> int { let t = Token::make(7)\n t._.id }\n",
     )
     .unwrap();
     let check_cons = Command::new(ril_bin())

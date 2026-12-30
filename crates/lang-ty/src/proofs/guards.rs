@@ -660,6 +660,25 @@ impl Checker<'_> {
                     }
                 }
             }
+            Expr::Raw { base, safe: false } => {
+                let base_val = self.eval_guard_arg(def_file, ProofAstArg::Expr(*base), mapping)?;
+                match (base_val, mapping) {
+                    (ProofArgVal::Place(mut p), _) => {
+                        p.path.push(PathStep::Inner);
+                        Some(ProofArgVal::Place(p))
+                    }
+                    (ProofArgVal::Expr(e), GuardArgMap::Caller { env, .. }) => {
+                        if let Some(mut p) = self.resolve_place(env, e) {
+                            p.path.push(PathStep::Inner);
+                            Some(ProofArgVal::Place(p))
+                        } else {
+                            self.project_expr_path(env, e, &[PathStep::Inner])
+                                .map(ProofArgVal::Expr)
+                        }
+                    }
+                    _ => None,
+                }
+            }
             Expr::Member {
                 base,
                 member,
@@ -811,6 +830,21 @@ impl Checker<'_> {
                     return Some(CallerArgRef::Place(Place::local(id)));
                 }
                 None
+            }
+            Expr::Raw { base, safe: false } => {
+                let base_ref = self.resolve_callee_guard_arg_for_return(
+                    env,
+                    def_file,
+                    *base,
+                    formal_to_caller,
+                )?;
+                match base_ref {
+                    CallerArgRef::Place(mut p) => {
+                        p.path.push(PathStep::Inner);
+                        Some(CallerArgRef::Place(p))
+                    }
+                    _ => None,
+                }
             }
             Expr::Member {
                 base,

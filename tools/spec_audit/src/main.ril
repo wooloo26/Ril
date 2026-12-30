@@ -62,16 +62,16 @@ fn run_audit(
     let rust_test_paths = collect_crate_rust_tests(Path::join(root, "crates"))
 
     let trace = Coverage::analyze_traceability(
-        spec_report.codes,
+        spec_report._.codes,
         rust_codes,
         suite_paths,
         rust_test_paths,
     )
 
     let mut all_errors: []str = []
-    Array::extend(mut all_errors, spec_report.errors)
-    Array::extend(mut all_errors, trace.errors)
-    let unknown_msgs = trace.unknown_codes
+    Array::extend(mut all_errors, spec_report._.errors)
+    Array::extend(mut all_errors, trace._.errors)
+    let unknown_msgs = trace._.unknown_codes
         |> Array::map(\u -> "test corpus references unknown SPEC code {u}")
     Array::extend(mut all_errors, unknown_msgs)
 
@@ -100,11 +100,11 @@ fn run_audit(
     if json_mode {
         Io::println(Json::encode(
             .{
-                spec_codes: trace.spec_code_count,
-                rust_codes: trace.rust_code_count,
-                covered_codes: trace.covered_code_count,
-                code_fences: spec_report.code_fences,
-                ebnf_fences: spec_report.ebnf_fences,
+                spec_codes: trace._.spec_code_count,
+                rust_codes: trace._.rust_code_count,
+                covered_codes: trace._.covered_code_count,
+                code_fences: spec_report._.code_fences,
+                ebnf_fences: spec_report._.ebnf_fences,
                 std_files_checked,
                 error_count: len(ref all_errors),
             },
@@ -112,17 +112,17 @@ fn run_audit(
         ))
     } else {
         Io::println(
-            "spec_audit: {trace.spec_code_count} SPEC codes ({trace.rust_code_count} in codes.rs), {spec_report.code_fences} code fences, {spec_report.ebnf_fences} ebnf fences",
+            "spec_audit: {trace._.spec_code_count} SPEC codes ({trace._.rust_code_count} in codes.rs), {spec_report._.code_fences} code fences, {spec_report._.ebnf_fences} ebnf fences",
         )
         Io::println(
-            "traceability: {trace.covered_code_count}/{trace.spec_code_count} E0xxx codes covered across {trace.suite_files} .ril suites and {trace.rust_test_files} Rust test files",
+            "traceability: {trace._.covered_code_count}/{trace._.spec_code_count} E0xxx codes covered across {trace._.suite_files} .ril suites and {trace._.rust_test_files} Rust test files",
         )
         if check_std_docs {
             Io::println("stdlib docs: audited {std_files_checked} std/*.ril files")
         }
-        if len(trace.uncovered_codes) > 0 {
-            let missing = String::join(trace.uncovered_codes, ", ")
-            Io::println("uncovered ({len(trace.uncovered_codes)}): {missing}")
+        if len(trace._.uncovered_codes) > 0 {
+            let missing = String::join(trace._.uncovered_codes, ", ")
+            Io::println("uncovered ({len(trace._.uncovered_codes)}): {missing}")
         }
         Array::each(ref all_errors, \err -> Io::eprintln("ERROR: {err}"))
     }

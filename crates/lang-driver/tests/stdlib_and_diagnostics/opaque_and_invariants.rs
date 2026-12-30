@@ -38,8 +38,8 @@ pub fn make_token(id: int) -> Token {
 
 pub fn read_token(t: Token) -> int {
     let raw: .{ id: int, tag: str } = t._
-    assert(raw.id == t._.id && t.tag == "ok")
-    t.id
+    assert(raw.id == t._.id && t._.tag == "ok")
+    t._.id
 }
 
 pub fn make_port(n: int |> Between<1, 65535>) -> Port {
@@ -160,7 +160,7 @@ pub fn make_cursor(data: bytes) -> new Cursor { Cursor::(.{ data }) }
         "use dep/types::Token\nfn main() -> () { let _ = Token::(.{ id: 1 }) }\n",
         "use dep/types::Mode\nfn main() -> () { let _ = Mode::Fast }\n",
         "use dep/types::Token\nmeta let KEYS = Meta::field_keys(<Token>)\nfn main() -> () {}\n",
-        "use dep/types\nfn main() -> () { let c = Types::make_cursor(bytes\"hi\"); let _ = c.pos }\n",
+        "use dep/types\nfn main() -> () { let c = Types::make_cursor(bytes\"hi\"); let _ = c._.pos }\n",
         "use dep/types\nfn main() -> () { let c = Types::make_cursor(bytes\"hi\"); let _ = c._ }\n",
         "use dep/types::Cursor\nfn main() -> () { let _ = Cursor::(.{ data: bytes\"hi\" }) }\n",
         "use dep/types::Cursor\nmeta let KEYS = Meta::field_keys(<Cursor>)\nfn main() -> () {}\n",
@@ -203,7 +203,7 @@ fn main() -> () {
     assert(meta Meta::is_writable(<Set<int>>))
     assert(meta Meta::is_composite(<Set<int>>))
     let c = Types::make_cursor(bytes"hi")
-    let d: Cursor.data = c.data
+    let d: Cursor._.data = c._.data
     let Cursor::(.{ data, .. }) = c
     assert(len(d) == 2 && len(data) == 2)
 }
@@ -282,6 +282,30 @@ fn main() -> () {
         lang_driver::fmt_tool::format_source(&source, lang_syntax::parser::FileKind::Module)
             .map_err(|d| format!("format failed: {d:?}"))?;
     assert_eq!(formatted, fmt_src);
+
+    // 6. Direct projection on nominal emits E0337 with a safe Fix inserting `._`.
+    let mut direct_proj = VirtualPackage::new(Unit::Lib);
+    direct_proj.entry = PathBuf::from("pkg/direct.ril");
+    direct_proj.insert(
+        direct_proj.entry.clone(),
+        b"pub type nom User(.{ name: str })\npub fn read(u: User) -> str { u.name }\n".to_vec(),
+    );
+    let checked = Driver.check(&direct_proj, Stage::Type);
+    let diag = checked
+        .result
+        .diagnostics
+        .iter()
+        .find(|d| d.code == Some(Code::E0337))
+        .ok_or_else(|| format!("expected E0337, got {:?}", checked.result.diagnostics))?;
+    assert!(
+        diag.fixes().iter().any(|f| {
+            f.id == "insert_nominal_raw"
+                && f.safety == lang_source::fix::FixSafety::Safe
+                && f.edits.iter().any(|e| e.replacement == "._.")
+        }),
+        "expected safe insert_nominal_raw fix on E0337, got {:?}",
+        diag.fixes()
+    );
 
     Ok(())
 }

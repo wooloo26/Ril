@@ -484,8 +484,28 @@ impl Checker<'_> {
                 safe: false,
             } => {
                 let member = member.clone();
+                let base_node = self.ast(env.ctx.file).expr(*base);
+                let base_span = base_node.span;
+                if let syntax::Expr::Raw {
+                    base: raw_base,
+                    safe: false,
+                } = base_node.value
+                    && let Some(raw_ty) = self.value_expr_to_type_argument(env, raw_base)
+                {
+                    return Some(
+                        self.project_raw_nominal(env, &raw_ty, &member, base_span, span, true)
+                            .1,
+                    );
+                }
                 if let Some(base_ty) = self.value_expr_to_type_argument(env, *base) {
-                    return Some(self.project(env, &member, &base_ty, span, true));
+                    return Some(self.project_with_base_end(
+                        env,
+                        &member,
+                        &base_ty,
+                        span,
+                        Some(base_span.end),
+                        true,
+                    ));
                 }
                 self.type_value_expr_as_ty(env, expr)
             }

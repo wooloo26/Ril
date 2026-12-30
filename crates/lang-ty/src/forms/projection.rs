@@ -1,7 +1,11 @@
 use std::{collections::HashSet, sync::Arc};
 
 use lang_hir::DefinitionId;
-use lang_source::{diag::Code, span::Span};
+use lang_source::{
+    diag::{Code, Diagnostic},
+    fix::{Fix, FixKind, FixSafety, TextEdit},
+    span::{FileId, Span},
+};
 use lang_syntax::syntax::{self, Member as Coordinate, Mode};
 
 use crate::{
@@ -10,12 +14,123 @@ use crate::{
 };
 
 impl Checker<'_> {
+    pub(crate) fn build_insert_raw_fix(
+        &self,
+        file: FileId,
+        search_start: usize,
+        span: Span,
+    ) -> Option<Fix> {
+        let source = self.hir.file(file).source_text();
+        let slice = source.get(search_start..span.end)?;
+        let rel_dot = slice.find('.')?;
+        let dot_pos = search_start + rel_dot;
+        Some(Fix {
+            id: "insert_nominal_raw".to_owned(),
+            title: "insert '._' to access nominal representation".to_owned(),
+            safety: FixSafety::Safe,
+            kind: FixKind::SyntaxForm,
+            is_preferred: true,
+            is_organize_imports: false,
+            edits: vec![TextEdit {
+                span: Span::new(file, dot_pos, dot_pos + 1),
+                replacement: "._.".to_owned(),
+            }],
+            delta: None,
+        })
+    }
+
+    pub(crate) fn project_raw_nominal(
+        &mut self,
+        env: &mut Env,
+        raw_base_ty: &Ty,
+        field: &Coordinate,
+        raw_span: Span,
+        span: Span,
+        type_level: bool,
+    ) -> (Ty, Ty) {
+        let mut ty = self.normalize(raw_base_ty);
+        while let Ty::Refined(inner, _) = ty {
+            ty = self.normalize(&inner);
+        }
+        if let Coordinate::Computed(expr) = field
+            && let syntax::Expr::Path(path) = &self.ast(env.ctx.file).expr(*expr).value
+            && let Some(key) = self.resolve(path.span)
+            && env
+                .generics
+                .meta_keys
+                .get(&key)
+                .is_some_and(|target| self.normalize(target) == ty)
+            && !env.generics.values.contains_key(&key)
+        {
+            return (Ty::Unknown, Ty::Projection(Box::new(ty), key));
+        }
+        if let Ty::Param(id) = &ty {
+            let id = *id;
+            if let Some(GenericValue::Type(specialized)) = env.generics.values.get(&id) {
+                ty = specialized.clone();
+            }
+        }
+        if let Ty::Adt(adt) = &ty
+            && adt.kind == AdtKind::Nominal
+        {
+            if !adt.is_payload_accessible_in(self.hir, env.effective_scope()) {
+                self.error(Code::E0308, raw_span, "type representation is sealed");
+                return (Ty::Unknown, Ty::Unknown);
+            }
+            match field {
+                Coordinate::Name(name) => {
+                    if !self.is_field_accessible_in(adt, &name.value, env.effective_scope()) {
+                        self.error(Code::E0308, span, "field is sealed");
+                        return (Ty::Unknown, Ty::Unknown);
+                    }
+                }
+                Coordinate::Computed(_) | Coordinate::Index(_) => {
+                    if !self.is_fully_accessible_in(adt, env.effective_scope()) {
+                        self.error(Code::E0308, raw_span, "type representation is sealed");
+                        return (Ty::Unknown, Ty::Unknown);
+                    }
+                }
+            }
+            let rep_ty = if self.hir.unit_constructor(adt.definition) {
+                Ty::Unit
+            } else {
+                self.representation(env, adt)
+                    .map_or(Ty::Unknown, |rep| self.normalize(&rep).base_ty().clone())
+            };
+            let projected = self.project_with_base_end(
+                env,
+                field,
+                &rep_ty,
+                span,
+                Some(raw_span.end),
+                type_level,
+            );
+            return (rep_ty, projected);
+        }
+        let rep_ty = self.unwrap_raw_ty(env, raw_base_ty, raw_span);
+        let projected =
+            self.project_with_base_end(env, field, &rep_ty, span, Some(raw_span.end), type_level);
+        (rep_ty, projected)
+    }
+
     pub(crate) fn project(
         &mut self,
         env: &mut Env,
         field: &Coordinate,
         base: &Ty,
         span: Span,
+        type_level: bool,
+    ) -> Ty {
+        self.project_with_base_end(env, field, base, span, None, type_level)
+    }
+
+    pub(crate) fn project_with_base_end(
+        &mut self,
+        env: &mut Env,
+        field: &Coordinate,
+        base: &Ty,
+        span: Span,
+        base_end: Option<usize>,
         type_level: bool,
     ) -> Ty {
         let mut ty = self.normalize(base);
@@ -47,27 +162,26 @@ impl Checker<'_> {
         if let Ty::Adt(adt) = &ty {
             match adt.kind {
                 AdtKind::Nominal => {
-                    if !adt.is_payload_accessible_in(self.hir, env.ctx.scope) {
+                    if !adt.is_payload_accessible_in(self.hir, env.effective_scope()) {
                         self.error(Code::E0308, span, "type representation is sealed");
                         return Ty::Unknown;
                     }
-                    match field {
-                        Coordinate::Name(name) => {
-                            if !self.is_field_accessible_in(adt, &name.value, env.ctx.scope) {
-                                self.error(Code::E0308, span, "field is sealed");
-                                return Ty::Unknown;
-                            }
-                        }
-                        Coordinate::Computed(_) | Coordinate::Index(_) => {
-                            if !self.is_fully_accessible_in(adt, env.ctx.scope) {
-                                self.error(Code::E0308, span, "type representation is sealed");
-                                return Ty::Unknown;
-                            }
-                        }
+                    let adt_name = &self.hir.definition(adt.definition).name.value;
+                    let mut diag = Diagnostic::error(
+                        Code::E0337,
+                        span,
+                        format!(
+                            "nominal type '{adt_name}' requires '._' to access its representation"
+                        ),
+                    )
+                    .with_help("insert '._' before projecting into a nominal type");
+                    if let Some(search_start) = base_end
+                        && let Some(fix) = self.build_insert_raw_fix(span.file, search_start, span)
+                    {
+                        diag = diag.with_fix(fix);
                     }
-                    if let Some(rep) = self.representation(env, adt) {
-                        ty = self.normalize(&rep).base_ty().clone();
-                    }
+                    self.error_diag(diag);
+                    return Ty::Unknown;
                 }
                 AdtKind::Sum if type_level => {
                     if !adt.is_payload_accessible_in(self.hir, env.ctx.scope) {
@@ -448,6 +562,14 @@ impl Checker<'_> {
             };
             if !self.has_key(env, base, key) {
                 return Some(Ty::Unknown);
+            }
+            if let Ty::Adt(adt) = self.normalize(base).base_ty()
+                && adt.kind == AdtKind::Nominal
+            {
+                return Some(
+                    self.project_raw_nominal(env, base, &field, span, span, true)
+                        .1,
+                );
             }
             Some(self.project(env, &field, base, span, true))
         })

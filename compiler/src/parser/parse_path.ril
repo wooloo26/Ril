@@ -25,7 +25,7 @@ pkg fn parse_path(
     let segments = {
         let mut segments: []Segment = []
         recur @diverge {
-            let is_prim = match State::current().kind {
+            let is_prim = match State::current()._.kind {
                 Kind::Primitive(_) -> primitive
                 _ -> false
             }
@@ -38,7 +38,7 @@ pkg fn parse_path(
             let want_args = State::at_kind(Kind::Lt) &&
                 match angle {
                     Angle::TypeAngle -> true
-                    Angle::ExprAngle -> State::current().tight_left && State::matching_angle()
+                    Angle::ExprAngle -> State::current()._.tight_left && State::matching_angle()
                     Angle::NoAngle -> false
                 }
             let args: []GenericArg = if want_args {
@@ -46,7 +46,7 @@ pkg fn parse_path(
             } else {
                 []
             }
-            let is_val = Token::word_kind(seg_name.value) == Some(Word::Value)
+            let is_val = Token::word_kind(seg_name._.value) == Some(Word::Value)
             Array::push(mut segments, Nodes::make_segment(seg_name, args))
             var stop = is_val
             if !stop && State::at_kind(Kind::ColonColon) && State::is_colon_colon_stop(1) {
@@ -56,7 +56,7 @@ pkg fn parse_path(
                 let after_nl = State::skip_newlines_from(Parser::pos())
                 let is_cc = State::is_token_kind_at(after_nl, Kind::ColonColon)
                 let stop_after = match State::token_at(after_nl + 1) {
-                    Some(t) -> t.kind == Kind::LeftParen || t.kind == Kind::LeftBracket
+                    Some(t) -> t._.kind == Kind::LeftParen || t._.kind == Kind::LeftBracket
                     None -> false
                 }
                 if is_cc && stop_after {
@@ -130,20 +130,20 @@ pkg fn parse_storage(allow_paths: bool) @Parser -> !<Storage, Diagnostic> {
 }
 
 fn is_mapped_mode_ident() @Parser -> bool {
-    match State::current().kind {
+    match State::current()._.kind {
         Kind::Ident(IdentKind::Value) | Kind::Ident(IdentKind::Pascal) -> true
         _ -> false
     }
 }
 
 pkg fn path_has_generic_args(segs: []Segment) -> bool {
-    Array::any(segs, \s -> len(s.arguments) > 0)
+    Array::any(segs, \s -> len(s._.arguments) > 0)
 }
 
 fn is_mapped_storage_stop(idx: int) @Parser -> bool {
     match State::token_at(idx) {
         None -> true
-        Some(t) -> match t.kind {
+        Some(t) -> match t._.kind {
             | Kind::RightBrace
             | Kind::RightParen
             | Kind::RightBracket
@@ -359,7 +359,7 @@ fn parse_pattern_let_storage(
     let is_mode = match {
         record -> true
         allow_bracket_mode -> State::is_text("]") || State::is_text(";")
-        _ -> !is_type_storage_pat_stop(State::current().kind)
+        _ -> !is_type_storage_pat_stop(State::current()._.kind)
     }
     if !is_mode {
         State::rollback(cp)
@@ -404,10 +404,10 @@ pkg fn parse_type_storage(
         ))
     }
     let (mode, mode_span) = State::parse_mode_spanned(State::storage_modes())
-    let cur_k = State::current().kind
+    let cur_k = State::current()._.kind
     let next_is_bracket_follow = match State::peek_token(1) {
         Some(t) ->
-            t.kind == Kind::RightBracket || t.kind == Kind::Semi || t.kind == Kind::ColonColon
+            t._.kind == Kind::RightBracket || t._.kind == Kind::Semi || t._.kind == Kind::ColonColon
         None -> false
     }
     let mode_path = match {
@@ -417,7 +417,7 @@ pkg fn parse_type_storage(
             let cp = State::checkpoint()
             match parse_path(Angle::NoAngle, false) {
                 Ok(path) -> {
-                    if !is_type_storage_path_stop(State::current().kind) &&
+                    if !is_type_storage_path_stop(State::current()._.kind) &&
                         !State::at_glue(Kind::Question, Kind::Question) {
                         State::commit(cp)
                         Some(path)
@@ -449,7 +449,7 @@ pkg fn parse_type_pattern_path() @Parser -> !<Path, Diagnostic> {
     let segments = {
         let mut segments: []Segment = []
         recur @diverge {
-            let is_prim = match State::current().kind {
+            let is_prim = match State::current()._.kind {
                 Kind::Primitive(_) -> true
                 _ -> false
             }
@@ -462,7 +462,7 @@ pkg fn parse_type_pattern_path() @Parser -> !<Path, Diagnostic> {
             let args: []GenericArg = if State::at_kind(Kind::Lt) {
                 let _ = State::open_delim("<", ">", Layout::List)?
                 State::parse_list(">", \-> {
-                    let pk = State::current().kind
+                    let pk = State::current()._.kind
                     if pk == Kind::Keyword(Kw::Var) || pk == Kind::Keyword(Kw::Mut) ||
                         pk == Kind::Keyword(Kw::Ref) ||
                         State::at_shared_mut() {
@@ -492,7 +492,7 @@ fn is_generic_mode_start() @Parser -> bool {
     if State::at_shared_mut() {
         return true
     }
-    match State::current().kind {
+    match State::current()._.kind {
         | Kind::Keyword(Kw::Let)
         | Kind::Keyword(Kw::Var)
         | Kind::Keyword(Kw::Mut)
@@ -508,7 +508,7 @@ fn parse_effect_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
         recur @diverge {
             match {
                 !State::eat_text("@") -> ()
-                State::is_text("(") && State::current().tight_left -> {
+                State::is_text("(") && State::current()._.tight_left -> {
                     let _ = State::open_delim("(", ")", Layout::List)?
                     State::close_delim(")")?
                 }
@@ -536,7 +536,7 @@ fn parse_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
     if let Some(ty_arg) = try_parse_type_generic_arg() {
         return Ok(ty_arg)
     }
-    let cur_k2 = State::current().kind
+    let cur_k2 = State::current()._.kind
     let value = if cur_k2 == Kind::DotDot || cur_k2 == Kind::DotDotEq {
         let op_sp = State::bump_span()
         let inclusive = cur_k2 == Kind::DotDotEq
@@ -559,15 +559,15 @@ fn parse_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
 }
 
 fn path_last_is_value_or_const(path: Path) -> bool {
-    let n = len(path.segments)
+    let n = len(path._.segments)
     if n == 0 {
         return false
     }
-    Token::word_kind(path.segments[n - 1].name.value) == Some(Word::Value)
+    Token::word_kind(path._.segments[n - 1]._.name._.value) == Some(Word::Value)
 }
 
 fn is_likely_value_expr_type(id: TypeId) @Parser -> bool {
-    match Parser::ty(id).value {
+    match Parser::ty(id)._.value {
         TypeNode::LiteralTy(_) | TypeNode::StaticExpr(_) | TypeNode::RangeTy(..) -> true
         TypeNode::MappedTuple(.., elem) -> is_likely_value_expr_type(elem)
         TypeNode::Named(path) -> path_last_is_value_or_const(path)
@@ -640,8 +640,8 @@ pkg fn parse_generic_param() @Parser -> !<GenericParam, Diagnostic> {
         let nb = len(ref bound)
         let base: ?TypeId = match {
             nb > 1 -> {
-                let first_sp = Parser::ty(bound[0]).span
-                let last_sp = Parser::ty(bound[nb - 1]).span
+                let first_sp = Parser::ty(bound[0])._.span
+                let last_sp = Parser::ty(bound[nb - 1])._.span
                 let members = clone(ref bound)
                 Array::clear(mut bound)
                 Some(Parser::add_ty(Spans::join(first_sp, last_sp), TypeNode::TypeSet(members)))
@@ -670,7 +670,7 @@ fn try_parse_type_generic_arg() @Parser -> new ?GenericArg {
         return None
     }
     let cp = State::checkpoint()
-    let cur_k = State::current().kind
+    let cur_k = State::current()._.kind
     if (cur_k != Kind::Ident(IdentKind::Value) ||
         (State::text() == "linear" && State::next_text() == "fn")) &&
         let Ok(ty) = Ty::parse_ty() &&

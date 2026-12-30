@@ -321,8 +321,23 @@ impl Checker<'_> {
                 }
             }
             Type::Project { base, field } => {
-                let ty = self.type_expr(env, *base);
-                self.project(env, field, &ty, node.span, true)
+                let base_node = self.ast(env.ctx.file).ty(*base);
+                let base_span = base_node.span;
+                if let Type::Raw(raw_base) = base_node.value {
+                    let raw_ty = self.type_expr(env, raw_base);
+                    self.project_raw_nominal(env, &raw_ty, field, base_span, node.span, true)
+                        .1
+                } else {
+                    let ty = self.type_expr(env, *base);
+                    self.project_with_base_end(
+                        env,
+                        field,
+                        &ty,
+                        node.span,
+                        Some(base_span.end),
+                        true,
+                    )
+                }
             }
             Type::Raw(base) => {
                 let ty = self.type_expr(env, *base);
@@ -1270,7 +1285,33 @@ impl Checker<'_> {
                 };
                 self.guards.stack.pop();
                 let (base_rep, mut preds) = match evaluated_ty {
-                    Ty::Refined(inner, ps) => (*inner, ps),
+                    Ty::Refined(inner, ps) => {
+                        let lifted = ps
+                            .into_iter()
+                            .map(|r| match r {
+                                TypeRefinement::Pred(pred) => TypeRefinement::Pred(
+                                    pred.map_atoms(&mut |a| match a {
+                                        crate::RefinementAtom::SelfVal(steps) => {
+                                            let mut full = Vec::with_capacity(steps.len() + 1);
+                                            full.push(crate::solver::PathStep::Inner);
+                                            full.extend(steps.iter().copied());
+                                            Some(crate::RefinementAtom::SelfVal(full))
+                                        }
+                                        crate::RefinementAtom::SelfLen(steps) => {
+                                            let mut full = Vec::with_capacity(steps.len() + 1);
+                                            full.push(crate::solver::PathStep::Inner);
+                                            full.extend(steps.iter().copied());
+                                            Some(crate::RefinementAtom::SelfLen(full))
+                                        }
+                                        other => Some(other.clone()),
+                                    })
+                                    .unwrap_or(pred),
+                                ),
+                                other => other,
+                            })
+                            .collect();
+                        (*inner, lifted)
+                    }
                     other => (other, Vec::new()),
                 };
                 if decl.is_linear && !preds.is_empty() {
@@ -2058,7 +2099,7 @@ impl Checker<'_> {
                     }
                 }
             }
-            syntax::Expr::Member { safe: false, .. } => {
+            syntax::Expr::Member { safe: false, .. } | syntax::Expr::Raw { safe: false, .. } => {
                 if let Some(place) = self.resolve_place(env, expr) {
                     return BoundExpr::Place(place, 0);
                 }
@@ -2213,7 +2254,7 @@ impl Checker<'_> {
                     }
                 }
             }
-            syntax::Expr::Member { safe: false, .. } => {
+            syntax::Expr::Member { safe: false, .. } | syntax::Expr::Raw { safe: false, .. } => {
                 if let Some(place) = self.resolve_place(env, expr) {
                     return crate::FloatBound::Place(place);
                 }
@@ -3471,7 +3512,11 @@ impl Checker<'_> {
             syntax::Expr::Raw {
                 base: inner,
                 safe: false,
-            } => self.expr_to_refinement_self_path(env, param_id, *inner),
+            } => {
+                let mut steps = self.expr_to_refinement_self_path(env, param_id, *inner)?;
+                steps.push(crate::solver::PathStep::Inner);
+                Some(steps)
+            }
             syntax::Expr::Member {
                 base,
                 member,

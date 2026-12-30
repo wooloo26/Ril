@@ -42,9 +42,9 @@ pub fn make_span(file: FileId, start: int, end: int) -> Span {
 -- Joins two spans from the same file into their minimal covering span.
 pub fn join(a: Span, b: Span) -> Span {
     Span::(.{
-        file: a.file,
-        start: if a.start < b.start { a.start } else { b.start },
-        end: if a.end > b.end { a.end } else { b.end },
+        file: a._.file,
+        start: if a._.start < b._.start { a._.start } else { b._.start },
+        end: if a._.end > b._.end { a._.end } else { b._.end },
     })
 }
 
@@ -158,29 +158,29 @@ pub fn from_str(id: FileId, path: str, raw_text: str) -> SourceFile {
 
 -- Returns a span inside `source` from byte `start` to `end`.
 pub fn span(source: SourceFile, start: int, end: int) -> Span {
-    Span::(.{ file: source.id, start, end })
+    Span::(.{ file: source._.id, start, end })
 }
 
 -- Extracts the UTF-8 substring covered by byte range `[start, end)` in `source`.
 pub fn slice(source: SourceFile, start: int, end: int) -> str {
-    String::decode_utf8(source.data?[start..end] ?? bytes"") ?? ""
+    String::decode_utf8(source._.data?[start..end] ?? bytes"") ?? ""
 }
 
 -- Extracts the UTF-8 substring covered by `sp` in `source`.
 pub fn slice_span(source: SourceFile, sp: Span) -> str {
-    String::decode_utf8(source.data?[sp.start..sp.end] ?? bytes"") ?? ""
+    String::decode_utf8(source._.data?[sp._.start..sp._.end] ?? bytes"") ?? ""
 }
 
 -- Resolves byte `offset` to a 1-based `(line, column)` location in `source`.
 pub fn location(source: SourceFile, offset: int) -> ?Location {
-    let n = len(source.lines)
-    if !in(offset, 0..=len(source.data)) || n == 0 {
+    let n = len(source._.lines)
+    if !in(offset, 0..=len(source._.data)) || n == 0 {
         return None
     }
     let line = recur 0..n as lo..hi {
         if lo < hi {
             let mid = lo + (hi - lo) / 2
-            if source.lines[mid] <= offset {
+            if source._.lines[mid] <= offset {
                 recur((mid + 1)..hi)
             }
             recur(lo..mid)
@@ -190,8 +190,8 @@ pub fn location(source: SourceFile, offset: int) -> ?Location {
     if !in(line - 1, 0..n) {
         return None
     }
-    let line_start = source.lines[line - 1]
-    let Some(prefix_bytes) = source.data?[line_start..offset] else {
+    let line_start = source._.lines[line - 1]
+    let Some(prefix_bytes) = source._.data?[line_start..offset] else {
         return None
     }
     let Some(prefix_str) = String::decode_utf8(prefix_bytes) else {

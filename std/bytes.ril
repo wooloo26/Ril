@@ -193,19 +193,19 @@ pub sub Builder {
 
     -- Appends `chunk` to `b`.
     pub mut fn push(mut b: Builder, chunk: bytes) @gc -> () {
-        Array::push(mut b.chunks, chunk)
+        Array::push(mut b._.chunks, chunk)
     }
 
     -- Appends a single byte to `b`.
     pub mut fn push_byte(mut b: Builder, byte: U8) @gc -> () {
         if let Some(chunk) = Super::from_array([byte]) {
-            Array::push(mut b.chunks, chunk)
+            Array::push(mut b._.chunks, chunk)
         }
     }
 
     -- Materializes all pushed chunks into a single `bytes` value.
     pub ref fn finish(ref b: Builder) @gc -> bytes {
-        Super::concat_all(ref b.chunks)
+        Super::concat_all(ref b._.chunks)
     }
 }
 
@@ -224,29 +224,29 @@ pub sub Cursor {
     }
 
     -- Returns the current byte offset of `c`.
-    pub ref fn position(ref c: Cursor) -> int |> WithinLen<c.data> {
-        c.pos
+    pub ref fn position(ref c: Cursor) -> int |> WithinLen<c._.data> {
+        c._.pos
     }
 
     -- Sets the byte offset of `c` to `offset`.
-    pub mut fn set_position(mut c: Cursor, offset |> WithinLen<c.data>) -> () {
-        c.pos = offset
+    pub mut fn set_position(mut c: Cursor, offset |> WithinLen<c._.data>) -> () {
+        c._.pos = offset
     }
 
     -- Reports whether `c` has reached EOF.
     pub ref fn is_eof(ref c: Cursor) -> bool {
-        c.pos >= len(c.data)
+        c._.pos >= len(c._.data)
     }
 
     -- Returns the number of unread bytes remaining in `c`.
     pub ref fn remaining(ref c: Cursor) -> Nat {
-        len(c.data) - c.pos
+        len(c._.data) - c._.pos
     }
 
     -- Peeks the next byte without advancing, returning `None` at EOF.
     pub ref fn peek(ref c: Cursor) -> ?U8 {
-        let data = c.data
-        let cur = c.pos
+        let data = c._.data
+        let cur = c._.pos
         if cur < len(data) {
             Some(data[cur])
         } else {
@@ -256,10 +256,10 @@ pub sub Cursor {
 
     -- Peeks the byte at `c.pos + offset` without advancing, returning `None` if out of bounds.
     pub ref fn peek_at(ref c: Cursor, offset: Nat) -> ?U8 {
-        let data = c.data
+        let data = c._.data
         let n = len(data)
-        if offset < n - c.pos {
-            Some(data[c.pos + offset])
+        if offset < n - c._.pos {
+            Some(data[c._.pos + offset])
         } else {
             None
         }
@@ -267,15 +267,15 @@ pub sub Cursor {
 
     -- Reports whether `c.data` matches `prefix` at the current position.
     pub ref fn peek_matches(ref c: Cursor, prefix: bytes) -> bool {
-        Super::matches_at(c.data, c.pos, prefix)
+        Super::matches_at(c._.data, c._.pos, prefix)
     }
 
     -- Consumes and returns the next byte, returning `None` at EOF.
     pub mut fn next(mut c: Cursor) -> ?U8 {
-        let data = c.data
-        let cur = c.pos
+        let data = c._.data
+        let cur = c._.pos
         if cur < len(data) {
-            c.pos = cur + 1
+            c._.pos = cur + 1
             Some(data[cur])
         } else {
             None
@@ -284,20 +284,20 @@ pub sub Cursor {
 
     -- Advances `c` by `count` bytes, clamped to EOF.
     pub mut fn advance(mut c: Cursor, count: Nat = 1) -> () {
-        let limit = len(c.data)
-        if count >= limit - c.pos {
-            c.pos = limit
+        let limit = len(c._.data)
+        if count >= limit - c._.pos {
+            c._.pos = limit
         } else {
-            c.pos += count
+            c._.pos += count
         }
     }
 
     -- Consumes `expected` if present at the current position, returning whether it matched.
     pub mut fn consume_byte(mut c: Cursor, expected: U8) -> bool {
-        let data = c.data
-        let cur = c.pos
+        let data = c._.data
+        let cur = c._.pos
         if cur < len(data) && data[cur] == expected {
-            c.pos = cur + 1
+            c._.pos = cur + 1
             true
         } else {
             false
@@ -306,8 +306,8 @@ pub sub Cursor {
 
     -- Consumes `prefix` if present at the current position, returning whether it matched.
     pub mut fn consume(mut c: Cursor, prefix: bytes) -> bool {
-        if Super::matches_at(c.data, c.pos, prefix) {
-            c.pos += len(prefix)
+        if Super::matches_at(c._.data, c._.pos, prefix) {
+            c._.pos += len(prefix)
             true
         } else {
             false
@@ -316,66 +316,66 @@ pub sub Cursor {
 
     -- Advances `c` until reaching `target` (leaving `c` on `target`) or EOF.
     pub mut fn skip_until_byte(mut c: Cursor, target: U8) -> () {
-        let data = c.data
+        let data = c._.data
         let n = len(data)
-        recur c.pos as cur {
+        recur c._.pos as cur {
             if cur < n && data[cur] != target {
                 recur(cur + 1)
             }
-            c.pos = cur
+            c._.pos = cur
             ()
         }
     }
 
     -- Advances `c` past all consecutive bytes satisfying `pred`.
     pub mut fn skip_while(mut c: Cursor, pred: fn(U8) @& -> bool) -> () {
-        let data = c.data
+        let data = c._.data
         let n = len(data)
-        recur c.pos as cur {
+        recur c._.pos as cur {
             if cur < n && pred(data[cur]) {
                 recur(cur + 1)
             }
-            c.pos = cur
+            c._.pos = cur
             ()
         }
     }
 
     -- Returns the raw byte slice `c.data[start..c.pos]`, or empty bytes if `start` is out of range.
     pub ref fn slice_from(ref c: Cursor, start: int) @gc -> bytes {
-        c.data?[start..c.pos] ?? bytes""
+        c._.data?[start..c._.pos] ?? bytes""
     }
 
     -- Advances `c` past bytes satisfying `pred` and returns the consumed slice.
     pub mut fn take_while(mut c: Cursor, pred: fn(U8) @& -> bool) @gc -> bytes {
-        let start = c.pos
+        let start = c._.pos
         skip_while(mut c, pred)
         slice_from(ref c, start)
     }
 
     -- Advances `c` until `target` or EOF and returns the consumed slice.
     pub mut fn take_until(mut c: Cursor, target: U8) @gc -> bytes {
-        let start = c.pos
+        let start = c._.pos
         skip_until_byte(mut c, target)
         slice_from(ref c, start)
     }
 
     -- Consumes and returns all remaining bytes to EOF.
     pub mut fn take_rest(mut c: Cursor) @gc -> bytes {
-        let start = c.pos
-        let total = len(c.data)
-        c.pos = total
-        c.data[start..total]
+        let start = c._.pos
+        let total = len(c._.data)
+        c._.pos = total
+        c._.data[start..total]
     }
 
     -- Consumes and returns `count` bytes, or `None` without advancing if fewer bytes remain.
     pub mut fn take_exact(mut c: Cursor, count: Nat) @gc -> ?bytes {
-        let start = c.pos
-        if start + count > len(c.data) {
+        let start = c._.pos
+        if start + count > len(c._.data) {
             return None
         }
         let end = start + count
-        c.pos = end
-        Some(c.data[start..end])
+        c._.pos = end
+        Some(c._.data[start..end])
     }
 }
 

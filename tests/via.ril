@@ -607,8 +607,8 @@ fn apply(node: Node) -> int {
     let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     alias.count += 1
-    node.action(^mut cell, ^mut alias)
-    match node.next { Some(tail) -> apply(tail); None -> cell.count }
+    node._.action(^mut cell, ^mut alias)
+    match node._.next { Some(tail) -> apply(tail); None -> cell.count }
 }
 fn run() -> int {
     apply(Node::(.{ action: observe, next: Some(Node::(.{ action: combine, next: None })) }))

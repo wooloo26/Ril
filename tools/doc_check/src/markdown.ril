@@ -80,14 +80,14 @@ pub fn parse_document(path: str, text: str) -> Document {
                     recur()
                 }
                 handle_heading(tdata, line_no)
-                MarkdownInline::scan_html_anchors(raw, mut doc.anchors)
-                MarkdownInline::scan_links(raw, line_no, mut doc.links)
+                MarkdownInline::scan_html_anchors(raw, mut doc._.anchors)
+                MarkdownInline::scan_links(raw, line_no, mut doc._.links)
                 recur()
             }
 
             if sc.in_fence {
                 Array::push(
-                    mut doc.diagnostics,
+                    mut doc._.diagnostics,
                     Diag::make(path, sc.fence_line, 1, "MD002", "unclosed code fence"),
                 )
             }
@@ -101,7 +101,7 @@ pub fn parse_document(path: str, text: str) -> Document {
                         }
                         if next_lang == "" {
                             Array::push(
-                                mut doc.diagnostics,
+                                mut doc._.diagnostics,
                                 Diag::make(
                                     path,
                                     line_no,
@@ -123,7 +123,7 @@ pub fn parse_document(path: str, text: str) -> Document {
                         let content = String::Builder::finish(ref sc.fence_body)
                         let sections = Array::map(ref sc.sections, \.1)
                         Array::push(
-                            mut doc.blocks,
+                            mut doc._.blocks,
                             Diag::CodeBlock::(.{
                                 path,
                                 line: sc.fence_line + 1,
@@ -173,10 +173,10 @@ pub fn parse_document(path: str, text: str) -> Document {
                     return
                 }
                 let heading = String::trim(MarkdownInline::slice_utf8(tdata, level, tlen))
-                let _ = MarkdownInline::heading_anchor(heading, mut doc.anchors)
+                let _ = MarkdownInline::heading_anchor(heading, mut doc._.anchors)
                 if level > sc.prev_level + 1 {
                     Array::push(
-                        mut doc.diagnostics,
+                        mut doc._.diagnostics,
                         Diag::make(path, line_no, 1, "MD001", "heading skips to level {level}"),
                     )
                 }
@@ -194,12 +194,12 @@ mut fn doc_has_anchor(
     mut extra_anchors: [str: Set<str>],
 ) @Fs::Read -> bool {
     if let Some(target_doc) = docs?[resolved] {
-        return in(frag, target_doc.anchors)
+        return in(frag, target_doc._.anchors)
     }
     let cached = extra_anchors?[resolved]
         ?? {
             let parsed_a = match Fs::read_text(resolved) {
-                Ok(t) -> parse_document(resolved, t).anchors
+                Ok(t) -> parse_document(resolved, t)._.anchors
                 Err(_) -> Set::empty<str>()
             }
             extra_anchors[resolved] = parsed_a
@@ -214,8 +214,8 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> 
 
     recur in(docs) as (doc_path, doc) {
         let doc_dir = Path::parent(doc_path) ?? "."
-        recur in(doc.links) as link {
-            let target = link.target
+        recur in(doc._.links) as link {
+            let target = link._.target
             if MarkdownInline::has_url_scheme(target) || String::starts_with(target, "//") {
                 recur()
             }
@@ -238,7 +238,7 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> 
             let resolved = Result::to_option(Fs::canonicalize(resolved_raw))
                 ?? Path::normalize(resolved_raw)
             if !Fs::exists(resolved) {
-                Diag::emit(doc_path, link.line, 1, "MD004", "missing local link target: {target}")
+                Diag::emit(doc_path, link._.line, 1, "MD004", "missing local link target: {target}")
                 recur()
             }
             if let Some(frag) = fragment &&
@@ -247,7 +247,7 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> 
                 !doc_has_anchor(resolved, frag, docs, mut extra_anchors) {
                 Diag::emit(
                     doc_path,
-                    link.line,
+                    link._.line,
                     1,
                     "MD004",
                     "missing heading or HTML anchor: {target}",

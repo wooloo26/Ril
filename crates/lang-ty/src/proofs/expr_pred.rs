@@ -332,13 +332,12 @@ impl Checker<'_> {
                         negated: false,
                     })
             }
-            Expr::Member { safe: false, .. } => {
-                self.resolve_place_in(dctx.file, expr)
-                    .map(|p| ProofPred::Bool {
-                        atom: Atom::Val(p),
-                        negated: false,
-                    })
-            }
+            Expr::Member { safe: false, .. } | Expr::Raw { safe: false, .. } => self
+                .resolve_place_in(dctx.file, expr)
+                .map(|p| ProofPred::Bool {
+                    atom: Atom::Val(p),
+                    negated: false,
+                }),
             _ => None,
         }
     }

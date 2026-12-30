@@ -1099,7 +1099,11 @@ impl Checker<'_> {
                 .iter()
                 .map(|(&k, value)| (k, crate::GenericValue::Data(value.clone()))),
         );
-        let raw_base = self.type_expr(&mut quoted, base);
+        let inner_base = match self.ast(env.ctx.file).ty(base).value {
+            lang_syntax::syntax::Type::Raw(inner) => inner,
+            _ => base,
+        };
+        let raw_base = self.type_expr(&mut quoted, inner_base);
         let base_ty = self.normalize(&raw_base);
         if matches!(
             base_ty,

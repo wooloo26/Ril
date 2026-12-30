@@ -108,37 +108,37 @@ pub fn build(
 ) -> new CommentStore {
     let mut code_lines: []int = []
     recur in(tokens) as tok {
-        if tok.kind != Kind::Newline && tok.kind != Kind::Eof {
-            if let Some(loc) = Spans::location(source, tok.span.start) {
-                add_code_line(loc.line)
+        if tok._.kind != Kind::Newline && tok._.kind != Kind::Eof {
+            if let Some(loc) = Spans::location(source, tok._.span._.start) {
+                add_code_line(loc._.line)
             }
-            let last_byte = if tok.span.end > tok.span.start {
-                tok.span.end - 1
+            let last_byte = if tok._.span._.end > tok._.span._.start {
+                tok._.span._.end - 1
             } else {
-                tok.span.start
+                tok._.span._.start
             }
             if let Some(end_loc) = Spans::location(source, last_byte) {
-                add_code_line(end_loc.line)
+                add_code_line(end_loc._.line)
             }
         }
     }
 
     let mut comments: []Comment = []
     recur in(trivia) as triv {
-        if triv.kind == TriviaKind::LineComment {
-            let raw = trim_end_horiz_ws(Spans::slice_span(source, triv.span))
-            let line = match Spans::location(source, triv.span.start) {
-                Some(loc) -> loc.line
+        if triv._.kind == TriviaKind::LineComment {
+            let raw = trim_end_horiz_ws(Spans::slice_span(source, triv._.span))
+            let line = match Spans::location(source, triv._.span._.start) {
+                Some(loc) -> loc._.line
                 None -> 1
             }
             let is_trailing = contains_sorted(ref code_lines, line)
             let is_lint_directive = Cst::is_lint_directive_comment(String::trim_start(raw))
-            let blank_before = has_blank_line_before(source.data, triv.span.start)
-            let blank_after = has_blank_line_after(source.data, triv.span.end)
+            let blank_before = has_blank_line_before(source._.data, triv._.span._.start)
+            let blank_after = has_blank_line_after(source._.data, triv._.span._.end)
             Array::push(
                 mut comments,
                 Comment::(.{
-                    span: triv.span,
+                    span: triv._.span,
                     text: raw,
                     line,
                     is_trailing,
@@ -189,8 +189,8 @@ pub ref fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: in
     recur in(cur..n) as i {
         let c = store._.comments[i]
         match {
-            c.span.start >= end_byte -> false
-            c.span.start >= start_byte -> true
+            c._.span._.start >= end_byte -> false
+            c._.span._.start >= start_byte -> true
             _ -> recur()
         }
     } else {
@@ -215,27 +215,27 @@ pub mut fn emit_leading(
 
     recur in(start_cur..n) as i {
         let c = comments[i]
-        if c.span.start >= before_byte {
+        if c._.span._.start >= before_byte {
             return finish_leading(mut arena, ref parts, count, last_blank_after)
         }
         store._.cursor = i + 1
         match {
             count > 0 -> {
-                let sep = if c.blank_before {
+                let sep = if c._.blank_before {
                     Docs::blank_line(mut arena)
                 } else {
                     Docs::hard_line(mut arena)
                 }
                 Array::push(mut parts, sep)
             }
-            allow_initial_blank && c.blank_before -> Array::push(
+            allow_initial_blank && c._.blank_before -> Array::push(
                 mut parts,
                 Docs::blank_line(mut arena),
             )
             _ -> ()
         }
-        Array::push(mut parts, Docs::text(mut arena, c.text))
-        last_blank_after = c.blank_after
+        Array::push(mut parts, Docs::text(mut arena, c._.text))
+        last_blank_after = c._.blank_after
         count += 1
     }
     finish_leading(mut arena, ref parts, count, last_blank_after)
@@ -272,12 +272,12 @@ pub mut fn emit_trailing_on_line(
     let Some(c) = peek(ref store) else {
         return None
     }
-    if !c.is_trailing || c.line != node_end_line || c.span.start >= limit_byte {
+    if !c._.is_trailing || c._.line != node_end_line || c._.span._.start >= limit_byte {
         return None
     }
     store._.cursor += 1
     let sp = Docs::text(mut arena, " ")
-    let body = Docs::text(mut arena, c.text)
+    let body = Docs::text(mut arena, c._.text)
     let merged = Docs::concat(mut arena, [sp, body])
     Some(Docs::line_suffix(mut arena, merged))
 }
@@ -292,8 +292,8 @@ pub mut fn take_trailing_directive_on_line(
     let Some(c) = peek(ref store) else {
         return None
     }
-    if c.is_trailing && c.is_lint_directive && c.line == node_end_line &&
-        c.span.start < limit_byte {
+    if c._.is_trailing && c._.is_lint_directive && c._.line == node_end_line &&
+        c._.span._.start < limit_byte {
         store._.cursor += 1
         return Some(c)
     }
@@ -315,7 +315,7 @@ pub mut fn emit_dangling(
 
     recur in(start_cur..n) as i {
         let c = comments[i]
-        if c.span.start >= before_byte {
+        if c._.span._.start >= before_byte {
             if count == 0 {
                 return (Docs::EMPTY, false)
             }
@@ -323,14 +323,14 @@ pub mut fn emit_dangling(
         }
         store._.cursor = i + 1
         if count > 0 || has_preceding_items {
-            let sep = if c.blank_before {
+            let sep = if c._.blank_before {
                 Docs::blank_line(mut arena)
             } else {
                 Docs::hard_line(mut arena)
             }
             Array::push(mut parts, sep)
         }
-        Array::push(mut parts, Docs::text(mut arena, c.text))
+        Array::push(mut parts, Docs::text(mut arena, c._.text))
         count += 1
     }
     if count == 0 {

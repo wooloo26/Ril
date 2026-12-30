@@ -56,7 +56,7 @@ use std/test::assert
             let plain: int = alias
             assert(uid._ == plain && Marker._ == ())
             let rec = BoxRec::(.{ count: 2 })
-            assert(rec.label == "def" && rec.count == 2)
+            assert(rec._.label == "def" && rec._.count == 2)
             assert(read_secret(make_secret("ok")) == "ok")
 
             -- Self-hosted Set + derive + inspect + len + recur

@@ -113,7 +113,7 @@ pkg fn run_timed_cmd(
         )?
         if !Process::is_ok(warm_out) {
             let err_text = Process::stderr_text(warm_out) ?? ""
-            return Err("benchmark {label} failed in warmup (exit {warm_out.status}): {err_text}")
+            return Err("benchmark {label} failed in warmup (exit {warm_out._.status}): {err_text}")
         }
     }
 
@@ -128,7 +128,7 @@ pkg fn run_timed_cmd(
         let rt1 = Time::now_ns()
         if !Process::is_ok(run_out) {
             let err_text = Process::stderr_text(run_out) ?? ""
-            return Err("benchmark {label} failed (exit {run_out.status}): {err_text}")
+            return Err("benchmark {label} failed (exit {run_out._.status}): {err_text}")
         }
         Array::push(mut samples, rt1 - rt0)
     }
@@ -205,7 +205,7 @@ pkg fn build_flags_for_suite(build_flags: []str, suite: str) -> new []str {
 
 pkg fn binary_size_kb(exe: str) @Fs::Read -> f64 {
     match Fs::metadata(exe) {
-        Ok(meta_info) -> Int::to_float<f64>(meta_info.size) / 1024.0
+        Ok(meta_info) -> Int::to_float<f64>(meta_info._.size) / 1024.0
         Err(_) -> 0.0
     }
 }
@@ -235,17 +235,17 @@ fn discover_suite_dir(
     }
     let mut found: [](str, str) = entries
         |> Array::filter_map(\entry -> {
-            let full = Path::join(dir, entry.name)
-            match entry.kind {
+            let full = Path::join(dir, entry._.name)
+            match entry._.kind {
                 Fs::FileKind::File if Path::extension(full) == Some("ril") -> {
-                    let stem = Path::file_stem(full) ?? entry.name
+                    let stem = Path::file_stem(full) ?? entry._.name
                     let key = "{suite}/{stem}"
                     let ok = filter_substr == "" || String::contains(stem, filter_substr) ||
                         String::contains(key, filter_substr)
                     if ok { Some(stem, full) } else { None }
                 }
                 Fs::FileKind::Dir if Fs::is_file(Path::join(full, "ril.toml")) -> {
-                    let stem = entry.name
+                    let stem = entry._.name
                     let key = "{suite}/{stem}"
                     let ok = filter_substr == "" || String::contains(stem, filter_substr) ||
                         String::contains(key, filter_substr)

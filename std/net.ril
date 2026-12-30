@@ -282,7 +282,7 @@ meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn tcp_host() @io @with(Tcp) -> () {
     with {
         @ctl Tcp::connect = \address, k -> {
-            let res = match tcp_connect_raw(address.host, address.port) {
+            let res = match tcp_connect_raw(address._.host, address._.port) {
                 Ok(raw) -> match clamp_u64(raw) {
                     Ok(id) -> Ok(TcpStream::(id))
                     Err(e) -> Err(e)
@@ -292,7 +292,7 @@ pub with fn tcp_host() @io @with(Tcp) -> () {
             Ctl::resume(k, res)
         }
         Tcp::listen = \address -> {
-            match tcp_listen_opts_raw(address.host, address.port, true) {
+            match tcp_listen_opts_raw(address._.host, address._.port, true) {
                 Ok(raw) -> match clamp_u64(raw) {
                     Ok(id) -> Ok(TcpListener::(id))
                     Err(e) -> Err(e)
@@ -301,7 +301,7 @@ pub with fn tcp_host() @io @with(Tcp) -> () {
             }
         }
         Tcp::listen_with = \address, options -> {
-            match tcp_listen_opts_raw(address.host, address.port, options.reuse_address) {
+            match tcp_listen_opts_raw(address._.host, address._.port, options._.reuse_address) {
                 Ok(raw) -> match clamp_u64(raw) {
                     Ok(id) -> Ok(TcpListener::(id))
                     Err(e) -> Err(e)
@@ -337,9 +337,9 @@ pub with fn tcp_host() @io @with(Tcp) -> () {
             Ctl::resume(k, res)
         }
         Tcp::set_options = \ref stream, options -> {
-            let sbuf = options.send_buffer_bytes ?? -1
-            let rbuf = options.receive_buffer_bytes ?? -1
-            match tcp_set_options_raw(stream._, options.no_delay, sbuf, rbuf) {
+            let sbuf = options._.send_buffer_bytes ?? -1
+            let rbuf = options._.receive_buffer_bytes ?? -1
+            match tcp_set_options_raw(stream._, options._.no_delay, sbuf, rbuf) {
                 Ok() -> Ok()
                 Err(code) -> Err(decode_error(code))
             }
@@ -366,7 +366,7 @@ meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn udp_host() @io @with(Udp) -> () {
     with {
         Udp::bind = \address -> {
-            match udp_bind_raw(address.host, address.port) {
+            match udp_bind_raw(address._.host, address._.port) {
                 Ok(raw) -> match clamp_u64(raw) {
                     Ok(id) -> Ok(UdpSocket::(id))
                     Err(e) -> Err(e)
@@ -375,7 +375,7 @@ pub with fn udp_host() @io @with(Udp) -> () {
             }
         }
         @ctl Udp::send_to = \ref sock, data, address, k -> {
-            let res = match udp_send_to_raw(sock._, data, address.host, address.port) {
+            let res = match udp_send_to_raw(sock._, data, address._.host, address._.port) {
                 Ok(n) -> clamp_u62(n)
                 Err(code) -> Err(decode_error(code))
             }
@@ -472,7 +472,7 @@ pub with fn host() @io @with(Network, Unix) -> () {
 }
 
 fn address_key(address: SocketAddress) -> str {
-    "{address.host}:{address.port}"
+    "{address._.host}:{address._.port}"
 }
 
 type SimNetState = .{
@@ -525,8 +525,8 @@ mut fn alloc_port(mut st: SimNetState, req: U16) -> U16 {
 }
 
 mut fn sim_tcp_listen(mut s: SimNetState, address: SocketAddress) -> !<TcpListener, Error> {
-    let port = alloc_port(mut s, address.port)
-    let bound = SocketAddress::(.{ host: address.host, port })
+    let port = alloc_port(mut s, address._.port)
+    let bound = SocketAddress::(.{ host: address._.host, port })
     let key = address_key(bound)
     match s.tcp_listeners?[key] {
         Some(_) -> Err(Error::AddressInUse)
@@ -567,10 +567,10 @@ pub fn sim<T, @E>(
     with {
         @ctl Dns::resolve = \hostname, k -> {
             defer(k) Ctl::unwind(k)
-            if config.latency_ms > 0 {
-                Time::sleep_ms(config.latency_ms)
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
-            let res = match config.dns?[hostname] {
+            let res = match config._.dns?[hostname] {
                 Some(ips) -> Ok(clone(ips))
                 None -> Err(Error::NotFound)
             }
@@ -580,8 +580,8 @@ pub fn sim<T, @E>(
         Tcp::listen_with = ^mut \address, _options -> sim_tcp_listen(mut s, address)
         @ctl Tcp::connect = ^mut \address, k -> {
             defer(k) Ctl::unwind(k)
-            if config.latency_ms > 0 {
-                Time::sleep_ms(config.latency_ms)
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
             let key = address_key(address)
             let res = match s.tcp_listeners?[key] {
@@ -612,8 +612,8 @@ pub fn sim<T, @E>(
         @ctl Tcp::accept = ^mut \ref listener, k -> {
             defer(k) Ctl::unwind(k)
             let lid = listener._
-            if config.latency_ms > 0 {
-                Time::sleep_ms(config.latency_ms)
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
             let res = match s.tcp_accept_queues?[lid] {
                 None -> Err(Error::Closed)
@@ -634,8 +634,8 @@ pub fn sim<T, @E>(
         @ctl Tcp::write = ^mut \ref stream, data, k -> {
             defer(k) Ctl::unwind(k)
             let sid = stream._
-            if config.latency_ms > 0 {
-                Time::sleep_ms(config.latency_ms)
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
             let res = match s.tcp_peers?[sid] {
                 None -> Err(Error::Closed)
@@ -654,8 +654,8 @@ pub fn sim<T, @E>(
         @ctl Tcp::read = ^mut \ref stream, max_bytes, k -> {
             defer(k) Ctl::unwind(k)
             let sid = stream._
-            if config.latency_ms > 0 {
-                Time::sleep_ms(config.latency_ms)
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
             let res = match s.tcp_rx?[sid] {
                 None -> Err(Error::Closed)
@@ -695,8 +695,8 @@ pub fn sim<T, @E>(
             }
         }
         Udp::bind = ^mut \address -> {
-            let port = alloc_port(mut s, address.port)
-            let bound = SocketAddress::(.{ host: address.host, port })
+            let port = alloc_port(mut s, address._.port)
+            let bound = SocketAddress::(.{ host: address._.host, port })
             let key = address_key(bound)
             match s.udp_by_addr?[key] {
                 Some(_) -> Err(Error::AddressInUse)
@@ -712,11 +712,12 @@ pub fn sim<T, @E>(
         @ctl Udp::send_to = ^mut \ref sock, data, address, k -> {
             defer(k) Ctl::unwind(k)
             let sid = sock._
-            if config.latency_ms > 0 {
-                Time::sleep_ms(config.latency_ms)
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
             s.udp_sent_count += 1
-            let dropped = config.drop_udp_every > 0 && s.udp_sent_count % config.drop_udp_every == 0
+            let dropped = config._.drop_udp_every > 0 &&
+                s.udp_sent_count % config._.drop_udp_every == 0
             let res = if dropped {
                 clamp_u62(len(data))
             } else {
@@ -747,8 +748,8 @@ pub fn sim<T, @E>(
         @ctl Udp::receive_from = ^mut \ref sock, max_bytes, k -> {
             defer(k) Ctl::unwind(k)
             let sid = sock._
-            if config.latency_ms > 0 {
-                Time::sleep_ms(config.latency_ms)
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
             let res = match s.udp_queues?[sid] {
                 None -> Err(Error::Closed)
@@ -758,9 +759,9 @@ pub fn sim<T, @E>(
                     } else {
                         let pkt = existing[0]
                         s.udp_queues[sid] = existing[1..]
-                        let d = pkt.data
+                        let d = pkt._.data
                         let take = if max_bytes < len(d) { max_bytes } else { len(d) }
-                        Ok(UdpPacket::(.{ data: d[..take], from: pkt.from }))
+                        Ok(UdpPacket::(.{ data: d[..take], from: pkt._.from }))
                     }
                 }
             }
@@ -793,8 +794,8 @@ pub fn sim<T, @E>(
         }
         @ctl Unix::connect = ^mut \path, k -> {
             defer(k) Ctl::unwind(k)
-            if config.latency_ms > 0 {
-                Time::sleep_ms(config.latency_ms)
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
             let res = match s.unix_listeners?[path] {
                 None -> Err(Error::NotFound)
@@ -822,8 +823,8 @@ pub fn sim<T, @E>(
         @ctl Unix::accept = ^mut \ref listener, k -> {
             defer(k) Ctl::unwind(k)
             let lid = listener._
-            if config.latency_ms > 0 {
-                Time::sleep_ms(config.latency_ms)
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
             let res = match s.unix_accept_queues?[lid] {
                 None -> Err(Error::Closed)
@@ -842,8 +843,8 @@ pub fn sim<T, @E>(
         @ctl Unix::write = ^mut \ref stream, data, k -> {
             defer(k) Ctl::unwind(k)
             let sid = stream._
-            if config.latency_ms > 0 {
-                Time::sleep_ms(config.latency_ms)
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
             let res = match s.unix_peers?[sid] {
                 None -> Err(Error::Closed)
@@ -862,8 +863,8 @@ pub fn sim<T, @E>(
         @ctl Unix::read = ^mut \ref stream, max_bytes, k -> {
             defer(k) Ctl::unwind(k)
             let sid = stream._
-            if config.latency_ms > 0 {
-                Time::sleep_ms(config.latency_ms)
+            if config._.latency_ms > 0 {
+                Time::sleep_ms(config._.latency_ms)
             }
             let res = match s.unix_rx?[sid] {
                 None -> Err(Error::Closed)

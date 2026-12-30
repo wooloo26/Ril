@@ -1531,11 +1531,11 @@ fn main() @io -> () {
         Err(e) -> panic(Fs::message(e))
     }
     let dir_ok = match Fs::read_dir(root) {
-        Ok(entries) -> len(entries) == 1 && entries[0].name == "hello.txt" && entries[0].kind == Fs::FileKind::File
+        Ok(entries) -> len(entries) == 1 && entries[0]._.name == "hello.txt" && entries[0]._.kind == Fs::FileKind::File
         Err(_) -> false
     }
     let meta_ok = match Fs::metadata(fpath) {
-        Ok(m) -> m.kind == Fs::FileKind::File && m.size == 5 && m.modified_ms > 1700000000000
+        Ok(m) -> m._.kind == Fs::FileKind::File && m._.size == 5 && m._.modified_ms > 1700000000000
         Err(_) -> false
     }
     let fs_err_ok = match Fs::read_bytes("/nonexistent_ril_py_path_987654321") {

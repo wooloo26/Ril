@@ -783,7 +783,7 @@ pub fn wrap_plain(xs: []int) -> new Wrap {
     Wrap.{ var tag: 0, items: xs }
 }
 pub fn wrap_plain_nominal(b: Boxed) -> new Wrap {
-    Wrap.{ var tag: 0, items: b.items }
+    Wrap.{ var tag: 0, items: b._.items }
 }
 "#;
     let mut provider = VirtualPackage::new(Unit::Lib);

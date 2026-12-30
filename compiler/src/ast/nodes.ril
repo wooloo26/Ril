@@ -75,11 +75,12 @@ pub fn plain_storage() -> Storage {
 
 -- Reports whether `st` carries no storage or mode qualifiers.
 pub fn storage_is_plain(st: Storage) -> bool {
-    !st.variable && st.mode == Mode::Plain && st.slot_path == None && st.mode_path == None &&
-        st.slot_expr == None &&
-        st.access_expr == None &&
-        !st.bind_slot &&
-        !st.bind_mode
+    !st._.variable && st._.mode == Mode::Plain && st._.slot_path == None &&
+        st._.mode_path == None &&
+        st._.slot_expr == None &&
+        st._.access_expr == None &&
+        !st._.bind_slot &&
+        !st._.bind_mode
 }
 
 -- Call or wrap argument.

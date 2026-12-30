@@ -49,15 +49,15 @@ fn cli_runner_executes_purely_with_memory_fs_and_fake_env() -> () {
 
     let (ok_code, ok_io) = run_case(["commit_msg", "/tmp/ok.msg"])
     assert_eq(ok_code, 0)
-    assert_eq(ok_io.stderr, "")
+    assert_eq(ok_io._.stderr, "")
 
     let (bad_code, bad_io) = run_case(["commit_msg", "/tmp/bad.msg"])
     assert_eq(bad_code, 1)
-    assert_contains(bad_io.stderr, "colons")
+    assert_contains(bad_io._.stderr, "colons")
 
     let (usage_code, usage_io) = run_case(["commit_msg"])
     assert_eq(usage_code, 2)
-    assert_contains(usage_io.stderr, "Usage")
+    assert_contains(usage_io._.stderr, "Usage")
 where
     fn run_case(args: []str) -> (int, Io::Captured) {
         with Io::capture(bytes"") as ref cap

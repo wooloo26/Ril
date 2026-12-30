@@ -468,7 +468,40 @@ impl Checker<'_> {
     ) {
         for (draft_id, inner_ty) in draft_params {
             let inner_norm = self.normalize(inner_ty);
-            if let Ty::Adt(adt) = &inner_norm
+            if let Ty::Refined(base, refs) = &inner_norm {
+                let draft_place = crate::solver::Place::local(*draft_id);
+                for r in refs {
+                    if let crate::TypeRefinement::Pred(pred) = r {
+                        env.with_dbm_scope(|env, scratch| {
+                            if let Some(goal) = self.instantiate_refinement_pred_on_place(
+                                env.dbm_ctx(),
+                                scratch,
+                                &draft_place,
+                                pred,
+                            ) && !scratch.entails_mut(&goal)
+                            {
+                                let mut diag = lang_source::diag::Diagnostic::error(
+                                    Code::E0364,
+                                    span,
+                                    "derive exit violates type refinement",
+                                );
+                                self.attach_proof_failure_notes(&mut diag, scratch, &goal);
+                                self.diagnostics.push(diag);
+                            }
+                        });
+                    }
+                }
+                if let Ty::Adt(adt) = base.as_ref()
+                    && self.has_type_invariants(adt.definition)
+                {
+                    self.verify_type_invariants(
+                        env,
+                        adt,
+                        crate::proofs::ProofArgVal::Place(draft_place),
+                        span,
+                    );
+                }
+            } else if let Ty::Adt(adt) = &inner_norm
                 && self.has_type_invariants(adt.definition)
             {
                 self.verify_type_invariants(

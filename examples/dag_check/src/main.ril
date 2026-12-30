@@ -76,11 +76,11 @@ fn main() @io -> () {
         let mut graph_mut: [str: []str] = [:]
         let mut names_mut: []str = []
         recur in(entries) as entry {
-            if let Some(mod_name) = String::strip_suffix(entry.name, ".ril") {
-                let content = match Fs::read_text(Path::join("std", entry.name)) {
+            if let Some(mod_name) = String::strip_suffix(entry._.name, ".ril") {
+                let content = match Fs::read_text(Path::join("std", entry._.name)) {
                     Ok(s) -> s
                     Err(e) -> {
-                        Io::eprintln("failed to read {entry.name}: {Fs::message(e)}")
+                        Io::eprintln("failed to read {entry._.name}: {Fs::message(e)}")
                         Process::exit(1)
                     }
                 }

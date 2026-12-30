@@ -77,7 +77,7 @@ fn acquire() -> new Handle { Handle::(.{ var id: 42 }) }
 fn scoped() @Io::Console -> int {
     let handle = acquire()
     defer close(handle)
-    handle.id
+    handle._.id
 }
 
 -- @case synchronous_cleanup_may_diverge compile-pass
@@ -92,7 +92,7 @@ fn scoped() -> () {
 type Cell = .{ var count: int }
 eff Finalize { fn record(id: int) -> () }
 type(sub) nom Handle(.{ var id: int })
-ref fn close(ref resource: Handle) @Finalize -> () { Finalize::record(resource.id) }
+ref fn close(ref resource: Handle) @Finalize -> () { Finalize::record(resource._.id) }
 mut fn scoped(mut target: Cell) -> () {
     with Finalize::record = \id: int -> { target.count += id }
     let handle = Handle::(.{ var id: 1 })
@@ -101,7 +101,7 @@ mut fn scoped(mut target: Cell) -> () {
 
 -- @case defer_blocks_exit_constructor_promotion_while_referenced compile-fail E0535
 type(sub) nom Handle(.{ var id: int })
-mut fn close(mut h: Handle) -> () { h.id = 0 }
+mut fn close(mut h: Handle) -> () { h._.id = 0 }
 fn scoped() -> new ?Handle {
     let mut handle = Handle::(.{ var id: 42 })
     defer close(mut handle)
@@ -118,7 +118,7 @@ fn scoped() @Yield -> int {
     let handle = acquire()
     defer close(handle)
     -- ^ E0616
-    handle.id
+    handle._.id
 }
 
 -- @case one_handler_cannot_cover_a_different_operation compile-fail E0612
@@ -266,7 +266,7 @@ fn read() -> int {
     let handle = acquire()
     defer close(handle)
     with Notify::stop = \-> ()
-    handle.id
+    handle._.id
 }
 
 -- @case derive_cannot_open_a_sealed_root compile-fail E0308
@@ -420,9 +420,9 @@ fn update() -> []int {
 
 -- @case defer_resource_can_be_observed_and_mutated_by_helpers compile-pass
 type(sub) nom Handle(.{ var id: int })
-mut fn close(mut handle: Handle) -> () { handle.id = 0 }
-ref fn observe(ref handle: Handle) -> int { handle.id }
-mut fn update(mut handle: Handle) -> () { handle.id += 1 }
+mut fn close(mut handle: Handle) -> () { handle._.id = 0 }
+ref fn observe(ref handle: Handle) -> int { handle._.id }
+mut fn update(mut handle: Handle) -> () { handle._.id += 1 }
 fn work() -> int {
     let mut handle = Handle::(.{ var id: 41 })
     defer close(mut handle)
@@ -432,7 +432,7 @@ fn work() -> int {
 
 -- @case defer_mutation_satisfies_mut_use compile-pass
 type(sub) nom Handle(.{ var id: int })
-mut fn close(mut handle: Handle) -> () { handle.id = 0 }
+mut fn close(mut handle: Handle) -> () { handle._.id = 0 }
 fn work() -> () {
     let mut handle = Handle::(.{ var id: 42 })
     defer close(mut handle)
@@ -444,7 +444,7 @@ ref fn close(ref _handle: Handle) -> () {}
 fn work() -> () {
     let handle = Handle::(.{ var id: 42 })
     defer close(handle)
-    handle.id = 43
+    handle._.id = 43
     -- ^ E0520
 }
 
@@ -556,7 +556,7 @@ fn work() -> () {
 
 -- @case defer_mutation_requires_writable_binding compile-fail E0520
 type(sub) nom Handle(.{ var id: int })
-mut fn close(mut handle: Handle) -> () { handle.id = 42 }
+mut fn close(mut handle: Handle) -> () { handle._.id = 42 }
 fn work() -> () {
     let frozen = Handle::(.{ var id: 41 })
     defer close(mut frozen)
@@ -1349,19 +1349,19 @@ fn use_invariants(p: Port, sp: Span, pr: Pair, xs: NonEmptyList<int>, nz: NonZer
     let a = 1000 / p._
     let b = 100 / nz._
     let c = xs._[0]
-    let d = if sp.lo <= sp.hi { sp.hi - sp.lo }
-    let e = if pr.0 <= pr.1 { pr.1 - pr.0 }
+    let d = if sp._.lo <= sp._.hi { sp._.hi - sp._.lo }
+    let e = if pr._.0 <= pr._.1 { pr._.1 - pr._.0 }
     let p_const = Port::(8080)
     let sp_const = Span::(.{ lo: 1, hi: 5 })
     let pr_const = Pair::(2, 9)
-    a + b + c + d + e + p_const._ + sp_const.lo + pr_const.0
+    a + b + c + d + e + p_const._ + sp_const._.lo + pr_const._.0
 }
 
 type nom Holder(.{ span: Span })
 fn replace_whole_span_in_derive(h: Holder) -> Holder {
     derive(h, d) {
-        let _ = d.span.lo
-        d.span = Span::(.{ lo: 10, hi: 20 })
+        let _ = d._.span._.lo
+        d._.span = Span::(.{ lo: 10, hi: 20 })
     }
 }
 
@@ -1402,14 +1402,14 @@ type nom Bad(.{ var x: int }) |> Valid
 type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
 type nom Span(.{ lo: int, hi: int }) |> ValidSpan
 fn widen(s: Span) -> Span {
-    derive(s, d) { d.hi += 1 }
+    derive(s, d) { d._.hi += 1 }
 }
 
 -- @case type_invariant_derive_recheck_violation_is_e0323 compile-fail E0364
 type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
 type nom Span(.{ lo: int, hi: int }) |> ValidSpan
 fn bad(s: Span) -> Span {
-    derive(s, d) { d.lo = 100 }
+    derive(s, d) { d._.lo = 100 }
     -- ^ E0364
 }
 
@@ -1432,7 +1432,7 @@ type nom Span(.{ lo: int, hi: int }) |> ValidSpan
 type nom Holder(.{ span: Span })
 fn bad(h: Holder) -> Holder {
     derive(h, d) {
-        d.span.lo = 100
+        d._.span._.lo = 100
         -- ^ E0536
     }
 }
@@ -3316,24 +3316,24 @@ sub Buf {
     }
 
     pub mut fn inc(mut c: Counter) -> () {
-        if c.value < c.limit {
-            c.value += 1
+        if c._.value < c._.limit {
+            c._.value += 1
         }
     }
 
     pub mut fn reset(mut c: Counter) -> () {
-        c.value = 0
+        c._.value = 0
     }
 
-    pub fn get(via c: Counter) -> int |> Between<0, c.limit> {
-        c.value
+    pub fn get(via c: Counter) -> int |> Between<0, c._.limit> {
+        c._.value
     }
 }
 
 fn use_counter() -> int {
     let mut c = Buf::make(5)
     Buf::inc(mut c)
-    let _lim = c.limit
+    let _lim = c._.limit
     Buf::get(ref c)
 }
 
@@ -3343,7 +3343,7 @@ sub BadBuf {
 
     pub mut fn bad_inc(mut c: Counter) -> () {
         -- ^ E0364
-        c.value += 1
+        c._.value += 1
     }
 }
 
@@ -3352,10 +3352,10 @@ sub ReenterBuf {
     pub type nom Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
 
     pub mut fn bad_reenter(mut c: Counter, cb: fn() -> ()) -> () {
-        c.value = -1
+        c._.value = -1
         cb()
         -- ^ E0364
-        c.value = 0
+        c._.value = 0
     }
 }
 
@@ -3364,10 +3364,10 @@ sub PropBuf {
     pub type nom Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
 
     pub mut fn bad_prop(mut c: Counter, opt: ?int) -> new ?int {
-        c.value = -1
+        c._.value = -1
         let v = opt?
         --         ^ E0364
-        c.value = 0
+        c._.value = 0
         Some(v)
     }
 }
@@ -3764,34 +3764,34 @@ fn zeros(r |> Nat, c |> Nat) -> Matrix<r, c> {
 }
 
 fn matmul(a: Matrix<m, k>, b: Matrix<k, n>) -> Matrix<m, n> {
-    let mut out = Array::repeat(0.0, a.rows * b.cols)
-    recur 0..a.rows as i {
-        recur 0..b.cols as j {
-            let sum = recur 0..a.cols as t, 0.0 as acc {
-                recur(t + 1, acc + a.data[i * a.cols + t] * b.data[t * b.cols + j])
+    let mut out = Array::repeat(0.0, a._.rows * b._.cols)
+    recur 0..a._.rows as i {
+        recur 0..b._.cols as j {
+            let sum = recur 0..a._.cols as t, 0.0 as acc {
+                recur(t + 1, acc + a._.data[i * a._.cols + t] * b._.data[t * b._.cols + j])
             } else {
                 acc
             }
-            out[i * b.cols + j] = sum
+            out[i * b._.cols + j] = sum
             recur(j + 1)
         }
         recur(i + 1)
     }
-    Matrix::(.{ rows: a.rows, cols: b.cols, data: out })
+    Matrix::(.{ rows: a._.rows, cols: b._.cols, data: out })
 }
 
 fn main() -> () {
     let a: Matrix<2, 3> = Matrix::(.{ rows: 2, cols: 3, data: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] })
     let b: Matrix<3, 2> = Matrix::(.{ rows: 3, cols: 2, data: [7.0, 8.0, 9.0, 10.0, 11.0, 12.0] })
     let c = matmul(a, b)
-    assert(c.rows == 2)
-    assert(c.cols == 2)
-    assert(c.data[0] == 58.0)
-    assert(c.data[1] == 64.0)
-    assert(c.data[2] == 139.0)
-    assert(c.data[3] == 154.0)
+    assert(c._.rows == 2)
+    assert(c._.cols == 2)
+    assert(c._.data[0] == 58.0)
+    assert(c._.data[1] == 64.0)
+    assert(c._.data[2] == 139.0)
+    assert(c._.data[3] == 154.0)
     let z = matmul(zeros(2, 3), zeros(3, 4))
-    assert(z.rows == 2 && z.cols == 4 && len(z.data) == 8)
+    assert(z._.rows == 2 && z._.cols == 4 && len(z._.data) == 8)
 }
 
 -- @case stage3_matrix_dimension_mismatch_rejected_e0323 compile-fail E0364
@@ -3805,7 +3805,7 @@ fn zeros(r |> Nat, c |> Nat) -> new Matrix<r, c> {
 }
 
 fn matmul(a: Matrix<m, k>, b: Matrix<k, n>) -> new Matrix<m, n> {
-    zeros(a.rows, b.cols)
+    zeros(a._.rows, b._.cols)
 }
 
 fn bad() -> new Matrix<2, 5> {

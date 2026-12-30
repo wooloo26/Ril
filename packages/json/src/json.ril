@@ -74,7 +74,7 @@ fn hex_val(b: int) -> int {
 }
 
 mut fn parse_hex4(mut c: Bytes::Cursor) -> !<int, str> {
-    let data = c.data
+    let data = c._.data
     let pos = Bytes::Cursor::position(ref c)
     if pos + 4 > len(data) {
         return Err("unterminated \\u escape in JSON string")
@@ -116,7 +116,7 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
     if !Bytes::Cursor::consume_byte(mut c, '"') {
         return Err("expected '\"' at byte {start}")
     }
-    let data = c.data
+    let data = c._.data
     let n = len(data)
     let mut b = String::Builder::create()
     let init_pos = Bytes::Cursor::position(ref c)
@@ -227,7 +227,7 @@ mut fn parse_scalar(mut c: Bytes::Cursor, ch: int, pos: int) -> !<Value, str> {
 
 mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
     let mut ps = ParseState.{ mut frames: [], mut val_stack: [], mut key_stack: [] }
-    let max_steps = 2 * (len(c.data) - Bytes::Cursor::position(ref c)) + 4
+    let max_steps = 2 * (len(c._.data) - Bytes::Cursor::position(ref c)) + 4
     recur in(0..max_steps), ParseStep::WantValue as state {
         let next = match state {
             ParseStep::WantValue -> step_want_value()?
@@ -338,13 +338,13 @@ where
         let top = ps.frames[nf - 1]
         Array::push(mut ps.val_stack, val)
         skip_ws(mut c)
-        if !top.is_obj {
+        if !top._.is_obj {
             if Bytes::Cursor::consume_byte(mut c, ',') {
                 return Ok(ParseStep::WantValue)
             }
             if Bytes::Cursor::consume_byte(mut c, ']') {
                 let _ = Array::pop(mut ps.frames)
-                return Ok(ParseStep::AfterValue(finish_array(top.val_start)))
+                return Ok(ParseStep::AfterValue(finish_array(top._.val_start)))
             }
             return Err("expected ',' or ']' in JSON array at byte {Bytes::Cursor::position(ref c)}")
         }
@@ -362,7 +362,7 @@ where
         }
         if Bytes::Cursor::consume_byte(mut c, '}') {
             let _ = Array::pop(mut ps.frames)
-            return Ok(ParseStep::AfterValue(finish_object(top.val_start, top.key_start)))
+            return Ok(ParseStep::AfterValue(finish_object(top._.val_start, top._.key_start)))
         }
         Err("expected ',' or '}}' in JSON object at byte {Bytes::Cursor::position(ref c)}")
     }
@@ -573,7 +573,7 @@ meta fn attr_has_strict(attrs: []Attr) -> bool {
 meta fn nominal_allowed_keys<T |> Meta::NominalRecord>(target: type<T>) -> []str {
     let mut allowed: []str = []
     recur in(Meta::fields(target)) as f {
-        let attrs = Meta::attributes(<T.[f.key]>, <Attr>)
+        let attrs = Meta::attributes(<T._.[f.key]>, <Attr>)
         if !attr_has_skip(attrs) {
             Array::push(mut allowed, attr_rename(attrs, f.key))
             Array::extend(mut allowed, attr_aliases(attrs))
@@ -675,17 +675,17 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
             let frozen = {
                 let mut obj: [str: Value] = [:]
                 meta recur in(Meta::fields(<T>)) as f {
-                    meta if !attr_has_skip(Meta::attributes(<T.[f.key]>, <Attr>)) {
+                    meta if !attr_has_skip(Meta::attributes(<T._.[f.key]>, <Attr>)) {
                         let wire_key = meta attr_rename(
-                            Meta::attributes(<T.[f.key]>, <Attr>),
+                            Meta::attributes(<T._.[f.key]>, <Attr>),
                             f.key,
                         )
                         let field_omit = type_omit ||
-                            meta attr_has_omit_none(Meta::attributes(<T.[f.key]>, <Attr>))
-                        encode_record_field<T.[f.key]>(
+                            meta attr_has_omit_none(Meta::attributes(<T._.[f.key]>, <Attr>))
+                        encode_record_field<T._.[f.key]>(
                             mut obj,
                             wire_key,
-                            val.[f.key],
+                            val._.[f.key],
                             field_omit,
                             type_omit,
                         )
@@ -892,11 +892,11 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                 }
                 let raw = .{ in(Meta::fields(<T>)) as f -> (f.key): {
                     let wire_key = meta attr_rename(
-                        Meta::attributes(<T.[f.key]>, <Attr>),
+                        Meta::attributes(<T._.[f.key]>, <Attr>),
                         f.key,
                     )
                     let field_path = "{path}.{wire_key}"
-                    meta if attr_has_skip(Meta::attributes(<T.[f.key]>, <Attr>)) {
+                    meta if attr_has_skip(Meta::attributes(<T._.[f.key]>, <Attr>)) {
                         meta if f.has_default {
                             match meta Meta::default_value(<T>, f.key) {
                                 Some(d) -> d
@@ -906,13 +906,13 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                                     )
                             }
                         } else {
-                            decode_missing_field<T.[f.key]>(field_path)?
+                            decode_missing_field<T._.[f.key]>(field_path)?
                         }
                     } else {
-                        let aliases = meta attr_aliases(Meta::attributes(<T.[f.key]>, <Attr>))
+                        let aliases = meta attr_aliases(Meta::attributes(<T._.[f.key]>, <Attr>))
                         match lookup_field(obj, wire_key, aliases) {
                             Some(field_val) ->
-                                from_value_at<T.[f.key]>(field_val, field_path, strict)?
+                                from_value_at<T._.[f.key]>(field_val, field_path, strict)?
                             None ->
                                 meta if f.has_default {
                                     match meta Meta::default_value(<T>, f.key) {
@@ -920,7 +920,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                                         None -> return Err("{field_path}: missing default value")
                                     }
                                 } else {
-                                    decode_missing_field<T.[f.key]>(field_path)?
+                                    decode_missing_field<T._.[f.key]>(field_path)?
                                 }
                         }
                     }

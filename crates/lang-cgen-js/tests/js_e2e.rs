@@ -331,7 +331,7 @@ fn main() @io @Ffi::Async -> () {
 
     -- 5. Return type mismatch caught as `Ffi::Error::TypeMismatch`
     match Host::bad_return() {
-        Err(Ffi::Error::TypeMismatch(m)) -> Io::println("mismatch={m.path}:{m.expected}")
+        Err(Ffi::Error::TypeMismatch(m)) -> Io::println("mismatch={m._.path}:{m._.expected}")
         _ -> Io::println("unexpected bad_return")
     }
 
@@ -992,7 +992,7 @@ fn main() @io -> () {
             Ok(p) -> p
             Err(e) -> panic(Net::message(e))
         }
-        let udp_s = String::decode_utf8(pkt.data) ?? "bad"
+        let udp_s = String::decode_utf8(pkt._.data) ?? "bad"
         "{tcp_s}:{udp_s}"
     }
 

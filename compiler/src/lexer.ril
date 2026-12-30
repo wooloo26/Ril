@@ -44,7 +44,7 @@ mut fn emit(mut st: LexerState, kind: Kind, start: int) -> () {
     let n = len(ref st.tokens)
     let tight_left = if n > 0 {
         let prev = st.tokens[n - 1]
-        prev.span.end == start && prev.kind != Kind::Newline
+        prev._.span._.end == start && prev._.kind != Kind::Newline
     } else {
         false
     }
@@ -1138,7 +1138,7 @@ mut fn recover_after_error(mut st: LexerState, before: int) -> () {
 
 -- Lexes `source` with full error recovery, returning tokens, trivia, and diagnostics.
 pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
-    let data = source.data
+    let data = source._.data
     let n = len(data)
     let max_steps = 2 * n + 1
     let done = {
@@ -1189,9 +1189,9 @@ pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
 -- Lexes `source`, returning the first diagnostic on lexical failure.
 pub fn lex(source: SourceFile) -> !<[]Token, Diagnostic> {
     let out = lex_with_recovery(source)
-    if len(out.diagnostics) > 0 {
-        Err(out.diagnostics[0])
+    if len(out._.diagnostics) > 0 {
+        Err(out._.diagnostics[0])
     } else {
-        Ok(out.tokens)
+        Ok(out._.tokens)
     }
 }

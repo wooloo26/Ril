@@ -43,8 +43,8 @@ fn format_delta(cur: f64, base: f64) -> str {
 fn format_gc_suffix(gc: ?Common::GcReport) -> str {
     match gc {
         Some(g) -> {
-            let p_txt = Common::fmt_fixed_safe(g.gc_pause_ms, 2)
-            "  allocs={g.allocs} gc={g.gc_cycles} ({p_txt}ms) peak={g.peak_live}"
+            let p_txt = Common::fmt_fixed_safe(g._.gc_pause_ms, 2)
+            "  allocs={g._.allocs} gc={g._.gc_cycles} ({p_txt}ms) peak={g._.peak_live}"
         }
         None -> ""
     }
@@ -54,23 +54,23 @@ fn run_one(
     cfg: BenchCfg,
     entry: Common::BenchEntry,
 ) @Fs::Read @Time::Clock @Process::Runner -> !<BenchResult, str> {
-    let exe = Path::join(cfg.tmp_root, "{entry.suite}_{entry.stem}.bin")
-    let flags = Common::build_flags_for_suite(cfg.build_flags, entry.suite)
-    let compile_ms = Common::build_ril_bench(cfg.ril_bin, flags, entry.path, exe)?
+    let exe = Path::join(cfg._.tmp_root, "{entry._.suite}_{entry._.stem}.bin")
+    let flags = Common::build_flags_for_suite(cfg._.build_flags, entry._.suite)
+    let compile_ms = Common::build_ril_bench(cfg._.ril_bin, flags, entry._.path, exe)?
     let bin_kb = Common::binary_size_kb(exe)
-    let stats = Common::run_timed_cmd(exe, [], cfg.warmup, cfg.runs, entry.key)?
-    let gc = if cfg.gc_stats && entry.suite != "nogc" {
-        Common::collect_gc_stats(exe, entry.key)?
+    let stats = Common::run_timed_cmd(exe, [], cfg._.warmup, cfg._.runs, entry._.key)?
+    let gc = if cfg._.gc_stats && entry._.suite != "nogc" {
+        Common::collect_gc_stats(exe, entry._.key)?
     } else {
         None
     }
     Ok(BenchResult::(.{
-        name: entry.key,
-        suite: entry.suite,
+        name: entry._.key,
+        suite: entry._.suite,
         compile_ms,
-        median_ms: stats.median_ms,
-        min_ms: stats.min_ms,
-        p95_ms: stats.p95_ms,
+        median_ms: stats._.median_ms,
+        min_ms: stats._.min_ms,
+        p95_ms: stats._.p95_ms,
         bin_kb,
         gc,
     }))
@@ -81,15 +81,15 @@ fn results_to_json(results: []BenchResult) -> str {
         |> Array::map(
             \r ->
                 .{
-                    name: r.name,
-                    suite: r.suite,
-                    compile_ms: r.compile_ms,
-                    run_ms: r.median_ms,
-                    median_ms: r.median_ms,
-                    min_ms: r.min_ms,
-                    p95_ms: r.p95_ms,
-                    bin_kb: r.bin_kb,
-                    gc: r.gc,
+                    name: r._.name,
+                    suite: r._.suite,
+                    compile_ms: r._.compile_ms,
+                    run_ms: r._.median_ms,
+                    median_ms: r._.median_ms,
+                    min_ms: r._.min_ms,
+                    p95_ms: r._.p95_ms,
+                    bin_kb: r._.bin_kb,
+                    gc: r._.gc,
                 },
         )
         |> Json::encode(pretty: true, omit_none: true)
@@ -126,8 +126,8 @@ pkg fn run_bench_cli(
         )
         return 0
     }
-    if len(parsed.positionals) > 0 {
-        let bad = parsed.positionals[0]
+    if len(parsed._.positionals) > 0 {
+        let bad = parsed._.positionals[0]
         Io::eprintln(
             "bench: unknown subcommand or argument '{bad}' (expected 'compare' or options)",
         )
@@ -172,16 +172,16 @@ pkg fn run_bench_cli(
         recur in(bench_entries) as entry {
             match run_one(cfg, entry) {
                 Ok(res) -> {
-                    let c_txt = String::pad_start(Common::fmt_fixed_safe(res.compile_ms, 1), 7)
-                    let m_txt = String::pad_start(Common::fmt_fixed_safe(res.median_ms, 2), 8)
-                    let min_txt = String::pad_start(Common::fmt_fixed_safe(res.min_ms, 2), 8)
-                    let bin_txt = String::pad_start(Common::fmt_fixed_safe(res.bin_kb, 0), 5)
-                    let name_col = String::pad_end(res.name, 28)
-                    let delta = match Common::lookup_baseline(baseline, entry.key, entry.stem) {
-                        Some(_, base_run) -> format_delta(res.median_ms, base_run)
+                    let c_txt = String::pad_start(Common::fmt_fixed_safe(res._.compile_ms, 1), 7)
+                    let m_txt = String::pad_start(Common::fmt_fixed_safe(res._.median_ms, 2), 8)
+                    let min_txt = String::pad_start(Common::fmt_fixed_safe(res._.min_ms, 2), 8)
+                    let bin_txt = String::pad_start(Common::fmt_fixed_safe(res._.bin_kb, 0), 5)
+                    let name_col = String::pad_end(res._.name, 28)
+                    let delta = match Common::lookup_baseline(baseline, entry._.key, entry._.stem) {
+                        Some(_, base_run) -> format_delta(res._.median_ms, base_run)
                         None -> ""
                     }
-                    let gc_txt = format_gc_suffix(res.gc)
+                    let gc_txt = format_gc_suffix(res._.gc)
                     Io::println(
                         "{name_col} compile={c_txt}ms  med={m_txt}ms  min={min_txt}ms  bin={bin_txt}KB{delta}{gc_txt}",
                     )

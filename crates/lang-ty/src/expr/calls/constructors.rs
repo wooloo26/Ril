@@ -398,10 +398,33 @@ impl Checker<'_> {
             {
                 for r in &refs {
                     if let crate::TypeRefinement::Pred(pred) = r {
+                        let payload_pred = pred
+                            .map_atoms(&mut |a| match a {
+                                crate::RefinementAtom::SelfVal(steps) => {
+                                    if let Some((crate::solver::PathStep::Inner, rest)) =
+                                        steps.split_first()
+                                    {
+                                        Some(crate::RefinementAtom::SelfVal(rest.to_vec()))
+                                    } else {
+                                        Some(a.clone())
+                                    }
+                                }
+                                crate::RefinementAtom::SelfLen(steps) => {
+                                    if let Some((crate::solver::PathStep::Inner, rest)) =
+                                        steps.split_first()
+                                    {
+                                        Some(crate::RefinementAtom::SelfLen(rest.to_vec()))
+                                    } else {
+                                        Some(a.clone())
+                                    }
+                                }
+                                other => Some(other.clone()),
+                            })
+                            .unwrap_or_else(|| pred.clone());
                         self.verify_refinement_pred_on_expr(
                             env,
                             arg.value,
-                            pred,
+                            &payload_pred,
                             span,
                             "constructed value does not satisfy refined type",
                             Code::E0364,
@@ -1085,8 +1108,35 @@ impl Checker<'_> {
         span: Span,
     ) -> Ty {
         use crate::value::QuotedEntity;
-        let raw_base = self.type_expr(env, base);
+        let base_node = self.ast(env.ctx.file).ty(base);
+        let base_span = base_node.span;
+        let (is_raw, inner_base) = match base_node.value {
+            lang_syntax::syntax::Type::Raw(inner) => (true, inner),
+            _ => (false, base),
+        };
+        let raw_base = self.type_expr(env, inner_base);
         let base_ty = self.normalize(&raw_base);
+        if !is_raw
+            && let Ty::Adt(adt) = &base_ty
+            && adt.kind == crate::AdtKind::Nominal
+        {
+            if !adt.is_payload_accessible_in(self.hir, env.effective_scope()) {
+                self.error(Code::E0308, span, "type representation is sealed");
+            } else {
+                let adt_name = &self.hir.definition(adt.definition).name.value;
+                let mut diag = lang_source::diag::Diagnostic::error(
+                    Code::E0337,
+                    span,
+                    format!("nominal type '{adt_name}' requires '._' to access its representation"),
+                )
+                .with_help("insert '._' before projecting into a nominal type");
+                if let Some(fix) = self.build_insert_raw_fix(span.file, base_span.end, span) {
+                    diag = diag.with_fix(fix);
+                }
+                self.error_diag(diag);
+            }
+            return Ty::Entity(None);
+        }
         let static_key = match field {
             lang_syntax::syntax::Member::Name(name) => Some(name.value.clone()),
             lang_syntax::syntax::Member::Computed(expr) => {

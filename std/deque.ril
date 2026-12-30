@@ -24,80 +24,80 @@ pub ref fn from_array<T>(ref items: []T) @gc -> new Deque<T> {
 
 -- Returns the number of elements in `d`.
 pub ref fn len<T>(ref d: Deque<T>) -> Nat {
-    Core::len(ref d.front) + Core::len(ref d.back)
+    Core::len(ref d._.front) + Core::len(ref d._.back)
 }
 
 -- Reports whether `d` contains no elements.
 pub ref fn is_empty<T>(ref d: Deque<T>) -> bool {
-    Core::len(ref d.front) == 0 && Core::len(ref d.back) == 0
+    Core::len(ref d._.front) == 0 && Core::len(ref d._.back) == 0
 }
 
 -- Prepends `item` to the front of `d` in O(1).
 pub mut fn push_front<T>(mut d: Deque<T>, item: T) @gc -> () {
-    Array::push(mut d.front, item)
+    Array::push(mut d._.front, item)
 }
 
 -- Appends `item` to the back of `d` in O(1).
 pub mut fn push_back<T>(mut d: Deque<T>, item: T) @gc -> () {
-    Array::push(mut d.back, item)
+    Array::push(mut d._.back, item)
 }
 
 -- Returns the front element of `d` without removing it, or `None` if empty.
 pub ref fn front<T>(ref d: Deque<T>) -> ?T {
-    match Array::last(ref d.front) {
+    match Array::last(ref d._.front) {
         Some(v) -> Some(v)
-        None -> Array::first(ref d.back)
+        None -> Array::first(ref d._.back)
     }
 }
 
 -- Returns the back element of `d` without removing it, or `None` if empty.
 pub ref fn back<T>(ref d: Deque<T>) -> ?T {
-    match Array::last(ref d.back) {
+    match Array::last(ref d._.back) {
         Some(v) -> Some(v)
-        None -> Array::first(ref d.front)
+        None -> Array::first(ref d._.front)
     }
 }
 
 -- Removes and returns the front element of `d` in amortized O(1), or `None` if empty.
 pub mut fn pop_front<T>(mut d: Deque<T>) @gc -> ?T {
-    if Core::len(ref d.front) == 0 {
-        recur in(0..Core::len(ref d.back)) {
-            if let Some(v) = Array::pop(mut d.back) {
-                Array::push(mut d.front, v)
+    if Core::len(ref d._.front) == 0 {
+        recur in(0..Core::len(ref d._.back)) {
+            if let Some(v) = Array::pop(mut d._.back) {
+                Array::push(mut d._.front, v)
             }
         }
     }
-    Array::pop(mut d.front)
+    Array::pop(mut d._.front)
 }
 
 -- Removes and returns the back element of `d` in amortized O(1), or `None` if empty.
 pub mut fn pop_back<T>(mut d: Deque<T>) @gc -> ?T {
-    if Core::len(ref d.back) == 0 {
-        recur in(0..Core::len(ref d.front)) {
-            if let Some(v) = Array::pop(mut d.front) {
-                Array::push(mut d.back, v)
+    if Core::len(ref d._.back) == 0 {
+        recur in(0..Core::len(ref d._.front)) {
+            if let Some(v) = Array::pop(mut d._.front) {
+                Array::push(mut d._.back, v)
             }
         }
     }
-    Array::pop(mut d.back)
+    Array::pop(mut d._.back)
 }
 
 -- Removes all elements from `d` in place.
 pub mut fn clear<T>(mut d: Deque<T>) -> () {
-    Array::clear(mut d.front)
-    Array::clear(mut d.back)
+    Array::clear(mut d._.front)
+    Array::clear(mut d._.back)
 }
 
 -- Copies all elements of `d` from front to back into a new array.
 pub ref fn to_array<T>(ref d: Deque<T>) @gc -> new []T {
-    let f_len = Core::len(ref d.front)
-    let mut out: []T = Array::with_capacity(f_len + Core::len(ref d.back))
+    let f_len = Core::len(ref d._.front)
+    let mut out: []T = Array::with_capacity(f_len + Core::len(ref d._.back))
     recur f_len as rem {
         if rem > 0 {
-            Array::push(mut out, d.front[rem - 1])
+            Array::push(mut out, d._.front[rem - 1])
             recur(rem - 1)
         }
     }
-    Array::extend(mut out, ref d.back)
+    Array::extend(mut out, ref d._.back)
     out
 }

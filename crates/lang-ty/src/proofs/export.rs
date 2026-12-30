@@ -466,6 +466,11 @@ impl Checker<'_> {
                         );
                         ProofArgVal::Place(temp_place)
                     }
+                    ProofArgVal::Place(p) if adt.kind == crate::AdtKind::Nominal => {
+                        let mut inner = p.clone();
+                        inner.path.push(PathStep::Inner);
+                        ProofArgVal::Place(inner)
+                    }
                     other => other.clone(),
                 };
                 for (pred, guard_span) in &record_expr_guards {
@@ -570,58 +575,77 @@ impl Checker<'_> {
                     }
                 }
                 ProofArgVal::Place(place) => {
-                    if let Ty::Refined(base, refs) = norm_rep {
-                        let is_composite = matches!(
-                            self.normalize(&base).erased_base(),
-                            Ty::Record(..) | Ty::Tuple(_)
-                        );
-                        let target_place = if is_composite {
-                            place.clone()
-                        } else {
-                            let mut inner_place = place.clone();
-                            inner_place.path.push(PathStep::Inner);
-                            inner_place
-                        };
+                    if let Ty::Refined(_, refs) = norm_rep {
+                        let mut target_place = place.clone();
+                        if adt.kind == crate::AdtKind::Nominal {
+                            target_place.path.push(PathStep::Inner);
+                        }
                         for r in refs {
-                            if let crate::TypeRefinement::NamedGuard {
-                                tf_id,
-                                file,
-                                value_args,
-                                span,
-                            } = r
-                            {
-                                let mut arg_vals = Vec::with_capacity(1 + value_args.len());
-                                arg_vals.push(ProofArgVal::Place(target_place.clone()));
-                                let mut extra_ok = true;
-                                for opt in value_args {
-                                    if let Some(v) = self.guard_arg_for_env(env, file, opt) {
-                                        arg_vals.push(v);
-                                    } else {
-                                        extra_ok = false;
-                                        break;
+                            match r {
+                                crate::TypeRefinement::NamedGuard {
+                                    tf_id,
+                                    file,
+                                    value_args,
+                                    span,
+                                } => {
+                                    let mut arg_vals = Vec::with_capacity(1 + value_args.len());
+                                    arg_vals.push(ProofArgVal::Place(target_place.clone()));
+                                    let mut extra_ok = true;
+                                    for opt in value_args {
+                                        if let Some(v) = self.guard_arg_for_env(env, file, opt) {
+                                            arg_vals.push(v);
+                                        } else {
+                                            extra_ok = false;
+                                            break;
+                                        }
                                     }
-                                }
-                                if extra_ok {
-                                    let ok = env.with_dbm_scope(|env, scratch| {
-                                        self.verify_proof_obligation_with_scratch_code(
-                                            env,
-                                            scratch,
-                                            tf_id,
-                                            &arg_vals,
-                                            super::ProofReport {
-                                                report_span,
-                                                guard_span: span,
-                                                msg_prefix,
-                                                failure_code: Code::E0364,
-                                            },
-                                        )
-                                    });
-                                    if !ok {
+                                    if extra_ok {
+                                        let ok = env.with_dbm_scope(|env, scratch| {
+                                            self.verify_proof_obligation_with_scratch_code(
+                                                env,
+                                                scratch,
+                                                tf_id,
+                                                &arg_vals,
+                                                super::ProofReport {
+                                                    report_span,
+                                                    guard_span: span,
+                                                    msg_prefix,
+                                                    failure_code: Code::E0364,
+                                                },
+                                            )
+                                        });
+                                        if !ok {
+                                            all_ok = false;
+                                        }
+                                    } else {
                                         all_ok = false;
                                     }
-                                } else {
-                                    all_ok = false;
                                 }
+                                crate::TypeRefinement::Pred(pred) => {
+                                    env.with_dbm_scope(|env, scratch| {
+                                        if let Some(goal) = self
+                                            .instantiate_refinement_pred_on_place(
+                                                env.dbm_ctx(),
+                                                scratch,
+                                                &target_place,
+                                                &pred,
+                                            )
+                                            && !scratch.entails_mut(&goal)
+                                        {
+                                            all_ok = false;
+                                            let mut diag = Diagnostic::error(
+                                                Code::E0364,
+                                                report_span,
+                                                msg_prefix.to_owned(),
+                                            );
+                                            self.attach_proof_failure_notes(
+                                                &mut diag, scratch, &goal,
+                                            );
+                                            self.diagnostics.push(diag);
+                                        }
+                                    });
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -1009,51 +1033,35 @@ impl Checker<'_> {
                     None
                 };
                 if self.has_type_invariants(adt.definition) {
-                    let is_composite_rep = matches!(
-                        rep.as_ref().map(|r| self.normalize(r).erased_base()),
-                        Some(Ty::Record(..) | Ty::Tuple(_))
-                    );
                     let mut inner_place = place.clone();
                     inner_place.path.push(PathStep::Inner);
-                    let targets: Vec<Place> = if is_composite_rep {
-                        vec![place.clone(), inner_place.clone()]
-                    } else {
-                        vec![inner_place.clone()]
-                    };
                     let record_expr_guards = self.lower_nominal_record_expr_guards(&adt);
                     for (pred, _) in &record_expr_guards {
-                        for target in &targets {
-                            if env.flow.refinements.dbm.atom_count() >= 56 {
-                                break;
-                            }
-                            let mut scratch = env.flow.refinements.dbm.clone();
-                            if let Some(inst) = self.instantiate_proof_pred(
-                                env,
-                                &mut scratch,
-                                pred,
-                                &[ProofArgVal::Place(target.clone())],
-                            ) {
-                                scratch.assume(&inst);
-                                scratch.forget_temps();
-                                env.flow.refinements.dbm = scratch;
-                            }
+                        if env.flow.refinements.dbm.atom_count() >= 56 {
+                            break;
+                        }
+                        let mut scratch = env.flow.refinements.dbm.clone();
+                        if let Some(inst) = self.instantiate_proof_pred(
+                            env,
+                            &mut scratch,
+                            pred,
+                            std::slice::from_ref(&ProofArgVal::Place(inner_place.clone())),
+                        ) {
+                            scratch.assume(&inst);
+                            scratch.forget_temps();
+                            env.flow.refinements.dbm = scratch;
                         }
                     }
                 }
                 if let Some(rep_ty) = rep
                     && seen.insert(adt.definition)
                 {
+                    let mut inner_place = place.clone();
+                    inner_place.path.push(PathStep::Inner);
                     let rep_norm = self.normalize(&rep_ty);
                     let rep_base = if let Ty::Refined(ref base, _) = rep_norm {
                         let base_norm = self.normalize(base);
-                        let is_composite_rep =
-                            matches!(base_norm.erased_base(), Ty::Record(..) | Ty::Tuple(_));
-                        if is_composite_rep {
-                            self.seed_ty_refinements(env, place, &rep_norm);
-                        }
-                        let mut sub = place.clone();
-                        sub.path.push(PathStep::Inner);
-                        self.seed_ty_refinements(env, &sub, &rep_norm);
+                        self.seed_ty_refinements(env, &inner_place, &rep_norm);
                         base_norm
                     } else {
                         rep_norm.clone()
@@ -1061,27 +1069,29 @@ impl Checker<'_> {
                     match &rep_base {
                         Ty::Record(fields, _) => {
                             for (fname, m) in fields {
-                                let mut sub = place.clone();
+                                let mut sub = inner_place.clone();
                                 sub.path.push(PathStep::field(fname));
                                 self.seed_type_invariants_rec(env, &sub, &m.ty, depth + 1, seen);
                             }
                         }
                         Ty::Tuple(items) => {
                             for (i, m) in items.iter().enumerate() {
-                                let mut sub = place.clone();
+                                let mut sub = inner_place.clone();
                                 sub.path.push(PathStep::Tuple(i));
                                 self.seed_type_invariants_rec(env, &sub, &m.ty, depth + 1, seen);
                             }
                         }
                         Ty::Adt(_) => {
-                            let mut sub = place.clone();
-                            sub.path.push(PathStep::Inner);
-                            self.seed_type_invariants_rec(env, &sub, &rep_base, depth + 1, seen);
+                            self.seed_type_invariants_rec(
+                                env,
+                                &inner_place,
+                                &rep_base,
+                                depth + 1,
+                                seen,
+                            );
                         }
                         Ty::Literal(_) => {
-                            let mut sub = place.clone();
-                            sub.path.push(PathStep::Inner);
-                            self.seed_ty_refinements(env, &sub, &rep_base);
+                            self.seed_ty_refinements(env, &inner_place, &rep_base);
                         }
                         _ => {}
                     }
