@@ -425,3 +425,90 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
         Test::assert_eq(Task::await(cli_task), "AF_UNIX!")
     })
 }
+
+meta[Test::Case, Test::tag("io")]
+fn test_net_standalone_host_handlers_and_error_paths() @io -> () {
+    -- Net::message across error variants
+    Test::assert(len(Net::message(Net::Error::ConnectionRefused)) > 0)
+    Test::assert(len(Net::message(Net::Error::ConnectionReset)) > 0)
+    Test::assert(len(Net::message(Net::Error::BrokenPipe)) > 0)
+    Test::assert(len(Net::message(Net::Error::AddressInUse)) > 0)
+    Test::assert(len(Net::message(Net::Error::AddressNotAvailable)) > 0)
+    Test::assert(len(Net::message(Net::Error::NotFound)) > 0)
+    Test::assert(len(Net::message(Net::Error::TimedOut)) > 0)
+    Test::assert(len(Net::message(Net::Error::PermissionDenied)) > 0)
+    Test::assert(len(Net::message(Net::Error::InvalidInput)) > 0)
+    Test::assert(len(Net::message(Net::Error::InvalidAddress)) > 0)
+    Test::assert(len(Net::message(Net::Error::Closed)) > 0)
+    Test::assert(len(Net::message(Net::Error::WouldBlock)) > 0)
+    Test::assert(len(Net::message(Net::Error::UnexpectedEof)) > 0)
+    Test::assert(len(Net::message(Net::Error::Unsupported)) > 0)
+    Test::assert(len(Net::message(Net::Error::IoFailed(111))) > 0)
+
+    -- Standalone Net::dns_host()
+    {
+        with Net::dns_host()
+        let ips = Test::expect_ok(Net::resolve("localhost"))
+        Test::assert(len(ips) >= 1)
+    }
+
+    -- Standalone Net::tcp_host() + invalid address & AddressInUse error paths
+    {
+        with Net::tcp_host()
+        match Net::Tcp::listen(Net::SocketAddress::(.{ host: "not a valid ip", port: 0 })) {
+            Err(_) -> ()
+            Ok(l) -> {
+                Net::Tcp::close_listener(l)
+                panic("expected invalid address error")
+            }
+        }
+        let tmp = Test::expect_ok(Net::Tcp::listen(Net::SocketAddress::(.{
+            host: "127.0.0.1",
+            port: 0,
+        })))
+        defer Net::Tcp::close_listener(tmp)
+        let bound_addr = Test::expect_ok(Net::Tcp::local_address(ref tmp))
+        match Net::Tcp::listen_with(
+            bound_addr,
+            Net::TcpListenOptions::(.{ reuse_address: false }),
+        ) {
+            Err(Net::Error::AddressInUse) -> ()
+            Err(other) -> panic("expected AddressInUse, got {Net::message(other)}")
+            Ok(dup) -> {
+                Net::Tcp::close_listener(dup)
+                panic("expected AddressInUse on duplicate listen")
+            }
+        }
+        match Net::Tcp::connect(Net::SocketAddress::(.{ host: "not a valid ip", port: 80 })) {
+            Err(_) -> ()
+            Ok(s) -> {
+                Net::Tcp::close_stream(s)
+                panic("expected invalid address connect error")
+            }
+        }
+    }
+
+    -- Standalone Net::udp_host()
+    {
+        with Net::udp_host()
+        let sock = Test::expect_ok(Net::Udp::bind(Net::SocketAddress::(.{
+            host: "127.0.0.1",
+            port: 0,
+        })))
+        defer Net::Udp::close_socket(sock)
+        let addr = Test::expect_ok(Net::Udp::local_address(ref sock))
+        Test::assert(addr._.port > 0)
+    }
+
+    -- Standalone Net::unix_host() + nonexistent socket connect error
+    {
+        with Net::unix_host()
+        match Net::Unix::connect("/nonexistent_ril_unix_sock_987654321.sock") {
+            Err(_) -> ()
+            Ok(s) -> {
+                Net::Unix::close_stream(s)
+                panic("expected unix connect error")
+            }
+        }
+    }
+}

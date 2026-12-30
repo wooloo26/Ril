@@ -151,3 +151,70 @@ fn string_split_n_replace_once_index_from_and_cursor() -> () {
     assert_eq(String::Cursor::is_eof(ref cur), true)
     assert_eq(String::Cursor::next(mut cur), None)
 }
+
+meta[Case]
+fn bytes_and_string_cursors_ascii_and_invalid_utf8_coverage() -> () {
+    -- Bytes predicates, conversions, and remaining Cursor helpers
+    let sample = bytes"alpha-beta-gamma"
+    assert_eq(Bytes::starts_with(sample, bytes"alpha"), true)
+    assert_eq(Bytes::starts_with(sample, bytes"beta"), false)
+    assert_eq(Bytes::ends_with(sample, bytes"gamma"), true)
+    assert_eq(Bytes::ends_with(sample, bytes"beta"), false)
+    assert_eq(Bytes::contains(sample, bytes"-beta-"), true)
+    assert_eq(Bytes::contains(sample, bytes"delta"), false)
+    assert_eq(Bytes::from_array([65, 66, 67]), Some(bytes"ABC"))
+    assert_eq(Bytes::from_array([65, 256]), None)
+    assert_eq(Bytes::from_array([-1]), None)
+    assert_eq(Bytes::to_array(bytes"ABC"), [65, 66, 67])
+
+    let mut bcur = Bytes::Cursor::create(bytes"key=value;tail")
+    assert_eq(Bytes::Cursor::position(ref bcur), 0)
+    assert_eq(Bytes::Cursor::peek_matches(ref bcur, bytes"key="), true)
+    assert_eq(Bytes::Cursor::peek_matches(ref bcur, bytes"val"), false)
+    Bytes::Cursor::skip_until_byte(mut bcur, '=')
+    assert_eq(Bytes::Cursor::slice_from(ref bcur, 0), bytes"key")
+    Bytes::Cursor::advance(mut bcur, 1)
+    let val_start = Bytes::Cursor::position(ref bcur)
+    Bytes::Cursor::skip_until_byte(mut bcur, ';')
+    assert_eq(Bytes::Cursor::slice_from(ref bcur, val_start), bytes"value")
+    Bytes::Cursor::set_position(mut bcur, 0)
+    assert_eq(Bytes::Cursor::position(ref bcur), 0)
+    assert_eq(Bytes::Cursor::peek(ref bcur), Some('k'))
+
+    -- String predicates, repr, scalar_at, trim_start/end, contains, and Cursor helpers
+    assert_eq(String::repr("hi\n\"x\""), "\"hi\\n\\\"x\\\"\"")
+    assert_eq(String::scalar_at("A😀中", 0), 'A')
+    assert_eq(String::scalar_at("A😀中", 1), '😀')
+    assert_eq(String::scalar_at("A😀中", 2), '中')
+    assert_eq(String::contains("hello ril", "ril"), true)
+    assert_eq(String::contains("hello ril", "rust"), false)
+    assert_eq(String::trim_start("  hi  "), "hi  ")
+    assert_eq(String::trim_end("  hi  "), "  hi")
+    assert_eq(String::is_ascii_alphabetic('Z'), true)
+    assert_eq(String::is_ascii_alphabetic('5'), false)
+    assert_eq(String::is_ascii_alphanumeric('9'), true)
+    assert_eq(String::is_ascii_alphanumeric('_'), false)
+    assert_eq(String::is_ascii_whitespace('\t'), true)
+    assert_eq(String::is_ascii_whitespace('a'), false)
+
+    let mut scur = String::Cursor::create("alpha123:end")
+    let ident = String::Cursor::take_while(mut scur, String::is_ascii_alphanumeric)
+    assert_eq(ident, "alpha123")
+    let colon_pos = String::Cursor::position(ref scur)
+    assert_eq(colon_pos, 8)
+    String::Cursor::skip_until(mut scur, 'e')
+    assert_eq(String::Cursor::slice_from(ref scur, colon_pos), ":")
+    assert_eq(String::Cursor::take_rest(mut scur), "end")
+
+    -- Invalid UTF-8 byte sequences & invalid Unicode scalar values
+    assert_eq(String::decode_utf8(bytes"\x80"), None)
+    assert_eq(String::decode_utf8(bytes"\xC2"), None)
+    assert_eq(String::decode_utf8(bytes"\xC0\xAF"), None)
+    assert_eq(String::decode_utf8(bytes"\xED\xA0\x80"), None)
+    assert_eq(String::decode_utf8(bytes"\xF4\x90\x80\x80"), None)
+    assert_eq(String::from_scalar(-1), None)
+    assert_eq(String::from_scalar(0xD800), None)
+    assert_eq(String::from_scalar(0xDFFF), None)
+    assert_eq(String::from_scalar(0x110000), None)
+    assert_eq(String::from_scalars([65, 0xD800]), None)
+}

@@ -1,0 +1,317 @@
+-- Comprehensive unit tests for `std/option`, `std/result`, `std/core::Panic`,
+-- `std/ctl`, `std/meta`, and `std/platform`.
+
+use std/platform
+use std/sys
+use std/test
+
+type nom TagA(str)
+
+meta[TagA::("sample")]
+type nom SampleRecord(.{
+    id: U32 = 7,
+    label: str = "ok",
+})
+
+type nom FlatPair(.{
+    a: U32,
+    b: U64,
+})
+
+type sum Shape {
+    Unit
+    Circle(f64)
+    Rect(f64, f64)
+}
+
+linear type nom MustUse(int)
+
+eff Step {
+    fn yield_val(n: int) @ctl -> int
+    fn fail_now(msg: str) @ctl -> never
+}
+
+eff TraceLog {
+    fn push(msg: str) -> ()
+}
+
+pub sub Helpers {
+    pub fn alpha() -> int {
+        1
+    }
+    pub fn beta() -> int {
+        2
+    }
+}
+
+meta fn check_meta_fn_pred<T |> Meta::Fn>(_target: type<T>) -> bool {
+    true
+}
+meta fn check_flat_record_pred<T |> Meta::FlatRecord>(_target: type<T>) -> bool {
+    true
+}
+meta fn check_linear_pred<T |> Meta::Linear>(_target: type<T>) -> bool {
+    true
+}
+meta fn check_declared_pred<T |> Meta::Declared>(_target: type<T>) -> bool {
+    true
+}
+meta fn check_non_empty_tuple_pred<T |> Meta::NonEmptyTuple>(_target: type<T>) -> bool {
+    true
+}
+
+meta let SAMPLE_DEFAULT_ID = Meta::default_value(<SampleRecord>, "id")
+meta let SAMPLE_DEFAULT_LABEL = Meta::default_value(<SampleRecord>, "label")
+
+meta[Test::Case]
+fn option_all_seven_combinators_and_laziness() -> () {
+    let none_int: ?int = None
+    let none_str: ?str = None
+    let none_opt_str: ??str = None
+
+    -- map
+    Test::assert_eq(Option::map(Some(3), \x -> x * 4), Some(12))
+    Test::assert_eq(Option::map(none_int, \x -> x * 4), None)
+
+    -- and_then
+    Test::assert_eq(
+        Option::and_then(Some(10), \x -> if x > 0 { Some(x - 1) } else { None }),
+        Some(9),
+    )
+    Test::assert_eq(Option::and_then(Some(0), \x -> if x > 0 { Some(x - 1) } else { None }), None)
+    Test::assert_eq(Option::and_then(none_int, \x -> Some(x + 1)), None)
+
+    -- filter
+    Test::assert_eq(Option::filter(Some(8), \x -> x % 2 == 0), Some(8))
+    Test::assert_eq(Option::filter(Some(7), \x -> x % 2 == 0), None)
+    Test::assert_eq(Option::filter(none_int, \_ -> true), None)
+
+    -- to_result / to_result_else (with laziness check)
+    Test::assert_eq(Test::expect_ok(Option::to_result(Some(5), "missing")), 5)
+    Test::assert_eq(Test::expect_err(Option::to_result(none_int, "missing")), "missing")
+
+    var err_calls = 0
+    let r1 = Option::to_result_else(Some(5), \-> {
+        err_calls += 1
+        "lazy"
+    })
+    Test::assert_eq(Test::expect_ok(r1), 5)
+    Test::assert_eq(err_calls, 0)
+    let r2 = Option::to_result_else(none_int, \-> {
+        err_calls += 1
+        "lazy"
+    })
+    Test::assert_eq(Test::expect_err(r2), "lazy")
+    Test::assert_eq(err_calls, 1)
+
+    -- or_else (with laziness check)
+    var or_calls = 0
+    let o1 = Option::or_else(Some(1), \-> {
+        or_calls += 1
+        Some(2)
+    })
+    Test::assert_eq(o1, Some(1))
+    Test::assert_eq(or_calls, 0)
+    let o2 = Option::or_else(none_int, \-> {
+        or_calls += 1
+        Some(99)
+    })
+    Test::assert_eq(o2, Some(99))
+    Test::assert_eq(or_calls, 1)
+
+    -- flatten
+    Test::assert_eq(Option::flatten(Some(Some("hi"))), Some("hi"))
+    Test::assert_eq(Option::flatten(Some(none_str)), None)
+    Test::assert_eq(Option::flatten(none_opt_str), None)
+}
+
+meta[Test::Case]
+fn result_all_ten_combinators_and_collect() -> () {
+    let ok_v: !<int, str> = Ok(10)
+    let err_v: !<int, str> = Err("bad")
+
+    -- map / map_error
+    Test::assert_eq(Test::expect_ok(Result::map(ok_v, \x -> x + 5)), 15)
+    Test::assert_eq(Test::expect_err(Result::map(err_v, \x -> x + 5)), "bad")
+    Test::assert_eq(Test::expect_ok(Result::map_error(ok_v, \e -> len(e))), 10)
+    Test::assert_eq(Test::expect_err(Result::map_error(err_v, \e -> len(e))), 3)
+
+    -- and_then / or_else
+    Test::assert_eq(Test::expect_ok(Result::and_then(ok_v, \x -> Ok(x * 2))), 20)
+    let and_then_err: !<int, str> = Result::and_then(ok_v, \_ -> Err("boom"))
+    Test::assert_eq(Test::expect_err(and_then_err), "boom")
+    Test::assert_eq(Test::expect_err(Result::and_then(err_v, \x -> Ok(x * 2))), "bad")
+    let or_ok0: !<int, int> = Result::or_else(ok_v, \_ -> Ok(99))
+    Test::assert_eq(Test::expect_ok(or_ok0), 10)
+    let or_ok: !<int, int> = Result::or_else(err_v, \e -> Ok(len(e)))
+    Test::assert_eq(Test::expect_ok(or_ok), 3)
+    let or_err: !<int, int> = Result::or_else(err_v, \e -> Err(len(e)))
+    Test::assert_eq(Test::expect_err(or_err), 3)
+
+    -- to_option / error / value_or / value_or_else / ignore
+    Test::assert_eq(Result::to_option(ok_v), Some(10))
+    Test::assert_eq(Result::to_option(err_v), None)
+    Test::assert_eq(Result::error(ok_v), None)
+    Test::assert_eq(Result::error(err_v), Some("bad"))
+    Test::assert_eq(Result::value_or(ok_v, 0), 10)
+    Test::assert_eq(Result::value_or(err_v, 99), 99)
+
+    var fb_calls = 0
+    let v1 = Result::value_or_else(ok_v, \_ -> {
+        fb_calls += 1
+        0
+    })
+    Test::assert_eq(v1, 10)
+    Test::assert_eq(fb_calls, 0)
+    let v2 = Result::value_or_else(err_v, \e -> {
+        fb_calls += 1
+        len(e)
+    })
+    Test::assert_eq(v2, 3)
+    Test::assert_eq(fb_calls, 1)
+
+    let unit_ok: !<(), str> = Ok()
+    let unit_err: !<(), str> = Err("ignored")
+    Result::ignore(unit_ok)
+    Result::ignore(unit_err)
+
+    -- collect: empty, all-Ok, and first-Err short-circuit
+    let empty_rs: []!<int, str> = []
+    Test::assert_eq(Test::expect_ok(Result::collect(empty_rs)), [])
+    let all_ok: []!<int, str> = [Ok(1), Ok(2), Ok(3)]
+    Test::assert_eq(Test::expect_ok(Result::collect(all_ok)), [1, 2, 3])
+    let with_err: []!<int, str> = [Ok(1), Err("first"), Err("second")]
+    Test::assert_eq(Test::expect_err(Result::collect(with_err)), "first")
+}
+
+meta[Test::Case]
+fn panic_recover_and_nested_isolation() -> () {
+    let ok = Panic::recover(\-> 10 + 32)
+    Test::assert_eq(Test::expect_ok(ok), 42)
+
+    let explicit: !<int, Panic::Report> = Panic::recover(\-> panic("explicit failure"))
+    let rep = Test::expect_err(explicit)
+    Test::assert_contains(Panic::message(rep), "explicit failure")
+
+    -- Nested recover catches inner panic without unwinding outer action
+    let outer = Panic::recover(\-> {
+        let inner: !<int, Panic::Report> = Panic::recover(\-> panic("inner boom"))
+        match inner {
+            Ok(v) -> v
+            Err(r) -> len(Panic::message(r))
+        }
+    })
+    Test::assert(Test::expect_ok(outer) >= 10)
+}
+
+meta[Test::Case]
+fn ctl_resume_unwind_and_lifo_defer_order() -> () {
+    -- Tail-resumptive handler + normal LIFO defer order
+    let mut trace: []str = []
+    let sum = {
+        with TraceLog::push = \msg -> Array::push(mut trace, msg)
+        with {
+            @ctl Step::yield_val = \n, k -> {
+                TraceLog::push("yield:{n}")
+                Ctl::resume(k, n * 10)
+            }
+            @ctl Step::fail_now = \msg -> {
+                TraceLog::push("fail:{msg}")
+                -1
+            }
+        }
+        defer TraceLog::push("defer:1")
+        defer TraceLog::push("defer:2")
+        let a = Step::yield_val(2)
+        let b = Step::yield_val(3)
+        a + b
+    }
+    Test::assert_eq(sum, 50)
+    Test::assert_eq(ref trace, ["yield:2", "yield:3", "defer:2", "defer:1"])
+
+    -- Ctl::unwind triggers LIFO defers before returning handler result
+    let mut unwind_trace: []str = []
+    let aborted = {
+        with TraceLog::push = \msg -> Array::push(mut unwind_trace, msg)
+        with {
+            @ctl Step::yield_val = \n, k -> {
+                if n < 0 {
+                    TraceLog::push("unwind:{n}")
+                    Ctl::unwind(k)
+                    999
+                } else {
+                    Ctl::resume(k, n)
+                }
+            }
+            @ctl Step::fail_now = \msg -> {
+                TraceLog::push("fail:{msg}")
+                -1
+            }
+        }
+        defer TraceLog::push("outer_defer")
+        {
+            defer TraceLog::push("inner_defer")
+            let a = Step::yield_val(1)
+            let b = Step::yield_val(-5)
+            a + b
+        }
+    }
+    Test::assert_eq(aborted, 999)
+    Test::assert_eq(ref unwind_trace, ["unwind:-5", "inner_defer", "outer_defer"])
+}
+
+meta[Test::Case]
+fn meta_reflection_predicates_and_platform_constants() -> () {
+    -- Meta::Fn predicate across callable shapes
+    Test::assert(meta check_meta_fn_pred(<fn() -> ()>))
+    Test::assert(meta check_meta_fn_pred(<fn(int, str) -> bool>))
+    Test::assert(meta check_meta_fn_pred(<fn(int) @io -> int>))
+    Test::assert(meta check_meta_fn_pred(<fn() @& -> int>))
+    Test::assert(meta !Meta::Fn<int>)
+    Test::assert(meta !Meta::Fn<SampleRecord>)
+
+    -- Structural & layout predicates
+    Test::assert(meta check_flat_record_pred(<FlatPair>))
+    Test::assert(meta check_linear_pred(<MustUse>))
+    Test::assert(meta check_declared_pred(<SampleRecord>))
+    Test::assert(meta check_non_empty_tuple_pred(<(int, str)>))
+    Test::assert(meta !Meta::NonEmptyTuple<()>)
+    Test::assert(meta Meta::is_flat(<FlatPair>))
+    Test::assert(meta Meta::is_linear(<MustUse>))
+    Test::assert(meta Meta::is_writable(<[]int>))
+    Test::assert(meta !Meta::is_writable(<int>))
+    Test::assert(meta Meta::is_composite(<FlatPair>))
+    Test::assert(meta Meta::is_portable(<FlatPair>))
+    Test::assert(meta !Meta::is_portable(<Sys::Arena>))
+
+    -- Layout size / align / offset
+    Test::assert(meta Meta::size_of(<FlatPair>) >= 16)
+    Test::assert(meta Meta::align_of(<FlatPair>) == 8)
+    Test::assert_eq(meta Meta::offset_of(<FlatPair>, "a"), 0)
+    Test::assert_eq(meta Meta::offset_of(<FlatPair>, "b"), 8)
+
+    -- Reflection metadata: type_kind, type_name, fields, tuple_arity, sum_tags/cases, defaults, attributes, ops, functions
+    Test::assert_eq(meta Meta::type_kind(<SampleRecord>), Meta::TypeKind::Nominal)
+    Test::assert_eq(meta Meta::type_kind(<Shape>), Meta::TypeKind::Sum)
+    Test::assert_eq(meta Meta::type_kind(<(int, bool)>), Meta::TypeKind::Tuple)
+    Test::assert_contains(meta Meta::type_name(<SampleRecord>), "SampleRecord")
+    Test::assert_eq(meta Meta::field_keys(<SampleRecord>), ["id", "label"])
+    Test::assert_eq(meta len(Meta::fields(<SampleRecord>)), 2)
+    Test::assert_eq(meta Meta::tuple_arity(<(int, bool, str)>), 3)
+    Test::assert_eq(meta Meta::sum_tags(<Shape>), ["Circle", "Rect", "Unit"])
+    Test::assert_eq(meta len(Meta::sum_cases(<Shape>)), 3)
+    Test::assert(meta Meta::has_default(<SampleRecord>, "id"))
+    Test::assert(SAMPLE_DEFAULT_ID == Some(7))
+    Test::assert(SAMPLE_DEFAULT_LABEL == Some("ok"))
+    Test::assert_eq(meta Meta::attributes(<SampleRecord>, <TagA>), [TagA::("sample")])
+    Test::assert_eq(meta Meta::operations(<@Step>), ["fail_now", "yield_val"])
+    Test::assert_eq(meta Meta::functions(<Helpers>), ["alpha", "beta"])
+    meta Meta::assert(1 + 1 == 2, "compile-time arithmetic holds")
+
+    -- Platform constants
+    Test::assert(len(Platform::TARGET) > 0)
+    Test::assert(len(Platform::OS) > 0)
+    Test::assert(len(Platform::ARCH) > 0)
+    Test::assert(Platform::POINTER_WIDTH == 32 || Platform::POINTER_WIDTH == 64)
+    Test::assert(Platform::IS_C_FAMILY || Platform::IS_JS || Platform::IS_PY)
+}

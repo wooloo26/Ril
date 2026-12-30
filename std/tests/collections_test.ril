@@ -425,3 +425,171 @@ fn phase5_stdlib_refactors_and_helpers() -> () {
     assert_eq(raw[0], 0xAB)
     assert_eq(Endian::read_u32_le(ref raw, 4), 0x01020304)
 }
+
+type MutSlot = .{ var v: int }
+
+meta[Case]
+fn collections_exhaustive_array_deque_heap_map_set_coverage() -> () {
+    -- Array: with_capacity, insert, swap, repeat, contains, index_of, binary_search_by,
+    -- sort_by, concat, flatten, extend, map, flat_map, filter_map, zip, filter, fold,
+    -- any, all, find, each, try_each, each_indexed, pair_mut
+    let mut cap_xs: []int = Array::with_capacity(8)
+    assert_eq(len(ref cap_xs), 0)
+    Array::insert(mut cap_xs, 0, 10)
+    Array::insert(mut cap_xs, 1, 30)
+    Array::insert(mut cap_xs, 1, 20)
+    assert_eq(ref cap_xs, [10, 20, 30])
+    Array::swap(mut cap_xs, 0, 2)
+    assert_eq(ref cap_xs, [30, 20, 10])
+    Array::extend(mut cap_xs, [40, 50])
+    assert_eq(ref cap_xs, [30, 20, 10, 40, 50])
+    Array::sort_by(mut cap_xs, \a, b -> Int::compare(b, a))
+    assert_eq(ref cap_xs, [50, 40, 30, 20, 10])
+    assert_eq(Array::contains(ref cap_xs, 30), true)
+    assert_eq(Array::contains(ref cap_xs, 99), false)
+    assert_eq(Array::index_of(ref cap_xs, 20), Some(3))
+    assert_none(Array::index_of(ref cap_xs, 99))
+
+    assert_eq(Array::repeat("x", 3), ["x", "x", "x"])
+    assert_eq(Array::repeat("x", 0), [])
+    assert_eq(Array::concat([1, 2], [3, 4]), [1, 2, 3, 4])
+    assert_eq(Array::flatten([[1, 2], [], [3], [4, 5]]), [1, 2, 3, 4, 5])
+
+    let pairs = [(1, "a"), (3, "c"), (5, "e")]
+    assert_eq(expect_ok(Array::binary_search_by(pairs, \p -> Int::compare(p.0, 3))), 1)
+    assert_eq(expect_err(Array::binary_search_by(pairs, \p -> Int::compare(p.0, 4))), 2)
+
+    assert_eq([1, 2, 3] |> Array::map(\x -> x * 2), [2, 4, 6])
+    assert_eq([1, 2, 3] |> Array::flat_map(\x -> [x, x * 10]), [1, 10, 2, 20, 3, 30])
+    assert_eq(
+        [1, 2, 3, 4] |> Array::filter_map(\x -> if x % 2 == 0 { Some(x * 10) } else { None }),
+        [20, 40],
+    )
+    assert_eq(Array::zip([1, 2, 3], ["a", "b"]), [(1, "a"), (2, "b")])
+    assert_eq([1, 2, 3, 4, 5] |> Array::filter(\x -> x > 2), [3, 4, 5])
+    assert_eq([1, 2, 3, 4] |> Array::fold(10, \acc, x -> acc + x), 20)
+    assert_eq([1, 2, 3] |> Array::any(\x -> x == 2), true)
+    assert_eq([1, 2, 3] |> Array::all(\x -> x > 0), true)
+    assert_eq([1, 2, 3] |> Array::find(\x -> x > 1), Some(2))
+
+    var visited = 0
+    [10, 20, 30] |> Array::each(\x -> { visited += x })
+    assert_eq(visited, 60)
+    var idx_acc = 0
+    [5, 6, 7] |> Array::each_indexed(\i, x -> { idx_acc += i * x })
+    assert_eq(idx_acc, 20)
+    var seen_ok = 0
+    let try_each_ok: !<(), str> = [1, 2, 3]
+        |> Array::try_each(\x -> {
+            seen_ok += x
+            Ok()
+        })
+    expect_ok(try_each_ok)
+    assert_eq(seen_ok, 6)
+    var seen_err = 0
+    assert_eq(
+        expect_err(
+            [1, -2, 3]
+                |> Array::try_each(
+                    \x ->
+                        if x > 0 {
+                            seen_err += x
+                            Ok()
+                        } else {
+                            Err("bad")
+                        }
+                )
+        ),
+        "bad",
+    )
+    assert_eq(seen_err, 1)
+
+    let mut slots: [mut]MutSlot = [
+        MutSlot.{ var v: 1 },
+        MutSlot.{ var v: 2 },
+        MutSlot.{ var v: 3 },
+    ]
+    let pair_sum = Array::pair_mut(mut slots, 0, 2, \mut a, mut b -> {
+        a.v += 10
+        b.v += 20
+        a.v + b.v
+    })
+    assert_eq(pair_sum, 34)
+    assert_eq(slots[0].v, 11)
+    assert_eq(slots[1].v, 2)
+    assert_eq(slots[2].v, 23)
+
+    -- Deque: exercise both internal stack reversal directions
+    -- 1. Only push_front, then pop_back (forces front -> back reversal)
+    let mut dq_fb = Deque::create<int>()
+    Deque::push_front(mut dq_fb, 1)
+    Deque::push_front(mut dq_fb, 2)
+    Deque::push_front(mut dq_fb, 3)
+    assert_eq(Deque::front(ref dq_fb), Some(3))
+    assert_eq(Deque::back(ref dq_fb), Some(1))
+    assert_eq(Deque::pop_back(mut dq_fb), Some(1))
+    assert_eq(Deque::pop_back(mut dq_fb), Some(2))
+    assert_eq(Deque::pop_back(mut dq_fb), Some(3))
+    assert_none(Deque::pop_back(mut dq_fb))
+
+    -- 2. Only push_back, then pop_front (forces back -> front reversal)
+    let mut dq_bf = Deque::create<int>()
+    Deque::push_back(mut dq_bf, 10)
+    Deque::push_back(mut dq_bf, 20)
+    Deque::push_back(mut dq_bf, 30)
+    assert_eq(Deque::front(ref dq_bf), Some(10))
+    assert_eq(Deque::back(ref dq_bf), Some(30))
+    assert_eq(Deque::pop_front(mut dq_bf), Some(10))
+    assert_eq(Deque::pop_front(mut dq_bf), Some(20))
+    assert_eq(Deque::pop_front(mut dq_bf), Some(30))
+    assert_none(Deque::pop_front(mut dq_bf))
+
+    -- Heap: create + float total order (NaN sorts last)
+    let mut fheap = Heap::create<f64>()
+    assert_eq(Heap::is_empty(ref fheap), true)
+    assert_none(Heap::peek(ref fheap))
+    Heap::push(mut fheap, 2.5)
+    Heap::push(mut fheap, Float::NAN)
+    Heap::push(mut fheap, -1.0)
+    Heap::push(mut fheap, 0.0)
+    let sorted_f = Heap::to_sorted_array(ref fheap)
+    assert(len(sorted_f) == 4)
+    assert_eq(sorted_f[0], -1.0)
+    assert_eq(sorted_f[1], 0.0)
+    assert_eq(sorted_f[2], 2.5)
+    assert(Float::is_nan(sorted_f[3]))
+
+    -- Map: replace, pop_entry, entries, values, from_entries, map_values, filter, merge, each
+    let mut mm = Map::from_entries([("x", 1), ("y", 2)])
+    assert_eq(Map::replace(mut mm, "x", 10), Some(1))
+    assert_none(Map::replace(mut mm, "z", 30))
+    assert_eq(len(ref mm), 3)
+    assert_eq(Map::entries(ref mm), [("x", 10), ("y", 2), ("z", 30)])
+    assert_eq(Map::values(ref mm), [10, 2, 30])
+    assert_eq(Map::map_values(ref mm, \v -> v * 2), ["x": 20, "y": 4, "z": 60])
+    assert_eq(Map::filter(ref mm, \_, v -> v >= 10), ["x": 10, "z": 30])
+    assert_eq(Map::merge(["a": 1, "b": 2], ["b": 20, "c": 30]), ["a": 1, "b": 20, "c": 30])
+    var map_sum = 0
+    ref mm |> Map::each(\_, v -> { map_sum += v })
+    assert_eq(map_sum, 42)
+    let popped = expect_some(Map::pop_entry(mut mm))
+    assert_eq(popped, ("z", 30))
+    assert_eq(len(ref mm), 2)
+
+    -- Set: union, intersection, difference, symmetric_difference, is_subset, is_disjoint
+    let sa = Set::from_array([1, 2, 3])
+    let sb = Set::from_array([3, 4, 5])
+    let sc = Set::from_array([1, 2])
+    let sd = Set::from_array([8, 9])
+    assert_eq(Set::to_array(Set::union(sa, sb)), [1, 2, 3, 4, 5])
+    assert_eq(Set::to_array(Set::intersection(sa, sb)), [3])
+    assert_eq(Set::to_array(Set::difference(sa, sb)), [1, 2])
+    assert_eq(Set::to_array(Set::symmetric_difference(sa, sb)), [1, 2, 4, 5])
+    assert_eq(Set::is_subset(sc, sa), true)
+    assert_eq(Set::is_subset(sb, sa), false)
+    assert_eq(Set::is_disjoint(sa, sd), true)
+    assert_eq(Set::is_disjoint(sa, sb), false)
+    let mut sc_mut = Set::from_array([1, 2, 3])
+    Set::clear(mut sc_mut)
+    assert_eq(len(ref sc_mut), 0)
+}

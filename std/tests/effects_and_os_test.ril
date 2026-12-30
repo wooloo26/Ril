@@ -12,15 +12,22 @@ use std/random
 use std/sys
 use std/test::(
     Case,
+    assert_approx_eq,
     assert_contains,
     assert_eq,
+    assert_ne,
     assert_panics,
+    check,
+    check_eq,
+    collect_checks,
     expect_err,
     expect_ok,
     fail,
+    name,
     should_panic,
     skip,
     tag,
+    timeout_ms,
 )
 use std/time
 
@@ -510,6 +517,10 @@ fn host_system_clock_and_env_dirs_and_structured_errors() @io -> () {
     assert_eq(len(Env::temp_dir()) > 0, true)
     let exe = expect_ok(Env::executable_path())
     assert_eq(len(exe) > 0, true)
+    assert_eq(len(Env::args()) >= 0, true)
+    assert_eq(len(Env::vars()) >= 0, true)
+    let cwd = expect_ok(Env::current_dir())
+    assert_eq(len(cwd) > 0, true)
     assert_eq(expect_err(Fs::read_bytes("/nonexistent_ril_path_987654321")), Fs::Error::NotFound)
     assert_eq(
         expect_err(Process::run(Process::Command::(.{
@@ -517,4 +528,91 @@ fn host_system_clock_and_env_dirs_and_structured_errors() @io -> () {
         }))),
         Process::Error::NotFound,
     )
+}
+
+meta[Case, name("io_env_time_random_and_test_helpers"), tag("unit"), timeout_ms(5000)]
+fn io_env_time_random_and_test_helpers_coverage() -> () {
+    -- Io: print, eprint, eprintln, read_stdin_bytes, read_stdin_text via Io::capture
+    {
+        with Io::capture(bytes"line1\nline2") as ref cap
+        Io::print("out:")
+        Io::println("ok")
+        Io::eprint("err:")
+        Io::eprintln("warn")
+        let stdin_text = expect_ok(Io::read_stdin_text())
+        assert_eq(stdin_text, "line1\nline2")
+        let finished = Io::Capture::finish(ref cap)
+        assert_eq(finished._.stdout, "out:ok\n")
+        assert_eq(finished._.stderr, "err:warn\n")
+    }
+    {
+        with Io::capture(bytes"\x01\x02\x03") as ref _cap
+        assert_eq(expect_ok(Io::read_stdin_bytes()), bytes"\x01\x02\x03")
+    }
+
+    -- Env: args, vars, current_dir under Env::fake
+    {
+        let vars_in: [str: str] = ["A": "1", "B": "2"]
+        with Env::fake(Env::FakeConfig::(.{
+            args: ["ril", "check"],
+            vars: vars_in,
+            cwd: "/workspace/demo",
+        }))
+        assert_eq(Env::args(), ["ril", "check"])
+        assert_eq(Env::vars(), ["A": "1", "B": "2"])
+        assert_eq(expect_ok(Env::current_dir()), "/workspace/demo")
+    }
+
+    -- Time constants + elapsed_ms / elapsed_ns / measure_ms / measure_ns under clock_fake
+    assert_eq(Time::MS_PER_SECOND, 1000)
+    assert_eq(Time::NS_PER_MS, 1000000)
+    assert_eq(Time::NS_PER_SECOND, 1000000000)
+    assert_eq(Time::SECONDS_PER_MINUTE, 60)
+    assert_eq(Time::SECONDS_PER_HOUR, 3600)
+    assert_eq(Time::SECONDS_PER_DAY, 86400)
+    {
+        with Time::clock_fake(10000000, 2000000)
+        let t0_ns = Time::now_ns()
+        assert_eq(Time::elapsed_ns(t0_ns), 2000000)
+        let t0_ms = Time::now_ms()
+        assert_eq(Time::elapsed_ms(t0_ms), 2)
+        let (v_ms, dt_ms) = Time::measure_ms(\-> 21 * 2)
+        assert_eq(v_ms, 42)
+        assert_eq(dt_ms, 2)
+        let (v_ns, dt_ns) = Time::measure_ns(\-> "done")
+        assert_eq(v_ns, "done")
+        assert_eq(dt_ns, 2000000)
+    }
+
+    -- Random::seeded determinism across all generators
+    let seq1 = {
+        with Random::seeded(0xCAFEBABE)
+        let u = Random::next_u64()
+        let b = Random::next_bool()
+        let f = Random::next_f64()
+        let r = Random::next_range(10, 50)
+        let mut xs = [1, 2, 3, 4, 5]
+        Random::shuffle(mut xs)
+        (u, b, f, r, xs)
+    }
+    let seq2 = {
+        with Random::seeded(0xCAFEBABE)
+        let u = Random::next_u64()
+        let b = Random::next_bool()
+        let f = Random::next_f64()
+        let r = Random::next_range(10, 50)
+        let mut xs = [1, 2, 3, 4, 5]
+        Random::shuffle(mut xs)
+        (u, b, f, r, xs)
+    }
+    assert_eq(seq1, seq2)
+
+    -- Test helpers: check, check_eq, collect_checks, assert_ne, assert_approx_eq
+    assert_ne(10, 20)
+    assert_approx_eq(1.0 + 1.0e-10, 1.0)
+    assert_approx_eq(3.14, 3.141, 0.01)
+    collect_checks \-> {
+        check(true, "always-true")
+        check_eq(2 + 2, 4, "arith")
+    }
 }

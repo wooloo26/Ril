@@ -1105,3 +1105,62 @@ fn test_channel_stale_sender_close_wake_and_watch_post_close_send() -> () {
         }
     })
 }
+
+meta[Test::Case, Test::tag("io")]
+fn test_task_notify_sync_mutex_and_parallel_join_panic() @io -> () {
+    -- 1. Task::Notify lifecycle under deterministic Task::simulate
+    Task::simulate(99, 0, \-> {
+        let notify = Task::Notify::create()
+        let e0 = Task::Notify::epoch(notify)
+        Test::assert_eq(e0, 0)
+        with Task::scope() as mut s
+        let w1 = Task::spawn(mut s, \-> Task::Notify::wait_since(notify, e0))
+        Time::sleep_ms(10)
+        Task::Notify::notify_all(notify)
+        let e1 = Task::await(w1)
+        Test::assert_eq(e1, 1)
+        Test::assert_eq(Task::Notify::epoch(notify), 1)
+
+        let w2 = Task::spawn(mut s, \-> Task::Notify::wait_since(notify, e1))
+        Time::sleep_ms(5)
+        Task::Notify::close(notify)
+        Test::assert_eq(Task::await(w2), -1)
+        Test::assert_eq(Task::Notify::epoch(notify), -1)
+    })
+
+    -- 2. Standalone Sync::Mutex lifecycle (create, lock, try_lock, get, set, free)
+    {
+        with Sync::host()
+        let Ok(m) = Sync::Mutex::create(CounterSnap.{ var count: 10, var events: [1] }) else {
+            panic("Sync::Mutex::create failed")
+        }
+        defer Sync::Mutex::free(m)
+        Test::assert_eq(Sync::Mutex::get(ref m).count, 10)
+        let updated = Sync::Mutex::lock(ref m, \mut guard -> {
+            guard.count += 5
+            guard.events = Array::concat(guard.events, [2])
+            guard.count
+        })
+        Test::assert_eq(updated, 15)
+        Test::assert_eq(Sync::Mutex::get(ref m).events, [1, 2])
+        let tried = Sync::Mutex::try_lock(ref m, \mut guard -> {
+            guard.count += 3
+            guard.count
+        })
+        Test::assert_eq(tried, Some(18))
+        Sync::Mutex::set(ref m, CounterSnap.{ var count: 100, var events: [9] })
+        let snap = Sync::Mutex::get(ref m)
+        Test::assert_eq(snap.count, 100)
+        Test::assert_eq(snap.events, [9])
+    }
+
+    -- 3. Parallel::available_parallelism and Parallel::join panic propagation
+    Test::assert(Parallel::available_parallelism() >= 1)
+    let par_panic: !<(int, int), Panic::Report> = Panic::recover(\-> {
+        Parallel::join(\-> 1, \-> panic("parallel_boom"))
+    })
+    match par_panic {
+        Ok(_) -> panic("expected Parallel::join panic propagation")
+        Err(rep) -> Test::assert_contains(Panic::message(rep), "parallel_boom")
+    }
+}

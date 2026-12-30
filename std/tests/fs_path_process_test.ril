@@ -1,0 +1,203 @@
+-- Comprehensive unit tests for `std/fs`, `std/path`, and `std/process`.
+
+use std/fs
+use std/path
+use std/process
+use std/test
+
+meta[Test::Case]
+fn path_posix_join_all_extension_with_extension_and_edges() -> () {
+    Test::assert(Path::SEPARATOR == "/" || Path::SEPARATOR == "\\")
+    Test::assert_eq(Path::to_posix("a\\b\\c.ril"), "a/b/c.ril")
+    Test::assert_eq(Path::to_posix("a/b/c.ril"), "a/b/c.ril")
+
+    Test::assert(Path::is_absolute("/usr/bin"))
+    Test::assert(!Path::is_absolute("rel/file"))
+    Test::assert_eq(Path::normalize("a/./b/../c//d"), "a/c/d")
+    Test::assert_eq(Path::normalize("/a/b/../../c"), "/c")
+    Test::assert_eq(Path::normalize(""), ".")
+
+    -- join / join_all (including absolute reset and empty array)
+    Test::assert_eq(Path::join("a/b", "c"), "a/b/c")
+    Test::assert_eq(Path::join("a/b", "/abs"), "/abs")
+    let empty_segs: []str = []
+    Test::assert_eq(Path::join_all(empty_segs), "")
+    let segs: []str = ["root", "sub", "file.txt"]
+    Test::assert_eq(Path::join_all(segs), "root/sub/file.txt")
+    let reset_segs: []str = ["a", "/b", "c"]
+    Test::assert_eq(Path::join_all(reset_segs), "/b/c")
+
+    -- parent / file_name / extension / file_stem / with_extension
+    Test::assert_eq(Path::parent("/a/b"), Some("/a"))
+    Test::assert_eq(Path::parent("/"), None)
+    Test::assert_eq(Path::file_name("/a/b/demo.tar.gz"), Some("demo.tar.gz"))
+    Test::assert_eq(Path::extension("/a/b/demo.tar.gz"), Some("gz"))
+    Test::assert_eq(Path::file_stem("/a/b/demo.tar.gz"), Some("demo.tar"))
+    Test::assert_eq(Path::extension("/home/.bashrc"), None)
+    Test::assert_eq(Path::file_stem("/home/.bashrc"), Some(".bashrc"))
+    Test::assert_eq(Path::extension("dir.d/README"), None)
+
+    Test::assert_eq(Path::with_extension("src/main.ril", "c"), "src/main.c")
+    Test::assert_eq(Path::with_extension("src/main.ril", ""), "src/main")
+    Test::assert_eq(Path::with_extension("src/README", "md"), "src/README.md")
+
+    -- relative_to
+    Test::assert_eq(Path::relative_to("/a/b/c.ril", "/a"), Some("b/c.ril"))
+    Test::assert_eq(Path::relative_to("/a/b", "/a/b"), Some("."))
+    Test::assert_eq(Path::relative_to("/x/y", "/a/b"), None)
+}
+
+meta[Test::Case]
+fn fs_memory_tree_copy_walk_remove_and_symlink_loop() -> () {
+    with Fs::memory() as ref mem
+
+    Test::expect_ok(Fs::create_dir_all("proj/src/sub"))
+    Test::expect_ok(Fs::create_dir_all("proj/skip_me"))
+    Test::expect_ok(Fs::write_text("proj/src/a.ril", "alpha"))
+    Test::expect_ok(Fs::write_text("proj/src/sub/b.ril", "beta"))
+    Test::expect_ok(Fs::write_text("proj/skip_me/ignored.ril", "skip"))
+    Test::assert(Fs::exists("proj/src"))
+    Test::assert(Fs::is_dir("proj/src"))
+    Test::assert(!Fs::is_file("proj/src"))
+    Test::assert(Fs::is_file("proj/src/a.ril"))
+    Test::assert(!Fs::is_dir("proj/src/a.ril"))
+
+    -- copy_file & copy_dir_all
+    Test::expect_ok(Fs::copy_file("proj/src/a.ril", "proj/a_copy.ril"))
+    Test::assert_eq(Test::expect_ok(Fs::read_text("proj/a_copy.ril")), "alpha")
+    Test::expect_ok(Fs::copy_dir_all("proj/src", "backup/src"))
+    Test::assert_eq(Test::expect_ok(Fs::read_text("backup/src/sub/b.ril")), "beta")
+
+    -- walk with directory skip predicate
+    let walked = Test::expect_ok(Fs::walk("proj", \p -> String::ends_with(p, "skip_me")))
+    Test::assert(Array::contains(walked, "proj/src/a.ril"))
+    Test::assert(Array::contains(walked, "proj/src/sub/b.ril"))
+    Test::assert(Array::contains(walked, "proj/a_copy.ril"))
+    Test::assert(!Array::contains(walked, "proj/skip_me/ignored.ril"))
+
+    -- remove_file & remove_dir_all
+    Test::expect_ok(Fs::remove_file("proj/a_copy.ril"))
+    Test::assert(!Fs::exists("proj/a_copy.ril"))
+    Test::expect_ok(Fs::remove_dir_all("backup"))
+    Test::assert(!Fs::exists("backup/src/sub/b.ril"))
+
+    -- Symlink cycle returns an error cleanly instead of looping
+    Test::expect_ok(Fs::symlink("loop_b", "loop_a"))
+    Test::expect_ok(Fs::symlink("loop_a", "loop_b"))
+    let loop_err = Test::expect_err(Fs::read_bytes("loop_a"))
+    Test::assert(len(Fs::message(loop_err)) > 0)
+
+    let snap = Fs::Memory::snapshot(ref mem)
+    Test::assert(snap?["proj/src/a.ril"] == Some(bytes"alpha"))
+}
+
+meta[Test::Case, Test::tag("os")]
+fn fs_host_tempdir_keep_remove_read_host_and_copy_walk() @io -> () {
+    with Fs::host()
+
+    -- TempDir::create + keep + explicit remove_dir_all
+    let kept_dir = Test::expect_ok(Fs::TempDir::create("ril-fs-keep-"))
+    let kept_path = Fs::TempDir::keep(kept_dir)
+    defer Result::ignore(Fs::remove_dir_all(kept_path))
+    Test::assert(Fs::is_dir(kept_path))
+
+    let src_dir = Path::join(kept_path, "src")
+    let sub_dir = Path::join(src_dir, "nested")
+    let dst_dir = Path::join(kept_path, "dst")
+    Test::expect_ok(Fs::create_dir_all(sub_dir))
+    let f1 = Path::join(src_dir, "one.txt")
+    let f2 = Path::join(sub_dir, "two.txt")
+    Test::expect_ok(Fs::write_text(f1, "one"))
+    Test::expect_ok(Fs::write_text(f2, "two"))
+
+    -- copy_file & copy_dir_all & walk on host FS
+    let f1_copy = Path::join(kept_path, "one_copy.txt")
+    Test::expect_ok(Fs::copy_file(f1, f1_copy))
+    Test::expect_ok(Fs::copy_dir_all(src_dir, dst_dir))
+    let walked = Test::expect_ok(Fs::walk(dst_dir, \_ -> false))
+    Test::assert_eq(len(walked), 2)
+
+    -- Verify Fs::read_host works standalone for read-only inspection
+    let read_back = {
+        with Fs::read_host()
+        Test::expect_ok(Fs::read_text(f1_copy))
+    }
+    Test::assert_eq(read_back, "one")
+
+    Test::expect_ok(Fs::remove_file(f1_copy))
+    Test::assert(!Fs::exists(f1_copy))
+
+    -- TempDir::remove deletes directory and consumes handle
+    let rem_dir = Test::expect_ok(Fs::TempDir::create("ril-fs-rem-"))
+    let rem_path = Fs::TempDir::path(ref rem_dir)
+    Test::assert(Fs::is_dir(rem_path))
+    Test::expect_ok(Fs::TempDir::remove(rem_dir))
+    Test::assert(!Fs::exists(rem_path))
+
+    -- Missing file returns NotFound with human-readable message
+    let err = Test::expect_err(Fs::read_bytes(Path::join(kept_path, "does_not_exist")))
+    Test::assert(len(Fs::message(err)) > 0)
+}
+
+meta[Test::Case, Test::tag("os")]
+fn process_host_env_cwd_stdin_stderr_and_child_lifecycle() @io -> () {
+    with Process::host()
+    with Fs::host()
+
+    let tmp = Test::expect_ok(Fs::TempDir::create("ril-proc-"))
+    defer Fs::TempDir::cleanup(tmp)
+    let work_dir = Fs::TempDir::path(ref tmp)
+
+    -- env, cwd, stdin, stdout_text, stderr_text, is_ok
+    let out = Test::expect_ok(Process::run(Process::Command::(.{
+        program: "/bin/sh",
+        args: ["-c", "read line; echo \"out:$MY_VAR:$line:$(pwd)\"; echo \"err:$MY_VAR\" >&2"],
+        cwd: Some(work_dir),
+        env: ["MY_VAR": "ril_env"],
+        stdin: bytes"from_stdin\n",
+    })))
+    Test::assert(Process::is_ok(out))
+    let stdout_s = Test::expect_some(Process::stdout_text(out))
+    let stderr_s = Test::expect_some(Process::stderr_text(out))
+    Test::assert_contains(stdout_s, "out:ril_env:from_stdin:")
+    Test::assert_contains(stderr_s, "err:ril_env")
+
+    -- Timeout handling on slow subprocess
+    let timed = Test::expect_ok(Process::run(Process::Command::(.{
+        program: "/bin/sh",
+        args: ["-c", "sleep 2"],
+        timeout_ms: Some(50),
+    })))
+    Test::assert(timed._.timed_out)
+    Test::assert(!Process::is_ok(timed))
+
+    -- Child::spawn + wait
+    let child = Test::expect_ok(Process::Child::spawn(Process::Command::(.{
+        program: "/bin/sh",
+        args: ["-c", "echo child_ok"],
+    })))
+    let child_out = Test::expect_ok(Process::Child::wait(child, Some(5000)))
+    Test::assert(Process::is_ok(child_out))
+    Test::assert_contains(Test::expect_some(Process::stdout_text(child_out)), "child_ok")
+
+    -- Child::spawn + try_wait (still running -> Ok(None)) + kill
+    let sleeper = Test::expect_ok(Process::Child::spawn(Process::Command::(.{
+        program: "/bin/sh",
+        args: ["-c", "sleep 30"],
+    })))
+    Test::assert_none(Test::expect_ok(Process::Child::try_wait(ref sleeper)))
+    Test::expect_ok(Process::Child::kill(sleeper))
+
+    -- Child::spawn + cleanup (best-effort consume)
+    let sleeper2 = Test::expect_ok(Process::Child::spawn(Process::Command::(.{
+        program: "/bin/sh",
+        args: ["-c", "sleep 30"],
+    })))
+    Process::Child::cleanup(sleeper2)
+
+    -- Non-existent program error message
+    let bad = Test::expect_err(Process::run(Process::Command::(.{
+        program: "/nonexistent/ril_missing_binary_xyz",
+    })))
+    Test::assert(len(Process::message(bad)) > 0)
+}

@@ -2006,6 +2006,7 @@ impl<'a> Builder<'_, 'a> {
             MirTy::Unit
                 | MirTy::Bool
                 | MirTy::SmallInt
+                | MirTy::Int
                 | MirTy::F32
                 | MirTy::RawF32
                 | MirTy::RawF64

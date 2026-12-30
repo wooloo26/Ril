@@ -1,0 +1,231 @@
+-- Comprehensive unit tests for `std/int`, `std/float`, and `std/math` across `int`, `f32`, and `f64`.
+
+use std/core::(U62_MAX)
+use std/test
+
+meta[Test::Case]
+fn int_arithmetic_euclidean_four_quadrants_and_radix_parse_format() -> () {
+    -- to_float / compare / min / max / clamp
+    Test::assert_eq(Int::to_float<f64>(-42), -42.0)
+    Test::assert_eq(Int::to_float<f32>(17), Float::to_f32(17.0))
+    Test::assert_eq(Int::compare(-5, 3), Ordering::Less)
+    Test::assert_eq(Int::compare(7, 7), Ordering::Equal)
+    Test::assert_eq(Int::compare(9, 2), Ordering::Greater)
+    Test::assert_eq(Int::min(10, -4), -4)
+    Test::assert_eq(Int::max(10, -4), 10)
+    Test::assert_eq(Int::clamp(-5, 0, 10), 0)
+    Test::assert_eq(Int::clamp(5, 0, 10), 5)
+    Test::assert_eq(Int::clamp(99, 0, 10), 10)
+
+    -- abs / abs_u62 / pow (including BigInt & 0^0 == 1)
+    let big = Int::pow(2, 100)
+    Test::assert_eq(Int::abs(-big), big)
+    Test::assert_eq(Int::abs(0), 0)
+    Test::assert_eq(Int::abs_u62(-U62_MAX), U62_MAX)
+    Test::assert_eq(Int::abs_u62(0), 0)
+    Test::assert_eq(Int::abs_u62(U62_MAX), U62_MAX)
+    Test::assert_eq(Int::pow(0, 0), 1)
+    Test::assert_eq(Int::pow(-3, 3), -27)
+    Test::assert_eq(Int::pow(-3, 4), 81)
+
+    -- Euclidean division & remainder across all 4 sign quadrants:
+    -- invariant: a == b * q + r && 0 <= r < abs(b)
+    let cases: [](int, int, int, Nat) = [
+        (7, 3, 2, 1),
+        (-7, 3, -3, 2),
+        (7, -3, -2, 1),
+        (-7, -3, 3, 2),
+        (6, 3, 2, 0),
+        (-6, 3, -2, 0),
+        (6, -3, -2, 0),
+        (-6, -3, 2, 0),
+        (0, 5, 0, 0),
+        (0, -5, 0, 0),
+    ]
+    for cases as (a, b, exp_q, exp_r) {
+        if b != 0 {
+            let q = Int::div_euclidean(a, b)
+            let r = Int::rem_euclidean(a, b)
+            Test::assert_eq(q, exp_q)
+            Test::assert_eq(r, exp_r)
+            Test::assert_eq(b * q + r, a)
+            Test::assert(in(r, 0..Int::abs(b)))
+        }
+    }
+
+    -- parse / format across radices 2, 8, 10, 16, 36 and invalid edges
+    Test::assert_eq(Int::format(0, 10), "0")
+    Test::assert_eq(Int::format(255, 16), "ff")
+    Test::assert_eq(Int::format(-255, 16), "-ff")
+    Test::assert_eq(Int::format(42, 2), "101010")
+    Test::assert_eq(Int::format(64, 8), "100")
+    Test::assert_eq(Int::format(35, 36), "z")
+    Test::assert_eq(Int::parse("101010", 2), Some(42))
+    Test::assert_eq(Int::parse("-ff", 16), Some(-255))
+    Test::assert_eq(Int::parse("FF", 16), Some(255))
+    Test::assert_eq(Int::parse("z", 36), Some(35))
+    Test::assert_eq(Int::parse("+123", 10), Some(123))
+    Test::assert_none(Int::parse("", 10))
+    Test::assert_none(Int::parse("-", 10))
+    Test::assert_none(Int::parse("2", 2))
+    Test::assert_none(Int::parse("12g", 16))
+}
+
+meta[Test::Case]
+fn float_constants_bits_total_order_conversions_parse_and_format() -> () {
+    let f32_zero: f32 = Float::to_f32(0.0)
+    let f32_one: f32 = Float::to_f32(1.0)
+    let f32_five: f32 = Float::to_f32(5.0)
+    let f32_neg5: f32 = Float::to_f32(-5.0)
+
+    -- Constants & predicates
+    Test::assert(Float::is_nan(Float::NAN))
+    Test::assert(!Float::is_finite(Float::NAN))
+    Test::assert(!Float::is_infinite(Float::NAN))
+    Test::assert(Float::is_infinite(Float::INFINITY))
+    Test::assert(Float::is_infinite(Float::NEG_INFINITY))
+    Test::assert(!Float::is_finite(Float::INFINITY))
+    Test::assert(Float::is_finite(0.0))
+    Test::assert(Float::EPSILON_F64 > 0.0 && 1.0 + Float::EPSILON_F64 > 1.0)
+    Test::assert(Float::EPSILON_F32 > f32_zero && f32_one + Float::EPSILON_F32 > f32_one)
+
+    -- Conversions & bit reinterpretation (including -0.0 sign bit)
+    Test::assert_eq(Float::from_f64<f64>(3.5), 3.5)
+    Test::assert_eq(Float::from_f64<f32>(3.5), Float::to_f32(3.5))
+    Test::assert_eq(Float::to_f64(Float::to_f32(1.25)), 1.25)
+    let neg_zero_f64 = Float::from_bits_u64(0x8000000000000000)
+    Test::assert_eq(Float::to_bits_u64(neg_zero_f64), 0x8000000000000000)
+    let neg_zero_f32 = Float::from_bits_u32(0x80000000)
+    Test::assert_eq(Float::to_bits_u32(neg_zero_f32), 0x80000000)
+    Test::assert_eq(
+        Float::to_bits_u64(Float::copysign(5.0, neg_zero_f64)),
+        Float::to_bits_u64(-5.0),
+    )
+    Test::assert_eq(
+        Float::to_bits_u32(Float::copysign(f32_five, neg_zero_f32)),
+        Float::to_bits_u32(f32_neg5),
+    )
+
+    -- Total ordering: -Inf < finite (-0.0 == +0.0) < +Inf < NaN, NaN == NaN
+    Test::assert_eq(Float::compare(Float::NEG_INFINITY, -1.0), Ordering::Less)
+    Test::assert_eq(Float::compare(neg_zero_f64, 0.0), Ordering::Equal)
+    Test::assert_eq(Float::compare(0.0, neg_zero_f64), Ordering::Equal)
+    Test::assert_eq(Float::compare(Float::INFINITY, Float::NAN), Ordering::Less)
+    Test::assert_eq(Float::compare(Float::NAN, Float::NAN), Ordering::Equal)
+
+    let nan_f32 = Float::to_f32(Float::NAN)
+    Test::assert_eq(Float::compare(neg_zero_f32, f32_zero), Ordering::Equal)
+    Test::assert_eq(Float::compare(f32_one, nan_f32), Ordering::Less)
+    Test::assert_eq(Float::compare(nan_f32, nan_f32), Ordering::Equal)
+
+    -- Rounding, abs, min, max, clamp
+    Test::assert_eq(Float::floor(2.9), 2.0)
+    Test::assert_eq(Float::floor(-2.1), -3.0)
+    Test::assert_eq(Float::ceil(2.1), 3.0)
+    Test::assert_eq(Float::ceil(-2.9), -2.0)
+    Test::assert_eq(Float::round(2.5), 3.0)
+    Test::assert_eq(Float::round(-2.5), -3.0)
+    Test::assert_eq(Float::trunc(2.9), 2.0)
+    Test::assert_eq(Float::trunc(-2.9), -2.0)
+    Test::assert_eq(Float::abs(-7.5), 7.5)
+    Test::assert_eq(Float::min(3.0, -1.0), -1.0)
+    Test::assert_eq(Float::max(3.0, -1.0), 3.0)
+    Test::assert_eq(Float::clamp(5.0, 0.0, 2.0), 2.0)
+    Test::assert_eq(Float::clamp(f32_neg5, f32_zero, Float::to_f32(2.0)), f32_zero)
+
+    -- parse (rejects non-finite & malformed)
+    Test::assert_eq(Float::parse<f64>("3.25"), Some(3.25))
+    Test::assert_eq(Float::parse<f64>("-1.5e2"), Some(-150.0))
+    Test::assert_eq(Float::parse<f32>("2.5"), Some(Float::to_f32(2.5)))
+    Test::assert_none(Float::parse<f64>("NaN"))
+    Test::assert_none(Float::parse<f64>("inf"))
+    Test::assert_none(Float::parse<f64>("-inf"))
+    Test::assert_none(Float::parse<f64>(""))
+    Test::assert_none(Float::parse<f64>("abc"))
+
+    -- to_int_truncating vs to_int_exact
+    Test::assert_eq(Float::to_int_truncating(3.9), Some(3))
+    Test::assert_eq(Float::to_int_truncating(-3.9), Some(-3))
+    Test::assert_eq(Float::to_int_truncating(Float::to_f32(12.75)), Some(12))
+    Test::assert_none(Float::to_int_truncating(Float::NAN))
+    Test::assert_none(Float::to_int_truncating(Float::INFINITY))
+    Test::assert_eq(Float::to_int_exact(42.0), Some(42))
+    Test::assert_eq(Float::to_int_exact(Float::to_f32(-7.0)), Some(-7))
+    Test::assert_none(Float::to_int_exact(3.5))
+    Test::assert_none(Float::to_int_exact(Float::NAN))
+    Test::assert_none(Float::to_int_exact(Float::NEG_INFINITY))
+
+    -- format_fixed
+    Test::assert_eq(Float::format_fixed(3.14159, 0), "3")
+    Test::assert_eq(Float::format_fixed(3.14159, 2), "3.14")
+    Test::assert_eq(Float::format_fixed(-0.5, 4), "-0.5000")
+    let f32_125 = Float::to_f32(1.25)
+    Test::assert_eq(Float::format_fixed(f32_125, 3), "1.250")
+}
+
+meta[Test::Case]
+fn math_transcendentals_for_f64_and_f32() -> () {
+    -- Constants
+    Test::assert_approx_eq(Math::TAU, 2.0 * Math::PI, 1.0e-12)
+    Test::assert_approx_eq(Math::ln(Math::E), 1.0, 1.0e-12)
+
+    -- f64 transcendentals & identities
+    Test::assert_approx_eq(Math::sqrt(9.0), 3.0, 1.0e-12)
+    Test::assert(Float::is_nan(Math::sqrt(-1.0)))
+    Test::assert_approx_eq(Math::pow(2.0, 10.0), 1024.0, 1.0e-12)
+    Test::assert_approx_eq(Math::exp(1.0), Math::E, 1.0e-12)
+    Test::assert_approx_eq(Math::log2(32.0), 5.0, 1.0e-12)
+    Test::assert_approx_eq(Math::log10(1000.0), 3.0, 1.0e-12)
+    Test::assert(Float::is_infinite(Math::ln(0.0)))
+
+    Test::assert_approx_eq(Math::sin(0.0), 0.0, 1.0e-12)
+    Test::assert_approx_eq(Math::cos(0.0), 1.0, 1.0e-12)
+    Test::assert_approx_eq(Math::sin(Math::PI / 2.0), 1.0, 1.0e-12)
+    Test::assert_approx_eq(Math::tan(Math::PI / 4.0), 1.0, 1.0e-12)
+    Test::assert_approx_eq(Math::asin(1.0), Math::PI / 2.0, 1.0e-12)
+    Test::assert_approx_eq(Math::acos(0.0), Math::PI / 2.0, 1.0e-12)
+    Test::assert(Float::is_nan(Math::acos(2.0)))
+    Test::assert_approx_eq(Math::atan(1.0), Math::PI / 4.0, 1.0e-12)
+    Test::assert_approx_eq(Math::atan2(1.0, 1.0), Math::PI / 4.0, 1.0e-12)
+    Test::assert_approx_eq(Math::atan2(1.0, -1.0), 3.0 * Math::PI / 4.0, 1.0e-12)
+    Test::assert_approx_eq(Math::atan2(-1.0, -1.0), -3.0 * Math::PI / 4.0, 1.0e-12)
+    Test::assert_approx_eq(Math::atan2(-1.0, 1.0), -Math::PI / 4.0, 1.0e-12)
+
+    -- Hyperbolic, hypot, fma (f64)
+    Test::assert_approx_eq(Math::sinh(0.0), 0.0, 1.0e-12)
+    Test::assert_approx_eq(Math::cosh(0.0), 1.0, 1.0e-12)
+    Test::assert_approx_eq(Math::tanh(0.0), 0.0, 1.0e-12)
+    let x = 0.7
+    Test::assert_approx_eq(
+        Math::cosh(x) * Math::cosh(x) - Math::sinh(x) * Math::sinh(x),
+        1.0,
+        1.0e-12,
+    )
+    Test::assert_approx_eq(Math::tanh(x), Math::sinh(x) / Math::cosh(x), 1.0e-12)
+    Test::assert_approx_eq(Math::hypot(3.0, 4.0), 5.0, 1.0e-12)
+    Test::assert_approx_eq(Math::fma(3.0, 4.0, 5.0), 17.0, 1.0e-12)
+
+    -- f32 transcendentals
+    let z32 = Float::to_f32(0.0)
+    let one32 = Float::to_f32(1.0)
+    Test::assert_approx_eq(Float::to_f64(Math::sqrt(Float::to_f32(16.0))), 4.0, 1.0e-5)
+    Test::assert_approx_eq(Float::to_f64(Math::exp(z32)), 1.0, 1.0e-5)
+    Test::assert_approx_eq(Float::to_f64(Math::ln(one32)), 0.0, 1.0e-5)
+    Test::assert_approx_eq(Float::to_f64(Math::sin(z32)), 0.0, 1.0e-5)
+    Test::assert_approx_eq(Float::to_f64(Math::cos(z32)), 1.0, 1.0e-5)
+    Test::assert_approx_eq(Float::to_f64(Math::tan(z32)), 0.0, 1.0e-5)
+    Test::assert_approx_eq(Float::to_f64(Math::atan2(one32, one32)), Math::PI / 4.0, 1.0e-5)
+    Test::assert_approx_eq(Float::to_f64(Math::sinh(z32)), 0.0, 1.0e-5)
+    Test::assert_approx_eq(Float::to_f64(Math::cosh(z32)), 1.0, 1.0e-5)
+    Test::assert_approx_eq(Float::to_f64(Math::tanh(z32)), 0.0, 1.0e-5)
+    Test::assert_approx_eq(
+        Float::to_f64(Math::hypot(Float::to_f32(5.0), Float::to_f32(12.0))),
+        13.0,
+        1.0e-5,
+    )
+    Test::assert_approx_eq(
+        Float::to_f64(Math::fma(Float::to_f32(2.5), Float::to_f32(4.0), Float::to_f32(1.5))),
+        11.5,
+        1.0e-5,
+    )
+}

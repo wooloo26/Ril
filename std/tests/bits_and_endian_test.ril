@@ -67,3 +67,72 @@ fn bits_and_endian_64_bit_operations() -> () {
     m[boxed] = 77
     Test::assert_eq(m?[packed_as_int] ?? 0, 77)
 }
+
+meta[Test::Case]
+fn bits_u8_u16_u32_and_endian_all_widths() -> () {
+    -- U32 bit counts, wrapping, saturating, rotate, swap, reverse, extract, insert
+    Test::assert_eq(Bits::leading_zeros_u32(0), 32)
+    Test::assert_eq(Bits::leading_zeros_u32(1), 31)
+    Test::assert_eq(Bits::leading_zeros_u32(0x80000000), 0)
+    Test::assert_eq(Bits::trailing_zeros_u32(0), 32)
+    Test::assert_eq(Bits::trailing_zeros_u32(0x00010000), 16)
+    Test::assert_eq(Bits::count_ones_u32(0), 0)
+    Test::assert_eq(Bits::count_ones_u32(0xA5A55A5A), 16)
+    Test::assert_eq(Bits::count_ones_u32(0xFFFFFFFF), 32)
+
+    Test::assert_eq(Bits::wrapping_add_u32(0xFFFFFFFF, 1), 0)
+    Test::assert_eq(Bits::wrapping_sub_u32(0, 1), 0xFFFFFFFF)
+    Test::assert_eq(Bits::wrapping_mul_u32(0x10000, 0x10000), 0)
+    Test::assert_eq(Bits::saturating_add_u32(0xFFFFFFFF, 5), 0xFFFFFFFF)
+    Test::assert_eq(Bits::saturating_sub_u32(3, 10), 0)
+
+    Test::assert_eq(Bits::rotate_left_u32(0x12345678, 8), 0x34567812)
+    Test::assert_eq(Bits::rotate_right_u32(0x12345678, 8), 0x78123456)
+    Test::assert_eq(Bits::swap_bytes_u32(0x12345678), 0x78563412)
+    Test::assert_eq(Bits::reverse_bits_u32(0x80000001), 0x80000001)
+    Test::assert_eq(Bits::reverse_bits_u32(1), 0x80000000)
+    Test::assert_eq(Bits::extract_u32(0x12345678, 8, 12), 0x456)
+    Test::assert_eq(Bits::insert_u32(0x12345678, 0xABC, 8, 12), 0x123ABC78)
+
+    -- U8 and U16 rotate, swap, reverse
+    Test::assert_eq(Bits::rotate_left_u8(0x81, 1), 0x03)
+    Test::assert_eq(Bits::rotate_right_u8(0x81, 1), 0xC0)
+    Test::assert_eq(Bits::reverse_bits_u8(0xB4), 0x2D)
+
+    Test::assert_eq(Bits::rotate_left_u16(0x1234, 4), 0x2341)
+    Test::assert_eq(Bits::rotate_right_u16(0x1234, 4), 0x4123)
+    Test::assert_eq(Bits::swap_bytes_u16(0x1234), 0x3412)
+    Test::assert_eq(Bits::reverse_bits_u16(0x8001), 0x8001)
+    Test::assert_eq(Bits::reverse_bits_u16(0x000F), 0xF000)
+
+    -- Endian U16 / U32 / F32 / F64 (BE and LE), including signed zero and NaN payload bit preservation
+    let mut raw: [16]U8 = [for 0..16 -> 0]
+    Endian::write_u16_be(mut raw, 0, 0x1234)
+    Test::assert_eq(raw[0], 0x12)
+    Test::assert_eq(raw[1], 0x34)
+    Test::assert_eq(Endian::read_u16_be(ref raw, 0), 0x1234)
+    Test::assert_eq(Endian::read_u16_le(ref raw, 0), 0x3412)
+    Endian::write_u16_le(mut raw, 2, 0xABCD)
+    Test::assert_eq(raw[2], 0xCD)
+    Test::assert_eq(raw[3], 0xAB)
+    Test::assert_eq(Endian::read_u16_le(ref raw, 2), 0xABCD)
+
+    Endian::write_u32_be(mut raw, 4, 0xDEADBEEF)
+    Test::assert_eq(Endian::read_u32_be(ref raw, 4), 0xDEADBEEF)
+    Test::assert_eq(Endian::read_u32_le(ref raw, 4), 0xEFBEADDE)
+    Endian::write_u32_le(mut raw, 8, 0xCAFEBABE)
+    Test::assert_eq(Endian::read_u32_le(ref raw, 8), 0xCAFEBABE)
+    Test::assert_eq(Endian::read_u32_be(ref raw, 8), 0xBEBAFECA)
+
+    let nz32: f32 = -0.0
+    Endian::write_f32_be(mut raw, 0, nz32)
+    Test::assert_eq(Float::to_bits_u32(Endian::read_f32_be(ref raw, 0)), 0x80000000)
+    Endian::write_f32_le(mut raw, 0, Float::from_bits_u32(0x7FC01234))
+    Test::assert_eq(Float::to_bits_u32(Endian::read_f32_le(ref raw, 0)), 0x7FC01234)
+
+    Endian::write_f64_be(mut raw, 8, -0.0)
+    Test::assert_eq(Float::to_bits_u64(Endian::read_f64_be(ref raw, 8)), Float::to_bits_u64(-0.0))
+    let qnan64 = Float::from_bits_u64(0x7FF800000000ABCD)
+    Endian::write_f64_le(mut raw, 8, qnan64)
+    Test::assert_eq(Float::to_bits_u64(Endian::read_f64_le(ref raw, 8)), 0x7FF800000000ABCD)
+}

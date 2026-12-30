@@ -1,0 +1,475 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- zero-GC stdlib verification kernels
+
+-- Comprehensive `@no(gc)` verification suite for zero-GC stdlib primitives:
+-- `Sys::Arena`, `Sys::Buffer`, `Sys::Format`, `Sys::Atomic`, `Bits`, `Endian`,
+-- `Int::abs_u62`, `Option`/`Result` combinators, `String`/`Bytes` compare, and `Bytes::Cursor`.
+
+use std/bits
+use std/core::(I32_MAX, I32_MIN, I64_MAX, I64_MIN, U32_MAX, U62_MAX, U64_MAX)
+use std/endian
+use std/sync
+use std/sys
+use std/test
+
+fn nogc_arena_and_buffer_kernel() @alloc @no(gc) -> bool {
+    let Ok(mut arena) = Sys::Arena::create(4096) else {
+        return false
+    }
+    defer Sys::Arena::free(arena)
+    if Sys::Arena::capacity(ref arena) < 4096 || Sys::Arena::used(ref arena) != 0 {
+        return false
+    }
+
+    let frame_ok = match Sys::Arena::frame(mut arena, \ref tok -> {
+        Sys::Arena::in_region(ref tok, \-> {
+            let v: U62 = 77
+            v
+        })
+    }) {
+        Ok(v) -> v == 77
+        Err(_) -> false
+    }
+    if !frame_ok || Sys::Arena::used(ref arena) != 0 {
+        return false
+    }
+
+    let scoped_ok = match Sys::Arena::scoped(1024, \ref tok -> {
+        Sys::Arena::in_region(ref tok, \-> {
+            let v: U62 = 123
+            v
+        })
+    }) {
+        Ok(v) -> v == 123
+        Err(_) -> false
+    }
+    if !scoped_ok {
+        return false
+    }
+
+    let mut backing: [256]U8 = [for 0..256 -> 0]
+    let fixed_ok = match Sys::Arena::fixed(mut backing, \ref tok -> {
+        Sys::Arena::in_region(ref tok, \-> {
+            let v: U62 = 55
+            v
+        })
+    }) {
+        Ok(v) -> v == 55
+        Err(_) -> false
+    }
+    if !fixed_ok {
+        return false
+    }
+
+    let Ok(mut a) = Sys::Buffer::alloc<U32>(6, 0) else {
+        return false
+    }
+    defer Sys::Buffer::free(a)
+    let Ok(mut b) = Sys::Buffer::alloc<U32>(6, 0) else {
+        return false
+    }
+    defer Sys::Buffer::free(b)
+
+    Sys::Buffer::fill(mut a, 9)
+    Sys::Buffer::fill(mut b, 9)
+    if !Sys::Buffer::equal(ref a, ref b) {
+        return false
+    }
+
+    for 0..6 as i {
+        a[i] = i + 1
+    }
+    if Sys::Buffer::equal(ref a, ref b) {
+        return false
+    }
+
+    -- copy_from valid + out-of-bounds rejection
+    if !Sys::Buffer::copy_from(mut b, 1, ref a, 2, 3) {
+        return false
+    }
+    if Sys::Buffer::copy_from(mut b, 5, ref a, 0, 3) {
+        return false
+    }
+    if b[0] != 9 || b[1] != 3 || b[2] != 4 || b[3] != 5 || b[4] != 9 {
+        return false
+    }
+
+    -- copy_within overlapping forward (0..4 -> 2..6) and backward (2..6 -> 0..4)
+    if !Sys::Buffer::copy_within(mut a, 0, 2, 4) {
+        return false
+    }
+    if a[0] != 1 || a[1] != 2 || a[2] != 1 || a[3] != 2 || a[4] != 3 || a[5] != 4 {
+        return false
+    }
+    if !Sys::Buffer::copy_within(mut a, 2, 0, 4) {
+        return false
+    }
+    if a[0] != 1 || a[1] != 2 || a[2] != 3 || a[3] != 4 {
+        return false
+    }
+    if Sys::Buffer::copy_within(mut a, 4, 0, 5) {
+        return false
+    }
+
+    -- split_mut mutates disjoint halves without aliasing
+    let split_sum = Sys::Buffer::split_mut(mut a, 3, \mut left, mut right -> {
+        left[0] = 100
+        right[2] = 200
+        left[0] + right[2]
+    })
+    if split_sum != 300 || a[0] != 100 || a[5] != 200 {
+        return false
+    }
+
+    -- resize grow with fill value and shrink
+    if !Sys::Buffer::resize(mut a, 10, 42) || len(ref a) != 10 {
+        return false
+    }
+    if a[0] != 100 || a[6] != 42 || a[9] != 42 {
+        return false
+    }
+    if !Sys::Buffer::resize(mut a, 2, 0) || len(ref a) != 2 || a[0] != 100 {
+        return false
+    }
+    true
+}
+
+fn nogc_format_and_parse_kernel() @no(gc) -> U32 {
+    let mut buf: [64]U8 = [for 0..64 -> 0]
+    let mut tiny: [2]U8 = [0, 0]
+
+    -- U32 write & parse + BufferTooSmall
+    let Ok(n_u32) = Sys::Format::write_u32(mut buf, U32_MAX) else {
+        return 1
+    }
+    if Sys::Format::parse_u32(ref buf, 0, n_u32) != Ok(U32_MAX) {
+        return 2
+    }
+    if Sys::Format::write_u32(mut tiny, 1234) != Err(Sys::FormatError::BufferTooSmall) {
+        return 3
+    }
+
+    -- U64 write & parse (0 and U64_MAX) + U32 overflow detection
+    let Ok(n_u64) = Sys::Format::write_u64(mut buf, U64_MAX) else {
+        return 4
+    }
+    let parsed_u64 = Sys::Format::parse_u64(ref buf, 0, n_u64)
+    let matched_u64 = match parsed_u64 {
+        Ok(v) -> v == U64_MAX
+        Err(_) -> false
+    }
+    if !matched_u64 {
+        return 51
+    }
+    if parsed_u64 != Ok(U64_MAX) {
+        return 52
+    }
+    if Sys::Format::parse_u32(ref buf, 0, n_u64) != Err(Sys::FormatError::InvalidNumber) {
+        return 6
+    }
+    if Sys::Format::parse_u62(ref buf, 0, n_u64) != Err(Sys::FormatError::InvalidNumber) {
+        return 7
+    }
+
+    let Ok(n_u62) = Sys::Format::write_u64(mut buf, U62_MAX) else {
+        return 8
+    }
+    if Sys::Format::parse_u62(ref buf, 0, n_u62) != Ok(U62_MAX) {
+        return 9
+    }
+
+    -- I32 min / max / zero
+    let Ok(n_i32_min) = Sys::Format::write_i32(mut buf, I32_MIN) else {
+        return 10
+    }
+    if Sys::Format::parse_i32(ref buf, 0, n_i32_min) != Ok(I32_MIN) {
+        return 11
+    }
+    let Ok(n_i32_max) = Sys::Format::write_i32(mut buf, I32_MAX) else {
+        return 12
+    }
+    if Sys::Format::parse_i32(ref buf, 0, n_i32_max) != Ok(I32_MAX) {
+        return 13
+    }
+
+    -- I64 min / max + I32 overflow detection + negative rejected by unsigned
+    let Ok(n_i64_min) = Sys::Format::write_i64(mut buf, I64_MIN) else {
+        return 14
+    }
+    if Sys::Format::parse_i64(ref buf, 0, n_i64_min) != Ok(I64_MIN) {
+        return 15
+    }
+    if Sys::Format::parse_i32(ref buf, 0, n_i64_min) != Err(Sys::FormatError::InvalidNumber) {
+        return 16
+    }
+    if Sys::Format::parse_u64(ref buf, 0, n_i64_min) != Err(Sys::FormatError::InvalidNumber) {
+        return 17
+    }
+    let Ok(n_i64_max) = Sys::Format::write_i64(mut buf, I64_MAX) else {
+        return 18
+    }
+    if Sys::Format::parse_i64(ref buf, 0, n_i64_max) != Ok(I64_MAX) {
+        return 19
+    }
+
+    -- Hex u32 / u64 / bytes / str
+    let Ok(nh32) = Sys::Format::write_hex_u32(mut buf, 0xDEADBEEF) else {
+        return 20
+    }
+    if nh32 != 8 || Sys::Format::parse_hex_u64(ref buf, 0, nh32) != Ok(0xDEADBEEF) {
+        return 21
+    }
+    let Ok(nh64) = Sys::Format::write_hex_u64(mut buf, 0x0123456789ABCDEF) else {
+        return 22
+    }
+    if Sys::Format::parse_hex_u64(ref buf, 0, nh64) != Ok(0x0123456789ABCDEF) {
+        return 23
+    }
+
+    let raw_src: [3]U8 = [0x0A, 0xBC, 0x00]
+    let Ok(nb) = Sys::Format::write_bytes(mut buf, raw_src) else {
+        return 24
+    }
+    if nb != 3 || buf[0] != 0x0A || buf[1] != 0xBC || buf[2] != 0x00 {
+        return 25
+    }
+    let Ok(nh) = Sys::Format::write_hex(mut buf, raw_src) else {
+        return 26
+    }
+    if nh != 6 || buf[0] != '0' || buf[1] != 'a' || buf[2] != 'b' || buf[3] != 'c' {
+        return 27
+    }
+    let Ok(ns) = Sys::Format::write_str(mut buf, "42") else {
+        return 28
+    }
+    if ns != 2 || Sys::Format::parse_u32(ref buf, 0, ns) != Ok(42) {
+        return 29
+    }
+
+    -- Empty slice & invalid characters
+    if Sys::Format::parse_u32(ref buf, 0, 0) != Err(Sys::FormatError::InvalidNumber) {
+        return 30
+    }
+    if Sys::Format::parse_i64(ref buf, 0, 0) != Err(Sys::FormatError::InvalidNumber) {
+        return 31
+    }
+    if Sys::Format::parse_hex_u64(ref buf, 0, 0) != Err(Sys::FormatError::InvalidNumber) {
+        return 32
+    }
+    let Ok(nbad) = Sys::Format::write_str(mut buf, "12x") else {
+        return 33
+    }
+    if Sys::Format::parse_u32(ref buf, 0, nbad) != Err(Sys::FormatError::InvalidNumber) {
+        return 34
+    }
+    if Sys::Format::parse_hex_u64(ref buf, 0, nbad) != Err(Sys::FormatError::InvalidNumber) {
+        return 35
+    }
+
+    -- Float formatting: normal, NaN, +inf, -inf
+    let Ok(nf64) = Sys::Format::write_f64(mut buf, Float::NAN) else {
+        return 36
+    }
+    if nf64 != 3 || buf[0] != 'N' || buf[1] != 'a' || buf[2] != 'N' {
+        return 37
+    }
+    let Ok(ninf) = Sys::Format::write_f64(mut buf, Float::INFINITY) else {
+        return 38
+    }
+    if ninf != 3 || buf[0] != 'i' || buf[1] != 'n' || buf[2] != 'f' {
+        return 39
+    }
+    let Ok(nninf) = Sys::Format::write_f64(mut buf, Float::NEG_INFINITY) else {
+        return 40
+    }
+    if nninf != 4 || buf[0] != '-' || buf[1] != 'i' {
+        return 41
+    }
+    let Ok(nf32) = Sys::Format::write_f32(mut buf, Float::to_f32(1.5)) else {
+        return 42
+    }
+    if nf32 < 3 || buf[0] != '1' || buf[1] != '.' || buf[2] != '5' {
+        return 43
+    }
+    if Sys::Format::write_str(mut tiny, "abcd") != Err(Sys::FormatError::BufferTooSmall) {
+        return 44
+    }
+    0
+}
+
+fn nogc_atomic_kernel() @Sync @alloc @no(gc) -> bool {
+    let scoped_ok = Sys::Atomic::scoped<U64>(10, \ref a -> {
+        let p0 = Sys::Atomic::load(ref a, Sys::Atomic::Order::Acquire)
+        Sys::Atomic::store(ref a, 25, Sys::Atomic::Order::Release)
+        let prev = Sys::Atomic::swap(ref a, 40, Sys::Atomic::Order::AcqRel)
+        let old_add = Sys::Atomic::fetch_add(ref a, 5, Sys::Atomic::Order::SeqCst)
+        let old_sub = Sys::Atomic::fetch_sub(ref a, 15, Sys::Atomic::Order::SeqCst)
+        let cas_fail_ok = match Sys::Atomic::compare_exchange(
+            ref a,
+            999,
+            100,
+            Sys::Atomic::Order::SeqCst,
+            Sys::Atomic::Order::Relaxed,
+        ) {
+            Err(actual) -> actual == 30
+            Ok(_) -> false
+        }
+        let cas_ok = match Sys::Atomic::compare_exchange(
+            ref a,
+            30,
+            77,
+            Sys::Atomic::Order::AcqRel,
+            Sys::Atomic::Order::Acquire,
+        ) {
+            Ok(prev_v) -> prev_v == 30
+            Err(_) -> false
+        }
+        Sys::Atomic::fence(Sys::Atomic::Order::SeqCst)
+        let final_v = Sys::Atomic::load(ref a)
+        p0 == 10 && prev == 25 && old_add == 40 && old_sub == 45 && cas_fail_ok && cas_ok &&
+            final_v == 77
+    })
+    if !scoped_ok {
+        return false
+    }
+
+    let Ok(heap_atom) = Sys::Atomic::create<U32>(1) else {
+        return false
+    }
+    defer Sys::Atomic::free(heap_atom)
+    if Sys::Atomic::fetch_add(ref heap_atom, 41) != 1 {
+        return false
+    }
+    Sys::Atomic::load(ref heap_atom) == 42
+}
+
+fn nogc_bits_endian_and_core_kernel() @no(gc) -> bool {
+    -- Bits u8 / u16 / u32
+    let u32_ok = Bits::leading_zeros_u32(0) == 32 && Bits::leading_zeros_u32(0x80000000) == 0 &&
+        Bits::trailing_zeros_u32(0) == 32 &&
+        Bits::trailing_zeros_u32(8) == 3 &&
+        Bits::count_ones_u32(0xF0F0F0F0) == 16 &&
+        Bits::wrapping_add_u32(U32_MAX, 1) == 0 &&
+        Bits::wrapping_sub_u32(0, 1) == U32_MAX &&
+        Bits::wrapping_mul_u32(U32_MAX, U32_MAX) == 1 &&
+        Bits::saturating_add_u32(U32_MAX, 5) == U32_MAX &&
+        Bits::saturating_sub_u32(3, 9) == 0 &&
+        Bits::rotate_left_u32(0x12345678, 8) == 0x34567812 &&
+        Bits::rotate_right_u32(0x12345678, 8) == 0x78123456 &&
+        Bits::swap_bytes_u32(0x12345678) == 0x78563412 &&
+        Bits::reverse_bits_u32(1) == 0x80000000 &&
+        Bits::extract_u32(0xABCD1234, 8, 8) == 0x12 &&
+        Bits::insert_u32(0xABCD1234, 0xFF, 8, 8) == 0xABCDFF34
+    if !u32_ok {
+        return false
+    }
+
+    let u8_u16_ok = Bits::rotate_left_u8(0x81, 1) == 0x03 &&
+        Bits::rotate_right_u8(0x81, 1) == 0xC0 &&
+        Bits::reverse_bits_u8(0x80) == 0x01 &&
+        Bits::rotate_left_u16(0x1234, 4) == 0x2341 &&
+        Bits::rotate_right_u16(0x1234, 4) == 0x4123 &&
+        Bits::swap_bytes_u16(0x1234) == 0x3412 &&
+        Bits::reverse_bits_u16(0x0001) == 0x8000
+    if !u8_u16_ok {
+        return false
+    }
+
+    -- Endian u16 / u32 / u64 / f32 / f64 BE + LE roundtrips
+    let mut mem: [16]U8 = [for 0..16 -> 0]
+    Endian::write_u16_be(mut mem, 0, 0x1234)
+    Endian::write_u16_le(mut mem, 2, 0x1234)
+    Endian::write_u32_be(mut mem, 4, 0x11223344)
+    Endian::write_u32_le(mut mem, 8, 0x11223344)
+    if Endian::read_u16_be(ref mem, 0) != 0x1234 || Endian::read_u16_le(ref mem, 2) != 0x1234 ||
+        Endian::read_u32_be(ref mem, 4) != 0x11223344 ||
+        Endian::read_u32_le(ref mem, 8) != 0x11223344 {
+        return false
+    }
+    let f32_a = Float::to_f32(-3.25)
+    let f32_b = Float::to_f32(6.5)
+    Endian::write_f32_be(mut mem, 0, f32_a)
+    Endian::write_f32_le(mut mem, 4, f32_b)
+    Endian::write_f64_be(mut mem, 8, -12.75)
+    if Endian::read_f32_be(ref mem, 0) != f32_a || Endian::read_f32_le(ref mem, 4) != f32_b ||
+        Endian::read_f64_be(ref mem, 8) != -12.75 {
+        return false
+    }
+    Endian::write_f64_le(mut mem, 0, 99.125)
+    if Endian::read_f64_le(ref mem, 0) != 99.125 {
+        return false
+    }
+
+    -- Int::abs_u62 + Option / Result zero-GC combinators + String/Bytes::compare
+    let abs_ok = Int::abs_u62(-U62_MAX) == U62_MAX && Int::abs_u62(0) == 0 &&
+        Int::abs_u62(U62_MAX) == U62_MAX
+    if !abs_ok {
+        return false
+    }
+
+    let start_opt: ?U32 = Some(20)
+    let opt_v = Option::map(start_opt, \x -> Bits::wrapping_add_u32(x, 1))
+        |> Option::filter(\x -> x > 10)
+        |> Option::and_then(\x -> Some(Bits::wrapping_mul_u32(x, 2)))
+        |> Option::to_result(0)
+        |> Result::map(\x -> Bits::wrapping_sub_u32(x, 2))
+        |> Result::value_or(0)
+    if opt_v != 40 {
+        return false
+    }
+    let nested_opt: ??U32 = Some(Some(7))
+    let flat_v = Option::flatten(nested_opt) ?? 0
+    if flat_v != 7 {
+        return false
+    }
+
+    let cmp_ok = String::compare("abc", "abd") == Ordering::Less &&
+        String::compare("abc", "abc") == Ordering::Equal &&
+        String::compare("abd", "abc") == Ordering::Greater &&
+        Bytes::compare(bytes"ab", bytes"abc") == Ordering::Less &&
+        Bytes::compare(bytes"ab", bytes"ab") == Ordering::Equal &&
+        Bytes::compare(bytes"ac", bytes"ab") == Ordering::Greater
+    cmp_ok
+}
+
+mut fn nogc_bytes_cursor_kernel(mut cur: Bytes::Cursor) @no(gc) -> bool {
+    Bytes::Cursor::skip_while(mut cur, \b -> b == ' ')
+    if Bytes::Cursor::position(ref cur) != 2 || !Bytes::Cursor::peek_matches(ref cur, bytes"key=") {
+        return false
+    }
+    if !Bytes::Cursor::consume(mut cur, bytes"key=") {
+        return false
+    }
+    if Bytes::Cursor::peek(ref cur) != Some('v') ||
+        Bytes::Cursor::peek_at(ref cur, 2) != Some('l') {
+        return false
+    }
+    if Bytes::Cursor::next(mut cur) != Some('v') || !Bytes::Cursor::consume_byte(mut cur, 'a') {
+        return false
+    }
+    Bytes::Cursor::skip_until_byte(mut cur, '\n')
+    Bytes::Cursor::advance(mut cur, 1)
+    if Bytes::Cursor::remaining(ref cur) != 4 || Bytes::Cursor::is_eof(ref cur) {
+        return false
+    }
+    Bytes::Cursor::set_position(mut cur, 0)
+    if Bytes::Cursor::position(ref cur) != 0 || Bytes::Cursor::peek(ref cur) != Some(' ') {
+        return false
+    }
+    Bytes::Cursor::advance(mut cur, Bytes::Cursor::remaining(ref cur))
+    Bytes::Cursor::is_eof(ref cur) && Bytes::Cursor::peek(ref cur) == None
+}
+
+meta[Test::Case]
+fn sys_arena_buffer_format_bits_endian_and_core_run_under_nogc() -> () {
+    Test::assert(nogc_arena_and_buffer_kernel(), "arena_and_buffer")
+    Test::assert_eq(nogc_format_and_parse_kernel(), 0)
+    Test::assert(nogc_bits_endian_and_core_kernel(), "bits_endian_core")
+    let mut cur = Bytes::Cursor::create(bytes"  key=val\nrest")
+    Test::assert(nogc_bytes_cursor_kernel(mut cur), "bytes_cursor")
+}
+
+meta[Test::Case, Test::tag("io")]
+fn sys_atomic_runs_under_nogc() @io -> () {
+    with Sync::host()
+    Test::assert(nogc_atomic_kernel())
+}
