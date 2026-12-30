@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/*"]
-exclude = ["runtime/lang-rt-static", "runtime/lang-rt-core-static", "fuzz"]
+exclude = ["crates/lang-rt/staticlib", "crates/lang-rt-core/staticlib", "fuzz"]
 resolver = "3"
 
 [workspace.package]

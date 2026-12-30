@@ -1,21 +1,23 @@
 [package]
-name = "lang-rt-static"
+name = "lang-rt-core-static"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
 
 [lib]
-name = "lrt"
+name = "lrt_core"
 crate-type = ["staticlib"]
 
 [dependencies]
-lang_rt_impl = { package = "lang-rt", path = "../../crates/lang-rt" }
+lang_rt_core_impl = { package = "lang-rt-core", path = "..", features = ["c-abi", "no-std"] }
 
 [profile.dev]
 panic = "abort"
 
 [profile.release]
+opt-level = "s"
 panic = "abort"
-lto = "thin"
+lto = true
 codegen-units = 1
+debug = false

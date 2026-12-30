@@ -2,6 +2,8 @@
 /.ril-cache/
 /dist/
 /target/
+/crates/lang-rt/staticlib/target/
+/crates/lang-rt-core/staticlib/target/
 /fuzz/target/
 node_modules/
 *.tsbuildinfo

@@ -36,7 +36,7 @@ _ensure-compiler:
     set -euo pipefail
     bin="{{compiler}}"
     if [ "$bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -path crates/lang-rt/staticlib/target -o -path crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
             && [ ! Cargo.toml -nt ./target/release/ril ] \
             && [ ! Cargo.lock -nt ./target/release/ril ]; then
             if [ -n "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ]; then
@@ -46,7 +46,7 @@ _ensure-compiler:
         fi
     fi
     if [ ! -x "$bin" ] \
-        || [ -n "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -name __pycache__ \) -prune -o -type f -newer "$bin" -print -quit)" ] \
+        || [ -n "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -path crates/lang-rt/staticlib/target -o -path crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer "$bin" -print -quit)" ] \
         || [ -n "$(find std -maxdepth 1 -name '*.ril' -newer "$bin" -print -quit)" ] \
         || [ Cargo.toml -nt "$bin" ] \
         || [ Cargo.lock -nt "$bin" ]; then
@@ -63,7 +63,7 @@ _run-ril *args: _ensure-compiler
     set -euo pipefail
     bin="{{compiler}}"
     if [ "$bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -path crates/lang-rt/staticlib/target -o -path crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
             && [ -z "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
             && [ ! Cargo.toml -nt ./target/release/ril ] \
             && [ ! Cargo.lock -nt ./target/release/ril ]; then
@@ -79,7 +79,7 @@ _build-tool name: _ensure-compiler
     mkdir -p "{{tools_dir}}"
     ril_bin="{{compiler}}"
     if [ "$ril_bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -path crates/lang-rt/staticlib/target -o -path crates/lang-rt-core/staticlib/target -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
             && [ -z "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
             && [ ! Cargo.toml -nt ./target/release/ril ] \
             && [ ! Cargo.lock -nt ./target/release/ril ]; then

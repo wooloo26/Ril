@@ -3,7 +3,7 @@
 //! Contains ZERO garbage collector, ZERO `num-bigint`, and ZERO `corosensei` dependencies.
 //! Pure core functions operate on raw tagged 64-bit ABI words (`u64`) and are shared with
 //! `lang-rt` (for JIT & GC-mode execution of `std/sys`), while the `c-abi` feature exports
-//! standalone `#[unsafe(no_mangle)]` symbols for `runtime/lang-rt-core-static` (`liblrt_core.a`).
+//! standalone `#[unsafe(no_mangle)]` symbols for `crates/lang-rt-core/staticlib` (`liblrt_core.a`).
 
 #![cfg_attr(all(feature = "no-std", unix), no_std)]
 

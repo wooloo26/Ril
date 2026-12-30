@@ -1542,7 +1542,7 @@ fn build_core_runtime_archive(
 ) -> Result<PathBuf> {
     let archive_name = runtime_archive_filename(triple, true);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let manifest = root.join("runtime/lang-rt-core-static/Cargo.toml");
+    let manifest = root.join("crates/lang-rt-core/staticlib/Cargo.toml");
     if !manifest.is_file() {
         let target_label = triple.map_or_else(host_target_triple, str::to_owned);
         return Err(failure(format!(
@@ -1619,7 +1619,6 @@ fn runtime_core_source_digest(root: &Path, triple: Option<&str>) -> Result<Strin
     let mut files = Vec::new();
     collect_files(&root.join("crates/lang-abi"), &mut files);
     collect_files(&root.join("crates/lang-rt-core"), &mut files);
-    collect_files(&root.join("runtime/lang-rt-core-static"), &mut files);
     files.sort();
     for path in files {
         if let Ok(bytes) = fs::read(&path) {
@@ -1657,7 +1656,7 @@ fn build_managed_runtime_archive(
 ) -> Result<PathBuf> {
     let archive_name = runtime_archive_filename(triple, false);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let manifest = root.join("runtime/lang-rt-static/Cargo.toml");
+    let manifest = root.join("crates/lang-rt/staticlib/Cargo.toml");
     if !manifest.is_file() {
         let target_label = triple.map_or_else(host_target_triple, str::to_owned);
         return Err(failure(format!(
@@ -1762,7 +1761,6 @@ fn runtime_source_digest(root: &Path, triple: Option<&str>) -> Result<String> {
     collect_files(&root.join("crates/lang-abi"), &mut files);
     collect_files(&root.join("crates/lang-rt-core"), &mut files);
     collect_files(&root.join("crates/lang-rt"), &mut files);
-    collect_files(&root.join("runtime/lang-rt-static"), &mut files);
     files.sort();
     for path in files {
         if let Ok(bytes) = fs::read(&path) {
