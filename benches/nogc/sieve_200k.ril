@@ -8,7 +8,7 @@ use std/sys
 
 fn main() @io -> () {
     let Ok(mut is_prime) = Sys::Buffer::alloc<U8>(200000, 1) else {
-        Sys::exit(12)
+        Sys::exit_immediate(12)
     }
     defer Sys::Buffer::free(is_prime)
     is_prime[0] = 0
@@ -32,6 +32,6 @@ fn main() @io -> () {
         acc
     }
     if count != 17984 {
-        Sys::exit(1)
+        Sys::exit_immediate(1)
     }
 }

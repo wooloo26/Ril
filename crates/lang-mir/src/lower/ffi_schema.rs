@@ -853,7 +853,7 @@ impl Lowering<'_> {
                                 min,
                                 ..
                             },
-                            "NonNegativeFloat",
+                            "NonNegative",
                         ) => {
                             *finite = true;
                             *non_nan = true;

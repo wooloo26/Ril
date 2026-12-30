@@ -61,7 +61,7 @@ pkg fn parse_document(path: str, text: str) -> Document {
     let lines = String::lines(text)
     Document::(.{
         path,
-        anchors: Set::empty<str>(),
+        anchors: Set::create<str>(),
         links: [],
         blocks: [],
         diagnostics: [],
@@ -200,7 +200,7 @@ mut fn doc_has_anchor(
         ?? {
             let parsed_a = match Fs::read_text(resolved) {
                 Ok(t) -> parse_document(resolved, t)._.anchors
-                Err(_) -> Set::empty<str>()
+                Err(_) -> Set::create<str>()
             }
             extra_anchors[resolved] = parsed_a
             parsed_a

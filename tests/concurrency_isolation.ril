@@ -403,7 +403,7 @@ use std/sys
 fn user_send<T>(x: T) &detach(x) -> () { let _ = x }
 fn bad() @io -> !<(), Sys::AllocError> {
     let Ok(mut arena) = Sys::Arena::create(4096) else {
-        Sys::exit(12)
+        Sys::exit_immediate(12)
     }
     defer Sys::Arena::free(arena)
     Sys::Arena::frame(mut arena, \ref _ -> {

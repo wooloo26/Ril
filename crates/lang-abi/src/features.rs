@@ -27,7 +27,7 @@ impl RuntimeFeatures {
     pub const ARENA: Self = Self(1 << 5);
     /// Standard I/O (`print`, `eprint`, `read_stdin_*`).
     pub const STDIO: Self = Self(1 << 6);
-    /// Host OS primitives (`Env::*`, `Fs::*`, `Process::*`, `Sys::fd_*`, `Sys::exit`).
+    /// Host OS primitives (`Env::*`, `Fs::*`, `Process::*`, `Sys::fd_*`, `Sys::exit_immediate`).
     pub const OS_HOST: Self = Self(1 << 7);
     /// Host wall/monotonic clocks and sleep (`Time::*`).
     pub const TIME: Self = Self(1 << 8);

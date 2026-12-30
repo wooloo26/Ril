@@ -72,7 +72,7 @@ pub fn parse(argv: []str, spec: Spec) -> !<Parsed, str> {
 
     let frozen: Parsed._ = {
         let mut state = ParseState.{
-            mut flags: Set::empty<str>(),
+            mut flags: Set::create<str>(),
             mut options: [:],
             mut multi: [:],
             mut positionals: [],

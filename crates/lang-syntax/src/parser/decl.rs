@@ -1058,7 +1058,7 @@ impl Parser<'_> {
         } else {
             self.parse_refined_type_slot(None)?
         };
-        let default = if !types_only && self.eat("=") {
+        let default = if (!types_only || named) && self.eat("=") {
             Some(self.expr()?)
         } else {
             None

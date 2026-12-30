@@ -35,7 +35,7 @@ ref fn crc32_read_round(
 
 fn main() @io -> () {
     let Ok(mut buf) = Sys::Buffer::alloc<U8>(1024, 0) else {
-        Sys::exit(12)
+        Sys::exit_immediate(12)
     }
     defer Sys::Buffer::free(buf)
 
@@ -49,6 +49,6 @@ fn main() @io -> () {
         crc32_read_round(ref buf, c0)
     }
     if crc == 0xFFFFFFFF {
-        Sys::exit(1)
+        Sys::exit_immediate(1)
     }
 }

@@ -1819,7 +1819,10 @@ impl Builder<'_, '_> {
                 }
                 .filter(|&c| c > 0)
                 .ok_or_else(|| {
-                    self.unsupported(span, "expected positive Sys::Static::ring_u8 capacity")
+                    self.unsupported(
+                        span,
+                        "expected positive Sys::Static::IrqRing::create_u8 capacity",
+                    )
                 })?;
                 crate::StaticSlot::IrqRingU8 { cap }
             }

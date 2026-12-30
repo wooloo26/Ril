@@ -31,8 +31,8 @@ pkg fn analyze_traceability(
     let rust_set = Set::from_array(rust_codes)
     let (suite_files, rust_test_files, frozen) = {
         let mut state = ScanState.{
-            mut covered: Set::empty<str>(),
-            mut unknown_seen: Set::empty<str>(),
+            mut covered: Set::create<str>(),
+            mut unknown_seen: Set::create<str>(),
             mut unknown_codes: [],
             mut errors: [],
         }

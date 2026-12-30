@@ -1,11 +1,6 @@
 -- Byte-sequence search, hex codecs, incremental builder, and byte cursor.
 
-use std/core::(HasLen, Implies)
-
--- Postcondition asserting `Len<a> >= Len<b>` whenever the boolean result is `true`.
-pub type fn ImpliesAtLeastLen<ok: bool, a: A, b: B, A |> HasLen, B |> HasLen> -> bool {
-    if ok { Len<a> >= Len<b> } else { true }
-}
+use std/core::(HasLen, Implies, ImpliesAtLeastLen, SliceFitAt)
 
 -- Postcondition asserting `needle` fits in `data` starting at `offset` when `ok` is `true`.
 pub type fn ImpliesSliceFit<
@@ -16,11 +11,6 @@ pub type fn ImpliesSliceFit<
     A |> HasLen,
     B |> HasLen,
 > -> bool { Implies<ok, (0 <= offset && offset + Len<needle> <= Len<data>)> }
-
--- Postcondition asserting `idx` is a valid starting index where `needle` fits in `data`.
-pub type fn SliceFitAt<idx: int, data: A, needle: B, A |> HasLen, B |> HasLen> -> bool {
-    0 <= idx && idx + Len<needle> <= Len<data>
-}
 
 -- Lexicographic ordering on `bytes`.
 pub fn compare(a: bytes, b: bytes) -> Ordering {
@@ -299,7 +289,7 @@ pub sub Cursor {
     }
 
     -- Advances `c` until reaching `target` (leaving `c` on `target`) or EOF.
-    pub mut fn skip_until_byte(mut c: Cursor, target: U8) -> () {
+    pub mut fn skip_until(mut c: Cursor, target: U8) -> () {
         let data = c._.data
         let n = len(data)
         loop c._.pos as cur {
@@ -339,7 +329,7 @@ pub sub Cursor {
     -- Advances `c` until `target` or EOF and returns the consumed slice.
     pub mut fn take_until(mut c: Cursor, target: U8) @gc -> bytes {
         let start = c._.pos
-        skip_until_byte(mut c, target)
+        skip_until(mut c, target)
         slice_from(ref c, start)
     }
 

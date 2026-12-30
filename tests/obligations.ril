@@ -4786,6 +4786,8 @@ fn main() -> () {
 }
 
 -- @case user_postcondition_widening_pop_termination_and_assert_compile_pass compile-pass
+use std/core::PopPost
+
 mut fn push_pair(mut xs: []int, a: int, b: int) @gc -> ()
 where
     -> Len<xs> == Len<Pre<xs>> + 2
@@ -4794,7 +4796,7 @@ where
     Array::push(mut xs, b)
 }
 
-mut fn custom_pop<T>(mut xs: []T) @gc -> new ?T |> Array::PopPost<xs> {
+mut fn custom_pop<T>(mut xs: []T) @gc -> new ?T |> PopPost<xs> {
     Array::pop(mut xs)
 }
 

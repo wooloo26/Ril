@@ -50,6 +50,6 @@ fn main() @io -> () {
     }
     let ans = Math::sqrt(vbv / vv)
     if !(ans > 1.27422 && ans < 1.27423) {
-        Sys::exit(1)
+        Sys::exit_immediate(1)
     }
 }

@@ -915,20 +915,20 @@ type fn MyNonZeroF<x: Float> -> bool { x != 0.0 }
 type fn InlineFloatOk<x: f32 | f64> -> bool { x == x }
 
 meta let CHECK_F64 = Meta::assert(
-    MyNonNaN<1.5> && Float::Finite<1.5> && Float::NonZeroFloat<1.5> && !Float::NonZeroFloat<0.0> && Float::UnitInterval<0.5>
+    MyNonNaN<1.5> && Float::Finite<1.5> && Float::NonZero<1.5> && !Float::NonZero<0.0> && Float::UnitInterval<0.5>
 )
 meta let CHECK_F32 = Meta::assert(
     MyNonNaN<Float::to_f32(1.5)>
         && Float::Finite<Float::to_f32(1.5)>
-        && Float::NonZeroFloat<Float::to_f32(1.5)>
-        && !Float::NonZeroFloat<Float::to_f32(0.0)>
+        && Float::NonZero<Float::to_f32(1.5)>
+        && !Float::NonZero<Float::to_f32(0.0)>
         && Float::UnitInterval<Float::to_f32(0.5)>
         && InlineFloatOk<Float::to_f32(2.0)>
 )
 
-fn use_float_predicates(a: f32 |> Float::NonNegativeFloat, b: f64 |> Float::NonNegativeFloat) -> f64 {
-    let sa: f32 |> Float::NonNegativeFloat = Math::sqrt(a)
-    let sb: f64 |> Float::NonNegativeFloat = Math::sqrt(b)
+fn use_float_predicates(a: f32 |> Float::NonNegative, b: f64 |> Float::NonNegative) -> f64 {
+    let sa: f32 |> Float::NonNegative = Math::sqrt(a)
+    let sb: f64 |> Float::NonNegative = Math::sqrt(b)
     Float::to_f64(sa) + sb
 }
 
@@ -966,7 +966,7 @@ use std/sync
 
 fn check_atomic_target<T |> Sys::Atomic::Target>() -> () { () }
 fn check_ctl_sig<F |> Ctl::Signature>() -> () { () }
-fn check_portable<T |> Sync::Portable>() -> () { () }
+fn check_portable<T |> Meta::Portable>() -> () { () }
 
 fn from_atomic<T |> Sys::Atomic::Target>(a: Sys::Atomic::Atomic<T>) -> Sys::Atomic::Atomic<T> {
     check_atomic_target<T>()
@@ -985,7 +985,7 @@ fn from_ctl<F |> Ctl::Signature>(k: Ctl<F>) -> Ctl<F> {
     k
 }
 
-fn from_mutex<T |> Sync::Portable>(m: Sync::Mutex::Mutex<T>) -> Sync::Mutex::Mutex<T> {
+fn from_mutex<T |> Meta::Portable>(m: Sync::Mutex::Mutex<T>) -> Sync::Mutex::Mutex<T> {
     check_portable<T>()
     m
 }

@@ -284,7 +284,7 @@ fn check_reachability(
     if len(roots) == 0 || len(all_prods) == 0 {
         return
     }
-    let mut reachable: Set<str> = Set::empty<str>()
+    let mut reachable: Set<str> = Set::create<str>()
     let mut queue: []str = []
     for roots as root_name {
         if defs?[root_name] != None && !in(root_name, ref reachable) {

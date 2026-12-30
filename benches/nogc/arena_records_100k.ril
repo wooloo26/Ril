@@ -28,7 +28,7 @@ mut fn run_batch(mut arena: Sys::Arena) -> !<U32, Sys::AllocError> {
 
 fn main() @io -> () {
     let Ok(mut arena) = Sys::Arena::create(65536) else {
-        Sys::exit(12)
+        Sys::exit_immediate(12)
     }
     defer Sys::Arena::free(arena)
 
@@ -38,6 +38,6 @@ fn main() @io -> () {
         Bits::wrapping_add_u32(acc, batch)
     }
     if total != 199900000 || Sys::Arena::used(ref arena) != 0 {
-        Sys::exit(1)
+        Sys::exit_immediate(1)
     }
 }

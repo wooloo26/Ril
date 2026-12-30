@@ -936,7 +936,7 @@ fn bad(f: fn() -> int) -> int { DetachIface::run_detach(f) }
 use library/detach_iface
 use std/sys
 fn bad() @io -> !<(), Sys::AllocError> {
-    let Ok(mut arena) = Sys::Arena::create(4096) else { Sys::exit(12) }
+    let Ok(mut arena) = Sys::Arena::create(4096) else { Sys::exit_immediate(12) }
     defer Sys::Arena::free(arena)
     Sys::Arena::frame(mut arena, \ref _ -> {
         let local_arr = [1, 2, 3]
@@ -1219,7 +1219,7 @@ pub fn pass_atomic<T>(a: ?Sys::Atomic::Atomic<T>) -> ?Sys::Atomic::Atomic<T> {
     let order_a_src = br#"
 use std/sync
 
-pub fn touch_mutex<T |> Sync::Portable |> Meta::Writable>(
+pub fn touch_mutex<T |> Meta::Portable |> Meta::Writable>(
     a: ?Sync::Mutex::Mutex<T>,
 ) -> ?Sync::Mutex::Mutex<T> {
     a
@@ -1228,7 +1228,7 @@ pub fn touch_mutex<T |> Sync::Portable |> Meta::Writable>(
     let order_b_src = br#"
 use std/sync
 
-pub fn touch_mutex<T |> Meta::Writable |> Sync::Portable>(
+pub fn touch_mutex<T |> Meta::Writable |> Meta::Portable>(
     a: ?Sync::Mutex::Mutex<T>,
 ) -> ?Sync::Mutex::Mutex<T> {
     a

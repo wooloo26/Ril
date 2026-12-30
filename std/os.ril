@@ -1,4 +1,4 @@
--- Composite host-OS capability bundle (`System`) and single-line entrypoint bridge.
+-- Composite host-OS capability bundle (`Host`) and single-line entrypoint bridge.
 
 use std/env
 use std/fs
@@ -8,7 +8,7 @@ use std/process
 use std/time
 
 -- Composite capability bundling console, filesystem, environment, clocks/timer, and process runner.
-pub eff System =
+pub eff Host =
     Io::Console
     + Fs::FileSystem
     + Env::Environment
@@ -18,7 +18,7 @@ pub eff System =
 
 -- Bridges all standard host-OS capabilities to ambient `@io`.
 meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
-pub with fn host() @io @with(System) -> () {
+pub with fn host() @io @with(Host) -> () {
     with Io::host()
     with Fs::host()
     with Env::host()

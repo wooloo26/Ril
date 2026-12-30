@@ -839,7 +839,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
         <Set<let E>> -> match val {
             Value::Array(items) -> {
                 let frozen = {
-                    let mut out: Set<E> = Set::empty<E>()
+                    let mut out: Set<E> = Set::create<E>()
                     for 0..len(items) as i {
                         let elem = from_value_at<E>(items[i], "{path}[{i}]", strict)?
                         Set::insert(mut out, elem)

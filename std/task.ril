@@ -1,10 +1,8 @@
 -- Structured M:N cooperative concurrency, host runtime bridge, and deterministic discrete-event simulation.
 
 use std/core::(Sync, U62_MAX)
-pub use std/meta::Portable
 use std/platform
 use std/sync as SyncMod
-pub use std/sync::SharedCell
 use std/sys
 use std/time
 
@@ -55,7 +53,7 @@ pub with fn scope() @Task @gc -> mut Scope {
 }
 
 -- Spawns `task` as a child fiber inside `s`.
-pub mut fn spawn<T |> Portable, @E>(
+pub mut fn spawn<T |> Meta::Portable, @E>(
     mut s: Scope,
     task: fn() @Task @E &detach -> T,
 ) @Task @E @gc -> Handle<T>
@@ -64,7 +62,7 @@ pub mut fn spawn<T |> Portable, @E>(
 pub fn await<T>(task: Handle<T>) @Task @gc -> T
 
 -- Runs `left` and `right` concurrently in a structured scope and returns both results.
-pub fn join<A |> Portable, B |> Portable, @E1, @E2>(
+pub fn join<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
     left: fn() @Task @E1 &detach -> A,
     right: fn() @Task @E2 &detach -> B,
 ) @Task @E1 @E2 @gc -> (A, B) {
@@ -75,17 +73,17 @@ pub fn join<A |> Portable, B |> Portable, @E1, @E2>(
 }
 
 -- Races `first` and `second` concurrently, cancelling and unwinding the losing branch immediately.
-pub fn race<A |> Portable, B |> Portable, @E1, @E2>(
+pub fn race<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
     first: fn() @Task @E1 &up(ref) &detach -> A,
     second: fn() @Task @E2 &up(ref) &detach -> B,
 ) @Task @E1 @E2 @gc -> Winner<A, B>
 
 -- Races all `tasks` concurrently, returning `(winner_index, value)` and cancelling all siblings.
-pub fn race_any<T |> Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
+pub fn race_any<T |> Meta::Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
     @Task @E @gc -> (int |> InBounds<tasks>, T)
 
 -- Runs `action` with a cooperative deadline of `ms` milliseconds, unwinding armed `defer` cleanups on timeout.
-pub fn timeout<T |> Portable, @E>(
+pub fn timeout<T |> Meta::Portable, @E>(
     ms: U62,
     action: fn() @Task @E &up(ref) &detach -> T,
 ) @Task @Time::Sleep @E @gc -> Time::Timeout<T> {
@@ -98,13 +96,14 @@ pub fn timeout<T |> Portable, @E>(
 -- Suspends the current fiber until OS file descriptor `fd` is ready for `events`.
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Task` reactor
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
-pub ref fn wait_fd(ref fd: Sys::Io::Fd, events: I32) @Task @io @gc -> !<U32, Sys::IoError> {
+pub ref fn wait_fd(ref fd: Sys::Io::Fd, events: I32) @Task @io @gc -> !<U32, Sys::Io::Error> {
     let raw = wait_fd_raw(Sys::Io::raw_fd(ref fd), events)
     if raw >= 0 { Ok(raw) } else { Err(Sys::Io::decode_io_error(raw)) }
 }
 
 -- Offloads blocking non-`ctl` work onto the runtime's blocking pool without starving cooperative fibers.
-pub fn blocking<T |> Portable, @E>(work: linear fn() @E @no(ctl) &detach -> T) @Task @E @gc -> T
+pub fn blocking<T |> Meta::Portable, @E>(work: linear fn() @E @no(ctl) &detach -> T)
+    @Task @E @gc -> T
 
 -- Epoch-based cooperative wake notification carrying zero payload values.
 pub sub Notify {
@@ -160,8 +159,15 @@ pub sub Watch {
         Closed
     }
 
+    -- Returns a human-readable message for `error`.
+    pub fn message(error: ClosedError) -> str {
+        match error {
+            ClosedError::Closed -> "watch closed"
+        }
+    }
+
     -- Creates a watch initialized with immutable snapshot `init`.
-    pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> (Sender<T>, Receiver<T>) {
+    pub fn create<T |> Meta::Portable>(init: T) @gc &detach(init) -> (Sender<T>, Receiver<T>) {
         let slot: Slot<T> = .{ value: init, version: 0, closed: false }
         let cell = SyncMod::SharedCell::create(slot)
         let notify = Super::Notify::create()

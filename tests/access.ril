@@ -5194,7 +5194,7 @@ use std/sys
 
 fn bad() @io -> !<int, Sys::AllocError> {
     let Ok(mut arena) = Sys::Arena::create(4096) else {
-        Sys::exit(12)
+        Sys::exit_immediate(12)
     }
     defer Sys::Arena::free(arena)
     Sys::Arena::frame(mut arena, \ref _ -> {
@@ -5217,7 +5217,7 @@ use std/sys
 
 ref fn bad(ref fd: Sys::Io::Fd) @AsyncIo::AsyncIo @io -> () {
     let Ok(buf) = Sys::Buffer::alloc<U8>(8, 0) else {
-        Sys::exit(12)
+        Sys::exit_immediate(12)
     }
     let op = AsyncIo::submit_read(ref fd, buf)
     AsyncIo::wait(ref op)

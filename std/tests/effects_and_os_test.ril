@@ -12,6 +12,7 @@ use std/random
 use std/sys
 use std/test::(
     Case,
+    assert,
     assert_approx_eq,
     assert_contains,
     assert_eq,
@@ -23,9 +24,11 @@ use std/test::(
     expect_err,
     expect_ok,
     fail,
+    forall,
     name,
     should_panic,
     skip,
+    sweep_seeds,
     tag,
     timeout_ms,
 )
@@ -280,7 +283,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
         defer Sys::Mmap::unmap(ro)
         assert_eq(Sys::Mmap::len(ref ro), 16)
         match Sys::Mmap::write_from(mut ro, 0, bytes"XXXX", 4) {
-            Err(Sys::IoError::PermissionDenied) -> ()
+            Err(Sys::Io::Error::PermissionDenied) -> ()
             _ -> return Err("expected PermissionDenied on read-only mmap")
         }
     }
@@ -357,7 +360,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     assert_eq(rbuf?[0], Some('h'))
     assert_eq(rbuf?[10], Some('t'))
     match Sys::Io::read_exact(ref rfd, mut rbuf, 0, 4) {
-        Err(Sys::IoError::UnexpectedEof) -> ()
+        Err(Sys::Io::Error::UnexpectedEof) -> ()
         _ -> return Err("expected UnexpectedEof on EOF")
     }
     Ok()
@@ -407,7 +410,7 @@ fn duration_random_helpers_and_sys_format_bytes_hex() -> () {
     assert_eq(fbuf?[7], Some('f'))
     assert_eq(
         expect_err(Sys::Format::write_hex(mut fbuf, bytes"\x01\x02\x03\x04\x05")),
-        Sys::FormatError::BufferTooSmall,
+        Sys::Format::Error::BufferTooSmall,
     )
 }
 
@@ -477,8 +480,14 @@ fn new_math_system_clock_collections_format_and_structured_errors() -> () {
     assert_eq(buf?[0], Some('1'))
     assert_eq(buf?[2], Some('5'))
     let mut tiny: [2]U8 = [0, 0]
-    assert_eq(expect_err(Sys::Format::write_str(mut tiny, "abc")), Sys::FormatError::BufferTooSmall)
-    assert_eq(expect_err(Sys::Format::write_f64(mut tiny, 3.14)), Sys::FormatError::BufferTooSmall)
+    assert_eq(
+        expect_err(Sys::Format::write_str(mut tiny, "abc")),
+        Sys::Format::Error::BufferTooSmall,
+    )
+    assert_eq(
+        expect_err(Sys::Format::write_f64(mut tiny, 3.14)),
+        Sys::Format::Error::BufferTooSmall,
+    )
 
     -- 5. Structured errors across Env, Io, Fs, Process + message().
     with Env::fake(Env::FakeConfig::(.{
@@ -607,7 +616,7 @@ fn io_env_time_random_and_test_helpers_coverage() -> () {
     }
     assert_eq(seq1, seq2)
 
-    -- Test helpers: check, check_eq, collect_checks, assert_ne, assert_approx_eq
+    -- Test helpers: check, check_eq, collect_checks, assert_ne, assert_approx_eq, forall, sweep_seeds
     assert_ne(10, 20)
     assert_approx_eq(1.0 + 1.0e-10, 1.0)
     assert_approx_eq(3.14, 3.141, 0.01)
@@ -615,4 +624,54 @@ fn io_env_time_random_and_test_helpers_coverage() -> () {
         check(true, "always-true")
         check_eq(2 + 2, 4, "arith")
     }
+    assert_eq(Sys::alloc_error_message(Sys::AllocError::OutOfMemory), "out of memory")
+    assert_eq(Sys::alloc_error_message(Sys::AllocError::ZeroLength), "zero allocation length")
+
+    forall(
+        \-> {
+            let n = Random::next_range(0, 24)
+            let mut xs = [for 0..n -> Random::next_range(-100, 100)]
+            Array::sort(mut xs)
+            assert(Array::is_sorted(ref xs))
+        },
+        trials: 32,
+        seed: 7,
+    )
+    assert_panics(
+        \->
+            forall(
+                \-> {
+                    if Random::next_range(0, 5) == 3 {
+                        panic("forced-prop-fail")
+                    }
+                },
+                trials: 64,
+                seed: 100,
+            ),
+        "Test::forall failed (trial ",
+    )
+
+    sweep_seeds(
+        \s -> {
+            with Random::seeded(s)
+            let a = Random::next_u64()
+            with Random::seeded(s)
+            assert_eq(Random::next_u64(), a)
+        },
+        count: 16,
+        start_seed: 10,
+    )
+    assert_panics(
+        \->
+            sweep_seeds(
+                \s -> {
+                    if s == 14 {
+                        panic("seed-14-boom")
+                    }
+                },
+                count: 10,
+                start_seed: 10,
+            ),
+        "seed=14",
+    )
 }

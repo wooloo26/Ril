@@ -380,10 +380,10 @@ mut fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
     }
 }
 
-fn open_path(text: bytes, flags: I32, mode: U32) @io -> !<Sys::Io::Fd, Sys::IoError> {
+fn open_path(text: bytes, flags: I32, mode: U32) @io -> !<Sys::Io::Fd, Sys::Io::Error> {
     let n = len(text)
     let Ok(mut path) = Sys::Buffer::alloc<U8>(n, 0) else {
-        return Err(Sys::IoError::InvalidInput)
+        return Err(Sys::Io::Error::InvalidInput)
     }
     defer Sys::Buffer::free(path)
     fill_ascii(mut path, text)
@@ -1163,4 +1163,44 @@ fn test_task_notify_sync_mutex_and_parallel_join_panic() @io -> () {
         Ok(_) -> panic("expected Parallel::join panic propagation")
         Err(rep) -> Test::assert_contains(Panic::message(rep), "parallel_boom")
     }
+
+    -- 4. Channel & Watch error message helpers (including linear payload via ref) + multi-seed DST sweep
+    Test::assert_eq(
+        Sync::Channel::receive_error_message(Sync::Channel::ReceiveError::Closed),
+        "channel closed",
+    )
+    Test::assert_eq(
+        Sync::Channel::try_receive_error_message(Sync::Channel::TryReceiveError::Empty),
+        "channel empty",
+    )
+    Test::assert_eq(Task::Watch::message(Task::Watch::ClosedError::Closed), "watch closed")
+    let Ok(buf_payload) = Sys::Buffer::alloc<U8>(4, 0) else {
+        panic("alloc buf_payload")
+    }
+    let send_err: Sync::Channel::SendError<Sys::Buffer<U8>> = Sync::Channel::SendError::Closed(
+        buf_payload
+    )
+    Test::assert_eq(Sync::Channel::send_error_message(ref send_err), "channel closed")
+    let Sync::Channel::SendError::Closed(reclaimed_buf) = send_err
+    Sys::Buffer::free(reclaimed_buf)
+
+    Test::sweep_seeds(
+        \seed -> {
+            Task::simulate(seed, 0, \-> {
+                let (x, y) = Task::join(
+                    \-> {
+                        Task::yield_now()
+                        19
+                    },
+                    \-> {
+                        Task::yield_now()
+                        23
+                    },
+                )
+                Test::assert_eq(x + y, 42)
+            })
+        },
+        count: 16,
+        start_seed: 1,
+    )
 }

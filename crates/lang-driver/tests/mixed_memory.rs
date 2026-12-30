@@ -612,7 +612,7 @@ ref fn hash_slice(ref arr: [16]U32, seed |> U32) @no(gc) -> U32 {
 }
 
 fn main() @io -> () {
-    let Ok(mut buf) = Sys::Buffer::alloc<U8>(16, 5) else { Sys::exit(12) }
+    let Ok(mut buf) = Sys::Buffer::alloc<U8>(16, 5) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(buf)
     let mut fixed: [16]U32 = [for 0..16 as i -> i + 1]
     let mut strs: []str = []

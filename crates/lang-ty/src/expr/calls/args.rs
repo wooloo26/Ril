@@ -1543,7 +1543,7 @@ impl Checker<'_> {
             if self.hir.primitive_module(known) == Some("Set")
                 && matches!(
                     self.hir.definition(known).name.value.as_str(),
-                    "empty" | "from_array"
+                    "create" | "with_capacity" | "from_array"
                 )
                 && let Some(elem) = self.normalize(result).as_set(self.hir)
                 && !self.eligible_key(env, elem, &mut HashSet::new())

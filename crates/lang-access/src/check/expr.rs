@@ -52,6 +52,7 @@ impl Analyzer<'_> {
                             allows_mut,
                             false,
                             false,
+                            &[],
                             span,
                         );
                     }

@@ -109,7 +109,7 @@ fn exec_raw(
 
 fn signal_host_enter_raw() @io @gc -> I32
 
-fn signal_host_wait_raw(code: 0..=4) @Task::Task @io @gc -> ()
+fn signal_host_wait_raw(code: 0..=4) @Task @io @gc -> ()
 
 fn signal_host_exit_raw(token: I32) @io @gc -> ()
 
@@ -136,7 +136,7 @@ fn run_host(cmd: Command) @io @gc -> !<Output, Error> {
 
 -- Subprocess execution capability effect.
 pub eff Runner {
-    fn run(cmd: Command) -> !<Output, Error>
+    fn run(command: Command) -> !<Output, Error>
 }
 
 pub use Runner::*
@@ -172,17 +172,17 @@ pub sub Child {
         stderr: ?Sys::Io::Fd,
     }
 
-    -- Spawns `cmd` asynchronously and returns a linear `Child` handle.
+    -- Spawns `command` asynchronously and returns a linear `Child` handle.
     meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
-    pub fn spawn(cmd: Super::Command) @io @gc -> !<Child, Super::Error> {
+    pub fn spawn(command: Super::Command) @io @gc -> !<Child, Super::Error> {
         let id = Result::map_error(
             Super::spawn_raw(
-                cmd._.program,
-                cmd._.args,
-                cmd._.cwd,
-                cmd._.env,
-                cmd._.clear_env,
-                cmd._.stdin,
+                command._.program,
+                command._.args,
+                command._.cwd,
+                command._.env,
+                command._.clear_env,
+                command._.stdin,
             ),
             Super::decode_error,
         )?
@@ -220,10 +220,10 @@ pub sub Child {
         Result::ignore(Super::kill_raw(id))
     }
 
-    -- Spawns `cmd` with selectable streaming `Sys::Io::Fd` pipe endpoints.
+    -- Spawns `command` with selectable streaming `Sys::Io::Fd` pipe endpoints.
     meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
     pub fn spawn_piped(
-        cmd: Super::Command,
+        command: Super::Command,
         pipe_stdin: bool = false,
         pipe_stdout: bool = true,
         pipe_stderr: bool = false,
@@ -233,11 +233,11 @@ pub sub Child {
         let f_err = if pipe_stderr { 4 } else { 0 }
         let (id, raw_in, raw_out, raw_err) = Result::map_error(
             Super::spawn_piped_raw(
-                cmd._.program,
-                cmd._.args,
-                cmd._.cwd,
-                cmd._.env,
-                cmd._.clear_env,
+                command._.program,
+                command._.args,
+                command._.cwd,
+                command._.env,
+                command._.clear_env,
                 f_in | f_out | f_err,
             ),
             Super::decode_error,
@@ -265,11 +265,17 @@ pub sub Child {
 
 pub use Child::(Child, PipedChild)
 
--- Replaces the current process image with `cmd` (Unix `execvp`/`execve`), returning `Err` only on failure.
+-- Replaces the current process image with `command` (Unix `execvp`/`execve`), returning `Err` only on failure.
 meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
-pub fn exec(cmd: Command) @io @gc -> !<never, Error> {
+pub fn exec(command: Command) @io @gc -> !<never, Error> {
     Result::map_error(
-        exec_raw(cmd._.program, cmd._.args, cmd._.cwd, cmd._.env, cmd._.clear_env),
+        exec_raw(
+            command._.program,
+            command._.args,
+            command._.cwd,
+            command._.env,
+            command._.clear_env,
+        ),
         decode_error,
     )
 }

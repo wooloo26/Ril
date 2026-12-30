@@ -1,43 +1,38 @@
 -- Insertion-ordered set operations.
 
-use std/core::(HasLen, IsSome)
+use std/core::PopPost
 pub use std/core::Set
 
-type fn PopPost<res: Option<E>, xs: C, E, C |> HasLen> -> bool {
-    (!IsSome<res> && Len<Pre<xs>> == 0 && Len<xs> == 0) ||
-        (IsSome<res> && Len<Pre<xs>> >= 1 && Len<xs> == Len<Pre<xs>> - 1)
-}
-
 -- Creates an empty `Set<T>`.
-pub fn empty<T>() @gc -> new Set<T> |> LenEq<0>
+pub fn create<T>() @gc -> new Set<T> |> LenEq<0>
 
 -- Allocates an empty `Set<T>` with reserved space for at least `capacity` elements.
 pub fn with_capacity<T>(capacity: Nat) @gc -> new Set<T> |> LenEq<0>
 
-mut fn raw_insert<T>(mut set: Set<T>, value: T, unit: ()) @gc -> ?()
+mut fn insert_raw<T>(mut set: Set<T>, value: T, unit: ()) @gc -> ?()
 where -> in(value, set) && Len<Pre<set>> <= Len<set> && Len<set> <= Len<Pre<set>> + 1
 
 -- Inserts `value` into `set` in place (no-op if already present).
 pub mut fn insert<T>(mut set: Set<T>, value: T) @gc -> ()
 where -> in(value, set) && Len<Pre<set>> <= Len<set> && Len<set> <= Len<Pre<set>> + 1 {
-    let _ = raw_insert(mut set, value, ())
+    let _ = insert_raw(mut set, value, ())
 }
 
-mut fn raw_remove<T>(mut set: Set<T>, value: T) @gc -> ?()
+mut fn remove_raw<T>(mut set: Set<T>, value: T) @gc -> ?()
 where -> !in(value, set) && Len<Pre<set>> - 1 <= Len<set> && Len<set> <= Len<Pre<set>>
 
 -- Removes `value` from `set` in place, returning `true` if it was present.
 pub mut fn remove<T>(mut set: Set<T>, value: T) @gc -> bool
 where -> !in(value, set) && Len<Pre<set>> - 1 <= Len<set> && Len<set> <= Len<Pre<set>> {
-    raw_remove(mut set, value) != None
+    remove_raw(mut set, value) != None
 }
 
-mut fn raw_pop_entry<T>(mut set: Set<T>) @gc -> ?(T, ()) |> PopPost<set>
+mut fn pop_entry_raw<T>(mut set: Set<T>) @gc -> ?(T, ()) |> PopPost<set>
 
 -- Removes every element from `set` in place.
 pub mut fn clear<T>(mut set: Set<T>) @gc -> () where -> Len<set> == 0 {
     loop {
-        if let Some(_) = raw_pop_entry(mut set) {
+        if let Some(_) = pop_entry_raw(mut set) {
             recur()
         }
     }
@@ -45,7 +40,7 @@ pub mut fn clear<T>(mut set: Set<T>) @gc -> () where -> Len<set> == 0 {
 
 -- Builds a `Set<T>` from `items`, deduplicating while preserving first-seen order.
 pub ref fn from_array<T>(ref items: []T) @gc -> new Set<T> {
-    let mut out: Set<T> = empty()
+    let mut out: Set<T> = create()
     for items as item {
         insert(mut out, item)
     }
@@ -57,7 +52,7 @@ pub ref fn to_array<T>(ref set: Set<T>) @gc -> new []T |> SameLen<set>
 
 -- Returns all elements present in either `a` or `b`.
 pub ref fn union<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
-    let mut out: Set<T> = empty()
+    let mut out: Set<T> = create()
     for a as k {
         insert(mut out, k)
     }
@@ -69,7 +64,7 @@ pub ref fn union<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
 
 -- Returns all elements present in both `a` and `b`.
 pub ref fn intersection<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
-    let mut out: Set<T> = empty()
+    let mut out: Set<T> = create()
     for a as k {
         if in(k, b) {
             insert(mut out, k)
@@ -80,7 +75,7 @@ pub ref fn intersection<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
 
 -- Returns all elements in `a` that are absent from `b`.
 pub ref fn difference<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
-    let mut out: Set<T> = empty()
+    let mut out: Set<T> = create()
     for a as k {
         if !in(k, b) {
             insert(mut out, k)
@@ -91,7 +86,7 @@ pub ref fn difference<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
 
 -- Returns all elements present in exactly one of `a` or `b`.
 pub ref fn symmetric_difference<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
-    let mut out: Set<T> = empty()
+    let mut out: Set<T> = create()
     for a as k {
         if !in(k, b) {
             insert(mut out, k)
@@ -138,7 +133,7 @@ pub ref fn is_disjoint<T>(ref a: Set<T>, ref b: Set<T>) -> bool {
 
 -- Retains only elements of `set` satisfying `pred`.
 pub ref fn filter<T>(ref set: Set<T>, pred: fn(T) @& -> bool) @gc -> new Set<T> {
-    let mut out: Set<T> = empty()
+    let mut out: Set<T> = create()
     for set as x {
         if pred(x) {
             insert(mut out, x)
@@ -149,7 +144,7 @@ pub ref fn filter<T>(ref set: Set<T>, pred: fn(T) @& -> bool) @gc -> new Set<T> 
 
 -- Transforms each element of `set` with `f` into a new set.
 pub ref fn map<T, U>(ref set: Set<T>, f: fn(T) @& -> U) @gc -> new Set<U> {
-    let mut out: Set<U> = empty()
+    let mut out: Set<U> = create()
     for set as x {
         insert(mut out, f(x))
     }

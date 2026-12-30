@@ -458,7 +458,7 @@ where
             "." | "" -> ""
             _ -> dir_prefix(norm)
         }
-        let mut seen: Set<str> = Set::empty<str>()
+        let mut seen: Set<str> = Set::create<str>()
         let mut entries: []DirEntry = []
         for ref state._.store as (k, _) {
             let rel = if prefix == "" { Some(k) } else { String::strip_prefix(k, prefix) }

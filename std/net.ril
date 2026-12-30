@@ -171,8 +171,10 @@ pub eff Dns {
 -- TCP stream and listener capability effect.
 pub eff Tcp {
     fn connect(address: SocketAddress) @ctl -> !<TcpStream, Error>
-    fn listen(address: SocketAddress) -> !<TcpListener, Error>
-    fn listen_with(address: SocketAddress, options: TcpListenOptions) -> !<TcpListener, Error>
+    fn listen(
+        address: SocketAddress,
+        options: TcpListenOptions = TcpListenOptions::(.{}),
+    ) -> !<TcpListener, Error>
     ref fn accept(ref listener: TcpListener) @ctl -> !<(TcpStream, SocketAddress), Error>
     ref fn read(ref stream: TcpStream, max_bytes: Nat) @ctl -> !<bytes, Error>
     ref fn write(ref stream: TcpStream, data: bytes) @ctl -> !<U62, Error>
@@ -185,10 +187,10 @@ pub eff Tcp {
 -- UDP datagram socket capability effect.
 pub eff Udp {
     fn bind(address: SocketAddress) -> !<UdpSocket, Error>
-    ref fn send_to(ref sock: UdpSocket, data: bytes, address: SocketAddress) @ctl -> !<U62, Error>
-    ref fn receive_from(ref sock: UdpSocket, max_bytes: Nat) @ctl -> !<UdpPacket, Error>
-    fn close_socket(sock: UdpSocket) -> ()
-    ref fn local_address(ref sock: UdpSocket) -> !<SocketAddress, Error>
+    ref fn send_to(ref socket: UdpSocket, data: bytes, address: SocketAddress) @ctl -> !<U62, Error>
+    ref fn receive_from(ref socket: UdpSocket, max_bytes: Nat) @ctl -> !<UdpPacket, Error>
+    fn close_socket(socket: UdpSocket) -> ()
+    ref fn local_address(ref socket: UdpSocket) -> !<SocketAddress, Error>
 }
 
 -- Unix domain stream socket capability effect.
@@ -269,16 +271,7 @@ pub with fn tcp_host() @io @with(Tcp) -> () {
             }
             Ctl::resume(k, res)
         }
-        Tcp::listen = \address -> {
-            match tcp_listen_opts_raw(address._.host, address._.port, true) {
-                Ok(raw) -> match clamp_u64(raw) {
-                    Ok(id) -> Ok(TcpListener::(id))
-                    Err(e) -> Err(e)
-                }
-                Err(code) -> Err(decode_error(code))
-            }
-        }
-        Tcp::listen_with = \address, options -> {
+        Tcp::listen = \address, options -> {
             match tcp_listen_opts_raw(address._.host, address._.port, options._.reuse_address) {
                 Ok(raw) -> match clamp_u64(raw) {
                     Ok(id) -> Ok(TcpListener::(id))
@@ -555,8 +548,7 @@ pub fn simulate<T, @E>(
             }
             Ctl::resume(k, res)
         }
-        Tcp::listen = ^mut \address -> simulate_tcp_listen(mut s, address)
-        Tcp::listen_with = ^mut \address, _options -> simulate_tcp_listen(mut s, address)
+        Tcp::listen = ^mut \address, _options -> simulate_tcp_listen(mut s, address)
         @ctl Tcp::connect = ^mut \address, k -> {
             defer(k) Ctl::unwind(k)
             if config._.latency_ms > 0 {

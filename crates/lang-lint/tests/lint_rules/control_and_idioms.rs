@@ -466,7 +466,7 @@ fn set_len_via_to_array_flags_and_preserves_callee_and_mode() -> Result<(), Stri
         "use std/set\n",
         "use std/set::Set\n",
         "pub fn check(s: Set<int>) -> (int, int, int) {\n",
-        "    let mut ms: Set<int> = Set::empty<int>()\n",
+        "    let mut ms: Set<int> = Set::create<int>()\n",
         "    Set::insert(mut ms, 1)\n",
         "    let a = len(Set::to_array(s))\n",
         "    let b = Core::len(Set::to_array(ref ms))\n",

@@ -47,7 +47,7 @@ pkg fn code_at(data: bytes, pos: int) -> ?str {
 pkg fn scan_codes(text: str) -> new []str {
     let data = String::encode_utf8(text)
     let n = len(data)
-    let mut seen: Set<str> = Set::empty<str>()
+    let mut seen: Set<str> = Set::create<str>()
     let mut out: []str = []
     loop 0..n as i..end_n {
         if end_n < 5 || i > end_n - 5 {
@@ -67,7 +67,7 @@ pkg fn scan_codes(text: str) -> new []str {
 
 -- Extracts `(E0xxx, ...)` definitions from `crates/lang-source/src/codes.rs`.
 pkg fn extract_rust_codes(src: str) -> new []str {
-    let mut seen: Set<str> = Set::empty<str>()
+    let mut seen: Set<str> = Set::create<str>()
     let mut out: []str = []
     for String::lines(src) as raw_line {
         let line = String::trim(raw_line)
@@ -120,7 +120,7 @@ pkg fn audit_spec(spec_text: str) -> SpecReport {
     let lines = String::lines(spec_text)
     SpecReport::(.{ codes: [], code_fences: 0, ebnf_fences: 0, errors: [] })
         |> derive(rep) {
-            let mut code_seen: Set<str> = Set::empty<str>()
+            let mut code_seen: Set<str> = Set::create<str>()
             let mut fence = FenceState.{ var in_fence: false, var ticks: 0, var open_line: 0 }
 
             for 0..len(lines) as li {

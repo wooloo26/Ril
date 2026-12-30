@@ -461,7 +461,7 @@ pkg fn parse_parameter(named: bool, types_only: bool) @Parser -> !<Parameter, Di
         }
         _ -> Ty::parse_refined_type_slot(None)?
     }
-    let default = if !types_only && State::eat_text("=") {
+    let default = if (!types_only || named) && State::eat_text("=") {
         Some(ParseExpr::parse_expr()?)
     } else {
         None

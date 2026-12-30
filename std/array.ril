@@ -1,12 +1,6 @@
 -- Dynamic and fixed-length array operations.
 
-use std/core::(HasLen, IsSome)
-
--- Postcondition relating a pop outcome to container length before and after removal.
-pub type fn PopPost<res: Option<E>, xs: C, E, C |> HasLen> -> bool {
-    (!IsSome<res> && Len<Pre<xs>> == 0 && Len<xs> == 0) ||
-        (IsSome<res> && Len<Pre<xs>> >= 1 && Len<xs> == Len<Pre<xs>> - 1)
-}
+use std/core::PopPost
 
 fn min_int(a: int, b: int) -> ..=a |> ..=b {
     if a <= b { a } else { b }

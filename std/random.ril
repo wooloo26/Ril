@@ -18,11 +18,11 @@ pub fn message(error: Error) -> str {
     }
 }
 
-mut fn raw_fill(mut dst: [n]U8) @io -> I32 where -> Len<dst> == Len<Pre<dst>>
+mut fn fill_raw(mut dst: [n]U8) @io -> I32 where -> Len<dst> == Len<Pre<dst>>
 
 -- Fills `dst` with cryptographically secure random bytes from the host OS.
 pub mut fn fill(mut dst: [n]U8) @io -> !<(), Error> where -> Len<dst> == Len<Pre<dst>> {
-    let raw = raw_fill(mut dst)
+    let raw = fill_raw(mut dst)
     match {
         raw >= 0 -> Ok()
         raw == -9 -> Err(Error::Unsupported)

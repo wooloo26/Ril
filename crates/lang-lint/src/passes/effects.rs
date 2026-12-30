@@ -705,7 +705,7 @@ fn check_function_effects(
             ),
         )
         .with_help(
-            "bundle related capabilities into a composite `eff` spread (e.g. `Os::System`) or split responsibilities",
+            "bundle related capabilities into a composite `eff` spread (e.g. `Os::Host`) or split responsibilities",
         );
     }
 

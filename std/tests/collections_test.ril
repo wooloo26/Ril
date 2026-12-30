@@ -52,7 +52,7 @@ fn map_and_set_operations_under_gc_stress() -> () {
     Map::clear(mut m)
     assert_eq(len(ref m), 0)
 
-    let mut s: Set<str> = Set::empty<str>()
+    let mut s: Set<str> = Set::create<str>()
     Set::insert(mut s, "alpha")
     Set::insert(mut s, "beta")
     Set::insert(mut s, "alpha")
@@ -399,8 +399,8 @@ fn phase5_stdlib_refactors_and_helpers() -> () {
     assert_eq(groups?["a"], Some([10, 20]))
 
     -- Error message helpers
-    assert(len(Sys::Format::message(Sys::FormatError::BufferTooSmall)) > 0)
-    assert(len(Sys::Io::message(Sys::IoError::NotFound)) > 0)
+    assert(len(Sys::Format::message(Sys::Format::Error::BufferTooSmall)) > 0)
+    assert(len(Sys::Io::message(Sys::Io::Error::NotFound)) > 0)
     assert(len(Random::message(Random::Error::Unsupported)) > 0)
     assert(len(Ffi::fault_message(Ffi::Fault::InvalidHandle)) > 0)
     assert_eq(
@@ -408,17 +408,17 @@ fn phase5_stdlib_refactors_and_helpers() -> () {
         "TypeError: bad",
     )
 
-    -- Sys::write_bytes on U62 and flat tuple
+    -- Sys::write_flat on U62 and flat tuple
     let mut raw: [16]U8 = [for 0..16 -> 0]
     let u62_val: U62 = 0x1122334455
-    let Ok(w1) = Sys::write_bytes(u62_val, mut raw, 0) else {
+    let Ok(w1) = Sys::write_flat(u62_val, mut raw, 0) else {
         fail("write_bytes U62 failed")
     }
     assert_eq(w1, 8)
     assert_eq(Endian::read_u64_le(ref raw, 0), 0x1122334455)
 
     let tup: (U8, U32) = (0xAB, 0x01020304)
-    let Ok(w2) = Sys::write_bytes(tup, mut raw, 0) else {
+    let Ok(w2) = Sys::write_flat(tup, mut raw, 0) else {
         fail("write_bytes flat tuple failed")
     }
     assert_eq(w2, 8)

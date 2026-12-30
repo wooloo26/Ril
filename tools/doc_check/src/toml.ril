@@ -73,7 +73,7 @@ mut fn skip_rest_of_line(mut c: Bytes::Cursor) -> !<(), str> {
         return Ok()
     }
     if Bytes::Cursor::consume_byte(mut c, '#') {
-        Bytes::Cursor::skip_until_byte(mut c, '\n')
+        Bytes::Cursor::skip_until(mut c, '\n')
         Bytes::Cursor::consume_byte(mut c, '\n')
         return Ok()
     }

@@ -166,7 +166,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Sys", "RegionToken", SysRegionToken, None),
         ptype("Sys::Atomic", "Atomic", SysAtomicCell, None),
         ptype("Sys::Static", "CriticalCell", SysStaticCriticalCell, None),
-        ptype("Sys::Static", "IrqRing", SysStaticIrqRing, None),
+        ptype("Sys::Static::IrqRing", "IrqRing", SysStaticIrqRing, None),
         ptype("Sync::Mutex", "Mutex", SyncMutexLock, None),
         ptype("Sync::Channel", "Sender", SyncChanTx, None),
         ptype("Sync::Channel", "Receiver", SyncChanRx, None),
@@ -623,7 +623,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim_float("Int", "to_float", Both, NumericToFloat, NONE),
         prim(
             "Int",
-            "raw_parse",
+            "parse_raw",
             Both,
             Some(Op::ParseIntRadix),
             Some(NumericParseIntRadix),
@@ -631,7 +631,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Int",
-            "raw_format",
+            "format_raw",
             Both,
             Some(Op::FormatIntRadix),
             Some(NumericFormatIntRadix),
@@ -763,7 +763,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             GC,
         ),
         // Set
-        prim("Set", "empty", Both, Some(Op::MapNew), Some(SetEmpty), GC),
+        prim("Set", "create", Both, Some(Op::MapNew), Some(SetEmpty), GC),
         prim(
             "Set",
             "with_capacity",
@@ -774,7 +774,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Set",
-            "raw_insert",
+            "insert_raw",
             Both,
             Some(Op::MapReplace),
             Some(SetRawInsert),
@@ -782,7 +782,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Set",
-            "raw_remove",
+            "remove_raw",
             Both,
             Some(Op::MapRemove),
             Some(SetRawRemove),
@@ -790,7 +790,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Set",
-            "raw_pop_entry",
+            "pop_entry_raw",
             Both,
             Some(Op::MapPopEntry),
             Some(SetRawPopEntry),
@@ -912,7 +912,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "String",
-            "raw_join",
+            "join_raw",
             Both,
             Some(Op::StrJoin),
             Some(StringJoin),
@@ -1093,7 +1093,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Buffer",
-            "raw_free",
+            "free_raw",
             Runtime,
             Some(Op::SysBufFree),
             Some(SysBufFree),
@@ -1101,7 +1101,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Buffer",
-            "raw_get",
+            "get_raw",
             Runtime,
             Some(Op::SysBufGet),
             Some(SysBufGet),
@@ -1109,7 +1109,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Buffer",
-            "raw_set",
+            "set_raw",
             Runtime,
             Some(Op::SysBufSet),
             Some(SysBufSet),
@@ -1117,7 +1117,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Buffer",
-            "raw_fill",
+            "fill_raw",
             Runtime,
             Some(Op::SysBufFill),
             Some(SysBufFill),
@@ -1125,7 +1125,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Buffer",
-            "raw_copy_from",
+            "copy_from_raw",
             Runtime,
             Some(Op::SysBufCopyFrom),
             Some(SysBufCopyFrom),
@@ -1133,7 +1133,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Buffer",
-            "raw_copy_within",
+            "copy_within_raw",
             Runtime,
             Some(Op::SysBufCopyWithin),
             Some(SysBufCopyWithin),
@@ -1141,7 +1141,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Buffer",
-            "raw_equal",
+            "equal_raw",
             Runtime,
             Some(Op::SysBufEqual),
             Some(SysBufEqual),
@@ -1149,7 +1149,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Buffer",
-            "raw_resize",
+            "resize_raw",
             Runtime,
             Some(Op::SysBufResize),
             Some(SysBufResize),
@@ -1157,7 +1157,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Arena",
-            "raw_new",
+            "new_raw",
             Runtime,
             Some(Op::SysArenaNew),
             Some(SysArenaNew),
@@ -1165,7 +1165,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Arena",
-            "raw_used",
+            "used_raw",
             Runtime,
             Some(Op::SysArenaUsed),
             Some(SysArenaUsed),
@@ -1173,7 +1173,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Arena",
-            "raw_cap",
+            "cap_raw",
             Runtime,
             Some(Op::SysArenaCap),
             Some(SysArenaCap),
@@ -1181,7 +1181,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Arena",
-            "raw_free",
+            "free_raw",
             Runtime,
             Some(Op::SysArenaFree),
             Some(SysArenaFree),
@@ -1221,7 +1221,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
-            "raw_write_bytes",
+            "write_bytes_raw",
             Runtime,
             Some(Op::SysWriteBuf),
             Some(SysWriteBuf),
@@ -1229,7 +1229,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
-            "raw_read_bytes",
+            "read_bytes_raw",
             Runtime,
             Some(Op::SysReadBuf),
             Some(SysReadBuf),
@@ -1237,7 +1237,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
-            "raw_fd_open",
+            "fd_open_raw",
             Runtime,
             Some(Op::SysFdOpen),
             Some(SysFdOpen),
@@ -1245,7 +1245,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
-            "raw_fd_close",
+            "fd_close_raw",
             Runtime,
             Some(Op::SysFdClose),
             Some(SysFdClose),
@@ -1253,7 +1253,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
-            "raw_fd_poll",
+            "fd_poll_raw",
             Runtime,
             Some(Op::SysFdPoll),
             Some(SysFdPoll),
@@ -1261,7 +1261,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
-            "raw_fd_set_nonblocking",
+            "fd_set_nonblocking_raw",
             Runtime,
             Some(Op::SysFdSetNonblocking),
             Some(SysFdSetNonblocking),
@@ -1269,7 +1269,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
-            "raw_fd_poll_many",
+            "fd_poll_many_raw",
             Runtime,
             Some(Op::SysFdPollMany),
             Some(SysFdPollMany),
@@ -1277,7 +1277,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
-            "raw_fd_ioctl",
+            "fd_ioctl_raw",
             Runtime,
             Some(Op::SysFdIoctl),
             Some(SysFdIoctl),
@@ -1285,7 +1285,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
-            "raw_fd_sync",
+            "fd_sync_raw",
             Runtime,
             Some(Op::SysFdSync),
             Some(SysFdSync),
@@ -1293,7 +1293,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
-            "raw_fd_datasync",
+            "fd_datasync_raw",
             Runtime,
             Some(Op::SysFdDatasync),
             Some(SysFdDatasync),
@@ -1301,7 +1301,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
-            "raw_fd_ioctl_bytes",
+            "fd_ioctl_bytes_raw",
             Runtime,
             Some(Op::SysFdIoctlBytes),
             Some(SysFdIoctlBytes),
@@ -1309,7 +1309,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Mmap",
-            "raw_map",
+            "map_raw",
             Runtime,
             Some(Op::SysMmapFd),
             Some(SysMmapFd),
@@ -1317,7 +1317,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Mmap",
-            "raw_unmap",
+            "unmap_raw",
             Runtime,
             Some(Op::SysMunmap),
             Some(SysMunmap),
@@ -1325,7 +1325,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Mmap",
-            "raw_len",
+            "len_raw",
             Runtime,
             Some(Op::SysMmapLen),
             Some(SysMmapLen),
@@ -1333,7 +1333,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Mmap",
-            "raw_read_into",
+            "read_into_raw",
             Runtime,
             Some(Op::SysMmapReadInto),
             Some(SysMmapReadInto),
@@ -1341,7 +1341,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Mmap",
-            "raw_write_from",
+            "write_from_raw",
             Runtime,
             Some(Op::SysMmapWriteFrom),
             Some(SysMmapWriteFrom),
@@ -1349,7 +1349,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Random",
-            "raw_fill",
+            "fill_raw",
             Runtime,
             Some(Op::SysRandomFill),
             Some(SysRandomFill),
@@ -1357,7 +1357,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Format",
-            "raw_write_str",
+            "write_str_raw",
             Runtime,
             Some(Op::SysStrCopyBytes),
             Some(SysStrCopyBytes),
@@ -1365,7 +1365,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Format",
-            "raw_write_f64",
+            "write_f64_raw",
             Runtime,
             Some(Op::SysFormatF64),
             Some(SysFormatF64),
@@ -1373,7 +1373,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Format",
-            "raw_write_f32",
+            "write_f32_raw",
             Runtime,
             Some(Op::SysFormatF32),
             Some(SysFormatF32),
@@ -1693,7 +1693,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys",
-            "exit",
+            "exit_immediate",
             Runtime,
             Some(Op::SysExit),
             Some(SysExit),
@@ -1719,7 +1719,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Atomic",
-            "raw_alloc",
+            "alloc_raw",
             Runtime,
             None,
             Some(AtomicAlloc),
@@ -1727,7 +1727,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Atomic",
-            "raw_free",
+            "free_raw",
             Runtime,
             None,
             Some(AtomicFree),
@@ -1735,7 +1735,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Atomic",
-            "raw_load",
+            "load_raw",
             Runtime,
             None,
             Some(AtomicLoad),
@@ -1743,7 +1743,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Atomic",
-            "raw_store",
+            "store_raw",
             Runtime,
             None,
             Some(AtomicStore),
@@ -1751,7 +1751,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Atomic",
-            "raw_swap",
+            "swap_raw",
             Runtime,
             None,
             Some(AtomicSwap),
@@ -1759,7 +1759,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Atomic",
-            "raw_fetch_add",
+            "fetch_add_raw",
             Runtime,
             None,
             Some(AtomicFetchAdd),
@@ -1767,7 +1767,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Atomic",
-            "raw_fetch_sub",
+            "fetch_sub_raw",
             Runtime,
             None,
             Some(AtomicFetchSub),
@@ -1775,7 +1775,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Atomic",
-            "raw_cas",
+            "cas_raw",
             Runtime,
             None,
             Some(AtomicCas),
@@ -1783,7 +1783,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Atomic",
-            "raw_fence",
+            "fence_raw",
             Runtime,
             None,
             Some(AtomicFence),
@@ -1816,36 +1816,36 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(StaticCriticalCell),
             NONE,
         ),
+        prim("Sys::Static", "lock", Runtime, None, Some(StaticLock), NONE),
+        prim("Sys::Static", "get", Runtime, None, Some(StaticGet), NONE),
+        prim("Sys::Static", "set", Runtime, None, Some(StaticSet), NONE),
         prim(
-            "Sys::Static",
-            "ring_u8",
+            "Sys::Static::IrqRing",
+            "create_u8",
             Runtime,
             None,
             Some(StaticRingU8),
             NONE,
         ),
-        prim("Sys::Static", "lock", Runtime, None, Some(StaticLock), NONE),
-        prim("Sys::Static", "get", Runtime, None, Some(StaticGet), NONE),
-        prim("Sys::Static", "set", Runtime, None, Some(StaticSet), NONE),
         prim(
-            "Sys::Static",
-            "ring_push",
+            "Sys::Static::IrqRing",
+            "push",
             Runtime,
             Some(Op::StaticRingPush),
             Some(StaticRingPush),
             NONE,
         ),
         prim(
-            "Sys::Static",
-            "ring_pop_raw",
+            "Sys::Static::IrqRing",
+            "pop_raw",
             Runtime,
             Some(Op::StaticRingPop),
             Some(StaticRingPop),
             NONE,
         ),
         prim(
-            "Sys::Static",
-            "ring_len",
+            "Sys::Static::IrqRing",
+            "len",
             Runtime,
             Some(Op::StaticRingLen),
             Some(StaticRingLen),
@@ -2352,23 +2352,7 @@ pub(super) fn registered_type(
     if is_embedded {
         return Some(Ok(registration));
     }
-    let (root_module, sub_name) = match module_name.split_once("::") {
-        Some((root, sub)) => (root, Some(sub)),
-        None => (module_name, None),
-    };
-    let registered = registered_module_file(root_module)?;
-    let items: &[StmtId] = if let Some(sub) = sub_name {
-        registered.ast.items.iter().find_map(|&item| {
-            match &registered.ast.stmt(item).value.kind {
-                StmtKind::Sub {
-                    name: sname, items, ..
-                } if sname.value == sub => Some(items.as_slice()),
-                _ => None,
-            }
-        })?
-    } else {
-        registered.ast.items.as_slice()
-    };
+    let (registered, items) = find_registered_module_items(module_name)?;
     let (node, expected) = items.iter().find_map(|&item| {
         let node = registered.ast.stmt(item);
         match &node.value.kind {
@@ -2392,6 +2376,24 @@ pub(super) fn registered_type(
     Some(Ok(registration))
 }
 
+fn find_registered_module_items(module_name: &str) -> Option<(&'static File, &'static [StmtId])> {
+    let mut parts = module_name.split("::");
+    let root_module = parts.next()?;
+    let registered = registered_module_file(root_module)?;
+    let mut items = registered.ast.items.as_slice();
+    for sub in parts {
+        items = items
+            .iter()
+            .find_map(|&item| match &registered.ast.stmt(item).value.kind {
+                StmtKind::Sub {
+                    name: sname, items, ..
+                } if sname.value == sub => Some(items.as_slice()),
+                _ => None,
+            })?;
+    }
+    Some((registered, items))
+}
+
 pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str> {
     match (parent, sub) {
         ("Core", "Panic") => Some("Core::Panic"),
@@ -2403,6 +2405,7 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
         ("Sys", "Mmap") => Some("Sys::Mmap"),
         ("Sys", "Mmio") => Some("Sys::Mmio"),
         ("Sys", "Static") => Some("Sys::Static"),
+        ("Sys::Static", "IrqRing") => Some("Sys::Static::IrqRing"),
         ("Sync", "Mutex") => Some("Sync::Mutex"),
         ("Sync", "Channel") => Some("Sync::Channel"),
         ("Sync", "SharedCell") => Some("Sync::SharedCell"),
@@ -2425,27 +2428,8 @@ pub(super) fn bodyless(
     if is_embedded {
         return Ok(spec.phase);
     }
-    let (root_module, sub_name) = match module_name.split_once("::") {
-        Some((root, sub)) => (root, Some(sub)),
-        None => (module_name, None),
-    };
-    let Some(registered) = registered_module_file(root_module) else {
+    let Some((registered, items)) = find_registered_module_items(module_name) else {
         return Err(missing_body(function.name.span));
-    };
-    let items: &[StmtId] = if let Some(sub) = sub_name {
-        let Some(sub_items) = registered.ast.items.iter().find_map(|&item| {
-            match &registered.ast.stmt(item).value.kind {
-                StmtKind::Sub {
-                    name: sname, items, ..
-                } if sname.value == sub => Some(items.as_slice()),
-                _ => None,
-            }
-        }) else {
-            return Err(missing_body(function.name.span));
-        };
-        sub_items
-    } else {
-        registered.ast.items.as_slice()
     };
     let Some((node, expected)) = items.iter().find_map(|&item| {
         let node = registered.ast.stmt(item);

@@ -1,7 +1,5 @@
 -- Target platform constants and declarative target gating.
 
-use std/core::(AttributeSpec, AttributeTarget)
-
 pkg meta fn target_os() -> str
 pkg meta fn target_arch() -> str
 pkg meta fn target_name() -> str
@@ -9,7 +7,12 @@ pkg meta fn target_is_little_endian() -> bool
 pkg meta fn target_pointer_width() -> int
 
 -- Restricts a function or `sub` to compilation targets matching at least one prefix in `targets`.
-meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn, AttributeTarget::Sub], unique: true })]
+meta[
+    Meta::AttributeSpec::(.{
+        targets: [Meta::AttributeTarget::Fn, Meta::AttributeTarget::Sub],
+        unique: true,
+    }),
+]
 pub type nom Targets([]str)
 
 -- Target prefixes providing OS host capabilities.

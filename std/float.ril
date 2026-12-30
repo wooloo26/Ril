@@ -16,13 +16,13 @@ pub type fn IffFinite<ok: bool, x: Float> -> bool { if ok { Finite<x> } else { !
 pub type fn IffNaN<ok: bool, x: Float> -> bool { if ok { !NonNaN<x> } else { NonNaN<x> } }
 
 -- Non-NaN, non-zero floating-point predicate.
-pub type fn NonZeroFloat<x: Float> -> bool { NonNaN<x> && x != 0.0 }
+pub type fn NonZero<x: Float> -> bool { NonNaN<x> && x != 0.0 }
 
 -- Finite strictly positive floating-point predicate.
-pub type fn PositiveFloat<x: Float> -> bool { Finite<x> && x > 0.0 }
+pub type fn Positive<x: Float> -> bool { Finite<x> && x > 0.0 }
 
 -- Finite non-negative floating-point predicate.
-pub type fn NonNegativeFloat<x: Float> -> bool { Finite<x> && x >= 0.0 }
+pub type fn NonNegative<x: Float> -> bool { Finite<x> && x >= 0.0 }
 
 -- Finite floating-point value in `[0.0, 1.0]`.
 pub type fn UnitInterval<x: Float> -> bool { Finite<x> && 0.0 <= x && x <= 1.0 }

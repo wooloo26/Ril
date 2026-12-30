@@ -227,7 +227,7 @@ mod tests {
         let mut dbm: Dbm<u32> = Dbm::new();
         let x = Atom::Val(Place::local(1));
         let r = Atom::Val(Place::local(2));
-        // Finite(x) => NonNegativeFloat(r)  ===  !Finite(x) || r >= 0.0
+        // Finite(x) => NonNegative(r)  ===  !Finite(x) || r >= 0.0
         dbm.assume(&ProofPred::or(vec![
             ProofPred::FloatBound {
                 atom: x.clone(),

@@ -63,6 +63,14 @@ pub type sum AllocError {
     ZeroLength
 }
 
+-- Returns a human-readable description of allocation failure `error`.
+pub fn alloc_error_message(error: AllocError) -> str {
+    match error {
+        AllocError::OutOfMemory -> "out of memory"
+        AllocError::ZeroLength -> "zero allocation length"
+    }
+}
+
 -- Built-in totally ordered primitive types.
 pub type Orderable = int | f32 | f64 | str | bytes
 
@@ -205,6 +213,22 @@ pub type fn InBounds<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..Len<xs>) }
 
 -- Valid cursor or slice boundary (`0 <= i <= Len<xs>`).
 pub type fn WithinLen<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..=Len<xs>) }
+
+-- Postcondition for popping an element from a `HasLen` container.
+pub type fn PopPost<res: Option<E>, xs: C, E, C |> HasLen> -> bool {
+    (!IsSome<res> && Len<Pre<xs>> == 0 && Len<xs> == 0) ||
+        (IsSome<res> && Len<Pre<xs>> >= 1 && Len<xs> == Len<Pre<xs>> - 1)
+}
+
+-- Postcondition implying `Len<a> >= Len<b>` when `ok` is true.
+pub type fn ImpliesAtLeastLen<ok: bool, a: A, b: B, A |> HasLen, B |> HasLen> -> bool {
+    if ok { Len<a> >= Len<b> } else { true }
+}
+
+-- Postcondition asserting a slice of length `Len<needle>` fits at `idx` inside `data`.
+pub type fn SliceFitAt<idx: int, data: A, needle: B, A |> HasLen, B |> HasLen> -> bool {
+    0 <= idx && idx + Len<needle> <= Len<data>
+}
 
 -- Returns scalar count for `str`, byte count for `bytes`, or element count for collections and buffers.
 pub ref fn len<T |> HasLen>(ref item: T) -> int

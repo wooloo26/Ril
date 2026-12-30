@@ -63,7 +63,17 @@ impl<'p> Analyzer<'p> {
         matches!(ty.base_ty(), Ty::Callable(cb) if cb.is_up_ref())
     }
 
-    fn has_stateful_outer_handler(&self, ctx: &Context, cb: &Datum) -> bool {
+    fn has_stateful_outer_handler(
+        &self,
+        ctx: &Context,
+        cb: &Datum,
+        formal_covered: &[String],
+    ) -> bool {
+        let is_covered = |eff: &str| {
+            formal_covered
+                .iter()
+                .any(|cov| self.program.effect_covers(cov, eff))
+        };
         let handler_is_stateful = |handler_datum: &Datum| {
             handler_datum.contains_live_callable_environment()
                 || handler_datum
@@ -73,6 +83,9 @@ impl<'p> Analyzer<'p> {
                     .any(|o| o.mode != Access::Immutable)
         };
         for (op_id, eff) in &cb.latent_operations {
+            if is_covered(eff) {
+                continue;
+            }
             let op_key = crate::check::Operation {
                 id: *op_id,
                 effect: eff.clone(),
@@ -82,6 +95,9 @@ impl<'p> Analyzer<'p> {
             }
         }
         for eff in &cb.latent_effects {
+            if is_covered(eff) {
+                continue;
+            }
             if ctx
                 .handlers
                 .iter()
@@ -105,6 +121,7 @@ impl<'p> Analyzer<'p> {
         allows_mut: bool,
         forbid_ctl: bool,
         invoke_obligations: bool,
+        formal_covered: &[String],
         call_span: Span,
     ) {
         if kind == DetachParamKind::DetachSlice {
@@ -120,13 +137,25 @@ impl<'p> Analyzer<'p> {
                     allows_mut,
                     forbid_ctl,
                     invoke_obligations,
+                    formal_covered,
                     call_span,
                 );
             }
             return;
         }
         if invoke_obligations {
-            self.invoke_callable_obligations(ctx, ledger, cb, call_span);
+            self.link_invocation(ctx, cb);
+            for source in cb.root_dependencies() {
+                self.seed(ctx, Obligation::Invoke(source));
+            }
+            self.charge_latent_effects_filtered_if(
+                ctx,
+                ledger,
+                cb,
+                formal_covered,
+                call_span,
+                None,
+            );
         }
         if forbid_ctl
             && (cb.uses_ctl_handler
@@ -141,7 +170,7 @@ impl<'p> Analyzer<'p> {
                 "ctl cannot be performed inside detached @no(ctl) callable",
             );
         }
-        if self.has_stateful_outer_handler(ctx, cb) {
+        if self.has_stateful_outer_handler(ctx, cb, formal_covered) {
             self.error(
                 Code::E0523,
                 call_span,
@@ -314,10 +343,17 @@ impl<'p> Analyzer<'p> {
             let Some(kind) = Self::param_detach_kind(&param.ty) else {
                 continue;
             };
-            let forbid_ctl = matches!(
-                param.ty.base_ty(),
-                Ty::Callable(cb) if cb.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
-            );
+            let formal_cb = match param.ty.base_ty() {
+                Ty::Callable(cb) => Some(cb),
+                Ty::Array(elem) => match elem.ty.base_ty() {
+                    Ty::Callable(cb) => Some(cb),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let forbid_ctl = formal_cb
+                .is_some_and(|cb| cb.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl));
+            let formal_covered: &[String] = formal_cb.map_or(&[], |cb| cb.effects.as_slice());
             self.check_detach_callable_datum(
                 ctx,
                 ledger,
@@ -328,6 +364,7 @@ impl<'p> Analyzer<'p> {
                 is_up_mut,
                 forbid_ctl,
                 true,
+                formal_covered,
                 call_span,
             );
         }

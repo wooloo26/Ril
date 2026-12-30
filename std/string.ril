@@ -1,15 +1,10 @@
 -- UTF-8 text and Unicode scalar operations.
 
 pub use std/core::MAX_SCALAR
-use std/core::(Or, U62_MAX)
+use std/core::(ImpliesAtLeastLen, Or, SliceFitAt, U62_MAX)
 
 -- Valid Unicode scalar code point (excluding UTF-16 surrogates).
 pub type UnicodeScalar = 0..=MAX_SCALAR |> Or<0..=0xD7FF, 0xE000..=MAX_SCALAR>
-
--- Postcondition asserting `Len<a> >= Len<b>` whenever the boolean result is `true`.
-pub type fn ImpliesAtLeastLen<ok: bool, a: str, b: str> -> bool {
-    if ok { Len<a> >= Len<b> } else { true }
-}
 
 -- Renders any Ril value (including cyclic graphs) as a canonical string representation.
 --
@@ -38,11 +33,11 @@ pub fn encode_utf8(text: str) @gc -> bytes
 -- Decodes UTF-8 `data`, returning `None` on invalid UTF-8.
 pub fn decode_utf8(data: bytes) @gc -> ?str
 
-ref fn raw_join(ref parts: []str, separator: str) @gc -> str
+ref fn join_raw(ref parts: []str, separator: str) @gc -> str
 
 -- Joins `parts` with `separator` (default `""`) in a single allocation.
 pub ref fn join(ref parts: []str, separator: str = "") @gc -> str {
-    raw_join(ref parts, separator)
+    join_raw(ref parts, separator)
 }
 
 -- Incremental mutable string builder.
@@ -410,11 +405,6 @@ pub fn starts_with(text: str, prefix: str) -> bool |> ImpliesAtLeastLen<text, pr
 
 -- Reports whether `text` ends with `suffix`.
 pub fn ends_with(text: str, suffix: str) -> bool |> ImpliesAtLeastLen<text, suffix>
-
--- Postcondition asserting `idx` is a scalar index where `needle` fits in `text`.
-pub type fn SliceFitAt<idx: int, text: str, needle: str> -> bool {
-    0 <= idx && idx + Len<needle> <= Len<text>
-}
 
 -- Postcondition asserting `idx >= start` is a scalar index where `needle` fits in `text`.
 pub type fn SliceFitFrom<idx: int, text: str, needle: str, start: int> -> bool {

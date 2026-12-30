@@ -279,7 +279,7 @@ use std/test::assert
             assert(len(ref m) == 0)
 
             -- Set::{empty, from_array, insert, remove, clear, to_array}, in(...), clone, ==, recur
-            let mut s: Set<int> = Set::empty()
+            let mut s: Set<int> = Set::create()
             Set::insert(mut s, 10)
             Set::insert(mut s, 20)
             Set::insert(mut s, 10)

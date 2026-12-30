@@ -132,13 +132,13 @@ fn main() @io -> () {
 
     let e0 = energy(ref s)
     if !(e0 > -0.169076 && e0 < -0.169074) {
-        Sys::exit(1)
+        Sys::exit_immediate(1)
     }
     for 0..50000 {
         advance(mut s, 0.01)
     }
     let e1 = energy(ref s)
     if !(e1 > -0.169079 && e1 < -0.169077) {
-        Sys::exit(1)
+        Sys::exit_immediate(1)
     }
 }

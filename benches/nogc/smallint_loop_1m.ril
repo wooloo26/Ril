@@ -16,6 +16,6 @@ fn main() @io -> () {
         }
     }
     if !(total > 0) {
-        Sys::exit(1)
+        Sys::exit_immediate(1)
     }
 }

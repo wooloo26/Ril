@@ -230,9 +230,9 @@ fn test_net_sim_unix_tcp_options_and_into_fd_rejects_sim() -> () {
     with Time::simulate(100)
     Net::simulate(Net::SimulationConfig::(.{ latency_ms: 5 }), \-> {
         -- 1. Simulated `Tcp::listen_options` and `Tcp::set_options`.
-        let l = match Net::Tcp::listen_with(
+        let l = match Net::Tcp::listen(
             Net::SocketAddress::(.{ host: "127.0.0.1", port: 9100 }),
-            Net::TcpListenOptions::(.{ reuse_address: true }),
+            options: Net::TcpListenOptions::(.{ reuse_address: true }),
         ) {
             Ok(x) -> x
             Err(e) -> panic(Net::message(e))
@@ -319,7 +319,7 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
         with Net::host()
 
         -- 1. Host `Tcp::listen_options` + `Tcp::set_options` + `Net::tcp_into_fd`.
-        let tl = match Net::Tcp::listen_with(
+        let tl = match Net::Tcp::listen(
             Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 }),
             Net::TcpListenOptions::(.{ reuse_address: true }),
         ) {
@@ -468,7 +468,7 @@ fn test_net_standalone_host_handlers_and_error_paths() @io -> () {
         })))
         defer Net::Tcp::close_listener(tmp)
         let bound_addr = Test::expect_ok(Net::Tcp::local_address(ref tmp))
-        match Net::Tcp::listen_with(
+        match Net::Tcp::listen(
             bound_addr,
             Net::TcpListenOptions::(.{ reuse_address: false }),
         ) {

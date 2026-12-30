@@ -54,7 +54,7 @@ fn markdown_reports_md001_to_md004_and_inline_edge_cases() -> () {
 
     -- UTF-8 multi-byte percent-decoding and HTML anchor attribute boundaries.
     assert_eq(MarkdownInline::percent_decode("%E4%B8%AD%E6%96%87"), "中文")
-    let mut anchors = Set::empty<str>()
+    let mut anchors = Set::create<str>()
     MarkdownInline::scan_html_anchors(
         "valid=\"nope\" filename=\"nope\" <a id=\"ok\" name=\"sec\"> id=\"e\"",
         mut anchors,
@@ -89,7 +89,7 @@ fn ebnf_accepts_valid_grammar_and_detects_duplicates_without_overwriting() -> ()
     )
     let good_doc = Markdown::parse_document("good.md", good)
     let externals = Set::from_array(["Ident"])
-    let notation = Set::empty<str>()
+    let notation = Set::create<str>()
     let roots = Set::from_array(["Program"])
     let (_, good_diags) = Diag::collect(
         \-> Ebnf::check_grammar(good_doc._.blocks, externals, notation, roots)

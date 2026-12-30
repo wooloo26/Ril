@@ -1,33 +1,40 @@
 -- Test metadata attributes, assertions, panic checks, and soft-check collection.
 
-use std/core::(AttributeSpec, AttributeTarget)
+use std/bits
+use std/core::U62_MAX
+use std/random
 
 -- Marks a private zero-argument runtime function as an executable test case.
-meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
 pub type nom Case
 
 -- Overrides the display name of a test.
-meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
 pub type nom Name(str)
 
 -- Marks a test as skipped with an optional reason.
-meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
 pub type nom Skip(str)
 
 -- Expects a test to panic with an optional required substring.
-meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
 pub type nom ShouldPanic(str)
 
 -- Attaches a filterable tag to a test or enclosing `sub`.
-meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn, AttributeTarget::Sub], unique: false })]
+meta[
+    Meta::AttributeSpec::(.{
+        targets: [Meta::AttributeTarget::Fn, Meta::AttributeTarget::Sub],
+        unique: false,
+    }),
+]
 pub type nom Tag(str)
 
 -- Runs the test under GC stress testing.
-meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
 pub type nom GcStress
 
 -- Sets a custom per-test timeout in milliseconds.
-meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
 pub type nom TimeoutMs(int)
 
 -- Constructs a `Test::Name` metadata attribute.
@@ -287,5 +294,44 @@ pub fn collect_checks<@E>(body: fn() @Check @E &.. -> ()) @E @gc -> () {
     if len(ref failures) > 0 {
         let joined = String::join(ref failures, "\n  - ")
         panic("multiple check failures ({len(ref failures)}):\n  - {joined}")
+    }
+}
+
+-- Runs `body` `trials` times with deterministic `Random::seeded` entropy, reporting the failing trial and seed on panic.
+pub fn forall(
+    body: fn() @Random::Entropy &detach -> (),
+    trials: 1..=U62_MAX = 100,
+    seed: U64 = 1,
+) @gc -> () {
+    for 0..trials as i {
+        let cur_seed = Bits::wrapping_add_u64(seed, i)
+        match Panic::recover(\-> {
+            with Random::seeded(cur_seed)
+            body()
+        }) {
+            Ok(_) -> ()
+            Err(report) -> {
+                let msg = Panic::message(report)
+                panic("Test::forall failed (trial {i}, seed={cur_seed}): {msg}")
+            }
+        }
+    }
+}
+
+-- Runs `body(seed)` for `count` consecutive deterministic seeds starting at `start_seed`, reporting the failing seed on panic.
+pub fn sweep_seeds(
+    body: fn(U64) @.. @no(ctl, io) &detach -> (),
+    count: 1..=U62_MAX = 64,
+    start_seed: U64 = 0,
+) @gc -> () {
+    for 0..count as i {
+        let cur_seed = Bits::wrapping_add_u64(start_seed, i)
+        match Panic::recover(\-> body(cur_seed)) {
+            Ok(_) -> ()
+            Err(report) -> {
+                let msg = Panic::message(report)
+                panic("Test::sweep_seeds failed (seed={cur_seed}): {msg}")
+            }
+        }
     }
 }

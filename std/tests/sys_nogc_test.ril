@@ -144,7 +144,7 @@ fn nogc_format_and_parse_kernel() @no(gc) -> U32 {
     if Sys::Format::parse_u32(ref buf, 0, n_u32) != Ok(U32_MAX) {
         return 2
     }
-    if Sys::Format::write_u32(mut tiny, 1234) != Err(Sys::FormatError::BufferTooSmall) {
+    if Sys::Format::write_u32(mut tiny, 1234) != Err(Sys::Format::Error::BufferTooSmall) {
         return 3
     }
 
@@ -163,10 +163,10 @@ fn nogc_format_and_parse_kernel() @no(gc) -> U32 {
     if parsed_u64 != Ok(U64_MAX) {
         return 52
     }
-    if Sys::Format::parse_u32(ref buf, 0, n_u64) != Err(Sys::FormatError::InvalidNumber) {
+    if Sys::Format::parse_u32(ref buf, 0, n_u64) != Err(Sys::Format::Error::InvalidNumber) {
         return 6
     }
-    if Sys::Format::parse_u62(ref buf, 0, n_u64) != Err(Sys::FormatError::InvalidNumber) {
+    if Sys::Format::parse_u62(ref buf, 0, n_u64) != Err(Sys::Format::Error::InvalidNumber) {
         return 7
     }
 
@@ -198,10 +198,10 @@ fn nogc_format_and_parse_kernel() @no(gc) -> U32 {
     if Sys::Format::parse_i64(ref buf, 0, n_i64_min) != Ok(I64_MIN) {
         return 15
     }
-    if Sys::Format::parse_i32(ref buf, 0, n_i64_min) != Err(Sys::FormatError::InvalidNumber) {
+    if Sys::Format::parse_i32(ref buf, 0, n_i64_min) != Err(Sys::Format::Error::InvalidNumber) {
         return 16
     }
-    if Sys::Format::parse_u64(ref buf, 0, n_i64_min) != Err(Sys::FormatError::InvalidNumber) {
+    if Sys::Format::parse_u64(ref buf, 0, n_i64_min) != Err(Sys::Format::Error::InvalidNumber) {
         return 17
     }
     let Ok(n_i64_max) = Sys::Format::write_i64(mut buf, I64_MAX) else {
@@ -246,22 +246,22 @@ fn nogc_format_and_parse_kernel() @no(gc) -> U32 {
     }
 
     -- Empty slice & invalid characters
-    if Sys::Format::parse_u32(ref buf, 0, 0) != Err(Sys::FormatError::InvalidNumber) {
+    if Sys::Format::parse_u32(ref buf, 0, 0) != Err(Sys::Format::Error::InvalidNumber) {
         return 30
     }
-    if Sys::Format::parse_i64(ref buf, 0, 0) != Err(Sys::FormatError::InvalidNumber) {
+    if Sys::Format::parse_i64(ref buf, 0, 0) != Err(Sys::Format::Error::InvalidNumber) {
         return 31
     }
-    if Sys::Format::parse_hex_u64(ref buf, 0, 0) != Err(Sys::FormatError::InvalidNumber) {
+    if Sys::Format::parse_hex_u64(ref buf, 0, 0) != Err(Sys::Format::Error::InvalidNumber) {
         return 32
     }
     let Ok(nbad) = Sys::Format::write_str(mut buf, "12x") else {
         return 33
     }
-    if Sys::Format::parse_u32(ref buf, 0, nbad) != Err(Sys::FormatError::InvalidNumber) {
+    if Sys::Format::parse_u32(ref buf, 0, nbad) != Err(Sys::Format::Error::InvalidNumber) {
         return 34
     }
-    if Sys::Format::parse_hex_u64(ref buf, 0, nbad) != Err(Sys::FormatError::InvalidNumber) {
+    if Sys::Format::parse_hex_u64(ref buf, 0, nbad) != Err(Sys::Format::Error::InvalidNumber) {
         return 35
     }
 
@@ -290,7 +290,7 @@ fn nogc_format_and_parse_kernel() @no(gc) -> U32 {
     if nf32 < 3 || buf[0] != '1' || buf[1] != '.' || buf[2] != '5' {
         return 43
     }
-    if Sys::Format::write_str(mut tiny, "abcd") != Err(Sys::FormatError::BufferTooSmall) {
+    if Sys::Format::write_str(mut tiny, "abcd") != Err(Sys::Format::Error::BufferTooSmall) {
         return 44
     }
     0
@@ -446,7 +446,7 @@ mut fn nogc_bytes_cursor_kernel(mut cur: Bytes::Cursor) @no(gc) -> bool {
     if Bytes::Cursor::next(mut cur) != Some('v') || !Bytes::Cursor::consume_byte(mut cur, 'a') {
         return false
     }
-    Bytes::Cursor::skip_until_byte(mut cur, '\n')
+    Bytes::Cursor::skip_until(mut cur, '\n')
     Bytes::Cursor::advance(mut cur, 1)
     if Bytes::Cursor::remaining(ref cur) != 4 || Bytes::Cursor::is_eof(ref cur) {
         return false

@@ -134,12 +134,12 @@ pub fn file_stem(path: str) @gc -> ?str {
     Some(stem)
 }
 
--- Replaces or adds file extension `ext` (without leading `.`) on `path`.
-pub fn with_extension(path: str, ext: str) @gc -> str {
+-- Replaces or adds file extension `new_extension` (without leading `.`) on `path`.
+pub fn with_extension(path: str, new_extension: str) @gc -> str {
     let p = normalize(path)
     let Some(name) = file_name(p) else { return p }
     let (stem, _) = split_name_ext(name)
-    let next_name = if ext == "" { stem } else { "{stem}.{ext}" }
+    let next_name = if new_extension == "" { stem } else { "{stem}.{new_extension}" }
     match parent(p) {
         Some(dir) -> join(dir, next_name)
         None -> next_name
