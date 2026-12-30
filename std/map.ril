@@ -1,33 +1,21 @@
 -- Insertion-ordered map operations.
 
-use std/array
-use std/core
-use std/core::(LenEq, Nat, None, PopResult, SameLen, Some)
-use std/meta
-
 -- Allocates an empty map with reserved space for at least `capacity` entries.
 pub fn with_capacity<K, V>(capacity: Nat) @gc -> new [K: V] |> LenEq<0>
 
 -- Inserts or overwrites the entry for `key` in `map`.
 pub mut fn insert<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> ()
-where
-    -> in(key, map) && Core::Len<Core::Pre<map>> <= Core::Len<map> &&
-        Core::Len<map> <= Core::Len<Core::Pre<map>> + 1
-{
+where -> in(key, map) && Len<Pre<map>> <= Len<map> && Len<map> <= Len<Pre<map>> + 1 {
     let _ = replace(mut map, key, value)
 }
 
 -- Inserts `value` for `key` in `map`, returning the previous value (`Some(old)`) if present.
 pub mut fn replace<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> via(map) ?V
-where
-    -> in(key, map) && Core::Len<Core::Pre<map>> <= Core::Len<map> &&
-        Core::Len<map> <= Core::Len<Core::Pre<map>> + 1
+where -> in(key, map) && Len<Pre<map>> <= Len<map> && Len<map> <= Len<Pre<map>> + 1
 
 -- Removes the entry for `key` from `map`, returning its value if present.
 pub mut fn remove<K, V>(mut map: [K: via V], key: K) @gc -> via(map) ?V
-where
-    -> !in(key, map) && Core::Len<Core::Pre<map>> - 1 <= Core::Len<map> &&
-        Core::Len<map> <= Core::Len<Core::Pre<map>>
+where -> !in(key, map) && Len<Pre<map>> - 1 <= Len<map> && Len<map> <= Len<Pre<map>>
 
 -- Removes and returns the most recently inserted `(key, value)` entry, or `None` if empty.
 pub mut fn pop_entry<K, V>(mut map: [K: via V]) @gc -> via(map) ?(K, via V) |> PopResult<map>
@@ -86,7 +74,7 @@ pub ref fn merge<K, V>(ref base: [K: V], ref overrides: [K: V]) @gc -> new [K: V
 }
 
 -- Removes every entry from `map` in place.
-pub mut fn clear<K, V>(mut map: [K: via V]) @gc -> () where -> Core::Len<map> == 0 {
+pub mut fn clear<K, V>(mut map: [K: via V]) @gc -> () where -> Len<map> == 0 {
     loop {
         if let Some(_) = pop_entry(mut map) {
             recur()
@@ -152,7 +140,7 @@ pub mut fn upsert_mut<K, V |> Meta::Writable>(
 
 -- Retains only entries of `map` satisfying `pred(k, v)` in place.
 pub mut fn retain<K, V>(mut map: [K: via V], pred: fn(K, via V) @& -> bool) @gc -> ()
-where -> Core::Len<map> <= Core::Len<Core::Pre<map>> {
+where -> Len<map> <= Len<Pre<map>> {
     let mut drop_keys: []K = []
     for ref map as (k, via v) {
         if !pred(k, v) {

@@ -1,8 +1,5 @@
 -- Insertion-ordered set operations.
 
-use std/array
-use std/core
-use std/core::(LenEq, Nat, None, PopResult, SameLen, Some, len)
 pub use std/core::Set
 
 -- Creates an empty `Set<T>`.
@@ -12,37 +9,27 @@ pub fn empty<T>() @gc -> new Set<T> |> LenEq<0>
 pub fn with_capacity<T>(capacity: Nat) @gc -> new Set<T> |> LenEq<0>
 
 mut fn raw_insert<T>(mut set: Set<T>, value: T, unit: ()) -> ?()
-where
-    -> in(value, set) && Core::Len<Core::Pre<set>> <= Core::Len<set> &&
-        Core::Len<set> <= Core::Len<Core::Pre<set>> + 1
+where -> in(value, set) && Len<Pre<set>> <= Len<set> && Len<set> <= Len<Pre<set>> + 1
 
 -- Inserts `value` into `set` in place (no-op if already present).
 pub mut fn insert<T>(mut set: Set<T>, value: T) @gc -> ()
-where
-    -> in(value, set) && Core::Len<Core::Pre<set>> <= Core::Len<set> &&
-        Core::Len<set> <= Core::Len<Core::Pre<set>> + 1
-{
+where -> in(value, set) && Len<Pre<set>> <= Len<set> && Len<set> <= Len<Pre<set>> + 1 {
     let _ = raw_insert(mut set, value, ())
 }
 
 mut fn raw_remove<T>(mut set: Set<T>, value: T) -> ?()
-where
-    -> !in(value, set) && Core::Len<Core::Pre<set>> - 1 <= Core::Len<set> &&
-        Core::Len<set> <= Core::Len<Core::Pre<set>>
+where -> !in(value, set) && Len<Pre<set>> - 1 <= Len<set> && Len<set> <= Len<Pre<set>>
 
 -- Removes `value` from `set` in place, returning `true` if it was present.
 pub mut fn remove<T>(mut set: Set<T>, value: T) @gc -> bool
-where
-    -> !in(value, set) && Core::Len<Core::Pre<set>> - 1 <= Core::Len<set> &&
-        Core::Len<set> <= Core::Len<Core::Pre<set>>
-{
+where -> !in(value, set) && Len<Pre<set>> - 1 <= Len<set> && Len<set> <= Len<Pre<set>> {
     raw_remove(mut set, value) != None
 }
 
 mut fn raw_pop_entry<T>(mut set: Set<T>) -> ?(T, ()) |> PopResult<set>
 
 -- Removes every element from `set` in place.
-pub mut fn clear<T>(mut set: Set<T>) @gc -> () where -> Core::Len<set> == 0 {
+pub mut fn clear<T>(mut set: Set<T>) @gc -> () where -> Len<set> == 0 {
     loop {
         if let Some(_) = raw_pop_entry(mut set) {
             recur()
@@ -192,7 +179,7 @@ pub ref fn each<T>(ref set: Set<T>, f: fn(T) @& -> ()) -> () {
 
 -- Retains only elements of `set` satisfying `pred` in place.
 pub mut fn retain<T>(mut set: Set<T>, pred: fn(T) @& -> bool) @gc -> ()
-where -> Core::Len<set> <= Core::Len<Core::Pre<set>> {
+where -> Len<set> <= Len<Pre<set>> {
     let mut drop_items: []T = []
     for ref set as x {
         if !pred(x) {

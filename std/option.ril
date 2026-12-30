@@ -1,7 +1,6 @@
 -- Combinators for `Option<T>` (`?T`).
 
 pub use std/core::(None, Option, Some)
-use std/core::(Err, Ok)
 
 -- Transforms the inner value of `opt`, leaving `None` unchanged.
 --

@@ -337,7 +337,7 @@ use std/test::assert
         ),
         (
             "fn main() -> () { let _ = Array::len([1, 2]) }\n",
-            Code::E0201,
+            Code::E0209,
         ),
         (
             "fn main() -> () { let _ = len(ref \"abc\") }\n",

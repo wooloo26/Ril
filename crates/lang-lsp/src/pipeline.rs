@@ -543,12 +543,9 @@ fn collect_pipe_candidates(
         }
     }
 
-    // 2. Prelude scope entries (bare functions like `len`, `clone`, `inner`, `println`
-    //    AND prelude-reexported modules like `Array`, `String`, `Map`, `Set`, `Bytes`, `Numeric`).
-    for (name, res, vis) in hir.scope_entries(prelude_scope) {
-        if !hir.is_visible(prelude_scope, viewer_scope, vis) {
-            continue;
-        }
+    // 2. Visible prelude scope entries (bare functions like `len`, `clone`, `panic`
+    //    AND prelude-reexported modules like `Array`, `String`, `Map`, `Set`, `Bytes`, `Math`).
+    for (name, res) in hir.visible_prelude_entries(viewer_scope) {
         match res {
             Resolution::Definition(id) => {
                 consider(id, name.clone(), name, 30, None);
@@ -573,7 +570,10 @@ fn collect_pipe_candidates(
     }
 
     // 4. Unimported `std/*` stdlib and `pkg/*` modules (auto-import tier, lower rank).
-    if allow_auto_import && qualifier_filter.is_none() {
+    if allow_auto_import
+        && qualifier_filter.is_none()
+        && !hir.is_core_file(hir.scope_file(viewer_scope))
+    {
         for (mod_key, mod_scope) in hir.module_scopes() {
             if mod_scope == viewer_scope
                 || mod_scope == prelude_scope

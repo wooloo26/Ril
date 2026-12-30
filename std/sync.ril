@@ -1,6 +1,5 @@
 -- Multi-core synchronization primitives (`Mutex`, `Channel`, `SharedCell`) and `@Sync` host bridge.
 
-use std/core::Effect
 pub use std/core::Sync
 pub use std/meta::Portable
 
@@ -14,8 +13,7 @@ pub with fn host() @io @with(Sync) -> () {
 
 -- Mutual-exclusion lock guarding a portable value with panic-free, non-suspending critical sections.
 pub sub Mutex {
-    use std/core::(AllocError, Effect, I64, Sync)
-    use std/meta
+    use std/core::(AllocError, Sync)
 
     -- Must-consume handle to a mutex-guarded value; release with `Sync::Mutex::free`.
     meta[Meta::Owns<T>]
@@ -61,8 +59,7 @@ pub use Mutex::Mutex
 
 -- Adaptive bounded MPSC/MPMC channel supporting OS-thread blocking and cooperative fiber suspension.
 pub sub Channel {
-    use std/core::(AllocError, Effect, I64, Positive, Sync)
-    use std/meta
+    use std/core::(AllocError, Sync)
 
     -- Immutable portable sender handle, freely shared via plain `let`.
     meta[Meta::Owns<T>]
@@ -147,8 +144,7 @@ pub sub Channel {
 
 -- Lock-free RCU atomic snapshot cell with CAS-retry updates.
 pub sub SharedCell {
-    use std/core::(I64, Sync)
-    use std/meta
+    use std/core::Sync
 
     -- Immutable portable handle to an RCU-guarded snapshot.
     meta[Meta::Owns<T>]

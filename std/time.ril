@@ -1,7 +1,6 @@
 -- Capability-based monotonic clock, suspendable sleep, budgets, and virtual-time simulation.
 
-use std/core::(U62, U62_MAX)
-use std/ctl
+use std/core::U62_MAX
 use std/platform
 
 -- Milliseconds per second.
@@ -22,7 +21,7 @@ meta let MAX_SEC_AS_NS: int = U62_MAX / NS_PER_SECOND
 
 -- Non-negative duration stored in nanoseconds (`0..=U62_MAX`).
 pub sub Duration {
-    use std/core::(Ordering, U62, U62_MAX)
+    use std/core::U62_MAX
 
     -- Zero-GC duration measured in nanoseconds.
     pub type(sub) nom Duration(U62)

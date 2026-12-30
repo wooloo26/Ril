@@ -1,16 +1,5 @@
 -- Integer limits, ordering, arithmetic, parsing, formatting, and float conversion.
 
-use std/core::(
-    AtLeast,
-    AtMost,
-    Between,
-    Float,
-    Implies,
-    Nat,
-    NonZero,
-    Ordering,
-    U62,
-)
 pub use std/core::(
     I8_MAX,
     I8_MIN,

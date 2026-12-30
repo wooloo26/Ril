@@ -663,13 +663,8 @@ impl Walk<'_> {
                 consider_candidate(target, candidate, &mut best);
             }
         }
-        for (candidate, entry) in &self.program.scope(self.program.prelude).names {
-            if self
-                .program
-                .visible(self.program.prelude, self.scope, entry.visibility)
-            {
-                consider_candidate(target, candidate, &mut best);
-            }
+        for (candidate, _) in self.program.visible_prelude_entries(self.scope) {
+            consider_candidate(target, &candidate, &mut best);
         }
         best.map(|(_, name)| name)
     }

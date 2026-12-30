@@ -1,22 +1,7 @@
 -- UTF-8 text and Unicode scalar operations.
 
-use std/array
 pub use std/core::MAX_SCALAR
-use std/core::(
-    ImpliesAtLeastLen,
-    InBounds,
-    Len,
-    Nat,
-    NonEmpty,
-    None,
-    Ordering,
-    Positive,
-    Some,
-    U62,
-    U62_MAX,
-    UnicodeScalar,
-    len,
-)
+use std/core::U62_MAX
 
 -- Renders any Ril value (including cyclic graphs) as a canonical string representation.
 --
@@ -54,8 +39,6 @@ pub ref fn join(ref parts: []str, separator: str = "") @gc -> str {
 
 -- Incremental mutable string builder.
 pub sub Builder {
-    use std/array
-
     -- Sealed chunked string builder handle.
     pub type(sub) nom Builder(.{ mut chunks: []str })
 
@@ -85,7 +68,7 @@ pub use Builder::Builder
 
 -- Stateful UTF-8 byte-backed cursor decoding Unicode scalars in O(1) per step.
 pub sub Cursor {
-    use std/core::(Len, MAX_SCALAR, Nat, None, Some, U32, U62, UnicodeScalar, WithinLen, len)
+    use std/core::MAX_SCALAR
 
     -- UTF-8 text cursor holding encoded bytes and a sealed scalar-aligned byte offset.
     pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>

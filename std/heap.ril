@@ -1,8 +1,6 @@
 -- Binary min-heap priority queue for totally ordered elements.
 
-use std/array
 use std/core
-use std/core::(InBounds, Len, Nat, None, Orderable, Pre, Some)
 
 -- Binary min-heap (`NaN` sorts last).
 pub type(sub) nom Heap<T: Orderable>(.{ mut items: []T })

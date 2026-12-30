@@ -1,38 +1,18 @@
 -- Dynamic and fixed-length array operations.
 
-use std/core
-use std/core::(
-    AtMost,
-    Err,
-    InBounds,
-    LenEq,
-    Nat,
-    None,
-    Ok,
-    Orderable,
-    Ordering,
-    PopResult,
-    Positive,
-    SameLen,
-    Some,
-    U62,
-    WithinLen,
-    len,
-)
-
 fn min_int(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
     if a <= b { a } else { b }
 }
 
 -- Swaps elements `i` and `j` of `xs` in place.
 pub mut fn swap<T>(mut xs: [via; n]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
-where -> Core::Len<xs> == Core::Len<Core::Pre<xs>>
+where -> Len<xs> == Len<Pre<xs>>
 
 -- Reverses `xs` in place, supporting linear elements.
-pub mut fn reverse<T>(mut xs: [via; n]T) -> () where -> Core::Len<xs> == Core::Len<Core::Pre<xs>>
+pub mut fn reverse<T>(mut xs: [via; n]T) -> () where -> Len<xs> == Len<Pre<xs>>
 
 -- Sorts `xs` in ascending order in place (stable O(n log n); `NaN` sorts last).
-pub mut fn sort<T: Orderable>(mut xs: [n]T) -> () where -> Core::Len<xs> == Core::Len<Core::Pre<xs>>
+pub mut fn sort<T: Orderable>(mut xs: [n]T) -> () where -> Len<xs> == Len<Pre<xs>>
 
 -- Reports whether `xs` contains an element equal to `target`.
 pub ref fn contains<T>(ref xs: [via]T, ref target: T) -> bool {
@@ -51,17 +31,16 @@ pub mut fn split_mut<T, R, @E>(
     mid |> WithinLen<xs>,
     body: linear fn(
         mut []T |> LenEq<mid>,
-        mut []T |> LenEq<Core::Len<xs> - mid>,
+        mut []T |> LenEq<Len<xs> - mid>,
     ) @E @no(ctl) &.. -> via R,
 ) @E @no(ctl) -> via(body) R
-where -> Core::Len<xs> == Core::Len<Core::Pre<xs>>
+where -> Len<xs> == Len<Pre<xs>>
 
 -- Creates an empty array pre-allocated for at least `capacity` elements.
 pub fn with_capacity<T>(capacity: Nat) @gc -> new []T
 
 -- Appends `item` to the end of `xs` in place.
-pub mut fn push<T>(mut xs: [via]T, via item: T) @gc -> ()
-where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> + 1
+pub mut fn push<T>(mut xs: [via]T, via item: T) @gc -> () where -> Len<xs> == Len<Pre<xs>> + 1
 
 -- Removes and returns the last element of `xs`, or `None` if empty.
 pub mut fn pop<T>(mut xs: [via]T) @gc -> via(xs) ?T |> PopResult<xs>
@@ -69,17 +48,17 @@ pub mut fn pop<T>(mut xs: [via]T) @gc -> via(xs) ?T |> PopResult<xs>
 -- Shortens `xs` in place to at most `new_len` elements; rejects arrays holding linear elements.
 pub mut fn truncate<T>(mut xs: [via]T, new_len: Nat) -> ()
 where
-    -> Core::Len<xs> <= Core::Len<Core::Pre<xs>>
-    -> Core::Len<xs> <= new_len
+    -> Len<xs> <= Len<Pre<xs>>
+    -> Len<xs> <= new_len
 
 -- Removes all elements from `xs` in place; rejects arrays holding linear elements.
-pub mut fn clear<T>(mut xs: [via]T) -> () where -> Core::Len<xs> == 0 {
+pub mut fn clear<T>(mut xs: [via]T) -> () where -> Len<xs> == 0 {
     truncate(mut xs, 0)
 }
 
 -- Inserts `item` at `index` in `xs`, shifting subsequent elements right.
 pub mut fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) @gc -> ()
-where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> + 1 {
+where -> Len<xs> == Len<Pre<xs>> + 1 {
     let end_idx = len(ref xs)
     push(mut xs, item)
     loop end_idx as i {
@@ -92,7 +71,7 @@ where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> + 1 {
 
 -- Removes and returns the element at `index` in `xs`, shifting subsequent elements left.
 pub mut fn remove<T>(mut xs: [via]T, index |> InBounds<xs>) @gc -> via(xs) T
-where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> - 1 {
+where -> Len<xs> == Len<Pre<xs>> - 1 {
     let end_idx = len(ref xs) - 1
     loop index as i {
         if i < end_idx {
@@ -108,7 +87,7 @@ where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> - 1 {
 
 -- Removes and returns the element at `index` in `xs` in O(1) by swapping it with the last element.
 pub mut fn swap_remove<T>(mut xs: [via]T, index |> InBounds<xs>) @gc -> via(xs) T
-where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> - 1 {
+where -> Len<xs> == Len<Pre<xs>> - 1 {
     let last_idx = len(ref xs) - 1
     if index != last_idx {
         swap(mut xs, index, last_idx)
@@ -121,7 +100,7 @@ where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> - 1 {
 
 -- Retains only elements of `xs` satisfying `pred` in place, preserving relative order.
 pub mut fn retain<T>(mut xs: [via]T, pred: fn(via T) @& -> bool) -> ()
-where -> Core::Len<xs> <= Core::Len<Core::Pre<xs>> {
+where -> Len<xs> <= Len<Pre<xs>> {
     let n = len(ref xs)
     loop 0..n as read_idx, 0 as w
     where 0 <= w && w <= read_idx {
@@ -141,7 +120,7 @@ where -> Core::Len<xs> <= Core::Len<Core::Pre<xs>> {
 
 -- Removes consecutive duplicate elements from `xs` in place using `same_bucket(a, b)`.
 pub mut fn dedup_by<T>(mut xs: [via]T, same_bucket: fn(via T, via T) @& -> bool) -> ()
-where -> Core::Len<xs> <= Core::Len<Core::Pre<xs>> {
+where -> Len<xs> <= Len<Pre<xs>> {
     let n = len(ref xs)
     if n <= 1 {
         return
@@ -163,7 +142,7 @@ where -> Core::Len<xs> <= Core::Len<Core::Pre<xs>> {
 }
 
 -- Removes consecutive equal elements from `xs` in place.
-pub mut fn dedup<T>(mut xs: [via]T) -> () where -> Core::Len<xs> <= Core::Len<Core::Pre<xs>> {
+pub mut fn dedup<T>(mut xs: [via]T) -> () where -> Len<xs> <= Len<Pre<xs>> {
     dedup_by(mut xs, \via a, via b -> a == b)
 }
 
@@ -188,7 +167,7 @@ pub fn repeat<T>(value: T, n: Nat) @gc -> new []T |> LenEq<n> {
 }
 
 mut fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> ()
-where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> {
+where -> Len<xs> == Len<Pre<xs>> {
     let n = len(ref xs)
     let mut done: []bool = repeat(false, n)
     for 0..n as start {
@@ -212,14 +191,14 @@ where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> {
 
 -- Sorts `xs` in place using `compare` (stable O(n log n) merge sort).
 pub mut fn sort_by<T>(mut xs: [via]T, compare: fn(via T, via T) @& -> Ordering) @gc -> ()
-where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> {
+where -> Len<xs> == Len<Pre<xs>> {
     let n = len(ref xs)
     if n <= 1 {
         return
     }
     let mut order: []int = [for 0..n as i -> i]
     loop 1 as width, 0 as left
-    where Core::Len<xs> == Core::Len<Core::Pre<xs>> {
+    where Len<xs> == Len<Pre<xs>> {
         if width < n {
             if in(left, 0..n) {
                 let mid = min_int(left + width, n)
@@ -459,7 +438,7 @@ pub ref fn map<T, U>(ref xs: [via]T, f: fn(via T) @& -> U) @gc -> new []U |> Sam
 }
 
 -- Transforms each `(index, elem)` pair of `xs` with `f` in order.
-pub ref fn map_indexed<T, U>(ref xs: [via]T, f: fn(0..Core::Len<xs>, via T) @& -> U)
+pub ref fn map_indexed<T, U>(ref xs: [via]T, f: fn(0..Len<xs>, via T) @& -> U)
     @gc
     -> new []U |> SameLen<xs> {
     [for 0..len(ref xs) as i -> f(i, xs[i])]
@@ -604,7 +583,7 @@ pub ref fn try_each<T, E>(ref xs: [via]T, f: fn(via T) @& -> !<(), E>) -> !<(), 
 }
 
 -- Calls `f(i, xs[i])` for each index and element of `xs` in order.
-pub ref fn each_indexed<T>(ref xs: [via]T, f: fn(0..Core::Len<xs>, via T) @& -> ()) -> () {
+pub ref fn each_indexed<T>(ref xs: [via]T, f: fn(0..Len<xs>, via T) @& -> ()) -> () {
     for 0..len(ref xs) as i {
         f(i, xs[i])
     }
@@ -633,7 +612,7 @@ pub mut fn pair_mut<T, R>(
 ) -> R
 where
     i != j
-    -> Core::Len<xs> == Core::Len<Core::Pre<xs>>
+    -> Len<xs> == Len<Pre<xs>>
 {
     f(mut xs[i], mut xs[j])
 }

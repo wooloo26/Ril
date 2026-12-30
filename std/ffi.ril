@@ -1,8 +1,5 @@
 -- Foreign function handles, structured boundary errors, and host async suspension.
 
-use std/core::(I32, U32, U62)
-use std/meta
-
 -- Generation-checked opaque host object reference; wrap in a sealed nominal or linear type for typed handles.
 meta[Meta::ThreadPinned, Meta::Opaque]
 pub type(sub) nom Handle(.{ var slot: U32, var gen: U32 })

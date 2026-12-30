@@ -1,7 +1,6 @@
 -- Zero-allocation big-endian and little-endian byte codecs.
 
-use std/core::(Len, Pre, U8, U8_MAX, U16, U32, U64)
-use std/float
+use std/core::U8_MAX
 
 -- Reads a big-endian `U16` at `buf[offset..offset + 2]`.
 pub ref fn read_u16_be(ref buf: []U8, offset: 0..=(Len<buf> - 2)) -> U16 {

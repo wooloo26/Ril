@@ -1,11 +1,8 @@
 -- Cryptographically secure host entropy and deterministic seeded randomness.
 
-use std/array
 use std/bits
-use std/bytes
-use std/core::(Err, I32, I32_MAX, Len, Nat, Ok, Pre, U8, U8_MAX, U62, U62_MAX, U64, len, panic)
+use std/core::(I32_MAX, U8_MAX, U62_MAX)
 use std/endian
-use std/int
 
 -- Failure returned when the host entropy source is unavailable.
 pub type sum Error {

@@ -1,12 +1,7 @@
 -- Capability-based subprocess execution, streaming linear child handles, and cooperative OS signals.
 
-use std/array
-use std/core::(Err, I32, None, Ok, Some, Sync, U62, U62_MAX)
-use std/ctl
-use std/int
+use std/core::(Sync, U62_MAX)
 use std/platform
-use std/result
-use std/string
 use std/sys
 use std/task
 use std/time
@@ -164,9 +159,7 @@ pub fn stderr_text(out: Output) @gc -> ?str {
 
 -- Linear child subprocess handles and lifecycle operations.
 pub sub Child {
-    use std/core::(None, Ok, Some)
     use std/platform
-    use std/result
     use std/sys
 
     -- Must-consume handle for a running child process; consume with `wait`, `kill`, or `cleanup`.

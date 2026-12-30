@@ -1,20 +1,6 @@
 -- IEEE-754 floating-point representation, rounding, ordering, conversions, parsing, and formatting.
 
 pub use std/core::Float
-use std/core::(
-    Finite,
-    IffFinite,
-    IffNaN,
-    Implies,
-    NonNaN,
-    None,
-    Ordering,
-    Some,
-    U32,
-    U64,
-    len,
-)
-use std/int
 
 -- Postcondition asserting finiteness is preserved.
 pub type fn FinitePreserving<res: Float, x: Float> -> bool { Implies<Finite<x>, Finite<res>> }

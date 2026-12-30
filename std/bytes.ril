@@ -1,19 +1,5 @@
 -- Byte-sequence search, hex codecs, incremental builder, and byte cursor.
 
-use std/core::(
-    HasLen,
-    Implies,
-    ImpliesAtLeastLen,
-    Len,
-    None,
-    Ordering,
-    SameLen,
-    Some,
-    U8,
-    U62,
-    len,
-)
-
 -- Postcondition asserting `needle` fits in `data` starting at `offset` when `ok` is `true`.
 pub type fn ImpliesSliceFit<
     ok: bool,
@@ -176,9 +162,6 @@ pub fn from_hex(hex: str) @gc -> ?bytes
 
 -- Incremental mutable byte builder.
 pub sub Builder {
-    use std/array
-    use std/core::(Some, U8)
-
     -- Sealed chunked byte builder handle.
     pub type(sub) nom Builder(.{ mut chunks: []bytes })
 
@@ -209,8 +192,6 @@ pub use Builder::Builder
 
 -- Stateful byte-stream cursor with a statically verified offset invariant.
 pub sub Cursor {
-    use std/core::(Len, Nat, None, Some, U8, WithinLen, len)
-
     -- Byte cursor holding an immutable buffer and a sealed offset in `0..=Len<data>`.
     pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
 

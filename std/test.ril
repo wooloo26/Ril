@@ -1,9 +1,6 @@
 -- Test metadata attributes, assertions, panic checks, and soft-check collection.
 
-use std/array
-use std/core::(AttributeSpec, AttributeTarget, Err, Ok, Panic, Some, len, panic)
-use std/float
-use std/string
+use std/core::(AttributeSpec, AttributeTarget)
 
 -- Marks a private zero-argument runtime function as an executable test case.
 meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]

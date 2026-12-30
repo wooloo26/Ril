@@ -1,10 +1,6 @@
 -- Capability-based console I/O (`Output`, `Input`, `Console`) with host and in-memory capture handlers.
 
-use std/bytes
-use std/core::(Err, Nat, None, Ok, Some)
 use std/platform
-use std/result
-use std/string
 
 -- Error returned by console I/O operations.
 pub type sum Error {
@@ -108,8 +104,6 @@ pub type nom Captured(.{ stdout: str, stderr: str })
 
 -- Scoped inspection handle returned by `Io::capture`.
 pub sub Capture {
-    use std/string
-
     -- Sealed handle holding captured console output buffers.
     pub type(pkg) nom Capture(.{
         mut out_buf: String::Builder,

@@ -1,9 +1,6 @@
 -- Zero-copy asynchronous I/O rings (`io_uring` / `poll` fallback) and deterministic ring simulation.
 
-use std/core::(Err, I32_MIN, I64, None, Ok, Some, U8, U62, U62_MAX, U64, U64_MAX, len, panic)
-use std/ctl
-use std/map
-use std/meta
+use std/core::(I32_MIN, U62_MAX, U64_MAX)
 use std/sys
 pub use std/sys::IoError
 use std/time

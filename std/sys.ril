@@ -1,33 +1,9 @@
 -- Zero-GC system programming primitives: manual buffers, bump arenas, memory maps, atomics, MMIO, and raw fd I/O.
 
 use std/bits
-use std/core::(
-    Err,
-    I8,
-    I16,
-    I32,
-    I32_MAX,
-    I32_MIN,
-    I64,
-    I64_MAX,
-    I64_MIN,
-    Len,
-    Nat,
-    Ok,
-    Pre,
-    U8,
-    U16,
-    U32,
-    U32_MAX,
-    U62,
-    U62_MAX,
-    U64,
-    U64_MAX,
-    len,
-)
+use std/core::(I32_MAX, I32_MIN, I64_MAX, I64_MIN, U32_MAX, U62_MAX, U64_MAX)
 pub use std/core::AllocError
 use std/endian
-use std/meta
 use std/platform
 
 pkg type RawIoResult = I32_MIN..=U62_MAX
@@ -80,18 +56,8 @@ pub fn exit(code: I32) @io -> never
 
 -- Manual zero-GC heap buffer operations.
 pub sub Buffer {
-    use std/core::(
-        AllocError,
-        I64,
-        Len,
-        LenEq,
-        Pre,
-        U62,
-        WithinLen,
-        len,
-    )
+    use std/core::AllocError
     pub use std/core::Buffer
-    use std/meta
 
     meta fn is_pure_tag_sum<T>() -> bool {
         meta match <T> {
@@ -418,8 +384,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 
 -- Manual zero-GC bump arena boundaries and dual-region switching.
 pub sub Arena {
-    use std/core::(AllocError, Err, I64, Nat, Ok, U8, U62)
-    use std/meta
+    use std/core::AllocError
 
     -- Must-consume handle to a manually managed bump arena; release with `Sys::Arena::free`.
     meta[Meta::ThreadPinned]
@@ -490,26 +455,7 @@ pub use Arena::Arena
 
 -- Zero-allocation decimal and hexadecimal formatting and ASCII parsing over byte buffers.
 pub sub Format {
-    use std/core::(
-        Err,
-        I32,
-        I32_MAX,
-        I32_MIN,
-        I64,
-        I64_MAX,
-        I64_MIN,
-        Len,
-        Ok,
-        Pre,
-        U8,
-        U32,
-        U32_MAX,
-        U62,
-        U62_MAX,
-        U64,
-        U64_MAX,
-        len,
-    )
+    use std/core::(I32_MAX, I32_MIN, I64_MAX, I64_MIN, U32_MAX, U62_MAX, U64_MAX)
 
     meta let U62_DIV10: int = U62_MAX / 10
     meta let U62_MOD10: int = U62_MAX % 10
@@ -1019,22 +965,7 @@ pub sub Format {
 -- Zero-GC file-descriptor and typed stdio I/O primitives.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub sub Io {
-    use std/core::(
-        Err,
-        I32,
-        I32_MAX,
-        I32_MIN,
-        I64,
-        Len,
-        Ok,
-        Pre,
-        U8,
-        U32,
-        U62,
-        U62_MAX,
-        U64,
-        len,
-    )
+    use std/core::(I32_MAX, I32_MIN, U62_MAX)
 
     -- Must-consume handle to an opened OS file descriptor; close with `Sys::Io::close`.
     pub linear type(sub) nom Fd(I32)
@@ -1354,7 +1285,7 @@ pub sub Io {
 -- Zero-allocation memory-mapped file and device regions.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub sub Mmap {
-    use std/core::(Err, I32, I32_MIN, I64, Len, Ok, Positive, Pre, U8, U62, U64)
+    use std/core::I32_MIN
 
     -- Must-consume handle to a memory-mapped region; unmap with `Sys::Mmap::unmap`.
     pub linear type(sub) nom Mmap(I64)
@@ -1431,8 +1362,7 @@ pub use Mmap::Mmap
 
 -- Hardware atomic memory cells and fences with compile-time ordering validation.
 pub sub Atomic {
-    use std/core::(AllocError, Effect, Err, I32, I64, Ok, Sync, U8, U32, U64)
-    use std/meta
+    use std/core::(AllocError, Sync)
 
     -- Memory ordering constraint validated at compile time.
     pub type sum Order {
@@ -1616,9 +1546,6 @@ pub use Atomic::Atomic
 -- Volatile memory-mapped peripheral register access with static alignment proofs.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub sub Mmio {
-    use std/core::(Effect, U8, U16, U32, U64)
-    use std/meta
-
     -- Register widths supported by volatile MMIO (`U8`, `U16`, `U32`).
     pub type fn Target<T> -> bool {
         match <T> {
@@ -1642,8 +1569,7 @@ pub sub Mmio {
 -- Controlled `.bss` static storage slots and IRQ-safe byte rings.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub sub Static {
-    use std/core::(Effect, I64, None, Some, Sync, U8, U8_MAX, U62)
-    use std/meta
+    use std/core::(Sync, U8_MAX)
 
     -- Handle to a statically allocated critical-section cell holding flat value `T`.
     meta[Meta::Owns<T>]

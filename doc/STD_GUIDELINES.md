@@ -6,7 +6,7 @@ Normative design, naming, allocation, and documentation principles for `std/`.
 
 - **Belongs in `std/`**: language-coupled primitives, core data structures, numeric/bit/text fundamentals, host capabilities, concurrency, low-level systems primitives, and testing.
 - **Belongs outside `std/`**: serialization formats, query/templating/regex engines, CLI parsers, cryptographic suites, and domain wrappers.
-- **Acyclic DAG**: Layer 0 (`core`) has zero imports; pure value/numeric/bit modules sit below GC collections, which sit below host capabilities, systems, concurrency, and top-level leaves.
+- **Acyclic DAG & Prelude**: Layer 0 (`core`) has zero imports and no implicit Prelude; all other `std/*` modules (except `prelude` itself) automatically receive `std/prelude` on equal footing with user code (omitting redundant prelude imports and `Core::` prefixes, keeping `use std/core` only where a module shadows a prelude symbol such as `len` or needs non-prelude `std/core` items). Pure value/numeric/bit modules sit below GC collections, which sit below host capabilities, systems, concurrency, and top-level leaves.
 - **Filenames**: `snake_case.ril` mapping to singular `PascalCase` module names (`option`, `result`, `task`, `test`); use plural only for mass/collection nouns (`bytes`, `bits`). Avoid adjectives and gerunds.
 - **Companion punning & sealing**: when a module or `sub` centers on one type, give the type and namespace the same name (`Option<T>` + `Option::map`, `Sys::Buffer<T>` + `Sys::Buffer::alloc`, `Bytes::Cursor` + `Bytes::Cursor::next`). Group stateful helpers in companion `sub`s, never repeat the enclosing module/`sub` name inside inner items, and seal internal representations/effects with `(sub)` / `(pkg)`.
 

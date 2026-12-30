@@ -1,15 +1,7 @@
 -- Capability-based filesystem effects, linear temporary directories, and in-memory virtual filesystems.
 
-use std/array
-use std/core::(Err, None, Ok, Some, U32, len)
-use std/map
 use std/path
 use std/platform
-use std/prelude::clone
-use std/result
-use std/set
-use std/set::Set
-use std/string
 
 -- Error returned by filesystem operations.
 pub type sum Error {
@@ -311,9 +303,7 @@ pub fn walk(root: str, should_skip_dir: fn(str) @& -> bool) @Read @gc -> new !<[
 
 -- Linear temporary directory handles and teardown operations.
 pub sub TempDir {
-    use std/core::Ok
     use std/platform
-    use std/result
 
     -- Must-consume handle owning a unique temporary directory; consume with `remove`, `cleanup`, or `keep`.
     pub linear type(sub) nom TempDir(str)
@@ -405,9 +395,6 @@ ref fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, Error> {
 
 -- Scoped inspection handle returned by `Fs::memory`.
 pub sub Memory {
-    use std/core::U32
-    use std/prelude::clone
-
     -- Sealed handle holding in-memory virtual filesystem state.
     pub type(pkg) nom Memory(.{
         mut store: [str: bytes],

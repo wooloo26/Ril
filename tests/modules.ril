@@ -259,15 +259,25 @@ pub fn value() -> int { 42 }
 -- @file pkg/main.ril
 use std/array
 -- @file std/array.ril
-use std/core
 pub mut fn push<T>(mut xs: [via]T, via item: T) @gc -> ()
-where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> + 1
+where -> Len<xs> == Len<Pre<xs>> + 1
 pub fn bad() -> new []int {
     let mut out: []int = []
     Array::push(mut out, 1)
     -- ^ E0204
     out
 }
+
+-- @case stdlib_sub_cannot_self_import_enclosing_module_via_prelude compile-fail E0211 unit=lib
+-- @file pkg/main.ril
+use std/array
+-- @file std/array.ril
+sub Inner {
+    use Array::push
+    --  ^ E0211
+}
+pub mut fn push<T>(mut xs: [via]T, via item: T) @gc -> ()
+where -> Len<xs> == Len<Pre<xs>> + 1
 
 -- @case top_level_shadowing_prelude_compile_pass compile-pass unit=lib
 pub fn len(x: int) -> int { x }

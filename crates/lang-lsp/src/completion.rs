@@ -355,27 +355,36 @@ fn try_namespace_completion(
             return None;
         }
         // Offer nominal wrap snippet `Name::(...)` when typing `Name::` on a payload nominal/opaque type.
-        for scope in [viewer, typed.hir.prelude_scope()] {
-            for (name, res, vis) in typed.hir.scope_entries(scope) {
-                if name != qual || !typed.hir.is_visible(scope, viewer, vis) {
-                    continue;
-                }
-                if let Some(id) = res.definition() {
-                    let def = typed.hir.definition(id);
-                    if def.kind == DefinitionKind::Type && !typed.hir.unit_constructor(id) {
-                        let snippet = if typed.is_nominal_record(id) {
-                            "(.{ ${1} })"
-                        } else {
-                            "(${1})"
-                        };
-                        return Some(vec![json!({
-                            "label": format!("{name}::(...)"),
-                            "kind": 4,
-                            "detail": "nominal wrap",
-                            "insertText": snippet,
-                            "insertTextFormat": 2,
-                        })]);
-                    }
+        let candidates = typed
+            .hir
+            .scope_entries(viewer)
+            .into_iter()
+            .filter_map(|(name, res, vis)| {
+                typed
+                    .hir
+                    .is_visible(viewer, viewer, vis)
+                    .then_some((name, res))
+            })
+            .chain(typed.hir.visible_prelude_entries(viewer));
+        for (name, res) in candidates {
+            if name != qual {
+                continue;
+            }
+            if let Some(id) = res.definition() {
+                let def = typed.hir.definition(id);
+                if def.kind == DefinitionKind::Type && !typed.hir.unit_constructor(id) {
+                    let snippet = if typed.is_nominal_record(id) {
+                        "(.{ ${1} })"
+                    } else {
+                        "(${1})"
+                    };
+                    return Some(vec![json!({
+                        "label": format!("{name}::(...)"),
+                        "kind": 4,
+                        "detail": "nominal wrap",
+                        "insertText": snippet,
+                        "insertTextFormat": 2,
+                    })]);
                 }
             }
         }
@@ -407,28 +416,36 @@ fn resolve_namespace_scope(hir: &Program, viewer: ScopeId, qual: &str) -> Option
     if qual == "Super" {
         return hir.scope_parent(viewer);
     }
-    for scope in [viewer, hir.prelude_scope()] {
-        for (name, res, vis) in hir.scope_entries(scope) {
-            if name != qual || !hir.is_visible(scope, viewer, vis) {
-                continue;
-            }
-            match res {
-                Resolution::Module(s) | Resolution::TypeAndModule(_, s) => return Some(s),
-                Resolution::Definition(id) => match hir.definition(id).kind {
-                    DefinitionKind::Namespace(s)
-                    | DefinitionKind::Effect(s)
-                    | DefinitionKind::Sum(s) => return Some(s),
-                    _ => {}
-                },
-            }
+    let candidates = hir
+        .scope_entries(viewer)
+        .into_iter()
+        .filter_map(|(name, res, vis)| hir.is_visible(viewer, viewer, vis).then_some((name, res)))
+        .chain(hir.visible_prelude_entries(viewer));
+    for (name, res) in candidates {
+        if name != qual {
+            continue;
+        }
+        match res {
+            Resolution::Module(s) | Resolution::TypeAndModule(_, s) => return Some(s),
+            Resolution::Definition(id) => match hir.definition(id).kind {
+                DefinitionKind::Namespace(s)
+                | DefinitionKind::Effect(s)
+                | DefinitionKind::Sum(s) => return Some(s),
+                _ => {}
+            },
         }
     }
-    // Fallback: match stdlib module alias (e.g. `Array`, `String`, `File`).
-    for (stem, pascal) in lang_hir::stdlib_module_specs() {
-        if pascal == qual {
-            let key = std::path::PathBuf::from(format!("std/{stem}"));
-            if let Some((_, scope)) = hir.module_scopes().find(|(k, _)| *k == &key) {
-                return Some(scope);
+    // Fallback: match stdlib module alias (e.g. `Array`, `String`, `File`), excluding
+    // `std/core` (Layer 0) and self-module references.
+    if !hir.is_core_file(hir.scope_file(viewer)) {
+        for (stem, pascal) in lang_hir::stdlib_module_specs() {
+            if pascal == qual {
+                let key = std::path::PathBuf::from(format!("std/{stem}"));
+                if let Some((_, scope)) = hir.module_scopes().find(|(k, _)| *k == &key)
+                    && !hir.is_same_or_ancestor(scope, viewer)
+                {
+                    return Some(scope);
+                }
             }
         }
     }
@@ -689,24 +706,34 @@ fn lexical_completions(state: &mut LspState, uri: &str, text: &str, offset: usiz
             }
         }
 
-        // 2. Module scope & prelude scope symbols.
-        for (rank_prefix, scope) in [("1", viewer), ("2", typed.hir.prelude_scope())] {
-            for (name, res, vis) in typed.hir.scope_entries(scope) {
-                if !typed.hir.is_visible(scope, viewer, vis) {
-                    continue;
+        // 2. Module scope & visible prelude scope symbols.
+        let module_entries =
+            typed
+                .hir
+                .scope_entries(viewer)
+                .into_iter()
+                .filter_map(|(name, res, vis)| {
+                    typed
+                        .hir
+                        .is_visible(viewer, viewer, vis)
+                        .then_some(("1", name, res))
+                });
+        let prelude_entries = typed
+            .hir
+            .visible_prelude_entries(viewer)
+            .into_iter()
+            .map(|(name, res)| ("2", name, res));
+        for (rank_prefix, name, res) in module_entries.chain(prelude_entries) {
+            if !prefix_lower.is_empty() && !name.to_ascii_lowercase().starts_with(&prefix_lower) {
+                continue;
+            }
+            if seen.insert(name.clone()) {
+                let mut item =
+                    completion_item_for_resolution(&typed, analysis.as_deref(), &name, res);
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("sortText".into(), json!(format!("{rank_prefix}_{name}")));
                 }
-                if !prefix_lower.is_empty() && !name.to_ascii_lowercase().starts_with(&prefix_lower)
-                {
-                    continue;
-                }
-                if seen.insert(name.clone()) {
-                    let mut item =
-                        completion_item_for_resolution(&typed, analysis.as_deref(), &name, res);
-                    if let Some(obj) = item.as_object_mut() {
-                        obj.insert("sortText".into(), json!(format!("{rank_prefix}_{name}")));
-                    }
-                    items.push(item);
-                }
+                items.push(item);
             }
         }
     }

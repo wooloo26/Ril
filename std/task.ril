@@ -1,8 +1,6 @@
 -- Structured M:N cooperative concurrency, host runtime bridge, and deterministic discrete-event simulation.
 
-use std/core::(Err, I32, I64, InBounds, NonEmpty, Ok, Sync, U32, U62, U62_MAX, U64)
-use std/ctl
-use std/meta
+use std/core::(Sync, U62_MAX)
 pub use std/meta::Portable
 use std/platform
 use std/sync as SyncMod
@@ -112,7 +110,7 @@ pub fn blocking<T |> Portable, @E>(work: linear fn() @E @no(ctl) &detach -> T) @
 
 -- Epoch-based cooperative wake notification carrying zero payload values.
 pub sub Notify {
-    use std/core::(I64, Sync)
+    use std/core::Sync
 
     -- Immutable portable notification handle.
     pub type(pkg) nom Notify(I64)
@@ -137,8 +135,7 @@ pub use Notify::Notify
 
 -- Latest-snapshot cooperative state slot combining `Sync::SharedCell` with `Task::Notify`.
 pub sub Watch {
-    use std/core::(Err, Ok, Sync, U62, U62_MAX)
-    use std/meta
+    use std/core::(Sync, U62_MAX)
     use std/sync as SyncMod
 
     type Slot<T> = .{ value: T, version: U62, closed: bool }

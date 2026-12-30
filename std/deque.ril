@@ -1,8 +1,6 @@
 -- Double-ended queue backed by two amortized O(1) stacks.
 
-use std/array
 use std/core
-use std/core::(Nat, None, Some)
 
 -- Amortized O(1) double-ended queue.
 pub type(sub) nom Deque<T>(.{

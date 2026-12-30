@@ -93,13 +93,14 @@ pub fn run(ctx: &mut LintContext<'_>) {
     }
 }
 
-fn is_stdlib_non_test_file_hir(hir: &Program, file_id: FileId, file_path: &str) -> bool {
-    if hir.is_stdlib_file(file_id) {
+fn is_prelude_exempt_stdlib_file_hir(hir: &Program, file_id: FileId, file_path: &str) -> bool {
+    if hir.is_core_file(file_id) || hir.scope_file(hir.prelude_scope()) == file_id {
         return true;
     }
-    let under_std = file_path.starts_with("std/") || file_path.contains("/std/");
-    let under_std_tests = file_path.starts_with("std/tests/") || file_path.contains("/std/tests/");
-    under_std && !under_std_tests
+    file_path == "std/core.ril"
+        || file_path.ends_with("/std/core.ril")
+        || file_path == "std/prelude.ril"
+        || file_path.ends_with("/std/prelude.ril")
 }
 
 fn is_standalone_line(src: &str, span: Span) -> bool {
@@ -310,10 +311,10 @@ fn check_imports_in_block(
         }
 
         // `redundant_prelude_import`: private bare `use std/<m>` for prelude-reexported
-        // modules or `use std/set::Set` is redundant outside non-test stdlib files.
+        // modules or prelude items is redundant outside `std/core.ril` and `std/prelude.ril`.
         // Short-circuits `unused_import` so the same line never emits two diagnostics.
         if vis == Visibility::Private
-            && !is_stdlib_non_test_file_hir(hir, file_id, file_path)
+            && !is_prelude_exempt_stdlib_file_hir(hir, file_id, file_path)
             && let Some(label) = redundant_prelude_import_label(imp)
         {
             if ctx.may_fire(&registry::REDUNDANT_PRELUDE_IMPORT) {

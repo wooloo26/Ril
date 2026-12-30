@@ -1,6 +1,5 @@
 -- Compile-time type classification, structural reflection, and static diagnostics.
 
-use std/core::(Nat, Positive)
 pub use std/core::(
     AttributeSpec,
     AttributeTarget,

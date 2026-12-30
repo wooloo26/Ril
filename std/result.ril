@@ -1,8 +1,6 @@
 -- Combinators for `Result<T, E>` (`!<T, E>`).
 
-use std/array
 pub use std/core::(Err, Ok, Result)
-use std/core::(None, Some)
 
 -- Transforms the `Ok` value of `res`, leaving `Err` unchanged.
 --

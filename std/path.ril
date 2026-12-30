@@ -1,9 +1,6 @@
 -- Lexical cross-platform path manipulation.
 
-use std/array
-use std/core::(None, Some, len)
 use std/platform
-use std/string
 
 -- Host platform path separator (`"\\"` on Windows, `"/"` elsewhere).
 pub meta let SEPARATOR: str = if Platform::OS == "windows" { "\\" } else { "/" }

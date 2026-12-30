@@ -1,29 +1,7 @@
 -- Capability-based DNS, TCP, UDP, and Unix domain networking with host bridges and virtual simulation.
 
-use std/array
-use std/bytes
-use std/core::(
-    Err,
-    I32,
-    I32_MAX,
-    I32_MIN,
-    Nat,
-    None,
-    Ok,
-    Some,
-    U16,
-    U16_MAX,
-    U32,
-    U62,
-    U62_MAX,
-    U64,
-    U64_MAX,
-    len,
-)
-use std/ctl
-use std/map
+use std/core::(I32_MAX, I32_MIN, U16_MAX, U62_MAX, U64_MAX)
 use std/platform
-use std/prelude::clone
 use std/sys
 use std/time
 

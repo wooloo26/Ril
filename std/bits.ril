@@ -1,6 +1,6 @@
 -- Fixed-width wrapping, saturating, rotation, byte-swap, bit-reversal, and bit-count operations.
 
-use std/core::(I32_MAX, U8, U8_MAX, U16, U16_MAX, U32, U32_MAX, U64, U64_MAX)
+use std/core::(I32_MAX, U8_MAX, U16_MAX, U32_MAX, U64_MAX)
 
 meta let U32_MOD: int = U32_MAX + 1
 

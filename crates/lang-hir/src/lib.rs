@@ -23,7 +23,7 @@ pub use resources::{
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -722,6 +722,12 @@ impl Program {
         self.stdlib_files.contains(&file)
     }
 
+    pub fn is_core_file(&self, file: FileId) -> bool {
+        self.modules
+            .get(Path::new("std/core"))
+            .is_some_and(|&scope| self.scope(scope).file == file)
+    }
+
     pub fn decl_info(&self, id: DefinitionId) -> Option<&DeclFnInfo> {
         self.decl_fns.get(&id)
     }
@@ -1168,6 +1174,41 @@ impl Program {
                     Resolution::from(entry.target),
                     entry.visibility,
                 )
+            })
+            .collect()
+    }
+
+    pub fn visible_prelude_entries(&self, caller: ScopeId) -> Vec<(String, Resolution)> {
+        let scope = self.prelude;
+        let only_builtins = self.is_core_file(self.scope(caller).file);
+        self.scope(scope)
+            .names
+            .iter()
+            .filter_map(|(name, entry)| {
+                if !self.visible(scope, caller, entry.visibility) {
+                    return None;
+                }
+                if only_builtins {
+                    let is_builtin_prim = matches!(
+                        entry.target,
+                        Target::Def(id) if self.definition(id).name.span.file == FileId::BUILTIN
+                    );
+                    if !is_builtin_prim {
+                        return None;
+                    }
+                }
+                let target = match entry.target {
+                    Target::Module(target) if self.is_same_or_ancestor(target, caller) => {
+                        return None;
+                    }
+                    Target::TypeAndModule(def, target)
+                        if self.is_same_or_ancestor(target, caller) =>
+                    {
+                        Target::Def(def)
+                    }
+                    other => other,
+                };
+                Some((name.clone(), Resolution::from(target)))
             })
             .collect()
     }
@@ -1640,7 +1681,7 @@ impl Program {
     fn lookup_prelude(&self, caller: ScopeId, name: &Name) -> Result<Target, Diagnostic> {
         let scope = self.prelude;
         let caller_file = self.scope(caller).file;
-        let stdlib_only_builtins = self.is_stdlib_file(caller_file) && caller != scope;
+        let stdlib_only_builtins = self.is_core_file(caller_file);
         if let Some(entry) = self.scope(scope).names.get(&name.value) {
             if stdlib_only_builtins {
                 let is_builtin_prim = matches!(

@@ -1,7 +1,5 @@
 -- Mathematical constants and transcendental floating-point functions.
 
-use std/core::(Finite, Float, Implies, NonNaN)
-
 -- Postcondition for `sqrt`: finite non-negative input yields finite non-negative output.
 pub type fn SqrtPost<res: Float, x: Float> -> bool {
     Implies<(Finite<x> && x >= 0.0), (Finite<res> && res >= 0.0)>

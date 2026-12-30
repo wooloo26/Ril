@@ -795,33 +795,44 @@ fn resolve_callee_by_name(
     viewer: lang_hir::ScopeId,
     callee_path: &str,
 ) -> Option<DefinitionId> {
+    let resolve_ns = |res: lang_hir::Resolution| -> Option<lang_hir::ScopeId> {
+        if let Some(mod_scope) = res.module() {
+            return Some(mod_scope);
+        }
+        let id = res.definition()?;
+        match hir.definition(id).kind {
+            lang_hir::DefinitionKind::Namespace(s)
+            | lang_hir::DefinitionKind::Effect(s)
+            | lang_hir::DefinitionKind::Sum(s) => Some(s),
+            _ => None,
+        }
+    };
+    let root_entries = [
+        hir.scope_entries(viewer)
+            .into_iter()
+            .filter_map(|(name, res, vis)| {
+                hir.is_visible(viewer, viewer, vis).then_some((name, res))
+            })
+            .collect::<Vec<_>>(),
+        hir.visible_prelude_entries(viewer),
+    ];
     if callee_path.contains("::") {
         let segments: Vec<&str> = callee_path.split("::").collect();
         let (&member, qual_parts) = segments.split_last()?;
-        for root_scope in [viewer, hir.prelude_scope()] {
-            let mut cur_scope = root_scope;
+        let (&first_seg, rest_segs) = qual_parts.split_first()?;
+        for entries in &root_entries {
+            let Some(mut cur_scope) = entries
+                .iter()
+                .find_map(|(name, res)| (name == first_seg).then(|| resolve_ns(*res)).flatten())
+            else {
+                continue;
+            };
             let mut matched = true;
-            for &seg in qual_parts {
-                let mut next = None;
-                for (name, res, _) in hir.scope_entries(cur_scope) {
-                    if name == seg {
-                        if let Some(mod_scope) = res.module() {
-                            next = Some(mod_scope);
-                            break;
-                        }
-                        if let Some(id) = res.definition() {
-                            match hir.definition(id).kind {
-                                lang_hir::DefinitionKind::Namespace(s)
-                                | lang_hir::DefinitionKind::Effect(s)
-                                | lang_hir::DefinitionKind::Sum(s) => {
-                                    next = Some(s);
-                                    break;
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
+            for &seg in rest_segs {
+                let next = hir
+                    .scope_entries(cur_scope)
+                    .into_iter()
+                    .find_map(|(name, res, _)| (name == seg).then(|| resolve_ns(res)).flatten());
                 if let Some(s) = next {
                     cur_scope = s;
                 } else {
@@ -841,8 +852,8 @@ fn resolve_callee_by_name(
         }
         return None;
     }
-    for scope in [viewer, hir.prelude_scope()] {
-        for (name, res, _) in hir.scope_entries(scope) {
+    for entries in &root_entries {
+        for (name, res) in entries {
             if name == callee_path
                 && let Some(id) = res.definition()
             {

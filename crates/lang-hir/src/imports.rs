@@ -382,9 +382,25 @@ impl Program {
                     Err(_)
                         if import.file.is_none()
                             && index == 0
-                            && !self.is_stdlib_file(self.scope(scope).file) =>
+                            && !self.is_core_file(self.scope(scope).file)
+                            && self.scope(scope).file != self.scope(self.prelude).file =>
                     {
-                        let target = self.lookup(scope, self.prelude, part, Code::E0209)?;
+                        let raw_target = self.lookup(scope, self.prelude, part, Code::E0209)?;
+                        let target = match raw_target {
+                            Target::Module(target) if self.is_same_or_ancestor(target, scope) => {
+                                return Err(Diagnostic::error(
+                                    Code::E0211,
+                                    part.span,
+                                    "module cannot import itself",
+                                ));
+                            }
+                            Target::TypeAndModule(def, target)
+                                if self.is_same_or_ancestor(target, scope) =>
+                            {
+                                Target::Def(def)
+                            }
+                            other => other,
+                        };
                         let vis = self
                             .scope(self.prelude)
                             .names
