@@ -27,6 +27,8 @@ pub struct TestCaseDesc {
     pub timeout_ms: Option<u64>,
     pub is_io: bool,
     pub may_abort: bool,
+    pub may_diverge: bool,
+    pub may_gc: bool,
     pub returns_result: bool,
 }
 
@@ -85,6 +87,10 @@ pub fn discover_tests(
                     )
                 })
             });
+            if let Some(summary) = beh.summaries.get(&test.def_id) {
+                test.may_diverge = summary.may_diverge;
+                test.may_gc = summary.may_gc;
+            }
         }
     }
 
@@ -283,6 +289,8 @@ impl TestCollector<'_> {
                         timeout_ms,
                         is_io,
                         may_abort: false,
+                        may_diverge: false,
+                        may_gc: false,
                         returns_result,
                     });
                 }

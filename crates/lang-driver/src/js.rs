@@ -22,7 +22,7 @@ pub struct JsBuildArtifacts {
     pub contract_paths: Vec<PathBuf>,
 }
 
-fn find_node() -> Option<(String, bool)> {
+pub(crate) fn find_node() -> Option<(String, bool)> {
     if Command::new("node")
         .arg("-v")
         .output()
@@ -37,7 +37,7 @@ fn find_node() -> Option<(String, bool)> {
     None
 }
 
-fn to_node_path(path: &Path, use_wslpath: bool) -> String {
+pub(crate) fn to_node_path(path: &Path, use_wslpath: bool) -> String {
     if !use_wslpath {
         return path.to_string_lossy().into_owned();
     }

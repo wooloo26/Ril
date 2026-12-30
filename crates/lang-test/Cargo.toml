@@ -14,8 +14,13 @@ libtest-mimic.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+lang-cgen-c.workspace = true
+lang-cgen-native = { workspace = true, features = ["native-runtime"] }
 lang-driver = { workspace = true, features = ["native"] }
+lang-lint.workspace = true
 lang-mir.workspace = true
+lang-rt.workspace = true
+lang-solver.workspace = true
 lang-syntax.workspace = true
 lang-ty.workspace = true
 lang-access.workspace = true

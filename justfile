@@ -158,6 +158,10 @@ clippy:
 fuzz-check:
     cargo check --manifest-path fuzz/Cargo.toml --locked
 
+# Run deterministic regression-seed and PRNG smoke fuzzing across solver, typed_diff, fix, rt_graph, and fmt
+fuzz-smoke:
+    just _cargo-test -p lang-test --test fuzz_smoke --locked
+
 # Format specific source files (used by prek)
 fmt-lang *files:
     just compiler="{{compiler}}" _run-ril fmt "$@"
@@ -232,14 +236,26 @@ test-opt-speed:
 test-concurrency:
     RIL_GC_STRESS=1 cargo nextest run -p lang-test --locked --stress-count 10 -E 'test(/^concurrency_deterministic::/)'
 
-# Run lang-rt Miri and AddressSanitizer suites (requires nightly toolchain)
+# Run lang-rt and lang-rt-core Miri and AddressSanitizer suites (requires nightly toolchain)
 test-runtime:
     #!/usr/bin/env bash
     set -euo pipefail
     export RUSTUP_TOOLCHAIN=nightly RIL_GC_STRESS=1
     host="$(rustc -vV | awk '/^host:/ {print $2}')"
-    cargo miri test -p lang-rt --locked
-    RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=0 cargo test -p lang-rt --target "$host" --locked
+    cargo miri test -p lang-rt -p lang-rt-core --locked
+    RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=0 cargo test -p lang-rt -p lang-rt-core --target "$host" --locked
+
+# Run lang-rt-core concurrent tests under ThreadSanitizer (requires nightly toolchain)
+test-tsan:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export RUSTUP_TOOLCHAIN=nightly
+    host="$(rustc -vV | awk '/^host:/ {print $2}')"
+    RUSTFLAGS=-Zsanitizer=thread cargo test -Zbuild-std -p lang-rt-core --target "$host" --locked
+
+# Run generated hosted C11 end-to-end tests under ASan + UBSan
+c-e2e-san:
+    RIL_C_SANITIZE=1 just _cargo-test -p lang-cgen-c --test c_e2e --locked
 
 # --- Lean 4 formal verification & VS Code extension ---
 

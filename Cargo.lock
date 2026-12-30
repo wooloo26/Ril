@@ -750,9 +750,14 @@ name = "lang-test"
 version = "0.1.0"
 dependencies = [
  "lang-access",
+ "lang-cgen-c",
+ "lang-cgen-native",
  "lang-driver",
+ "lang-lint",
  "lang-mir",
+ "lang-rt",
  "lang-session",
+ "lang-solver",
  "lang-source",
  "lang-syntax",
  "lang-ty",

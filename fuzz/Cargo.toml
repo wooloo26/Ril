@@ -10,6 +10,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 lang-source = { path = "../crates/lang-source" }
+lang-solver = { path = "../crates/lang-solver" }
+lang-lint = { path = "../crates/lang-lint" }
 lang-syntax = { path = "../crates/lang-syntax" }
 lang-hir = { path = "../crates/lang-hir" }
 lang-ty = { path = "../crates/lang-ty" }
@@ -48,4 +50,19 @@ doc = false
 [[bin]]
 name = "fuzz_rt_graph"
 path = "fuzz_targets/fuzz_rt_graph.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_solver"
+path = "fuzz_targets/fuzz_solver.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_typed_diff"
+path = "fuzz_targets/fuzz_typed_diff.rs"
+doc = false
+
+[[bin]]
+name = "fuzz_fix"
+path = "fuzz_targets/fuzz_fix.rs"
 doc = false

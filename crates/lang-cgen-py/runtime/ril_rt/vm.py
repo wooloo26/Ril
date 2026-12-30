@@ -7,6 +7,7 @@ import asyncio
 import inspect as _py_inspect
 
 # @ril-end-section
+import os
 import sys
 
 # @ril-section: PAR_SYNC | CONC
@@ -200,6 +201,17 @@ def _op_finish(rt: _RilRuntime, val: Any) -> int:
     return 0
 
 
+def _op_test_index(rt: _RilRuntime) -> int:
+    raw = os.environ.get("__TEST_INDEX")
+    if raw is None:
+        return 0
+    try:
+        v = int(raw, 10)
+    except ValueError:
+        return 0
+    return v if v >= 0 else 0
+
+
 def _op_panic(rt: _RilRuntime, msg: Any) -> Any:
     s = _text(rt, msg).v
     return rt.raise_panic(s)
@@ -285,6 +297,7 @@ def _op_handler_leave_fn(rt: _RilRuntime) -> Any:
 
 _register_ops(
     finish=_op_finish,
+    test_index=_op_test_index,
     panic=_op_panic,
     panic_take=_op_panic_take,
     is_tag_id=_op_is_tag_id,

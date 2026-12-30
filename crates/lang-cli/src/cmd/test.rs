@@ -4,14 +4,24 @@ use std::{
     process::ExitCode,
 };
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use lang_driver::{CompileOptions, Driver};
 use lang_test::Stage;
 
 use crate::common::{
-    Backend, MessageFormat, TestFormatArg, WorkspaceFlags, parse_opt_level, render_diagnostic,
+    MessageFormat, TestFormatArg, WorkspaceFlags, parse_opt_level, render_diagnostic,
     resolve_cli_roots, run_watch_loop,
 };
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum TestBackendArg {
+    Jit,
+    Aot,
+    C,
+    Js,
+    Py,
+    All,
+}
 
 #[derive(Args)]
 pub(crate) struct TestArgs {
@@ -44,7 +54,7 @@ pub(crate) struct TestArgs {
     #[arg(long)]
     pub(crate) list: bool,
     #[arg(long, value_enum, default_value = "jit")]
-    pub(crate) backend: Backend,
+    pub(crate) backend: TestBackendArg,
     #[arg(long)]
     pub(crate) gc_stress: bool,
     #[arg(long)]
@@ -53,8 +63,8 @@ pub(crate) struct TestArgs {
     pub(crate) jobs: Option<usize>,
     #[arg(long)]
     pub(crate) fail_fast: bool,
-    #[arg(long, default_value_t = 30000)]
-    pub(crate) timeout: u64,
+    #[arg(long)]
+    pub(crate) timeout: Option<u64>,
     #[arg(long, value_enum, default_value = "pretty")]
     pub(crate) format: TestFormatArg,
     #[arg(long)]
@@ -215,8 +225,12 @@ pub(crate) fn run(mut args: TestArgs) -> Result<ExitCode, String> {
         pure_only: args.pure_only,
         list_only: args.list,
         backend: match args.backend {
-            Backend::Jit => lang_driver::test_runner::TestBackend::Jit,
-            Backend::Aot => lang_driver::test_runner::TestBackend::Aot,
+            TestBackendArg::Jit => lang_driver::test_runner::TestBackend::Jit,
+            TestBackendArg::Aot => lang_driver::test_runner::TestBackend::Aot,
+            TestBackendArg::C => lang_driver::test_runner::TestBackend::C,
+            TestBackendArg::Js => lang_driver::test_runner::TestBackend::Js,
+            TestBackendArg::Py => lang_driver::test_runner::TestBackend::Py,
+            TestBackendArg::All => lang_driver::test_runner::TestBackend::All,
         },
         gc_stress: args.gc_stress,
         isolate: args.isolate,
@@ -226,7 +240,8 @@ pub(crate) fn run(mut args: TestArgs) -> Result<ExitCode, String> {
                 .unwrap_or(4)
         }),
         fail_fast: args.fail_fast,
-        timeout_ms: args.timeout,
+        timeout_ms: args.timeout.unwrap_or(30_000),
+        timeout_explicit: args.timeout.is_some(),
         format: match args.format {
             TestFormatArg::Pretty => lang_driver::test_runner::TestOutputFormat::Pretty,
             TestFormatArg::Compact => lang_driver::test_runner::TestOutputFormat::Compact,

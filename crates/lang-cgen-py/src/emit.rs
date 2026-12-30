@@ -1218,7 +1218,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::DraftCommit => format!("_draft_commit(_rt, {a0})"),
         RuntimeOp::DraftAbort => format!("_draft_abort(_rt, {a0})"),
 
-        RuntimeOp::TestIndex => "0".to_owned(),
+        RuntimeOp::TestIndex => "_Ops.test_index(_rt)".to_owned(),
         RuntimeOp::FfiSameHandle => format!("_Ops.ffi_same_handle(_rt, {a0}, {a1})"),
 
         RuntimeOp::SysClzU32 => format!("(32 - (({a0} & 0xFFFFFFFF).bit_length()))"),

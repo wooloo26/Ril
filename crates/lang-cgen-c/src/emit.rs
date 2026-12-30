@@ -280,6 +280,7 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::TimeUnixNs => "ril_time_unix_ns",
         RuntimeOp::TimeSleepMs => "ril_time_sleep_ms",
         RuntimeOp::FfiSameHandle => "ril_ffi_same_handle",
+        RuntimeOp::TestIndex => "ril_test_index",
         RuntimeOp::Panic => "ril_panic",
         _ => {
             return Err(Diagnostic::unsupported(format!(

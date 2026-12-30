@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
+pub(super) fn build_test_dispatch(test_fns: &[FunctionId], is_nogc: bool) -> Function {
     let mut reg_types: Vec<MirTy> = Vec::new();
     let mut next_reg = |ty: MirTy| -> Register {
         let r = Register(reg_types.len());
@@ -41,7 +41,7 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
             b.terminator = Some(Terminator::Jump(default_block, Vec::new()));
         }
     } else {
-        let idx_reg = next_reg(MirTy::Int);
+        let idx_reg = next_reg(if is_nogc { MirTy::SmallInt } else { MirTy::Int });
         let first_check = new_block(&mut blocks, vec![idx_reg]);
         if let Some(b) = blocks.get_mut(entry_block.0) {
             b.terminator = Some(Terminator::Invoke {
@@ -118,7 +118,11 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
         nounwind: false,
         sret_bytes: 0,
         pending_sret_bytes: 0,
-        mem_policy: crate::MemPolicy::Managed,
+        mem_policy: if is_nogc {
+            crate::MemPolicy::StrictFlat
+        } else {
+            crate::MemPolicy::Managed
+        },
         draft_root_shapes: Vec::new(),
         blocks,
     }

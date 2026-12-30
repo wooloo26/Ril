@@ -75,7 +75,22 @@ pub fn lower_tests_with_options(
     tests: &[DefinitionId],
     options: LowerOptions<'_>,
 ) -> Result<LoweredTestSuite, Diagnostic> {
-    let mut suite = lower::lower_tests_with_no(program, tests, options.no, options.lowering_plan)?;
+    lower_tests_for_target(
+        program,
+        tests,
+        lang_source::target::CompileTarget::Native,
+        options,
+    )
+}
+
+pub fn lower_tests_for_target(
+    program: &TypedProgram,
+    tests: &[DefinitionId],
+    target: lang_source::target::CompileTarget,
+    options: LowerOptions<'_>,
+) -> Result<LoweredTestSuite, Diagnostic> {
+    let mut suite =
+        lower::lower_tests_with_no(program, tests, target, options.no, options.lowering_plan)?;
     optimize_and_verify(&mut suite.program, options)?;
     Ok(suite)
 }

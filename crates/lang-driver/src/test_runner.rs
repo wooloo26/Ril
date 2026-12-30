@@ -16,16 +16,25 @@ use std::{
 };
 
 use lang_access::tests::TestCaseDesc;
+use lang_cgen_c::CEmitOptions;
+use lang_cgen_js::JsEmitOptions;
 use lang_cgen_native as cranelift;
+use lang_cgen_py::PyEmitOptions;
 use lang_mir as mir;
 use lang_source::{
     diag::Diagnostic,
     span::{FileId, SourceMap},
+    target::{CompileTarget, NoProfile},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CompileOptions, Compiler, LoadedTestTarget, TestTarget, load_test_target, native::link_objects,
+    CompileOptions, Compiler, LoadedTestTarget, TestTarget,
+    c::find_c_compiler,
+    js::{find_node, to_node_path},
+    load_test_target,
+    native::link_objects,
+    py::find_python,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -33,6 +42,23 @@ pub enum TestBackend {
     #[default]
     Jit,
     Aot,
+    C,
+    Js,
+    Py,
+    All,
+}
+
+impl TestBackend {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Jit => "jit",
+            Self::Aot => "aot",
+            Self::C => "c",
+            Self::Js => "js",
+            Self::Py => "py",
+            Self::All => "all",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -58,6 +84,7 @@ pub struct TestRunOptions {
     pub jobs: usize,
     pub fail_fast: bool,
     pub timeout_ms: u64,
+    pub timeout_explicit: bool,
     pub format: TestOutputFormat,
 }
 
@@ -80,6 +107,7 @@ impl Default for TestRunOptions {
             jobs,
             fail_fast: false,
             timeout_ms: 30_000,
+            timeout_explicit: false,
             format: TestOutputFormat::Pretty,
         }
     }
@@ -317,6 +345,10 @@ fn parse_subprocess_outcome(status: std::process::ExitStatus, stderr: &str) -> R
     }
     if let Some(idx) = stderr.find("[RT_PANIC]") {
         let rest = stderr.get(idx + "[RT_PANIC]".len()..).unwrap_or("").trim();
+        return RawOutcome::Panic(rest.to_owned());
+    }
+    if let Some(idx) = stderr.find("panic: ") {
+        let rest = stderr.get(idx + "panic: ".len()..).unwrap_or("").trim();
         return RawOutcome::Panic(rest.to_owned());
     }
     #[cfg(unix)]
@@ -642,98 +674,81 @@ pub fn run_native_tests(
         };
         let target_gc_stress = options.gc_stress || target.test_config.gc_stress.unwrap_or(false);
         let default_timeout = target.test_config.timeout_ms.unwrap_or(options.timeout_ms);
-
-        let runnable_defs: Vec<lang_hir::DefinitionId> =
-            runnable.iter().map(|c| c.def_id).collect();
-        let lowered = match mir::lower_tests_with_options(
-            &typed,
-            &runnable_defs,
-            compiler.lower_options_for(loaded.package.no, &analysis),
-        ) {
-            Ok(s) => s,
-            Err(diag) => {
-                let prepared = crate::prepare_inputs(&loaded.package, compiler.cache());
-                compile_errors.push(TargetCompileError {
-                    target_name: target.name.clone(),
-                    sources: prepared.sources,
-                    disk_paths: loaded.disk_paths,
-                    diagnostics: vec![diag],
-                });
-                continue;
-            }
-        };
+        let timeout_explicit = options.timeout_explicit || target.test_config.timeout_ms.is_some();
         let backend_opt = compiler.options().opt_level.to_backend();
 
-        let target_records = match target_backend {
-            TestBackend::Aot => {
-                let (_tmp_dir, test_bin) =
-                    match build_temp_test_binary(&lowered.program, backend_opt) {
-                        Ok(pair) => pair,
-                        Err(diags) => {
-                            compile_errors.push(TargetCompileError {
-                                target_name: target.name.clone(),
-                                sources: SourceMap::default(),
-                                disk_paths: loaded.disk_paths,
-                                diagnostics: diags,
-                            });
-                            continue;
-                        }
-                    };
-                let all_indices: Vec<usize> = (0..runnable.len()).collect();
-                execute_aot_indices(
-                    &target.name,
-                    &typed,
-                    &loaded.disk_paths,
-                    &runnable,
-                    &all_indices,
-                    &test_bin,
-                    target_gc_stress,
-                    default_timeout,
-                    options.jobs,
-                    options.fail_fast,
-                )
+        let backends_to_run: Vec<TestBackend> = match target_backend {
+            TestBackend::All => vec![
+                TestBackend::Jit,
+                TestBackend::Aot,
+                TestBackend::Js,
+                TestBackend::Py,
+                TestBackend::C,
+            ],
+            other => vec![other],
+        };
+        let multi_backend = backends_to_run.len() > 1;
+
+        for rec in skipped_records {
+            emit_record(writer, &rec, options.format);
+            summary.total += 1;
+            summary.skipped += 1;
+            summary.records.push(rec);
+        }
+
+        for backend in backends_to_run {
+            if stop_now {
+                break;
             }
-            TestBackend::Jit => match execute_jit_two_tier(
-                &target.name,
+            let display_target = if multi_backend {
+                format!("{} [{}]", target.name, backend.label())
+            } else {
+                target.name.clone()
+            };
+            let target_records = match run_backend_for_target(
+                compiler,
+                &display_target,
                 &loaded,
                 &typed,
-                &lowered,
+                &analysis,
                 &runnable,
-                compiler.options(),
+                backend,
                 backend_opt,
                 target_gc_stress,
                 default_timeout,
+                timeout_explicit,
                 options.isolate,
                 options.jobs,
                 options.fail_fast,
             ) {
                 Ok(recs) => recs,
                 Err(diags) => {
+                    let prepared = crate::prepare_inputs(&loaded.package, compiler.cache());
                     compile_errors.push(TargetCompileError {
-                        target_name: target.name.clone(),
-                        sources: SourceMap::default(),
-                        disk_paths: loaded.disk_paths,
+                        target_name: display_target,
+                        sources: prepared.sources,
+                        disk_paths: loaded.disk_paths.clone(),
                         diagnostics: diags,
                     });
                     continue;
                 }
-            },
-        };
+            };
 
-        for rec in skipped_records.into_iter().chain(target_records) {
-            emit_record(writer, &rec, options.format);
-            summary.total += 1;
-            match &rec.status {
-                TestStatus::Passed => summary.passed += 1,
-                TestStatus::Failed { .. } => {
-                    summary.failed += 1;
-                    if options.fail_fast {
-                        stop_now = true;
+            for rec in target_records {
+                emit_record(writer, &rec, options.format);
+                summary.total += 1;
+                match &rec.status {
+                    TestStatus::Passed => summary.passed += 1,
+                    TestStatus::Failed { .. } => {
+                        summary.failed += 1;
+                        if options.fail_fast {
+                            stop_now = true;
+                        }
                     }
+                    TestStatus::Skipped { .. } => summary.skipped += 1,
                 }
-                TestStatus::Skipped { .. } => summary.skipped += 1,
+                summary.records.push(rec);
             }
-            summary.records.push(rec);
         }
     }
 
@@ -750,18 +765,306 @@ pub fn run_native_tests(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn execute_aot_indices(
+fn run_backend_for_target(
+    compiler: &Compiler,
+    target_name: &str,
+    loaded: &LoadedTestTarget,
+    typed: &lang_ty::TypedProgram,
+    analysis: &lang_access::Analysis,
+    runnable: &[&TestCaseDesc],
+    backend: TestBackend,
+    backend_opt: cranelift::OptLevel,
+    target_gc_stress: bool,
+    default_timeout: u64,
+    timeout_explicit: bool,
+    force_isolate: bool,
+    jobs: usize,
+    fail_fast: bool,
+) -> Result<Vec<TestResultRecord>, Vec<Diagnostic>> {
+    match backend {
+        TestBackend::Jit | TestBackend::Aot => {
+            let runnable_defs: Vec<lang_hir::DefinitionId> =
+                runnable.iter().map(|c| c.def_id).collect();
+            let lowered = mir::lower_tests_for_target(
+                typed,
+                &runnable_defs,
+                CompileTarget::Native,
+                compiler.lower_options_for(loaded.package.no, analysis),
+            )
+            .map_err(|d| vec![d])?;
+            if backend == TestBackend::Aot {
+                let (_tmp_dir, test_bin) = build_temp_test_binary(&lowered.program, backend_opt)?;
+                let all_indices: Vec<usize> = (0..runnable.len()).collect();
+                Ok(execute_aot_indices(
+                    target_name,
+                    typed,
+                    &loaded.disk_paths,
+                    runnable,
+                    &all_indices,
+                    &test_bin,
+                    target_gc_stress,
+                    default_timeout,
+                    jobs,
+                    fail_fast,
+                ))
+            } else {
+                execute_jit_two_tier(
+                    target_name,
+                    loaded,
+                    typed,
+                    &lowered,
+                    runnable,
+                    compiler.options(),
+                    backend_opt,
+                    target_gc_stress,
+                    default_timeout,
+                    timeout_explicit,
+                    force_isolate,
+                    jobs,
+                    fail_fast,
+                )
+            }
+        }
+        TestBackend::Js => {
+            let Some((node_bin, use_wslpath)) = find_node() else {
+                return Err(vec![Diagnostic::unsupported(
+                    "`--backend js` requires `node` in PATH",
+                )]);
+            };
+            let runnable_defs: Vec<lang_hir::DefinitionId> =
+                runnable.iter().map(|c| c.def_id).collect();
+            let lowered = mir::lower_tests_for_target(
+                typed,
+                &runnable_defs,
+                CompileTarget::JsNode,
+                compiler.lower_options_for(loaded.package.no, analysis),
+            )
+            .map_err(|d| vec![d])?;
+            let tmp_dir =
+                tempfile::tempdir().map_err(|e| vec![Diagnostic::unsupported(e.to_string())])?;
+            let js_out = lang_cgen_js::emit(
+                &lowered.program,
+                &JsEmitOptions {
+                    is_executable: true,
+                    emit_source_map: false,
+                    emit_dts: false,
+                    inline_runtime: true,
+                    output_file_name: "test_suite.mjs".to_owned(),
+                    ..JsEmitOptions::default()
+                },
+            )
+            .map_err(|d| vec![d])?;
+            let js_path = tmp_dir.path().join("test_suite.mjs");
+            fs::write(&js_path, &js_out.js)
+                .map_err(|e| vec![Diagnostic::unsupported(format!("write test js: {e}"))])?;
+            let node_script = to_node_path(&js_path, use_wslpath);
+            let all_indices: Vec<usize> = (0..runnable.len()).collect();
+            Ok(execute_subprocess_indices(
+                target_name,
+                typed,
+                &loaded.disk_paths,
+                runnable,
+                &all_indices,
+                default_timeout,
+                jobs,
+                fail_fast,
+                |idx, _| {
+                    let mut cmd = Command::new(&node_bin);
+                    cmd.arg(&node_script).env("__TEST_INDEX", idx.to_string());
+                    if use_wslpath {
+                        let prev = std::env::var("WSLENV").unwrap_or_default();
+                        let next = if prev.is_empty() {
+                            "__TEST_INDEX".to_owned()
+                        } else if prev.split(':').any(|e| e == "__TEST_INDEX") {
+                            prev
+                        } else {
+                            format!("{prev}:__TEST_INDEX")
+                        };
+                        cmd.env("WSLENV", next);
+                    }
+                    cmd
+                },
+            ))
+        }
+        TestBackend::Py => {
+            let Some(py_bin) = find_python() else {
+                return Err(vec![Diagnostic::unsupported(
+                    "`--backend py` requires `python3` in PATH",
+                )]);
+            };
+            let runnable_defs: Vec<lang_hir::DefinitionId> =
+                runnable.iter().map(|c| c.def_id).collect();
+            let lowered = mir::lower_tests_for_target(
+                typed,
+                &runnable_defs,
+                CompileTarget::Py,
+                compiler.lower_options_for(loaded.package.no, analysis),
+            )
+            .map_err(|d| vec![d])?;
+            let tmp_dir =
+                tempfile::tempdir().map_err(|e| vec![Diagnostic::unsupported(e.to_string())])?;
+            let py_out = lang_cgen_py::emit(
+                &lowered.program,
+                &PyEmitOptions {
+                    is_executable: true,
+                    emit_pyi: false,
+                    output_file_name: "test_suite.py".to_owned(),
+                },
+            )
+            .map_err(|d| vec![d])?;
+            let py_path = tmp_dir.path().join("test_suite.py");
+            fs::write(&py_path, &py_out.py)
+                .map_err(|e| vec![Diagnostic::unsupported(format!("write test py: {e}"))])?;
+            let all_indices: Vec<usize> = (0..runnable.len()).collect();
+            Ok(execute_subprocess_indices(
+                target_name,
+                typed,
+                &loaded.disk_paths,
+                runnable,
+                &all_indices,
+                default_timeout,
+                jobs,
+                fail_fast,
+                |idx, _| {
+                    let mut cmd = Command::new(&py_bin);
+                    cmd.arg(&py_path).env("__TEST_INDEX", idx.to_string());
+                    cmd
+                },
+            ))
+        }
+        TestBackend::C => {
+            let mut results: Vec<Option<TestResultRecord>> = vec![None; runnable.len()];
+            let mut nogc_cases: Vec<(usize, &TestCaseDesc)> = Vec::new();
+            for (idx, case) in runnable.iter().enumerate() {
+                if case.may_gc {
+                    let (file, line) = case_file_and_line(typed, &loaded.disk_paths, case);
+                    if let Some(slot) = results.get_mut(idx) {
+                        *slot = Some(TestResultRecord {
+                            target: target_name.to_owned(),
+                            full_id: case.full_id.clone(),
+                            display_name: case.display_name.clone(),
+                            file,
+                            line,
+                            is_io: case.is_io,
+                            tags: case.tags.clone(),
+                            duration_ms: 0,
+                            status: TestStatus::Skipped {
+                                reason: "requires GC (unsupported on C11 backend)".to_owned(),
+                            },
+                            stdout: String::new(),
+                            stderr: String::new(),
+                        });
+                    }
+                } else {
+                    nogc_cases.push((idx, *case));
+                }
+            }
+            if nogc_cases.is_empty() {
+                return Ok(results.into_iter().flatten().collect());
+            }
+            let Some(cc) = find_c_compiler(None) else {
+                return Err(vec![Diagnostic::unsupported(
+                    "`--backend c` requires a C11 compiler (`cc`/`gcc`/`clang`) in PATH",
+                )]);
+            };
+            let nogc_defs: Vec<lang_hir::DefinitionId> =
+                nogc_cases.iter().map(|(_, c)| c.def_id).collect();
+            let nogc_profile = loaded.package.no.union(NoProfile::NOGC);
+            let lowered = mir::lower_tests_for_target(
+                typed,
+                &nogc_defs,
+                CompileTarget::C,
+                compiler.lower_options_for(nogc_profile, analysis),
+            )
+            .map_err(|d| vec![d])?;
+            let tmp_dir =
+                tempfile::tempdir().map_err(|e| vec![Diagnostic::unsupported(e.to_string())])?;
+            let c_out = lang_cgen_c::emit(
+                &lowered.program,
+                &CEmitOptions {
+                    is_executable: true,
+                    emit_header: false,
+                    inline_runtime: false,
+                    freestanding: false,
+                    module_stem: "test_suite".to_owned(),
+                },
+            )
+            .map_err(|d| vec![d])?;
+            let c_path = tmp_dir.path().join("test_suite.c");
+            fs::write(&c_path, &c_out.c_source)
+                .map_err(|e| vec![Diagnostic::unsupported(format!("write test C: {e}"))])?;
+            if let Some(rt_h) = &c_out.runtime_header {
+                fs::write(tmp_dir.path().join("ril_core_rt.h"), rt_h).map_err(|e| {
+                    vec![Diagnostic::unsupported(format!("write ril_core_rt.h: {e}"))]
+                })?;
+            }
+            let exe_path = tmp_dir
+                .path()
+                .join(format!("test_suite{}", std::env::consts::EXE_SUFFIX));
+            let mut build = Command::new(&cc);
+            build
+                .arg("-std=c11")
+                .arg("-O1")
+                .arg("-I")
+                .arg(tmp_dir.path())
+                .arg(&c_path)
+                .arg("-o")
+                .arg(&exe_path);
+            if !cfg!(target_os = "windows") {
+                build.arg("-lm").arg("-lpthread");
+            }
+            let build_out = build
+                .output()
+                .map_err(|e| vec![Diagnostic::unsupported(format!("spawn {cc}: {e}"))])?;
+            if !build_out.status.success() {
+                return Err(vec![Diagnostic::unsupported(format!(
+                    "C11 test suite compile failed:\n{}",
+                    String::from_utf8_lossy(&build_out.stderr)
+                ))]);
+            }
+            let nogc_refs: Vec<&TestCaseDesc> = nogc_cases.iter().map(|(_, c)| *c).collect();
+            let sub_indices: Vec<usize> = (0..nogc_refs.len()).collect();
+            let sub_records = execute_subprocess_indices(
+                target_name,
+                typed,
+                &loaded.disk_paths,
+                &nogc_refs,
+                &sub_indices,
+                default_timeout,
+                jobs,
+                fail_fast,
+                |sub_idx, _| {
+                    let mut cmd = Command::new(&exe_path);
+                    cmd.env("__TEST_INDEX", sub_idx.to_string());
+                    cmd
+                },
+            );
+            for ((orig_idx, _), rec) in nogc_cases.into_iter().zip(sub_records) {
+                if let Some(slot) = results.get_mut(orig_idx) {
+                    *slot = Some(rec);
+                }
+            }
+            Ok(results.into_iter().flatten().collect())
+        }
+        TestBackend::All => unreachable!("TestBackend::All is expanded by caller"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_subprocess_indices<F>(
     target_name: &str,
     typed: &lang_ty::TypedProgram,
     disk_paths: &BTreeMap<PathBuf, PathBuf>,
     runnable: &[&TestCaseDesc],
     indices: &[usize],
-    test_bin: &Path,
-    global_gc_stress: bool,
     default_timeout: u64,
     jobs: usize,
     fail_fast: bool,
-) -> Vec<TestResultRecord> {
+    make_cmd: F,
+) -> Vec<TestResultRecord>
+where
+    F: Fn(usize, &TestCaseDesc) -> Command + Sync,
+{
     let workers = jobs.max(1).min(indices.len().max(1));
     let queue = Arc::new(Mutex::new(
         indices.iter().copied().collect::<VecDeque<usize>>(),
@@ -781,6 +1084,7 @@ fn execute_aot_indices(
             let results = Arc::clone(&results);
             let failed_flag = Arc::clone(&failed_flag);
             let meta = &meta;
+            let make_cmd = &make_cmd;
             scope.spawn(move || {
                 loop {
                     if fail_fast && failed_flag.load(Ordering::Relaxed) {
@@ -791,11 +1095,7 @@ fn execute_aot_indices(
                     let Some(case) = runnable.get(idx) else {
                         continue;
                     };
-                    let mut cmd = Command::new(test_bin);
-                    cmd.env("__TEST_INDEX", idx.to_string());
-                    if global_gc_stress || case.gc_stress {
-                        cmd.env("RIL_GC_STRESS", "1");
-                    }
+                    let cmd = make_cmd(idx, case);
                     let timeout = case.timeout_ms.unwrap_or(default_timeout);
                     let (raw, stdout, stderr, duration_ms) = run_command_with_timeout(cmd, timeout);
                     let status = evaluate_outcome(case, raw);
@@ -833,6 +1133,39 @@ fn execute_aot_indices(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn execute_aot_indices(
+    target_name: &str,
+    typed: &lang_ty::TypedProgram,
+    disk_paths: &BTreeMap<PathBuf, PathBuf>,
+    runnable: &[&TestCaseDesc],
+    indices: &[usize],
+    test_bin: &Path,
+    global_gc_stress: bool,
+    default_timeout: u64,
+    jobs: usize,
+    fail_fast: bool,
+) -> Vec<TestResultRecord> {
+    execute_subprocess_indices(
+        target_name,
+        typed,
+        disk_paths,
+        runnable,
+        indices,
+        default_timeout,
+        jobs,
+        fail_fast,
+        |idx, case| {
+            let mut cmd = Command::new(test_bin);
+            cmd.env("__TEST_INDEX", idx.to_string());
+            if global_gc_stress || case.gc_stress {
+                cmd.env("RIL_GC_STRESS", "1");
+            }
+            cmd
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn execute_jit_two_tier(
     target_name: &str,
     loaded: &LoadedTestTarget,
@@ -843,6 +1176,7 @@ fn execute_jit_two_tier(
     backend_opt: cranelift::OptLevel,
     global_gc_stress: bool,
     default_timeout: u64,
+    timeout_explicit: bool,
     force_isolate: bool,
     jobs: usize,
     fail_fast: bool,
@@ -850,7 +1184,13 @@ fn execute_jit_two_tier(
     let mut tier1_indices = Vec::new();
     let mut tier2_indices = Vec::new();
     for (idx, case) in runnable.iter().enumerate() {
-        if force_isolate || case.is_io || case.may_abort {
+        if force_isolate
+            || case.is_io
+            || case.may_abort
+            || case.may_diverge
+            || case.timeout_ms.is_some()
+            || timeout_explicit
+        {
             tier2_indices.push(idx);
         } else {
             tier1_indices.push(idx);

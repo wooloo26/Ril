@@ -17,15 +17,22 @@ fn strict_compile_and_run(
 ) -> Result<std::process::Output, String> {
     let cc = find_c_compiler(None).ok_or("no C11 compiler found (cc/gcc/clang)")?;
     let exe = work_dir.join(format!("{exe_name}{}", std::env::consts::EXE_SUFFIX));
+    let sanitize = !cfg!(target_os = "windows") && std::env::var_os("RIL_C_SANITIZE").is_some();
     let mut cmd = Command::new(&cc);
     cmd.arg("-std=c11")
         .arg("-Wall")
         .arg("-Wextra")
         .arg("-Werror")
         .arg("-Wpedantic")
-        .arg("-O2")
+        .arg(if sanitize { "-O1" } else { "-O2" })
         .arg("-I")
         .arg(work_dir);
+    if sanitize {
+        cmd.arg("-g")
+            .arg("-fno-omit-frame-pointer")
+            .arg("-fsanitize=address,undefined")
+            .arg("-fno-sanitize-recover=undefined");
+    }
     for f in c_files {
         cmd.arg(f);
     }
@@ -40,9 +47,16 @@ fn strict_compile_and_run(
             String::from_utf8_lossy(&build.stderr)
         ));
     }
-    Command::new(&exe)
-        .output()
-        .map_err(|e| format!("run {exe:?}: {e}"))
+    let mut run_cmd = Command::new(&exe);
+    if sanitize {
+        run_cmd
+            .env(
+                "ASAN_OPTIONS",
+                "detect_leaks=1:detect_stack_use_after_return=0",
+            )
+            .env("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1");
+    }
+    run_cmd.output().map_err(|e| format!("run {exe:?}: {e}"))
 }
 
 #[test]

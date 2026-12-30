@@ -225,13 +225,18 @@ pub(super) fn lower_library_with_no(
 pub(super) fn lower_tests_with_no(
     typed: &TypedProgram,
     tests: &[DefinitionId],
+    target: lang_source::target::CompileTarget,
     no: lang_source::target::NoProfile,
     lowering_plan: Option<&lang_ty::LoweringPlan>,
 ) -> Result<super::LoweredTestSuite> {
     let mut lowering = Lowering::new(typed, no, lowering_plan);
-    // Native test runner always executes on host Cranelift JIT/AOT even when the package
-    // targets `c`, `js/*`, or `py` (type/access checks already enforced the member's target).
-    lowering.target = lang_source::target::CompileTarget::Native;
+    lowering.target = target;
+    let is_nogc = no.is_nogc() || target == lang_source::target::CompileTarget::C;
+    let alloc_mode = if is_nogc {
+        AllocMode::Stack
+    } else {
+        AllocMode::Gc
+    };
     let mut test_fns = Vec::with_capacity(tests.len());
     for &def_id in tests {
         let fn_id = lowering.queue(Work::Named {
@@ -239,9 +244,9 @@ pub(super) fn lower_tests_with_no(
             types: BTreeMap::new(),
             captures: Vec::new(),
             statics: BTreeMap::new(),
-            alloc_mode: AllocMode::Gc,
-            for_addr_taken: true,
-            caller_strict_flat: false,
+            alloc_mode,
+            for_addr_taken: !is_nogc,
+            caller_strict_flat: is_nogc,
         });
         test_fns.push(fn_id);
     }
@@ -255,7 +260,7 @@ pub(super) fn lower_tests_with_no(
         functions.push(lowering.function(work, chain)?);
     }
     let entry = FunctionId(functions.len());
-    functions.push(build_test_dispatch(&test_fns));
+    functions.push(build_test_dispatch(&test_fns, is_nogc));
     Ok(super::LoweredTestSuite {
         program: Program {
             target: lowering.target,

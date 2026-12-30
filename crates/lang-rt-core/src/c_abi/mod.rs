@@ -728,6 +728,11 @@ pub extern "C" fn lrt_math_fma_f32_raw(_rt: *mut CoreRuntime, a: f32, b: f32, c:
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn lrt_test_index(_rt: *mut CoreRuntime) -> u64 {
+    tag_small_int(os::env_test_index())
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn lrt_ffi_same_handle(_rt: *mut CoreRuntime, a: u64, b: u64) -> u64 {
     sys_ffi_same_handle(a, b)
 }

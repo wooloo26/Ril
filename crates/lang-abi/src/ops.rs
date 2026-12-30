@@ -547,7 +547,7 @@ define_runtime_ops! {
     DraftAbort => { sym: "lrt_draft_abort", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: DERIVE, core_rt: false },
 
     // Native test runner support
-    TestIndex => { sym: "lrt_test_index", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: true, mem: Pure, inline: None, feat: CORE, core_rt: false },
+    TestIndex => { sym: "lrt_test_index", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: CORE, core_rt: true },
 
     // FFI handle identity comparison
     FfiSameHandle => { sym: "lrt_ffi_same_handle", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: FFI, core_rt: true },

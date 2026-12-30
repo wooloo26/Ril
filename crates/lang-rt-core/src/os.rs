@@ -24,6 +24,7 @@ mod imp {
         fn malloc(size: usize) -> *mut c_void;
         fn realloc(ptr: *mut c_void, size: usize) -> *mut c_void;
         fn free(ptr: *mut c_void);
+        fn getenv(name: *const u8) -> *const u8;
         fn exit(code: i32) -> !;
         fn abort() -> !;
         fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
@@ -393,6 +394,30 @@ mod imp {
         // SAFETY: pure libm call.
         unsafe { fmaf(a, b, c) }
     }
+    pub(crate) fn env_test_index() -> i64 {
+        // SAFETY: NUL-terminated static env key.
+        let ptr = unsafe { getenv(b"__TEST_INDEX\0".as_ptr()) };
+        if ptr.is_null() {
+            return 0;
+        }
+        let mut acc: i64 = 0;
+        let mut i = 0usize;
+        // SAFETY: `getenv` returns a NUL-terminated C string.
+        unsafe {
+            loop {
+                let b = *ptr.add(i);
+                if b == 0 {
+                    break;
+                }
+                if !b.is_ascii_digit() {
+                    return 0;
+                }
+                acc = acc.saturating_mul(10).saturating_add(i64::from(b - b'0'));
+                i += 1;
+            }
+        }
+        acc
+    }
 }
 
 #[cfg(not(all(feature = "no-std", unix)))]
@@ -701,6 +726,14 @@ mod imp {
             .unwrap_or(1)
     }
 
+    pub(crate) fn env_test_index() -> i64 {
+        std::env::var("__TEST_INDEX")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+            .unwrap_or(0)
+    }
+
     pub(crate) unsafe fn spawn_detached(
         entry: unsafe extern "C" fn(*mut core::ffi::c_void) -> *mut core::ffi::c_void,
         arg: *mut core::ffi::c_void,
@@ -721,11 +754,11 @@ mod imp {
 pub use imp::os_abort;
 #[cfg_attr(not(feature = "c-abi"), allow(dead_code, unused_imports))]
 pub(crate) use imp::{
-    OsCondvar, OsMutex, alloc, available_parallelism, current_thread_id, dealloc, last_os_error,
-    math_acos, math_asin, math_atan, math_atan2, math_cos, math_cosh, math_exp, math_fma,
-    math_fma_f32, math_hypot, math_ln, math_log2, math_log10, math_pow, math_round, math_sin,
-    math_sinh, math_tan, math_tanh, monotonic_now_ns, os_exit, read_fd, realloc_mem, sleep_ms,
-    spawn_detached, unix_now_ns, write_fd, write_stderr_all, write_stdout_all,
+    OsCondvar, OsMutex, alloc, available_parallelism, current_thread_id, dealloc, env_test_index,
+    last_os_error, math_acos, math_asin, math_atan, math_atan2, math_cos, math_cosh, math_exp,
+    math_fma, math_fma_f32, math_hypot, math_ln, math_log2, math_log10, math_pow, math_round,
+    math_sin, math_sinh, math_tan, math_tanh, monotonic_now_ns, os_exit, read_fd, realloc_mem,
+    sleep_ms, spawn_detached, unix_now_ns, write_fd, write_stderr_all, write_stdout_all,
 };
 
 /// Zero-allocation in-place O(n log n) heapsort for `#![no_std]` array sorting.

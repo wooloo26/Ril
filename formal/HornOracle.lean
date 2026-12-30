@@ -783,6 +783,10 @@ def main (args : List String) : IO Unit := do
     let .ok prog := fromJson? (α := JsonMirProgram) json
       | throw (IO.userError "expected a JSON MIR program for mir-stack-escape")
     stdout.putStrLn (toJson (verifyMirStackEscapeProgram prog)).compress
+  else if args == ["mir-stack-escape-batch"] then
+    let .ok progs := fromJson? (α := List JsonMirProgram) json
+      | throw (IO.userError "expected a JSON array of MIR programs for mir-stack-escape-batch")
+    stdout.putStrLn (toJson (progs.map verifyMirStackEscapeProgram)).compress
   else if args == ["layout"] then
     let .ok queries := fromJson? (α := List JsonLayoutQuery) json
       | throw (IO.userError "expected a JSON array of layout queries")

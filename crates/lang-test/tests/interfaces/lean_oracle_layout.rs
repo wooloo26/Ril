@@ -1,6 +1,8 @@
-use std::collections::BTreeMap;
+#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
-use lang_driver::Driver;
+use std::{collections::BTreeMap, fmt::Write as _, fs, process::Command};
+
+use lang_driver::{Driver, c::find_c_compiler};
 use lang_source::diag::Code;
 use lang_test::{Stage, Unit, VirtualPackage};
 use lang_ty::Value;
@@ -311,4 +313,245 @@ fn main() -> () { () }
         "expected E0364 for non-power-of-two align(3) matching Lean redline_non_pow2_bitmask_mismatch, got: {:?}",
         checked.result.diagnostics
     );
+}
+
+#[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
+fn generated_48_flat_c_structs_three_way_rust_lean_and_c11_compiler_agree() {
+    let oracle = require_horn_oracle();
+
+    // Base field primitives: (ril_type, c_decl_prefix, c_decl_suffix, size, align).
+    let prims: [(&str, &str, &str, u64, u64); 12] = [
+        ("U8", "uint8_t ", "", 1, 1),
+        ("I8", "int8_t ", "", 1, 1),
+        ("U16", "uint16_t ", "", 2, 2),
+        ("I16", "int16_t ", "", 2, 2),
+        ("U32", "uint32_t ", "", 4, 4),
+        ("I32", "int32_t ", "", 4, 4),
+        ("U64", "uint64_t ", "", 8, 8),
+        ("I64", "int64_t ", "", 8, 8),
+        ("f32", "float ", "", 4, 4),
+        ("f64", "double ", "", 8, 8),
+        ("[3]U8", "uint8_t ", "[3]", 3, 1),
+        ("[3]f32", "float ", "[3]", 12, 4),
+    ];
+
+    let mut ril_src = String::from(
+        "@no(gc, panic)\nuse std/meta\nuse std/sys\nuse std/core::(U8, I8, U16, I16, U32, I32, U64, I64)\n\n",
+    );
+    let mut c_src =
+        String::from("#include <stddef.h>\n#include <stdint.h>\n#include <stdalign.h>\n\n");
+
+    let mut queries: Vec<LeanLayoutQuery> = Vec::with_capacity(48);
+    let mut field_counts: Vec<usize> = Vec::with_capacity(48);
+    let mut state: u64 = 0x1A70_0748_C110_0001u64;
+    let mut next_u64 = || -> u64 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+
+    for idx in 0..48usize {
+        let is_packed = (idx % 3) == 1;
+        let min_align = match idx % 6 {
+            2 => Some(4u64),
+            3 => Some(8u64),
+            4 => Some(16u64),
+            5 => Some(32u64),
+            _ => None,
+        };
+        let n_fields = 1 + ((next_u64() as usize) % 6);
+        field_counts.push(n_fields);
+
+        let mut layout_parts = vec!["c: true".to_owned()];
+        if is_packed {
+            layout_parts.push("packed: true".to_owned());
+        }
+        if let Some(a) = min_align {
+            layout_parts.push(format!("align: {a}"));
+        }
+        let _ = writeln!(
+            ril_src,
+            "meta[Sys::Layout::(.{{ {} }})]",
+            layout_parts.join(", ")
+        );
+
+        let mut c_attrs = Vec::new();
+        if is_packed {
+            c_attrs.push("packed".to_owned());
+        }
+        if let Some(a) = min_align {
+            c_attrs.push(format!("aligned({a})"));
+        }
+        if c_attrs.is_empty() {
+            let _ = writeln!(c_src, "typedef struct {{");
+        } else {
+            let _ = writeln!(
+                c_src,
+                "typedef struct __attribute__(({})) {{",
+                c_attrs.join(", ")
+            );
+        }
+
+        let mut ril_fields = Vec::with_capacity(n_fields);
+        let mut lean_fields = Vec::with_capacity(n_fields);
+        for fi in 0..n_fields {
+            let p_idx = (next_u64() as usize) % prims.len();
+            let (ril_ty, c_pre, c_suf, sz, al) = prims[p_idx];
+            ril_fields.push(format!("f{fi}: {ril_ty}"));
+            lean_fields.push(LeanFieldSpec {
+                size: sz,
+                align: al,
+            });
+            let _ = writeln!(c_src, "    {c_pre}f{fi}{c_suf};");
+        }
+        let _ = writeln!(
+            ril_src,
+            "pub type nom S{idx}(.{{ {} }})",
+            ril_fields.join(", ")
+        );
+        let _ = writeln!(c_src, "}} S{idx};\n");
+
+        let _ = writeln!(ril_src, "meta let S{idx}_SZ: int = Meta::size_of(<S{idx}>)");
+        let _ = writeln!(
+            ril_src,
+            "meta let S{idx}_AL: int = Meta::align_of(<S{idx}>)"
+        );
+        for fi in 0..n_fields {
+            let _ = writeln!(
+                ril_src,
+                "meta let S{idx}_O{fi}: int = Meta::offset_of(<S{idx}>, \"f{fi}\")"
+            );
+        }
+        ril_src.push('\n');
+
+        queries.push(LeanLayoutQuery {
+            fields: lean_fields,
+            is_packed,
+            min_align,
+        });
+    }
+
+    let params_str: Vec<String> = (0..48).map(|i| format!("p{i}: S{i}")).collect();
+    let _ = writeln!(ril_src, "pub fn probe({}) -> U32 {{", params_str.join(", "));
+    for i in 0..48 {
+        let _ = writeln!(ril_src, "    let _ = p{i}");
+    }
+    ril_src.push_str("    0\n}\n");
+
+    // 1. Rust analysis + Meta::size_of/align_of/offset_of + TypedProgram::flat_layout_info.
+    let mut pkg = VirtualPackage::new(Unit::Lib);
+    pkg.insert(pkg.entry.clone(), ril_src.as_bytes().to_vec());
+    let (typed, _) = Driver
+        .analyze(&pkg)
+        .expect("analyze 48-struct layout module");
+
+    // 2. Lean `horn-oracle layout` batch.
+    let input = serde_json::to_vec(&queries).expect("serialize 48 layout queries");
+    let output = query(&oracle, "layout", &input).expect("Lean layout oracle batch");
+    let lean_answers: Vec<LeanLayoutAnswer> =
+        serde_json::from_slice(&output).expect("decode 48 LeanLayoutAnswers");
+    assert_eq!(lean_answers.len(), 48);
+
+    let probe_id = typed
+        .hir
+        .definitions()
+        .find(|(_, d)| !typed.hir.is_stdlib_file(d.name.span.file) && d.name.value == "probe")
+        .map(|(id, _)| id)
+        .expect("probe fn");
+    let probe_params = &typed
+        .callables
+        .get(&probe_id)
+        .expect("probe callable")
+        .parameters;
+    assert_eq!(probe_params.len(), 48);
+
+    for (idx, ((lean_ans, &nf), param)) in lean_answers
+        .iter()
+        .zip(&field_counts)
+        .zip(probe_params)
+        .enumerate()
+    {
+        let sz = meta_const_u64(&typed, &format!("S{idx}_SZ")).expect("size_of");
+        let al = meta_const_u64(&typed, &format!("S{idx}_AL")).expect("align_of");
+        let mut offsets = Vec::with_capacity(nf);
+        for fi in 0..nf {
+            offsets.push(meta_const_u64(&typed, &format!("S{idx}_O{fi}")).expect("offset_of"));
+        }
+        let rust_ans = LeanLayoutAnswer {
+            offsets,
+            total_size: sz,
+            total_align: al,
+        };
+        assert_eq!(
+            &rust_ans, lean_ans,
+            "S{idx}: Rust Meta layout disagreed with Lean oracle"
+        );
+        let flat_info = typed
+            .flat_layout_info(&param.ty)
+            .expect("resolved flat layout")
+            .expect("flat struct layout");
+        assert_eq!(
+            flat_info,
+            (lean_ans.total_size, lean_ans.total_align),
+            "S{idx}: flat_layout_info disagreed with Lean oracle"
+        );
+
+        // Emit C11 `_Static_assert`s verifying host C compiler agrees on sizeof, alignof, offsetof.
+        let _ = writeln!(
+            c_src,
+            "_Static_assert(sizeof(S{idx}) == {}u, \"S{idx} sizeof\");",
+            lean_ans.total_size
+        );
+        let _ = writeln!(
+            c_src,
+            "_Static_assert(_Alignof(S{idx}) == {}u, \"S{idx} alignof\");",
+            lean_ans.total_align
+        );
+        for (fi, &off) in lean_ans.offsets.iter().enumerate() {
+            let _ = writeln!(
+                c_src,
+                "_Static_assert(offsetof(S{idx}, f{fi}) == {off}u, \"S{idx}.f{fi} offsetof\");"
+            );
+        }
+    }
+
+    // 3. Cross-check all 48 structs with real host C11 compiler (`-std=c11 -fsyntax-only`).
+    let dir = tempfile::tempdir().expect("tempdir");
+    let c_path = dir.path().join("layout_check_48.c");
+    fs::write(&c_path, &c_src).expect("write layout_check_48.c");
+    let cc = find_c_compiler(None).expect("C11 compiler available");
+    let out = Command::new(&cc)
+        .arg("-std=c11")
+        .arg("-Wall")
+        .arg("-Wextra")
+        .arg("-Werror")
+        .arg("-fsyntax-only")
+        .arg(&c_path)
+        .output()
+        .expect("invoke C11 compiler");
+    assert!(
+        out.status.success(),
+        "C11 compiler disagreed with Rust+Lean layout:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Optional 32-bit freestanding RISC-V cross-check when `clang` supports `--target=riscv32-unknown-elf`.
+    if let Ok(rv) = Command::new("clang")
+        .arg("-std=c11")
+        .arg("-ffreestanding")
+        .arg("--target=riscv32-unknown-elf")
+        .arg("-fsyntax-only")
+        .arg(&c_path)
+        .output()
+        && !String::from_utf8_lossy(&rv.stderr).contains("unknown target")
+        && !String::from_utf8_lossy(&rv.stderr).contains("file not found")
+    {
+        assert!(
+            rv.status.success(),
+            "clang riscv32 freestanding disagreed with Rust+Lean layout:\n{}",
+            String::from_utf8_lossy(&rv.stderr)
+        );
+    }
 }

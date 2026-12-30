@@ -1,14 +1,20 @@
-use std::ffi::OsStr;
+#![allow(clippy::expect_used, clippy::panic)]
 
-use lang_driver::{CompileOptions, Driver};
+use std::{
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use lang_driver::{CompileOptions, Compiler, Driver};
 use lang_mir::{
     Block, BlockId, Function, FunctionId, Instruction, MemDomain, MemPolicy, MirTy, Program,
     Register, RuntimeOp, ScalarAbi, StackCompositeKind, Target, Terminator,
-    oracle_wire::{export_program_all, export_program_reachable},
+    oracle_wire::{WireMirProgram, export_program_all, export_program_reachable},
     verify_mem_contracts,
 };
 use lang_source::target::{CompileTarget, NoProfile};
-use lang_test::{Unit, VirtualPackage};
+use lang_test::{CaseMode, Stage, Unit, VirtualPackage};
 use serde::Deserialize;
 
 use super::lean_oracle::{query, require_horn_oracle};
@@ -24,6 +30,14 @@ struct LeanMirVerdict {
 
 fn check_mir_with_lean(oracle: &OsStr, wire_json: &[u8]) -> Result<Vec<LeanMirVerdict>, String> {
     let output = query(oracle, "mir-stack-escape", wire_json).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&output).map_err(|e| e.to_string())
+}
+
+fn check_mir_batch_with_lean(
+    oracle: &OsStr,
+    wire_json: &[u8],
+) -> Result<Vec<Vec<LeanMirVerdict>>, String> {
+    let output = query(oracle, "mir-stack-escape-batch", wire_json).map_err(|e| e.to_string())?;
     serde_json::from_slice(&output).map_err(|e| e.to_string())
 }
 
@@ -608,4 +622,136 @@ fn negative_mir_contract_mutations_agree_between_rust_and_lean() {
             "{label}: Rust vs Lean overall verdict diverged"
         );
     }
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("repo root")
+        .to_path_buf()
+}
+
+#[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
+fn corpus_mir_programs_agree_with_lean_stack_escape_oracle_batch() {
+    let oracle = require_horn_oracle();
+    let root = repo_root();
+
+    let mut corpus: Vec<(String, VirtualPackage)> = Vec::new();
+
+    // 1. All standalone benchmarks under `benches/nogc` and `benches/gc`.
+    for (dir_rel, no_prof) in [
+        ("benches/nogc", NoProfile::NOGC),
+        ("benches/gc", NoProfile::NONE),
+    ] {
+        let dir = root.join(dir_rel);
+        if let Ok(rd) = fs::read_dir(&dir) {
+            let mut paths: Vec<PathBuf> = rd
+                .filter_map(|e| e.ok().map(|x| x.path()))
+                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("ril"))
+                .collect();
+            paths.sort();
+            for p in paths {
+                if let Ok(bytes) = fs::read(&p) {
+                    let stem = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("bench")
+                        .to_owned();
+                    let mut pkg = VirtualPackage::new(Unit::Bin);
+                    pkg.no = no_prof;
+                    pkg.insert(pkg.entry.clone(), bytes);
+                    corpus.push((format!("{dir_rel}/{stem}"), pkg));
+                }
+            }
+        }
+    }
+
+    // 2. Showcase examples loaded as full packages.
+    for ex_rel in ["examples/hello", "examples/json_meta", "examples/dag_check"] {
+        let ex_dir = root.join(ex_rel);
+        if let Ok(pkg) = lang_driver::load_package(&ex_dir, Unit::Bin) {
+            corpus.push((ex_rel.to_owned(), pkg));
+        }
+    }
+
+    // 3. Deterministically sampled passing `@run` cases from `tests/*.ril` across diverse suites.
+    let suites = lang_test::discover(&root.join("tests")).expect("discover tests/*.ril");
+    let mut suite_picked = 0usize;
+    for suite in suites {
+        let mut per_suite = 0usize;
+        for case in suite.cases {
+            if per_suite >= 6 || suite_picked >= 70 {
+                break;
+            }
+            if matches!(case.mode, CaseMode::RunPass)
+                && case.stage == Stage::Run
+                && case.pkg.unit == Unit::Bin
+                && case.pkg.target == CompileTarget::Native
+            {
+                corpus.push((format!("tests/{}::{}", suite.name, case.id), case.pkg));
+                per_suite += 1;
+                suite_picked += 1;
+            }
+        }
+    }
+
+    assert!(
+        corpus.len() >= 60,
+        "expected >= 60 real corpus programs, collected {}",
+        corpus.len()
+    );
+
+    let mut labels: Vec<String> = Vec::with_capacity(corpus.len() * 2);
+    let mut wire_batch: Vec<WireMirProgram> = Vec::with_capacity(corpus.len() * 2);
+
+    for opt_stack_promote in [false, true] {
+        let compiler = Compiler::incremental(CompileOptions {
+            opt_stack_promote,
+            ..CompileOptions::default()
+        });
+        for (name, pkg) in &corpus {
+            let mir = compiler.lower(pkg).unwrap_or_else(|diags| {
+                panic!("{name} (opt={opt_stack_promote}) MIR lower failed: {diags:?}")
+            });
+            verify_mem_contracts(&mir).unwrap_or_else(|err| {
+                panic!("{name} (opt={opt_stack_promote}) Rust verify_mem_contracts failed: {err:?}")
+            });
+            let wire = export_program_reachable(&mir);
+            assert!(
+                !wire.functions.is_empty(),
+                "{name} (opt={opt_stack_promote}) exported 0 functions"
+            );
+            labels.push(format!("{name} (opt={opt_stack_promote})"));
+            wire_batch.push(wire);
+        }
+    }
+
+    let wire_json = serde_json::to_vec(&wire_batch).expect("serialize batch WireMirProgram");
+    let batch_verdicts =
+        check_mir_batch_with_lean(&oracle, &wire_json).expect("Lean mir-stack-escape-batch");
+    assert_eq!(batch_verdicts.len(), wire_batch.len());
+
+    let mut total_fns = 0usize;
+    for ((label, wire), verdicts) in labels.iter().zip(&wire_batch).zip(&batch_verdicts) {
+        assert_eq!(
+            verdicts.len(),
+            wire.functions.len(),
+            "{label}: verdict count mismatch"
+        );
+        for v in verdicts {
+            assert!(
+                v.stack_escape_ok && v.managed_gc_stores_ok && v.strict_arena_ok,
+                "{label}: Lean oracle rejected fn #{} `{}`: {v:?}",
+                v.id,
+                v.name
+            );
+        }
+        total_fns += verdicts.len();
+    }
+    assert!(
+        total_fns >= 300,
+        "expected >= 300 Lean-verified functions across corpus batch, got {total_fns}"
+    );
 }

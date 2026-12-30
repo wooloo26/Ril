@@ -22,7 +22,7 @@ pub struct PyBuildArtifacts {
     pub contract_paths: Vec<PathBuf>,
 }
 
-fn find_python() -> Option<String> {
+pub(crate) fn find_python() -> Option<String> {
     for bin in ["python3", "python"] {
         if Command::new(bin)
             .arg("--version")

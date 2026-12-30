@@ -46,6 +46,7 @@ jobs:
       - run: just verify-lang
       - run: just doc-check
       - run: just spec-audit
+      - run: just fuzz-smoke
 
   compiler-opt:
     runs-on: ubuntu-latest
@@ -71,6 +72,7 @@ jobs:
         with:
           tool: just
       - run: just c-check
+      - run: just c-e2e-san
 
   py-runtime:
     runs-on: ubuntu-latest

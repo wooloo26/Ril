@@ -484,8 +484,44 @@ static inline void ril_core_rt_destroy(RilCoreRuntime *rt) {
 }
 
 static inline int32_t ril_nogc_finish(RilCoreRuntime *rt, uint64_t val) {
-    (void)val;
-    return rt->unwinding ? 1 : 0;
+    if (rt->unwinding) {
+        return 1;
+    }
+    if (val != 0 && (val & 7u) == 0) {
+        const RilHeader *h = (const RilHeader *)(uintptr_t)val;
+        /* Tag ID 3 is always `Result::Err` in Ril MIR. */
+        if (h->kind == RIL_KIND_TAG1 && h->aux == 3u) {
+#ifndef RIL_FREESTANDING
+            const RilTag1 *t = (const RilTag1 *)(uintptr_t)val;
+            if (t->payload != 0 && (t->payload & 7u) == 0) {
+                const RilHeader *ph = (const RilHeader *)(uintptr_t)t->payload;
+                if (ph->kind == RIL_KIND_STATIC_STR || ph->kind == RIL_KIND_STATIC_BYTES) {
+                    const RilStaticBytes *sb = (const RilStaticBytes *)(uintptr_t)t->payload;
+                    if (sb->ptr != NULL && sb->len > 0) {
+                        fprintf(stderr, "%.*s\n", (int)sb->len, (const char *)sb->ptr);
+                    }
+                }
+            }
+#endif
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static inline uint64_t ril_test_index(RilCoreRuntime *rt) {
+    (void)rt;
+#ifndef RIL_FREESTANDING
+    const char *raw = getenv("__TEST_INDEX");
+    if (raw != NULL && raw[0] != '\0') {
+        char *end = NULL;
+        long long v = strtoll(raw, &end, 10);
+        if (end != raw && *end == '\0' && v >= 0) {
+            return ril_tag_int((int64_t)v);
+        }
+    }
+#endif
+    return ril_tag_int(0);
 }
 
 static inline uint64_t ril_cleanup_enter(RilCoreRuntime *rt) {

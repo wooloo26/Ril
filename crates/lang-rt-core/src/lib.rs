@@ -21,6 +21,8 @@ mod os;
 mod sret;
 pub mod sync;
 mod sys_ops;
+#[cfg(all(test, not(all(feature = "no-std", unix))))]
+mod tests;
 
 pub use arena::*;
 pub use buf::*;
