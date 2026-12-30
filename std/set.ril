@@ -1,6 +1,12 @@
 -- Insertion-ordered set operations.
 
+use std/core::(HasLen, IsSome)
 pub use std/core::Set
+
+type fn PopPost<res: Option<E>, xs: C, E, C |> HasLen> -> bool {
+    (!IsSome<res> && Len<Pre<xs>> == 0 && Len<xs> == 0) ||
+        (IsSome<res> && Len<Pre<xs>> >= 1 && Len<xs> == Len<Pre<xs>> - 1)
+}
 
 -- Creates an empty `Set<T>`.
 pub fn empty<T>() @gc -> new Set<T> |> LenEq<0>
@@ -26,7 +32,7 @@ where -> !in(value, set) && Len<Pre<set>> - 1 <= Len<set> && Len<set> <= Len<Pre
     raw_remove(mut set, value) != None
 }
 
-mut fn raw_pop_entry<T>(mut set: Set<T>) -> ?(T, ()) |> PopResult<set>
+mut fn raw_pop_entry<T>(mut set: Set<T>) -> ?(T, ()) |> PopPost<set>
 
 -- Removes every element from `set` in place.
 pub mut fn clear<T>(mut set: Set<T>) @gc -> () where -> Len<set> == 0 {

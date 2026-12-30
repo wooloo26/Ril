@@ -14,7 +14,7 @@ pub eff(sub) Task {
 }
 
 -- Lexical structured-concurrency scope handle returned by `Task::scope`.
-meta[Meta::ThreadPinned]
+meta[Meta::NonPortable]
 pub type(sub) nom Scope(.{ var id: U64 })
 
 -- Scope-managed handle for a spawned child fiber.
@@ -36,8 +36,8 @@ fn scope_exit_raw(sid: U64) -> ()
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Task` reactor
 fn wait_fd_raw(fd: I32, events: I32) @Task @io -> I32
 
-fn sim_enter_raw(seed: U64, start_ms: U62) -> I64
-fn sim_exit_raw(prev: I64) -> ()
+fn simulate_enter_raw(seed: U64, start_ms: U62) -> I64
+fn simulate_exit_raw(prev: I64) -> ()
 fn host_enter_raw() @io -> I64
 fn host_exit_raw(prev: I64) @io -> ()
 fn clock_ms_raw() -> U62
@@ -266,13 +266,13 @@ pub fn host<T, @E>(action: fn() @Task @Time::Timer @Sync @E &.. -> via T)
 }
 
 -- Runs `action` under a seeded deterministic discrete-event concurrency and virtual-time simulator.
-pub fn sim<T, @E>(
+pub fn simulate<T, @E>(
     seed: U64 = 1,
     start_ms: U62 = 0,
     action: fn() @Task @Time::Timer @Sync @E &.. -> via T,
 ) @E @gc -> via(action) T {
     with Sync = .{}
-    let prev = sim_enter_raw(seed, start_ms)
-    defer sim_exit_raw(prev)
+    let prev = simulate_enter_raw(seed, start_ms)
+    defer simulate_exit_raw(prev)
     run_runtime_effects(action)
 }

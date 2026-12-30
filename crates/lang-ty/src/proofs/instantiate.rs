@@ -482,6 +482,21 @@ impl Checker<'_> {
                     return Some(Atom::EntryVal(p));
                 }
                 if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
+                    if p.path.is_empty()
+                        && pp.path.is_empty()
+                        && !pp.is_entry
+                        && p.root != lang_hir::DefinitionId::SYNTHETIC
+                        && self.hir.definition(p.root).kind == lang_hir::DefinitionKind::Constant
+                        && let Some(crate::Value::Int(n)) = self.static_constant_value(p.root)
+                        && let Some(c) = num_traits::ToPrimitive::to_i128(n)
+                    {
+                        if c == 0 {
+                            return Some(Atom::Zero);
+                        }
+                        let t = dbm.fresh_temp();
+                        dbm.add_eq(t.clone(), Atom::Zero, c);
+                        return Some(t);
+                    }
                     let atom = if pp.is_entry {
                         Atom::EntryVal(p)
                     } else {

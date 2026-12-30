@@ -299,8 +299,8 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     let source = concat!(
         "type nom Rec(.{ a: int })\n",
         "type S = Rec |> Meta::Composite\n",
-        "fn check<T |> HasLen>(via t: T, x: Option<int>, y: Result<int, Panic::Report>) -> int {\n",
-        "    let _ = len(ref t)\n",
+        "fn check(xs: []int |> NonEmpty, x: Option<int>, y: Result<int, Panic::Report>) -> int {\n",
+        "    let _ = len(xs)\n",
         "    let fallback = match y {\n",
         "        Ok(n) -> n\n",
         "        Err(_) -> 0\n",
@@ -325,7 +325,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     let (panic_line, panic_col) = locate("Report")?;
     let (len_line, len_col) = locate("len(")?;
     let (so_line, so_col) = locate("Composite")?;
-    let (lt_line, lt_col) = locate("HasLen")?;
+    let (lt_line, lt_col) = locate("NonEmpty")?;
 
     let mut input = Vec::new();
     input.extend(frame_lsp(&json!({
@@ -395,7 +395,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
         (4, "Panic::Report", "std/core.ril"),
         (5, "len", "std/core.ril"),
         (6, "Composite", "std/meta.ril"),
-        (7, "HasLen", "std/core.ril"),
+        (7, "NonEmpty", "std/core.ril"),
     ] {
         let uri = frames
             .get(idx)

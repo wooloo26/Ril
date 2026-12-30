@@ -1,7 +1,7 @@
 -- Foreign function handles, structured boundary errors, and host async suspension.
 
 -- Generation-checked opaque host object reference; wrap in a sealed nominal or linear type for typed handles.
-meta[Meta::ThreadPinned, Meta::Opaque]
+meta[Meta::NonPortable, Meta::Opaque]
 pub type(sub) nom Handle(.{ var slot: U32, var gen: U32 })
 
 -- Must-consume 64-bit register-passed handle for manually managed `ffi(c)` resources.

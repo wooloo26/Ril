@@ -1103,7 +1103,7 @@ mut fn bad_set(mut s: Set<str>, x: str) -> bool {
 }
 
 -- @case dbm_unsat_match_if_block_and_let_irrefutable compile-pass
-type nom HttpClass(int) |> Between<100, 599>
+type nom HttpClass(100..=599)
 
 fn classify_http(c: HttpClass) -> str {
     match c._ {
@@ -1139,7 +1139,7 @@ fn irrefutable_nonempty_and_in(
     head + v
 }
 
-fn bitwise_and_shift_bounds(v |> Between<0, 65535>, raw: bytes) -> int |> Between<0, 255> {
+fn bitwise_and_shift_bounds(v: 0..=65535, raw: bytes) -> 0..=255 {
     let hi = (v >> 8) & 0xFF
     let lo = v & 0xFF
     match {
@@ -1321,7 +1321,7 @@ fn slice_conservation(xs: []int, ys: []int |> SameLen<xs>, a: int, b: int) -> in
 type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
 type fn Ordered<p: (int, int)> -> bool { p.0 <= p.1 }
 
-type nom Port(int) |> Between<1, 65535>
+type nom Port(1..=65535)
 type nom Span(.{ lo: int, hi: int }) |> ValidSpan
 type nom Pair(int, int) |> Ordered
 type nom NonEmptyList<T>([]T) |> NonEmpty
@@ -1352,7 +1352,7 @@ fn replace_whole_span_in_derive(h: Holder) -> Holder {
 }
 
 -- @case type_invariant_const_violation_is_e0323 compile-fail E0364
-type nom Port(int) |> Between<1, 65535>
+type nom Port(1..=65535)
 fn bad() -> Port {
     Port::(0)
     -- ^ E0364
@@ -1375,7 +1375,7 @@ fn bad() -> Pair {
 }
 
 -- @case type_invariant_opaque_no_implicit_bypass compile-fail E0301
-type(sub) nom Port(int) |> Between<1, 65535>
+type(sub) nom Port(1..=65535)
 fn forge(x: int) -> Port { x }
 -- ^ E0301
 
@@ -1664,14 +1664,15 @@ mut fn caller(mut m: [str: int]) -> int {
 
 -- @case angle_proof_arg_allows_pure_expressions_compile_pass compile-pass
 type fn Flag<ok: bool, c: bool> -> bool { ok == c }
+type fn InSpan<n: int, lo: int, hi: int> -> bool { in(n, lo..=hi) }
 meta fn max_idx() -> int { 10 }
-fn ok_len_sub(xs: []int, i |> Between<0, Len<xs> - 1>) -> int {
+fn ok_len_sub(xs: []int, i |> InSpan<0, Len<xs> - 1>) -> int {
     xs[i]
 }
-fn ok_hi_sub(hi |> Positive, x |> Between<0, hi - 1>) -> int {
+fn ok_hi_sub(hi |> Positive, x |> InSpan<0, hi - 1>) -> int {
     x + hi
 }
-fn ok_meta_expr(x |> Between<0, max_idx() - 1>) -> int {
+fn ok_meta_expr(x |> InSpan<0, max_idx() - 1>) -> int {
     x
 }
 fn ok_paren_cmp(x: int) -> bool |> Flag<(x > 0)> {
@@ -1679,9 +1680,10 @@ fn ok_paren_cmp(x: int) -> bool |> Flag<(x > 0)> {
 }
 
 -- @case angle_proof_arg_forbids_runtime_fn_call_is_e0306 compile-fail E0365
+type fn InSpan<n: int, lo: int, hi: int> -> bool { in(n, lo..=hi) }
 fn runtime_helper(x: int) -> int { x + 1 }
-fn bad(hi: int, x |> Between<0, runtime_helper(hi)>) -> int {
-    --                          ^ E0365
+fn bad(hi: int, x |> InSpan<0, runtime_helper(hi)>) -> int {
+    --                         ^ E0365
     x
 }
 
@@ -1843,7 +1845,10 @@ fn starts_slice(text: str, prefix: str) -> str {
         ""
     }
 }
-fn check_unified(xs: []int, ys: []int |> AtLeastLen<xs>) -> int {
+fn check_unified(xs: []int, ys: []int) -> int
+where
+    Len<ys> >= Len<xs>
+{
     let _c: Chunk<> = .{ size: 64 }
     let non_empty |> NonEmpty = [1, 2]
     let sp = make_span(1, 4)
@@ -2135,7 +2140,7 @@ where
 
 fn exact_mid_bounds(lo |> Nat, hi: int, mid: int) -> int
 where
-    AtLeast<hi, lo>
+    hi >= lo
     ExactMid<lo, hi, mid>
 {
     if mid < lo || mid > hi {
@@ -2186,7 +2191,7 @@ fn build_mesh_indices(verts: []f64) -> new [](0..Len<verts>) {
     out
 }
 
-fn lerp(a: f64 |> Finite, b: f64 |> Finite, t: f64 |> UnitInterval) -> f64 {
+fn lerp(a: f64 |> Float::Finite, b: f64 |> Float::Finite, t: f64 |> Float::UnitInterval) -> f64 {
     a + (b - a) * t
 }
 
@@ -2199,11 +2204,11 @@ fn safe_blend(a: f64, b: f64, t: f64) -> f64 {
 }
 
 -- @case f64_unit_interval_violation_is_e0323 compile-fail E0364
-fn need_unit(t: f64 |> UnitInterval) -> f64 {
+fn need_unit(t: f64 |> Float::UnitInterval) -> f64 {
     t
 }
 
-fn bad_unit(x: f64 |> Finite) -> f64 {
+fn bad_unit(x: f64 |> Float::Finite) -> f64 {
     need_unit(x)
     --        ^ E0364
 }
@@ -2237,13 +2242,13 @@ fn perm_get(xs: [n]int, perm: [n](0..n), i |> 0..n) -> int {
 
 type nom ServerCfg(.{
     host: str,
-    port |> Between<1, 65535> = 8080,
+    port: 1..=65535 = 8080,
     retries |> Nat = 3,
     slot |> 0..16 = 0,
 })
 
 type RawCfg = .{
-    port |> Between<1, 65535>,
+    port: 1..=65535,
     retries |> Nat,
     slot |> 0..16,
 }
@@ -2889,7 +2894,7 @@ fn bad_div_in_else(a: int, opt: ?int) -> int {
 }
 
 -- @case in_and_dynamic_range_proofs_and_static_duality compile-pass
-fn need_finite(x: f64 |> Finite) -> f64 { x }
+fn need_finite(x: f64 |> Float::Finite) -> f64 { x }
 
 fn get_via_in_guard(xs: []int, i |> in(0..Len<xs>)) -> int {
     xs[i]
@@ -2902,7 +2907,7 @@ where
     xs[i]
 }
 
-fn unit_float_is_finite(x |> in(0.0..=1.0)) -> f64 |> Finite {
+fn unit_float_is_finite(x |> in(0.0..=1.0)) -> f64 |> Float::Finite {
     x
 }
 
@@ -2960,6 +2965,7 @@ fn bad_impure(x: int) @Tick -> int {
 }
 
 -- @case higher_order_typefn_selfhosted_in_and_combinators_compile_pass compile-pass
+use std/core::(And, Not, Or)
 type fn Small<n: int> -> bool { n < 100 }
 type fn Large<n: int> -> bool { n >= 100 }
 type fn InRange<x: int, p: type fn(int) -> bool> -> bool { in(x, p) }
@@ -3016,6 +3022,7 @@ fn map_and_set_in_narrowing(m: [str: int], s: Set<str>, k: str) -> int {
 }
 
 -- @case higher_order_in_not_violation_const_e0323 compile-fail E0364
+use std/core::Not
 fn need_outside(x |> Not<0..10>) -> int { x }
 fn bad_const() -> int {
     need_outside(5)
@@ -3301,7 +3308,7 @@ sub Buf {
         c._.value = 0
     }
 
-    pub fn get(via c: Counter) -> int |> Between<0, c._.limit> {
+    pub fn get(via c: Counter) -> 0..=c._.limit {
         c._.value
     }
 }
@@ -3353,6 +3360,7 @@ type nom BadMutable(.{ var x: int }) |> (x >= 0)
 --   ^ E0356
 
 -- @case byte_unicode_scalar_implies_is_tag_pass compile-pass
+use std/core::(Implies, IsOk, IsSome)
 type fn ImpliesPos<ok: bool, x: int> -> bool { Implies<ok, (x > 0)> }
 
 fn check_pos(x: int) -> bool |> ImpliesPos<x> {
@@ -3360,7 +3368,7 @@ fn check_pos(x: int) -> bool |> ImpliesPos<x> {
 }
 
 fn take_byte(b |> U8) -> int { b }
-fn take_scalar(cp |> UnicodeScalar) -> int { cp }
+fn take_scalar(cp |> String::UnicodeScalar) -> int { cp }
 
 fn unwrap_some<T>(x: ?T) -> T
 where
@@ -3403,13 +3411,14 @@ fn exercise(x: int, opt: ?int, res: !<int, str>) -> int {
 }
 
 -- @case unicode_scalar_rejects_surrogate compile-fail E0364
-fn take_scalar(cp |> UnicodeScalar) -> int { cp }
+fn take_scalar(cp |> String::UnicodeScalar) -> int { cp }
 fn bad() -> int {
     take_scalar(0xD800)
     --          ^ E0364
 }
 
 -- @case is_some_rejects_none compile-fail E0364
+use std/core::IsSome
 fn require_some(x: ?int) -> int
 where
     IsSome<x>
@@ -3544,7 +3553,7 @@ fn median_and_p95(xs: []int) -> int {
 -- @case stage2_exact_div_rem_shift_and_concat_len compile-pass
 use std/string
 
-fn shift_and_concat(a: str, b: str, x |> Between<0, 100>) -> Nat {
+fn shift_and_concat(a: str, b: str, x: 0..=100) -> Nat {
     let c = "{a}{b}"
     let half = x >> 1
     let dbl = half << 1
@@ -3575,21 +3584,21 @@ fn no_half_int(x |> Nat) -> Nat {
 
 -- @case stage2_f64_intervals_and_math_implies compile-pass
 use std/math
-fn bounded_f64(n |> Between<0, 100>) -> f64 |> Finite {
+fn bounded_f64(n: 0..=100) -> f64 |> Float::Finite {
     let f = Int::to_float<f64>(n)
     let r = Math::sqrt(f)
     Float::abs(r)
 }
 
 -- @case stage2_f64_overflow_not_finite_rejected compile-fail E0364
-fn overflow_sum() -> f64 |> Finite {
+fn overflow_sum() -> f64 |> Float::Finite {
     let huge = 1.0e308
     huge + huge
     -- ^ E0364
 }
 
 -- @case stage2_euf_mccarthy_row_and_map_cardinality compile-pass
-mut fn row_and_map(mut xs: []int, i |> InBounds<xs>, j |> InBounds<xs>) -> int |> Between<0, 42> {
+mut fn row_and_map(mut xs: []int, i |> InBounds<xs>, j |> InBounds<xs>) -> 0..=42 {
     if i != j {
         xs[i] = 42
         xs[j] = 7
@@ -3604,7 +3613,7 @@ mut fn row_and_map(mut xs: []int, i |> InBounds<xs>, j |> InBounds<xs>) -> int |
     }
 }
 
-mut fn map_three_keys(mut m: [str: int]) -> int |> AtLeast<3> {
+mut fn map_three_keys(mut m: [str: int]) -> 3.. {
     m["a"] = 1
     m["b"] = 2
     m["c"] = 3
@@ -3625,6 +3634,7 @@ fn copy_ints(xs: []int) -> new []int |> SameLen<xs> {
 
 -- @case stage3_all_forall_push_swap_and_read compile-pass
 use std/array
+use std/core::All
 
 fn sum_indexed_states(states: []int, next_ids: []int |> All<0..Len<states>>) -> int {
     loop 0..len(next_ids) as i, 0 as acc {
@@ -4784,7 +4794,7 @@ where
     Array::push(mut xs, b)
 }
 
-mut fn custom_pop<T>(mut xs: []T) @gc -> new ?T |> PopResult<xs> {
+mut fn custom_pop<T>(mut xs: []T) @gc -> new ?T |> Array::PopPost<xs> {
     Array::pop(mut xs)
 }
 

@@ -313,7 +313,7 @@ pub fn signal_host<T, @E>(action: fn() @Signal @E &.. -> via T) @Task @io @E @gc
 }
 
 -- Runs `action` with `Process::Signal` driven by a deterministic `(at_ms, sig)` schedule.
-pub fn signal_sim<T, @E>(
+pub fn signal_simulate<T, @E>(
     script: [](U62, SignalKind),
     action: fn() @Signal @E &.. -> via T,
 ) @Task @Time::Sleep @Sync @E @gc -> via(action) T {

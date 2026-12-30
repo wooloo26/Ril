@@ -1,7 +1,15 @@
 -- UTF-8 text and Unicode scalar operations.
 
 pub use std/core::MAX_SCALAR
-use std/core::U62_MAX
+use std/core::(Or, U62_MAX)
+
+-- Valid Unicode scalar code point (excluding UTF-16 surrogates).
+pub type UnicodeScalar = 0..=MAX_SCALAR |> Or<0..=0xD7FF, 0xE000..=MAX_SCALAR>
+
+-- Postcondition asserting `Len<a> >= Len<b>` whenever the boolean result is `true`.
+pub type fn ImpliesAtLeastLen<ok: bool, a: str, b: str> -> bool {
+    if ok { Len<a> >= Len<b> } else { true }
+}
 
 -- Renders any Ril value (including cyclic graphs) as a canonical string representation.
 --
@@ -69,6 +77,7 @@ pub use Builder::Builder
 -- Stateful UTF-8 byte-backed cursor decoding Unicode scalars in O(1) per step.
 pub sub Cursor {
     use std/core::MAX_SCALAR
+    use Super::UnicodeScalar
 
     -- UTF-8 text cursor holding encoded bytes and a sealed scalar-aligned byte offset.
     pub type nom Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>

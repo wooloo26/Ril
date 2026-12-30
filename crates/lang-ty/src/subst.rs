@@ -211,7 +211,7 @@ fn try_map_slice<T: Clone>(items: &[T], mut map: impl FnMut(&T) -> Option<T>) ->
 
 /// Single-pass copy-on-change type rewrite. Returns `None` when no descendant changed,
 /// avoiding intermediate `Vec`/`BTreeMap`/`Arc` allocations along unchanged paths.
-pub(super) fn try_transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> Option<Ty> {
+pub(crate) fn try_transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> Option<Ty> {
     if let Some(replaced) = f(ty) {
         return Some(replaced);
     }

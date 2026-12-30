@@ -141,7 +141,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Meta", "Slot", Slot, None),
         ptype("Meta", "Field", Field, None),
         ptype("Core", "AttributeSpec", AttrSpec, None),
-        ptype("Core", "ThreadPinned", MetaThreadPinned, None),
+        ptype("Core", "NonPortable", MetaNonPortable, None),
         ptype("Core", "Owns", MetaOwns, None),
         ptype("Core", "MustHandle", MetaMustHandle, None),
         ptype("Core", "Opaque", MetaOpaque, None),
@@ -2082,7 +2082,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Task",
-            "sim_enter_raw",
+            "simulate_enter_raw",
             Runtime,
             Some(Op::ConcSimEnter),
             Some(ConcSimEnter),
@@ -2090,7 +2090,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Task",
-            "sim_exit_raw",
+            "simulate_exit_raw",
             Runtime,
             Some(Op::ConcSimExit),
             Some(ConcSimExit),

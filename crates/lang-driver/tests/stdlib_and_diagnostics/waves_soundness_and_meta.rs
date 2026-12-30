@@ -79,7 +79,7 @@ use std/test::assert
         ("fn main() -> () { let _ = 1._ }\n", Code::E0301),
         ("fn main() -> () { let _ = len(1) }\n", Code::E0301),
         (
-            "fn f<T |> HasLen>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",
+            "use std/core::HasLen\nfn f<T |> HasLen>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",
             Code::E0301,
         ),
         (

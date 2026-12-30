@@ -222,7 +222,7 @@ function scheduleSimPump(ctx: JsSimContext): void {
     // No runnable fibers, no yields, no timers, yet waiters remain parked -> deterministic deadlock.
     if (ctx.waiters.size > 0) {
       const err = new Error(
-        "Task::sim deadlock: all fibers parked with no runnable tasks or pending timers",
+        "Task::simulate deadlock: all fibers parked with no runnable tasks or pending timers",
       );
       const pending = Array.from(ctx.waiters.entries());
       ctx.waiters.clear();

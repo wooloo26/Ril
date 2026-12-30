@@ -1,5 +1,6 @@
 -- Integer limits, ordering, arithmetic, parsing, formatting, and float conversion.
 
+use std/core::Implies
 pub use std/core::(
     I8_MAX,
     I8_MIN,
@@ -29,17 +30,17 @@ pub fn compare(a: int, b: int) -> Ordering {
 }
 
 -- Returns the smaller of `a` and `b`.
-pub fn min(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
+pub fn min(a: int, b: int) -> ..=a |> ..=b {
     if a < b { a } else { b }
 }
 
 -- Returns the larger of `a` and `b`.
-pub fn max(a: int, b: int) -> int |> AtLeast<a> |> AtLeast<b> {
+pub fn max(a: int, b: int) -> a.. |> b.. {
     if a > b { a } else { b }
 }
 
 -- Clamps `x` into `[lo, hi]`.
-pub fn clamp(x: int, lo: int, hi |> AtLeast<lo>) -> int |> Between<lo, hi> {
+pub fn clamp(x: int, lo: int, hi: lo..) -> lo..=hi {
     match {
         x < lo -> lo
         x > hi -> hi

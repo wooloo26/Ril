@@ -34,7 +34,7 @@ pub enum AllocRegion {
     /// Static `.rodata`, immediate value, global constant, or GC heap.
     #[default]
     StaticOrGc,
-    /// Manually owned non-GC heap resource (`Sys::Buffer<T>`, `Sys::Region`).
+    /// Manually owned non-GC heap resource (`Sys::Buffer<T>`, `Sys::Arena::Arena`).
     OwnedHeap,
     /// Caller's active allocation region inside a region-portable function.
     CallerAlloc,

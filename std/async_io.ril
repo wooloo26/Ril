@@ -6,7 +6,7 @@ pub use std/sys::IoError
 use std/time
 
 -- Must-consume handle owning an in-flight zero-copy async I/O buffer; finish with `finish` or cancel via `defer`.
-meta[Meta::ThreadPinned]
+meta[Meta::NonPortable]
 pub linear type(sub) nom Operation(U64)
 
 -- Successful async I/O completion returning byte count transferred and the reclaimed buffer.
@@ -58,7 +58,7 @@ pub with fn host() @io @with(AsyncIo) -> () {
 }
 
 -- Runs `action` against a deterministic virtual I/O ring simulator with scripted `payload` and `latency_ms`.
-pub fn sim<T, @E>(
+pub fn simulate<T, @E>(
     latency_ms: U62 = 0,
     payload: bytes = bytes"",
     action: fn() @AsyncIo @E &.. -> via T,
@@ -66,7 +66,7 @@ pub fn sim<T, @E>(
     let mut next_id = IdGen.{ var cur: 1 }
     let mut bufs: [U64: I64] = [:]
     let mut counts: [U64: U62] = [:]
-    defer drain_sim_bufs(mut bufs)
+    defer drain_simulation_buffers(mut bufs)
     with {
         AsyncIo::submit_read = ^mut \ref _fd, buf -> {
             let id = alloc_op_id(mut next_id)
@@ -106,7 +106,7 @@ pub fn sim<T, @E>(
                 None -> {
                     match Sys::Buffer::alloc<U8>(0, 0) {
                         Ok(fallback) -> Err(Failure.{ error: IoError::Closed, buffer: fallback })
-                        Err(_) -> panic("async_io sim zero-length fallback alloc failed")
+                        Err(_) -> panic("async_io simulate zero-length fallback alloc failed")
                     }
                 }
             }
@@ -132,7 +132,7 @@ where
     }
 }
 
-mut fn drain_sim_bufs(mut m: [U64: I64]) -> () {
+mut fn drain_simulation_buffers(mut m: [U64: I64]) -> () {
     for 0..len(ref m) {
         if let Some(_, h) = Map::pop_entry(mut m) {
             Sys::Buffer::free<U8>(Sys::Buffer::(h))

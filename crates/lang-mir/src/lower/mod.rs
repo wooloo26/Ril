@@ -1283,6 +1283,7 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::StrStartsWith
                 | RuntimeOp::StrEndsWith
                 | RuntimeOp::StrContains => MirTy::Bool,
+                RuntimeOp::BytesCmp => MirTy::SmallInt,
                 RuntimeOp::F64Literal => MirTy::F64,
                 RuntimeOp::ToF32 => MirTy::F32,
                 RuntimeOp::F64RemRaw

@@ -228,18 +228,6 @@ impl<'a> Collector<'a> {
                     }
                     _ => {}
                 }
-                if matches!(op_str, "<" | "<=" | ">" | ">=")
-                    && left_ty.is_some_and(|t| matches!(t.erased_base(), Ty::Str | Ty::Bytes))
-                {
-                    self.seed_gc(
-                        ctx,
-                        span,
-                        WitnessCause::GcAlloc,
-                        format!(
-                            "lexicographic `{op_str}` on str/bytes uses managed runtime comparison"
-                        ),
-                    );
-                }
                 if matches!(
                     op_str,
                     "+" | "-"

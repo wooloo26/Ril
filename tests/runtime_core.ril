@@ -2346,8 +2346,8 @@ fn use_user_assert_and_math(x: int, a: f64, b: f64) -> int {
     require_true(x > 0)
     let q = 100 / x
     let bonus = if Float::is_finite(a) && !Float::is_nan(b) {
-        let _: f64 |> Finite = a
-        let _: f64 |> NonNaN = b
+        let _: f64 |> Float::Finite = a
+        let _: f64 |> Float::NonNaN = b
         1
     } else {
         0
@@ -2417,7 +2417,7 @@ fn main() -> () {
 type AsciiDigit = '0'..='9'
 meta let QUOTE = '"'
 
-fn digit_value(c |> '0'..='9') -> int |> Between<0, 9> {
+fn digit_value(c: '0'..='9') -> 0..=9 {
     c - '0'
 }
 
@@ -2775,6 +2775,7 @@ fn main() -> () {
 }
 
 -- @case in_generator_recur_in_and_array_comp_all_sources run-pass
+use std/core::All
 fn double_same_len(xs: []int) -> new []int |> SameLen<xs> {
     [for xs as x -> x * 2]
 }

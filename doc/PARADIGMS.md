@@ -216,7 +216,7 @@ mut fn par_scale(mut xs: [n]int, factor: int) @no(ctl, block) -> () {
 fn concurrency_demo() -> int {
     let mut xs = [1, 2, 3, 4]
     par_scale(mut xs, 2)
-    let race_val = Task::sim(2026, 0, \-> {
+    let race_val = Task::simulate(2026, 0, \-> {
         match Task::race(\-> { Time::sleep_ms(200); 1 }, \-> { Time::sleep_ms(50); 42 }) {
             Task::Winner::First(v) | Task::Winner::Second(v) -> v
         }

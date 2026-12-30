@@ -471,6 +471,23 @@ impl Builder<'_, '_> {
                 eq
             });
         }
+        if left_is_str_or_bytes
+            && let Some(op) = match bop {
+                TirBinaryOp::Lt => Some(IntBinOp::Lt),
+                TirBinaryOp::Le => Some(IntBinOp::Le),
+                TirBinaryOp::Gt => Some(IntBinOp::Gt),
+                TirBinaryOp::Ge => Some(IntBinOp::Ge),
+                _ => None,
+            }
+        {
+            let cmp = self.runtime(RuntimeOp::BytesCmp, vec![left, right]);
+            let zero = self.instruction(Instruction::ConstSmallInt(0));
+            return Ok(self.instruction(Instruction::IntBinOp {
+                op,
+                left: cmp,
+                right: zero,
+            }));
+        }
         if is_f32 {
             if let Some(op) = FloatBinOp::from_token(token) {
                 let a = self.instruction(Instruction::UnboxF32(left));

@@ -12,7 +12,7 @@ use crate::StackArrays;
 pub enum MemPolicyHint {
     /// Explicitly constrained by `@no(gc)` (or package/target `no = ["gc"]`).
     StrictFlat,
-    /// Explicitly constrained by `@no(gc)` with an active `Sys::Region` / arena parameter.
+    /// Explicitly constrained by `@no(gc)` with an active `Sys::RegionToken` / arena parameter.
     StrictArena,
     /// Not annotated `@no(gc)`, but proven zero-GC by interprocedural behavior analysis.
     InferredUnmanaged,

@@ -383,7 +383,7 @@ fn dbm_unsat_preserves_total_behavior_and_is_allowed_in_defer() {
     pkg.insert(
         pkg.entry.clone(),
         br#"
-type nom HttpClass(int) |> Between<100, 599>
+type nom HttpClass(100..=599)
 
 fn total_with_dbm_exhaustiveness(x: int, c: HttpClass) -> int {
     let base = match c._ {
@@ -709,7 +709,7 @@ mut fn refutable_pop_probe(mut xs: []int) -> int {
     }
 }
 
-fn step_ge(start: int) -> int |> AtLeast<start> {
+fn step_ge(start: int) -> start.. {
     start
 }
 

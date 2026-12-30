@@ -421,7 +421,7 @@ pub enum StdType {
     Slot,
     Field,
     AttrSpec,
-    MetaThreadPinned,
+    MetaNonPortable,
     MetaOwns,
     PlatformTargets,
     PanicReport,

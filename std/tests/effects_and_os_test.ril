@@ -86,7 +86,7 @@ fn with_fn_handlers_compose_flat_without_nesting() -> () {
 
 meta[Case, tag("effects")]
 fn pure_fake_process_and_sleep_run_without_io() -> () {
-    with Time::sim(1000)
+    with Time::simulate(1000)
     with Process::fake(
         \cmd ->
             Ok(Process::Output::(.{

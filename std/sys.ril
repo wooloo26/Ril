@@ -47,7 +47,7 @@ pub type sum IoError {
 }
 
 -- Scoped linear token representing the enclosing parent allocation region inside `Sys::Arena` scopes.
-meta[Meta::ThreadPinned]
+meta[Meta::NonPortable]
 pub linear type(pkg) nom RegionToken(I64)
 
 -- Terminates the process immediately with exit status `code` without touching the GC runtime.
@@ -85,35 +85,35 @@ pub sub Buffer {
         }
     }
 
+    meta fn is_flat_record_field<F>() -> bool {
+        Meta::is_flat<F>(<F>) &&
+            ((Meta::type_kind<F>(<F>) == Meta::TypeKind::Primitive &&
+                (Meta::size_of<F>(<F>) <= 4 || <F> == <f64> || <F> == <U62>)) ||
+                is_pure_tag_sum<F>() ||
+                <F> == <()>)
+    }
+
     meta fn is_flat_record_ty<T>() -> bool {
         match <T> {
-            <.{ .. }> ->
-                Meta::is_flat(<T>) &&
-                    {
-                        let n = len(Meta::fields(<T>))
-                        if n == 0 || n > 64 {
-                            false
-                        } else {
-                            for Meta::fields(<T>) as f {
-                                match <T.[f.key]> {
-                                    <let F> -> {
-                                        let f_ok = Meta::is_flat<F>(<F>) &&
-                                            ((Meta::type_kind<F>(<F>) ==
-                                                Meta::TypeKind::Primitive &&
-                                                (Meta::size_of<F>(<F>) <= 4 || <F> == <f64> ||
-                                                    <F> == <U62>)) ||
-                                                is_pure_tag_sum<F>() ||
-                                                <F> == <()>)
-                                        if !f_ok {
-                                            break false
-                                        }
-                                    }
-                                }
-                            } else {
-                                true
+            <.{ .. }> -> {
+                if !Meta::is_flat(<T>) {
+                    return false
+                }
+                let n = len(Meta::fields(<T>))
+                if n == 0 || n > 64 {
+                    return false
+                }
+                for Meta::fields(<T>) as f {
+                    match <T.[f.key]> {
+                        <let F> ->
+                            if !is_flat_record_field<F>() {
+                                break false
                             }
-                        }
                     }
+                } else {
+                    true
+                }
+            }
             <_::(let Payload)> -> is_flat_record_ty<Payload>()
             _ -> false
         }
@@ -388,7 +388,7 @@ pub sub Arena {
     use std/core::AllocError
 
     -- Must-consume handle to a manually managed bump arena; release with `Sys::Arena::free`.
-    meta[Meta::ThreadPinned]
+    meta[Meta::NonPortable]
     pub linear type(pkg) nom Arena(I64)
 
     fn raw_new(size: U62) -> I64

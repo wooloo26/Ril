@@ -980,7 +980,7 @@ impl Checker<'_> {
                     | StdType::Slot
                     | StdType::Field
                     | StdType::AttrSpec
-                    | StdType::MetaThreadPinned
+                    | StdType::MetaNonPortable
                     | StdType::MetaOwns
                     | StdType::MetaMustHandle
                     | StdType::MetaOpaque

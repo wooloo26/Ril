@@ -1,11 +1,11 @@
 use lang_hir::{DefinitionId, DefinitionKind, Intrinsic, Resolution};
 use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
-    span::{FileId, Span},
+    span::Span,
 };
 use lang_syntax::syntax::{
     Ast, Expr, ExprId, Function, GenericParam, InTarget, LiteralKind, Pattern, RefinementPred,
-    StmtKind, Type, TypeDefinition, TypeId, Visibility, WhereProof, WhereProofKind,
+    StmtKind, Type, TypeDefinition, TypeId, Visibility,
 };
 use lang_ty::{Ty, TypedProgram};
 
@@ -328,119 +328,6 @@ fn is_default_range_scalar_base(ast: &Ast, ty_id: TypeId) -> bool {
         })
 }
 
-fn is_compound_range_bound(ast: &Ast, expr_id: ExprId) -> bool {
-    if ast.is_grouped(expr_id) {
-        return false;
-    }
-    match &ast.expr(expr_id).value {
-        Expr::Literal(_) | Expr::Path(_) | Expr::Member { .. } | Expr::Raw { .. } => false,
-        Expr::Unary { op, value } if op.value == "-" => !matches!(
-            &ast.expr(*value).value,
-            Expr::Literal(lit)
-                if matches!(
-                    lit.kind,
-                    lang_syntax::syntax::LiteralKind::Int | lang_syntax::syntax::LiteralKind::F64
-                )
-        ),
-        _ => true,
-    }
-}
-
-fn format_range_bound_for_fix(ast: &Ast, src: &str, expr_id: ExprId) -> Option<String> {
-    let sp = ast.expr(expr_id).span;
-    let raw = src.get(sp.start..sp.end)?.trim();
-    if is_compound_range_bound(ast, expr_id) {
-        Some(format!("({raw})"))
-    } else {
-        Some(raw.to_owned())
-    }
-}
-
-fn check_between_guard(
-    ctx: &mut LintContext<'_>,
-    typed: &TypedProgram,
-    file_id: FileId,
-    ast: &Ast,
-    src: &str,
-    guard: &lang_syntax::syntax::Path,
-    in_where: bool,
-) {
-    let Some(tf_id) = typed.hir.resolve_static_proof_guard(guard) else {
-        return;
-    };
-    let def = typed.hir.definition(tf_id);
-    if !matches!(def.name.value.as_str(), "Between" | "BetweenFloat")
-        || !typed
-            .hir
-            .file(def.name.span.file)
-            .path
-            .to_string_lossy()
-            .replace('\\', "/")
-            .ends_with("std/core.ril")
-    {
-        return;
-    }
-    let Some(seg) = guard.segments.last() else {
-        return;
-    };
-    let repl = if in_where {
-        let [
-            lang_syntax::syntax::GenericArg::Value(x_id),
-            lang_syntax::syntax::GenericArg::Value(lo_id),
-            lang_syntax::syntax::GenericArg::Value(hi_id),
-        ] = seg.arguments.as_slice()
-        else {
-            return;
-        };
-        let x_sp = ast.expr(*x_id).span;
-        let (Some(x_txt), Some(lo_txt), Some(hi_txt)) = (
-            src.get(x_sp.start..x_sp.end).map(str::trim),
-            format_range_bound_for_fix(ast, src, *lo_id),
-            format_range_bound_for_fix(ast, src, *hi_id),
-        ) else {
-            return;
-        };
-        format!("in({x_txt}, {lo_txt}..={hi_txt})")
-    } else {
-        let [
-            lang_syntax::syntax::GenericArg::Value(lo_id),
-            lang_syntax::syntax::GenericArg::Value(hi_id),
-        ] = seg.arguments.as_slice()
-        else {
-            return;
-        };
-        let (Some(lo_txt), Some(hi_txt)) = (
-            format_range_bound_for_fix(ast, src, *lo_id),
-            format_range_bound_for_fix(ast, src, *hi_id),
-        ) else {
-            return;
-        };
-        format!("{lo_txt}..={hi_txt}")
-    };
-    ctx.report(
-        &registry::PREFER_RANGE_TYPE_OVER_BETWEEN,
-        guard.span,
-        format!(
-            "`{}` can be written as first-class range `{repl}`",
-            def.name.value
-        ),
-    )
-    .with_help(format!("use `{repl}`"))
-    .with_fix(Fix {
-        id: format!(
-            "prefer_range_type_over_between:{}:{}",
-            file_id.0, guard.span.start
-        ),
-        title: format!("Replace with `{repl}`"),
-        safety: FixSafety::Safe,
-        kind: FixKind::Lint,
-        is_preferred: true,
-        is_organize_imports: false,
-        edits: vec![TextEdit::new(guard.span, repl)],
-        delta: None,
-    });
-}
-
 #[derive(Clone, Copy)]
 enum RedundantLeadingKind {
     RedundantBaseForPredicate,
@@ -652,53 +539,14 @@ fn is_pure_range_type_alias(
     }
 }
 
-pub(super) fn check_between_in_where_proofs(
-    ctx: &mut LintContext<'_>,
-    env: TypedEnv<'_>,
-    proofs: &[WhereProof],
-) {
-    if !ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN) {
-        return;
-    }
-    let file_path = env
-        .typed
-        .hir
-        .file(env.file_id)
-        .path
-        .to_string_lossy()
-        .replace('\\', "/");
-    if file_path.ends_with("std/core.ril") {
-        return;
-    }
-    for wp in proofs {
-        if let WhereProofKind::Entry(RefinementPred::Named(path))
-        | WhereProofKind::Exit(RefinementPred::Named(path)) = &wp.kind
-        {
-            check_between_guard(ctx, env.typed, env.file_id, env.ast, env.src, path, true);
-        }
-    }
-}
-
 pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: TypedEnv<'_>) {
-    let want_redundant = ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE);
-    let want_between = ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN)
-        && !env
-            .typed
-            .hir
-            .file(env.file_id)
-            .path
-            .to_string_lossy()
-            .replace('\\', "/")
-            .ends_with("std/core.ril");
-    if !want_redundant && !want_between {
+    if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
         return;
     }
 
     struct TypeProofVisitor<'a, 'b> {
         ctx: &'a mut LintContext<'b>,
         env: TypedEnv<'a>,
-        want_redundant: bool,
-        want_between: bool,
         handled_types: std::collections::HashSet<TypeId>,
         in_type_pattern: bool,
     }
@@ -708,29 +556,20 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
             if !self.ctx.is_in_pruned_meta_branch(node.span) {
                 match &node.value.kind {
                     StmtKind::Function(fun) => {
-                        if self.want_between {
-                            check_between_in_where_proofs(
-                                self.ctx,
-                                self.env,
-                                &fun.signature.where_proofs,
-                            );
-                        }
-                        if self.want_redundant {
-                            check_redundant_param_proof_base_types(
-                                self.ctx,
-                                self.env,
-                                &fun.signature.params,
-                                &mut self.handled_types,
-                            );
-                            check_redundant_generic_proof_base_types(
-                                self.ctx,
-                                self.env,
-                                &fun.generics,
-                                &mut self.handled_types,
-                            );
-                        }
+                        check_redundant_param_proof_base_types(
+                            self.ctx,
+                            self.env,
+                            &fun.signature.params,
+                            &mut self.handled_types,
+                        );
+                        check_redundant_generic_proof_base_types(
+                            self.ctx,
+                            self.env,
+                            &fun.generics,
+                            &mut self.handled_types,
+                        );
                     }
-                    StmtKind::Type(decl) if self.want_redundant => {
+                    StmtKind::Type(decl) => {
                         check_redundant_generic_proof_base_types(
                             self.ctx,
                             self.env,
@@ -749,7 +588,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                             self.handled_types.insert(skip_ty);
                         }
                     }
-                    StmtKind::Effect { generics, .. } if self.want_redundant => {
+                    StmtKind::Effect { generics, .. } => {
                         check_redundant_generic_proof_base_types(
                             self.ctx,
                             self.env,
@@ -757,7 +596,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                             &mut self.handled_types,
                         );
                     }
-                    StmtKind::Binding(binding) if self.want_redundant => {
+                    StmtKind::Binding(binding) => {
                         if let Some(ty_id) = binding.ty {
                             self.handled_types.insert(ty_id);
                             let pat_span = ast.pattern(binding.pattern).span;
@@ -782,16 +621,14 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
             if !self.ctx.is_in_pruned_meta_branch(node.span) {
                 match &node.value {
                     Type::Callable(sig) => {
-                        if self.want_redundant {
-                            check_redundant_param_proof_base_types(
-                                self.ctx,
-                                self.env,
-                                &sig.params,
-                                &mut self.handled_types,
-                            );
-                        }
+                        check_redundant_param_proof_base_types(
+                            self.ctx,
+                            self.env,
+                            &sig.params,
+                            &mut self.handled_types,
+                        );
                     }
-                    Type::Record { fields, .. } if self.want_redundant => {
+                    Type::Record { fields, .. } => {
                         for f in fields {
                             self.handled_types.insert(f.ty);
                             report_redundant_named_slot(
@@ -803,28 +640,10 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                             );
                         }
                     }
-                    Type::Refined(_, preds) => {
-                        if self.want_redundant
-                            && !self.in_type_pattern
-                            && !self.handled_types.contains(&ty_id)
-                        {
-                            report_redundant_standalone_type(self.ctx, self.env, ty_id, false);
-                        }
-                        if self.want_between {
-                            for pred in preds {
-                                if let RefinementPred::Named(path) = pred {
-                                    check_between_guard(
-                                        self.ctx,
-                                        self.env.typed,
-                                        self.env.file_id,
-                                        ast,
-                                        self.env.src,
-                                        path,
-                                        false,
-                                    );
-                                }
-                            }
-                        }
+                    Type::Refined(_, _)
+                        if !self.in_type_pattern && !self.handled_types.contains(&ty_id) =>
+                    {
+                        report_redundant_standalone_type(self.ctx, self.env, ty_id, false);
                     }
                     _ => {}
                 }
@@ -843,7 +662,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                         self.in_type_pattern = prev;
                         return;
                     }
-                    Pattern::Typed { pattern: inner, ty } if self.want_redundant => {
+                    Pattern::Typed { pattern: inner, ty } => {
                         self.handled_types.insert(*ty);
                         let inner_sp = ast.pattern(*inner).span;
                         let inner_txt = self
@@ -861,21 +680,15 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
 
         fn visit_expr(&mut self, ast: &'ast Ast, expr_id: ExprId) {
             let node = ast.expr(expr_id);
-            if !self.ctx.is_in_pruned_meta_branch(node.span) {
-                match &node.value {
-                    Expr::Closure { params, .. } if self.want_redundant => {
-                        check_redundant_param_proof_base_types(
-                            self.ctx,
-                            self.env,
-                            params,
-                            &mut self.handled_types,
-                        );
-                    }
-                    Expr::For { spec, .. } | Expr::Loop { spec, .. } if self.want_between => {
-                        check_between_in_where_proofs(self.ctx, self.env, &spec.invariants);
-                    }
-                    _ => {}
-                }
+            if !self.ctx.is_in_pruned_meta_branch(node.span)
+                && let Expr::Closure { params, .. } = &node.value
+            {
+                check_redundant_param_proof_base_types(
+                    self.ctx,
+                    self.env,
+                    params,
+                    &mut self.handled_types,
+                );
             }
             lang_syntax::visit::walk_expr(self, ast, expr_id);
         }
@@ -884,8 +697,6 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
     let mut visitor = TypeProofVisitor {
         ctx,
         env,
-        want_redundant,
-        want_between,
         handled_types: std::collections::HashSet::new(),
         in_type_pattern: false,
     };

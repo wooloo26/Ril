@@ -1,6 +1,31 @@
 -- IEEE-754 floating-point representation, rounding, ordering, conversions, parsing, and formatting.
 
 pub use std/core::Float
+use std/core::Implies
+
+-- Non-NaN floating-point predicate.
+pub type fn NonNaN<x: Float> -> bool { x == x }
+
+-- Finite floating-point predicate (neither NaN nor infinite).
+pub type fn Finite<x: Float> -> bool { (x - x) == 0.0 }
+
+-- Finiteness biconditional postcondition.
+pub type fn IffFinite<ok: bool, x: Float> -> bool { if ok { Finite<x> } else { !Finite<x> } }
+
+-- NaN biconditional postcondition.
+pub type fn IffNaN<ok: bool, x: Float> -> bool { if ok { !NonNaN<x> } else { NonNaN<x> } }
+
+-- Non-NaN, non-zero floating-point predicate.
+pub type fn NonZeroFloat<x: Float> -> bool { NonNaN<x> && x != 0.0 }
+
+-- Finite strictly positive floating-point predicate.
+pub type fn PositiveFloat<x: Float> -> bool { Finite<x> && x > 0.0 }
+
+-- Finite non-negative floating-point predicate.
+pub type fn NonNegativeFloat<x: Float> -> bool { Finite<x> && x >= 0.0 }
+
+-- Finite floating-point value in `[0.0, 1.0]`.
+pub type fn UnitInterval<x: Float> -> bool { Finite<x> && 0.0 <= x && x <= 1.0 }
 
 -- Postcondition asserting finiteness is preserved.
 pub type fn FinitePreserving<res: Float, x: Float> -> bool { Implies<Finite<x>, Finite<res>> }

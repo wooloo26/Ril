@@ -14,7 +14,7 @@ fn opaque_pkg_transparency_sealing_invariants_and_formatter() -> Result<(), Stri
         br#"
 pkg type InternalTag = str
 pub type(pkg) nom Token(.{ id: int, tag: InternalTag })
-pub type(pkg) nom Port(int) |> Between<1, 65535>
+pub type(pkg) nom Port(1..=65535)
 pub type(pkg) sum Mode {
     Fast
     Slow(int)
@@ -42,7 +42,7 @@ pub fn read_token(t: Token) -> int {
     t._.id
 }
 
-pub fn make_port(n: int |> Between<1, 65535>) -> Port {
+pub fn make_port(n: 1..=65535) -> Port {
     Port::(n)
 }
 
@@ -107,7 +107,7 @@ fn main() -> () {
     let mut bad_inv = VirtualPackage::new(Unit::Bin);
     bad_inv.insert(
         PathBuf::from("pkg/types.ril"),
-        b"pub type(pkg) nom Port(int) |> Between<1, 65535>\n".to_vec(),
+        b"pub type(pkg) nom Port(1..=65535)\n".to_vec(),
     );
     bad_inv.insert(
         bad_inv.entry.clone(),
@@ -127,7 +127,7 @@ fn main() -> () {
     let mut bad_coerce = VirtualPackage::new(Unit::Bin);
     bad_coerce.insert(
         PathBuf::from("pkg/types.ril"),
-        b"pub type(pkg) nom Port(int) |> Between<1, 65535>\n".to_vec(),
+        b"pub type(pkg) nom Port(1..=65535)\n".to_vec(),
     );
     bad_coerce.insert(
         bad_coerce.entry.clone(),

@@ -283,6 +283,7 @@ use std/test::assert
 
     // Positive self-hosted type-function, ._, <_::(let P)>, <_::{ .. }>, & Reflect soundness tests
     let self_hosted_ok = r#"
+use std/core::HasLen
 use std/test::assert
         use std/io
 

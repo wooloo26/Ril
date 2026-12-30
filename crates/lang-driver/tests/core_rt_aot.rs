@@ -2061,7 +2061,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
         aio_report
             .functions
             .iter()
-            .filter(|f| f.sym != "AsyncIo::sim")
+            .filter(|f| f.sym != "AsyncIo::simulate")
             .all(|f| f.gc_class != "gc"),
         "std/async_io host/op APIs must have zero @gc functions"
     );
@@ -3359,7 +3359,7 @@ fn main() -> () {
             Code::E0523,
             NoProfile::NONE,
         ),
-        // 2. Parallel::join capturing thread-local `Sys::Region` -> E0534
+        // 2. Parallel::join capturing non-portable `Sys::Arena::Arena` -> E0534
         (
             r#"
 use std/parallel

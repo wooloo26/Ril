@@ -182,7 +182,7 @@ def _conc_schedule_sim_pump(ctx: _SimContext, loop: Any) -> None:
             return
         if ctx.waiters:
             err = RilAbortError(
-                "[RT_PANIC] Task::sim deadlock: all fibers parked with no runnable tasks or pending timers"
+                "[RT_PANIC] Task::simulate deadlock: all fibers parked with no runnable tasks or pending timers"
             )
             pending = list(ctx.waiters.items())
             ctx.waiters.clear()

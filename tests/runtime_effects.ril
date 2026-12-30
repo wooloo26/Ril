@@ -576,11 +576,11 @@ fn main() -> () {
 -- @case proved_map_invariants_slice_and_unreachable_runtime run-pass backend=both
 type fn ValidSpan<s: .{ lo: int, hi: int }> -> bool { s.lo <= s.hi }
 type fn WindowLen<xs: []int, a: int, b: int> -> bool { Len<xs> == b - a }
-type nom Port(int) |> Between<1, 65535>
+type nom Port(1..=65535)
 type nom Span(.{ lo: int, hi: int }) |> ValidSpan
 
 fn get_key(m: [str: int], k |> in(m)) -> int { m[k] }
-fn slice_window(xs: []int, a: int, b |> AtLeast<a>) -> new []int |> WindowLen<a, b> {
+fn slice_window(xs: []int, a: int, b: a..) -> new []int |> WindowLen<a, b> {
     if 0 <= a && b <= len(xs) {
         xs[a..b]
     } else {

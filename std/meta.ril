@@ -5,10 +5,10 @@ pub use std/core::(
     AttributeTarget,
     ConsumeOnly,
     MustHandle,
+    NonPortable,
     Opaque,
     Owns,
     StaticInit,
-    ThreadPinned,
 )
 
 -- Aborts compilation with `message`.
@@ -154,6 +154,14 @@ pub type fn NonEmptyTuple<T> -> bool {
 pub type fn Sum<T> -> bool {
     match <T> {
         <_::{ .. }> -> true
+        _ -> false
+    }
+}
+
+-- Accepts any callable (`fn` or `linear fn`) type regardless of arity, modes, or obligations.
+pub type fn Fn<T> -> bool {
+    match <T> {
+        <fn(..) @& -> _> -> true
         _ -> false
     }
 }

@@ -78,8 +78,8 @@ pub type nom TcpListenOptions(.{
     reuse_address: bool = true,
 })
 
--- Configuration for the deterministic virtual network simulator (`Net::sim`).
-pub type nom SimConfig(.{
+-- Configuration for the deterministic virtual network simulator (`Net::simulate`).
+pub type nom SimulationConfig(.{
     dns: [str: []str] = [:],
     latency_ms: U62 = 0,
     drop_udp_every: Nat = 0,
@@ -453,7 +453,7 @@ fn address_key(address: SocketAddress) -> str {
     "{address._.host}:{address._.port}"
 }
 
-type SimNetState = .{
+type SimulatedNetState = .{
     var next_id: int,
     var next_port: int,
     var udp_sent_count: int,
@@ -472,7 +472,7 @@ type SimNetState = .{
     mut unix_rx: [U64: bytes],
 }
 
-mut fn alloc_id(mut st: SimNetState) -> U64 {
+mut fn alloc_id(mut st: SimulatedNetState) -> U64 {
     let id = st.next_id
     if in(id, 0..=U64_MAX) {
         if id < U64_MAX {
@@ -485,7 +485,7 @@ mut fn alloc_id(mut st: SimNetState) -> U64 {
     }
 }
 
-mut fn alloc_port(mut st: SimNetState, req: U16) -> U16 {
+mut fn alloc_port(mut st: SimulatedNetState, req: U16) -> U16 {
     if req != 0 {
         req
     } else {
@@ -502,7 +502,8 @@ mut fn alloc_port(mut st: SimNetState, req: U16) -> U16 {
     }
 }
 
-mut fn sim_tcp_listen(mut s: SimNetState, address: SocketAddress) -> !<TcpListener, Error> {
+mut fn simulate_tcp_listen(mut s: SimulatedNetState, address: SocketAddress)
+    -> !<TcpListener, Error> {
     let port = alloc_port(mut s, address._.port)
     let bound = SocketAddress::(.{ host: address._.host, port })
     let key = address_key(bound)
@@ -519,11 +520,11 @@ mut fn sim_tcp_listen(mut s: SimNetState, address: SocketAddress) -> !<TcpListen
 }
 
 -- Runs `action` against a deterministic virtual network simulator with optional latency and UDP drops.
-pub fn sim<T, @E>(
-    config: SimConfig = SimConfig::(.{}),
+pub fn simulate<T, @E>(
+    config: SimulationConfig = SimulationConfig::(.{}),
     action: fn() @Network @Unix @E &.. -> via T,
 ) @Time::Sleep @E @gc -> via(action) T {
-    let mut s: SimNetState = SimNetState.{
+    let mut s: SimulatedNetState = SimulatedNetState.{
         var next_id: 1,
         var next_port: 40000,
         var udp_sent_count: 0,
@@ -554,8 +555,8 @@ pub fn sim<T, @E>(
             }
             Ctl::resume(k, res)
         }
-        Tcp::listen = ^mut \address -> sim_tcp_listen(mut s, address)
-        Tcp::listen_with = ^mut \address, _options -> sim_tcp_listen(mut s, address)
+        Tcp::listen = ^mut \address -> simulate_tcp_listen(mut s, address)
+        Tcp::listen_with = ^mut \address, _options -> simulate_tcp_listen(mut s, address)
         @ctl Tcp::connect = ^mut \address, k -> {
             defer(k) Ctl::unwind(k)
             if config._.latency_ms > 0 {

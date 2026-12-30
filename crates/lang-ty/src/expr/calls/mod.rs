@@ -50,6 +50,27 @@ pub(super) enum CallMutationKind {
 }
 
 impl Checker<'_> {
+    fn ty_has_infer_or_effect_infer(ty: &Ty) -> bool {
+        crate::subst::any_ty(ty, &mut |t| {
+            matches!(t, Ty::Infer(_))
+                || matches!(t, Ty::Callable(c) if !c.effect_infers.is_empty())
+                || matches!(
+                    t,
+                    Ty::Adt(a) if a.arguments.iter().any(|g| {
+                        matches!(g, crate::GenericValue::Effects(r) if !r.infers.is_empty())
+                    })
+                )
+        })
+    }
+
+    fn strip_refinements_deep(ty: &Ty) -> Ty {
+        crate::subst::try_transform(ty, &mut |t| match t {
+            Ty::Refined(base, _) => Some(Self::strip_refinements_deep(base)),
+            _ => None,
+        })
+        .unwrap_or_else(|| ty.clone())
+    }
+
     pub(in crate::expr) fn propagate(&mut self, env: &mut Env, actual: Ty, span: Span) -> Ty {
         if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
             let mut exit_env = env.clone();
@@ -612,8 +633,15 @@ impl Checker<'_> {
         let mut result = substitute(&call.result, &generics);
         let has_meta = call.parameters.iter().any(|parameter| parameter.is_meta)
             || def_id.is_some_and(|id| self.is_meta_fn(id));
-        if let Some(expect) = expected {
-            self.fits(env, &result, expect);
+        if let Some(expect) = expected
+            && Self::ty_has_infer_or_effect_infer(&result)
+        {
+            let hint = if Self::ty_contains_refinement(&result) {
+                Self::strip_refinements_deep(&result)
+            } else {
+                result.clone()
+            };
+            self.fits(env, &hint, expect);
         }
         let is_variant = !is_ctl_resume
             && def_id.is_some_and(|id| {
@@ -870,7 +898,11 @@ impl Checker<'_> {
         }
 
         // 3. Seed return static proofs AFTER call invalidation!
-        if !env.flags.shadow {
+        if env.flags.shadow {
+            if Self::ty_contains_refinement(&result) {
+                result = Self::strip_refinements_deep(&result);
+            }
+        } else {
             if let Some(id) = def_id
                 && matches!(
                     self.hir.definition(id).kind,

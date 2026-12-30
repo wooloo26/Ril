@@ -1,8 +1,8 @@
 -- Unit tests for multi-core per-core TLAB GC `Parallel::join`, lock-free RCU
 -- `Sync::SharedCell` + `derive` + panic rollback, structured M:N fiber concurrency
--- (`Task::sim`, `Task::host`, `Task::scope`, `Task::spawn`, `Task::await`, `Task::join`,
+-- (`Task::simulate`, `Task::host`, `Task::scope`, `Task::spawn`, `Task::await`, `Task::join`,
 -- `Task::race`, `Task::yield_now`, `Task::blocking`), and zero-copy asynchronous I/O
--- (`AsyncIo::sim`, `AsyncIo::host`, `linear AsyncIo::Operation`, static defer auto-disarm).
+-- (`AsyncIo::simulate`, `AsyncIo::host`, `linear AsyncIo::Operation`, static defer auto-disarm).
 
 use std/async_io
 use std/bits
@@ -118,13 +118,13 @@ fn push_event(cell: Sync::SharedCell<CounterSnap>, code: int) @Sync -> () {
 
 meta[Test::Case]
 fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
-    -- Zero `@io`: deterministic `Task::sim` + `Net::sim` + `Task::race` + `Task::scope`.
-    Task::sim(2026, 0, \-> {
+    -- Zero `@io`: deterministic `Task::simulate` + `Net::simulate` + `Task::race` + `Task::scope`.
+    Task::simulate(2026, 0, \-> {
         let trace_cell = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
 
         {
-            let cfg = Net::SimConfig::(.{ latency_ms: 500 })
-            Net::sim(cfg, \-> {
+            let cfg = Net::SimulationConfig::(.{ latency_ms: 500 })
+            Net::simulate(cfg, \-> {
                 let listener = match Net::Tcp::listen(Net::SocketAddress::(.{
                     host: "127.0.0.1",
                     port: 0,
@@ -203,7 +203,7 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
         -- Same seed produces 100% deterministic interleaving across repeated runs.
         let run_seeded = \-> {
             let log = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
-            Task::sim(42, 0, \-> {
+            Task::simulate(42, 0, \-> {
                 with Task::scope() as mut s
                 let a = Task::spawn(mut s, \-> {
                     for 0..5 as i {
@@ -228,7 +228,7 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
         Test::assert_eq(r1, r2)
 
         -- Structured 2-branch Task::join(a, b) mirrors Parallel::join(a, b).
-        Task::sim(7, 0, \-> {
+        Task::simulate(7, 0, \-> {
             let (x, y) = Task::join(
                 \-> {
                     Time::sleep_ms(10)
@@ -392,9 +392,9 @@ fn open_path(text: bytes, flags: I32, mode: U32) @io -> !<Sys::Io::Fd, Sys::IoEr
 
 meta[Test::Case, Test::tag("io")]
 fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
-    with Time::sim(0)
+    with Time::simulate(0)
 
-    AsyncIo::sim(50, bytes"ring_dma", \-> {
+    AsyncIo::simulate(50, bytes"ring_dma", \-> {
         -- 1. Normal completion: `AsyncIo::finish(op)` disarms `defer(op) AsyncIo::cancel(op)`.
         let Ok(fd) = open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) else {
             panic("failed to open /dev/null")
@@ -423,7 +423,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
 
     -- 2. Timeout unwind: `defer(op) AsyncIo::cancel(op)` reclaims & frees `buf`!
     let timed = Time::sleep_budget(10, \-> {
-        AsyncIo::sim(50, bytes"ring_dma", \-> {
+        AsyncIo::simulate(50, bytes"ring_dma", \-> {
             let Ok(fd2) = open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) else {
                 panic("failed to open /dev/null")
             }
@@ -518,7 +518,7 @@ fn stacked_mutex_helper() @Sync -> !<int, Sys::AllocError> {
 
 meta[Test::Case]
 fn test_with_as_parameterized_and_fallible_sugar() -> () {
-    Task::sim(1, 0, \-> {
+    Task::simulate(1, 0, \-> {
         let mut xs: [4]int = [1, 2, 3, 4]
         Array::split_mut(mut xs, 2, \mut left, mut right -> {
             left[0] = 10
@@ -639,8 +639,8 @@ type MsgBox = .{ var id: int, label: str }
 
 meta[Test::Case]
 fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
-    -- Zero `@io`: `Task::sim` bridges `@Sync` automatically!
-    Task::sim(2026, 0, \-> {
+    -- Zero `@io`: `Task::simulate` bridges `@Sync` automatically!
+    Task::simulate(2026, 0, \-> {
         -- 1. Bounded adaptive `Sync::Channel` backpressure, `defer close_receiver`, and `send` -> `receive_new` isolation.
         let shared_msg = MsgBox.{ var id: 10, label: "shared" }
         let chan_sum = {
@@ -773,8 +773,8 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
         -- Losers cancelled in reverse index order: index 2 then index 0 -> [30, 10].
         Test::assert_eq(Sync::SharedCell::load(race_log).events, [30, 10])
 
-        -- 5. Deterministic scripted `Process::signal_sim` (unsorted script + pre-arrival + timeout).
-        let sig_events = Process::signal_sim(
+        -- 5. Deterministic scripted `Process::signal_simulate` (unsorted script + pre-arrival + timeout).
+        let sig_events = Process::signal_simulate(
             [
                 (80, Process::SignalKind::Term),
                 (30, Process::SignalKind::Usr1),
@@ -1045,7 +1045,7 @@ fn test_sys_buf_equal_ieee754_float_records() -> () {
 
 meta[Test::Case]
 fn test_channel_stale_sender_close_wake_and_watch_post_close_send() -> () {
-    Task::sim(7, 0, \-> {
+    Task::simulate(7, 0, \-> {
         -- 1. Dropping/closing receiver without close_sender: stale sender copy returns Closed cleanly (no UAF/leak).
         let tx_stale = {
             let Ok(tx, rx) = Sync::Channel::create<int>(1) else {

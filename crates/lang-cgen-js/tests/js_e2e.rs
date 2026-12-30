@@ -907,9 +907,9 @@ use std/time
 
 fn main() @io -> () {
     let sim_out = {
-        with Time::sim(200)
-        let cfg = Net::SimConfig::(.{ dns: ["node.local": ["10.0.0.9"]], latency_ms: 20 })
-        Net::sim(cfg, \ -> {
+        with Time::simulate(200)
+        let cfg = Net::SimulationConfig::(.{ dns: ["node.local": ["10.0.0.9"]], latency_ms: 20 })
+        Net::simulate(cfg, \ -> {
             let ips = match Net::resolve("node.local") {
                 Ok(xs) -> xs
                 Err(e) -> panic(Net::message(e))
@@ -920,11 +920,11 @@ fn main() @io -> () {
         })
     }
     let timeout_out = {
-        with Time::sim(200)
-        let cfg = Net::SimConfig::(.{ dns: ["node.local": ["10.0.0.9"]], latency_ms: 20 })
+        with Time::simulate(200)
+        let cfg = Net::SimulationConfig::(.{ dns: ["node.local": ["10.0.0.9"]], latency_ms: 20 })
         let mut cleaned: []int = []
         let timed = Time::sleep_budget(10, \ -> {
-            Net::sim(cfg, \ -> {
+            Net::simulate(cfg, \ -> {
                 defer Array::push(mut cleaned, 1)
                 match Net::resolve("node.local") {
                     Ok(_) -> ()
@@ -1047,11 +1047,11 @@ fn main() @io -> () {
         (rb_ok, Sync::SharedCell::load(cell).count)
     }
 
-    -- 2. Deterministic `Task::sim` + `Net::sim` + `Task::race` + `defer` LIFO unwind.
-    let sim_res = Task::sim(2026, 0, \-> {
+    -- 2. Deterministic `Task::simulate` + `Net::simulate` + `Task::race` + `defer` LIFO unwind.
+    let sim_res = Task::simulate(2026, 0, \-> {
         let log = Sync::SharedCell::create(State.{ var count: 0, var trace: [] })
-        let cfg = Net::SimConfig::(.{ latency_ms: 500 })
-        Net::sim(cfg, \-> {
+        let cfg = Net::SimulationConfig::(.{ latency_ms: 500 })
+        Net::simulate(cfg, \-> {
             let l = match Net::Tcp::listen(Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })) {
                 Ok(x) -> x
                 Err(e) -> panic(Net::message(e))
@@ -1105,9 +1105,9 @@ fn main() @io -> () {
         "{sum}:{r_s}"
     })
 
-    -- 4. Multi-hop `Task::sim` exact runnable accounting: sibling yields + nested joins must
+    -- 4. Multi-hop `Task::simulate` exact runnable accounting: sibling yields + nested joins must
     --    all finish at `now_ms == 0` BEFORE the 50ms timer wakes, deterministically across runs.
-    let run_det = \-> Task::sim(77, 0, \-> {
+    let run_det = \-> Task::simulate(77, 0, \-> {
         let log = Sync::SharedCell::create(State.{ var count: 0, var trace: [] })
         with Task::scope() as mut s
         let sleeper = Task::spawn(mut s, \-> {
@@ -1276,7 +1276,7 @@ fn push_ev(cell: Sync::SharedCell<Log>, v: int) @Sync -> () {
 }
 
 fn main() @io -> () {
-    let res = Task::sim(2026, 0, \-> {
+    let res = Task::simulate(2026, 0, \-> {
         let Ok((tx, rx)) = Sync::Channel::create<int>(1) else { panic("oom") }
         defer Sync::Channel::close_receiver(rx)
         let chan_sum = {
@@ -1317,7 +1317,7 @@ fn main() @io -> () {
         let (widx, wval) = Task::race_any(tasks)
         let rtr = Sync::SharedCell::load(rlog).trace
 
-        let sig_ok = Process::signal_sim([(25, Process::SignalKind::Term)], \-> {
+        let sig_ok = Process::signal_simulate([(25, Process::SignalKind::Term)], \-> {
             match Task::timeout(100, \-> {
                 Process::Signal::wait(Process::SignalKind::Term)
                 1

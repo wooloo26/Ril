@@ -1,6 +1,14 @@
 -- Dynamic and fixed-length array operations.
 
-fn min_int(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
+use std/core::(HasLen, IsSome)
+
+-- Postcondition relating a pop outcome to container length before and after removal.
+pub type fn PopPost<res: Option<E>, xs: C, E, C |> HasLen> -> bool {
+    (!IsSome<res> && Len<Pre<xs>> == 0 && Len<xs> == 0) ||
+        (IsSome<res> && Len<Pre<xs>> >= 1 && Len<xs> == Len<Pre<xs>> - 1)
+}
+
+fn min_int(a: int, b: int) -> ..=a |> ..=b {
     if a <= b { a } else { b }
 }
 
@@ -43,7 +51,7 @@ pub fn with_capacity<T>(capacity: Nat) @gc -> new []T
 pub mut fn push<T>(mut xs: [via]T, via item: T) @gc -> () where -> Len<xs> == Len<Pre<xs>> + 1
 
 -- Removes and returns the last element of `xs`, or `None` if empty.
-pub mut fn pop<T>(mut xs: [via]T) @gc -> via(xs) ?T |> PopResult<xs>
+pub mut fn pop<T>(mut xs: [via]T) @gc -> via(xs) ?T |> PopPost<xs>
 
 -- Shortens `xs` in place to at most `new_len` elements; rejects arrays holding linear elements.
 pub mut fn truncate<T>(mut xs: [via]T, new_len: Nat) -> ()

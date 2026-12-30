@@ -4,7 +4,7 @@ import { $mkClo, $UNIT, type RilGeneratorFn, type RilValue } from "../src/values
 import { $ops, createRuntime, OP_FOREIGN, runAsync } from "../src/vm.ts";
 
 describe("@ril/runtime structured concurrency, sim scheduler, channels & watch", () => {
-  it("runs deterministic Task::sim clock, scope spawn/join, race, MPSC channel & watch", async () => {
+  it("runs deterministic Task::simulate clock, scope spawn/join, race, MPSC channel & watch", async () => {
     const rt = createRuntime();
 
     const simMain: RilGeneratorFn = function* (r) {
@@ -34,7 +34,7 @@ describe("@ril/runtime structured concurrency, sim scheduler, channels & watch",
       assert.equal(winner.v, 1n);
       assert.equal(slot[0], 77n);
 
-      // Adaptive unified Sync::Channel inside Task::sim
+      // Adaptive unified Sync::Channel inside Task::simulate
       const ch = $ops.chanNew(r as any, 1n, 0n);
       const producer: RilGeneratorFn = function* (rr) {
         yield { op: OP_FOREIGN, invoke: $ops.chanSend, args: [ch, 11n, 0n], cleanup: false };

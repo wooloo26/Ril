@@ -89,9 +89,9 @@ pub type nom AttributeSpec(.{
     unique: bool = false,
 })
 
--- Marks a nominal or sum type as pinned to its OS thread (not `Meta::Portable`).
+-- Marks a nominal or sum type as non-portable across OS thread / `&detach` boundaries (not `Meta::Portable`).
 meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true })]
-pub type nom ThreadPinned
+pub type nom NonPortable
 
 -- Propagates `Meta::is_portable` from owned type parameter `T` through an opaque handle.
 meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: false })]
@@ -142,12 +142,6 @@ pub type fn All<xs: []T, p: type fn(T) -> bool, T> -> bool
 -- Asserts `x` is `Some(...)`.
 pub type fn IsSome<x: Option<T>, T> -> bool { IsTag<x, "Some"> }
 
--- Postcondition relating a pop outcome to collection length before and after removal.
-pub type fn PopResult<res: Option<E>, xs: C, E, C |> HasLen> -> bool {
-    (!IsSome<res> && Len<Pre<xs>> == 0 && Len<xs> == 0) ||
-        (IsSome<res> && Len<Pre<xs>> >= 1 && Len<xs> == Len<Pre<xs>> - 1)
-}
-
 -- Asserts `x` is `Ok(...)`.
 pub type fn IsOk<x: Result<T, E>, T, E> -> bool { IsTag<x, "Ok"> }
 
@@ -162,9 +156,6 @@ pub type fn Or<x: T, p: type fn(T) -> bool, q: type fn(T) -> bool, T> -> bool { 
 
 -- Logical implication (`p` implies `q`).
 pub type fn Implies<p: bool, q: bool> -> bool { !p || q }
-
--- Membership postcondition (`ok == in(k, c)`).
-pub type fn IffIn<ok: bool, k: K, c: C, K, C> -> bool { if ok { in(k, c) } else { !in(k, c) } }
 
 -- Non-zero integer predicate.
 pub type fn NonZero<n: int> -> bool { n != 0 }
@@ -202,18 +193,6 @@ pub type I32 = I32_MIN..=I32_MAX
 -- Signed 64-bit integer.
 pub type I64 = I64_MIN..=I64_MAX
 
--- Valid Unicode scalar code point (excluding UTF-16 surrogates).
-pub type UnicodeScalar = 0..=MAX_SCALAR |> Or<0..=0xD7FF, 0xE000..=MAX_SCALAR>
-
--- Integer lower bound predicate (`n >= lo`).
-pub type fn AtLeast<n: int, lo: int> -> bool { n >= lo }
-
--- Integer upper bound predicate (`n <= hi`).
-pub type fn AtMost<n: int, hi: int> -> bool { n <= hi }
-
--- Closed integer interval predicate (`lo <= n <= hi`).
-pub type fn Between<n: int, lo: int, hi: int> -> bool { in(n, lo..=hi) }
-
 -- Non-empty container predicate.
 pub type fn NonEmpty<xs: T, T |> HasLen> -> bool { Len<xs> > 0 }
 
@@ -228,41 +207,6 @@ pub type fn InBounds<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..Len<xs>) }
 
 -- Valid cursor or slice boundary (`0 <= i <= Len<xs>`).
 pub type fn WithinLen<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..=Len<xs>) }
-
--- Non-NaN floating-point predicate.
-pub type fn NonNaN<x: Float> -> bool { x == x }
-
--- Finite floating-point predicate (neither NaN nor infinite).
-pub type fn Finite<x: Float> -> bool { (x - x) == 0.0 }
-
--- Finiteness biconditional postcondition.
-pub type fn IffFinite<ok: bool, x: Float> -> bool { if ok { Finite<x> } else { !Finite<x> } }
-
--- NaN biconditional postcondition.
-pub type fn IffNaN<ok: bool, x: Float> -> bool { if ok { !NonNaN<x> } else { NonNaN<x> } }
-
--- Non-NaN, non-zero floating-point predicate.
-pub type fn NonZeroFloat<x: Float> -> bool { NonNaN<x> && x != 0.0 }
-
--- Finite strictly positive floating-point predicate.
-pub type fn PositiveFloat<x: Float> -> bool { Finite<x> && x > 0.0 }
-
--- Finite non-negative floating-point predicate.
-pub type fn NonNegativeFloat<x: Float> -> bool { Finite<x> && x >= 0.0 }
-
--- Finite closed floating-point interval predicate.
-pub type fn BetweenFloat<x: F, lo: F, hi: F, F: Float> -> bool { in(x, lo..=hi) }
-
--- Finite floating-point value in `[0.0, 1.0]`.
-pub type fn UnitInterval<x: Float> -> bool { Finite<x> && 0.0 <= x && x <= 1.0 }
-
--- Length comparison predicate (`Len<a> >= Len<b>`).
-pub type fn AtLeastLen<a: A, b: B, A |> HasLen, B |> HasLen> -> bool { Len<a> >= Len<b> }
-
--- Implies `Len<a> >= Len<b>` whenever the boolean result is `true`.
-pub type fn ImpliesAtLeastLen<ok: bool, a: A, b: B, A |> HasLen, B |> HasLen> -> bool {
-    if ok { AtLeastLen<a, b> } else { true }
-}
 
 -- Returns scalar count for `str`, byte count for `bytes`, or element count for collections and buffers.
 pub ref fn len<T |> HasLen>(ref item: T) -> int

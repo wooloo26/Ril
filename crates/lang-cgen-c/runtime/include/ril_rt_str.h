@@ -55,6 +55,35 @@ static inline uint64_t ril_bytes_eq(RilCoreRuntime *rt, uint64_t a, uint64_t b) 
     return (an == 0u || ril_memcmp(ap, bp, an) == 0) ? RIL_TAG_TRUE : RIL_TAG_FALSE;
 }
 
+static inline uint64_t ril_bytes_cmp(RilCoreRuntime *rt, uint64_t a, uint64_t b) {
+    (void)rt;
+    if (a == b) {
+        return ril_tag_int(0);
+    }
+    const uint8_t *ap = NULL;
+    const uint8_t *bp = NULL;
+    size_t an = 0u;
+    size_t bn = 0u;
+    if (!ril_read_static_str(a, &ap, &an) || !ril_read_static_str(b, &bp, &bn)) {
+        return ril_tag_int(0);
+    }
+    size_t min_n = an < bn ? an : bn;
+    int cmp = min_n == 0u ? 0 : ril_memcmp(ap, bp, min_n);
+    if (cmp < 0) {
+        return ril_tag_int(-1);
+    }
+    if (cmp > 0) {
+        return ril_tag_int(1);
+    }
+    if (an < bn) {
+        return ril_tag_int(-1);
+    }
+    if (an > bn) {
+        return ril_tag_int(1);
+    }
+    return ril_tag_int(0);
+}
+
 static inline uint64_t ril_str_starts_with(RilCoreRuntime *rt, uint64_t text_v, uint64_t pre_v) {
     const uint8_t *tp = NULL;
     const uint8_t *pp = NULL;

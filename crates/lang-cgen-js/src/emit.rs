@@ -1191,6 +1191,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::IntShl => format!("$intShl($rt, {a0}, {a1})"),
         RuntimeOp::IntShr => format!("$intShr($rt, {a0}, {a1})"),
         RuntimeOp::Equal | RuntimeOp::BytesEq => format!("$eq($rt, {a0}, {a1})"),
+        RuntimeOp::BytesCmp => format!("BigInt($cmp($rt, {a0}, {a1}))"),
         RuntimeOp::NotEqual => format!("(!$eq($rt, {a0}, {a1}))"),
         RuntimeOp::Lt => format!("($cmp($rt, {a0}, {a1}) < 0)"),
         RuntimeOp::Le => format!("($cmp($rt, {a0}, {a1}) <= 0)"),

@@ -188,7 +188,7 @@ meta Meta::assert(-0.0 == 0.0)
 meta Meta::assert(len("αβ") == 2 && len(bytes"\xFF\0") == 2)
 
 -- @case static_value_checks_run_with_trailing_arguments compile-pass
-type Buffer<capacity: int |> Positive |> AtLeast<4> = 8> = .{ size: int }
+type Buffer<capacity: int |> Positive |> 4.. = 8> = .{ size: int }
 type Explicit = Buffer<4>
 type Default = Buffer<>
 
@@ -441,7 +441,7 @@ meta Meta::assert(<Pick<int>> == <int> && <Pick<bool>> == <str>)
 
 -- @case meta_fn_can_call_pure_static_type_fn compile-pass
 meta fn is_valid_port(n: int) -> bool {
-    Between<n, 1, 65535>
+    in(n, 1..=65535)
 }
 meta fn has_key<T |> Meta::Record>(k: str) -> bool {
     Meta::KeyOf<k, T>
@@ -455,7 +455,7 @@ meta fn align_up(n: int, align |> Positive) -> int {
     ((n + align - 1) / align) * align
 }
 type Buf = [align_up(10, 8)]int
-fn accept(x: int) -> int where Between<x, 0, align_up(10, 8)> {
+fn accept(x: int) -> int where in(x, 0..=align_up(10, 8)) {
     x
 }
 fn check_buf(b: Buf) -> int {
@@ -476,11 +476,11 @@ type Model = .{ id: int, var title: str, mut rows: []int }
 type Patch = Model |> Select<["title", "rows"]>
 type PatchKey = Model |> Select<["title", "rows"]> |> Meta::FieldKey
 type CheckedModel = Model |> Meta::Record
-type BoxedPort = (int |> Between<1, 65535>) |> Box
+type BoxedPort = (1..=65535) |> Box
 meta Meta::assert(<Patch> == <.{ var title: str, mut rows: []int }>)
 meta Meta::assert(<PatchKey> == <str>)
 meta Meta::assert(<CheckedModel> == <Model>)
-fn make_box(p |> Between<1, 65535>) -> BoxedPort {
+fn make_box(p: 1..=65535) -> BoxedPort {
     .{ value: p }
 }
 fn read_piped<T: .{ .. }>(via item: T, meta key: T |> Meta::FieldKey |> Meta::KeyOf<T>) -> via(item) T.[key] {
@@ -1606,7 +1606,7 @@ meta let OPS = Meta::operations(<@Mixed>)
 -- @case meta_thread_pinned_and_owns_declarative_portability compile-pass
 use std/ffi
 
-meta[Meta::ThreadPinned]
+meta[Meta::NonPortable]
 type(sub) nom MyLocal(I64)
 
 meta[Meta::Owns<T>]
@@ -1668,7 +1668,7 @@ meta let HI: int = 5
 
 type Bounded<n: int> = [n]int
 
-fn take_const_sized(xs: [MAX_LEN]int, ys: Bounded<MAX_LEN>, k |> Between<LO, HI>) -> int {
+fn take_const_sized(xs: [MAX_LEN]int, ys: Bounded<MAX_LEN>, k: LO..=HI) -> int {
     meta let idx = 0
     xs[idx] + ys[2] + k
 }
@@ -1863,7 +1863,7 @@ type sum Shape {
     Unit
 }
 
-meta[Meta::ThreadPinned]
+meta[Meta::NonPortable]
 type nom LocalHandle(int)
 
 meta[Meta::ConsumeOnly]
@@ -1871,6 +1871,12 @@ linear type nom OneShot(int)
 
 meta[Meta::MustHandle]
 type sum MustCheck { OkVal(int); ErrVal(str) }
+
+meta Meta::assert(Meta::Fn<fn() -> ()>)
+meta Meta::assert(Meta::Fn<fn(int, str) @& -> bool>)
+meta Meta::assert(Meta::Fn<linear fn(mut []int) -> new []int>)
+meta Meta::assert(!Meta::Fn<int>)
+meta Meta::assert(!Meta::Fn<.{ f: fn() -> () }>)
 
 meta Meta::assert(Meta::attributes(<User>, <Tag>) == [Tag::("user")])
 meta Meta::assert(Meta::attributes(<User._.id>, <Tag>) == [Tag::("pk")])

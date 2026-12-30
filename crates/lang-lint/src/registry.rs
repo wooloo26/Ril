@@ -1216,16 +1216,6 @@ pub const PREFER_CHAR_LITERAL: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
-pub const PREFER_RANGE_TYPE_OVER_BETWEEN: LintDescriptor = LintDescriptor {
-    id: "prefer_range_type_over_between",
-    category: LintCategory::Style,
-    default_level: LintLevel::Allow,
-    stage: LintStage::Typed,
-    summary: "`|> Between<lo, hi>` can be written directly as the first-class range type `lo..=hi`",
-    fix_safety: Some(FixSafety::Safe),
-    tags: NO_TAGS,
-    is_pedantic: false,
-};
 pub const EXPLICIT_IMPLICIT_BEHAVIOR: LintDescriptor = LintDescriptor {
     id: "explicit_implicit_behavior",
     category: LintCategory::Style,
@@ -1563,7 +1553,6 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &ARRAY_CONCAT_IN_LOOP,
     &MANUAL_CLONE_VIA_EXTEND,
     &PREFER_CHAR_LITERAL,
-    &PREFER_RANGE_TYPE_OVER_BETWEEN,
     &UNHANDLED_PANIC_IN_MAIN,
     &NESTED_ANGLE_GENERIC_ARG,
     &PREFER_OPEN_BOTH,

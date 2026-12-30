@@ -1,5 +1,13 @@
 -- Insertion-ordered map operations.
 
+use std/core::(HasLen, IsSome)
+
+-- Postcondition relating a pop outcome to map length before and after removal.
+pub type fn PopPost<res: Option<E>, xs: C, E, C |> HasLen> -> bool {
+    (!IsSome<res> && Len<Pre<xs>> == 0 && Len<xs> == 0) ||
+        (IsSome<res> && Len<Pre<xs>> >= 1 && Len<xs> == Len<Pre<xs>> - 1)
+}
+
 -- Allocates an empty map with reserved space for at least `capacity` entries.
 pub fn with_capacity<K, V>(capacity: Nat) @gc -> new [K: V] |> LenEq<0>
 
@@ -18,7 +26,7 @@ pub mut fn remove<K, V>(mut map: [K: via V], key: K) @gc -> via(map) ?V
 where -> !in(key, map) && Len<Pre<map>> - 1 <= Len<map> && Len<map> <= Len<Pre<map>>
 
 -- Removes and returns the most recently inserted `(key, value)` entry, or `None` if empty.
-pub mut fn pop_entry<K, V>(mut map: [K: via V]) @gc -> via(map) ?(K, via V) |> PopResult<map>
+pub mut fn pop_entry<K, V>(mut map: [K: via V]) @gc -> via(map) ?(K, via V) |> PopPost<map>
 
 -- Returns all keys of `map` in insertion order.
 pub ref fn keys<K, V>(ref map: [K: via V]) @gc -> new []K |> SameLen<map>

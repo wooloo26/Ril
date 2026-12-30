@@ -2471,7 +2471,7 @@ impl<'a> Checker<'a> {
                         continue;
                     };
                     match self.hir.std_type(adt.definition) {
-                        Some(lang_hir::StdType::MetaThreadPinned) => {
+                        Some(lang_hir::StdType::MetaNonPortable) => {
                             attrs.thread_local = true;
                         }
                         Some(lang_hir::StdType::MetaMustHandle) => {

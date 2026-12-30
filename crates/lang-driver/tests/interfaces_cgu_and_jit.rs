@@ -363,10 +363,10 @@ pub fn after_where() -> int { 1 }
         "expected E0552 when zero-GC function gains GC allocation, got {gc_diags:?}"
     );
 
-    // Strengthening param proof (`Positive` -> `AtLeast<2>`) breaks compatibility (`E0552`).
+    // Strengthening param proof (`Positive` -> `2..`) breaks compatibility (`E0552`).
     let stronger_param = build_iface(
         r#"
-pub fn f(x |> AtLeast<2>) -> int |> Nat
+pub fn f(x: 2..) -> int |> Nat
 where
     type LocalTag = int
 {
@@ -433,17 +433,17 @@ fn type_invariants_check_rili_equivalence_and_opaque_invariants_stay_sealed() ->
     let base = build_iface(
         r#"
 pub type nom Port(int) |> Positive
-pub type(sub) nom Token(int) |> Between<1, 100>
+pub type(sub) nom Token(int) |> 1..=100
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
 
-    // Logically equivalent non-opaque invariant (`Positive` <-> `AtLeast<1>`) AND changing opaque's
+    // Logically equivalent non-opaque invariant (`Positive` <-> `1..`) AND changing opaque's
     // internal invariant must stay compatible, and opaque change alone must not churn `abi_hash`!
     let equiv = build_iface(
         r#"
-pub type nom Port(int) |> AtLeast<1>
-pub type(sub) nom Token(int) |> Between<1, 999>
+pub type nom Port(int) |> 1..
+pub type(sub) nom Token(int) |> 1..=200
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -456,7 +456,7 @@ pub fn make_token() -> Token { Token::(42) }
     let opaque_only_change = build_iface(
         r#"
 pub type nom Port(int) |> Positive
-pub type(sub) nom Token(int) |> Between<1, 999>
+pub type(sub) nom Token(int) |> 1..=200
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -465,11 +465,11 @@ pub fn make_token() -> Token { Token::(42) }
         "changing an opaque type's internal invariant must not churn abi_hash"
     );
 
-    // Strengthening a non-opaque type invariant (`Positive` -> `AtLeast<2>`) breaks callers constructing `Port::(1)` (`E0552`).
+    // Strengthening a non-opaque type invariant (`Positive` -> `2..`) breaks callers constructing `Port::(1)` (`E0552`).
     let stronger = build_iface(
         r#"
-pub type nom Port(int) |> AtLeast<2>
-pub type(sub) nom Token(int) |> Between<1, 100>
+pub type nom Port(int) |> 2..
+pub type(sub) nom Token(int) |> 1..=100
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -484,7 +484,7 @@ pub fn make_token() -> Token { Token::(42) }
     let weaker = build_iface(
         r#"
 pub type nom Port(int) |> Nat
-pub type(sub) nom Token(int) |> Between<1, 100>
+pub type(sub) nom Token(int) |> 1..=100
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -611,6 +611,7 @@ pub fn accept(x |> 1..=10) -> 0..=20 { x }
 fn higher_order_in_and_combinator_proofs_roundtrip_via_rili() -> Result<(), String> {
     let lib = lib_package(
         r#"
+use std/core::Not
 pub fn bounded(n: int, x |> in(0..n)) -> int |> in(Nat) { x }
 pub fn outside(x |> Not<0..10>) -> int { x }
 "#,

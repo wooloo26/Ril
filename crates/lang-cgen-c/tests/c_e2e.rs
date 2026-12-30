@@ -316,7 +316,7 @@ use std/sys
 ffi(c) Host {
     ref fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
     fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> !<0..=100, Ffi::Fault>
-    fn checked_float(bad: bool) @no(io, panic, abort, diverge) -> !<f64 |> Finite, Ffi::Fault>
+    fn checked_float(bad: bool) @no(io, panic, abort, diverge) -> !<f64 |> Float::Finite, Ffi::Fault>
     mut fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> !<(), Ffi::Fault>
     fn open_box(val |> I32) @io @no(panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
     ref fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<I32, Ffi::Fault>

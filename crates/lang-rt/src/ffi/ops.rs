@@ -393,6 +393,23 @@ crate::__define_runtime_functions! {
         };
         Value::boolean(eq)
     }
+    fn lrt_bytes_cmp(rt, left: Value, right: Value) -> Value {
+        let ord: i64 = if left == right {
+            0
+        } else {
+            let ordering = match (rt.gc.object(left), rt.gc.object(right)) {
+                (Some(ObjRef::Str(a)), Some(ObjRef::Str(b))) => a.as_bytes().cmp(b.as_bytes()),
+                (Some(ObjRef::Bytes(a)), Some(ObjRef::Bytes(b))) => a.cmp(b),
+                _ => std::cmp::Ordering::Equal,
+            };
+            match ordering {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            }
+        };
+        Value::from_small_int(ord).unwrap_or(Value::UNIT)
+    }
     fn lrt_str_ends_with(rt, value: Value, suffix: Value) -> Value {
         let test = match (borrow_str(rt, value), borrow_str(rt, suffix)) {
             (Some(text), Some(suffix)) => Ok(Value::boolean(text.ends_with(suffix))),

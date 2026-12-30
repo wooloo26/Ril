@@ -1,5 +1,12 @@
 -- Byte-sequence search, hex codecs, incremental builder, and byte cursor.
 
+use std/core::(HasLen, Implies)
+
+-- Postcondition asserting `Len<a> >= Len<b>` whenever the boolean result is `true`.
+pub type fn ImpliesAtLeastLen<ok: bool, a: A, b: B, A |> HasLen, B |> HasLen> -> bool {
+    if ok { Len<a> >= Len<b> } else { true }
+}
+
 -- Postcondition asserting `needle` fits in `data` starting at `offset` when `ok` is `true`.
 pub type fn ImpliesSliceFit<
     ok: bool,

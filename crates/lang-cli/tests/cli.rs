@@ -665,10 +665,10 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     fs::write(
         p_dir.join("src/lib.ril"),
         "pub type Counter = .{ var value: int }\n\
-pub type nom Port(int) |> Between<1, 65535>\n\
+pub type nom Port(1..=65535)\n\
 pub mut fn bump(mut c: Counter, delta: int |> Positive) -> () { c.value += delta }\n\
 pub fn peek(via c: Counter) -> int { c.value }\n\
-pub fn make_port(n: int |> Between<1, 65535>) -> Port { Port::(n) }\n",
+pub fn make_port(n: 1..=65535) -> Port { Port::(n) }\n",
     )
     .unwrap();
     fs::write(

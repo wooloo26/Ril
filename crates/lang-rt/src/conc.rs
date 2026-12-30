@@ -1,6 +1,6 @@
 //! Three-pool M:N concurrency runtime (`std/conc`):
 //! - Pool 1: Cooperative M:N `corosensei` fiber scheduler with deterministic seeded simulation
-//!   (`Task::sim`), real OS timers (`Task::host`), and non-blocking `poll` fd reactor.
+//!   (`Task::simulate`), real OS timers (`Task::host`), and non-blocking `poll` fd reactor.
 //! - Pool 2: Multi-core per-core TLAB Immix fork-join (`Par::join` in `ffi/sys.rs`).
 //! - Pool 3: Dedicated OS blocking thread pool (`Task::blocking`) so blocking FFI / I/O
 //!   never starves Pool 1 cooperative fibers.
@@ -1582,7 +1582,7 @@ pub(crate) fn adaptive_chan_send(
         return Value(st);
     }
 
-    // Cooperative `@Task` path (`Task::host` or `Task::sim`): non-blocking probe under
+    // Cooperative `@Task` path (`Task::host` or `Task::simulate`): non-blocking probe under
     // `chan_waiters`, cooperatively suspending the fiber on backpressure.
     loop {
         let (st, wake_tid) = {
@@ -1971,7 +1971,7 @@ pub(crate) fn conc_notify_close(rt: &mut Runtime, handle: Value) {
 pub(crate) fn conc_blocking(rt: &mut Runtime, work_clo: Value) -> Value {
     #[cfg(not(miri))]
     {
-        // Under deterministic simulation (`Task::sim`), yield once and execute deterministically.
+        // Under deterministic simulation (`Task::simulate`), yield once and execute deterministically.
         if !rt.conc.is_host() {
             let _ = conc_yield(rt);
             if rt.unwinding != 0 {

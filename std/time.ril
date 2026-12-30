@@ -279,8 +279,8 @@ where type SysClockState = .{ var current: U62 }
 }
 
 -- Installs a virtual clock and sleep simulator that advances time instantaneously on `sleep_ms`.
-pub with fn sim(start_ms: U62 = 0) @with(Timer) -> () {
-    let mut state = SimClock.{ var current_ms: start_ms }
+pub with fn simulate(start_ms: U62 = 0) @with(Timer) -> () {
+    let mut state = SimulatedClock.{ var current_ms: start_ms }
     with {
         Clock::now_ms = ^mut \-> state.current_ms
         Clock::now_ns = ^mut \-> {
@@ -297,5 +297,5 @@ pub with fn sim(start_ms: U62 = 0) @with(Timer) -> () {
             Ctl::resume(k)
         }
     }
-where type SimClock = .{ var current_ms: U62 }
+where type SimulatedClock = .{ var current_ms: U62 }
 }

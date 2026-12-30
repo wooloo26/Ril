@@ -49,6 +49,24 @@ pub unsafe extern "C" fn lrt_bytes_eq(_rt: *mut CoreRuntime, left: u64, right: u
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_bytes_cmp(_rt: *mut CoreRuntime, left: u64, right: u64) -> u64 {
+    if left == right {
+        return tag_small_int(0);
+    }
+    let (Some((_, a)), Some((_, b))) = (unsafe { static_raw_bytes(left) }, unsafe {
+        static_raw_bytes(right)
+    }) else {
+        return tag_small_int(0);
+    };
+    let ord = match a.cmp(b) {
+        core::cmp::Ordering::Less => -1,
+        core::cmp::Ordering::Equal => 0,
+        core::cmp::Ordering::Greater => 1,
+    };
+    tag_small_int(ord)
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_print(_rt: *mut CoreRuntime, value: u64) -> u64 {
     if let Some(s) = unsafe { static_str_slice(value) } {
         os::write_stdout_all(s.as_bytes());

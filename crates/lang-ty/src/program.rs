@@ -248,7 +248,7 @@ pub struct LayoutAttrs {
 }
 
 /// Parsed compiler-recognized metadata attributes on a nominal/sum declaration
-/// (`Meta::ThreadPinned`, `Meta::Owns<T>`, `Meta::MustHandle`, `Meta::Opaque`, `Meta::ConsumeOnly`).
+/// (`Meta::NonPortable`, `Meta::Owns<T>`, `Meta::MustHandle`, `Meta::Opaque`, `Meta::ConsumeOnly`).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PortabilityAttrs {
     pub thread_local: bool,
@@ -1568,7 +1568,7 @@ impl TypedProgram {
     }
 
     /// Returns `Some(true)` if `ty` is thread-local and cannot safely cross OS thread boundaries
-    /// (`Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`, `ctl(...)`, `^mut` fields/elements,
+    /// (`Sys::Arena::Arena`, `Sys::RegionToken`, `Ffi::Handle`, `ctl(...)`, `^mut` fields/elements,
     /// capturing/open callables, or composites containing any thread-local type).
     pub fn is_thread_local(&self, ty: &Ty) -> Option<bool> {
         let mut active = Vec::new();

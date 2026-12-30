@@ -178,6 +178,7 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::Eprint => "ril_eprint",
         RuntimeOp::StrStartsWith => "ril_str_starts_with",
         RuntimeOp::BytesEq => "ril_bytes_eq",
+        RuntimeOp::BytesCmp => "ril_bytes_cmp",
         RuntimeOp::StrEndsWith => "ril_str_ends_with",
         RuntimeOp::StrContains => "ril_str_contains",
         RuntimeOp::StrAt => "ril_str_at",
