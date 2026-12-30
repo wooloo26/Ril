@@ -18,9 +18,9 @@ impl Analyzer<'_> {
             site,
             span: _,
         } = *args;
-        let binding = self
-            .definition(name.span)
-            .unwrap_or_else(|| lang_source::ice!("unresolved binding pattern"));
+        let Some(binding) = self.definition(name.span) else {
+            return;
+        };
         let declaration = self.program.hir.definition(binding).name.span;
         if ctx.in_function {
             self.binding_scopes.insert(declaration, ctx.scope);

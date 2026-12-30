@@ -117,7 +117,7 @@ impl Checker<'_> {
                 diag = diag.with_label(guard_span, "required by this static proof");
             }
             if let Some(ref g) = goal {
-                self.attach_proof_failure_notes(&mut diag, scratch, g);
+                self.attach_proof_failure_notes(Some(&env.frame), &mut diag, scratch, g);
             }
             self.diagnostics.push(diag);
         }

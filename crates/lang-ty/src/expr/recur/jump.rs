@@ -263,11 +263,23 @@ impl Checker<'_> {
                                 let cur_atom = Atom::Val(Place::local(ld));
                                 let next_atom = self.expr_to_atom(env.dbm_ctx(), &mut arg_dbm, arg);
                                 if !arg_dbm.entails_le(&cur_atom, &next_atom, 0) {
-                                    self.error(
+                                    let mut diag = lang_source::diag::Diagnostic::error(
                                         Code::E0364,
                                         arg_span,
                                         "recur range cursor may move backward below loop invariant",
                                     );
+                                    let goal = crate::solver::ProofPred::diff_le(
+                                        Some(cur_atom.clone()),
+                                        Some(next_atom.clone()),
+                                        0,
+                                    );
+                                    self.attach_proof_failure_notes(
+                                        Some(&env.frame),
+                                        &mut diag,
+                                        &arg_dbm,
+                                        &goal,
+                                    );
+                                    self.diagnostics.push(diag);
                                 } else if arg_dbm.entails_le(&cur_atom, &next_atom, -1) {
                                     sct_mat.set(slot_idx * 2, slot_idx * 2, SctRel::Lt);
                                 } else {
@@ -331,11 +343,23 @@ impl Checker<'_> {
                                             self.expr_to_atom(env.dbm_ctx(), &mut arg_dbm, s);
                                         if !arg_dbm.entails_le(&lo_atom, &s_atom, 0) {
                                             non_expanding = false;
-                                            self.error(
+                                            let mut diag = lang_source::diag::Diagnostic::error(
                                                 Code::E0364,
                                                 s_span,
                                                 "recur range lower bound may expand below loop invariant",
                                             );
+                                            let goal = crate::solver::ProofPred::diff_le(
+                                                Some(lo_atom.clone()),
+                                                Some(s_atom.clone()),
+                                                0,
+                                            );
+                                            self.attach_proof_failure_notes(
+                                                Some(&env.frame),
+                                                &mut diag,
+                                                &arg_dbm,
+                                                &goal,
+                                            );
+                                            self.diagnostics.push(diag);
                                         } else if arg_dbm.entails_le(&lo_atom, &s_atom, -1) {
                                             lo_strict = true;
                                         }
@@ -351,11 +375,23 @@ impl Checker<'_> {
                                             self.expr_to_atom(env.dbm_ctx(), &mut arg_dbm, e);
                                         if !arg_dbm.entails_le(&e_atom, &hi_atom, 0) {
                                             non_expanding = false;
-                                            self.error(
+                                            let mut diag = lang_source::diag::Diagnostic::error(
                                                 Code::E0364,
                                                 e_span,
                                                 "recur range upper bound may expand above loop invariant",
                                             );
+                                            let goal = crate::solver::ProofPred::diff_le(
+                                                Some(e_atom.clone()),
+                                                Some(hi_atom.clone()),
+                                                0,
+                                            );
+                                            self.attach_proof_failure_notes(
+                                                Some(&env.frame),
+                                                &mut diag,
+                                                &arg_dbm,
+                                                &goal,
+                                            );
+                                            self.diagnostics.push(diag);
                                         } else if arg_dbm.entails_le(&e_atom, &hi_atom, -1) {
                                             hi_strict = true;
                                         }
@@ -748,7 +784,12 @@ impl Checker<'_> {
                     if let Some(bad_a) = failing_nonneg {
                         let goal =
                             crate::solver::ProofPred::diff_le(Some(Atom::Zero), Some(bad_a), 0);
-                        self.attach_proof_failure_notes(&mut diag, &next_dbm, &goal);
+                        self.attach_proof_failure_notes(
+                            Some(&env.frame),
+                            &mut diag,
+                            &next_dbm,
+                            &goal,
+                        );
                         diag = diag.with_help(
                             "ensure the updated termination measure stays >= 0 before jumping",
                         );
@@ -758,7 +799,12 @@ impl Checker<'_> {
                             Some(ca.clone()),
                             -1,
                         );
-                        self.attach_proof_failure_notes(&mut diag, &next_dbm, &goal);
+                        self.attach_proof_failure_notes(
+                            Some(&env.frame),
+                            &mut diag,
+                            &next_dbm,
+                            &goal,
+                        );
                         diag = diag.with_help(
                             "ensure at least one termination measure component strictly decreases while earlier components do not grow",
                         );

@@ -748,10 +748,22 @@ impl Compiler {
             (Some(Arc::new(analysis)), "access")
         } else if had_syntax_errors {
             (None, "parse")
-        } else if had_hir_errors {
-            (None, "hir")
         } else {
-            (None, "type")
+            let error_spans: Vec<lang_source::span::Span> = diagnostics
+                .iter()
+                .filter(|d| d.severity == lang_source::diag::Severity::Error)
+                .filter_map(|d| d.primary)
+                .collect();
+            let (analysis, access_diags) = access::check_partial_isolated(
+                &typed,
+                &imported_access,
+                mode,
+                pkg.no,
+                &error_spans,
+            );
+            diagnostics.extend(access_diags);
+            let stage = if had_hir_errors { "hir" } else { "type" };
+            (Some(Arc::new(analysis)), stage)
         };
         let result = PartialAnalysis {
             sources,

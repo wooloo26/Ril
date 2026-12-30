@@ -27,6 +27,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             if def.kind != DefinitionKind::Function
                 || def.visibility != Visibility::Public
                 || !ctx.is_target_file(def.name.span.file)
+                || analysis.tainted_defs.contains(&def_id)
             {
                 continue;
             }
@@ -296,7 +297,10 @@ fn check_explicit_alloc_gc_items(
                 let Some(def_id) = typed.hir.def_by_name_span(fun.name.span) else {
                     continue;
                 };
-                if typed.hir.operation_effect(def_id).is_some() || typed.hir.is_decl_fn(def_id) {
+                if analysis.tainted_defs.contains(&def_id)
+                    || typed.hir.operation_effect(def_id).is_some()
+                    || typed.hir.is_decl_fn(def_id)
+                {
                     continue;
                 }
                 let Some(callable) = typed.callables.get(&def_id) else {
@@ -507,6 +511,13 @@ fn walk_stmt(
     }
     match &spanned.value.kind {
         StmtKind::Function(fun) => {
+            if typed
+                .hir
+                .def_by_name_span(fun.name.span)
+                .is_some_and(|id| analysis.tainted_defs.contains(&id))
+            {
+                return;
+            }
             let fn_new = matches!(fun.signature.result_mode, Mode::New | Mode::Via);
             for &h in &fun.helpers {
                 walk_stmt(ctx, env, h, false, false);

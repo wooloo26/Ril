@@ -134,6 +134,7 @@ impl Checker<'_> {
         });
         local.flow.refinements.call_proofs.clear();
         local.frame.recur_frame = None;
+        local.frame.clear_loop_invalidations();
         if params.iter().any(|param| param.mode == Mode::Via) {
             local.flags.mode_scope = Some(true);
         }

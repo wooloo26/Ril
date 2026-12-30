@@ -525,7 +525,12 @@ impl Checker<'_> {
                         if !self.hir.is_stdlib_file(wp.span.file) {
                             diag = diag.with_label(wp.span, "required by this where clause");
                         }
-                        self.attach_proof_failure_notes(&mut diag, &scratch, &pred);
+                        self.attach_proof_failure_notes(
+                            Some(&env.frame),
+                            &mut diag,
+                            &scratch,
+                            &pred,
+                        );
                         self.diagnostics.push(diag);
                     }
                 }

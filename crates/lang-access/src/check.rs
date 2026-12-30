@@ -402,6 +402,7 @@ struct Analyzer<'a> {
     program: &'a TypedProgram,
     imports: &'a super::ImportedAccess,
     no: lang_source::target::NoProfile,
+    tainted_defs: &'a BTreeSet<DefinitionId>,
     diagnostics: Vec<Diagnostic>,
     rules: Vec<Rule<Fact>>,
     requirements: Vec<Requirement>,
@@ -500,11 +501,15 @@ impl Analyzer<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect<'a>(
     program: &'a TypedProgram,
     imports: &'a super::ImportedAccess,
     no: lang_source::target::NoProfile,
     reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
+    tainted_defs: &'a BTreeSet<DefinitionId>,
+    tainted_stmt_spans: &BTreeSet<Span>,
+    prior_error_spans: &[Span],
     recursive_storage: BTreeMap<Span, storage::CallStorage>,
     storage_read_sites: BTreeMap<storage::ReadSite, usize>,
 ) -> Analyzer<'a> {
@@ -513,17 +518,24 @@ fn collect<'a>(
         imports,
         no,
         reachable_stdlib,
+        tainted_defs,
+        tainted_stmt_spans,
+        prior_error_spans,
         recursive_storage,
         storage_read_sites,
         None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_scoped<'a>(
     program: &'a TypedProgram,
     imports: &'a super::ImportedAccess,
     no: lang_source::target::NoProfile,
     reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
+    tainted_defs: &'a BTreeSet<DefinitionId>,
+    tainted_stmt_spans: &BTreeSet<Span>,
+    prior_error_spans: &[Span],
     recursive_storage: BTreeMap<Span, storage::CallStorage>,
     storage_read_sites: BTreeMap<storage::ReadSite, usize>,
     active_owners: Option<&BTreeSet<Span>>,
@@ -532,6 +544,7 @@ fn collect_scoped<'a>(
         program,
         imports,
         no,
+        tainted_defs,
         diagnostics: Vec::new(),
         rules: Vec::new(),
         requirements: Vec::new(),
@@ -575,6 +588,15 @@ fn collect_scoped<'a>(
         is_pruned_stdlib: bool,
         reachable_stdlib: Option<&'s std::collections::HashSet<DefinitionId>>,
         active_owners: Option<&'s BTreeSet<Span>>,
+        tainted_defs: &'s BTreeSet<DefinitionId>,
+        tainted_stmt_spans: &'s BTreeSet<Span>,
+        prior_error_spans: &'s [Span],
+    }
+
+    fn span_encloses_any(outer: Span, spans: &[Span]) -> bool {
+        spans
+            .iter()
+            .any(|s| s.file == outer.file && outer.start <= s.start && s.end <= outer.end)
     }
 
     fn collect_module_items(
@@ -584,22 +606,30 @@ fn collect_scoped<'a>(
         file: &lang_hir::File,
         items: &[StmtId],
         filter: &CollectFilter<'_>,
+        skipped_top_level: &mut bool,
     ) {
         for &item in items {
             let stmt_node = file.ast.stmt(item);
             match &stmt_node.value.kind {
                 StmtKind::Function(fun) => {
-                    if filter.is_pruned_stdlib
-                        && fun.body.is_some()
-                        && let Some(fn_id) = analyzer
-                            .program
-                            .hir
-                            .resolve(fun.name.span)
-                            .and_then(Resolution::definition)
-                        && filter
-                            .reachable_stdlib
-                            .is_some_and(|set| !set.contains(&fn_id))
+                    if let Some(fn_id) = analyzer
+                        .program
+                        .hir
+                        .resolve(fun.name.span)
+                        .and_then(Resolution::definition)
                     {
+                        if filter.tainted_defs.contains(&fn_id) {
+                            continue;
+                        }
+                        if filter.is_pruned_stdlib
+                            && fun.body.is_some()
+                            && filter
+                                .reachable_stdlib
+                                .is_some_and(|set| !set.contains(&fn_id))
+                        {
+                            continue;
+                        }
+                    } else if span_encloses_any(stmt_node.span, filter.prior_error_spans) {
                         continue;
                     }
                     if let Some(active) = filter.active_owners
@@ -619,7 +649,15 @@ fn collect_scoped<'a>(
                 | StmtKind::ForeignUse {
                     items: sub_items, ..
                 } => {
-                    collect_module_items(analyzer, context, ledger, file, sub_items, filter);
+                    collect_module_items(
+                        analyzer,
+                        context,
+                        ledger,
+                        file,
+                        sub_items,
+                        filter,
+                        skipped_top_level,
+                    );
                 }
                 StmtKind::Expr(expr_id)
                     if matches!(
@@ -631,6 +669,12 @@ fn collect_scoped<'a>(
                             | Expr::For { is_meta: true, .. }
                     ) =>
                 {
+                    if filter.tainted_stmt_spans.contains(&stmt_node.span)
+                        || span_encloses_any(stmt_node.span, filter.prior_error_spans)
+                    {
+                        *skipped_top_level = true;
+                        continue;
+                    }
                     let mut meta_ctx = ContextInner::new(stmt_node.span);
                     meta_ctx.file = file.id;
                     meta_ctx.hir_scope = context.hir_scope;
@@ -640,6 +684,12 @@ fn collect_scoped<'a>(
                     analyzer.check_linear(&meta_ledger, &BTreeSet::new());
                 }
                 _ => {
+                    if filter.tainted_stmt_spans.contains(&stmt_node.span)
+                        || span_encloses_any(stmt_node.span, filter.prior_error_spans)
+                    {
+                        *skipped_top_level = true;
+                        continue;
+                    }
                     analyzer.statement(context, ledger, item, false);
                 }
             }
@@ -653,9 +703,13 @@ fn collect_scoped<'a>(
                 && program.hir.is_embedded_stdlib_file(file.id),
             reachable_stdlib,
             active_owners,
+            tainted_defs,
+            tainted_stmt_spans,
+            prior_error_spans,
         };
         let mut ledger = Ledger::default();
         let mut context = ContextInner::new(Span::new(file.id, 0, 0));
+        let mut skipped_top_level = false;
         collect_module_items(
             &mut analyzer,
             &mut context,
@@ -663,11 +717,159 @@ fn collect_scoped<'a>(
             file,
             &file.ast.items,
             &filter,
+            &mut skipped_top_level,
         );
-        analyzer.check_results(&ledger, &BTreeSet::new());
-        analyzer.check_linear(&ledger, &BTreeSet::new());
+        if !skipped_top_level {
+            analyzer.check_results(&ledger, &BTreeSet::new());
+            analyzer.check_linear(&ledger, &BTreeSet::new());
+        }
     }
     analyzer
+}
+
+fn ty_has_unresolved(ty: &Ty) -> bool {
+    match ty {
+        Ty::Unknown | Ty::Infer(_) => true,
+        Ty::Projection(base, _) | Ty::Set(base) | Ty::Refined(base, _) => ty_has_unresolved(base),
+        Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
+            lang_ty::GenericValue::Type(t) => ty_has_unresolved(t),
+            _ => false,
+        }),
+        Ty::Tuple(members) => members.iter().any(|m| ty_has_unresolved(&m.ty)),
+        Ty::Record(fields, _) => fields.values().any(|m| ty_has_unresolved(&m.ty)),
+        Ty::Array(elem) => ty_has_unresolved(&elem.ty),
+        Ty::Map(k, v) => ty_has_unresolved(k) || ty_has_unresolved(&v.ty),
+        Ty::Callable(c) => {
+            c.parameters.iter().any(|p| ty_has_unresolved(&p.ty)) || ty_has_unresolved(&c.result)
+        }
+        Ty::TypeFn { params, result } => {
+            params.iter().any(ty_has_unresolved) || ty_has_unresolved(result)
+        }
+        Ty::TypeValue(Some(inner)) => ty_has_unresolved(inner),
+        Ty::SumSpec(variants) => variants
+            .values()
+            .any(|ms| ms.iter().any(|m| ty_has_unresolved(&m.ty))),
+        Ty::Domain(items) => items.iter().any(ty_has_unresolved),
+        _ => false,
+    }
+}
+
+fn compute_tainted_defs(
+    program: &TypedProgram,
+    prior_error_spans: &[Span],
+) -> (BTreeSet<DefinitionId>, BTreeSet<Span>) {
+    let mut tainted = BTreeSet::new();
+    let mut def_stmt_spans: Vec<(DefinitionId, Span)> = Vec::new();
+    let mut stmt_span_by_def: BTreeMap<DefinitionId, Span> = BTreeMap::new();
+
+    for (def_id, def) in program.hir.definitions() {
+        let file_id = def.name.span.file;
+        if file_id == lang_source::span::FileId::BUILTIN
+            || program.hir.is_embedded_stdlib_file(file_id)
+        {
+            continue;
+        }
+        let Some(stmt_id) = def.stmt else {
+            continue;
+        };
+        let file = program.hir.file(file_id);
+        let stmt = file.ast.stmt(stmt_id);
+        if matches!(
+            stmt.value.kind,
+            StmtKind::Sub { .. } | StmtKind::ForeignUse { .. }
+        ) {
+            continue;
+        }
+        let stmt_span = stmt.span;
+        def_stmt_spans.push((def_id, stmt_span));
+        stmt_span_by_def.insert(def_id, stmt_span);
+
+        // Seed 1: primary diagnostic span lies inside the item's statement span or overlaps its name.
+        let hit_error = prior_error_spans.iter().any(|s| {
+            (s.file == stmt_span.file && stmt_span.start <= s.start && s.end <= stmt_span.end)
+                || (s.file == def.name.span.file
+                    && s.start <= def.name.span.end
+                    && def.name.span.start <= s.end)
+        });
+        if hit_error {
+            tainted.insert(def_id);
+        }
+
+        // Seed 2: bodied functions with missing or unresolved callable signatures.
+        if let StmtKind::Function(fun) = &stmt.value.kind
+            && fun.body.is_some()
+        {
+            let sig_broken = match program.callables.get(&def_id) {
+                None => true,
+                Some(callable) => {
+                    callable.parameters.iter().any(|p| ty_has_unresolved(&p.ty))
+                        || ty_has_unresolved(&callable.result)
+                }
+            };
+            if sig_broken {
+                tainted.insert(def_id);
+            }
+        }
+    }
+
+    // Build reverse-reference adjacency (target_def -> referencing_defs) and parent -> child containment.
+    let mut referenced_by: BTreeMap<DefinitionId, Vec<DefinitionId>> = BTreeMap::new();
+    for &(def_id, stmt_span) in &def_stmt_spans {
+        for (_, target_id) in program.hir.references_within(stmt_span) {
+            if target_id != def_id {
+                referenced_by.entry(target_id).or_default().push(def_id);
+            }
+        }
+    }
+
+    // Seed 3 + 4: transitive closure over nested child definitions and reverse references.
+    let mut queue: std::collections::VecDeque<DefinitionId> = tainted.iter().copied().collect();
+    while let Some(bad) = queue.pop_front() {
+        if let Some(&bad_span) = stmt_span_by_def.get(&bad) {
+            for &(child_id, child_span) in &def_stmt_spans {
+                if child_span.file == bad_span.file
+                    && bad_span.start <= child_span.start
+                    && child_span.end <= bad_span.end
+                    && tainted.insert(child_id)
+                {
+                    queue.push_back(child_id);
+                }
+            }
+        }
+        if let Some(callers) = referenced_by.get(&bad) {
+            for &caller in callers {
+                if tainted.insert(caller) {
+                    queue.push_back(caller);
+                }
+            }
+        }
+    }
+
+    let tainted_stmt_spans = tainted
+        .iter()
+        .filter_map(|id| stmt_span_by_def.get(id).copied())
+        .collect();
+    (tainted, tainted_stmt_spans)
+}
+
+pub(super) fn analyze_partial_isolated(
+    program: &TypedProgram,
+    imports: &super::ImportedAccess,
+    mode: super::AnalysisMode,
+    no: lang_source::target::NoProfile,
+    prior_error_spans: &[Span],
+) -> (Analysis, Vec<Diagnostic>) {
+    let (tainted_defs, tainted_stmt_spans) = compute_tainted_defs(program, prior_error_spans);
+    analyze_with_mode_inner(
+        program,
+        imports,
+        mode,
+        no,
+        true,
+        &tainted_defs,
+        &tainted_stmt_spans,
+        prior_error_spans,
+    )
 }
 
 pub(super) fn analyze_with_mode(
@@ -684,19 +886,35 @@ pub(super) fn analyze_with_mode_and_no(
     mode: super::AnalysisMode,
     no: lang_source::target::NoProfile,
 ) -> (Analysis, Vec<Diagnostic>) {
-    analyze_with_mode_inner(program, imports, mode, no, true)
+    let empty_defs = BTreeSet::new();
+    let empty_spans = BTreeSet::new();
+    analyze_with_mode_inner(
+        program,
+        imports,
+        mode,
+        no,
+        true,
+        &empty_defs,
+        &empty_spans,
+        &[],
+    )
 }
 
 pub(super) fn analyze_stdlib_full(
     program: &TypedProgram,
     imports: &super::ImportedAccess,
 ) -> (Analysis, Vec<Diagnostic>) {
+    let empty_defs = BTreeSet::new();
+    let empty_spans = BTreeSet::new();
     analyze_with_mode_inner(
         program,
         imports,
         super::AnalysisMode::Check,
         lang_source::target::NoProfile::NONE,
         false,
+        &empty_defs,
+        &empty_spans,
+        &[],
     )
 }
 
@@ -707,25 +925,41 @@ fn analyze_with_mode_impl(
     mode: super::AnalysisMode,
     prune_unreachable_stdlib: bool,
 ) -> (Analysis, Vec<Diagnostic>) {
+    let empty_defs = BTreeSet::new();
+    let empty_spans = BTreeSet::new();
     analyze_with_mode_inner(
         program,
         imports,
         mode,
         lang_source::target::NoProfile::NONE,
         prune_unreachable_stdlib,
+        &empty_defs,
+        &empty_spans,
+        &[],
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn analyze_with_mode_inner(
     program: &TypedProgram,
     imports: &super::ImportedAccess,
     mode: super::AnalysisMode,
     no: lang_source::target::NoProfile,
     prune_unreachable_stdlib: bool,
+    tainted_defs: &BTreeSet<DefinitionId>,
+    tainted_stmt_spans: &BTreeSet<Span>,
+    prior_error_spans: &[Span],
 ) -> (Analysis, Vec<Diagnostic>) {
     let reachable_stdlib = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
-    let mut analyzer =
-        storage::solve_recursive_storage(program, imports, no, reachable_stdlib.as_ref());
+    let mut analyzer = storage::solve_recursive_storage(
+        program,
+        imports,
+        no,
+        reachable_stdlib.as_ref(),
+        tainted_defs,
+        tainted_stmt_spans,
+        prior_error_spans,
+    );
     analyzer.link_higher_order_calls();
     analyzer.check_snapshot_calls();
     let facts = horn::solve(&analyzer.rules);
@@ -1091,6 +1325,7 @@ fn analyze_with_mode_inner(
     }
     analyzer.restrict_mode_domains(&facts, &mut domains, &mut analysis);
     analysis.closure_captures = std::mem::take(&mut analyzer.closure_captures);
+    analysis.tainted_defs = tainted_defs.clone();
     let (behavior, lowering_plan) = crate::behavior::analyze_with_plan(
         program,
         &analysis,
@@ -1154,7 +1389,7 @@ fn analyze_with_mode_inner(
         };
         if !mains.is_empty() {
             for (def_id, span) in mains {
-                if uses_io(def_id) {
+                if !tainted_defs.contains(&def_id) && uses_io(def_id) {
                     analyzer.error(
                         Code::E0628,
                         span,
@@ -1164,7 +1399,7 @@ fn analyze_with_mode_inner(
             }
         } else {
             for (def_id, span, name) in pubs {
-                if uses_io(def_id) {
+                if !tainted_defs.contains(&def_id) && uses_io(def_id) {
                     analyzer.error(
                         Code::E0628,
                         span,
@@ -1177,7 +1412,7 @@ fn analyze_with_mode_inner(
     // Check `E0626` minimality on explicit `@gc`/`@panic`/`@abort`/`@diverge` annotations
     // on bodied named functions after interprocedural behavior analysis completes.
     for (&def_id, callable) in &program.callables {
-        if callable.explicit_behaviors.is_empty() {
+        if callable.explicit_behaviors.is_empty() || tainted_defs.contains(&def_id) {
             continue;
         }
         let def = program.hir.definition(def_id);

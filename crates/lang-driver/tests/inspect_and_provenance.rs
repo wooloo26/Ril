@@ -233,7 +233,9 @@ fn main() -> () {
                 && s["captures"].as_array().is_some_and(|c| !c.is_empty()))
     );
 
-    // Broken file still produces valid JSON with `ok: false`, `stage: "type"`, and `partial: true`
+    // Broken file still produces valid JSON with `ok: false`, `stage: "type"`:
+    // healthy siblings get full access/behavior analysis (`partial: false`), while tainted
+    // definitions stay `partial: true`.
     let broken =
         "fn ok_fn(x: int) -> int { x }\nfn bad() -> int { \"nope\" }\nfn main() -> () {}\n";
     let broken_out = inspect_src(broken, Unit::Bin, &InspectQuery::default());
@@ -246,7 +248,57 @@ fn main() -> () {
         .iter()
         .find(|s| s["sym"] == "ok_fn")
         .unwrap();
-    assert_eq!(ok_fn["partial"], true);
+    assert!(ok_fn.get("partial").is_none());
+    assert_eq!(ok_fn["pure"], true);
+    let bad_fn = broken_out["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["sym"] == "bad")
+        .unwrap();
+    assert_eq!(bad_fn["partial"], true);
+
+    // Per-function partial access isolation: healthy siblings report E0510/E0612 alongside
+    // another function's E0301, while a caller of the broken function emits zero spurious
+    // E0527/E0626 diagnostics.
+    let isolated = concat!(
+        "eff Ping { fn ping() -> () }\n",
+        "fn broken_type() -> int { \"bad\" }\n",
+        "fn calls_broken() -> int { broken_type() }\n",
+        "fn healthy_missing_mut(mut xs: []int) -> () { Array::push(mut xs, 1) }\n",
+        "fn healthy_missing_eff() -> () { Ping::ping() }\n",
+        "fn main() -> () {}\n",
+    );
+    let isolated_out = inspect_src(isolated, Unit::Bin, &InspectQuery::default());
+    let codes: Vec<&str> = isolated_out["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert!(
+        codes.contains(&"E0301"),
+        "expected E0301 from broken_type, got {codes:?}"
+    );
+    assert!(
+        codes.contains(&"E0510"),
+        "expected E0510 from healthy_missing_mut in same pass, got {codes:?}"
+    );
+    assert!(
+        codes.contains(&"E0612"),
+        "expected E0612 from healthy_missing_eff in same pass, got {codes:?}"
+    );
+    assert!(
+        !codes.contains(&"E0527") && !codes.contains(&"E0626"),
+        "tainted caller must not emit spurious E0527/E0626, got {codes:?}"
+    );
+    let calls_broken = isolated_out["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["sym"] == "calls_broken")
+        .unwrap();
+    assert_eq!(calls_broken["partial"], true);
 
     // `--at` parser & `--include` fail-fast validation
     let at = AtQuery::parse("src/main.ril:10-20").unwrap();
@@ -805,5 +857,76 @@ fn main() -> () {
     assert_eq!(
         col["may_diverge"][0]["cause"], "recursion",
         "collatz must retain may_diverge: {col}"
+    );
+}
+
+#[test]
+fn proof_failure_notes_expand_temp_atoms_and_loop_invalidation() {
+    let check_notes = |src: &str| -> Vec<String> {
+        let mut pkg = VirtualPackage::new(Unit::Lib);
+        pkg.entry = Path::new("src/main.ril").into();
+        pkg.insert(Path::new("src/main.ril").into(), src.as_bytes().to_vec());
+        let partial = Driver
+            .with_options(CompileOptions::default())
+            .analyze_partial(&pkg);
+        partial
+            .diagnostics
+            .iter()
+            .flat_map(|d| d.notes().iter().cloned())
+            .collect()
+    };
+
+    // 1. `xs[i + 1]` builds an `Atom::Temp` for `i + 1`; 1-hop expansion must surface `i` and `len(xs)`.
+    let temp_src = r#"
+pub fn bad_next(xs: []int, i: int |> InBounds<xs>) -> int {
+    xs[i + 1]
+}
+"#;
+    let temp_notes = check_notes(temp_src);
+    assert!(
+        temp_notes
+            .iter()
+            .any(|n| n.starts_with("known here:") && n.contains("i < len(xs)")),
+        "expected 1-hop temp known-facts note with `i < len(xs)`, got {temp_notes:?}"
+    );
+    assert!(
+        temp_notes
+            .iter()
+            .any(|n| n.starts_with("counterexample:") && n.contains("i =")),
+        "expected counterexample to mention `i =`, got {temp_notes:?}"
+    );
+
+    // 2. Resizing `xs` inside a loop emits an explicit loop-invalidation note for `len(xs)`.
+    let resize_src = r#"
+pub mut fn bad_pop_in_loop(mut xs: []int, i: int |> InBounds<xs>, n: Nat) -> () {
+    for 0..n as _ {
+        let _ = Array::pop(mut xs)
+        let _ = xs[i]
+    }
+}
+"#;
+    let resize_notes = check_notes(resize_src);
+    assert!(
+        resize_notes
+            .iter()
+            .any(|n| n.contains("len(xs) may change in enclosing loop")),
+        "expected loop-invalidation note for resized `xs`, got {resize_notes:?}"
+    );
+
+    // 3. Element-only mutation `xs[0] = 0` preserves `len(xs)` and must NOT emit a false len-invalidation note.
+    let elem_only_src = r#"
+pub mut fn bad_elem_write_only(mut xs: []int |> NonEmpty, i: int |> InBounds<xs>, n: Nat) -> () {
+    for 0..n as _ {
+        xs[0] = 0
+        let _ = xs[i + 1]
+    }
+}
+"#;
+    let elem_notes = check_notes(elem_only_src);
+    assert!(
+        !elem_notes
+            .iter()
+            .any(|n| n.contains("len(xs) may change in enclosing loop")),
+        "element-only mutation must not emit false len(xs) invalidation note, got {elem_notes:?}"
     );
 }

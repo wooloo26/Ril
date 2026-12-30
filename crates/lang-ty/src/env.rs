@@ -160,15 +160,59 @@ pub(super) struct GenericEnv {
     pub(super) nominal_inner: Option<Box<HashMap<DefinitionId, Ty>>>,
 }
 
+/// Why a loop dropped previously known DBM facts on an outer binding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LoopInvalidationReason {
+    Mutated,
+    OpenCall,
+}
+
 /// Lexical frame state for loops, defers, structural parents, and staging gates.
 #[derive(Clone, Default)]
-pub(super) struct ScopeState {
+pub(crate) struct ScopeState {
     pub(super) active_defers: Vec<syntax::ExprId>,
     pub(super) recur_frame: Option<Box<RecurFrame>>,
     /// Maps a local destructured from a plain immutable parent (`sub -> parent`) for GC-safe structural SCT.
     pub(super) structural_parents: HashMap<DefinitionId, DefinitionId>,
     pub(super) staging_owner: Option<Span>,
     pub(super) staging_gates: Vec<StaticGate>,
+    /// Outer bindings whose `Len` or `Val` facts were dropped on entry to an enclosing loop.
+    pub(crate) loop_invalidated_lens: HashMap<DefinitionId, LoopInvalidationReason>,
+    pub(crate) loop_invalidated_vals: HashMap<DefinitionId, LoopInvalidationReason>,
+}
+
+impl ScopeState {
+    pub(crate) fn clear_loop_invalidations(&mut self) {
+        self.loop_invalidated_lens.clear();
+        self.loop_invalidated_vals.clear();
+    }
+
+    pub(crate) fn merge_loop_invalidations(
+        &mut self,
+        lens: &HashMap<DefinitionId, LoopInvalidationReason>,
+        vals: &HashMap<DefinitionId, LoopInvalidationReason>,
+    ) {
+        for (&id, &reason) in lens {
+            self.loop_invalidated_lens
+                .entry(id)
+                .and_modify(|existing| {
+                    if reason == LoopInvalidationReason::Mutated {
+                        *existing = LoopInvalidationReason::Mutated;
+                    }
+                })
+                .or_insert(reason);
+        }
+        for (&id, &reason) in vals {
+            self.loop_invalidated_vals
+                .entry(id)
+                .and_modify(|existing| {
+                    if reason == LoopInvalidationReason::Mutated {
+                        *existing = LoopInvalidationReason::Mutated;
+                    }
+                })
+                .or_insert(reason);
+        }
+    }
 }
 
 /// Observed effects within the current control-flow path.

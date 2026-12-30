@@ -419,8 +419,11 @@ impl Checker<'_> {
             );
         }
 
-        let (mut loop_dbm, varying_outer) =
-            self.loop_fallback_dbm_with_varying(env, &loop_env.flow.refinements.dbm, body);
+        let (mut loop_dbm, varying_outer, inv_lens, inv_vals) =
+            self.loop_fallback_dbm_detailed(env, &loop_env.flow.refinements.dbm, body);
+        loop_env
+            .frame
+            .merge_loop_invalidations(&inv_lens, &inv_vals);
         if let Some((ref cnt, ref lo, ref hi, inclusive)) = iter_counter {
             loop_dbm.add_le(lo.clone(), cnt.clone(), 0);
             let bonus = i128::from(inclusive);
@@ -1265,7 +1268,12 @@ impl Checker<'_> {
                             }
                             let goal =
                                 crate::solver::ProofPred::diff_le(Some(Atom::Zero), Some(atom), 0);
-                            self.attach_proof_failure_notes(&mut diag, &rank_dbm, &goal);
+                            self.attach_proof_failure_notes(
+                                Some(&env.frame),
+                                &mut diag,
+                                &rank_dbm,
+                                &goal,
+                            );
                             diag = diag.with_help(
                                 "prove measure >= 0 on loop entry (e.g. via a loop invariant `where (m >= 0)`)",
                             );
@@ -1286,8 +1294,11 @@ impl Checker<'_> {
 
         // Drop DBM facts on outer `var`/`mut`/`^mut` mutated inside `body`,
         // then seed `K-RECUR-RANGE` monotonic containment invariants + explicit loop invariants.
-        let (mut loop_dbm, varying_outer) =
-            self.loop_fallback_dbm_with_varying(env, &loop_env.flow.refinements.dbm, body);
+        let (mut loop_dbm, varying_outer, inv_lens, inv_vals) =
+            self.loop_fallback_dbm_detailed(env, &loop_env.flow.refinements.dbm, body);
+        loop_env
+            .frame
+            .merge_loop_invalidations(&inv_lens, &inv_vals);
         for &vid in &env.fn_ctx.via_param_defs {
             if varying_outer.contains(&vid) {
                 loop_env.flow.refinements.protected_via_lens.insert(vid);

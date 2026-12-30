@@ -677,7 +677,12 @@ impl Checker<'_> {
                             right_span,
                             "divisor is not statically proved non-zero; guard with 'if d != 0' or require '|> NonZero'",
                         );
-                        self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                        self.attach_proof_failure_notes(
+                            Some(&env.frame),
+                            &mut diag,
+                            &scratch,
+                            &goal,
+                        );
                         self.diagnostics.push(diag);
                     }
                 } else if base == "<<" {
@@ -700,7 +705,12 @@ impl Checker<'_> {
                             right_span,
                             "left shift count is not statically proved in 0..=65536; guard with 'if in(k, 0..=65536)' or require '|> 0..=65536'",
                         );
-                        self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                        self.attach_proof_failure_notes(
+                            Some(&env.frame),
+                            &mut diag,
+                            &scratch,
+                            &goal,
+                        );
                         self.diagnostics.push(diag);
                     }
                 } else if self.is_proved_nonneg(env, right) {
@@ -715,7 +725,7 @@ impl Checker<'_> {
                         right_span,
                         "shift count is not statically proved non-negative; guard with 'if k >= 0' or require '|> Nat'",
                     );
-                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                    self.attach_proof_failure_notes(Some(&env.frame), &mut diag, &scratch, &goal);
                     self.diagnostics.push(diag);
                 }
             }

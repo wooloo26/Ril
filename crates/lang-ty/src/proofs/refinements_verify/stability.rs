@@ -382,7 +382,7 @@ impl Checker<'_> {
             && !scratch.entails(&goal)
         {
             let mut diag = Diagnostic::error(failure_code, report_span, msg_prefix.to_owned());
-            self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+            self.attach_proof_failure_notes(Some(&env.frame), &mut diag, &scratch, &goal);
             self.diagnostics.push(diag);
         }
     }

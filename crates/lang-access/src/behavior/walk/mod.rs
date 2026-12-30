@@ -611,6 +611,9 @@ impl<'a> Collector<'a> {
             (FB::Diverge, "may diverge"),
         ];
         for (&def_id, sym) in &self.program.interrupt_fns {
+            if self.analysis.tainted_defs.contains(&def_id) {
+                continue;
+            }
             let span = self.program.hir.definition(def_id).name.span;
             for (behavior, phrase) in checks {
                 self.forbid_checks.push(super::ForbidCheck {
@@ -638,6 +641,9 @@ impl<'a> Collector<'a> {
             match &stmt.value.kind {
                 StmtKind::Function(function) if !function.is_meta => {
                     if let Some(def_id) = self.resolve_def(function.name.span) {
+                        if self.analysis.tainted_defs.contains(&def_id) {
+                            continue;
+                        }
                         if function.name.value == "main" {
                             main_fns.push((def_id, function.name.span));
                         } else if stmt.value.visibility == lang_syntax::syntax::Visibility::Public {
@@ -670,6 +676,9 @@ impl<'a> Collector<'a> {
             match &stmt.value.kind {
                 StmtKind::Function(function) => {
                     if let Some(def_id) = self.resolve_def(function.name.span) {
+                        if self.analysis.tainted_defs.contains(&def_id) {
+                            continue;
+                        }
                         if function.body.is_some()
                             && reachable_stdlib.is_some_and(|set| !set.contains(&def_id))
                         {

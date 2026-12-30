@@ -34,7 +34,7 @@ impl Checker<'_> {
             if !self.hir.is_stdlib_file(guard_span.file) {
                 diag = diag.with_label(guard_span, "required by this refinement predicate");
             }
-            self.attach_proof_failure_notes(&mut diag, &scratch, &pred);
+            self.attach_proof_failure_notes(Some(&env.frame), &mut diag, &scratch, &pred);
             self.diagnostics.push(diag);
         }
     }
@@ -116,7 +116,7 @@ impl Checker<'_> {
                             report_span,
                             format!("{msg_prefix}: value is not proved equal to {c}"),
                         );
-                        self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                        self.attach_proof_failure_notes(Some(&env.frame), &mut diag, &scratch, &goal);
                         self.diagnostics.push(diag);
                     }
                     return;
@@ -180,7 +180,7 @@ impl Checker<'_> {
                                         report_span,
                                         format!("{msg_prefix} '{}'", norm.display(self.hir)),
                                     );
-                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.attach_proof_failure_notes(Some(&env.frame), &mut diag, &scratch, &goal);
                                     self.diagnostics.push(diag);
                                 }
                             }
@@ -223,7 +223,7 @@ impl Checker<'_> {
                                         report_span,
                                         format!("{msg_prefix} '{}'", norm.display(self.hir)),
                                     );
-                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.attach_proof_failure_notes(Some(&env.frame), &mut diag, &scratch, &goal);
                                     self.diagnostics.push(diag);
                                 }
                             }
@@ -266,7 +266,7 @@ impl Checker<'_> {
                                             norm.display(self.hir)
                                         ),
                                     );
-                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.attach_proof_failure_notes(Some(&env.frame), &mut diag, &scratch, &goal);
                                     self.diagnostics.push(diag);
                                 } else {
                                     self.record_via_len_reliance_for_pred(env, &mut scratch, &goal);
@@ -397,7 +397,7 @@ impl Checker<'_> {
                                             report_span,
                                             format!("{msg_prefix} '{}'", norm.display(self.hir)),
                                         );
-                                        self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                        self.attach_proof_failure_notes(Some(&env.frame), &mut diag, &scratch, &goal);
                                         self.diagnostics.push(diag);
                                     }
                                     continue;
@@ -432,7 +432,7 @@ impl Checker<'_> {
                                         norm.display(self.hir)
                                     ),
                                 );
-                                self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                self.attach_proof_failure_notes(Some(&env.frame), &mut diag, &scratch, &goal);
                                 self.diagnostics.push(diag);
                             }
                         }
@@ -495,7 +495,7 @@ impl Checker<'_> {
                                         report_span,
                                         format!("{msg_prefix} '{}'", norm.display(self.hir)),
                                     );
-                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.attach_proof_failure_notes(Some(&env.frame), &mut diag, &scratch, &goal);
                                     self.diagnostics.push(diag);
                                 }
                             }

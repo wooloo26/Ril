@@ -190,6 +190,7 @@ impl Checker<'_> {
         local.fn_ctx_mut().inferred_return = None;
         local.fn_ctx_mut().return_scope = None;
         local.frame.recur_frame = None;
+        local.frame.clear_loop_invalidations();
         local.clear_effects_seen();
         if env.ctx.phase == Phase::Runtime {
             local.flags.static_boundary = Some(span);

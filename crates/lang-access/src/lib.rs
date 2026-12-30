@@ -101,6 +101,7 @@ pub struct Analysis {
     pub closure_captures: BTreeMap<lang_source::span::Span, Vec<(lang_source::span::Span, Mode)>>,
     pub fix_meta: FixMetadata,
     pub imported_functions: std::collections::BTreeSet<DefinitionId>,
+    pub tainted_defs: std::collections::BTreeSet<DefinitionId>,
     pub no: lang_source::target::NoProfile,
 }
 
@@ -153,6 +154,21 @@ pub fn check_with_mode_and_imports_and_no(
     no: lang_source::target::NoProfile,
 ) -> (Analysis, Vec<Diagnostic>) {
     let (mut analysis, diagnostics) = check::analyze_with_mode_and_no(program, imports, mode, no);
+    analysis.no = no;
+    (analysis, diagnostics)
+}
+
+/// Runs access and behavior analysis on healthy functions while skipping definitions tainted by
+/// prior HIR or type errors (and their transitive callers/nested items).
+pub fn check_partial_isolated(
+    program: &TypedProgram,
+    imports: &ImportedAccess,
+    mode: AnalysisMode,
+    no: lang_source::target::NoProfile,
+    prior_error_spans: &[lang_source::span::Span],
+) -> (Analysis, Vec<Diagnostic>) {
+    let (mut analysis, diagnostics) =
+        check::analyze_partial_isolated(program, imports, mode, no, prior_error_spans);
     analysis.no = no;
     (analysis, diagnostics)
 }

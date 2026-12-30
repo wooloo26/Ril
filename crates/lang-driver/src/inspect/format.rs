@@ -222,6 +222,9 @@ pub fn expanded_mut_params(
     analysis: &Analysis,
     def_id: DefinitionId,
 ) -> (Vec<String>, Vec<String>) {
+    if analysis.tainted_defs.contains(&def_id) {
+        return (Vec::new(), Vec::new());
+    }
     let Some(summary) = analysis.summaries.get(&def_id) else {
         return (Vec::new(), Vec::new());
     };
@@ -264,7 +267,7 @@ pub(super) fn build_symbol_fact(
         None
     };
 
-    let Some(analysis) = analysis else {
+    let Some(analysis) = analysis.filter(|a| !a.tainted_defs.contains(&def_id)) else {
         return SymbolFact {
             sym,
             kind,

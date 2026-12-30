@@ -15,7 +15,7 @@ impl Analyzer<'_> {
         let Some(id) = self.definition(fun.name.span) else {
             return;
         };
-        if self.done.contains(&id) {
+        if self.tainted_defs.contains(&id) || self.done.contains(&id) {
             return;
         }
         let Some(callable) = self.program.callables.get(&id) else {

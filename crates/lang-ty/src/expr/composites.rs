@@ -342,7 +342,12 @@ impl Checker<'_> {
                                 }
                                 if !goals.is_empty() {
                                     let goal = crate::solver::ProofPred::and(goals);
-                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.attach_proof_failure_notes(
+                                        Some(&env.frame),
+                                        &mut diag,
+                                        &scratch,
+                                        &goal,
+                                    );
                                 }
                             }
                             self.diagnostics.push(diag);
@@ -381,16 +386,32 @@ impl Checker<'_> {
                     if self.is_proved_map_index(env, base_expr, index) {
                         self.proofs.proved_ops.insert(span);
                     } else {
-                        self.diagnostics.push(
-                            lang_source::diag::Diagnostic::error(
-                                Code::E0362,
-                                span,
-                                "map key is not statically proved present",
-                            )
-                            .with_help(
-                                "require `|> in(m)`, check with `if in(k, m)` / `if m?[k] != None`, or use checked indexing `m?[k]`",
-                            ),
+                        let mut diag = lang_source::diag::Diagnostic::error(
+                            Code::E0362,
+                            span,
+                            "map key is not statically proved present",
+                        )
+                        .with_help(
+                            "require `|> in(m)`, check with `if in(k, m)` / `if m?[k] != None`, or use checked indexing `m?[k]`",
                         );
+                        if let Some(be) = base_expr
+                            && let Some(place) = self.resolve_place(env, be)
+                        {
+                            let mut scratch = env.flow.refinements.dbm.clone();
+                            let ka = self.expr_to_atom(env.dbm_ctx(), &mut scratch, index);
+                            let goal = crate::solver::ProofPred::Contains {
+                                container: crate::solver::Atom::Val(place),
+                                key: ka,
+                                negated: false,
+                            };
+                            self.attach_proof_failure_notes(
+                                Some(&env.frame),
+                                &mut diag,
+                                &scratch,
+                                &goal,
+                            );
+                        }
+                        self.diagnostics.push(diag);
                     }
                 } else if self.is_proved_map_index(env, base_expr, index) {
                     self.proofs.proved_checked_ops.insert(span);
@@ -419,7 +440,12 @@ impl Checker<'_> {
                                 crate::solver::ProofPred::diff_le(None, Some(ia.clone()), 0),
                                 crate::solver::ProofPred::diff_le(Some(ia), Some(len_a), -1),
                             ]);
-                            self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                            self.attach_proof_failure_notes(
+                                Some(&env.frame),
+                                &mut diag,
+                                &scratch,
+                                &goal,
+                            );
                         }
                         self.diagnostics.push(diag);
                     }

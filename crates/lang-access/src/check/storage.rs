@@ -161,17 +161,24 @@ fn function_depth(function: &DefinitionCheck) -> usize {
 // The base point for recursive calls has no finite normal execution. Each pass
 // adds the continuations justified by the previous pass and repeats the ordinary
 // ledger transfer, so sites following a call see the stabilized values.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn solve_recursive_storage<'a>(
     program: &'a TypedProgram,
     imports: &'a crate::ImportedAccess,
     no: lang_source::target::NoProfile,
     reachable_stdlib: Option<&std::collections::HashSet<lang_hir::DefinitionId>>,
+    tainted_defs: &'a BTreeSet<lang_hir::DefinitionId>,
+    tainted_stmt_spans: &BTreeSet<Span>,
+    prior_error_spans: &[Span],
 ) -> Analyzer<'a> {
     let discovery = collect(
         program,
         imports,
         no,
         reachable_stdlib,
+        tainted_defs,
+        tainted_stmt_spans,
+        prior_error_spans,
         BTreeMap::new(),
         BTreeMap::new(),
     );
@@ -226,6 +233,9 @@ pub(super) fn solve_recursive_storage<'a>(
                 imports,
                 no,
                 reachable_stdlib,
+                tainted_defs,
+                tainted_stmt_spans,
+                prior_error_spans,
                 summaries.clone(),
                 reads,
                 Some(&active_owners),
@@ -275,7 +285,17 @@ pub(super) fn solve_recursive_storage<'a>(
             if next == summaries {
                 // Summaries have stabilized over the recursive closure; run one final
                 // full-program pass with the converged recursive summaries.
-                return collect(program, imports, no, reachable_stdlib, summaries, reads);
+                return collect(
+                    program,
+                    imports,
+                    no,
+                    reachable_stdlib,
+                    tainted_defs,
+                    tainted_stmt_spans,
+                    prior_error_spans,
+                    summaries,
+                    reads,
+                );
             }
             summaries = next;
         }

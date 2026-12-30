@@ -743,7 +743,12 @@ impl Checker<'_> {
                                     Some(atom),
                                     0,
                                 );
-                                self.attach_proof_failure_notes(&mut diag, &entry_dbm, &goal);
+                                self.attach_proof_failure_notes(
+                                    Some(&local.frame),
+                                    &mut diag,
+                                    &entry_dbm,
+                                    &goal,
+                                );
                                 diag = diag.with_help(
                                     "prove measure >= 0 on entry (e.g. via `|> Nat` or `where (m >= 0)`)",
                                 );
@@ -2905,6 +2910,7 @@ impl Checker<'_> {
         });
         defer_env.flow.refinements.call_proofs.clear();
         defer_env.frame.recur_frame = None;
+        defer_env.frame.clear_loop_invalidations();
         self.expect(&mut defer_env, expr, &Ty::Unit);
         self.repack_all_unpacked(
             &mut defer_env,

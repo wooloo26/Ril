@@ -10,25 +10,140 @@ impl<R: RootId> Dbm<R> {
         self.atoms.len() >= MAX_DBM_ATOMS
     }
 
-    /// Collects all user-visible atoms appearing in `pred`, lengths first then values.
-    fn collect_pred_atoms(pred: &ProofPred<Atom<R>>, out: &mut Vec<Atom<R>>) {
-        let mut push_unique = |a: &Atom<R>| {
-            if matches!(
-                a,
-                Atom::Val(_) | Atom::Len(_) | Atom::EntryVal(_) | Atom::EntryLen(_)
-            ) && !out.contains(a)
-            {
+    fn is_visible_atom(a: &Atom<R>) -> bool {
+        matches!(
+            a,
+            Atom::Val(_) | Atom::Len(_) | Atom::EntryVal(_) | Atom::EntryLen(_)
+        )
+    }
+
+    /// Collects user-visible atoms appearing in `pred`, resolving synthetic atoms
+    /// (`Atom::Temp`, `Atom::LoopBound`, `Atom::IterLen`, `Atom::IterVal`) 1 hop across
+    /// DBM difference edges, `diff_eq`, `sum_le`, and `lin_le` (skipping `Atom::Zero`).
+    /// When `expand_visible_neighbors` is true, also pulls up to a small cap of tightly
+    /// coupled visible 1-hop neighbors so `known here:` explains relational chains.
+    fn collect_visible_atoms(
+        &self,
+        pred: &ProofPred<Atom<R>>,
+        out: &mut Vec<Atom<R>>,
+        expand_visible_neighbors: bool,
+    ) {
+        const MAX_ATOMS: usize = 8;
+        let mut raw_atoms: Vec<Atom<R>> = Vec::new();
+        pred.any_atom(&mut |a| {
+            if !raw_atoms.contains(a) {
+                raw_atoms.push(a.clone());
+            }
+            false
+        });
+        let push_visible = |out: &mut Vec<Atom<R>>, a: &Atom<R>| {
+            if Self::is_visible_atom(a) && out.len() < MAX_ATOMS && !out.contains(a) {
                 out.push(a.clone());
             }
         };
-        pred.any_atom(&mut |a| {
-            push_unique(a);
-            false
-        });
+        for a in &raw_atoms {
+            push_visible(out, a);
+        }
+        // Resolve synthetic atoms (e.g. `Atom::Temp` created for `xs[i + 1]`) 1 hop to visible atoms.
+        for a in &raw_atoms {
+            if Self::is_visible_atom(a) || matches!(a, Atom::Zero | Atom::KeyConst(_)) {
+                continue;
+            }
+            let Some(&u) = self.index.get(a) else {
+                continue;
+            };
+            if u == 0 {
+                continue;
+            }
+            for &(v, _) in self.out_edges.get(u).into_iter().flatten() {
+                if v != 0
+                    && let Some(atom) = self.atoms.get(v)
+                {
+                    push_visible(out, atom);
+                }
+            }
+            for &(v, _) in self.in_edges.get(u).into_iter().flatten() {
+                if v != 0
+                    && let Some(atom) = self.atoms.get(v)
+                {
+                    push_visible(out, atom);
+                }
+            }
+            for &(target, hi, lo, _) in &self.diff_eq {
+                if target == u || hi == u || lo == u {
+                    for idx in [target, hi, lo] {
+                        if idx != 0
+                            && let Some(atom) = self.atoms.get(idx)
+                        {
+                            push_visible(out, atom);
+                        }
+                    }
+                }
+            }
+            for &(sa, sb, sc, _) in &self.sum_le {
+                if sa == u || sb == u || sc == u {
+                    for idx in [sa, sb, sc] {
+                        if idx != 0
+                            && let Some(atom) = self.atoms.get(idx)
+                        {
+                            push_visible(out, atom);
+                        }
+                    }
+                }
+            }
+            for (terms, _) in &self.lin_le {
+                if terms.iter().any(|&(idx, _)| idx == u) {
+                    for &(idx, _) in terms {
+                        if idx != 0
+                            && let Some(atom) = self.atoms.get(idx)
+                        {
+                            push_visible(out, atom);
+                        }
+                    }
+                }
+            }
+        }
+        if expand_visible_neighbors && out.len() < MAX_ATOMS {
+            let seeds: Vec<Atom<R>> = out.clone();
+            for a in &seeds {
+                if out.len() >= MAX_ATOMS {
+                    break;
+                }
+                let Some(&u) = self.index.get(a) else {
+                    continue;
+                };
+                if u == 0 {
+                    continue;
+                }
+                for &(v, c) in self.out_edges.get(u).into_iter().flatten() {
+                    if v != 0
+                        && c.abs() <= 4
+                        && let Some(atom) = self.atoms.get(v)
+                    {
+                        push_visible(out, atom);
+                    }
+                }
+                for &(v, c) in self.in_edges.get(u).into_iter().flatten() {
+                    if v != 0
+                        && c.abs() <= 4
+                        && let Some(atom) = self.atoms.get(v)
+                    {
+                        push_visible(out, atom);
+                    }
+                }
+            }
+        }
         out.sort_by_key(|a| match a {
             Atom::Len(_) | Atom::EntryLen(_) => 0u8,
             _ => 1u8,
         });
+    }
+
+    /// Returns user-visible atoms referenced directly or 1 hop through synthetic atoms in `goal`.
+    pub fn goal_visible_atoms(&self, goal: &ProofPred<Atom<R>>) -> Vec<Atom<R>> {
+        let mut atoms = Vec::new();
+        self.collect_visible_atoms(goal, &mut atoms, false);
+        atoms
     }
 
     /// Slow-path zero-seeking counterexample extraction for a failed proof obligation `goal`.
@@ -69,7 +184,7 @@ impl<R: RootId> Dbm<R> {
             }
         }
         let mut atoms = Vec::new();
-        Self::collect_pred_atoms(failed, &mut atoms);
+        self.collect_visible_atoms(failed, &mut atoms, false);
         if atoms.is_empty() {
             return None;
         }
@@ -136,10 +251,14 @@ impl<R: RootId> Dbm<R> {
     where
         F: Fn(&Atom<R>) -> Option<String>,
     {
+        const MAX_FACTS: usize = 10;
         let mut atoms = Vec::new();
-        Self::collect_pred_atoms(goal, &mut atoms);
+        self.collect_visible_atoms(goal, &mut atoms, true);
         let mut facts = Vec::new();
         for atom in &atoms {
+            if facts.len() >= MAX_FACTS {
+                break;
+            }
             let Some(name) = fmt_atom(atom) else {
                 continue;
             };
@@ -152,9 +271,24 @@ impl<R: RootId> Dbm<R> {
                 (None, Some(h)) => facts.push(format!("{name} <= {h}")),
                 (None, None) => {}
             }
+            if facts.len() < MAX_FACTS
+                && lo.is_none_or(|l| l <= 0)
+                && hi.is_none_or(|h| h >= 0)
+                && let Some(&u) = self.index.get(atom)
+                && u > 0
+                && self.non_equal.contains(&(0, u, 0))
+            {
+                facts.push(format!("{name} != 0"));
+            }
         }
         for i in 0..atoms.len() {
+            if facts.len() >= MAX_FACTS {
+                break;
+            }
             for j in (i + 1)..atoms.len() {
+                if facts.len() >= MAX_FACTS {
+                    break;
+                }
                 let (Some(a), Some(b)) = (atoms.get(i), atoms.get(j)) else {
                     continue;
                 };
@@ -163,16 +297,58 @@ impl<R: RootId> Dbm<R> {
                 };
                 let ab = self.diff_ub(a, b);
                 let ba = self.diff_ub(b, a);
-                if ab == Some(0) && ba == Some(0) {
-                    facts.push(format!("{na} == {nb}"));
-                } else if ab == Some(-1) {
-                    facts.push(format!("{na} < {nb}"));
-                } else if ab == Some(0) {
-                    facts.push(format!("{na} <= {nb}"));
-                } else if ba == Some(-1) {
-                    facts.push(format!("{nb} < {na}"));
-                } else if ba == Some(0) {
-                    facts.push(format!("{nb} <= {na}"));
+                if let (Some(k), Some(neg_k)) = (ab, ba)
+                    && k.checked_neg() == Some(neg_k)
+                    && k.abs() <= 16
+                {
+                    if k == 0 {
+                        facts.push(format!("{na} == {nb}"));
+                    } else if k > 0 {
+                        facts.push(format!("{na} == {nb} + {k}"));
+                    } else {
+                        facts.push(format!("{nb} == {na} + {}", -k));
+                    }
+                    continue;
+                }
+                let mut emitted_rel = false;
+                if let Some(k) = ab {
+                    if k == -1 {
+                        facts.push(format!("{na} < {nb}"));
+                        emitted_rel = true;
+                    } else if k == 0 {
+                        facts.push(format!("{na} <= {nb}"));
+                        emitted_rel = true;
+                    } else if (1..=8).contains(&k) {
+                        facts.push(format!("{na} <= {nb} + {k}"));
+                        emitted_rel = true;
+                    } else if (-8..=-2).contains(&k) {
+                        facts.push(format!("{na} + {} <= {nb}", -k));
+                        emitted_rel = true;
+                    }
+                }
+                if !emitted_rel && let Some(k) = ba {
+                    if k == -1 {
+                        facts.push(format!("{nb} < {na}"));
+                        emitted_rel = true;
+                    } else if k == 0 {
+                        facts.push(format!("{nb} <= {na}"));
+                        emitted_rel = true;
+                    } else if (1..=8).contains(&k) {
+                        facts.push(format!("{nb} <= {na} + {k}"));
+                        emitted_rel = true;
+                    } else if (-8..=-2).contains(&k) {
+                        facts.push(format!("{nb} + {} <= {na}", -k));
+                        emitted_rel = true;
+                    }
+                }
+                if !emitted_rel
+                    && facts.len() < MAX_FACTS
+                    && let (Some(&ua), Some(&ub)) = (self.index.get(a), self.index.get(b))
+                {
+                    let pair = if ua < ub { (ua, ub, 0) } else { (ub, ua, 0) };
+                    if self.non_equal.contains(&pair) {
+                        facts.push(format!("{na} != {nb}"));
+                    }
                 }
             }
         }

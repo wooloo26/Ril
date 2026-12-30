@@ -1178,15 +1178,22 @@ impl Checker<'_> {
     }
 
     pub(crate) fn loop_fallback_dbm(&mut self, env: &Env, base: &Dbm, body: ExprId) -> Dbm {
-        self.loop_fallback_dbm_with_varying(env, base, body).0
+        self.loop_fallback_dbm_detailed(env, base, body).0
     }
 
-    pub(crate) fn loop_fallback_dbm_with_varying(
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn loop_fallback_dbm_detailed(
         &mut self,
         env: &Env,
         base: &Dbm,
         body: ExprId,
-    ) -> (Dbm, HashSet<DefinitionId>) {
+    ) -> (
+        Dbm,
+        HashSet<DefinitionId>,
+        std::collections::HashMap<DefinitionId, crate::env::LoopInvalidationReason>,
+        std::collections::HashMap<DefinitionId, crate::env::LoopInvalidationReason>,
+    ) {
+        use crate::env::LoopInvalidationReason;
         let mut muts = super::invalidate::LoopMutations::default();
         self.collect_loop_mutations_detailed_in(env.ctx.file, body, &mut muts);
         let has_open = muts.open_mut != super::invalidate::OpenMutation::None;
@@ -1195,6 +1202,16 @@ impl Checker<'_> {
         varying_outer.extend(muts.mutated_places.iter().map(|p| p.root));
         varying_outer.extend(muts.indexed_places.iter().map(|p| p.root));
         varying_outer.extend(muts.resized_places.iter().map(|p| p.root));
+        let mut invalidated_lens: std::collections::HashMap<DefinitionId, LoopInvalidationReason> =
+            std::collections::HashMap::new();
+        let mut invalidated_vals: std::collections::HashMap<DefinitionId, LoopInvalidationReason> =
+            std::collections::HashMap::new();
+        for rp in &muts.resized_places {
+            invalidated_lens.insert(rp.root, LoopInvalidationReason::Mutated);
+        }
+        for mp in &muts.mutated_places {
+            invalidated_vals.insert(mp.root, LoopInvalidationReason::Mutated);
+        }
         match muts.open_mut {
             super::invalidate::OpenMutation::None => {}
             super::invalidate::OpenMutation::EffectOnly => {
@@ -1276,7 +1293,20 @@ impl Checker<'_> {
             || !muts.resized_places.is_empty()
         {
             out.forget_matching(|a| match a {
-                Atom::Val(p) | Atom::Len(p) => !is_preserved_field(p) && muts.atom_invalidated(a),
+                Atom::Val(p) => {
+                    let drop = !is_preserved_field(p) && muts.atom_invalidated(a);
+                    if drop && p.path.is_empty() {
+                        invalidated_vals.insert(p.root, LoopInvalidationReason::Mutated);
+                    }
+                    drop
+                }
+                Atom::Len(p) => {
+                    let drop = !is_preserved_field(p) && muts.atom_invalidated(a);
+                    if drop {
+                        invalidated_lens.insert(p.root, LoopInvalidationReason::Mutated);
+                    }
+                    drop
+                }
                 _ => false,
             });
         }
@@ -1292,13 +1322,19 @@ impl Checker<'_> {
                         if !self.locals.live.contains(&p.root) || is_preserved_field(p) {
                             return false;
                         }
-                        !(self.is_effect_preserved_root(
+                        let drop = !(self.is_effect_preserved_root(
                             p.root,
                             &env.fn_ctx.current_mut_params,
                             &env.fn_ctx.current_ref_params,
                             true,
                             &empty_excluded,
-                        ) && self.place_subtree_is_exclusive(p))
+                        ) && self.place_subtree_is_exclusive(p));
+                        if drop {
+                            invalidated_vals
+                                .entry(p.root)
+                                .or_insert(LoopInvalidationReason::OpenCall);
+                        }
+                        drop
                     }
                     Atom::Len(p) => {
                         if p.path.is_empty() && env.fn_ctx.via_param_defs.contains(&p.root) {
@@ -1307,13 +1343,19 @@ impl Checker<'_> {
                         if !self.locals.live.contains(&p.root) || is_preserved_field(p) {
                             return false;
                         }
-                        !(self.is_effect_preserved_root(
+                        let drop = !(self.is_effect_preserved_root(
                             p.root,
                             &env.fn_ctx.current_mut_params,
                             &env.fn_ctx.current_ref_params,
                             true,
                             &empty_excluded,
-                        ) && self.place_spine_is_exclusive(p))
+                        ) && self.place_spine_is_exclusive(p));
+                        if drop {
+                            invalidated_lens
+                                .entry(p.root)
+                                .or_insert(LoopInvalidationReason::OpenCall);
+                        }
+                        drop
                     }
                     _ => false,
                 });
@@ -1321,17 +1363,31 @@ impl Checker<'_> {
             super::invalidate::OpenMutation::AnyLive => {
                 out.forget_matching(|a| match a {
                     Atom::Val(p) => {
-                        self.locals.live.contains(&p.root)
+                        let drop = self.locals.live.contains(&p.root)
                             && !is_preserved_field(p)
-                            && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
+                            && !(p.path.is_empty()
+                                && self.locals.confined_locals.contains(&p.root));
+                        if drop {
+                            invalidated_vals
+                                .entry(p.root)
+                                .or_insert(LoopInvalidationReason::OpenCall);
+                        }
+                        drop
                     }
                     Atom::Len(p) => {
                         if p.path.is_empty() && env.fn_ctx.via_param_defs.contains(&p.root) {
                             return false;
                         }
-                        self.locals.live.contains(&p.root)
+                        let drop = self.locals.live.contains(&p.root)
                             && !is_preserved_field(p)
-                            && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
+                            && !(p.path.is_empty()
+                                && self.locals.confined_locals.contains(&p.root));
+                        if drop {
+                            invalidated_lens
+                                .entry(p.root)
+                                .or_insert(LoopInvalidationReason::OpenCall);
+                        }
+                        drop
                     }
                     _ => false,
                 });
@@ -1340,7 +1396,7 @@ impl Checker<'_> {
         for var in nonneg_var_adds {
             out.add_le(Atom::Zero, Atom::Val(Place::local(var)), 0);
         }
-        (out, varying_outer)
+        (out, varying_outer, invalidated_lens, invalidated_vals)
     }
 
     pub(super) fn var_only_nonneg_literal_adds(

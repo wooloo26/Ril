@@ -79,9 +79,9 @@ impl Analyzer<'_> {
             }
             Pattern::RangeBind { lo, hi, .. } => {
                 for name in [lo, hi] {
-                    let binding = self
-                        .definition(name.span)
-                        .unwrap_or_else(|| lang_source::ice!("unresolved range bind pattern"));
+                    let Some(binding) = self.definition(name.span) else {
+                        continue;
+                    };
                     let declaration = self.program.hir.definition(binding).name.span;
                     if ctx.in_function {
                         self.binding_scopes.insert(declaration, ctx.scope);

@@ -148,6 +148,7 @@ pub(crate) fn render_definition_hover(
     analysis: Option<&Analysis>,
     id: DefinitionId,
 ) -> Option<String> {
+    let analysis = analysis.filter(|a| !a.tainted_defs.contains(&id));
     let def = typed.hir.definition(id);
     let mut extra_sections = Vec::new();
     let code_block = if let Some(callable) = typed.callables.get(&id) {

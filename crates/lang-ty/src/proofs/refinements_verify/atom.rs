@@ -47,7 +47,12 @@ impl Checker<'_> {
                             report_span,
                             format!("{msg_prefix}: value is not proved equal to {c}"),
                         );
-                        self.attach_proof_failure_notes(&mut diag, base_dbm, &goal);
+                        self.attach_proof_failure_notes(
+                            Some(&env.frame),
+                            &mut diag,
+                            base_dbm,
+                            &goal,
+                        );
                         self.diagnostics.push(diag);
                     }
                 }
@@ -96,7 +101,12 @@ impl Checker<'_> {
                                         report_span,
                                         format!("{msg_prefix} '{}'", norm.display(self.hir)),
                                     );
-                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.attach_proof_failure_notes(
+                                        Some(&env.frame),
+                                        &mut diag,
+                                        &scratch,
+                                        &goal,
+                                    );
                                     self.diagnostics.push(diag);
                                 }
                             }
@@ -115,7 +125,12 @@ impl Checker<'_> {
                                         norm.display(self.hir)
                                     ),
                                 );
-                                self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                self.attach_proof_failure_notes(
+                                    Some(&env.frame),
+                                    &mut diag,
+                                    &scratch,
+                                    &goal,
+                                );
                                 self.diagnostics.push(diag);
                             }
                         }
@@ -176,7 +191,12 @@ impl Checker<'_> {
                                         report_span,
                                         format!("{msg_prefix} '{}'", norm.display(self.hir)),
                                     );
-                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.attach_proof_failure_notes(
+                                        Some(&env.frame),
+                                        &mut diag,
+                                        &scratch,
+                                        &goal,
+                                    );
                                     self.diagnostics.push(diag);
                                 }
                             }
@@ -280,7 +300,12 @@ impl Checker<'_> {
                                     report_span,
                                     format!("{msg_prefix} '{}'", norm.display(self.hir)),
                                 );
-                                self.attach_proof_failure_notes(&mut diag, &check_scratch, &goal);
+                                self.attach_proof_failure_notes(
+                                    Some(&env.frame),
+                                    &mut diag,
+                                    &check_scratch,
+                                    &goal,
+                                );
                                 self.diagnostics.push(diag);
                             }
                         }

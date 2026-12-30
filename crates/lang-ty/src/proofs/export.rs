@@ -487,7 +487,12 @@ impl Checker<'_> {
                         if !self.hir.is_stdlib_file(guard_span.file) {
                             diag = diag.with_label(*guard_span, "required by this type invariant");
                         }
-                        self.attach_proof_failure_notes(&mut diag, scratch, &goal);
+                        self.attach_proof_failure_notes(
+                            Some(&env.frame),
+                            &mut diag,
+                            scratch,
+                            &goal,
+                        );
                         self.diagnostics.push(diag);
                     }
                 }
@@ -639,7 +644,10 @@ impl Checker<'_> {
                                                 msg_prefix.to_owned(),
                                             );
                                             self.attach_proof_failure_notes(
-                                                &mut diag, scratch, &goal,
+                                                Some(&env.frame),
+                                                &mut diag,
+                                                scratch,
+                                                &goal,
                                             );
                                             self.diagnostics.push(diag);
                                         }
@@ -1476,7 +1484,7 @@ impl Checker<'_> {
         out
     }
 
-    /// Verifies a list of loop-head invariants (`WhereProof`) against `dbm`, emitting `E0323` on failure.
+    /// Verifies a list of loop-head invariants (`WhereProof`) against `dbm`, emitting `E0364` on failure.
     pub(crate) fn verify_loop_invariants(
         &mut self,
         env: &mut Env,
@@ -1681,6 +1689,7 @@ impl Checker<'_> {
 
     pub(crate) fn attach_proof_failure_notes(
         &self,
+        frame: Option<&crate::env::ScopeState>,
         diag: &mut Diagnostic,
         dbm: &Dbm,
         goal: &ProofPred<Atom>,
@@ -1709,6 +1718,52 @@ impl Checker<'_> {
             *diag = diag
                 .clone()
                 .with_note(format!("known here: {}", known.join(", ")));
+        }
+        if let Some(frame) = frame
+            && (!frame.loop_invalidated_lens.is_empty() || !frame.loop_invalidated_vals.is_empty())
+        {
+            use crate::env::LoopInvalidationReason;
+            let mut noted_lens = std::collections::HashSet::new();
+            let mut noted_vals = std::collections::HashSet::new();
+            for atom in dbm.goal_visible_atoms(goal) {
+                match atom {
+                    Atom::Len(p) => {
+                        if let Some(&reason) = frame.loop_invalidated_lens.get(&p.root)
+                            && noted_lens.insert(p.root)
+                            && p.root != DefinitionId::SYNTHETIC
+                        {
+                            let name = &self.hir.definition(p.root).name.value;
+                            let note = match reason {
+                                LoopInvalidationReason::Mutated => format!(
+                                    "len({name}) may change in enclosing loop; preserve it with a loop `where` invariant or re-check bounds"
+                                ),
+                                LoopInvalidationReason::OpenCall => format!(
+                                    "len({name}) was invalidated by an effectful or opaque call in enclosing loop"
+                                ),
+                            };
+                            *diag = diag.clone().with_note(note);
+                        }
+                    }
+                    Atom::Val(p) => {
+                        if let Some(&reason) = frame.loop_invalidated_vals.get(&p.root)
+                            && noted_vals.insert(p.root)
+                            && p.root != DefinitionId::SYNTHETIC
+                        {
+                            let name = &self.hir.definition(p.root).name.value;
+                            let note = match reason {
+                                LoopInvalidationReason::Mutated => format!(
+                                    "`{name}` is mutated in enclosing loop; preserve its bound with a loop `where` invariant"
+                                ),
+                                LoopInvalidationReason::OpenCall => format!(
+                                    "`{name}` was invalidated by an effectful or opaque call in enclosing loop"
+                                ),
+                            };
+                            *diag = diag.clone().with_note(note);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
         if diag.code == Some(lang_source::diag::Code::E0364) && diag.help().is_empty() {
             *diag = diag.clone().with_help(

@@ -485,7 +485,12 @@ impl Checker<'_> {
                                     span,
                                     "derive exit violates type refinement",
                                 );
-                                self.attach_proof_failure_notes(&mut diag, scratch, &goal);
+                                self.attach_proof_failure_notes(
+                                    Some(&env.frame),
+                                    &mut diag,
+                                    scratch,
+                                    &goal,
+                                );
                                 self.diagnostics.push(diag);
                             }
                         });
