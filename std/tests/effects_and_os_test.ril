@@ -95,7 +95,7 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
                 timed_out: false,
                 stdout: String::encode_utf8("ran:{cmd._.program}"),
                 stderr: bytes"",
-            })),
+            }))
     )
     Time::sleep_ms(5000)
     assert_eq(Time::now_ms(), 6000)

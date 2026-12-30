@@ -114,7 +114,7 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Output -> int {
                             len(cst._.diagnostics) > 0 -> {
                                 let d = cst._.diagnostics[0]
                                 Io::eprintln(
-                                    "LEX_ERR {f}: {Diag::code_str(d._.code)} {d._.message}",
+                                    "LEX_ERR {f}: {Diag::code_str(d._.code)} {d._.message}"
                                 )
                                 failed += 1
                             }
@@ -166,7 +166,7 @@ fn cmd_parse(file_path: str) @Fs::Read @Io::Output -> int {
                 None -> (0, 0)
             }
             Io::eprintln(
-                "PARSE_ERR {file_path}:{line}:{col}: {Diag::code_str(d._.code)} {d._.message}",
+                "PARSE_ERR {file_path}:{line}:{col}: {Diag::code_str(d._.code)} {d._.message}"
             )
             1
         }
@@ -665,7 +665,7 @@ fn run_cli(args: []str) @Fs::Read @Fs::Write @Io::Console -> int {
         }
         _ -> {
             Io::eprintln(
-                "usage: compiler <lex <file> | cst-check <paths...> | parse <file> | parse-check <paths...> | fmt ...>",
+                "usage: compiler <lex <file> | cst-check <paths...> | parse <file> | parse-check <paths...> | fmt ...>"
             )
             2
         }

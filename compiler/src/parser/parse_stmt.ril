@@ -349,7 +349,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
             let after = State::skip_newlines_from(Parser::pos())
             match {
                 State::is_token_kind_at(after, Kind::LeftBrace) -> StmtKind::With(
-                    parse_with_group()?,
+                    parse_with_group()?
                 )
                 Lookahead::is_handler_arm() -> StmtKind::With([parse_handler()?])
                 _ -> {
@@ -370,7 +370,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                         ))
                     }
                     State::continue_lines(
-                        \idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::As)),
+                        \idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::As))
                     )
                     let binding = if State::eat_text("as") {
                         State::skip_lines()
@@ -409,7 +409,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
             StmtKind::ExprStmt(expr)
         }
         !top && visibility == Visibility::Private && len(attrs) == 0 -> StmtKind::ExprStmt(
-            ParseExpr::parse_expr()?,
+            ParseExpr::parse_expr()?
         )
         _ -> return Err(State::unexpected("expected a declaration"))
     }

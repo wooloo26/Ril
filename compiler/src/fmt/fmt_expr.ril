@@ -128,8 +128,12 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             let p = Ty::print_path(path)
             let col = Context::text("::")
             if len(args) == 1 && args[0].name == None && args[0].mode == Mode::Plain &&
-                is_huggable_single_arg(args[0].value) &&
-                !Fmt::has_comment_in(p_end, sp._.end) {
+                (is_huggable_single_arg(args[0].value) || is_huggable_arg(args[0].value, true)) &&
+                !has_outer_arg_comments(
+                    p_end,
+                    Arena::expr(Fmt::ast(), args[0].value)._.span,
+                    sp._.end,
+                ) {
                 let l = Context::text("(")
                 let inner = print_expr(args[0].value)
                 let r = Context::text(")")
@@ -732,6 +736,10 @@ fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
     Context::group_concat_forced([root_doc, tail_doc], force_break)
 }
 
+fn has_outer_arg_comments(open_end: int, arg_sp: Span, close_end: int) @Fmt -> bool {
+    Fmt::has_comment_in(open_end, arg_sp._.start) || Fmt::has_comment_in(arg_sp._.end, close_end)
+}
+
 fn is_huggable_single_arg(expr_id: ExprId) @Fmt -> bool {
     match Arena::expr(Fmt::ast(), expr_id)._.value {
         | Expr::Call(..)
@@ -744,13 +752,19 @@ fn is_huggable_single_arg(expr_id: ExprId) @Fmt -> bool {
     }
 }
 
-fn is_huggable_arg(expr_id: ExprId) @Fmt -> bool {
+fn is_huggable_arg(expr_id: ExprId, single_arg: bool) @Fmt -> bool {
     match Arena::expr(Fmt::ast(), expr_id)._.value {
         Expr::Closure(.., body) -> match Arena::expr(Fmt::ast(), body)._.value {
             Expr::Block(..) -> true
             _ -> false
         }
-        Expr::Block(..) | Expr::MatchExpr(..) | Expr::DeriveExpr(.., None) -> true
+        | Expr::Block(..)
+        | Expr::MatchExpr(..)
+        | Expr::GuardMatch(..)
+        | Expr::ForExpr(..)
+        | Expr::LoopExpr(..)
+        | Expr::DeriveExpr(.., None) -> true
+        Expr::IfExpr(.., yes, no) -> single_arg || Control::if_is_multiline(yes, no)
         _ -> false
     }
 }
@@ -804,10 +818,12 @@ fn print_call(callee: ExprId, args: []Argument, sp: Span) @Fmt -> DocId {
         sp._.end,
         "(",
     )
-    if !has_trailing && na > 0 {
+    if (na == 1 || !has_trailing) && na > 0 {
         let last = args[na - 1]
-        let last_start = Arena::expr(Fmt::ast(), last.value)._.span._.start
-        if is_huggable_arg(last.value) && !Fmt::has_comment_in(callee_span._.end, last_start) {
+        let last_sp = Arena::expr(Fmt::ast(), last.value)._.span
+        if is_huggable_arg(last.value, na == 1) &&
+            !Fmt::has_comment_in(callee_span._.end, last_sp._.start) &&
+            !Fmt::has_comment_in(last_sp._.end, sp._.end) {
             let mut parts: []DocId = [callee_doc, Context::text("(")]
             for 0..na as idx {
                 if idx > 0 {
@@ -822,8 +838,9 @@ fn print_call(callee: ExprId, args: []Argument, sp: Span) @Fmt -> DocId {
 
     if na == 1 {
         let only = args[0]
+        let only_sp = Arena::expr(Fmt::ast(), only.value)._.span
         if only.name == None && only.mode == Mode::Plain && is_huggable_single_arg(only.value) &&
-            !Fmt::has_comment_in(callee_span._.end, sp._.end) {
+            !has_outer_arg_comments(callee_span._.end, only_sp, sp._.end) {
             let l = Context::text("(")
             let inner = print_expr(only.value)
             let r = Context::text(")")

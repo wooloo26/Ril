@@ -529,7 +529,7 @@ fn parse_array_len(pattern: bool) @Parser -> !<ArrayLen, Diagnostic> {
                 Some(ParseExpr::parse_type_static_expr()?)
             }
             !State::at_kind(Kind::Newline) && Lookahead::starts_range_bound() -> Some(
-                ParseExpr::parse_type_static_expr()?,
+                ParseExpr::parse_type_static_expr()?
             )
             _ -> None
         }
@@ -784,9 +784,11 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
             if State::at_kind(Kind::Int) || (pattern && State::at_kind(Kind::Float)) {
                 let lit = ParseExpr::parse_literal()?
                 let neg = Literal::(.{ kind: lit._.kind, text: "-{lit._.text}" })
-                return Ok(
-                    if pattern { TypeNode::PatternLiteral(neg) } else { TypeNode::LiteralTy(neg) },
-                )
+                return Ok(if pattern {
+                    TypeNode::PatternLiteral(neg)
+                } else {
+                    TypeNode::LiteralTy(neg)
+                })
             }
             if !pattern {
                 let op = State::owned_name_from_span(minus_sp)
@@ -1002,13 +1004,11 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
             if State::eat_text("..") {
                 let _ = State::eat_text("let")
                 tail =
-                    Some(
-                        if State::at_kind(Kind::Ident(IdentKind::Pascal)) {
-                            FieldTail::Named(State::parse_name(Some(Word::Pascal), false)?)
-                        } else {
-                            FieldTail::Open
-                        },
-                    )
+                    Some(if State::at_kind(Kind::Ident(IdentKind::Pascal)) {
+                        FieldTail::Named(State::parse_name(Some(Word::Pascal), false)?)
+                    } else {
+                        FieldTail::Open
+                    })
                 State::skip_lines()
                 let _ = State::eat_text(",")
                 State::skip_lines()

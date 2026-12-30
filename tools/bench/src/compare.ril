@@ -341,7 +341,7 @@ pkg fn run_compare_cli(
     }
     if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println(
-            "Usage: bench compare [--suite gc|nogc|all] [--root DIR] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--ril-only] [--no-gc-stats] [--format table|markdown] [--json OUT] [--compare BASE.json]",
+            "Usage: bench compare [--suite gc|nogc|all] [--root DIR] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--ril-only] [--no-gc-stats] [--format table|markdown] [--json OUT] [--compare BASE.json]"
         )
         return 0
     }
@@ -406,13 +406,13 @@ pkg fn run_compare_cli(
     let header = format_compare_header(markdown)
     if !markdown {
         Io::println(
-            "=== Cross-Language Benchmark ({bin_name} {flags_disp}, suite={suite}, warmup={warmup}, runs={runs}) ===",
+            "=== Cross-Language Benchmark ({bin_name} {flags_disp}, suite={suite}, warmup={warmup}, runs={runs}) ==="
         )
     }
     Io::println(header)
     if markdown {
         Io::println(
-            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
         )
     } else {
         Io::println(String::repeat("-", len(header)))

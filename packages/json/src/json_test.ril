@@ -123,7 +123,7 @@ fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
     assert_contains(strict_err, "$.extra")
 
     let anon = Json::decode<.{ host: str, port: int, extra: ?int }>(
-        "{{\"host\":\"localhost\",\"port\":8080}}",
+        "{{\"host\":\"localhost\",\"port\":8080}}"
     )?
     assert_eq(anon.host, "localhost")
     assert_eq(anon.port, 8080)
@@ -151,7 +151,7 @@ fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
     assert_eq(Json::get(patch_out, "bio"), Some(Json::Value::Null))
 
     let bad_err = expect_err(Json::decode<[]JsonUser>(
-        "[{{\"id\":1,\"display-name\":\"a\",\"score\":\"oops\"}}]",
+        "[{{\"id\":1,\"display-name\":\"a\",\"score\":\"oops\"}}]"
     ))
     assert_contains(bad_err, "$[0].score")
 

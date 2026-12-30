@@ -261,7 +261,7 @@ fn discover_suite_dir(
             stem,
             key: "{suite}/{stem}",
             path,
-        })],
+        })]
     )
 }
 

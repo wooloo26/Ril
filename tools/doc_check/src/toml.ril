@@ -324,7 +324,7 @@ where
                 skip_inline_ws(mut c)
                 if !Bytes::Cursor::consume_byte(mut c, '=') {
                     return Err(
-                        "expected '=' in TOML inline table at byte {Bytes::Cursor::position(ref c)}",
+                        "expected '=' in TOML inline table at byte {Bytes::Cursor::position(ref c)}"
                     )
                 }
                 let ks = len(ref ps.key_stack)
@@ -401,7 +401,7 @@ where
             skip_inline_ws(mut c)
             if !Bytes::Cursor::consume_byte(mut c, '=') {
                 return Err(
-                    "expected '=' in TOML inline table at byte {Bytes::Cursor::position(ref c)}",
+                    "expected '=' in TOML inline table at byte {Bytes::Cursor::position(ref c)}"
                 )
             }
             Array::push(mut ps.key_stack, next_key)

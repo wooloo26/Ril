@@ -206,7 +206,7 @@ pub fn slice_parts(
                 match pattern(ast, p)._.value {
                     Pattern::Rest(_) -> true
                     _ -> false
-                },
+                }
         ) else {
         return (pats, None, [])
     }

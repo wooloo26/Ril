@@ -139,7 +139,7 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
                     t
                 }
                 let info = String::trim(
-                    String::decode_utf8(data?[ticks..len(data)] ?? bytes"") ?? "",
+                    String::decode_utf8(data?[ticks..len(data)] ?? bytes"") ?? ""
                 )
                 match {
                     !fence.in_fence -> {

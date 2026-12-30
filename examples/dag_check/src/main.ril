@@ -28,7 +28,7 @@ fn extract_std_imports(text: str) -> new []str {
                         if name != "" { Some(name) } else { None }
                     }
                     _ -> None
-                },
+                }
         )
 }
 

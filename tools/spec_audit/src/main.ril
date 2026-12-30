@@ -35,8 +35,7 @@ fn collect_crate_rust_tests(crates_dir: str) @Fs::Read -> new []str {
     }
     all
         |> Array::filter(
-            \p ->
-                Path::extension(p) == Some("rs") && String::contains(Path::to_posix(p), "/tests/"),
+            \p -> Path::extension(p) == Some("rs") && String::contains(Path::to_posix(p), "/tests/")
         )
 }
 
@@ -109,10 +108,10 @@ fn run_audit(
         ))
     } else {
         Io::println(
-            "spec_audit: {trace._.spec_code_count} SPEC codes ({trace._.rust_code_count} in codes.rs), {spec_report._.code_fences} code fences, {spec_report._.ebnf_fences} ebnf fences",
+            "spec_audit: {trace._.spec_code_count} SPEC codes ({trace._.rust_code_count} in codes.rs), {spec_report._.code_fences} code fences, {spec_report._.ebnf_fences} ebnf fences"
         )
         Io::println(
-            "traceability: {trace._.covered_code_count}/{trace._.spec_code_count} E0xxx codes covered across {trace._.suite_files} .ril suites and {trace._.rust_test_files} Rust test files",
+            "traceability: {trace._.covered_code_count}/{trace._.spec_code_count} E0xxx codes covered across {trace._.suite_files} .ril suites and {trace._.rust_test_files} Rust test files"
         )
         if check_std_docs {
             Io::println("stdlib docs: audited {std_files_checked} std/*.ril files")

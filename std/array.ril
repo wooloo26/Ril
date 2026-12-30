@@ -458,11 +458,9 @@ pub ref fn try_map<T, U, E>(ref xs: [via]T, f: fn(via T) @& -> !<U, E>) @gc -> n
 -- Folds `xs` left-to-right starting at `init`, short-circuiting on the first `Err(e)`.
 pub ref fn try_fold<T, Acc, E>(ref xs: [via]T, init: Acc, f: fn(Acc, via T) @& -> !<Acc, E>)
     -> !<Acc, E> {
-    Ok(
-        for xs as via x, init as acc {
-            f(acc, x)?
-        },
-    )
+    Ok(for xs as via x, init as acc {
+        f(acc, x)?
+    })
 }
 
 -- Maps each element of `xs` to an array and flattens the results in order.

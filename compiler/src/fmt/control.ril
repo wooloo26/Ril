@@ -41,6 +41,10 @@ pkg type nom MatchSpec(.{
 })
 
 pkg fn print_block(id: ExprId, always_multiline: bool) @Fmt -> DocId {
+    print_block_inner(id, always_multiline, true)
+}
+
+fn print_block_inner(id: ExprId, always_multiline: bool, wrap_group: bool) @Fmt -> DocId {
     let spanned = Arena::expr(Fmt::ast(), id)
     let sp = spanned._.span
     let Expr::Block(statements, helpers) = spanned._.value else {
@@ -63,7 +67,8 @@ pkg fn print_block(id: ExprId, always_multiline: bool) @Fmt -> DocId {
             let l2 = Context::line()
             let c = Context::text("}}")
             let indented = Context::indent_concat([l1, inner])
-            return Context::group_concat([o, indented, l2, c])
+            let doc = Context::concat([o, indented, l2, c])
+            return if wrap_group { Context::group(doc) } else { doc }
         }
     }
 
@@ -100,6 +105,23 @@ pkg fn print_block(id: ExprId, always_multiline: bool) @Fmt -> DocId {
     Context::concat(ref parts)
 }
 
+pkg fn if_is_multiline(yes: ExprId, no: ?ExprId) @Fmt -> bool {
+    let yes_span = Arena::expr(Fmt::ast(), yes)._.span
+    let (no_has_nl, has_else_comment, total_span) = match no {
+        Some(n) -> {
+            let no_span = Arena::expr(Fmt::ast(), n)._.span
+            (
+                Tokens::has_newline_in_span(Fmt::source(), no_span),
+                Fmt::has_comment_in(yes_span._.end, no_span._.start),
+                Spans::join(yes_span, no_span),
+            )
+        }
+        None -> (false, false, yes_span)
+    }
+    Tokens::has_newline_in_span(Fmt::source(), yes_span) || no_has_nl || has_else_comment ||
+        Context::sat_sub(total_span._.end, total_span._.start) > 80
+}
+
 pkg fn print_if(
     is_meta: bool,
     condition: Condition,
@@ -114,19 +136,8 @@ pkg fn print_if(
     Array::push(mut parts, print_condition(condition))
     Array::push(mut parts, Context::text(" "))
 
-    let yes_span = Arena::expr(Fmt::ast(), yes)._.span
-    let no_has_nl = match no {
-        Some(n) -> Tokens::has_newline_in_span(Fmt::source(), Arena::expr(Fmt::ast(), n)._.span)
-        None -> false
-    }
-    let total_span = match no {
-        Some(n) -> Spans::join(yes_span, Arena::expr(Fmt::ast(), n)._.span)
-        None -> yes_span
-    }
-    let force_multiline = Tokens::has_newline_in_span(Fmt::source(), yes_span) || no_has_nl ||
-        Context::sat_sub(total_span._.end, total_span._.start) > 80
-
-    Array::push(mut parts, print_block(yes, force_multiline))
+    let force_multiline = if_is_multiline(yes, no)
+    Array::push(mut parts, print_block_inner(yes, force_multiline, force_multiline))
     if let Some(no_id) = no {
         let no_start = Arena::expr(Fmt::ast(), no_id)._.span._.start
         let (leading, had_l) = Fmt::emit_leading(no_start, false)
@@ -137,9 +148,13 @@ pkg fn print_if(
         } else {
             Array::push(mut parts, Context::text(" else "))
         }
-        Array::push(mut parts, print_block(no_id, force_multiline))
+        Array::push(mut parts, print_block_inner(no_id, force_multiline, force_multiline))
     }
-    Context::concat(ref parts)
+    if force_multiline {
+        Context::concat(ref parts)
+    } else {
+        Context::group_concat(ref parts)
+    }
 }
 
 pkg fn print_for_loop(

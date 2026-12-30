@@ -209,6 +209,7 @@ pkg ref fn delimited_list(
         "!<" -> "<"
         _ -> open
     }
+    let allow_single_trailing = open_tok == ".{{" || open_tok == "["
     let has_dangling_inside = Fmt::has_comment_in(open_search_start, close_limit)
     let n = len(ref items)
     if n == 0 {
@@ -243,12 +244,16 @@ pkg ref fn delimited_list(
         }
         Array::push(mut inner, item._.doc)
         let comma = text(",")
-        if idx + 1 < n {
-            Array::push(mut inner, comma)
-            Array::push(mut inner, line())
-        } else {
-            let trailing_comma = if_break(comma, Docs::EMPTY)
-            Array::push(mut inner, trailing_comma)
+        match {
+            idx + 1 < n -> {
+                Array::push(mut inner, comma)
+                Array::push(mut inner, line())
+            }
+            n > 1 || allow_single_trailing -> {
+                let trailing_comma = if_break(comma, Docs::EMPTY)
+                Array::push(mut inner, trailing_comma)
+            }
+            _ -> ()
         }
     }
 

@@ -280,7 +280,7 @@ where
                 skip_ws(mut c)
                 if !Bytes::Cursor::consume_byte(mut c, ':') {
                     return Err(
-                        "expected ':' after JSON object key at byte {Bytes::Cursor::position(ref c)}",
+                        "expected ':' after JSON object key at byte {Bytes::Cursor::position(ref c)}"
                     )
                 }
                 let ks = len(ref ps.key_stack)
@@ -351,7 +351,7 @@ where
             skip_ws(mut c)
             if !Bytes::Cursor::consume_byte(mut c, ':') {
                 return Err(
-                    "expected ':' after JSON object key at byte {Bytes::Cursor::position(ref c)}",
+                    "expected ':' after JSON object key at byte {Bytes::Cursor::position(ref c)}"
                 )
             }
             Array::push(mut ps.key_stack, next_key)
@@ -781,7 +781,7 @@ fn wrap_sum_payload<T |> Meta::Sum, Payload>(
                             tuple_at<Payload>(payload, 0),
                             tuple_at<Payload>(payload, 1),
                             tuple_at<Payload>(payload, 2),
-                        ),
+                        )
                     )
                 4 ->
                     Ok(
@@ -790,7 +790,7 @@ fn wrap_sum_payload<T |> Meta::Sum, Payload>(
                             tuple_at<Payload>(payload, 1),
                             tuple_at<Payload>(payload, 2),
                             tuple_at<Payload>(payload, 3),
-                        ),
+                        )
                     )
                 _ -> Err("{field_path}: sum variant with arity > 4 is not supported")
             }
@@ -895,7 +895,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                                 Some(d) -> d
                                 None ->
                                     return Err(
-                                        "{field_path}: skipped field requires a default value",
+                                        "{field_path}: skipped field requires a default value"
                                     )
                             }
                         } else {
@@ -1011,17 +1011,15 @@ pub fn at(val: Value, pointer: str) -> ?Value {
         return None
     }
     let parts = String::split(rest, "/")
-    Some(
-        for parts as part, val as cur {
-            let seg = unescape_pointer_token(part)
-            let next = match cur {
-                Value::Object(obj) -> obj?[seg]
-                Value::Array(items) -> Option::and_then(Int::parse(seg), \idx -> items?[idx])
-                _ -> None
-            }
-            next?
-        },
-    )
+    Some(for parts as part, val as cur {
+        let seg = unescape_pointer_token(part)
+        let next = match cur {
+            Value::Object(obj) -> obj?[seg]
+            Value::Array(items) -> Option::and_then(Int::parse(seg), \idx -> items?[idx])
+            _ -> None
+        }
+        next?
+    })
 }
 
 -- Reports whether `val` is `Json::Value::Null`.
@@ -1094,7 +1092,7 @@ pub fn remove(obj: Value, key: str) -> Value {
                 m
                     |> derive(d) {
                         let _ = Map::remove(mut d, key)
-                    },
+                    }
             )
         _ -> obj
     }

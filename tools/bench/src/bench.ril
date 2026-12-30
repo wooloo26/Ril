@@ -90,7 +90,7 @@ fn results_to_json(results: []BenchResult) -> str {
                     p95_ms: r._.p95_ms,
                     bin_kb: r._.bin_kb,
                     gc: r._.gc,
-                },
+                }
         )
         |> Json::encode(pretty: true, omit_none: true)
 }
@@ -122,14 +122,14 @@ pkg fn run_bench_cli(
     }
     if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println(
-            "Usage: bench [compare] [--suite gc|nogc|all] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--gc-stats] [--json OUT] [--compare BASE.json] [--root DIR]",
+            "Usage: bench [compare] [--suite gc|nogc|all] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--gc-stats] [--json OUT] [--compare BASE.json] [--root DIR]"
         )
         return 0
     }
     if len(parsed._.positionals) > 0 {
         let bad = parsed._.positionals[0]
         Io::eprintln(
-            "bench: unknown subcommand or argument '{bad}' (expected 'compare' or options)",
+            "bench: unknown subcommand or argument '{bad}' (expected 'compare' or options)"
         )
         return 2
     }
@@ -138,7 +138,7 @@ pkg fn run_bench_cli(
     let compiler_bin = Common::resolve_compiler(root, Cli::option(parsed, "compiler"))
     if !Fs::exists(compiler_bin) {
         Io::eprintln(
-            "bench: compiler binary not found: {compiler_bin} (pass --compiler or set RIL_BIN)",
+            "bench: compiler binary not found: {compiler_bin} (pass --compiler or set RIL_BIN)"
         )
         return 2
     }
@@ -164,7 +164,7 @@ pkg fn run_bench_cli(
     }
 
     Io::println(
-        "=== Benchmark Suite ({compiler_bin}, suite={suite}, warmup={warmup}, runs={runs}) ===",
+        "=== Benchmark Suite ({compiler_bin}, suite={suite}, warmup={warmup}, runs={runs}) ==="
     )
     let cfg = BenchCfg::(.{ ril_bin: compiler_bin, build_flags, tmp_root, warmup, runs, gc_stats })
     let results: []BenchResult = {
@@ -183,7 +183,7 @@ pkg fn run_bench_cli(
                     }
                     let gc_txt = format_gc_suffix(res._.gc)
                     Io::println(
-                        "{name_col} compile={c_txt}ms  med={m_txt}ms  min={min_txt}ms  bin={bin_txt}KB{delta}{gc_txt}",
+                        "{name_col} compile={c_txt}ms  med={m_txt}ms  min={min_txt}ms  bin={bin_txt}KB{delta}{gc_txt}"
                     )
                     Array::push(mut out, res)
                 }

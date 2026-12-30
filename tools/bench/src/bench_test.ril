@@ -36,10 +36,10 @@ meta[Test::Case]
 fn test_load_baseline_both_schemas() -> () {
     let files: [str: bytes] = [
         "/base_compare.json": String::encode_utf8(
-            #"{"benchmarks": [{"name": "nbody", "compile_ms": 10.0, "ril_median_ms": 18.0}]}"#,
+            #"{"benchmarks": [{"name": "nbody", "compile_ms": 10.0, "ril_median_ms": 18.0}]}"#
         ),
         "/base_default.json": String::encode_utf8(
-            #"[{"name": "sieve", "compile_ms": 5.0, "median_ms": 9.5}]"#,
+            #"[{"name": "sieve", "compile_ms": 5.0, "median_ms": 9.5}]"#
         ),
     ]
     let (b1, b2) = {
@@ -59,7 +59,7 @@ fn test_compare_end_to_end_with_fakes() -> () {
         "/repo/benches/compare/rust/nbody.rs": String::encode_utf8(#"fn main() {}"#),
         "/repo/benches/compare/python/nbody.py": bytes"pass",
         "/repo/base.json": String::encode_utf8(
-            #"{"benchmarks": [{"name": "gc/nbody", "ril_median_ms": 20.0}]}"#,
+            #"{"benchmarks": [{"name": "gc/nbody", "ril_median_ms": 20.0}]}"#
         ),
     ]
     with Time::clock_fake(1000000, 5000000)
@@ -180,7 +180,7 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
         "/repo/target/release/ril": bytes"bin",
         "/repo/benches/gc/fib.ril": String::encode_utf8(#"fn main() -> () {}"#),
         "/repo/base.json": String::encode_utf8(
-            #"[{"name": "gc/fib", "compile_ms": 5.0, "median_ms": 10.0}]"#,
+            #"[{"name": "gc/fib", "compile_ms": 5.0, "median_ms": 10.0}]"#
         ),
     ]
     with Time::clock_fake(0, 5000000)

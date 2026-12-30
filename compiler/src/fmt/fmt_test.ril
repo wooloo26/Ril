@@ -812,3 +812,103 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
     ])
     Test::assert_eq(fmt_idempotent(multi_where_src), multi_where_src)
 }
+
+meta[Test::Case]
+fn single_arg_no_trailing_comma_and_control_flow_hugging() -> () {
+    -- Single-arg control-flow expressions hug delimiters and strip legacy single-arg trailing commas.
+    let for_input = lines([
+        "fn fold_ok(xs: []int) -> !<int, str> {{",
+        "    Ok(",
+        "        for xs as x, 0 as acc {{",
+        "            acc + x",
+        "        }},",
+        "    )",
+        "}}",
+    ])
+    let for_expected = lines([
+        "fn fold_ok(xs: []int) -> !<int, str> {{",
+        "    Ok(for xs as x, 0 as acc {{",
+        "        acc + x",
+        "    }})",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(for_input), for_expected)
+
+    -- Loop, guard match, wrap nominal, and long single-line if/else hug cleanly and break atomically.
+    let hugged_src = lines([
+        "fn control_hugs(flag: bool, x: int) -> () {{",
+        "    let a = Ok(loop 0..x as i {{",
+        "        recur(i + 1)",
+        "    }})",
+        "    let b = Ok(match {{",
+        "        flag -> 1",
+        "        _ -> 2",
+        "    }})",
+        "    let c = Box::(for 0..x as i, 0 as acc {{",
+        "        acc + i",
+        "    }})",
+        "    let d = Ok(if flag {{",
+        "        some_very_long_branch_expression_exceeding_the_one_hundred_col_limit(x)",
+        "    }} else {{",
+        "        fallback_branch_expression(x)",
+        "    }})",
+        "    let _ = (a, b, c, d)",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(hugged_src), hugged_src)
+
+    let wide_if_in = lines([
+        "fn wide_if(some_condition_here_exceeding_width: bool, x: int) -> ?int {{",
+        "    Some(if some_condition_here_exceeding_width {{ first_branch_expression(x) }} else {{ second_branch_expression(x) }})",
+        "}}",
+    ])
+    let wide_if_out = fmt_idempotent(wide_if_in)
+    Test::assert_eq(
+        wide_if_out,
+        lines([
+            "fn wide_if(some_condition_here_exceeding_width: bool, x: int) -> ?int {{",
+            "    Some(if some_condition_here_exceeding_width {{",
+            "        first_branch_expression(x)",
+            "    }} else {{",
+            "        second_branch_expression(x)",
+            "    }})",
+            "}}",
+        ]),
+    )
+
+    -- Non-huggable single-arg calls and type `in(...)` omit trailing commas when broken;
+    -- single-element arrays and `meta[...]` keep trailing commas when broken.
+    let single_break_src = lines([
+        "meta[",
+        "    VeryLongSingleMetadataAttributeExpressionThatClearlyExceedsTheOneHundredColumnLineWidthLimitByManyChars,",
+        "]",
+        "fn breaks(",
+        "    very_long_parameter_name_for_single_arg_wrap: int",
+        "        |> in(",
+        "            0..very_long_upper_bound_identifier_that_clearly_exceeds_the_one_hundred_column_limit_by_far",
+        "        )",
+        ") -> bool {{",
+        "    let _ = some_very_long_callee_name_that_forces_a_line_break(",
+        "        very_long_parameter_name_for_single_arg_wrap + very_long_parameter_name_for_single_arg_wrap",
+        "    )",
+        "    let _ = [",
+        "        very_long_parameter_name_for_single_arg_wrap + very_long_parameter_name_for_single_arg_wrap,",
+        "    ]",
+        "    very_long_parameter_name_for_single_arg_wrap > 0",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(single_break_src), single_break_src)
+
+    -- Trailing comment inside `(...)` prevents hugging so the comment never leaks past `)`.
+    let outer_comment_src = lines([
+        "fn keep_comment(xs: []int) -> !<int, str> {{",
+        "    Ok(",
+        "        for xs as x, 0 as acc {{",
+        "            acc + x",
+        "        }}",
+        "        -- trailing note",
+        "    )",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(outer_comment_src), outer_comment_src)
+}
