@@ -162,21 +162,53 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                                     } else {
                                         None
                                     };
-                                    // Avoid duplicating `manual_array_extend` on `for arr as x { push(mut out, x) }`.
+                                    // Avoid duplicating `manual_array_extend` / `manual_array_slice` on plain copies
+                                    // (`for arr as x { push(mut out, x) }` and `for lo..hi as i { push(mut out, arr[i]) }`).
                                     let is_plain_array_copy = effective_val.is_some_and(|ev| {
-                                        matches!(
+                                        let pat_inner = match &ast.pattern(*pattern).value {
+                                            Pattern::Typed { pattern, .. } => *pattern,
+                                            _ => *pattern,
+                                        };
+                                        let Some(edef) = (match &ast.pattern(pat_inner).value {
+                                            Pattern::Binding(_, ename) => typed
+                                                .hir
+                                                .resolve(ename.span)
+                                                .and_then(|r| r.definition()),
+                                            _ => None,
+                                        }) else {
+                                            return false;
+                                        };
+                                        if matches!(
                                             typed.types.get(&src_span).map(unwrap_refined_ty),
                                             Some(Ty::Array(_))
+                                        ) && is_path_to_def(typed, ast, ev, edef)
+                                        {
+                                            return true;
+                                        }
+                                        matches!(
+                                            &ast.expr(*source).value,
+                                            Expr::Range {
+                                                start: Some(_),
+                                                end: Some(_),
+                                                inclusive: false,
+                                            }
                                         ) && matches!(
-                                            &ast.pattern(*pattern).value,
-                                            Pattern::Binding(_, ename)
-                                                if typed
-                                                    .hir
-                                                    .resolve(ename.span)
-                                                    .and_then(|r| r.definition())
-                                                    .is_some_and(|edef| {
-                                                        is_path_to_def(typed, ast, ev, edef)
-                                                    })
+                                            &ast.expr(ev).value,
+                                            Expr::Index {
+                                                base,
+                                                index,
+                                                safe: false,
+                                            } if is_path_to_def(typed, ast, *index, edef)
+                                                && typed
+                                                    .types
+                                                    .get(&ast.expr(*base).span)
+                                                    .map(unwrap_refined_ty)
+                                                    .is_some_and(|t| matches!(
+                                                        t,
+                                                        Ty::Array(elem)
+                                                            if elem.mode.mode == Mode::Plain
+                                                                && !elem.mode.variable
+                                                    ))
                                         )
                                     });
                                     if let Some(ev) = effective_val

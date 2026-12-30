@@ -399,7 +399,8 @@ pub(super) fn check_match_idioms(
             }
         }
 
-        // `match opt { Some(v) -> Ok(v); None -> Err(pure_e) }` → `Options::ok_or(opt, pure_e)`
+        // `match opt { Some(v) -> Ok(v); None -> Err(pure_e) }` → `Option::to_result(opt, pure_e)`
+        let mut fired_opt_combinator = false;
         if !fired_safe_nav
             && !is_std
             && matches!(match_mode, Mode::Plain | Mode::Via)
@@ -437,17 +438,40 @@ pub(super) fn check_match_idioms(
             {
                 let err_span = ast.expr(err_arg.value).span;
                 let err_txt = src.get(err_span.start..err_span.end).unwrap_or("...");
-                ctx.report(
-                    &registry::MANUAL_OPTION_COMBINATOR,
-                    match_span,
-                    "manual `Option` to `Result` `match` can use `Option::ok_or`",
-                )
-                .with_help(format!("consider `Option::ok_or({scr_txt}, {err_txt})`"));
+                let repl = format!("Option::to_result({scr_txt}, {err_txt})");
+                let mut report = ctx
+                    .report(
+                        &registry::MANUAL_OPTION_COMBINATOR,
+                        match_span,
+                        "manual `Option` to `Result` `match` can use `Option::to_result`",
+                    )
+                    .with_help(format!("consider `{repl}`"));
+                let match_src = src.get(match_span.start..match_span.end).unwrap_or("");
+                if !match_src.contains("--") {
+                    report = report.with_fix(Fix {
+                        id: format!(
+                            "manual_option_combinator:{}:{}",
+                            file_id.0, match_span.start
+                        ),
+                        title: format!("Replace with `{repl}`"),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(match_span, repl)],
+                        delta: None,
+                    });
+                }
+                let _ = report;
+                fired_opt_combinator = true;
             }
         }
 
-        // `manual_option_combinator`: `match [via] opt { Some(v) -> Some(expr); None -> None }`
+        // `manual_option_combinator`:
+        // - `match [via] opt { Some(v) -> Some(expr); None -> None }` -> `Option::map`
+        // - `match [via] opt { Some(v) -> f(v); None -> None }` (single call returning `?U`) -> `Option::and_then`
         if !fired_safe_nav
+            && !fired_opt_combinator
             && !is_std
             && matches!(match_mode, Mode::Plain | Mode::Via)
             && ctx.may_fire(&registry::MANUAL_OPTION_COMBINATOR)
@@ -465,27 +489,52 @@ pub(super) fn check_match_idioms(
             };
             if let Some((some_pat, some_body)) = opt_map_pair
                 && let Some(bound_name) = single_ctor_binding_name(ast, some_pat, "Some")
-                && let Expr::Call { callee, args } =
-                    &ast.expr(unwrap_single_block_expr(ast, some_body)).value
-                && is_ctor_path_name(ast, *callee, "Some")
-                && args.len() == 1
-                && let Some(arg0) = args.first()
-                && arg0.name.is_none()
-                && arg0.mode == Mode::Plain
             {
-                let inner = arg0.value;
-                let is_bare_v = is_path_name(ast, inner, &bound_name);
-                let is_v_field = matches!(
-                    &ast.expr(inner).value,
-                    Expr::Member {
-                        base,
-                        member: lang_syntax::syntax::Member::Name(_),
-                        safe: false,
-                    } if is_path_name(ast, *base, &bound_name)
-                );
-                if !is_bare_v && !is_v_field && !contains_control_transfer(ast, inner) {
-                    let inner_span = ast.expr(inner).span;
-                    let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("...");
+                let some_body_expr = unwrap_single_block_expr(ast, some_body);
+                if let Expr::Call { callee, args } = &ast.expr(some_body_expr).value
+                    && is_ctor_path_name(ast, *callee, "Some")
+                    && args.len() == 1
+                    && let Some(arg0) = args.first()
+                    && arg0.name.is_none()
+                    && arg0.mode == Mode::Plain
+                {
+                    let inner = arg0.value;
+                    let is_bare_v = is_path_name(ast, inner, &bound_name);
+                    let is_v_field = matches!(
+                        &ast.expr(inner).value,
+                        Expr::Member {
+                            base,
+                            member: lang_syntax::syntax::Member::Name(_),
+                            safe: false,
+                        } if is_path_name(ast, *base, &bound_name)
+                    );
+                    if !is_bare_v && !is_v_field && !contains_control_transfer(ast, inner) {
+                        let inner_span = ast.expr(inner).span;
+                        let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("...");
+                        let cb_param = if match_mode == Mode::Via {
+                            format!("via {bound_name}")
+                        } else {
+                            bound_name.clone()
+                        };
+                        ctx.report(
+                            &registry::MANUAL_OPTION_COMBINATOR,
+                            match_span,
+                            "manual `Option` mapping `match` can use `Option::map`",
+                        )
+                        .with_help(format!(
+                            "consider `Option::map({scr_txt}, \\{cb_param} -> {inner_txt})`"
+                        ));
+                    }
+                } else if let Expr::Call { callee, .. } = &ast.expr(some_body_expr).value
+                    && !is_ctor_path_name(ast, *callee, "Some")
+                    && !contains_control_transfer(ast, some_body_expr)
+                    && typed
+                        .types
+                        .get(&ast.expr(some_body_expr).span)
+                        .is_some_and(|t| t.is_option(&typed.hir))
+                {
+                    let body_span = ast.expr(some_body_expr).span;
+                    let body_txt = src.get(body_span.start..body_span.end).unwrap_or("...");
                     let cb_param = if match_mode == Mode::Via {
                         format!("via {bound_name}")
                     } else {
@@ -494,10 +543,10 @@ pub(super) fn check_match_idioms(
                     ctx.report(
                         &registry::MANUAL_OPTION_COMBINATOR,
                         match_span,
-                        "manual `Option` mapping `match` can use `Option::map`",
+                        "manual `Option` chaining `match` can use `Option::and_then`",
                     )
                     .with_help(format!(
-                        "consider `Option::map({scr_txt}, \\{cb_param} -> {inner_txt})`"
+                        "consider `Option::and_then({scr_txt}, \\{cb_param} -> {body_txt})`"
                     ));
                 }
             }
@@ -551,7 +600,12 @@ pub(super) fn check_match_idioms(
         }
     }
 
-    // `manual_result_combinator`: `match [via] r { Ok(v) -> Ok(expr); Err(e) -> Err(e) }`
+    // `manual_result_combinator`:
+    // - `match [via] r { Ok(v) -> Ok(expr); Err(e) -> Err(e) }` -> `Result::map`
+    // - `match [via] r { Ok(v) -> f(v); Err(e) -> Err(e) }` -> `Result::and_then`
+    // - `match [via] r { Ok(v) -> Ok(v); Err(e) -> Err(expr) }` -> `Result::map_error`
+    // - `match [via] r { Ok(v) -> Some(v); Err(_) | _ -> None }` -> `Result::to_option`
+    // - `match [via] r { Ok(_) | _ -> None; Err(e) -> Some(e) }` -> `Result::error`
     if !is_std
         && matches!(match_mode, Mode::Plain | Mode::Via)
         && plain_cases.len() == 2
@@ -561,6 +615,7 @@ pub(super) fn check_match_idioms(
         && let (Some(&(a0_pat, _, a0_body)), Some(&(a1_pat, _, a1_body))) =
             (plain_cases.first(), plain_cases.get(1))
     {
+        let mut fired_res = false;
         let ok_arm_opt = if is_ctor_identity_arm(ast, a1_pat, a1_body, "Err") {
             Some((a0_pat, a0_body))
         } else if is_ctor_identity_arm(ast, a0_pat, a0_body, "Err") {
@@ -570,43 +625,200 @@ pub(super) fn check_match_idioms(
         };
         if let Some((ok_pat, ok_body)) = ok_arm_opt
             && let Some(bound_name) = single_ctor_binding_name(ast, ok_pat, "Ok")
-            && let Expr::Call { callee, args } =
-                &ast.expr(unwrap_single_block_expr(ast, ok_body)).value
-            && is_ctor_path_name(ast, *callee, "Ok")
-            && args.len() == 1
-            && let Some(arg0) = args.first()
-            && arg0.name.is_none()
-            && arg0.mode == Mode::Plain
         {
-            let inner = arg0.value;
-            if !is_path_name(ast, inner, &bound_name) && !contains_control_transfer(ast, inner) {
-                let inner_span = ast.expr(inner).span;
-                let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("...");
+            let ok_body_expr = unwrap_single_block_expr(ast, ok_body);
+            if let Expr::Call { callee, args } = &ast.expr(ok_body_expr).value
+                && is_ctor_path_name(ast, *callee, "Ok")
+                && args.len() == 1
+                && let Some(arg0) = args.first()
+                && arg0.name.is_none()
+                && arg0.mode == Mode::Plain
+            {
+                let inner = arg0.value;
+                if !is_path_name(ast, inner, &bound_name) && !contains_control_transfer(ast, inner)
+                {
+                    let inner_span = ast.expr(inner).span;
+                    let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("...");
+                    let cb_param = if match_mode == Mode::Via {
+                        format!("via {bound_name}")
+                    } else {
+                        bound_name.clone()
+                    };
+                    let repl = format!("Result::map({scr_txt}, \\{cb_param} -> {inner_txt})");
+                    ctx.report(
+                        &registry::MANUAL_RESULT_COMBINATOR,
+                        match_span,
+                        "manual `Result` mapping `match` can use `Result::map`",
+                    )
+                    .with_help(format!("consider `{repl}`"))
+                    .with_fix(Fix {
+                        id: format!(
+                            "manual_result_combinator:{}:{}",
+                            file_id.0, match_span.start
+                        ),
+                        title: format!("Replace with `{repl}`"),
+                        safety: FixSafety::Assist,
+                        kind: FixKind::Lint,
+                        is_preferred: false,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(match_span, repl)],
+                        delta: None,
+                    });
+                    fired_res = true;
+                }
+            } else if let Expr::Call { callee, .. } = &ast.expr(ok_body_expr).value
+                && !is_ctor_path_name(ast, *callee, "Ok")
+                && !contains_control_transfer(ast, ok_body_expr)
+                && typed
+                    .types
+                    .get(&ast.expr(ok_body_expr).span)
+                    .is_some_and(|t| t.is_result(&typed.hir))
+            {
+                let body_span = ast.expr(ok_body_expr).span;
+                let body_txt = src.get(body_span.start..body_span.end).unwrap_or("...");
                 let cb_param = if match_mode == Mode::Via {
                     format!("via {bound_name}")
                 } else {
                     bound_name.clone()
                 };
-                let repl = format!("Result::map({scr_txt}, \\{cb_param} -> {inner_txt})");
                 ctx.report(
                     &registry::MANUAL_RESULT_COMBINATOR,
                     match_span,
-                    "manual `Result` mapping `match` can use `Result::map`",
+                    "manual `Result` chaining `match` can use `Result::and_then`",
                 )
-                .with_help(format!("consider `{repl}`"))
-                .with_fix(Fix {
-                    id: format!(
-                        "manual_result_combinator:{}:{}",
-                        file_id.0, match_span.start
-                    ),
-                    title: format!("Replace with `{repl}`"),
-                    safety: FixSafety::Assist,
-                    kind: FixKind::Lint,
-                    is_preferred: false,
-                    is_organize_imports: false,
-                    edits: vec![TextEdit::new(match_span, repl)],
-                    delta: None,
-                });
+                .with_help(format!(
+                    "consider `Result::and_then({scr_txt}, \\{cb_param} -> {body_txt})`"
+                ));
+                fired_res = true;
+            }
+        }
+
+        if !fired_res {
+            let err_arm_opt = if is_ctor_identity_arm(ast, a0_pat, a0_body, "Ok") {
+                Some((a1_pat, a1_body))
+            } else if is_ctor_identity_arm(ast, a1_pat, a1_body, "Ok") {
+                Some((a0_pat, a0_body))
+            } else {
+                None
+            };
+            if let Some((err_pat, err_body)) = err_arm_opt
+                && let Some(bound_name) = single_ctor_binding_name(ast, err_pat, "Err")
+                && let Expr::Call { callee, args } =
+                    &ast.expr(unwrap_single_block_expr(ast, err_body)).value
+                && is_ctor_path_name(ast, *callee, "Err")
+                && args.len() == 1
+                && let Some(arg0) = args.first()
+                && arg0.name.is_none()
+                && arg0.mode == Mode::Plain
+            {
+                let inner = arg0.value;
+                if !is_path_name(ast, inner, &bound_name) && !contains_control_transfer(ast, inner)
+                {
+                    let inner_span = ast.expr(inner).span;
+                    let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("...");
+                    let cb_param = if match_mode == Mode::Via {
+                        format!("via {bound_name}")
+                    } else {
+                        bound_name.clone()
+                    };
+                    let repl = format!("Result::map_error({scr_txt}, \\{cb_param} -> {inner_txt})");
+                    ctx.report(
+                        &registry::MANUAL_RESULT_COMBINATOR,
+                        match_span,
+                        "manual `Result` error-mapping `match` can use `Result::map_error`",
+                    )
+                    .with_help(format!("consider `{repl}`"))
+                    .with_fix(Fix {
+                        id: format!(
+                            "manual_result_combinator:{}:{}",
+                            file_id.0, match_span.start
+                        ),
+                        title: format!("Replace with `{repl}`"),
+                        safety: FixSafety::Assist,
+                        kind: FixKind::Lint,
+                        is_preferred: false,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(match_span, repl)],
+                        delta: None,
+                    });
+                    fired_res = true;
+                }
+            }
+        }
+
+        if !fired_res {
+            let is_some_of = |pat: lang_syntax::syntax::PatternId, body: ExprId, ctor: &str| {
+                let Some(bound) = single_ctor_binding_name(ast, pat, ctor) else {
+                    return false;
+                };
+                matches!(
+                    &ast.expr(unwrap_single_block_expr(ast, body)).value,
+                    Expr::Call { callee, args }
+                        if is_ctor_path_name(ast, *callee, "Some")
+                            && args.len() == 1
+                            && args.first().is_some_and(|a| {
+                                a.name.is_none()
+                                    && a.mode == Mode::Plain
+                                    && is_path_name(ast, a.value, &bound)
+                            })
+                )
+            };
+            let is_wildcard_none = |pat: lang_syntax::syntax::PatternId,
+                                    body: ExprId,
+                                    ctor: &str| {
+                let pat_matches = match &ast.pattern(pat).value {
+                    Pattern::Wildcard => true,
+                    Pattern::Constructor(p, Some(inner))
+                        if p.segments.last().is_some_and(|s| s.name.value == ctor) =>
+                    {
+                        matches!(
+                            inner.as_slice(),
+                            [single] if matches!(ast.pattern(*single).value, Pattern::Wildcard)
+                        )
+                    }
+                    _ => false,
+                };
+                pat_matches && is_ctor_path_name(ast, unwrap_single_block_expr(ast, body), "None")
+            };
+            let opt_helper = if (is_some_of(a0_pat, a0_body, "Ok")
+                && is_wildcard_none(a1_pat, a1_body, "Err"))
+                || (is_some_of(a1_pat, a1_body, "Ok") && is_wildcard_none(a0_pat, a0_body, "Err"))
+            {
+                Some("Result::to_option")
+            } else if (is_some_of(a0_pat, a0_body, "Err")
+                && is_wildcard_none(a1_pat, a1_body, "Ok"))
+                || (is_some_of(a1_pat, a1_body, "Err") && is_wildcard_none(a0_pat, a0_body, "Ok"))
+            {
+                Some("Result::error")
+            } else {
+                None
+            };
+            if let Some(helper) = opt_helper {
+                let repl = format!("{helper}({scr_txt})");
+                let mut report = ctx
+                    .report(
+                        &registry::MANUAL_RESULT_COMBINATOR,
+                        match_span,
+                        format!("manual `Result` to `Option` `match` can use `{helper}`"),
+                    )
+                    .with_help(format!("consider `{repl}`"));
+                let match_src = src.get(match_span.start..match_span.end).unwrap_or("");
+                if !match_src.contains("--") {
+                    report = report.with_fix(Fix {
+                        id: format!(
+                            "manual_result_combinator:{}:{}",
+                            file_id.0, match_span.start
+                        ),
+                        title: format!("Replace with `{repl}`"),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(match_span, repl)],
+                        delta: None,
+                    });
+                }
+                let _ = report;
             }
         }
     }

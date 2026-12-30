@@ -4,7 +4,8 @@ mod prefer_in;
 mod single_cursor;
 
 pub(in crate::passes::typed) use array_and_accum::{
-    check_recur_array_concat, check_recur_string_accum,
+    check_for_array_concat, check_for_string_accum, check_recur_array_concat,
+    check_recur_string_accum,
 };
 pub(in crate::passes::typed) use idioms::{
     check_block_comprehension_and_iter_alloc, check_direct_iter_alloc,
@@ -129,15 +130,26 @@ pub(in crate::passes::typed) fn check_for_lints(
     expr_id: ExprId,
 ) {
     let want_array_extend = ctx.may_fire(&registry::MANUAL_ARRAY_EXTEND);
+    let want_array_slice = ctx.may_fire(&registry::MANUAL_ARRAY_SLICE);
     let want_prefer_for = ctx.may_fire(&registry::PREFER_FOR);
-    if !want_array_extend && !want_prefer_for {
+    if !want_array_extend && !want_array_slice && !want_prefer_for {
         return;
     }
-    let reported = if want_array_extend {
+    let mut reported = if want_array_extend {
         array_and_accum::check_manual_array_extend_for(ctx, env, file_path, expr_id)
     } else {
         false
     };
+    if !reported && (want_array_extend || want_array_slice) {
+        reported = array_and_accum::check_manual_array_copy_for(
+            ctx,
+            env,
+            file_path,
+            expr_id,
+            want_array_extend,
+            want_array_slice,
+        );
+    }
     if want_prefer_for && !reported {
         prefer_in::check_prefer_for_on_for(ctx, env, expr_id);
     }

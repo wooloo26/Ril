@@ -1860,3 +1860,191 @@ fn phase4c_redundancy_lints_and_proof_upgrades_with_safe_fixes() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn stage3_simplify_type_fn_prelude_combinators_for_loops_and_meta_args() -> Result<(), String> {
+    let src = concat!(
+        "use std/core::(Nat, Positive as PosAlias, U8_MAX)\n",
+        "use std/option::(Some, None)\n",
+        "meta let MAX_ITEM: int = 100\n",
+        "type fn NonNeg<x: int> -> bool { x >= 0 }\n",
+        "type fn GtZero<x: int> -> bool { x > 0 }\n",
+        "type fn Bounded<x: int> -> bool { x >= 1 && x <= MAX_ITEM }\n",
+        "type fn HalfOpen<x: int> -> bool { in(x, 0..MAX_ITEM) }\n",
+        "pub type fn PubRange<x: int> -> bool { x >= 0 && x < 10 }\n",
+        "type fn FloatPos<x: f64> -> bool { x > 0.0 }\n",
+        "type fn StrictConst<x: int> -> bool { x > MAX_ITEM }\n",
+        "type fn NonZeroLocal<x: int> -> bool { x != 0 }\n",
+        "type fn PairOf<T> -> type { <(T, T)> }\n",
+        "type fn PipedWrap<T> -> type { <[]T> }\n",
+        "pub type fn PubWrap<T> -> type { <?T> }\n",
+        "fn take_meta(meta flag: bool) -> int { if flag { 1 } else { 0 } }\n",
+        "fn demo(\n",
+        "    xs: []int,\n",
+        "    opt: ?int,\n",
+        "    res: !<int, str>,\n",
+        "    x |> NonNeg,\n",
+        "    y |> GtZero,\n",
+        "    z |> Bounded,\n",
+        "    h |> HalfOpen,\n",
+        "    p |> PubRange,\n",
+        "    f |> FloatPos,\n",
+        "    sc |> StrictConst,\n",
+        "    nz |> NonZeroLocal,\n",
+        "    pr: PairOf<int>,\n",
+        "    pw: int |> PipedWrap,\n",
+        "    pubw: PubWrap<int>,\n",
+        "    pa: PosAlias,\n",
+        ") -> int where Bounded<MAX_ITEM> {\n",
+        "    let _ = (U8_MAX, x, y, z, h, p, f, sc, nz, pr, pw, pubw, pa)\n",
+        "    let _m = take_meta(meta if true { true } else { false })\n",
+        "    let _r1 = match opt { Some(v) -> Ok(v); None -> Err(\"missing\") }\n",
+        "    let _r2 = match opt { Some(v) -> Some(v + 1); None -> None }\n",
+        "    let _r3 = match opt { Some(v) -> if v > 0 { Some(v) } else { None }; None -> None }\n",
+        "    let _r4 = match opt { Some(v) -> opt_half(v); None -> None }\n",
+        "    let _r5 = match res { Ok(v) -> Ok(v); Err(e) -> Err(\"e:{e}\") }\n",
+        "    let _r6 = match res { Ok(v) -> Some(v); Err(_) -> None }\n",
+        "    let _r7 = match res { Ok(_) -> None; Err(e) -> Some(e) }\n",
+        "    let _r8 = match res { Ok(v) -> res_next(v); Err(e) -> Err(e) }\n",
+        "    let _sl = xs?[0..len(xs)]\n",
+        "    let mut slice_out: []int = []\n",
+        "    if len(xs) >= 3 {\n",
+        "        for 1..3 as i {\n",
+        "            Array::push(mut slice_out, xs[i])\n",
+        "        }\n",
+        "    }\n",
+        "    let _s = for xs as v, \"\" as acc {\n",
+        "        \"{acc}{v}\"\n",
+        "    }\n",
+        "    let empty: []int = []\n",
+        "    let _a = for xs as v, empty as acc {\n",
+        "        Array::concat(acc, [v])\n",
+        "    }\n",
+        "    len(ref slice_out)\n",
+        "}\n",
+        "fn opt_half(n: int) -> ?int { if n > 0 { Some(n / 2) } else { None } }\n",
+        "fn res_next(n: int) -> !<int, str> { Ok(n + 1) }\n",
+    );
+    let cfg = LintConfig::default();
+    let report = run(src, &cfg)?;
+    let hits = |rule: &str| -> Vec<_> {
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == rule)
+            .collect()
+    };
+
+    assert_eq!(
+        hits("simplify_type_fn").len(),
+        6,
+        "expected NonNeg, GtZero, Bounded, HalfOpen, PubRange, PairOf; all diagnostics: {:?}",
+        report.diagnostics
+    );
+    assert_eq!(
+        hits("redundant_prelude_import").len(),
+        2,
+        "expected partial std/core::Nat + whole std/option::(Some, None); got {:?}",
+        hits("redundant_prelude_import")
+    );
+    assert!(
+        hits("unused_import").is_empty(),
+        "redundant_prelude_import must short-circuit unused_import; got {:?}",
+        hits("unused_import")
+    );
+    assert_eq!(
+        hits("redundant_meta").len(),
+        1,
+        "expected redundant_meta on runtime fn meta param arg; got {:?}",
+        hits("redundant_meta")
+    );
+    assert_eq!(
+        hits("manual_option_combinator").len(),
+        3,
+        "expected to_result + map + and_then (and NOT multi-branch if); got {:?}",
+        hits("manual_option_combinator")
+    );
+    assert!(
+        hits("manual_option_combinator")
+            .iter()
+            .any(|d| d.message.contains("Option::to_result")),
+        "expected Option::to_result message: {:?}",
+        hits("manual_option_combinator")
+    );
+    assert_eq!(
+        hits("manual_result_combinator").len(),
+        4,
+        "expected map_error + to_option + error + and_then; got {:?}",
+        hits("manual_result_combinator")
+    );
+    assert_eq!(
+        hits("redundant_slice_bounds").len(),
+        1,
+        "expected checked slice xs?[0..len(xs)]; got {:?}",
+        hits("redundant_slice_bounds")
+    );
+    assert_eq!(
+        hits("manual_array_slice").len(),
+        1,
+        "expected for 1..3 slice copy; got {:?}",
+        hits("manual_array_slice")
+    );
+    assert!(
+        hits("prefer_comprehension").is_empty(),
+        "prefer_comprehension must not double-fire alongside manual_array_slice; got {:?}",
+        hits("prefer_comprehension")
+    );
+    assert_eq!(
+        hits("string_concat_in_loop").len(),
+        1,
+        "expected for-state string accum; got {:?}",
+        hits("string_concat_in_loop")
+    );
+    assert_eq!(
+        hits("array_concat_in_loop").len(),
+        1,
+        "expected for-state array concat; got {:?}",
+        hits("array_concat_in_loop")
+    );
+
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("use std/core::(Positive as PosAlias, U8_MAX)\n")
+            && !fixed.contains("use std/option::(Some, None)\n")
+            && fixed.contains("type NonNeg = 0..\n")
+            && fixed.contains("type GtZero = 1..\n")
+            && fixed.contains("type Bounded = 1..=MAX_ITEM\n")
+            && fixed.contains("type HalfOpen = 0..MAX_ITEM\n")
+            && fixed.contains("type PairOf<T> = (T, T)\n")
+            && fixed.contains("pub type fn PubRange<x: int> -> bool { x >= 0 && x < 10 }\n")
+            && fixed.contains("take_meta(if true { true } else { false })")
+            && fixed.contains("Option::to_result(opt, \"missing\")")
+            && fixed.contains("Result::to_option(res)")
+            && fixed.contains("Result::error(res)")
+            && fixed.contains("xs?[..]"),
+        "unexpected Stage 3 Safe fix output:\n{fixed}"
+    );
+    // Ensure Safe-fixed output still compiles cleanly (including `where Bounded<MAX_ITEM>`!)
+    let after = run(&fixed, &cfg)?;
+    assert_eq!(
+        after
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == "simplify_type_fn")
+            .count(),
+        1,
+        "only pub Assist PubRange should remain: {:?}",
+        after.diagnostics
+    );
+    assert!(
+        after
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "redundant_prelude_import"
+                && d.rule != "redundant_meta"
+                && d.rule != "redundant_slice_bounds"),
+        "unexpected remaining diagnostics after Safe fix: {:?}",
+        after.diagnostics
+    );
+    Ok(())
+}

@@ -634,7 +634,7 @@ fn check_predicate_path_args(
                             ast.expr(*expr_id).span,
                             "inline anonymous lambda predicate inside static proof reduces readability and reuse",
                         )
-                        .with_help("extract a named `type Pred = \\... -> ...` predicate or use a direct range");
+                        .with_help("extract a named `type fn Pred<...> -> bool { ... }` predicate or use a direct range");
                     }
                 }
                 GenericArg::Effect(..) | GenericArg::Mode(_) => {}

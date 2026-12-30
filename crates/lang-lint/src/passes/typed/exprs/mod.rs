@@ -577,6 +577,10 @@ pub(in crate::passes::typed) fn walk_expr(
                 super::recur::check_for_lints(ctx, env, clean_flags.file_path, expr_id);
                 super::recur::check_direct_iter_alloc(ctx, env, *source, &[*body]);
                 super::control_flow::check_redundant_continue(ctx, env, state.is_some(), *body);
+                if let Some(st) = state {
+                    super::recur::check_for_string_accum(ctx, typed, ast, src, st, *body);
+                    super::recur::check_for_array_concat(ctx, typed, ast, src, st, *body);
+                }
             }
             walk_pattern(ctx, env, *pattern);
             walk_expr(ctx, env, *source, clean_flags);
@@ -1135,6 +1139,51 @@ pub(in crate::passes::typed) fn walk_expr(
                 }
             }
 
+            // `redundant_meta`: flag redundant `meta` prefix inside arguments to `meta` parameters
+            // of runtime functions when outside an outer compile-time context.
+            if !clean_flags.in_meta_context
+                && ctx.may_fire(&registry::REDUNDANT_META)
+                && let Some(callable) = {
+                    let from_def = if let Expr::Path(p) = &ast.expr(*callee).value {
+                        typed
+                            .hir
+                            .resolve(p.span)
+                            .and_then(|r| r.definition())
+                            .and_then(|id| typed.callables.get(&id).map(AsRef::as_ref))
+                    } else {
+                        None
+                    };
+                    from_def.or_else(|| match typed.types.get(&ast.expr(*callee).span) {
+                        Some(Ty::Callable(c)) => Some(c.as_ref()),
+                        _ => None,
+                    })
+                }
+                && callable.parameters.iter().any(|p| p.is_meta)
+                && let Some(tokens) = ctx.syntax_files.get(&file_id).map(|s| s.tokens.clone())
+            {
+                let syntax_env = crate::passes::util::SyntaxEnv {
+                    file_id,
+                    ast,
+                    tokens: &tokens,
+                    src,
+                };
+                for (pos, arg) in args.iter().enumerate() {
+                    let param = if let Some(name) = &arg.name {
+                        callable
+                            .parameters
+                            .iter()
+                            .find(|p| p.label.as_deref() == Some(name.value.as_str()))
+                    } else {
+                        callable.parameters.get(pos)
+                    };
+                    if param.is_some_and(|p| p.is_meta) {
+                        crate::passes::syntax::meta::check_redundant_meta_in_expr(
+                            ctx, syntax_env, arg.value,
+                        );
+                    }
+                }
+            }
+
             walk_expr(ctx, env, *callee, clean_flags);
             for a in args {
                 walk_expr(ctx, env, a.value, clean_flags);
@@ -1231,8 +1280,9 @@ pub(in crate::passes::typed) fn walk_expr(
                 )
                 .with_help("direct `[...]` indexing is statically safe here");
             }
-            // `redundant_slice_bounds`: `xs[0..len(xs)]` -> `xs[..]`, `xs[0..hi]` -> `xs[..hi]`, `xs[lo..len(xs)]` -> `xs[lo..]`
-            if !*safe
+            // `redundant_slice_bounds`: `xs[0..len(xs)]` -> `xs[..]`, `xs[0..hi]` -> `xs[..hi]`,
+            // `xs[lo..len(xs)]` -> `xs[lo..]`, and checked `xs?[0..len(xs)]` -> `xs?[..]`.
+            if !(*safe && flags.suppress_checked_index_span == Some(span))
                 && ctx.may_fire(&registry::REDUNDANT_SLICE_BOUNDS)
                 && matches!(
                     typed
@@ -1268,10 +1318,11 @@ pub(in crate::passes::typed) fn walk_expr(
                         (false, false, _, _) => None,
                     };
                     if let Some(repl) = repl {
+                        let bracket = if *safe { "?[" } else { "[" };
                         ctx.report(
                             &registry::REDUNDANT_SLICE_BOUNDS,
                             idx_span,
-                            format!("redundant slice bound(s); write `[{repl}]` directly"),
+                            format!("redundant slice bound(s); write `{bracket}{repl}]` directly"),
                         )
                         .with_help(format!("simplify slice range to `{repl}`"))
                         .with_fix(Fix {

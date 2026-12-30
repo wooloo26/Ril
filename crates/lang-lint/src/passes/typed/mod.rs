@@ -220,11 +220,24 @@ pub(super) fn walk_stmt(
                     *ret,
                     *body,
                 );
-                let tf_flags = WalkFlags {
-                    in_meta_context: true,
-                    ..clean_flags.reset_fn()
-                };
-                exprs::walk_expr(ctx, env, *body, tf_flags);
+                let simplified = proofs::check_simplify_type_fn(
+                    ctx,
+                    env,
+                    spanned.span,
+                    spanned.value.visibility,
+                    &spanned.value.attrs,
+                    decl,
+                    params,
+                    *ret,
+                    *body,
+                );
+                if !simplified {
+                    let tf_flags = WalkFlags {
+                        in_meta_context: true,
+                        ..clean_flags.reset_fn()
+                    };
+                    exprs::walk_expr(ctx, env, *body, tf_flags);
+                }
             }
         }
         StmtKind::Effect { operations, .. } => {

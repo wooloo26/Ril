@@ -323,10 +323,25 @@ impl Checker<'_> {
             let start = *start;
             let end = *end;
             let inclusive = *inclusive;
-            let Some(syntax::GenericArg::Value(arg_expr)) = angle_args.first() else {
-                return Err(nonstatic(path.span));
+            let val = match angle_args.first() {
+                Some(syntax::GenericArg::Value(arg_expr)) => {
+                    self.evaluate(env, slots, *arg_expr, fuel)?
+                }
+                Some(syntax::GenericArg::Type(ty_id))
+                    if let Some((cid, cspan)) = self.constant_in_type_arg(env.ctx.file, *ty_id) =>
+                {
+                    self.eval_constant_def(env, cid, cspan)
+                        .ok_or_else(|| nonstatic(cspan))?
+                }
+                Some(syntax::GenericArg::Type(ty_id))
+                    if let Some((sub_id, sub_path)) =
+                        self.value_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
+                {
+                    self.eval_value_type_fn(env, slots, sub_id, &sub_path, fuel)?
+                }
+                _ => return Err(nonstatic(path.span)),
             };
-            match self.evaluate(env, slots, *arg_expr, fuel)? {
+            match val {
                 Value::Int(val) => {
                     let lo_ok = start
                         .and_then(|e| self.eval_const_int_bound(def_file, e))

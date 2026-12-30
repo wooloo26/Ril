@@ -22,6 +22,17 @@ pub(super) fn check_redundant_meta(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>
     }
 }
 
+pub(in crate::passes) fn check_redundant_meta_in_expr(
+    ctx: &mut LintContext<'_>,
+    env: SyntaxEnv<'_>,
+    expr_id: ExprId,
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_META) {
+        return;
+    }
+    walk_expr(ctx, env, expr_id, true);
+}
+
 fn find_leading_meta_prefix(
     tokens: &[Token],
     start_min: usize,

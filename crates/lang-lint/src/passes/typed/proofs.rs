@@ -126,12 +126,27 @@ fn is_type_first_type_fn(typed: &TypedProgram, path: &lang_syntax::syntax::Path)
     let Some(def_file) = typed.hir.files().find(|f| f.id == def.name.span.file) else {
         return false;
     };
-    let StmtKind::Type(decl) = &def_file.ast.stmt(stmt).value.kind else {
+    let stmt_node = def_file.ast.stmt(stmt);
+    let StmtKind::Type(decl) = &stmt_node.value.kind else {
         return false;
     };
-    let TypeDefinition::Function(params, _, _) = &decl.definition else {
+    let TypeDefinition::Function(params, ret, body) = &decl.definition else {
         return false;
     };
+    if is_pure_type_alias_wrapper(
+        typed,
+        &def_file.ast,
+        stmt_node.value.visibility,
+        &stmt_node.value.attrs,
+        decl,
+        params,
+        *ret,
+        *body,
+    )
+    .is_some()
+    {
+        return false;
+    }
     let Some(first) = params.first() else {
         return false;
     };
@@ -1564,4 +1579,526 @@ pub(super) fn check_redundant_type_fn_generic(
         }
         let _ = builder;
     }
+}
+
+#[derive(Clone, Debug)]
+enum ConstIntBound {
+    Lit(i128),
+    Const(String),
+}
+
+impl ConstIntBound {
+    fn render(&self) -> String {
+        match self {
+            Self::Lit(n) => n.to_string(),
+            Self::Const(s) => s.clone(),
+        }
+    }
+}
+
+fn parse_int_literal_i128(text: &str) -> Option<i128> {
+    let clean: String = text.chars().filter(|&c| c != '_').collect();
+    if let Some(rest) = clean
+        .strip_prefix("0x")
+        .or_else(|| clean.strip_prefix("0X"))
+    {
+        i128::from_str_radix(rest, 16).ok()
+    } else if let Some(rest) = clean
+        .strip_prefix("0o")
+        .or_else(|| clean.strip_prefix("0O"))
+    {
+        i128::from_str_radix(rest, 8).ok()
+    } else if let Some(rest) = clean
+        .strip_prefix("0b")
+        .or_else(|| clean.strip_prefix("0B"))
+    {
+        i128::from_str_radix(rest, 2).ok()
+    } else {
+        clean.parse::<i128>().ok()
+    }
+}
+
+fn extract_const_int_bound(
+    typed: &TypedProgram,
+    ast: &Ast,
+    src: &str,
+    expr_id: ExprId,
+) -> Option<ConstIntBound> {
+    let node = ast.expr(expr_id);
+    match &node.value {
+        Expr::Literal(lit) if lit.kind == lang_syntax::syntax::LiteralKind::Int => {
+            parse_int_literal_i128(&lit.text).map(ConstIntBound::Lit)
+        }
+        Expr::Unary { op, value } if op.value == "-" => {
+            if let Expr::Literal(lit) = &ast.expr(*value).value
+                && lit.kind == lang_syntax::syntax::LiteralKind::Int
+            {
+                parse_int_literal_i128(&lit.text)
+                    .and_then(i128::checked_neg)
+                    .map(ConstIntBound::Lit)
+            } else {
+                None
+            }
+        }
+        Expr::Path(path) => {
+            let def_id = typed
+                .hir
+                .resolve(path.span)
+                .and_then(Resolution::definition)?;
+            if typed.hir.definition(def_id).kind != lang_hir::DefinitionKind::Constant {
+                return None;
+            }
+            let ty = typed.types.get(&node.span)?;
+            if ty.erased_base() != Ty::Int {
+                return None;
+            }
+            let txt = src.get(path.span.start..path.span.end)?.trim();
+            (!txt.is_empty()).then(|| ConstIntBound::Const(txt.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+fn is_param_path(
+    typed: &TypedProgram,
+    ast: &Ast,
+    expr_id: ExprId,
+    param_def: DefinitionId,
+) -> bool {
+    matches!(
+        &ast.expr(expr_id).value,
+        Expr::Path(p)
+            if typed
+                .hir
+                .resolve(p.span)
+                .and_then(Resolution::definition)
+                == Some(param_def)
+    )
+}
+
+#[derive(Clone, Debug)]
+struct IntInterval {
+    lo: Option<ConstIntBound>,
+    hi: Option<(ConstIntBound, bool)>,
+}
+
+fn extract_single_cmp_interval(
+    typed: &TypedProgram,
+    ast: &Ast,
+    src: &str,
+    expr_id: ExprId,
+    param_def: DefinitionId,
+) -> Option<IntInterval> {
+    let Expr::Binary { op, left, right } = &ast.expr(expr_id).value else {
+        return None;
+    };
+    let (op_norm, bound_expr) = if is_param_path(typed, ast, *left, param_def) {
+        (op.value.as_str(), *right)
+    } else if is_param_path(typed, ast, *right, param_def) {
+        let flipped = match op.value.as_str() {
+            "<" => ">",
+            "<=" => ">=",
+            ">" => "<",
+            ">=" => "<=",
+            _ => return None,
+        };
+        (flipped, *left)
+    } else {
+        return None;
+    };
+    let bound = extract_const_int_bound(typed, ast, src, bound_expr)?;
+    match op_norm {
+        ">=" => Some(IntInterval {
+            lo: Some(bound),
+            hi: None,
+        }),
+        ">" => match bound {
+            ConstIntBound::Lit(n) => Some(IntInterval {
+                lo: Some(ConstIntBound::Lit(n.checked_add(1)?)),
+                hi: None,
+            }),
+            ConstIntBound::Const(_) => None,
+        },
+        "<=" => Some(IntInterval {
+            lo: None,
+            hi: Some((bound, true)),
+        }),
+        "<" => Some(IntInterval {
+            lo: None,
+            hi: Some((bound, false)),
+        }),
+        _ => None,
+    }
+}
+
+fn extract_int_range_interval(
+    typed: &TypedProgram,
+    ast: &Ast,
+    src: &str,
+    expr_id: ExprId,
+    param_def: DefinitionId,
+) -> Option<IntInterval> {
+    match &ast.expr(expr_id).value {
+        Expr::In {
+            value,
+            target:
+                InTarget::Range {
+                    start,
+                    end,
+                    inclusive,
+                    ..
+                },
+            ..
+        } if is_param_path(typed, ast, *value, param_def) => {
+            if start.is_none() && end.is_none() {
+                return None;
+            }
+            let lo = match start {
+                Some(s) => Some(extract_const_int_bound(typed, ast, src, *s)?),
+                None => None,
+            };
+            let hi = match end {
+                Some(e) => Some((extract_const_int_bound(typed, ast, src, *e)?, *inclusive)),
+                None => None,
+            };
+            Some(IntInterval { lo, hi })
+        }
+        Expr::Binary { op, left, right } if op.value == "&&" => {
+            let a = extract_single_cmp_interval(typed, ast, src, *left, param_def)?;
+            let b = extract_single_cmp_interval(typed, ast, src, *right, param_def)?;
+            match (a.lo, a.hi, b.lo, b.hi) {
+                (Some(lo), None, None, Some(hi)) | (None, Some(hi), Some(lo), None) => {
+                    Some(IntInterval {
+                        lo: Some(lo),
+                        hi: Some(hi),
+                    })
+                }
+                _ => None,
+            }
+        }
+        _ => extract_single_cmp_interval(typed, ast, src, expr_id, param_def),
+    }
+}
+
+fn is_plain_primitive_ty_ast(ast: &Ast, ty_id: TypeId, name: &str) -> bool {
+    matches!(
+        &ast.ty(ty_id).value,
+        Type::Named(path)
+            if path.segments.len() == 1
+                && path
+                    .segments
+                    .first()
+                    .is_some_and(|s| s.name.value == name && s.arguments.is_empty())
+    )
+}
+
+fn is_valid_type_alias_rep(ast: &Ast, ty_id: TypeId) -> bool {
+    match &ast.ty(ty_id).value {
+        Type::Named(path) => path.segments.iter().all(|seg| {
+            seg.arguments.iter().all(|arg| match arg {
+                lang_syntax::syntax::GenericArg::Type(t) => is_valid_type_alias_rep(ast, *t),
+                _ => true,
+            })
+        }),
+        Type::Unit | Type::Literal(_) | Type::Range { .. } => true,
+        Type::Tuple(elems) => elems.iter().all(|(_, t)| is_valid_type_alias_rep(ast, *t)),
+        Type::Array(_, elem) | Type::Option(elem) | Type::Raw(elem) => {
+            is_valid_type_alias_rep(ast, *elem)
+        }
+        Type::SizedArray { elem, .. } => is_valid_type_alias_rep(ast, *elem),
+        Type::Map(k, _, v) | Type::Result(k, v) => {
+            is_valid_type_alias_rep(ast, *k) && is_valid_type_alias_rep(ast, *v)
+        }
+        Type::Record { fields, .. } => fields.iter().all(|f| is_valid_type_alias_rep(ast, f.ty)),
+        Type::Callable(sig) => {
+            sig.params
+                .iter()
+                .all(|p| p.ty.is_none_or(|t| is_valid_type_alias_rep(ast, t)))
+                && sig.result.is_none_or(|t| is_valid_type_alias_rep(ast, t))
+        }
+        Type::TypeValue(Some(inner)) => is_valid_type_alias_rep(ast, *inner),
+        Type::Project { base, field } => {
+            !matches!(field, lang_syntax::syntax::Member::Computed(_))
+                && is_valid_type_alias_rep(ast, *base)
+        }
+        Type::Refined(base, _) => base.is_none_or(|t| is_valid_type_alias_rep(ast, t)),
+        Type::PatternBinding(_)
+        | Type::PatternWildcard
+        | Type::PatternLiteral(_)
+        | Type::TupleAny
+        | Type::Mapped { .. }
+        | Type::MappedTuple { .. }
+        | Type::TypeFn { .. }
+        | Type::TypeValue(None)
+        | Type::SumLiteral(_)
+        | Type::CallablePattern { .. }
+        | Type::NominalPattern { .. }
+        | Type::SumPattern { .. }
+        | Type::TypeSet(_)
+        | Type::StaticExpr(_) => false,
+    }
+}
+
+fn has_non_type_alias_use(typed: &TypedProgram, ast: &Ast, target_def: DefinitionId) -> bool {
+    struct UseScanner<'a> {
+        typed: &'a TypedProgram,
+        target: DefinitionId,
+        disallowed: bool,
+    }
+
+    impl<'ast> lang_syntax::visit::AstVisitor<'ast> for UseScanner<'_> {
+        fn visit_ty(&mut self, ast: &'ast Ast, ty_id: TypeId) {
+            if self.disallowed {
+                return;
+            }
+            if let Type::Refined(_, preds) = &ast.ty(ty_id).value {
+                for pred in preds {
+                    if let RefinementPred::Named(path) = pred
+                        && self
+                            .typed
+                            .hir
+                            .resolve(path.span)
+                            .and_then(Resolution::definition)
+                            == Some(self.target)
+                    {
+                        self.disallowed = true;
+                        return;
+                    }
+                }
+            }
+            lang_syntax::visit::walk_ty(self, ast, ty_id);
+        }
+
+        fn visit_expr(&mut self, ast: &'ast Ast, expr_id: ExprId) {
+            if self.disallowed {
+                return;
+            }
+            if let Expr::Path(path) = &ast.expr(expr_id).value
+                && self
+                    .typed
+                    .hir
+                    .resolve(path.span)
+                    .and_then(Resolution::definition)
+                    == Some(self.target)
+            {
+                self.disallowed = true;
+                return;
+            }
+            lang_syntax::visit::walk_expr(self, ast, expr_id);
+        }
+    }
+
+    let mut scanner = UseScanner {
+        typed,
+        target: target_def,
+        disallowed: false,
+    };
+    lang_syntax::visit::walk_ast(&mut scanner, ast);
+    scanner.disallowed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn is_pure_type_alias_wrapper(
+    typed: &TypedProgram,
+    ast: &Ast,
+    visibility: Visibility,
+    attrs: &[ExprId],
+    decl: &lang_syntax::syntax::TypeDecl,
+    params: &[GenericParam],
+    ret: lang_syntax::syntax::TypeFnReturn,
+    body: ExprId,
+) -> Option<TypeId> {
+    if visibility != Visibility::Private || !attrs.is_empty() {
+        return None;
+    }
+    let lang_syntax::syntax::TypeFnReturn::Type(ret_ty) = ret else {
+        return None;
+    };
+    if !matches!(ast.ty(ret_ty).value, Type::TypeValue(None)) {
+        return None;
+    }
+    if !params.iter().all(|p| {
+        !p.is_effect
+            && p.bound.is_empty()
+            && p.default.is_none()
+            && ast.generic_param_named_guards(p).is_empty()
+            && p.name.value.starts_with(|c: char| c.is_ascii_uppercase())
+    }) {
+        return None;
+    }
+    let single_body = match &ast.expr(body).value {
+        Expr::Block {
+            statements,
+            helpers,
+        } if helpers.is_empty() && statements.len() == 1 => {
+            if let Some(&s0) = statements.first()
+                && let StmtKind::Expr(e) = ast.stmt(s0).value.kind
+            {
+                e
+            } else {
+                return None;
+            }
+        }
+        Expr::Block { .. } => return None,
+        _ => body,
+    };
+    let Expr::Quote(lang_syntax::syntax::QuoteTarget::Type(rep_ty)) = &ast.expr(single_body).value
+    else {
+        return None;
+    };
+    if !is_valid_type_alias_rep(ast, *rep_ty) {
+        return None;
+    }
+    let decl_def = typed.hir.def_by_name_span(decl.name.span)?;
+    if has_non_type_alias_use(typed, ast, decl_def) {
+        return None;
+    }
+    Some(*rep_ty)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_simplify_type_fn(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    stmt_span: Span,
+    visibility: Visibility,
+    attrs: &[ExprId],
+    decl: &lang_syntax::syntax::TypeDecl,
+    params: &[GenericParam],
+    ret: lang_syntax::syntax::TypeFnReturn,
+    body: ExprId,
+) -> bool {
+    if !ctx.may_fire(&registry::SIMPLIFY_TYPE_FN) || !attrs.is_empty() {
+        return false;
+    }
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        src,
+    } = env;
+    let lang_syntax::syntax::TypeFnReturn::Type(ret_ty) = ret else {
+        return false;
+    };
+    let single_body = match &ast.expr(body).value {
+        Expr::Block {
+            statements,
+            helpers,
+        } if helpers.is_empty() && statements.len() == 1 => {
+            if let Some(&s0) = statements.first()
+                && let StmtKind::Expr(e) = ast.stmt(s0).value.kind
+            {
+                e
+            } else {
+                return false;
+            }
+        }
+        Expr::Block { .. } => return false,
+        _ => body,
+    };
+    let vis_prefix = match visibility {
+        Visibility::Public => "pub ",
+        Visibility::Package => "pkg ",
+        Visibility::Private => "",
+    };
+    let stmt_src = src.get(stmt_span.start..stmt_span.end).unwrap_or("");
+    let safe_to_edit = !stmt_src.contains("--");
+
+    // Part (a): constant-bounded single-interval `int` range predicate -> `type Name = lo..hi`
+    if let [p] = params
+        && !p.is_effect
+        && p.default.is_none()
+        && ast.generic_param_named_guards(p).is_empty()
+        && p.name.value != "_"
+        && p.name.value.starts_with(|c: char| c.is_ascii_lowercase())
+        && let [bound_ty] = p.bound.as_slice()
+        && is_plain_primitive_ty_ast(ast, *bound_ty, "int")
+        && is_plain_primitive_ty_ast(ast, ret_ty, "bool")
+        && let Some(param_def) = typed.hir.def_by_name_span(p.name.span)
+        && let Some(interval) = extract_int_range_interval(typed, ast, src, single_body, param_def)
+    {
+        let range_text = match (interval.lo, interval.hi) {
+            (Some(lo), Some((hi, true))) => format!("{}..={}", lo.render(), hi.render()),
+            (Some(lo), Some((hi, false))) => format!("{}..{}", lo.render(), hi.render()),
+            (Some(lo), None) => format!("{}..", lo.render()),
+            (None, Some((hi, true))) => format!("..={}", hi.render()),
+            (None, Some((hi, false))) => format!("..{}", hi.render()),
+            (None, None) => return false,
+        };
+        let repl = format!("{vis_prefix}type {} = {range_text}", decl.name.value);
+        let mut builder = ctx
+            .report(
+                &registry::SIMPLIFY_TYPE_FN,
+                stmt_span,
+                format!(
+                    "constant-bounded `int` range predicate `type fn {}` can be written directly as `{repl}`",
+                    decl.name.value
+                ),
+            )
+            .with_help(format!("simplify to `{repl}`"));
+        if safe_to_edit {
+            let safety = if visibility == Visibility::Private {
+                FixSafety::Safe
+            } else {
+                FixSafety::Assist
+            };
+            builder = builder.with_fix(Fix {
+                id: format!("simplify_type_fn:{}:{}", file_id.0, stmt_span.start),
+                title: format!("Simplify to `{repl}`"),
+                safety,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(stmt_span, repl)],
+                delta: None,
+            });
+        }
+        let _ = builder;
+        return true;
+    }
+
+    // Part (b): private pure type-alias wrapper `type fn F<T> -> type { <Rep> }` -> `type F<T> = Rep`
+    if let Some(rep_ty) =
+        is_pure_type_alias_wrapper(typed, ast, visibility, attrs, decl, params, ret, body)
+    {
+        let rep_span = ast.ty(rep_ty).span;
+        let Some(rep_txt) = src.get(rep_span.start..rep_span.end).map(str::trim) else {
+            return false;
+        };
+        if rep_txt.is_empty() || rep_txt.contains("--") {
+            return false;
+        }
+        let gen_txt = if params.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<&str> = params.iter().map(|p| p.name.value.as_str()).collect();
+            format!("<{}>", names.join(", "))
+        };
+        let repl = format!("type {}{gen_txt} = {rep_txt}", decl.name.value);
+        let mut builder = ctx
+            .report(
+                &registry::SIMPLIFY_TYPE_FN,
+                stmt_span,
+                format!(
+                    "pure type-alias wrapper `type fn {}` can be written directly as `{repl}`",
+                    decl.name.value
+                ),
+            )
+            .with_help(format!("simplify to `{repl}`"));
+        if safe_to_edit {
+            builder = builder.with_fix(Fix {
+                id: format!("simplify_type_fn:{}:{}", file_id.0, stmt_span.start),
+                title: format!("Simplify to `{repl}`"),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(stmt_span, repl)],
+                delta: None,
+            });
+        }
+        let _ = builder;
+        return true;
+    }
+    false
 }

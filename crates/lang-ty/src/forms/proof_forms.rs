@@ -616,6 +616,20 @@ impl Checker<'_> {
                 let mut arg_env = env.clone();
                 arg_env.flags.shadow = true;
                 self.expect(&mut arg_env, *expr, &target_base);
+            } else if let Some(GenericArg::Type(ty_id)) = angle_args.first()
+                && let Some((cid, cspan)) = self.constant_in_type_arg(env.ctx.file, *ty_id)
+            {
+                let actual = self.def_type(env, cid, cspan, None, false);
+                self.require(env, cspan, &actual, &target_base);
+            } else if let Some(GenericArg::Type(ty_id)) = angle_args.first()
+                && let Some((sub_id, sub_path)) =
+                    self.value_type_fn_in_type_arg(env.ctx.file, *ty_id)
+            {
+                let mut arg_env = env.clone();
+                arg_env.ctx.phase = Phase::TypeEval;
+                arg_env.flags.shadow = true;
+                let actual = self.check_inline_value_tf_call(&mut arg_env, sub_id, &sub_path);
+                self.require(&arg_env, sub_path.span, &actual, &target_base);
             } else {
                 self.error(
                     Code::E0365,

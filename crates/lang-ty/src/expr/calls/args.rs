@@ -809,6 +809,26 @@ impl Checker<'_> {
         }
     }
 
+    fn leftmost_plain_pipeline(
+        ast: &lang_syntax::syntax::Ast,
+        mut expr_id: ExprId,
+    ) -> Option<Span> {
+        let mut leftmost = None;
+        while let Expr::Pipeline {
+            value,
+            pipe_span,
+            mode,
+            ..
+        } = &ast.expr(expr_id).value
+        {
+            if *mode == Mode::Plain {
+                leftmost = Some(*pipe_span);
+            }
+            expr_id = *value;
+        }
+        leftmost
+    }
+
     pub(in crate::expr) fn check_call_arg_mode(
         &mut self,
         env: &Env,
@@ -857,11 +877,53 @@ impl Checker<'_> {
                     && !is_live_callable_ref
                     && self.is_non_writable_ty(env, arg_ty)
                 {
-                    self.error(
+                    let mut diag = lang_source::diag::Diagnostic::error(
                         Code::E0401,
                         arg_span,
                         "non-writable argument cannot carry live authority",
                     );
+                    if arg.mode == Mode::Ref
+                        && let Some(pipe_span) =
+                            Self::leftmost_plain_pipeline(self.ast(env.ctx.file), arg.value)
+                    {
+                        diag = diag
+                            .with_label(
+                                pipe_span,
+                                "`ref` before this pipeline applies to the entire pipeline result, not its left-hand operand",
+                            )
+                            .with_help(
+                                "remove leading `ref` here, and write `x |> ref f(...)` if the piped function expects `ref`",
+                            );
+                        if let Some(mode_span) = arg.mode_span {
+                            let file_text = self.hir.file(mode_span.file).source_text();
+                            let remove_end =
+                                file_text
+                                    .get(mode_span.end..)
+                                    .map_or(mode_span.end, |rest| {
+                                        let ws: usize = rest
+                                            .bytes()
+                                            .take_while(|b| *b == b' ' || *b == b'\t')
+                                            .count();
+                                        mode_span.end + ws
+                                    });
+                            let remove_span =
+                                Span::new(mode_span.file, mode_span.start, remove_end);
+                            diag = diag.with_fix(lang_source::fix::Fix {
+                                id: format!(
+                                    "E0401:call_mode:{}:{}",
+                                    remove_span.file.0, remove_span.start
+                                ),
+                                title: "Remove leading `ref` before pipeline".to_owned(),
+                                safety: lang_source::fix::FixSafety::Safe,
+                                kind: lang_source::fix::FixKind::CallSiteMode,
+                                is_preferred: true,
+                                is_organize_imports: false,
+                                edits: vec![lang_source::fix::TextEdit::new(remove_span, "")],
+                                delta: None,
+                            });
+                        }
+                    }
+                    self.error_diag(diag);
                     emitted_non_writable_e0401 = true;
                 }
             }
@@ -899,6 +961,29 @@ impl Checker<'_> {
                 format!("expected '{expected_label}' argument mode, found '{found_label}'")
             };
             let mut diag = lang_source::diag::Diagnostic::error(code, arg_span, msg);
+            if code == Code::E0405
+                && let Some(pipe_span) = arg.pipe_span
+                && let Some(mode_str) = expected_arg_mode.as_str()
+            {
+                diag = diag
+                    .with_label(pipe_span, format!("pipeline stage expects `{mode_str}`"))
+                    .with_help(format!(
+                        "place `{mode_str}` after `|>`, e.g. `... |> {mode_str} ...`"
+                    ));
+            } else if code == Code::E0406
+                && arg.mode == Mode::Ref
+                && let Some(pipe_span) =
+                    Self::leftmost_plain_pipeline(self.ast(env.ctx.file), arg.value)
+            {
+                diag = diag
+                    .with_label(
+                        pipe_span,
+                        "`ref` before this pipeline applies to the entire pipeline result, not its left-hand operand",
+                    )
+                    .with_help(
+                        "to pass the left-hand operand by `ref`, place `ref` after `|>`: `x |> ref f(...)`",
+                    );
+            }
             let mode_fix = if arg.mode == Mode::Plain {
                 expected_arg_mode.as_str().map(|mode_str| {
                     let (edit_span, replacement) = if let Some(pipe_span) = arg.pipe_span {

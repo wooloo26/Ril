@@ -377,6 +377,63 @@ use std/test::assert
 }
 
 #[test]
+fn ref_pipeline_diagnostics_guide_e0401_e0405_and_e0406() {
+    let cases = [
+        (
+            "fn main() -> () { let mut mm: [str: int] = [\"a\": 1]; let _ = String::repr(ref mm |> len) }\n",
+            Code::E0401,
+            "x |> ref f(...)",
+            true,
+        ),
+        (
+            "fn main() -> () { let mut mm: [str: int] = [\"a\": 1]; let _ = mm |> len }\n",
+            Code::E0405,
+            "place `ref` after `|>`",
+            true,
+        ),
+        (
+            "fn id_arr(xs: []int) -> []int { xs }\nfn main() -> () { let xs = [1, 2]; let _ = len(ref xs |> id_arr) }\n",
+            Code::E0406,
+            "x |> ref f(...)",
+            true,
+        ),
+    ];
+    for (src, expected_code, expected_help, expect_safe_fix) in cases {
+        let mut pkg = VirtualPackage::new(Unit::Bin);
+        pkg.insert(pkg.entry.clone(), src.as_bytes().to_vec());
+        let checked = Driver.check(&pkg, Stage::Access);
+        let diag = checked
+            .result
+            .diagnostics
+            .iter()
+            .find(|d| d.code == Some(expected_code))
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected {expected_code:?} for `{src}`, got {:?}",
+                    checked.result.diagnostics
+                )
+            });
+        assert!(
+            diag.help().iter().any(|h| h.contains(expected_help)),
+            "expected help containing `{expected_help}` for {expected_code:?}, got {:?}",
+            diag.help()
+        );
+        assert!(
+            !diag.labels().is_empty(),
+            "expected pipeline secondary label on {expected_code:?}: {diag:?}"
+        );
+        if expect_safe_fix {
+            assert!(
+                diag.fixes()
+                    .iter()
+                    .any(|f| f.safety == lang_source::fix::FixSafety::Safe),
+                "expected Safe CallSiteMode fix on {expected_code:?}: {diag:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn primitive_manifest_runtime_symbols_exist_in_ril_rt() {
     let rt_symbols: std::collections::HashSet<&str> = lang_cgen_native::runtime_symbol_names()
         .into_iter()

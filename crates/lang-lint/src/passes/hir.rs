@@ -132,7 +132,55 @@ fn is_standalone_line(src: &str, span: Span) -> bool {
     true
 }
 
-fn redundant_prelude_import_label(imp: &Import) -> Option<String> {
+fn is_prelude_reexported_item(module: &str, name: &str) -> bool {
+    match module {
+        "core" => matches!(
+            name,
+            "Effect"
+                | "I8"
+                | "I16"
+                | "I32"
+                | "I64"
+                | "InBounds"
+                | "Len"
+                | "LenEq"
+                | "Nat"
+                | "NonEmpty"
+                | "NonZero"
+                | "Orderable"
+                | "Ordering"
+                | "Panic"
+                | "Positive"
+                | "Pre"
+                | "SameLen"
+                | "U8"
+                | "U16"
+                | "U32"
+                | "U62"
+                | "U64"
+                | "WithinLen"
+                | "len"
+                | "panic"
+        ),
+        "option" => matches!(name, "None" | "Option" | "Some"),
+        "result" => matches!(name, "Err" | "Ok" | "Result"),
+        "ctl" => name == "Ctl",
+        "float" => name == "Float",
+        "set" => name == "Set",
+        _ => false,
+    }
+}
+
+enum RedundantPreludeImport {
+    Whole(String),
+    Partial {
+        module: String,
+        redundant: Vec<(String, Span)>,
+        kept: Vec<String>,
+    },
+}
+
+fn classify_redundant_prelude_import(imp: &Import) -> Option<RedundantPreludeImport> {
     if !imp.modules.is_empty() {
         return None;
     }
@@ -160,37 +208,40 @@ fn redundant_prelude_import_label(imp: &Import) -> Option<String> {
                     | "string"
             ) =>
         {
-            Some(format!("std/{}", module.value))
+            Some(RedundantPreludeImport::Whole(format!(
+                "std/{}",
+                module.value
+            )))
         }
-        ImportTarget::Items(items)
-            if module.value == "set"
-                && matches!(items.as_slice(), [(name, None)] if name.value == "Set") =>
-        {
-            Some("std/set::Set".to_owned())
-        }
-        ImportTarget::Items(items)
-            if module.value == "ctl"
-                && matches!(items.as_slice(), [(name, None)] if name.value == "Ctl") =>
-        {
-            Some("std/ctl::Ctl".to_owned())
-        }
-        ImportTarget::Items(items)
-            if module.value == "float"
-                && matches!(items.as_slice(), [(name, None)] if name.value == "Float") =>
-        {
-            Some("std/float::Float".to_owned())
-        }
-        ImportTarget::Items(items)
-            if module.value == "option"
-                && matches!(items.as_slice(), [(name, None)] if name.value == "Option") =>
-        {
-            Some("std/option::Option".to_owned())
-        }
-        ImportTarget::Items(items)
-            if module.value == "result"
-                && matches!(items.as_slice(), [(name, None)] if name.value == "Result") =>
-        {
-            Some("std/result::Result".to_owned())
+        ImportTarget::Items(items) if !items.is_empty() => {
+            let mut redundant = Vec::new();
+            let mut kept = Vec::new();
+            for (name, alias) in items {
+                if alias.is_none() && is_prelude_reexported_item(&module.value, &name.value) {
+                    redundant.push((name.value.clone(), name.span));
+                } else if let Some(a) = alias {
+                    kept.push(format!("{} as {}", name.value, a.value));
+                } else {
+                    kept.push(name.value.clone());
+                }
+            }
+            if redundant.is_empty() {
+                None
+            } else if kept.is_empty() {
+                let label = if let [(single, _)] = redundant.as_slice() {
+                    format!("std/{}::{single}", module.value)
+                } else {
+                    let names: Vec<&str> = redundant.iter().map(|(n, _)| n.as_str()).collect();
+                    format!("std/{}::({})", module.value, names.join(", "))
+                };
+                Some(RedundantPreludeImport::Whole(label))
+            } else {
+                Some(RedundantPreludeImport::Partial {
+                    module: module.value.clone(),
+                    redundant,
+                    kept,
+                })
+            }
         }
         _ => None,
     }
@@ -310,39 +361,92 @@ fn check_imports_in_block(
             _ => {}
         }
 
-        // `redundant_prelude_import`: private bare `use std/<m>` for prelude-reexported
-        // modules or prelude items is redundant outside `std/core.ril` and `std/prelude.ril`.
-        // Short-circuits `unused_import` so the same line never emits two diagnostics.
+        // `redundant_prelude_import`: private `use std/<m>` or prelude-reexported item
+        // imports are redundant outside `std/core.ril` and `std/prelude.ril`.
+        // Short-circuits `unused_import` for flagged items so the same item never emits two diagnostics.
+        let mut redundant_prelude_spans: BTreeSet<Span> = BTreeSet::new();
         if vis == Visibility::Private
             && !is_prelude_exempt_stdlib_file_hir(hir, file_id, file_path)
-            && let Some(label) = redundant_prelude_import_label(imp)
+            && let Some(kind) = classify_redundant_prelude_import(imp)
         {
-            if ctx.may_fire(&registry::REDUNDANT_PRELUDE_IMPORT) {
-                let mut report = ctx.report(
-                    &registry::REDUNDANT_PRELUDE_IMPORT,
-                    spanned.span,
-                    format!("`{label}` is already re-exported by `std/prelude`"),
-                );
-                report = report.with_help("remove this redundant `use` statement");
-                if is_standalone_line(src, spanned.span) {
-                    let remove_span = line_removal_span(src, spanned.span);
-                    let fix = Fix {
-                        id: format!(
-                            "redundant_prelude_import:{}:{}",
-                            file_id.0, spanned.span.start
-                        ),
-                        title: format!("Remove redundant prelude import `{label}`"),
-                        safety: FixSafety::Safe,
-                        kind: FixKind::Lint,
-                        is_preferred: true,
-                        is_organize_imports: true,
-                        edits: vec![TextEdit::new(remove_span, "")],
-                        delta: None,
-                    };
-                    let _ = report.with_fix(fix);
+            match kind {
+                RedundantPreludeImport::Whole(label) => {
+                    if ctx.may_fire(&registry::REDUNDANT_PRELUDE_IMPORT) {
+                        let mut report = ctx.report(
+                            &registry::REDUNDANT_PRELUDE_IMPORT,
+                            spanned.span,
+                            format!("`{label}` is already re-exported by `std/prelude`"),
+                        );
+                        report = report.with_help("remove this redundant `use` statement");
+                        if is_standalone_line(src, spanned.span) {
+                            let remove_span = line_removal_span(src, spanned.span);
+                            let fix = Fix {
+                                id: format!(
+                                    "redundant_prelude_import:{}:{}",
+                                    file_id.0, spanned.span.start
+                                ),
+                                title: format!("Remove redundant prelude import `{label}`"),
+                                safety: FixSafety::Safe,
+                                kind: FixKind::Lint,
+                                is_preferred: true,
+                                is_organize_imports: true,
+                                edits: vec![TextEdit::new(remove_span, "")],
+                                delta: None,
+                            };
+                            let _ = report.with_fix(fix);
+                        }
+                    }
+                    continue;
+                }
+                RedundantPreludeImport::Partial {
+                    module,
+                    redundant,
+                    kept,
+                } => {
+                    for &(_, sp) in &redundant {
+                        redundant_prelude_spans.insert(sp);
+                    }
+                    if ctx.may_fire(&registry::REDUNDANT_PRELUDE_IMPORT) {
+                        let names: Vec<&str> = redundant.iter().map(|(n, _)| n.as_str()).collect();
+                        let label = if let [single] = names.as_slice() {
+                            format!("std/{module}::{single}")
+                        } else {
+                            format!("std/{module}::({})", names.join(", "))
+                        };
+                        let report_span = redundant.first().map_or(spanned.span, |(_, sp)| *sp);
+                        let mut report = ctx.report(
+                            &registry::REDUNDANT_PRELUDE_IMPORT,
+                            report_span,
+                            format!("`{label}` is already re-exported by `std/prelude`"),
+                        );
+                        let replacement = if let [only] = kept.as_slice() {
+                            format!("use std/{module}::{only}")
+                        } else {
+                            format!("use std/{module}::({})", kept.join(", "))
+                        };
+                        report = report.with_help(format!("simplify to `{replacement}`"));
+                        let stmt_src = src.get(spanned.span.start..spanned.span.end).unwrap_or("");
+                        if !stmt_src.contains('\n') && !stmt_src.contains("--") {
+                            let fix = Fix {
+                                id: format!(
+                                    "redundant_prelude_import:{}:{}",
+                                    file_id.0, spanned.span.start
+                                ),
+                                title: format!(
+                                    "Remove redundant prelude import(s) from `std/{module}`"
+                                ),
+                                safety: FixSafety::Safe,
+                                kind: FixKind::Lint,
+                                is_preferred: true,
+                                is_organize_imports: true,
+                                edits: vec![TextEdit::new(spanned.span, replacement)],
+                                delta: None,
+                            };
+                            let _ = report.with_fix(fix);
+                        }
+                    }
                 }
             }
-            continue;
         }
 
         // `unused_import`: exempt `pub use` and `pkg use` re-exports!
@@ -441,6 +545,9 @@ fn check_imports_in_block(
                     .with_fix(fix);
                 } else {
                     for bound in unused_names {
+                        if redundant_prelude_spans.contains(&bound.span) {
+                            continue;
+                        }
                         ctx.report(
                             &registry::UNUSED_IMPORT,
                             bound.span,

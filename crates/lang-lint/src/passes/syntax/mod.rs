@@ -1,6 +1,6 @@
 mod complexity;
 mod imports;
-mod meta;
+pub(in crate::passes) mod meta;
 mod style;
 
 use lang_source::span::FileId;
