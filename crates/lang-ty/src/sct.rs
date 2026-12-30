@@ -37,6 +37,7 @@ pub(super) struct ForFoldState {
 pub(super) enum LoopFrameKind {
     For {
         state: Option<ForFoldState>,
+        range_cursor_def: Option<DefinitionId>,
         break_expected: Option<Ty>,
         has_exit: bool,
     },

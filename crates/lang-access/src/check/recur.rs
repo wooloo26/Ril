@@ -1052,6 +1052,7 @@ impl Analyzer<'_> {
         } = *spec;
         let ast = self.ast(ctx.file);
         let entry = Box::new(ledger.clone());
+        let entry_slots: BTreeSet<Span> = entry.slots.keys().copied().collect();
         let body_span = ast.expr(body).span;
         let has_range_cursor = slot_infos.iter().any(|s| s.is_range);
         let has_iters = !iter_inits.is_empty();
@@ -1091,6 +1092,8 @@ impl Analyzer<'_> {
             local.scope = body_span;
             local.recur_owner = Some(span);
             local.recur_slots = slot_infos.to_vec();
+            local.recur_entry_slots = entry_slots.clone();
+            local.recur_prior_holds = prior_holds;
             local.recur_defer_depth = Some(local.defers.len());
             local.recur_traversal = traversal.clone();
             for ((init, datum), slot_info) in state_inits
@@ -1305,7 +1308,15 @@ impl Analyzer<'_> {
                             BindingSite::Declaration,
                         );
                     }
-                    let val = self.expr(&mut exit_ctx, &mut guard_exit_ledger, exit_expr);
+                    let mut val = self.expr(&mut exit_ctx, &mut guard_exit_ledger, exit_expr);
+                    self.try_promote_exit_new(
+                        &exit_ctx,
+                        &guard_exit_ledger,
+                        &mut val,
+                        &entry_slots,
+                        prior_holds,
+                        false,
+                    );
                     let start = ctx.return_values.len();
                     ctx.return_values
                         .extend(exit_ctx.return_values.into_iter().skip(start));
@@ -1346,7 +1357,7 @@ impl Analyzer<'_> {
                     alternatives.push(guard_exit_ledger);
                     out_val = Some(guard_exit_val);
                 }
-                if let Some((mut body_exit_ledger, body_exit_val)) = last_exit {
+                if let Some((mut body_exit_ledger, mut body_exit_val)) = last_exit {
                     if !samples.is_empty() {
                         body_exit_ledger.forget_result_samples(&samples);
                     }
@@ -1354,6 +1365,14 @@ impl Analyzer<'_> {
                         body_exit_ledger.forget_result_samples(isamples);
                     }
                     body_exit_ledger.holds.truncate(prior_holds);
+                    self.try_promote_exit_new(
+                        ctx,
+                        &body_exit_ledger,
+                        &mut body_exit_val,
+                        &entry_slots,
+                        prior_holds,
+                        false,
+                    );
                     body_exit_ledger
                         .slots
                         .retain(|id, _| entry.slots.contains_key(id));
@@ -1363,7 +1382,7 @@ impl Analyzer<'_> {
                         None => body_exit_val,
                     });
                 }
-                for (mut break_ledger, break_val) in breaks {
+                for (mut break_ledger, mut break_val) in breaks {
                     if !samples.is_empty() {
                         break_ledger.forget_result_samples(&samples);
                     }
@@ -1371,6 +1390,14 @@ impl Analyzer<'_> {
                         break_ledger.forget_result_samples(isamples);
                     }
                     break_ledger.holds.truncate(prior_holds);
+                    self.try_promote_exit_new(
+                        ctx,
+                        &break_ledger,
+                        &mut break_val,
+                        &entry_slots,
+                        prior_holds,
+                        false,
+                    );
                     break_ledger
                         .slots
                         .retain(|id, _| entry.slots.contains_key(id));
@@ -1391,7 +1418,7 @@ impl Analyzer<'_> {
 
             let mut alternatives = Vec::new();
             let mut out_val: Option<Datum> = None;
-            if let Some((mut exit_ledger, exit_val)) = last_exit {
+            if let Some((mut exit_ledger, mut exit_val)) = last_exit {
                 if !samples.is_empty() {
                     if let Some(trav) = &traversal
                         && !traversal_invalid
@@ -1403,17 +1430,33 @@ impl Analyzer<'_> {
                     exit_ledger.forget_result_samples(&samples);
                 }
                 exit_ledger.holds.truncate(prior_holds);
+                self.try_promote_exit_new(
+                    ctx,
+                    &exit_ledger,
+                    &mut exit_val,
+                    &entry_slots,
+                    prior_holds,
+                    false,
+                );
                 exit_ledger
                     .slots
                     .retain(|id, _| entry.slots.contains_key(id));
                 alternatives.push(exit_ledger);
                 out_val = Some(exit_val);
             }
-            for (mut break_ledger, break_val) in breaks {
+            for (mut break_ledger, mut break_val) in breaks {
                 if !samples.is_empty() {
                     break_ledger.forget_result_samples(&samples);
                 }
                 break_ledger.holds.truncate(prior_holds);
+                self.try_promote_exit_new(
+                    ctx,
+                    &break_ledger,
+                    &mut break_val,
+                    &entry_slots,
+                    prior_holds,
+                    false,
+                );
                 break_ledger
                     .slots
                     .retain(|id, _| entry.slots.contains_key(id));
@@ -1707,7 +1750,7 @@ impl Analyzer<'_> {
         let mut next_datums = Vec::new();
         let val_span = value.map_or(span, |e| ast.expr(e).span);
         if let Some(val_expr) = value {
-            let mut d = self.expr(ctx, ledger, val_expr);
+            let d = self.expr(ctx, ledger, val_expr);
             if ledger
                 .loop_snapshot(&d)
                 .origins()
@@ -1715,14 +1758,11 @@ impl Analyzer<'_> {
             {
                 self.error(Code::E0607, val_span, "draft cannot escape via 'continue'");
             }
-            if let Some(slot) = slots.first() {
-                self.check_for_fold_step_mode(ctx, ledger, slot, &mut d, val_span);
+            if !slots.is_empty() {
                 next_datums.push(d);
             }
-        } else if let Some(slot) = slots.first() {
-            let mut d = Datum::default();
-            self.check_for_fold_step_mode(ctx, ledger, slot, &mut d, span);
-            next_datums.push(d);
+        } else if !slots.is_empty() {
+            next_datums.push(Datum::default());
         }
         if ctx.reachable {
             let target_depth = ctx.recur_defer_depth.unwrap_or(ctx.defers.len());
@@ -1736,6 +1776,9 @@ impl Analyzer<'_> {
                     val_span,
                     "continue value was consumed by defer",
                 );
+            }
+            if let (Some(slot), Some(d)) = (slots.first(), next_datums.first_mut()) {
+                self.check_for_fold_step_mode(ctx, ledger, slot, d, val_span);
             }
             if let Some(owner) = ctx.recur_owner {
                 self.recur_jumps
@@ -1794,7 +1837,16 @@ impl Analyzer<'_> {
                 d.receive_binding(Access::Shared);
             }
             Mode::Mut => {
-                let is_exclusive_new = d.requires_new || d.roots.iter().all(|r| r.new);
+                self.try_promote_exit_new(
+                    ctx,
+                    ledger,
+                    d,
+                    &ctx.recur_entry_slots,
+                    ctx.recur_prior_holds,
+                    false,
+                );
+                let is_exclusive_new =
+                    d.requires_new || d.trivially_fresh || d.roots.iter().all(|r| r.new);
                 if !d.roots.is_empty() && !is_exclusive_new {
                     self.error(
                         Code::E0510,
@@ -2113,6 +2165,8 @@ impl Analyzer<'_> {
             local.scope = body_span;
             local.recur_owner = None;
             local.recur_slots.clear();
+            local.recur_entry_slots.clear();
+            local.recur_prior_holds = 0;
             local.recur_traversal = None;
 
             let mut bound_elem = elem_datum.clone();

@@ -15,7 +15,11 @@ const MAX_WIDEN_NODES: usize = 256;
 pub(crate) struct WidenIterInit {
     pub(crate) def_id: Option<DefinitionId>,
     pub(crate) all_defs: Vec<DefinitionId>,
-    pub(crate) range: Option<(Atom, Atom, bool)>,
+    /// Monotone `+1` iteration counter `(counter_atom, lo_atom, hi_atom, inclusive)`:
+    /// - Named range `for lo..hi as i`: `(Atom::Val(i), lo_snap, hi_snap, inclusive)`
+    /// - Wildcard range `for lo..hi`: `(k_atom, lo_snap, hi_snap, inclusive)`
+    /// - Collection `for xs as x`: `(k_atom, Atom::Zero, len_snap, false)`
+    pub(crate) counter: Option<(Atom, Atom, Atom, bool)>,
     pub(crate) is_bytes: bool,
 }
 
@@ -86,6 +90,13 @@ impl Checker<'_> {
             let p_atom = Atom::Val(Place::local(def_id));
             if self.is_int_expr_in(env.ctx.file, init_expr) {
                 self.constrain_expr(env.dbm_ctx(), &mut s0, &p_atom, init_expr);
+            } else if slots
+                .iter()
+                .find(|s| s.simple_def == Some(def_id))
+                .is_some_and(|s| self.ty_has_len(&s.ty))
+            {
+                let len_atom = Atom::Len(Place::local(def_id));
+                self.constrain_len_expr(env.dbm_ctx(), &mut s0, &len_atom, init_expr);
             }
         }
         for (lo_def, hi_def, init_lo, init_hi) in range_init_constraints {
@@ -101,15 +112,16 @@ impl Checker<'_> {
             }
         }
         for it in iter_inits {
-            if let Some(d) = it.def_id {
+            if let Some((ref cnt, ref lo, _, _)) = it.counter {
+                s0.add_le(cnt.clone(), lo.clone(), 0);
+                s0.add_le(lo.clone(), cnt.clone(), 0);
+            }
+            if let Some(d) = it.def_id
+                && it.is_bytes
+            {
                 let a = Atom::Val(Place::local(d));
-                if let Some((ref lo, _, _)) = it.range {
-                    s0.add_le(a.clone(), lo.clone(), 0);
-                    s0.add_le(lo.clone(), a, 0);
-                } else if it.is_bytes {
-                    s0.add_le(Atom::Zero, a.clone(), 0);
-                    s0.add_le(a, Atom::Zero, 255);
-                }
+                s0.add_le(Atom::Zero, a.clone(), 0);
+                s0.add_le(a, Atom::Zero, 255);
             }
         }
         s0.forget_temps();
@@ -172,8 +184,8 @@ impl Checker<'_> {
             }
         }
         for it in iter_inits {
-            if let (Some(d), Some((lo, _, _))) = (it.def_id, &it.range) {
-                cursors.push((Atom::Val(Place::local(d)), lo.clone()));
+            if let Some((cnt, lo, _, _)) = &it.counter {
+                cursors.push((cnt.clone(), lo.clone()));
             }
         }
         let mut added = 0usize;
@@ -281,15 +293,16 @@ impl Checker<'_> {
             }
         }
         for it in wctx.iter_inits {
-            if let Some(d) = it.def_id {
+            if let Some((ref cnt, ref lo, ref hi, inclusive)) = it.counter {
+                cur.add_le(lo.clone(), cnt.clone(), 0);
+                cur.add_le(cnt.clone(), hi.clone(), if inclusive { 0 } else { -1 });
+            }
+            if let Some(d) = it.def_id
+                && it.is_bytes
+            {
                 let a = Atom::Val(Place::local(d));
-                if let Some((ref lo, ref hi, inclusive)) = it.range {
-                    cur.add_le(lo.clone(), a.clone(), 0);
-                    cur.add_le(a, hi.clone(), if inclusive { 0 } else { -1 });
-                } else if it.is_bytes {
-                    cur.add_le(Atom::Zero, a.clone(), 0);
-                    cur.add_le(a, Atom::Zero, 255);
-                }
+                cur.add_le(Atom::Zero, a.clone(), 0);
+                cur.add_le(a, Atom::Zero, 255);
             }
         }
         if cur.unsat {
@@ -485,53 +498,77 @@ impl Checker<'_> {
         fold_expr: Option<ExprId>,
         st: &mut WidenStepState,
     ) {
-        let mut fold_update: Option<(DefinitionId, Atom)> = None;
+        enum FoldUpdate {
+            Int(DefinitionId, Atom),
+            Len(DefinitionId, Atom),
+        }
+        let mut fold_update: Option<FoldUpdate> = None;
         if let Some(val_expr) = fold_expr
             && let [only_slot] = wctx.slots
             && let Some(acc_def) = only_slot.simple_def
-            && only_slot.ty.erased_base() == crate::Ty::Int
         {
-            let tmp = post.fresh_temp();
-            self.constrain_expr(wctx.dctx, &mut post, &tmp, val_expr);
-            fold_update = Some((acc_def, tmp));
+            if only_slot.ty.erased_base() == crate::Ty::Int {
+                let tmp = post.fresh_temp();
+                self.constrain_expr(wctx.dctx, &mut post, &tmp, val_expr);
+                fold_update = Some(FoldUpdate::Int(acc_def, tmp));
+            } else if self.ty_has_len(&only_slot.ty) {
+                let tmp = post.fresh_temp();
+                self.constrain_len_expr(wctx.dctx, &mut post, &tmp, val_expr);
+                fold_update = Some(FoldUpdate::Len(acc_def, tmp));
+            }
         }
         let body_set: HashSet<DefinitionId> = st.body_locals.iter().copied().collect();
-        let mut range_updates: Vec<(DefinitionId, Atom)> = Vec::new();
+        let mut counter_updates: Vec<(Atom, Atom)> = Vec::new();
         let mut non_range_iters: HashSet<DefinitionId> = HashSet::new();
         for it in wctx.iter_inits {
-            if let Some(d) = it.def_id
-                && it.range.is_some()
-            {
+            if let Some((ref cnt, _, _, _)) = it.counter {
                 let tmp = post.fresh_temp();
-                post.add_eq(tmp.clone(), Atom::Val(Place::local(d)), 1);
-                range_updates.push((d, tmp));
+                post.add_eq(tmp.clone(), cnt.clone(), 1);
+                counter_updates.push((cnt.clone(), tmp));
+                let is_direct_elem_cursor = it
+                    .def_id
+                    .is_some_and(|d| *cnt == Atom::Val(Place::local(d)));
+                if !is_direct_elem_cursor {
+                    non_range_iters.extend(it.all_defs.iter().copied());
+                }
             } else {
                 non_range_iters.extend(it.all_defs.iter().copied());
             }
         }
-        let range_defs: HashSet<DefinitionId> = range_updates.iter().map(|&(d, _)| d).collect();
-        let fold_def = fold_update.as_ref().map(|&(d, _)| d);
-        post.project_out(|a| match a {
-            Atom::Val(p) | Atom::Len(p) => {
-                (body_set.contains(&p.root) && !wctx.all_state_defs.contains(&p.root))
-                    || range_defs.contains(&p.root)
-                    || non_range_iters.contains(&p.root)
-                    || fold_def == Some(p.root)
-                    || (fold_expr.is_some()
-                        && fold_def.is_none()
-                        && wctx.all_state_defs.contains(&p.root))
-            }
-            _ => false,
+        let fold_def = fold_update.as_ref().map(|u| match *u {
+            FoldUpdate::Int(d, _) | FoldUpdate::Len(d, _) => d,
         });
-        for (d, tmp) in range_updates {
-            post.add_eq(Atom::Val(Place::local(d)), tmp, 0);
+        post.project_out(|a| {
+            if counter_updates.iter().any(|(cnt, _)| cnt == a) {
+                return true;
+            }
+            match a {
+                Atom::Val(p) | Atom::Len(p) => {
+                    (body_set.contains(&p.root) && !wctx.all_state_defs.contains(&p.root))
+                        || non_range_iters.contains(&p.root)
+                        || fold_def == Some(p.root)
+                        || (fold_expr.is_some()
+                            && fold_def.is_none()
+                            && wctx.all_state_defs.contains(&p.root))
+                }
+                _ => false,
+            }
+        });
+        for (cnt, tmp) in counter_updates {
+            post.add_eq(cnt, tmp, 0);
         }
-        if let Some((acc_def, tmp)) = fold_update {
-            post.add_eq(Atom::Val(Place::local(acc_def)), tmp, 0);
+        if let Some(update) = fold_update {
+            match update {
+                FoldUpdate::Int(acc_def, tmp) => {
+                    post.add_eq(Atom::Val(Place::local(acc_def)), tmp, 0);
+                }
+                FoldUpdate::Len(acc_def, tmp) => {
+                    post.add_eq(Atom::Len(Place::local(acc_def)), tmp, 0);
+                }
+            }
         }
         for it in wctx.iter_inits {
             if let Some(d) = it.def_id
-                && it.range.is_none()
                 && it.is_bytes
             {
                 let a = Atom::Val(Place::local(d));
@@ -1348,15 +1385,19 @@ impl Checker<'_> {
 
         // Advance range iterators (`d -> d + 1`) and havoc non-range iterator bindings
         // so iteration-local branch assumptions on `in(...)` bindings never leak across back-edges.
+        let mut counter_updates: Vec<(Atom, Atom)> = Vec::new();
         let mut non_range_iters: HashSet<DefinitionId> = HashSet::new();
         for it in wctx.iter_inits {
-            if let Some(d) = it.def_id
-                && it.range.is_some()
-            {
+            if let Some((ref cnt, _, _, _)) = it.counter {
                 let tmp = post.fresh_temp();
-                post.add_eq(tmp.clone(), Atom::Val(Place::local(d)), 1);
-                updates.push((d, tmp));
-                updated_defs.insert(d);
+                post.add_eq(tmp.clone(), cnt.clone(), 1);
+                counter_updates.push((cnt.clone(), tmp));
+                let is_direct_elem_cursor = it
+                    .def_id
+                    .is_some_and(|d| *cnt == Atom::Val(Place::local(d)));
+                if !is_direct_elem_cursor {
+                    non_range_iters.extend(it.all_defs.iter().copied());
+                }
             } else {
                 non_range_iters.extend(it.all_defs.iter().copied());
             }
@@ -1365,21 +1406,28 @@ impl Checker<'_> {
         // Forget loop-body locals (which go out of scope at jump), old updated slot values,
         // and non-range iterator bindings.
         let body_set: HashSet<DefinitionId> = st.body_locals.iter().copied().collect();
-        post.project_out(|a| match a {
-            Atom::Val(p) | Atom::Len(p) => {
-                (body_set.contains(&p.root) && !wctx.all_state_defs.contains(&p.root))
-                    || updated_defs.contains(&p.root)
-                    || non_range_iters.contains(&p.root)
+        post.project_out(|a| {
+            if counter_updates.iter().any(|(cnt, _)| cnt == a) {
+                return true;
             }
-            _ => false,
+            match a {
+                Atom::Val(p) | Atom::Len(p) => {
+                    (body_set.contains(&p.root) && !wctx.all_state_defs.contains(&p.root))
+                        || updated_defs.contains(&p.root)
+                        || non_range_iters.contains(&p.root)
+                }
+                _ => false,
+            }
         });
         for (def_id, tmp) in updates {
             let slot_atom = Atom::Val(Place::local(def_id));
             post.add_eq(slot_atom, tmp, 0);
         }
+        for (cnt, tmp) in counter_updates {
+            post.add_eq(cnt, tmp, 0);
+        }
         for it in wctx.iter_inits {
             if let Some(d) = it.def_id
-                && it.range.is_none()
                 && it.is_bytes
             {
                 let a = Atom::Val(Place::local(d));

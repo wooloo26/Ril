@@ -233,6 +233,19 @@ impl Checker<'_> {
                     self.constrain_len_expr(dctx, dbm, target, tail);
                 }
             }
+            Expr::For { .. } | Expr::Loop { .. } => {
+                if let Some(proofs) = dctx.call_proofs.get(&expr) {
+                    for cp in proofs {
+                        if let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {
+                            ReturnAtom::SubjectLen(p) if p.is_empty() => Some(target.clone()),
+                            ReturnAtom::Caller(a) => Some(a.clone()),
+                            _ => None,
+                        }) {
+                            dbm.assume(&pred);
+                        }
+                    }
+                }
+            }
             Expr::ArrayComp { source, .. } => {
                 if let Expr::Range {
                     start: Some(lo_expr),

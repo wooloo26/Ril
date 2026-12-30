@@ -885,6 +885,7 @@ impl Checker<'_> {
                 state: None,
                 break_expected,
                 has_exit: true,
+                ..
             }
             | LoopFrameKind::Loop { break_expected, .. } => {
                 let eff_expected = break_expected.clone().or_else(|| {
@@ -938,15 +939,30 @@ impl Checker<'_> {
         }
         let mut post_dbm = (*post_env.flow.refinements.dbm).clone();
         if let Some(val_expr) = value
-            && self.is_int_expr_in(env.ctx.file, val_expr)
             && !post_dbm.unsat
         {
-            self.constrain_expr(
-                post_env.dbm_ctx(),
-                &mut post_dbm,
-                &crate::solver::Atom::Temp(u32::MAX),
-                val_expr,
-            );
+            if self.is_int_expr_in(env.ctx.file, val_expr) {
+                self.constrain_expr(
+                    post_env.dbm_ctx(),
+                    &mut post_dbm,
+                    &super::LOOP_RES_VAL_ATOM,
+                    val_expr,
+                );
+            } else if self.ty_has_len(&val_ty) {
+                self.constrain_len_expr(
+                    post_env.dbm_ctx(),
+                    &mut post_dbm,
+                    &super::LOOP_RES_LEN_ATOM,
+                    val_expr,
+                );
+            }
+            post_dbm.project_out(|a| {
+                matches!(
+                    a,
+                    crate::solver::Atom::Temp(t)
+                        if *t != u32::MAX && *t != u32::MAX - 1
+                )
+            });
         }
         if let Some(track) = self.proof_scratch.loop_breaks.get_mut(&frame.loop_span) {
             track.breaks.push((val_ty, span, post_dbm));
@@ -967,7 +983,12 @@ impl Checker<'_> {
             }
             return;
         };
-        let LoopFrameKind::For { state, .. } = &frame.kind else {
+        let LoopFrameKind::For {
+            state,
+            range_cursor_def,
+            ..
+        } = &frame.kind
+        else {
             if let Some(v) = value {
                 let _ = self.expr(env, v, None);
             }
@@ -1042,22 +1063,49 @@ impl Checker<'_> {
         if !frame.invariants.is_empty() && !env.flags.shadow && !post_env.flow.refinements.dbm.unsat
         {
             let mut next_dbm = post_env.flow.refinements.dbm.clone();
-            if let Some(fold_state) = state
+            let acc_tmp = if let Some(fold_state) = state
                 && let Some(acc_def) = fold_state.simple_def
                 && let Some(val_expr) = value
             {
                 let tmp = next_dbm.fresh_temp();
                 if self.is_int_expr_in(env.ctx.file, val_expr) {
                     self.constrain_expr(post_env.dbm_ctx(), &mut next_dbm, &tmp, val_expr);
-                    next_dbm.project_out(|a| matches!(a, Atom::Val(p) if p.root == acc_def));
+                    Some((acc_def, true, tmp))
+                } else if self.ty_has_len(&fold_state.ty) {
+                    self.constrain_len_expr(post_env.dbm_ctx(), &mut next_dbm, &tmp, val_expr);
+                    Some((acc_def, false, tmp))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let cursor_tmp = range_cursor_def.map(|i_def| {
+                let tmp = next_dbm.fresh_temp();
+                next_dbm.add_eq(tmp.clone(), Atom::Val(Place::local(i_def)), 1);
+                (i_def, tmp)
+            });
+            if let Some((acc_def, is_int, _)) = &acc_tmp {
+                if *is_int {
+                    next_dbm.project_out(|a| matches!(a, Atom::Val(p) if p.root == *acc_def));
+                } else {
+                    next_dbm.project_out(|a| matches!(a, Atom::Len(p) if p.root == *acc_def));
+                }
+            }
+            if let Some((i_def, _)) = &cursor_tmp {
+                next_dbm.project_out(|a| matches!(a, Atom::Val(p) if p.root == *i_def));
+            }
+            if let Some((acc_def, is_int, tmp)) = acc_tmp {
+                if is_int {
                     next_dbm.add_eq(Atom::Val(Place::local(acc_def)), tmp, 0);
                 } else {
-                    self.constrain_len_expr(post_env.dbm_ctx(), &mut next_dbm, &tmp, val_expr);
-                    next_dbm.project_out(|a| matches!(a, Atom::Len(p) if p.root == acc_def));
                     next_dbm.add_eq(Atom::Len(Place::local(acc_def)), tmp, 0);
                 }
-                next_dbm.forget_temps();
             }
+            if let Some((i_def, tmp)) = cursor_tmp {
+                next_dbm.add_eq(Atom::Val(Place::local(i_def)), tmp, 0);
+            }
+            next_dbm.forget_temps();
             let mut next_env = Box::new(post_env);
             next_env.flow.refinements.dbm = next_dbm;
             self.verify_loop_invariants(

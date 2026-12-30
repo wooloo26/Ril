@@ -5231,3 +5231,164 @@ fn use_find_byte(data: bytes) -> ?int {
         None
     }
 }
+
+-- @case for_range_where_invariant_builds_exact_len_pass compile-pass
+pub fn build_range_for(n: Nat) -> new [n]int {
+    let mut out: []int = []
+    for 0..n as i
+    where Len<out> == i {
+        Array::push(mut out, i)
+    }
+    out
+}
+
+pub fn build_inclusive_for(n: Nat) -> new []int |> LenEq<n + 1> {
+    let mut out: []int = []
+    for 0..=n as i
+    where Len<out> == i {
+        Array::push(mut out, i)
+    }
+    out
+}
+
+pub fn build_range_with_continue(n: Nat) -> new [n]int {
+    let mut out: []int = []
+    for 0..n as i
+    where Len<out> == i {
+        if i == 2 {
+            Array::push(mut out, 0)
+            continue
+        }
+        Array::push(mut out, i)
+    }
+    out
+}
+
+-- @case for_range_where_empty_range_soundness_rejects_unproved_len_e0364 compile-fail E0364
+pub fn bad_unconstrained_n(n: int) -> new []int |> LenEq<n> {
+    let mut out: []int = []
+    for 0..n as i
+    where Len<out> == i {
+        Array::push(mut out, i)
+    }
+    out
+}
+
+-- @case for_range_where_continue_without_step_fails_e0364 compile-fail E0364
+pub fn bad_continue_skip(n: Nat) -> new [n]int {
+    let mut out: []int = []
+    for 0..n as i
+    where Len<out> == i {
+        if i == 2 {
+            continue
+        }
+        Array::push(mut out, i)
+    }
+    out
+}
+
+-- @case for_collection_where_rejects_elem_binder_e0204 compile-fail E0204
+pub fn bad_coll_where(xs: []int) -> () {
+    for xs as x
+    where x >= 0 {
+        let _ = x
+    }
+}
+
+-- @case for_range_else_rejects_cursor_binder_e0204 compile-fail E0204
+pub fn bad_range_else_cursor(n: Nat) -> int {
+    for 0..n as i {
+        if i == 3 {
+            break i
+        }
+    } else {
+        i
+    }
+}
+
+-- @case for_collection_implicit_counter_proves_same_len_and_filter_bound_pass compile-pass
+pub fn double_all_no_where(xs: []int) -> new []int |> SameLen<xs> {
+    let mut out: []int = []
+    for xs as x {
+        Array::push(mut out, x * 2)
+    }
+    out
+}
+
+pub fn filter_pos_bound(xs: []int) -> new []int |> \out -> Len<out> <= Len<xs> {
+    let mut out: []int = []
+    for xs as x {
+        if x <= 0 {
+            continue
+        }
+        Array::push(mut out, x)
+    }
+    out
+}
+
+pub fn prefix_until_zero(xs: []int) -> new []int |> \out -> Len<out> <= Len<xs> {
+    let mut out: []int = []
+    for xs as x {
+        if x == 0 {
+            break
+        }
+        Array::push(mut out, x)
+    }
+    out
+}
+
+-- @case for_collection_early_break_rejects_same_len_e0364 compile-fail E0364
+pub fn bad_break_same_len(xs: []int) -> new []int |> SameLen<xs> {
+    let mut out: []int = []
+    for xs as x {
+        if x == 0 {
+            break
+        }
+        Array::push(mut out, x)
+    }
+    out
+}
+
+-- @case for_collection_continue_skip_rejects_same_len_e0364 compile-fail E0364
+pub fn bad_continue_same_len(xs: []int) -> new []int |> SameLen<xs> {
+    let mut out: []int = []
+    for xs as x {
+        if x == 0 {
+            continue
+        }
+        Array::push(mut out, x)
+    }
+    out
+}
+
+-- @case for_fold_container_len_export_and_break_soundness_pass compile-pass
+pub fn append_all_nonempty(seed: []int |> NonEmpty, more: []int) -> new []int |> NonEmpty {
+    for more as x, mut clone(seed) as mut acc {
+        Array::push(mut acc, x)
+        acc
+    }
+}
+
+pub fn append_all_early_break_nonempty(
+    seed: []int |> NonEmpty,
+    more: []int,
+) -> new []int |> NonEmpty {
+    for more as x, mut clone(seed) as mut acc {
+        if x < 0 {
+            break acc
+        }
+        Array::push(mut acc, x)
+        acc
+    }
+}
+
+-- @case for_fold_container_break_empty_rejects_nonempty_e0364 compile-fail E0364
+pub fn bad_fold_break_empty(seed: []int |> NonEmpty, more: []int) -> new []int |> NonEmpty {
+    for more as x, mut clone(seed) as mut acc {
+        if x == 0 {
+            break []
+        }
+        Array::push(mut acc, x)
+        acc
+    }
+}

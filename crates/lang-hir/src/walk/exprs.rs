@@ -283,9 +283,27 @@ impl Walk<'_> {
                 if let Some(st) = state {
                     self.expr(st.value);
                 }
+                let is_range_cursor = matches!(
+                    self.ast.expr(*source).value,
+                    Expr::Range {
+                        start: Some(_),
+                        end: Some(_),
+                        ..
+                    }
+                ) && {
+                    let mut cur = *pattern;
+                    while let Pattern::Typed { pattern: inner, .. } = &self.ast.pattern(cur).value {
+                        cur = *inner;
+                    }
+                    matches!(self.ast.pattern(cur).value, Pattern::Binding(_, _))
+                };
                 self.frames.push(Frame::default());
                 if let Some(st) = state {
                     self.bind_pattern(st.pattern, false);
+                }
+                if is_range_cursor {
+                    self.frames.push(Frame::default());
+                    self.bind_pattern(*pattern, false);
                 }
                 self.hoist(&spec.helpers);
                 for &helper in &spec.helpers {
@@ -304,8 +322,10 @@ impl Walk<'_> {
                         }
                     }
                 }
-                self.frames.push(Frame::default());
-                self.bind_pattern(*pattern, false);
+                if !is_range_cursor {
+                    self.frames.push(Frame::default());
+                    self.bind_pattern(*pattern, false);
+                }
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 self.recurs.push(super::LoopTarget::For);
                 self.expr(*body);
