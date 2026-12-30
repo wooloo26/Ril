@@ -211,7 +211,9 @@ impl Analyzer<'_> {
                 }
             }
         }
-        if let Some(syntax) = self.function_syntax(fun.id) {
+        if !fun.has_holes
+            && let Some(syntax) = self.function_syntax(fun.id)
+        {
             for eff_path in &syntax.signature.obligations.effects {
                 let Some((concrete, vars)) = self
                     .program
@@ -252,7 +254,7 @@ impl Analyzer<'_> {
                     self.error_diag(diag);
                 }
             }
-        } else {
+        } else if !fun.has_holes {
             for effect in &sig.effects {
                 if !summary
                     .effects
@@ -359,7 +361,7 @@ impl Analyzer<'_> {
             self.diagnostics.push(diag);
         }
         let unused_up: Vec<Span> = fun.capture_names.difference(&up).copied().collect();
-        if !unused_up.is_empty() {
+        if !fun.has_holes && !unused_up.is_empty() {
             let mut entries: Vec<String> = unused_up
                 .iter()
                 .filter_map(|&span| {
@@ -444,7 +446,9 @@ impl Analyzer<'_> {
                 Mode::Shared => 3,
                 _ => 0,
             };
-            if (decl_var && !need_var) || mode_rank(decl_mode) > mode_rank(need_mode) {
+            if !fun.has_holes
+                && ((decl_var && !need_var) || mode_rank(decl_mode) > mode_rank(need_mode))
+            {
                 let declared_text = Self::format_up_entry(&binding_name, decl_var, decl_mode);
                 let needed_text = Self::format_up_entry(&binding_name, need_var, need_mode);
                 let mut diag = Diagnostic::error(
@@ -480,7 +484,7 @@ impl Analyzer<'_> {
                 diag = diag.with_auto_fix(sig_safety);
             }
             self.diagnostics.push(diag);
-        } else if !summary.captures && sig.has_env() {
+        } else if !fun.has_holes && !summary.captures && sig.has_env() {
             let mut diag = Diagnostic::error(
                 Code::E0529,
                 name,
@@ -567,7 +571,10 @@ impl Analyzer<'_> {
                         diag = diag.with_auto_fix(sig_safety);
                     }
                     self.diagnostics.push(diag);
-                } else if !via_unconditional_write && syntax.write_mode == Mode::Mut && has_root_via
+                } else if !fun.has_holes
+                    && !via_unconditional_write
+                    && syntax.write_mode == Mode::Mut
+                    && has_root_via
                 {
                     let expected = if has_sig_ref { "'ref fn'" } else { "'fn'" };
                     let mut diag = Diagnostic::error(
@@ -600,7 +607,10 @@ impl Analyzer<'_> {
                         diag = diag.with_auto_fix(sig_safety);
                     }
                     self.diagnostics.push(diag);
-                } else if !via_unconditional_write && !has_sig_ref && syntax.write_mode == Mode::Ref
+                } else if !fun.has_holes
+                    && !via_unconditional_write
+                    && !has_sig_ref
+                    && syntax.write_mode == Mode::Ref
                 {
                     let mut diag = Diagnostic::error(
                         Code::E0529,

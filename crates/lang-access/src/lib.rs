@@ -90,6 +90,57 @@ pub struct ImportedAccess {
     pub behaviors: BTreeMap<DefinitionId, crate::behavior::BehaviorSummary>,
 }
 
+/// Access, linearity, and effect obligation context captured at an unfinished `...` hole.
+#[derive(Clone, Debug, Default)]
+pub struct HoleAccessInfo {
+    pub return_mode: Option<String>,
+    pub pending_linear: Vec<String>,
+    pub uninspected_results: Vec<String>,
+    pub handled_effects: Vec<String>,
+    pub in_defer: bool,
+    pub active_region: Option<String>,
+    pub no_profile: Vec<&'static str>,
+}
+
+impl HoleAccessInfo {
+    /// Renders structured access/obligation notes for `E0360` diagnostics.
+    pub fn diagnostic_notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if let Some(mode) = &self.return_mode {
+            notes.push(format!("expected return access: `{mode}`"));
+        }
+        if !self.pending_linear.is_empty() {
+            notes.push(format!(
+                "pending linear obligation(s): {}",
+                self.pending_linear.join(", ")
+            ));
+        }
+        if !self.uninspected_results.is_empty() {
+            notes.push(format!(
+                "uninspected fallible result(s): {}",
+                self.uninspected_results.join(", ")
+            ));
+        }
+        let mut ctx_parts = Vec::new();
+        for eff in &self.handled_effects {
+            ctx_parts.push(format!("with {eff}"));
+        }
+        if self.in_defer {
+            ctx_parts.push("in defer (@no(ctl, panic))".to_owned());
+        }
+        if let Some(region) = &self.active_region {
+            ctx_parts.push(region.clone());
+        }
+        if !self.no_profile.is_empty() {
+            ctx_parts.push(format!("package @no({})", self.no_profile.join(", ")));
+        }
+        if !ctx_parts.is_empty() {
+            notes.push(format!("active context: {}", ctx_parts.join("; ")));
+        }
+        notes
+    }
+}
+
 #[derive(Default)]
 pub struct Analysis {
     pub summaries: BTreeMap<DefinitionId, Summary>,
@@ -99,6 +150,7 @@ pub struct Analysis {
     pub lowering_plan: lang_ty::LoweringPlan,
     pub via_calls: Vec<ViaCallSite>,
     pub closure_captures: BTreeMap<lang_source::span::Span, Vec<(lang_source::span::Span, Mode)>>,
+    pub hole_contexts: BTreeMap<lang_source::span::Span, HoleAccessInfo>,
     pub fix_meta: FixMetadata,
     pub imported_functions: std::collections::BTreeSet<DefinitionId>,
     pub tainted_defs: std::collections::BTreeSet<DefinitionId>,

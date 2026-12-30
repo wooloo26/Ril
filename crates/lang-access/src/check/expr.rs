@@ -307,6 +307,122 @@ impl Analyzer<'_> {
         Datum::default()
     }
 
+    fn record_hole_access(&mut self, ctx: &Context, ledger: &Ledger, span: Span) {
+        let return_mode = match ctx.expected {
+            Mode::Plain => None,
+            Mode::New => Some("new".to_owned()),
+            Mode::Ref | Mode::Shared | Mode::Via => {
+                let prefix = match ctx.expected {
+                    Mode::Ref => "ref",
+                    Mode::Shared => "^mut",
+                    _ => "via",
+                };
+                let src_names: Vec<String> = ctx
+                    .returns
+                    .iter()
+                    .filter_map(|&decl| {
+                        self.definition(decl)
+                            .map(|id| self.program.hir.definition(id).name.value.clone())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if src_names.is_empty() {
+                    Some(prefix.to_owned())
+                } else {
+                    Some(format!("{prefix}({})", src_names.join(" | ")))
+                }
+            }
+            Mode::Mut => Some("mut".to_owned()),
+        };
+
+        let mut pending_linear = Vec::new();
+        for occ in ledger.pending_linear() {
+            let label = ledger
+                .slots
+                .iter()
+                .find(|(_, slot)| slot.value.all_linear().contains(occ))
+                .and_then(|(&decl, _)| {
+                    let id = self.definition(decl)?;
+                    let name = &self.program.hir.definition(id).name.value;
+                    let ty = self
+                        .program
+                        .bindings
+                        .get(&id)
+                        .map(|t| format!(": {}", t.display(&self.program.hir)))
+                        .unwrap_or_default();
+                    Some(format!("{name}{ty}"))
+                })
+                .unwrap_or_else(|| {
+                    let ty = self.ty(occ.span);
+                    if matches!(ty, Ty::Unknown) {
+                        "linear value".to_owned()
+                    } else {
+                        ty.display(&self.program.hir).to_string()
+                    }
+                });
+            if !pending_linear.contains(&label) {
+                pending_linear.push(label);
+            }
+        }
+
+        let mut uninspected_results = Vec::new();
+        for occ in ledger.pending_results() {
+            let label = ledger
+                .slots
+                .iter()
+                .find(|(_, slot)| slot.value.results().contains(occ))
+                .and_then(|(&decl, _)| {
+                    let id = self.definition(decl)?;
+                    let name = &self.program.hir.definition(id).name.value;
+                    let ty = self
+                        .program
+                        .bindings
+                        .get(&id)
+                        .map(|t| format!(": {}", t.display(&self.program.hir)))
+                        .unwrap_or_default();
+                    Some(format!("{name}{ty}"))
+                })
+                .unwrap_or_else(|| {
+                    let ty = self.ty(occ.span);
+                    if matches!(ty, Ty::Unknown) {
+                        "fallible result".to_owned()
+                    } else {
+                        ty.display(&self.program.hir).to_string()
+                    }
+                });
+            if !uninspected_results.contains(&label) {
+                uninspected_results.push(label);
+            }
+        }
+
+        let mut handled_effects: Vec<String> = ctx.handled_effects.iter().cloned().collect();
+        for op in ctx.handlers.keys() {
+            if !handled_effects.contains(&op.effect) {
+                handled_effects.push(op.effect.clone());
+            }
+        }
+        handled_effects.sort();
+        handled_effects.dedup();
+
+        let active_region = match ctx.active_region {
+            AllocRegion::Local { .. } => Some("inside Sys::Arena::scoped".to_owned()),
+            _ => None,
+        };
+
+        self.hole_contexts.insert(
+            span,
+            crate::HoleAccessInfo {
+                return_mode,
+                pending_linear,
+                uninspected_results,
+                handled_effects,
+                in_defer: ctx.no_ctl.is_some(),
+                active_region,
+                no_profile: self.no.names(),
+            },
+        );
+    }
+
     pub(super) fn expr(&mut self, ctx: &mut Context, ledger: &mut Ledger, id: ExprId) -> Datum {
         self.expr_with_truth(ctx, ledger, id, None)
     }
@@ -707,7 +823,14 @@ impl Analyzer<'_> {
             }
             Expr::Meta(inner) => self.eval_meta_access(ctx, *inner, span),
             Expr::Accessor(segments) => self.check_accessor_expr(ctx, ledger, segments, span),
-            Expr::Quote(_) | Expr::Literal(_) | Expr::Unit | Expr::Hole => Datum::default(),
+            Expr::Quote(_) | Expr::Literal(_) | Expr::Unit => Datum::default(),
+            Expr::Hole => {
+                if ctx.reachable && !ctx.probing_defer {
+                    self.record_hole_access(ctx, ledger, span);
+                }
+                ledger.no_continuation = true;
+                Datum::default()
+            }
         };
         ctx.reachable &= !ledger.no_continuation;
         if ctx.reachable

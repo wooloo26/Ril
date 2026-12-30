@@ -2070,3 +2070,80 @@ fn lsp_covers_modern_sigil_modifiers_effect_aliases_and_foreign_use()
     );
     Ok(())
 }
+
+#[test]
+fn lsp_hover_on_expression_hole_renders_interactive_probe_card()
+-> Result<(), Box<dyn std::error::Error>> {
+    let uri = "file:///hole_probe.ril";
+    let source = concat!(
+        "linear type nom Ticket(int)\n",
+        "fn fill(xs: []int, t: Ticket, n: int) -> int {\n",
+        "    if n > 0 && len(xs) > 1 {\n",
+        "        ...\n",
+        "    } else {\n",
+        "        let _ = t._\n",
+        "        0\n",
+        "    }\n",
+        "}\n",
+    );
+    let mut input = Vec::new();
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "rootUri": null, "capabilities": {} }
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "initialized",
+        "params": {}
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": uri,
+                "languageId": "ril",
+                "version": 1,
+                "text": source
+            }
+        }
+    })));
+    // Hover directly on `...` (line 3, character 9)
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "textDocument/hover",
+        "params": {
+            "textDocument": { "uri": uri },
+            "position": { "line": 3, "character": 9 }
+        }
+    })));
+    input.extend(frame_lsp(
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": null }),
+    ));
+    input.extend(frame_lsp(&json!({ "jsonrpc": "2.0", "method": "exit" })));
+
+    let mut output = Vec::new();
+    lang_lsp::handle_session(Cursor::new(input), &mut output)?;
+    let frames = parse_lsp_frames(&output)?;
+
+    let hover_text = frames
+        .iter()
+        .find(|f| f.get("id") == Some(&json!(2)))
+        .and_then(|f| f.pointer("/result/contents/value"))
+        .and_then(Value::as_str)
+        .ok_or("missing hover contents on `...`")?;
+    assert!(
+        hover_text.contains("... : int")
+            && hover_text.contains("**Known here**")
+            && hover_text.contains("len(xs) >= 2")
+            && hover_text.contains("n >= 1")
+            && hover_text.contains("**In scope**")
+            && hover_text.contains("**Pending linear**")
+            && hover_text.contains("t: Ticket"),
+        "expected hole probe hover card, got:\n{hover_text}"
+    );
+    Ok(())
+}

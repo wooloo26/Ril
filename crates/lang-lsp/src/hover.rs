@@ -91,6 +91,81 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
         }
     }
 
+    // 2b. Interactive expression hole (`...`) context probe.
+    if let Some((hole_span, info)) = typed
+        .hole_infos
+        .iter()
+        .filter(|(s, _)| s.file == file_id && offset >= s.start && offset <= s.end)
+        .min_by_key(|(s, _)| s.end.saturating_sub(s.start))
+    {
+        let expected_str = info.expected.as_ref().map_or_else(
+            || "unconstrained".to_owned(),
+            |ty| ty.display(&typed.hir).to_string(),
+        );
+        let access_info = analysis
+            .as_deref()
+            .and_then(|a| a.hole_contexts.get(hole_span));
+        let mut header = format!("... : {expected_str}");
+        if let Some(mode) = access_info.and_then(|a| a.return_mode.as_deref()) {
+            header = format!("... : {mode} {expected_str}");
+        }
+        let mut sections = vec![format!("```ril\n{header}\n```")];
+        if !info.exit_obligations.is_empty() {
+            sections.push(format!(
+                "**Exit proof**: `{}`",
+                info.exit_obligations.join("`; `")
+            ));
+        }
+        if info.unreachable {
+            sections.push("**Known here**: unreachable (contradictory branch)".to_owned());
+        } else if !info.known_facts.is_empty() {
+            sections.push(format!(
+                "**Known here**: `{}`",
+                info.known_facts.join("`, `")
+            ));
+        }
+        if !info.locals.is_empty() {
+            let mut vars: Vec<String> = info
+                .locals
+                .iter()
+                .map(|(n, ty)| format!("{n}: {}", ty.display(&typed.hir)))
+                .collect();
+            if info.hidden_locals > 0 {
+                vars.push(format!("... (+{} more)", info.hidden_locals));
+            }
+            sections.push(format!("**In scope**: `{}`", vars.join("`, `")));
+        }
+        if let Some(acc) = access_info {
+            if !acc.pending_linear.is_empty() {
+                sections.push(format!(
+                    "**Pending linear**: `{}`",
+                    acc.pending_linear.join("`, `")
+                ));
+            }
+            if !acc.uninspected_results.is_empty() {
+                sections.push(format!(
+                    "**Uninspected results**: `{}`",
+                    acc.uninspected_results.join("`, `")
+                ));
+            }
+            if acc.in_defer {
+                sections.push("**Constraint**: inside `defer` (`@no(ctl, panic)`)".to_owned());
+            }
+        }
+        if !info.enclosing_effects.is_empty() || !info.enclosing_forbids.is_empty() {
+            let mut parts = info.enclosing_effects.clone();
+            if !info.enclosing_forbids.is_empty() {
+                parts.push(format!("@no({})", info.enclosing_forbids.join(", ")));
+            }
+            sections.push(format!("**Signature**: `{}`", parts.join(" ")));
+        }
+        let range = span_to_file_range(file.source(), *hole_span);
+        return Some(json!({
+            "contents": { "kind": "markdown", "value": sections.join("\n\n") },
+            "range": range
+        }));
+    }
+
     // 3. Fallback: smallest expression span containing the offset in `typed.types`.
     let (span, ty) = typed
         .types

@@ -1669,7 +1669,7 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn format_dbm_atom(&self, atom: &Atom) -> Option<String> {
+    pub(crate) fn format_dbm_atom(&self, atom: &Atom) -> Option<String> {
         let fmt_place = |p: &Place| {
             let root = if p.root == DefinitionId::SYNTHETIC {
                 "value"

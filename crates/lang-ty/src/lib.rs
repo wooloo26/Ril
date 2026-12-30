@@ -10,6 +10,7 @@ mod env;
 mod eval;
 mod expr;
 mod forms;
+mod hole;
 mod inspect;
 mod layout;
 mod lowering_plan;
@@ -32,6 +33,7 @@ use lang_source::diag::Diagnostic;
 
 pub use display::Display;
 pub(crate) use display::mode_name;
+pub use hole::HoleTypeInfo;
 pub use layout::{MAX_FLAT_SRET_BYTES, TypeLayout};
 pub use lowering_plan::{LoweringPlan, MemPolicyHint};
 pub use model::{

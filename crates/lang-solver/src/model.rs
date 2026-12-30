@@ -251,12 +251,45 @@ impl<R: RootId> Dbm<R> {
     where
         F: Fn(&Atom<R>) -> Option<String>,
     {
-        const MAX_FACTS: usize = 10;
         let mut atoms = Vec::new();
         self.collect_visible_atoms(goal, &mut atoms, true);
+        self.format_facts_for_atoms(&atoms, fmt_atom, 10, false)
+    }
+
+    /// Formats known DBM unary and pairwise bounds for an explicit list of user-visible seed atoms
+    /// (used by interactive `...` hole probes). Skips bare trivial `len(x) >= 0` facts unless
+    /// paired with a tighter upper bound or relational fact.
+    pub fn facts_for_atoms<F>(
+        &self,
+        seed_atoms: &[Atom<R>],
+        fmt_atom: F,
+        max_facts: usize,
+    ) -> Vec<String>
+    where
+        F: Fn(&Atom<R>) -> Option<String>,
+    {
+        let mut atoms: Vec<Atom<R>> = Vec::new();
+        for a in seed_atoms {
+            if Self::is_visible_atom(a) && !atoms.contains(a) && atoms.len() < 12 {
+                atoms.push(a.clone());
+            }
+        }
+        self.format_facts_for_atoms(&atoms, fmt_atom, max_facts, true)
+    }
+
+    fn format_facts_for_atoms<F>(
+        &self,
+        atoms: &[Atom<R>],
+        fmt_atom: F,
+        max_facts: usize,
+        skip_trivial_len_nonneg: bool,
+    ) -> Vec<String>
+    where
+        F: Fn(&Atom<R>) -> Option<String>,
+    {
         let mut facts = Vec::new();
-        for atom in &atoms {
-            if facts.len() >= MAX_FACTS {
+        for atom in atoms {
+            if facts.len() >= max_facts {
                 break;
             }
             let Some(name) = fmt_atom(atom) else {
@@ -264,14 +297,26 @@ impl<R: RootId> Dbm<R> {
             };
             let lo = self.lb(atom);
             let hi = self.ub(atom);
+            let hi = hi.filter(|&h| {
+                !(skip_trivial_len_nonneg
+                    && matches!(atom, Atom::Len(_) | Atom::EntryLen(_))
+                    && h >= (1_i128 << 62) - 1)
+            });
             match (lo, hi) {
                 (Some(l), Some(h)) if l == h => facts.push(format!("{name} == {l}")),
                 (Some(l), Some(h)) => facts.push(format!("{l} <= {name} <= {h}")),
-                (Some(l), None) => facts.push(format!("{name} >= {l}")),
+                (Some(l), None) => {
+                    if !(skip_trivial_len_nonneg
+                        && l == 0
+                        && matches!(atom, Atom::Len(_) | Atom::EntryLen(_)))
+                    {
+                        facts.push(format!("{name} >= {l}"));
+                    }
+                }
                 (None, Some(h)) => facts.push(format!("{name} <= {h}")),
                 (None, None) => {}
             }
-            if facts.len() < MAX_FACTS
+            if facts.len() < max_facts
                 && lo.is_none_or(|l| l <= 0)
                 && hi.is_none_or(|h| h >= 0)
                 && let Some(&u) = self.index.get(atom)
@@ -282,11 +327,11 @@ impl<R: RootId> Dbm<R> {
             }
         }
         for i in 0..atoms.len() {
-            if facts.len() >= MAX_FACTS {
+            if facts.len() >= max_facts {
                 break;
             }
             for j in (i + 1)..atoms.len() {
-                if facts.len() >= MAX_FACTS {
+                if facts.len() >= max_facts {
                     break;
                 }
                 let (Some(a), Some(b)) = (atoms.get(i), atoms.get(j)) else {
@@ -342,7 +387,7 @@ impl<R: RootId> Dbm<R> {
                     }
                 }
                 if !emitted_rel
-                    && facts.len() < MAX_FACTS
+                    && facts.len() < max_facts
                     && let (Some(&ua), Some(&ub)) = (self.index.get(a), self.index.get(b))
                 {
                     let pair = if ua < ub { (ua, ub, 0) } else { (ub, ua, 0) };

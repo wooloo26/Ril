@@ -184,8 +184,11 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
                 let mut sources = checked.sources;
                 let compiler_failed = diags.iter().any(|d| d.severity == Severity::Error);
                 if compiler_failed && args.stage >= Stage::Type {
+                    let has_hole = diags
+                        .iter()
+                        .any(|d| d.code == Some(lang_source::diag::Code::E0360));
                     let partial = compiler.analyze_partial_upto(&package, args.stage);
-                    if partial.diagnostics.len() > diags.len() {
+                    if partial.diagnostics.len() > diags.len() || has_hole {
                         diags = partial.diagnostics;
                         sources = partial.sources;
                     }

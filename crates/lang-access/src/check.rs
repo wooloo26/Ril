@@ -441,6 +441,7 @@ struct Analyzer<'a> {
     checked_defers: BTreeSet<Span>,
     generic_linear_calls: Vec<GenericLinearCall>,
     effect_sites: BTreeMap<(Span, String), Span>,
+    hole_contexts: BTreeMap<Span, super::HoleAccessInfo>,
 }
 
 type GenericLinearCall = (Option<DefinitionId>, DefinitionId, Span, Vec<(usize, Mode)>);
@@ -583,6 +584,7 @@ fn collect_scoped<'a>(
         checked_defers: BTreeSet::new(),
         generic_linear_calls: Vec::new(),
         effect_sites: BTreeMap::new(),
+        hole_contexts: BTreeMap::new(),
     };
     struct CollectFilter<'s> {
         is_pruned_stdlib: bool,
@@ -1008,14 +1010,19 @@ fn analyze_with_mode_inner(
             analysis.via.insert(definition, import.domain.clone());
         }
     }
+    let functions = std::mem::take(&mut analyzer.functions);
+    let hole_owners: BTreeSet<Span> = functions
+        .iter()
+        .filter(|f| f.has_holes)
+        .map(|f| f.owner)
+        .collect();
     for requirement in std::mem::take(&mut analyzer.requirements) {
-        if !facts.contains(&requirement.fact) {
+        if !facts.contains(&requirement.fact) && !hole_owners.contains(&requirement.fact.owner) {
             analyzer.error(Code::E0527, requirement.span, requirement.message);
         }
     }
     let mut sharing_inputs = BTreeMap::new();
     let mut domains = domains::Domains::default();
-    let functions = std::mem::take(&mut analyzer.functions);
     let owner_names: BTreeMap<Span, String> = if fix_closure.is_some() {
         functions
             .iter()
@@ -1325,6 +1332,7 @@ fn analyze_with_mode_inner(
     }
     analyzer.restrict_mode_domains(&facts, &mut domains, &mut analysis);
     analysis.closure_captures = std::mem::take(&mut analyzer.closure_captures);
+    analysis.hole_contexts = std::mem::take(&mut analyzer.hole_contexts);
     analysis.tainted_defs = tainted_defs.clone();
     let (behavior, lowering_plan) = crate::behavior::analyze_with_plan(
         program,

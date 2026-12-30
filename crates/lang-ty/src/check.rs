@@ -98,6 +98,34 @@ fn check_impl(
     }
     ck.check_resource_privacy();
     let mut diagnostics = std::mem::take(&mut ck.diagnostics);
+    let hole_infos: HashMap<Span, super::HoleTypeInfo> = std::mem::take(&mut ck.hole_infos)
+        .into_iter()
+        .map(|(span, mut info)| {
+            info.expected = info
+                .expected
+                .map(|ty| ck.finalize(&ty))
+                .filter(|ty| !matches!(ty, Ty::Unknown | Ty::Infer(_)));
+            info.locals = info
+                .locals
+                .into_iter()
+                .map(|(name, ty)| (name, ck.finalize(&ty)))
+                .filter(|(_, ty)| !matches!(ty, Ty::Unknown | Ty::Infer(_)))
+                .collect();
+            (span, info)
+        })
+        .collect();
+    if !hole_infos.is_empty() {
+        for diag in &mut diagnostics {
+            if diag.code == Some(Code::E0360)
+                && let Some(span) = diag.primary
+                && let Some(info) = hole_infos.get(&span)
+            {
+                for note in info.diagnostic_notes(ck.hir) {
+                    *diag = diag.clone().with_note(note);
+                }
+            }
+        }
+    }
     if !partial && !diagnostics.is_empty() {
         return (TypedProgram::empty(hir), diagnostics);
     }
@@ -300,6 +328,7 @@ fn check_impl(
         var_bindings: std::collections::HashSet::new(),
         live_mode_defs: locals.live_mode_defs,
         boxed_var_captures: std::collections::BTreeSet::new(),
+        hole_infos,
         inspection_scopes,
         staging,
         proofs,
@@ -733,6 +762,7 @@ pub(super) struct Checker<'a> {
     pub(super) via_callable_coercions: HashMap<Span, Vec<Mode>>,
     pub(super) slice_view_coercions: HashMap<Span, super::SliceViewKind>,
     pub(super) closure_consumed_linear: HashMap<Span, Vec<DefinitionId>>,
+    pub(super) hole_infos: HashMap<Span, super::HoleTypeInfo>,
     pub(super) inspection_scopes: HashMap<Span, ScopeId>,
     pub(super) staging: CheckerStagingTables<'a>,
     pub(super) proofs: CheckerProofTables<'a>,
@@ -788,6 +818,7 @@ impl<'a> Checker<'a> {
             via_callable_coercions: HashMap::new(),
             slice_view_coercions: HashMap::new(),
             closure_consumed_linear: HashMap::new(),
+            hole_infos: HashMap::new(),
             inspection_scopes: HashMap::new(),
             staging: CheckerStagingTables::default(),
             proofs: CheckerProofTables::default(),
@@ -1133,6 +1164,7 @@ impl<'a> Checker<'a> {
             via_callable_coercions: HashMap::new(),
             slice_view_coercions: HashMap::new(),
             closure_consumed_linear: HashMap::new(),
+            hole_infos: HashMap::new(),
             inspection_scopes: HashMap::new(),
             staging: CheckerStagingTables::borrowed(&program.staging),
             proofs: CheckerProofTables::borrowed(&program.proofs),

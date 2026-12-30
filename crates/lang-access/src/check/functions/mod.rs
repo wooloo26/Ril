@@ -796,7 +796,7 @@ impl Analyzer<'_> {
             returns: ctx.return_values,
             updates,
             storage_flow,
-            normal_exit: !exits.is_empty(),
+            normal_exit: !exits.is_empty() || (has_holes && callable.result != Ty::Never),
             capture_names: captures,
             capture_decls,
             invalid_captures,

@@ -681,7 +681,7 @@ impl Checker<'_> {
                 Ty::Never
             }
             Expr::Hole => {
-                self.error(Code::E0360, span, "unfinished expression hole");
+                self.record_hole_probe(env, span, ctx.expected, ctx.check_tail);
                 Ty::Never
             }
         };

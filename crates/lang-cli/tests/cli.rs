@@ -1539,4 +1539,29 @@ fn cli_doc_expand_signatures_auto_fix_hints_and_e0120_help() {
             "expected E0120 help containing `{expected_help}` for {filename}, got:\n{err}"
         );
     }
+
+    // 6. Interactive `...` hole probe in `ril check` (without `--with-lint`) surfaces both
+    //    type/DBM notes and access/linear notes.
+    let hole_file = dir.path().join("hole_probe.ril");
+    fs::write(
+        &hole_file,
+        "pub linear type nom Handle(int)\npub fn build(n: Nat) -> new []int {\n    let h = Handle::(1)\n    if n > 0 {\n        ...\n    } else {\n        let Handle::(_) = h\n        []\n    }\n}\n",
+    )
+    .unwrap();
+    let hole_chk = Command::new(ril_bin())
+        .args(["check"])
+        .arg(&hole_file)
+        .output()
+        .unwrap();
+    assert!(!hole_chk.status.success());
+    let hole_err = String::from_utf8_lossy(&hole_chk.stderr);
+    assert!(
+        hole_err.contains("E0360")
+            && hole_err.contains("expected type: `[]int`")
+            && hole_err.contains("known here:")
+            && hole_err.contains("n >= 1")
+            && hole_err.contains("expected return access: `new`")
+            && hole_err.contains("pending linear obligation(s): h: Handle"),
+        "expected full interactive hole probe notes in `ril check`, got:\n{hole_err}"
+    );
 }

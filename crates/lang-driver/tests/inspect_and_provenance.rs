@@ -930,3 +930,132 @@ pub mut fn bad_elem_write_only(mut xs: []int |> NonEmpty, i: int |> InBounds<xs>
         "element-only mutation must not emit false len(xs) invalidation note, got {elem_notes:?}"
     );
 }
+
+#[test]
+fn hole_probe_reports_expected_type_known_facts_locals_access_linear_and_no_cascades() {
+    let analyze = |src: &str| {
+        let mut pkg = VirtualPackage::new(Unit::Lib);
+        pkg.entry = Path::new("src/main.ril").into();
+        pkg.insert(Path::new("src/main.ril").into(), src.as_bytes().to_vec());
+        Driver
+            .with_options(CompileOptions::default())
+            .analyze_partial(&pkg)
+    };
+
+    // 1. Expected refined type + DBM known facts + lexical locals.
+    let refined_src = r#"
+pub fn fill_pos(xs: []int, x: int) -> Positive {
+    let y = x + 1
+    if x > 0 && len(xs) > 2 {
+        ...
+    } else {
+        1
+    }
+}
+"#;
+    let partial = analyze(refined_src);
+    assert_eq!(
+        partial.diagnostics.len(),
+        1,
+        "expected only E0360 without cascades, got {:#?}",
+        partial.diagnostics
+    );
+    let diag = &partial.diagnostics[0];
+    assert_eq!(diag.code, Some(lang_source::diag::Code::E0360));
+    let notes = diag.notes();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("expected type:") && n.contains("1..")),
+        "expected refined return type note, got {notes:?}"
+    );
+    assert!(
+        notes.iter().any(|n| n.starts_with("known here:")
+            && n.contains("x >= 1")
+            && n.contains("len(xs) >= 3")),
+        "expected DBM known facts note, got {notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("in scope:") && n.contains("xs: []int") && n.contains("y: int")),
+        "expected lexical locals note, got {notes:?}"
+    );
+
+    // 2. Access return mode (`new`), pending linear binding, uninspected Result, active handler,
+    //    and zero cascading E0527/E0625/E0626/E0529 errors.
+    let access_src = r#"
+pub linear type nom Tok(int)
+pub eff Ping { fn ping() -> () }
+
+fn fallible() -> !<int, str> { Ok(1) }
+
+pub mut fn wip(mut buf: []int) @Ping -> new []int {
+    let tok = Tok::(7)
+    let res = fallible()
+    ...
+}
+"#;
+    let access_partial = analyze(access_src);
+    let codes: Vec<_> = access_partial
+        .diagnostics
+        .iter()
+        .filter_map(|d| d.code)
+        .collect();
+    assert_eq!(
+        codes,
+        vec![lang_source::diag::Code::E0360],
+        "hole must suppress cascading E0527/E0625/E0626/E0529, got {:#?}",
+        access_partial.diagnostics
+    );
+    let anotes = access_partial.diagnostics[0].notes();
+    assert!(
+        anotes
+            .iter()
+            .any(|n| n.contains("expected return access: `new`")),
+        "expected `new` return access note, got {anotes:?}"
+    );
+    assert!(
+        anotes
+            .iter()
+            .any(|n| n.starts_with("pending linear obligation(s):") && n.contains("tok: Tok")),
+        "expected pending linear note, got {anotes:?}"
+    );
+    assert!(
+        anotes
+            .iter()
+            .any(|n| n.starts_with("uninspected fallible result(s):") && n.contains("res:")),
+        "expected uninspected result note, got {anotes:?}"
+    );
+    assert!(
+        anotes
+            .iter()
+            .any(|n| n.starts_with("enclosing signature:") && n.contains("@Ping")),
+        "expected signature effect note, got {anotes:?}"
+    );
+
+    // 3. Unconstrained hole (`let x = ...`) and caller of stubbed helper still checked cleanly.
+    let unconstrained_src = r#"
+fn helper() -> int { ... }
+pub fn caller() -> int {
+    let v = helper()
+    let u = ...
+    v + u
+}
+"#;
+    let u_partial = analyze(unconstrained_src);
+    let hole_diags: Vec<_> = u_partial
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(lang_source::diag::Code::E0360))
+        .collect();
+    assert_eq!(hole_diags.len(), 2, "expected 2 E0360 holes");
+    assert!(
+        hole_diags.iter().any(|d| d
+            .notes()
+            .iter()
+            .any(|n| n == "expected type: unconstrained")),
+        "expected unconstrained note for `let u = ...`, got {:#?}",
+        hole_diags
+    );
+}

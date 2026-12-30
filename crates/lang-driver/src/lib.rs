@@ -751,7 +751,10 @@ impl Compiler {
         } else {
             let error_spans: Vec<lang_source::span::Span> = diagnostics
                 .iter()
-                .filter(|d| d.severity == lang_source::diag::Severity::Error)
+                .filter(|d| {
+                    d.severity == lang_source::diag::Severity::Error
+                        && d.code != Some(lang_source::diag::Code::E0360)
+                })
                 .filter_map(|d| d.primary)
                 .collect();
             let (analysis, access_diags) = access::check_partial_isolated(
@@ -761,6 +764,18 @@ impl Compiler {
                 pkg.no,
                 &error_spans,
             );
+            if !analysis.hole_contexts.is_empty() {
+                for diag in &mut diagnostics {
+                    if diag.code == Some(lang_source::diag::Code::E0360)
+                        && let Some(span) = diag.primary
+                        && let Some(hole_ctx) = analysis.hole_contexts.get(&span)
+                    {
+                        for note in hole_ctx.diagnostic_notes() {
+                            *diag = diag.clone().with_note(note);
+                        }
+                    }
+                }
+            }
             diagnostics.extend(access_diags);
             let stage = if had_hir_errors { "hir" } else { "type" };
             (Some(Arc::new(analysis)), stage)
