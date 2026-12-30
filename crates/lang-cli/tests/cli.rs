@@ -635,11 +635,11 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     );
     fs::write(
         cons.join("ril.toml"),
-        "[package]\nname = \"consumer\"\nentry = \"src/lib.ril\"\n\n[dependencies]\nprovider = \"../provider_ifaces\"\n",
+        "[package]\nname = \"consumer\"\n\n[dependencies]\nprovider = \"../provider_ifaces\"\n",
     )
     .unwrap();
     fs::write(
-        cons.join("src/lib.ril"),
+        cons.join("src/consumer.ril"),
         "use provider/token\nuse provider/helper\npub fn ok() -> int { Helper::read_id(Token::make(7)) }\npub fn bad() -> int { let t = Token::make(7)\n t._.id }\n",
     )
     .unwrap();
@@ -663,7 +663,7 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     fs::create_dir_all(c_dir.join("src")).unwrap();
     fs::write(p_dir.join("ril.toml"), "[package]\nname = \"provider\"\n").unwrap();
     fs::write(
-        p_dir.join("src/lib.ril"),
+        p_dir.join("src/provider.ril"),
         "pub type Counter = .{ var value: int }\n\
 pub type nom Port(1..=65535)\n\
 pub mut fn bump(mut c: Counter, delta: int |> Positive) -> () { c.value += delta }\n\
@@ -678,7 +678,7 @@ pub fn make_port(n: 1..=65535) -> Port { Port::(n) }\n",
     .unwrap();
     fs::write(
         c_dir.join("src/main.ril"),
-        "use std/io\nuse provider/lib\nfn main() @io -> () {\n    with Io::host()\n    let mut c = Lib::Counter.{ var value: 40 }\n    Lib::bump(mut c, 2)\n    let v = Lib::peek(ref c)\n    let p = Lib::make_port(15)\n    let port_num = p._\n    Io::println(\"{v}:{port_num}\")\n}\n",
+        "use std/io\nuse provider\nfn main() @io -> () {\n    with Io::host()\n    let mut c = Provider::Counter.{ var value: 40 }\n    Provider::bump(mut c, 2)\n    let v = Provider::peek(ref c)\n    let p = Provider::make_port(15)\n    let port_num = p._\n    Io::println(\"{v}:{port_num}\")\n}\n",
     )
     .unwrap();
     let run_pub = Command::new(ril_bin())
@@ -847,13 +847,13 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     fs::create_dir_all(core_dir.join("src")).unwrap();
     fs::write(core_dir.join("ril.toml"), "[package]\nname = \"core\"\n").unwrap();
     fs::write(
-        core_dir.join("src/lib.ril"),
+        core_dir.join("src/core.ril"),
         "pub fn clamp_u16(x: int) -> int {\n    match {\n        x < 0 -> 0\n        x > 65535 -> 65535\n        _ -> x\n    }\n}\n",
     )
     .unwrap();
     fs::write(
-        core_dir.join("src/lib_test.ril"),
-        "use std/test::(Case, assert_eq)\nuse pkg/lib\n\nmeta[Case]\nfn core_clamp_works() -> () {\n    assert_eq(Lib::clamp_u16(-5), 0)\n    assert_eq(Lib::clamp_u16(42), 42)\n    assert_eq(Lib::clamp_u16(70000), 65535)\n}\n",
+        core_dir.join("src/core_test.ril"),
+        "use std/test::(Case, assert_eq)\nuse pkg as Core\n\nmeta[Case]\nfn core_clamp_works() -> () {\n    assert_eq(Core::clamp_u16(-5), 0)\n    assert_eq(Core::clamp_u16(42), 42)\n    assert_eq(Core::clamp_u16(70000), 65535)\n}\n",
     )
     .unwrap();
 
@@ -867,12 +867,12 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         sim_dir.join("src/main.ril"),
-        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    with Io::output_host()\n    Io::println(\"{Lib::clamp_u16(123)}\")\n}\n",
+        "use std/io\nuse core\n\nfn main() @io -> () {\n    with Io::output_host()\n    Io::println(\"{Core::clamp_u16(123)}\")\n}\n",
     )
     .unwrap();
     fs::write(
         sim_dir.join("src/sim_test.ril"),
-        "use std/test::(Case, assert_eq)\nuse core/lib\n\nmeta[Case]\nfn sim_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(123), 123)\n}\n",
+        "use std/test::(Case, assert_eq)\nuse core\n\nmeta[Case]\nfn sim_uses_core() -> () {\n    assert_eq(Core::clamp_u16(123), 123)\n}\n",
     )
     .unwrap();
 
@@ -886,12 +886,12 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         cloud_dir.join("src/main.ril"),
-        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    with Io::host()\n    Io::println(\"{Lib::clamp_u16(456)}\")\n}\n",
+        "use std/io\nuse core\n\nfn main() @io -> () {\n    with Io::host()\n    Io::println(\"{Core::clamp_u16(456)}\")\n}\n",
     )
     .unwrap();
     fs::write(
         cloud_dir.join("src/cloud_test.ril"),
-        "use std/test::(Case, assert_eq)\nuse core/lib\n\nmeta[Case]\nfn cloud_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(456), 456)\n}\n",
+        "use std/test::(Case, assert_eq)\nuse core\n\nmeta[Case]\nfn cloud_uses_core() -> () {\n    assert_eq(Core::clamp_u16(456), 456)\n}\n",
     )
     .unwrap();
 
@@ -905,12 +905,12 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         edge_dir.join("src/main.ril"),
-        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    with Io::host()\n    Io::println(\"edge:{Lib::clamp_u16(789)}\")\n}\n",
+        "use std/io\nuse core\n\nfn main() @io -> () {\n    with Io::host()\n    Io::println(\"edge:{Core::clamp_u16(789)}\")\n}\n",
     )
     .unwrap();
     fs::write(
         edge_dir.join("src/edge_test.ril"),
-        "use std/test::(Case, assert_eq)\nuse core/lib\n\nmeta[Case]\nfn edge_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(789), 789)\n}\n",
+        "use std/test::(Case, assert_eq)\nuse core\n\nmeta[Case]\nfn edge_uses_core() -> () {\n    assert_eq(Core::clamp_u16(789), 789)\n}\n",
     )
     .unwrap();
 
@@ -924,12 +924,12 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         fw_dir.join("src/main.ril"),
-        "use core/lib\n\nfn main() -> () {\n    let _ = Lib::clamp_u16(99999)\n}\n",
+        "use core\n\nfn main() -> () {\n    let _ = Core::clamp_u16(99999)\n}\n",
     )
     .unwrap();
     fs::write(
         fw_dir.join("src/fw_test.ril"),
-        "use std/test::(Case)\nuse core/lib\n\nmeta[Case]\nfn fw_no_alloc_check() -> () {\n    if Lib::clamp_u16(99999) != 65535 {\n        panic(\"clamp failed\")\n    }\n}\n",
+        "use std/test::(Case)\nuse core\n\nmeta[Case]\nfn fw_no_alloc_check() -> () {\n    if Core::clamp_u16(99999) != 65535 {\n        panic(\"clamp failed\")\n    }\n}\n",
     )
     .unwrap();
 
@@ -1564,4 +1564,159 @@ fn cli_doc_expand_signatures_auto_fix_hints_and_e0120_help() {
             && hole_err.contains("pending linear obligation(s): h: Handle"),
         "expected full interactive hole probe notes in `ril check`, got:\n{hole_err}"
     );
+}
+
+#[test]
+fn cli_package_root_folding_transitive_deps_and_hybrid_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // Diamond transitive dependencies with distinct local aliases:
+    //   app -> mid_a -> (util = leaf)
+    //   app -> mid_b -> (base = leaf)
+    // `app` never lists `leaf` in its own ril.toml.
+    let leaf = root.join("leaf");
+    let mid_a = root.join("mid_a");
+    let mid_b = root.join("mid_b");
+    let app = root.join("app");
+    for d in [&leaf, &mid_a, &mid_b, &app] {
+        fs::create_dir_all(d.join("src")).unwrap();
+    }
+
+    fs::write(leaf.join("ril.toml"), "[package]\nname = \"leaf\"\n").unwrap();
+    fs::write(
+        leaf.join("src/leaf.ril"),
+        "pub type nom Val(int)\npub fn make(n: int) -> Val { Val::(n) }\npub fn get(v: Val) -> int { v._ }\n",
+    )
+    .unwrap();
+
+    fs::write(
+        mid_a.join("ril.toml"),
+        "[package]\nname = \"mid_a\"\n\n[dependencies]\nutil = { path = \"../leaf\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        mid_a.join("src/mid_a.ril"),
+        "use util\npub fn wrap_a(n: int) -> Util::Val { Util::make(n + 10) }\n",
+    )
+    .unwrap();
+
+    fs::write(
+        mid_b.join("ril.toml"),
+        "[package]\nname = \"mid_b\"\n\n[dependencies]\nbase = { path = \"../leaf\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        mid_b.join("src/mid_b.ril"),
+        "use base\nuse pkg/extra\npub fn unwrap_b(v: Base::Val) -> int { Base::get(v) + Extra::bonus() }\n",
+    )
+    .unwrap();
+    fs::write(
+        mid_b.join("src/extra.ril"),
+        "use pkg as MidB\npub fn bonus() -> int { let _ = MidB::unwrap_b; 2 }\n",
+    )
+    .unwrap();
+
+    // Hybrid bin+lib package: both `src/main.ril` and `src/app.ril`.
+    fs::write(
+        app.join("ril.toml"),
+        "[package]\nname = \"app\"\n\n[dependencies]\nmid_a = { path = \"../mid_a\" }\nmid_b = { path = \"../mid_b\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/app.ril"),
+        "use mid_a\nuse mid_b\npub fn compute(x: int) -> int { MidB::unwrap_b(MidA::wrap_a(x)) }\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.ril"),
+        "use std/io\nuse pkg as App\nfn main() @io -> () {\n    with Io::host()\n    Io::println(\"{App::compute(30)}\")\n}\n",
+    )
+    .unwrap();
+
+    // 1. Run binary entrypoint (exercises transitive diamond + alias isolation + intra-pkg `use pkg as App`).
+    let run_app = Command::new(ril_bin())
+        .args(["run"])
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        run_app.status.success(),
+        "hybrid transitive run failed: {}",
+        String::from_utf8_lossy(&run_app.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_app.stdout), "42\n");
+
+    // 2. Check & emit `.rili` with `--unit lib` on the hybrid package (must pick `src/app.ril`, never E0904).
+    let iface_out = root.join("app.rili");
+    let lib_chk = Command::new(ril_bin())
+        .args(["check", "--unit", "lib", "--emit-interface"])
+        .arg(&iface_out)
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        lib_chk.status.success(),
+        "hybrid --unit lib check failed: {}",
+        String::from_utf8_lossy(&lib_chk.stderr)
+    );
+    assert!(iface_out.is_file());
+
+    // 3. `ril doc` on `app` renders canonical package root `app (App)`.
+    let doc_out = Command::new(ril_bin())
+        .args(["doc"])
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        doc_out.status.success(),
+        "ril doc failed: {}",
+        String::from_utf8_lossy(&doc_out.stderr)
+    );
+    let doc_stdout = String::from_utf8_lossy(&doc_out.stdout);
+    assert!(
+        doc_stdout.contains("app") && doc_stdout.contains("compute"),
+        "unexpected ril doc output:\n{doc_stdout}"
+    );
+
+    // 4. Reject stuttering `src/<name>/` subdirectory eagerly.
+    let bad_sub = root.join("bad_sub");
+    fs::create_dir_all(bad_sub.join("src/bad_sub")).unwrap();
+    fs::write(bad_sub.join("ril.toml"), "[package]\nname = \"bad_sub\"\n").unwrap();
+    fs::write(
+        bad_sub.join("src/bad_sub.ril"),
+        "pub fn ok() -> int { 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        bad_sub.join("src/bad_sub/wire.ril"),
+        "pub fn w() -> int { 2 }\n",
+    )
+    .unwrap();
+    let bad_sub_chk = Command::new(ril_bin())
+        .args(["check"])
+        .arg(&bad_sub)
+        .output()
+        .unwrap();
+    assert!(!bad_sub_chk.status.success());
+
+    // 5. Reject `package.entry` pointing to `src/<name>.ril`.
+    let bad_entry = root.join("bad_entry");
+    fs::create_dir_all(bad_entry.join("src")).unwrap();
+    fs::write(
+        bad_entry.join("ril.toml"),
+        "[package]\nname = \"bad_entry\"\nentry = \"src/bad_entry.ril\"\n",
+    )
+    .unwrap();
+    fs::write(
+        bad_entry.join("src/bad_entry.ril"),
+        "pub fn ok() -> int { 1 }\n",
+    )
+    .unwrap();
+    let bad_entry_chk = Command::new(ril_bin())
+        .args(["check"])
+        .arg(&bad_entry)
+        .output()
+        .unwrap();
+    assert!(!bad_entry_chk.status.success());
 }

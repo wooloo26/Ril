@@ -3,7 +3,7 @@
 use std/env
 use std/os
 use std/process
-use cli/cli
+use cli
 use pkg/runner
 
 fn main() @io -> () {

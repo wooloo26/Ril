@@ -9,10 +9,10 @@ use lang_session::{Unit, VirtualPackage};
 use super::{
     MountInfo, PackageManifest, TestManifestConfig, default_root_resource_roots,
     loader::{
-        check_manifest_cycles, load_package_with_paths, load_pending_files, queue_stdlib_overlays,
+        check_manifest_cycles, check_no_stuttering_pkg_subdir, load_package_with_paths,
+        load_pending_files, queue_stdlib_overlays, register_dependencies,
     },
     manifest::{find_package_manifest, parse_manifest},
-    resolve_dep_mount,
 };
 
 /// Classification of a discovered native Ril test target.
@@ -341,6 +341,7 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
     }
     let root_pkg_dir = target.manifest_dir.clone();
 
+    let mut canon_dir_to_mount = BTreeMap::new();
     let (base_dir, entry_mount, logical_prefix): (PathBuf, &str, PathBuf) = match target.kind {
         TestTargetKind::WhiteBox => {
             let dir = target
@@ -348,15 +349,28 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 .as_ref()
                 .ok_or("white-box target missing manifest_dir")?;
             let src = dir.join("src");
+            let pkg_name = manifest_parsed
+                .as_ref()
+                .filter(|(_, m)| !m.is_stdlib)
+                .and_then(|(_, m)| m.name.clone());
+            if let Some(ref name) = pkg_name {
+                package.package_names.insert("pkg".to_owned(), name.clone());
+            }
             package
                 .resource_roots
                 .insert("pkg".to_owned(), root_resource_roots.clone());
+            canon_dir_to_mount.insert(
+                dir.canonicalize().unwrap_or_else(|_| dir.clone()),
+                "pkg".to_owned(),
+            );
             mounts.insert(
                 "pkg".to_owned(),
                 MountInfo {
                     source_root: src.clone(),
                     package_root: root_pkg_dir.clone(),
+                    package_name: pkg_name,
                     resource_roots: root_resource_roots.clone(),
+                    dep_mounts: BTreeMap::new(),
                 },
             );
             (src, "pkg", PathBuf::from("pkg"))
@@ -375,7 +389,9 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 MountInfo {
                     source_root: tests_dir.clone(),
                     package_root: root_pkg_dir.clone(),
+                    package_name: None,
                     resource_roots: root_resource_roots.clone(),
+                    dep_mounts: BTreeMap::new(),
                 },
             );
             if let Some(pkg_name) = &target.package_name {
@@ -383,12 +399,21 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 package
                     .resource_roots
                     .insert(pkg_name.clone(), root_resource_roots.clone());
+                package
+                    .package_names
+                    .insert(pkg_name.clone(), pkg_name.clone());
+                canon_dir_to_mount.insert(
+                    dir.canonicalize().unwrap_or_else(|_| dir.clone()),
+                    pkg_name.clone(),
+                );
                 mounts.insert(
                     pkg_name.clone(),
                     MountInfo {
                         source_root: if src.is_dir() { src } else { dir.clone() },
                         package_root: root_pkg_dir.clone(),
+                        package_name: Some(pkg_name.clone()),
                         resource_roots: root_resource_roots.clone(),
+                        dep_mounts: BTreeMap::new(),
                     },
                 );
             }
@@ -405,7 +430,9 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 MountInfo {
                     source_root: tests_dir.clone(),
                     package_root: root_pkg_dir.clone(),
+                    package_name: None,
                     resource_roots: root_resource_roots.clone(),
+                    dep_mounts: BTreeMap::new(),
                 },
             );
             queue_stdlib_overlays(dir, &mut pending);
@@ -422,7 +449,9 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 MountInfo {
                     source_root: internal_dir.clone(),
                     package_root: root_pkg_dir.clone(),
+                    package_name: None,
                     resource_roots: root_resource_roots.clone(),
+                    dep_mounts: BTreeMap::new(),
                 },
             );
             queue_stdlib_overlays(dir, &mut pending);
@@ -439,7 +468,9 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 MountInfo {
                     source_root: base.clone(),
                     package_root: None,
+                    package_name: None,
                     resource_roots: Vec::new(),
+                    dep_mounts: BTreeMap::new(),
                 },
             );
             (base, "pkg", PathBuf::from("pkg"))
@@ -447,20 +478,29 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
     };
 
     if let Some((manifest_dir, manifest)) = &manifest_parsed {
-        for (dep_name, dep_path) in &manifest.dependencies {
-            let dep_mount = resolve_dep_mount(manifest_dir, dep_path);
-            package
-                .resource_roots
-                .insert(dep_name.clone(), dep_mount.resource_roots.clone());
-            mounts.insert(dep_name.clone(), dep_mount);
+        check_no_stuttering_pkg_subdir(manifest_dir, manifest)?;
+        if matches!(target.kind, TestTargetKind::BlackBox)
+            && let Some(pkg_name) = &target.package_name
+        {
+            register_dependencies(
+                &mut package,
+                &mut mounts,
+                &mut canon_dir_to_mount,
+                pkg_name,
+                manifest_dir,
+                manifest,
+                false,
+            )?;
         }
-        for (dep_name, dep_path) in &manifest.dev_dependencies {
-            let dep_mount = resolve_dep_mount(manifest_dir, dep_path);
-            package
-                .resource_roots
-                .insert(dep_name.clone(), dep_mount.resource_roots.clone());
-            mounts.insert(dep_name.clone(), dep_mount);
-        }
+        register_dependencies(
+            &mut package,
+            &mut mounts,
+            &mut canon_dir_to_mount,
+            entry_mount,
+            manifest_dir,
+            manifest,
+            true,
+        )?;
     }
 
     let _ = entry_mount;

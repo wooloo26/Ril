@@ -5,8 +5,8 @@ use std/fs
 use std/path
 use std/process
 use std/time
-use cli/cli
-use json/json
+use cli
+use json
 
 pkg type sum Suite {
     Gc

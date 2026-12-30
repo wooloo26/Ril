@@ -6,8 +6,8 @@ use std/io
 use std/path
 use std/process
 use std/time
-use cli/cli
-use json/json
+use cli
+use json
 use pkg/common
 
 type nom ToolAvailability(.{

@@ -24,7 +24,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::CompileOptions;
 
-const DISK_SCHEMA_VERSION: u32 = 1;
+const DISK_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) type ContentDigest = [u8; 32];
 
@@ -92,6 +92,8 @@ pub(crate) struct PackageKey {
     pub(crate) allow_resources: bool,
     pub(crate) resource_roots: BTreeMap<String, Vec<String>>,
     pub(crate) resource_errors: BTreeMap<(String, String), String>,
+    pub(crate) package_names: BTreeMap<String, String>,
+    pub(crate) dep_mounts: BTreeMap<(String, String), String>,
 }
 
 impl PackageKey {
@@ -106,6 +108,8 @@ impl PackageKey {
         allow_resources: bool,
         resource_roots: BTreeMap<String, Vec<String>>,
         resource_errors: BTreeMap<(String, String), String>,
+        package_names: BTreeMap<String, String>,
+        dep_mounts: BTreeMap<(String, String), String>,
     ) -> Self {
         let unit = match unit {
             Unit::Bin => "bin",
@@ -123,6 +127,8 @@ impl PackageKey {
             allow_resources,
             resource_roots,
             resource_errors,
+            package_names,
+            dep_mounts,
         }
     }
 }

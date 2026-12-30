@@ -179,6 +179,22 @@ impl FileSet {
         Ok(())
     }
 
+    fn package_name(&mut self, spec: &str) -> Result<(), String> {
+        let (mount, name) = match spec.split_once('=') {
+            Some((m, n)) => (m.trim(), n.trim()),
+            None => ("pkg", spec.trim()),
+        };
+        if mount.is_empty() || name.is_empty() {
+            return Err("@package-name requires `<mount>=<name>` or `<name>`".into());
+        }
+        self.package
+            .as_mut()
+            .ok_or("internal suite state")?
+            .package_names
+            .insert(mount.to_owned(), name.to_owned());
+        Ok(())
+    }
+
     fn source(&mut self, line: &str, number: usize) {
         if let Some(res_key) = &self.active_resource {
             if let Some(package) = &mut self.package {
@@ -401,6 +417,10 @@ impl CaseBuilder {
             "resource-roots" => {
                 self.require_source()?;
                 self.current.resource_roots(value)?;
+            }
+            "package-name" => {
+                self.require_source()?;
+                self.current.package_name(value)?;
             }
             "forbid" => {
                 let codes = value

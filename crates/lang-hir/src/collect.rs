@@ -27,7 +27,17 @@ pub fn lower_for_target(
     entry: FileId,
     target: CompileTarget,
 ) -> Result<Program, Vec<Diagnostic>> {
-    let (program, errors) = lower_impl(files, entry, target, false);
+    lower_with_packages(files, entry, target, BTreeMap::new(), BTreeMap::new())
+}
+
+pub fn lower_with_packages(
+    files: Vec<File>,
+    entry: FileId,
+    target: CompileTarget,
+    package_names: BTreeMap<String, String>,
+    dep_mounts: BTreeMap<(String, String), String>,
+) -> Result<Program, Vec<Diagnostic>> {
+    let (program, errors) = lower_impl(files, entry, target, package_names, dep_mounts, false);
     if errors.is_empty() {
         Ok(program)
     } else {
@@ -46,13 +56,25 @@ pub fn lower_partial_for_target(
     entry: FileId,
     target: CompileTarget,
 ) -> (Program, Vec<Diagnostic>) {
-    lower_impl(files, entry, target, true)
+    lower_partial_with_packages(files, entry, target, BTreeMap::new(), BTreeMap::new())
+}
+
+pub fn lower_partial_with_packages(
+    files: Vec<File>,
+    entry: FileId,
+    target: CompileTarget,
+    package_names: BTreeMap<String, String>,
+    dep_mounts: BTreeMap<(String, String), String>,
+) -> (Program, Vec<Diagnostic>) {
+    lower_impl(files, entry, target, package_names, dep_mounts, true)
 }
 
 fn lower_impl(
     files: Vec<File>,
     entry: FileId,
     target: CompileTarget,
+    package_names: BTreeMap<String, String>,
+    dep_mounts: BTreeMap<(String, String), String>,
     partial: bool,
 ) -> (Program, Vec<Diagnostic>) {
     let mut program = Program {
@@ -85,6 +107,8 @@ fn lower_impl(
         entry,
         prelude: ScopeId(0),
         resource_ctx: crate::ResourceContext::default(),
+        package_names,
+        dep_mounts,
     };
     program.init_prelude();
     let units: Vec<_> = program
@@ -128,11 +152,21 @@ fn lower_impl(
         } else {
             Visibility::Package
         };
-        let root = program.new_scope(id, package, None, cap);
+        let root = program.new_scope(id, package.clone(), None, cap);
         program.scope_mut(root).primitive_module = builtins::module(&path);
         program.roots.insert(id.0, root);
         if kind != FileKind::Executable {
-            let name = module_key(&path);
+            if let Some(pkg_name) = package_root_name(&package, &program.package_names)
+                && let Some(first_rel) = first_relative_subdir(&path)
+                && first_rel == pkg_name
+            {
+                errors.push(Diagnostic::error(
+                    Code::E0203,
+                    Span::new(id, 0, 0),
+                    format!("subdirectory '{pkg_name}' cannot share the package name"),
+                ));
+            }
+            let name = module_key_with_packages(&path, &program.package_names);
             if program
                 .modules
                 .insert(name, root)
@@ -173,7 +207,36 @@ fn mount(path: &Path) -> &str {
         .unwrap_or("pkg")
 }
 
+pub(crate) fn package_root_name<'a>(
+    mount: &'a str,
+    package_names: &'a BTreeMap<String, String>,
+) -> Option<&'a str> {
+    if mount == "std" {
+        return None;
+    }
+    if mount == "pkg" {
+        package_names.get("pkg").map(String::as_str)
+    } else {
+        Some(package_names.get(mount).map_or(mount, String::as_str))
+    }
+}
+
+fn first_relative_subdir(path: &Path) -> Option<&str> {
+    let mut comps = path.components();
+    let count = path.components().count();
+    if count >= 3 {
+        let _mount = comps.next()?;
+        comps.next()?.as_os_str().to_str()
+    } else {
+        None
+    }
+}
+
 pub fn module_key(path: &Path) -> PathBuf {
+    module_key_with_packages(path, &BTreeMap::new())
+}
+
+pub fn module_key_with_packages(path: &Path, package_names: &BTreeMap<String, String>) -> PathBuf {
     let mut result = if path.components().count() == 1 {
         Path::new("pkg").join(path)
     } else {
@@ -188,7 +251,17 @@ pub fn module_key(path: &Path) -> PathBuf {
             .to_owned();
         result.set_file_name(stem);
     }
-    if result.components().count() >= 3
+    let count = result.components().count();
+    if count == 2 {
+        let mut comps = result.components();
+        if let (Some(first), Some(second)) = (comps.next(), comps.next())
+            && let (Some(mount), Some(stem)) =
+                (first.as_os_str().to_str(), second.as_os_str().to_str())
+            && package_root_name(mount, package_names) == Some(stem)
+        {
+            result.pop();
+        }
+    } else if count >= 3
         && let Some(stem) = result.file_name()
         && let Some(parent) = result.parent()
         && parent.file_name() == Some(stem)

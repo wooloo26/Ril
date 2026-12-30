@@ -317,6 +317,104 @@ pub(super) fn load_stdlib_package(
     Ok((package, disk_paths))
 }
 
+pub(super) fn check_no_stuttering_pkg_subdir(
+    manifest_dir: &Path,
+    manifest: &PackageManifest,
+) -> Result<(), String> {
+    if manifest.is_stdlib {
+        return Ok(());
+    }
+    if let Some(pkg_name) = manifest.name.as_deref() {
+        let src_dir = manifest_dir.join("src");
+        let bad_dir = src_dir.join(pkg_name);
+        if bad_dir.is_dir() {
+            return Err(format!(
+                "{}: subdirectory `{}` cannot share package name `{pkg_name}`",
+                bad_dir.display(),
+                bad_dir.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn register_dependencies(
+    package: &mut VirtualPackage,
+    mounts: &mut BTreeMap<String, MountInfo>,
+    canon_dir_to_mount: &mut BTreeMap<PathBuf, String>,
+    parent_mount: &str,
+    manifest_dir: &Path,
+    manifest: &PackageManifest,
+    include_dev: bool,
+) -> Result<(), String> {
+    let mut deps: Vec<(&String, &PathBuf)> = manifest.dependencies.iter().collect();
+    if include_dev {
+        deps.extend(manifest.dev_dependencies.iter());
+    }
+    for (local_alias, dep_path) in deps {
+        let (dep_mount_info, dep_manifest_opt) = resolve_dep_mount(manifest_dir, dep_path)?;
+        let canon_key = dep_mount_info.package_root.clone().unwrap_or_else(|| {
+            dep_mount_info
+                .source_root
+                .canonicalize()
+                .unwrap_or_else(|_| dep_mount_info.source_root.clone())
+        });
+        let canonical_mount = if let Some(existing) = canon_dir_to_mount.get(&canon_key) {
+            existing.clone()
+        } else {
+            let chosen = if !mounts.contains_key(local_alias.as_str()) {
+                local_alias.clone()
+            } else {
+                let mut idx = 2usize;
+                loop {
+                    let candidate = format!("{local_alias}__{idx}");
+                    if !mounts.contains_key(&candidate) {
+                        break candidate;
+                    }
+                    idx += 1;
+                }
+            };
+            if let Some((ref dep_dir, ref dep_m)) = dep_manifest_opt {
+                check_no_stuttering_pkg_subdir(dep_dir, dep_m)?;
+            }
+            package
+                .resource_roots
+                .insert(chosen.clone(), dep_mount_info.resource_roots.clone());
+            if let Some(ref pkg_name) = dep_mount_info.package_name {
+                package
+                    .package_names
+                    .insert(chosen.clone(), pkg_name.clone());
+            }
+            canon_dir_to_mount.insert(canon_key, chosen.clone());
+            mounts.insert(chosen.clone(), dep_mount_info);
+            if let Some((ref dep_dir, ref dep_m)) = dep_manifest_opt {
+                register_dependencies(
+                    package,
+                    mounts,
+                    canon_dir_to_mount,
+                    &chosen,
+                    dep_dir,
+                    dep_m,
+                    false,
+                )?;
+            }
+            chosen
+        };
+        if let Some(parent_info) = mounts.get_mut(parent_mount) {
+            parent_info
+                .dep_mounts
+                .insert(local_alias.clone(), canonical_mount.clone());
+        }
+        if canonical_mount != *local_alias {
+            package.dep_mounts.insert(
+                (parent_mount.to_owned(), local_alias.clone()),
+                canonical_mount,
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn load_package(entry: &Path, unit: Unit) -> Result<VirtualPackage, String> {
     load_package_with_paths(entry, unit).map(|(pkg, _)| pkg)
 }
@@ -357,7 +455,7 @@ pub fn load_package_with_paths(
                 toml_path.display()
             ));
         }
-        let entry_path = super::resolve_package_entry(&entry, &manifest);
+        let entry_path = super::resolve_package_entry(&entry, &manifest, Some(unit))?;
         let dir = entry;
         entry = entry_path
             .canonicalize()
@@ -377,7 +475,7 @@ pub fn load_package_with_paths(
                 entry.display()
             ));
         }
-        let entry_path = super::resolve_package_entry(&dir, &manifest);
+        let entry_path = super::resolve_package_entry(&dir, &manifest, Some(unit))?;
         entry = entry_path
             .canonicalize()
             .map_err(|err| format!("{}: {err}", entry_path.display()))?;
@@ -443,6 +541,19 @@ pub fn load_package_with_paths(
         .and_then(|(_, m)| m.resource_roots.clone())
         .unwrap_or_else(default_root_resource_roots);
     let root_pkg_dir = manifest_info.as_ref().map(|(dir, _)| dir.clone());
+    let root_pkg_name = if !in_manifest_tests && !in_stdlib_internal {
+        manifest_info
+            .as_ref()
+            .filter(|(_, m)| !m.is_stdlib)
+            .and_then(|(_, m)| m.name.clone())
+    } else {
+        None
+    };
+    if let Some(ref name) = root_pkg_name {
+        package
+            .package_names
+            .insert(entry_mount.to_owned(), name.clone());
+    }
     package
         .resource_roots
         .insert(entry_mount.to_owned(), root_resource_roots.clone());
@@ -451,28 +562,25 @@ pub fn load_package_with_paths(
         MountInfo {
             source_root: package_dir.clone(),
             package_root: root_pkg_dir.clone(),
+            package_name: root_pkg_name.clone(),
             resource_roots: root_resource_roots.clone(),
+            dep_mounts: BTreeMap::new(),
         },
     )]);
+    let mut canon_dir_to_mount = BTreeMap::new();
+    if !in_manifest_tests
+        && !in_stdlib_internal
+        && let Some(ref dir) = root_pkg_dir
+    {
+        canon_dir_to_mount.insert(
+            dir.canonicalize().unwrap_or_else(|_| dir.clone()),
+            entry_mount.to_owned(),
+        );
+    }
     let mut pending = vec![(package.entry.clone(), entry.clone())];
     if let Some((manifest_dir, manifest)) = &manifest_info {
         check_manifest_cycles(manifest_dir, manifest)?;
-        for (dep_name, dep_path) in &manifest.dependencies {
-            let dep_mount = resolve_dep_mount(manifest_dir, dep_path);
-            package
-                .resource_roots
-                .insert(dep_name.clone(), dep_mount.resource_roots.clone());
-            mounts.insert(dep_name.clone(), dep_mount);
-        }
-        if entry_is_test {
-            for (dep_name, dep_path) in &manifest.dev_dependencies {
-                let dep_mount = resolve_dep_mount(manifest_dir, dep_path);
-                package
-                    .resource_roots
-                    .insert(dep_name.clone(), dep_mount.resource_roots.clone());
-                mounts.insert(dep_name.clone(), dep_mount);
-            }
-        }
+        check_no_stuttering_pkg_subdir(manifest_dir, manifest)?;
         if in_manifest_tests
             && !manifest.is_stdlib
             && let Some(pkg_name) = &manifest.name
@@ -486,15 +594,44 @@ pub fn load_package_with_paths(
             package
                 .resource_roots
                 .insert(pkg_name.clone(), root_resource_roots.clone());
+            package
+                .package_names
+                .insert(pkg_name.clone(), pkg_name.clone());
+            canon_dir_to_mount.insert(
+                manifest_dir
+                    .canonicalize()
+                    .unwrap_or_else(|_| manifest_dir.clone()),
+                pkg_name.clone(),
+            );
             mounts.insert(
                 pkg_name.clone(),
                 MountInfo {
                     source_root: target_root,
                     package_root: Some(manifest_dir.clone()),
+                    package_name: Some(pkg_name.clone()),
                     resource_roots: root_resource_roots.clone(),
+                    dep_mounts: BTreeMap::new(),
                 },
             );
+            register_dependencies(
+                &mut package,
+                &mut mounts,
+                &mut canon_dir_to_mount,
+                pkg_name,
+                manifest_dir,
+                manifest,
+                false,
+            )?;
         }
+        register_dependencies(
+            &mut package,
+            &mut mounts,
+            &mut canon_dir_to_mount,
+            entry_mount,
+            manifest_dir,
+            manifest,
+            entry_is_test,
+        )?;
         if manifest.is_stdlib && in_manifest_tests {
             queue_stdlib_overlays(manifest_dir, &mut pending);
         }
@@ -556,6 +693,17 @@ pub(super) fn load_pending_files(
             module.set_extension("ril");
             let interface = Interface::decode(&data)
                 .map_err(|error| format!("{}: {error}", source_path.display()))?;
+            if let Some(ref pkg_name) = interface.package_name {
+                package
+                    .package_names
+                    .entry(current_mount.to_owned())
+                    .or_insert_with(|| pkg_name.clone());
+                if let Some(info) = mounts.get_mut(current_mount)
+                    && info.package_name.is_none()
+                {
+                    info.package_name = Some(pkg_name.clone());
+                }
+            }
             for (digest, bytes) in &interface.blobs {
                 package.insert_resource(
                     current_mount,
@@ -700,37 +848,58 @@ pub(super) fn load_pending_files(
             }
             let imports = scan_use_imports(&src, &lexed.tokens);
             for parts in imports {
-                let Some(anchor) = parts.first() else {
+                let Some(raw_anchor) = parts.first() else {
                     continue;
                 };
-                if anchor == "std" {
+                if raw_anchor == "std" {
                     continue;
                 }
-                let anchor = if anchor == "pkg" {
-                    current_mount
+                let resolved_anchor: String = if raw_anchor == "pkg" {
+                    current_mount.to_owned()
+                } else if let Some(mapped) = mounts
+                    .get(current_mount)
+                    .and_then(|m| m.dep_mounts.get(raw_anchor))
+                {
+                    mapped.clone()
                 } else {
-                    anchor
+                    raw_anchor.clone()
                 };
+                let anchor = resolved_anchor.as_str();
                 let mount = mounts
                     .entry(anchor.to_owned())
                     .or_insert_with(|| MountInfo {
                         source_root: parent.join(anchor),
                         package_root: None,
+                        package_name: None,
                         resource_roots: Vec::new(),
+                        dep_mounts: BTreeMap::new(),
                     });
-                let tail: PathBuf = parts.iter().skip(1).collect();
-                let expected_key = Path::new(anchor).join(&tail);
                 let mut candidate_tails = Vec::with_capacity(2);
-                if lang_hir::module_key(&expected_key) == expected_key {
-                    candidate_tails.push(tail.clone());
-                }
-                if parts.len() >= 2
-                    && let Some(last) = parts.last()
-                {
-                    let dir_tail = tail.join(last);
-                    let dir_vpath = Path::new(anchor).join(&dir_tail);
-                    if lang_hir::module_key(&dir_vpath) == expected_key {
-                        candidate_tails.push(dir_tail);
+                if parts.len() == 1 {
+                    let root_stem = if anchor == "pkg" {
+                        mount.package_name.as_deref()
+                    } else {
+                        Some(mount.package_name.as_deref().unwrap_or(anchor))
+                    };
+                    if let Some(stem) = root_stem {
+                        candidate_tails.push(PathBuf::from(stem));
+                    }
+                } else {
+                    let tail: PathBuf = parts.iter().skip(1).collect();
+                    let expected_key = Path::new(anchor).join(&tail);
+                    if lang_hir::module_key_with_packages(&expected_key, &package.package_names)
+                        == expected_key
+                    {
+                        candidate_tails.push(tail.clone());
+                    }
+                    if let Some(last) = parts.last() {
+                        let dir_tail = tail.join(last);
+                        let dir_vpath = Path::new(anchor).join(&dir_tail);
+                        if lang_hir::module_key_with_packages(&dir_vpath, &package.package_names)
+                            == expected_key
+                        {
+                            candidate_tails.push(dir_tail);
+                        }
                     }
                 }
                 let mut source_available = false;

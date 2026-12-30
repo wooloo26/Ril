@@ -1678,7 +1678,11 @@ fn default_module_alias(imp: &Import) -> Option<String> {
     if let Some(last) = imp.modules.last() {
         return Some(last.value.clone());
     }
-    let stem = imp.file.as_ref()?.last()?.value.as_str();
+    let file = imp.file.as_ref()?;
+    if file.len() == 1 && file.first().is_some_and(|seg| seg.value == "pkg") {
+        return None;
+    }
+    let stem = file.last()?.value.as_str();
     let mut pascal = String::new();
     for part in stem.split('_') {
         let mut chars = part.chars();

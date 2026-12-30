@@ -34,9 +34,9 @@ Common workspace flags on `check`, `build`, `test`, `fmt`, `lint`, and `fix`:
 
 A package manifest configures compilation metadata, dependencies, static assets, lints, tests, and per-target backends:
 
-- **`[package]`**: `name`, `entry`, `target` (`native`, `c`, `js/node`, `js/browser`, `py`), and `no` (built-in lowercase atoms only: `"gc"`, `"alloc"`, `"ctl"`, `"block"`, `"io"`, `"panic"`, `"abort"`, `"diverge"`, `"all"` — Ril `eff` aliases are rejected).
+- **`[package]`**: `name` (valid `snake_case`; library packages resolve their root module automatically from `src/<name>.ril` via `use <dep>`), `entry` (optional custom executable entry only; defaults to `src/main.ril` for binaries and `src/<name>.ril` for libraries), `target` (`native`, `c`, `js/node`, `js/browser`, `py`), and `no` (built-in lowercase atoms only: `"gc"`, `"alloc"`, `"ctl"`, `"block"`, `"io"`, `"panic"`, `"abort"`, `"diverge"`, `"all"` — Ril `eff` aliases are rejected).
 - **`[workspace]`**: `members = [...]` for multi-package, multi-target repositories (supports virtual workspaces and root+workspace hybrids; nested `[workspace]` manifests are rejected). Each member resolves relative `out_dir`, `sysroot`, and `rt_dir` against its own `ril.toml`.
-- **`[dependencies]` / `[dev-dependencies]`**: local path dependencies mounted by package name (`use dep/mod`).
+- **`[dependencies]` / `[dev-dependencies]`**: local path dependencies mounted by dependency alias (`use dep`, `use dep/mod`), resolved transitively with canonical path deduplication for diamond dependencies.
 - **`[resources]`**: `roots` (default `["assets"]`) for `Meta::embed_text` / `Meta::embed_bytes`.
 - **`[targets]`**: `paths` and `exclude` for zero-argument `ril fmt`, `ril lint`, `ril fix`, and `ril test`.
 - **`[test]`**: `timeout_ms`, `gc_stress` (rejected whenever `"gc"` is active in `no`), and `backend`.

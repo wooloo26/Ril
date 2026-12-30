@@ -168,6 +168,20 @@ fn try_import_path_completion(
             "detail": "Current package modules"
         }));
     }
+    if !rest.contains('/')
+        && let Some((ws, _)) = state.best_typed(uri)
+    {
+        for (mount, pkg_name) in &ws.pkg.package_names {
+            if mount != "pkg" && mount != "std" && mount.starts_with(rest) {
+                items.push(json!({
+                    "label": mount,
+                    "kind": 9,
+                    "detail": format!("Dependency package `{pkg_name}`"),
+                    "insertText": mount
+                }));
+            }
+        }
+    }
     if let Some(sub) = rest.strip_prefix("std/") {
         for (stem, pascal) in lang_hir::stdlib_module_specs() {
             if stem == "prelude" {
@@ -187,10 +201,10 @@ fn try_import_path_completion(
     {
         let mut seen = std::collections::BTreeSet::new();
         for logical in ws.pkg.files.keys() {
-            let key = lang_hir::module_key(logical);
+            let key = lang_hir::module_key_with_packages(logical, &ws.pkg.package_names);
             if let Ok(rel) = key.strip_prefix("pkg") {
                 let stem = rel.to_string_lossy().replace('\\', "/");
-                if stem.starts_with(sub) && seen.insert(stem.clone()) {
+                if !stem.is_empty() && stem.starts_with(sub) && seen.insert(stem.clone()) {
                     items.push(json!({
                         "label": stem,
                         "kind": 9,

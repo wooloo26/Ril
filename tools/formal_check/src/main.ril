@@ -5,7 +5,7 @@ use std/fs
 use std/io
 use std/os
 use std/process
-use cli/cli
+use cli
 use pkg/audit
 
 fn main() @io -> () {

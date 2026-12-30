@@ -4,6 +4,7 @@ mod test_discovery;
 mod toml_lite;
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -44,7 +45,9 @@ pub(crate) use lang_hir::{
 pub(super) struct MountInfo {
     pub(super) source_root: PathBuf,
     pub(super) package_root: Option<PathBuf>,
+    pub(super) package_name: Option<String>,
     pub(super) resource_roots: Vec<String>,
+    pub(super) dep_mounts: BTreeMap<String, String>,
 }
 
 /// Lightweight token-stream scanner collecting plain literal string arguments to
@@ -108,7 +111,10 @@ pub fn scan_embed_resources(source: &SourceFile, tokens: &[Token]) -> Vec<String
     out
 }
 
-pub(super) fn resolve_dep_mount(manifest_dir: &Path, dep_path: &Path) -> MountInfo {
+pub(super) fn resolve_dep_mount(
+    manifest_dir: &Path,
+    dep_path: &Path,
+) -> Result<(MountInfo, Option<(PathBuf, PackageManifest)>), String> {
     let source_root = resolve_dep_root(manifest_dir, dep_path);
     let dep_dir = {
         let raw = if dep_path.is_absolute() {
@@ -122,32 +128,43 @@ pub(super) fn resolve_dep_mount(manifest_dir: &Path, dep_path: &Path) -> MountIn
             raw
         }
     };
-    let manifest_path = dep_dir.join("ril.toml");
-    let (package_root, resource_roots) = if manifest_path.is_file() {
-        let roots = fs::read_to_string(&manifest_path)
-            .ok()
-            .and_then(|t| parse_manifest(&t).ok())
-            .and_then(|m| m.resource_roots)
-            .unwrap_or_default(); // Dependency packages default to []
-        (Some(dep_dir), roots)
+    let canon_dep_dir = dep_dir.canonicalize().unwrap_or(dep_dir);
+    let manifest_path = canon_dep_dir.join("ril.toml");
+    let (package_root, package_name, resource_roots, dep_manifest) = if manifest_path.is_file() {
+        let text = fs::read_to_string(&manifest_path)
+            .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+        let parsed = parse_manifest(&text)?;
+        let pkg_name = parsed.name.clone();
+        let roots = parsed.resource_roots.clone().unwrap_or_default();
+        (
+            Some(canon_dep_dir.clone()),
+            pkg_name,
+            roots,
+            Some((canon_dep_dir, parsed)),
+        )
     } else {
-        (None, Vec::new())
+        (None, None, Vec::new(), None)
     };
-    MountInfo {
-        source_root,
-        package_root,
-        resource_roots,
-    }
+    Ok((
+        MountInfo {
+            source_root,
+            package_root,
+            package_name,
+            resource_roots,
+            dep_mounts: BTreeMap::new(),
+        },
+        dep_manifest,
+    ))
 }
 
-/// Lightweight token-stream scanner collecting module `use a/b/c` import paths without full parsing.
+/// Lightweight token-stream scanner collecting module `use` import paths (both single-segment
+/// package roots like `use json` / `use pkg::(...)` and multi-segment paths like `use a/b/c`).
 pub(crate) fn scan_use_imports(source: &SourceFile, tokens: &[Token]) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
         if tok.kind == Kind::Keyword(Kw::Use) {
             let mut j = i + 1;
-            // Collect `use a/b/c` import paths (`/` immediately after the first segment).
             let mut parts = Vec::new();
             if let Some(first) = tokens.get(j)
                 && first.kind.word().is_some()
@@ -172,6 +189,13 @@ pub(crate) fn scan_use_imports(source: &SourceFile, tokens: &[Token]) -> Vec<Vec
                     }
                     i = j;
                     continue;
+                } else if first.kind == Kind::Keyword(Kw::Pkg)
+                    || matches!(first.kind, Kind::Ident(lexer::IdentKind::Value))
+                {
+                    parts.push(first_text.to_owned());
+                    out.push(parts);
+                    i = j + 1;
+                    continue;
                 }
             }
         }
@@ -180,19 +204,84 @@ pub(crate) fn scan_use_imports(source: &SourceFile, tokens: &[Token]) -> Vec<Vec
     out
 }
 
-pub(super) fn resolve_package_entry(dir: &Path, manifest: &PackageManifest) -> PathBuf {
+pub(super) fn package_root_lib_path(dir: &Path, manifest: &PackageManifest) -> Option<PathBuf> {
+    let name = manifest.name.as_deref()?;
+    if manifest.is_stdlib {
+        return None;
+    }
+    Some(dir.join("src").join(format!("{name}.ril")))
+}
+
+pub(super) fn resolve_package_entry(
+    dir: &Path,
+    manifest: &PackageManifest,
+    unit: Option<Unit>,
+) -> Result<PathBuf, String> {
+    let pkg_root_lib = package_root_lib_path(dir, manifest);
     if let Some(ref entry) = manifest.entry {
-        return dir.join(entry);
+        let entry_path = dir.join(entry);
+        if let Some(ref lib_root) = pkg_root_lib {
+            let norm_entry = entry_path
+                .canonicalize()
+                .unwrap_or_else(|_| entry_path.clone());
+            let norm_lib = lib_root.canonicalize().unwrap_or_else(|_| lib_root.clone());
+            if norm_entry == norm_lib {
+                return Err(format!(
+                    "ril.toml: `package.entry` is only for custom executable entries; remove `entry` so package root `src/{}.ril` is resolved automatically",
+                    manifest.name.as_deref().unwrap_or("pkg")
+                ));
+            }
+        }
     }
-    let main = dir.join("src/main.ril");
-    if main.is_file() {
-        return main;
+    match unit {
+        Some(Unit::Lib | Unit::Cdylib) => {
+            if let Some(lib_root) = pkg_root_lib {
+                if let Some(name) = manifest.name.as_deref()
+                    && !manifest::is_valid_module_ident(name)
+                {
+                    return Err(format!(
+                        "ril.toml: library package name `{name}` must be a valid snake_case module identifier"
+                    ));
+                }
+                if lib_root.is_file() {
+                    return Ok(lib_root);
+                }
+                return Err(format!(
+                    "missing library package root `{}`",
+                    lib_root.display()
+                ));
+            }
+            Err("library unit requires `[package].name` with `src/<name>.ril`".to_owned())
+        }
+        Some(Unit::Bin) => {
+            if let Some(ref entry) = manifest.entry {
+                return Ok(dir.join(entry));
+            }
+            Ok(dir.join("src/main.ril"))
+        }
+        None | Some(Unit::Snippet) => {
+            if let Some(ref entry) = manifest.entry {
+                return Ok(dir.join(entry));
+            }
+            let main = dir.join("src/main.ril");
+            if main.is_file() {
+                return Ok(main);
+            }
+            if let Some(lib_root) = pkg_root_lib
+                && lib_root.is_file()
+            {
+                if let Some(name) = manifest.name.as_deref()
+                    && !manifest::is_valid_module_ident(name)
+                {
+                    return Err(format!(
+                        "ril.toml: library package name `{name}` must be a valid snake_case module identifier"
+                    ));
+                }
+                return Ok(lib_root);
+            }
+            Ok(main)
+        }
     }
-    let lib = dir.join("src/lib.ril");
-    if lib.is_file() {
-        return lib;
-    }
-    main
 }
 
 pub fn infer_unit(path: &Path) -> Unit {
@@ -200,18 +289,8 @@ pub fn infer_unit(path: &Path) -> Unit {
         fs::read_to_string(path.join("ril.toml"))
             .ok()
             .and_then(|text| parse_manifest(&text).ok())
-            .map_or_else(
-                || {
-                    let main = path.join("src/main.ril");
-                    if main.is_file() {
-                        main
-                    } else {
-                        let lib = path.join("src/lib.ril");
-                        if lib.is_file() { lib } else { main }
-                    }
-                },
-                |m| resolve_package_entry(path, &m),
-            )
+            .and_then(|m| resolve_package_entry(path, &m, None).ok())
+            .unwrap_or_else(|| path.join("src/main.ril"))
     } else {
         path.to_owned()
     };

@@ -529,6 +529,7 @@ impl Compiler {
         let must_consume_params = prepared.must_consume_params.clone();
         let type_meta = prepared.type_meta.clone();
         let interface_blobs = prepared.interface_blobs.clone();
+        let package_names = prepared.package_names.clone();
         let mut diagnostics = prepared.diagnostics.clone();
 
         let mut parsed = Vec::new();
@@ -590,7 +591,13 @@ impl Compiler {
             };
         }
 
-        let (mut hir_prog, hir_diags) = hir::lower_partial_for_target(parsed, entry, pkg.target);
+        let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
+            parsed,
+            entry,
+            pkg.target,
+            package_names,
+            pkg.dep_mounts.clone(),
+        );
         hir_prog.target_triple = pkg.triple.clone();
         diagnostics.extend(hir_diags);
         if stage == Stage::Hir {
@@ -675,6 +682,7 @@ impl Compiler {
         let must_consume_params = prepared.must_consume_params.clone();
         let type_meta = prepared.type_meta.clone();
         let interface_blobs = prepared.interface_blobs.clone();
+        let package_names = prepared.package_names.clone();
         let mut diagnostics = prepared.diagnostics.clone();
 
         let mut parsed = Vec::new();
@@ -727,7 +735,13 @@ impl Compiler {
         };
 
         let had_syntax_errors = !diagnostics.is_empty();
-        let (mut hir_prog, hir_diags) = hir::lower_partial_for_target(parsed, entry, pkg.target);
+        let (mut hir_prog, hir_diags) = hir::lower_partial_with_packages(
+            parsed,
+            entry,
+            pkg.target,
+            package_names,
+            pkg.dep_mounts.clone(),
+        );
         hir_prog.target_triple = pkg.triple.clone();
         let had_hir_errors = !hir_diags.is_empty();
         diagnostics.extend(hir_diags);
@@ -1096,6 +1110,7 @@ struct PreparedInputs {
     must_consume_params: BTreeMap<String, Vec<usize>>,
     type_meta: BTreeMap<String, ty::ImportedTypeMeta>,
     interface_blobs: BTreeMap<(String, String), Arc<[u8]>>,
+    package_names: BTreeMap<String, String>,
     diagnostics: Vec<Diagnostic>,
     package_key: PackageKey,
     codegen_hashes: Vec<(PathBuf, String)>,
@@ -1112,6 +1127,7 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
     let mut must_consume_params = BTreeMap::new();
     let mut type_meta = BTreeMap::new();
     let mut interface_blobs: BTreeMap<(String, String), Arc<[u8]>> = BTreeMap::new();
+    let mut package_names = pkg.package_names.clone();
     let mut fingerprints = Vec::new();
     let mut codegen_hashes = Vec::new();
     for (path, file) in &pkg.files {
@@ -1183,6 +1199,11 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
                     .and_then(std::ffi::OsStr::to_str)
                     .unwrap_or("pkg")
                     .to_owned();
+                if let Some(pkg_name) = &interface.package_name {
+                    package_names
+                        .entry(mount.clone())
+                        .or_insert_with(|| pkg_name.clone());
+                }
                 for (digest, bytes) in &interface.blobs {
                     interface_blobs
                         .insert((mount.clone(), digest.clone()), Arc::from(bytes.as_slice()));
@@ -1255,6 +1276,7 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
         must_consume_params,
         type_meta,
         interface_blobs,
+        package_names: package_names.clone(),
         diagnostics,
         package_key: PackageKey::new(
             pkg.unit,
@@ -1266,6 +1288,8 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
             pkg.allow_resources,
             pkg.resource_roots.clone(),
             pkg.resource_errors.clone(),
+            package_names,
+            pkg.dep_mounts.clone(),
         ),
         codegen_hashes,
     }
@@ -1306,6 +1330,7 @@ fn run_frontend_full(
         must_consume_params,
         type_meta,
         interface_blobs,
+        package_names,
         mut diagnostics,
         ..
     } = prepared;
@@ -1394,7 +1419,13 @@ fn run_frontend_full(
             format!("missing entry {}", pkg.entry.display()),
         )]);
     };
-    let mut program = hir::lower_for_target(parsed, entry, pkg.target)?;
+    let mut program = hir::lower_with_packages(
+        parsed,
+        entry,
+        pkg.target,
+        package_names,
+        pkg.dep_mounts.clone(),
+    )?;
     program.target_triple = pkg.triple.clone();
     program.set_resource_context(build_resource_context(pkg, interface_blobs));
     Ok((

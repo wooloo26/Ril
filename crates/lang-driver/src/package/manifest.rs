@@ -160,6 +160,34 @@ impl PackageManifest {
     }
 }
 
+pub(super) fn is_valid_snake_ident(s: &str) -> bool {
+    if s.is_empty() || s.starts_with('_') || s.ends_with('_') || s.contains("__") {
+        return false;
+    }
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+pub(super) fn is_valid_module_ident(s: &str) -> bool {
+    if !is_valid_snake_ident(s) {
+        return false;
+    }
+    let mut derived = String::new();
+    for part in s.split('_') {
+        let mut letters = part.chars();
+        let Some(first) = letters.next().filter(char::is_ascii_lowercase) else {
+            return false;
+        };
+        derived.push(first.to_ascii_uppercase());
+        derived.push_str(letters.as_str());
+    }
+    lang_syntax::lexer::word_kind(&derived) == Some(lang_syntax::lexer::Word::Pascal)
+}
+
 /// Parse a `ril.toml` manifest (`[package]`, `[dependencies]`, `[targets]`, `[lint]`, `[lint.options]`).
 pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
     let mut manifest = PackageManifest::default();
@@ -229,9 +257,14 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                 _ => {}
             },
             "dependencies" | "dev-dependencies" => {
-                if matches!(key, "std" | "pkg") {
+                if matches!(key, "std" | "pkg" | "super") {
                     return Err(format!(
                         "ril.toml:{line_no}: dependency name `{key}` is reserved"
+                    ));
+                }
+                if !is_valid_module_ident(key) {
+                    return Err(format!(
+                        "ril.toml:{line_no}: dependency name `{key}` must be a valid snake_case module identifier"
                     ));
                 }
                 let dep_path = if let Some(s) = toml_lite::unquote_string(value) {
@@ -586,13 +619,18 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
         }
     }
     if let Some(pkg_name) = manifest.name.as_deref() {
-        if pkg_name == "pkg" {
-            return Err("ril.toml: package name `pkg` is reserved".to_owned());
+        if matches!(pkg_name, "pkg" | "super") {
+            return Err(format!("ril.toml: package name `{pkg_name}` is reserved"));
         }
         if pkg_name == "std" && !manifest.is_stdlib {
             return Err(
                 "ril.toml: package name `std` is reserved for the standard library".to_owned(),
             );
+        }
+        if !manifest.is_stdlib && !is_valid_snake_ident(pkg_name) {
+            return Err(format!(
+                "ril.toml: package name `{pkg_name}` must be a valid snake_case identifier"
+            ));
         }
     }
     let effective_target = manifest.target.unwrap_or_default();

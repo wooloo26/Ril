@@ -765,12 +765,12 @@ fn format_effect_for_scope(
         }
     }
 
-    // 3. Same-package module import synthesis (`use pkg/...`).
+    // 3. Same-package module import synthesis (`use pkg/...` or `use pkg as Name`).
     let eff_file = typed.hir.file(eff_def.name.span.file);
     if typed
         .hir
         .is_visible(eff_def.scope, file_scope, eff_def.visibility)
-        && let Some(mod_path) = module_import_path(&eff_file.path)
+        && let Some(mod_path) = module_import_path(&typed.hir, &eff_file.path)
         && let Some(mod_ident) = eff_file
             .path
             .file_stem()

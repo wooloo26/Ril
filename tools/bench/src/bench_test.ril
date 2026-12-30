@@ -6,8 +6,8 @@ use std/io
 use std/process
 use std/test
 use std/time
-use json/json
-use pkg/bench
+use json
+use pkg as Bench
 use pkg/common
 use pkg/compare
 

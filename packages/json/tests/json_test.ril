@@ -1,7 +1,7 @@
 -- Unit tests for `packages/json`.
 
 use std/test::(Case, assert_contains, assert_eq, expect_err, expect_some, tag)
-use pkg/json
+use json
 
 type sum JsonRole {
     Admin

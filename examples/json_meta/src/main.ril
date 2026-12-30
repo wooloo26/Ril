@@ -3,7 +3,7 @@
 
 use std/io
 use std/test
-use json/json
+use json
 
 type nom Schema(str)
 

@@ -269,8 +269,21 @@ pub fn build_stdlib_doc(
 }
 
 pub fn build_path_doc(path: &Path, query: &DocQuery) -> Result<DocReport, String> {
-    let files: Vec<PathBuf> = if path.is_file() {
-        vec![path.to_path_buf()]
+    let manifest_pkg_name = if path.is_dir() {
+        let toml_path = path.join("ril.toml");
+        fs::read_to_string(&toml_path)
+            .ok()
+            .and_then(|t| crate::package::parse_manifest(&t).ok())
+            .filter(|m| !m.is_stdlib)
+            .and_then(|m| m.name)
+    } else {
+        None
+    };
+    let (source_root, files): (PathBuf, Vec<PathBuf>) = if path.is_file() {
+        (
+            path.parent().unwrap_or(path).to_path_buf(),
+            vec![path.to_path_buf()],
+        )
     } else if path.is_dir() {
         let src_dir = path.join("src");
         let root = if src_dir.is_dir() {
@@ -278,11 +291,17 @@ pub fn build_path_doc(path: &Path, query: &DocQuery) -> Result<DocReport, String
         } else {
             path.to_path_buf()
         };
-        collect_ril_files_checked(&[root], &[])?
+        let mut all = collect_ril_files_checked(std::slice::from_ref(&root), &[])?;
+        all.retain(|p| !lang_hir::is_test_module_path(p));
+        (root, all)
     } else {
         return Err(format!("path not found: {}", path.display()));
     };
 
+    let mut pkg_names = BTreeMap::new();
+    if let Some(ref name) = manifest_pkg_name {
+        pkg_names.insert(name.clone(), name.clone());
+    }
     let mut ast_cache = StdlibAstCache::default();
     let mut modules = Vec::new();
     let has_filters = query.search.is_some() || !query.symbols.is_empty();
@@ -291,19 +310,29 @@ pub fn build_path_doc(path: &Path, query: &DocQuery) -> Result<DocReport, String
             fs::read(&file_path).map_err(|err| format!("read {}: {err}", file_path.display()))?;
         let text = String::from_utf8(bytes)
             .map_err(|err| format!("utf-8 {}: {err}", file_path.display()))?;
-        let rel = file_path
-            .strip_prefix(path)
-            .unwrap_or(&file_path)
-            .display()
-            .to_string()
-            .replace('\\', "/");
+        let mod_name = if let Some(ref pkg_name) = manifest_pkg_name
+            && let Ok(rel_src) = file_path.strip_prefix(&source_root)
+        {
+            let logical = Path::new(pkg_name).join(rel_src);
+            lang_hir::module_key_with_packages(&logical, &pkg_names)
+                .display()
+                .to_string()
+                .replace('\\', "/")
+        } else {
+            file_path
+                .strip_prefix(path)
+                .unwrap_or(&file_path)
+                .display()
+                .to_string()
+                .replace('\\', "/")
+        };
         let stem = file_path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("module");
         let namespace = to_pascal(stem);
         let doc_mod = extract_file_doc(
-            &rel,
+            &mod_name,
             &namespace,
             &text,
             FileKind::Module,
@@ -316,9 +345,16 @@ pub fn build_path_doc(path: &Path, query: &DocQuery) -> Result<DocReport, String
         }
         modules.push(doc_mod);
     }
+    if let Some(ref pkg_name) = manifest_pkg_name {
+        modules.sort_by(|a, b| {
+            let a_root = a.module == *pkg_name;
+            let b_root = b.module == *pkg_name;
+            b_root.cmp(&a_root).then_with(|| a.module.cmp(&b.module))
+        });
+    }
 
     Ok(DocReport {
-        target: path.display().to_string(),
+        target: manifest_pkg_name.unwrap_or_else(|| path.display().to_string()),
         no_filter: query.no_filter.names(),
         modules,
     })

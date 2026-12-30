@@ -4,8 +4,8 @@ use std/fs
 use std/io
 use std/path
 use std/time
-use cli/cli
-use json/json
+use cli
+use json
 use pkg/coverage
 use pkg/spec
 

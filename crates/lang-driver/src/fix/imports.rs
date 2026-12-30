@@ -85,14 +85,17 @@ pub fn import_insert_offset(sf: &SourceFile, hir: Option<&Program>) -> usize {
     offset
 }
 
-pub(super) fn module_import_path(path: &Path) -> Option<String> {
+pub(super) fn module_import_path(hir: &lang_hir::Program, path: &Path) -> Option<String> {
     let raw = path.to_string_lossy();
     if !raw.ends_with(".ril") {
         return None;
     }
-    let key = lang_hir::module_key(path);
+    let key = hir.module_key_for(path);
     let norm = key.to_string_lossy().replace('\\', "/");
-    if norm.starts_with("pkg/") || norm.starts_with("std/") {
+    if norm == "pkg" {
+        let alias = hir.package_name("pkg").map(pascal_case)?;
+        Some(format!("pkg as {alias}"))
+    } else if norm.starts_with("pkg/") || norm.starts_with("std/") || !norm.is_empty() {
         Some(norm)
     } else {
         None

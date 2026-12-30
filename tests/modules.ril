@@ -540,3 +540,71 @@ pub sub B {
         -- ^ E0308
     }
 }
+
+-- @case package_root_same_name_folding_and_alias_mount compile-pass unit=lib
+-- @package-name pkg=app
+-- @package-name my_json=json
+-- @file pkg/main.ril
+use pkg as App
+use pkg::(run as app_run)
+pub fn entry() -> int { App::run() + app_run() }
+-- @file pkg/app.ril
+use my_json
+use my_json::(answer as json_answer)
+use pkg/helper
+pub fn run() -> int { MyJson::answer() + json_answer() + Helper::calc() }
+-- @file pkg/helper.ril
+use pkg as App
+use pkg::(run as app_run)
+pub fn calc() -> int { 1 }
+pub fn check_ref() -> int { let _ = App::run; let _ = app_run; 2 }
+-- @file my_json/json.ril
+pub fn answer() -> int { 20 }
+
+-- @case package_root_unfolded_dep_import_rejected compile-fail E0208 unit=lib
+-- @package-name my_json=json
+-- @file pkg/main.ril
+use my_json/json
+--          ^ E0208
+pub fn run() -> int { Json::answer() }
+-- @file my_json/json.ril
+pub fn answer() -> int { 1 }
+
+-- @case package_root_unfolded_pkg_import_rejected compile-fail E0208 unit=lib
+-- @package-name pkg=http
+-- @file pkg/main.ril
+use pkg/http
+--      ^ E0208
+pub fn run() -> int { Http::code() }
+-- @file pkg/http.ril
+pub fn code() -> int { 200 }
+
+-- @case bare_use_pkg_rejected compile-fail E0208 unit=lib
+-- @package-name pkg=http
+-- @file pkg/main.ril
+use pkg
+--  ^ E0208
+pub fn run() -> int { 0 }
+-- @file pkg/http.ril
+pub fn code() -> int { 200 }
+
+-- @case bare_use_std_rejected compile-fail E0208 unit=lib
+use std
+--  ^ E0208
+pub fn run() -> int { 0 }
+
+-- @case stuttering_package_subdir_rejected compile-fail E0203 unit=lib
+-- @package-name pkg=http
+-- @file pkg/main.ril
+use pkg/http/wire
+pub fn run() -> int { Wire::ok() }
+-- @file pkg/http/wire.ril
+pub fn ok() -> int { 1 }
+-- ^ E0203
+
+-- @case package_root_self_import_rejected compile-fail E0211 unit=lib
+-- @package-name pkg=http
+-- @file pkg/http.ril
+use pkg::code
+-- ^ E0211
+pub fn code() -> int { 200 }

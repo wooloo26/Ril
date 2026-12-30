@@ -1,3 +1,2 @@
 [package]
 name = "json"
-entry = "src/json.ril"

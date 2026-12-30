@@ -2565,7 +2565,10 @@ impl Parser<'_> {
         let span = self.require("use")?.span;
         let mut file = None;
         let mut modules = Vec::new();
-        if self.next_text() == "/" {
+        if self.next_text() == "/"
+            || self.is("pkg")
+            || matches!(self.current().kind, Kind::Ident(IdentKind::Value))
+        {
             let token = self.current();
             let root = if self.eat("pkg") {
                 self.owned(token)

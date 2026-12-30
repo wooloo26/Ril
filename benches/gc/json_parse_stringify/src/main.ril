@@ -3,7 +3,7 @@
 -- Benchmark: JSON parse + stringify roundtrip over a realistic nested payload.
 -- Exercises Bytes::Cursor, String::Builder, Map, Array, Record, Sum, and packages/json.
 
-use json/json
+use json
 
 fn build_payload(count: int) -> str {
     let mut b = String::Builder::create()

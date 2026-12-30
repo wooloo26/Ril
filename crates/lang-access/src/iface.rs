@@ -39,6 +39,8 @@ pub struct Interface {
     pub target: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub runtime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_name: Option<String>,
     pub functions: BTreeMap<String, Export>,
     pub declarations: BTreeMap<String, Declaration>,
     pub modules: BTreeMap<String, String>,
@@ -896,6 +898,7 @@ impl Interface {
             codegen_abi_hash: String::new(),
             target: program.hir.target.as_str().to_owned(),
             runtime: analysis.no.runtime_abi_label().to_owned(),
+            package_name: program.hir.package_name("pkg").map(str::to_owned),
             functions,
             declarations,
             modules,
@@ -918,6 +921,7 @@ impl Interface {
         let sealed = self.sealed_modules();
         let data = serde_json::to_vec(&(
             self.format_version,
+            &self.package_name,
             &self.functions,
             &self.declarations,
             &sealed,
@@ -1027,6 +1031,16 @@ impl Interface {
 
     pub fn compare(&self, revision: &Self) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
+        if self.package_name != revision.package_name {
+            diagnostics.push(Diagnostic::error(
+                Code::E0552,
+                Span::default(),
+                format!(
+                    "incompatible package name change: {:?} -> {:?}",
+                    self.package_name, revision.package_name
+                ),
+            ));
+        }
         for (name, baseline) in &self.functions {
             let revised = revision.functions.get(name);
             let baseline_modes: Vec<lang_syntax::syntax::Mode> = baseline

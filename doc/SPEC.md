@@ -3587,10 +3587,10 @@ use pkg/math/circle::(PI, area, UnitCircle as Uc)
 -- use pkg/net/a_b                     -- Error [E0102]: derived 'AB' violates PascalCase acronym rule
 ```
 
-- **Package roots (`E0208`, `E0209`)**: `pkg/...` resolves inside the current package, `std/...` resolves standard-library modules, and `<dep>/...` resolves mounted dependencies. Mount names `pkg` and `std` are reserved; missing modules or single-segment paths fail `E0208`; absent members fail `E0209`.
-- **Directory entry folding (`E0203`, `E0208`)**:
-  - A subdirectory file matching its parent directory name (`<root>/.../<dir>/<dir>.ril`, with at least one directory under `<root>`, so `pkg/pkg.ril` stays `pkg/pkg`) is that directory's canonical entry module `<root>/.../<dir>` (e.g. `use pkg/parser` resolves `pkg/parser/parser.ril` and binds `Parser`).
-  - Folding applies at most once (`pkg/a/a/a.ril` maps to `pkg/a/a`); importing the unfolded path `use pkg/parser/parser` fails `E0208`; coexisting `<dir>.ril` and `<dir>/<dir>.ril` fail `E0203`.
+- **Package roots & root folding (`E0203`, `E0208`, `E0209`)**: `pkg/...` resolves inside the current package, `std/...` resolves standard-library modules, and `<dep>` / `<dep>/...` resolves mounted dependencies (transitively through each dependency's own `[dependencies]` with diamond deduplication). Mount names `pkg`, `std`, and `super` are reserved; `use std` and bare `use pkg` (without `::` or `as`) fail `E0208`; missing modules fail `E0208`; absent members fail `E0209`.
+- **Same-name root folding (`E0203`, `E0208`)**:
+  - **Package root folding**: A package's top-level module file matching `[package].name` (`src/<name>.ril`, excluding `std`) is that package's canonical root module (`use <dep>`, `use <dep> as Alias`, `use <dep>::(...)`, `use pkg::(...)`, `use pkg as Alias`), including when a dependency is aliased in `[dependencies]` (`my_json = { path = "..." }` resolves `src/json.ril` as `use my_json`). Importing the unfolded path (`use json/json`, `use pkg/json`, `use my_json/json`) fails `E0208`; a top-level subdirectory sharing `[package].name` (`src/<name>/`) fails `E0203`.
+  - **Directory entry folding**: A subdirectory file matching its parent directory name (`<root>/.../<dir>/<dir>.ril`, with at least one directory under `<root>`, so manifestless `pkg/pkg.ril` stays `pkg/pkg`) is that directory's canonical entry module `<root>/.../<dir>` (e.g. `use pkg/parser` resolves `pkg/parser/parser.ril` and binds `Parser`). Folding applies at most once (`pkg/a/a/a.ril` maps to `pkg/a/a`); importing the unfolded path `use pkg/parser/parser` fails `E0208`; coexisting `<dir>.ril` and `<dir>/<dir>.ril` fail `E0203`.
 - **Acyclicity & self-imports (`E0204`, `E0211`)**:
   - Modules and inline `sub`s cannot import themselves (including `sub` importing its enclosing file by path or referencing its own module binding indirectly via the Prelude, `E0211`).
   - Cross-package dependency cycles and cross-directory intra-package cycles fail `E0211`. Modules in the same physical directory (including `<dir>/<dir>.ril` and its siblings) may import each other cyclically, and mutually recursive declarations within a file are allowed.
@@ -3606,7 +3606,7 @@ use pkg/math/circle::(PI, area, UnitCircle as Uc)
 UseDecl     ::= [ Visibility ] "use" FilePath [ "as" PascalCase ]
               | [ Visibility ] "use" ModulePath "::" ( "(" ImportList ")" | "*" | ImportItem )
 PackageRoot ::= "pkg" | "std" | SnakeCase
-FilePath    ::= PackageRoot "/" SnakeCase { "/" SnakeCase }
+FilePath    ::= PackageRoot { "/" SnakeCase }
 ModulePath  ::= FilePath { "::" PascalCase }
               | "Super" { "::" "Super" } { "::" PascalCase }
               | PascalCase { "::" PascalCase }

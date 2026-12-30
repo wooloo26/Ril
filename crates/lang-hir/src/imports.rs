@@ -325,19 +325,59 @@ impl Program {
                 .first()
                 .unwrap_or_else(|| lang_source::ice!("empty import path"));
             let filename = parts.last().unwrap_or(anchor);
-            let key = if anchor.value == "pkg" {
-                let mut key = PathBuf::from(&self.scope(scope).package);
-                key.extend(parts.iter().skip(1).map(|name| &name.value));
-                key
+            if parts.len() == 1 {
+                if anchor.value == "std" {
+                    return Err(Diagnostic::error(
+                        Code::E0208,
+                        anchor.span,
+                        "cannot import 'std' root directly; import a module such as 'use std/fs'",
+                    ));
+                }
+                if anchor.value == "pkg"
+                    && import.modules.is_empty()
+                    && matches!(import.target, ImportTarget::Module(None))
+                {
+                    return Err(Diagnostic::error(
+                        Code::E0208,
+                        anchor.span,
+                        "bare 'use pkg' requires '::(...)' or an explicit alias 'use pkg as Name'",
+                    ));
+                }
+            }
+            let resolved_mount = if anchor.value == "pkg" {
+                self.scope(scope).package.as_str()
             } else {
-                path.clone()
+                self.dep_mounts
+                    .get(&(self.scope(scope).package.clone(), anchor.value.clone()))
+                    .map_or(anchor.value.as_str(), String::as_str)
             };
+            let mut key = PathBuf::from(resolved_mount);
+            key.extend(parts.iter().skip(1).map(|name| &name.value));
             namespace = *self.modules.get(&key).ok_or_else(|| {
-                Diagnostic::error(
-                    Code::E0208,
-                    filename.span,
-                    format!("missing module {}", path.display()),
-                )
+                let folded = crate::module_key_with_packages(&key, &self.package_names);
+                if folded != key && self.modules.contains_key(&folded) {
+                    let canonical = if anchor.value == "pkg" && parts.len() == 2 {
+                        "pkg".to_owned()
+                    } else if parts.len() == 2 {
+                        anchor.value.clone()
+                    } else {
+                        folded.display().to_string()
+                    };
+                    Diagnostic::error(
+                        Code::E0208,
+                        filename.span,
+                        format!(
+                            "use the canonical module path '{canonical}' instead of '{}'",
+                            path.display()
+                        ),
+                    )
+                } else {
+                    Diagnostic::error(
+                        Code::E0208,
+                        filename.span,
+                        format!("missing module {}", path.display()),
+                    )
+                }
             })?;
             let target_path = &self.file(self.scope(namespace).file).path;
             let caller_path = &self.file(self.scope(scope).file).path;

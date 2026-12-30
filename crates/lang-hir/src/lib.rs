@@ -14,7 +14,10 @@ pub use builtins::{
     PrimitiveTypeSpec, primitive_spec_by_intrinsic,
 };
 pub use builtins::{stdlib_module_specs, stdlib_source};
-pub use collect::{lower, lower_for_target, lower_partial, lower_partial_for_target, module_key};
+pub use collect::{
+    lower, lower_for_target, lower_partial, lower_partial_for_target, lower_partial_with_packages,
+    lower_with_packages, module_key, module_key_with_packages,
+};
 pub use effects::StackfulCtlReason;
 pub use resources::{
     MAX_PACKAGE_RESOURCE_BYTES, MAX_RESOURCE_FILE_BYTES, ResourceContext,
@@ -651,9 +654,23 @@ pub struct Program {
     pub entry: FileId,
     prelude: ScopeId,
     resource_ctx: ResourceContext,
+    package_names: BTreeMap<String, String>,
+    dep_mounts: BTreeMap<(String, String), String>,
 }
 
 impl Program {
+    pub fn package_name(&self, mount: &str) -> Option<&str> {
+        self.package_names.get(mount).map(String::as_str)
+    }
+
+    pub fn package_names(&self) -> &BTreeMap<String, String> {
+        &self.package_names
+    }
+
+    pub fn module_key_for(&self, path: &Path) -> PathBuf {
+        module_key_with_packages(path, &self.package_names)
+    }
+
     pub fn shadowed_declarations(&self) -> &[ShadowedDeclaration] {
         &self.shadowed_declarations
     }
