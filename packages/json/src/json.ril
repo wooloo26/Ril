@@ -1,5 +1,31 @@
 -- Pure-Ril RFC 8259 JSON parser, serializer, reflection codec, and dynamic navigation helpers.
 
+-- Structured JSON parsing and typed decoding error.
+pub type sum Error {
+    Syntax(U62, str)
+    UnexpectedEof
+    TrailingInput(U62)
+    TypeMismatch(str, str, str)
+    MissingField(str)
+    UnknownField(str, str)
+    InvalidVariant(str, str)
+    InvalidValue(str, str)
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::Syntax(pos, detail) -> "JSON syntax error at byte {pos}: {detail}"
+        Error::UnexpectedEof -> "unexpected end of JSON input"
+        Error::TrailingInput(pos) -> "trailing characters in JSON at byte {pos}"
+        Error::TypeMismatch(path, expected, got) -> "{path}: expected {expected}, got {got}"
+        Error::MissingField(path) -> "{path}: missing required field"
+        Error::UnknownField(path, key) -> "{path}.{key}: unknown field"
+        Error::InvalidVariant(path, detail) -> "{path}: {detail}"
+        Error::InvalidValue(path, detail) -> "{path}: {detail}"
+    }
+}
+
 -- Dynamic JSON value tree.
 pub type sum Value {
     Null
@@ -71,16 +97,122 @@ fn hex_val(b: int) -> int {
     }
 }
 
-mut fn parse_hex4(mut c: Bytes::Cursor) -> !<int, str> {
+meta let B64_ALPHABET: bytes = bytes"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+fn encode_base64(data: bytes) -> str {
+    let n = len(data)
+    if n == 0 {
+        return ""
+    }
+    let mut out = Bytes::Builder::with_capacity(((n + 2) / 3) * 4)
+    let full_groups = n / 3
+    for 0..full_groups as g {
+        let i = g * 3
+        let b0 = data[i]
+        let b1 = data[i + 1]
+        let b2 = data[i + 2]
+        Bytes::Builder::push_u8(mut out, B64_ALPHABET[(b0 >> 2) & 0x3F])
+        Bytes::Builder::push_u8(mut out, B64_ALPHABET[((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0F)])
+        Bytes::Builder::push_u8(mut out, B64_ALPHABET[((b1 & 0x0F) << 2) | ((b2 >> 6) & 0x03)])
+        Bytes::Builder::push_u8(mut out, B64_ALPHABET[b2 & 0x3F])
+    }
+    let tail_start = full_groups * 3
+    let rem = n - tail_start
+    match {
+        rem == 2 -> {
+            let b0 = data[tail_start]
+            let b1 = data[tail_start + 1]
+            Bytes::Builder::push_u8(mut out, B64_ALPHABET[(b0 >> 2) & 0x3F])
+            Bytes::Builder::push_u8(mut out, B64_ALPHABET[((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0F)])
+            Bytes::Builder::push_u8(mut out, B64_ALPHABET[(b1 & 0x0F) << 2])
+            Bytes::Builder::push_u8(mut out, '=')
+        }
+        rem == 1 -> {
+            let b0 = data[tail_start]
+            Bytes::Builder::push_u8(mut out, B64_ALPHABET[(b0 >> 2) & 0x3F])
+            Bytes::Builder::push_u8(mut out, B64_ALPHABET[(b0 & 0x03) << 4])
+            Bytes::Builder::push_u8(mut out, '=')
+            Bytes::Builder::push_u8(mut out, '=')
+        }
+        _ -> ()
+    }
+    String::decode_utf8(Bytes::Builder::finish(ref out)) ?? ""
+}
+
+fn b64_val(b: U8) -> int {
+    match b {
+        'A'..='Z' -> b - 'A'
+        'a'..='z' -> b - 'a' + 26
+        '0'..='9' -> b - '0' + 52
+        '+' -> 62
+        '/' -> 63
+        _ -> -1
+    }
+}
+
+fn decode_base64(text: str, path: str) -> !<bytes, Error> {
+    let raw = String::encode_utf8(text)
+    let n = len(raw)
+    if n == 0 {
+        return Ok(bytes"")
+    }
+    if n % 4 != 0 {
+        return Err(Error::InvalidValue(path, "invalid base64 length"))
+    }
+    let groups = n / 4
+    let mut out = Bytes::Builder::with_capacity(groups * 3)
+    for 0..groups as g {
+        let i = g * 4
+        let c0 = raw[i]
+        let c1 = raw[i + 1]
+        let c2 = raw[i + 2]
+        let c3 = raw[i + 3]
+        let v0 = b64_val(c0)
+        let v1 = b64_val(c1)
+        if v0 < 0 || v1 < 0 {
+            return Err(Error::InvalidValue(path, "invalid base64 character"))
+        }
+        let is_last = g + 1 == groups
+        if c2 == '=' {
+            if !is_last || c3 != '=' || (v1 & 0x0F) != 0 {
+                return Err(Error::InvalidValue(path, "invalid base64 padding"))
+            }
+            Bytes::Builder::push_u8(mut out, ((v0 << 2) | (v1 >> 4)) & 0xFF)
+            break
+        }
+        let v2 = b64_val(c2)
+        if v2 < 0 {
+            return Err(Error::InvalidValue(path, "invalid base64 character"))
+        }
+        if c3 == '=' {
+            if !is_last || (v2 & 0x03) != 0 {
+                return Err(Error::InvalidValue(path, "invalid base64 padding"))
+            }
+            Bytes::Builder::push_u8(mut out, ((v0 << 2) | (v1 >> 4)) & 0xFF)
+            Bytes::Builder::push_u8(mut out, (((v1 & 0x0F) << 4) | (v2 >> 2)) & 0xFF)
+            break
+        }
+        let v3 = b64_val(c3)
+        if v3 < 0 {
+            return Err(Error::InvalidValue(path, "invalid base64 character"))
+        }
+        Bytes::Builder::push_u8(mut out, ((v0 << 2) | (v1 >> 4)) & 0xFF)
+        Bytes::Builder::push_u8(mut out, (((v1 & 0x0F) << 4) | (v2 >> 2)) & 0xFF)
+        Bytes::Builder::push_u8(mut out, (((v2 & 0x03) << 6) | v3) & 0xFF)
+    }
+    Ok(Bytes::Builder::finish(ref out))
+}
+
+mut fn parse_hex4(mut c: Bytes::Cursor) -> !<int, Error> {
     let data = c._.data
     let pos = Bytes::Cursor::position(ref c)
     if pos + 4 > len(data) {
-        return Err("unterminated \\u escape in JSON string")
+        return Err(Error::Syntax(pos, "unterminated \\u escape in JSON string"))
     }
     let val = for 0..4 as k, 0 as acc {
         let d = hex_val(data[pos + k])
         if d < 0 {
-            return Err("invalid hex digit in \\u escape")
+            return Err(Error::Syntax(pos + k, "invalid hex digit in \\u escape"))
         }
         acc * 16 + d
     }
@@ -88,29 +220,34 @@ mut fn parse_hex4(mut c: Bytes::Cursor) -> !<int, str> {
     Ok(val)
 }
 
-mut fn parse_unicode_escape(mut c: Bytes::Cursor) -> !<str, str> {
+mut fn parse_unicode_escape(mut c: Bytes::Cursor) -> !<str, Error> {
+    let start = Bytes::Cursor::position(ref c)
     let cp = parse_hex4(mut c)?
     if !in(cp, 0xD800..=0xDBFF) {
         let Some(s) = String::from_scalar(cp) else {
-            return Err("invalid Unicode scalar in JSON string")
+            return Err(Error::Syntax(start, "invalid Unicode scalar in JSON string"))
         }
         return Ok(s)
     }
     if !Bytes::Cursor::consume(mut c, bytes"\\u") {
-        return Err("unpaired high surrogate in JSON string")
+        return Err(Error::Syntax(
+            Bytes::Cursor::position(ref c),
+            "unpaired high surrogate in JSON string",
+        ))
     }
+    let lo_pos = Bytes::Cursor::position(ref c)
     let lo = parse_hex4(mut c)?
     if !in(lo, 0xDC00..=0xDFFF) {
-        return Err("invalid low surrogate in JSON string")
+        return Err(Error::Syntax(lo_pos, "invalid low surrogate in JSON string"))
     }
     let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
     Ok(String::from_scalar(full) ?? "")
 }
 
-mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
+mut fn parse_string(mut c: Bytes::Cursor) -> !<str, Error> {
     let start = Bytes::Cursor::position(ref c)
     if !Bytes::Cursor::consume_byte(mut c, '"') {
-        return Err("expected '\"' at byte {start}")
+        return Err(Error::Syntax(start, "expected '\"'"))
     }
     let data = c._.data
     let n = len(data)
@@ -119,7 +256,7 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
     let max_steps = n - init_pos + 1
     for 0..max_steps, (init_pos, init_pos) as (pos, seg_start) {
         if !in(pos, 0..n) {
-            return Err("unterminated JSON string")
+            return Err(Error::UnexpectedEof)
         }
         let ch = data[pos]
         match {
@@ -136,7 +273,7 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
                 }
                 let esc_pos = pos + 1
                 if esc_pos >= n {
-                    return Err("unterminated escape in JSON string")
+                    return Err(Error::UnexpectedEof)
                 }
                 let esc = data[esc_pos]
                 var next_pos = esc_pos + 1
@@ -154,18 +291,18 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
                         String::Builder::push(mut b, parse_unicode_escape(mut c)?)
                         next_pos = Bytes::Cursor::position(ref c)
                     }
-                    _ -> return Err("invalid JSON escape sequence at byte {next_pos}")
+                    _ -> return Err(Error::Syntax(esc_pos, "invalid JSON escape sequence"))
                 }
                 (next_pos, next_pos)
             }
-            ch < ' ' -> return Err("unescaped control byte in JSON string at byte {pos}")
+            ch < ' ' -> return Err(Error::Syntax(pos, "unescaped control byte in JSON string"))
             _ -> (pos + 1, seg_start)
         }
     }
-    Err("unterminated JSON string")
+    Err(Error::UnexpectedEof)
 }
 
-mut fn parse_number(mut c: Bytes::Cursor) -> !<Value, str> {
+mut fn parse_number(mut c: Bytes::Cursor) -> !<Value, Error> {
     let start = Bytes::Cursor::position(ref c)
     var is_float = false
     Bytes::Cursor::consume_byte(mut c, '-')
@@ -185,43 +322,43 @@ mut fn parse_number(mut c: Bytes::Cursor) -> !<Value, str> {
     if is_float {
         match Float::parse<f64>(text) {
             Some(f) -> Ok(Value::Float(f))
-            None -> Err("invalid JSON float '{text}'")
+            None -> Err(Error::Syntax(start, "invalid JSON float '{text}'"))
         }
     } else {
         match Int::parse(text) {
             Some(num) -> Ok(Value::Int(num))
-            None -> Err("invalid JSON integer '{text}'")
+            None -> Err(Error::Syntax(start, "invalid JSON integer '{text}'"))
         }
     }
 }
 
-mut fn parse_scalar(mut c: Bytes::Cursor, ch: int, pos: int) -> !<Value, str> {
+mut fn parse_scalar(mut c: Bytes::Cursor, ch: int, pos: U62) -> !<Value, Error> {
     match ch {
         'n' ->
             if Bytes::Cursor::consume(mut c, bytes"null") {
                 Ok(Value::Null)
             } else {
-                Err("invalid literal at byte {pos}")
+                Err(Error::Syntax(pos, "invalid literal"))
             }
         't' ->
             if Bytes::Cursor::consume(mut c, bytes"true") {
                 Ok(Value::Bool(true))
             } else {
-                Err("invalid literal at byte {pos}")
+                Err(Error::Syntax(pos, "invalid literal"))
             }
         'f' ->
             if Bytes::Cursor::consume(mut c, bytes"false") {
                 Ok(Value::Bool(false))
             } else {
-                Err("invalid literal at byte {pos}")
+                Err(Error::Syntax(pos, "invalid literal"))
             }
         '"' -> Ok(Value::Str(parse_string(mut c)?))
         '-' | '0'..='9' -> parse_number(mut c)
-        _ -> Err("unexpected JSON token at byte {pos}")
+        _ -> Err(Error::Syntax(pos, "unexpected JSON token"))
     }
 }
 
-mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
+mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, Error> {
     let mut ps = ParseState.{ mut frames: [], mut val_stack: [], mut key_stack: [] }
     let max_steps = 2 * (len(c._.data) - Bytes::Cursor::position(ref c)) + 4
     for 0..max_steps, ParseStep::WantValue as state {
@@ -235,7 +372,7 @@ mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
             }
         }
     }
-    Err("unexpected end of JSON input")
+    Err(Error::UnexpectedEof)
 where
     type ParseState = .{
         mut frames: []Frame,
@@ -243,11 +380,11 @@ where
         mut key_stack: []str,
     }
 
-    mut fn step_want_value() &up(mut c, mut ps) -> !<ParseStep, str> {
+    mut fn step_want_value() &up(mut c, mut ps) -> !<ParseStep, Error> {
         skip_ws(mut c)
         let pos = Bytes::Cursor::position(ref c)
         let Some(ch) = Bytes::Cursor::peek(ref c) else {
-            return Err("unexpected JSON token at byte {pos}")
+            return Err(Error::UnexpectedEof)
         }
         match ch {
             '[' -> {
@@ -277,9 +414,10 @@ where
                 let key = parse_string(mut c)?
                 skip_ws(mut c)
                 if !Bytes::Cursor::consume_byte(mut c, ':') {
-                    return Err(
-                        "expected ':' after JSON object key at byte {Bytes::Cursor::position(ref c)}"
-                    )
+                    return Err(Error::Syntax(
+                        Bytes::Cursor::position(ref c),
+                        "expected ':' after JSON object key",
+                    ))
                 }
                 let ks = len(ref ps.key_stack)
                 Array::push(mut ps.key_stack, key)
@@ -325,10 +463,10 @@ where
         Value::Object(frozen)
     }
 
-    mut fn step_after_value(val: Value) &up(mut c, mut ps) -> !<ParseStep, str> {
+    mut fn step_after_value(val: Value) &up(mut c, mut ps) -> !<ParseStep, Error> {
         let nf = len(ref ps.frames)
         if nf == 0 {
-            return Err("unexpected JSON value")
+            return Err(Error::Syntax(Bytes::Cursor::position(ref c), "unexpected JSON value"))
         }
         let top = ps.frames[nf - 1]
         Array::push(mut ps.val_stack, val)
@@ -341,16 +479,20 @@ where
                 let _ = Array::pop(mut ps.frames)
                 return Ok(ParseStep::AfterValue(finish_array(top._.val_start)))
             }
-            return Err("expected ',' or ']' in JSON array at byte {Bytes::Cursor::position(ref c)}")
+            return Err(Error::Syntax(
+                Bytes::Cursor::position(ref c),
+                "expected ',' or ']' in JSON array",
+            ))
         }
         if Bytes::Cursor::consume_byte(mut c, ',') {
             skip_ws(mut c)
             let next_key = parse_string(mut c)?
             skip_ws(mut c)
             if !Bytes::Cursor::consume_byte(mut c, ':') {
-                return Err(
-                    "expected ':' after JSON object key at byte {Bytes::Cursor::position(ref c)}"
-                )
+                return Err(Error::Syntax(
+                    Bytes::Cursor::position(ref c),
+                    "expected ':' after JSON object key",
+                ))
             }
             Array::push(mut ps.key_stack, next_key)
             return Ok(ParseStep::WantValue)
@@ -359,17 +501,17 @@ where
             let _ = Array::pop(mut ps.frames)
             return Ok(ParseStep::AfterValue(finish_object(top._.val_start, top._.key_start)))
         }
-        Err("expected ',' or '}}' in JSON object at byte {Bytes::Cursor::position(ref c)}")
+        Err(Error::Syntax(Bytes::Cursor::position(ref c), "expected ',' or '}}' in JSON object"))
     }
 }
 
 -- Parses a UTF-8 JSON document into `Json::Value`.
-pub fn parse(text: str) -> !<Value, str> {
+pub fn parse(text: str) -> !<Value, Error> {
     let mut c = Bytes::Cursor::create(String::encode_utf8(text))
     let val = parse_value(mut c)?
     skip_ws(mut c)
     if !Bytes::Cursor::is_eof(ref c) {
-        return Err("trailing characters in JSON at byte {Bytes::Cursor::position(ref c)}")
+        return Err(Error::TrailingInput(Bytes::Cursor::position(ref c)))
     }
     Ok(val)
 }
@@ -636,8 +778,10 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
     meta match <T> {
         <bool> -> Value::Bool(val)
         <int> -> Value::Int(val)
+        <f32> -> Value::Float(Float::to_f64(val))
         <f64> -> Value::Float(val)
         <str> -> Value::Str(val)
+        <bytes> -> Value::Str(encode_base64(val))
         <()> -> Value::Null
         <Value> -> val
         <?let U> -> match val {
@@ -734,7 +878,7 @@ pub fn encode<T>(val: T, pretty: bool = false, omit_none: bool = false) -> str {
     }
 }
 
-fn decode_missing_field<FieldTy>(field_path: str) -> !<FieldTy, str> {
+fn decode_missing_field<FieldTy>(field_path: str) -> !<FieldTy, Error> {
     meta match <FieldTy> {
         <?let U> -> {
             let empty: ?U = None
@@ -744,14 +888,14 @@ fn decode_missing_field<FieldTy>(field_path: str) -> !<FieldTy, str> {
             let empty: Patch<U> = Patch::Absent
             Ok(empty)
         }
-        _ -> Err("{field_path}: missing required field")
+        _ -> Err(Error::MissingField(field_path))
     }
 }
 
-ref fn check_unknown_keys(obj: [str: Value], ref allowed: []str, path: str) -> !<(), str> {
+ref fn check_unknown_keys(obj: [str: Value], ref allowed: []str, path: str) -> !<(), Error> {
     for obj as (k, _) {
         if !Array::contains(ref allowed, k) {
-            return Err("{path}.{k}: unknown field")
+            return Err(Error::UnknownField(path, k))
         }
     }
     Ok()
@@ -766,7 +910,7 @@ fn wrap_sum_payload<T |> Meta::Sum, Payload>(
     meta arity: int,
     payload: Payload,
     field_path: str,
-) -> !<T, str> {
+) -> !<T, Error> {
     meta if arity == 1 {
         Ok(T::[tag](payload))
     } else {
@@ -790,40 +934,239 @@ fn wrap_sum_payload<T |> Meta::Sum, Payload>(
                             tuple_at<Payload>(payload, 3),
                         )
                     )
-                _ -> Err("{field_path}: sum variant with arity > 4 is not supported")
+                5 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                        )
+                    )
+                6 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                            tuple_at<Payload>(payload, 5),
+                        )
+                    )
+                7 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                            tuple_at<Payload>(payload, 5),
+                            tuple_at<Payload>(payload, 6),
+                        )
+                    )
+                8 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                            tuple_at<Payload>(payload, 5),
+                            tuple_at<Payload>(payload, 6),
+                            tuple_at<Payload>(payload, 7),
+                        )
+                    )
+                9 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                            tuple_at<Payload>(payload, 5),
+                            tuple_at<Payload>(payload, 6),
+                            tuple_at<Payload>(payload, 7),
+                            tuple_at<Payload>(payload, 8),
+                        )
+                    )
+                10 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                            tuple_at<Payload>(payload, 5),
+                            tuple_at<Payload>(payload, 6),
+                            tuple_at<Payload>(payload, 7),
+                            tuple_at<Payload>(payload, 8),
+                            tuple_at<Payload>(payload, 9),
+                        )
+                    )
+                11 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                            tuple_at<Payload>(payload, 5),
+                            tuple_at<Payload>(payload, 6),
+                            tuple_at<Payload>(payload, 7),
+                            tuple_at<Payload>(payload, 8),
+                            tuple_at<Payload>(payload, 9),
+                            tuple_at<Payload>(payload, 10),
+                        )
+                    )
+                12 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                            tuple_at<Payload>(payload, 5),
+                            tuple_at<Payload>(payload, 6),
+                            tuple_at<Payload>(payload, 7),
+                            tuple_at<Payload>(payload, 8),
+                            tuple_at<Payload>(payload, 9),
+                            tuple_at<Payload>(payload, 10),
+                            tuple_at<Payload>(payload, 11),
+                        )
+                    )
+                13 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                            tuple_at<Payload>(payload, 5),
+                            tuple_at<Payload>(payload, 6),
+                            tuple_at<Payload>(payload, 7),
+                            tuple_at<Payload>(payload, 8),
+                            tuple_at<Payload>(payload, 9),
+                            tuple_at<Payload>(payload, 10),
+                            tuple_at<Payload>(payload, 11),
+                            tuple_at<Payload>(payload, 12),
+                        )
+                    )
+                14 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                            tuple_at<Payload>(payload, 5),
+                            tuple_at<Payload>(payload, 6),
+                            tuple_at<Payload>(payload, 7),
+                            tuple_at<Payload>(payload, 8),
+                            tuple_at<Payload>(payload, 9),
+                            tuple_at<Payload>(payload, 10),
+                            tuple_at<Payload>(payload, 11),
+                            tuple_at<Payload>(payload, 12),
+                            tuple_at<Payload>(payload, 13),
+                        )
+                    )
+                15 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                            tuple_at<Payload>(payload, 5),
+                            tuple_at<Payload>(payload, 6),
+                            tuple_at<Payload>(payload, 7),
+                            tuple_at<Payload>(payload, 8),
+                            tuple_at<Payload>(payload, 9),
+                            tuple_at<Payload>(payload, 10),
+                            tuple_at<Payload>(payload, 11),
+                            tuple_at<Payload>(payload, 12),
+                            tuple_at<Payload>(payload, 13),
+                            tuple_at<Payload>(payload, 14),
+                        )
+                    )
+                16 ->
+                    Ok(
+                        T::[tag](
+                            tuple_at<Payload>(payload, 0),
+                            tuple_at<Payload>(payload, 1),
+                            tuple_at<Payload>(payload, 2),
+                            tuple_at<Payload>(payload, 3),
+                            tuple_at<Payload>(payload, 4),
+                            tuple_at<Payload>(payload, 5),
+                            tuple_at<Payload>(payload, 6),
+                            tuple_at<Payload>(payload, 7),
+                            tuple_at<Payload>(payload, 8),
+                            tuple_at<Payload>(payload, 9),
+                            tuple_at<Payload>(payload, 10),
+                            tuple_at<Payload>(payload, 11),
+                            tuple_at<Payload>(payload, 12),
+                            tuple_at<Payload>(payload, 13),
+                            tuple_at<Payload>(payload, 14),
+                            tuple_at<Payload>(payload, 15),
+                        )
+                    )
+                _ ->
+                    Err(Error::InvalidVariant(
+                        field_path,
+                        "sum variant with arity > 16 is not supported",
+                    ))
             }
-            _ -> Err("{field_path}: sum variant payload mismatch")
+            _ -> Err(Error::InvalidVariant(field_path, "sum variant payload mismatch"))
         }
     }
 }
 
 -- lint: allow(may_abort) -- type-directed recursion bounded by finite JSON nesting depth
 -- lint: allow(may_diverge) -- type-directed recursion over acyclic Json::Value and target schema T
-fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
+fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, Error> {
     meta match <T> {
         <bool> -> match val {
             Value::Bool(b) -> Ok(b)
-            _ -> Err("{path}: expected bool, got {kind_name(val)}")
+            _ -> Err(Error::TypeMismatch(path, "bool", kind_name(val)))
         }
         <int> -> match val {
             Value::Int(n) -> Ok(n)
-            _ -> Err("{path}: expected int, got {kind_name(val)}")
+            _ -> Err(Error::TypeMismatch(path, "int", kind_name(val)))
+        }
+        <f32> -> match val {
+            Value::Float(f) -> Ok(Float::to_f32(f))
+            Value::Int(n) -> Ok(Int::to_float<f32>(n))
+            _ -> Err(Error::TypeMismatch(path, "f32", kind_name(val)))
         }
         <f64> -> match val {
             Value::Float(f) -> Ok(f)
             Value::Int(n) -> Ok(Int::to_float<f64>(n))
-            _ -> Err("{path}: expected f64, got {kind_name(val)}")
+            _ -> Err(Error::TypeMismatch(path, "f64", kind_name(val)))
         }
         <str> -> match val {
             Value::Str(s) -> Ok(s)
-            _ -> Err("{path}: expected str, got {kind_name(val)}")
+            _ -> Err(Error::TypeMismatch(path, "str", kind_name(val)))
+        }
+        <bytes> -> match val {
+            Value::Str(s) -> decode_base64(s, path)
+            _ -> Err(Error::TypeMismatch(path, "base64 str", kind_name(val)))
         }
         <()> -> match val {
             Value::Null -> {
                 let u: () = ()
                 Ok(u)
             }
-            _ -> Err("{path}: expected null, got {kind_name(val)}")
+            _ -> Err(Error::TypeMismatch(path, "null", kind_name(val)))
         }
         <Value> -> Ok(val)
         <?let U> -> match val {
@@ -846,33 +1189,36 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                 }
                 Ok(frozen)
             }
-            _ -> Err("{path}: expected array, got {kind_name(val)}")
+            _ -> Err(Error::TypeMismatch(path, "array", kind_name(val)))
         }
         <[]let E> -> match val {
             Value::Array(items) ->
                 Ok([for 0..len(items) as i -> from_value_at<E>(items[i], "{path}[{i}]", strict)?])
-            _ -> Err("{path}: expected array, got {kind_name(val)}")
+            _ -> Err(Error::TypeMismatch(path, "array", kind_name(val)))
         }
         <[str: let V]> -> match val {
             Value::Object(obj) ->
                 Ok([for obj as (k, v) -> k: from_value_at<V>(v, "{path}.{k}", strict)?])
-            _ -> Err("{path}: expected object, got {kind_name(val)}")
+            _ -> Err(Error::TypeMismatch(path, "object", kind_name(val)))
         }
         <(..)> -> match val {
             Value::Array(items) -> {
                 let expected_len = meta Meta::tuple_arity(<T>)
                 if len(items) != expected_len {
-                    return Err("{path}: expected {expected_len}-element array, got {len(items)}")
+                    return Err(Error::InvalidValue(
+                        path,
+                        "expected {expected_len}-element array, got {len(items)}",
+                    ))
                 }
                 let tup = (for 0..Meta::tuple_arity(<T>) as i -> {
                     let Some(elem_val) = items?[i] else {
-                        return Err("{path}[{i}]: missing tuple element")
+                        return Err(Error::MissingField("{path}[{i}]"))
                     }
                     from_value_at<T.[i]>(elem_val, "{path}[{i}]", strict)?
                 })
                 Ok(tup)
             }
-            _ -> Err("{path}: expected array, got {kind_name(val)}")
+            _ -> Err(Error::TypeMismatch(path, "array", kind_name(val)))
         }
         <_::(.{ .. })> -> match val {
             Value::Object(obj) -> {
@@ -892,9 +1238,10 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                             match meta Meta::default_value(<T>, f.key) {
                                 Some(d) -> d
                                 None ->
-                                    return Err(
-                                        "{field_path}: skipped field requires a default value"
-                                    )
+                                    return Err(Error::InvalidValue(
+                                        field_path,
+                                        "skipped field requires a default value",
+                                    ))
                             }
                         } else {
                             decode_missing_field<T._.[f.key]>(field_path)?
@@ -908,7 +1255,11 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                                 meta if f.has_default {
                                     match meta Meta::default_value(<T>, f.key) {
                                         Some(d) -> d
-                                        None -> return Err("{field_path}: missing default value")
+                                        None ->
+                                            return Err(Error::InvalidValue(
+                                                field_path,
+                                                "missing default value",
+                                            ))
                                     }
                                 } else {
                                     decode_missing_field<T._.[f.key]>(field_path)?
@@ -918,7 +1269,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                 } }
                 Ok(T::(raw))
             }
-            _ -> Err("{path}: expected object, got {kind_name(val)}")
+            _ -> Err(Error::TypeMismatch(path, "object", kind_name(val)))
         }
         <.{ .. }> -> match val {
             Value::Object(obj) -> {
@@ -935,7 +1286,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                 } }
                 Ok(raw)
             }
-            _ -> Err("{path}: expected object, got {kind_name(val)}")
+            _ -> Err(Error::TypeMismatch(path, "object", kind_name(val)))
         }
         <_::(let Inner)> -> {
             let inner = from_value_at<Inner>(val, path, strict)?
@@ -958,19 +1309,19 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                     }
                 }
             }
-            Err("{path}: unrecognized sum variant (got {kind_name(val)})")
+            Err(Error::InvalidVariant(path, "unrecognized sum variant (got {kind_name(val)})"))
         }
         _ -> meta Meta::compile_error("Json::from_value does not support this type")
     }
 }
 
 -- Decodes a dynamic `Json::Value` tree into concrete Ril type `T`.
-pub fn from_value<T>(val: Value, strict: bool = false) -> !<T, str> {
+pub fn from_value<T>(val: Value, strict: bool = false) -> !<T, Error> {
     from_value_at<T>(val, "$", strict)
 }
 
 -- Parses a UTF-8 JSON document directly into concrete Ril type `T`.
-pub fn decode<T>(text: str, strict: bool = false) -> !<T, str> {
+pub fn decode<T>(text: str, strict: bool = false) -> !<T, Error> {
     meta match <T> {
         <Value> -> parse(text)
         _ -> {
@@ -1045,6 +1396,15 @@ pub ref fn as_int(ref val: Value) -> ?int {
 pub ref fn as_bool(ref val: Value) -> ?bool {
     match val {
         Value::Bool(v) -> Some(v)
+        _ -> None
+    }
+}
+
+-- Extracts an `f32` from `Json::Value::Float` (or promotes `Json::Value::Int`).
+pub ref fn as_f32(ref val: Value) -> ?f32 {
+    match val {
+        Value::Float(f) -> Some(Float::to_f32(f))
+        Value::Int(n) -> Some(Int::to_float<f32>(n))
         _ -> None
     }
 }

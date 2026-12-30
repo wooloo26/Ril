@@ -359,7 +359,7 @@ pkg fn run_compare_cli(
     let parsed = match Cli::parse(argv, spec) {
         Ok(p) -> p
         Err(e) -> {
-            Io::eprintln("bench compare: {e}")
+            Io::eprintln("bench compare: {Cli::message(e)}")
             return 2
         }
     }

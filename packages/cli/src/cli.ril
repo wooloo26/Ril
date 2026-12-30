@@ -1,5 +1,23 @@
 -- Pure command-line argument parser.
 
+-- Structured command-line argument parsing error.
+pub type sum Error {
+    UnknownOption(str)
+    MissingValue(str)
+    UnexpectedValue(str)
+    InvalidInt(str, str)
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::UnknownOption(opt) -> "unknown option '{opt}'"
+        Error::MissingValue(opt) -> "option '{opt}' requires a value"
+        Error::UnexpectedValue(flag) -> "flag '{flag}' does not accept a value"
+        Error::InvalidInt(name, raw) -> "invalid integer for '--{name}': '{raw}'"
+    }
+}
+
 -- Specification of known boolean flags and value-taking options.
 pub type nom Spec(.{
     flags: []str = [],
@@ -39,13 +57,13 @@ pub fn option(p: Parsed, name: str) -> ?str {
 }
 
 -- Parses option `name` as an integer, returning `default` when absent or `Err` when malformed.
-pub fn option_int(p: Parsed, name: str, default: int) -> !<int, str> {
+pub fn option_int(p: Parsed, name: str, default: int) -> !<int, Error> {
     let Some(raw) = option(p, name) else {
         return Ok(default)
     }
     match Int::parse(raw) {
         Some(n) -> Ok(n)
-        None -> Err("invalid integer for '--{name}': '{raw}'")
+        None -> Err(Error::InvalidInt(name, raw))
     }
 }
 
@@ -65,7 +83,7 @@ type ParseState = .{
 }
 
 -- Parses `argv` (excluding program name `argv[0]`) according to `spec`.
-pub fn parse(argv: []str, spec: Spec) -> !<Parsed, str> {
+pub fn parse(argv: []str, spec: Spec) -> !<Parsed, Error> {
     let flag_set = Set::from_array(spec._.flags)
     let opt_set = Set::from_array(spec._.options)
     let multi_set = Set::from_array(spec._.multi_options)
@@ -108,14 +126,14 @@ pub fn parse(argv: []str, spec: Spec) -> !<Parsed, str> {
 
         state
     where
-        mut fn parse_long_opt(i: Nat, long_body: str) &up(mut state) -> !<bool, str> {
+        mut fn parse_long_opt(i: Nat, long_body: str) &up(mut state) -> !<bool, Error> {
             let (name, inline_val) = match String::split_once(long_body, "=") {
                 Some(k, v) -> (k, Some(v))
                 None -> (long_body, None)
             }
             if in(name, flag_set) {
                 if inline_val != None {
-                    return Err("flag '--{name}' does not accept a value")
+                    return Err(Error::UnexpectedValue("--{name}"))
                 }
                 Set::insert(mut state.flags, name)
                 return Ok(false)
@@ -128,7 +146,7 @@ pub fn parse(argv: []str, spec: Spec) -> !<Parsed, str> {
                     }
                     None -> {
                         if i + 1 >= len(argv) {
-                            return Err("option '--{name}' requires a value")
+                            return Err(Error::MissingValue("--{name}"))
                         }
                         state.options[name] = argv[i + 1]
                         return Ok(true)
@@ -140,7 +158,7 @@ pub fn parse(argv: []str, spec: Spec) -> !<Parsed, str> {
                     Some(v) -> (v, false)
                     None -> {
                         if i + 1 >= len(argv) {
-                            return Err("option '--{name}' requires a value")
+                            return Err(Error::MissingValue("--{name}"))
                         }
                         (argv[i + 1], true)
                     }
@@ -152,10 +170,10 @@ pub fn parse(argv: []str, spec: Spec) -> !<Parsed, str> {
                         }
                 return Ok(consumed_next)
             }
-            Err("unknown option '--{name}'")
+            Err(Error::UnknownOption("--{name}"))
         }
 
-        mut fn parse_short_opt(i: Nat, tok: str) &up(mut state) -> !<bool, str> {
+        mut fn parse_short_opt(i: Nat, tok: str) &up(mut state) -> !<bool, Error> {
             let short = String::strip_prefix(tok, "-") ?? ""
             if in(short, flag_set) {
                 Set::insert(mut state.flags, short)
@@ -163,12 +181,12 @@ pub fn parse(argv: []str, spec: Spec) -> !<Parsed, str> {
             }
             if in(short, opt_set) {
                 if i + 1 >= len(argv) {
-                    return Err("option '-{short}' requires a value")
+                    return Err(Error::MissingValue("-{short}"))
                 }
                 state.options[short] = argv[i + 1]
                 return Ok(true)
             }
-            Err("unknown option '-{short}'")
+            Err(Error::UnknownOption("-{short}"))
         }
     }
     Ok(Parsed::(frozen))

@@ -32,7 +32,7 @@ pkg fn suite_name(suite: Suite) -> str {
 }
 
 pkg fn parse_nonneg_int(p: Cli::Parsed, name: str, default: Nat) -> !<Nat, str> {
-    let n = Cli::option_int(p, name, default)?
+    let n = Cli::option_int(p, name, default) |> Result::map_error(Cli::message)?
     if n < 0 {
         return Err("invalid '--{name}': expected non-negative integer, got {n}")
     }
@@ -40,7 +40,7 @@ pkg fn parse_nonneg_int(p: Cli::Parsed, name: str, default: Nat) -> !<Nat, str> 
 }
 
 pkg fn parse_positive_int(p: Cli::Parsed, name: str, default: 1..) -> !<1.., str> {
-    let n = Cli::option_int(p, name, default)?
+    let n = Cli::option_int(p, name, default) |> Result::map_error(Cli::message)?
     if n < 1 {
         return Err("invalid '--{name}': expected positive integer (>= 1), got {n}")
     }

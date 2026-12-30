@@ -119,7 +119,7 @@ fn main() @io -> () {
                 Io::println("json-meta-ok ({TYPE_NAME}, {len(FIELD_KEYS)} fields)")
             }
         }
-        Err(e) -> Io::println("decode failed: {e}")
+        Err(e) -> Io::println("decode failed: {Json::message(e)}")
     }
 }
 

@@ -29,8 +29,19 @@ fn cli_flag_option_and_error_parsing() -> () {
     assert_eq(Cli::is_help(help_parsed), true)
 
     let bad_int_parsed = expect_ok(Cli::parse(["--runs", "abc"], spec))
-    assert_contains(expect_err(Cli::option_int(bad_int_parsed, "runs", 1)), "invalid integer")
+    let bad_int_err = expect_err(Cli::option_int(bad_int_parsed, "runs", 1))
+    assert_eq(bad_int_err, Cli::Error::InvalidInt("runs", "abc"))
+    assert_contains(Cli::message(bad_int_err), "invalid integer")
 
     let bad = expect_err(Cli::parse(["--unknown-flag"], spec))
-    assert_contains(bad, "unknown")
+    assert_eq(bad, Cli::Error::UnknownOption("--unknown-flag"))
+    assert_contains(Cli::message(bad), "unknown")
+
+    let missing = expect_err(Cli::parse(["--out"], spec))
+    assert_eq(missing, Cli::Error::MissingValue("--out"))
+    assert_contains(Cli::message(missing), "requires a value")
+
+    let unexp = expect_err(Cli::parse(["--verbose=1"], spec))
+    assert_eq(unexp, Cli::Error::UnexpectedValue("--verbose"))
+    assert_contains(Cli::message(unexp), "does not accept")
 }

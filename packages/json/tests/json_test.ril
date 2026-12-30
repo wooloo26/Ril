@@ -1,6 +1,6 @@
 -- Unit tests for `packages/json`.
 
-use std/test::(Case, assert_contains, assert_eq, expect_err, expect_some, tag)
+use std/test::(Case, assert_contains, assert_eq, expect_err, expect_ok, expect_some, tag)
 use json
 
 type sum JsonRole {
@@ -12,7 +12,14 @@ type sum JsonMode {
     Standby
     Active(int)
     Canary(str, int)
+    Detailed(int, str, bool, f32, bytes, int)
 }
+
+type nom BinaryPacket(.{
+    weight: f32,
+    blob: bytes,
+    empty_blob: bytes,
+})
 
 type nom JsonUserId(int)
 
@@ -46,10 +53,10 @@ fn query<T>(val: Json::Value, pointer: str) -> new ?T {
 }
 
 meta[Case, tag("json")]
-fn json_roundtrip_escapes_and_errors() -> !<(), str> {
+fn json_roundtrip_escapes_and_errors() -> () {
     assert_eq(meta len(Meta::sum_tags(<Json::Value>)), 7)
     let src = "{{\"name\":\"ril\\nlang\",\"nums\":[1,2,3],\"pi\":3.5,\"ok\":true,\"nil\":null,\"nested\":{{\"k\":\"\\u0041\"}}}}"
-    let val = Json::parse(src)?
+    let val = expect_ok(Json::parse(src))
     assert_eq(Json::get(val, "name"), Some(Json::Value::Str("ril\nlang")))
     assert_eq(Json::get_as<str>(val, "name"), Some("ril\nlang"))
     assert_eq(Json::get_as<f64>(val, "pi"), Some(3.5))
@@ -62,18 +69,24 @@ fn json_roundtrip_escapes_and_errors() -> !<(), str> {
     assert_eq(Json::get(val, "ok"), Some(Json::Value::Bool(true)))
     assert_eq(Json::get(val, "nil"), Some(Json::Value::Null))
     let compact = Json::encode(val)
-    let reparsed = Json::parse(compact)?
+    let reparsed = expect_ok(Json::parse(compact))
     assert_eq(reparsed, val)
     let pretty = Json::encode(val, pretty: true)
     assert_contains(pretty, "\n  ")
 
     let e1 = expect_err(Json::parse("{{\"unterminated\":"))
-    assert_contains(e1, "")
+    assert_eq(e1, Json::Error::UnexpectedEof)
+    assert_contains(Json::message(e1), "unexpected end")
     let e2 = expect_err(Json::parse("[1, 2,]"))
-    assert_contains(e2, "")
+    assert_contains(Json::message(e2), "syntax error")
+    let e3 = expect_err(Json::parse("123 extra"))
+    match e3 {
+        Json::Error::TrailingInput(pos) -> assert_eq(pos, 4)
+        _ -> panic("expected TrailingInput")
+    }
 
     let deep_json = "{{\"a\":[[{{\"b\":{{\"c\":[1,true,null]}}}}]]}}"
-    let deep_val = Json::parse(deep_json)?
+    let deep_val = expect_ok(Json::parse(deep_json))
     assert_eq(Json::encode(deep_val), deep_json)
 
     let updated = Json::to_value(.{ a: 1, b: Json::Value::Null })
@@ -84,13 +97,12 @@ fn json_roundtrip_escapes_and_errors() -> !<(), str> {
     assert_eq(Json::is_null(expect_some(Json::get(updated, "b"))), true)
     let pushed = Json::to_value([1, 2]) |> Json::push(3)
     assert_eq(query<int>(pushed, "/2"), Some(3))
-    Ok()
 }
 
 meta[Case, tag("json")]
-fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
+fn json_typed_encode_decode_records_sums_and_patch() -> () {
     let raw = "{{\"id\":7,\"name\":\"Ada\",\"score\":10,\"bio\":null}}"
-    let u = Json::decode<JsonUser>(raw)?
+    let u = expect_ok(Json::decode<JsonUser>(raw))
     assert_eq(u._.id, JsonUserId::(7))
     assert_eq(u._.display_name, "Ada")
     assert_eq(u._.score, 10.0)
@@ -100,53 +112,76 @@ fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
     assert_eq(u._.local_cache, "init")
 
     let encoded_omit = Json::encode(u, omit_none: true)
-    let parsed_omit = Json::parse(encoded_omit)?
+    let parsed_omit = expect_ok(Json::parse(encoded_omit))
     assert_eq(Json::get_as<str>(parsed_omit, "display-name"), Some("Ada"))
     assert_eq(Json::get(parsed_omit, "bio"), None)
     assert_eq(Json::get(parsed_omit, "local_cache"), None)
 
     let encoded_full = Json::encode(u)
-    let parsed_full = Json::parse(encoded_full)?
+    let parsed_full = expect_ok(Json::parse(encoded_full))
     assert_eq(Json::get(parsed_full, "bio"), Some(Json::Value::Null))
 
     let strict_err = expect_err(Json::decode<JsonUser>(
         "{{\"id\":1,\"display-name\":\"Ada\",\"score\":1.5,\"extra\":true}}",
         strict: true,
     ))
-    assert_contains(strict_err, "$.extra")
+    assert_eq(strict_err, Json::Error::UnknownField("$", "extra"))
+    assert_contains(Json::message(strict_err), "$.extra")
 
-    let anon = Json::decode<.{ host: str, port: int, extra: ?int }>(
+    let anon = expect_ok(Json::decode<.{ host: str, port: int, extra: ?int }>(
         "{{\"host\":\"localhost\",\"port\":8080}}"
-    )?
+    ))
     assert_eq(anon.host, "localhost")
     assert_eq(anon.port, 8080)
     assert_eq(anon.extra, None)
 
     let tup_json = Json::encode((42, "ok", true))
     assert_eq(tup_json, "[42,\"ok\",true]")
-    let tup = Json::decode<(int, str, bool)>(tup_json)?
+    let tup = expect_ok(Json::decode<(int, str, bool)>(tup_json))
     assert_eq(tup, (42, "ok", true))
 
-    let modes = [JsonMode::Standby, JsonMode::Active(9), JsonMode::Canary("v2", 3)]
+    -- Arity-6 sum variant + f32 + bytes round-trip!
+    let w32: f32 = 1.25
+    let modes = [
+        JsonMode::Standby,
+        JsonMode::Active(9),
+        JsonMode::Canary("v2", 3),
+        JsonMode::Detailed(1, "six", true, w32, bytes"hi!", 99),
+    ]
     let modes_json = Json::encode(modes)
-    let decoded_modes = Json::decode<[]JsonMode>(modes_json)?
+    let decoded_modes = expect_ok(Json::decode<[]JsonMode>(modes_json))
     assert_eq(decoded_modes, modes)
 
-    let env = Json::decode<JsonEnvelope>("{{\"kind\":\"ping\",\"payload\":{{\"ms\":12}}}}")?
+    let pkt = BinaryPacket::(.{
+        weight: 2.5,
+        blob: bytes"\x00\x01\x02Ril\xff",
+        empty_blob: bytes"",
+    })
+    let pkt_json = Json::encode(pkt)
+    let pkt_decoded = expect_ok(Json::decode<BinaryPacket>(pkt_json))
+    assert_eq(pkt_decoded, pkt)
+    assert_eq(Json::as_f32(Json::Value::Float(2.5)), Some(2.5))
+    let bad_b64 = expect_err(Json::decode<bytes>("\"not*base64!\""))
+    assert_contains(Json::message(bad_b64), "base64")
+
+    let env = expect_ok(Json::decode<JsonEnvelope>(
+        "{{\"kind\":\"ping\",\"payload\":{{\"ms\":12}}}}"
+    ))
     assert_eq(env._.kind, "ping")
     assert_eq(Json::get_as<int>(env._.payload, "ms"), Some(12))
 
-    let patch = Json::decode<JsonPatchDemo>("{{\"bio\":null}}")?
+    let patch = expect_ok(Json::decode<JsonPatchDemo>("{{\"bio\":null}}"))
     assert_eq(patch._.nickname, Json::Patch::Absent)
     assert_eq(patch._.bio, Json::Patch::Null)
-    let patch_out = Json::parse(Json::encode(patch))?
+    let patch_out = expect_ok(Json::parse(Json::encode(patch)))
     assert_eq(Json::get(patch_out, "nickname"), None)
     assert_eq(Json::get(patch_out, "bio"), Some(Json::Value::Null))
 
     let bad_err = expect_err(Json::decode<[]JsonUser>(
         "[{{\"id\":1,\"display-name\":\"a\",\"score\":\"oops\"}}]"
     ))
-    assert_contains(bad_err, "$[0].score")
+    assert_eq(bad_err, Json::Error::TypeMismatch("$[0].score", "f64", "str"))
+    assert_contains(Json::message(bad_err), "$[0].score")
 
     let maybe_bio: ?str = None
     let dyn_obj = Json::to_value(
@@ -169,5 +204,4 @@ fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
     let nom_obj = Json::to_value(u, omit_none: true)
     assert_eq(Json::get_as<str>(nom_obj, "display-name"), Some("Ada"))
     assert_eq(Json::get(nom_obj, "local_cache"), None)
-    Ok()
 }

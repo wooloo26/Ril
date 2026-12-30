@@ -17,7 +17,7 @@ fn main() @io -> () {
     let parsed = match Cli::parse(Cli::args_tail(Env::args()), spec) {
         Ok(p) -> p
         Err(e) -> {
-            Io::eprintln("formal_check: {e}")
+            Io::eprintln("formal_check: {Cli::message(e)}")
             Process::exit(2)
         }
     }

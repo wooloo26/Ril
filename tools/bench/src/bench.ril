@@ -131,7 +131,7 @@ pkg fn run_bench_cli(
     let parsed = match Cli::parse(argv, spec) {
         Ok(p) -> p
         Err(e) -> {
-            Io::eprintln("bench: {e}")
+            Io::eprintln("bench: {Cli::message(e)}")
             return 2
         }
     }

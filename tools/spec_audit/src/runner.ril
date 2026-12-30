@@ -133,7 +133,7 @@ pkg fn run_cli(argv: []str) @Fs::Read @Time::Clock @Io::Output -> int {
     let parsed = match Cli::parse(argv, spec) {
         Ok(p) -> p
         Err(e) -> {
-            Io::eprintln("spec_audit: {e}")
+            Io::eprintln("spec_audit: {Cli::message(e)}")
             return 2
         }
     }

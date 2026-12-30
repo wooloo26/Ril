@@ -103,7 +103,7 @@ pkg fn run_cli(argv: []str) @Fs::Read @Env::Environment @Io::Output -> int {
     let parsed = match Cli::parse(argv, spec) {
         Ok(p) -> p
         Err(e) -> {
-            Io::eprintln("doc_check: {e}")
+            Io::eprintln("doc_check: {Cli::message(e)}")
             return 2
         }
     }
