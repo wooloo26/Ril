@@ -122,6 +122,29 @@ impl Analyzer<'_> {
         let name = fun.owner;
         let sig = &fun.declared;
         let fn_syntax = self.function_syntax(fun.id);
+        let fn_def = self.program.hir.definition(fun.id);
+        let is_user_bodied = !fun.is_meta
+            && fn_syntax.is_some_and(|s| s.body.is_some())
+            && !self.program.hir.is_embedded_stdlib_file(name.file)
+            && !self.program.hir.file(name.file).is_interface();
+        let is_local_where = !fn_def
+            .stmt
+            .is_some_and(|stmt| self.is_top_level_stmt(name.file, stmt));
+        let is_main = !is_local_where
+            && fn_def.name.value == "main"
+            && self.program.hir.file(name.file).kind == lang_syntax::parser::FileKind::Executable;
+        let sig_safety = if !is_local_where
+            && !is_main
+            && matches!(
+                fn_def.visibility,
+                lang_syntax::syntax::Visibility::Public | lang_syntax::syntax::Visibility::Package
+            ) {
+            lang_source::fix::FixSafety::Contract
+        } else {
+            lang_source::fix::FixSafety::Safe
+        };
+        let can_strip =
+            is_user_bodied && !fun.has_holes && !fun.has_pruned_meta && fun.via.is_empty();
         for effect in &summary.effects {
             if !sig
                 .effects
@@ -137,6 +160,9 @@ impl Analyzer<'_> {
                 diag = diag.with_help(format!(
                     "add `@{effect}` to the function signature or handle it with `with {effect}::...`"
                 ));
+                if is_user_bodied {
+                    diag = diag.with_auto_fix(sig_safety);
+                }
                 self.error_diag(diag);
             }
             if sig.forbid_all_effects
@@ -215,11 +241,15 @@ impl Analyzer<'_> {
                             .collect::<Vec<_>>()
                             .join("::"),
                     };
-                    self.error(
+                    let mut diag = Diagnostic::error(
                         Code::E0626,
                         name,
                         format!("declared @{label} is never exercised"),
                     );
+                    if can_strip {
+                        diag = diag.with_auto_fix(sig_safety);
+                    }
+                    self.error_diag(diag);
                 }
             }
         } else {
@@ -229,21 +259,29 @@ impl Analyzer<'_> {
                     .iter()
                     .any(|actual| self.program.effect_covers(effect, actual))
                 {
-                    self.error(
+                    let mut diag = Diagnostic::error(
                         Code::E0626,
                         name,
                         format!("declared @{effect} is never exercised"),
                     );
+                    if can_strip {
+                        diag = diag.with_auto_fix(sig_safety);
+                    }
+                    self.error_diag(diag);
                 }
             }
             for &var in &sig.effect_vars {
                 if !used_effect_vars.contains(&var) {
                     let var_name = &self.program.hir.definition(var).name.value;
-                    self.error(
+                    let mut diag = Diagnostic::error(
                         Code::E0626,
                         name,
                         format!("declared @{var_name} is never exercised"),
                     );
+                    if can_strip {
+                        diag = diag.with_auto_fix(sig_safety);
+                    }
+                    self.error_diag(diag);
                 }
             }
         }
@@ -315,6 +353,9 @@ impl Analyzer<'_> {
                     entries.join(", ")
                 ));
             }
+            if is_user_bodied {
+                diag = diag.with_auto_fix(sig_safety);
+            }
             self.diagnostics.push(diag);
         }
         let unused_up: Vec<Span> = fun.capture_names.difference(&up).copied().collect();
@@ -351,6 +392,9 @@ impl Analyzer<'_> {
                 diag = diag.with_label(clause.span, "declared in '&up(...)' here");
             }
             diag = diag.with_help("remove unused captures from '&up(...)'");
+            if can_strip {
+                diag = diag.with_auto_fix(sig_safety);
+            }
             self.diagnostics.push(diag);
         }
         for &span in up.intersection(&fun.capture_names) {
@@ -419,6 +463,9 @@ impl Analyzer<'_> {
                 {
                     diag = diag.with_label(clause.span, "narrow this '&up(...)' capture mode");
                 }
+                if can_strip {
+                    diag = diag.with_auto_fix(sig_safety);
+                }
                 self.diagnostics.push(diag);
             }
         }
@@ -429,6 +476,9 @@ impl Analyzer<'_> {
                 "function escapes a live closure environment and requires '&env'",
             );
             diag = diag.with_help("add '&env' to the function signature");
+            if is_user_bodied {
+                diag = diag.with_auto_fix(sig_safety);
+            }
             self.diagnostics.push(diag);
         } else if !summary.captures && sig.has_env() {
             let mut diag = Diagnostic::error(
@@ -446,6 +496,9 @@ impl Analyzer<'_> {
                 && clause.span != name
             {
                 diag = diag.with_label(clause.span, "remove unused '&env' here");
+            }
+            if can_strip {
+                diag = diag.with_auto_fix(sig_safety);
             }
             self.diagnostics.push(diag);
         }
@@ -510,6 +563,9 @@ impl Analyzer<'_> {
                         "function unconditionally mutates a 'via' parameter and requires 'mut fn'",
                     );
                     diag = diag.with_help("prefix this function declaration with 'mut fn'");
+                    if is_user_bodied {
+                        diag = diag.with_auto_fix(sig_safety);
+                    }
                     self.diagnostics.push(diag);
                 } else if !via_unconditional_write && syntax.write_mode == Mode::Mut && has_root_via
                 {
@@ -526,6 +582,9 @@ impl Analyzer<'_> {
                     } else {
                         "remove 'mut' from the function declaration"
                     });
+                    if can_strip {
+                        diag = diag.with_auto_fix(sig_safety);
+                    }
                     self.diagnostics.push(diag);
                 } else if !via_unconditional_write
                     && has_live_bare_up
@@ -537,6 +596,9 @@ impl Analyzer<'_> {
                         "function reads live outer binding via '&up(...)' and requires 'ref fn'",
                     );
                     diag = diag.with_help("prefix this function declaration with 'ref fn'");
+                    if is_user_bodied {
+                        diag = diag.with_auto_fix(sig_safety);
+                    }
                     self.diagnostics.push(diag);
                 } else if !via_unconditional_write && !has_sig_ref && syntax.write_mode == Mode::Ref
                 {
@@ -546,6 +608,9 @@ impl Analyzer<'_> {
                         "excessive 'ref fn' prefix on function without 'ref' parameter or live '&up(...)' read capture",
                     );
                     diag = diag.with_help("remove 'ref' from the function declaration");
+                    if can_strip {
+                        diag = diag.with_auto_fix(sig_safety);
+                    }
                     self.diagnostics.push(diag);
                 }
             }

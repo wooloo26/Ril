@@ -271,11 +271,15 @@ impl Parser<'_> {
             }) =>
             {
                 if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
-                    return Err(self.error(
-                        Code::E0120,
-                        start,
-                        "'@no(...)' directive is only allowed at the top of a file or 'sub' block",
-                    ));
+                    return Err(self
+                        .error(
+                            Code::E0120,
+                            start,
+                            "'@no(...)' directive is only allowed at the top of a file or 'sub' block",
+                        )
+                        .with_help(
+                            "move `@no(...)` to the top of the file or `sub` block, or attach it to a function signature",
+                        ));
                 }
                 if visibility != Visibility::Private || meta {
                     return Err(self.error(
@@ -645,11 +649,13 @@ impl Parser<'_> {
         });
         if self.eat("where") {
             if self.is("{") {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "'where' clauses do not use '{ ... }'",
-                ));
+                return Err(self
+                    .error(
+                        Code::E0120,
+                        self.current().span,
+                        "'where' clauses do not use '{ ... }'",
+                    )
+                    .with_help("list clauses directly after `where` before the loop body `{`"));
             }
             self.separators();
             while self.current().kind != Kind::Eof && !self.is("{") {
@@ -665,11 +671,13 @@ impl Parser<'_> {
                         return Err(self.unexpected("expected a newline or semicolon"));
                     }
                 } else if self.is("->") {
-                    return Err(self.error(
-                        Code::E0120,
-                        self.current().span,
-                        "loop where clauses use invariants without '->'",
-                    ));
+                    return Err(self
+                        .error(
+                            Code::E0120,
+                            self.current().span,
+                            "loop where clauses use invariants without '->'",
+                        )
+                        .with_help("write the invariant predicate directly after `where`, e.g. `where Len<out> == i`"));
                 } else if self.is_where_proof_start() {
                     let start = self.current().span;
                     let pred = self.refinement_pred(false)?;
@@ -697,20 +705,26 @@ impl Parser<'_> {
     fn recur_measure(&mut self) -> Result<Vec<ExprId>> {
         self.require("recur")?;
         if !self.tight("(") {
-            return Err(self.error(
-                Code::E0120,
-                self.current().span,
-                "termination measure requires tight 'recur(...)'",
-            ));
+            return Err(self
+                .error(
+                    Code::E0120,
+                    self.current().span,
+                    "termination measure requires tight 'recur(...)'",
+                )
+                .with_help("remove whitespace between `recur` and `(`: `where recur(n)`"));
         }
         self.open("(", ")", Layout::List)?;
         let measures = self.list(")", Self::type_static_expr)?;
         if measures.is_empty() {
-            return Err(self.error(
-                Code::E0120,
-                self.last,
-                "'recur(...)' termination measure requires at least one integer expression",
-            ));
+            return Err(self
+                .error(
+                    Code::E0120,
+                    self.last,
+                    "'recur(...)' termination measure requires at least one integer expression",
+                )
+                .with_help(
+                    "pass a non-negative decreasing integer expression, e.g. `where recur(n)`",
+                ));
         }
         Ok(measures)
     }

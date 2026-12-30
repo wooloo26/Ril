@@ -369,10 +369,15 @@ impl Checker<'_> {
         }
         for inv in &spec.invariants {
             if matches!(inv.kind, syntax::WhereProofKind::Recur(_)) {
-                self.error(
-                    Code::E0120,
-                    inv.span,
-                    "'where recur(...)' is not allowed on 'for' loops because finite iteration is guaranteed to terminate",
+                self.diagnostics.push(
+                    lang_source::diag::Diagnostic::error(
+                        Code::E0120,
+                        inv.span,
+                        "'where recur(...)' is not allowed on 'for' loops because finite iteration is guaranteed to terminate",
+                    )
+                    .with_help(
+                        "remove `where recur(...)`; `for` loops over ranges and collections terminate automatically",
+                    ),
                 );
             } else {
                 self.check_where_proof_item(&mut loop_env, inv);
@@ -1486,10 +1491,15 @@ impl Checker<'_> {
         if let Some(exit_expr) = exit
             && !has_auto_exit
         {
-            self.error(
-                Code::E0120,
-                self.ast(env.ctx.file).expr(exit_expr).span,
-                "'loop ... else' exit block requires a bounded range cursor",
+            self.diagnostics.push(
+                lang_source::diag::Diagnostic::error(
+                    Code::E0120,
+                    self.ast(env.ctx.file).expr(exit_expr).span,
+                    "'loop ... else' exit block requires a bounded range cursor",
+                )
+                .with_help(
+                    "add a bounded range cursor like `loop 0..n as i { ... } else { ... }`, or exit via `break val`",
+                ),
             );
         }
 

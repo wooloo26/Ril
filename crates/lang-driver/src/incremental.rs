@@ -848,6 +848,8 @@ struct DiskDiagnostic {
     tags: Vec<lang_source::fix::DiagnosticTag>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fixes: Vec<lang_source::fix::Fix>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_fix: Option<lang_source::fix::FixSafety>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -880,6 +882,7 @@ impl From<&CheckResult> for DiskCheckEntry {
                     help: diag.help().to_vec(),
                     tags: diag.tags().to_vec(),
                     fixes: diag.fixes().to_vec(),
+                    auto_fix: diag.auto_fix_hint(),
                 })
                 .collect(),
             signatures: result.signatures.clone(),
@@ -928,6 +931,9 @@ impl DiskCheckEntry {
             }
             for fix in item.fixes {
                 diag = diag.with_fix(fix);
+            }
+            if let Some(safety) = item.auto_fix {
+                diag = diag.with_auto_fix(safety);
             }
             diagnostics.push(diag);
         }

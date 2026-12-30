@@ -1406,3 +1406,137 @@ fn cli_doc_and_ai_diagnostics_workflow() {
         "expected ril fix to print remaining error details, got:\n{rem_err}"
     );
 }
+
+#[test]
+fn cli_doc_expand_signatures_auto_fix_hints_and_e0120_help() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. `ril doc std` includes dynamic Prelude overview block.
+    let overview = Command::new(ril_bin())
+        .args(["doc", "std"])
+        .output()
+        .unwrap();
+    assert!(overview.status.success());
+    let overview_out = String::from_utf8_lossy(&overview.stdout);
+    assert!(
+        overview_out.contains("## Prelude")
+            && overview_out.contains("Array")
+            && overview_out.contains("clone")
+            && overview_out.contains("ril doc std/prelude --expand"),
+        "expected Prelude overview block in `ril doc std`, got:\n{overview_out}"
+    );
+
+    // 2. `ril doc std/array --signatures-only` omits doc comments and prints compact lines.
+    let sig_only = Command::new(ril_bin())
+        .args(["doc", "std/array", "--signatures-only"])
+        .output()
+        .unwrap();
+    assert!(sig_only.status.success());
+    let sig_out = String::from_utf8_lossy(&sig_only.stdout);
+    assert!(
+        sig_out.contains("# std/array (Array)")
+            && sig_out.contains("pub mut fn push")
+            && !sig_out.contains("\n\n"),
+        "expected compact signatures-only output, got:\n{sig_out}"
+    );
+
+    // 3. `ril doc std/prelude --expand` recursively expands re-exported items, sub modules, and sum variants.
+    let expanded = Command::new(ril_bin())
+        .args(["doc", "std/prelude", "--expand", "--signatures-only"])
+        .output()
+        .unwrap();
+    assert!(expanded.status.success());
+    let exp_out = String::from_utf8_lossy(&expanded.stdout);
+    for needle in [
+        "pub use std/array",
+        "pub type sum Option",
+        "Option::Some(T)",
+        "Option::None",
+        "pub type sum Result",
+        "Result::Ok(T)",
+        "Result::Err(E)",
+        "pub linear type(sub) nom Ctl",
+        "pub sub Panic",
+        "pub sub Effect",
+        "pub type Nat",
+        "pub ref fn clone",
+    ] {
+        assert!(
+            exp_out.contains(needle),
+            "expected `{needle}` in expanded prelude doc, got:\n{exp_out}"
+        );
+    }
+
+    // 4. `ril check` reports both safe and API-changing auto-fixable counts without running Fix pass.
+    let safe_fix_file = dir.path().join("safe_eff.ril");
+    fs::write(
+        &safe_fix_file,
+        "eff Ping {\n    fn ping() -> ()\n}\nfn helper() -> () {\n    Ping::ping()\n}\npub fn main() -> () {\n    with Ping::ping = \\() -> ()\n    helper()\n}\n",
+    )
+    .unwrap();
+    let safe_chk = Command::new(ril_bin())
+        .args(["check"])
+        .arg(&safe_fix_file)
+        .output()
+        .unwrap();
+    assert!(!safe_chk.status.success());
+    let safe_err = String::from_utf8_lossy(&safe_chk.stderr);
+    assert!(
+        safe_err.contains("E0612") && safe_err.contains("issue(s) are auto-fixable; run `ril fix "),
+        "expected safe auto-fix hint for private E0612, got:\n{safe_err}"
+    );
+
+    let contract_fix_file = dir.path().join("pub_eff.ril");
+    fs::write(
+        &contract_fix_file,
+        "pub eff Ping {\n    fn ping() -> ()\n}\npub fn exposed() -> () {\n    Ping::ping()\n}\n",
+    )
+    .unwrap();
+    let contract_chk = Command::new(ril_bin())
+        .args(["check"])
+        .arg(&contract_fix_file)
+        .output()
+        .unwrap();
+    assert!(!contract_chk.status.success());
+    let contract_err = String::from_utf8_lossy(&contract_chk.stderr);
+    assert!(
+        contract_err.contains("E0612")
+            && contract_err.contains(
+                "API-changing issue(s) are auto-fixable; run `ril fix --allow-api-change "
+            ),
+        "expected contract auto-fix hint for pub E0612, got:\n{contract_err}"
+    );
+
+    // 5. High-frequency E0120 diagnostics include actionable `help:` lines.
+    for (filename, src, expected_help) in [
+        (
+            "else_if.ril",
+            "pub fn f(x: int) -> int {\n    if x == 0 { 1 } else if x == 1 { 2 } else { 3 }\n}\n",
+            "match { cond1 ->",
+        ),
+        (
+            "for_diverge.ril",
+            "pub fn f(n: Nat) -> () {\n    for @diverge 0..n as _ {}\n}\n",
+            "loop @diverge",
+        ),
+        (
+            "where_brace.ril",
+            "pub fn f(n: Nat) -> () {\n    for 0..n as i where { i >= 0 } {}\n}\n",
+            "directly after `where`",
+        ),
+    ] {
+        let p = dir.path().join(filename);
+        fs::write(&p, src).unwrap();
+        let out = Command::new(ril_bin())
+            .args(["check"])
+            .arg(&p)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("E0120") && err.contains("Help:") && err.contains(expected_help),
+            "expected E0120 help containing `{expected_help}` for {filename}, got:\n{err}"
+        );
+    }
+}

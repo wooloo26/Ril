@@ -172,14 +172,13 @@ pub(crate) fn run(
         let mut any_failed = false;
         for ((target, _), outcome) in target_configs.iter().zip(outcomes) {
             let (linted, t_load, t_lint, t_total) = outcome?;
-            let mut fixable_count = 0usize;
+            let mut safe_fixable = 0usize;
+            let mut contract_fixable = 0usize;
             for diag in &linted.partial.diagnostics {
-                if diag
-                    .fixes()
-                    .iter()
-                    .any(|f| f.safety == lang_source::fix::FixSafety::Safe)
-                {
-                    fixable_count += 1;
+                match diag.auto_fix_safety() {
+                    Some(lang_source::fix::FixSafety::Safe) => safe_fixable += 1,
+                    Some(lang_source::fix::FixSafety::Contract) => contract_fixable += 1,
+                    _ => {}
                 }
                 render_diagnostic(
                     diag,
@@ -194,7 +193,13 @@ pub(crate) fn run(
                     .iter()
                     .any(|f| f.safety == lang_source::fix::FixSafety::Safe)
                 {
-                    fixable_count += 1;
+                    safe_fixable += 1;
+                } else if diag
+                    .fixes
+                    .iter()
+                    .any(|f| f.safety == lang_source::fix::FixSafety::Contract)
+                {
+                    contract_fixable += 1;
                 }
                 render_lint_diagnostic(
                     diag,
@@ -203,11 +208,21 @@ pub(crate) fn run(
                     use_color,
                 )?;
             }
-            if matches!(args.message_format, MessageFormat::Human) && fixable_count > 0 {
-                eprintln!(
-                    "hint: {fixable_count} issue(s) are auto-fixable; run `ril fix {}`",
-                    display_target(target)
-                );
+            if matches!(args.message_format, MessageFormat::Human) {
+                let target_disp = display_target(target);
+                if safe_fixable > 0 && contract_fixable > 0 {
+                    eprintln!(
+                        "hint: {safe_fixable} safe + {contract_fixable} API-changing issue(s) are auto-fixable; run `ril fix {target_disp}` (or `ril fix --allow-api-change {target_disp}`)"
+                    );
+                } else if safe_fixable > 0 {
+                    eprintln!(
+                        "hint: {safe_fixable} issue(s) are auto-fixable; run `ril fix {target_disp}`"
+                    );
+                } else if contract_fixable > 0 {
+                    eprintln!(
+                        "hint: {contract_fixable} API-changing issue(s) are auto-fixable; run `ril fix --allow-api-change {target_disp}`"
+                    );
+                }
             }
             if args.timings {
                 if prepared.targets.len() == 1 {

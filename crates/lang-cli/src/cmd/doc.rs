@@ -31,6 +31,12 @@ pub(crate) struct DocArgs {
     /// Include private and package-visible declarations.
     #[arg(long)]
     pub(crate) include_private: bool,
+    /// Compact signature-only text output (omits doc comments and blank lines).
+    #[arg(long)]
+    pub(crate) signatures_only: bool,
+    /// Recursively expand `pub use std/...` re-exports (e.g. `ril doc std/prelude --expand`).
+    #[arg(long)]
+    pub(crate) expand: bool,
     /// Output format (`text` or `json`).
     #[arg(long, value_enum, default_value = "text")]
     pub(crate) format: DocFormat,
@@ -53,6 +59,8 @@ pub(crate) fn run(args: DocArgs) -> Result<ExitCode, String> {
         symbols: args.symbols,
         include_private: args.include_private,
         no_filter,
+        signatures_only: args.signatures_only,
+        expand: args.expand,
     };
 
     let raw_target = args.target.to_string_lossy().replace('\\', "/");
@@ -86,10 +94,12 @@ pub(crate) fn run(args: DocArgs) -> Result<ExitCode, String> {
     let is_overview = raw_target == "std"
         && query.search.is_none()
         && query.symbols.is_empty()
-        && query.no_filter.is_empty();
+        && query.no_filter.is_empty()
+        && !query.signatures_only
+        && !query.expand;
 
     match args.format {
-        DocFormat::Text => print!("{}", report.to_text(is_overview)),
+        DocFormat::Text => print!("{}", report.to_text(is_overview, query.signatures_only)),
         DocFormat::Json => println!("{}", report.to_json(args.pretty)),
     }
     Ok(ExitCode::SUCCESS)

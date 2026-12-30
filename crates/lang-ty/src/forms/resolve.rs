@@ -1315,10 +1315,15 @@ impl Checker<'_> {
                     other => (other, Vec::new()),
                 };
                 if decl.is_linear && !preds.is_empty() {
-                    self.error(
-                        Code::E0120,
-                        path.span,
-                        "linear types cannot carry static invariants",
+                    self.diagnostics.push(
+                        lang_source::diag::Diagnostic::error(
+                            Code::E0120,
+                            path.span,
+                            "linear types cannot carry static invariants",
+                        )
+                        .with_help(
+                            "remove static invariants from the `linear` type and enforce preconditions on its constructor functions instead",
+                        ),
                     );
                 }
                 if !sym_preds.is_empty() {

@@ -85,6 +85,7 @@ struct DiagnosticExtra {
     help: Vec<String>,
     tags: Vec<DiagnosticTag>,
     fixes: Vec<Fix>,
+    auto_fix: Option<crate::fix::FixSafety>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -155,6 +156,33 @@ impl Diagnostic {
 
     pub fn fixes(&self) -> &[Fix] {
         self.extra.as_deref().map_or(&[], |e| &e.fixes)
+    }
+
+    /// Returns the explicit auto-fix safety tier (from `with_auto_fix`) or the strongest safety
+    /// among attached structured fixes (`Safe` takes priority over `Contract`).
+    pub fn auto_fix_safety(&self) -> Option<crate::fix::FixSafety> {
+        let mut best = self.extra.as_deref().and_then(|e| e.auto_fix);
+        for fix in self.fixes() {
+            best = Some(match best {
+                Some(prev) => prev.min(fix.safety),
+                None => fix.safety,
+            });
+        }
+        best
+    }
+
+    pub fn auto_fix_hint(&self) -> Option<crate::fix::FixSafety> {
+        self.extra.as_deref().and_then(|e| e.auto_fix)
+    }
+
+    #[must_use]
+    pub fn with_auto_fix(mut self, safety: crate::fix::FixSafety) -> Self {
+        let slot = &mut self.extra.get_or_insert_with(Box::default).auto_fix;
+        *slot = Some(match *slot {
+            Some(prev) => prev.min(safety),
+            None => safety,
+        });
+        self
     }
 
     #[must_use]

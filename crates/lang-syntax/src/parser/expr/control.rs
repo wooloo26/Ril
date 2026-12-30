@@ -24,11 +24,13 @@ impl Parser<'_> {
         let no = if self.eat("else") {
             self.skip_lines();
             if self.is("if") || (self.is("meta") && self.next_text() == "if") {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "'else if' is not supported; use 'match { cond1 -> ...; cond2 -> ...; _ -> ... }' (or 'meta match { ... }') for multi-way branches",
-                ));
+                return Err(self
+                    .error(
+                        Code::E0120,
+                        self.current().span,
+                        "'else if' is not supported; use 'match { cond1 -> ...; cond2 -> ...; _ -> ... }' (or 'meta match { ... }') for multi-way branches",
+                    )
+                    .with_help("write `match { cond1 -> ...; cond2 -> ...; _ -> ... }`"));
             }
             Some(self.block()?)
         } else {
@@ -49,11 +51,15 @@ impl Parser<'_> {
     ) -> Result<Expr> {
         use crate::syntax::{LoopInit, LoopSpec};
         if self.peek_token(1).is_some_and(|t| t.kind == Kind::At) {
-            return Err(self.error(
-                Code::E0120,
-                self.peek_token(1).map_or(start, |t| t.span),
-                "'@diverge' is not allowed on 'for' because finite iteration is guaranteed to terminate",
-            ));
+            return Err(self
+                .error(
+                    Code::E0120,
+                    self.peek_token(1).map_or(start, |t| t.span),
+                    "'@diverge' is not allowed on 'for' because finite iteration is guaranteed to terminate",
+                )
+                .with_help(
+                    "remove `@diverge`, or use `loop @diverge ...` for potentially non-terminating loops",
+                ));
         }
         let (mode, mode_span, pattern, source) = self.parse_for_clause(!is_meta)?;
         self.skip_lines();
@@ -113,11 +119,15 @@ impl Parser<'_> {
                 self.skip_lines();
                 let s_pat = self.pattern_for_recur()?;
                 if let Some(var_span) = Self::pattern_var_span(&self.ast, s_pat) {
-                    return Err(self.error(
-                        Code::E0120,
-                        var_span,
-                        "'var' is not allowed on 'for' accumulator bindings; update the accumulator by returning or continuing with the next value",
-                    ));
+                    return Err(self
+                        .error(
+                            Code::E0120,
+                            var_span,
+                            "'var' is not allowed on 'for' accumulator bindings; update the accumulator by returning or continuing with the next value",
+                        )
+                        .with_help(
+                            "remove `var` and return the updated accumulator value at the end of the body or via `continue next_val`",
+                        ));
                 }
                 state = Some(Box::new(LoopInit {
                     value,
@@ -128,11 +138,15 @@ impl Parser<'_> {
                 if self.eat(",") {
                     self.skip_lines();
                     if !self.is("{") && !self.is("where") {
-                        return Err(self.error(
-                            Code::E0120,
-                            self.current().span,
-                            "fold 'for' accepts a single accumulator state; group multiple states into a tuple pattern or use 'loop'",
-                        ));
+                        return Err(self
+                            .error(
+                                Code::E0120,
+                                self.current().span,
+                                "fold 'for' accepts a single accumulator state; group multiple states into a tuple pattern or use 'loop'",
+                            )
+                            .with_help(
+                                "combine states into a tuple `(a, b)` or switch to `loop a0 as a, b0 as b { ... recur(...) }`",
+                            ));
                     }
                 }
             }
@@ -146,11 +160,15 @@ impl Parser<'_> {
         let exit = if self.eat("else") {
             let else_span = self.last;
             if state.is_some() {
-                return Err(self.error(
-                    Code::E0120,
-                    else_span,
-                    "fold 'for' returns its final accumulator on normal exit and does not accept an 'else' block",
-                ));
+                return Err(self
+                    .error(
+                        Code::E0120,
+                        else_span,
+                        "fold 'for' returns its final accumulator on normal exit and does not accept an 'else' block",
+                    )
+                    .with_help(
+                        "remove `else`, or omit the accumulator state if you want a search loop with `break val` / `else`",
+                    ));
             }
             self.skip_lines();
             Some(self.block()?)
@@ -181,11 +199,13 @@ impl Parser<'_> {
                     && self.next_text() == "diverge"
             });
             if !is_tight_diverge {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "expected '@diverge' after 'loop'",
-                ));
+                return Err(self
+                    .error(
+                        Code::E0120,
+                        self.current().span,
+                        "expected '@diverge' after 'loop'",
+                    )
+                    .with_help("only `@diverge` is valid directly after `loop`"));
             }
             self.bump();
             self.bump();
@@ -208,11 +228,13 @@ impl Parser<'_> {
                 self.skip_lines();
                 let pattern = self.pattern_for_recur()?;
                 if let Some(var_span) = Self::pattern_var_span(&self.ast, pattern) {
-                    return Err(self.error(
-                        Code::E0120,
-                        var_span,
-                        "'var' is not allowed on loop state bindings; update state via 'recur(...)'",
-                    ));
+                    return Err(self
+                        .error(
+                            Code::E0120,
+                            var_span,
+                            "'var' is not allowed on loop state bindings; update state via 'recur(...)'",
+                        )
+                        .with_help("remove `var` and pass updated values in `recur(next_val)`"));
                 }
                 inits.push(LoopInit {
                     value,
@@ -254,11 +276,15 @@ impl Parser<'_> {
         use crate::syntax::RecurArg;
         self.bump();
         if !self.is("(") {
-            return Err(self.error(
-                Code::E0120,
-                start,
-                "'recur' jumps require '(...)' arguments; use 'loop' or 'for' to start a loop",
-            ));
+            return Err(self
+                .error(
+                    Code::E0120,
+                    start,
+                    "'recur' jumps require '(...)' arguments; use 'loop' or 'for' to start a loop",
+                )
+                .with_help(
+                    "use `for xs as x { ... }` for finite iteration, `loop s0 as s { ... recur(s1) }` for general loops, or `recur(args)` inside a `loop`",
+                ));
         }
         self.open("(", ")", Layout::List)?;
         let args = self.list(")", |p| {
@@ -339,11 +365,13 @@ impl Parser<'_> {
                 let no = if self.eat("else") {
                     self.skip_lines();
                     if self.is("if") || (self.is("meta") && self.next_text() == "if") {
-                        return Err(self.error(
-                            Code::E0120,
-                            self.current().span,
-                            "'else if' is not supported; use nested 'else { meta if ... }'",
-                        ));
+                        return Err(self
+                            .error(
+                                Code::E0120,
+                                self.current().span,
+                                "'else if' is not supported; use nested 'else { meta if ... }'",
+                            )
+                            .with_help("write `else { meta if cond { ... } }`"));
                     }
                     self.parse_match_arms_block()?
                 } else {
@@ -431,19 +459,23 @@ impl Parser<'_> {
                     || is_glue(rest, Kind::Question, Kind::Question)
             });
             if self.at_kind(Kind::PipePipe) {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "'||' cannot be combined with 'let' conditions; parenthesize boolean sub-expressions or split into separate branches",
-                ));
+                return Err(self
+                    .error(
+                        Code::E0120,
+                        self.current().span,
+                        "'||' cannot be combined with 'let' conditions; parenthesize boolean sub-expressions or split into separate branches",
+                    )
+                    .with_help("split into separate `match` arms or wrap boolean conditions in parentheses"));
             }
             if self.at_glue(Kind::Question, Kind::Question) {
                 let end_span = self.peek_token(1).map_or(self.current().span, |t| t.span);
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span.join(end_span),
-                    "parenthesize '??' in a 'let' condition: 'let pat = (a ?? b)'",
-                ));
+                return Err(self
+                    .error(
+                        Code::E0120,
+                        self.current().span.join(end_span),
+                        "parenthesize '??' in a 'let' condition: 'let pat = (a ?? b)'",
+                    )
+                    .with_help("write `if let pat = (a ?? b)`"));
             }
             return Ok(Condition {
                 items,

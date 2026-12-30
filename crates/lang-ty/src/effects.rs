@@ -540,10 +540,15 @@ impl Checker<'_> {
                         *all_span = Some(use_span);
                     }
                 } else {
-                    self.error(
-                        Code::E0120,
-                        use_span,
-                        "'all' is only valid inside '@no(all)'",
+                    self.diagnostics.push(
+                        lang_source::diag::Diagnostic::error(
+                            Code::E0120,
+                            use_span,
+                            "'all' is only valid inside '@no(all)'",
+                        )
+                        .with_help(
+                            "use `@no(all)` to forbid all effects or `@..` for open effects",
+                        ),
                     );
                 }
                 return;

@@ -627,7 +627,9 @@ impl Walk<'_> {
             if let Some((stem, pascal)) = crate::stdlib_module_specs()
                 .find(|&(_, p)| p == name.value || p.eq_ignore_ascii_case(&name.value))
             {
-                diag = diag.with_help(format!("add `use std/{stem}` to import `{pascal}`"));
+                diag = diag
+                    .with_help(format!("add `use std/{stem}` to import `{pascal}`"))
+                    .with_auto_fix(lang_source::fix::FixSafety::Safe);
             } else if let Some(best) = self.did_you_mean_unqualified(&name.value) {
                 diag = diag.with_help(format!("did you mean `{best}`?"));
             }
