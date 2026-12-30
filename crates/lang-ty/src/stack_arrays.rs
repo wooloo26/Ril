@@ -513,6 +513,8 @@ impl TypedProgram {
                     | Intrinsic::SysFdIoctlBytes
                     | Intrinsic::SysMmapReadInto
                     | Intrinsic::SysMmapWriteFrom
+                    | Intrinsic::SysFdReadAt
+                    | Intrinsic::SysFdWriteAt
                     | Intrinsic::SysRandomFill
                     | Intrinsic::SysStrCopyBytes
                     | Intrinsic::SysFormatF64

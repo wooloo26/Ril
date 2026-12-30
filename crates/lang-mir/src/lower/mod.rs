@@ -1462,6 +1462,11 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysFdSync
                 | RuntimeOp::SysFdDatasync
                 | RuntimeOp::SysFdIoctlBytes
+                | RuntimeOp::SysFdSeek
+                | RuntimeOp::SysFdReadAt
+                | RuntimeOp::SysFdWriteAt
+                | RuntimeOp::SysFdTruncate
+                | RuntimeOp::SysFdSize
                 | RuntimeOp::SysMmapFd
                 | RuntimeOp::SysMunmap
                 | RuntimeOp::SysMmapLen

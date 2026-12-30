@@ -192,6 +192,11 @@ macro_rules! define_runtime_ops {
                         | Self::SysFdSync
                         | Self::SysFdDatasync
                         | Self::SysFdIoctlBytes
+                        | Self::SysFdSeek
+                        | Self::SysFdReadAt
+                        | Self::SysFdWriteAt
+                        | Self::SysFdTruncate
+                        | Self::SysFdSize
                         | Self::SysMmapFd
                         | Self::SysMunmap
                         | Self::SysMmapLen
@@ -372,6 +377,18 @@ define_runtime_ops! {
     FsSymlink => { sym: "lrt_fs_symlink", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     FsSync => { sym: "lrt_fs_sync", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     FsSetMode => { sym: "lrt_fs_set_mode", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsSymlinkMetadata => { sym: "lrt_fs_symlink_metadata", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsFileOpen => { sym: "lrt_fs_file_open", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsFileReadChunk => { sym: "lrt_fs_file_read_chunk", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsFileReadAt => { sym: "lrt_fs_file_read_at", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsFileWriteChunk => { sym: "lrt_fs_file_write_chunk", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsFileWriteAt => { sym: "lrt_fs_file_write_at", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsFileSeek => { sym: "lrt_fs_file_seek", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsFileSetLen => { sym: "lrt_fs_file_set_len", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsFileFlush => { sym: "lrt_fs_file_flush", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsFileSync => { sym: "lrt_fs_file_sync", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsFileMetadata => { sym: "lrt_fs_file_metadata", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsFileClose => { sym: "lrt_fs_file_close", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     ProcRun => { sym: "lrt_proc_run", takes_rt: true, params: [I64, I64, I64, I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     ProcExit => { sym: "lrt_proc_exit", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     ProcSpawn => { sym: "lrt_proc_spawn", takes_rt: true, params: [I64, I64, I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
@@ -594,6 +611,11 @@ define_runtime_ops! {
     SysFdSync => { sym: "lrt_sys_fd_sync", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysFdDatasync => { sym: "lrt_sys_fd_datasync", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysFdIoctlBytes => { sym: "lrt_sys_fd_ioctl_bytes", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysFdSeek => { sym: "lrt_sys_fd_seek", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysFdReadAt => { sym: "lrt_sys_fd_read_at", takes_rt: true, params: [I64, I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysFdWriteAt => { sym: "lrt_sys_fd_write_at", takes_rt: true, params: [I64, I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysFdTruncate => { sym: "lrt_sys_fd_truncate", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysFdSize => { sym: "lrt_sys_fd_size", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysMmapFd => { sym: "lrt_sys_mmap_fd", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysMunmap => { sym: "lrt_sys_munmap", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysMmapLen => { sym: "lrt_sys_mmap_len", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: OS_HOST, core_rt: true },

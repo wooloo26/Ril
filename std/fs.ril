@@ -1,5 +1,6 @@
--- Capability-based filesystem effects, linear temporary directories, and in-memory virtual filesystems.
+-- Capability-based filesystem effects, linear file handles, temporary directories, and in-memory virtual filesystems.
 
+use std/core::U62_MAX
 use std/path
 use std/platform
 
@@ -62,7 +63,7 @@ pub type sum FileKind {
 -- Directory entry returned by `Fs::read_dir`.
 pub type nom DirEntry(.{ name: str, kind: FileKind })
 
--- File metadata returned by `Fs::metadata`.
+-- File metadata returned by `Fs::metadata` and `Fs::symlink_metadata`.
 pub type nom Metadata(.{
     kind: FileKind,
     size: int,
@@ -70,10 +71,36 @@ pub type nom Metadata(.{
     modified_ms: int,
 })
 
+-- Options for opening a write-only or create-new `Fs::File` under `@Fs::Write`.
+pub type nom WriteOptions(.{
+    create: bool = true,
+    create_new: bool = false,
+    truncate: bool = true,
+    append: bool = false,
+})
+
+-- Options for opening a read/write `Fs::File` under `@Fs::FileSystem`.
+pub type nom OpenOptions(.{
+    read: bool = true,
+    write: bool = false,
+    create: bool = false,
+    create_new: bool = false,
+    truncate: bool = false,
+    append: bool = false,
+})
+
+-- Seek anchor for `Fs::ReadFile::seek` and `Fs::File::seek`.
+pub type sum SeekFrom {
+    Start(U62)
+    Current(I64)
+    End(I64)
+}
+
 fn read_bytes_raw(path: str) @io @gc -> !<bytes, (int, str)>
 fn write_bytes_raw(path: str, data: bytes) @io @gc -> !<(), (int, str)>
 fn read_dir_raw(path: str) @io @gc -> new !<[](str, int), (int, str)>
 fn metadata_raw(path: str) @io @gc -> !<(int, int, bool, int), (int, str)>
+fn symlink_metadata_raw(path: str) @io @gc -> !<(int, int, bool, int), (int, str)>
 fn canonicalize_raw(path: str) @io @gc -> !<str, (int, str)>
 fn create_dir_all_raw(path: str) @io @gc -> !<(), (int, str)>
 fn remove_file_raw(path: str) @io @gc -> !<(), (int, str)>
@@ -84,6 +111,17 @@ fn read_link_raw(path: str) @io @gc -> !<str, (int, str)>
 fn symlink_raw(target: str, link: str) @io @gc -> !<(), (int, str)>
 fn sync_raw(path: str) @io @gc -> !<(), (int, str)>
 fn set_mode_raw(path: str, mode: U32) @io @gc -> !<(), (int, str)>
+fn file_open_raw(path: str, flags: U32) @io @gc -> !<U64, (int, str)>
+fn file_read_chunk_raw(handle: U64, max_bytes: U62) @io @gc -> !<bytes, (int, str)>
+fn file_read_at_raw(handle: U64, file_offset: U62, max_bytes: U62) @io @gc -> !<bytes, (int, str)>
+fn file_write_chunk_raw(handle: U64, data: bytes) @io @gc -> !<U62, (int, str)>
+fn file_write_at_raw(handle: U64, file_offset: U62, data: bytes) @io @gc -> !<U62, (int, str)>
+fn file_seek_raw(handle: U64, whence: 0..=2, offset: I64) @io @gc -> !<U62, (int, str)>
+fn file_set_len_raw(handle: U64, size: U62) @io @gc -> !<(), (int, str)>
+fn file_flush_raw(handle: U64) @io @gc -> !<(), (int, str)>
+fn file_sync_raw(handle: U64) @io @gc -> !<(), (int, str)>
+fn file_metadata_raw(handle: U64) @io @gc -> !<(int, int, bool, int), (int, str)>
+fn file_close_raw(handle: U64) @io -> ()
 
 fn decode_kind(tag: int) -> FileKind {
     match tag {
@@ -92,6 +130,25 @@ fn decode_kind(tag: int) -> FileKind {
         2 -> FileKind::Symlink
         _ -> FileKind::Other
     }
+}
+
+fn encode_write_flags(options: WriteOptions) -> U32 {
+    let f_write: U32 = 2
+    let f_create: U32 = if options._.create { 4 } else { 0 }
+    let f_create_new: U32 = if options._.create_new { 8 } else { 0 }
+    let f_trunc: U32 = if options._.truncate { 16 } else { 0 }
+    let f_append: U32 = if options._.append { 32 } else { 0 }
+    f_write | f_create | f_create_new | f_trunc | f_append
+}
+
+fn encode_open_flags(options: OpenOptions) -> U32 {
+    let f_read: U32 = if options._.read { 1 } else { 0 }
+    let f_write: U32 = if options._.write { 2 } else { 0 }
+    let f_create: U32 = if options._.create { 4 } else { 0 }
+    let f_create_new: U32 = if options._.create_new { 8 } else { 0 }
+    let f_trunc: U32 = if options._.truncate { 16 } else { 0 }
+    let f_append: U32 = if options._.append { 32 } else { 0 }
+    f_read | f_write | f_create | f_create_new | f_trunc | f_append
 }
 
 fn read_bytes_host(path: str) @io @gc -> !<bytes, Error> {
@@ -109,6 +166,14 @@ fn read_dir_host(path: str) @io @gc -> new !<[]DirEntry, Error> {
 
 fn metadata_host(path: str) @io @gc -> !<Metadata, Error> {
     let (tag, size, read_only, modified_ms) = Result::map_error(metadata_raw(path), decode_error)?
+    Ok(Metadata::(.{ kind: decode_kind(tag), size, read_only, modified_ms }))
+}
+
+fn symlink_metadata_host(path: str) @io @gc -> !<Metadata, Error> {
+    let (tag, size, read_only, modified_ms) = Result::map_error(
+        symlink_metadata_raw(path),
+        decode_error,
+    )?
     Ok(Metadata::(.{ kind: decode_kind(tag), size, read_only, modified_ms }))
 }
 
@@ -148,13 +213,82 @@ fn set_mode_host(path: str, mode: U32) @io @gc -> !<(), Error> {
     Result::map_error(set_mode_raw(path, mode), decode_error)
 }
 
+fn file_open_read_host(path: str) @io @gc -> !<U64, Error> {
+    Result::map_error(file_open_raw(path, 1), decode_error)
+}
+
+fn file_open_write_host(path: str, options: WriteOptions) @io @gc -> !<U64, Error> {
+    Result::map_error(file_open_raw(path, encode_write_flags(options)), decode_error)
+}
+
+fn file_open_rw_host(path: str, options: OpenOptions) @io @gc -> !<U64, Error> {
+    Result::map_error(file_open_raw(path, encode_open_flags(options)), decode_error)
+}
+
+fn file_read_chunk_host(handle: U64, max_bytes: U62) @io @gc -> !<bytes, Error> {
+    Result::map_error(file_read_chunk_raw(handle, max_bytes), decode_error)
+}
+
+fn file_read_bytes_at_host(handle: U64, file_offset: U62, max_bytes: U62)
+    @io @gc -> !<bytes, Error> {
+    Result::map_error(file_read_at_raw(handle, file_offset, max_bytes), decode_error)
+}
+
+fn file_write_chunk_host(handle: U64, data: bytes) @io @gc -> !<U62, Error> {
+    Result::map_error(file_write_chunk_raw(handle, data), decode_error)
+}
+
+fn file_write_at_host(handle: U64, file_offset: U62, data: bytes) @io @gc -> !<U62, Error> {
+    Result::map_error(file_write_at_raw(handle, file_offset, data), decode_error)
+}
+
+fn file_seek_host(handle: U64, pos: SeekFrom) @io @gc -> !<U62, Error> {
+    let raw = match pos {
+        SeekFrom::Start(off) -> file_seek_raw(handle, 0, off)
+        SeekFrom::Current(off) -> file_seek_raw(handle, 1, off)
+        SeekFrom::End(off) -> file_seek_raw(handle, 2, off)
+    }
+    Result::map_error(raw, decode_error)
+}
+
+fn file_set_len_host(handle: U64, size: U62) @io @gc -> !<(), Error> {
+    Result::map_error(file_set_len_raw(handle, size), decode_error)
+}
+
+fn file_flush_host(handle: U64) @io @gc -> !<(), Error> {
+    Result::map_error(file_flush_raw(handle), decode_error)
+}
+
+fn file_sync_host(handle: U64) @io @gc -> !<(), Error> {
+    Result::map_error(file_sync_raw(handle), decode_error)
+}
+
+fn file_metadata_host(handle: U64) @io @gc -> !<Metadata, Error> {
+    let (tag, size, read_only, modified_ms) = Result::map_error(
+        file_metadata_raw(handle),
+        decode_error,
+    )?
+    Ok(Metadata::(.{ kind: decode_kind(tag), size, read_only, modified_ms }))
+}
+
+fn file_close_host(handle: U64) @io -> () {
+    file_close_raw(handle)
+}
+
 -- Read-only filesystem capability effect.
 pub eff Read {
     fn read_bytes(path: str) -> !<bytes, Error>
     fn read_dir(path: str) -> new !<[]DirEntry, Error>
     fn metadata(path: str) -> !<Metadata, Error>
+    fn symlink_metadata(path: str) -> !<Metadata, Error>
     fn canonicalize(path: str) -> !<str, Error>
     fn read_link(path: str) -> !<str, Error>
+    fn file_open_read(path: str) -> !<U64, Error>
+    fn file_read_chunk(handle: U64, max_bytes: U62) -> !<bytes, Error>
+    fn file_read_bytes_at(handle: U64, file_offset: U62, max_bytes: U62) -> !<bytes, Error>
+    fn file_seek_read(handle: U64, pos: SeekFrom) -> !<U62, Error>
+    fn file_metadata(handle: U64) -> !<Metadata, Error>
+    fn file_close_read(handle: U64) -> ()
 }
 
 -- Mutating filesystem capability effect.
@@ -167,13 +301,382 @@ pub eff Write {
     fn symlink(target: str, link: str) -> !<(), Error>
     fn sync(path: str) -> !<(), Error>
     fn set_mode(path: str, mode: U32) -> !<(), Error>
+    fn file_open_write(path: str, options: WriteOptions) -> !<U64, Error>
+    fn file_open_rw(path: str, options: OpenOptions) -> !<U64, Error>
+    fn file_write_chunk(handle: U64, data: bytes) -> !<U62, Error>
+    fn file_write_at(handle: U64, file_offset: U62, data: bytes) -> !<U62, Error>
+    fn file_seek(handle: U64, pos: SeekFrom) -> !<U62, Error>
+    fn file_set_len(handle: U64, size: U62) -> !<(), Error>
+    fn file_flush(handle: U64) -> !<(), Error>
+    fn file_sync(handle: U64) -> !<(), Error>
+    fn file_close(handle: U64) -> ()
 }
 
 -- Composite read/write filesystem capability effect.
 pub eff FileSystem = Read + Write
 
-pub use Read::*
-pub use Write::*
+pub use Read::(canonicalize, metadata, read_bytes, read_dir, read_link, symlink_metadata)
+pub use Write::(
+    create_dir_all,
+    remove_dir_all,
+    remove_file,
+    rename,
+    set_mode,
+    symlink,
+    sync,
+    write_bytes,
+)
+
+mut fn copy_chunk_into(
+    chunk: bytes,
+    mut dst: [n]U8,
+    offset: U62,
+    take: U62,
+) @gc -> !<U62, Error>
+where -> Len<dst> == Len<Pre<dst>> {
+    let total = len(ref dst)
+    let got = len(chunk)
+    let copied = if got < take { got } else { take }
+    if offset <= total && copied <= total - offset && copied <= got {
+        if copied > 0 {
+            Bytes::copy_slice(mut dst, offset, chunk, 0, copied)
+        }
+        Ok(copied)
+    } else {
+        Err(Error::InvalidInput)
+    }
+}
+
+-- Read-only linear streaming and random-access file handle (`@Fs::Read` only).
+pub sub ReadFile {
+    use std/core::U62_MAX
+
+    -- Must-consume read-only file handle; close with `Fs::ReadFile::close` or `Fs::ReadFile::cleanup`.
+    pub linear type(sub) nom ReadFile(U64)
+
+    -- Opens `path` for streaming and random-access reads under `@Fs::Read`.
+    pub fn open(path: str) @Super::Read @gc -> !<ReadFile, Super::Error> {
+        let h = Super::Read::file_open_read(path)?
+        Ok(ReadFile::(h))
+    }
+
+    -- Reads up to `count` bytes from `f` at its current cursor into `dst[offset..]`, returning `Ok(0)` on EOF.
+    pub mut fn read_into(
+        ref f: ReadFile,
+        mut dst: [n]U8,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @Super::Read @gc -> !<U62, Super::Error>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let total = len(ref dst)
+        if offset > total {
+            return Err(Super::Error::InvalidInput)
+        }
+        let avail = total - offset
+        let take = if count < avail { count } else { avail }
+        if take == 0 {
+            return Ok(0)
+        }
+        let chunk = Super::Read::file_read_chunk(f._, take)?
+        Super::copy_chunk_into(chunk, mut dst, offset, take)
+    }
+
+    -- Reads up to `count` bytes from `f` at `file_offset` into `dst[offset..]` without moving the cursor.
+    pub mut fn read_at(
+        ref f: ReadFile,
+        file_offset: U62,
+        mut dst: [n]U8,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @Super::Read @gc -> !<U62, Super::Error>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let total = len(ref dst)
+        if offset > total {
+            return Err(Super::Error::InvalidInput)
+        }
+        let avail = total - offset
+        let take = if count < avail { count } else { avail }
+        if take == 0 {
+            return Ok(0)
+        }
+        let chunk = Super::Read::file_read_bytes_at(f._, file_offset, take)?
+        Super::copy_chunk_into(chunk, mut dst, offset, take)
+    }
+
+    -- Reads up to `max_bytes` bytes from `f` at its current cursor, returning empty `bytes` on EOF.
+    pub ref fn read_bytes(ref f: ReadFile, max_bytes: U62) @Super::Read -> !<bytes, Super::Error> {
+        Super::Read::file_read_chunk(f._, max_bytes)
+    }
+
+    -- Reads up to `max_bytes` bytes from `f` at `file_offset` without moving the cursor.
+    pub ref fn read_bytes_at(
+        ref f: ReadFile,
+        file_offset: U62,
+        max_bytes: U62,
+    ) @Super::Read -> !<bytes, Super::Error> {
+        Super::Read::file_read_bytes_at(f._, file_offset, max_bytes)
+    }
+
+    -- Repositions the streaming cursor of `f` and returns the new byte offset from start of file.
+    pub ref fn seek(ref f: ReadFile, pos: Super::SeekFrom) @Super::Read -> !<U62, Super::Error> {
+        Super::Read::file_seek_read(f._, pos)
+    }
+
+    -- Returns metadata for the open file backing `f`.
+    pub ref fn metadata(ref f: ReadFile) @Super::Read -> !<Super::Metadata, Super::Error> {
+        Super::Read::file_metadata(f._)
+    }
+
+    -- Closes and consumes `f`.
+    pub fn close(f: ReadFile) @Super::Read -> () {
+        let ReadFile::(h) = f
+        Super::Read::file_close_read(h)
+    }
+
+    -- Closes and consumes `f` for `defer` cleanup.
+    pub fn cleanup(f: ReadFile) @Super::Read -> () {
+        close(f)
+    }
+}
+
+pub use ReadFile::ReadFile
+
+-- Linear streaming and random-access writable/read-write file handle.
+pub sub File {
+    use std/core::U62_MAX
+
+    -- Must-consume file handle; close with `Fs::File::close` or `Fs::File::cleanup`.
+    pub linear type(sub) nom File(U64)
+
+    -- Creates or truncates `path` for writing under `@Fs::Write`.
+    pub fn create(path: str) @Super::Write @gc -> !<File, Super::Error> {
+        open_write(path, Super::WriteOptions::(.{}))
+    }
+
+    -- Opens `path` for writing with `options` under `@Fs::Write` (no `@Fs::Read` required).
+    pub fn open_write(
+        path: str,
+        options: Super::WriteOptions = Super::WriteOptions::(.{}),
+    ) @Super::Write @gc -> !<File, Super::Error> {
+        let h = Super::Write::file_open_write(path, options)?
+        Ok(File::(h))
+    }
+
+    -- Opens `path` with full read/write `options` under `@Fs::FileSystem`.
+    pub fn open(
+        path: str,
+        options: Super::OpenOptions = Super::OpenOptions::(.{}),
+    ) @Super::FileSystem @gc -> !<File, Super::Error> {
+        let h = if options._.read && !options._.write && !options._.create &&
+            !options._.create_new &&
+            !options._.truncate &&
+            !options._.append {
+            Super::Read::file_open_read(path)?
+        } else {
+            Super::Write::file_open_rw(path, options)?
+        }
+        Ok(File::(h))
+    }
+
+    -- Reads up to `count` bytes from `f` at its current cursor into `dst[offset..]`, returning `Ok(0)` on EOF.
+    pub mut fn read_into(
+        ref f: File,
+        mut dst: [n]U8,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @Super::Read @gc -> !<U62, Super::Error>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let total = len(ref dst)
+        if offset > total {
+            return Err(Super::Error::InvalidInput)
+        }
+        let avail = total - offset
+        let take = if count < avail { count } else { avail }
+        if take == 0 {
+            return Ok(0)
+        }
+        let chunk = Super::Read::file_read_chunk(f._, take)?
+        Super::copy_chunk_into(chunk, mut dst, offset, take)
+    }
+
+    -- Reads up to `count` bytes from `f` at `file_offset` into `dst[offset..]` without moving the cursor.
+    pub mut fn read_at(
+        ref f: File,
+        file_offset: U62,
+        mut dst: [n]U8,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @Super::Read @gc -> !<U62, Super::Error>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let total = len(ref dst)
+        if offset > total {
+            return Err(Super::Error::InvalidInput)
+        }
+        let avail = total - offset
+        let take = if count < avail { count } else { avail }
+        if take == 0 {
+            return Ok(0)
+        }
+        let chunk = Super::Read::file_read_bytes_at(f._, file_offset, take)?
+        Super::copy_chunk_into(chunk, mut dst, offset, take)
+    }
+
+    -- Reads up to `max_bytes` bytes from `f` at its current cursor, returning empty `bytes` on EOF.
+    pub ref fn read_bytes(ref f: File, max_bytes: U62) @Super::Read -> !<bytes, Super::Error> {
+        Super::Read::file_read_chunk(f._, max_bytes)
+    }
+
+    -- Reads up to `max_bytes` bytes from `f` at `file_offset` without moving the cursor.
+    pub ref fn read_bytes_at(
+        ref f: File,
+        file_offset: U62,
+        max_bytes: U62,
+    ) @Super::Read -> !<bytes, Super::Error> {
+        Super::Read::file_read_bytes_at(f._, file_offset, max_bytes)
+    }
+
+    -- Writes up to `count` bytes from `src[offset..]` to `f` at its current cursor.
+    pub ref fn write(
+        ref f: File,
+        ref src: []U8,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @Super::Write @gc -> !<U62, Super::Error> {
+        let total = len(ref src)
+        if offset > total {
+            return Err(Super::Error::InvalidInput)
+        }
+        let avail = total - offset
+        let take = if count < avail { count } else { avail }
+        if take == 0 {
+            return Ok(0)
+        }
+        let slice = Bytes::from_slice(ref src, offset, take)
+        Super::Write::file_write_chunk(f._, slice)
+    }
+
+    -- Writes all `count` bytes from `src[offset..]` to `f`, looping over short writes.
+    pub ref fn write_all(
+        ref f: File,
+        ref src: []U8,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @Super::Write @gc -> !<(), Super::Error> {
+        let total = len(ref src)
+        if offset > total {
+            return Err(Super::Error::InvalidInput)
+        }
+        let avail = total - offset
+        let take = if count < avail { count } else { avail }
+        let end = offset + take
+        loop offset as pos
+        where 0 <= pos && pos <= end {
+            if pos == end {
+                return Ok()
+            }
+            let rem = end - pos
+            let wrote = write(ref f, ref src, pos, rem)?
+            if wrote == 0 {
+                return Err(Super::Error::Other("short write returned zero bytes"))
+            }
+            if wrote <= rem {
+                recur(pos + wrote)
+            }
+            Ok()
+        }
+    }
+
+    -- Writes up to `count` bytes from `src[offset..]` to `f` at `file_offset` without moving the cursor.
+    pub ref fn write_at(
+        ref f: File,
+        file_offset: U62,
+        ref src: []U8,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @Super::Write @gc -> !<U62, Super::Error> {
+        let total = len(ref src)
+        if offset > total {
+            return Err(Super::Error::InvalidInput)
+        }
+        let avail = total - offset
+        let take = if count < avail { count } else { avail }
+        if take == 0 {
+            return Ok(0)
+        }
+        let slice = Bytes::from_slice(ref src, offset, take)
+        Super::Write::file_write_at(f._, file_offset, slice)
+    }
+
+    -- Writes all `count` bytes from `src[offset..]` to `f` at `file_offset` without moving the cursor.
+    pub ref fn write_all_at(
+        ref f: File,
+        file_offset: U62,
+        ref src: []U8,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @Super::Write @gc -> !<(), Super::Error> {
+        let total = len(ref src)
+        if offset > total {
+            return Err(Super::Error::InvalidInput)
+        }
+        let avail = total - offset
+        let take = if count < avail { count } else { avail }
+        let end = offset + take
+        loop offset as pos, file_offset as fpos
+        where 0 <= pos && pos <= end {
+            if pos == end {
+                return Ok()
+            }
+            let rem = end - pos
+            let wrote = write_at(ref f, fpos, ref src, pos, rem)?
+            if wrote == 0 {
+                return Err(Super::Error::Other("short write_at returned zero bytes"))
+            }
+            if wrote <= rem && fpos <= U62_MAX - wrote {
+                recur(pos + wrote, fpos + wrote)
+            }
+            Ok()
+        }
+    }
+
+    -- Repositions the streaming cursor of `f` and returns the new byte offset from start of file.
+    pub ref fn seek(ref f: File, pos: Super::SeekFrom) @Super::Write -> !<U62, Super::Error> {
+        Super::Write::file_seek(f._, pos)
+    }
+
+    -- Truncates or zero-extends `f` to `size` bytes.
+    pub ref fn set_len(ref f: File, size: U62) @Super::Write -> !<(), Super::Error> {
+        Super::Write::file_set_len(f._, size)
+    }
+
+    -- Flushes any buffered output for `f`.
+    pub ref fn flush(ref f: File) @Super::Write -> !<(), Super::Error> {
+        Super::Write::file_flush(f._)
+    }
+
+    -- Synchronizes data and metadata of `f` to durable storage.
+    pub ref fn sync(ref f: File) @Super::Write -> !<(), Super::Error> {
+        Super::Write::file_sync(f._)
+    }
+
+    -- Returns metadata for the open file backing `f`.
+    pub ref fn metadata(ref f: File) @Super::Read -> !<Super::Metadata, Super::Error> {
+        Super::Read::file_metadata(f._)
+    }
+
+    -- Closes and consumes `f`.
+    pub fn close(f: File) @Super::Write -> () {
+        let File::(h) = f
+        Super::Write::file_close(h)
+    }
+
+    -- Closes and consumes `f` for `defer` cleanup.
+    pub fn cleanup(f: File) @Super::Write -> () {
+        close(f)
+    }
+}
+
+pub use File::File
 
 -- Reads `path` as UTF-8 text, failing with `Error::InvalidUtf8` on invalid UTF-8.
 pub fn read_text(path: str) @Read @gc -> !<str, Error> {
@@ -213,28 +716,61 @@ pub fn write_text(path: str, text: str) @Write @gc -> !<(), Error> {
     Write::write_bytes(path, String::encode_utf8(text))
 }
 
--- Crash-safely writes `data` to `path` via sibling temp file, `sync`, atomic `rename`, and parent `sync`.
+-- Crash-safely writes `data` to `path` via unique sibling temp file (`O_CREAT|O_EXCL`), `sync`, atomic `rename`, and parent `sync`.
 pub fn write_atomic(path: str, data: bytes) @Write @gc -> !<(), Error> {
-    let tmp = "{path}.ril_tmp"
-    var committed = false
-    defer if !committed {
-        Result::ignore(Write::remove_file(tmp))
+    for 0..64 as attempt {
+        let tmp = if attempt == 0 {
+            "{path}.ril_tmp"
+        } else {
+            "{path}.ril_tmp.{attempt}"
+        }
+        let opts = WriteOptions::(.{
+            create: false,
+            create_new: true,
+            truncate: false,
+            append: false,
+        })
+        match File::open_write(tmp, opts) {
+            Err(Error::AlreadyExists) -> continue
+            Err(e) -> return Err(e)
+            Ok(file) -> {
+                var committed = false
+                defer if !committed {
+                    Result::ignore(Write::remove_file(tmp))
+                }
+                let write_res = {
+                    defer File::close(file)
+                    File::write_all(ref file, data)?
+                    File::sync(ref file)
+                }
+                write_res?
+                Write::rename(tmp, path)?
+                committed = true
+                let parent = match Path::parent(path) {
+                    Some(p) -> if p == "" { "." } else { p }
+                    None -> "."
+                }
+                return Write::sync(parent)
+            }
+        }
     }
-    Write::write_bytes(tmp, data)?
-    Write::sync(tmp)?
-    Write::rename(tmp, path)?
-    committed = true
-    let parent = match Path::parent(path) {
-        Some(p) -> if p == "" { "." } else { p }
-        None -> "."
-    }
-    Write::sync(parent)
+    Err(Error::AlreadyExists)
 }
 
--- Copies file contents from `src` to `dst` without implicitly creating parent directories.
-pub fn copy_file(src: str, dst: str) @FileSystem -> !<(), Error> {
-    let data = Read::read_bytes(src)?
-    Write::write_bytes(dst, data)
+-- Streams file contents from `src` to `dst` in 64 KiB chunks without loading the whole file into memory.
+pub fn copy_file(src: str, dst: str) @FileSystem @gc -> !<(), Error> {
+    let reader = ReadFile::open(src)?
+    defer ReadFile::close(reader)
+    let writer = File::create(dst)?
+    defer File::close(writer)
+    loop @diverge {
+        let chunk = ReadFile::read_bytes(ref reader, 65536)?
+        if len(chunk) == 0 {
+            return Ok()
+        }
+        File::write_all(ref writer, chunk)?
+        recur()
+    }
 }
 
 -- Recursively copies directory tree `src` into `dst`.
@@ -350,8 +886,15 @@ pub with fn read_host() @io @with(Read) -> () {
         Read::read_bytes = read_bytes_host
         Read::read_dir = read_dir_host
         Read::metadata = metadata_host
+        Read::symlink_metadata = symlink_metadata_host
         Read::canonicalize = canonicalize_host
         Read::read_link = read_link_host
+        Read::file_open_read = file_open_read_host
+        Read::file_read_chunk = file_read_chunk_host
+        Read::file_read_bytes_at = file_read_bytes_at_host
+        Read::file_seek_read = file_seek_host
+        Read::file_metadata = file_metadata_host
+        Read::file_close_read = file_close_host
     }
 }
 
@@ -368,6 +911,15 @@ pub with fn host() @io @with(FileSystem) -> () {
         Write::symlink = symlink_host
         Write::sync = sync_host
         Write::set_mode = set_mode_host
+        Write::file_open_write = file_open_write_host
+        Write::file_open_rw = file_open_rw_host
+        Write::file_write_chunk = file_write_chunk_host
+        Write::file_write_at = file_write_at_host
+        Write::file_seek = file_seek_host
+        Write::file_set_len = file_set_len_host
+        Write::file_flush = file_flush_host
+        Write::file_sync = file_sync_host
+        Write::file_close = file_close_host
     }
 }
 
@@ -393,18 +945,77 @@ ref fn resolve_mem_links(ref symlinks: [str: str], p: str) @gc -> !<str, Error> 
     Err(Error::TooManyLinks)
 }
 
+fn slice_bytes_clamped(data: bytes, start: U62, max_bytes: U62) @gc -> bytes {
+    let total = len(data)
+    if start >= total || max_bytes == 0 {
+        return bytes""
+    }
+    let avail = total - start
+    let take = if max_bytes < avail { max_bytes } else { avail }
+    Bytes::from_slice(data, start, take)
+}
+
+fn overwrite_bytes_at(prev: bytes, offset: U62, patch: bytes) @gc -> bytes {
+    let patch_len = len(patch)
+    if patch_len == 0 {
+        return prev
+    }
+    let prev_len = len(prev)
+    let end = if offset <= U62_MAX - patch_len { offset + patch_len } else { U62_MAX }
+    let out_len = if end > prev_len { end } else { prev_len }
+    let mut buf: []U8 = [for 0..out_len -> 0]
+    if prev_len > 0 && prev_len <= out_len {
+        Bytes::copy_slice(mut buf, 0, prev, 0, prev_len)
+    }
+    if offset <= out_len && patch_len <= out_len - offset {
+        Bytes::copy_slice(mut buf, offset, patch, 0, patch_len)
+    }
+    Bytes::from_u8(ref buf)
+}
+
+fn resize_bytes(prev: bytes, new_len: U62) @gc -> bytes {
+    let prev_len = len(prev)
+    if new_len == prev_len {
+        return prev
+    }
+    if new_len == 0 {
+        return bytes""
+    }
+    if new_len < prev_len {
+        return Bytes::from_slice(prev, 0, new_len)
+    }
+    let mut buf: []U8 = [for 0..new_len -> 0]
+    if prev_len > 0 {
+        Bytes::copy_slice(mut buf, 0, prev, 0, prev_len)
+    }
+    Bytes::from_u8(ref buf)
+}
+
 -- Scoped inspection handle returned by `Fs::memory`.
 pub sub Memory {
-    -- Sealed handle holding in-memory virtual filesystem state.
+    -- Sealed handle holding two-level inode in-memory virtual filesystem state.
     pub type(pkg) nom Memory(.{
-        mut store: [str: bytes],
+        mut paths: [str: U62],
+        mut inode_data: [U62: bytes],
+        mut inode_nlinks: [U62: int],
+        mut inode_modes: [U62: U32],
         mut symlinks: [str: str],
-        mut modes: [str: U32],
+        mut handle_inodes: [U64: U62],
+        mut handle_pos: [U64: U62],
+        mut handle_flags: [U64: U32],
+        var next_inode: U62,
+        var next_handle: U64,
     })
 
-    -- Returns an immutable snapshot of all files currently stored in `mem`.
+    -- Returns an immutable snapshot of all files currently reachable by path in `mem`.
     pub ref fn snapshot(ref mem: Memory) @gc -> new [str: bytes] {
-        clone(ref mem._.store)
+        let mut out: [str: bytes] = [:]
+        for ref mem._.paths as (p, ino) {
+            if let Some(data) = mem._.inode_data?[ino] {
+                Map::insert(mut out, p, data)
+            }
+        }
+        out
     }
 }
 
@@ -412,16 +1023,36 @@ pub use Memory::Memory
 
 -- Installs an in-memory `Fs::FileSystem` initialized with `initial` files and returns a `ref Memory` handle.
 pub with fn memory(initial: [str: bytes] = [:]) @gc @with(FileSystem) -> ref Memory {
-    let mut state = Memory::(.{ mut store: [:], mut symlinks: [:], mut modes: [:] })
+    let mut state = Memory::(.{
+        mut paths: [:],
+        mut inode_data: [:],
+        mut inode_nlinks: [:],
+        mut inode_modes: [:],
+        mut symlinks: [:],
+        mut handle_inodes: [:],
+        mut handle_pos: [:],
+        mut handle_flags: [:],
+        var next_inode: 1,
+        var next_handle: 1,
+    })
     for initial as (k, v) {
-        Map::insert(mut state._.store, Path::normalize(k), v)
+        let norm = Path::normalize(k)
+        let ino = alloc_inode(v, 0o644)
+        Map::insert(mut state._.paths, norm, ino)
     }
     with {
         Read::read_bytes = ^mut mem_read_bytes
         Read::read_dir = ^mut mem_read_dir
         Read::metadata = ^mut mem_metadata
+        Read::symlink_metadata = ^mut mem_symlink_metadata
         Read::canonicalize = ^mut mem_canonicalize
         Read::read_link = ^mut mem_read_link
+        Read::file_open_read = ^mut mem_file_open_read
+        Read::file_read_chunk = ^mut mem_file_read_chunk
+        Read::file_read_bytes_at = ^mut mem_file_read_bytes_at
+        Read::file_seek_read = ^mut mem_file_seek
+        Read::file_metadata = ^mut mem_file_metadata
+        Read::file_close_read = ^mut mem_file_close
         Write::write_bytes = ^mut mem_write_bytes
         Write::create_dir_all = \_ -> Ok()
         Write::remove_file = ^mut mem_remove_file
@@ -430,9 +1061,88 @@ pub with fn memory(initial: [str: bytes] = [:]) @gc @with(FileSystem) -> ref Mem
         Write::symlink = ^mut mem_symlink
         Write::sync = ^mut mem_sync
         Write::set_mode = ^mut mem_set_mode
+        Write::file_open_write = ^mut mem_file_open_write
+        Write::file_open_rw = ^mut mem_file_open_rw
+        Write::file_write_chunk = ^mut mem_file_write_chunk
+        Write::file_write_at = ^mut mem_file_write_at
+        Write::file_seek = ^mut mem_file_seek
+        Write::file_set_len = ^mut mem_file_set_len
+        Write::file_flush = ^mut mem_file_flush
+        Write::file_sync = ^mut mem_file_sync
+        Write::file_close = ^mut mem_file_close
     }
     state
 where
+    mut fn alloc_inode(data: bytes, mode: U32) @gc &up(mut state) -> U62 {
+        let id = state._.next_inode
+        if id < U62_MAX {
+            state._.next_inode = id + 1
+        }
+        Map::insert(mut state._.inode_data, id, data)
+        Map::insert(mut state._.inode_nlinks, id, 1)
+        Map::insert(mut state._.inode_modes, id, mode)
+        id
+    }
+
+    mut fn alloc_handle(ino: U62, pos: U62, flags: U32) @gc &up(mut state) -> U64 {
+        let h = state._.next_handle
+        if h < U62_MAX {
+            state._.next_handle = h + 1
+        }
+        Map::insert(mut state._.handle_inodes, h, ino)
+        Map::insert(mut state._.handle_pos, h, pos)
+        Map::insert(mut state._.handle_flags, h, flags)
+        h
+    }
+
+    ref fn inode_has_open_handles(ino: U62) &up(ref state) -> bool {
+        for ref state._.handle_inodes as (_, hi) {
+            if hi == ino {
+                return true
+            }
+        }
+        false
+    }
+
+    mut fn maybe_gc_inode(ino: U62) @gc &up(mut state) -> () {
+        let nlink = state._.inode_nlinks?[ino] ?? 0
+        if nlink <= 0 && !inode_has_open_handles(ino) {
+            let _ = Map::remove(mut state._.inode_data, ino)
+            let _ = Map::remove(mut state._.inode_nlinks, ino)
+            let _ = Map::remove(mut state._.inode_modes, ino)
+        }
+    }
+
+    mut fn unlink_path_inode(norm: str) @gc &up(mut state) -> bool {
+        match Map::remove(mut state._.paths, norm) {
+            None -> false
+            Some(ino) -> {
+                let prev = state._.inode_nlinks?[ino] ?? 1
+                Map::insert(mut state._.inode_nlinks, ino, prev - 1)
+                maybe_gc_inode(ino)
+                true
+            }
+        }
+    }
+
+    ref fn inode_metadata(ino: U62) @gc &up(ref state) -> !<Metadata, Error> {
+        match state._.inode_data?[ino] {
+            None -> Err(Error::NotFound)
+            Some(data) -> {
+                let ro = match state._.inode_modes?[ino] {
+                    Some(m) -> (m & 0o222) == 0
+                    None -> false
+                }
+                Ok(Metadata::(.{
+                    kind: FileKind::File,
+                    size: len(data),
+                    read_only: ro,
+                    modified_ms: 0,
+                }))
+            }
+        }
+    }
+
     ref fn mem_canonicalize(p: str) @gc &up(ref state) -> !<str, Error> {
         resolve_mem_links(ref state._.symlinks, p)
     }
@@ -446,8 +1156,11 @@ where
 
     ref fn mem_read_bytes(p: str) @gc &up(ref state) -> !<bytes, Error> {
         let resolved = resolve_mem_links(ref state._.symlinks, p)?
-        match state._.store?[resolved] {
-            Some(data) -> Ok(data)
+        match state._.paths?[resolved] {
+            Some(ino) -> match state._.inode_data?[ino] {
+                Some(data) -> Ok(data)
+                None -> Err(Error::NotFound)
+            }
             None -> Err(Error::NotFound)
         }
     }
@@ -460,7 +1173,7 @@ where
         }
         let mut seen: Set<str> = Set::create<str>()
         let mut entries: []DirEntry = []
-        for ref state._.store as (k, _) {
+        for ref state._.paths as (k, _) {
             let rel = if prefix == "" { Some(k) } else { String::strip_prefix(k, prefix) }
             if let Some(rest) = rel && rest != "" {
                 let (name, kind) = match String::split_once(rest, "/") {
@@ -489,75 +1202,316 @@ where
         Ok(entries)
     }
 
+    ref fn mem_dir_exists(norm: str) @gc &up(ref state) -> bool {
+        let prefix = dir_prefix(norm)
+        for ref state._.paths as (k, _) {
+            if String::starts_with(k, prefix) {
+                return true
+            }
+        }
+        for ref state._.symlinks as (k, _) {
+            if String::starts_with(k, prefix) {
+                return true
+            }
+        }
+        false
+    }
+
     ref fn mem_metadata(p: str) @gc &up(ref state) -> !<Metadata, Error> {
         let resolved = resolve_mem_links(ref state._.symlinks, p)?
-        match state._.store?[resolved] {
-            Some(data) -> {
-                let ro = match state._.modes?[resolved] {
-                    Some(m) -> (m & 0o222) == 0
-                    None -> false
+        match state._.paths?[resolved] {
+            Some(ino) -> inode_metadata(ino)
+            None ->
+                if mem_dir_exists(resolved) {
+                    Ok(Metadata::(.{
+                        kind: FileKind::Dir,
+                        size: 0,
+                        read_only: false,
+                        modified_ms: 0,
+                    }))
+                } else {
+                    Err(Error::NotFound)
                 }
+        }
+    }
+
+    ref fn mem_symlink_metadata(p: str) @gc &up(ref state) -> !<Metadata, Error> {
+        let norm = Path::normalize(p)
+        match state._.symlinks?[norm] {
+            Some(target) ->
                 Ok(Metadata::(.{
-                    kind: FileKind::File,
-                    size: len(data),
-                    read_only: ro,
+                    kind: FileKind::Symlink,
+                    size: len(String::encode_utf8(target)),
+                    read_only: false,
                     modified_ms: 0,
                 }))
+            None -> match state._.paths?[norm] {
+                Some(ino) -> inode_metadata(ino)
+                None ->
+                    if mem_dir_exists(norm) {
+                        Ok(Metadata::(.{
+                            kind: FileKind::Dir,
+                            size: 0,
+                            read_only: false,
+                            modified_ms: 0,
+                        }))
+                    } else {
+                        Err(Error::NotFound)
+                    }
+            }
+        }
+    }
+
+    mut fn mem_open_flags(p: str, flags: U32) @gc &up(mut state) -> !<U64, Error> {
+        let create = (flags & 4) != 0
+        let create_new = (flags & 8) != 0
+        let truncate = (flags & 16) != 0
+        let append = (flags & 32) != 0
+        let norm = Path::normalize(p)
+        if create_new {
+            if state._.paths?[norm] != None || state._.symlinks?[norm] != None {
+                return Err(Error::AlreadyExists)
+            }
+            let ino = alloc_inode(bytes"", 0o644)
+            Map::insert(mut state._.paths, norm, ino)
+            return Ok(alloc_handle(ino, 0, flags))
+        }
+        let resolved = resolve_mem_links(ref state._.symlinks, p)?
+        let ino = match state._.paths?[resolved] {
+            Some(existing) -> {
+                if truncate {
+                    Map::insert(mut state._.inode_data, existing, bytes"")
+                }
+                existing
             }
             None -> {
-                let prefix = dir_prefix(resolved)
-                for ref state._.store as (k, _) {
-                    if String::starts_with(k, prefix) {
-                        return Ok(Metadata::(.{
-                            kind: FileKind::Dir,
-                            size: 0,
-                            read_only: false,
-                            modified_ms: 0,
-                        }))
-                    }
+                if !create {
+                    return Err(Error::NotFound)
                 }
-                for ref state._.symlinks as (k, _) {
-                    if String::starts_with(k, prefix) {
-                        return Ok(Metadata::(.{
-                            kind: FileKind::Dir,
-                            size: 0,
-                            read_only: false,
-                            modified_ms: 0,
-                        }))
-                    }
-                }
-                Err(Error::NotFound)
+                let fresh = alloc_inode(bytes"", 0o644)
+                Map::insert(mut state._.paths, resolved, fresh)
+                fresh
             }
+        }
+        let start_pos: U62 = if append {
+            match state._.inode_data?[ino] {
+                Some(d) -> len(d)
+                None -> 0
+            }
+        } else {
+            0
+        }
+        Ok(alloc_handle(ino, start_pos, flags))
+    }
+
+    fn mem_file_open_read(p: str) @gc -> !<U64, Error> {
+        mem_open_flags(p, 1)
+    }
+
+    fn mem_file_open_write(p: str, options: WriteOptions) @gc -> !<U64, Error> {
+        mem_open_flags(p, encode_write_flags(options))
+    }
+
+    fn mem_file_open_rw(p: str, options: OpenOptions) @gc -> !<U64, Error> {
+        mem_open_flags(p, encode_open_flags(options))
+    }
+
+    mut fn mem_file_read_chunk(handle: U64, max_bytes: U62) @gc &up(mut state) -> !<bytes, Error> {
+        let Some(ino) = state._.handle_inodes?[handle] else {
+            return Err(Error::InvalidInput)
+        }
+        let flags = state._.handle_flags?[handle] ?? 0
+        if (flags & 1) == 0 {
+            return Err(Error::PermissionDenied)
+        }
+        let pos = state._.handle_pos?[handle] ?? 0
+        let Some(data) = state._.inode_data?[ino] else {
+            return Err(Error::NotFound)
+        }
+        let chunk = slice_bytes_clamped(data, pos, max_bytes)
+        let n = len(chunk)
+        if pos <= U62_MAX - n {
+            Map::insert(mut state._.handle_pos, handle, pos + n)
+        }
+        Ok(chunk)
+    }
+
+    ref fn mem_file_read_bytes_at(
+        handle: U64,
+        file_offset: U62,
+        max_bytes: U62,
+    ) @gc &up(ref state) -> !<bytes, Error> {
+        let Some(ino) = state._.handle_inodes?[handle] else {
+            return Err(Error::InvalidInput)
+        }
+        let flags = state._.handle_flags?[handle] ?? 0
+        if (flags & 1) == 0 {
+            return Err(Error::PermissionDenied)
+        }
+        let Some(data) = state._.inode_data?[ino] else {
+            return Err(Error::NotFound)
+        }
+        Ok(slice_bytes_clamped(data, file_offset, max_bytes))
+    }
+
+    mut fn mem_file_write_chunk(handle: U64, patch: bytes) @gc &up(mut state) -> !<U62, Error> {
+        let Some(ino) = state._.handle_inodes?[handle] else {
+            return Err(Error::InvalidInput)
+        }
+        let flags = state._.handle_flags?[handle] ?? 0
+        if (flags & 2) == 0 {
+            return Err(Error::PermissionDenied)
+        }
+        let Some(prev) = state._.inode_data?[ino] else {
+            return Err(Error::NotFound)
+        }
+        let write_pos: U62 = if (flags & 32) != 0 {
+            len(prev)
+        } else {
+            state._.handle_pos?[handle] ?? 0
+        }
+        let updated = overwrite_bytes_at(prev, write_pos, patch)
+        Map::insert(mut state._.inode_data, ino, updated)
+        let n = len(patch)
+        if write_pos <= U62_MAX - n {
+            Map::insert(mut state._.handle_pos, handle, write_pos + n)
+        }
+        Ok(n)
+    }
+
+    mut fn mem_file_write_at(
+        handle: U64,
+        file_offset: U62,
+        patch: bytes,
+    ) @gc &up(mut state) -> !<U62, Error> {
+        let Some(ino) = state._.handle_inodes?[handle] else {
+            return Err(Error::InvalidInput)
+        }
+        let flags = state._.handle_flags?[handle] ?? 0
+        if (flags & 2) == 0 {
+            return Err(Error::PermissionDenied)
+        }
+        let Some(prev) = state._.inode_data?[ino] else {
+            return Err(Error::NotFound)
+        }
+        let updated = overwrite_bytes_at(prev, file_offset, patch)
+        Map::insert(mut state._.inode_data, ino, updated)
+        Ok(len(patch))
+    }
+
+    mut fn mem_file_seek(handle: U64, pos: SeekFrom) @gc &up(mut state) -> !<U62, Error> {
+        let Some(ino) = state._.handle_inodes?[handle] else {
+            return Err(Error::InvalidInput)
+        }
+        let cur: int = state._.handle_pos?[handle] ?? 0
+        let size: int = match state._.inode_data?[ino] {
+            Some(d) -> len(d)
+            None -> 0
+        }
+        let target: U62 = match pos {
+            SeekFrom::Start(off) -> off
+            SeekFrom::Current(delta) -> {
+                let candidate = cur + delta
+                if in(candidate, 0..=U62_MAX) {
+                    candidate
+                } else {
+                    return Err(Error::InvalidInput)
+                }
+            }
+            SeekFrom::End(delta) -> {
+                let candidate = size + delta
+                if in(candidate, 0..=U62_MAX) {
+                    candidate
+                } else {
+                    return Err(Error::InvalidInput)
+                }
+            }
+        }
+        Map::insert(mut state._.handle_pos, handle, target)
+        Ok(target)
+    }
+
+    mut fn mem_file_set_len(handle: U64, size: U62) @gc &up(mut state) -> !<(), Error> {
+        let Some(ino) = state._.handle_inodes?[handle] else {
+            return Err(Error::InvalidInput)
+        }
+        let flags = state._.handle_flags?[handle] ?? 0
+        if (flags & 2) == 0 {
+            return Err(Error::PermissionDenied)
+        }
+        let Some(prev) = state._.inode_data?[ino] else {
+            return Err(Error::NotFound)
+        }
+        Map::insert(mut state._.inode_data, ino, resize_bytes(prev, size))
+        Ok()
+    }
+
+    ref fn mem_file_flush(handle: U64) @gc &up(ref state) -> !<(), Error> {
+        if state._.handle_inodes?[handle] == None {
+            Err(Error::InvalidInput)
+        } else {
+            Ok()
+        }
+    }
+
+    ref fn mem_file_sync(handle: U64) @gc &up(ref state) -> !<(), Error> {
+        if state._.handle_inodes?[handle] == None {
+            Err(Error::InvalidInput)
+        } else {
+            Ok()
+        }
+    }
+
+    ref fn mem_file_metadata(handle: U64) @gc &up(ref state) -> !<Metadata, Error> {
+        let Some(ino) = state._.handle_inodes?[handle] else {
+            return Err(Error::InvalidInput)
+        }
+        inode_metadata(ino)
+    }
+
+    mut fn mem_file_close(handle: U64) @gc &up(mut state) -> () {
+        let _ = Map::remove(mut state._.handle_pos, handle)
+        let _ = Map::remove(mut state._.handle_flags, handle)
+        if let Some(ino) = Map::remove(mut state._.handle_inodes, handle) {
+            maybe_gc_inode(ino)
         }
     }
 
     mut fn mem_write_bytes(p: str, data: bytes) @gc &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
         let _ = Map::remove(mut state._.symlinks, norm)
-        Map::insert(mut state._.store, norm, data)
+        match state._.paths?[norm] {
+            Some(existing) -> {
+                Map::insert(mut state._.inode_data, existing, data)
+            }
+            None -> {
+                let ino = alloc_inode(data, 0o644)
+                Map::insert(mut state._.paths, norm, ino)
+            }
+        }
         Ok()
     }
 
     mut fn mem_remove_file(p: str) @gc &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
-        let _ = Map::remove(mut state._.modes, norm)
         match Map::remove(mut state._.symlinks, norm) {
             Some(_) -> Ok()
-            None -> match Map::remove(mut state._.store, norm) {
-                Some(_) -> Ok()
-                None -> Err(Error::NotFound)
-            }
+            None ->
+                if unlink_path_inode(norm) {
+                    Ok()
+                } else {
+                    Err(Error::NotFound)
+                }
         }
     }
 
     mut fn mem_remove_dir_all(p: str) @gc &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
         let prefix = dir_prefix(norm)
-        let ks = Map::keys(ref state._.store)
+        let ks = Map::keys(ref state._.paths)
         for ks as k {
             if k == norm || String::starts_with(k, prefix) {
-                let _ = Map::remove(mut state._.store, k)
-                let _ = Map::remove(mut state._.modes, k)
+                let _ = unlink_path_inode(k)
             }
         }
         let lks = Map::keys(ref state._.symlinks)
@@ -574,21 +1528,17 @@ where
         let norm_dst = Path::normalize(dst)
         match Map::remove(mut state._.symlinks, norm_src) {
             Some(target) -> {
-                let _ = Map::remove(mut state._.store, norm_dst)
-                let _ = Map::remove(mut state._.modes, norm_dst)
+                unlink_path_inode(norm_dst)
                 Map::insert(mut state._.symlinks, norm_dst, target)
                 Ok()
             }
-            None -> match Map::remove(mut state._.store, norm_src) {
-                Some(data) -> {
-                    let _ = Map::remove(mut state._.symlinks, norm_dst)
-                    Map::insert(mut state._.store, norm_dst, data)
-                    match Map::remove(mut state._.modes, norm_src) {
-                        Some(m) -> Map::insert(mut state._.modes, norm_dst, m)
-                        None -> {
-                            let _ = Map::remove(mut state._.modes, norm_dst)
-                        }
+            None -> match Map::remove(mut state._.paths, norm_src) {
+                Some(ino) -> {
+                    if norm_src != norm_dst {
+                        let _ = Map::remove(mut state._.symlinks, norm_dst)
+                        let _ = unlink_path_inode(norm_dst)
                     }
+                    Map::insert(mut state._.paths, norm_dst, ino)
                     Ok()
                 }
                 None -> Err(Error::NotFound)
@@ -598,7 +1548,7 @@ where
 
     mut fn mem_symlink(target: str, link: str) @gc &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(link)
-        if state._.store?[norm] != None || state._.symlinks?[norm] != None {
+        if state._.paths?[norm] != None || state._.symlinks?[norm] != None {
             return Err(Error::AlreadyExists)
         }
         Map::insert(mut state._.symlinks, norm, target)
@@ -607,30 +1557,21 @@ where
 
     ref fn mem_sync(p: str) @gc &up(ref state) -> !<(), Error> {
         let norm = Path::normalize(p)
-        if norm == "." || norm == "/" || state._.store?[norm] != None ||
-            state._.symlinks?[norm] != None {
-            return Ok()
+        if norm == "." || norm == "/" || state._.paths?[norm] != None ||
+            state._.symlinks?[norm] != None ||
+            mem_dir_exists(norm) {
+            Ok()
+        } else {
+            Err(Error::NotFound)
         }
-        let prefix = dir_prefix(norm)
-        for ref state._.store as (k, _) {
-            if String::starts_with(k, prefix) {
-                return Ok()
-            }
-        }
-        for ref state._.symlinks as (k, _) {
-            if String::starts_with(k, prefix) {
-                return Ok()
-            }
-        }
-        Err(Error::NotFound)
     }
 
     mut fn mem_set_mode(p: str, mode: U32) @gc &up(mut state) -> !<(), Error> {
         let resolved = resolve_mem_links(ref state._.symlinks, p)?
-        if state._.store?[resolved] == None {
+        let Some(ino) = state._.paths?[resolved] else {
             return Err(Error::NotFound)
         }
-        Map::insert(mut state._.modes, resolved, mode)
+        Map::insert(mut state._.inode_modes, ino, mode)
         Ok()
     }
 }

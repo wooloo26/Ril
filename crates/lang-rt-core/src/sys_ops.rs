@@ -134,18 +134,30 @@ pub fn sys_fd_open_raw_slice(path_bytes: &[u8], flags: i64, mode: i64) -> i64 {
         #[cfg(target_os = "macos")]
         {
             if (flags & 64) != 0 {
-                os_flags |= 0x0200;
+                os_flags |= 0x0200; // O_CREAT
+            }
+            if (flags & 128) != 0 {
+                os_flags |= 0x0800; // O_EXCL
+            }
+            if (flags & 256) != 0 {
+                os_flags |= 0x20000; // O_NOCTTY
             }
             if (flags & 512) != 0 {
-                os_flags |= 0x0400;
+                os_flags |= 0x0400; // O_TRUNC
+            }
+            if (flags & 1024) != 0 {
+                os_flags |= 0x0008; // O_APPEND
             }
             if (flags & 2048) != 0 {
-                os_flags |= 0x0004;
+                os_flags |= 0x0004; // O_NONBLOCK
+            }
+            if (flags & 524_288) != 0 {
+                os_flags |= 0x100_0000; // O_CLOEXEC
             }
         }
         #[cfg(not(target_os = "macos"))]
         {
-            os_flags |= flags & (64 | 512 | 2048);
+            os_flags |= flags & (64 | 128 | 256 | 512 | 1024 | 2048 | 524_288);
         }
         // SAFETY: `cpath_ptr` is NUL-terminated.
         let fd = unsafe { unix_fd::open(cpath_ptr, os_flags as i32, mode as u32) };
@@ -419,6 +431,10 @@ mod unix_fd {
         pub(super) fn fsync(fd: i32) -> i32;
         #[cfg(not(target_os = "macos"))]
         pub(super) fn fdatasync(fd: i32) -> i32;
+        pub(super) fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
+        pub(super) fn pread(fd: i32, buf: *mut u8, count: usize, offset: i64) -> isize;
+        pub(super) fn pwrite(fd: i32, buf: *const u8, count: usize, offset: i64) -> isize;
+        pub(super) fn ftruncate(fd: i32, length: i64) -> i32;
         pub(super) fn mmap(
             addr: *mut core::ffi::c_void,
             len: usize,
@@ -826,6 +842,432 @@ pub fn sys_fd_datasync(fd_val: u64) -> u64 {
     #[cfg(target_os = "macos")]
     {
         sys_fd_sync(fd_val)
+    }
+    #[cfg(not(unix))]
+    {
+        tag_small_int(-9)
+    }
+}
+
+/// Performs POSIX `lseek(fd, offset, whence)` (`whence`: `0` = SET, `1` = CUR, `2` = END).
+#[allow(unsafe_code, reason = "POSIX lseek for Sys::Io::Fd")]
+pub fn sys_fd_seek(fd_val: u64, off_raw: u64, whence_val: u64) -> u64 {
+    let (Some(fd), Some(whence)) = (untag_small_int(fd_val), untag_small_int(whence_val)) else {
+        return tag_small_int(-8);
+    };
+    if fd < 0 {
+        return tag_small_int(-7);
+    }
+    if !(0..=2).contains(&whence) {
+        return tag_small_int(-8);
+    }
+    #[cfg(unix)]
+    {
+        let off = off_raw as i64;
+        // SAFETY: `fd` is a live OS file descriptor and `whence` is 0/1/2 (POSIX SEEK_SET/CUR/END).
+        let pos = unsafe { unix_fd::lseek(fd as i32, off, whence as i32) };
+        if pos < 0 {
+            tag_small_int(normalize_sys_io_errno(os::last_os_error(22)))
+        } else if pos > lang_abi::value::SMALL_INT_MAX {
+            tag_small_int(-8)
+        } else {
+            tag_small_int(pos)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = off_raw;
+        tag_small_int(-9)
+    }
+}
+
+/// Performs POSIX `pread(fd, dst, file_offset)` without modifying `fd`'s cursor.
+#[allow(unsafe_code, reason = "POSIX pread for Sys::Io::Fd")]
+pub fn sys_fd_read_at_raw_slice(fd: i32, dst: &mut [u8], file_offset: i64) -> i64 {
+    if file_offset < 0 {
+        return -8;
+    }
+    if dst.is_empty() {
+        return 0;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: `dst` is valid writable memory of length `dst.len()`.
+        let n = unsafe { unix_fd::pread(fd, dst.as_mut_ptr(), dst.len(), file_offset) };
+        if n < 0 {
+            normalize_sys_io_errno(os::last_os_error(5))
+        } else {
+            n as i64
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (fd, dst, file_offset);
+        -9
+    }
+}
+
+/// Performs POSIX `pwrite(fd, src, file_offset)` without modifying `fd`'s cursor.
+#[allow(unsafe_code, reason = "POSIX pwrite for Sys::Io::Fd")]
+pub fn sys_fd_write_at_raw_slice(fd: i32, src: &[u8], file_offset: i64) -> i64 {
+    if file_offset < 0 {
+        return -8;
+    }
+    if src.is_empty() {
+        return 0;
+    }
+    #[cfg(unix)]
+    {
+        let mut written = 0usize;
+        while written < src.len() {
+            let Some(rem) = src.get(written..) else {
+                break;
+            };
+            let Some(pos) = file_offset.checked_add(written as i64) else {
+                return -8;
+            };
+            // SAFETY: `rem` is valid readable memory of length `rem.len()`.
+            let n = unsafe { unix_fd::pwrite(fd, rem.as_ptr(), rem.len(), pos) };
+            if n < 0 {
+                let norm = normalize_sys_io_errno(os::last_os_error(5));
+                if norm == -5 {
+                    continue;
+                }
+                return if written > 0 { written as i64 } else { norm };
+            }
+            if n == 0 {
+                break;
+            }
+            written += n as usize;
+        }
+        written as i64
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (fd, src, file_offset);
+        -9
+    }
+}
+
+/// Reads from `fd` at `file_offset` into `seq_val[off..off+count]` without changing cursor.
+#[allow(
+    unsafe_code,
+    reason = "zero-copy pread into MutByteSeq (Buffer<U8>, []U8, [N]U8)"
+)]
+pub fn sys_fd_read_at(
+    fd_val: u64,
+    seq_val: u64,
+    off_val: u64,
+    count_val: u64,
+    file_off_val: u64,
+) -> u64 {
+    let (Some(fd), Some(off), Some(count), Some(file_off)) = (
+        untag_small_int(fd_val),
+        untag_small_int(off_val),
+        untag_small_int(count_val),
+        untag_small_int(file_off_val),
+    ) else {
+        return tag_small_int(-8);
+    };
+    if off < 0 || count < 0 || file_off < 0 {
+        return tag_small_int(-8);
+    }
+    if fd < 0 {
+        return tag_small_int(-7);
+    }
+    let (off, count) = (off as usize, count as usize);
+    if (seq_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(seq_val);
+        if hdr_ptr.is_null() {
+            return tag_small_int(-8);
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader`.
+        let hdr = unsafe { &mut *hdr_ptr };
+        if off.saturating_add(count) > hdr.len {
+            return tag_small_int(-8);
+        }
+        if count == 0 {
+            return tag_small_int(0);
+        }
+        if hdr.elem_size == 1 {
+            // SAFETY: `off + count <= hdr.len` and `elem_size == 1`.
+            let dst = unsafe { core::slice::from_raw_parts_mut(hdr.ptr.add(off), count) };
+            return tag_small_int(sys_fd_read_at_raw_slice(fd as i32, dst, file_off));
+        }
+        let mut chunk = [0u8; 4096];
+        let take = count.min(chunk.len());
+        let Some(sub) = chunk.get_mut(..take) else {
+            return tag_small_int(0);
+        };
+        let n = sys_fd_read_at_raw_slice(fd as i32, sub, file_off);
+        if n > 0 {
+            for (i, &b) in sub.iter().take(n as usize).enumerate() {
+                // SAFETY: `off + i < hdr.len`.
+                unsafe {
+                    hdr.ptr
+                        .cast::<u64>()
+                        .add(off + i)
+                        .write(tag_small_int(i64::from(b)));
+                }
+            }
+        }
+        return tag_small_int(n);
+    }
+    if seq_val == 0 || (seq_val & 7) != 0 {
+        return tag_small_int(-8);
+    }
+    // SAFETY: `seq_val` is an 8-byte aligned non-null object pointer with `ObjHeader`.
+    let kind = unsafe { (*(seq_val as *const ObjHeader)).kind };
+    match kind {
+        KIND_PACKED_ARRAY => {
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+            let vec = unsafe { &mut *(seq_val as *mut ObjRawVec<u8>) };
+            if vec.header.aux != PACKED_U8 || off.saturating_add(count) > vec.len {
+                return tag_small_int(-8);
+            }
+            if count == 0 {
+                return tag_small_int(0);
+            }
+            // SAFETY: `off + count <= vec.len` and `PACKED_U8` stores contiguous `u8`s.
+            let dst = unsafe { core::slice::from_raw_parts_mut(vec.ptr.add(off), count) };
+            tag_small_int(sys_fd_read_at_raw_slice(fd as i32, dst, file_off))
+        }
+        KIND_ARRAY => {
+            // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+            let vec = unsafe { &mut *(seq_val as *mut ObjRawVec<u64>) };
+            if off.saturating_add(count) > vec.len {
+                return tag_small_int(-8);
+            }
+            if count == 0 {
+                return tag_small_int(0);
+            }
+            let mut chunk = [0u8; 4096];
+            let take = count.min(chunk.len());
+            let Some(sub) = chunk.get_mut(..take) else {
+                return tag_small_int(0);
+            };
+            let n = sys_fd_read_at_raw_slice(fd as i32, sub, file_off);
+            if n > 0 {
+                for (i, &b) in sub.iter().take(n as usize).enumerate() {
+                    // SAFETY: `off + i < vec.len`.
+                    unsafe {
+                        vec.ptr.add(off + i).write(tag_small_int(i64::from(b)));
+                    }
+                }
+            }
+            tag_small_int(n)
+        }
+        _ => tag_small_int(-8),
+    }
+}
+
+/// Writes `seq_val[off..off+count]` to `fd` at `file_offset` without changing cursor.
+#[allow(
+    unsafe_code,
+    reason = "zero-copy pwrite from ByteSeq (Buffer<U8>, bytes, []U8, [N]U8)"
+)]
+pub fn sys_fd_write_at(
+    fd_val: u64,
+    seq_val: u64,
+    off_val: u64,
+    count_val: u64,
+    file_off_val: u64,
+) -> u64 {
+    let (Some(fd), Some(off), Some(count), Some(file_off)) = (
+        untag_small_int(fd_val),
+        untag_small_int(off_val),
+        untag_small_int(count_val),
+        untag_small_int(file_off_val),
+    ) else {
+        return tag_small_int(-8);
+    };
+    if off < 0 || count < 0 || file_off < 0 {
+        return tag_small_int(-8);
+    }
+    if fd < 0 {
+        return tag_small_int(-7);
+    }
+    let (off, count) = (off as usize, count as usize);
+    if (seq_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(seq_val);
+        if hdr_ptr.is_null() {
+            return tag_small_int(-8);
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader`.
+        let hdr = unsafe { &*hdr_ptr };
+        if off.saturating_add(count) > hdr.len {
+            return tag_small_int(-8);
+        }
+        if count == 0 {
+            return tag_small_int(0);
+        }
+        if hdr.elem_size == 1 {
+            // SAFETY: `off + count <= hdr.len` and `elem_size == 1`.
+            let src = unsafe { core::slice::from_raw_parts(hdr.ptr.add(off), count) };
+            return tag_small_int(sys_fd_write_at_raw_slice(fd as i32, src, file_off));
+        }
+        let mut chunk = [0u8; 4096];
+        let mut written_total = 0usize;
+        while written_total < count {
+            let n = (count - written_total).min(chunk.len());
+            let Some(sub) = chunk.get_mut(..n) else {
+                break;
+            };
+            for (i, slot) in sub.iter_mut().enumerate() {
+                // SAFETY: `off + written_total + i < hdr.len`.
+                let v = unsafe { hdr.ptr.cast::<u64>().add(off + written_total + i).read() };
+                *slot = untag_small_int(v).unwrap_or(0) as u8;
+            }
+            let Some(pos) = file_off.checked_add(written_total as i64) else {
+                return tag_small_int(-8);
+            };
+            let w = sys_fd_write_at_raw_slice(fd as i32, sub, pos);
+            if w < 0 {
+                return tag_small_int(if written_total > 0 {
+                    written_total as i64
+                } else {
+                    w
+                });
+            }
+            if w == 0 {
+                break;
+            }
+            written_total += w as usize;
+        }
+        return tag_small_int(written_total as i64);
+    }
+    if seq_val == 0 || (seq_val & 7) != 0 {
+        return tag_small_int(-8);
+    }
+    // SAFETY: `seq_val` is an 8-byte aligned non-null object pointer with `ObjHeader`.
+    let kind = unsafe { (*(seq_val as *const ObjHeader)).kind };
+    match kind {
+        KIND_STATIC_BYTES => {
+            // SAFETY: `kind == KIND_STATIC_BYTES` guarantees `StaticBytes`.
+            let sb = unsafe { &*(seq_val as *const StaticBytes) };
+            if off.saturating_add(count) > sb.len {
+                return tag_small_int(-8);
+            }
+            if count == 0 {
+                return tag_small_int(0);
+            }
+            // SAFETY: `off + count <= sb.len`.
+            let src = unsafe { core::slice::from_raw_parts(sb.ptr.add(off), count) };
+            tag_small_int(sys_fd_write_at_raw_slice(fd as i32, src, file_off))
+        }
+        KIND_PACKED_ARRAY => {
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+            let vec = unsafe { &*(seq_val as *const ObjRawVec<u8>) };
+            if vec.header.aux != PACKED_U8 || off.saturating_add(count) > vec.len {
+                return tag_small_int(-8);
+            }
+            if count == 0 {
+                return tag_small_int(0);
+            }
+            // SAFETY: `off + count <= vec.len` and `PACKED_U8` stores contiguous `u8`s.
+            let src = unsafe { core::slice::from_raw_parts(vec.ptr.add(off), count) };
+            tag_small_int(sys_fd_write_at_raw_slice(fd as i32, src, file_off))
+        }
+        KIND_ARRAY => {
+            // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+            let vec = unsafe { &*(seq_val as *const ObjRawVec<u64>) };
+            if off.saturating_add(count) > vec.len {
+                return tag_small_int(-8);
+            }
+            if count == 0 {
+                return tag_small_int(0);
+            }
+            let mut chunk = [0u8; 4096];
+            let mut written_total = 0usize;
+            while written_total < count {
+                let n = (count - written_total).min(chunk.len());
+                let Some(sub) = chunk.get_mut(..n) else {
+                    break;
+                };
+                for (i, slot) in sub.iter_mut().enumerate() {
+                    // SAFETY: `off + written_total + i < vec.len`.
+                    let v = unsafe { vec.ptr.add(off + written_total + i).read() };
+                    *slot = untag_small_int(v).unwrap_or(0) as u8;
+                }
+                let Some(pos) = file_off.checked_add(written_total as i64) else {
+                    return tag_small_int(-8);
+                };
+                let w = sys_fd_write_at_raw_slice(fd as i32, sub, pos);
+                if w < 0 {
+                    return tag_small_int(if written_total > 0 {
+                        written_total as i64
+                    } else {
+                        w
+                    });
+                }
+                if w == 0 {
+                    break;
+                }
+                written_total += w as usize;
+            }
+            tag_small_int(written_total as i64)
+        }
+        _ => tag_small_int(-8),
+    }
+}
+
+/// Performs POSIX `ftruncate(fd, size)`.
+#[allow(unsafe_code, reason = "POSIX ftruncate for Sys::Io::Fd")]
+pub fn sys_fd_truncate(fd_val: u64, size_val: u64) -> u64 {
+    let (Some(fd), Some(size)) = (untag_small_int(fd_val), untag_small_int(size_val)) else {
+        return tag_small_int(-8);
+    };
+    if fd < 0 {
+        return tag_small_int(-7);
+    }
+    if size < 0 {
+        return tag_small_int(-8);
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: `fd` is a valid live descriptor and `size >= 0`.
+        let rc = unsafe { unix_fd::ftruncate(fd as i32, size) };
+        if rc < 0 {
+            tag_small_int(normalize_sys_io_errno(os::last_os_error(5)))
+        } else {
+            tag_small_int(0)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = size;
+        tag_small_int(-9)
+    }
+}
+
+/// Queries the byte size of seekable `fd` without disturbing its cursor.
+#[allow(unsafe_code, reason = "POSIX lseek save/restore for Sys::Io::Fd size")]
+pub fn sys_fd_size(fd_val: u64) -> u64 {
+    let Some(fd) = untag_small_int(fd_val) else {
+        return tag_small_int(-8);
+    };
+    if fd < 0 {
+        return tag_small_int(-7);
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: `fd` is a valid live descriptor; SEEK_CUR (1) queries the current cursor.
+        let cur = unsafe { unix_fd::lseek(fd as i32, 0, 1) };
+        if cur < 0 {
+            return tag_small_int(normalize_sys_io_errno(os::last_os_error(22)));
+        }
+        // SAFETY: `fd` is a valid live descriptor; SEEK_END (2) queries the byte size.
+        let end = unsafe { unix_fd::lseek(fd as i32, 0, 2) };
+        let err = if end < 0 { os::last_os_error(22) } else { 0 };
+        // SAFETY: `fd` is a valid live descriptor; SEEK_SET (0) restores `cur`.
+        let _ = unsafe { unix_fd::lseek(fd as i32, cur, 0) };
+        if end < 0 {
+            tag_small_int(normalize_sys_io_errno(err))
+        } else if end > lang_abi::value::SMALL_INT_MAX {
+            tag_small_int(-8)
+        } else {
+            tag_small_int(end)
+        }
     }
     #[cfg(not(unix))]
     {

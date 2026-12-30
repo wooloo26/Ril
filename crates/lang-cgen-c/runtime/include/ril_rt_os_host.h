@@ -16,6 +16,7 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #endif
@@ -99,8 +100,14 @@ static inline uint64_t ril_sys_fd_open_raw_bytes(
 #else
     int os_flags = (int)(flags & 3);
     if ((flags & 64) != 0) os_flags |= O_CREAT;
+    if ((flags & 128) != 0) os_flags |= O_EXCL;
+    if ((flags & 256) != 0) os_flags |= O_NOCTTY;
     if ((flags & 512) != 0) os_flags |= O_TRUNC;
+    if ((flags & 1024) != 0) os_flags |= O_APPEND;
     if ((flags & 2048) != 0) os_flags |= O_NONBLOCK;
+#ifdef O_CLOEXEC
+    if ((flags & 524288) != 0) os_flags |= O_CLOEXEC;
+#endif
     int fd = open(cpath, os_flags, (mode_t)mode);
     int err = errno;
     free(cpath);
@@ -345,6 +352,254 @@ static inline uint64_t ril_sys_fd_datasync(RilCoreRuntime *rt, uint64_t fd_v) {
 #else
     int rc = fdatasync(fd);
     return ril_tag_int(rc < 0 ? ril_sys_norm_errno(errno) : 0);
+#endif
+}
+
+static inline uint64_t ril_sys_fd_seek(
+    RilCoreRuntime *rt,
+    uint64_t fd_v,
+    uint64_t off_raw,
+    uint64_t whence_v
+) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    int64_t whence = ril_untag_int(whence_v);
+    if (fd < 0) {
+        return ril_tag_int(-7);
+    }
+    if (whence < 0 || whence > 2) {
+        return ril_tag_int(-8);
+    }
+#if defined(_WIN32)
+    (void)off_raw;
+    return ril_tag_int(-9);
+#else
+    int w = (whence == 0) ? SEEK_SET : ((whence == 1) ? SEEK_CUR : SEEK_END);
+    off_t pos = lseek(fd, (off_t)(int64_t)off_raw, w);
+    if (pos < 0) {
+        return ril_tag_int(ril_sys_norm_errno(errno));
+    }
+    if ((int64_t)pos > INT64_C(4611686018427387903)) {
+        return ril_tag_int(-8);
+    }
+    return ril_tag_int((int64_t)pos);
+#endif
+}
+
+static inline int64_t ril_sys_pread_raw_bytes(int fd, uint8_t *dst, size_t n, int64_t file_off) {
+    if (file_off < 0) {
+        return -8;
+    }
+    if (n == 0u) {
+        return 0;
+    }
+#if defined(_WIN32)
+    (void)fd;
+    (void)dst;
+    return -9;
+#else
+    ssize_t rc = pread(fd, dst, n, (off_t)file_off);
+    return rc < 0 ? ril_sys_norm_errno(errno) : (int64_t)rc;
+#endif
+}
+
+static inline int64_t ril_sys_pwrite_raw_bytes(int fd, const uint8_t *src, size_t n, int64_t file_off) {
+    if (file_off < 0) {
+        return -8;
+    }
+    if (n == 0u) {
+        return 0;
+    }
+#if defined(_WIN32)
+    (void)fd;
+    (void)src;
+    return -9;
+#else
+    size_t done = 0u;
+    while (done < n) {
+        ssize_t rc = pwrite(fd, src + done, n - done, (off_t)(file_off + (int64_t)done));
+        if (rc < 0) {
+            int64_t norm = ril_sys_norm_errno(errno);
+            if (norm == -5) {
+                continue;
+            }
+            return done > 0u ? (int64_t)done : norm;
+        }
+        if (rc == 0) {
+            break;
+        }
+        done += (size_t)rc;
+    }
+    return (int64_t)done;
+#endif
+}
+
+static inline uint64_t ril_sys_fd_read_at(
+    RilCoreRuntime *rt,
+    uint64_t fd_v,
+    uint64_t seq_val,
+    uint64_t off_v,
+    uint64_t count_v,
+    uint64_t file_off_v
+) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    int64_t off = ril_untag_int(off_v);
+    int64_t count = ril_untag_int(count_v);
+    int64_t file_off = ril_untag_int(file_off_v);
+    if (off < 0 || count < 0 || file_off < 0) {
+        return ril_tag_int(-8);
+    }
+    if (fd < 0) {
+        return ril_tag_int(-7);
+    }
+    size_t uoff = (size_t)off;
+    size_t ucnt = (size_t)count;
+    if (ril_is_small_int(seq_val)) {
+        RilSysBufHeader *hdr = (RilSysBufHeader *)ril_decode_ptr(seq_val);
+        if (hdr == NULL || hdr->elem_size != 1u || (uint64_t)off > (uint64_t)hdr->len ||
+            (uint64_t)count > (uint64_t)hdr->len - (uint64_t)off) {
+            return ril_tag_int(-8);
+        }
+        return ril_tag_int(ril_sys_pread_raw_bytes(fd, hdr->ptr + uoff, ucnt, file_off));
+    }
+    if (seq_val == 0 || (seq_val & 7u) != 0) {
+        return ril_tag_int(-8);
+    }
+    const RilHeader *h = (const RilHeader *)(uintptr_t)seq_val;
+    if (h->kind == RIL_KIND_PACKED_ARRAY && h->aux == RIL_PACKED_U8) {
+        RilRawVec *v = (RilRawVec *)(uintptr_t)seq_val;
+        if ((uint64_t)off > (uint64_t)v->len || (uint64_t)count > (uint64_t)v->len - (uint64_t)off) {
+            return ril_tag_int(-8);
+        }
+        return ril_tag_int(ril_sys_pread_raw_bytes(fd, ((uint8_t *)(void *)v->ptr) + uoff, ucnt, file_off));
+    }
+    if (h->kind == RIL_KIND_ARRAY) {
+        RilRawVec *v = (RilRawVec *)(uintptr_t)seq_val;
+        if ((uint64_t)off > (uint64_t)v->len || (uint64_t)count > (uint64_t)v->len - (uint64_t)off) {
+            return ril_tag_int(-8);
+        }
+        uint8_t chunk[4096];
+        size_t take = ucnt < sizeof(chunk) ? ucnt : sizeof(chunk);
+        int64_t nr = ril_sys_pread_raw_bytes(fd, chunk, take, file_off);
+        if (nr > 0) {
+            for (size_t i = 0; i < (size_t)nr; i++) {
+                v->ptr[uoff + i] = ril_tag_int((int64_t)chunk[i]);
+            }
+        }
+        return ril_tag_int(nr);
+    }
+    return ril_tag_int(-8);
+}
+
+static inline uint64_t ril_sys_fd_write_at(
+    RilCoreRuntime *rt,
+    uint64_t fd_v,
+    uint64_t seq_val,
+    uint64_t off_v,
+    uint64_t count_v,
+    uint64_t file_off_v
+) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    int64_t off = ril_untag_int(off_v);
+    int64_t count = ril_untag_int(count_v);
+    int64_t file_off = ril_untag_int(file_off_v);
+    if (off < 0 || count < 0 || file_off < 0) {
+        return ril_tag_int(-8);
+    }
+    if (fd < 0) {
+        return ril_tag_int(-7);
+    }
+    size_t uoff = (size_t)off;
+    size_t ucnt = (size_t)count;
+    if (ril_is_small_int(seq_val)) {
+        RilSysBufHeader *hdr = (RilSysBufHeader *)ril_decode_ptr(seq_val);
+        if (hdr == NULL || hdr->elem_size != 1u || (uint64_t)off > (uint64_t)hdr->len ||
+            (uint64_t)count > (uint64_t)hdr->len - (uint64_t)off) {
+            return ril_tag_int(-8);
+        }
+        return ril_tag_int(ril_sys_pwrite_raw_bytes(fd, hdr->ptr + uoff, ucnt, file_off));
+    }
+    if (seq_val == 0 || (seq_val & 7u) != 0) {
+        return ril_tag_int(-8);
+    }
+    const RilHeader *h = (const RilHeader *)(uintptr_t)seq_val;
+    if (h->kind == RIL_KIND_STATIC_BYTES) {
+        const RilStaticBytes *sb = (const RilStaticBytes *)(uintptr_t)seq_val;
+        if ((uint64_t)off > (uint64_t)sb->len || (uint64_t)count > (uint64_t)sb->len - (uint64_t)off) {
+            return ril_tag_int(-8);
+        }
+        return ril_tag_int(ril_sys_pwrite_raw_bytes(fd, sb->ptr + uoff, ucnt, file_off));
+    }
+    if (h->kind == RIL_KIND_PACKED_ARRAY && h->aux == RIL_PACKED_U8) {
+        const RilRawVec *v = (const RilRawVec *)(uintptr_t)seq_val;
+        if ((uint64_t)off > (uint64_t)v->len || (uint64_t)count > (uint64_t)v->len - (uint64_t)off) {
+            return ril_tag_int(-8);
+        }
+        return ril_tag_int(ril_sys_pwrite_raw_bytes(fd, ((const uint8_t *)(const void *)v->ptr) + uoff, ucnt, file_off));
+    }
+    if (h->kind == RIL_KIND_ARRAY) {
+        const RilRawVec *v = (const RilRawVec *)(uintptr_t)seq_val;
+        if ((uint64_t)off > (uint64_t)v->len || (uint64_t)count > (uint64_t)v->len - (uint64_t)off) {
+            return ril_tag_int(-8);
+        }
+        uint8_t chunk[4096];
+        size_t done = 0u;
+        while (done < ucnt) {
+            size_t n = (ucnt - done) < sizeof(chunk) ? (ucnt - done) : sizeof(chunk);
+            for (size_t i = 0; i < n; i++) {
+                chunk[i] = (uint8_t)ril_untag_int(v->ptr[uoff + done + i]);
+            }
+            int64_t w = ril_sys_pwrite_raw_bytes(fd, chunk, n, file_off + (int64_t)done);
+            if (w < 0) {
+                return ril_tag_int(done > 0u ? (int64_t)done : w);
+            }
+            if (w == 0) {
+                break;
+            }
+            done += (size_t)w;
+        }
+        return ril_tag_int((int64_t)done);
+    }
+    return ril_tag_int(-8);
+}
+
+static inline uint64_t ril_sys_fd_truncate(RilCoreRuntime *rt, uint64_t fd_v, uint64_t size_v) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    int64_t size = ril_untag_int(size_v);
+    if (fd < 0) {
+        return ril_tag_int(-7);
+    }
+    if (size < 0) {
+        return ril_tag_int(-8);
+    }
+#if defined(_WIN32)
+    return ril_tag_int(-9);
+#else
+    int rc = ftruncate(fd, (off_t)size);
+    return ril_tag_int(rc < 0 ? ril_sys_norm_errno(errno) : 0);
+#endif
+}
+
+static inline uint64_t ril_sys_fd_size(RilCoreRuntime *rt, uint64_t fd_v) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    if (fd < 0) {
+        return ril_tag_int(-7);
+    }
+#if defined(_WIN32)
+    return ril_tag_int(-9);
+#else
+    struct stat st;
+    if (fstat(fd, &st) < 0) {
+        return ril_tag_int(ril_sys_norm_errno(errno));
+    }
+    if (st.st_size < 0 || (int64_t)st.st_size > INT64_C(4611686018427387903)) {
+        return ril_tag_int(-8);
+    }
+    return ril_tag_int((int64_t)st.st_size);
 #endif
 }
 

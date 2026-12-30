@@ -3,11 +3,14 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::{Read as _, Write as _},
+    io::{Read as _, Seek as _, SeekFrom, Write as _},
     net::{TcpListener, TcpStream, ToSocketAddrs as _, UdpSocket},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -22,6 +25,37 @@ static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct ProcTable {
     next_id: u64,
     children: BTreeMap<u64, ManagedChild>,
+}
+
+pub(crate) struct ManagedFile {
+    file: fs::File,
+}
+
+#[derive(Default)]
+pub(crate) struct FileTable {
+    next_id: u64,
+    files: BTreeMap<u64, Arc<Mutex<ManagedFile>>>,
+}
+
+impl FileTable {
+    fn insert(&mut self, file: fs::File) -> u64 {
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        if self.next_id == 0 {
+            self.next_id = 1;
+        }
+        let id = self.next_id;
+        self.files
+            .insert(id, Arc::new(Mutex::new(ManagedFile { file })));
+        id
+    }
+
+    fn get(&self, id: u64) -> Option<Arc<Mutex<ManagedFile>>> {
+        self.files.get(&id).cloned()
+    }
+
+    fn remove(&mut self, id: u64) -> Option<Arc<Mutex<ManagedFile>>> {
+        self.files.remove(&id)
+    }
 }
 
 const HOST_NET_ID_BIT: u64 = 1u64 << 60;
@@ -720,6 +754,393 @@ pub(crate) fn fs_set_mode(rt: &mut Runtime, path: Value, mode: Value) -> Value {
         Ok(()) => ok(rt, Value::UNIT),
         Err((c, m)) => err_code_str(rt, c, m),
     }
+}
+
+fn encode_metadata(rt: &mut Runtime, meta: &fs::Metadata) -> Value {
+    let kind = file_kind_tag(&meta.file_type());
+    let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+    let readonly = meta.permissions().readonly();
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0);
+    let kv = rt.gc.int_i64(kind);
+    rt.gc.pin(kv);
+    let sv = rt.gc.int_i64(size);
+    rt.gc.pin(sv);
+    let rv = Value::boolean(readonly);
+    let mv = rt.gc.int_i64(modified_ms);
+    rt.gc.pin(mv);
+    let tup = rt.gc.alloc(Object::Tuple(vec![kv, sv, rv, mv]));
+    rt.gc.unpin(mv);
+    rt.gc.unpin(sv);
+    rt.gc.unpin(kv);
+    ok(rt, tup)
+}
+
+pub(crate) fn fs_symlink_metadata(rt: &mut Runtime, path: Value) -> Value {
+    let res = read_str(rt, path)
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| fs::symlink_metadata(p).map_err(|e| (fs_err_code(&e), e.to_string())));
+    match res {
+        Ok(meta) => encode_metadata(rt, &meta),
+        Err((c, m)) => err_code_str(rt, c, m),
+    }
+}
+
+fn lookup_file(rt: &Runtime, handle: Value) -> Result<Arc<Mutex<ManagedFile>>, (i64, String)> {
+    let id = rt
+        .gc
+        .integer(handle)
+        .and_then(|n| n.to_u64())
+        .ok_or_else(|| (6i64, "invalid file handle".to_owned()))?;
+    let guard = rt
+        .gc
+        .shared
+        .files
+        .lock()
+        .map_err(|_| (99i64, "file table lock poisoned".to_owned()))?;
+    guard
+        .get(id)
+        .ok_or_else(|| (6i64, "file handle is closed or invalid".to_owned()))
+}
+
+pub(crate) fn fs_file_open(rt: &mut Runtime, path: Value, flags_val: Value) -> Value {
+    let parsed = read_str(rt, path)
+        .map_err(|m| (6i64, m.to_owned()))
+        .and_then(|p| {
+            let flags = rt
+                .gc
+                .integer(flags_val)
+                .and_then(|n| n.to_u32())
+                .ok_or_else(|| (6i64, "expected U32 file open flags".to_owned()))?;
+            Ok((p, flags))
+        });
+    let res = parsed.and_then(|(p, flags)| {
+        let mut opts = fs::OpenOptions::new();
+        opts.read((flags & 1) != 0);
+        opts.write((flags & 2) != 0);
+        opts.create((flags & 4) != 0);
+        opts.create_new((flags & 8) != 0);
+        opts.truncate((flags & 16) != 0);
+        opts.append((flags & 32) != 0);
+        let file = opts
+            .open(&p)
+            .map_err(|e| (fs_err_code(&e), e.to_string()))?;
+        let mut guard = rt
+            .gc
+            .shared
+            .files
+            .lock()
+            .map_err(|_| (99i64, "file table lock poisoned".to_owned()))?;
+        Ok(guard.insert(file))
+    });
+    match res {
+        Ok(id) => {
+            let hv = rt.gc.int_u64(id);
+            ok(rt, hv)
+        }
+        Err((c, m)) => err_code_str(rt, c, m),
+    }
+}
+
+const MAX_FILE_READ_CHUNK: usize = 4 * 1024 * 1024;
+
+pub(crate) fn fs_file_read_chunk(rt: &mut Runtime, handle: Value, max_bytes: Value) -> Value {
+    let res = lookup_file(rt, handle).and_then(|arc| {
+        let max_n = rt
+            .gc
+            .integer(max_bytes)
+            .and_then(|n| n.to_usize())
+            .ok_or_else(|| (6i64, "invalid max_bytes".to_owned()))?;
+        let cap = max_n.min(MAX_FILE_READ_CHUNK);
+        if cap == 0 {
+            return Ok(Vec::new());
+        }
+        let mut buf = vec![0u8; cap];
+        let mut entry = arc
+            .lock()
+            .map_err(|_| (99i64, "file lock poisoned".to_owned()))?;
+        let n = entry
+            .file
+            .read(&mut buf)
+            .map_err(|e| (fs_err_code(&e), e.to_string()))?;
+        buf.truncate(n);
+        Ok(buf)
+    });
+    match res {
+        Ok(buf) => {
+            let payload = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
+            ok(rt, payload)
+        }
+        Err((c, m)) => err_code_str(rt, c, m),
+    }
+}
+
+pub(crate) fn fs_file_read_at(
+    rt: &mut Runtime,
+    handle: Value,
+    file_offset: Value,
+    max_bytes: Value,
+) -> Value {
+    let res = lookup_file(rt, handle).and_then(|arc| {
+        let off = rt
+            .gc
+            .integer(file_offset)
+            .and_then(|n| n.to_u64())
+            .ok_or_else(|| (6i64, "invalid file_offset".to_owned()))?;
+        let max_n = rt
+            .gc
+            .integer(max_bytes)
+            .and_then(|n| n.to_usize())
+            .ok_or_else(|| (6i64, "invalid max_bytes".to_owned()))?;
+        let cap = max_n.min(MAX_FILE_READ_CHUNK);
+        if cap == 0 {
+            return Ok(Vec::new());
+        }
+        let mut buf = vec![0u8; cap];
+        let mut entry = arc
+            .lock()
+            .map_err(|_| (99i64, "file lock poisoned".to_owned()))?;
+        let n = read_file_at_no_cursor(&mut entry.file, &mut buf, off)
+            .map_err(|e| (fs_err_code(&e), e.to_string()))?;
+        buf.truncate(n);
+        Ok(buf)
+    });
+    match res {
+        Ok(buf) => {
+            let payload = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
+            ok(rt, payload)
+        }
+        Err((c, m)) => err_code_str(rt, c, m),
+    }
+}
+
+fn read_file_at_no_cursor(file: &mut fs::File, buf: &mut [u8], off: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt as _;
+        file.read_at(buf, off)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt as _;
+        let saved = file.stream_position()?;
+        let res = file.seek_read(buf, off);
+        let _ = file.seek(SeekFrom::Start(saved));
+        res
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let saved = file.stream_position()?;
+        let res = file.seek(SeekFrom::Start(off)).and_then(|_| file.read(buf));
+        let _ = file.seek(SeekFrom::Start(saved));
+        res
+    }
+}
+
+fn write_file_at_no_cursor(file: &mut fs::File, data: &[u8], off: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt as _;
+        file.write_at(data, off)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt as _;
+        let saved = file.stream_position()?;
+        let res = file.seek_write(data, off);
+        let _ = file.seek(SeekFrom::Start(saved));
+        res
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let saved = file.stream_position()?;
+        let res = file
+            .seek(SeekFrom::Start(off))
+            .and_then(|_| file.write(data));
+        let _ = file.seek(SeekFrom::Start(saved));
+        res
+    }
+}
+
+pub(crate) fn fs_file_write_chunk(rt: &mut Runtime, handle: Value, data: Value) -> Value {
+    let res = lookup_file(rt, handle).and_then(|arc| {
+        let bytes = read_bytes(rt, data).map_err(|m| (6i64, m.to_owned()))?;
+        if bytes.is_empty() {
+            return Ok(0usize);
+        }
+        let mut entry = arc
+            .lock()
+            .map_err(|_| (99i64, "file lock poisoned".to_owned()))?;
+        entry
+            .file
+            .write(&bytes)
+            .map_err(|e| (fs_err_code(&e), e.to_string()))
+    });
+    match res {
+        Ok(n) => {
+            let nv = rt.gc.int_i64(i64::try_from(n).unwrap_or(i64::MAX));
+            ok(rt, nv)
+        }
+        Err((c, m)) => err_code_str(rt, c, m),
+    }
+}
+
+pub(crate) fn fs_file_write_at(
+    rt: &mut Runtime,
+    handle: Value,
+    file_offset: Value,
+    data: Value,
+) -> Value {
+    let res = lookup_file(rt, handle).and_then(|arc| {
+        let off = rt
+            .gc
+            .integer(file_offset)
+            .and_then(|n| n.to_u64())
+            .ok_or_else(|| (6i64, "invalid file_offset".to_owned()))?;
+        let bytes = read_bytes(rt, data).map_err(|m| (6i64, m.to_owned()))?;
+        if bytes.is_empty() {
+            return Ok(0usize);
+        }
+        let mut entry = arc
+            .lock()
+            .map_err(|_| (99i64, "file lock poisoned".to_owned()))?;
+        write_file_at_no_cursor(&mut entry.file, &bytes, off)
+            .map_err(|e| (fs_err_code(&e), e.to_string()))
+    });
+    match res {
+        Ok(n) => {
+            let nv = rt.gc.int_i64(i64::try_from(n).unwrap_or(i64::MAX));
+            ok(rt, nv)
+        }
+        Err((c, m)) => err_code_str(rt, c, m),
+    }
+}
+
+pub(crate) fn fs_file_seek(rt: &mut Runtime, handle: Value, whence: Value, offset: Value) -> Value {
+    let res = lookup_file(rt, handle).and_then(|arc| {
+        let w = rt
+            .gc
+            .integer(whence)
+            .and_then(|n| n.to_i64())
+            .ok_or_else(|| (6i64, "invalid seek whence".to_owned()))?;
+        let off = rt
+            .gc
+            .integer(offset)
+            .and_then(|n| n.to_i64())
+            .ok_or_else(|| (6i64, "invalid seek offset".to_owned()))?;
+        let pos = match w {
+            0 => {
+                let u = u64::try_from(off).map_err(|_| {
+                    (
+                        6i64,
+                        "SeekFrom::Start offset must be non-negative".to_owned(),
+                    )
+                })?;
+                SeekFrom::Start(u)
+            }
+            1 => SeekFrom::Current(off),
+            2 => SeekFrom::End(off),
+            _ => return Err((6i64, "invalid seek whence".to_owned())),
+        };
+        let mut entry = arc
+            .lock()
+            .map_err(|_| (99i64, "file lock poisoned".to_owned()))?;
+        entry
+            .file
+            .seek(pos)
+            .map_err(|e| (fs_err_code(&e), e.to_string()))
+    });
+    match res {
+        Ok(new_pos) => {
+            let nv = rt
+                .gc
+                .int_i64(i64::try_from(new_pos).unwrap_or(lang_abi::value::SMALL_INT_MAX));
+            ok(rt, nv)
+        }
+        Err((c, m)) => err_code_str(rt, c, m),
+    }
+}
+
+pub(crate) fn fs_file_set_len(rt: &mut Runtime, handle: Value, size: Value) -> Value {
+    let res = lookup_file(rt, handle).and_then(|arc| {
+        let len = rt
+            .gc
+            .integer(size)
+            .and_then(|n| n.to_u64())
+            .ok_or_else(|| (6i64, "invalid file size".to_owned()))?;
+        let entry = arc
+            .lock()
+            .map_err(|_| (99i64, "file lock poisoned".to_owned()))?;
+        entry
+            .file
+            .set_len(len)
+            .map_err(|e| (fs_err_code(&e), e.to_string()))
+    });
+    match res {
+        Ok(()) => ok(rt, Value::UNIT),
+        Err((c, m)) => err_code_str(rt, c, m),
+    }
+}
+
+pub(crate) fn fs_file_flush(rt: &mut Runtime, handle: Value) -> Value {
+    let res = lookup_file(rt, handle).and_then(|arc| {
+        let mut entry = arc
+            .lock()
+            .map_err(|_| (99i64, "file lock poisoned".to_owned()))?;
+        entry
+            .file
+            .flush()
+            .map_err(|e| (fs_err_code(&e), e.to_string()))
+    });
+    match res {
+        Ok(()) => ok(rt, Value::UNIT),
+        Err((c, m)) => err_code_str(rt, c, m),
+    }
+}
+
+pub(crate) fn fs_file_sync(rt: &mut Runtime, handle: Value) -> Value {
+    let res = lookup_file(rt, handle).and_then(|arc| {
+        let entry = arc
+            .lock()
+            .map_err(|_| (99i64, "file lock poisoned".to_owned()))?;
+        entry
+            .file
+            .sync_all()
+            .map_err(|e| (fs_err_code(&e), e.to_string()))
+    });
+    match res {
+        Ok(()) => ok(rt, Value::UNIT),
+        Err((c, m)) => err_code_str(rt, c, m),
+    }
+}
+
+pub(crate) fn fs_file_metadata(rt: &mut Runtime, handle: Value) -> Value {
+    let res = lookup_file(rt, handle).and_then(|arc| {
+        let entry = arc
+            .lock()
+            .map_err(|_| (99i64, "file lock poisoned".to_owned()))?;
+        entry
+            .file
+            .metadata()
+            .map_err(|e| (fs_err_code(&e), e.to_string()))
+    });
+    match res {
+        Ok(meta) => encode_metadata(rt, &meta),
+        Err((c, m)) => err_code_str(rt, c, m),
+    }
+}
+
+pub(crate) fn fs_file_close(rt: &mut Runtime, handle: Value) -> Value {
+    if let Some(id) = rt.gc.integer(handle).and_then(|n| n.to_u64())
+        && let Ok(mut guard) = rt.gc.shared.files.lock()
+    {
+        let _ = guard.remove(id);
+    }
+    Value::UNIT
 }
 
 // ---------------------------------------------------------------------------

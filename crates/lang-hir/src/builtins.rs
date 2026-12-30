@@ -491,6 +491,102 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             GC_BLOCK,
         ),
         prim(
+            "Fs",
+            "symlink_metadata_raw",
+            Runtime,
+            Some(Op::FsSymlinkMetadata),
+            Some(FsSymlinkMetadata),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "file_open_raw",
+            Runtime,
+            Some(Op::FsFileOpen),
+            Some(FsFileOpen),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "file_read_chunk_raw",
+            Runtime,
+            Some(Op::FsFileReadChunk),
+            Some(FsFileReadChunk),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "file_read_at_raw",
+            Runtime,
+            Some(Op::FsFileReadAt),
+            Some(FsFileReadAt),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "file_write_chunk_raw",
+            Runtime,
+            Some(Op::FsFileWriteChunk),
+            Some(FsFileWriteChunk),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "file_write_at_raw",
+            Runtime,
+            Some(Op::FsFileWriteAt),
+            Some(FsFileWriteAt),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "file_seek_raw",
+            Runtime,
+            Some(Op::FsFileSeek),
+            Some(FsFileSeek),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "file_set_len_raw",
+            Runtime,
+            Some(Op::FsFileSetLen),
+            Some(FsFileSetLen),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "file_flush_raw",
+            Runtime,
+            Some(Op::FsFileFlush),
+            Some(FsFileFlush),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "file_sync_raw",
+            Runtime,
+            Some(Op::FsFileSync),
+            Some(FsFileSync),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "file_metadata_raw",
+            Runtime,
+            Some(Op::FsFileMetadata),
+            Some(FsFileMetadata),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "file_close_raw",
+            Runtime,
+            Some(Op::FsFileClose),
+            Some(FsFileClose),
+            BLOCK,
+        ),
+        prim(
             "Process",
             "run_raw",
             Runtime,
@@ -1345,6 +1441,46 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some(Op::SysFdIoctlBytes),
             Some(SysFdIoctlBytes),
+            BLOCK,
+        ),
+        prim(
+            "Sys::Io",
+            "fd_seek_raw",
+            Runtime,
+            Some(Op::SysFdSeek),
+            Some(SysFdSeek),
+            BLOCK,
+        ),
+        prim(
+            "Sys::Io",
+            "fd_read_at_raw",
+            Runtime,
+            Some(Op::SysFdReadAt),
+            Some(SysFdReadAt),
+            BLOCK,
+        ),
+        prim(
+            "Sys::Io",
+            "fd_write_at_raw",
+            Runtime,
+            Some(Op::SysFdWriteAt),
+            Some(SysFdWriteAt),
+            BLOCK,
+        ),
+        prim(
+            "Sys::Io",
+            "fd_truncate_raw",
+            Runtime,
+            Some(Op::SysFdTruncate),
+            Some(SysFdTruncate),
+            BLOCK,
+        ),
+        prim(
+            "Sys::Io",
+            "fd_size_raw",
+            Runtime,
+            Some(Op::SysFdSize),
+            Some(SysFdSize),
             BLOCK,
         ),
         prim(
@@ -2833,6 +2969,11 @@ mod tests {
             | Intrinsic::SysFdSync
             | Intrinsic::SysFdDatasync
             | Intrinsic::SysFdIoctlBytes
+            | Intrinsic::SysFdSeek
+            | Intrinsic::SysFdReadAt
+            | Intrinsic::SysFdWriteAt
+            | Intrinsic::SysFdTruncate
+            | Intrinsic::SysFdSize
             | Intrinsic::SysMmapFd
             | Intrinsic::SysMunmap
             | Intrinsic::SysMmapLen
@@ -2849,6 +2990,18 @@ mod tests {
             | Intrinsic::FsSymlink
             | Intrinsic::FsSync
             | Intrinsic::FsSetMode
+            | Intrinsic::FsSymlinkMetadata
+            | Intrinsic::FsFileOpen
+            | Intrinsic::FsFileReadChunk
+            | Intrinsic::FsFileReadAt
+            | Intrinsic::FsFileWriteChunk
+            | Intrinsic::FsFileWriteAt
+            | Intrinsic::FsFileSeek
+            | Intrinsic::FsFileSetLen
+            | Intrinsic::FsFileFlush
+            | Intrinsic::FsFileSync
+            | Intrinsic::FsFileMetadata
+            | Intrinsic::FsFileClose
             | Intrinsic::NetTcpListenOpts
             | Intrinsic::NetTcpSetOptions
             | Intrinsic::NetTcpIntoFd

@@ -239,6 +239,23 @@ export interface RilHostAdapter {
   fsSymlink?(rt: RilRuntime, target: RilValue, link: RilValue): RilValue;
   fsSync?(rt: RilRuntime, p: RilValue): RilValue;
   fsSetMode?(rt: RilRuntime, p: RilValue, mode: RilValue): RilValue;
+  fsSymlinkMetadata?(rt: RilRuntime, p: RilValue): RilValue;
+  fsFileOpen?(rt: RilRuntime, p: RilValue, flags: RilValue): RilValue;
+  fsFileReadChunk?(rt: RilRuntime, handle: RilValue, maxBytes: RilValue): RilValue;
+  fsFileReadAt?(
+    rt: RilRuntime,
+    handle: RilValue,
+    fileOffset: RilValue,
+    maxBytes: RilValue,
+  ): RilValue;
+  fsFileWriteChunk?(rt: RilRuntime, handle: RilValue, data: RilValue): RilValue;
+  fsFileWriteAt?(rt: RilRuntime, handle: RilValue, fileOffset: RilValue, data: RilValue): RilValue;
+  fsFileSeek?(rt: RilRuntime, handle: RilValue, whence: RilValue, offset: RilValue): RilValue;
+  fsFileSetLen?(rt: RilRuntime, handle: RilValue, size: RilValue): RilValue;
+  fsFileFlush?(rt: RilRuntime, handle: RilValue): RilValue;
+  fsFileSync?(rt: RilRuntime, handle: RilValue): RilValue;
+  fsFileMetadata?(rt: RilRuntime, handle: RilValue): RilValue;
+  fsFileClose?(rt: RilRuntime, handle: RilValue): RilValue;
   procRun?(
     rt: RilRuntime,
     program: RilValue,

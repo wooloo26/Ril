@@ -969,10 +969,25 @@ pub sub Io {
     pub meta let O_RDWR: int = 2
     -- Open flag: create file if missing.
     pub meta let O_CREAT: int = 64
+    -- Open flag: fail if file already exists (used with `O_CREAT`).
+    pub meta let O_EXCL: int = 128
+    -- Open flag: do not assign controlling terminal.
+    pub meta let O_NOCTTY: int = 256
     -- Open flag: truncate existing file to zero length.
     pub meta let O_TRUNC: int = 512
+    -- Open flag: append each write to the end of the file.
+    pub meta let O_APPEND: int = 1024
     -- Open flag: non-blocking I/O mode.
     pub meta let O_NONBLOCK: int = 2048
+    -- Open flag: close file descriptor on `exec`.
+    pub meta let O_CLOEXEC: int = 524288
+
+    -- Seek anchor: offset from start of file (`SEEK_SET`).
+    pub meta let SEEK_SET: int = 0
+    -- Seek anchor: offset from current file cursor (`SEEK_CUR`).
+    pub meta let SEEK_CUR: int = 1
+    -- Seek anchor: offset from end of file (`SEEK_END`).
+    pub meta let SEEK_END: int = 2
 
     -- Poll event bit: data available to read.
     pub meta let POLLIN: int = 1
@@ -1000,6 +1015,16 @@ pub sub Io {
     fn fd_ioctl_raw(fd: I32, request: U64, arg: I64) @io -> I64
     fn fd_sync_raw(fd: I32) @io -> I32
     fn fd_datasync_raw(fd: I32) @io -> I32
+    fn fd_seek_raw(fd: I32, offset: I64, whence: 0..=2) @io -> Super::RawIoResult
+    ref fn fd_write_at_raw(
+        fd: I32,
+        ref buf: []U8,
+        off: U62,
+        count: U62,
+        file_offset: U62,
+    ) @io -> Super::RawIoResult
+    fn fd_truncate_raw(fd: I32, size: U62) @io -> I32
+    fn fd_size_raw(fd: I32) @io -> Super::RawIoResult
 
     -- Poll descriptor passed to `Sys::Io::poll_many` for multi-fd readiness polling.
     pub type PollFd = .{
@@ -1269,6 +1294,58 @@ pub sub Io {
     ) @io -> !<I32, Error>
     where -> Len<buf> == Len<Pre<buf>> {
         let raw = fd_ioctl_bytes_raw(fd._, request, mut buf)
+        if raw >= 0 { Ok(raw) } else { Err(decode_io_error(raw)) }
+    }
+
+    -- Repositions the file cursor of `fd` using `SEEK_SET`, `SEEK_CUR`, or `SEEK_END`.
+    pub ref fn seek(ref fd: Fd, offset: I64, whence: 0..=2) @io -> !<U62, Error> {
+        let raw = fd_seek_raw(fd._, offset, whence)
+        if raw >= 0 { Ok(raw) } else { Err(decode_io_error(raw)) }
+    }
+
+    -- Truncates or zero-extends `fd` to `size` bytes (`ftruncate`).
+    pub ref fn truncate(ref fd: Fd, size: U62) @io -> !<(), Error> {
+        let raw = fd_truncate_raw(fd._, size)
+        if raw >= 0 { Ok() } else { Err(decode_io_error(raw)) }
+    }
+
+    -- Returns the byte length of seekable `fd` without disturbing its cursor.
+    pub ref fn file_size(ref fd: Fd) @io -> !<U62, Error> {
+        let raw = fd_size_raw(fd._)
+        if raw >= 0 { Ok(raw) } else { Err(decode_io_error(raw)) }
+    }
+
+    -- Writes up to `count` bytes from `buf[offset..]` to `fd` at `file_offset` without moving the cursor.
+    pub ref fn write_at(
+        ref fd: Fd,
+        ref buf: []U8,
+        offset: U62,
+        count: U62,
+        file_offset: U62,
+    ) @io -> !<U62, Error> {
+        let raw = fd_write_at_raw(fd._, ref buf, offset, count, file_offset)
+        if raw >= 0 { Ok(raw) } else { Err(decode_io_error(raw)) }
+    }
+
+    mut fn fd_read_at_raw(
+        fd: I32,
+        mut buf: [n]U8,
+        off: U62,
+        count: U62,
+        file_offset: U62,
+    ) @io -> Super::RawIoResult
+    where -> Len<buf> == Len<Pre<buf>>
+
+    -- Reads up to `count` bytes from `fd` at `file_offset` into `buf[offset..]` without moving the cursor.
+    pub mut fn read_at(
+        ref fd: Fd,
+        mut buf: [n]U8,
+        offset: U62,
+        count: U62,
+        file_offset: U62,
+    ) @io -> !<U62, Error>
+    where -> Len<buf> == Len<Pre<buf>> {
+        let raw = fd_read_at_raw(fd._, mut buf, offset, count, file_offset)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_error(raw)) }
     }
 }

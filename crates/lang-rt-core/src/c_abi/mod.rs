@@ -377,6 +377,45 @@ pub extern "C" fn lrt_sys_fd_ioctl_bytes(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_fd_seek(_rt: *mut CoreRuntime, fd: u64, offset: u64, whence: u64) -> u64 {
+    sys_fd_seek(fd, offset, whence)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_fd_read_at(
+    _rt: *mut CoreRuntime,
+    fd: u64,
+    seq: u64,
+    off: u64,
+    count: u64,
+    file_off: u64,
+) -> u64 {
+    sys_fd_read_at(fd, seq, off, count, file_off)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_fd_write_at(
+    _rt: *mut CoreRuntime,
+    fd: u64,
+    seq: u64,
+    off: u64,
+    count: u64,
+    file_off: u64,
+) -> u64 {
+    sys_fd_write_at(fd, seq, off, count, file_off)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_fd_truncate(_rt: *mut CoreRuntime, fd: u64, size: u64) -> u64 {
+    sys_fd_truncate(fd, size)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_fd_size(_rt: *mut CoreRuntime, fd: u64) -> u64 {
+    sys_fd_size(fd)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_mmap_fd(
     _rt: *mut CoreRuntime,
     fd: u64,

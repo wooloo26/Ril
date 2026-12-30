@@ -48,6 +48,8 @@ pub(crate) struct SharedHeap {
     /// Cross-thread fiber wakeups posted by forked workers (`Parallel::join` / `Task::blocking`).
     pub(crate) external_wakes_pending: AtomicBool,
     pub(crate) external_wakes: Mutex<Vec<ExternalWake>>,
+    /// Cross-thread open file handle table shared across main and `Task::blocking` workers.
+    pub(crate) files: Mutex<crate::sys::FileTable>,
     next_conc_obj_id: AtomicU64,
 }
 
@@ -88,6 +90,7 @@ impl SharedHeap {
             conc_notifies: Mutex::new(BTreeMap::new()),
             external_wakes_pending: AtomicBool::new(false),
             external_wakes: Mutex::new(Vec::new()),
+            files: Mutex::new(crate::sys::FileTable::default()),
             next_conc_obj_id: AtomicU64::new(0),
         }
     }

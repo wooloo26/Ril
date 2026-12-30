@@ -148,6 +148,16 @@ impl Builder<'_, '_> {
             self.disarm_consumed_args(args);
             return Ok(self.runtime(RuntimeOp::SysFdIoctlBytes, vec![fd, req_raw, buf]));
         }
+        if intrinsic == Some(Intrinsic::SysFdSeek)
+            && let [fd_arg, off_arg, whence_arg] = args
+        {
+            let fd = self.expr(fd_arg.value)?;
+            let off = self.expr(off_arg.value)?;
+            let off_raw = self.instruction(Instruction::UnboxI64(off));
+            let whence = self.expr(whence_arg.value)?;
+            self.disarm_consumed_args(args);
+            return Ok(self.runtime(RuntimeOp::SysFdSeek, vec![fd, off_raw, whence]));
+        }
         if intrinsic == Some(Intrinsic::SysMmapFd)
             && let [fd_arg, off_arg, len_arg, writable_arg] = args
         {

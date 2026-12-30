@@ -3,6 +3,7 @@
 use std/fs
 use std/path
 use std/process
+use std/task
 use std/test
 
 meta[Test::Case]
@@ -200,4 +201,195 @@ fn process_host_env_cwd_stdin_stderr_and_child_lifecycle() @io -> () {
         program: "/nonexistent/ril_missing_binary_xyz",
     })))
     Test::assert(len(Process::message(bad)) > 0)
+}
+
+meta[Test::Case]
+fn fs_memory_streaming_random_handles_inodes_and_symlinks() -> () {
+    with Fs::memory() as ref mem
+
+    -- WriteOptions create_new + write_all + write_at (preserves cursor) + set_len
+    let w = Test::expect_ok(Fs::File::open_write(
+        "/work/data.bin",
+        Fs::WriteOptions::(.{ create: false, create_new: true, truncate: false, append: false }),
+    ))
+    -- Opening same path again with create_new fails with AlreadyExists
+    match Fs::File::open_write(
+        "/work/data.bin",
+        Fs::WriteOptions::(.{
+            create: false,
+            create_new: true,
+            truncate: false,
+            append: false,
+        }),
+    ) {
+        Ok(dup) -> {
+            Fs::File::close(dup)
+            Test::assert(false, "expected AlreadyExists")
+        }
+        Err(e) -> Test::assert_eq(e, Fs::Error::AlreadyExists)
+    }
+    Test::expect_ok(Fs::File::write_all(ref w, bytes"hello world"))
+    Test::assert_eq(Test::expect_ok(Fs::File::seek(ref w, Fs::SeekFrom::Current(0))), 11)
+    -- write_at must NOT move streaming cursor
+    Test::assert_eq(Test::expect_ok(Fs::File::write_at(ref w, 6, bytes"RIL!!")), 5)
+    Test::assert_eq(Test::expect_ok(Fs::File::seek(ref w, Fs::SeekFrom::Current(0))), 11)
+    Test::expect_ok(Fs::File::flush(ref w))
+    Test::expect_ok(Fs::File::sync(ref w))
+    Fs::File::close(w)
+
+    Test::assert_eq(Test::expect_ok(Fs::read_bytes("/work/data.bin")), bytes"hello RIL!!")
+
+    -- Two independent ReadFile handles on the same inode have independent cursors,
+    -- and survive remove_file + rename (2-level inode semantics).
+    let r1 = Test::expect_ok(Fs::ReadFile::open("/work/data.bin"))
+    defer Fs::ReadFile::cleanup(r1)
+    let r2 = Test::expect_ok(Fs::ReadFile::open("/work/data.bin"))
+    defer Fs::ReadFile::cleanup(r2)
+
+    let mut buf1: []U8 = [for 0..5 -> 0]
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::read_into(ref r1, mut buf1)), 5)
+    Test::assert_eq(Bytes::from_u8(ref buf1), bytes"hello")
+    -- read_at must NOT disturb r1's cursor (still at 5)
+    let mut peek: []U8 = [for 0..3 -> 0]
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::read_at(ref r1, 6, mut peek)), 3)
+    Test::assert_eq(Bytes::from_u8(ref peek), bytes"RIL")
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::seek(ref r1, Fs::SeekFrom::Current(0))), 5)
+    -- r2 is still at offset 0
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::read_bytes(ref r2, 5)), bytes"hello")
+    -- Negative seek fails with InvalidInput
+    Test::assert_eq(
+        Test::expect_err(Fs::ReadFile::seek(ref r1, Fs::SeekFrom::Current(-100))),
+        Fs::Error::InvalidInput,
+    )
+
+    -- Unlink path while r1/r2 remain open: open handles still read & report metadata
+    Test::expect_ok(Fs::remove_file("/work/data.bin"))
+    Test::assert(!Fs::exists("/work/data.bin"))
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::metadata(ref r1))._.size, 11)
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::read_bytes(ref r1, 6)), bytes" RIL!!")
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::read_bytes_at(ref r2, 0, 5)), bytes"hello")
+
+    -- Append + set_len shrink/zero-extend + read/write File::open
+    let rw = Test::expect_ok(Fs::File::open(
+        "/work/rw.bin",
+        Fs::OpenOptions::(.{ read: true, write: true, create: true, truncate: true }),
+    ))
+    defer Fs::File::cleanup(rw)
+    Test::expect_ok(Fs::File::write_all(ref rw, bytes"abcdef"))
+    Test::expect_ok(Fs::File::set_len(ref rw, 3))
+    Test::assert_eq(Test::expect_ok(Fs::File::metadata(ref rw))._.size, 3)
+    Test::expect_ok(Fs::File::set_len(ref rw, 5))
+    Test::assert_eq(Test::expect_ok(Fs::File::read_bytes_at(ref rw, 0, 10)), bytes"abc\x00\x00")
+    -- Seek past EOF and write zero-fills gap
+    Test::assert_eq(Test::expect_ok(Fs::File::seek(ref rw, Fs::SeekFrom::Start(7))), 7)
+    Test::expect_ok(Fs::File::write_all(ref rw, bytes"Z"))
+    Test::assert_eq(
+        Test::expect_ok(Fs::File::read_bytes_at(ref rw, 0, 16)),
+        bytes"abc\x00\x00\x00\x00Z",
+    )
+
+    -- symlink_metadata reports FileKind::Symlink without following; metadata follows
+    Test::expect_ok(Fs::symlink("/work/rw.bin", "/work/link.bin"))
+    Test::assert_eq(
+        Test::expect_ok(Fs::symlink_metadata("/work/link.bin"))._.kind,
+        Fs::FileKind::Symlink,
+    )
+    Test::assert_eq(Test::expect_ok(Fs::metadata("/work/link.bin"))._.kind, Fs::FileKind::File)
+
+    -- write_atomic skips pre-existing .ril_tmp collision and commits atomically
+    Test::expect_ok(Fs::write_bytes("/work/cfg.json.ril_tmp", bytes"stale"))
+    Test::expect_ok(Fs::write_atomic("/work/cfg.json", bytes"{\"ok\":true}"))
+    Test::assert_eq(Test::expect_ok(Fs::read_bytes("/work/cfg.json")), bytes"{\"ok\":true}")
+    let snap = Fs::Memory::snapshot(ref mem)
+    Test::assert_eq(snap?["/work/cfg.json"], Some(bytes"{\"ok\":true}"))
+}
+
+meta[Test::Case, Test::tag("os")]
+fn fs_host_streaming_random_handles_read_host_and_blocking() @io -> () {
+    with Fs::host()
+
+    let tmp = Test::expect_ok(Fs::TempDir::create("ril-fs-handles-"))
+    defer Fs::TempDir::cleanup(tmp)
+    let dir = Fs::TempDir::path(ref tmp)
+    let fpath = Path::join(dir, "stream.bin")
+
+    -- Create & write via Fs::File, verify write_at does not disturb cursor
+    let wf = Test::expect_ok(Fs::File::create(fpath))
+    Test::expect_ok(Fs::File::write_all(ref wf, bytes"0123456789"))
+    Test::assert_eq(Test::expect_ok(Fs::File::seek(ref wf, Fs::SeekFrom::Current(0))), 10)
+    Test::expect_ok(Fs::File::write_all_at(ref wf, 2, bytes"ABCD"))
+    Test::assert_eq(Test::expect_ok(Fs::File::seek(ref wf, Fs::SeekFrom::Current(0))), 10)
+    Test::expect_ok(Fs::File::set_len(ref wf, 8))
+    Test::expect_ok(Fs::File::sync(ref wf))
+    Fs::File::close(wf)
+
+    -- Read-only Fs::ReadFile works strictly under Fs::read_host()
+    let read_result = {
+        with Fs::read_host()
+        let rf = Test::expect_ok(Fs::ReadFile::open(fpath))
+        defer Fs::ReadFile::close(rf)
+        let head = Test::expect_ok(Fs::ReadFile::read_bytes(ref rf, 2))
+        -- read_at must NOT advance cursor (still at 2)
+        let tail = Test::expect_ok(Fs::ReadFile::read_bytes_at(ref rf, 4, 4))
+        let mid = Test::expect_ok(Fs::ReadFile::read_bytes(ref rf, 4))
+        let meta_sz = Test::expect_ok(Fs::ReadFile::metadata(ref rf))._.size
+        (head, tail, mid, meta_sz)
+    }
+    let (head, tail, mid, meta_sz) = read_result
+    Test::assert_eq(head, bytes"01")
+    Test::assert_eq(tail, bytes"CD67")
+    Test::assert_eq(mid, bytes"ABCD")
+    Test::assert_eq(meta_sz, 8)
+
+    -- Streaming copy_file over > 64 KiB payload (130 KiB, multi-chunk)
+    let big_src = Path::join(dir, "big_src.bin")
+    let big_dst = Path::join(dir, "big_dst.bin")
+    let big_arr: []U8 = [for 0..131072 as i -> i & 255]
+    let big_bytes = Bytes::from_u8(big_arr)
+    Test::expect_ok(Fs::write_atomic(big_src, big_bytes))
+    Test::expect_ok(Fs::copy_file(big_src, big_dst))
+    Test::assert_eq(Test::expect_ok(Fs::read_bytes(big_dst)), big_bytes)
+
+    -- write_atomic skips pre-existing .ril_tmp collision
+    let atomic_path = Path::join(dir, "atomic.txt")
+    Test::expect_ok(Fs::write_text("{atomic_path}.ril_tmp", "occupied"))
+    Test::expect_ok(Fs::write_atomic(atomic_path, bytes"fresh"))
+    Test::assert_eq(Test::expect_ok(Fs::read_bytes(atomic_path)), bytes"fresh")
+
+    -- symlink_metadata vs metadata on host OS
+    let link_path = Path::join(dir, "sym.bin")
+    match Fs::symlink(fpath, link_path) {
+        Ok() -> {
+            Test::assert_eq(
+                Test::expect_ok(Fs::symlink_metadata(link_path))._.kind,
+                Fs::FileKind::Symlink,
+            )
+            Test::assert_eq(Test::expect_ok(Fs::metadata(link_path))._.kind, Fs::FileKind::File)
+        }
+        Err(_) -> ()
+    }
+
+    -- Verify FileTable lives in SharedHeap by opening a File inside Task::blocking
+    -- and reading + closing it back on the main fiber.
+    let worker_path = Path::join(dir, "worker.bin")
+    Task::host(\-> {
+        let returned_file = Task::blocking(\-> {
+            with Fs::host()
+            let f = Test::expect_ok(Fs::File::open(
+                worker_path,
+                Fs::OpenOptions::(.{ read: true, write: true, create: true, truncate: true }),
+            ))
+            Test::expect_ok(Fs::File::write_all(ref f, bytes"shared-file-table"))
+            f
+        })
+        defer Fs::File::close(returned_file)
+        Test::assert_eq(
+            Test::expect_ok(Fs::File::seek(ref returned_file, Fs::SeekFrom::Start(0))),
+            0,
+        )
+        Test::assert_eq(
+            Test::expect_ok(Fs::File::read_bytes(ref returned_file, 32)),
+            bytes"shared-file-table",
+        )
+    })
 }

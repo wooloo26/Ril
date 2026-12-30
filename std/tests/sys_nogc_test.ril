@@ -522,3 +522,66 @@ fn sys_atomic_runs_under_nogc() @io -> () {
     with Sync::host()
     Test::assert(nogc_atomic_kernel())
 }
+
+fn nogc_sys_io_random_access_kernel() @io @no(gc) -> U32 {
+    let path = bytes"/tmp/ril_sys_io_seek_pread_pwrite_test.bin"
+    let flags = Sys::Io::O_RDWR | Sys::Io::O_CREAT | Sys::Io::O_TRUNC | Sys::Io::O_CLOEXEC
+    let Ok(fd) = Sys::Io::open(path, flags, 0o600) else {
+        return 1
+    }
+    defer Sys::Io::close(fd)
+
+    let data = bytes"0123456789"
+    match Sys::Io::write_all(ref fd, data, 0, 10) {
+        Ok() -> ()
+        Err(_) -> return 2
+    }
+    match Sys::Io::file_size(ref fd) {
+        Ok(10) -> ()
+        _ -> return 3
+    }
+    -- write_at must NOT disturb cursor (currently at 10)
+    match Sys::Io::write_at(ref fd, bytes"XYZ", 0, 3, 4) {
+        Ok(3) -> ()
+        _ -> return 4
+    }
+    match Sys::Io::seek(ref fd, 0, Sys::Io::SEEK_CUR) {
+        Ok(10) -> ()
+        _ -> return 5
+    }
+    -- read_at must NOT disturb cursor (currently at 10)
+    let mut dst: [4]U8 = [0, 0, 0, 0]
+    match Sys::Io::read_at(ref fd, mut dst, 0, 4, 3) {
+        Ok(4) -> ()
+        _ -> return 6
+    }
+    if dst[0] != '3' || dst[1] != 'X' || dst[2] != 'Y' || dst[3] != 'Z' {
+        return 7
+    }
+    match Sys::Io::seek(ref fd, 0, Sys::Io::SEEK_CUR) {
+        Ok(10) -> ()
+        _ -> return 8
+    }
+    -- seek SEEK_SET + SEEK_END + truncate
+    match Sys::Io::seek(ref fd, 2, Sys::Io::SEEK_SET) {
+        Ok(2) -> ()
+        _ -> return 9
+    }
+    match Sys::Io::seek(ref fd, -3, Sys::Io::SEEK_END) {
+        Ok(7) -> ()
+        _ -> return 10
+    }
+    match Sys::Io::truncate(ref fd, 5) {
+        Ok() -> ()
+        Err(_) -> return 11
+    }
+    match Sys::Io::file_size(ref fd) {
+        Ok(5) -> 0
+        _ -> 12
+    }
+}
+
+meta[Test::Case, Test::tag("io")]
+fn sys_io_seek_read_at_write_at_truncate_and_size_on_c11() @io @no(gc) -> () {
+    Test::assert(nogc_sys_io_random_access_kernel() == 0, "sys_io_random_access")
+}

@@ -48,6 +48,18 @@ crate::__define_runtime_functions! {
     fn lrt_fs_symlink(rt, target: Value, link: Value) -> Value { crate::sys::fs_symlink(rt, target, link) }
     fn lrt_fs_sync(rt, path: Value) -> Value { crate::sys::fs_sync(rt, path) }
     fn lrt_fs_set_mode(rt, path: Value, mode: Value) -> Value { crate::sys::fs_set_mode(rt, path, mode) }
+    fn lrt_fs_symlink_metadata(rt, path: Value) -> Value { crate::sys::fs_symlink_metadata(rt, path) }
+    fn lrt_fs_file_open(rt, path: Value, flags: Value) -> Value { crate::sys::fs_file_open(rt, path, flags) }
+    fn lrt_fs_file_read_chunk(rt, handle: Value, max_bytes: Value) -> Value { crate::sys::fs_file_read_chunk(rt, handle, max_bytes) }
+    fn lrt_fs_file_read_at(rt, handle: Value, file_offset: Value, max_bytes: Value) -> Value { crate::sys::fs_file_read_at(rt, handle, file_offset, max_bytes) }
+    fn lrt_fs_file_write_chunk(rt, handle: Value, data: Value) -> Value { crate::sys::fs_file_write_chunk(rt, handle, data) }
+    fn lrt_fs_file_write_at(rt, handle: Value, file_offset: Value, data: Value) -> Value { crate::sys::fs_file_write_at(rt, handle, file_offset, data) }
+    fn lrt_fs_file_seek(rt, handle: Value, whence: Value, offset: Value) -> Value { crate::sys::fs_file_seek(rt, handle, whence, offset) }
+    fn lrt_fs_file_set_len(rt, handle: Value, size: Value) -> Value { crate::sys::fs_file_set_len(rt, handle, size) }
+    fn lrt_fs_file_flush(rt, handle: Value) -> Value { crate::sys::fs_file_flush(rt, handle) }
+    fn lrt_fs_file_sync(rt, handle: Value) -> Value { crate::sys::fs_file_sync(rt, handle) }
+    fn lrt_fs_file_metadata(rt, handle: Value) -> Value { crate::sys::fs_file_metadata(rt, handle) }
+    fn lrt_fs_file_close(rt, handle: Value) -> Value { crate::sys::fs_file_close(rt, handle) }
     fn lrt_proc_run(rt, program: Value, args: Value, cwd: Value, env: Value, clear_env: Value, stdin: Value, timeout_ms: Value) -> Value {
         crate::sys::proc_run(rt, program, args, cwd, env, clear_env, stdin, timeout_ms)
     }
@@ -221,6 +233,45 @@ crate::__define_runtime_functions! {
     }
     fn lrt_sys_fd_ioctl_bytes(_rt, fd: Value, request: Value, buf: Value) -> Value {
         Value(lang_rt_core::sys_fd_ioctl_bytes(fd.0, request.0, buf.0))
+    }
+    fn lrt_sys_fd_seek(_rt, fd: Value, offset: Value, whence: Value) -> Value {
+        Value(lang_rt_core::sys_fd_seek(fd.0, offset.0, whence.0))
+    }
+    fn lrt_sys_fd_read_at(_rt, fd: Value, seq: Value, off: Value, count: Value, file_off: Value) -> Value {
+        Value(lang_rt_core::sys_fd_read_at(fd.0, seq.0, off.0, count.0, file_off.0))
+    }
+    fn lrt_sys_fd_write_at(rt, fd: Value, seq: Value, off: Value, count: Value, file_off: Value) -> Value {
+        if (seq.0 & 1) == 0 {
+            let (Some(fd_i), Some(off_i), Some(cnt_i), Some(foff_i)) = (
+                fd.small_int(),
+                off.small_int(),
+                count.small_int(),
+                file_off.small_int(),
+            ) else {
+                return rt.gc.int_i64(-8);
+            };
+            if off_i < 0 || cnt_i < 0 || foff_i < 0 {
+                return rt.gc.int_i64(-8);
+            }
+            let (uoff, ucnt) = (off_i as usize, cnt_i as usize);
+            if let Some(crate::ObjRef::Bytes(slice)) = rt.gc.object(seq) {
+                let Some(sub) = uoff
+                    .checked_add(ucnt)
+                    .and_then(|end| slice.get(uoff..end))
+                else {
+                    return rt.gc.int_i64(-8);
+                };
+                let rc = lang_rt_core::sys_fd_write_at_raw_slice(fd_i as i32, sub, foff_i);
+                return rt.gc.int_i64(rc);
+            }
+        }
+        Value(lang_rt_core::sys_fd_write_at(fd.0, seq.0, off.0, count.0, file_off.0))
+    }
+    fn lrt_sys_fd_truncate(_rt, fd: Value, size: Value) -> Value {
+        Value(lang_rt_core::sys_fd_truncate(fd.0, size.0))
+    }
+    fn lrt_sys_fd_size(_rt, fd: Value) -> Value {
+        Value(lang_rt_core::sys_fd_size(fd.0))
     }
     fn lrt_sys_mmap_fd(_rt, fd: Value, offset: Value, len: Value, writable: Value) -> Value {
         Value(lang_rt_core::sys_mmap_fd(fd.0, offset.0, len.0, writable.0))

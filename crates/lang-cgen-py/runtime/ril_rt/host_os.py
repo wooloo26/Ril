@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 class _HostOsState:
     proc_table: dict[int, subprocess.Popen[bytes]] = field(default_factory=dict)
     next_proc_id: int = 1
+    file_table: dict[int, int] = field(default_factory=dict)
+    next_file_id: int = 1
 
 
 def _host_os_state(rt: _RilRuntime) -> _HostOsState:
@@ -278,6 +280,205 @@ def _op_fs_set_mode(rt: _RilRuntime, path: Any, mode: int) -> Any:
         return _fs_err(exc)
 
 
+def _encode_stat_result(st: os.stat_result) -> Any:
+    mode = st.st_mode
+    if stat.S_ISREG(mode):
+        kind = 0
+    elif stat.S_ISDIR(mode):
+        kind = 1
+    elif stat.S_ISLNK(mode):
+        kind = 2
+    else:
+        kind = 3
+    readonly = (mode & 0o222) == 0
+    modified_ms = int(st.st_mtime_ns // 1_000_000)
+    return _ok(_RilTup([kind, int(st.st_size), readonly, modified_ms]))
+
+
+def _op_fs_symlink_metadata(rt: _RilRuntime, path: Any) -> Any:
+    try:
+        return _encode_stat_result(os.lstat(_unwrap_draft(path).v))
+    except OSError as exc:
+        return _fs_err(exc)
+
+
+def _op_fs_file_open(rt: _RilRuntime, path: Any, flags: int) -> Any:
+    try:
+        fl = int(flags)
+        read = (fl & 1) != 0
+        write = (fl & 2) != 0
+        create = (fl & 4) != 0
+        create_new = (fl & 8) != 0
+        truncate = (fl & 16) != 0
+        append = (fl & 32) != 0
+        os_flags = os.O_RDWR if (read and write) else (os.O_WRONLY if write else os.O_RDONLY)
+        if create or create_new:
+            os_flags |= os.O_CREAT
+        if create_new:
+            os_flags |= os.O_EXCL
+        if truncate:
+            os_flags |= os.O_TRUNC
+        if append:
+            os_flags |= os.O_APPEND
+        os_flags |= getattr(os, "O_BINARY", 0)
+        os_flags |= getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(_unwrap_draft(path).v, os_flags, 0o666)
+        st = _host_os_state(rt)
+        hid = st.next_file_id
+        st.next_file_id += 1
+        st.file_table[hid] = fd
+        return _ok(hid)
+    except OSError as exc:
+        return _fs_err(exc)
+
+
+def _lookup_fd(rt: _RilRuntime, handle: int) -> int | None:
+    return _host_os_state(rt).file_table.get(int(handle))
+
+
+def _op_fs_file_read_chunk(rt: _RilRuntime, handle: int, max_bytes: int) -> Any:
+    fd = _lookup_fd(rt, handle)
+    if fd is None:
+        return _err(_RilTup([6, _RilStr("file handle is closed or invalid")]))
+    try:
+        cap = min(max(0, int(max_bytes)), 4 * 1024 * 1024)
+        if cap == 0:
+            return _ok(_RilBytes(b""))
+        return _ok(_RilBytes(os.read(fd, cap)))
+    except OSError as exc:
+        return _fs_err(exc)
+
+
+def _op_fs_file_read_at(rt: _RilRuntime, handle: int, file_offset: int, max_bytes: int) -> Any:
+    fd = _lookup_fd(rt, handle)
+    if fd is None:
+        return _err(_RilTup([6, _RilStr("file handle is closed or invalid")]))
+    try:
+        off = int(file_offset)
+        if off < 0:
+            return _err(_RilTup([6, _RilStr("negative file offset")]))
+        cap = min(max(0, int(max_bytes)), 4 * 1024 * 1024)
+        if cap == 0:
+            return _ok(_RilBytes(b""))
+        if hasattr(os, "pread"):
+            data = os.pread(fd, cap, off)
+        else:
+            saved = os.lseek(fd, 0, os.SEEK_CUR)
+            try:
+                os.lseek(fd, off, os.SEEK_SET)
+                data = os.read(fd, cap)
+            finally:
+                os.lseek(fd, saved, os.SEEK_SET)
+        return _ok(_RilBytes(data))
+    except OSError as exc:
+        return _fs_err(exc)
+
+
+def _op_fs_file_write_chunk(rt: _RilRuntime, handle: int, data: Any) -> Any:
+    fd = _lookup_fd(rt, handle)
+    if fd is None:
+        return _err(_RilTup([6, _RilStr("file handle is closed or invalid")]))
+    try:
+        raw: bytes = _unwrap_draft(data).v
+        if not raw:
+            return _ok(0)
+        return _ok(int(os.write(fd, raw)))
+    except OSError as exc:
+        return _fs_err(exc)
+
+
+def _op_fs_file_write_at(rt: _RilRuntime, handle: int, file_offset: int, data: Any) -> Any:
+    fd = _lookup_fd(rt, handle)
+    if fd is None:
+        return _err(_RilTup([6, _RilStr("file handle is closed or invalid")]))
+    try:
+        off = int(file_offset)
+        if off < 0:
+            return _err(_RilTup([6, _RilStr("negative file offset")]))
+        raw: bytes = _unwrap_draft(data).v
+        if not raw:
+            return _ok(0)
+        if hasattr(os, "pwrite"):
+            n = os.pwrite(fd, raw, off)
+        else:
+            saved = os.lseek(fd, 0, os.SEEK_CUR)
+            try:
+                os.lseek(fd, off, os.SEEK_SET)
+                n = os.write(fd, raw)
+            finally:
+                os.lseek(fd, saved, os.SEEK_SET)
+        return _ok(int(n))
+    except OSError as exc:
+        return _fs_err(exc)
+
+
+def _op_fs_file_seek(rt: _RilRuntime, handle: int, whence: int, offset: int) -> Any:
+    fd = _lookup_fd(rt, handle)
+    if fd is None:
+        return _err(_RilTup([6, _RilStr("file handle is closed or invalid")]))
+    try:
+        w = int(whence)
+        if w == 0:
+            mode = os.SEEK_SET
+        elif w == 1:
+            mode = os.SEEK_CUR
+        elif w == 2:
+            mode = os.SEEK_END
+        else:
+            return _err(_RilTup([6, _RilStr("invalid seek whence")]))
+        return _ok(int(os.lseek(fd, int(offset), mode)))
+    except OSError as exc:
+        return _fs_err(exc)
+
+
+def _op_fs_file_set_len(rt: _RilRuntime, handle: int, size: int) -> Any:
+    fd = _lookup_fd(rt, handle)
+    if fd is None:
+        return _err(_RilTup([6, _RilStr("file handle is closed or invalid")]))
+    try:
+        os.ftruncate(fd, int(size))
+        return _ok(_UNIT)
+    except OSError as exc:
+        return _fs_err(exc)
+
+
+def _op_fs_file_flush(rt: _RilRuntime, handle: int) -> Any:
+    if _lookup_fd(rt, handle) is None:
+        return _err(_RilTup([6, _RilStr("file handle is closed or invalid")]))
+    return _ok(_UNIT)
+
+
+def _op_fs_file_sync(rt: _RilRuntime, handle: int) -> Any:
+    fd = _lookup_fd(rt, handle)
+    if fd is None:
+        return _err(_RilTup([6, _RilStr("file handle is closed or invalid")]))
+    try:
+        os.fsync(fd)
+        return _ok(_UNIT)
+    except OSError as exc:
+        return _fs_err(exc)
+
+
+def _op_fs_file_metadata(rt: _RilRuntime, handle: int) -> Any:
+    fd = _lookup_fd(rt, handle)
+    if fd is None:
+        return _err(_RilTup([6, _RilStr("file handle is closed or invalid")]))
+    try:
+        return _encode_stat_result(os.fstat(fd))
+    except OSError as exc:
+        return _fs_err(exc)
+
+
+def _op_fs_file_close(rt: _RilRuntime, handle: int) -> Any:
+    fd = _host_os_state(rt).file_table.pop(int(handle), None)
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return _UNIT
+
+
 def _op_sys_random_fill(rt: _RilRuntime, dst: Any) -> int:
     if type(dst) is int and rt._sys_buf_hooks is not None:
         backing = rt._sys_buf_hooks.get_backing(rt, dst)
@@ -504,6 +705,18 @@ _register_ops(
     fs_symlink=_op_fs_symlink,
     fs_sync=_op_fs_sync,
     fs_set_mode=_op_fs_set_mode,
+    fs_symlink_metadata=_op_fs_symlink_metadata,
+    fs_file_open=_op_fs_file_open,
+    fs_file_read_chunk=_op_fs_file_read_chunk,
+    fs_file_read_at=_op_fs_file_read_at,
+    fs_file_write_chunk=_op_fs_file_write_chunk,
+    fs_file_write_at=_op_fs_file_write_at,
+    fs_file_seek=_op_fs_file_seek,
+    fs_file_set_len=_op_fs_file_set_len,
+    fs_file_flush=_op_fs_file_flush,
+    fs_file_sync=_op_fs_file_sync,
+    fs_file_metadata=_op_fs_file_metadata,
+    fs_file_close=_op_fs_file_close,
     sys_random_fill=_op_sys_random_fill,
     proc_run=_op_proc_run,
     proc_exit=_op_proc_exit,

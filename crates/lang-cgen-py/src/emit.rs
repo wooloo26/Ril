@@ -998,6 +998,18 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::FsSymlink => format!("_Ops.fs_symlink(_rt, {a0}, {a1})"),
         RuntimeOp::FsSync => format!("_Ops.fs_sync(_rt, {a0})"),
         RuntimeOp::FsSetMode => format!("_Ops.fs_set_mode(_rt, {a0}, {a1})"),
+        RuntimeOp::FsSymlinkMetadata => format!("_Ops.fs_symlink_metadata(_rt, {a0})"),
+        RuntimeOp::FsFileOpen => format!("_Ops.fs_file_open(_rt, {a0}, {a1})"),
+        RuntimeOp::FsFileReadChunk => format!("_Ops.fs_file_read_chunk(_rt, {a0}, {a1})"),
+        RuntimeOp::FsFileReadAt => format!("_Ops.fs_file_read_at(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::FsFileWriteChunk => format!("_Ops.fs_file_write_chunk(_rt, {a0}, {a1})"),
+        RuntimeOp::FsFileWriteAt => format!("_Ops.fs_file_write_at(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::FsFileSeek => format!("_Ops.fs_file_seek(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::FsFileSetLen => format!("_Ops.fs_file_set_len(_rt, {a0}, {a1})"),
+        RuntimeOp::FsFileFlush => format!("_Ops.fs_file_flush(_rt, {a0})"),
+        RuntimeOp::FsFileSync => format!("_Ops.fs_file_sync(_rt, {a0})"),
+        RuntimeOp::FsFileMetadata => format!("_Ops.fs_file_metadata(_rt, {a0})"),
+        RuntimeOp::FsFileClose => format!("_Ops.fs_file_close(_rt, {a0})"),
         RuntimeOp::ProcRun => {
             format!("_Ops.proc_run(_rt, {a0}, {a1}, {a2}, {a3}, {a4}, {a5}, {a6})")
         }
@@ -1280,6 +1292,11 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::SysFdSync
         | RuntimeOp::SysFdDatasync
         | RuntimeOp::SysFdIoctlBytes
+        | RuntimeOp::SysFdSeek
+        | RuntimeOp::SysFdReadAt
+        | RuntimeOp::SysFdWriteAt
+        | RuntimeOp::SysFdTruncate
+        | RuntimeOp::SysFdSize
         | RuntimeOp::SysMmapFd
         | RuntimeOp::SysMunmap
         | RuntimeOp::SysMmapLen

@@ -66,6 +66,13 @@ registerNodeHostExtender((adapter) => {
     // @ril-section: OS_HOST
     const children = new Map();
     let nextChildId = 1n;
+    const openFiles = new Map();
+    let nextFileId = 1n;
+    const encodeStat = (st) => {
+        const kind = st.isFile() ? 0n : st.isDirectory() ? 1n : st.isSymbolicLink() ? 2n : 3n;
+        const readonly = (st.mode & 0o222) === 0;
+        return $ok($mkTup([kind, BigInt(st.size), readonly, BigInt(Math.trunc(st.mtimeMs))]));
+    };
     // @ril-end-section
     // @ril-section: CONC
     const SIG_NAMES = [
@@ -269,6 +276,196 @@ registerNodeHostExtender((adapter) => {
             catch (e) {
                 return fsErr(e);
             }
+        },
+        fsSymlinkMetadata(_rt, p) {
+            try {
+                return encodeStat(fs.lstatSync($unwrapDraft(p).s));
+            }
+            catch (e) {
+                return fsErr(e);
+            }
+        },
+        fsFileOpen(_rt, p, flagsVal) {
+            try {
+                const flags = Number(flagsVal);
+                const read = (flags & 1) !== 0;
+                const write = (flags & 2) !== 0;
+                const create = (flags & 4) !== 0;
+                const createNew = (flags & 8) !== 0;
+                const truncate = (flags & 16) !== 0;
+                const append = (flags & 32) !== 0;
+                const c = fs.constants;
+                let osFlags = read && write ? c.O_RDWR : write ? c.O_WRONLY : c.O_RDONLY;
+                if (create || createNew)
+                    osFlags |= c.O_CREAT;
+                if (createNew)
+                    osFlags |= c.O_EXCL;
+                if (truncate)
+                    osFlags |= c.O_TRUNC;
+                if (append)
+                    osFlags |= c.O_APPEND;
+                const fd = fs.openSync($unwrapDraft(p).s, osFlags, 0o666);
+                const id = nextFileId++;
+                const startPos = append ? fs.fstatSync(fd).size : 0;
+                openFiles.set(id, { fd, pos: startPos, append });
+                return $ok(id);
+            }
+            catch (e) {
+                return fsErr(e);
+            }
+        },
+        fsFileReadChunk(_rt, handle, maxBytes) {
+            const entry = openFiles.get(handle);
+            if (!entry)
+                return $err($mkTup([6n, $mkStr("file handle is closed or invalid")]));
+            try {
+                const cap = Math.min(Math.max(0, Number(maxBytes)), 4 * 1024 * 1024);
+                if (cap === 0)
+                    return $ok($mkBytes(new Uint8Array(0)));
+                const buf = Buffer.allocUnsafe(cap);
+                const n = fs.readSync(entry.fd, buf, 0, cap, entry.pos);
+                entry.pos += n;
+                return $ok($mkBytes(new Uint8Array(buf.buffer, buf.byteOffset, n).slice()));
+            }
+            catch (e) {
+                return fsErr(e);
+            }
+        },
+        fsFileReadAt(_rt, handle, fileOffset, maxBytes) {
+            const entry = openFiles.get(handle);
+            if (!entry)
+                return $err($mkTup([6n, $mkStr("file handle is closed or invalid")]));
+            try {
+                const off = Number(fileOffset);
+                if (off < 0)
+                    return $err($mkTup([6n, $mkStr("negative file offset")]));
+                const cap = Math.min(Math.max(0, Number(maxBytes)), 4 * 1024 * 1024);
+                if (cap === 0)
+                    return $ok($mkBytes(new Uint8Array(0)));
+                const buf = Buffer.allocUnsafe(cap);
+                const n = fs.readSync(entry.fd, buf, 0, cap, off);
+                return $ok($mkBytes(new Uint8Array(buf.buffer, buf.byteOffset, n).slice()));
+            }
+            catch (e) {
+                return fsErr(e);
+            }
+        },
+        fsFileWriteChunk(_rt, handle, data) {
+            const entry = openFiles.get(handle);
+            if (!entry)
+                return $err($mkTup([6n, $mkStr("file handle is closed or invalid")]));
+            try {
+                const bytes = $unwrapDraft(data).b;
+                if (bytes.length === 0)
+                    return $ok(0n);
+                const n = fs.writeSync(entry.fd, bytes, 0, bytes.length, entry.append ? null : entry.pos);
+                if (entry.append) {
+                    entry.pos = fs.fstatSync(entry.fd).size;
+                }
+                else {
+                    entry.pos += n;
+                }
+                return $ok(BigInt(n));
+            }
+            catch (e) {
+                return fsErr(e);
+            }
+        },
+        fsFileWriteAt(_rt, handle, fileOffset, data) {
+            const entry = openFiles.get(handle);
+            if (!entry)
+                return $err($mkTup([6n, $mkStr("file handle is closed or invalid")]));
+            try {
+                const off = Number(fileOffset);
+                if (off < 0)
+                    return $err($mkTup([6n, $mkStr("negative file offset")]));
+                const bytes = $unwrapDraft(data).b;
+                if (bytes.length === 0)
+                    return $ok(0n);
+                const n = fs.writeSync(entry.fd, bytes, 0, bytes.length, off);
+                return $ok(BigInt(n));
+            }
+            catch (e) {
+                return fsErr(e);
+            }
+        },
+        fsFileSeek(_rt, handle, whence, offset) {
+            const entry = openFiles.get(handle);
+            if (!entry)
+                return $err($mkTup([6n, $mkStr("file handle is closed or invalid")]));
+            try {
+                const w = Number(whence);
+                const off = Number(offset);
+                let next = 0;
+                if (w === 0)
+                    next = off;
+                else if (w === 1)
+                    next = entry.pos + off;
+                else if (w === 2)
+                    next = fs.fstatSync(entry.fd).size + off;
+                else
+                    return $err($mkTup([6n, $mkStr("invalid seek whence")]));
+                if (next < 0)
+                    return $err($mkTup([6n, $mkStr("seek before start of file")]));
+                entry.pos = next;
+                return $ok(BigInt(next));
+            }
+            catch (e) {
+                return fsErr(e);
+            }
+        },
+        fsFileSetLen(_rt, handle, size) {
+            const entry = openFiles.get(handle);
+            if (!entry)
+                return $err($mkTup([6n, $mkStr("file handle is closed or invalid")]));
+            try {
+                fs.ftruncateSync(entry.fd, Number(size));
+                return $ok($UNIT);
+            }
+            catch (e) {
+                return fsErr(e);
+            }
+        },
+        fsFileFlush(_rt, handle) {
+            if (!openFiles.has(handle)) {
+                return $err($mkTup([6n, $mkStr("file handle is closed or invalid")]));
+            }
+            return $ok($UNIT);
+        },
+        fsFileSync(_rt, handle) {
+            const entry = openFiles.get(handle);
+            if (!entry)
+                return $err($mkTup([6n, $mkStr("file handle is closed or invalid")]));
+            try {
+                fs.fsyncSync(entry.fd);
+                return $ok($UNIT);
+            }
+            catch (e) {
+                return fsErr(e);
+            }
+        },
+        fsFileMetadata(_rt, handle) {
+            const entry = openFiles.get(handle);
+            if (!entry)
+                return $err($mkTup([6n, $mkStr("file handle is closed or invalid")]));
+            try {
+                return encodeStat(fs.fstatSync(entry.fd));
+            }
+            catch (e) {
+                return fsErr(e);
+            }
+        },
+        fsFileClose(_rt, handle) {
+            const id = handle;
+            const entry = openFiles.get(id);
+            if (entry) {
+                openFiles.delete(id);
+                try {
+                    fs.closeSync(entry.fd);
+                }
+                catch { }
+            }
+            return $UNIT;
         },
         procRun(_rt, program, args, cwd, envMap, clearEnv, stdin, timeoutMs) {
             try {
