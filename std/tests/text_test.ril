@@ -1,7 +1,7 @@
 -- Native unit tests for `String`, `Bytes`, `Int`, `Float`, and `Path`.
 
 use std/path
-use std/test::(Case, assert_eq, assert_panics)
+use std/test::(Case, assert, assert_eq, assert_panics)
 
 meta[Case]
 fn string_builder_and_utf8_operations() -> () {
@@ -217,4 +217,44 @@ fn bytes_and_string_cursors_ascii_and_invalid_utf8_coverage() -> () {
     assert_eq(String::from_scalar(0xDFFF), None)
     assert_eq(String::from_scalar(0x110000), None)
     assert_eq(String::from_scalars([65, 0xD800]), None)
+}
+
+meta[Case]
+fn bytes_builder_copy_slice_from_slice_and_slice_cursor() -> () {
+    -- Contiguous Bytes::Builder
+    let mut b = Bytes::Builder::with_capacity(32)
+    assert(Bytes::Builder::is_empty(ref b))
+    Bytes::Builder::push_str(mut b, "hello ")
+    Bytes::Builder::push_u8(mut b, 'R')
+    Bytes::Builder::push_byte(mut b, 'i')
+    Bytes::Builder::push_slice(mut b, bytes"l!")
+    let extra: []U8 = [32, 65, 66, 67, 33]
+    Bytes::Builder::push_range(mut b, extra, 1, 3)
+    assert_eq(Bytes::Builder::len(ref b), 13)
+    assert_eq(Bytes::Builder::finish(ref b), bytes"hello Ril!ABC")
+    Bytes::Builder::clear(mut b)
+    assert(Bytes::Builder::is_empty(ref b))
+    Bytes::Builder::push(mut b, bytes"ok")
+    assert_eq(Bytes::Builder::finish(ref b), bytes"ok")
+
+    -- Bytes::copy_slice (bytes/[]U8/Sys::Buffer) and Bytes::from_slice
+    let mut buf: []U8 = [0, 1, 2, 3, 4, 5, 6, 7]
+    Bytes::copy_slice(mut buf, 2, bytes"ABCD", 1, 2)
+    assert_eq(Bytes::from_slice(ref buf, 1, 4), bytes"\x01BC\x04")
+    let src_arr: []U8 = ['x', 'y', 'z', 'w']
+    Bytes::copy_slice(mut buf, 4, src_arr, 1, 3)
+    assert_eq(Bytes::from_slice(ref buf, 2, 5), bytes"BCyzw")
+
+    -- Bytes::SliceCursor
+    let payload = bytes"  k=v\nend"
+    let mut sc = Bytes::SliceCursor::create()
+    Bytes::SliceCursor::skip_while(mut sc, payload, \x -> x == ' ')
+    assert_eq(Bytes::SliceCursor::position(ref sc), 2)
+    assert(Bytes::SliceCursor::peek_matches(ref sc, payload, bytes"k="))
+    assert(Bytes::SliceCursor::consume(mut sc, payload, bytes"k="))
+    assert_eq(Bytes::SliceCursor::next(mut sc, payload), Some('v'))
+    assert(Bytes::SliceCursor::consume_byte(mut sc, payload, '\n'))
+    assert_eq(Bytes::SliceCursor::remaining(ref sc, payload), 3)
+    Bytes::SliceCursor::advance(mut sc, payload, 10)
+    assert(Bytes::SliceCursor::is_eof(ref sc, payload))
 }

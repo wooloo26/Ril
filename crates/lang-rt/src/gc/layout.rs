@@ -317,6 +317,61 @@ impl GcPackedArray {
         true
     }
 
+    /// Reserves space for `additional` more elements and copies raw bytes (for `PACKED_U8`).
+    pub fn extend_u8_slice(&mut self, bytes: &[u8]) -> bool {
+        debug_assert_eq!(self.elem_kind(), lang_abi::heap::PACKED_U8);
+        let add = bytes.len();
+        if add == 0 {
+            return true;
+        }
+        let Some(needed) = self.len.checked_add(add) else {
+            return false;
+        };
+        if needed > self.cap {
+            let mut new_cap = if self.cap == 0 { 16 } else { self.cap };
+            while new_cap < needed {
+                new_cap = new_cap.checked_mul(2).unwrap_or(needed);
+            }
+            if (self.header.flags & lang_abi::heap::FLAG_ARENA) != 0 {
+                let owner = self.header.next.cast::<lang_rt_core::SysArenaHeader>();
+                // SAFETY: `owner` is the live owning bump arena of this `FLAG_ARENA` packed array.
+                let new_ptr = unsafe { lang_rt_core::arena_alloc_aligned(owner, new_cap, 8) };
+                if new_ptr.is_null() {
+                    return false;
+                }
+                if self.len > 0 && !self.ptr.is_null() {
+                    // SAFETY: copies `self.len` initialized bytes into disjoint `new_ptr`.
+                    unsafe { std::ptr::copy_nonoverlapping(self.ptr, new_ptr, self.len) };
+                }
+                self.ptr = new_ptr;
+                self.cap = new_cap;
+            } else {
+                let new_layout =
+                    Layout::from_size_align(new_cap, 8).unwrap_or_else(|_| std::process::abort());
+                let new_ptr = if self.cap == 0 || self.ptr.is_null() {
+                    // SAFETY: `new_cap > 0`.
+                    unsafe { std::alloc::alloc(new_layout) }
+                } else {
+                    let old_layout = Layout::from_size_align(self.cap, 8)
+                        .unwrap_or_else(|_| std::process::abort());
+                    // SAFETY: `ptr` was allocated with `old_layout`.
+                    unsafe { std::alloc::realloc(self.ptr, old_layout, new_cap) }
+                };
+                if new_ptr.is_null() {
+                    std::alloc::handle_alloc_error(new_layout);
+                }
+                self.ptr = new_ptr;
+                self.cap = new_cap;
+            }
+        }
+        // SAFETY: `self.len + add <= self.cap` and `bytes` is disjoint from freshly-reserved tail.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr.add(self.len), add);
+        }
+        self.len = needed;
+        true
+    }
+
     pub(crate) fn drop_backing(&mut self) {
         if self.cap > 0 && !self.ptr.is_null() && (self.header.flags & FLAG_UNMANAGED) == 0 {
             let layout = Layout::from_size_align(self.cap * self.elem_size(), 8)

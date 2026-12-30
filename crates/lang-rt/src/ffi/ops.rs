@@ -670,6 +670,89 @@ crate::__define_runtime_functions! {
         };
         rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(bytes)))
     }
+    fn lrt_bytes_copy_slice(rt, dst: Value, dst_off: Value, src: Value, src_off: Value, count: Value) -> Value {
+        let dst = rt.gc.draft_read(dst).unwrap_or(dst);
+        let src = rt.gc.draft_read(src).unwrap_or(src);
+        let (Some(doff), Some(soff), Some(cnt)) = (
+            rt.gc.integer(dst_off).and_then(|v| v.to_usize()),
+            rt.gc.integer(src_off).and_then(|v| v.to_usize()),
+            rt.gc.integer(count).and_then(|v| v.to_usize()),
+        ) else {
+            rt.raise("Bytes::copy_slice offset or count out of bounds");
+            return Value::UNIT;
+        };
+        if cnt == 0 {
+            return Value::UNIT;
+        }
+        if (src.0 & 1) == 0
+            && let Some(ObjRef::Bytes(slice)) = rt.gc.object(src)
+        {
+            let Some(sub) = soff.checked_add(cnt).and_then(|end| slice.get(soff..end)) else {
+                rt.raise("Bytes::copy_slice source range out of bounds");
+                return Value::UNIT;
+            };
+            let copied = sub.to_vec();
+            if !lang_rt_core::sys_copy_bytes_into_dst_at(dst.0, doff, &copied) {
+                rt.raise("Bytes::copy_slice destination range out of bounds");
+            }
+            return Value::UNIT;
+        }
+        if !lang_rt_core::sys_bytes_copy_slice(
+            dst.0,
+            rt.gc.int_i64(doff as i64).0,
+            src.0,
+            rt.gc.int_i64(soff as i64).0,
+            rt.gc.int_i64(cnt as i64).0,
+        ) {
+            rt.raise("Bytes::copy_slice out of bounds");
+        }
+        Value::UNIT
+    }
+    fn lrt_bytes_from_slice(rt, src: Value, offset: Value, count: Value) -> Value {
+        let src = rt.gc.draft_read(src).unwrap_or(src);
+        let (Some(off), Some(cnt)) = (
+            rt.gc.integer(offset).and_then(|v| v.to_usize()),
+            rt.gc.integer(count).and_then(|v| v.to_usize()),
+        ) else {
+            rt.raise("Bytes::from_slice offset or count out of bounds");
+            return Value::UNIT;
+        };
+        let Some(bytes) = extract_byte_seq_range(rt, src, off, cnt) else {
+            rt.raise("Bytes::from_slice range out of bounds");
+            return Value::UNIT;
+        };
+        rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(bytes)))
+    }
+    fn lrt_bytes_extend_slice(rt, dst: Value, src: Value, offset: Value, count: Value) -> Value {
+        let dst = rt.gc.draft_read(dst).unwrap_or(dst);
+        let src = rt.gc.draft_read(src).unwrap_or(src);
+        let (Some(off), Some(cnt)) = (
+            rt.gc.integer(offset).and_then(|v| v.to_usize()),
+            rt.gc.integer(count).and_then(|v| v.to_usize()),
+        ) else {
+            rt.raise("Bytes::extend_slice offset or count out of bounds");
+            return Value::UNIT;
+        };
+        if cnt == 0 {
+            return Value::UNIT;
+        }
+        let Some(bytes) = extract_byte_seq_range(rt, src, off, cnt) else {
+            rt.raise("Bytes::extend_slice source range out of bounds");
+            return Value::UNIT;
+        };
+        extend_u8_array(rt, dst, &bytes);
+        Value::UNIT
+    }
+    fn lrt_bytes_extend_str(rt, dst: Value, text: Value) -> Value {
+        let dst = rt.gc.draft_read(dst).unwrap_or(dst);
+        let Some(bytes) = borrow_str(rt, text).map(|s| s.as_bytes().to_vec()) else {
+            return rt.checked(Err("expected str"));
+        };
+        if !bytes.is_empty() {
+            extend_u8_array(rt, dst, &bytes);
+        }
+        Value::UNIT
+    }
     fn lrt_bytes_concat_all(rt, parts: Value) -> Value {
         let parts = rt.gc.draft_read(parts).unwrap_or(parts);
         let Some(ObjRef::Array(items)) = rt.gc.object(parts) else {
@@ -899,4 +982,56 @@ fn format_i64_radix(value: i64, radix: u32) -> String {
     }
     digits.reverse();
     String::from_utf8(digits).unwrap_or_else(|_| "0".to_owned())
+}
+
+fn extract_byte_seq_range(rt: &Runtime, src: Value, off: usize, cnt: usize) -> Option<Vec<u8>> {
+    if cnt == 0 {
+        return Some(Vec::new());
+    }
+    if (src.0 & 1) == 0
+        && let Some(ObjRef::Bytes(slice)) = rt.gc.object(src)
+    {
+        return off
+            .checked_add(cnt)
+            .and_then(|end| slice.get(off..end))
+            .map(|s| s.to_vec());
+    }
+    let mut out = vec![0u8; cnt];
+    if lang_rt_core::sys_read_byte_seq_range(src.0, off, &mut out) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "checks FLAG_SLICE_VIEW before extending a mutable U8 array"
+)]
+fn extend_u8_array(rt: &mut Runtime, dst: Value, bytes: &[u8]) {
+    if let Some(p) = dst.as_ptr() {
+        // SAFETY: live heap or stack-view array header.
+        let flags = unsafe { std::ptr::read(&raw const (*p).flags) };
+        if (flags & lang_abi::heap::FLAG_SLICE_VIEW) != 0 {
+            rt.raise("cannot resize a fixed split slice view");
+            return;
+        }
+    }
+    match rt.gc.object_mut(dst) {
+        Some(crate::gc::ObjMut::PackedArray(arr))
+            if arr.elem_kind() == lang_abi::heap::PACKED_U8 =>
+        {
+            if !arr.extend_u8_slice(bytes) {
+                rt.raise("arena out of memory");
+            }
+        }
+        Some(crate::gc::ObjMut::Array(items)) => {
+            for &b in bytes {
+                items.push(Value(
+                    ((i64::from(b) as u64) << 1) | lang_abi::value::SMALL_INT_TAG,
+                ));
+            }
+        }
+        _ => rt.raise("Bytes::Builder requires a mutable []U8 buffer"),
+    }
 }

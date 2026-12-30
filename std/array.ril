@@ -1,5 +1,6 @@
 -- Dynamic and fixed-length array operations.
 
+use std/core
 use std/core::PopPost
 
 fn min_int(a: int, b: int) -> ..=a |> ..=b {
@@ -286,17 +287,9 @@ pub ref fn binary_search_by<T>(ref xs: [via]T, compare: fn(via T) @& -> Ordering
     }
 }
 
-fn compare_orderable<T: Orderable>(a: T, b: T) -> Ordering {
-    match {
-        a < b || (a == a && b != b) -> Ordering::Less
-        a > b || (b == b && a != a) -> Ordering::Greater
-        _ -> Ordering::Equal
-    }
-}
-
 -- Binary searches ascending-sorted `xs` for `target`, returning `Ok(index)` or `Err(insert_index)`.
 pub ref fn binary_search<T: Orderable>(ref xs: []T, target: T) -> !<U62 |> InBounds<xs>, U62> {
-    binary_search_by(ref xs, \elem -> compare_orderable(elem, target))
+    binary_search_by(ref xs, \elem -> Core::compare(elem, target))
 }
 
 -- Returns the smallest element of `xs` according to `compare`, or `None` if empty.
@@ -345,7 +338,7 @@ pub ref fn min<T: Orderable>(ref xs: []T) -> ?T {
         return None
     }
     let best = for 1..n as i, 0 as best {
-        if compare_orderable(xs[i], xs[best]) == Ordering::Less { i } else { best }
+        if Core::compare(xs[i], xs[best]) == Ordering::Less { i } else { best }
     }
     Some(xs[best])
 }
@@ -357,7 +350,7 @@ pub ref fn max<T: Orderable>(ref xs: []T) -> ?T {
         return None
     }
     let best = for 1..n as i, 0 as best {
-        if compare_orderable(xs[i], xs[best]) == Ordering::Greater { i } else { best }
+        if Core::compare(xs[i], xs[best]) == Ordering::Greater { i } else { best }
     }
     Some(xs[best])
 }
@@ -369,7 +362,7 @@ pub ref fn is_sorted<T: Orderable>(ref xs: []T) -> bool {
         return true
     }
     for 1..n as i {
-        if compare_orderable(xs[i - 1], xs[i]) == Ordering::Greater {
+        if Core::compare(xs[i - 1], xs[i]) == Ordering::Greater {
             break false
         }
     } else {
@@ -549,6 +542,19 @@ pub ref fn find_index<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> ?(U62 |>
     for 0..len(ref xs) as i {
         if pred(xs[i]) {
             break Some(i)
+        }
+    } else {
+        None
+    }
+}
+
+-- Applies `f` to each element of `xs` in order and returns the first `Some` result, or `None`.
+pub ref fn find_map<T, U>(ref xs: [via]T, f: fn(via T) @& -> via ?U) -> via(f) ?U {
+    for xs as via x {
+        -- lint: allow(single_arm_match) -- `match via` preserves mode-polymorphic provenance
+        match via f(x) {
+            Some(mapped) -> break Some(mapped)
+            None -> ()
         }
     } else {
         None

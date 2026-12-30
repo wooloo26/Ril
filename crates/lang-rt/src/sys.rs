@@ -400,19 +400,31 @@ pub(crate) fn time_now_ns(rt: &mut Runtime) -> Value {
 }
 
 pub(crate) fn time_unix_ms(rt: &mut Runtime) -> Value {
-    let ms = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0u128, |d| d.as_millis())
-        .min(4_611_686_018_427_387_903u128) as i64;
+    let ms: i64 = match std::time::SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+        Err(e) => {
+            let neg = i128::try_from(e.duration().as_millis()).unwrap_or(i128::MAX);
+            (-neg).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+        }
+    };
     rt.gc.int_i64(ms)
 }
 
 pub(crate) fn time_unix_ns(rt: &mut Runtime) -> Value {
-    let ns = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0u128, |d| d.as_nanos())
-        .min(4_611_686_018_427_387_903u128) as i64;
+    let ns: i64 = match std::time::SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_nanos()).unwrap_or(i64::MAX),
+        Err(e) => {
+            let neg = i128::try_from(e.duration().as_nanos()).unwrap_or(i128::MAX);
+            (-neg).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+        }
+    };
     rt.gc.int_i64(ns)
+}
+
+pub(crate) fn time_local_offset_sec(rt: &mut Runtime, unix_seconds: i64) -> Value {
+    let val =
+        lang_rt_core::local_offset_seconds(unix_seconds).map_or(i64::from(i32::MIN), i64::from);
+    rt.gc.int_i64(val)
 }
 
 // ---------------------------------------------------------------------------

@@ -68,3 +68,47 @@ pub fn flatten<T>(via opt: ??T) -> via(opt) ?T {
         _ -> None
     }
 }
+
+-- Transposes an `Option` of a `Result` into a `Result` of an `Option`.
+pub fn transpose<T, E>(via opt: ?!<T, E>) -> via(opt) !<?T, E> {
+    match via opt {
+        Some(inner) -> match via inner {
+            Ok(v) -> Ok(Some(v))
+            Err(e) -> Err(e)
+        }
+        None -> Ok(None)
+    }
+}
+
+-- Combines two options into `Some(x, y)` when both are `Some`, otherwise `None`.
+pub fn zip<A, B>(a: ?A, b: ?B) -> ?(A, B) {
+    match a {
+        Some(x) -> match b {
+            Some(y) -> Some(x, y)
+            None -> None
+        }
+        None -> None
+    }
+}
+
+-- Collects `xs` into `Some(values)` when every element is `Some`, or returns `None`.
+pub fn collect<T>(via xs: []?T) @gc -> ?[]T {
+    let values = {
+        let mut out: []T = Array::with_capacity(len(ref xs))
+        var saw_none = false
+        for xs as item {
+            match item {
+                Some(v) ->
+                    if !saw_none {
+                        Array::push(mut out, v)
+                    }
+                None -> saw_none = true
+            }
+        }
+        if saw_none {
+            return None
+        }
+        out
+    }
+    Some(values)
+}

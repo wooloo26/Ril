@@ -517,6 +517,9 @@ impl TypedProgram {
                     | Intrinsic::SysStrCopyBytes
                     | Intrinsic::SysFormatF64
                     | Intrinsic::SysFormatF32
+                    | Intrinsic::BytesCopySlice
+                    | Intrinsic::BytesFromSlice
+                    | Intrinsic::BytesExtendSlice
             );
         }
         let callee_sig = match self.types.get(&callee_node.span) {

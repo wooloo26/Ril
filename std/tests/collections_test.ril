@@ -593,3 +593,66 @@ fn collections_exhaustive_array_deque_heap_map_set_coverage() -> () {
     Set::clear(mut sc_mut)
     assert_eq(len(ref sc_mut), 0)
 }
+
+meta[Case]
+fn array_find_map_and_heap_keyed_indexed() -> () {
+    -- Array::find_map
+    let words = ["abc", "42", "99"]
+    let first_num = Array::find_map(words, \s -> Int::parse(s))
+    assert_eq(first_num, Some(42))
+    assert_eq(Array::find_map(["a", "b"], \s -> Int::parse(s)), None)
+
+    -- Heap::Keyed
+    let mut kh = Heap::Keyed::create<int, str>()
+    assert(Heap::Keyed::is_empty(ref kh))
+    Heap::Keyed::push(mut kh, 30, "low")
+    Heap::Keyed::push(mut kh, 10, "high")
+    Heap::Keyed::push(mut kh, 20, "mid")
+    assert_eq(Heap::Keyed::len(ref kh), 3)
+    assert_eq(Heap::Keyed::peek(ref kh), Some(10, "high"))
+    assert_eq(Heap::Keyed::to_sorted_array(ref kh), [(10, "high"), (20, "mid"), (30, "low")])
+    assert_eq(Heap::Keyed::pop(mut kh), Some(10, "high"))
+    assert_eq(Heap::Keyed::pop(mut kh), Some(20, "mid"))
+    Heap::Keyed::clear(mut kh)
+    assert(Heap::Keyed::is_empty(ref kh))
+
+    -- Heap::Indexed with O(log n) update_key, remove, and ABA generational EntryId safety
+    let mut ih = Heap::Indexed::create<int, str>()
+    let id_a = Heap::Indexed::push(mut ih, 50, "a")
+    let id_b = Heap::Indexed::push(mut ih, 20, "b")
+    let id_c = Heap::Indexed::push(mut ih, 40, "c")
+    assert_eq(Heap::Indexed::len(ref ih), 3)
+    assert(Heap::Indexed::contains(ref ih, id_a))
+    assert_eq(Heap::Indexed::get(ref ih, id_b), Some(20, "b"))
+    assert_eq(Heap::Indexed::peek(ref ih), Some(id_b, 20, "b"))
+
+    -- Decrease key of `a` from 50 to 5 -> becomes new min
+    assert(Heap::Indexed::update_key(mut ih, id_a, 5))
+    assert_eq(Heap::Indexed::peek(ref ih), Some(id_a, 5, "a"))
+    assert(Heap::Indexed::update_value(mut ih, id_a, "alpha"))
+    assert_eq(Heap::Indexed::get(ref ih, id_a), Some(5, "alpha"))
+
+    -- Increase key of `a` from 5 to 100 -> `b` (20) becomes min again
+    assert(Heap::Indexed::update_key(mut ih, id_a, 100))
+    assert_eq(Heap::Indexed::peek(ref ih), Some(id_b, 20, "b"))
+
+    -- Remove `c` directly
+    assert_eq(Heap::Indexed::remove(mut ih, id_c), Some(40, "c"))
+    assert(!Heap::Indexed::contains(ref ih, id_c))
+    assert_eq(Heap::Indexed::remove(mut ih, id_c), None)
+    assert(!Heap::Indexed::update_key(mut ih, id_c, 1))
+
+    -- Push reuses freed slot with incremented generation -> old `id_c` stays stale!
+    let id_d = Heap::Indexed::push(mut ih, 15, "d")
+    assert(!Heap::Indexed::contains(ref ih, id_c))
+    assert(Heap::Indexed::contains(ref ih, id_d))
+    assert_eq(Heap::Indexed::pop(mut ih), Some(id_d, 15, "d"))
+    assert_eq(Heap::Indexed::pop(mut ih), Some(id_b, 20, "b"))
+    assert_eq(Heap::Indexed::pop(mut ih), Some(id_a, 100, "alpha"))
+    assert_eq(Heap::Indexed::pop(mut ih), None)
+
+    let id_e = Heap::Indexed::push(mut ih, 1, "e")
+    Heap::Indexed::clear(mut ih)
+    assert(Heap::Indexed::is_empty(ref ih))
+    assert(!Heap::Indexed::contains(ref ih, id_e))
+}

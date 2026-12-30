@@ -10,8 +10,11 @@ import {
   $mkStr,
   $NONE,
   $some,
+  $UNIT,
   $unwrapDraft,
   K_ARR,
+  K_BYTES,
+  K_STR,
   K_VIEW,
   type RilArray,
   type RilBytes,
@@ -44,6 +47,61 @@ function extractBytes(arr: RilValue): Uint8Array | null {
     out[i] = Number(b);
   }
   return out;
+}
+
+function extractBytesRange(
+  rt: RilRuntime,
+  src: RilValue,
+  off: number,
+  count: number,
+): Uint8Array | null {
+  if (!Number.isSafeInteger(off) || !Number.isSafeInteger(count) || off < 0 || count < 0) {
+    return null;
+  }
+  if (count === 0) return new Uint8Array(0);
+  if (typeof src === "bigint" && rt.sysBufs) {
+    const entry = rt.sysBufs.get(Number(src));
+    if (!entry || !(entry.typed instanceof Uint8Array) || off + count > entry.typed.length) {
+      return null;
+    }
+    return entry.typed.slice(off, off + count);
+  }
+  const raw = $unwrapDraft(src);
+  if ($isRilObj(raw) && raw.k === K_BYTES) {
+    if (off + count > raw.b.length) return null;
+    return raw.b.slice(off, off + count);
+  }
+  if ($isRilObj(raw) && raw.k === K_VIEW) {
+    if (off + count > raw.len) return null;
+    if (raw.kind === "bytes" && $isRilObj(raw.target)) {
+      const start = raw.off + off;
+      return (raw.target as RilBytes).b.slice(start, start + count);
+    }
+    if (raw.kind === "sysbuf" && rt.sysBufs) {
+      const entry = rt.sysBufs.get(Number(raw.target));
+      if (!entry || !(entry.typed instanceof Uint8Array)) return null;
+      const start = raw.off + off;
+      return entry.typed.slice(start, start + count);
+    }
+    const out = new Uint8Array(count);
+    for (let i = 0; i < count; i++) {
+      const b = raw.get(raw.off + off + i);
+      if (typeof b !== "bigint" || b < 0n || b > 255n) return null;
+      out[i] = Number(b);
+    }
+    return out;
+  }
+  if ($isRilObj(raw) && raw.k === K_ARR) {
+    if (off + count > raw.e.length) return null;
+    const out = new Uint8Array(count);
+    for (let i = 0; i < count; i++) {
+      const b = raw.e[off + i];
+      if (typeof b !== "bigint" || b < 0n || b > 255n) return null;
+      out[i] = Number(b);
+    }
+    return out;
+  }
+  return null;
 }
 // @ril-end-section
 
@@ -230,6 +288,125 @@ registerOps({
       return $mkBytes(new Uint8Array(0));
     }
     return $mkBytes(out);
+  },
+  bytesCopySlice(
+    rt: RilRuntime,
+    dst: RilValue,
+    dstOff: RilValue,
+    src: RilValue,
+    srcOff: RilValue,
+    count: RilValue,
+  ): RilValue {
+    const doff = Number(dstOff);
+    const soff = Number(srcOff);
+    const cnt = Number(count);
+    if (
+      !Number.isSafeInteger(doff) ||
+      !Number.isSafeInteger(soff) ||
+      !Number.isSafeInteger(cnt) ||
+      doff < 0 ||
+      soff < 0 ||
+      cnt < 0
+    ) {
+      rt.raise("Bytes::copy_slice offset or count out of bounds");
+      return $UNIT;
+    }
+    if (cnt === 0) return $UNIT;
+    const bytes = extractBytesRange(rt, src, soff, cnt);
+    if (!bytes) {
+      rt.raise("Bytes::copy_slice source range out of bounds");
+      return $UNIT;
+    }
+    if (typeof dst === "bigint" && rt.sysBufs) {
+      const entry = rt.sysBufs.get(Number(dst));
+      if (!entry || !(entry.typed instanceof Uint8Array) || doff + cnt > entry.typed.length) {
+        rt.raise("Bytes::copy_slice destination range out of bounds");
+        return $UNIT;
+      }
+      entry.typed.set(bytes, doff);
+      return $UNIT;
+    }
+    const target = $unwrapDraft(dst);
+    if ($isRilObj(target) && target.k === K_VIEW) {
+      if (doff + cnt > target.len) {
+        rt.raise("Bytes::copy_slice destination range out of bounds");
+        return $UNIT;
+      }
+      if (target.kind === "sysbuf" && rt.sysBufs) {
+        const entry = rt.sysBufs.get(Number(target.target));
+        if (!entry || !(entry.typed instanceof Uint8Array)) {
+          rt.raise("Bytes::copy_slice destination range out of bounds");
+          return $UNIT;
+        }
+        entry.typed.set(bytes, target.off + doff);
+        return $UNIT;
+      }
+      for (let i = 0; i < cnt; i++) {
+        target.set(target.off + doff + i, BigInt(bytes[i]!));
+      }
+      return $UNIT;
+    }
+    if ($isRilObj(target) && target.k === K_ARR) {
+      if (doff + cnt > target.e.length) {
+        rt.raise("Bytes::copy_slice destination range out of bounds");
+        return $UNIT;
+      }
+      for (let i = 0; i < cnt; i++) {
+        target.e[doff + i] = BigInt(bytes[i]!);
+      }
+      return $UNIT;
+    }
+    rt.raise("Bytes::copy_slice destination is not a mutable byte slice");
+    return $UNIT;
+  },
+  bytesFromSlice(rt: RilRuntime, src: RilValue, offset: RilValue, count: RilValue): RilBytes {
+    const bytes = extractBytesRange(rt, src, Number(offset), Number(count));
+    if (!bytes) {
+      rt.raise("Bytes::from_slice range out of bounds");
+      return $mkBytes(new Uint8Array(0));
+    }
+    return $mkBytes(bytes);
+  },
+  bytesExtendSlice(
+    rt: RilRuntime,
+    dst: RilValue,
+    src: RilValue,
+    offset: RilValue,
+    count: RilValue,
+  ): RilValue {
+    const cnt = Number(count);
+    if (cnt === 0) return $UNIT;
+    const bytes = extractBytesRange(rt, src, Number(offset), cnt);
+    if (!bytes) {
+      rt.raise("Bytes::extend_slice source range out of bounds");
+      return $UNIT;
+    }
+    const target = $unwrapDraft(dst);
+    if (!$isRilObj(target) || target.k !== K_ARR) {
+      rt.raise("cannot resize a non-array byte buffer");
+      return $UNIT;
+    }
+    for (let i = 0; i < bytes.length; i++) {
+      target.e.push(BigInt(bytes[i]!));
+    }
+    return $UNIT;
+  },
+  bytesExtendStr(rt: RilRuntime, dst: RilValue, text: RilValue): RilValue {
+    const raw = $unwrapDraft(text);
+    if (!$isRilObj(raw) || raw.k !== K_STR) {
+      rt.raise("expected str");
+      return $UNIT;
+    }
+    const target = $unwrapDraft(dst);
+    if (!$isRilObj(target) || target.k !== K_ARR) {
+      rt.raise("cannot resize a non-array byte buffer");
+      return $UNIT;
+    }
+    const bytes = $encodeUtf8(raw).b;
+    for (let i = 0; i < bytes.length; i++) {
+      target.e.push(BigInt(bytes[i]!));
+    }
+    return $UNIT;
   },
   bytesConcatAll(_rt: RilRuntime, arr: RilValue): RilBytes {
     const a = $unwrapDraft(arr) as RilArray;

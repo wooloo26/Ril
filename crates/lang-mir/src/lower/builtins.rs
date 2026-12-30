@@ -119,6 +119,14 @@ impl Builder<'_, '_> {
             self.disarm_consumed_args(args);
             return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![k, val]));
         }
+        if intrinsic == Some(Intrinsic::TimeLocalOffsetSec)
+            && let [sec_arg] = args
+        {
+            let sec = self.expr(sec_arg.value)?;
+            let sec_raw = self.instruction(Instruction::UnboxI64(sec));
+            self.disarm_consumed_args(args);
+            return Ok(self.runtime(RuntimeOp::TimeLocalOffsetSec, vec![sec_raw]));
+        }
         if intrinsic == Some(Intrinsic::SysFdIoctl)
             && let [fd_arg, req_arg, arg_arg] = args
         {

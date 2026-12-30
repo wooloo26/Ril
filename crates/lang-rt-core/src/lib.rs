@@ -27,7 +27,7 @@ mod tests;
 pub use arena::*;
 pub use buf::*;
 pub use handles::*;
-pub use os::os_abort;
+pub use os::{local_offset_seconds, os_abort};
 pub use sret::*;
 pub use sync::visit_sync_roots;
 pub use sys_ops::*;

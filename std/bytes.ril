@@ -121,8 +121,38 @@ pub ref fn contains(
 -- Builds `bytes` from byte integers, returning `None` if any value is outside `0..=255`.
 pub ref fn from_array(ref values: []int) @gc -> ?(bytes |> SameLen<values>)
 
+mut fn extend_slice_raw(
+    mut dst: []U8,
+    ref src: []U8,
+    offset: U62,
+    count: U62,
+) @gc -> ()
+
+mut fn extend_str_raw(mut dst: []U8, text: str) @gc -> ()
+
 -- Builds `bytes` directly from a `[]U8` slice without range validation.
 pub ref fn from_u8(ref values: []U8) @gc -> bytes |> SameLen<values>
+
+-- Copies `count` bytes from `src[src_offset..]` into `dst[dst_offset..]` in place (overlap-safe).
+pub mut fn copy_slice(
+    mut dst: [n]U8,
+    dst_offset: U62,
+    ref src: []U8,
+    src_offset: U62,
+    count: U62,
+) -> ()
+where
+    dst_offset + count <= Len<dst>
+    src_offset + count <= Len<src>
+    -> Len<dst> == Len<Pre<dst>>
+
+-- Allocates a `bytes` snapshot copied from `src[offset..offset + count]`.
+pub ref fn from_slice(
+    ref src: []U8,
+    offset: U62,
+    count: U62,
+) @gc -> bytes |> LenEq<count>
+where offset + count <= Len<src>
 
 -- Copies every byte of `data` into a new `[]int`.
 pub fn to_array(data: bytes) @gc -> new []int |> SameLen<data> {
@@ -157,31 +187,77 @@ pub fn to_hex(data: bytes) @gc -> str
 -- Decodes an even-length hexadecimal string (ignoring ASCII whitespace) into raw `bytes`.
 pub fn from_hex(hex: str) @gc -> ?bytes
 
--- Incremental mutable byte builder.
+-- Incremental mutable byte builder backed by a contiguous `[]U8` buffer.
 pub sub Builder {
-    -- Sealed chunked byte builder handle.
-    pub type(sub) nom Builder(.{ mut chunks: []bytes })
+    use std/core
+
+    -- Sealed contiguous byte builder handle.
+    pub type(sub) nom Builder(.{ mut buf: []U8 })
 
     -- Creates an empty byte builder.
     pub fn create() @gc -> new Builder {
-        Builder::(.{ mut chunks: [] })
+        Builder::(.{ mut buf: [] })
+    }
+
+    -- Creates an empty byte builder pre-allocated for at least `capacity` bytes.
+    pub fn with_capacity(capacity: Nat) @gc -> new Builder {
+        Builder::(.{ mut buf: Array::with_capacity(capacity) })
+    }
+
+    -- Returns the number of bytes buffered in `b`.
+    pub ref fn len(ref b: Builder) -> Nat {
+        Core::len(ref b._.buf)
+    }
+
+    -- Reports whether `b` holds zero bytes.
+    pub ref fn is_empty(ref b: Builder) -> bool {
+        Core::len(ref b._.buf) == 0
+    }
+
+    -- Discards all buffered bytes in `b` while retaining allocated capacity.
+    pub mut fn clear(mut b: Builder) -> () {
+        Array::clear(mut b._.buf)
     }
 
     -- Appends `chunk` to `b`.
     pub mut fn push(mut b: Builder, chunk: bytes) @gc -> () {
-        Array::push(mut b._.chunks, chunk)
+        Super::extend_slice_raw(mut b._.buf, chunk, 0, Core::len(chunk))
     }
 
     -- Appends a single byte to `b`.
     pub mut fn push_byte(mut b: Builder, byte: U8) @gc -> () {
-        if let Some(chunk) = Super::from_array([byte]) {
-            Array::push(mut b._.chunks, chunk)
-        }
+        Array::push(mut b._.buf, byte)
     }
 
-    -- Materializes all pushed chunks into a single `bytes` value.
+    -- Appends a single `U8` byte to `b`.
+    pub mut fn push_u8(mut b: Builder, byte: U8) @gc -> () {
+        Array::push(mut b._.buf, byte)
+    }
+
+    -- Appends all bytes from `src` (`bytes`, `[]U8`, `[N]U8`, or `Sys::Buffer<U8>`) to `b`.
+    pub mut fn push_slice(mut b: Builder, ref src: []U8) @gc -> () {
+        Super::extend_slice_raw(mut b._.buf, ref src, 0, Core::len(ref src))
+    }
+
+    -- Appends `count` bytes starting at `offset` from `src` to `b`.
+    pub mut fn push_range(
+        mut b: Builder,
+        ref src: []U8,
+        offset: U62,
+        count: U62,
+    ) @gc -> ()
+    where offset + count <= Len<src> {
+        Super::extend_slice_raw(mut b._.buf, ref src, offset, count)
+    }
+
+    -- Appends the UTF-8 encoding of `text` directly to `b` without intermediate `bytes` allocation.
+    pub mut fn push_str(mut b: Builder, text: str) @gc -> () {
+        Super::extend_str_raw(mut b._.buf, text)
+    }
+
+    -- Materializes all buffered bytes into an immutable `bytes` snapshot.
     pub ref fn finish(ref b: Builder) @gc -> bytes {
-        Super::concat_all(ref b._.chunks)
+        Super::from_u8(ref b._.buf)
     }
 }
 
@@ -354,3 +430,141 @@ pub sub Cursor {
 }
 
 pub use Cursor::Cursor
+
+-- Zero-GC, zero-allocation byte position cursor operating on borrowed `ref []U8` slices.
+pub sub SliceCursor {
+    -- Flat value cursor holding only the current 0-based byte offset.
+    pub type(sub) nom SliceCursor(.{ var pos: U62 = 0 })
+
+    -- Creates a `SliceCursor` positioned at `pos` (default `0`).
+    pub fn create(pos: U62 = 0) -> new SliceCursor {
+        SliceCursor::(.{ var pos })
+    }
+
+    -- Returns the current byte offset of `c`.
+    pub ref fn position(ref c: SliceCursor) -> U62 {
+        c._.pos
+    }
+
+    -- Sets the byte offset of `c` to `offset`.
+    pub mut fn set_position(mut c: SliceCursor, offset: U62) -> () {
+        c._.pos = offset
+    }
+
+    -- Reports whether `c` has reached or passed the end of `data`.
+    pub ref fn is_eof(ref c: SliceCursor, ref data: []U8) -> bool {
+        c._.pos >= len(ref data)
+    }
+
+    -- Returns the number of unread bytes remaining in `data` from `c`'s offset.
+    pub ref fn remaining(ref c: SliceCursor, ref data: []U8) -> Nat {
+        let n = len(ref data)
+        let cur = c._.pos
+        if cur >= n { 0 } else { n - cur }
+    }
+
+    -- Peeks the next byte in `data` without advancing, returning `None` at EOF.
+    pub ref fn peek(ref c: SliceCursor, ref data: []U8) -> ?U8 {
+        let cur = c._.pos
+        if cur < len(ref data) {
+            Some(data[cur])
+        } else {
+            None
+        }
+    }
+
+    -- Peeks the byte at `c.pos + offset` without advancing, returning `None` if out of bounds.
+    pub ref fn peek_at(ref c: SliceCursor, ref data: []U8, offset: Nat) -> ?U8 {
+        let cur = c._.pos
+        let n = len(ref data)
+        if cur < n && offset < n - cur {
+            Some(data[cur + offset])
+        } else {
+            None
+        }
+    }
+
+    -- Reports whether `data` matches `prefix` at `c`'s current position.
+    pub ref fn peek_matches(ref c: SliceCursor, ref data: []U8, ref prefix: []U8) -> bool {
+        Super::matches_at(ref data, c._.pos, ref prefix)
+    }
+
+    -- Consumes and returns the next byte from `data`, returning `None` at EOF.
+    pub mut fn next(mut c: SliceCursor, ref data: []U8) -> ?U8 {
+        let cur = c._.pos
+        let n = len(ref data)
+        if cur < n {
+            c._.pos = cur + 1
+            Some(data[cur])
+        } else {
+            None
+        }
+    }
+
+    -- Advances `c` by `count` bytes, clamped to `len(ref data)`.
+    pub mut fn advance(mut c: SliceCursor, ref data: []U8, count: Nat = 1) -> () {
+        let n = len(ref data)
+        let cur = c._.pos
+        if cur >= n {
+            return
+        }
+        let rem = n - cur
+        c._.pos = if count >= rem { n } else { cur + count }
+    }
+
+    -- Consumes `expected` if present at the current position, returning whether it matched.
+    pub mut fn consume_byte(mut c: SliceCursor, ref data: []U8, expected: U8) -> bool {
+        let cur = c._.pos
+        let n = len(ref data)
+        if cur < n && data[cur] == expected {
+            c._.pos = cur + 1
+            true
+        } else {
+            false
+        }
+    }
+
+    -- Consumes `prefix` if present at the current position, returning whether it matched.
+    pub mut fn consume(mut c: SliceCursor, ref data: []U8, ref prefix: []U8) -> bool {
+        if Super::matches_at(ref data, c._.pos, ref prefix) {
+            c._.pos += len(ref prefix)
+            true
+        } else {
+            false
+        }
+    }
+
+    -- Advances `c` until reaching `target` (leaving `c` on `target`) or EOF.
+    pub mut fn skip_until(mut c: SliceCursor, ref data: []U8, target: U8) -> () {
+        let n = len(ref data)
+        let start = c._.pos
+        if start >= n {
+            return
+        }
+        loop start as cur {
+            if cur < n && data[cur] != target {
+                recur(cur + 1)
+            }
+            c._.pos = cur
+            ()
+        }
+    }
+
+    -- Advances `c` past all consecutive bytes satisfying `pred`.
+    pub mut fn skip_while(mut c: SliceCursor, ref data: []U8, pred: fn(U8) @& -> bool) -> () {
+        let n = len(ref data)
+        let start = c._.pos
+        if start >= n {
+            return
+        }
+        loop start as cur {
+            if cur < n && pred(data[cur]) {
+                recur(cur + 1)
+            }
+            c._.pos = cur
+            ()
+        }
+    }
+}
+
+pub use SliceCursor::SliceCursor

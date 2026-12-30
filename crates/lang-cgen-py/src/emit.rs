@@ -970,6 +970,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::TimeNowNs => "_Ops.time_now_ns(_rt)".to_owned(),
         RuntimeOp::TimeUnixMs => "_Ops.time_unix_ms(_rt)".to_owned(),
         RuntimeOp::TimeUnixNs => "_Ops.time_unix_ns(_rt)".to_owned(),
+        RuntimeOp::TimeLocalOffsetSec => format!("_Ops.time_local_offset_sec(_rt, {a0})"),
         RuntimeOp::TimeSleepMs => format!("_Ops.time_sleep_ms(_rt, {a0})"),
         RuntimeOp::Print => format!("_Ops.print(_rt, {a0})"),
         RuntimeOp::Eprint => format!("_Ops.eprint(_rt, {a0})"),
@@ -1107,6 +1108,14 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::StrAt => format!("_Ops.str_at(_rt, {a0}, {a1})"),
         RuntimeOp::BytesFromArray => format!("_Ops.bytes_from_array(_rt, {a0})"),
         RuntimeOp::BytesFromU8 => format!("_Ops.bytes_from_u8(_rt, {a0})"),
+        RuntimeOp::BytesCopySlice => {
+            format!("_Ops.bytes_copy_slice(_rt, {a0}, {a1}, {a2}, {a3}, {a4})")
+        }
+        RuntimeOp::BytesFromSlice => format!("_Ops.bytes_from_slice(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::BytesExtendSlice => {
+            format!("_Ops.bytes_extend_slice(_rt, {a0}, {a1}, {a2}, {a3})")
+        }
+        RuntimeOp::BytesExtendStr => format!("_Ops.bytes_extend_str(_rt, {a0}, {a1})"),
         RuntimeOp::BytesConcatAll => format!("_Ops.bytes_concat_all(_rt, {a0})"),
         RuntimeOp::BytesSliceUtf8 => format!("_Ops.bytes_slice_utf8(_rt, {a0}, {a1}, {a2})"),
         RuntimeOp::BytesToHex => format!("_Ops.bytes_to_hex(_rt, {a0})"),

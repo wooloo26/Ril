@@ -12,6 +12,9 @@ crate::__define_runtime_functions! {
     fn lrt_time_now_ns(rt) -> Value { crate::sys::time_now_ns(rt) }
     fn lrt_time_unix_ms(rt) -> Value { crate::sys::time_unix_ms(rt) }
     fn lrt_time_unix_ns(rt) -> Value { crate::sys::time_unix_ns(rt) }
+    fn lrt_time_local_offset_sec(rt, unix_seconds: Value) -> Value {
+        crate::sys::time_local_offset_sec(rt, unix_seconds.0 as i64)
+    }
     fn lrt_time_sleep_ms(rt, ms: Value) -> Value {
         if let Some(millis) = rt.gc.integer(ms).and_then(|n| n.to_u64())
             && millis > 0

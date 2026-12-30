@@ -55,6 +55,15 @@ pub type sum Ordering {
     Greater
 }
 
+-- Compares two `Orderable` values in total ascending order (`NaN` sorts last).
+pub fn compare<T: Orderable>(a: T, b: T) -> Ordering {
+    match {
+        a < b || (a == a && b != b) -> Ordering::Less
+        a > b || (b == b && a != a) -> Ordering::Greater
+        _ -> Ordering::Equal
+    }
+}
+
 -- Failure from a manual zero-GC allocation.
 pub type sum AllocError {
     -- Host allocator could not satisfy the request.

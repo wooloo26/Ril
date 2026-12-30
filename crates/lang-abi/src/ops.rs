@@ -173,6 +173,7 @@ macro_rules! define_runtime_ops {
                         | Self::TimeNowMs
                         | Self::TimeUnixNs
                         | Self::TimeUnixMs
+                        | Self::TimeLocalOffsetSec
                         | Self::TimeSleepMs
                         | Self::Print
                         | Self::Eprint
@@ -344,6 +345,7 @@ define_runtime_ops! {
     TimeNowNs => { sym: "lrt_time_now_ns", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
     TimeUnixMs => { sym: "lrt_time_unix_ms", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
     TimeUnixNs => { sym: "lrt_time_unix_ns", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
+    TimeLocalOffsetSec => { sym: "lrt_time_local_offset_sec", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
     TimeSleepMs => { sym: "lrt_time_sleep_ms", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
     Eprint => { sym: "lrt_eprint", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STDIO, core_rt: true },
     ReadStdinBytes => { sym: "lrt_read_stdin_bytes", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: STDIO, core_rt: false },
@@ -438,6 +440,10 @@ define_runtime_ops! {
     BytesCmp => { sym: "lrt_bytes_cmp", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: STR_BYTES, core_rt: true },
     BytesFromArray => { sym: "lrt_bytes_from_array", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
     BytesFromU8 => { sym: "lrt_bytes_from_u8", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
+    BytesCopySlice => { sym: "lrt_bytes_copy_slice", takes_rt: true, params: [I64, I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: WriteArray, inline: None, feat: STR_BYTES, core_rt: true },
+    BytesFromSlice => { sym: "lrt_bytes_from_slice", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
+    BytesExtendSlice => { sym: "lrt_bytes_extend_slice", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: WriteArrayLen, inline: None, feat: STR_BYTES, core_rt: false },
+    BytesExtendStr => { sym: "lrt_bytes_extend_str", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: WriteArrayLen, inline: None, feat: STR_BYTES, core_rt: false },
     BytesConcatAll => { sym: "lrt_bytes_concat_all", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
     BytesSliceUtf8 => { sym: "lrt_bytes_slice_utf8", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
     BytesToHex => { sym: "lrt_bytes_to_hex", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },

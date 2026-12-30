@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 
 # @ril-end-section
+import datetime
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -37,7 +38,9 @@ def _time_init(rt: _RilRuntime) -> None:
 _register_rt_init(_time_init)
 
 
-_U62_MAX = 4611686018427387903
+_I64_MIN = -9223372036854775808
+_I64_MAX = 9223372036854775807
+_LOCAL_OFFSET_NONE = -2147483648
 
 
 def _op_time_now_ms(rt: _RilRuntime) -> int:
@@ -49,11 +52,25 @@ def _op_time_now_ns(rt: _RilRuntime) -> int:
 
 
 def _op_time_unix_ms(rt: _RilRuntime) -> int:
-    return min(max(0, time.time_ns() // 1_000_000), _U62_MAX)
+    return min(max(_I64_MIN, time.time_ns() // 1_000_000), _I64_MAX)
 
 
 def _op_time_unix_ns(rt: _RilRuntime) -> int:
-    return min(max(0, time.time_ns()), _U62_MAX)
+    return min(max(_I64_MIN, time.time_ns()), _I64_MAX)
+
+
+def _op_time_local_offset_sec(rt: _RilRuntime, unix_seconds: int) -> int:
+    try:
+        dt = datetime.datetime.fromtimestamp(unix_seconds, tz=datetime.UTC).astimezone()
+        off = dt.utcoffset()
+        if off is None:
+            return _LOCAL_OFFSET_NONE
+        sec = int(off.total_seconds())
+        if -86400 <= sec <= 86400:
+            return sec
+        return _LOCAL_OFFSET_NONE
+    except (OverflowError, OSError, ValueError):
+        return _LOCAL_OFFSET_NONE
 
 
 def _op_time_sleep_ms(rt: _RilRuntime, ms: int) -> Any:
@@ -77,5 +94,6 @@ _register_ops(
     time_now_ns=_op_time_now_ns,
     time_unix_ms=_op_time_unix_ms,
     time_unix_ns=_op_time_unix_ns,
+    time_local_offset_sec=_op_time_local_offset_sec,
     time_sleep_ms=_op_time_sleep_ms,
 )

@@ -235,6 +235,221 @@ impl Checker<'_> {
                             items.push(item);
                             Ok(Value::Unit)
                         }
+                        Some(Intrinsic::BytesCopySlice) => {
+                            let [dst_arg, dst_off_arg, src_arg, src_off_arg, cnt_arg] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, dst_arg.value, fuel)?;
+                            let Value::Int(dst_off_i) =
+                                self.evaluate(env, slots, dst_off_arg.value, fuel)?
+                            else {
+                                return Err(defect(
+                                    span,
+                                    "static Bytes::copy_slice offset must be int",
+                                ));
+                            };
+                            let src_val = self.evaluate(env, slots, src_arg.value, fuel)?;
+                            let Value::Int(src_off_i) =
+                                self.evaluate(env, slots, src_off_arg.value, fuel)?
+                            else {
+                                return Err(defect(
+                                    span,
+                                    "static Bytes::copy_slice offset must be int",
+                                ));
+                            };
+                            let Value::Int(cnt_i) =
+                                self.evaluate(env, slots, cnt_arg.value, fuel)?
+                            else {
+                                return Err(defect(
+                                    span,
+                                    "static Bytes::copy_slice count must be int",
+                                ));
+                            };
+                            let (Some(doff), Some(soff), Some(cnt)) = (
+                                num_traits::ToPrimitive::to_usize(&dst_off_i),
+                                num_traits::ToPrimitive::to_usize(&src_off_i),
+                                num_traits::ToPrimitive::to_usize(&cnt_i),
+                            ) else {
+                                return Err(defect(
+                                    span,
+                                    "static Bytes::copy_slice range out of bounds",
+                                ));
+                            };
+                            let src_bytes: Vec<u8> = match src_val {
+                                Value::Bytes(b) => {
+                                    let Some(sub) =
+                                        soff.checked_add(cnt).and_then(|e| b.get(soff..e))
+                                    else {
+                                        return Err(defect(
+                                            span,
+                                            "static Bytes::copy_slice src out of bounds",
+                                        ));
+                                    };
+                                    sub.to_vec()
+                                }
+                                Value::Array(items) => {
+                                    let Some(sub) =
+                                        soff.checked_add(cnt).and_then(|e| items.get(soff..e))
+                                    else {
+                                        return Err(defect(
+                                            span,
+                                            "static Bytes::copy_slice src out of bounds",
+                                        ));
+                                    };
+                                    let Some(v) = sub
+                                        .iter()
+                                        .map(|x| match x {
+                                            Value::Int(n) => num_traits::ToPrimitive::to_u8(n),
+                                            _ => None,
+                                        })
+                                        .collect::<Option<Vec<_>>>()
+                                    else {
+                                        return Err(defect(
+                                            span,
+                                            "static Bytes::copy_slice src element not U8",
+                                        ));
+                                    };
+                                    v
+                                }
+                                _ => {
+                                    return Err(defect(
+                                        span,
+                                        "static Bytes::copy_slice requires byte sequence",
+                                    ));
+                                }
+                            };
+                            let Value::Array(dst_items) = place.slot(slots, false)? else {
+                                return Err(defect(
+                                    span,
+                                    "static Bytes::copy_slice requires mutable U8 array",
+                                ));
+                            };
+                            let Some(dst_sub) = doff
+                                .checked_add(cnt)
+                                .and_then(|e| dst_items.get_mut(doff..e))
+                            else {
+                                return Err(defect(
+                                    span,
+                                    "static Bytes::copy_slice dst out of bounds",
+                                ));
+                            };
+                            for (slot, b) in dst_sub.iter_mut().zip(src_bytes) {
+                                *slot = Value::Int(num_bigint::BigInt::from(b));
+                            }
+                            Ok(Value::Unit)
+                        }
+                        Some(Intrinsic::BytesExtendSlice) => {
+                            let [dst_arg, src_arg, off_arg, cnt_arg] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, dst_arg.value, fuel)?;
+                            let src_val = self.evaluate(env, slots, src_arg.value, fuel)?;
+                            let Value::Int(off_i) =
+                                self.evaluate(env, slots, off_arg.value, fuel)?
+                            else {
+                                return Err(defect(
+                                    span,
+                                    "static Bytes::extend_slice offset must be int",
+                                ));
+                            };
+                            let Value::Int(cnt_i) =
+                                self.evaluate(env, slots, cnt_arg.value, fuel)?
+                            else {
+                                return Err(defect(
+                                    span,
+                                    "static Bytes::extend_slice count must be int",
+                                ));
+                            };
+                            let (Some(off), Some(cnt)) = (
+                                num_traits::ToPrimitive::to_usize(&off_i),
+                                num_traits::ToPrimitive::to_usize(&cnt_i),
+                            ) else {
+                                return Err(defect(
+                                    span,
+                                    "static Bytes::extend_slice range out of bounds",
+                                ));
+                            };
+                            let src_bytes: Vec<u8> = match src_val {
+                                Value::Bytes(b) => {
+                                    let Some(sub) =
+                                        off.checked_add(cnt).and_then(|e| b.get(off..e))
+                                    else {
+                                        return Err(defect(
+                                            span,
+                                            "static Bytes::extend_slice src out of bounds",
+                                        ));
+                                    };
+                                    sub.to_vec()
+                                }
+                                Value::Array(items) => {
+                                    let Some(sub) =
+                                        off.checked_add(cnt).and_then(|e| items.get(off..e))
+                                    else {
+                                        return Err(defect(
+                                            span,
+                                            "static Bytes::extend_slice src out of bounds",
+                                        ));
+                                    };
+                                    let Some(v) = sub
+                                        .iter()
+                                        .map(|x| match x {
+                                            Value::Int(n) => num_traits::ToPrimitive::to_u8(n),
+                                            _ => None,
+                                        })
+                                        .collect::<Option<Vec<_>>>()
+                                    else {
+                                        return Err(defect(
+                                            span,
+                                            "static Bytes::extend_slice src element not U8",
+                                        ));
+                                    };
+                                    v
+                                }
+                                _ => {
+                                    return Err(defect(
+                                        span,
+                                        "static Bytes::extend_slice requires byte sequence",
+                                    ));
+                                }
+                            };
+                            let Value::Array(dst_items) = place.slot(slots, false)? else {
+                                return Err(defect(
+                                    span,
+                                    "static Bytes::extend_slice requires mutable U8 array",
+                                ));
+                            };
+                            dst_items.extend(
+                                src_bytes
+                                    .into_iter()
+                                    .map(|b| Value::Int(num_bigint::BigInt::from(b))),
+                            );
+                            Ok(Value::Unit)
+                        }
+                        Some(Intrinsic::BytesExtendStr) => {
+                            let [dst_arg, str_arg] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, dst_arg.value, fuel)?;
+                            let Value::Str(s) = self.evaluate(env, slots, str_arg.value, fuel)?
+                            else {
+                                return Err(defect(span, "static Bytes::extend_str requires str"));
+                            };
+                            let Value::Array(dst_items) = place.slot(slots, false)? else {
+                                return Err(defect(
+                                    span,
+                                    "static Bytes::extend_str requires mutable U8 array",
+                                ));
+                            };
+                            dst_items.extend(
+                                s.as_bytes()
+                                    .iter()
+                                    .map(|&b| Value::Int(num_bigint::BigInt::from(b))),
+                            );
+                            Ok(Value::Unit)
+                        }
                         Some(Intrinsic::ArrayPop) => {
                             let [array] = args else {
                                 return Err(nonstatic(span));

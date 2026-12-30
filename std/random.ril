@@ -1,7 +1,7 @@
 -- Cryptographically secure host entropy and deterministic seeded randomness.
 
 use std/bits
-use std/core::(I32_MAX, U8_MAX, U62_MAX)
+use std/core::(I32_MAX, U62_MAX)
 use std/endian
 
 -- Failure returned when the host entropy source is unavailable.
@@ -139,36 +139,343 @@ pub with fn host() @io @with(Entropy) -> () {
     }
 }
 
--- Installs a deterministic SplitMix64 `Random::Entropy` handler seeded by `seed`.
-pub with fn seeded(seed: U64) @with(Entropy) -> () {
-    let mut state = SeedState.{ var cur: seed }
-    with Entropy::next_bytes = ^mut \count -> {
-        let mut buf: []U8 = [for 0..count -> 0]
-        var offset: int = 0
-        loop {
-            if offset >= count {
-                return Bytes::from_u8(ref buf)
-            }
-            let next_s = Bits::wrapping_add_u64(state.cur, 0x9E3779B97F4A7C15)
-            state.cur = next_s
-            let z0 = Bits::wrapping_mul_u64(next_s ^ (next_s >> 30), 0xBF58476D1CE4E5B9)
-            let z1 = Bits::wrapping_mul_u64(z0 ^ (z0 >> 27), 0x94D049BB133111EB)
-            let word = z1 ^ (z1 >> 31)
-            let n = len(ref buf)
-            if in(offset, 0..=n) && n - offset >= 8 {
-                Endian::write_u64_le(mut buf, offset, word)
-                offset += 8
-            } else {
-                for 0..8 as i {
-                    let idx = offset + i
-                    if in(idx, 0..n) {
-                        buf[idx] = (word >> (i * 8)) & U8_MAX
-                    }
+-- Flat, zero-GC, forkable, serializable deterministic PRNG (Xoshiro256++ seeded via SplitMix64).
+pub sub Rng {
+    use std/bits
+    use std/core::(I64_MIN, U8_MAX, U62_MAX, U64_MAX)
+    use std/endian
+
+    -- 256-bit flat PRNG state (`Meta::Flat`, `Meta::Portable`, `Sys::Buffer::Element`, zero-GC on C11 & freestanding).
+    pub type(sub) nom Rng(.{
+        var s0_lo: U32,
+        var s0_hi: U32,
+        var s1_lo: U32,
+        var s1_hi: U32,
+        var s2_lo: U32,
+        var s2_hi: U32,
+        var s3_lo: U32,
+        var s3_hi: U32,
+    })
+
+    fn pack_u64(lo: U32, hi: U32) -> U64 {
+        (hi << 32) | lo
+    }
+
+    fn lo_u32(x: U64) -> U32 {
+        x & 0xFFFFFFFF
+    }
+
+    fn hi_u32(x: U64) -> U32 {
+        x >> 32
+    }
+
+    fn make_rng(s0: U64, s1: U64, s2: U64, s3: U64) -> new Rng {
+        Rng::(.{
+            var s0_lo: lo_u32(s0),
+            var s0_hi: hi_u32(s0),
+            var s1_lo: lo_u32(s1),
+            var s1_hi: hi_u32(s1),
+            var s2_lo: lo_u32(s2),
+            var s2_hi: hi_u32(s2),
+            var s3_lo: lo_u32(s3),
+            var s3_hi: hi_u32(s3),
+        })
+    }
+
+    fn splitmix64_next(x: U64) -> U64 {
+        Bits::wrapping_add_u64(x, 0x9E3779B97F4A7C15)
+    }
+
+    fn splitmix64_mix(s: U64) -> U64 {
+        let z0 = Bits::wrapping_mul_u64(s ^ (s >> 30), 0xBF58476D1CE4E5B9)
+        let z1 = Bits::wrapping_mul_u64(z0 ^ (z0 >> 27), 0x94D049BB133111EB)
+        z1 ^ (z1 >> 31)
+    }
+
+    -- Creates a new deterministic `Rng` seeded from `seed` via SplitMix64.
+    pub fn from_seed(seed: U64) -> new Rng {
+        let st0 = splitmix64_next(seed)
+        let st1 = splitmix64_next(st0)
+        let st2 = splitmix64_next(st1)
+        let st3 = splitmix64_next(st2)
+        make_rng(
+            splitmix64_mix(st0),
+            splitmix64_mix(st1),
+            splitmix64_mix(st2),
+            splitmix64_mix(st3),
+        )
+    }
+
+    -- Restores an `Rng` from a previously captured 4-word state tuple (all-zero falls back to seed `0`).
+    pub fn from_state(st: (U64, U64, U64, U64)) -> new Rng {
+        let (s0, s1, s2, s3) = st
+        if s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 {
+            return from_seed(0)
+        }
+        make_rng(s0, s1, s2, s3)
+    }
+
+    -- Captures the full 256-bit internal state of `rng` for deterministic replay or serialization.
+    pub ref fn state(ref rng: Rng) -> (U64, U64, U64, U64) {
+        (
+            pack_u64(rng._.s0_lo, rng._.s0_hi),
+            pack_u64(rng._.s1_lo, rng._.s1_hi),
+            pack_u64(rng._.s2_lo, rng._.s2_hi),
+            pack_u64(rng._.s3_lo, rng._.s3_hi),
+        )
+    }
+
+    pkg ref fn copy(ref rng: Rng) -> new Rng {
+        Rng::(.{
+            var s0_lo: rng._.s0_lo,
+            var s0_hi: rng._.s0_hi,
+            var s1_lo: rng._.s1_lo,
+            var s1_hi: rng._.s1_hi,
+            var s2_lo: rng._.s2_lo,
+            var s2_hi: rng._.s2_hi,
+            var s3_lo: rng._.s3_lo,
+            var s3_hi: rng._.s3_hi,
+        })
+    }
+
+    -- Advances `rng` and returns the next uniformly distributed `U64` (Xoshiro256++).
+    pub mut fn next_u64(mut rng: Rng) -> U64 {
+        let s0 = pack_u64(rng._.s0_lo, rng._.s0_hi)
+        let s1 = pack_u64(rng._.s1_lo, rng._.s1_hi)
+        let s2 = pack_u64(rng._.s2_lo, rng._.s2_hi)
+        let s3 = pack_u64(rng._.s3_lo, rng._.s3_hi)
+        let result = Bits::wrapping_add_u64(
+            Bits::rotate_left_u64(Bits::wrapping_add_u64(s0, s3), 23),
+            s0,
+        )
+        let t = Bits::rotate_left_u64(s1 & 0x7FFFFFFFFFFF, 17)
+        let n2 = s2 ^ s0
+        let n3 = s3 ^ s1
+        let n1 = s1 ^ n2
+        let n0 = s0 ^ n3
+        let n2f = n2 ^ t
+        let n3f = Bits::rotate_left_u64(n3, 45)
+        rng._.s0_lo = lo_u32(n0)
+        rng._.s0_hi = hi_u32(n0)
+        rng._.s1_lo = lo_u32(n1)
+        rng._.s1_hi = hi_u32(n1)
+        rng._.s2_lo = lo_u32(n2f)
+        rng._.s2_hi = hi_u32(n2f)
+        rng._.s3_lo = lo_u32(n3f)
+        rng._.s3_hi = hi_u32(n3f)
+        result
+    }
+
+    -- Forks an independent non-overlapping child `Rng` stream by advancing `rng` by 2^128 steps (`jump`).
+    pub mut fn fork(mut rng: Rng) -> new Rng {
+        let c0_lo = rng._.s0_lo
+        let c0_hi = rng._.s0_hi
+        let c1_lo = rng._.s1_lo
+        let c1_hi = rng._.s1_hi
+        let c2_lo = rng._.s2_lo
+        let c2_hi = rng._.s2_hi
+        let c3_lo = rng._.s3_lo
+        let c3_hi = rng._.s3_hi
+        let jump: [4]U64 = [
+            0x180EC6D33CFD0ABA,
+            0xD5A61266F0C9392C,
+            0xA9582618E03FC9AA,
+            0x39ABDC4529B1661C,
+        ]
+        var a0: U64 = 0
+        var a1: U64 = 0
+        var a2: U64 = 0
+        var a3: U64 = 0
+        for 0..4 as i {
+            let word = jump[i]
+            for 0..64 as b {
+                if ((word >> b) & 1) != 0 {
+                    a0 ^= pack_u64(rng._.s0_lo, rng._.s0_hi)
+                    a1 ^= pack_u64(rng._.s1_lo, rng._.s1_hi)
+                    a2 ^= pack_u64(rng._.s2_lo, rng._.s2_hi)
+                    a3 ^= pack_u64(rng._.s3_lo, rng._.s3_hi)
                 }
-                offset = count
+                let _ = next_u64(mut rng)
             }
-            recur()
+        }
+        rng._.s0_lo = lo_u32(a0)
+        rng._.s0_hi = hi_u32(a0)
+        rng._.s1_lo = lo_u32(a1)
+        rng._.s1_hi = hi_u32(a1)
+        rng._.s2_lo = lo_u32(a2)
+        rng._.s2_hi = hi_u32(a2)
+        rng._.s3_lo = lo_u32(a3)
+        rng._.s3_hi = hi_u32(a3)
+        Rng::(.{
+            var s0_lo: c0_lo,
+            var s0_hi: c0_hi,
+            var s1_lo: c1_lo,
+            var s1_hi: c1_hi,
+            var s2_lo: c2_lo,
+            var s2_hi: c2_hi,
+            var s3_lo: c3_lo,
+            var s3_hi: c3_hi,
+        })
+    }
+
+    -- Generates a uniformly random boolean from `rng`.
+    pub mut fn next_bool(mut rng: Rng) -> bool {
+        (next_u64(mut rng) >> 63) != 0
+    }
+
+    -- Generates a uniformly random `f64` in `[0.0, 1.0)` with 53 bits of precision.
+    pub mut fn next_f64(mut rng: Rng) -> f64 {
+        Int::to_float<f64>(next_u64(mut rng) >> 11) * (1.0 / 9007199254740992.0)
+    }
+
+    mut fn next_below_u62(mut rng: Rng, bound: 1..=U62_MAX) -> 0..bound {
+        let threshold = (U62_MAX - bound + 1) % bound
+        loop @diverge {
+            let sample: U62 = next_u64(mut rng) >> 2
+            if sample >= threshold {
+                sample % bound
+            } else {
+                recur()
+            }
         }
     }
-where type SeedState = .{ var cur: U64 }
+
+    -- Generates a uniformly random `U62` in `[lo, hi)` using zero-GC unbiased rejection sampling.
+    pub mut fn next_range_u62(mut rng: Rng, lo: U62, hi: U62) -> lo..hi where lo < hi {
+        let span: 1..=U62_MAX = hi - lo
+        lo + next_below_u62(mut rng, span)
+    }
+
+    fn i64_to_ordered_u64(x: I64) -> U64 {
+        match {
+            x >= 0 -> {
+                let half: U62 = x >> 1
+                let bit: U62 = x & 1
+                let ux: U64 = (half << 1) | bit
+                Bits::wrapping_add_u64(ux, 0x8000000000000000)
+            }
+            x == I64_MIN -> 0
+            _ -> {
+                let nx = -x
+                let half: U62 = nx >> 1
+                let bit: U62 = nx & 1
+                let unx: U64 = (half << 1) | bit
+                Bits::wrapping_sub_u64(0x8000000000000000, unx)
+            }
+        }
+    }
+
+    fn ordered_u64_to_i64(u: U64) -> I64 {
+        match {
+            u >= 0x8000000000000000 -> {
+                let d = u - 0x8000000000000000
+                let half: U62 = d >> 1
+                let bit: U62 = d & 1
+                let x: I64 = half
+                x + x + bit
+            }
+            u == 0 -> I64_MIN
+            _ -> {
+                let d = 0x8000000000000000 - u
+                let half: U62 = d >> 1
+                let bit: U62 = d & 1
+                let x: I64 = half
+                (0 - x) - x - bit
+            }
+        }
+    }
+
+    mut fn next_below_u64(mut rng: Rng, bound: 1..=U64_MAX) -> 0..bound {
+        let rem = Bits::wrapping_sub_u64(0, bound) % bound
+        loop @diverge {
+            let sample = next_u64(mut rng)
+            if sample >= rem {
+                sample % bound
+            } else {
+                recur()
+            }
+        }
+    }
+
+    -- Generates a uniformly random `I64` in `[lo, hi)` using zero-GC unbiased rejection sampling.
+    pub mut fn next_range_i64(mut rng: Rng, lo: I64, hi: I64) -> lo..hi where lo < hi {
+        let lo_u = i64_to_ordered_u64(lo)
+        let hi_u = i64_to_ordered_u64(hi)
+        let span = Bits::wrapping_sub_u64(hi_u, lo_u)
+        if span == 0 {
+            return lo
+        }
+        let off = next_below_u64(mut rng, span)
+        let res = ordered_u64_to_i64(Bits::wrapping_add_u64(lo_u, off))
+        if in(res, lo..hi) { res } else { lo }
+    }
+
+    -- Fills `dst` with deterministic random bytes from `rng` (`@no(gc)`).
+    pub mut fn fill(mut rng: Rng, mut dst: [n]U8) -> () where -> Len<dst> == Len<Pre<dst>> {
+        let total = len(ref dst)
+        loop 0 as offset {
+            if offset >= total {
+                return
+            }
+            let word = next_u64(mut rng)
+            if in(offset, 0..=total) && total - offset >= 8 {
+                Endian::write_u64_le(mut dst, offset, word)
+                recur(offset + 8)
+            }
+            let tail = total - offset
+            var rem: U64 = word
+            for 0..tail as i {
+                dst[offset + i] = rem & U8_MAX
+                rem >>= 8
+            }
+            ()
+        }
+    }
+
+    -- Randomly permutes `xs` in place using the Fisher-Yates algorithm (`@no(gc)`).
+    pub mut fn shuffle<T>(mut rng: Rng, mut xs: [via]T) -> () where -> Len<xs> == Len<Pre<xs>> {
+        let n = len(ref xs)
+        if n <= 1 {
+            return
+        }
+        loop n - 1 as i {
+            if i > 0 {
+                let j = next_below_u62(mut rng, i + 1)
+                if j != i {
+                    Array::swap(mut xs, i, j)
+                }
+                recur(i - 1)
+            }
+        }
+    }
+}
+
+pub use Rng::Rng
+
+-- Bridges `Random::Entropy` to a deterministic `Random::Rng` stream.
+pub with fn from_rng(rng: Rng) @with(Entropy) -> () {
+    let mut state = Rng::copy(rng)
+    with Entropy::next_bytes = ^mut \count -> {
+        let mut buf: []U8 = [for 0..count -> 0]
+        Rng::fill(mut state, mut buf)
+        Bytes::from_u8(ref buf)
+    }
+}
+
+-- Runs `action` with `Random::Entropy` backed by `rng`, updating `rng` in place.
+pub mut fn with_rng<T>(
+    mut rng: Rng,
+    action: fn() @Entropy @& -> via T,
+) -> via(action) T {
+    with Entropy::next_bytes = ^mut \count -> {
+        let mut buf: []U8 = [for 0..count -> 0]
+        Rng::fill(mut rng, mut buf)
+        Bytes::from_u8(ref buf)
+    }
+    action()
+}
+
+-- Installs a deterministic `Random::Entropy` handler seeded by `seed`.
+pub with fn seeded(seed: U64) @with(Entropy) -> () {
+    with from_rng(Rng::from_seed(seed))
 }

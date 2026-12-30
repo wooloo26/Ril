@@ -55,6 +55,57 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             Ok(Value::Bytes(bytes))
         }
         (BytesFromU8, [Value::Bytes(raw)]) => Ok(Value::Bytes(raw.clone())),
+        (BytesFromSlice, [src, Value::Int(off_i), Value::Int(cnt_i)]) => {
+            let (Some(off), Some(cnt)) = (off_i.to_usize(), cnt_i.to_usize()) else {
+                return Some(Err(defect(
+                    span,
+                    "static Bytes::from_slice offset/count out of range",
+                )));
+            };
+            let Some(end) = off.checked_add(cnt) else {
+                return Some(Err(defect(span, "static Bytes::from_slice range overflow")));
+            };
+            let raw = match src {
+                Value::Bytes(b) => match b.get(off..end) {
+                    Some(sub) => sub.to_vec(),
+                    None => {
+                        return Some(Err(defect(
+                            span,
+                            "static Bytes::from_slice range out of bounds",
+                        )));
+                    }
+                },
+                Value::Array(items) => {
+                    let Some(sub) = items.get(off..end) else {
+                        return Some(Err(defect(
+                            span,
+                            "static Bytes::from_slice range out of bounds",
+                        )));
+                    };
+                    let Some(bytes) = sub
+                        .iter()
+                        .map(|v| match v {
+                            Value::Int(n) => n.to_u8(),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        return Some(Err(defect(
+                            span,
+                            "static Bytes::from_slice element out of U8 range",
+                        )));
+                    };
+                    bytes
+                }
+                _ => {
+                    return Some(Err(defect(
+                        span,
+                        "static Bytes::from_slice requires a byte sequence",
+                    )));
+                }
+            };
+            Ok(Value::Bytes(raw))
+        }
         (StringEncodeUtf8, [Value::Str(text)]) => Ok(Value::Bytes(text.as_bytes().to_vec())),
         (StringDecodeUtf8, [Value::Bytes(bytes)]) => Ok(option(
             std::str::from_utf8(bytes)
@@ -446,6 +497,7 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             StringAt
             | BytesFromArray
             | BytesFromU8
+            | BytesFromSlice
             | StringEncodeUtf8
             | StringDecodeUtf8
             | StringStartsWith

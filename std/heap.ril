@@ -1,12 +1,13 @@
--- Binary min-heap priority queue for totally ordered elements.
+-- Binary min-heap priority queues: plain, keyed, and indexed (decrease/update-key).
 
 use std/core
+use std/core::U62_MAX
 
 -- Binary min-heap (`NaN` sorts last).
 pub type(sub) nom Heap<T: Orderable>(.{ mut items: []T })
 
 fn is_less<T: Orderable>(a: T, b: T) -> bool {
-    a < b || (a == a && b != b)
+    Core::compare(a, b) == Ordering::Less
 }
 
 mut fn sift_up<T: Orderable>(mut items: []T, start |> InBounds<items>) -> ()
@@ -121,4 +122,436 @@ pub ref fn to_sorted_array<T: Orderable>(ref h: Heap<T>) @gc -> new []T {
         }
     }
     out
+}
+
+-- Keyed binary min-heap pairing totally ordered priority keys with arbitrary payloads.
+pub sub Keyed {
+    use std/core
+
+    -- Binary min-heap ordered by `K: Orderable` carrying associated values `V`.
+    pub type(sub) nom Keyed<K: Orderable, V>(.{ mut items: [](K, V) })
+
+    mut fn sift_up<K: Orderable, V>(mut items: [](K, V), start |> InBounds<items>) -> ()
+    where -> Len<items> == Len<Pre<items>> {
+        loop start as idx {
+            if idx > 0 {
+                let parent = (idx - 1) / 2
+                let (k_idx, _) = items[idx]
+                let (k_par, _) = items[parent]
+                if Super::is_less(k_idx, k_par) {
+                    Array::swap(mut items, idx, parent)
+                    recur(parent)
+                }
+            }
+        }
+    }
+
+    mut fn sift_down<K: Orderable, V>(mut items: [](K, V), start |> InBounds<items>) -> ()
+    where -> Len<items> == Len<Pre<items>> {
+        let n = Core::len(ref items)
+        loop start..n as idx {
+            let left = idx * 2 + 1
+            if left < n {
+                let right = left + 1
+                let (k_cur, _) = items[idx]
+                let (k_left, _) = items[left]
+                match {
+                    right < n && Super::is_less(items[right].0, k_left) -> {
+                        if Super::is_less(items[right].0, k_cur) {
+                            Array::swap(mut items, idx, right)
+                            recur(right)
+                        }
+                    }
+                    Super::is_less(k_left, k_cur) -> {
+                        Array::swap(mut items, idx, left)
+                        recur(left)
+                    }
+                    _ -> ()
+                }
+            }
+        } else {
+            ()
+        }
+    }
+
+    -- Creates an empty `Heap::Keyed<K, V>`.
+    pub fn create<K: Orderable, V>() @gc -> new Keyed<K, V> {
+        Keyed::(.{ mut items: [] })
+    }
+
+    -- Returns the number of entries in `h`.
+    pub ref fn len<K: Orderable, V>(ref h: Keyed<K, V>) -> Nat {
+        Core::len(ref h._.items)
+    }
+
+    -- Reports whether `h` contains no entries.
+    pub ref fn is_empty<K: Orderable, V>(ref h: Keyed<K, V>) -> bool {
+        Core::len(ref h._.items) == 0
+    }
+
+    -- Returns the smallest `(key, value)` entry without removing it, or `None` if empty.
+    pub ref fn peek<K: Orderable, V>(ref h: Keyed<K, V>) -> ?(K, V) {
+        Array::first(ref h._.items)
+    }
+
+    -- Inserts `(key, value)` into `h` in O(log n) time.
+    pub mut fn push<K: Orderable, V>(mut h: Keyed<K, V>, key: K, value: V) @gc -> () {
+        let idx = Core::len(ref h._.items)
+        Array::push(mut h._.items, (key, value))
+        sift_up(mut h._.items, idx)
+    }
+
+    -- Removes and returns the smallest `(key, value)` entry in O(log n) time, or `None` if empty.
+    pub mut fn pop<K: Orderable, V>(mut h: Keyed<K, V>) @gc -> ?(K, V) {
+        let n = Core::len(ref h._.items)
+        if n == 0 {
+            return None
+        }
+        let top = Array::swap_remove(mut h._.items, 0)
+        if Core::len(ref h._.items) > 0 {
+            sift_down(mut h._.items, 0)
+        }
+        Some(top)
+    }
+
+    -- Removes all entries from `h` in place.
+    pub mut fn clear<K: Orderable, V>(mut h: Keyed<K, V>) -> () {
+        Array::clear(mut h._.items)
+    }
+
+    -- Returns all `(key, value)` entries in ascending key order without modifying `h`.
+    pub ref fn to_sorted_array<K: Orderable, V>(ref h: Keyed<K, V>) @gc -> new [](K, V) {
+        let mut copy = create<K, V>()
+        Array::extend(mut copy._.items, ref h._.items)
+        let total = len(ref copy)
+        let mut out: [](K, V) = Array::with_capacity(total)
+        for 0..total {
+            if let Some(pair) = pop(mut copy) {
+                Array::push(mut out, pair)
+            }
+        }
+        out
+    }
+}
+
+-- Indexed binary min-heap with generational `EntryId` handles supporting O(log n) key updates and removals.
+pub sub Indexed {
+    use std/core
+    use std/core::U62_MAX
+
+    -- Generational handle identifying an active entry inside `Heap::Indexed<K, V>`.
+    pub type(sub) nom EntryId(.{ slot: U62, gen: U62 })
+
+    type sum Slot<K, V> {
+        Vacant(U62)
+        Occupied(.{ gen: U62, heap_pos: U62, key: K, value: V })
+    }
+
+    -- Indexed binary min-heap supporting O(1) lookup and O(log n) priority update and removal.
+    pub type(sub) nom Indexed<K: Orderable, V>(.{
+        mut heap: []U62,
+        mut slots: []Slot<K, V>,
+        mut free_slots: []U62,
+    })
+
+    fn next_gen(g: U62) -> U62 {
+        if g < U62_MAX { g + 1 } else { 1 }
+    }
+
+    ref fn slot_key<K: Orderable, V>(ref h: Indexed<K, V>, slot_idx: U62) -> ?K {
+        match h._.slots?[slot_idx] {
+            Some(Slot::Occupied(entry)) -> Some(entry.key)
+            _ -> None
+        }
+    }
+
+    mut fn set_heap_pos<K: Orderable, V>(mut h: Indexed<K, V>, slot_idx: U62, pos: U62) -> () {
+        if in(slot_idx, 0..Core::len(ref h._.slots)) {
+            match h._.slots[slot_idx] {
+                Slot::Occupied(entry) -> {
+                    h._.slots[slot_idx] =
+                        Slot::Occupied(.{
+                            gen: entry.gen,
+                            heap_pos: pos,
+                            key: entry.key,
+                            value: entry.value,
+                        })
+                }
+                Slot::Vacant(_) -> ()
+            }
+        }
+    }
+
+    mut fn swap_positions<K: Orderable, V>(mut h: Indexed<K, V>, i: U62, j: U62) -> () {
+        let n = Core::len(ref h._.heap)
+        if in(i, 0..n) && in(j, 0..n) {
+            let si = h._.heap[i]
+            let sj = h._.heap[j]
+            Array::swap(mut h._.heap, i, j)
+            set_heap_pos(mut h, si, j)
+            set_heap_pos(mut h, sj, i)
+        }
+    }
+
+    mut fn sift_up<K: Orderable, V>(mut h: Indexed<K, V>, start: U62) -> () {
+        loop start as idx {
+            let n = Core::len(ref h._.heap)
+            if idx > 0 && idx < n {
+                let parent = (idx - 1) / 2
+                if let Some(k_cur) = slot_key(ref h, h._.heap[idx]) &&
+                    let Some(k_par) = slot_key(ref h, h._.heap[parent]) &&
+                    Super::is_less(k_cur, k_par) {
+                    swap_positions(mut h, idx, parent)
+                    recur(parent)
+                }
+            }
+        }
+    }
+
+    mut fn sift_down<K: Orderable, V>(mut h: Indexed<K, V>, start: U62) -> () {
+        let n = Core::len(ref h._.heap)
+        loop start..n as idx {
+            let left = idx * 2 + 1
+            if left >= n || idx >= Core::len(ref h._.heap) || left >= Core::len(ref h._.heap) {
+                break ()
+            }
+            let Some(kc) = slot_key(ref h, h._.heap[idx]) else {
+                break ()
+            }
+            let Some(kl) = slot_key(ref h, h._.heap[left]) else {
+                break ()
+            }
+            let right = left + 1
+            let right_k = match h._.heap?[right] {
+                Some(rs) -> slot_key(ref h, rs)
+                None -> None
+            }
+            match right_k {
+                Some(kr) if Super::is_less(kr, kl) ->
+                    if Super::is_less(kr, kc) {
+                        swap_positions(mut h, idx, right)
+                        recur(right)
+                    } else {
+                        ()
+                    }
+                _ ->
+                    if Super::is_less(kl, kc) {
+                        swap_positions(mut h, idx, left)
+                        recur(left)
+                    } else {
+                        ()
+                    }
+            }
+        } else {
+            ()
+        }
+    }
+
+    -- Creates an empty `Heap::Indexed<K, V>`.
+    pub fn create<K: Orderable, V>() @gc -> new Indexed<K, V> {
+        Indexed::(.{ mut heap: [], mut slots: [], mut free_slots: [] })
+    }
+
+    -- Returns the number of active entries in `h`.
+    pub ref fn len<K: Orderable, V>(ref h: Indexed<K, V>) -> Nat {
+        Core::len(ref h._.heap)
+    }
+
+    -- Reports whether `h` contains no active entries.
+    pub ref fn is_empty<K: Orderable, V>(ref h: Indexed<K, V>) -> bool {
+        Core::len(ref h._.heap) == 0
+    }
+
+    -- Reports whether `id` refers to a currently live entry in `h`.
+    pub ref fn contains<K: Orderable, V>(ref h: Indexed<K, V>, id: EntryId) -> bool {
+        match h._.slots?[id._.slot] {
+            Some(Slot::Occupied(entry)) -> entry.gen == id._.gen
+            _ -> false
+        }
+    }
+
+    -- Returns `(key, value)` for live handle `id`, or `None` if removed or stale.
+    pub ref fn get<K: Orderable, V>(ref h: Indexed<K, V>, id: EntryId) -> ?(K, V) {
+        match h._.slots?[id._.slot] {
+            Some(Slot::Occupied(entry)) ->
+                if entry.gen == id._.gen { Some(entry.key, entry.value) } else { None }
+            _ -> None
+        }
+    }
+
+    -- Returns `(id, key, value)` for the minimum entry without removing it, or `None` if empty.
+    pub ref fn peek<K: Orderable, V>(ref h: Indexed<K, V>) -> ?(EntryId, K, V) {
+        let Some(slot_idx) = Array::first(ref h._.heap) else {
+            return None
+        }
+        match h._.slots?[slot_idx] {
+            Some(Slot::Occupied(entry)) ->
+                Some(EntryId::(.{ slot: slot_idx, gen: entry.gen }), entry.key, entry.value)
+            _ -> None
+        }
+    }
+
+    -- Inserts `(key, value)` in O(log n) time and returns its generational `EntryId`.
+    pub mut fn push<K: Orderable, V>(mut h: Indexed<K, V>, key: K, value: V) @gc -> EntryId {
+        let heap_pos: U62 = Core::len(ref h._.heap)
+        let (slot_idx, gen) = match Array::pop(mut h._.free_slots) {
+            Some(recycled) -> {
+                let g: U62 = match h._.slots?[recycled] {
+                    Some(Slot::Vacant(prev_g)) -> prev_g
+                    _ -> 1
+                }
+                if in(recycled, 0..Core::len(ref h._.slots)) {
+                    h._.slots[recycled] = Slot::Occupied(.{ gen: g, heap_pos, key, value })
+                }
+                (recycled, g)
+            }
+            None -> {
+                let new_idx: U62 = Core::len(ref h._.slots)
+                Array::push(mut h._.slots, Slot::Occupied(.{ gen: 1, heap_pos, key, value }))
+                (new_idx, 1)
+            }
+        }
+        Array::push(mut h._.heap, slot_idx)
+        sift_up(mut h, heap_pos)
+        EntryId::(.{ slot: slot_idx, gen })
+    }
+
+    -- Removes the entry at `heap_pos` and updates slots and freelist.
+    mut fn remove_at_heap_pos<K: Orderable, V>(
+        mut h: Indexed<K, V>,
+        pos: U62,
+    ) @gc -> ?(EntryId, K, V) {
+        let n = Core::len(ref h._.heap)
+        if !in(pos, 0..n) {
+            return None
+        }
+        let last_pos = n - 1
+        let removed_slot = h._.heap[pos]
+        if pos != last_pos {
+            let moved_slot = h._.heap[last_pos]
+            h._.heap[pos] = moved_slot
+            set_heap_pos(mut h, moved_slot, pos)
+        }
+        let _ = Array::pop(mut h._.heap)
+        let out: ?(EntryId, K, V) = match h._.slots?[removed_slot] {
+            Some(Slot::Occupied(entry)) -> {
+                if in(removed_slot, 0..Core::len(ref h._.slots)) {
+                    h._.slots[removed_slot] = Slot::Vacant(next_gen(entry.gen))
+                }
+                Array::push(mut h._.free_slots, removed_slot)
+                Some(EntryId::(.{ slot: removed_slot, gen: entry.gen }), entry.key, entry.value)
+            }
+            _ -> None
+        }
+        if pos < Core::len(ref h._.heap) {
+            sift_up(mut h, pos)
+            sift_down(mut h, pos)
+        }
+        out
+    }
+
+    -- Removes and returns `(id, key, value)` for the minimum entry in O(log n) time, or `None` if empty.
+    pub mut fn pop<K: Orderable, V>(mut h: Indexed<K, V>) @gc -> ?(EntryId, K, V) {
+        if Core::len(ref h._.heap) == 0 {
+            return None
+        }
+        remove_at_heap_pos(mut h, 0)
+    }
+
+    -- Removes the entry identified by `id` in O(log n) time, returning `Some(key, value)` or `None` if stale.
+    pub mut fn remove<K: Orderable, V>(mut h: Indexed<K, V>, id: EntryId) @gc -> ?(K, V) {
+        let pos: ?U62 = match h._.slots?[id._.slot] {
+            Some(Slot::Occupied(entry)) ->
+                if entry.gen == id._.gen { Some(entry.heap_pos) } else { None }
+            _ -> None
+        }
+        let Some(p) = pos else {
+            return None
+        }
+        match remove_at_heap_pos(mut h, p) {
+            Some(_, k, v) -> Some(k, v)
+            None -> None
+        }
+    }
+
+    -- Updates the priority key of live entry `id` in O(log n) time; returns `false` if `id` is stale.
+    pub mut fn update_key<K: Orderable, V>(mut h: Indexed<K, V>, id: EntryId, new_key: K) -> bool {
+        let slot_idx = id._.slot
+        if !in(slot_idx, 0..Core::len(ref h._.slots)) {
+            return false
+        }
+        let updated: ?(U62, bool) = match h._.slots[slot_idx] {
+            Slot::Occupied(entry) ->
+                if entry.gen == id._.gen {
+                    let decreased = Super::is_less(new_key, entry.key)
+                    h._.slots[slot_idx] =
+                        Slot::Occupied(.{
+                            gen: entry.gen,
+                            heap_pos: entry.heap_pos,
+                            key: new_key,
+                            value: entry.value,
+                        })
+                    Some(entry.heap_pos, decreased)
+                } else {
+                    None
+                }
+            Slot::Vacant(_) -> None
+        }
+        match updated {
+            Some(pos, true) -> {
+                sift_up(mut h, pos)
+                true
+            }
+            Some(pos, false) -> {
+                sift_down(mut h, pos)
+                true
+            }
+            None -> false
+        }
+    }
+
+    -- Replaces the payload value of live entry `id` in O(1) time; returns `false` if `id` is stale.
+    pub mut fn update_value<K: Orderable, V>(
+        mut h: Indexed<K, V>,
+        id: EntryId,
+        new_value: V,
+    ) -> bool {
+        let slot_idx = id._.slot
+        if !in(slot_idx, 0..Core::len(ref h._.slots)) {
+            return false
+        }
+        match h._.slots[slot_idx] {
+            Slot::Occupied(entry) ->
+                if entry.gen == id._.gen {
+                    h._.slots[slot_idx] =
+                        Slot::Occupied(.{
+                            gen: entry.gen,
+                            heap_pos: entry.heap_pos,
+                            key: entry.key,
+                            value: new_value,
+                        })
+                    true
+                } else {
+                    false
+                }
+            Slot::Vacant(_) -> false
+        }
+    }
+
+    -- Removes all entries from `h` while advancing slot generations so old `EntryId`s stay invalidated.
+    pub mut fn clear<K: Orderable, V>(mut h: Indexed<K, V>) @gc -> () {
+        for 0..Core::len(ref h._.heap) as i {
+            let slot_idx = h._.heap[i]
+            if in(slot_idx, 0..Core::len(ref h._.slots)) {
+                match h._.slots[slot_idx] {
+                    Slot::Occupied(entry) -> {
+                        h._.slots[slot_idx] = Slot::Vacant(next_gen(entry.gen))
+                        Array::push(mut h._.free_slots, slot_idx)
+                    }
+                    Slot::Vacant(_) -> ()
+                }
+            }
+        }
+        Array::clear(mut h._.heap)
+    }
 }

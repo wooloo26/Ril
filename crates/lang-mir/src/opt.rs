@@ -1592,61 +1592,186 @@ fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
         let Some(block) = function.blocks.get_mut(bid.0) else {
             continue;
         };
-        for (dst, inst) in &mut block.instructions {
-            match inst {
+        let old_insts = std::mem::take(&mut block.instructions);
+        let mut new_insts = Vec::with_capacity(old_insts.len());
+        for (dst, mut inst) in old_insts {
+            match &mut inst {
                 Instruction::UnboxF64(src) => {
                     if let Some(&raw) = boxed_f64.get(src) {
-                        replacements.insert(*dst, raw);
+                        replacements.insert(dst, raw);
                     }
                 }
                 Instruction::UnboxF32(src) => {
                     if let Some(&raw) = boxed_f32.get(src) {
-                        replacements.insert(*dst, raw);
+                        replacements.insert(dst, raw);
                     }
                 }
                 Instruction::UnboxU32(src) => {
                     if let Some(&raw) = boxed_u32.get(src) {
-                        replacements.insert(*dst, raw);
+                        replacements.insert(dst, raw);
                     } else if let Some(&v) = small_consts.get(src)
                         && v >= 0
                         && v <= i64::from(u32::MAX)
                     {
-                        *inst = Instruction::ConstU32(v as u32);
+                        inst = Instruction::ConstU32(v as u32);
                         changed = true;
                     }
                 }
                 Instruction::UnboxI32(src) => {
                     if let Some(&raw) = boxed_i32.get(src) {
-                        replacements.insert(*dst, raw);
+                        replacements.insert(dst, raw);
                     } else if let Some(&v) = small_consts.get(src)
                         && v >= i64::from(i32::MIN)
                         && v <= i64::from(i32::MAX)
                     {
-                        *inst = Instruction::ConstI32(v as i32);
+                        inst = Instruction::ConstI32(v as i32);
                         changed = true;
                     }
                 }
                 Instruction::UnboxU64(src) => {
                     if let Some(&raw) = boxed_u64.get(src) {
-                        replacements.insert(*dst, raw);
+                        replacements.insert(dst, raw);
                     } else if let Some(&v) = small_consts.get(src)
                         && v >= 0
                     {
-                        *inst = Instruction::ConstU64(v as u64);
+                        inst = Instruction::ConstU64(v as u64);
                         changed = true;
                     }
                 }
                 Instruction::UnboxI64(src) => {
                     if let Some(&raw) = boxed_i64.get(src) {
-                        replacements.insert(*dst, raw);
+                        replacements.insert(dst, raw);
                     } else if let Some(&v) = small_consts.get(src) {
-                        *inst = Instruction::ConstI64(v);
+                        inst = Instruction::ConstI64(v);
                         changed = true;
+                    }
+                }
+                Instruction::IntBinOp { op, left, right }
+                    if matches!(
+                        op,
+                        IntBinOp::Eq
+                            | IntBinOp::Ne
+                            | IntBinOp::Lt
+                            | IntBinOp::Le
+                            | IntBinOp::Gt
+                            | IntBinOp::Ge
+                    ) =>
+                {
+                    let op = *op;
+                    let lhs = *left;
+                    let rhs = *right;
+                    let resolve_i64 = |reg: Register,
+                                       boxed_i64: &HashMap<Register, Register>,
+                                       small_consts: &HashMap<Register, i64>,
+                                       reg_types: &mut Vec<MirTy>,
+                                       registers: &mut usize,
+                                       new_insts: &mut Vec<(Register, Instruction)>|
+                     -> Option<Register> {
+                        if let Some(&raw) = boxed_i64.get(&reg) {
+                            return Some(raw);
+                        }
+                        if let Some(&v) = small_consts.get(&reg) {
+                            let r = Register(*registers);
+                            *registers += 1;
+                            reg_types.push(MirTy::IntI64);
+                            new_insts.push((r, Instruction::ConstI64(v)));
+                            return Some(r);
+                        }
+                        if reg_types.get(reg.0) == Some(&MirTy::SmallInt) {
+                            let r = Register(*registers);
+                            *registers += 1;
+                            reg_types.push(MirTy::IntI64);
+                            new_insts.push((r, Instruction::UnboxI64(reg)));
+                            return Some(r);
+                        }
+                        None
+                    };
+                    let resolve_u64 = |reg: Register,
+                                       boxed_u64: &HashMap<Register, Register>,
+                                       small_consts: &HashMap<Register, i64>,
+                                       reg_types: &mut Vec<MirTy>,
+                                       registers: &mut usize,
+                                       new_insts: &mut Vec<(Register, Instruction)>|
+                     -> Option<Register> {
+                        if let Some(&raw) = boxed_u64.get(&reg) {
+                            return Some(raw);
+                        }
+                        if let Some(&v) = small_consts.get(&reg)
+                            && v >= 0
+                        {
+                            let r = Register(*registers);
+                            *registers += 1;
+                            reg_types.push(MirTy::IntU64);
+                            new_insts.push((r, Instruction::ConstU64(v as u64)));
+                            return Some(r);
+                        }
+                        None
+                    };
+                    if boxed_i64.contains_key(&lhs) || boxed_i64.contains_key(&rhs) {
+                        let saved_len = new_insts.len();
+                        let saved_regs = function.registers;
+                        if let Some(a) = resolve_i64(
+                            lhs,
+                            &boxed_i64,
+                            &small_consts,
+                            &mut function.reg_types,
+                            &mut function.registers,
+                            &mut new_insts,
+                        ) && let Some(b) = resolve_i64(
+                            rhs,
+                            &boxed_i64,
+                            &small_consts,
+                            &mut function.reg_types,
+                            &mut function.registers,
+                            &mut new_insts,
+                        ) {
+                            inst = Instruction::I64BinOp {
+                                op,
+                                left: a,
+                                right: b,
+                            };
+                            changed = true;
+                        } else {
+                            new_insts.truncate(saved_len);
+                            function.registers = saved_regs;
+                            function.reg_types.truncate(saved_regs);
+                        }
+                    } else if boxed_u64.contains_key(&lhs) || boxed_u64.contains_key(&rhs) {
+                        let saved_len = new_insts.len();
+                        let saved_regs = function.registers;
+                        if let Some(a) = resolve_u64(
+                            lhs,
+                            &boxed_u64,
+                            &small_consts,
+                            &mut function.reg_types,
+                            &mut function.registers,
+                            &mut new_insts,
+                        ) && let Some(b) = resolve_u64(
+                            rhs,
+                            &boxed_u64,
+                            &small_consts,
+                            &mut function.reg_types,
+                            &mut function.registers,
+                            &mut new_insts,
+                        ) {
+                            inst = Instruction::U64BinOp {
+                                op,
+                                left: a,
+                                right: b,
+                            };
+                            changed = true;
+                        } else {
+                            new_insts.truncate(saved_len);
+                            function.registers = saved_regs;
+                            function.reg_types.truncate(saved_regs);
+                        }
                     }
                 }
                 _ => {}
             }
+            new_insts.push((dst, inst));
         }
+        block.instructions = new_insts;
     }
     if !replacements.is_empty() {
         substitute_registers(function, &replacements);
@@ -1764,6 +1889,7 @@ fn unbox_scalar_block_params(
                     boxed_from.contains_key(arg)
                         || small_consts.contains_key(arg)
                         || candidates.contains(arg)
+                        || function.reg_types.get(arg.0) == Some(&raw_ty)
                 })
             });
             if !ok {
@@ -1808,6 +1934,18 @@ fn unbox_scalar_block_params(
                         grew = true;
                     }
                 }
+            }
+        }
+        for &cand in &candidates {
+            if !useful.contains(&cand)
+                && let Some(&(bid, idx)) = param_location.get(&cand)
+                && let Some(edges) = incoming.get(&bid)
+                && edges
+                    .iter()
+                    .any(|e| e.get(idx).is_some_and(|a| useful.contains(a)))
+                && useful.insert(cand)
+            {
+                grew = true;
             }
         }
         if !grew {
@@ -1867,7 +2005,10 @@ fn unbox_scalar_block_params(
             && let Some(params) = target_params.get(target)
         {
             for (arg, param) in args.iter_mut().zip(params) {
-                if useful.contains(param) && !useful.contains(arg) {
+                if useful.contains(param)
+                    && !useful.contains(arg)
+                    && function.reg_types.get(arg.0) != Some(&raw_ty)
+                {
                     if let Some(&raw) = boxed_from.get(arg) {
                         *arg = raw;
                     } else if let Some(&v) = small_consts.get(arg) {

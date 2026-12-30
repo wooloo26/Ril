@@ -1439,6 +1439,7 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::TimeNowNs
                 | RuntimeOp::TimeUnixMs
                 | RuntimeOp::TimeUnixNs
+                | RuntimeOp::TimeLocalOffsetSec
                 | RuntimeOp::Len
                 | RuntimeOp::SysBufAlloc
                 | RuntimeOp::SysBufAllocF64
@@ -1753,6 +1754,20 @@ impl<'a> Builder<'_, 'a> {
             return num_traits::ToPrimitive::to_i128(n).map(|v| (v, v));
         }
         self.ty_int_bounds(self.expr_ty(expr).as_ref())
+    }
+
+    pub(super) fn expr_prefers_i64(&self, expr: TirExprId) -> bool {
+        self.ty_int_bounds(self.expr_ty(expr).as_ref())
+            .is_some_and(|(lo, hi)| lo < 0 && hi <= i64::MAX as i128)
+    }
+
+    pub(super) fn reg_is_boxed_i64(&self, reg: Register) -> bool {
+        self.function.blocks.iter().any(|block| {
+            block
+                .instructions
+                .iter()
+                .any(|(dst, inst)| *dst == reg && matches!(inst, Instruction::BoxI64(_)))
+        })
     }
 
     pub(super) fn raw64_int_kind(&self, ty: &Ty) -> Option<crate::StackArrayElem> {

@@ -5,8 +5,10 @@
 -- `Int::abs_u62`, `Option`/`Result` combinators, `String`/`Bytes` compare, and `Bytes::Cursor`.
 
 use std/bits
+use std/core
 use std/core::(I32_MAX, I32_MIN, I64_MAX, I64_MIN, U32_MAX, U62_MAX, U64_MAX)
 use std/endian
+use std/random
 use std/sync
 use std/sys
 use std/test
@@ -466,6 +468,53 @@ fn sys_arena_buffer_format_bits_endian_and_core_run_under_nogc() -> () {
     Test::assert(nogc_bits_endian_and_core_kernel(), "bits_endian_core")
     let mut cur = Bytes::Cursor::create(bytes"  key=val\nrest")
     Test::assert(nogc_bytes_cursor_kernel(mut cur), "bytes_cursor")
+    Test::assert_eq(nogc_rng_and_slice_ops_kernel(), 0)
+}
+
+fn nogc_rng_and_slice_ops_kernel() @no(gc) -> U32 {
+    -- Verify Random::Rng is 32-byte Meta::Flat and Meta::Portable
+    if meta !(Meta::is_flat(<Random::Rng>) && Meta::is_portable(<Random::Rng>) &&
+        Meta::size_of(<Random::Rng>) == 32 &&
+        Meta::align_of(<Random::Rng>) == 4) {
+        return 1
+    }
+    let mut rng = Random::Rng::from_seed(42)
+    let mut forked = Random::Rng::fork(mut rng)
+    let a = Random::Rng::next_u64(mut rng)
+    let b = Random::Rng::next_u64(mut forked)
+    if a == b {
+        return 3
+    }
+    let r_u62 = Random::Rng::next_range_u62(mut rng, 5, 15)
+    let r_i64 = Random::Rng::next_range_i64(mut rng, -100, 100)
+    if !in(r_u62, 5..15) || !in(r_i64, -100..100) {
+        return 4
+    }
+    let mut raw: [16]U8 = [for 0..16 -> 0]
+    Random::Rng::fill(mut rng, mut raw)
+    let mut dst: [16]U8 = [for 0..16 -> 0]
+    Bytes::copy_slice(mut dst, 4, ref raw, 2, 8)
+    if dst[4] != raw[2] || dst[11] != raw[9] {
+        return 5
+    }
+    -- SliceCursor on stack [16]U8
+    let mut sc = Bytes::SliceCursor::create()
+    match Bytes::SliceCursor::next(mut sc, ref dst) {
+        Some(0) -> ()
+        _ -> return 6
+    }
+    if Bytes::SliceCursor::position(ref sc) != 1 {
+        return 6
+    }
+    match Core::compare<U32>(10, 20) {
+        Ordering::Less -> 0
+        _ -> 7
+    }
+}
+
+meta[Test::Case]
+fn sys_rng_copy_slice_and_slice_cursor_run_on_c11() @no(gc) -> () {
+    Test::assert(nogc_rng_and_slice_ops_kernel() == 0, "rng_and_slice_ops")
 }
 
 meta[Test::Case, Test::tag("io")]

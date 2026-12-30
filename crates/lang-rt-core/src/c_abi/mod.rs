@@ -22,8 +22,8 @@ use crate::{
     sys_buf_copy_within, sys_buf_equal, sys_buf_fill, sys_buf_fill_f64, sys_buf_free, sys_buf_get,
     sys_buf_get_f64, sys_buf_get_word, sys_buf_get_word_f64, sys_buf_len, sys_buf_resize,
     sys_buf_resize_f64, sys_buf_set, sys_buf_set_f64, sys_buf_set_word, sys_buf_split_commit,
-    sys_buf_split_view, sys_clz_u32, sys_ctz_u32, sys_exit, sys_fd_close, sys_fd_datasync,
-    sys_fd_ioctl, sys_fd_ioctl_bytes, sys_fd_open, sys_fd_poll, sys_fd_poll_many,
+    sys_buf_split_view, sys_bytes_copy_slice, sys_clz_u32, sys_ctz_u32, sys_exit, sys_fd_close,
+    sys_fd_datasync, sys_fd_ioctl, sys_fd_ioctl_bytes, sys_fd_open, sys_fd_poll, sys_fd_poll_many,
     sys_fd_set_nonblocking, sys_fd_sync, sys_ffi_same_handle, sys_format_f32, sys_format_f64,
     sys_handle_alloc, sys_handle_get, sys_handle_take, sys_mmap_fd, sys_mmap_len,
     sys_mmap_read_into, sys_mmap_write_from, sys_mmio_read_u8, sys_mmio_read_u16,
@@ -505,16 +505,47 @@ pub extern "C" fn lrt_time_now_ns(_rt: *mut CoreRuntime) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_time_unix_ms(_rt: *mut CoreRuntime) -> u64 {
-    let ms = os::unix_now_ns() / 1_000_000u128;
-    let clamped = ms.min(4_611_686_018_427_387_903u128) as i64;
+    let ms = os::unix_now_ns().div_euclid(1_000_000i128);
+    let clamped = ms.clamp(
+        i128::from(lang_abi::value::SMALL_INT_MIN),
+        i128::from(lang_abi::value::SMALL_INT_MAX),
+    ) as i64;
     tag_small_int(clamped)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_time_unix_ns(_rt: *mut CoreRuntime) -> u64 {
     let ns = os::unix_now_ns();
-    let clamped = ns.min(4_611_686_018_427_387_903u128) as i64;
+    let clamped = ns.clamp(
+        i128::from(lang_abi::value::SMALL_INT_MIN),
+        i128::from(lang_abi::value::SMALL_INT_MAX),
+    ) as i64;
     tag_small_int(clamped)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_time_local_offset_sec(_rt: *mut CoreRuntime, unix_seconds: i64) -> u64 {
+    let val = os::local_offset_seconds(unix_seconds).map_or(i64::from(i32::MIN), i64::from);
+    tag_small_int(val)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_bytes_copy_slice(
+    rt: *mut CoreRuntime,
+    dst: u64,
+    dst_off: u64,
+    src: u64,
+    src_off: u64,
+    count: u64,
+) -> u64 {
+    if !sys_bytes_copy_slice(dst, dst_off, src, src_off, count) {
+        let msg = b"Bytes::copy_slice out of bounds";
+        // SAFETY: `msg` is static UTF-8 bytes; `rt` is the active `CoreRuntime`.
+        unsafe {
+            lrt_core_panic(rt, msg.as_ptr(), msg.len());
+        }
+    }
+    TAG_UNIT
 }
 
 #[unsafe(no_mangle)]

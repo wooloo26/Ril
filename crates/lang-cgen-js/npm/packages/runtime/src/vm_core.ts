@@ -216,6 +216,7 @@ export interface RilHostAdapter {
   timeNowNs?(rt: RilRuntime): bigint;
   timeUnixMs?(rt: RilRuntime): bigint;
   timeUnixNs?(rt: RilRuntime): bigint;
+  timeLocalOffsetSec?(rt: RilRuntime, unixSeconds: RilValue): bigint;
   timeSleepMs?(rt: RilRuntime, ms: RilValue): RilValue | AwaitSignal;
   envArgs?(rt: RilRuntime): RilValue;
   envVar?(rt: RilRuntime, name: RilValue): RilValue;
@@ -1199,6 +1200,23 @@ export interface RilRuntimeOps {
   strAt(rt: RilRuntime, s: RilValue, i: RilValue): bigint;
   bytesFromArray(rt: RilRuntime, arr: RilValue): RilSum;
   bytesFromU8(rt: RilRuntime, arr: RilValue): RilBytes;
+  bytesCopySlice(
+    rt: RilRuntime,
+    dst: RilValue,
+    dstOff: RilValue,
+    src: RilValue,
+    srcOff: RilValue,
+    count: RilValue,
+  ): RilValue;
+  bytesFromSlice(rt: RilRuntime, src: RilValue, offset: RilValue, count: RilValue): RilBytes;
+  bytesExtendSlice(
+    rt: RilRuntime,
+    dst: RilValue,
+    src: RilValue,
+    offset: RilValue,
+    count: RilValue,
+  ): RilValue;
+  bytesExtendStr(rt: RilRuntime, dst: RilValue, text: RilValue): RilValue;
   bytesConcatAll(rt: RilRuntime, arr: RilValue): RilBytes;
   bytesSliceUtf8(rt: RilRuntime, data: RilValue, lo: RilValue, hi: RilValue): RilStr;
   bytesToHex(rt: RilRuntime, data: RilValue): RilStr;

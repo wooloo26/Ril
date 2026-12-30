@@ -60,11 +60,20 @@ export function createBrowserHost(): RilHostAdapter {
       return BigInt(Math.max(0, Math.floor((now - startPerf) * 1_000_000)));
     },
     timeUnixMs(): bigint {
-      return BigInt(Math.max(0, Date.now()));
+      return BigInt(Date.now());
     },
     timeUnixNs(): bigint {
-      const ns = BigInt(Math.max(0, Date.now())) * 1_000_000n;
-      return ns > 4611686018427387903n ? 4611686018427387903n : ns;
+      const ns = BigInt(Date.now()) * 1_000_000n;
+      if (ns > 9223372036854775807n) return 9223372036854775807n;
+      if (ns < -9223372036854775808n) return -9223372036854775808n;
+      return ns;
+    },
+    timeLocalOffsetSec(_rt: RilRuntime, unixSeconds: RilValue): bigint {
+      const ms = Number(unixSeconds as bigint) * 1000;
+      const d = new Date(ms);
+      if (Number.isNaN(d.getTime())) return -2147483648n;
+      const off = -d.getTimezoneOffset() * 60;
+      return off >= -86400 && off <= 86400 ? BigInt(off) : -2147483648n;
     },
     timeSleepMs(_rt: RilRuntime, ms: RilValue): RilValue | AwaitSignal {
       const dur = Number(ms);

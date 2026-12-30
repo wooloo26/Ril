@@ -1,6 +1,7 @@
 -- Comprehensive unit tests for `std/option`, `std/result`, `std/core::Panic`,
 -- `std/ctl`, `std/meta`, and `std/platform`.
 
+use std/core
 use std/platform
 use std/sys
 use std/test
@@ -314,4 +315,66 @@ fn meta_reflection_predicates_and_platform_constants() -> () {
     Test::assert(len(Platform::ARCH) > 0)
     Test::assert(Platform::POINTER_WIDTH == 32 || Platform::POINTER_WIDTH == 64)
     Test::assert(Platform::IS_C_FAMILY || Platform::IS_JS || Platform::IS_PY)
+}
+
+meta[Test::Case]
+fn core_compare_and_fp_option_result_combinators() -> () {
+    -- Core::compare total ordering (`NaN` sorts last)
+    Test::assert_eq(Core::compare(1, 2), Ordering::Less)
+    Test::assert_eq(Core::compare(2, 2), Ordering::Equal)
+    Test::assert_eq(Core::compare(3, 2), Ordering::Greater)
+    Test::assert_eq(Core::compare("a", "b"), Ordering::Less)
+    Test::assert_eq(Core::compare(bytes"ab", bytes"ac"), Ordering::Less)
+    let nan = 0.0 / 0.0
+    Test::assert_eq(Core::compare(1.0, nan), Ordering::Less)
+    Test::assert_eq(Core::compare(nan, 1.0), Ordering::Greater)
+    Test::assert_eq(Core::compare(nan, nan), Ordering::Equal)
+
+    -- Option::transpose
+    let o_ok: ?!<int, str> = Some(Ok(7))
+    let o_err: ?!<int, str> = Some(Err("bad"))
+    let o_none: ?!<int, str> = None
+    Test::assert_eq(Test::expect_ok(Option::transpose(o_ok)), Some(7))
+    Test::assert_eq(Test::expect_err(Option::transpose(o_err)), "bad")
+    Test::assert_eq(Test::expect_ok(Option::transpose(o_none)), None)
+
+    -- Option::zip
+    Test::assert_eq(Option::zip(Some(1), Some("a")), Some(1, "a"))
+    let none_int: ?int = None
+    Test::assert_eq(Option::zip(none_int, Some("a")), None)
+    Test::assert_eq(Option::zip(Some(1), none_int), None)
+
+    -- Option::collect
+    Test::assert_eq(Option::collect([Some(1), Some(2), Some(3)]), Some([1, 2, 3]))
+    Test::assert_eq(Option::collect([Some(1), None, Some(3)]), None)
+    let empty_opts: []?int = []
+    Test::assert_eq(Option::collect(empty_opts), Some([]))
+
+    -- Result::transpose
+    let r_some: !<?int, str> = Ok(Some(9))
+    let r_none: !<?int, str> = Ok(None)
+    let r_err: !<?int, str> = Err("nope")
+    match Result::transpose(r_some) {
+        Some(res) -> Test::assert_eq(Test::expect_ok(res), 9)
+        None -> panic("expected Some")
+    }
+    match Result::transpose(r_none) {
+        None -> ()
+        Some(res) -> {
+            let _ = Result::to_option(res)
+            panic("expected None")
+        }
+    }
+    match Result::transpose(r_err) {
+        Some(res) -> Test::assert_eq(Test::expect_err(res), "nope")
+        None -> panic("expected Some")
+    }
+
+    -- Result::flatten
+    let rr_ok: !<(!<int, str>), str> = Ok(Ok(42))
+    let rr_inner_err: !<(!<int, str>), str> = Ok(Err("inner"))
+    let rr_outer_err: !<(!<int, str>), str> = Err("outer")
+    Test::assert_eq(Test::expect_ok(Result::flatten(rr_ok)), 42)
+    Test::assert_eq(Test::expect_err(Result::flatten(rr_inner_err)), "inner")
+    Test::assert_eq(Test::expect_err(Result::flatten(rr_outer_err)), "outer")
 }

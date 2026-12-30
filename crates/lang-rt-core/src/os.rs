@@ -20,6 +20,20 @@ mod imp {
     #[cfg(not(target_os = "macos"))]
     const CLOCK_MONOTONIC: i32 = 1;
 
+    #[repr(C)]
+    struct Tm {
+        tm_sec: i32,
+        tm_min: i32,
+        tm_hour: i32,
+        tm_mday: i32,
+        tm_mon: i32,
+        tm_year: i32,
+        tm_wday: i32,
+        tm_yday: i32,
+        tm_isdst: i32,
+        _pad: [u64; 4],
+    }
+
     unsafe extern "C" {
         fn malloc(size: usize) -> *mut c_void;
         fn realloc(ptr: *mut c_void, size: usize) -> *mut c_void;
@@ -31,6 +45,8 @@ mod imp {
         fn write(fd: i32, buf: *const u8, count: usize) -> isize;
         fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
         fn nanosleep(req: *const Timespec, rem: *mut Timespec) -> i32;
+        fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+        fn gmtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
         #[cfg(target_os = "macos")]
         fn __error() -> *mut i32;
         #[cfg(not(target_os = "macos"))]
@@ -294,17 +310,75 @@ mod imp {
         (ts.tv_sec as u128) * 1_000_000_000u128 + (ts.tv_nsec.max(0) as u128)
     }
 
-    pub(crate) fn unix_now_ns() -> u128 {
+    pub(crate) fn unix_now_ns() -> i128 {
         let mut ts = Timespec {
             tv_sec: 0,
             tv_nsec: 0,
         };
         // SAFETY: `ts` is a valid stack `timespec`.
         let rc = unsafe { clock_gettime(CLOCK_REALTIME, &raw mut ts) };
-        if rc != 0 || ts.tv_sec < 0 {
+        if rc != 0 {
             return 0;
         }
-        (ts.tv_sec as u128) * 1_000_000_000u128 + (ts.tv_nsec.max(0) as u128)
+        i128::from(ts.tv_sec) * 1_000_000_000i128 + i128::from(ts.tv_nsec.clamp(0, 999_999_999))
+    }
+
+    pub fn local_offset_seconds(unix_seconds: i64) -> Option<i32> {
+        let t = unix_seconds;
+        let mut loc = Tm {
+            tm_sec: 0,
+            tm_min: 0,
+            tm_hour: 0,
+            tm_mday: 0,
+            tm_mon: 0,
+            tm_year: 0,
+            tm_wday: 0,
+            tm_yday: 0,
+            tm_isdst: 0,
+            _pad: [0; 4],
+        };
+        let mut gmt = Tm {
+            tm_sec: 0,
+            tm_min: 0,
+            tm_hour: 0,
+            tm_mday: 0,
+            tm_mon: 0,
+            tm_year: 0,
+            tm_wday: 0,
+            tm_yday: 0,
+            tm_isdst: 0,
+            _pad: [0; 4],
+        };
+        // SAFETY: `t`, `loc`, and `gmt` are valid stack objects for POSIX `localtime_r`/`gmtime_r`.
+        let ok = unsafe {
+            !localtime_r(&raw const t, &raw mut loc).is_null()
+                && !gmtime_r(&raw const t, &raw mut gmt).is_null()
+        };
+        if !ok {
+            return None;
+        }
+        let loc_sec = super::tm_to_utc_seconds(
+            i64::from(loc.tm_year) + 1900,
+            i64::from(loc.tm_mon) + 1,
+            i64::from(loc.tm_mday),
+            i64::from(loc.tm_hour),
+            i64::from(loc.tm_min),
+            i64::from(loc.tm_sec),
+        );
+        let gmt_sec = super::tm_to_utc_seconds(
+            i64::from(gmt.tm_year) + 1900,
+            i64::from(gmt.tm_mon) + 1,
+            i64::from(gmt.tm_mday),
+            i64::from(gmt.tm_hour),
+            i64::from(gmt.tm_min),
+            i64::from(gmt.tm_sec),
+        );
+        let diff = loc_sec.checked_sub(gmt_sec)?;
+        if (-86_400..=86_400).contains(&diff) {
+            i32::try_from(diff).ok()
+        } else {
+            None
+        }
     }
 
     pub(crate) fn sleep_ms(ms: u64) {
@@ -535,10 +609,166 @@ mod imp {
             .as_nanos()
     }
 
-    pub(crate) fn unix_now_ns() -> u128 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
+    pub(crate) fn unix_now_ns() -> i128 {
+        match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => i128::try_from(d.as_nanos()).unwrap_or(i128::MAX),
+            Err(e) => -i128::try_from(e.duration().as_nanos()).unwrap_or(i128::MAX),
+        }
+    }
+
+    pub fn local_offset_seconds(unix_seconds: i64) -> Option<i32> {
+        #[cfg(all(unix, not(miri)))]
+        {
+            #[repr(C)]
+            struct Tm {
+                tm_sec: i32,
+                tm_min: i32,
+                tm_hour: i32,
+                tm_mday: i32,
+                tm_mon: i32,
+                tm_year: i32,
+                tm_wday: i32,
+                tm_yday: i32,
+                tm_isdst: i32,
+                _pad: [u64; 4],
+            }
+            unsafe extern "C" {
+                fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+                fn gmtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+            }
+            let t = unix_seconds;
+            let mut loc = Tm {
+                tm_sec: 0,
+                tm_min: 0,
+                tm_hour: 0,
+                tm_mday: 0,
+                tm_mon: 0,
+                tm_year: 0,
+                tm_wday: 0,
+                tm_yday: 0,
+                tm_isdst: 0,
+                _pad: [0; 4],
+            };
+            let mut gmt = Tm {
+                tm_sec: 0,
+                tm_min: 0,
+                tm_hour: 0,
+                tm_mday: 0,
+                tm_mon: 0,
+                tm_year: 0,
+                tm_wday: 0,
+                tm_yday: 0,
+                tm_isdst: 0,
+                _pad: [0; 4],
+            };
+            // SAFETY: `t`, `loc`, and `gmt` are valid stack objects for POSIX `localtime_r`/`gmtime_r`.
+            let ok = unsafe {
+                !localtime_r(&raw const t, &raw mut loc).is_null()
+                    && !gmtime_r(&raw const t, &raw mut gmt).is_null()
+            };
+            if !ok {
+                return None;
+            }
+            let loc_sec = super::tm_to_utc_seconds(
+                i64::from(loc.tm_year) + 1900,
+                i64::from(loc.tm_mon) + 1,
+                i64::from(loc.tm_mday),
+                i64::from(loc.tm_hour),
+                i64::from(loc.tm_min),
+                i64::from(loc.tm_sec),
+            );
+            let gmt_sec = super::tm_to_utc_seconds(
+                i64::from(gmt.tm_year) + 1900,
+                i64::from(gmt.tm_mon) + 1,
+                i64::from(gmt.tm_mday),
+                i64::from(gmt.tm_hour),
+                i64::from(gmt.tm_min),
+                i64::from(gmt.tm_sec),
+            );
+            let diff = loc_sec.checked_sub(gmt_sec)?;
+            if (-86_400..=86_400).contains(&diff) {
+                i32::try_from(diff).ok()
+            } else {
+                None
+            }
+        }
+        #[cfg(all(windows, not(miri)))]
+        {
+            #[repr(C)]
+            struct Tm {
+                tm_sec: i32,
+                tm_min: i32,
+                tm_hour: i32,
+                tm_mday: i32,
+                tm_mon: i32,
+                tm_year: i32,
+                tm_wday: i32,
+                tm_yday: i32,
+                tm_isdst: i32,
+            }
+            unsafe extern "C" {
+                fn _localtime64_s(tm: *mut Tm, time: *const i64) -> i32;
+                fn _gmtime64_s(tm: *mut Tm, time: *const i64) -> i32;
+            }
+            let t = unix_seconds;
+            let mut loc = Tm {
+                tm_sec: 0,
+                tm_min: 0,
+                tm_hour: 0,
+                tm_mday: 0,
+                tm_mon: 0,
+                tm_year: 0,
+                tm_wday: 0,
+                tm_yday: 0,
+                tm_isdst: 0,
+            };
+            let mut gmt = Tm {
+                tm_sec: 0,
+                tm_min: 0,
+                tm_hour: 0,
+                tm_mday: 0,
+                tm_mon: 0,
+                tm_year: 0,
+                tm_wday: 0,
+                tm_yday: 0,
+                tm_isdst: 0,
+            };
+            // SAFETY: valid stack `Tm` structs for CRT `_localtime64_s`/`_gmtime64_s`.
+            let ok = unsafe {
+                _localtime64_s(&raw mut loc, &raw const t) == 0
+                    && _gmtime64_s(&raw mut gmt, &raw const t) == 0
+            };
+            if !ok {
+                return None;
+            }
+            let loc_sec = super::tm_to_utc_seconds(
+                i64::from(loc.tm_year) + 1900,
+                i64::from(loc.tm_mon) + 1,
+                i64::from(loc.tm_mday),
+                i64::from(loc.tm_hour),
+                i64::from(loc.tm_min),
+                i64::from(loc.tm_sec),
+            );
+            let gmt_sec = super::tm_to_utc_seconds(
+                i64::from(gmt.tm_year) + 1900,
+                i64::from(gmt.tm_mon) + 1,
+                i64::from(gmt.tm_mday),
+                i64::from(gmt.tm_hour),
+                i64::from(gmt.tm_min),
+                i64::from(gmt.tm_sec),
+            );
+            let diff = loc_sec.checked_sub(gmt_sec)?;
+            if (-86_400..=86_400).contains(&diff) {
+                i32::try_from(diff).ok()
+            } else {
+                None
+            }
+        }
+        #[cfg(any(miri, not(any(unix, windows))))]
+        {
+            let _ = unix_seconds;
+            None
+        }
     }
 
     pub(crate) fn sleep_ms(ms: u64) {
@@ -751,7 +981,18 @@ mod imp {
     }
 }
 
-pub use imp::os_abort;
+#[allow(dead_code)]
+fn tm_to_utc_seconds(year: i64, month: i64, day: i64, hour: i64, min: i64, sec: i64) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * 86_400 + hour * 3600 + min * 60 + sec
+}
+
 #[cfg_attr(not(feature = "c-abi"), allow(dead_code, unused_imports))]
 pub(crate) use imp::{
     OsCondvar, OsMutex, alloc, available_parallelism, current_thread_id, dealloc, env_test_index,
@@ -760,6 +1001,7 @@ pub(crate) use imp::{
     math_sin, math_sinh, math_tan, math_tanh, monotonic_now_ns, os_exit, read_fd, realloc_mem,
     sleep_ms, spawn_detached, unix_now_ns, write_fd, write_stderr_all, write_stdout_all,
 };
+pub use imp::{local_offset_seconds, os_abort};
 
 /// Zero-allocation in-place O(n log n) heapsort for `#![no_std]` array sorting.
 #[cfg_attr(not(feature = "c-abi"), allow(dead_code))]

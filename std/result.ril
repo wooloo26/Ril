@@ -88,6 +88,28 @@ pub fn ignore<E>(via res: !<(), E>) -> () {
     }
 }
 
+-- Transposes a `Result` of an `Option` into an `Option` of a `Result`.
+pub fn transpose<T, E>(via res: !<?T, E>) -> via(res) ?!<T, E> {
+    match via res {
+        Ok(inner) -> match via inner {
+            Some(v) -> Some(Ok(v))
+            None -> None
+        }
+        Err(e) -> Some(Err(e))
+    }
+}
+
+-- Removes one layer of nesting from `!<(!<T, E>), E>`.
+pub fn flatten<T, E>(via res: !<(!<T, E>), E>) -> via(res) !<T, E> {
+    match via res {
+        Ok(inner) -> match via inner {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err(e)
+        }
+        Err(e) -> Err(e)
+    }
+}
+
 -- Collects `xs` into `Ok(values)` or returns the first `Err(e)`, inspecting every element.
 pub fn collect<T, E>(via xs: []!<T, E>) @gc -> !<[]T, E> {
     let values = {

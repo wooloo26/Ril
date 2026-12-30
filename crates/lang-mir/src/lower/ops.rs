@@ -228,28 +228,57 @@ impl Builder<'_, '_> {
             .is_some_and(|t| self.concrete(t).erased_base() == Ty::Int);
         let lhs_bounds = self.expr_int_bounds_of(left);
         let rhs_bounds = self.expr_int_bounds_of(right);
-        let assign_res_bounds = self.global.typed.proofs.expr_int_bounds.get(&span).copied();
+        let assign_res_bounds = self
+            .global
+            .typed
+            .proofs
+            .expr_int_bounds
+            .get(&span)
+            .copied()
+            .or_else(|| self.ty_int_bounds(self.expr_ty(left).as_ref()));
+        let lhs_prefer_i64 = self.expr_prefers_i64(left);
+        let rhs_prefer_i64 = self.expr_prefers_i64(right);
         let mut right = self.expr(right)?;
         if let (Some(current), TirAssignOp::Compound(bop)) = (current, op) {
             let token = bop.token();
-            let narrow32 = if lhs_is_int
-                && self.global.target.is_c()
-                && let Some(iop) = IntBinOp::from_token(token)
-            {
+            let narrow_int = if lhs_is_int && let Some(iop) = IntBinOp::from_token(token) {
+                const SMALL_MIN: i128 = -(1i128 << 62);
+                const SMALL_MAX: i128 = (1i128 << 62) - 1;
+                let fits_smi = |b: Option<(i128, i128)>| {
+                    b.is_some_and(|(lo, hi)| lo >= SMALL_MIN && hi <= SMALL_MAX)
+                };
                 let fits_u32 = |b: Option<(i128, i128)>| {
                     b.is_some_and(|(lo, hi)| lo >= 0 && hi <= u32::MAX as i128)
                 };
                 let fits_i32 = |b: Option<(i128, i128)>| {
                     b.is_some_and(|(lo, hi)| lo >= i32::MIN as i128 && hi <= i32::MAX as i128)
                 };
+                let fits_u64 = |b: Option<(i128, i128)>| {
+                    b.is_some_and(|(lo, hi)| lo >= 0 && hi <= u64::MAX as i128)
+                };
+                let fits_i64 = |b: Option<(i128, i128)>| {
+                    b.is_some_and(|(lo, hi)| lo >= i64::MIN as i128 && hi <= i64::MAX as i128)
+                };
                 let shift32_ok = !matches!(iop, IntBinOp::Shl | IntBinOp::Shr)
                     || rhs_bounds.is_some_and(|(lo, hi)| lo >= 0 && hi <= 31);
+                let shift64_ok = !matches!(iop, IntBinOp::Shl | IntBinOp::Shr)
+                    || rhs_bounds.is_some_and(|(lo, hi)| lo >= 0 && hi <= 63);
                 let div_nonzero = !matches!(iop, IntBinOp::Div | IntBinOp::Rem)
                     || rhs_bounds.is_some_and(|(lo, hi)| lo > 0 || hi < 0);
                 let i32_div_safe = !matches!(iop, IntBinOp::Div | IntBinOp::Rem)
                     || lhs_bounds.is_some_and(|(lo, _)| lo > i32::MIN as i128)
                     || rhs_bounds.is_some_and(|(lo, hi)| lo > -1 || hi < -1);
-                if shift32_ok
+                let i64_div_safe = !matches!(iop, IntBinOp::Div | IntBinOp::Rem)
+                    || lhs_bounds.is_some_and(|(lo, _)| lo > i64::MIN as i128)
+                    || rhs_bounds.is_some_and(|(lo, hi)| lo > -1 || hi < -1);
+                let all_smi =
+                    fits_smi(lhs_bounds) && fits_smi(rhs_bounds) && fits_smi(assign_res_bounds);
+                let prefer_i64 = lhs_prefer_i64
+                    || rhs_prefer_i64
+                    || self.reg_is_boxed_i64(current)
+                    || self.reg_is_boxed_i64(right);
+                if self.global.target.is_c()
+                    && shift32_ok
                     && div_nonzero
                     && fits_u32(lhs_bounds)
                     && fits_u32(rhs_bounds)
@@ -263,7 +292,8 @@ impl Builder<'_, '_> {
                         right: b,
                     });
                     Some(self.instruction(Instruction::U32ToSmallInt(raw)))
-                } else if shift32_ok
+                } else if self.global.target.is_c()
+                    && shift32_ok
                     && div_nonzero
                     && i32_div_safe
                     && fits_i32(lhs_bounds)
@@ -278,13 +308,73 @@ impl Builder<'_, '_> {
                         right: b,
                     });
                     Some(self.instruction(Instruction::I32ToSmallInt(raw)))
+                } else if !all_smi
+                    && shift64_ok
+                    && div_nonzero
+                    && prefer_i64
+                    && i64_div_safe
+                    && fits_i64(lhs_bounds)
+                    && fits_i64(rhs_bounds)
+                    && fits_i64(assign_res_bounds)
+                {
+                    let a = self.instruction(Instruction::UnboxI64(current));
+                    let b = self.instruction(Instruction::UnboxI64(right));
+                    let raw = self.instruction(Instruction::I64BinOp {
+                        op: iop,
+                        left: a,
+                        right: b,
+                    });
+                    if fits_smi(assign_res_bounds) {
+                        Some(self.instruction(Instruction::I64ToSmallInt(raw)))
+                    } else {
+                        Some(self.instruction(Instruction::BoxI64(raw)))
+                    }
+                } else if !all_smi
+                    && shift64_ok
+                    && div_nonzero
+                    && fits_u64(lhs_bounds)
+                    && fits_u64(rhs_bounds)
+                    && fits_u64(assign_res_bounds)
+                {
+                    let a = self.instruction(Instruction::UnboxU64(current));
+                    let b = self.instruction(Instruction::UnboxU64(right));
+                    let raw = self.instruction(Instruction::U64BinOp {
+                        op: iop,
+                        left: a,
+                        right: b,
+                    });
+                    if fits_smi(assign_res_bounds) {
+                        Some(self.instruction(Instruction::U64ToSmallInt(raw)))
+                    } else {
+                        Some(self.instruction(Instruction::BoxU64(raw)))
+                    }
+                } else if !all_smi
+                    && shift64_ok
+                    && div_nonzero
+                    && i64_div_safe
+                    && fits_i64(lhs_bounds)
+                    && fits_i64(rhs_bounds)
+                    && fits_i64(assign_res_bounds)
+                {
+                    let a = self.instruction(Instruction::UnboxI64(current));
+                    let b = self.instruction(Instruction::UnboxI64(right));
+                    let raw = self.instruction(Instruction::I64BinOp {
+                        op: iop,
+                        left: a,
+                        right: b,
+                    });
+                    if fits_smi(assign_res_bounds) {
+                        Some(self.instruction(Instruction::I64ToSmallInt(raw)))
+                    } else {
+                        Some(self.instruction(Instruction::BoxI64(raw)))
+                    }
                 } else {
                     None
                 }
             } else {
                 None
             };
-            right = if let Some(res) = narrow32 {
+            right = if let Some(res) = narrow_int {
                 res
             } else if lhs_is_f32 && let Some(fop) = FloatBinOp::from_token(token) {
                 let a = self.instruction(Instruction::UnboxF32(current));
@@ -461,6 +551,8 @@ impl Builder<'_, '_> {
         let left_bounds = self.expr_int_bounds_of(left);
         let right_bounds = self.expr_int_bounds_of(right);
         let res_bounds = self.global.typed.proofs.expr_int_bounds.get(&span).copied();
+        let left_prefer_i64 = self.expr_prefers_i64(left);
+        let right_prefer_i64 = self.expr_prefers_i64(right);
         let left = self.expr(left)?;
         let right = self.expr(right)?;
         if left_is_str_or_bytes && matches!(bop, TirBinaryOp::Eq | TirBinaryOp::Ne) {
@@ -616,6 +708,34 @@ impl Builder<'_, '_> {
             let shift_ok = !matches!(op, IntBinOp::Shl | IntBinOp::Shr)
                 || right_bounds.is_some_and(|(lo, hi)| lo >= 0 && hi <= 63);
             if !all_smi && shift_ok && div_nonzero {
+                let i64_div_safe = !matches!(op, IntBinOp::Div | IntBinOp::Rem)
+                    || left_bounds.is_some_and(|(lo, _)| lo > i64::MIN as i128)
+                    || right_bounds.is_some_and(|(lo, hi)| lo > -1 || hi < -1);
+                let prefer_i64 = left_prefer_i64
+                    || right_prefer_i64
+                    || self.reg_is_boxed_i64(left)
+                    || self.reg_is_boxed_i64(right);
+                if prefer_i64
+                    && i64_div_safe
+                    && fits_i64(left_bounds)
+                    && fits_i64(right_bounds)
+                    && (is_cmp || fits_i64(res_bounds))
+                {
+                    let a = self.instruction(Instruction::UnboxI64(left));
+                    let b = self.instruction(Instruction::UnboxI64(right));
+                    let raw = self.instruction(Instruction::I64BinOp {
+                        op,
+                        left: a,
+                        right: b,
+                    });
+                    if is_cmp {
+                        return Ok(raw);
+                    }
+                    if fits_smi(res_bounds) {
+                        return Ok(self.instruction(Instruction::I64ToSmallInt(raw)));
+                    }
+                    return Ok(self.instruction(Instruction::BoxI64(raw)));
+                }
                 if fits_u64(left_bounds)
                     && fits_u64(right_bounds)
                     && (is_cmp || fits_u64(res_bounds))
@@ -635,9 +755,6 @@ impl Builder<'_, '_> {
                     }
                     return Ok(self.instruction(Instruction::BoxU64(raw)));
                 }
-                let i64_div_safe = !matches!(op, IntBinOp::Div | IntBinOp::Rem)
-                    || left_bounds.is_some_and(|(lo, _)| lo > i64::MIN as i128)
-                    || right_bounds.is_some_and(|(lo, hi)| lo > -1 || hi < -1);
                 if i64_div_safe
                     && fits_i64(left_bounds)
                     && fits_i64(right_bounds)

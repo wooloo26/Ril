@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from .values import (
     _NONE,
+    _UNIT,
     _RilArr,
     _RilBytes,
     _RilSliceView,
@@ -162,6 +163,135 @@ def _op_bytes_from_u8(rt: _RilRuntime, arr: Any) -> _RilBytes:
     return _RilBytes(raw)
 
 
+def _extract_bytes_range(rt: _RilRuntime, src: Any, off: int, count: int) -> bytes | None:
+    if off < 0 or count < 0:
+        return None
+    if count == 0:
+        return b""
+    if type(src) is int and rt._sys_buf_hooks is not None:
+        backing = rt._sys_buf_hooks.get_backing(rt, src)
+        if not isinstance(backing, bytearray) or off + count > len(backing):
+            return None
+        return bytes(backing[off : off + count])
+    raw = _unwrap_draft(src)
+    if type(raw) is _RilBytes:
+        if off + count > len(raw.v):
+            return None
+        return raw.v[off : off + count]
+    if type(raw) is _RilSliceView:
+        if off + count > raw.length:
+            return None
+        if raw.kind == "bytes":
+            start = raw.off + off
+            return bytes(raw.target.v[start : start + count])
+        if raw.kind == "sysbuf" and rt._sys_buf_hooks is not None:
+            backing = rt._sys_buf_hooks.get_backing(rt, int(raw.target))
+            if not isinstance(backing, bytearray):
+                return None
+            start = raw.off + off
+            return bytes(backing[start : start + count])
+        out = bytearray(count)
+        for i in range(count):
+            b = raw.get_elem(raw.off + off + i)
+            if type(b) is not int or b < 0 or b > 255:
+                return None
+            out[i] = b
+        return bytes(out)
+    if type(raw) is _RilArr:
+        if off + count > len(raw.items):
+            return None
+        out = bytearray(count)
+        for i in range(count):
+            b = raw.items[off + i]
+            if type(b) is not int or b < 0 or b > 255:
+                return None
+            out[i] = b
+        return bytes(out)
+    return None
+
+
+def _op_bytes_copy_slice(
+    rt: _RilRuntime, dst: Any, dst_off: int, src: Any, src_off: int, count: int
+) -> Any:
+    if dst_off < 0 or src_off < 0 or count < 0:
+        rt.raise_panic("Bytes::copy_slice offset or count out of bounds")
+        return _UNIT
+    if count == 0:
+        return _UNIT
+    data = _extract_bytes_range(rt, src, src_off, count)
+    if data is None:
+        rt.raise_panic("Bytes::copy_slice source range out of bounds")
+        return _UNIT
+    if type(dst) is int and rt._sys_buf_hooks is not None:
+        backing = rt._sys_buf_hooks.get_backing(rt, dst)
+        if not isinstance(backing, bytearray) or dst_off + count > len(backing):
+            rt.raise_panic("Bytes::copy_slice destination range out of bounds")
+            return _UNIT
+        backing[dst_off : dst_off + count] = data
+        return _UNIT
+    target = _unwrap_draft(dst)
+    if type(target) is _RilSliceView:
+        if dst_off + count > target.length:
+            rt.raise_panic("Bytes::copy_slice destination range out of bounds")
+            return _UNIT
+        if target.kind == "sysbuf" and rt._sys_buf_hooks is not None:
+            backing = rt._sys_buf_hooks.get_backing(rt, int(target.target))
+            if not isinstance(backing, bytearray):
+                rt.raise_panic("Bytes::copy_slice destination range out of bounds")
+                return _UNIT
+            start = target.off + dst_off
+            backing[start : start + count] = data
+            return _UNIT
+        for i, b in enumerate(data):
+            target.set_elem(target.off + dst_off + i, b)
+        return _UNIT
+    if type(target) is _RilArr:
+        if dst_off + count > len(target.items):
+            rt.raise_panic("Bytes::copy_slice destination range out of bounds")
+            return _UNIT
+        for i, b in enumerate(data):
+            target.items[dst_off + i] = b
+        return _UNIT
+    rt.raise_panic("Bytes::copy_slice destination is not a mutable byte slice")
+    return _UNIT
+
+
+def _op_bytes_from_slice(rt: _RilRuntime, src: Any, offset: int, count: int) -> _RilBytes:
+    data = _extract_bytes_range(rt, src, offset, count)
+    if data is None:
+        rt.raise_panic("Bytes::from_slice range out of bounds")
+        return _RilBytes(b"")
+    return _RilBytes(data)
+
+
+def _op_bytes_extend_slice(rt: _RilRuntime, dst: Any, src: Any, offset: int, count: int) -> Any:
+    if count == 0:
+        return _UNIT
+    data = _extract_bytes_range(rt, src, offset, count)
+    if data is None:
+        rt.raise_panic("Bytes::extend_slice source range out of bounds")
+        return _UNIT
+    target = _unwrap_draft(dst)
+    if type(target) is not _RilArr:
+        rt.raise_panic("cannot resize a non-array byte buffer")
+        return _UNIT
+    target.items.extend(data)
+    return _UNIT
+
+
+def _op_bytes_extend_str(rt: _RilRuntime, dst: Any, text: Any) -> Any:
+    raw = _unwrap_draft(text)
+    if type(raw) is not _RilStr:
+        rt.raise_panic("expected str")
+        return _UNIT
+    target = _unwrap_draft(dst)
+    if type(target) is not _RilArr:
+        rt.raise_panic("cannot resize a non-array byte buffer")
+        return _UNIT
+    target.items.extend(raw.v.encode("utf-8"))
+    return _UNIT
+
+
 def _op_bytes_concat_all(rt: _RilRuntime, arr: Any) -> _RilBytes:
     return _RilBytes(b"".join(_unwrap_draft(x).v for x in _unwrap_draft(arr).items))
 
@@ -216,6 +346,10 @@ _register_ops(
     str_at=_op_str_at,
     bytes_from_array=_op_bytes_from_array,
     bytes_from_u8=_op_bytes_from_u8,
+    bytes_copy_slice=_op_bytes_copy_slice,
+    bytes_from_slice=_op_bytes_from_slice,
+    bytes_extend_slice=_op_bytes_extend_slice,
+    bytes_extend_str=_op_bytes_extend_str,
     bytes_concat_all=_op_bytes_concat_all,
     bytes_slice_utf8=_op_bytes_slice_utf8,
     bytes_to_hex=_op_bytes_to_hex,

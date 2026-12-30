@@ -675,3 +675,72 @@ fn io_env_time_random_and_test_helpers_coverage() -> () {
         "seed=14",
     )
 }
+
+meta[Case]
+fn random_rng_state_fork_and_bridges() -> () {
+    let mut r1 = Random::Rng::from_seed(123456)
+    let mut r2 = Random::Rng::from_seed(123456)
+    assert_eq(Random::Rng::next_u64(mut r1), Random::Rng::next_u64(mut r2))
+    let snap = Random::Rng::state(ref r1)
+    let v1 = Random::Rng::next_u64(mut r1)
+    let v2 = Random::Rng::next_u64(mut r1)
+    let mut restored = Random::Rng::from_state(snap)
+    assert_eq(Random::Rng::next_u64(mut restored), v1)
+    assert_eq(Random::Rng::next_u64(mut restored), v2)
+
+    -- Fork yields independent non-overlapping streams
+    let mut parent = Random::Rng::from_seed(999)
+    let mut child1 = Random::Rng::fork(mut parent)
+    let mut child2 = Random::Rng::fork(mut parent)
+    let p_val = Random::Rng::next_u64(mut parent)
+    let c1_val = Random::Rng::next_u64(mut child1)
+    let c2_val = Random::Rng::next_u64(mut child2)
+    assert(p_val != c1_val && c1_val != c2_val && p_val != c2_val)
+
+    -- Ranges, bool, f64, shuffle
+    for 0..32 {
+        let u = Random::Rng::next_range_u62(mut parent, 10, 20)
+        assert(in(u, 10..20))
+        let s = Random::Rng::next_range_i64(mut parent, -50, 50)
+        assert(in(s, -50..50))
+        let f = Random::Rng::next_f64(mut parent)
+        assert(f >= 0.0 && f < 1.0)
+    }
+    let mut deck = [1, 2, 3, 4, 5, 6]
+    Random::Rng::shuffle(mut parent, mut deck)
+    Array::sort(mut deck)
+    assert_eq(ref deck, [1, 2, 3, 4, 5, 6])
+
+    -- with_rng advances caller rng in place; from_rng takes an isolated snapshot/fork
+    let mut live = Random::Rng::from_seed(77)
+    let before = Random::Rng::state(ref live)
+    let drawn = Random::with_rng(mut live, \-> Random::next_u64())
+    let after = Random::Rng::state(ref live)
+    assert(before != after)
+    let replay = Random::Rng::from_state(before)
+    let replay_val = {
+        with Random::from_rng(replay)
+        Random::next_u64()
+    }
+    assert_eq(drawn, replay_val)
+}
+
+meta[Case]
+fn system_clock_signed_pre1970_fake() -> () {
+    -- Pre-1970 negative timestamps (1969-12-31T23:59:59.500Z = -500_000_000 ns)
+    with Time::system_clock_fake(-500000000, 1000000, offset_seconds: Some(28800))
+    assert_eq(Time::unix_ns(), -500000000)
+    assert_eq(Time::unix_ms(), -499)
+    assert_eq(Time::local_offset_seconds(1700000000), Some(28800))
+}
+
+meta[Case, tag("io")]
+fn system_clock_host_signed_and_local_offset() @io -> () {
+    -- Host local offset returns None or a valid offset in -86400..=86400
+    with Time::system_clock_host()
+    let now_ms = Time::unix_ms()
+    assert(now_ms > 1700000000000)
+    if let Some(off) = Time::local_offset_seconds(1700000000) {
+        assert(in(off, -86400..=86400))
+    }
+}

@@ -375,6 +375,14 @@ impl Checker<'_> {
             .resolve_place(env, right)
             .map(Atom::Val)
             .unwrap_or_else(|| self.expr_to_atom(env.dbm_ctx(), &mut scratch, right));
+        if let Some(r_ty) = self
+            .types
+            .get(&self.ast(env.ctx.file).expr(right).span)
+            .cloned()
+        {
+            let norm_r = self.normalize(&r_ty);
+            self.constrain_atom_from_ty(env.dbm_ctx(), &mut scratch, &r_atom, &norm_r);
+        }
         let new_atom = scratch.fresh_temp();
         match op {
             "+=" | "-=" => {
@@ -445,17 +453,81 @@ impl Checker<'_> {
                     }
                 }
             }
+            "&=" | "|=" | "^=" | ">>=" => {
+                if let (Some(lv), Some(rv)) = (scratch.exact(&old_atom), scratch.exact(&r_atom)) {
+                    let res = match op {
+                        "&=" => Some(lv & rv),
+                        "|=" => Some(lv | rv),
+                        "^=" => Some(lv ^ rv),
+                        ">>=" if (0..=127).contains(&rv) => Some(lv >> (rv as u32)),
+                        _ => None,
+                    };
+                    if let Some(v) = res {
+                        scratch.add_eq(new_atom.clone(), Atom::Zero, v);
+                    }
+                } else {
+                    let l_lo = scratch.lb(&old_atom);
+                    let l_hi = scratch.ub(&old_atom);
+                    let r_lo = scratch.lb(&r_atom);
+                    let r_hi = scratch.ub(&r_atom);
+                    match op {
+                        "&=" => {
+                            if l_lo.is_some_and(|v| v >= 0) || r_lo.is_some_and(|v| v >= 0) {
+                                scratch.add_le(Atom::Zero, new_atom.clone(), 0);
+                            }
+                            if let (Some(lo), Some(hi)) = (l_lo, l_hi)
+                                && lo >= 0
+                            {
+                                scratch.add_le(new_atom.clone(), Atom::Zero, hi);
+                            }
+                            if let (Some(lo), Some(hi)) = (r_lo, r_hi)
+                                && lo >= 0
+                            {
+                                scratch.add_le(new_atom.clone(), Atom::Zero, hi);
+                            }
+                        }
+                        "|=" | "^=" => {
+                            if let (Some(ll), Some(lh), Some(rl), Some(rh)) =
+                                (l_lo, l_hi, r_lo, r_hi)
+                                && ll >= 0
+                                && rl >= 0
+                            {
+                                let max_u = (lh.max(rh)) as u128;
+                                let mask = if max_u == 0 {
+                                    0i128
+                                } else {
+                                    let bits = 128 - max_u.leading_zeros();
+                                    if bits < 127 {
+                                        ((1u128 << bits) - 1) as i128
+                                    } else {
+                                        i128::MAX
+                                    }
+                                };
+                                scratch.add_le(Atom::Zero, new_atom.clone(), 0);
+                                scratch.add_le(new_atom.clone(), Atom::Zero, mask);
+                            }
+                        }
+                        ">>=" => {
+                            if let (Some(ll), Some(lh), Some(rl)) = (l_lo, l_hi, r_lo)
+                                && ll >= 0
+                                && rl >= 0
+                            {
+                                scratch.add_le(Atom::Zero, new_atom.clone(), 0);
+                                scratch.add_le(new_atom.clone(), Atom::Zero, lh);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             _ => {
-                // Other compound assignments (*=, /=, %=, bitwise): `new_atom` is unconstrained
+                // Other compound assignments (*=, /=, %=): `new_atom` is unconstrained
                 // unless constant-folded, safely rejecting unproved updates.
                 if let (Some(lv), Some(rv)) = (scratch.exact(&old_atom), scratch.exact(&r_atom)) {
                     let res = match op {
                         "*=" => lv.checked_mul(rv),
                         "/=" if rv != 0 => lv.checked_div(rv),
                         "%=" if rv != 0 => lv.checked_rem(rv),
-                        "&=" => Some(lv & rv),
-                        "|=" => Some(lv | rv),
-                        "^=" => Some(lv ^ rv),
                         _ => None,
                     };
                     if let Some(v) = res {

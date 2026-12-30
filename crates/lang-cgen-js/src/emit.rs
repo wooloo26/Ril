@@ -1206,6 +1206,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::TimeNowNs => "$rt.host.timeNowNs($rt)".to_owned(),
         RuntimeOp::TimeUnixMs => "$rt.host.timeUnixMs($rt)".to_owned(),
         RuntimeOp::TimeUnixNs => "$rt.host.timeUnixNs($rt)".to_owned(),
+        RuntimeOp::TimeLocalOffsetSec => format!("$rt.host.timeLocalOffsetSec($rt, {a0})"),
         RuntimeOp::TimeSleepMs => format!("$rt.host.timeSleepMs($rt, {a0})"),
         RuntimeOp::Print => format!("$rt.host.print($rt, {a0})"),
         RuntimeOp::Eprint => format!("$rt.host.eprint($rt, {a0})"),
@@ -1352,6 +1353,14 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::StrAt => format!("$ops.strAt($rt, {a0}, {a1})"),
         RuntimeOp::BytesFromArray => format!("$ops.bytesFromArray($rt, {a0})"),
         RuntimeOp::BytesFromU8 => format!("$ops.bytesFromU8($rt, {a0})"),
+        RuntimeOp::BytesCopySlice => {
+            format!("$ops.bytesCopySlice($rt, {a0}, {a1}, {a2}, {a3}, {a4})")
+        }
+        RuntimeOp::BytesFromSlice => format!("$ops.bytesFromSlice($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::BytesExtendSlice => {
+            format!("$ops.bytesExtendSlice($rt, {a0}, {a1}, {a2}, {a3})")
+        }
+        RuntimeOp::BytesExtendStr => format!("$ops.bytesExtendStr($rt, {a0}, {a1})"),
         RuntimeOp::BytesConcatAll => format!("$ops.bytesConcatAll($rt, {a0})"),
         RuntimeOp::BytesSliceUtf8 => format!("$ops.bytesSliceUtf8($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::BytesToHex => format!("$ops.bytesToHex($rt, {a0})"),

@@ -613,6 +613,14 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Time",
+            "local_offset_seconds_raw",
+            Runtime,
+            Some(Op::TimeLocalOffsetSec),
+            Some(TimeLocalOffsetSec),
+            NONE,
+        ),
+        prim(
+            "Time",
             "sleep_ms_raw",
             Runtime,
             Some(Op::TimeSleepMs),
@@ -973,6 +981,38 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Both,
             Some(Op::BytesFromU8),
             Some(BytesFromU8),
+            GC,
+        ),
+        prim(
+            "Bytes",
+            "copy_slice",
+            Both,
+            Some(Op::BytesCopySlice),
+            Some(BytesCopySlice),
+            NONE,
+        ),
+        prim(
+            "Bytes",
+            "from_slice",
+            Both,
+            Some(Op::BytesFromSlice),
+            Some(BytesFromSlice),
+            GC,
+        ),
+        prim(
+            "Bytes",
+            "extend_slice_raw",
+            Both,
+            Some(Op::BytesExtendSlice),
+            Some(BytesExtendSlice),
+            GC,
+        ),
+        prim(
+            "Bytes",
+            "extend_str_raw",
+            Both,
+            Some(Op::BytesExtendStr),
+            Some(BytesExtendStr),
             GC,
         ),
         prim(
@@ -2639,6 +2679,10 @@ mod tests {
             | Intrinsic::StringFromScalars
             | Intrinsic::BytesFromArray
             | Intrinsic::BytesFromU8
+            | Intrinsic::BytesCopySlice
+            | Intrinsic::BytesFromSlice
+            | Intrinsic::BytesExtendSlice
+            | Intrinsic::BytesExtendStr
             | Intrinsic::BytesConcatAll
             | Intrinsic::BytesToHex
             | Intrinsic::BytesFromHex
@@ -2665,6 +2709,7 @@ mod tests {
             | Intrinsic::TimeNowNs
             | Intrinsic::TimeUnixMs
             | Intrinsic::TimeUnixNs
+            | Intrinsic::TimeLocalOffsetSec
             | Intrinsic::TimeSleepMs
             | Intrinsic::SysBufAlloc
             | Intrinsic::SysBufSplitMut

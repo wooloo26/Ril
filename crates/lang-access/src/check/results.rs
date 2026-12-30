@@ -272,15 +272,27 @@ impl BoundaryResults<'_> {
                 if !payloads.is_empty() {
                     let mut choices = choices.clone();
                     choices.insert(key, arm);
+                    let transparent_via = payloads.len() == 1
+                        && !selected.roots.is_empty()
+                        && selected
+                            .roots
+                            .iter()
+                            .all(|r| r.inherits_mode || !r.reception.is_empty());
                     for (index, ty) in payloads.iter().enumerate() {
-                        self.member(
-                            ledger,
-                            &mut selected,
-                            Coordinate::Index(index.to_string()),
-                            ty,
-                            Mode::Plain,
-                            &choices,
-                        );
+                        let coord = Coordinate::Index(index.to_string());
+                        if transparent_via && self.program.is_writable(ty) != Some(false) {
+                            let member = selected.members.remove(&coord).unwrap_or_else(|| {
+                                selected.transparent_payload_projection(coord.clone())
+                            });
+                            let member = if carries_result(self.program, self.scope, ty) {
+                                self.receive(ledger, ty, member, &choices)
+                            } else {
+                                member
+                            };
+                            selected.members.insert(coord, member);
+                        } else {
+                            self.member(ledger, &mut selected, coord, ty, Mode::Plain, &choices);
+                        }
                     }
                 }
                 selected

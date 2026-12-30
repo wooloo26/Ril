@@ -1,6 +1,6 @@
 -- Capability-based monotonic clock, suspendable sleep, budgets, and virtual-time simulation.
 
-use std/core::U62_MAX
+use std/core::(I64_MAX, U62_MAX)
 use std/platform
 
 -- Milliseconds per second.
@@ -103,8 +103,9 @@ pub use Duration::Duration
 
 fn now_ms_raw() @io -> U62
 fn now_ns_raw() @io -> U62
-fn unix_ms_raw() @io -> U62
-fn unix_ns_raw() @io -> U62
+fn unix_ms_raw() @io -> I64
+fn unix_ns_raw() @io -> I64
+fn local_offset_seconds_raw(unix_seconds: I64) @io -> I64
 fn sleep_ms_raw(ms: U62) @io -> ()
 
 -- Monotonic clock capability effect.
@@ -113,10 +114,11 @@ pub eff Clock {
     fn now_ns() -> U62
 }
 
--- Wall-clock Unix timestamp capability effect (epoch `1970-01-01T00:00:00Z`).
+-- Wall-clock Unix timestamp and host timezone offset capability effect (epoch `1970-01-01T00:00:00Z`).
 pub eff SystemClock {
-    fn unix_ms() -> U62
-    fn unix_ns() -> U62
+    fn unix_ms() -> I64
+    fn unix_ns() -> I64
+    fn local_offset_seconds(unix_seconds: I64) -> ?I32
 }
 
 -- Cooperatively suspendable sleep capability effect.
@@ -204,10 +206,16 @@ pub with fn clock_host() @io @with(Clock) -> () {
     with Clock::now_ns = \-> now_ns_raw()
 }
 
--- Bridges `Time::SystemClock` to the host Unix wall clock.
+-- Bridges `Time::SystemClock` to the host Unix wall clock and local timezone offset.
 pub with fn system_clock_host() @io @with(SystemClock) -> () {
-    with SystemClock::unix_ms = \-> unix_ms_raw()
-    with SystemClock::unix_ns = \-> unix_ns_raw()
+    with {
+        SystemClock::unix_ms = \-> unix_ms_raw()
+        SystemClock::unix_ns = \-> unix_ns_raw()
+        SystemClock::local_offset_seconds = \unix_seconds -> {
+            let raw = local_offset_seconds_raw(unix_seconds)
+            if in(raw, -86400..=86400) { Some(raw) } else { None }
+        }
+    }
 }
 
 -- Bridges `Time::Sleep` to host timer suspension.
@@ -252,30 +260,41 @@ pub with fn clock_fake(start_ns: U62, step_ns: U62) @with(Clock) -> () {
 where type ClockState = .{ var current: U62 }
 }
 
+fn floor_div_ns_to_ms(ns: I64) -> I64 {
+    let q = ns / NS_PER_MS
+    let r = ns % NS_PER_MS
+    if ns < 0 && r != 0 { q - 1 } else { q }
+}
+
 -- Installs a deterministic Unix wall clock advancing by `step_ns` per query.
-pub with fn system_clock_fake(start_ns: U62, step_ns: U62) @with(SystemClock) -> () {
+pub with fn system_clock_fake(
+    start_ns: I64,
+    step_ns: U62,
+    offset_seconds: ?I32 = Some(0),
+) @with(SystemClock) -> () {
     let mut state = SysClockState.{ var current: start_ns }
     with {
         SystemClock::unix_ns = ^mut \-> {
             let now = state.current
-            if now <= U62_MAX - step_ns {
+            if now <= I64_MAX - step_ns {
                 state.current = now + step_ns
             } else {
-                state.current = U62_MAX
+                state.current = I64_MAX
             }
             now
         }
         SystemClock::unix_ms = ^mut \-> {
             let now = state.current
-            if now <= U62_MAX - step_ns {
+            if now <= I64_MAX - step_ns {
                 state.current = now + step_ns
             } else {
-                state.current = U62_MAX
+                state.current = I64_MAX
             }
-            now / NS_PER_MS
+            floor_div_ns_to_ms(now)
         }
+        SystemClock::local_offset_seconds = \_ -> offset_seconds
     }
-where type SysClockState = .{ var current: U62 }
+where type SysClockState = .{ var current: I64 }
 }
 
 -- Installs a virtual clock and sleep simulator that advances time instantaneously on `sleep_ms`.

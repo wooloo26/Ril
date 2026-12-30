@@ -1540,6 +1540,342 @@ pub fn sys_random_fill(dst_val: u64) -> u64 {
     }
 }
 
+/// Copies `dst.len()` bytes from any non-GC `ByteSeq` (`Sys::Buffer<U8>`, `KIND_STATIC_BYTES`,
+/// packed `[n]U8`, or `[]U8`) starting at `off` into `dst`.
+/// Returns `true` on success, `false` if out of bounds or unsupported layout.
+#[allow(
+    unsafe_code,
+    reason = "reads a byte range from any ByteSeq layout for Bytes::from_slice and Builder"
+)]
+pub fn sys_read_byte_seq_range(src_val: u64, off: usize, dst: &mut [u8]) -> bool {
+    let cnt = dst.len();
+    let Some(end) = off.checked_add(cnt) else {
+        return false;
+    };
+    if cnt == 0 {
+        return true;
+    }
+    if (src_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(src_val);
+        if hdr_ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader`.
+        let hdr = unsafe { &*hdr_ptr };
+        if end > hdr.len {
+            return false;
+        }
+        if hdr.elem_size == 1 {
+            // SAFETY: `off + cnt <= hdr.len`.
+            let src = unsafe { core::slice::from_raw_parts(hdr.ptr.add(off), cnt) };
+            dst.copy_from_slice(src);
+            return true;
+        }
+        for (i, slot) in dst.iter_mut().enumerate() {
+            // SAFETY: `off + i < hdr.len`.
+            let v = unsafe { hdr.ptr.cast::<u64>().add(off + i).read() };
+            let Some(b) = untag_small_int(v) else {
+                return false;
+            };
+            *slot = b as u8;
+        }
+        return true;
+    }
+    if src_val == 0 || (src_val & 7) != 0 {
+        return false;
+    }
+    // SAFETY: `src_val` is an 8-byte aligned non-null object pointer.
+    let kind = unsafe { (*(src_val as *const ObjHeader)).kind };
+    match kind {
+        KIND_STATIC_BYTES => {
+            // SAFETY: `kind == KIND_STATIC_BYTES`.
+            let sb = unsafe { &*(src_val as *const StaticBytes) };
+            if end > sb.len {
+                return false;
+            }
+            // SAFETY: `off + cnt <= sb.len`.
+            let src = unsafe { core::slice::from_raw_parts(sb.ptr.add(off), cnt) };
+            dst.copy_from_slice(src);
+            true
+        }
+        KIND_PACKED_ARRAY => {
+            // SAFETY: `kind == KIND_PACKED_ARRAY`.
+            let vec = unsafe { &*(src_val as *const ObjRawVec<u8>) };
+            if vec.header.aux != PACKED_U8 || end > vec.len {
+                return false;
+            }
+            // SAFETY: `off + cnt <= vec.len`.
+            let src = unsafe { core::slice::from_raw_parts(vec.ptr.add(off), cnt) };
+            dst.copy_from_slice(src);
+            true
+        }
+        KIND_ARRAY => {
+            // SAFETY: `kind == KIND_ARRAY`.
+            let vec = unsafe { &*(src_val as *const ObjRawVec<u64>) };
+            if end > vec.len {
+                return false;
+            }
+            for (i, slot) in dst.iter_mut().enumerate() {
+                // SAFETY: `off + i < vec.len`.
+                let v = unsafe { vec.ptr.add(off + i).read() };
+                let Some(b) = untag_small_int(v) else {
+                    return false;
+                };
+                *slot = b as u8;
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Copies `src` bytes into any mutable byte sequence at `dst_off` (`Sys::Buffer<U8>`, packed `[n]U8`, or `[]U8`).
+/// Overlap-safe when `src` aliases `dst` (`core::ptr::copy`).
+/// Returns `true` on success, or `false` if out of bounds or unsupported layout.
+#[allow(
+    unsafe_code,
+    reason = "copies bytes into any MutByteSeq layout at offset for Bytes::copy_slice"
+)]
+pub fn sys_copy_bytes_into_dst_at(dst_val: u64, dst_off: usize, src: &[u8]) -> bool {
+    let n = src.len();
+    let Some(end) = dst_off.checked_add(n) else {
+        return false;
+    };
+    if (dst_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(dst_val);
+        if hdr_ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader`.
+        let hdr = unsafe { &mut *hdr_ptr };
+        if hdr.elem_size != 1 || end > hdr.len {
+            return false;
+        }
+        if n > 0 {
+            // SAFETY: `dst_off + n <= hdr.len`; `copy` handles overlapping regions safely.
+            unsafe {
+                core::ptr::copy(src.as_ptr(), hdr.ptr.add(dst_off), n);
+            }
+        }
+        return true;
+    }
+    if dst_val == 0 || (dst_val & 7) != 0 {
+        return false;
+    }
+    // SAFETY: `dst_val` is an 8-byte aligned non-null object pointer.
+    let kind = unsafe { (*(dst_val as *const ObjHeader)).kind };
+    match kind {
+        KIND_PACKED_ARRAY => {
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+            let vec = unsafe { &mut *(dst_val as *mut ObjRawVec<u8>) };
+            if vec.header.aux != PACKED_U8 || end > vec.len {
+                return false;
+            }
+            if n > 0 {
+                // SAFETY: `dst_off + n <= vec.len`; `copy` handles overlapping regions safely.
+                unsafe {
+                    core::ptr::copy(src.as_ptr(), vec.ptr.add(dst_off), n);
+                }
+            }
+            true
+        }
+        KIND_ARRAY => {
+            // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+            let vec = unsafe { &mut *(dst_val as *mut ObjRawVec<u64>) };
+            if end > vec.len {
+                return false;
+            }
+            for (i, &b) in src.iter().enumerate() {
+                // SAFETY: `dst_off + i < vec.len`.
+                unsafe {
+                    vec.ptr.add(dst_off + i).write(tag_small_int(i64::from(b)));
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Overlap-safe byte copy from any `ByteSeq` (`Sys::Buffer<U8>`, `KIND_STATIC_BYTES`, packed `[n]U8`,
+/// or `[]U8`) into any mutable `ByteSeq` (`Sys::Buffer<U8>`, packed `[n]U8`, or `[]U8`).
+/// Returns `true` on success, or `false` on bounds/type error.
+#[allow(
+    unsafe_code,
+    reason = "overlap-safe ByteSeq-to-MutByteSeq copy for Bytes::copy_slice"
+)]
+pub fn sys_bytes_copy_slice(
+    dst_val: u64,
+    dst_off_val: u64,
+    src_val: u64,
+    src_off_val: u64,
+    count_val: u64,
+) -> bool {
+    let (Some(doff_i), Some(soff_i), Some(cnt_i)) = (
+        untag_small_int(dst_off_val),
+        untag_small_int(src_off_val),
+        untag_small_int(count_val),
+    ) else {
+        return false;
+    };
+    if doff_i < 0 || soff_i < 0 || cnt_i < 0 {
+        return false;
+    }
+    let doff = doff_i as usize;
+    let soff = soff_i as usize;
+    let cnt = cnt_i as usize;
+    let (Some(src_end), Some(dst_end)) = (soff.checked_add(cnt), doff.checked_add(cnt)) else {
+        return false;
+    };
+    if cnt == 0 {
+        return true;
+    }
+
+    // Fast path: raw contiguous byte source (`Sys::Buffer<U8>` elem_size==1, `KIND_STATIC_BYTES`, `KIND_PACKED_ARRAY` PACKED_U8).
+    let raw_src: Option<*const u8> = if (src_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(src_val);
+        if hdr_ptr.is_null() {
+            return false;
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader`.
+        let hdr = unsafe { &*hdr_ptr };
+        if src_end > hdr.len {
+            return false;
+        }
+        if hdr.elem_size == 1 {
+            // SAFETY: `soff + cnt <= hdr.len`.
+            Some(unsafe { hdr.ptr.add(soff) })
+        } else {
+            None
+        }
+    } else if src_val == 0 || (src_val & 7) != 0 {
+        return false;
+    } else {
+        // SAFETY: `src_val` is an 8-byte aligned non-null object pointer.
+        let kind = unsafe { (*(src_val as *const ObjHeader)).kind };
+        match kind {
+            KIND_STATIC_BYTES => {
+                // SAFETY: `kind == KIND_STATIC_BYTES` guarantees `StaticBytes`.
+                let sb = unsafe { &*(src_val as *const StaticBytes) };
+                if src_end > sb.len {
+                    return false;
+                }
+                // SAFETY: `soff + cnt <= sb.len`.
+                Some(unsafe { sb.ptr.add(soff) })
+            }
+            KIND_PACKED_ARRAY => {
+                // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+                let vec = unsafe { &*(src_val as *const ObjRawVec<u8>) };
+                if vec.header.aux != PACKED_U8 || src_end > vec.len {
+                    return false;
+                }
+                // SAFETY: `soff + cnt <= vec.len`.
+                Some(unsafe { vec.ptr.add(soff) })
+            }
+            KIND_ARRAY => None,
+            _ => return false,
+        }
+    };
+
+    if let Some(src_ptr) = raw_src {
+        // SAFETY: `src_ptr` is valid for `cnt` bytes.
+        let src_slice = unsafe { core::slice::from_raw_parts(src_ptr, cnt) };
+        return sys_copy_bytes_into_dst_at(dst_val, doff, src_slice);
+    }
+
+    // Fallback: boxed `KIND_ARRAY` (`u64` tagged SmallInts) or non-byte-packed `Sys::Buffer`.
+    // Handle self-overlap (`dst_val == src_val && doff > soff`) by copying backwards.
+    let read_src_byte = |i: usize| -> Option<u8> {
+        let idx = soff + i;
+        if (src_val & SMALL_INT_TAG) != 0 {
+            let hdr_ptr = decode_handle::<SysBufHeader>(src_val);
+            if hdr_ptr.is_null() {
+                return None;
+            }
+            // SAFETY: `idx < hdr.len`.
+            let v = unsafe { (*hdr_ptr).ptr.cast::<u64>().add(idx).read() };
+            untag_small_int(v).map(|x| x as u8)
+        } else {
+            // SAFETY: `kind == KIND_ARRAY` verified above.
+            let vec = unsafe { &*(src_val as *const ObjRawVec<u64>) };
+            if idx >= vec.len {
+                return None;
+            }
+            // SAFETY: `idx < vec.len`.
+            let v = unsafe { vec.ptr.add(idx).read() };
+            untag_small_int(v).map(|x| x as u8)
+        }
+    };
+
+    let reverse = dst_val == src_val && doff > soff;
+    let write_dst_byte = |i: usize, b: u8| -> bool {
+        let idx = doff + i;
+        if (dst_val & SMALL_INT_TAG) != 0 {
+            let hdr_ptr = decode_handle::<SysBufHeader>(dst_val);
+            if hdr_ptr.is_null() {
+                return false;
+            }
+            // SAFETY: `hdr_ptr` is valid.
+            let hdr = unsafe { &mut *hdr_ptr };
+            if hdr.elem_size != 1 || dst_end > hdr.len {
+                return false;
+            }
+            // SAFETY: `idx < hdr.len`.
+            unsafe { hdr.ptr.add(idx).write(b) };
+            true
+        } else if dst_val == 0 || (dst_val & 7) != 0 {
+            false
+        } else {
+            // SAFETY: `dst_val` is an 8-byte aligned non-null object pointer.
+            let kind = unsafe { (*(dst_val as *const ObjHeader)).kind };
+            match kind {
+                KIND_PACKED_ARRAY => {
+                    // SAFETY: `kind == KIND_PACKED_ARRAY`.
+                    let vec = unsafe { &mut *(dst_val as *mut ObjRawVec<u8>) };
+                    if vec.header.aux != PACKED_U8 || dst_end > vec.len {
+                        return false;
+                    }
+                    // SAFETY: `idx < vec.len`.
+                    unsafe { vec.ptr.add(idx).write(b) };
+                    true
+                }
+                KIND_ARRAY => {
+                    // SAFETY: `kind == KIND_ARRAY`.
+                    let vec = unsafe { &mut *(dst_val as *mut ObjRawVec<u64>) };
+                    if dst_end > vec.len {
+                        return false;
+                    }
+                    // SAFETY: `idx < vec.len`.
+                    unsafe { vec.ptr.add(idx).write(tag_small_int(i64::from(b))) };
+                    true
+                }
+                _ => false,
+            }
+        }
+    };
+
+    if reverse {
+        for i in (0..cnt).rev() {
+            let Some(b) = read_src_byte(i) else {
+                return false;
+            };
+            if !write_dst_byte(i, b) {
+                return false;
+            }
+        }
+    } else {
+        for i in 0..cnt {
+            let Some(b) = read_src_byte(i) else {
+                return false;
+            };
+            if !write_dst_byte(i, b) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Copies `src` bytes into any mutable byte sequence (`Sys::Buffer<U8>`, packed `[n]U8`, or `[]U8`).
 /// Returns tagged byte count on success, or `-1` (`BufferTooSmall`) if `src.len()` exceeds capacity.
 #[allow(
