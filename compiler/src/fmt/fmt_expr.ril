@@ -724,6 +724,10 @@ fn has_outer_arg_comments(open_end: int, arg_sp: Span, close_end: int) @Fmt -> b
     Fmt::has_comment_in(open_end, arg_sp._.start) || Fmt::has_comment_in(arg_sp._.end, close_end)
 }
 
+pkg fn is_huggable_single_expr(expr_id: ExprId) @Fmt -> bool {
+    is_huggable_single_arg(expr_id) || is_huggable_arg(expr_id, true)
+}
+
 fn is_huggable_single_arg(expr_id: ExprId) @Fmt -> bool {
     match Arena::expr(Fmt::ast(), expr_id)._.value {
         | Expr::Call(..)

@@ -867,11 +867,11 @@ fn single_arg_no_trailing_comma_and_control_flow_hugging() -> () {
         ]),
     )
 
-    -- Non-huggable single-arg calls and type `in(...)` omit trailing commas when broken;
-    -- single-element arrays and `meta[...]` keep trailing commas when broken.
+    -- Non-huggable single-arg calls, `meta[...]`, `str[...]`, and type `in(...)` omit trailing
+    -- commas when broken; single-element arrays and records keep trailing commas when broken.
     let single_break_src = lines([
         "meta[",
-        "    VeryLongSingleMetadataAttributeExpressionThatClearlyExceedsTheOneHundredColumnLineWidthLimitByManyChars,",
+        "    VeryLongSingleMetadataAttributeExpressionThatClearlyExceedsTheOneHundredColumnLineWidthLimitByManyChars",
         "]",
         "fn breaks(",
         "    very_long_parameter_name_for_single_arg_wrap: int",
@@ -889,6 +889,60 @@ fn single_arg_no_trailing_comma_and_control_flow_hugging() -> () {
         "}}",
     ])
     Test::assert_eq(fmt_idempotent(single_break_src), single_break_src)
+
+    -- Single huggable `meta[...]` attributes hug `meta[` / `]` without extra indent or comma,
+    -- while multi-attribute lists and outer comments preserve bracketed list layout.
+    let meta_hug_in = lines([
+        "meta[",
+        "    Meta::AttributeSpec::(.{{",
+        "        targets: [",
+        "            Meta::AttributeTarget::TypeDecl,",
+        "            Meta::AttributeTarget::Field,",
+        "            Meta::AttributeTarget::SumCase,",
+        "        ],",
+        "    }}),",
+        "]",
+        "pub type sum Attr {{",
+        "    Rename(str)",
+        "}}",
+        "",
+        "meta[",
+        "    Meta::AttributeSpec::(.{{ targets: [Meta::AttributeTarget::Fn] }})",
+        "    -- keep comment inside meta[...]",
+        "]",
+        "pub type nom Noted",
+        "",
+        "meta[",
+        "    VeryLongFirstAttributeNameForMultiAttrList,",
+        "    VeryLongSecondAttributeNameForMultiAttrList,",
+        "]",
+        "pub type nom Multi",
+    ])
+    let meta_hug_expected = lines([
+        "meta[Meta::AttributeSpec::(.{{",
+        "    targets: [",
+        "        Meta::AttributeTarget::TypeDecl,",
+        "        Meta::AttributeTarget::Field,",
+        "        Meta::AttributeTarget::SumCase,",
+        "    ],",
+        "}})]",
+        "pub type sum Attr {{",
+        "    Rename(str)",
+        "}}",
+        "",
+        "meta[",
+        "    Meta::AttributeSpec::(.{{ targets: [Meta::AttributeTarget::Fn] }})",
+        "    -- keep comment inside meta[...]",
+        "]",
+        "pub type nom Noted",
+        "",
+        "meta[",
+        "    VeryLongFirstAttributeNameForMultiAttrList,",
+        "    VeryLongSecondAttributeNameForMultiAttrList,",
+        "]",
+        "pub type nom Multi",
+    ])
+    Test::assert_eq(fmt_idempotent(meta_hug_in), meta_hug_expected)
 
     -- Trailing comment inside `(...)` prevents hugging so the comment never leaks past `)`.
     let outer_comment_src = lines([

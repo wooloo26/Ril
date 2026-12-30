@@ -19,15 +19,13 @@ pub type sum Patch<T> {
 }
 
 -- Passive `meta[...]` attribute controlling JSON type, field, and sum-case serialization.
-meta[
-    Meta::AttributeSpec::(.{
-        targets: [
-            Meta::AttributeTarget::TypeDecl,
-            Meta::AttributeTarget::Field,
-            Meta::AttributeTarget::SumCase,
-        ],
-    }),
-]
+meta[Meta::AttributeSpec::(.{
+    targets: [
+        Meta::AttributeTarget::TypeDecl,
+        Meta::AttributeTarget::Field,
+        Meta::AttributeTarget::SumCase,
+    ],
+})]
 pub type sum Attr {
     Rename(str)
     Alias(str)

@@ -74,6 +74,19 @@ pkg fn print_meta_attrs(
         if had_leading {
             Array::push(mut parts, leading)
         }
+        if len(g._.attrs) == 1 {
+            let e = g._.attrs[0]
+            let esp = Arena::expr(Fmt::ast(), e)._.span
+            if FmtExpr::is_huggable_single_expr(e) &&
+                !Fmt::has_comment_in(g._.group_start, esp._.start) &&
+                !Fmt::has_comment_in(esp._.end, g._.group_end) {
+                let open = Context::text("meta[")
+                let edoc = FmtExpr::print_expr(e)
+                let close = Context::text("]")
+                Array::push(mut parts, Context::concat([open, edoc, close]))
+                continue
+            }
+        }
         let mut items: []SpannedDoc = []
         for g._.attrs as e {
             let esp = Arena::expr(Fmt::ast(), e)._.span

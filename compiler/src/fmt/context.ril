@@ -206,7 +206,7 @@ pkg ref fn delimited_list(
         "!<" -> "<"
         _ -> open
     }
-    let allow_single_trailing = open_tok == ".{{" || open_tok == "["
+    let allow_single_trailing = open == ".{{" || open == "["
     let has_dangling_inside = Fmt::has_comment_in(open_search_start, close_limit)
     let n = len(ref items)
     if n == 0 {

@@ -7,12 +7,10 @@ pkg meta fn target_is_little_endian() -> bool
 pkg meta fn target_pointer_width() -> int
 
 -- Restricts a function or `sub` to compilation targets matching at least one prefix in `targets`.
-meta[
-    Meta::AttributeSpec::(.{
-        targets: [Meta::AttributeTarget::Fn, Meta::AttributeTarget::Sub],
-        unique: true,
-    }),
-]
+meta[Meta::AttributeSpec::(.{
+    targets: [Meta::AttributeTarget::Fn, Meta::AttributeTarget::Sub],
+    unique: true,
+})]
 pub type nom Targets([]str)
 
 -- Target prefixes providing OS host capabilities.

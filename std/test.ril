@@ -21,12 +21,10 @@ meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true
 pub type nom ShouldPanic(str)
 
 -- Attaches a filterable tag to a test or enclosing `sub`.
-meta[
-    Meta::AttributeSpec::(.{
-        targets: [Meta::AttributeTarget::Fn, Meta::AttributeTarget::Sub],
-        unique: false,
-    }),
-]
+meta[Meta::AttributeSpec::(.{
+    targets: [Meta::AttributeTarget::Fn, Meta::AttributeTarget::Sub],
+    unique: false,
+})]
 pub type nom Tag(str)
 
 -- Runs the test under GC stress testing.

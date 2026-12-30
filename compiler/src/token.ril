@@ -546,10 +546,7 @@ pub fn kind_name(kind: Kind) -> str {
         meta for Meta::sum_cases(<Kind>) as c {
             meta if c.arity == 0 {
                 Kind::[c.tag] ->
-                    meta {
-                        let attrs = Meta::attributes(<Kind::[c.tag]>, <DebugName>)
-                        if len(attrs) > 0 { attrs[0]._ } else { c.tag }
-                    }
+                    meta (Meta::attributes(<Kind::[c.tag]>, <DebugName>)?[0]._ ?? c.tag)
             }
         }
     }
