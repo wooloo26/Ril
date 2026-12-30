@@ -18,6 +18,7 @@ struct Cli {
 enum Action {
     Check(cmd::check::CheckArgs),
     Build(cmd::compile::BuildArgs),
+    Doc(cmd::doc::DocArgs),
     Fmt(cmd::fmt::FmtArgs),
     Lint(cmd::lint::LintArgs),
     Fix(cmd::fix::FixArgs),
@@ -57,6 +58,7 @@ fn run(
     match action {
         Action::Check(args) => cmd::check::run(args),
         Action::Build(args) => cmd::compile::run_build(args),
+        Action::Doc(args) => cmd::doc::run(args),
         Action::Fmt(args) => cmd::fmt::run(args),
         Action::Lint(args) => cmd::lint::run(args, lint_cli_overrides),
         Action::Fix(args) => cmd::fix::run(args, lint_cli_overrides),

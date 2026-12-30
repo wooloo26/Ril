@@ -1,4 +1,7 @@
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use clap::Args;
 use lang_driver::{OptLevel, infer_unit};
@@ -6,7 +9,7 @@ use lang_session::Unit;
 
 use crate::common::{
     FixFilterArg, MessageFormat, WorkspaceFlags, compiler_for, prepare_lint_targets,
-    resolve_target_lint_config,
+    resolve_incremental_dir, resolve_target_lint_config,
 };
 
 #[derive(Args)]
@@ -90,11 +93,11 @@ pub(crate) fn run(
         fmt_after: args.fmt,
         ..lang_driver::fix::FixOptions::default()
     };
-    let cache_dir = if args.no_incremental {
-        None
-    } else {
-        args.incremental
-    };
+    let cache_anchor = prepared
+        .targets
+        .first()
+        .map_or_else(|| Path::new("."), PathBuf::as_path);
+    let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, cache_anchor);
     let compiler = compiler_for(false, OptLevel::None, cache_dir);
     let mut any_syntax_err = false;
     let mut any_failed = false;
@@ -172,6 +175,9 @@ pub(crate) fn run(
                     report.remaining_errors.len(),
                     report.remaining_warnings.len()
                 );
+                for err in &report.remaining_errors {
+                    eprintln!("{err}");
+                }
             }
         }
 

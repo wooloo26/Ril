@@ -286,45 +286,14 @@ pub(crate) fn builtin_doc(name: &str) -> Option<BuiltinDoc> {
 
 /// Extracts contiguous leading `--` doc comments immediately above `decl_offset`.
 pub(crate) fn extract_doc_comment(text: &str, decl_offset: usize) -> Option<String> {
-    let (decl_line, _) = offset_to_line_col(text, decl_offset);
-    if decl_line == 0 {
-        return None;
-    }
-    let lines: Vec<&str> = text.lines().collect();
-    let mut collected = Vec::new();
-    let mut line_idx = decl_line;
-    while line_idx > 0 {
-        line_idx -= 1;
-        let trimmed = lines.get(line_idx).map(|s| s.trim()).unwrap_or("");
-        if lang_syntax::directive::is_lint_directive_comment(trimmed) {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("--") {
-            let cleaned = rest.strip_prefix(' ').unwrap_or(rest);
-            // Normalize doctest fence tags (`ril,no_run`, `ril,ignore`) so VS Code Markdown renders Ril highlighting.
-            let normalized = if cleaned.starts_with("```ril,") {
-                "```ril"
-            } else {
-                cleaned
-            };
-            collected.push(normalized);
-        } else {
-            break;
-        }
-    }
-    if collected.is_empty() {
-        return None;
-    }
-    collected.reverse();
-    let doc = collected.join("\n").trim().to_owned();
-    (!doc.is_empty()).then_some(doc)
+    lang_syntax::doc::extract_doc_comment(text, decl_offset, true)
 }
 
 /// Returns the 0-based line index at which a new `use ...` import line should be inserted.
 ///
 /// Places imports immediately after the last top-level `use` statement, or—when a file has no
 /// imports yet—after any leading `--! lint:` file directives / header comments and *before* the
-/// first declaration's attached doc comments and `meta(...)` attributes.
+/// first declaration's attached doc comments and `meta[...]` attributes.
 pub(crate) fn import_insert_line(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().collect();
     let mut last_use_line: Option<usize> = None;

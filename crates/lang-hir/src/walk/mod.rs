@@ -344,12 +344,18 @@ impl Walk<'_> {
                             self.record(&segment.name, target);
                             Some(target)
                         }
-                        Err(err) => {
+                        Err(mut err) => {
                             if is_final_pascal
                                 && let Target::TypeAndModule(def_id, _) = current
                                 && self.program.may_produce_dynamic_sum(def_id)
                             {
                                 return None;
+                            }
+                            if err.code == Some(qual_err)
+                                && let Some(best) =
+                                    self.did_you_mean_in_scope(namespace, &segment.name.value)
+                            {
+                                err = err.with_help(format!("did you mean `{best}`?"));
                             }
                             self.errors.push(err);
                             None
@@ -613,13 +619,57 @@ impl Walk<'_> {
         } else if name.value == "_" {
             self.report(Code::E0322, name.span, "wildcard is not a value");
         } else {
-            self.report(
+            let mut diag = Diagnostic::error(
                 Code::E0204,
                 name.span,
                 format!("unresolved name {}", name.value),
             );
+            if let Some((stem, pascal)) = crate::stdlib_module_specs()
+                .find(|&(_, p)| p == name.value || p.eq_ignore_ascii_case(&name.value))
+            {
+                diag = diag.with_help(format!("add `use std/{stem}` to import `{pascal}`"));
+            } else if let Some(best) = self.did_you_mean_unqualified(&name.value) {
+                diag = diag.with_help(format!("did you mean `{best}`?"));
+            }
+            self.errors.push(diag);
         }
         None
+    }
+
+    fn did_you_mean_in_scope(&self, scope: ScopeId, target: &str) -> Option<String> {
+        let mut best: Option<(usize, String)> = None;
+        for (candidate, entry) in &self.program.scope(scope).names {
+            if self.program.visible(scope, self.scope, entry.visibility) {
+                consider_candidate(target, candidate, &mut best);
+            }
+        }
+        best.map(|(_, name)| name)
+    }
+
+    fn did_you_mean_unqualified(&self, target: &str) -> Option<String> {
+        let mut best: Option<(usize, String)> = None;
+        for frame in self.frames.iter().rev() {
+            for candidate in frame.bound.keys().chain(frame.imported.keys()) {
+                consider_candidate(target, candidate, &mut best);
+            }
+        }
+        for (candidate, entry) in &self.program.scope(self.scope).names {
+            if self
+                .program
+                .visible(self.scope, self.scope, entry.visibility)
+            {
+                consider_candidate(target, candidate, &mut best);
+            }
+        }
+        for (candidate, entry) in &self.program.scope(self.program.prelude).names {
+            if self
+                .program
+                .visible(self.program.prelude, self.scope, entry.visibility)
+            {
+                consider_candidate(target, candidate, &mut best);
+            }
+        }
+        best.map(|(_, name)| name)
     }
 
     fn record(&mut self, name: &Name, target: Target) {
@@ -669,4 +719,56 @@ impl Walk<'_> {
         }
         false
     }
+}
+
+fn consider_candidate(target: &str, candidate: &str, best: &mut Option<(usize, String)>) {
+    if candidate == target || candidate.starts_with("__") || candidate.len() < 2 {
+        return;
+    }
+    let max_dist = if target.len() <= 3 { 1 } else { 2 };
+    if target.len().abs_diff(candidate.len()) > max_dist {
+        return;
+    }
+    let dist = edit_distance(target, candidate);
+    if dist == 0 || dist > max_dist {
+        return;
+    }
+    match best {
+        Some((best_dist, best_name))
+            if dist > *best_dist || (dist == *best_dist && candidate >= best_name.as_str()) => {}
+        _ => *best = Some((dist, candidate.to_owned())),
+    }
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let m = a_chars.len();
+    let n = b_chars.len();
+    let mut prev: Vec<usize> = (0..=n).collect();
+    let mut curr = vec![0usize; n + 1];
+    for (i, &ac) in a_chars.iter().enumerate() {
+        if let Some(first) = curr.first_mut() {
+            *first = i + 1;
+        }
+        for (j, &bc) in b_chars.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            let del = prev
+                .get(j + 1)
+                .copied()
+                .unwrap_or(usize::MAX)
+                .saturating_add(1);
+            let ins = curr.get(j).copied().unwrap_or(usize::MAX).saturating_add(1);
+            let sub = prev
+                .get(j)
+                .copied()
+                .unwrap_or(usize::MAX)
+                .saturating_add(cost);
+            if let Some(slot) = curr.get_mut(j + 1) {
+                *slot = del.min(ins).min(sub);
+            }
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev.get(n).copied().unwrap_or(m.max(n))
 }

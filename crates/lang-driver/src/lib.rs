@@ -27,6 +27,7 @@ use lang_ty::{self as ty, TypedProgram};
 
 #[cfg(feature = "native")]
 pub mod c;
+pub mod doc;
 #[cfg(feature = "native")]
 mod file_lock;
 pub mod fix;
@@ -435,6 +436,34 @@ impl Compiler {
         Linted { partial, lint }
     }
 
+    /// Runs read-only compilation analysis up to `stage` followed by `lang-lint` over all user source files in `pkg`.
+    pub fn lint_package_upto(
+        &self,
+        pkg: &VirtualPackage,
+        stage: Stage,
+        config: &lang_lint::LintConfig,
+    ) -> Linted {
+        if stage >= Stage::Access {
+            return self.lint_package(pkg, config);
+        }
+        let prepared = prepare_inputs(pkg, self.cache());
+        let target_files: BTreeSet<FileId> = prepared
+            .valid
+            .iter()
+            .filter(|f| !f.from_interface)
+            .map(|f| f.id)
+            .collect();
+        let partial = self.analyze_partial_upto_prepared(pkg, prepared, stage);
+        let lint = lang_lint::run_partial(
+            &partial.sources,
+            &target_files,
+            partial.typed.as_deref(),
+            partial.analysis.as_deref(),
+            config,
+        );
+        Linted { partial, lint }
+    }
+
     pub fn analyze_cached(
         &self,
         pkg: &VirtualPackage,
@@ -450,6 +479,119 @@ impl Compiler {
     /// diagnostics when earlier stages succeed.
     pub fn analyze_partial(&self, pkg: &VirtualPackage) -> PartialAnalysis {
         self.analyze_partial_inner(pkg, access::AnalysisMode::Check, true)
+    }
+
+    /// Best-effort partial analysis stopping at `stage` (`Parse`, `Hir`, `Type`, or `Access+`).
+    ///
+    /// Useful for CLI batching so parse/HIR/type diagnostics can be surfaced together
+    /// without altering `Compiler::check`'s strict stage boundaries.
+    pub fn analyze_partial_upto(&self, pkg: &VirtualPackage, stage: Stage) -> PartialAnalysis {
+        if stage >= Stage::Access {
+            return self.analyze_partial(pkg);
+        }
+        let prepared = prepare_inputs(pkg, self.cache());
+        self.analyze_partial_upto_prepared(pkg, prepared, stage)
+    }
+
+    fn analyze_partial_upto_prepared(
+        &self,
+        pkg: &VirtualPackage,
+        prepared: PreparedInputs,
+        stage: Stage,
+    ) -> PartialAnalysis {
+        let sources = prepared.sources.clone();
+        let entry = prepared.entry;
+        let must_consume = prepared.must_consume_types.clone();
+        let must_consume_params = prepared.must_consume_params.clone();
+        let type_meta = prepared.type_meta.clone();
+        let interface_blobs = prepared.interface_blobs.clone();
+        let mut diagnostics = prepared.diagnostics.clone();
+
+        let mut parsed = Vec::new();
+        for item in &prepared.valid {
+            let Some(file) = sources.get(item.id) else {
+                continue;
+            };
+            let kind = if item.from_interface {
+                FileKind::Interface
+            } else if Some(file.id()) != entry {
+                FileKind::Module
+            } else {
+                match pkg.unit {
+                    Unit::Bin => FileKind::Executable,
+                    Unit::Lib | Unit::Cdylib => FileKind::Module,
+                    Unit::Snippet => FileKind::Snippet,
+                }
+            };
+            if let Some(cache) = self.cache() {
+                let (hir_file, file_diags) =
+                    cache.parse_file_partial(file, kind, item.content_hash);
+                diagnostics.extend(file_diags);
+                parsed.push(hir_file);
+            } else {
+                let lexed = lexer::lex_with_recovery(file);
+                diagnostics.extend(lexed.diagnostics);
+                let out = parser::parse_with_recovery(file, &lexed.tokens, kind);
+                diagnostics.extend(out.diagnostics);
+                parsed.push(
+                    hir::File::new(file.clone(), kind, out.ast, lexed.tokens)
+                        .with_trivia(lexed.trivia),
+                );
+            }
+        }
+
+        let Some(entry) = entry else {
+            let missing_id = FileId::from_path(&pkg.entry);
+            diagnostics.push(Diagnostic::error(
+                Code::E0208,
+                Span::new(missing_id, 0, 0),
+                format!("missing entry {}", pkg.entry.display()),
+            ));
+            return PartialAnalysis {
+                sources,
+                typed: None,
+                analysis: None,
+                stage: "parse",
+                diagnostics,
+            };
+        };
+
+        if stage == Stage::Parse {
+            return PartialAnalysis {
+                sources,
+                typed: None,
+                analysis: None,
+                stage: "parse",
+                diagnostics,
+            };
+        }
+
+        let (mut hir_prog, hir_diags) = hir::lower_partial_for_target(parsed, entry, pkg.target);
+        hir_prog.target_triple = pkg.triple.clone();
+        diagnostics.extend(hir_diags);
+        if stage == Stage::Hir {
+            return PartialAnalysis {
+                sources,
+                typed: None,
+                analysis: None,
+                stage: "hir",
+                diagnostics,
+            };
+        }
+
+        hir_prog.set_resource_context(build_resource_context(pkg, interface_blobs));
+        let imported_tables =
+            build_imported_tables(&hir_prog, &must_consume, &must_consume_params, &type_meta);
+        let (typed, type_diags) =
+            ty::check_partial_with_imports(hir_prog, pkg.budget, imported_tables);
+        diagnostics.extend(type_diags);
+        PartialAnalysis {
+            sources,
+            typed: Some(Arc::new(typed)),
+            analysis: None,
+            stage: "type",
+            diagnostics,
+        }
     }
 
     /// Ephemeral partial analysis for speculative LSP completion probes: reuses cached

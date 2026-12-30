@@ -576,13 +576,66 @@ impl<'a> Parser<'a> {
                 .last()
                 .is_none_or(|d| d.close != self.text())
         {
-            return self.error(
+            let mut diag = self.error(
                 Code::E0123,
                 tok.span,
                 format!("mismatched closing delimiter {}", self.text()),
             );
+            if let Some(delimiter) = self.delimiters.last() {
+                diag = diag.with_label(
+                    delimiter.opening,
+                    format!(
+                        "unclosed delimiter opened here, expected '{}'",
+                        delimiter.close
+                    ),
+                );
+            }
+            return diag;
         }
-        self.error(Code::E0120, tok.span, message)
+        let raw_msg = message.into();
+        let fat_arrow_span = if tok.kind == Kind::Eq
+            && let Some(next) = self.peek_token(1)
+            && next.kind == Kind::Gt
+            && next.tight_left
+        {
+            Some(tok.span.join(next.span))
+        } else {
+            None
+        };
+        let found = if fat_arrow_span.is_some() {
+            "'=>'".to_owned()
+        } else {
+            match tok.kind {
+                Kind::Newline => "end of line".to_owned(),
+                _ => format!("'{}'", self.text()),
+            }
+        };
+        let enriched = if raw_msg.contains("found") {
+            raw_msg
+        } else {
+            format!("{raw_msg}, found {found}")
+        };
+        let mut diag = self.error(Code::E0120, fat_arrow_span.unwrap_or(tok.span), enriched);
+        let help = if fat_arrow_span.is_some() {
+            Some("Ril uses '->' for match arms and closures")
+        } else {
+            match self.text() {
+                "struct" => Some(
+                    "Ril uses structural records `type Name = .{ ... }` or nominal types `type nom Name(.{ ... })`",
+                ),
+                "enum" => Some("Ril uses `type sum Name { ... }` for sum types"),
+                "const" => Some("Ril uses `meta let NAME = ...` for compile-time constants"),
+                "while" => Some(
+                    "Ril uses `loop` with `break`/`recur(...)` or `for` over ranges/collections",
+                ),
+                "|" => Some("Ril closures use `\\x -> ...` and match arms use `->`"),
+                _ => None,
+            }
+        };
+        if let Some(help) = help {
+            diag = diag.with_help(help);
+        }
+        diag
     }
 
     fn require(&mut self, text: &str) -> Result<Token> {
@@ -590,9 +643,9 @@ impl<'a> Parser<'a> {
             return Ok(self.bump());
         }
         let message = format!("expected {text:?}");
-        let unexpected = self.unexpected(&message);
+        let mut unexpected = self.unexpected(&message);
         if unexpected.code == Some(Code::E0120) && matches!(text, "->" | "=" | ":") {
-            return Err(self.error(Code::E0124, self.current().span, message));
+            unexpected.code = Some(Code::E0124);
         }
         Err(unexpected)
     }
@@ -641,7 +694,41 @@ impl<'a> Parser<'a> {
         let mut out = Vec::new();
         self.skip_lines();
         while !self.at_end(close) {
-            out.push(item(self)?);
+            let start_pos = self.pos;
+            match item(self) {
+                Ok(value) => out.push(value),
+                Err(diag) if self.recover => {
+                    self.diagnostics.push(diag);
+                    let mut depth = 0usize;
+                    while !self.at_kind(Kind::Eof) {
+                        if depth == 0 && (self.at_kind(Kind::Comma) || self.at_end(close)) {
+                            break;
+                        }
+                        match self.current().kind {
+                            Kind::LParen | Kind::LBracket | Kind::LBrace | Kind::DotLBrace => {
+                                depth += 1;
+                            }
+                            Kind::RParen | Kind::RBracket | Kind::RBrace => {
+                                if depth == 0 {
+                                    break;
+                                }
+                                depth -= 1;
+                            }
+                            _ => {}
+                        }
+                        self.bump();
+                    }
+                    if self.pos == start_pos && !self.at_kind(Kind::Eof) && !self.at_end(close) {
+                        self.bump();
+                    }
+                    if self.eat_kind(Kind::Comma) {
+                        self.skip_lines();
+                        continue;
+                    }
+                    break;
+                }
+                Err(diag) => return Err(diag),
+            }
             self.skip_lines();
             if !self.eat_kind(Kind::Comma) {
                 break;
@@ -676,11 +763,24 @@ impl<'a> Parser<'a> {
         if !(role.is_none_or(|role| role == kind) && kind != Word::Wildcard
             || wildcard && kind == Word::Wildcard)
         {
-            return Err(self.error(
-                Code::E0101,
-                token.span,
-                "identifier casing does not match its declaration",
-            ));
+            let help = match role {
+                Some(Word::Value) => {
+                    "values, functions, parameters, and fields use `snake_case` (leading lowercase)"
+                }
+                Some(Word::Pascal) => {
+                    "types, modules, effects, variants, and constants start with an uppercase letter (`PascalCase` or `SCREAMING_SNAKE_CASE`)"
+                }
+                _ => {
+                    "use `snake_case` for values and `PascalCase` / `SCREAMING_SNAKE_CASE` for types, modules, effects, variants, and constants"
+                }
+            };
+            return Err(self
+                .error(
+                    Code::E0101,
+                    token.span,
+                    "identifier casing does not match its declaration",
+                )
+                .with_help(help));
         }
         self.bump();
         Ok(self.owned(token))

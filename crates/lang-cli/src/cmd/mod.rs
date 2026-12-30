@@ -1,5 +1,6 @@
 pub(crate) mod check;
 pub(crate) mod compile;
+pub(crate) mod doc;
 pub(crate) mod fix;
 pub(crate) mod fmt;
 pub(crate) mod inspect;

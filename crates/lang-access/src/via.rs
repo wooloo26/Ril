@@ -503,6 +503,44 @@ impl ViaDomain {
         self.0.modes_at(axis).count()
     }
 
+    pub(super) fn single_mode(&self, axis: usize) -> Option<Input> {
+        let mut iter = self.0.modes_at(axis);
+        let first = iter.next()?;
+        iter.next().is_none().then_some(first)
+    }
+
+    pub(super) fn format_admitted_sample(&self, limit: usize) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        let total = self.len_u128();
+        let mut parts = Vec::new();
+        for row in self.iter().take(limit) {
+            if row.modes.len() == 1 {
+                if let Some(&m) = row.modes.first() {
+                    parts.push(input_label(m).to_owned());
+                }
+            } else {
+                let tuple = row
+                    .modes
+                    .iter()
+                    .map(|&m| input_label(m))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                parts.push(format!("({tuple})"));
+            }
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let suffix = if total > limit as u128 {
+            format!(" (+{} more)", total - limit as u128)
+        } else {
+            String::new()
+        };
+        Some(format!("{}{suffix}", parts.join(", ")))
+    }
+
     fn matching(&self, width: usize, mode: impl Fn(usize) -> Option<Input>) -> Option<&Summary> {
         self.0.matching(width, mode)
     }
@@ -519,6 +557,16 @@ const fn mode_bits(mode: Input) -> u8 {
         Input::Mut => 3,
         Input::Shared => 4,
         Input::New => 5,
+    }
+}
+
+pub(crate) const fn input_label(mode: Input) -> &'static str {
+    match mode {
+        Input::Plain => "plain",
+        Input::Ref => "ref",
+        Input::Mut => "mut",
+        Input::Shared => "^mut",
+        Input::New => "new",
     }
 }
 

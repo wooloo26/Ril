@@ -1224,3 +1224,185 @@ fn cli_target_build_rt_check_rt_and_native_manifest_options() {
     let run_bin = Command::new(&bin).output().unwrap();
     assert!(run_bin.status.success());
 }
+
+#[test]
+fn cli_doc_and_ai_diagnostics_workflow() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. `ril doc std` overview, `ril doc std/array`, `--search`, `--symbol`, `--no gc --format json`.
+    let overview = Command::new(ril_bin())
+        .args(["doc", "std"])
+        .output()
+        .unwrap();
+    assert!(
+        overview.status.success(),
+        "ril doc std failed: {}",
+        String::from_utf8_lossy(&overview.stderr)
+    );
+    let overview_out = String::from_utf8_lossy(&overview.stdout);
+    assert!(
+        overview_out.contains("std/array")
+            && overview_out.contains("std/sys")
+            && overview_out.contains("std/core"),
+        "expected stdlib overview entries, got:\n{overview_out}"
+    );
+
+    let array_map = Command::new(ril_bin())
+        .args(["doc", "std/array", "--symbol", "map"])
+        .output()
+        .unwrap();
+    assert!(array_map.status.success());
+    let array_map_out = String::from_utf8_lossy(&array_map.stdout);
+    assert!(
+        array_map_out.contains("pub ref fn map<T, U>"),
+        "expected Array::map signature, got:\n{array_map_out}"
+    );
+
+    let search = Command::new(ril_bin())
+        .args(["doc", "std", "--search", "rotate_left_u32"])
+        .output()
+        .unwrap();
+    assert!(search.status.success());
+    let search_out = String::from_utf8_lossy(&search.stdout);
+    assert!(
+        search_out.contains("std/bits") && search_out.contains("rotate_left_u32"),
+        "expected search hit in std/bits, got:\n{search_out}"
+    );
+
+    let sys_nogc = Command::new(ril_bin())
+        .args(["doc", "std/sys", "--no", "gc", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        sys_nogc.status.success(),
+        "ril doc std/sys --no gc failed: {}",
+        String::from_utf8_lossy(&sys_nogc.stderr)
+    );
+    let doc_json: serde_json::Value =
+        serde_json::from_slice(&sys_nogc.stdout).expect("valid ril doc json");
+    assert_eq!(doc_json["target"], "std/sys");
+    assert_eq!(doc_json["no_filter"], serde_json::json!(["gc"]));
+    let items = doc_json["modules"][0]["items"]
+        .as_array()
+        .expect("items array");
+    assert!(!items.is_empty(), "expected @no(gc) items in std/sys");
+
+    // 2. Local file `ril doc <file.ril>`.
+    let doc_src = dir.path().join("lib.ril");
+    fs::write(
+        &doc_src,
+        "-- Adds one to x.\npub fn inc(x: int) -> int {\n    x + 1\n}\n",
+    )
+    .unwrap();
+    let local_doc = Command::new(ril_bin())
+        .args(["doc"])
+        .arg(&doc_src)
+        .output()
+        .unwrap();
+    assert!(local_doc.status.success());
+    let local_out = String::from_utf8_lossy(&local_doc.stdout);
+    assert!(
+        local_out.contains("Adds one to x.") && local_out.contains("pub fn inc(x: int) -> int"),
+        "unexpected local ril doc output:\n{local_out}"
+    );
+
+    // 3. `ril check --with-lint` surfaces compiler + lint diagnostics, human `fix (safe):`, and footer hint.
+    let lint_file = dir.path().join("with_lint.ril");
+    fs::write(
+        &lint_file,
+        "pub fn bounded(x: int, n: int) -> bool {\n    x >= 0 && x < n\n}\n",
+    )
+    .unwrap();
+    let check_lint = Command::new(ril_bin())
+        .args(["check", "--with-lint"])
+        .arg(&lint_file)
+        .output()
+        .unwrap();
+    let check_lint_err = String::from_utf8_lossy(&check_lint.stderr);
+    assert!(
+        check_lint_err.contains("prefer_in_range")
+            && check_lint_err.contains("fix (safe):")
+            && check_lint_err.contains("auto-fixable; run `ril fix"),
+        "expected prefer_in_range + human fix summary + footer hint, got:\n{check_lint_err}"
+    );
+
+    // 4. Parser `=>` help, HIR stdlib import hint (`use std/fs`), and E0612 help + call-site label.
+    let syntax_hint_file = dir.path().join("fat_arrow.ril");
+    fs::write(
+        &syntax_hint_file,
+        "pub fn f(x: int) -> int {\n    match x {\n        0 => 1\n        _ -> 2\n    }\n}\n",
+    )
+    .unwrap();
+    let fat_arrow = Command::new(ril_bin())
+        .args(["check"])
+        .arg(&syntax_hint_file)
+        .output()
+        .unwrap();
+    assert!(!fat_arrow.status.success());
+    let fat_err = String::from_utf8_lossy(&fat_arrow.stderr);
+    assert!(
+        fat_err.contains("E0124")
+            && fat_err.contains("found '=>'")
+            && fat_err.contains("Ril uses '->'"),
+        "expected E0124 with found '=>' and help, got:\n{fat_err}"
+    );
+
+    let import_hint_file = dir.path().join("missing_fs.ril");
+    fs::write(
+        &import_hint_file,
+        "pub fn f() -> () {\n    let _ = Fs::read_text(\"a\")\n}\n",
+    )
+    .unwrap();
+    let missing_fs = Command::new(ril_bin())
+        .args(["check"])
+        .arg(&import_hint_file)
+        .output()
+        .unwrap();
+    assert!(!missing_fs.status.success());
+    let fs_err = String::from_utf8_lossy(&missing_fs.stderr);
+    assert!(
+        fs_err.contains("E0204") && fs_err.contains("use std/fs"),
+        "expected E0204 stdlib import hint, got:\n{fs_err}"
+    );
+
+    // 5. `ril fix` auto-fixes missing `mut fn` prefix (E0510) and prints remaining unfixable errors.
+    let prefix_file = dir.path().join("fix_prefix.ril");
+    fs::write(
+        &prefix_file,
+        "pub fn bump(mut xs: []int) -> () {\n    Array::push(mut xs, 1)\n}\n",
+    )
+    .unwrap();
+    let fix_prefix = Command::new(ril_bin())
+        .args(["fix"])
+        .arg(&prefix_file)
+        .output()
+        .unwrap();
+    assert!(
+        fix_prefix.status.success(),
+        "ril fix failed to fix mut fn prefix:\n{}",
+        String::from_utf8_lossy(&fix_prefix.stderr)
+    );
+    let fixed_src = fs::read_to_string(&prefix_file).unwrap();
+    assert!(
+        fixed_src.contains("pub mut fn bump("),
+        "expected `pub mut fn bump(`, got:\n{fixed_src}"
+    );
+
+    let unfixable_file = dir.path().join("unfixable.ril");
+    fs::write(
+        &unfixable_file,
+        "pub fn bad() -> int {\n    \"not_an_int\"\n}\n",
+    )
+    .unwrap();
+    let fix_rem = Command::new(ril_bin())
+        .args(["fix"])
+        .arg(&unfixable_file)
+        .output()
+        .unwrap();
+    assert!(!fix_rem.status.success());
+    let rem_err = String::from_utf8_lossy(&fix_rem.stderr);
+    assert!(
+        rem_err.contains("1 remaining error(s)") && rem_err.contains("E0301"),
+        "expected ril fix to print remaining error details, got:\n{rem_err}"
+    );
+}

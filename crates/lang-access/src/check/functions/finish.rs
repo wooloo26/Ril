@@ -128,7 +128,16 @@ impl Analyzer<'_> {
                 .iter()
                 .any(|declared| self.program.effect_covers(declared, effect))
             {
-                self.error(Code::E0612, name, format!("unhandled @{effect}"));
+                let mut diag = Diagnostic::error(Code::E0612, name, format!("unhandled @{effect}"));
+                if let Some(&site) = self.effect_sites.get(&(name, effect.clone()))
+                    && site != name
+                {
+                    diag = diag.with_label(site, format!("@{effect} performed here"));
+                }
+                diag = diag.with_help(format!(
+                    "add `@{effect}` to the function signature or handle it with `with {effect}::...`"
+                ));
+                self.error_diag(diag);
             }
             if sig.forbid_all_effects
                 || sig.forbid_effects.iter().any(|forbid| {
@@ -241,7 +250,9 @@ impl Analyzer<'_> {
         for &var in &used_effect_vars {
             if !sig.effect_vars.contains(&var) {
                 let var_name = &self.program.hir.definition(var).name.value;
-                self.error(Code::E0612, name, format!("unhandled @{var_name}"));
+                let diag = Diagnostic::error(Code::E0612, name, format!("unhandled @{var_name}"))
+                    .with_help(format!("add `@{var_name}` to the function signature"));
+                self.error_diag(diag);
             }
         }
         let has_unrestricted_open_param = sig.has_unrestricted_open_effect_param();

@@ -215,72 +215,115 @@ impl Checker<'_> {
             } else {
                 Mode::Plain
             };
+            let fn_prefix_fix = |code: Code, target_mode: Mode| -> Option<lang_source::fix::Fix> {
+                let stmt_id = self.hir.definition(id).stmt?;
+                let hir_file = self.hir.file(file);
+                let stmt_start = hir_file.ast.stmt(stmt_id).span.start;
+                let name_start = function.name.span.start;
+                let header = hir_file.source_text().get(stmt_start..name_start)?;
+                let trimmed = header.trim_end();
+                let fn_rel = trimmed.strip_suffix("fn")?;
+                let fn_end = stmt_start + trimmed.len();
+                let mut prefix_start = fn_end - 2;
+                if let Some(cur_str) = function.write_mode.as_str() {
+                    let before_fn = fn_rel.trim_end();
+                    let before_mode = before_fn.strip_suffix(cur_str)?;
+                    prefix_start = stmt_start + before_mode.len();
+                }
+                let replacement = match target_mode.as_str() {
+                    Some(m) => format!("{m} fn"),
+                    None => "fn".to_owned(),
+                };
+                let span = Span::new(file, prefix_start, fn_end);
+                Some(lang_source::fix::Fix {
+                    id: format!("{}:fn_prefix:{}:{}", code.as_str(), span.file.0, span.start),
+                    title: format!("Change function prefix to `{replacement}`"),
+                    safety: lang_source::fix::FixSafety::Safe,
+                    kind: lang_source::fix::FixKind::SignatureSync,
+                    is_preferred: true,
+                    is_organize_imports: false,
+                    edits: vec![lang_source::fix::TextEdit::new(span, replacement)],
+                    delta: None,
+                })
+            };
+            let mut emit_prefix_error = |code: Code, msg: &'static str, target_mode: Mode| {
+                let target_label = match target_mode.as_str() {
+                    Some(m) => format!("{m} fn"),
+                    None => "fn".to_owned(),
+                };
+                let mut diag = lang_source::diag::Diagnostic::error(code, function.name.span, msg)
+                    .with_help(format!("change declaration prefix to `{target_label}`"));
+                if let Some(fix) = fn_prefix_fix(code, target_mode) {
+                    diag = diag.with_fix(fix);
+                }
+                self.diagnostics.push(diag);
+            };
             match (sig_required, function.write_mode) {
                 (Mode::Shared, Mode::Shared)
                 | (Mode::Mut, Mode::Mut)
                 | (Mode::Ref, Mode::Ref)
                 | (Mode::Plain, Mode::Plain) => {}
                 (Mode::Shared, _) => {
-                    self.error(
+                    emit_prefix_error(
                         Code::E0510,
-                        function.name.span,
                         "function takes '^mut' parameter or '&up(^mut ...)' capture and requires '^mut fn'",
+                        Mode::Shared,
                     );
                 }
                 (Mode::Mut, Mode::Plain | Mode::Ref) => {
-                    self.error(
+                    emit_prefix_error(
                         Code::E0510,
-                        function.name.span,
                         "function takes 'mut' parameter or '&up(mut/var ...)' capture and requires 'mut fn'",
+                        Mode::Mut,
                     );
                 }
                 (Mode::Mut, Mode::Shared) => {
-                    self.error(
+                    emit_prefix_error(
                         Code::E0529,
-                        function.name.span,
                         "excessive '^mut fn' prefix; use 'mut fn'",
+                        Mode::Mut,
                     );
                 }
                 (Mode::Ref, Mode::Plain) => {
-                    self.error(
+                    emit_prefix_error(
                         Code::E0510,
-                        function.name.span,
                         "function takes 'ref' parameter or '&up(ref ...)' / '&up(var)' read capture and requires 'ref fn'",
+                        Mode::Ref,
                     );
                 }
                 (Mode::Ref, Mode::Shared) => {
-                    self.error(
+                    emit_prefix_error(
                         Code::E0529,
-                        function.name.span,
                         "excessive '^mut fn' prefix; use 'ref fn'",
+                        Mode::Ref,
                     );
                 }
                 (Mode::Ref, Mode::Mut) if !has_root_via => {
-                    self.error(
+                    emit_prefix_error(
                         Code::E0529,
-                        function.name.span,
                         "excessive 'mut fn' prefix; use 'ref fn'",
+                        Mode::Ref,
                     );
                 }
                 (Mode::Plain, Mode::Shared) => {
-                    self.error(
+                    emit_prefix_error(
                         Code::E0529,
-                        function.name.span,
                         "excessive '^mut fn' prefix on function without '^mut' parameter or '&up(^mut ...)' capture",
+                        Mode::Plain,
                     );
                 }
                 (Mode::Plain, Mode::Mut) if !has_root_via => {
-                    self.error(
+                    emit_prefix_error(
                         Code::E0529,
-                        function.name.span,
                         "excessive 'mut fn' prefix on function without 'mut' parameter, '&up(mut/var ...)' capture, or mutating 'via' parameter",
+                        Mode::Plain,
                     );
                 }
                 (Mode::Plain, Mode::Ref) if !has_bare_up => {
-                    self.error(
+                    emit_prefix_error(
                         Code::E0529,
-                        function.name.span,
                         "excessive 'ref fn' prefix on function without 'ref' parameter or '&up(ref ...)' / '&up(var)' read capture",
+                        Mode::Plain,
                     );
                 }
                 _ => {}

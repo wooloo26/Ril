@@ -92,24 +92,56 @@ impl Analyzer<'_> {
         }
         let valid = value.roots.iter().all(|root| root.mode == mode);
         if !valid {
-            let code = match mode {
-                Access::Immutable => Code::E0535,
-                Access::Ref => Code::E0357,
-                Access::Mut if value.writers() => Code::E0510,
-                Access::Mut | Access::Shared => Code::E0522,
+            let (code, help) = match mode {
+                Access::Immutable => (
+                    Code::E0535,
+                    "use `clone(...)` to take an immutable snapshot before storing in an immutable member",
+                ),
+                Access::Ref => (
+                    Code::E0357,
+                    "pass a `ref` view or adjust the member mode to match the source",
+                ),
+                Access::Mut if value.writers() => (
+                    Code::E0510,
+                    "exclusive `mut` storage requires a newly created (`new`) value or explicit `^mut` shared storage",
+                ),
+                Access::Mut => (
+                    Code::E0522,
+                    "provide a newly created (`new`) value or construct/clone a mutable copy",
+                ),
+                Access::Shared => (
+                    Code::E0522,
+                    "bind the source with `let ^mut` or mark the slot `^mut` to store shared writable authority",
+                ),
             };
-            self.error(
+            let mut diag = Diagnostic::error(
                 code,
                 span,
                 "existing source does not match the member's access mode",
-            );
+            )
+            .with_help(help);
+            if let Some(origin) = value.roots.first()
+                && origin.region.source != span
+            {
+                diag = diag.with_label(origin.region.source, "source binding originates here");
+            }
+            self.error_diag(diag);
         }
         if mode == Access::Mut && value.writers() {
-            self.error(
+            let mut diag = Diagnostic::error(
                 Code::E0510,
                 span,
                 "mutable member requires an exclusive handoff",
+            )
+            .with_help(
+                "pass a `new` value directly, or change the member to `^mut` for shared writable authority",
             );
+            if let Some(origin) = value.roots.first()
+                && origin.region.source != span
+            {
+                diag = diag.with_label(origin.region.source, "existing writer originates here");
+            }
+            self.error_diag(diag);
         }
         for root in &mut value.roots {
             root.explicit_share = false;
@@ -179,11 +211,19 @@ impl Analyzer<'_> {
                     && !value.requires_new
                     && !inline_closure
                 {
-                    self.error(
+                    let mut diag = Diagnostic::error(
                         Code::E0522,
                         span,
                         "existing source does not match the member's access mode",
-                    );
+                    )
+                    .with_help("pass a `^mut` or `new` writable value into a `^mut` record field");
+                    if let Some(origin) = value.roots.first()
+                        && origin.region.source != span
+                    {
+                        diag =
+                            diag.with_label(origin.region.source, "source binding originates here");
+                    }
+                    self.error_diag(diag);
                 }
                 if !inline_closure {
                     self.require_schema(ctx, &value, SchemaRequirement::Writable);

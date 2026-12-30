@@ -435,6 +435,7 @@ struct Analyzer<'a> {
     done: BTreeSet<DefinitionId>,
     checked_defers: BTreeSet<Span>,
     generic_linear_calls: Vec<GenericLinearCall>,
+    effect_sites: BTreeMap<(Span, String), Span>,
 }
 
 type GenericLinearCall = (Option<DefinitionId>, DefinitionId, Span, Vec<(usize, Mode)>);
@@ -564,6 +565,7 @@ fn collect_scoped<'a>(
         done: BTreeSet::new(),
         checked_defers: BTreeSet::new(),
         generic_linear_calls: Vec::new(),
+        effect_sites: BTreeMap::new(),
     };
     struct CollectFilter<'s> {
         is_pruned_stdlib: bool,
@@ -1271,15 +1273,24 @@ fn analyze_with_mode_inner(
                 diag = diag.with_note(detail);
             }
         }
-        if code == Code::E0628
-            && violation
+        if code == Code::E0628 {
+            if violation
                 .witness
                 .iter()
                 .any(|s| s.cause == Some(crate::behavior::WitnessCause::BigIntOverflow))
-        {
-            diag = diag.with_help(
-                "bound operands with narrow range refinements (e.g. `U8`..`U62`, `I8`..`I32`), add a `where` bound, or use `Sys::Bits` wrapping/saturating ops",
-            );
+            {
+                diag = diag.with_help(
+                    "bound operands with narrow range refinements (e.g. `U8`..`U62`, `I8`..`I32`), add a `where` bound, or use `Sys::Bits` wrapping/saturating ops",
+                );
+            } else if violation.behavior == lang_syntax::syntax::ForbiddenBehavior::Gc {
+                diag = diag.with_help(
+                    "keep values in flat scalars/fixed `[N]T`, use `Sys::Buffer<T>` or `Sys::Arena::scoped` for manual buffers, or remove `@no(gc)`",
+                );
+            } else if violation.behavior == lang_syntax::syntax::ForbiddenBehavior::Alloc {
+                diag = diag.with_help(
+                    "avoid heap allocations (use fixed `[N]T` or caller-provided `mut` storage), or remove `@no(alloc)`",
+                );
+            }
         }
         analyzer.error_diag(diag);
     }

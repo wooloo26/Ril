@@ -285,6 +285,7 @@ impl Analyzer<'_> {
                 self.error(code, span, message);
             }
         } else {
+            self.effect_sites.entry((ctx.owner, label)).or_insert(span);
             self.rules.push(Rule {
                 premises: if_exercised.into_iter().collect(),
                 conclusion: Fact {

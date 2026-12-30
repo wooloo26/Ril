@@ -169,18 +169,26 @@ impl Parser<'_> {
         let declaration =
             is_fn_decl || matches!(self.text(), "eff" | "sub") || is_type_decl || is_with_fn;
         if context == Context::Block && declaration {
-            return Err(self.error(
-                Code::E0702,
-                start,
-                "local declaration belongs in a trailing where clause",
-            ));
+            return Err(self
+                .error(
+                    Code::E0702,
+                    start,
+                    "local declaration belongs in a trailing where clause",
+                )
+                .with_help(
+                    "move local `fn`/`type`/`eff` declarations to a `where` section at the end of the enclosing block",
+                ));
         }
         if context == Context::BlockWhere && (!declaration || self.is("sub")) {
-            return Err(self.error(
-                Code::E0702,
-                start,
-                "invalid declaration in block where clause",
-            ));
+            return Err(self
+                .error(
+                    Code::E0702,
+                    start,
+                    "invalid declaration in block where clause",
+                )
+                .with_help(
+                    "block `where` clauses accept local `fn`, `type`, and `eff` declarations (not `sub` or runtime statements)",
+                ));
         }
         if context == Context::SignatureWhere
             && (!declaration
@@ -188,18 +196,26 @@ impl Parser<'_> {
                 || (is_fn_decl && !meta)
                 || is_with_fn)
         {
-            return Err(self.error(
-                Code::E0702,
-                start,
-                "invalid declaration in signature where clause",
-            ));
+            return Err(self
+                .error(
+                    Code::E0702,
+                    start,
+                    "invalid declaration in signature where clause",
+                )
+                .with_help(
+                    "signature `where` clauses accept static constraints, local `type`, and `meta fn` declarations",
+                ));
         }
         if context == Context::LoopWhere && !is_type_decl {
-            return Err(self.error(
-                Code::E0702,
-                start,
-                "loop where clause only admits static invariants and local type declarations",
-            ));
+            return Err(self
+                .error(
+                    Code::E0702,
+                    start,
+                    "loop where clause only admits static invariants and local type declarations",
+                )
+                .with_help(
+                    "use `where <invariant>` or local `type` declarations in a loop `where` clause",
+                ));
         }
         let kind = match self.text() {
             "with" if is_with_fn => {

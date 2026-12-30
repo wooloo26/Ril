@@ -248,6 +248,14 @@ impl Diagnostic {
             for help in self.help() {
                 report = report.with_help(help);
             }
+            if let Some(fix) = self
+                .fixes()
+                .iter()
+                .find(|f| f.is_preferred)
+                .or_else(|| self.fixes().first())
+            {
+                report = report.with_help(format!("fix ({}): {}", fix.safety.as_str(), fix.title));
+            }
             let cache = SourceMapCache::new(sources);
             return report.finish().write(cache, out);
         }

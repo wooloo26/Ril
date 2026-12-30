@@ -1,7 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lang_hir::DefinitionId;
-use lang_source::{diag::Code, span::Span};
+use lang_source::{
+    diag::{Code, Diagnostic},
+    fix::{Fix, FixKind, FixSafety, TextEdit},
+    span::Span,
+};
 use lang_syntax::syntax::Mode;
 
 use super::{
@@ -530,8 +534,8 @@ impl Analyzer<'_> {
         // Forwarding may remove rows at earlier call sites or across recursion.
         loop {
             let mut changed = false;
-            let mut non_via_errors = Vec::new();
-            let mut pending: Vec<(Span, ViaDomain, ViaDomain, Span)> = Vec::new();
+            let mut non_via_errors: Vec<(Span, Option<String>)> = Vec::new();
+            let mut pending: Vec<(Span, ViaDomain, ViaDomain, Span, Option<String>)> = Vec::new();
             for application in &applications {
                 let Some(target) = domains.tables.get(&application.target) else {
                     continue;
@@ -551,23 +555,34 @@ impl Analyzer<'_> {
                                 .then_some(())
                         });
                     if rejected_any.is_some() && !removed.is_empty() {
-                        pending.push((application.owner, kept, removed, application.site));
+                        pending.push((
+                            application.owner,
+                            kept,
+                            removed,
+                            application.site,
+                            target.current.format_admitted_sample(4),
+                        ));
                     }
                 } else if application.excludes(target, |_| None) {
-                    non_via_errors.push(application.site);
+                    non_via_errors
+                        .push((application.site, target.current.format_admitted_sample(4)));
                 }
             }
-            for site in non_via_errors {
-                self.error(
+            for (site, sample) in non_via_errors {
+                let mut diag = Diagnostic::error(
                     Code::E0520,
                     site,
                     "via application requires a compatible combination of access modes",
                 );
+                if let Some(admitted) = sample {
+                    diag = diag.with_help(format!("callee admits mode combination(s): {admitted}"));
+                }
+                self.error_diag(diag);
             }
             if pending.is_empty() {
                 break;
             }
-            for (owner_span, _kept, removed, site) in pending {
+            for (owner_span, _kept, removed, site, sample) in pending {
                 if let Some(domain) = domains.tables.get_mut(&owner_span) {
                     let was_empty = domain.is_empty();
                     let next_current = domain.current.subtract_mask(&removed);
@@ -577,11 +592,17 @@ impl Analyzer<'_> {
                         domain.dirty = true;
                         changed = true;
                         if !was_empty && domain.is_empty() {
-                            self.error(
+                            let mut diag = Diagnostic::error(
                                 Code::E0520,
                                 site,
                                 "via application requires a compatible combination of access modes",
                             );
+                            if let Some(admitted) = sample {
+                                diag = diag.with_help(format!(
+                                    "callee admits mode combination(s): {admitted}"
+                                ));
+                            }
+                            self.error_diag(diag);
                         }
                     }
                 }
@@ -646,7 +667,7 @@ impl Analyzer<'_> {
                 *instances = domain.current.clone();
             }
         }
-        let redundant: Vec<Span> = domains
+        let redundant: Vec<(Span, usize, bool, Span, Option<Input>)> = domains
             .tables
             .iter()
             .filter(|(owner, domain)| {
@@ -657,22 +678,102 @@ impl Analyzer<'_> {
                         .get(owner)
                         .is_some_and(|c| c.implicit_via)
             })
-            .flat_map(|(_, domain)| {
+            .flat_map(|(&owner, domain)| {
                 domain
                     .axes
                     .iter()
                     .enumerate()
-                    .filter_map(|(axis_idx, (_, region))| {
-                        (domain.current.marginal_len(axis_idx) == 1).then_some(region.source)
+                    .filter_map(move |(axis_idx, (axis, region))| {
+                        domain.current.single_mode(axis_idx).map(|only| {
+                            (
+                                owner,
+                                axis.parameter,
+                                axis.path.is_empty(),
+                                region.source,
+                                Some(only),
+                            )
+                        })
                     })
             })
             .collect();
-        for span in redundant {
-            self.error(
-                Code::E0550,
-                span,
-                "via is redundant because this parameter only admits a single access mode",
-            );
+        for (owner, param_idx, is_root, span, only) in redundant {
+            let (msg, help) = match only {
+                Some(Input::Plain) => (
+                    "via is redundant because this parameter only admits immutable (plain) access"
+                        .to_owned(),
+                    "remove `via` and accept an immutable parameter directly".to_owned(),
+                ),
+                Some(other) => {
+                    let mode_label = crate::via::input_label(other);
+                    (
+                        format!(
+                            "via is redundant because this parameter only admits `{mode_label}` access"
+                        ),
+                        format!("replace `via` with `{mode_label}`"),
+                    )
+                }
+                None => (
+                    "via is redundant because this parameter only admits a single access mode"
+                        .to_owned(),
+                    "replace `via` with the single concrete access mode".to_owned(),
+                ),
+            };
+            let mut diag = Diagnostic::error(Code::E0550, span, msg).with_help(help);
+            if is_root
+                && let Some(mode) = only
+                && let Some(def_id) = self.definition(owner)
+                && let Some(fun) = self.function_syntax(def_id)
+                && let Some(param) = fun.signature.params.get(param_idx)
+                && param.mode == Mode::Via
+                && let Some(mode_span) = param.mode_span
+            {
+                let file_text = self.program.hir.file(mode_span.file).source_text();
+                let (edit_span, replacement, title) = if mode == Input::Plain {
+                    let end = if file_text
+                        .as_bytes()
+                        .get(mode_span.end)
+                        .is_some_and(|&b| b == b' ')
+                    {
+                        mode_span.end + 1
+                    } else {
+                        mode_span.end
+                    };
+                    (
+                        Span::new(mode_span.file, mode_span.start, end),
+                        String::new(),
+                        "Remove redundant `via` mode".to_owned(),
+                    )
+                } else {
+                    let mode_label = crate::via::input_label(mode);
+                    (
+                        mode_span,
+                        mode_label.to_owned(),
+                        format!("Replace `via` with `{mode_label}`"),
+                    )
+                };
+                let vis = self.program.hir.definition(def_id).visibility;
+                let safety = if vis == lang_syntax::syntax::Visibility::Private {
+                    FixSafety::Safe
+                } else {
+                    FixSafety::Contract
+                };
+                diag = diag.with_fix(Fix {
+                    id: format!(
+                        "{}:redundant_via:{}:{}",
+                        Code::E0550.as_str(),
+                        edit_span.file.0,
+                        edit_span.start
+                    ),
+                    title,
+                    safety,
+                    kind: FixKind::RedundantVia,
+                    is_preferred: true,
+                    is_organize_imports: false,
+                    edits: vec![TextEdit::new(edit_span, replacement)],
+                    delta: None,
+                });
+            }
+            self.error_diag(diag);
         }
     }
 

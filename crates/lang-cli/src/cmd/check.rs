@@ -12,7 +12,7 @@ use lang_source::diag::Severity;
 
 use crate::common::{
     MessageFormat, WorkspaceFlags, compiler_for, display, render_diagnostic,
-    resolve_incremental_dir, resolve_package_targets, run_watch_loop,
+    render_lint_diagnostic, resolve_incremental_dir, resolve_package_targets, run_watch_loop,
 };
 
 #[derive(Args)]
@@ -48,6 +48,8 @@ pub(crate) struct CheckArgs {
     pub(crate) message_format: MessageFormat,
     #[arg(long)]
     pub(crate) timings: bool,
+    #[arg(long)]
+    pub(crate) with_lint: bool,
     #[arg(long)]
     pub(crate) watch: bool,
 }
@@ -130,10 +132,78 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
             package.target.validate_no(package.no)?;
             let t_load = t0.elapsed();
             let t1 = Instant::now();
-            let checked = compiler.check(&package, args.stage);
+            let mut fixable_count = 0usize;
+            let (checked_sources, has_errors, has_lint_errors) = if args.with_lint {
+                let lint_cfg = lang_driver::resolve_lint_config_for(target_path)?;
+                let linted = compiler.lint_package_upto(&package, args.stage, &lint_cfg);
+                let mut diags = linted.partial.diagnostics;
+                let mut sources = linted.partial.sources;
+                let mut compiler_failed = diags.iter().any(|d| d.severity == Severity::Error);
+                if !compiler_failed && args.stage >= Stage::Mir {
+                    let mir_checked = compiler.check(&package, args.stage);
+                    if mir_checked
+                        .result
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.severity == Severity::Error)
+                    {
+                        diags = mir_checked.result.diagnostics;
+                        sources = mir_checked.sources;
+                        compiler_failed = true;
+                    }
+                }
+                for diagnostic in &diags {
+                    if diagnostic
+                        .fixes()
+                        .iter()
+                        .any(|f| f.safety == lang_source::fix::FixSafety::Safe)
+                    {
+                        fixable_count += 1;
+                    }
+                    render_diagnostic(diagnostic, &sources, args.message_format, use_color)?;
+                }
+                for lint_diag in &linted.lint.diagnostics {
+                    if lint_diag
+                        .fixes
+                        .iter()
+                        .any(|f| f.safety == lang_source::fix::FixSafety::Safe)
+                    {
+                        fixable_count += 1;
+                    }
+                    render_lint_diagnostic(lint_diag, &sources, args.message_format, use_color)?;
+                }
+                (sources, compiler_failed, linted.lint.has_denied())
+            } else {
+                let checked = compiler.check(&package, args.stage);
+                let mut diags = checked.result.diagnostics;
+                let mut sources = checked.sources;
+                let compiler_failed = diags.iter().any(|d| d.severity == Severity::Error);
+                if compiler_failed && args.stage >= Stage::Type {
+                    let partial = compiler.analyze_partial_upto(&package, args.stage);
+                    if partial.diagnostics.len() > diags.len() {
+                        diags = partial.diagnostics;
+                        sources = partial.sources;
+                    }
+                }
+                for diagnostic in &diags {
+                    if diagnostic
+                        .fixes()
+                        .iter()
+                        .any(|f| f.safety == lang_source::fix::FixSafety::Safe)
+                    {
+                        fixable_count += 1;
+                    }
+                    render_diagnostic(diagnostic, &sources, args.message_format, use_color)?;
+                }
+                let failed = diags.iter().any(|d| d.severity == Severity::Error);
+                (sources, failed, false)
+            };
             let t_check = t1.elapsed();
-            for diagnostic in &checked.result.diagnostics {
-                render_diagnostic(diagnostic, &checked.sources, args.message_format, use_color)?;
+            if matches!(args.message_format, MessageFormat::Human) && fixable_count > 0 {
+                eprintln!(
+                    "hint: {fixable_count} issue(s) are auto-fixable; run `ril fix {}`",
+                    target_path.display()
+                );
             }
             if args.timings {
                 if targets.len() == 1 {
@@ -154,12 +224,7 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
                     );
                 }
             }
-            if checked
-                .result
-                .diagnostics
-                .iter()
-                .any(|diag| diag.severity == Severity::Error)
-            {
+            if has_errors || has_lint_errors {
                 any_failed = true;
                 continue;
             }
@@ -178,7 +243,7 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
                         for diag in &diags {
                             render_diagnostic(
                                 diag,
-                                &checked.sources,
+                                &checked_sources,
                                 args.message_format,
                                 use_color,
                             )?;

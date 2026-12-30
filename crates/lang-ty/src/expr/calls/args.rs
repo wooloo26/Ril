@@ -843,9 +843,11 @@ impl Checker<'_> {
                 && arg.mode == Mode::Ref
                 && expected_arg_mode == Mode::Plain
             {
-                "redundant 'ref' on immutable or temporary argument"
+                "redundant 'ref' on immutable or temporary argument".to_owned()
             } else {
-                "required explicit argument mode does not match"
+                let expected_label = expected_arg_mode.as_str().unwrap_or("plain");
+                let found_label = arg.mode.as_str().unwrap_or("plain");
+                format!("expected '{expected_label}' argument mode, found '{found_label}'")
             };
             let mut diag = lang_source::diag::Diagnostic::error(code, arg_span, msg);
             let mode_fix = if arg.mode == Mode::Plain {
