@@ -14,6 +14,8 @@ import AccessModel.Examples.Summary
 import AccessModel.Examples.Visibility
 import AccessModel.Signatures
 import AccessModel.Solver
+import AccessModel.StackEscape
+import AccessModel.Layout
 
 open Lean
 
@@ -555,6 +557,161 @@ def visibilityCases : List (String × Bool) :=
    ("opaque_member_outside_scope", representationTransparent .pubExport .subScope .samePkg),
    ("no_top_level_var", validTopLevelBinding .mutableOrLiveState)]
 
+/-! ### MIR Stack-Escape Translation Validation Wire (`mir-stack-escape`) -/
+
+structure JsonMirInst where
+  kind : String
+  op : Option String := none
+  slot : Option Nat := none
+  value : Option Nat := none
+  deriving FromJson
+
+structure JsonMirCallTarget where
+  kind : String
+  op : Option String := none
+  callee : Option Nat := none
+  deriving FromJson
+
+structure JsonMirTerminator where
+  kind : String
+  target : Option Nat := none
+  args : Option (List Nat) := none
+  cond : Option Nat := none
+  yes : Option Nat := none
+  no : Option Nat := none
+  call_target : Option JsonMirCallTarget := none
+  normal : Option Nat := none
+  unwind : Option Nat := none
+  keep_result : Option Bool := none
+  reg : Option Nat := none
+  deriving FromJson
+
+structure JsonMirBlock where
+  params : List Nat
+  insts : List (Nat × JsonMirInst)
+  term : JsonMirTerminator
+  deriving FromJson
+
+structure JsonMirFn where
+  id : Nat
+  name : String
+  policy : String
+  sret_bytes : Nat
+  reg_domains : List String
+  blocks : List JsonMirBlock
+  deriving FromJson
+
+structure JsonMirProgram where
+  callee_sret_bytes : List Nat
+  functions : List JsonMirFn
+  deriving FromJson
+
+structure JsonMirFnVerdict where
+  id : Nat
+  name : String
+  stack_escape_ok : Bool
+  managed_gc_stores_ok : Bool
+  strict_arena_ok : Bool
+  deriving ToJson
+
+def decodeMemPolicy : String → AccessModel.StackEscape.MemPolicy
+  | "strict_flat" => .strictFlat
+  | "strict_arena" => .strictArena
+  | "inferred_unmanaged" => .inferredUnmanaged
+  | _ => .managed
+
+def decodeMemDomain : String → AccessModel.StackEscape.MemDomain
+  | "scalar" => .scalar
+  | "stack" => .stack
+  | "arena" => .arena
+  | "manual_buf" => .manualBuf
+  | "static_data" => .staticData
+  | "gc_heap" => .gcHeap
+  | _ => .any
+
+def decodeStackRuntimeOp : Option String → AccessModel.StackEscape.StackRuntimeOp
+  | some "sret_copy" => .sretCopy
+  | some "array_split_view" => .arraySplitView
+  | some "slice_view_from_bytes" => .sliceViewFromBytes
+  | some "slice_view_from_sys_buf" => .sliceViewFromSysBuf
+  | _ => .other
+
+def decodeMirInst (i : JsonMirInst) : AccessModel.StackEscape.Inst :=
+  match i.kind with
+  | "stack_composite_init" => .stackCompositeInit
+  | "stack_array_init" => .stackArrayInit
+  | "stack_sret_buf" => .stackSretBuf
+  | "box_f64" => .boxF64
+  | "runtime_call" => .runtimeCall (decodeStackRuntimeOp i.op)
+  | "stack_load" => .stackLoad (i.slot.getD 0)
+  | "stack_store" => .stackStore (i.slot.getD 0) (i.value.getD 0)
+  | "gc_store" => .gcStore (i.value.getD 0)
+  | _ => .other
+
+def decodeMirCallTarget : Option JsonMirCallTarget → AccessModel.StackEscape.CallTarget
+  | some t =>
+    match t.kind with
+    | "runtime" => .runtime (decodeStackRuntimeOp t.op)
+    | "fn_call" => .fnCall (t.callee.getD 0)
+    | _ => .other
+  | none => .other
+
+def decodeMirTerminator (t : JsonMirTerminator) : AccessModel.StackEscape.Terminator :=
+  match t.kind with
+  | "jump" => .jump (t.target.getD 0) (t.args.getD [])
+  | "branch" => .branch (t.cond.getD 0) (t.yes.getD 0) (t.no.getD 0)
+  | "invoke" =>
+    .invoke (decodeMirCallTarget t.call_target) (t.args.getD [])
+      (t.normal.getD 0) (t.unwind.getD 0) (t.keep_result.getD false)
+  | "ret" => .ret (t.reg.getD 0)
+  | _ => .unreachable
+
+def decodeMirBlock (b : JsonMirBlock) : AccessModel.StackEscape.Block :=
+  { params := b.params
+  , insts := b.insts.map fun (dst, inst) => (dst, decodeMirInst inst)
+  , term := decodeMirTerminator b.term }
+
+def decodeMirFn (f : JsonMirFn) : AccessModel.StackEscape.MirFn :=
+  { policy := decodeMemPolicy f.policy
+  , sretBytes := f.sret_bytes
+  , regDomains := f.reg_domains.map decodeMemDomain
+  , blocks := f.blocks.map decodeMirBlock }
+
+def verifyMirStackEscapeProgram (p : JsonMirProgram) : List JsonMirFnVerdict :=
+  let prog : AccessModel.StackEscape.MirProg := { calleeSretBytes := p.callee_sret_bytes }
+  p.functions.map fun jf =>
+    let fn := decodeMirFn jf
+    { id := jf.id
+    , name := jf.name
+    , stack_escape_ok := AccessModel.StackEscape.verifyStackEscape prog fn
+    , managed_gc_stores_ok := AccessModel.StackEscape.verifyManagedGcStores prog fn
+    , strict_arena_ok := AccessModel.StackEscape.verifyStrictArenaInsts fn }
+
+/-! ### Freestanding Memory Layout Oracle Wire (`layout`) -/
+
+structure JsonFieldSpec where
+  size : Nat
+  align : Nat
+  deriving FromJson
+
+structure JsonLayoutQuery where
+  fields : List JsonFieldSpec
+  is_packed : Bool := false
+  min_align : Option Nat := none
+  deriving FromJson
+
+structure JsonLayoutAnswer where
+  offsets : List Nat
+  total_size : Nat
+  total_align : Nat
+  deriving ToJson
+
+def evalLayoutQuery (q : JsonLayoutQuery) : JsonLayoutAnswer :=
+  let fields := q.fields.map fun f => ({ size := f.size, align := f.align } : AccessModel.Layout.FieldSpec)
+  let attrs : AccessModel.Layout.LayoutAttrs := { isPacked := q.is_packed, minAlign := q.min_align }
+  let res := AccessModel.Layout.layoutFields fields attrs
+  { offsets := res.offsets, total_size := res.totalSize, total_align := res.totalAlign }
+
 def main (args : List String) : IO Unit := do
   let stdin ← IO.getStdin
   let source ← stdin.readToEnd
@@ -622,6 +779,14 @@ def main (args : List String) : IO Unit := do
     stdout.putStrLn (toJson scopedCases).compress
   else if args == ["visibility"] then
     stdout.putStrLn (toJson visibilityCases).compress
+  else if args == ["mir-stack-escape"] then
+    let .ok prog := fromJson? (α := JsonMirProgram) json
+      | throw (IO.userError "expected a JSON MIR program for mir-stack-escape")
+    stdout.putStrLn (toJson (verifyMirStackEscapeProgram prog)).compress
+  else if args == ["layout"] then
+    let .ok queries := fromJson? (α := List JsonLayoutQuery) json
+      | throw (IO.userError "expected a JSON array of layout queries")
+    stdout.putStrLn (toJson (queries.map evalLayoutQuery)).compress
   else
     let .ok entries := fromJson? (α := List JsonRule) json
       | throw (IO.userError "expected a JSON array of Horn rules")

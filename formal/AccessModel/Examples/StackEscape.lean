@@ -154,8 +154,9 @@ def examples : List (String × Bool) :=
    ("stack-escape: StrictFlat sret=0 rejects BoxF64 and stack-view RuntimeOp returns",
       !verifyStackEscape {} strictBoxF64EscapeFn &&
       !verifyStackEscape {} runtimeSplitViewEscapeFn),
-   ("stack-escape: Managed sret=0 rejects storing conditional Any+Stack merged register into GC container",
-      !verifyManagedGcStores {} managedMergedGcStoreFn),
+   ("stack-escape: Managed and InferredUnmanaged sret=0 reject storing conditional Any+Stack merged register into GC container",
+      !verifyManagedGcStores {} managedMergedGcStoreFn &&
+      !verifyManagedGcStores {} { managedMergedGcStoreFn with policy := .inferredUnmanaged }),
    ("stack-escape: StrictArena forbids BoxF64 and StackCompositeInit in live blocks",
       !verifyStrictArenaInsts strictArenaBoxF64Fn &&
       !verifyStrictArenaInsts { directStackCompositeFn with policy := .strictArena }),

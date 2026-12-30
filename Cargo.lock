@@ -689,6 +689,7 @@ dependencies = [
  "lang-ty",
  "num-traits",
  "serde",
+ "serde_json",
  "sha2",
 ]
 
@@ -750,10 +751,13 @@ version = "0.1.0"
 dependencies = [
  "lang-access",
  "lang-driver",
+ "lang-mir",
  "lang-session",
  "lang-source",
+ "lang-syntax",
  "lang-ty",
  "libtest-mimic",
+ "serde",
  "serde_json",
  "tempfile",
 ]

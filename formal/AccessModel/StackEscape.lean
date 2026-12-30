@@ -297,7 +297,7 @@ def verifyStackEscape (prog : MirProg) (fn : MirFn) : Bool :=
       | none => true
 
 def verifyManagedGcStores (prog : MirProg) (fn : MirFn) : Bool :=
-  if fn.policy != .managed || fn.sretBytes > 0 then true
+  if fn.policy.isStrict || fn.sretBytes > 0 then true
   else
     let facts := mayBeStackFacts prog fn
     (liveBlocks fn).all fun bid =>
@@ -837,13 +837,14 @@ theorem verifyStackEscape_sound {prog : MirProg} {fn : MirFn} {st0 : MachineStat
     v = .nonStack :=
   verifyStackEscape_sound_aux hver hsret hret (validEntry_safe hentry)
 
-/-- If a `Managed` (`sretBytes = 0`) function passes `verifyManagedGcStores`, any
-reachable `.gcStore val` instruction receives a `.nonStack` runtime value. -/
+/-- If a non-strict (`Managed` or `InferredUnmanaged`, `sretBytes = 0`) function passes
+`verifyManagedGcStores`, any reachable `.gcStore val` instruction receives a `.nonStack`
+runtime value. -/
 theorem verifyManagedGcStores_sound {prog : MirProg} {fn : MirFn}
     {st0 st : MachineState} {blk : Block} {prefixInsts suffixInsts : List (Nat × Inst)}
     {dst val : Nat}
     (hver : verifyManagedGcStores prog fn = true)
-    (hpol : fn.policy = .managed)
+    (hpol : fn.policy.isStrict = false)
     (hsret : fn.sretBytes = 0)
     (hentry : ValidEntryState fn st0)
     (hsteps : ReachState prog fn st0 st)
@@ -860,7 +861,7 @@ theorem verifyManagedGcStores_sound {prog : MirProg} {fn : MirFn}
   | stackFrame =>
     have hm : .reg val ∈ mayBeStackFacts prog fn := hpre.1 val hv
     unfold verifyManagedGcStores at hver
-    simp only [hpol, bne_self_eq_false, hsret, Nat.lt_irrefl, decide_false, Bool.or_false,
+    simp only [hpol, hsret, Nat.lt_irrefl, decide_false, Bool.or_false,
       Bool.false_eq_true, ↓reduceIte, List.all_eq_true] at hver
     have hlive : st.pc ∈ liveBlocks fn := (liveBlocks_iff_cfgReach fn st.pc).mpr hreach
     have hblkOk := hver st.pc hlive

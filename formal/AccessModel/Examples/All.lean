@@ -13,6 +13,8 @@ import AccessModel.Examples.RecursiveStorage
 import AccessModel.Examples.Results
 import AccessModel.Examples.Composition
 import AccessModel.Examples.StackEscape
+import AccessModel.Examples.PassSoundness
+import AccessModel.Examples.Layout
 
 namespace AccessModel.Examples
 
@@ -24,6 +26,6 @@ def allExamples : List (String × Bool) :=
     ScopedExamples.examples ++ VisibilityExamples.examples ++
     CoreCtl.Examples.examples ++ ResultInspection.Examples.examples ++
     Provenance.Examples.examples ++ Provenance.Examples.compositionExamples ++
-    StackEscapeExamples.examples
+    StackEscapeExamples.examples ++ PassSoundnessExamples.examples ++ LayoutExamples.examples
 
 end AccessModel.Examples

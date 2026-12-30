@@ -13,6 +13,8 @@ import AccessModel.Provenance.MachineProofs
 import AccessModel.Provenance.Module
 import AccessModel.Provenance.Cleanup
 import AccessModel.StackEscape
+import AccessModel.PassSoundness
+import AccessModel.Layout
 
 /-! Principal interface results, grouped by semantics. This bundle is not a
 refinement theorem for an unrestricted language combining every model. All
@@ -442,7 +444,7 @@ structure StackEscapeGuarantees : Prop where
     v = .nonStack
   managedGcStoreSound : ∀ (prog : StackEscape.MirProg) (fn : StackEscape.MirFn)
     st0 st blk prefixInsts suffixInsts dst val,
-    StackEscape.verifyManagedGcStores prog fn = true → fn.policy = .managed →
+    StackEscape.verifyManagedGcStores prog fn = true → fn.policy.isStrict = false →
     fn.sretBytes = 0 → StackEscape.ValidEntryState fn st0 →
     StackEscape.ReachState prog fn st0 st → fn.blocks[st.pc]? = some blk →
     blk.insts = prefixInsts ++ (dst, .gcStore val) :: suffixInsts →
@@ -480,6 +482,99 @@ structure StackEscapeGuarantees : Prop where
     StackEscape.CfgReach fn bid → fn.blocks[bid]? = some blk →
     (dst, inst) ∈ blk.insts → inst ≠ .boxF64 ∧ inst ≠ .stackCompositeInit
 
+structure PassSoundnessGuarantees : Prop where
+  sroaSound : ∀ origin extInit ops,
+    PassSoundness.originIsFresh origin = true →
+    PassSoundness.opsNoEscape ops = true →
+    PassSoundness.evalSroa origin extInit ops = PassSoundness.evalHeap origin extInit ops
+  sroaRedlineEscaping : ∃ origin extInit ops,
+    PassSoundness.originIsFresh origin = true ∧
+    PassSoundness.opsNoEscape ops = false ∧
+    PassSoundness.evalSroa origin extInit ops ≠ PassSoundness.evalHeap origin extInit ops
+  sroaRedlineMerged : ∃ origin extInit ops,
+    PassSoundness.originIsFresh origin = false ∧
+    PassSoundness.opsNoEscape ops = true ∧
+    PassSoundness.evalSroa origin extInit ops ≠ PassSoundness.evalHeap origin extInit ops
+  specializeCtlSound : ∀ h usedOps outer body,
+    PassSoundness.coversExposed usedOps body →
+    PassSoundness.evalCtl (PassSoundness.pruneAndDemoteActive h usedOps :: outer) body =
+      PassSoundness.evalCtl (h :: outer) body
+  specializeCtlRedlinePruned : ∃ h usedOps body,
+    ¬ PassSoundness.coversExposed usedOps body ∧
+    PassSoundness.evalCtl [PassSoundness.pruneAndDemoteActive h usedOps] body ≠
+      PassSoundness.evalCtl [h] body
+  specializeCtlRedlineDemoted : ∃ arm body,
+    arm.isStackful = true ∧
+    PassSoundness.evalCtl [{ tier := .fast, arms := [arm] }] body ≠
+      PassSoundness.evalCtl [{ tier := .stackful, arms := [arm] }] body
+  specializeCtlRedlineInner : ∃ outerH innerH body,
+    (PassSoundness.lookupArm innerH.arms 0).isSome = true ∧
+    PassSoundness.evalCtl [outerH] body ≠ PassSoundness.evalCtl [innerH, outerH] body
+  deriveTier1Sound : ∀ h b obs,
+    obs.observeBaseNormal = false → obs.observeBaseUnwind = false → b.mutatesChild = false →
+    PassSoundness.evalDeriveInPlace h b obs = PassSoundness.evalDeriveCoW h b obs
+  deriveTier2Sound : ∀ h b obs,
+    b.mutatesChild = false →
+    PassSoundness.evalDeriveShallowCopy h b obs = PassSoundness.evalDeriveCoW h b obs
+  deriveRedlineUnwind : ∃ h b obs,
+    obs.observeBaseNormal = false ∧ obs.observeBaseUnwind = true ∧ b.mutatesChild = false ∧
+    PassSoundness.evalDeriveInPlace h b obs ≠ PassSoundness.evalDeriveCoW h b obs
+  deriveRedlineChild : ∃ h b obs,
+    obs.observeBaseNormal = false ∧ obs.observeBaseUnwind = false ∧ b.mutatesChild = true ∧
+    PassSoundness.evalDeriveInPlace h b obs ≠ PassSoundness.evalDeriveCoW h b obs ∧
+    PassSoundness.evalDeriveShallowCopy h b obs ≠ PassSoundness.evalDeriveCoW h b obs
+  deriveRedlineLoopOuter : ∃ baseInit,
+    PassSoundness.loopOuterDeriveInPlace baseInit ≠ PassSoundness.loopOuterDeriveCoW baseInit
+
+structure LayoutGuarantees : Prop where
+  alignUpDivisible : ∀ offset align, Layout.effAlign align ∣ Layout.alignUp offset align
+  alignUpMinimal : ∀ offset align m, offset ≤ m → Layout.effAlign align ∣ m →
+    Layout.alignUp offset align ≤ m
+  alignUpCheckedNoOverflow : ∀ offset align maxVal r,
+    Layout.alignUpChecked offset align maxVal = some r →
+    r ≤ maxVal ∧ offset ≤ r ∧ Layout.effAlign align ∣ r
+  bvAlignUpMaskEq : ∀ {w k : Nat}, k < w → ∀ (pos : BitVec w),
+    pos.toNat + (2 ^ k - 1) < 2 ^ w →
+    (Layout.bvAlignUpMask pos (BitVec.ofNat w (2 ^ k))).toNat = Layout.alignUp pos.toNat (2 ^ k)
+  fieldsAligned : ∀ fields attrs i (hi : i < fields.length),
+    Layout.fieldEffAlign attrs fields[i] ∣ (Layout.layoutFields fields attrs).offsets[i]!
+  fieldsNonOverlapping : ∀ fields attrs i j (hi : i < fields.length) (hj : j < fields.length),
+    i < j →
+    (Layout.layoutFields fields attrs).offsets[i]! + fields[i].size ≤
+      (Layout.layoutFields fields attrs).offsets[j]!
+  fieldsInBounds : ∀ fields attrs i (hi : i < fields.length),
+    (Layout.layoutFields fields attrs).offsets[i]! + fields[i].size ≤
+      (Layout.layoutFields fields attrs).totalSize
+  totalSizeAligned : ∀ fields attrs,
+    (Layout.layoutFields fields attrs).totalAlign ∣ (Layout.layoutFields fields attrs).totalSize
+  packedLeNatural : ∀ fields,
+    (Layout.layoutFields fields { isPacked := true }).totalSize ≤
+      (Layout.layoutFields fields {}).totalSize
+  checkedLayoutSound : ∀ fields attrs maxVal L,
+    Layout.layoutFieldsChecked fields attrs maxVal = some L →
+    L = Layout.layoutFields fields attrs ∧ L.totalSize ≤ maxVal
+  wrapCancel : ∀ w a b, a < 2 ^ w → b < 2 ^ w → Layout.wrapSub w (Layout.wrapAdd w a b) b = a
+  pageAlignBounds : ∀ addr,
+    Layout.pageAlignDown addr ≤ addr ∧ addr ≤ Layout.pageAlignUp addr ∧
+    4096 ∣ Layout.pageAlignDown addr ∧ 4096 ∣ Layout.pageAlignUp addr ∧
+    Layout.pageAlignUp addr - Layout.pageAlignDown addr ≤ 4096
+  fixedArrayBounds : ∀ elemSize elemAlign count i, i < count →
+    let stride := Layout.fixedArrayStride elemSize elemAlign
+    Layout.effAlign elemAlign ∣ (i * stride) ∧
+    i * stride + elemSize ≤ (i + 1) * stride ∧
+    i * stride + elemSize ≤ count * stride
+  redlineNonPow2Bitmask : (Layout.bvAlignUpMask (4#32) (3#32)).toNat ≠ Layout.alignUp 4 3
+  redlineUncheckedU32Wrap :
+    let pos : BitVec 32 := BitVec.ofNat 32 (2 ^ 32 - 3)
+    (Layout.bvAlignUpMask pos (8#32)).toNat < pos.toNat ∧
+    Layout.alignUpChecked (2 ^ 32 - 3) 8 (2 ^ 32 - 1) = none
+  redlineUnalignedField :
+    let f0 : Layout.FieldSpec := { size := 1, align := 1 }
+    let f1 : Layout.FieldSpec := { size := 4, align := 4 }
+    let natural := Layout.layoutFields [f0, f1] {}
+    let packed := Layout.layoutFields [f0, f1] { isPacked := true }
+    natural.offsets = [0, 4] ∧ packed.offsets = [0, 1] ∧ ¬ (4 ∣ packed.offsets[1]!)
+
 structure Guarantees : Prop where
   solver : SolverGuarantees
   provenance : ProvenanceGuarantees
@@ -494,6 +589,8 @@ structure Guarantees : Prop where
   scopedClose : ScopedGuarantees
   visibility : VisibilityGuarantees
   stackEscape : StackEscapeGuarantees
+  passSoundness : PassSoundnessGuarantees
+  layout : LayoutGuarantees
 
 theorem verified : Guarantees where
   solver := by
@@ -610,5 +707,33 @@ theorem verified : Guarantees where
     StackEscape.sret_nonzero_permits_stack_return,
     fun _ _ _ _ _ hs hr hb hi => StackEscape.strict_boxF64_taints_reg hs hr hb hi,
     fun _ _ _ _ _ hv hp hr hb hi => StackEscape.strictArena_forbids_stack_insts hv hp hr hb hi⟩
+  passSoundness := ⟨PassSoundness.sroa_sound,
+    PassSoundness.sroa_redline_escaping_alias_diverges,
+    PassSoundness.sroa_redline_merged_origin_diverges,
+    PassSoundness.specialize_ctl_prune_and_demote_sound,
+    PassSoundness.specialize_ctl_redline_used_arm_pruned_diverges,
+    PassSoundness.specialize_ctl_redline_stackful_arm_demoted_diverges,
+    PassSoundness.specialize_ctl_redline_non_orthogonal_inner_handler_diverges,
+    PassSoundness.derive_tier1_inplace_sound,
+    PassSoundness.derive_tier2_shallow_copy_sound,
+    PassSoundness.derive_redline_unwind_live_base_corrupted,
+    PassSoundness.derive_redline_shared_child_mutated_corrupted,
+    PassSoundness.derive_redline_loop_outer_base_corrupted⟩
+  layout := ⟨Layout.alignUp_divisible,
+    Layout.alignUp_minimal,
+    Layout.alignUpChecked_no_overflow,
+    fun hk pos hno => Layout.bvAlignUpMask_eq_alignUp hk pos hno,
+    Layout.layoutFields_aligned,
+    Layout.layoutFields_non_overlapping,
+    Layout.layoutFields_in_bounds,
+    Layout.layoutFields_totalSize_aligned,
+    Layout.layoutFields_packed_le_natural,
+    Layout.layoutFieldsChecked_sound,
+    Layout.wrapAdd_sub_cancel,
+    Layout.pageAlign_bounds,
+    Layout.fixedArray_element_bounds,
+    Layout.redline_non_pow2_bitmask_mismatch,
+    Layout.redline_unchecked_u32_alignUp_wraps,
+    Layout.redline_unaligned_field_breaks_alignment⟩
 
 end AccessModel.CoreVerification

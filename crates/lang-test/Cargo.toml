@@ -15,8 +15,11 @@ tempfile.workspace = true
 
 [dev-dependencies]
 lang-driver = { workspace = true, features = ["native"] }
+lang-mir.workspace = true
+lang-syntax.workspace = true
 lang-ty.workspace = true
 lang-access.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [[test]]

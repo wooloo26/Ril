@@ -13,6 +13,12 @@ import AuditSupport
 #print axioms AccessModel.Provenance.Examples.exceptional_cleanup_executes
 #print axioms AccessModel.Provenance.Examples.diverging_cleanup_stays_in_first_cleanup_call
 #print axioms AccessModel.complete_sources_given_lowering
+#print axioms AccessModel.PassSoundness.sroa_sound
+#print axioms AccessModel.PassSoundness.specialize_ctl_prune_and_demote_sound
+#print axioms AccessModel.PassSoundness.derive_tier1_inplace_sound
+#print axioms AccessModel.PassSoundness.derive_tier2_shallow_copy_sound
+#print axioms AccessModel.Layout.bvAlignUpMask_eq_alignUp
+#print axioms AccessModel.Layout.layoutFieldsChecked_sound
 
 def main : IO Unit :=
   IO.println "Mathematical core certificate and imported declarations passed the transitive axiom audit."

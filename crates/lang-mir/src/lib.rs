@@ -10,6 +10,7 @@ mod inline;
 mod lower;
 mod opt;
 mod opt_derive;
+pub mod oracle_wire;
 mod specialize_ctl;
 mod specialize_fn_effects;
 mod stack_promote;
