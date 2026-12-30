@@ -41,10 +41,8 @@ pkg fn parse_pattern_for_in_let(allow_typed: bool) @Parser -> !<PatternId, Diagn
 }
 
 fn parse_pattern_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
-    State::enter_nested()?
-    defer {
-        State::exit_nested()
-    }
+    let guard = State::enter_nested()?
+    defer State::exit_nested(guard)
     let first = parse_pattern_atom_ctx(ctx)?
     let alt_ctx = PatternCtx.{
         modified: ctx.modified,
@@ -243,10 +241,8 @@ fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
         ))
         State::eat_text("as") -> {
             let ty = Parser::add_ty(path._.span, TypeNode::Named(path))
-            State::enter_nested()?
-            defer {
-                State::exit_nested()
-            }
+            let guard = State::enter_nested()?
+            defer State::exit_nested(guard)
             let binding = parse_pattern_atom(true)?
             Ok(Pattern::Subset(ty, binding))
         }

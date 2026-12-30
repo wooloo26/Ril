@@ -342,29 +342,13 @@ fn match_arm_span(arm: MatchArm) @Fmt -> Span {
 }
 
 fn print_match_arms_block(arms: []MatchArm, open_start: int, block_end: int) @Fmt -> DocId {
-    let na = len(arms)
-    if na == 0 && !Fmt::has_comment_in(open_start, block_end) {
-        return Context::text(" {{}}")
-    }
-    let mut inner: []DocId = []
-    var prev_end: ?int = None
-    for 0..na as idx {
-        let arm = arms[idx]
-        let arm_span = match_arm_span(arm)
-        let next_lim = if idx + 1 < na {
-            match_arm_span(arms[idx + 1])._.start
-        } else {
-            block_end
-        }
-        Context::push_braced_entry_prefix(mut inner, arm_span._.start, prev_end)
-        Array::push(mut inner, print_match_arm(arm))
-        let end_line = Context::end_line_of(arm_span)
-        if let Some(trailing) = Fmt::emit_trailing_on_line(end_line, next_lim) {
-            Array::push(mut inner, trailing)
-        }
-        prev_end = Some(arm_span._.end)
-    }
-    Context::finish_braced_block(mut inner, block_end, na > 0)
+    Context::braced_block(
+        open_start,
+        block_end,
+        arms,
+        match_arm_span,
+        \arm, _ -> print_match_arm(arm),
+    )
 }
 
 pkg fn print_guard_match(

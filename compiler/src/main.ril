@@ -16,7 +16,11 @@ use pkg/spans
 use pkg/token
 
 fn default_targets(rest: []str) -> []str {
-    if len(rest) > 0 { rest } else { ["std", "examples", "tools", "compiler"] }
+    if len(rest) > 0 {
+        rest
+    } else {
+        ["std", "packages", "examples", "tools", "benches", "compiler"]
+    }
 }
 
 fn escape_diag_msg(msg: str) -> str {
@@ -39,7 +43,7 @@ mut fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
     Ok()
 }
 
-fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Console -> new !<[]str, int> {
+fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Output -> new !<[]str, int> {
     let mut files: []str = []
     for paths as p {
         match {
@@ -237,7 +241,7 @@ fn parse_fmt_kind(name: str) -> ?FileKind {
     }
 }
 
-fn emit_fmt_diags(via diags: []Diag::Diagnostic) @Io::Console -> () {
+fn emit_fmt_diags(via diags: []Diag::Diagnostic) @Io::Output -> () {
     for diags as d {
         let code = Diag::code_str(d._.code)
         let msg = escape_diag_msg(d._.message)
@@ -355,20 +359,6 @@ fn format_single_file(
     }
 }
 
-fn find_byte(raw: bytes, start: int, target: int) -> int {
-    let n = len(raw)
-    if !in(start, 0..n) {
-        return -1
-    }
-    for start..n as i {
-        if raw[i] == target {
-            break i
-        }
-    } else {
-        -1
-    }
-}
-
 fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Output -> () {
     let id = Spans::file_id_from_path(label)
     let src = match Spans::from_bytes(id, label, slice) {
@@ -461,14 +451,17 @@ fn run_stdin_frames(
             return 2
         }
     }
-    let total = len(raw)
-    loop 0..total as pos {
-        let nl = find_byte(raw, pos, 10)
-        if !in(nl, pos..total) {
+    let mut cur = Bytes::Cursor::create(raw)
+    for 0..len(raw) {
+        if Bytes::Cursor::is_eof(ref cur) {
+            break
+        }
+        let header_bytes = Bytes::Cursor::take_until(mut cur, '\n')
+        if !Bytes::Cursor::consume_byte(mut cur, '\n') {
             Io::eprintln("error: malformed {kind_label} header")
             return 2
         }
-        let header = String::decode_utf8(raw[pos..nl]) ?? ""
+        let header = String::decode_utf8(header_bytes) ?? ""
         let parts = String::split(header, "\t")
         if len(parts) < 3 {
             Io::eprintln("error: malformed {kind_label} header: {header}")
@@ -480,17 +473,17 @@ fn run_stdin_frames(
             Io::eprintln("error: invalid {kind_label} length: {header}")
             return 2
         }
-        let body_start = nl + 1
-        let body_end = body_start + byte_len
-        if byte_len < 0 || body_end <= pos || body_end > total {
+        if byte_len < 0 {
             Io::eprintln("error: truncated {kind_label} payload for {label}")
             return 2
         }
-        on_frame(kind_name, label, raw[body_start..body_end])
-        recur(body_end)
-    } else {
-        0
+        let Some(payload) = Bytes::Cursor::take_exact(mut cur, byte_len) else {
+            Io::eprintln("error: truncated {kind_label} payload for {label}")
+            return 2
+        }
+        on_frame(kind_name, label, payload)
     }
+    0
 }
 
 fn cmd_fmt_stdin_batch() @Io::Console -> int {

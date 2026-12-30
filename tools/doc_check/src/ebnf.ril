@@ -129,13 +129,21 @@ fn match_production_header(line: str) -> ?(str, str, int) {
     None
 }
 
+type sum ActiveProd {
+    Idle
+    Active(
+        .{
+            name: str,
+            line: int,
+            col: int,
+        }
+    )
+}
+
 type BlockParseState = .{
     has_any: bool,
     saw_prefix_content: bool,
-    cur_name: str,
-    cur_line: int,
-    cur_col: int,
-    active: bool,
+    active: ActiveProd,
 }
 
 mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Report -> () {
@@ -145,41 +153,36 @@ mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Repor
     let st = for 0..len(lines) as i, BlockParseState.{
         has_any: false,
         saw_prefix_content: false,
-        cur_name: "",
-        cur_line: 0,
-        cur_col: 1,
-        active: false,
+        active: ActiveProd::Idle,
     } as s {
         let line = lines[i]
         let line_no = block._.line + i
         match match_production_header(line) {
             Some(name, rest, start_col) -> {
-                if s.active {
+                if let ActiveProd::Active(cur) = s.active {
                     let body = String::Builder::finish(ref cur_body)
-                    finish_production(body, s.cur_line, s.cur_col, s.cur_name)
+                    finish_production(body, cur.line, cur.col, cur.name)
                 }
                 cur_body = String::Builder::create()
                 String::Builder::push(mut cur_body, rest)
                 BlockParseState.{
                     has_any: true,
                     saw_prefix_content: s.saw_prefix_content,
-                    cur_name: name,
-                    cur_line: line_no,
-                    cur_col: start_col,
-                    active: true,
+                    active: ActiveProd::Active(.{ name, line: line_no, col: start_col }),
                 }
             }
-            None ->
-                if s.active {
+            None -> match s.active {
+                ActiveProd::Active(_) -> {
                     String::Builder::push(mut cur_body, "\n")
                     String::Builder::push(mut cur_body, line)
                     s
-                } else {
+                }
+                ActiveProd::Idle ->
                     BlockParseState.{
                         saw_prefix_content: s.saw_prefix_content || String::trim(line) != "",
                         ..s,
                     }
-                }
+            }
         }
     }
 
@@ -193,9 +196,9 @@ mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Repor
         )
     }
 
-    if st.active {
+    if let ActiveProd::Active(cur) = st.active {
         let body = String::Builder::finish(ref cur_body)
-        finish_production(body, st.cur_line, st.cur_col, st.cur_name)
+        finish_production(body, cur.line, cur.col, cur.name)
     }
 where
     mut fn finish_production(

@@ -227,11 +227,21 @@ mut fn push_concat_rev_buf(
     }
 }
 
-fn fits_raw_text(s: str, remaining: int, mode: 0..=2) -> int {
+type sum RawFit {
+    Fits
+    Breaks
+    SingleLine(Nat)
+}
+
+fn fits_raw_text(s: str, remaining: int, mode: 0..=2) -> RawFit {
     match String::split_once(s, "\n") {
         Some(prefix, _) ->
-            if mode == MODE_FORCE_FLAT && remaining - len(prefix) >= 0 { 1 } else { 0 }
-        None -> -1 - len(s)
+            if mode == MODE_FORCE_FLAT && remaining - len(prefix) >= 0 {
+                RawFit::Fits
+            } else {
+                RawFit::Breaks
+            }
+        None -> RawFit::SingleLine(len(s))
     }
 }
 
@@ -487,16 +497,17 @@ where
                     recur(step + 1, remaining - len(s), sp_after, outer_after, next_in_outer)
                 Doc::RawText(s) -> {
                     let r = fits_raw_text(s, remaining, c_mode)
-                    match {
-                        r == 1 -> true
-                        r == 0 -> false
-                        _ -> recur(
-                            step + 1,
-                            remaining + r + 1,
-                            sp_after,
-                            outer_after,
-                            next_in_outer,
-                        )
+                    match r {
+                        RawFit::Fits -> true
+                        RawFit::Breaks -> false
+                        RawFit::SingleLine(width) ->
+                            recur(
+                                step + 1,
+                                remaining - width,
+                                sp_after,
+                                outer_after,
+                                next_in_outer,
+                            )
                     }
                 }
                 Doc::Concat(start, count) -> {

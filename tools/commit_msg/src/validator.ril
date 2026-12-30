@@ -79,7 +79,7 @@ pkg fn validate(raw: str, strip_comments: bool) -> !<(), str> {
     }
 }
 
-pkg fn run_cli() @Env::Environment @Fs::Read @Io::Console -> int {
+pkg fn run_cli() @Env::Environment @Fs::Read @Io::Output -> int {
     let [_, path, ..] = Env::args() else {
         Io::eprintln("Usage: commit_msg <COMMIT_MSG_FILE>")
         return 2

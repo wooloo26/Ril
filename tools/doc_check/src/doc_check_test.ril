@@ -1,11 +1,14 @@
 -- Unit tests for `doc_check` Markdown, inline scanning, EBNF, and TOML validation.
 
+use std/env
 use std/fs
-use std/test::(Case, assert_eq, expect_err, expect_some)
+use std/io
+use std/test::(Case, assert_contains, assert_eq, expect_err, expect_some)
 use pkg/diag
 use pkg/ebnf
 use pkg/markdown
 use pkg/markdown_inline
+use pkg/runner
 use pkg/toml
 
 meta[Case]
@@ -141,4 +144,70 @@ fn toml_tables_arrays_and_errors() -> !<(), str> {
 
     let _ = expect_err(Toml::parse("bad = [\"a\", \"b\""))
     Ok()
+}
+
+meta[Case]
+fn runner_cli_validates_in_memory_repo_without_io() -> () {
+    let cfg = String::join(
+        [
+            "roots = [\"Program\"]",
+            "[externals]",
+            "Ident = 'lexer token'",
+        ],
+        "\n",
+    )
+    let ok_spec = String::join(
+        [
+            "# Spec",
+            "",
+            "See [Grammar](#grammar).",
+            "",
+            "## Grammar",
+            "",
+            "```ebnf",
+            "Program ::= Ident",
+            "```",
+        ],
+        "\n",
+    )
+    let ok_files: [str: bytes] = [
+        "/repo/doc/doc_check.toml": String::encode_utf8(cfg),
+        "/repo/doc/SPEC.md": String::encode_utf8(ok_spec),
+    ]
+    let (ok_code, ok_out) = {
+        with Fs::memory(ok_files) as ref _mem
+        with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
+        with Io::capture(bytes"") as ref cap
+        let code = Runner::run_cli(["--root", "/repo"])
+        (code, Io::Capture::finish(ref cap))
+    }
+    assert_eq(ok_code, 0)
+    assert_eq(ok_out._.stderr, "")
+    assert_contains(ok_out._.stdout, "1 Markdown files and 1 EBNF blocks; 0 errors.")
+
+    let bad_spec = "# Spec\n\n[broken](missing.md)\n\n```ebnf\nProgram ::= Missing\n```\n"
+    let bad_files: [str: bytes] = [
+        "/repo/doc/doc_check.toml": String::encode_utf8(cfg),
+        "/repo/doc/SPEC.md": String::encode_utf8(bad_spec),
+    ]
+    let (bad_code, bad_out) = {
+        with Fs::memory(bad_files) as ref _mem
+        with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
+        with Io::capture(bytes"") as ref cap
+        let code = Runner::run_cli(["--root", "/repo"])
+        (code, Io::Capture::finish(ref cap))
+    }
+    assert_eq(bad_code, 1)
+    assert_contains(bad_out._.stdout, "MD004")
+    assert_contains(bad_out._.stdout, "EBNF003")
+
+    let (help_code, help_out) = {
+        with Fs::memory([:]) as ref _mem
+        with Env::fake(Env::FakeConfig::(.{ cwd: "/" }))
+        with Io::capture(bytes"") as ref cap
+        let code = Runner::run_cli(["--help"])
+        (code, Io::Capture::finish(ref cap))
+    }
+    assert_eq(help_code, 0)
+    assert_contains(help_out._.stdout, "Usage: doc_check")
 }

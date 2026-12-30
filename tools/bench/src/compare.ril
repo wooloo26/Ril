@@ -21,8 +21,8 @@ type nom CompareCfg(.{
     ril_bin: str,
     build_flags: []str,
     tmp_root: str,
-    warmup: int,
-    runs: int,
+    warmup: Nat,
+    runs: 1..,
     ril_only: bool,
     gc_stats: bool,
     tools: ToolAvailability,
@@ -35,8 +35,12 @@ pkg type nom CompareRecord(.{
     bin_kb: f64,
     ril_median_ms: f64,
     ril_min_ms: f64,
+    ril_max_ms: f64,
     ril_p95_ms: f64,
     ril_mean_ms: f64,
+    ril_stddev_ms: f64,
+    ril_mad_ms: f64,
+    ril_cv_pct: f64,
     ril_c_median_ms: ?f64,
     ril_c_bin_kb: ?f64,
     c_median_ms: ?f64,
@@ -152,12 +156,12 @@ fn run_python_ref(
     if !cfg._.tools._.has_python || !Fs::is_file(py_src) {
         return Ok(None)
     }
-    let py_warmup = match {
-        cfg._.warmup <= 0 -> 0
+    let py_warmup: Nat = match {
+        cfg._.warmup == 0 -> 0
         cfg._.warmup - 1 > 1 -> cfg._.warmup - 1
         _ -> 1
     }
-    let py_runs = Int::min(cfg._.runs, 5)
+    let py_runs: 1.. = if cfg._.runs < 5 { cfg._.runs } else { 5 }
     let stats = Common::run_timed_cmd("python3", [py_src], py_warmup, py_runs, "{name} (Python)")?
     Ok(Some(stats._.median_ms))
 }
@@ -218,8 +222,12 @@ fn run_compare_one(
         bin_kb: m._.bin_kb,
         ril_median_ms: m._.stats._.median_ms,
         ril_min_ms: m._.stats._.min_ms,
+        ril_max_ms: m._.stats._.max_ms,
         ril_p95_ms: m._.stats._.p95_ms,
         ril_mean_ms: m._.stats._.mean_ms,
+        ril_stddev_ms: m._.stats._.stddev_ms,
+        ril_mad_ms: m._.stats._.mad_ms,
+        ril_cv_pct: m._.stats._.cv_pct,
         ril_c_median_ms,
         ril_c_bin_kb,
         c_median_ms,
@@ -331,7 +339,7 @@ pkg fn compare_records_to_json(records: []CompareRecord) -> str {
 pkg fn run_compare_cli(
     argv: []str,
     tmp_root: str,
-) @Fs::FileSystem @Time::Clock @Process::Runner @Io::Console @Env::Environment -> int {
+) @Fs::FileSystem @Time::Clock @Process::Runner @Io::Output @Env::Environment -> int {
     let spec = Cli::Spec::(.{
         flags: ["help", "h", "ril-only", "no-gc-stats"],
         options: [
@@ -344,6 +352,7 @@ pkg fn run_compare_cli(
             "suite",
             "json",
             "compare",
+            "fail-on-regression",
             "format",
         ],
     })
@@ -356,7 +365,7 @@ pkg fn run_compare_cli(
     }
     if Cli::is_help(parsed) {
         Io::println(
-            "Usage: bench compare [--suite gc|nogc|all] [--root DIR] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--ril-only] [--no-gc-stats] [--format table|markdown] [--json OUT] [--compare BASE.json]"
+            "Usage: bench compare [--suite gc|nogc|all] [--root DIR] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--ril-only] [--no-gc-stats] [--format table|markdown] [--json OUT] [--compare BASE.json] [--fail-on-regression PCT]"
         )
         return 0
     }
@@ -384,14 +393,14 @@ pkg fn run_compare_cli(
 
     let flags_str = Cli::option(parsed, "flags") ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
     let build_flags = String::split_whitespace(flags_str)
-    let warmup = match Cli::option_int(parsed, "warmup", 2) {
+    let warmup = match Common::parse_nonneg_int(parsed, "warmup", 2) {
         Ok(n) -> n
         Err(e) -> {
             Io::eprintln("bench compare: {e}")
             return 2
         }
     }
-    let runs = match Cli::option_int(parsed, "runs", 7) {
+    let runs = match Common::parse_positive_int(parsed, "runs", 7) {
         Ok(n) -> n
         Err(e) -> {
             Io::eprintln("bench compare: {e}")
@@ -399,10 +408,28 @@ pkg fn run_compare_cli(
         }
     }
     let filter_substr = Cli::option(parsed, "filter") ?? ""
-    let suite = Cli::option(parsed, "suite") ?? "all"
+    let suite = match Common::parse_suite(Cli::option(parsed, "suite") ?? "all") {
+        Ok(s) -> s
+        Err(e) -> {
+            Io::eprintln("bench compare: {e}")
+            return 2
+        }
+    }
+    let max_reg_pct = match Common::parse_regression_threshold(parsed) {
+        Ok(v) -> v
+        Err(e) -> {
+            Io::eprintln("bench compare: {e}")
+            return 2
+        }
+    }
+    let compare_path = Cli::option(parsed, "compare")
+    if max_reg_pct != None && compare_path == None {
+        Io::eprintln("bench compare: --fail-on-regression requires --compare BASE.json")
+        return 2
+    }
     let ril_only = Cli::has_flag(parsed, "ril-only")
     let gc_stats = !Cli::has_flag(parsed, "no-gc-stats")
-    let baseline: [str: (f64, f64)] = match Cli::option(parsed, "compare") {
+    let baseline: [str: (f64, f64)] = match compare_path {
         Some(path) -> Common::load_baseline(path)
         None -> [:]
     }
@@ -433,7 +460,7 @@ pkg fn run_compare_cli(
     let header = format_compare_header(markdown)
     if !markdown {
         Io::println(
-            "=== Cross-Language Benchmark ({bin_name} {flags_disp}, suite={suite}, warmup={warmup}, runs={runs}) ==="
+            "=== Cross-Language Benchmark ({bin_name} {flags_disp}, suite={Common::suite_name(suite)}, warmup={warmup}, runs={runs}) ==="
         )
     }
     Io::println(header)
@@ -445,6 +472,7 @@ pkg fn run_compare_cli(
         Io::println(String::repeat("-", len(header)))
     }
 
+    let mut regressions: []str = []
     let records: []CompareRecord = {
         let mut out: []CompareRecord = []
         for bench_entries as entry {
@@ -457,6 +485,16 @@ pkg fn run_compare_cli(
                     ) {
                         Some(_, b) -> Some(b)
                         None -> None
+                    }
+                    if let Some(limit) = max_reg_pct &&
+                        let Some(b) = base_ms &&
+                        let Some(msg) = Common::check_regression(
+                            rec._.name,
+                            rec._.ril_median_ms,
+                            b,
+                            limit,
+                        ) {
+                        Array::push(mut regressions, msg)
                     }
                     Io::println(format_compare_row(rec, base_ms, markdown))
                     Array::push(mut out, rec)
@@ -479,6 +517,10 @@ pkg fn run_compare_cli(
                 return 1
             }
         }
+    }
+    if len(ref regressions) > 0 {
+        Array::each(ref regressions, \msg -> Io::eprintln("bench compare: REGRESSION {msg}"))
+        return 1
     }
     0
 }

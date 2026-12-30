@@ -38,10 +38,8 @@ pkg fn parse_ty() @Parser -> !<TypeId, Diagnostic> {
 }
 
 pkg fn parse_refined_type_slot(base: ?TypeId) @Parser -> !<?TypeId, Diagnostic> {
-    State::enter_nested()?
-    defer {
-        State::exit_nested()
-    }
+    let guard = State::enter_nested()?
+    defer State::exit_nested(guard)
     State::layout()
     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::PipeGt))
     if !State::is_text("|>") {
@@ -73,10 +71,8 @@ pkg fn parse_refined_type_slot(base: ?TypeId) @Parser -> !<?TypeId, Diagnostic> 
 }
 
 pkg fn parse_guard_only_type() @Parser -> !<TypeId, Diagnostic> {
-    State::enter_nested()?
-    defer {
-        State::exit_nested()
-    }
+    let guard = State::enter_nested()?
+    defer State::exit_nested(guard)
     State::layout()
     let start = State::cur_span()
     let preds = {
@@ -96,10 +92,8 @@ pkg fn parse_guard_only_type() @Parser -> !<TypeId, Diagnostic> {
 }
 
 pkg fn parse_type_expr(pattern: bool) @Parser -> !<TypeId, Diagnostic> {
-    State::enter_nested()?
-    defer {
-        State::exit_nested()
-    }
+    let guard = State::enter_nested()?
+    defer State::exit_nested(guard)
     parse_type_refinement(pattern)
 }
 
@@ -461,32 +455,29 @@ fn parse_bracket_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
     }
     if State::at_kind(Kind::Ident(IdentKind::Pascal)) {
         let cp = State::checkpoint()
-        match ParsePath::parse_path(Angle::TypeAngle, false) {
-            Ok(path) -> {
-                State::skip_lines()
-                if State::is_text("]") {
-                    State::commit(cp)
-                    let segs = path._.segments
-                    let has_args = ParsePath::path_has_generic_args(segs)
-                    State::close_delim("]")?
-                    let elem = parse_type_prefix(pattern)?
-                    if has_args {
-                        let expr = Parser::add_expr(
-                            path._.span,
-                            Expr::PathExpr(path),
-                        )
-                        return Ok(TypeNode::SizedArray(
-                            Nodes::plain_storage(),
-                            ArrayLen::ExprLen(expr),
-                            elem,
-                        ))
-                    }
-                    let st = Storage::(.{ mode_path: Some(path), ..Nodes::plain_storage()._ })
-                    return Ok(TypeNode::ArrayTy(st, elem))
+        defer(cp) State::rollback(cp)
+        if let Ok(path) = ParsePath::parse_path(Angle::TypeAngle, false) {
+            State::skip_lines()
+            if State::is_text("]") {
+                State::commit(cp)
+                let segs = path._.segments
+                let has_args = ParsePath::path_has_generic_args(segs)
+                State::close_delim("]")?
+                let elem = parse_type_prefix(pattern)?
+                if has_args {
+                    let expr = Parser::add_expr(
+                        path._.span,
+                        Expr::PathExpr(path),
+                    )
+                    return Ok(TypeNode::SizedArray(
+                        Nodes::plain_storage(),
+                        ArrayLen::ExprLen(expr),
+                        elem,
+                    ))
                 }
-                State::rollback(cp)
+                let st = Storage::(.{ mode_path: Some(path), ..Nodes::plain_storage()._ })
+                return Ok(TypeNode::ArrayTy(st, elem))
             }
-            Err(_) -> State::rollback(cp)
         }
     }
     let arr_len = parse_array_len(pattern)?

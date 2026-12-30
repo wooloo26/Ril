@@ -42,10 +42,8 @@ pkg fn is_fatal_recovery_diag(diag: Diagnostic) -> bool {
 }
 
 pkg fn parse_statement_nested(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
-    State::enter_nested()?
-    defer {
-        State::exit_nested()
-    }
+    let guard = State::enter_nested()?
+    defer State::exit_nested(guard)
     parse_statement(context)
 }
 
@@ -154,12 +152,11 @@ pkg fn sync_statement(close: ?str, context: DeclContext) @Parser -> () {
                 return
             }
         }
-        let txt = State::text()
-        match txt {
-            "{{" | ".{{" -> {
+        match State::current()._.kind {
+            Kind::LeftBrace | Kind::DotLeftBrace | Kind::InterpolationStart -> {
                 brace_depth += 1
             }
-            "}}" -> {
+            Kind::RightBrace | Kind::InterpolationEnd -> {
                 if brace_depth == 0 {
                     return
                 }

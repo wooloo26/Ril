@@ -12,7 +12,7 @@ pub type(sub) nom TokenIndex(.{
     code_tokens: []Token,
     starts: []int,
     matching_close: []int,
-})
+}) |> Len<starts> == Len<code_tokens> && Len<matching_close> == Len<code_tokens>
 
 pub type nom AttrGroup(.{
     group_start: int,

@@ -248,13 +248,13 @@ pkg fn parse_mapped_field_storage() @Parser -> !<Storage, Diagnostic> {
             }
             if is_mapped_mode_ident() {
                 let cp = State::checkpoint()
+                defer(cp) State::rollback(cp)
                 if let Ok(expr) = parse_mapped_mode_expr() &&
                     !is_mapped_storage_stop(State::skip_newlines_from(Parser::pos())) {
                     State::commit(cp)
                     Array::push(mut exprs, expr)
                     continue
                 }
-                State::rollback(cp)
             }
         }
         break
@@ -350,9 +350,9 @@ fn parse_pattern_let_storage(
     allow_bracket_mode: bool,
 ) @Parser -> Storage {
     let cp = State::checkpoint()
+    defer(cp) State::rollback(cp)
     State::bump_span()
     let Some(first_path) = parse_let_storage_path() else {
-        State::rollback(cp)
         return Nodes::plain_storage()
     }
     let is_mode = match {
@@ -361,11 +361,11 @@ fn parse_pattern_let_storage(
         _ -> !is_type_storage_pat_stop(State::current()._.kind)
     }
     if !is_mode {
-        State::rollback(cp)
         return Nodes::plain_storage()
     }
     if record && State::is_text("let") {
         let cp2 = State::checkpoint()
+        defer(cp2) State::rollback(cp2)
         State::bump_span()
         if let Some(second_path) = parse_let_storage_path() {
             State::commit(cp2)
@@ -378,7 +378,6 @@ fn parse_pattern_let_storage(
                 ..Nodes::plain_storage()._,
             })
         }
-        State::rollback(cp2)
     }
     State::commit(cp)
     Storage::(.{ mode_path: first_path, bind_mode: true, ..Nodes::plain_storage()._ })
@@ -669,6 +668,7 @@ fn try_parse_type_generic_arg() @Parser -> new ?GenericArg {
         return None
     }
     let cp = State::checkpoint()
+    defer(cp) State::rollback(cp)
     let cur_k = State::current()._.kind
     if (cur_k != Kind::Ident(IdentKind::Value) ||
         (State::text() == "linear" && State::next_text() == "fn")) &&
@@ -680,6 +680,5 @@ fn try_parse_type_generic_arg() @Parser -> new ?GenericArg {
             return Some(GenericArg::TypeArg(ty))
         }
     }
-    State::rollback(cp)
     None
 }

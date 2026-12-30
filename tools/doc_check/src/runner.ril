@@ -1,0 +1,181 @@
+-- Effect-polymorphic CLI runner for `doc_check` (testable without `@io`).
+
+use std/env
+use std/fs
+use std/io
+use std/path
+use cli/cli
+use pkg/diag
+use pkg/ebnf
+use pkg/markdown
+use pkg/toml
+
+fn should_skip_dir(name: str) -> bool {
+    String::starts_with(name, ".") || name == "node_modules" || name == "target" ||
+        name == "dist" ||
+        name == "build" ||
+        name == "__pycache__"
+}
+
+fn find_root(start: str) @Fs::Read -> str {
+    let initial = Fs::canonicalize(start) |> Result::value_or(start)
+    for 0..16, initial as cur {
+        if Fs::is_file(Path::join(cur, "doc/SPEC.md")) {
+            return cur
+        }
+        match Path::parent(cur) {
+            Some(p) if p != cur && p != "" -> p
+            _ -> return start
+        }
+    }
+    start
+}
+
+fn load_doc_check_config(root: str) @Fs::Read -> !<(Set<str>, Set<str>, Set<str>), str> {
+    let cfg_path = Path::join(root, "doc/doc_check.toml")
+    let text = match Fs::read_text(cfg_path) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read {cfg_path}: {Fs::message(e)}")
+    }
+    let tbl = match Toml::parse(text) {
+        Ok(v) -> v
+        Err(e) -> return Err("invalid TOML in {cfg_path}: {e}")
+    }
+    let not_sec = Toml::get_str_array(tbl, "notation-sections")
+        |> Option::map(\xs -> Set::from_array(xs))
+        ?? Set::create<str>()
+    let roots = Toml::get_str_array(tbl, "roots") |> Option::map(\xs -> Set::from_array(xs))
+        ?? Set::create<str>()
+    let ext = Toml::get_table(tbl, "externals")
+        |> Option::map(\t -> Map::keys(t) |> Set::from_array)
+        ?? Set::create<str>()
+    Ok(ext, not_sec, roots)
+}
+
+mut fn add_unique_path(path: str, mut seen: Set<str>, mut out: []str) @Fs::Read -> () {
+    let canon = Fs::canonicalize(path) |> Result::value_or_else(\_ -> Path::normalize(path))
+    if !in(canon, seen) {
+        Set::insert(mut seen, canon)
+        Array::push(mut out, canon)
+    }
+}
+
+fn collect_markdown_files(inputs: []str) @Fs::Read -> !<[]str, str> {
+    let mut seen: Set<str> = Set::create<str>()
+    let frozen: []str = {
+        let mut out: []str = []
+        for inputs as raw {
+            if !Fs::exists(raw) {
+                return Err("input does not exist: {raw}")
+            }
+            if Fs::is_file(raw) {
+                if Path::extension(raw) != Some("md") {
+                    return Err("input must be a Markdown file or directory: {raw}")
+                }
+                add_unique_path(raw, mut seen, mut out)
+                continue
+            }
+            let walked = match Fs::walk(raw, should_skip_dir) {
+                Ok(xs) -> xs
+                Err(e) -> return Err("cannot walk {raw}: {Fs::message(e)}")
+            }
+            for walked as f {
+                if Path::extension(f) == Some("md") {
+                    add_unique_path(f, mut seen, mut out)
+                }
+            }
+        }
+        out
+    }
+    Ok(frozen)
+}
+
+fn render_diag(d: Diag::Diag, root: str) -> str {
+    let display = Path::relative_to(d._.path, root) ?? d._.path
+    "{display}:{d._.line}:{d._.col}: {d._.code}: {d._.message}"
+}
+
+pkg fn run_cli(argv: []str) @Fs::Read @Env::Environment @Io::Output -> int {
+    let spec = Cli::Spec::(.{
+        flags: ["help", "h"],
+        options: ["root"],
+    })
+    let parsed = match Cli::parse(argv, spec) {
+        Ok(p) -> p
+        Err(e) -> {
+            Io::eprintln("doc_check: {e}")
+            return 2
+        }
+    }
+    if Cli::is_help(parsed) {
+        Io::println("Usage: doc_check [--root DIR] [PATH...]")
+        return 0
+    }
+    let cwd = Env::current_dir() |> Result::value_or(".")
+    let root = match Cli::option(parsed, "root") {
+        Some(r) -> Fs::canonicalize(r) |> Result::value_or(r)
+        None -> find_root(cwd)
+    }
+    let default_inputs: []str = [root]
+    let inputs: []str = if len(parsed._.positionals) > 0 {
+        parsed._.positionals
+    } else {
+        default_inputs
+    }
+    let selected = match collect_markdown_files(inputs) {
+        Ok(xs) -> xs
+        Err(e) -> {
+            Io::eprintln("doc_check: {e}")
+            return 2
+        }
+    }
+    if len(selected) == 0 {
+        Io::eprintln("doc_check: no Markdown files selected")
+        return 2
+    }
+
+    let (externals, notation, roots) = match load_doc_check_config(root) {
+        Ok(triple) -> triple
+        Err(e) -> {
+            Io::eprintln("doc_check: {e}")
+            return 2
+        }
+    }
+    let (ebnf_count, all_diags) = Diag::collect(\-> {
+        let (docs, blocks_snap): ([str: Markdown::Document], []Diag::CodeBlock) = {
+            let mut dmap: [str: Markdown::Document] = [:]
+            let mut all_blocks: []Diag::CodeBlock = []
+            for selected as p {
+                match Fs::read_text(p) {
+                    Ok(text) -> {
+                        let doc = Markdown::parse_document(p, text)
+                        Array::each(doc._.diagnostics, Diag::Report::emit)
+                        Array::extend(mut all_blocks, doc._.blocks)
+                        dmap[p] = doc
+                    }
+                    Err(err) ->
+                        Diag::emit(
+                            p,
+                            1,
+                            1,
+                            "IO001",
+                            "cannot read UTF-8 document: {Fs::message(err)}",
+                        )
+                }
+            }
+            (dmap, all_blocks)
+        }
+
+        Markdown::check_links(docs, root)
+        Ebnf::check_grammar(blocks_snap, externals, notation, roots)
+        blocks_snap |> Array::count(\b -> b._.language == "ebnf")
+    })
+
+    Array::each(all_diags, \d -> Io::println(render_diag(d, root)))
+
+    let err_count = len(all_diags)
+    Io::println(
+        "Checked {len(selected)} Markdown files and {ebnf_count} EBNF blocks; {err_count} errors."
+    )
+    if err_count > 0 { 1 } else { 0 }
+}

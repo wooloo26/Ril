@@ -265,21 +265,10 @@ fn where_entry_span(entry: WhereEntry) -> Span {
 }
 
 mut fn sort_where_entries(mut entries: []WhereEntry) -> () {
-    let n = len(ref entries)
-    for 1..n as i {
-        let key = entries[i]
-        let key_start = where_entry_span(key)._.start
-        let pos = for 0..i as step {
-            let j = i - 1 - step
-            if !(in(j, 0..len(ref entries)) && where_entry_span(entries[j])._.start > key_start) {
-                break j + 1
-            }
-            entries[j + 1] = entries[j]
-        } else {
-            0
-        }
-        entries[pos] = key
-    }
+    Array::sort_by(
+        mut entries,
+        \a, b -> Int::compare(where_entry_span(a)._.start, where_entry_span(b)._.start),
+    )
 }
 
 pkg fn print_visibility(vis: Visibility) @Fmt -> DocId {

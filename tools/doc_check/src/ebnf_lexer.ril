@@ -1,6 +1,5 @@
 -- Lexer for EBNF production bodies.
 
-use std/core::U62_MAX
 use pkg/diag
 use pkg/markdown_inline
 
@@ -53,21 +52,21 @@ fn single_char_tok(b: int) -> ?TokKind {
 }
 
 -- Distinguishes compact lexical char classes (`[a-z]`, `[^x]`, `[\n]`) from optional EBNF `[ ... ]`.
-fn scan_char_class(data: bytes, pos |> InBounds<data>) @no(gc) -> -1..=U62_MAX {
+fn scan_char_class(data: bytes, pos |> InBounds<data>) @no(gc) -> ?U62 {
     let n = len(data)
     loop pos + 1 as cur, false as has_meta, false as has_any
     where 0 <= cur && cur <= n {
         if cur >= n {
-            return -1
+            return None
         }
         let b = data[cur]
         match {
-            b == ']' && has_any -> if has_meta { cur + 1 } else { -1 }
-            is_ws(b) -> -1
+            b == ']' && has_any -> if has_meta { Some(cur + 1) } else { None }
+            is_ws(b) -> None
             b == '\\' -> {
                 let next = cur + 1
                 if next >= n || data[next] == '\n' || data[next] == '\r' {
-                    -1
+                    None
                 } else {
                     recur(next + 1, true, true)
                 }
@@ -123,8 +122,7 @@ pkg fn tokenize_body(
                     recur(i + 1, line, col + 1)
                 }
                 b == '[' -> {
-                    let cc_end = scan_char_class(data, i)
-                    if cc_end > i {
+                    if let Some(cc_end) = scan_char_class(data, i) && cc_end > i {
                         let text = MarkdownInline::slice_utf8(data, i, cc_end)
                         Array::push(mut toks, Tok::(.{ kind: TokKind::CharClass(text), line, col }))
                         recur(cc_end, line, col + (cc_end - i))

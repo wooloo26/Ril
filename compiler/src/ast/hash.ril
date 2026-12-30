@@ -195,79 +195,67 @@ mut fn hash_path(via ast: Ast, mut h: Hasher, p: Path) -> () {
     }
 }
 
-mut fn hash_paths(via ast: Ast, mut h: Hasher, paths: []Path) -> () {
-    mix(mut h, len(paths))
-    for paths as p {
-        hash_path(ast, mut h, p)
+mut fn hash_opt<T>(
+    via ast: Ast,
+    mut h: Hasher,
+    opt: ?T,
+    f: fn(via Ast, mut Hasher, T) @& -> (),
+) -> () {
+    match opt {
+        Some(v) -> {
+            mix(mut h, 1)
+            f(ast, mut h, v)
+        }
+        None -> mix(mut h, 0)
     }
+}
+
+mut fn hash_list<T>(
+    via ast: Ast,
+    mut h: Hasher,
+    xs: []T,
+    f: fn(via Ast, mut Hasher, T) @& -> (),
+) -> () {
+    mix(mut h, len(xs))
+    for xs as x {
+        f(ast, mut h, x)
+    }
+}
+
+mut fn hash_paths(via ast: Ast, mut h: Hasher, paths: []Path) -> () {
+    hash_list(ast, mut h, paths, hash_path)
 }
 
 mut fn hash_opt_path(via ast: Ast, mut h: Hasher, opt: ?Path) -> () {
-    match opt {
-        Some(p) -> {
-            mix(mut h, 1)
-            hash_path(ast, mut h, p)
-        }
-        None -> mix(mut h, 0)
-    }
+    hash_opt(ast, mut h, opt, hash_path)
 }
 
 mut fn hash_opt_expr(via ast: Ast, mut h: Hasher, opt: ?ExprId) -> () {
-    match opt {
-        Some(id) -> {
-            mix(mut h, 1)
-            hash_expr(ast, mut h, id)
-        }
-        None -> mix(mut h, 0)
-    }
+    hash_opt(ast, mut h, opt, hash_expr)
 }
 
 mut fn hash_opt_ty(via ast: Ast, mut h: Hasher, opt: ?TypeId) -> () {
-    match opt {
-        Some(id) -> {
-            mix(mut h, 1)
-            hash_ty(ast, mut h, id)
-        }
-        None -> mix(mut h, 0)
-    }
+    hash_opt(ast, mut h, opt, hash_ty)
 }
 
 mut fn hash_opt_pat(via ast: Ast, mut h: Hasher, opt: ?PatternId) -> () {
-    match opt {
-        Some(id) -> {
-            mix(mut h, 1)
-            hash_pat(ast, mut h, id)
-        }
-        None -> mix(mut h, 0)
-    }
+    hash_opt(ast, mut h, opt, hash_pat)
 }
 
 mut fn hash_exprs(via ast: Ast, mut h: Hasher, xs: []ExprId) -> () {
-    mix(mut h, len(xs))
-    for xs as x {
-        hash_expr(ast, mut h, x)
-    }
+    hash_list(ast, mut h, xs, hash_expr)
 }
 
 mut fn hash_tys(via ast: Ast, mut h: Hasher, xs: []TypeId) -> () {
-    mix(mut h, len(xs))
-    for xs as x {
-        hash_ty(ast, mut h, x)
-    }
+    hash_list(ast, mut h, xs, hash_ty)
 }
 
 mut fn hash_pats(via ast: Ast, mut h: Hasher, xs: []PatternId) -> () {
-    mix(mut h, len(xs))
-    for xs as x {
-        hash_pat(ast, mut h, x)
-    }
+    hash_list(ast, mut h, xs, hash_pat)
 }
 
 mut fn hash_stmts(via ast: Ast, mut h: Hasher, xs: []StmtId) -> () {
-    mix(mut h, len(xs))
-    for xs as x {
-        hash_stmt(ast, mut h, x)
-    }
+    hash_list(ast, mut h, xs, hash_stmt)
 }
 
 mut fn hash_storage(via ast: Ast, mut h: Hasher, st: Storage) -> () {

@@ -17,7 +17,10 @@ pub type nom Comment(.{
     blank_after: bool,
 })
 
-pub type(sub) nom CommentStore(.{ comments: []Comment, var cursor: int })
+pub type(sub) nom CommentStore(.{
+    comments: []Comment,
+    var cursor: int,
+}) |> 0 <= cursor && cursor <= Len<comments>
 
 fn has_blank_line_before(data: bytes, start: int) @no(gc) -> bool {
     let n = len(data)
@@ -52,21 +55,6 @@ fn has_blank_line_after(data: bytes, end: int) @no(gc) -> bool {
     false
 }
 
-ref fn contains_sorted(ref lines: []int, target: int) @no(gc) -> bool {
-    let n = len(ref lines)
-    loop 0..n as lo..hi {
-        let mid = lo + (hi - lo) / 2
-        let v = lines[mid]
-        match {
-            v == target -> true
-            v < target -> recur((mid + 1)..hi)
-            _ -> recur(lo..mid)
-        }
-    } else {
-        false
-    }
-}
-
 pub fn build(
     source: SourceFile,
     via tokens: []Token,
@@ -93,7 +81,10 @@ pub fn build(
                 \b -> b == ' ' || b == '\t' || b == '\r',
             )
             let line = Spans::line_of(source, triv._.span._.start)
-            let is_trailing = contains_sorted(ref code_lines, line)
+            let is_trailing = match Array::binary_search(ref code_lines, line) {
+                Ok(_) -> true
+                Err(_) -> false
+            }
             let is_lint_directive = Cst::is_lint_directive_comment(String::trim_start(raw))
             let blank_before = has_blank_line_before(source._.data, triv._.span._.start)
             let blank_after = has_blank_line_after(source._.data, triv._.span._.end)
@@ -144,8 +135,7 @@ pub ref fn peek(ref store: CommentStore) -> ?Comment {
 
 pub ref fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) @no(gc) -> bool {
     let n = len(store._.comments)
-    let cur = if store._.cursor < 0 { 0 } else { store._.cursor }
-    for cur..n as i {
+    for store._.cursor..n as i {
         let c = store._.comments[i]
         match {
             c._.span._.start >= end_byte -> break false
@@ -168,9 +158,8 @@ pub mut fn emit_leading(
     var last_blank_after = false
     let comments = store._.comments
     let n = len(comments)
-    let start_cur = if store._.cursor < 0 { 0 } else { store._.cursor }
 
-    for start_cur..n as i {
+    for store._.cursor..n as i {
         let c = comments[i]
         if c._.span._.start >= before_byte {
             return finish_leading(mut arena, ref parts, count, last_blank_after)
@@ -224,13 +213,15 @@ pub mut fn emit_trailing_on_line(
     node_end_line: int,
     limit_byte: int,
 ) -> ?DocId {
-    let Some(c) = peek(ref store) else {
+    let idx = store._.cursor
+    if idx >= len(store._.comments) {
         return None
     }
+    let c = store._.comments[idx]
     if !c._.is_trailing || c._.line != node_end_line || c._.span._.start >= limit_byte {
         return None
     }
-    store._.cursor += 1
+    store._.cursor = idx + 1
     let sp = Docs::text(mut arena, " ")
     let body = Docs::text(mut arena, c._.text)
     let merged = Docs::concat(mut arena, [sp, body])
@@ -243,12 +234,14 @@ pub mut fn take_trailing_directive_on_line(
     node_end_line: int,
     limit_byte: int,
 ) -> ?Comment {
-    let Some(c) = peek(ref store) else {
+    let idx = store._.cursor
+    if idx >= len(store._.comments) {
         return None
     }
+    let c = store._.comments[idx]
     if c._.is_trailing && c._.is_lint_directive && c._.line == node_end_line &&
         c._.span._.start < limit_byte {
-        store._.cursor += 1
+        store._.cursor = idx + 1
         return Some(c)
     }
     None
@@ -264,9 +257,8 @@ pub mut fn emit_dangling(
     var count = 0
     let comments = store._.comments
     let n = len(comments)
-    let start_cur = if store._.cursor < 0 { 0 } else { store._.cursor }
 
-    for start_cur..n as i {
+    for store._.cursor..n as i {
         let c = comments[i]
         if c._.span._.start >= before_byte {
             if count == 0 {

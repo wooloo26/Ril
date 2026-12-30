@@ -120,18 +120,14 @@ pkg fn parse_range_bound_expr() @Parser -> !<ExprId, Diagnostic> {
 }
 
 pkg fn parse_static_unary() @Parser -> !<ExprId, Diagnostic> {
-    State::enter_nested()?
-    defer {
-        State::exit_nested()
-    }
+    let guard = State::enter_nested()?
+    defer State::exit_nested(guard)
     parse_prefix(ExprContext::(.{ static_only: true }))
 }
 
 pkg fn parse_expression(min: int, context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
-    State::enter_nested()?
-    defer {
-        State::exit_nested()
-    }
+    let guard = State::enter_nested()?
+    defer State::exit_nested(guard)
     parse_expr_inner(min, context)
 }
 
@@ -307,10 +303,8 @@ fn parse_prefix(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
             State::skip_lines()
         }
         let value = if context._.static_only {
-            State::enter_nested()?
-            defer {
-                State::exit_nested()
-            }
+            let guard = State::enter_nested()?
+            defer State::exit_nested(guard)
             parse_prefix(context)?
         } else {
             parse_expression(PREC_UNARY, context)?
@@ -1194,10 +1188,8 @@ fn parse_accessor_steps() @Parser -> new !<[](bool, AccessorStep), Diagnostic> {
 }
 
 fn parse_closure(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
-    State::enter_nested()?
-    defer {
-        State::exit_nested()
-    }
+    let guard = State::enter_nested()?
+    defer State::exit_nested(guard)
     let start = State::cur_span()
     State::require_text("\\")?
     let expr = if State::at_kind(Kind::Dot) || State::at_glue(Kind::Question, Kind::Dot) {

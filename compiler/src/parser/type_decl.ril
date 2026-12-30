@@ -335,9 +335,10 @@ fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
             Nodes::storage_is_plain(storage) &&
             State::is_text(".{{")
         let prev_allow = Parser::swap_allow_record_field_vis(allow_field_vis)
-        let ty_res = Ty::parse_ty()
-        Parser::swap_allow_record_field_vis(prev_allow)
-        let ty = ty_res?
+        defer {
+            let _ = Parser::swap_allow_record_field_vis(prev_allow)
+        }
+        let ty = Ty::parse_ty()?
         if State::at_kind(Kind::At) || State::at_kind(Kind::Amp) {
             return Err(Diag::error(
                 Code::E0333,

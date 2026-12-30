@@ -632,32 +632,7 @@ fn print_sum_variants_block(
     close_byte: int,
     via variants: []Variant,
 ) @Fmt -> DocId {
-    let nv = len(ref variants)
-    if nv == 0 && !Fmt::has_comment_in(open_search_start, close_byte) {
-        return Context::text(" {{}}")
-    }
-    let mut inner: []DocId = []
-    var prev_end: ?int = None
-    for 0..nv as idx {
-        let v = variants[idx]
-        let vsp = variant_span(v)
-        let next_lim = if idx + 1 < nv {
-            variant_span(variants[idx + 1])._.start
-        } else {
-            close_byte
-        }
-        Context::push_braced_entry_prefix(mut inner, vsp._.start, prev_end)
-        Array::push(mut inner, print_variant(v, next_lim))
-        let end_line = Context::end_line_of(vsp)
-        if let Some(trailing) = Fmt::emit_trailing_on_line(
-            end_line,
-            next_lim,
-        ) {
-            Array::push(mut inner, trailing)
-        }
-        prev_end = Some(vsp._.end)
-    }
-    Context::finish_braced_block(mut inner, close_byte, nv > 0)
+    Context::braced_block(open_search_start, close_byte, variants, variant_span, print_variant)
 }
 
 pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
@@ -707,32 +682,16 @@ pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
         Some(_, c) -> c
         None -> spec._.stmt_span._.end
     }
-    if nm == 0 && !Fmt::has_comment_in(spec._.name._.span._.end, close_byte) {
-        Array::push(mut parts, Context::text(" {{}}"))
-        return Context::concat(ref parts)
-    }
-    let mut inner: []DocId = []
-    var prev_end: ?int = None
-    for 0..nm as idx {
-        let stmt_id = spec._.operations[idx]
-        let msp = Arena::stmt(Fmt::ast(), stmt_id)._.span
-        let next_lim = if idx + 1 < nm {
-            Arena::stmt(Fmt::ast(), spec._.operations[idx + 1])._.span._.start
-        } else {
-            close_byte
-        }
-        Context::push_braced_entry_prefix(mut inner, msp._.start, prev_end)
-        Array::push(mut inner, print_eff_op_stmt(stmt_id))
-        let end_line = Context::end_line_of(msp)
-        if let Some(trailing) = Fmt::emit_trailing_on_line(
-            end_line,
-            next_lim,
-        ) {
-            Array::push(mut inner, trailing)
-        }
-        prev_end = Some(msp._.end)
-    }
-    Array::push(mut parts, Context::finish_braced_block(mut inner, close_byte, nm > 0))
+    Array::push(
+        mut parts,
+        Context::braced_block(
+            spec._.name._.span._.end,
+            close_byte,
+            spec._.operations,
+            \stmt_id -> Arena::stmt(Fmt::ast(), stmt_id)._.span,
+            \stmt_id, _ -> print_eff_op_stmt(stmt_id),
+        ),
+    )
     Context::concat(ref parts)
 }
 
@@ -878,29 +837,15 @@ pkg fn print_decl(vis: DocId, spec: DeclSpec) @Fmt -> DocId {
         Some(_, c) -> c
         None -> spec._.stmt_span._.end
     }
-    let ni = len(items)
-    if ni == 0 && !Fmt::has_comment_in(header_end, close_byte) {
-        Array::push(mut parts, Context::text(" {{}}"))
-        return Context::concat(ref parts)
-    }
-    let mut inner: []DocId = []
-    var prev_end: ?int = None
-    for 0..ni as idx {
-        let item = items[idx]
-        let isp = Arena::stmt(Fmt::ast(), item)._.span
-        let next_lim = if idx + 1 < ni {
-            Arena::stmt(Fmt::ast(), items[idx + 1])._.span._.start
-        } else {
-            close_byte
-        }
-        Context::push_braced_entry_prefix(mut inner, isp._.start, prev_end)
-        Array::push(mut inner, print_eff_op_stmt(item))
-        let end_line = Context::end_line_of(isp)
-        if let Some(trailing) = Fmt::emit_trailing_on_line(end_line, next_lim) {
-            Array::push(mut inner, trailing)
-        }
-        prev_end = Some(isp._.end)
-    }
-    Array::push(mut parts, Context::finish_braced_block(mut inner, close_byte, ni > 0))
+    Array::push(
+        mut parts,
+        Context::braced_block(
+            header_end,
+            close_byte,
+            items,
+            \item -> Arena::stmt(Fmt::ast(), item)._.span,
+            \item, _ -> print_eff_op_stmt(item),
+        ),
+    )
     Context::concat(ref parts)
 }

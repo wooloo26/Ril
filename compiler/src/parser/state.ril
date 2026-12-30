@@ -61,15 +61,18 @@ pub fn default_expr_ctx() -> ExprContext {
     ExprContext::(.{ angle: false })
 }
 
--- Saved parser snapshot for speculative rollback.
-pub type nom AstCheckpoint(.{
-    pos: int,
+-- Saved parser snapshot for speculative rollback; must be consumed via `commit` or `rollback`.
+pub linear type(sub) nom AstCheckpoint(.{
+    pos: Nat,
     last: Span,
-    delimiters: int,
+    delimiters: Nat,
     ast: AstLen,
-    diagnostics: int,
+    diagnostics: Nat,
     recover: bool,
 })
+
+-- Must-consume recursion-depth guard; release with `defer State::exit_nested(guard)`.
+pub linear type(sub) nom NestGuard(())
 
 -- Result of parsing with error recovery enabled.
 pub type ParseOutput = .{
@@ -86,7 +89,7 @@ pub eff Parser {
     fn last() -> Span
     fn recover() -> bool
     fn depth() -> int
-    fn delimiters_len() -> int
+    fn delimiters_len() -> Nat
     fn top_delimiter() -> ?Delimiter
     fn expr(id: ExprId) -> Spanned<Expr>
     fn ty(id: TypeId) -> Spanned<TypeNode>
@@ -97,7 +100,7 @@ pub eff Parser {
     fn set_last(sp: Span) -> ()
     fn set_depth(d: int) -> ()
     fn push_delimiter(d: Delimiter) -> ()
-    fn truncate_delimiters(depth: int) -> ()
+    fn truncate_delimiters(depth: Nat) -> ()
     fn swap_allow_record_field_vis(v: bool) -> bool
     fn push_diag(diag: Diagnostic) -> ()
     fn checkpoint() -> AstCheckpoint
@@ -120,7 +123,7 @@ pub type ParserHandle = .{
     ref last: fn() &up(ref) -> Span,
     ref recover: fn() &up(ref) -> bool,
     ref depth: fn() &up(ref) -> int,
-    ref delimiters_len: fn() &up(ref) -> int,
+    ref delimiters_len: fn() &up(ref) -> Nat,
     ref top_delimiter: fn() &up(ref) -> ?Delimiter,
     ref expr: fn(id: ExprId) &up(ref) -> Spanned<Expr>,
     ref ty: fn(id: TypeId) &up(ref) -> Spanned<TypeNode>,
@@ -131,7 +134,7 @@ pub type ParserHandle = .{
     ^mut set_last: fn(sp: Span) &up -> (),
     ^mut set_depth: fn(d: int) &up -> (),
     ^mut push_delimiter: fn(d: Delimiter) &up -> (),
-    ^mut truncate_delimiters: fn(depth: int) &up -> (),
+    ^mut truncate_delimiters: fn(depth: Nat) &up -> (),
     ^mut swap_allow_record_field_vis: fn(v: bool) &up -> bool,
     ^mut push_diag: fn(diag: Diagnostic) &up -> (),
     ^mut checkpoint: fn() &up -> AstCheckpoint,
@@ -145,16 +148,6 @@ pub type ParserHandle = .{
     ^mut add_group: fn(span: Span, inner: ExprId) &up -> ExprId,
     ^mut extend_items: fn(ref items: []StmtId) &up -> (),
     ref finish: fn() &up(ref) -> ParseOutput,
-}
-
-mut fn pop_to_len<T>(mut xs: []T, target: int) -> () {
-    let cur = len(ref xs)
-    if cur > target {
-        let count = cur - target
-        for 0..count {
-            let _ = Array::pop(mut xs)
-        }
-    }
 }
 
 -- Constructs a `ParserHandle` initialized at token index `0`.
@@ -196,11 +189,11 @@ pub fn new_parser(
         ^mut set_last: \sp -> st.last = sp,
         ^mut set_depth: \d -> st.depth = d,
         ^mut push_delimiter: \d -> Array::push(mut st.delimiters, d),
-        ^mut truncate_delimiters: \depth -> pop_to_len(mut st.delimiters, depth),
+        ^mut truncate_delimiters: \depth -> Array::truncate(mut st.delimiters, depth),
         ^mut swap_allow_record_field_vis: do_swap_allow_record_field_vis,
         ^mut push_diag: \diag -> Array::push(mut st.diagnostics, diag),
         ^mut checkpoint: do_checkpoint,
-        ^mut commit: \cp -> st.recover = cp._.recover,
+        ^mut commit: do_commit,
         ^mut rollback: do_rollback,
         ^mut add_expr: \span, value -> Arena::add_expr(mut st.ast, span, value),
         ^mut add_ty: \span, value -> Arena::add_ty(mut st.ast, span, value),
@@ -250,13 +243,21 @@ where
         })
     }
 
+    mut fn do_commit(cp: AstCheckpoint) &up(mut st) -> () {
+        let AstCheckpoint::(.{ recover, .. }) = cp
+        st.recover = recover
+    }
+
     mut fn do_rollback(cp: AstCheckpoint) &up(mut st) -> () {
-        Cursor::set_pos(mut st.cur, cp._.pos)
-        st.last = cp._.last
-        pop_to_len(mut st.delimiters, cp._.delimiters)
-        Arena::truncate(mut st.ast, cp._.ast)
-        pop_to_len(mut st.diagnostics, cp._.diagnostics)
-        st.recover = cp._.recover
+        let delimiters = cp._.delimiters
+        let diagnostics = cp._.diagnostics
+        let AstCheckpoint::(.{ pos, last, ast, recover, .. }) = cp
+        Cursor::set_pos(mut st.cur, pos)
+        st.last = last
+        Array::truncate(mut st.delimiters, delimiters)
+        Arena::truncate(mut st.ast, ast)
+        Array::truncate(mut st.diagnostics, diagnostics)
+        st.recover = recover
     }
 
     ref fn do_finish() &up(ref st) -> ParseOutput {
@@ -267,7 +268,7 @@ where
     }
 }
 
-pub fn truncate_delimiters(depth: int) @Parser -> () {
+pub fn truncate_delimiters(depth: Nat) @Parser -> () {
     Parser::truncate_delimiters(depth)
 }
 
@@ -700,17 +701,18 @@ pub fn parse_list<T>(
     Ok(out)
 }
 
--- Enforces the 96-level recursion nesting limit; pair with `defer { State::exit_nested() }`.
-pub fn enter_nested() @Parser -> !<(), Diagnostic> {
+-- Enforces the 96-level recursion nesting limit; pair with `defer State::exit_nested(guard)`.
+pub fn enter_nested() @Parser -> !<NestGuard, Diagnostic> {
     let d = Parser::depth()
     if d == 96 {
         return Err(unexpected("source nesting exceeds the parser limit"))
     }
     Parser::set_depth(d + 1)
-    Ok()
+    Ok(NestGuard::(()))
 }
 
-pub fn exit_nested() @Parser -> () {
+pub fn exit_nested(guard: NestGuard) @Parser -> () {
+    let NestGuard::(()) = guard
     Parser::set_depth(Parser::depth() - 1)
 }
 

@@ -66,6 +66,9 @@ pub type sum Prim {
     Never
 }
 
+meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::SumCase], unique: true })]
+pub type(sub) nom DebugName(str)
+
 -- Token kind mirroring `lang-syntax`.
 pub type sum Kind {
     Keyword(Kw)
@@ -83,12 +86,19 @@ pub type sum Kind {
     RawString
     Bytes
     RawBytes
+    meta[DebugName::("LParen")]
     LeftParen
+    meta[DebugName::("RParen")]
     RightParen
+    meta[DebugName::("LBracket")]
     LeftBracket
+    meta[DebugName::("RBracket")]
     RightBracket
+    meta[DebugName::("LBrace")]
     LeftBrace
+    meta[DebugName::("RBrace")]
     RightBrace
+    meta[DebugName::("DotLBrace")]
     DotLeftBrace
     Comma
     Colon
@@ -533,65 +543,14 @@ pub fn kind_name(kind: Kind) -> str {
         Kind::Ident(IdentKind::Value) -> "Ident(Value)"
         Kind::Ident(IdentKind::Pascal) -> "Ident(Pascal)"
         Kind::Ident(IdentKind::Wildcard) -> "Ident(Wildcard)"
-        Kind::Bool -> "Bool"
-        Kind::Int -> "Int"
-        Kind::Char -> "Char"
-        Kind::Float -> "Float"
-        Kind::StringStart -> "StringStart"
-        Kind::StringChunk -> "StringChunk"
-        Kind::StringEnd -> "StringEnd"
-        Kind::InterpolationStart -> "InterpolationStart"
-        Kind::InterpolationEnd -> "InterpolationEnd"
-        Kind::RawString -> "RawString"
-        Kind::Bytes -> "Bytes"
-        Kind::RawBytes -> "RawBytes"
-        Kind::LeftParen -> "LParen"
-        Kind::RightParen -> "RParen"
-        Kind::LeftBracket -> "LBracket"
-        Kind::RightBracket -> "RBracket"
-        Kind::LeftBrace -> "LBrace"
-        Kind::RightBrace -> "RBrace"
-        Kind::DotLeftBrace -> "DotLBrace"
-        Kind::Comma -> "Comma"
-        Kind::Colon -> "Colon"
-        Kind::Semi -> "Semi"
-        Kind::Lt -> "Lt"
-        Kind::Gt -> "Gt"
-        Kind::Bang -> "Bang"
-        Kind::Question -> "Question"
-        Kind::Caret -> "Caret"
-        Kind::Dot -> "Dot"
-        Kind::Eq -> "Eq"
-        Kind::Plus -> "Plus"
-        Kind::Minus -> "Minus"
-        Kind::Star -> "Star"
-        Kind::Slash -> "Slash"
-        Kind::Percent -> "Percent"
-        Kind::Tilde -> "Tilde"
-        Kind::Amp -> "Amp"
-        Kind::Pipe -> "Pipe"
-        Kind::At -> "At"
-        Kind::Backslash -> "Backslash"
-        Kind::ColonColon -> "ColonColon"
-        Kind::Arrow -> "Arrow"
-        Kind::PipeGt -> "PipeGt"
-        Kind::DotDot -> "DotDot"
-        Kind::DotDotEq -> "DotDotEq"
-        Kind::DotDotDot -> "DotDotDot"
-        Kind::EqEq -> "EqEq"
-        Kind::BangEq -> "BangEq"
-        Kind::AmpAmp -> "AmpAmp"
-        Kind::PipePipe -> "PipePipe"
-        Kind::PlusEq -> "PlusEq"
-        Kind::MinusEq -> "MinusEq"
-        Kind::StarEq -> "StarEq"
-        Kind::SlashEq -> "SlashEq"
-        Kind::PercentEq -> "PercentEq"
-        Kind::AmpEq -> "AmpEq"
-        Kind::PipeEq -> "PipeEq"
-        Kind::CaretEq -> "CaretEq"
-        Kind::Newline -> "Newline"
-        Kind::Unknown -> "Unknown"
-        Kind::Eof -> "Eof"
+        meta for Meta::sum_cases(<Kind>) as c {
+            meta if c.arity == 0 {
+                Kind::[c.tag] ->
+                    meta {
+                        let attrs = Meta::attributes(<Kind::[c.tag]>, <DebugName>)
+                        if len(attrs) > 0 { attrs[0]._ } else { c.tag }
+                    }
+            }
+        }
     }
 }

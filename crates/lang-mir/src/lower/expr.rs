@@ -148,7 +148,7 @@ impl<'a> Builder<'_, 'a> {
                 let flat_bytes = if self.use_stack_flat() {
                     node.ty
                         .as_ref()
-                        .and_then(|t| self.global.typed.flat_sret_bytes(&self.concrete(t)))
+                        .and_then(|t| self.global.typed.strict_flat_sret_bytes(&self.concrete(t)))
                         .filter(|&b| b > 0)
                 } else {
                     None

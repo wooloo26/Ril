@@ -310,3 +310,35 @@ pkg mut fn finish_braced_block(
     let close = text("}}")
     concat([open, indented, hl, close])
 }
+
+pkg fn braced_block<T>(
+    open_search_start: int,
+    close_byte: int,
+    via items: []T,
+    item_span: fn(T) @Fmt &.. -> Span,
+    print_item: fn(T, int) @Fmt &.. -> DocId,
+) @Fmt -> DocId {
+    let n = len(ref items)
+    if n == 0 && !Fmt::has_comment_in(open_search_start, close_byte) {
+        return text(" {{}}")
+    }
+    let mut inner: []DocId = []
+    var prev_end: ?int = None
+    for 0..n as idx {
+        let item = items[idx]
+        let sp = item_span(item)
+        let next_lim = if idx + 1 < n {
+            item_span(items[idx + 1])._.start
+        } else {
+            close_byte
+        }
+        push_braced_entry_prefix(mut inner, sp._.start, prev_end)
+        Array::push(mut inner, print_item(item, next_lim))
+        let end_line = end_line_of(sp)
+        if let Some(trailing) = Fmt::emit_trailing_on_line(end_line, next_lim) {
+            Array::push(mut inner, trailing)
+        }
+        prev_end = Some(sp._.end)
+    }
+    finish_braced_block(mut inner, close_byte, n > 0)
+}

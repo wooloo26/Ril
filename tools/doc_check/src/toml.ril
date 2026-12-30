@@ -128,22 +128,15 @@ mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
 }
 
 mut fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, str> {
-    let data = c._.data
-    let n = len(data)
     Bytes::Cursor::advance(mut c)
-    let start = Bytes::Cursor::position(ref c)
-    loop start as cur {
-        if cur >= n {
-            return Err("unterminated TOML literal string")
+    let body = Bytes::Cursor::take_while(mut c, \b -> b != '\'' && b != '\n')
+    match Bytes::Cursor::peek(ref c) {
+        Some('\'') -> {
+            Bytes::Cursor::advance(mut c)
+            Ok(String::decode_utf8(body) ?? "")
         }
-        match data[cur] {
-            '\'' -> {
-                Bytes::Cursor::set_position(mut c, cur + 1)
-                Ok(MarkdownInline::slice_utf8(data, start, cur))
-            }
-            '\n' -> Err("unterminated TOML literal string at newline")
-            _ -> recur(cur + 1)
-        }
+        Some('\n') -> Err("unterminated TOML literal string at newline")
+        _ -> Err("unterminated TOML literal string")
     }
 }
 

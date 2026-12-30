@@ -228,7 +228,7 @@ fn rejection_probes() -> new []RejectionProbe {
 pkg fn run_all(
     formal_dir: str,
     scratch_root: str,
-) @Fs::FileSystem @Process::Runner @Io::Console -> !<(), str> {
+) @Fs::FileSystem @Process::Runner @Io::Output -> !<(), str> {
     let build_out = run_lake(formal_dir, ["build"])?
     if build_out != "" {
         Io::print(build_out)

@@ -16,7 +16,12 @@ type nom BenchResult(.{
     compile_ms: f64,
     median_ms: f64,
     min_ms: f64,
+    max_ms: f64,
     p95_ms: f64,
+    mean_ms: f64,
+    stddev_ms: f64,
+    mad_ms: f64,
+    cv_pct: f64,
     bin_kb: f64,
     gc: ?Common::GcReport,
 })
@@ -25,8 +30,8 @@ type nom BenchCfg(.{
     ril_bin: str,
     build_flags: []str,
     tmp_root: str,
-    warmup: int,
-    runs: int,
+    warmup: Nat,
+    runs: 1..,
     gc_stats: bool,
 })
 
@@ -69,7 +74,12 @@ fn run_one(
         compile_ms: m._.compile_ms,
         median_ms: m._.stats._.median_ms,
         min_ms: m._.stats._.min_ms,
+        max_ms: m._.stats._.max_ms,
         p95_ms: m._.stats._.p95_ms,
+        mean_ms: m._.stats._.mean_ms,
+        stddev_ms: m._.stats._.stddev_ms,
+        mad_ms: m._.stats._.mad_ms,
+        cv_pct: m._.stats._.cv_pct,
         bin_kb: m._.bin_kb,
         gc: m._.gc,
     }))
@@ -86,7 +96,12 @@ fn results_to_json(results: []BenchResult) -> str {
                     run_ms: r._.median_ms,
                     median_ms: r._.median_ms,
                     min_ms: r._.min_ms,
+                    max_ms: r._.max_ms,
                     p95_ms: r._.p95_ms,
+                    mean_ms: r._.mean_ms,
+                    stddev_ms: r._.stddev_ms,
+                    mad_ms: r._.mad_ms,
+                    cv_pct: r._.cv_pct,
                     bin_kb: r._.bin_kb,
                     gc: r._.gc,
                 }
@@ -97,7 +112,7 @@ fn results_to_json(results: []BenchResult) -> str {
 pkg fn run_bench_cli(
     argv: []str,
     tmp_root: str,
-) @Fs::FileSystem @Time::Clock @Process::Runner @Io::Console @Env::Environment -> int {
+) @Fs::FileSystem @Time::Clock @Process::Runner @Io::Output @Env::Environment -> int {
     let spec = Cli::Spec::(.{
         flags: ["help", "h", "gc-stats"],
         options: [
@@ -109,6 +124,7 @@ pkg fn run_bench_cli(
             "suite",
             "json",
             "compare",
+            "fail-on-regression",
             "root",
         ],
     })
@@ -121,7 +137,7 @@ pkg fn run_bench_cli(
     }
     if Cli::is_help(parsed) {
         Io::println(
-            "Usage: bench [compare] [--suite gc|nogc|all] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--gc-stats] [--json OUT] [--compare BASE.json] [--root DIR]"
+            "Usage: bench [compare] [--suite gc|nogc|all] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--gc-stats] [--json OUT] [--compare BASE.json] [--fail-on-regression PCT] [--root DIR]"
         )
         return 0
     }
@@ -144,14 +160,14 @@ pkg fn run_bench_cli(
 
     let flags_str = Cli::option(parsed, "flags") ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
     let build_flags = String::split_whitespace(flags_str)
-    let warmup = match Cli::option_int(parsed, "warmup", 1) {
+    let warmup = match Common::parse_nonneg_int(parsed, "warmup", 1) {
         Ok(n) -> n
         Err(e) -> {
             Io::eprintln("bench: {e}")
             return 2
         }
     }
-    let runs = match Cli::option_int(parsed, "runs", 5) {
+    let runs = match Common::parse_positive_int(parsed, "runs", 5) {
         Ok(n) -> n
         Err(e) -> {
             Io::eprintln("bench: {e}")
@@ -159,9 +175,27 @@ pkg fn run_bench_cli(
         }
     }
     let filter_substr = Cli::option(parsed, "filter") ?? ""
-    let suite = Cli::option(parsed, "suite") ?? "all"
+    let suite = match Common::parse_suite(Cli::option(parsed, "suite") ?? "all") {
+        Ok(s) -> s
+        Err(e) -> {
+            Io::eprintln("bench: {e}")
+            return 2
+        }
+    }
+    let max_reg_pct = match Common::parse_regression_threshold(parsed) {
+        Ok(v) -> v
+        Err(e) -> {
+            Io::eprintln("bench: {e}")
+            return 2
+        }
+    }
+    let compare_path = Cli::option(parsed, "compare")
+    if max_reg_pct != None && compare_path == None {
+        Io::eprintln("bench: --fail-on-regression requires --compare BASE.json")
+        return 2
+    }
     let gc_stats = Cli::has_flag(parsed, "gc-stats")
-    let baseline: [str: (f64, f64)] = match Cli::option(parsed, "compare") {
+    let baseline: [str: (f64, f64)] = match compare_path {
         Some(path) -> Common::load_baseline(path)
         None -> [:]
     }
@@ -175,9 +209,10 @@ pkg fn run_bench_cli(
     }
 
     Io::println(
-        "=== Benchmark Suite ({compiler_bin}, suite={suite}, warmup={warmup}, runs={runs}) ==="
+        "=== Benchmark Suite ({compiler_bin}, suite={Common::suite_name(suite)}, warmup={warmup}, runs={runs}) ==="
     )
     let cfg = BenchCfg::(.{ ril_bin: compiler_bin, build_flags, tmp_root, warmup, runs, gc_stats })
+    let mut regressions: []str = []
     let results: []BenchResult = {
         let mut out: []BenchResult = []
         for bench_entries as entry {
@@ -188,9 +223,27 @@ pkg fn run_bench_cli(
                     let min_txt = String::pad_start(Common::fmt_fixed_safe(res._.min_ms, 2), 8)
                     let bin_txt = String::pad_start(Common::fmt_fixed_safe(res._.bin_kb, 0), 5)
                     let name_col = String::pad_end(res._.name, 28)
-                    let delta = match Common::lookup_baseline(baseline, entry._.key, entry._.stem) {
-                        Some(_, base_run) -> format_delta(res._.median_ms, base_run)
+                    let base_run_opt = match Common::lookup_baseline(
+                        baseline,
+                        entry._.key,
+                        entry._.stem,
+                    ) {
+                        Some(_, base_run) -> Some(base_run)
+                        None -> None
+                    }
+                    let delta = match base_run_opt {
+                        Some(base_run) -> format_delta(res._.median_ms, base_run)
                         None -> ""
+                    }
+                    if let Some(limit) = max_reg_pct &&
+                        let Some(base_run) = base_run_opt &&
+                        let Some(msg) = Common::check_regression(
+                            res._.name,
+                            res._.median_ms,
+                            base_run,
+                            limit,
+                        ) {
+                        Array::push(mut regressions, msg)
                     }
                     let gc_txt = format_gc_suffix(res._.gc)
                     Io::println(
@@ -216,6 +269,10 @@ pkg fn run_bench_cli(
                 return 1
             }
         }
+    }
+    if len(ref regressions) > 0 {
+        Array::each(ref regressions, \msg -> Io::eprintln("bench: REGRESSION {msg}"))
+        return 1
     }
     0
 }

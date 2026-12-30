@@ -427,7 +427,16 @@ impl TypedProgram {
     /// recursive ADTs, unresolved type params, or composites exceeding `MAX_FLAT_SRET_BYTES`).
     pub fn flat_sret_bytes(&self, ty: &Ty) -> Option<u64> {
         let mut active = Vec::new();
-        let bytes = self.flat_sret_bytes_inner(ty, true, &mut active)?;
+        let bytes = self.flat_sret_bytes_inner(ty, true, false, &mut active)?;
+        (bytes <= Self::MAX_FLAT_SRET_BYTES).then_some(bytes)
+    }
+
+    /// Variant of [`Self::flat_sret_bytes`] for MIR lowering inside functions already proved
+    /// `@no(gc)` (`StrictFlat`), where refined/symbolic `int` (e.g. `0..=n`) and static `str`/`bytes`
+    /// are guaranteed 64-bit immediate words (`0` nested child bytes).
+    pub fn strict_flat_sret_bytes(&self, ty: &Ty) -> Option<u64> {
+        let mut active = Vec::new();
+        let bytes = self.flat_sret_bytes_inner(ty, true, true, &mut active)?;
         (bytes <= Self::MAX_FLAT_SRET_BYTES).then_some(bytes)
     }
 
@@ -453,7 +462,7 @@ impl TypedProgram {
             return Some(false);
         }
         let mut active = Vec::new();
-        self.flat_sret_bytes_inner(ty, allow_unboxed_f64, &mut active)
+        self.flat_sret_bytes_inner(ty, allow_unboxed_f64, false, &mut active)
             .map(|bytes| bytes > 0)
     }
 
@@ -461,10 +470,12 @@ impl TypedProgram {
         &self,
         ty: &Ty,
         allow_unboxed_f64: bool,
+        allow_strict_immediates: bool,
         active: &mut ActiveLayoutAdts,
     ) -> Option<u64> {
         match ty {
             Ty::Callable(sig) if sig.is_no_up() => Some(0),
+            Ty::Int | Ty::Str | Ty::Bytes if allow_strict_immediates => Some(0),
             Ty::Param(_)
             | Ty::Infer(_)
             | Ty::Projection(..)
@@ -490,10 +501,15 @@ impl TypedProgram {
             Ty::Literal(_) => None,
             Ty::Refined(base, refs) => {
                 if matches!(base.as_ref(), Ty::Int) {
-                    self.is_immediate_nogc_scalar(ty).then_some(0)
+                    (allow_strict_immediates || self.is_immediate_nogc_scalar(ty)).then_some(0)
                 } else {
                     let _ = refs;
-                    self.flat_sret_bytes_inner(base, allow_unboxed_f64, active)
+                    self.flat_sret_bytes_inner(
+                        base,
+                        allow_unboxed_f64,
+                        allow_strict_immediates,
+                        active,
+                    )
                 }
             }
             Ty::Tuple(items) => {
@@ -510,7 +526,8 @@ impl TypedProgram {
                 let mut child_sum = 0u64;
                 let mut has_nested = false;
                 for m in items {
-                    let c = self.flat_sret_bytes_inner(&m.ty, false, active)?;
+                    let c =
+                        self.flat_sret_bytes_inner(&m.ty, false, allow_strict_immediates, active)?;
                     if c > 0 {
                         has_nested = true;
                         child_sum = child_sum.checked_add(c)?;
@@ -533,7 +550,8 @@ impl TypedProgram {
                 let mut has_nested = false;
                 for m in fields.values() {
                     // Record stores `f64` fields unboxed (`RecordSetF64`), so `allow_unboxed_f64 = true`.
-                    let c = self.flat_sret_bytes_inner(&m.ty, true, active)?;
+                    let c =
+                        self.flat_sret_bytes_inner(&m.ty, true, allow_strict_immediates, active)?;
                     if c > 0 {
                         has_nested = true;
                         child_sum = child_sum.checked_add(c)?;
@@ -564,7 +582,12 @@ impl TypedProgram {
                             };
                         };
                         active.push((adt.definition, adt.arguments.clone()));
-                        let res = self.flat_sret_bytes_inner(&rep, allow_unboxed_f64, active);
+                        let res = self.flat_sret_bytes_inner(
+                            &rep,
+                            allow_unboxed_f64,
+                            allow_strict_immediates,
+                            active,
+                        );
                         active.pop();
                         res
                     }
@@ -606,7 +629,12 @@ impl TypedProgram {
                             let mut child_sum = 0u64;
                             let mut has_nested = false;
                             for pt in payload_tys {
-                                let Some(c) = self.flat_sret_bytes_inner(pt, false, active) else {
+                                let Some(c) = self.flat_sret_bytes_inner(
+                                    pt,
+                                    false,
+                                    allow_strict_immediates,
+                                    active,
+                                ) else {
                                     active.pop();
                                     return None;
                                 };

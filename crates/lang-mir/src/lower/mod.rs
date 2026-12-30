@@ -841,7 +841,7 @@ impl<'a> Lowering<'a> {
             self.typed
                 .specialize_ty(&call.result, &BTreeMap::new(), types)
         };
-        match self.typed.flat_sret_bytes(&ret_ty) {
+        match self.typed.strict_flat_sret_bytes(&ret_ty) {
             Some(b) if b > 0 => b as u32,
             _ => 0,
         }

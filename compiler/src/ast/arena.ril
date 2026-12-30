@@ -6,10 +6,10 @@ use pkg/ast/nodes::(Expr, Pattern, RefinementPred, Stmt, TypeNode)
 use pkg/spans::(Span)
 
 pub type nom AstLen(.{
-    exprs: int,
-    types: int,
-    patterns: int,
-    statements: int,
+    exprs: Nat,
+    types: Nat,
+    patterns: Nat,
+    statements: Nat,
 })
 
 -- Invariant: `len(grouped) == len(exprs)` across all pushes, rollbacks, and snapshots.
@@ -66,21 +66,12 @@ pub fn snapshot_len(via ast: Ast) -> AstLen {
     })
 }
 
-mut fn pop_to<T>(mut xs: []T, target: int) -> () {
-    let cur = len(ref xs)
-    if cur > target {
-        for 0..(cur - target) {
-            let _ = Array::pop(mut xs)
-        }
-    }
-}
-
 pub mut fn truncate(mut ast: Ast, saved: AstLen) -> () {
-    pop_to(mut ast._.exprs, saved._.exprs)
-    pop_to(mut ast._.grouped, saved._.exprs)
-    pop_to(mut ast._.types, saved._.types)
-    pop_to(mut ast._.patterns, saved._.patterns)
-    pop_to(mut ast._.statements, saved._.statements)
+    Array::truncate(mut ast._.exprs, saved._.exprs)
+    Array::truncate(mut ast._.grouped, saved._.exprs)
+    Array::truncate(mut ast._.types, saved._.types)
+    Array::truncate(mut ast._.patterns, saved._.patterns)
+    Array::truncate(mut ast._.statements, saved._.statements)
 }
 
 pub mut fn add_expr(mut ast: Ast, span: Span, value: Expr) -> ExprId {

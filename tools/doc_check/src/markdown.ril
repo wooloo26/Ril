@@ -13,21 +13,28 @@ pkg type nom Document(.{
     diagnostics: []Diag::Diag,
 })
 
-type FenceLine = .{
-    is_fence: bool,
+type nom FenceHeader(.{
     ch: int,
     run: int,
     info: str,
+})
+
+type sum FenceState {
+    Outside
+    Inside(
+        .{
+            ch: int,
+            run: int,
+            line: int,
+            lang: str,
+        }
+    )
 }
 
 type ParseScratch = .{
     mut sections: [](int, str),
     var prev_level: int,
-    var in_fence: bool,
-    var fence_char: int,
-    var fence_len: int,
-    var fence_line: int,
-    var fence_lang: str,
+    var fence: FenceState,
     var mut fence_body: String::Builder,
 }
 
@@ -43,18 +50,18 @@ fn count_heading_hashes(tdata: bytes) @no(gc) -> 0..=7 {
     }
 }
 
-fn detect_fence_line(tdata: bytes) -> FenceLine {
+fn detect_fence_line(tdata: bytes) -> ?FenceHeader {
     let tlen = len(tdata)
     if tlen < 3 || (tdata[0] != '`' && tdata[0] != '~') {
-        return FenceLine.{ is_fence: false, ch: 0, run: 0, info: "" }
+        return None
     }
     let c0 = tdata[0]
     let (_, run) = MarkdownInline::count_byte_run(tdata, 0, c0)
     if run < 3 {
-        return FenceLine.{ is_fence: false, ch: 0, run: 0, info: "" }
+        return None
     }
     let info = String::trim(MarkdownInline::slice_utf8(tdata, run, tlen))
-    FenceLine.{ is_fence: true, ch: c0, run, info }
+    Some(FenceHeader::(.{ ch: c0, run, info }))
 }
 
 pkg fn parse_document(path: str, text: str) -> Document {
@@ -70,11 +77,7 @@ pkg fn parse_document(path: str, text: str) -> Document {
             let mut sc = ParseScratch.{
                 mut sections: [],
                 var prev_level: 0,
-                var in_fence: false,
-                var fence_char: 0,
-                var fence_len: 0,
-                var fence_line: 0,
-                var fence_lang: "",
+                var fence: FenceState::Outside,
                 var mut fence_body: String::Builder::create(),
             }
 
@@ -82,11 +85,10 @@ pkg fn parse_document(path: str, text: str) -> Document {
                 let raw = lines[li]
                 let line_no = li + 1
                 let tdata = String::encode_utf8(String::trim_start(raw))
-                let fl = detect_fence_line(tdata)
-                if fl.is_fence && handle_fence_line(fl, line_no) {
+                if let Some(fl) = detect_fence_line(tdata) && handle_fence_line(fl, line_no) {
                     continue
                 }
-                if sc.in_fence {
+                if let FenceState::Inside(_) = sc.fence {
                     String::Builder::push_line(mut sc.fence_body, raw)
                     continue
                 }
@@ -95,19 +97,19 @@ pkg fn parse_document(path: str, text: str) -> Document {
                 MarkdownInline::scan_links(raw, line_no, mut doc._.links)
             }
 
-            if sc.in_fence {
+            if let FenceState::Inside(f) = sc.fence {
                 Array::push(
                     mut doc._.diagnostics,
-                    Diag::make(path, sc.fence_line, 1, "MD002", "unclosed code fence"),
+                    Diag::make(path, f.line, 1, "MD002", "unclosed code fence"),
                 )
             }
         where
-            mut fn handle_fence_line(fl: FenceLine, line_no: int) &up(mut doc, mut sc) -> bool {
-                match {
-                    !sc.in_fence -> {
-                        let next_lang = match String::split_once(fl.info, " ") {
+            mut fn handle_fence_line(fl: FenceHeader, line_no: int) &up(mut doc, mut sc) -> bool {
+                match sc.fence {
+                    FenceState::Outside -> {
+                        let next_lang = match String::split_once(fl._.info, " ") {
                             Some(first, _) -> first
-                            None -> fl.info
+                            None -> fl._.info
                         }
                         if next_lang == "" {
                             Array::push(
@@ -121,30 +123,31 @@ pkg fn parse_document(path: str, text: str) -> Document {
                                 ),
                             )
                         }
-                        sc.in_fence = true
-                        sc.fence_char = fl.ch
-                        sc.fence_len = fl.run
-                        sc.fence_line = line_no
-                        sc.fence_lang = next_lang
+                        sc.fence =
+                            FenceState::Inside(.{
+                                ch: fl._.ch,
+                                run: fl._.run,
+                                line: line_no,
+                                lang: next_lang,
+                            })
                         sc.fence_body = String::Builder::create()
                         true
                     }
-                    fl.ch == sc.fence_char && fl.run >= sc.fence_len && fl.info == "" -> {
+                    FenceState::Inside(cur) if fl._.ch == cur.ch && fl._.run >= cur.run &&
+                        fl._.info == "" -> {
                         let content = String::Builder::finish(ref sc.fence_body)
                         let sections = Array::map(ref sc.sections, \.1)
                         Array::push(
                             mut doc._.blocks,
                             Diag::CodeBlock::(.{
                                 path,
-                                line: sc.fence_line + 1,
-                                language: sc.fence_lang,
+                                line: cur.line + 1,
+                                language: cur.lang,
                                 content,
                                 sections,
                             }),
                         )
-                        sc.in_fence = false
-                        sc.fence_char = 0
-                        sc.fence_len = 0
+                        sc.fence = FenceState::Outside
                         true
                     }
                     _ -> false
@@ -152,15 +155,14 @@ pkg fn parse_document(path: str, text: str) -> Document {
             }
 
             mut fn pop_sections_to(level: int) &up(mut sc) -> () {
-                let max_pops = len(ref sc.sections)
-                for 0..max_pops {
-                    let slen = len(ref sc.sections)
-                    if slen > 0 && sc.sections[slen - 1].0 >= level {
-                        let _ = Array::pop(mut sc.sections)
-                    } else {
-                        break
+                let n = len(ref sc.sections)
+                let keep = loop n as k {
+                    if k > 0 && sc.sections[k - 1].0 >= level {
+                        recur(k - 1)
                     }
+                    k
                 }
+                Array::truncate(mut sc.sections, keep)
             }
 
             mut fn handle_heading(tdata: bytes, line_no: int) &up(mut doc, mut sc) -> () {

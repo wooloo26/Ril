@@ -1645,11 +1645,13 @@ fn rust_and_self_hosted_frontends_match_across_repo_and_syntax_suites() {
     let root = repo_root();
     let mut batch: Vec<(String, Option<FileKind>, Vec<u8>)> = Vec::new();
 
-    // 1. All production/test `.ril` files across std/, compiler/, tools/, examples/.
-    let dirs: Vec<PathBuf> = ["std", "compiler", "tools", "examples"]
-        .into_iter()
-        .map(|d| root.join(d))
-        .collect();
+    // 1. All production/test `.ril` files across std/, packages/, examples/, tools/, benches/, compiler/.
+    let dirs: Vec<PathBuf> = [
+        "std", "packages", "examples", "tools", "benches", "compiler",
+    ]
+    .into_iter()
+    .map(|d| root.join(d))
+    .collect();
     let files = lang_driver::collect_ril_files_checked(&dirs, &[]).expect("collect repo ril files");
     assert!(
         files.len() >= 80,

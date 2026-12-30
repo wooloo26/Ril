@@ -110,10 +110,9 @@ fn fence_language(info: str) -> str {
     }
 }
 
-type FenceState = .{
-    var in_fence: bool,
-    var ticks: int,
-    var open_line: int,
+type sum FenceState {
+    Outside
+    Inside(U62, int)
 }
 
 pkg fn audit_spec(spec_text: str) -> SpecReport {
@@ -121,7 +120,7 @@ pkg fn audit_spec(spec_text: str) -> SpecReport {
     SpecReport::(.{ codes: [], code_fences: 0, ebnf_fences: 0, errors: [] })
         |> derive(rep) {
             let mut code_seen: Set<str> = Set::create<str>()
-            let mut fence = FenceState.{ var in_fence: false, var ticks: 0, var open_line: 0 }
+            var fence = FenceState::Outside
 
             for 0..len(lines) as li {
                 let line_no = li + 1
@@ -130,7 +129,7 @@ pkg fn audit_spec(spec_text: str) -> SpecReport {
                     handle_fence(trimmed, line_no)
                     continue
                 }
-                if fence.in_fence {
+                if let FenceState::Inside(..) = fence {
                     continue
                 }
                 if String::starts_with(trimmed, "| **`E0") &&
@@ -147,16 +146,16 @@ pkg fn audit_spec(spec_text: str) -> SpecReport {
                 }
             }
 
-            if fence.in_fence {
-                Array::push(mut rep._.errors, "doc/SPEC.md:{fence.open_line}: unclosed code fence")
+            if let FenceState::Inside(_, open_line) = fence {
+                Array::push(mut rep._.errors, "doc/SPEC.md:{open_line}: unclosed code fence")
             }
         where
-            mut fn handle_fence(trimmed: str, line_no: int) &up(mut rep, mut fence) -> () {
+            mut fn handle_fence(trimmed: str, line_no: int) &up(mut rep, var fence) -> () {
                 let data = String::encode_utf8(trimmed)
                 let ticks = count_leading_ticks(data)
                 let info = String::trim(String::decode_utf8(data[ticks..]) ?? "")
-                match {
-                    !fence.in_fence -> {
+                match fence {
+                    FenceState::Outside -> {
                         match fence_language(info) {
                             "" ->
                                 Array::push(
@@ -167,19 +166,39 @@ pkg fn audit_spec(spec_text: str) -> SpecReport {
                             "ebnf" -> rep._.ebnf_fences += 1
                             _ -> ()
                         }
-                        fence.in_fence = true
-                        fence.ticks = ticks
-                        fence.open_line = line_no
+                        fence = FenceState::Inside(ticks, line_no)
                     }
-                    ticks >= fence.ticks && info == "" -> {
-                        fence.in_fence = false
-                        fence.ticks = 0
-                    }
+                    FenceState::Inside(open_ticks, _) if ticks >= open_ticks && info == "" ->
+                        fence = FenceState::Outside
                     _ -> ()
                 }
             }
         }
 }
+
+meta let PUB_DECL_PREFIXES: []str = [
+    "pub fn ",
+    "pub ref fn ",
+    "pub mut fn ",
+    "pub ^mut fn ",
+    "pub with fn ",
+    "pub with ref fn ",
+    "pub with mut fn ",
+    "pub with ^mut fn ",
+    "pub meta fn ",
+    "pub meta ref fn ",
+    "pub meta mut fn ",
+    "pub meta ^mut fn ",
+    "pub type ",
+    "pub type(",
+    "pub linear ",
+    "pub eff ",
+    "pub eff(",
+    "pub ffi(",
+    "pub sub ",
+    "pub let ",
+    "pub meta let ",
+]
 
 -- Verifies every top-level `pub` declaration in `std/*.ril` has a leading `--` doc comment.
 pkg fn audit_std_docs(path: str, src: str) -> new []str {
@@ -200,27 +219,7 @@ pkg fn audit_std_docs(path: str, src: str) -> new []str {
         if String::starts_with(trimmed, "meta[") {
             continue (prev_is_doc, bracket_delta(String::encode_utf8(trimmed), 0))
         }
-        let is_pub_decl = String::starts_with(trimmed, "pub fn ") ||
-            String::starts_with(trimmed, "pub ref fn ") ||
-            String::starts_with(trimmed, "pub mut fn ") ||
-            String::starts_with(trimmed, "pub ^mut fn ") ||
-            String::starts_with(trimmed, "pub with fn ") ||
-            String::starts_with(trimmed, "pub with ref fn ") ||
-            String::starts_with(trimmed, "pub with mut fn ") ||
-            String::starts_with(trimmed, "pub with ^mut fn ") ||
-            String::starts_with(trimmed, "pub meta fn ") ||
-            String::starts_with(trimmed, "pub meta ref fn ") ||
-            String::starts_with(trimmed, "pub meta mut fn ") ||
-            String::starts_with(trimmed, "pub meta ^mut fn ") ||
-            String::starts_with(trimmed, "pub type ") ||
-            String::starts_with(trimmed, "pub type(") ||
-            String::starts_with(trimmed, "pub linear ") ||
-            String::starts_with(trimmed, "pub eff ") ||
-            String::starts_with(trimmed, "pub eff(") ||
-            String::starts_with(trimmed, "pub ffi(") ||
-            String::starts_with(trimmed, "pub sub ") ||
-            String::starts_with(trimmed, "pub let ") ||
-            String::starts_with(trimmed, "pub meta let ")
+        let is_pub_decl = Array::any(PUB_DECL_PREFIXES, \p -> String::starts_with(trimmed, p))
         if is_pub_decl && !prev_is_doc {
             Array::push(
                 mut errors,

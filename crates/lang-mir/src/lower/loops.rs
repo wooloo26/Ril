@@ -88,7 +88,7 @@ impl Builder<'_, '_> {
                     .ty
                     .as_ref()
                     .or(self.tir().pat(st.pattern).ty.as_ref())
-                    .and_then(|t| self.global.typed.flat_sret_bytes(&self.concrete(t)))
+                    .and_then(|t| self.global.typed.strict_flat_sret_bytes(&self.concrete(t)))
                     .filter(|&b| b > 0)
                     .map(|b| b as u32)
             } else {
@@ -237,8 +237,12 @@ impl Builder<'_, '_> {
             }
             self.unwind_scopes_to(scopes);
             let mut next_acc = body_result;
-            if let Some((buf, _)) = fold_sret_buf {
-                next_acc = self.runtime(RuntimeOp::SretCopy, vec![buf, next_acc]);
+            if let Some((buf, b)) = fold_sret_buf {
+                // Stage through a disjoint temp buffer before copying into canonical `buf`
+                // so sliding-window/self-referential folds never overwrite live child pointers.
+                let tmp = self.instruction_at(BlockId(0), Instruction::StackSretBuf(b));
+                let staged = self.runtime(RuntimeOp::SretCopy, vec![tmp, next_acc]);
+                next_acc = self.runtime(RuntimeOp::SretCopy, vec![buf, staged]);
             }
             let one = self.integer("1");
             let next_idx = self.instruction(Instruction::IntBinOp {
@@ -359,8 +363,10 @@ impl Builder<'_, '_> {
         let mut jump_args = Vec::with_capacity(2 + target.names.len());
         jump_args.push(next_idx);
         if let Some(mut acc) = next_acc {
-            if let Some((buf, _)) = info.fold_sret_buf {
-                acc = self.runtime(RuntimeOp::SretCopy, vec![buf, acc]);
+            if let Some((buf, b)) = info.fold_sret_buf {
+                let tmp = self.instruction_at(BlockId(0), Instruction::StackSretBuf(b));
+                let staged = self.runtime(RuntimeOp::SretCopy, vec![tmp, acc]);
+                acc = self.runtime(RuntimeOp::SretCopy, vec![buf, staged]);
             }
             jump_args.push(acc);
         }
@@ -558,7 +564,9 @@ impl Builder<'_, '_> {
                                 .pat(item_pat)
                                 .ty
                                 .as_ref()
-                                .and_then(|t| self.global.typed.flat_sret_bytes(&self.concrete(t)))
+                                .and_then(|t| {
+                                    self.global.typed.strict_flat_sret_bytes(&self.concrete(t))
+                                })
                                 .filter(|&b| b > 0)
                                 .map(|b| b as u32)
                         } else {
@@ -587,7 +595,9 @@ impl Builder<'_, '_> {
                             .ty
                             .as_ref()
                             .or(self.tir().pat(init.pattern).ty.as_ref())
-                            .and_then(|t| self.global.typed.flat_sret_bytes(&self.concrete(t)))
+                            .and_then(|t| {
+                                self.global.typed.strict_flat_sret_bytes(&self.concrete(t))
+                            })
                             .filter(|&b| b > 0)
                             .map(|b| b as u32)
                     } else {

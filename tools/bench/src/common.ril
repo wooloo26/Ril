@@ -5,11 +5,83 @@ use std/fs
 use std/path
 use std/process
 use std/time
+use cli/cli
 use json/json
+
+pkg type sum Suite {
+    Gc
+    NoGc
+    All
+}
+
+pkg fn parse_suite(raw: str) -> !<Suite, str> {
+    match raw {
+        "gc" -> Ok(Suite::Gc)
+        "nogc" -> Ok(Suite::NoGc)
+        "all" -> Ok(Suite::All)
+        _ -> Err("invalid --suite '{raw}' (expected gc, nogc, or all)")
+    }
+}
+
+pkg fn suite_name(suite: Suite) -> str {
+    match suite {
+        Suite::Gc -> "gc"
+        Suite::NoGc -> "nogc"
+        Suite::All -> "all"
+    }
+}
+
+pkg fn parse_nonneg_int(p: Cli::Parsed, name: str, default: Nat) -> !<Nat, str> {
+    let n = Cli::option_int(p, name, default)?
+    if n < 0 {
+        return Err("invalid '--{name}': expected non-negative integer, got {n}")
+    }
+    Ok(n)
+}
+
+pkg fn parse_positive_int(p: Cli::Parsed, name: str, default: 1..) -> !<1.., str> {
+    let n = Cli::option_int(p, name, default)?
+    if n < 1 {
+        return Err("invalid '--{name}': expected positive integer (>= 1), got {n}")
+    }
+    Ok(n)
+}
+
+pkg fn parse_regression_threshold(p: Cli::Parsed) -> !<?f64, str> {
+    let Some(raw) = Cli::option(p, "fail-on-regression") else {
+        return Ok(None)
+    }
+    let Some(pct) = Float::parse<f64>(raw) else {
+        return Err("invalid number for '--fail-on-regression': '{raw}'")
+    }
+    if pct < 0.0 {
+        return Err("invalid '--fail-on-regression': expected non-negative percentage, got {raw}")
+    }
+    Ok(Some(pct))
+}
+
+pkg fn check_regression(name: str, cur_ms: f64, base_ms: f64, max_pct: f64) -> ?str {
+    if base_ms <= 0.0 || cur_ms <= 0.0 {
+        return None
+    }
+    let pct = ((cur_ms - base_ms) / base_ms) * 100.0
+    if pct > max_pct {
+        let pct_txt = fmt_fixed_safe(pct, 1)
+        let base_txt = fmt_fixed_safe(base_ms, 2)
+        let cur_txt = fmt_fixed_safe(cur_ms, 2)
+        let lim_txt = fmt_fixed_safe(max_pct, 1)
+        Some(
+            "{name}: median regressed +{pct_txt}% ({base_txt}ms -> {cur_txt}ms, limit +{lim_txt}%)"
+        )
+    } else {
+        None
+    }
+}
 
 pkg type nom GcReport(.{
     allocs: int = 0,
     gc_cycles: int = 0,
+    minor_cycles: int = 0,
     gc_pause_ms: f64 = 0.0,
     gc_max_pause_ms: f64 = 0.0,
     peak_live: int = 0,
@@ -19,8 +91,12 @@ pkg type nom GcReport(.{
 pkg type nom SampleStats(.{
     median_ms: f64,
     min_ms: f64,
+    max_ms: f64,
     p95_ms: f64,
     mean_ms: f64,
+    stddev_ms: f64,
+    mad_ms: f64,
+    cv_pct: f64,
 })
 
 pkg type nom BenchEntry(.{
@@ -33,8 +109,8 @@ pkg type nom BenchEntry(.{
 pkg type nom RilRunConfig(.{
     ril_bin: str,
     build_flags: []str,
-    warmup: int,
-    runs: int,
+    warmup: Nat,
+    runs: 1..,
     gc_stats: bool,
 })
 
@@ -100,9 +176,19 @@ pkg mut fn summarize_samples(mut samples: []int) @no(gc) -> SampleStats {
     Array::sort(mut samples)
     let n = len(ref samples)
     if n == 0 {
-        return SampleStats::(.{ median_ms: 0.0, min_ms: 0.0, p95_ms: 0.0, mean_ms: 0.0 })
+        return SampleStats::(.{
+            median_ms: 0.0,
+            min_ms: 0.0,
+            max_ms: 0.0,
+            p95_ms: 0.0,
+            mean_ms: 0.0,
+            stddev_ms: 0.0,
+            mad_ms: 0.0,
+            cv_pct: 0.0,
+        })
     }
     let min_ms = ns_to_ms(samples[0])
+    let max_ms = ns_to_ms(samples[n - 1])
     let mid = n / 2
     let median_ms = if (n & 1) == 1 {
         ns_to_ms(samples[mid])
@@ -118,18 +204,56 @@ pkg mut fn summarize_samples(mut samples: []int) @no(gc) -> SampleStats {
         acc + ns_to_ms(s)
     }
     let mean_ms = total_ms / Int::to_float<f64>(n)
-    SampleStats::(.{ median_ms, min_ms, p95_ms, mean_ms })
+    let variance = if n > 1 {
+        let sq_sum = for ref samples as s, 0.0 as acc {
+            let d = ns_to_ms(s) - mean_ms
+            acc + d * d
+        }
+        sq_sum / Int::to_float<f64>(n - 1)
+    } else {
+        0.0
+    }
+    let stddev_ms = Math::sqrt(variance)
+    -- `samples` is sorted ascending, so `|s - median|` is V-shaped around `mid`:
+    -- merge outward in O(n) with zero allocations to obtain the `(mid - 1)`-th and `mid`-th deviations.
+    let (.., prev_dev, cur_dev) = for 0..=mid, (mid, mid, 0.0, 0.0) as (l, r, _prev_d, cur_d): (
+        0..=n,
+        0..=n,
+        f64,
+        f64,
+    ) {
+        match {
+            l > 0 && r < n -> {
+                let dl = median_ms - ns_to_ms(samples[l - 1])
+                let dr = ns_to_ms(samples[r]) - median_ms
+                if dl <= dr { (l - 1, r, cur_d, dl) } else { (l, r + 1, cur_d, dr) }
+            }
+            l > 0 -> (l - 1, r, cur_d, median_ms - ns_to_ms(samples[l - 1]))
+            r < n -> (l, r + 1, cur_d, ns_to_ms(samples[r]) - median_ms)
+            _ -> (l, r, cur_d, cur_d)
+        }
+    }
+    let mad_ms = if (n & 1) == 1 {
+        cur_dev
+    } else {
+        (prev_dev + cur_dev) / 2.0
+    }
+    let cv_pct = if mean_ms > 0.0 {
+        (stddev_ms / mean_ms) * 100.0
+    } else {
+        0.0
+    }
+    SampleStats::(.{ median_ms, min_ms, max_ms, p95_ms, mean_ms, stddev_ms, mad_ms, cv_pct })
 }
 
 pkg fn run_timed_cmd(
     program: str,
     args: []str,
-    warmup: int,
-    runs: int,
+    warmup: Nat,
+    runs: 1..,
     label: str,
 ) @Time::Clock @Process::Runner -> !<SampleStats, str> {
-    let warmup_count = if warmup < 0 { 0 } else { warmup }
-    for 0..warmup_count {
+    for 0..warmup {
         let warm_out = Result::map_error(
             Process::run(Process::Command::(.{ program, args })),
             Process::message,
@@ -140,9 +264,8 @@ pkg fn run_timed_cmd(
         }
     }
 
-    let iter_count = if runs < 1 { 1 } else { runs }
     let mut samples: []int = []
-    for 0..iter_count {
+    for 0..runs {
         let rt0 = Time::now_ns()
         let run_out = Result::map_error(
             Process::run(Process::Command::(.{ program, args })),
@@ -296,14 +419,14 @@ fn discover_suite_dir(
 
 pkg fn discover_benches(
     root: str,
-    suite: str,
+    suite: Suite,
     filter_substr: str,
 ) @Fs::Read -> new !<[]BenchEntry, str> {
     let bench_dir = Path::join(root, "benches")
     match suite {
-        "gc" -> discover_suite_dir(bench_dir, "gc", filter_substr, true)
-        "nogc" -> discover_suite_dir(bench_dir, "nogc", filter_substr, true)
-        "all" -> {
+        Suite::Gc -> discover_suite_dir(bench_dir, "gc", filter_substr, true)
+        Suite::NoGc -> discover_suite_dir(bench_dir, "nogc", filter_substr, true)
+        Suite::All -> {
             let gc_entries = discover_suite_dir(bench_dir, "gc", filter_substr, false)?
             let nogc_entries = discover_suite_dir(bench_dir, "nogc", filter_substr, false)?
             let mut out: []BenchEntry = []
@@ -311,7 +434,6 @@ pkg fn discover_benches(
             Array::extend(mut out, nogc_entries)
             Ok(out)
         }
-        _ -> Err("invalid --suite '{suite}' (expected gc, nogc, or all)")
     }
 }
 

@@ -1,8 +1,11 @@
 -- Unit tests for `spec_audit` diagnostic code, fence, traceability, and stdlib doc auditing.
 
 use std/fs
+use std/io
 use std/test::(Case, assert_contains, assert_eq)
+use std/time
 use pkg/coverage
+use pkg/runner
 use pkg/spec
 
 meta[Case]
@@ -86,4 +89,51 @@ fn analyzes_traceability_and_parity() -> () {
         assert_contains(u0, "E0999")
     }
     assert_eq(len(trace._.errors), 2)
+}
+
+meta[Case]
+fn runner_cli_audits_in_memory_repo_without_io() -> () {
+    let files: [str: bytes] = [
+        "/repo/doc/SPEC.md": bytes"| **`E0101`** | Sample |\n```ril\nlet x = 1\n```\n",
+        "/repo/crates/lang-source/src/codes.rs": bytes"    (E0101, \"sample\"),\n",
+        "/repo/tests/sample.ril": bytes"-- E0101\n",
+        "/repo/std/sample.ril": bytes"-- Sample helper.\npub fn id(x: int) -> int { x }\n",
+    ]
+    let (code_txt, out_txt) = {
+        with Fs::memory(files) as ref _mem
+        with Time::clock_fake(0, 1000000)
+        with Io::capture(bytes"") as ref cap
+        let code = Runner::run_cli(["--root", "/repo"])
+        (code, Io::Capture::finish(ref cap))
+    }
+    assert_eq(code_txt, 0)
+    assert_eq(out_txt._.stderr, "")
+    assert_contains(out_txt._.stdout, "1 SPEC codes (1 in codes.rs)")
+    assert_contains(out_txt._.stdout, "audited 1 std/*.ril files")
+
+    let (code_json, out_json) = {
+        with Fs::memory(files) as ref _mem
+        with Time::clock_fake(0, 1000000)
+        with Io::capture(bytes"") as ref cap
+        let code = Runner::run_cli(["--root", "/repo", "--json"])
+        (code, Io::Capture::finish(ref cap))
+    }
+    assert_eq(code_json, 0)
+    assert_contains(out_json._.stdout, "\"spec_codes\": 1")
+    assert_contains(out_json._.stdout, "\"error_count\": 0")
+
+    let bad_files: [str: bytes] = [
+        "/repo/doc/SPEC.md": bytes"| **`E0101`** | Sample |\n",
+        "/repo/crates/lang-source/src/codes.rs": bytes"    (E0101, \"sample\"),\n",
+        "/repo/std/bad.ril": bytes"pub fn missing_doc() -> () {}\n",
+    ]
+    let (code_bad, out_bad) = {
+        with Fs::memory(bad_files) as ref _mem
+        with Time::clock_fake(0, 1000000)
+        with Io::capture(bytes"") as ref cap
+        let code = Runner::run_cli(["--root", "/repo"])
+        (code, Io::Capture::finish(ref cap))
+    }
+    assert_eq(code_bad, 1)
+    assert_contains(out_bad._.stderr, "missing leading '--' doc comment")
 }
