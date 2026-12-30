@@ -1194,3 +1194,107 @@ fn main() -> () {
     assert(ok == Ok(12))
     assert(try_trace == [1007])
 }
+
+-- @case generic_with_fn_inferred_args_transducers_and_forwarding run-pass backend=both
+eff Ask<T> {
+    fn ask() -> T
+}
+
+eff State<S> {
+    fn get() -> S
+    fn put(next: S) -> ()
+}
+
+type sum Flow { Continue; Stop }
+
+eff Emit<T> {
+    fn send(val: T) -> Flow
+}
+
+with fn provide_ask<T>(val: T) @with(Ask<T>) -> () {
+    with Ask<T>::ask = \-> val
+}
+
+with fn local_ask<T, @E>(f: fn(T) @E -> T) @Ask<T> @E @with(Ask<T>) -> () {
+    let next = f(Ask<T>::ask())
+    with Ask<T>::ask = \-> next
+}
+
+with fn provide_state<S>(init: S) @with(State<S>) -> () {
+    let mut cell = Cell.{ var val: init }
+    with {
+        State<S>::get = ^mut \-> cell.val
+        State<S>::put = ^mut \next -> { cell.val = next }
+    }
+where type Cell = .{ var val: S }
+}
+
+with fn provide_ask_and_state<T, S>(val: T, init: S) @with(Ask<T>, State<S>) -> () {
+    with provide_ask(val)
+    with provide_state(init)
+}
+
+with fn emit_map<A, B, @E>(f: fn(A) @E @no(ctl) -> B) @Emit<B> @E @with(Emit<A>) -> () {
+    with Emit<A>::send = \a -> Emit<B>::send(f(a))
+}
+
+with fn emit_filter<T, @E>(pred: fn(T) @E @no(ctl) -> bool) @Emit<T> @E @with(Emit<T>) -> () {
+    with Emit<T>::send = \x -> if pred(x) { Emit<T>::send(x) } else { Flow::Continue }
+}
+
+with fn emit_take<T>(limit: U62) @Emit<T> @with(Emit<T>) -> () {
+    let mut st = Rem.{ var left: limit }
+    with Emit<T>::send = ^mut \x -> {
+        if st.left == 0 {
+            Flow::Stop
+        } else {
+            st.left -= 1
+            let r = Emit<T>::send(x)
+            if st.left == 0 { Flow::Stop } else { r }
+        }
+    }
+where type Rem = .{ var left: U62 }
+}
+
+fn nogc_generic_with_fn() @no(gc) -> U62 {
+    with provide_ask<U32>(10)
+    with local_ask<U32>(\n -> if n <= 1000 { n + 5 } else { n })
+    with provide_state<U32>(3)
+    let asked = Ask<U32>::ask()
+    let cur = State<U32>::get()
+    if asked <= 1000 && cur <= 1000 {
+        State<U32>::put(cur + asked)
+    }
+    State<U32>::get()
+}
+
+fn main() -> () {
+    -- Inferred type args + nested generic `with fn` forwarding
+    let res = {
+        with provide_ask_and_state(40, "init")
+        State<str>::put("done")
+        let base = Ask<int>::ask()
+        let inner = {
+            with local_ask(\x -> x + 2)
+            Ask<int>::ask()
+        }
+        (base, inner, State<str>::get())
+    }
+    assert(res == (40, 42, "done"))
+
+    -- Cross-type `Emit<int> -> Emit<str>` transducer pipeline
+    let mut out: []str = []
+    {
+        with Emit<str>::send = \s -> { Array::push(mut out, s); Flow::Continue }
+        with emit_take<str>(2)
+        with emit_map(\n: int -> "v{n}")
+        with emit_filter(\n: int -> n % 2 == 0)
+        for [1, 2, 3, 4, 5, 6] as x {
+            if Emit<int>::send(x) == Flow::Stop { break }
+        }
+    }
+    assert(out == ["v2", "v4"])
+
+    -- Zero-GC generic `with fn` path (`Ask<U32>` + `local_ask<U32>` + `State<U32>`)
+    assert(nogc_generic_with_fn() == 18)
+}

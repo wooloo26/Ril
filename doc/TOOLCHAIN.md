@@ -43,6 +43,7 @@ A package manifest configures compilation metadata, dependencies, static assets,
 - **`[lint]` / `[lint.options]`**: rule-level overrides (`allow`, `warn`, `deny`) and numeric thresholds.
 - **`[target.native]`**: `triple`, `linker`, `sysroot`, `rt_dir`, `ldflags`, `out_dir`.
 - **`[target.c]` / `[target."js/node"]` / `[target."js/browser"]` / `[target.py]`**: target-specific output directories and options.
+- **`[[ffi.c]]`**: declarative transitive C source bundles (`module` optional submodule filter, `sources`, `include_dirs`, `defines`, allowlisted `cflags`, `libs`) compiled on demand only when the owning package/submodule has active `ffi(c)` declarations, deduplicated across diamond dependencies, cached in `target/ril-cache/ffi-c/`, and linked automatically across `native`, `c`, and `ril test`. See [PACKAGES_GUIDELINES.md](PACKAGES_GUIDELINES.md) for official package rules.
 
 ---
 

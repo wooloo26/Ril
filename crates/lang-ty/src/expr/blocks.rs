@@ -675,6 +675,14 @@ impl Checker<'_> {
             .hir
             .definitions()
             .filter(|(_, d)| matches!(d.kind, lang_hir::DefinitionKind::Effect(_)))
+            .filter(|(_, d)| {
+                !d.stmt.is_some_and(|s| {
+                    matches!(
+                        &self.ast(d.name.span.file).stmt(s).value.kind,
+                        syntax::StmtKind::Effect { generics, .. } if !generics.is_empty()
+                    )
+                })
+            })
             .map(|(id, _)| (id, self.hir.effect_label(id)))
             .collect();
         for (eff_def, label) in all_effects {

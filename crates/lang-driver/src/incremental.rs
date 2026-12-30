@@ -341,6 +341,11 @@ impl IncrementalCache {
         }
     }
 
+    #[cfg(feature = "native")]
+    pub(crate) fn disk_dir(&self) -> Option<&Path> {
+        self.disk_dir.as_deref()
+    }
+
     pub fn stats(&self) -> QueryStats {
         self.lock().stats
     }

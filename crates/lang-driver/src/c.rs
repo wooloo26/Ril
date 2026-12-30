@@ -21,6 +21,9 @@ pub struct CBuildArtifacts {
     pub runtime_header_path: Option<PathBuf>,
     pub decl_header_paths: Vec<PathBuf>,
     pub ffi_c_paths: Vec<PathBuf>,
+    pub build_manifest_path: Option<PathBuf>,
+    pub(crate) staged_vendor: Vec<crate::ffi_c::StagedVendorUnit>,
+    pub(crate) ffi_libs: Vec<String>,
 }
 
 /// Paths written to disk by `Compiler::compile_c_cdylib`.
@@ -72,12 +75,11 @@ pub fn find_c_compiler(cc_override: Option<&str>) -> Option<String> {
 }
 
 impl Compiler {
-    /// Compiles a zero-GC `VirtualPackage` (targeting `c`) to C11 source and optional headers in memory.
-    pub fn compile_c(
+    fn compile_c_with_mir(
         &self,
         package: &VirtualPackage,
         options: &CEmitOptions,
-    ) -> Result<COutput, Vec<Diagnostic>> {
+    ) -> Result<(mir::Program, COutput), Vec<Diagnostic>> {
         if let Err(msg) = package.target.validate_no(package.no) {
             return Err(vec![Diagnostic::unsupported(msg)]);
         }
@@ -117,10 +119,21 @@ impl Compiler {
                 mir::lower_with_options(&typed, lower_opts).map_err(|e| vec![e])?
             }
         };
-        emit(&mir_prog, options).map_err(|e| vec![e])
+        let output = emit(&mir_prog, options).map_err(|e| vec![e])?;
+        Ok((mir_prog, output))
     }
 
-    /// Emits generated C11 `.c`, `.h`, `ril_core_rt.h`, and `*.decl.h` files into `out_dir`.
+    /// Compiles a zero-GC `VirtualPackage` (targeting `c`) to C11 source and optional headers in memory.
+    pub fn compile_c(
+        &self,
+        package: &VirtualPackage,
+        options: &CEmitOptions,
+    ) -> Result<COutput, Vec<Diagnostic>> {
+        self.compile_c_with_mir(package, options)
+            .map(|(_, out)| out)
+    }
+
+    /// Emits generated C11 `.c`, `.h`, `ril_core_rt.h`, `*.decl.h`, and staged `[[ffi.c]]` files into `out_dir`.
     pub fn build_c_to_dir(
         &self,
         package: &VirtualPackage,
@@ -128,7 +141,13 @@ impl Compiler {
         source_dir: Option<&Path>,
         options: &CEmitOptions,
     ) -> Result<CBuildArtifacts, Vec<Diagnostic>> {
-        let output = self.compile_c(package, options)?;
+        let mut c_pkg = package.clone();
+        c_pkg.target = lang_source::target::CompileTarget::C;
+        c_pkg.no = c_pkg.no.union(lang_source::target::NoProfile::NOGC);
+        if options.freestanding {
+            c_pkg.no = c_pkg.no.union(lang_source::target::NoProfile::NOALLOC);
+        }
+        let (mir_prog, output) = self.compile_c_with_mir(&c_pkg, options)?;
         fs::create_dir_all(out_dir)
             .map_err(|e| vec![Diagnostic::unsupported(format!("create out_dir: {e}"))])?;
 
@@ -165,37 +184,29 @@ impl Compiler {
             decl_header_paths.push(p);
         }
 
-        let needed_ffi_names: std::collections::BTreeSet<String> = output
-            .decl_headers
-            .iter()
-            .filter_map(|(name, _)| name.strip_suffix(".decl.h").map(|s| format!("{s}.ffi.c")))
-            .collect();
-        let mut ffi_c_paths = Vec::new();
-        if !needed_ffi_names.is_empty()
-            && let Some(src_dir) = source_dir
-            && let Ok(entries) = fs::read_dir(src_dir)
-        {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if let Some(fname) = p.file_name().and_then(|n| n.to_str())
-                    && needed_ffi_names.contains(fname)
-                {
-                    let dst = out_dir.join(fname);
-                    if dst != p {
-                        let _ = fs::copy(&p, &dst);
-                    }
-                    ffi_c_paths.push(dst);
-                }
-            }
+        let staged = crate::ffi_c::stage_c_plan(
+            &c_pkg,
+            &mir_prog,
+            out_dir,
+            source_dir,
+            &output.decl_headers,
+            &options.module_stem,
+        )?;
+        if options.freestanding && !staged.libs.is_empty() {
+            return Err(vec![Diagnostic::unsupported(
+                "`ffi.c.libs` cannot be non-empty when building `--freestanding`",
+            )]);
         }
-        ffi_c_paths.sort();
 
         Ok(CBuildArtifacts {
             c_path,
             header_path,
             runtime_header_path,
             decl_header_paths,
-            ffi_c_paths,
+            ffi_c_paths: staged.companion_files,
+            build_manifest_path: staged.build_manifest_path,
+            staged_vendor: staged.vendor_units,
+            ffi_libs: staged.libs,
         })
     }
 
@@ -229,6 +240,40 @@ impl Compiler {
                 .map_err(|e| vec![Diagnostic::unsupported(format!("create output dir: {e}"))])?;
         }
 
+        let mut vendor_objs = Vec::with_capacity(artifacts.staged_vendor.len());
+        for (idx, unit) in artifacts.staged_vendor.iter().enumerate() {
+            let obj = work_dir.path().join(format!("vendor_{idx}.o"));
+            let mut vcmd = Command::new(&cc);
+            vcmd.arg(if release { "-O2" } else { "-O0" })
+                .arg("-c")
+                .arg("-I")
+                .arg(work_dir.path());
+            if !cfg!(target_os = "windows") {
+                vcmd.arg("-fPIC");
+            }
+            for inc in &unit.include_dirs {
+                vcmd.arg("-I").arg(inc);
+            }
+            for def in &unit.defines {
+                vcmd.arg(format!("-D{def}"));
+            }
+            vcmd.args(&unit.cflags);
+            vcmd.arg(&unit.source).arg("-o").arg(&obj);
+            let vout = vcmd.output().map_err(|e| {
+                vec![Diagnostic::unsupported(format!(
+                    "failed to spawn C compiler `{cc}`: {e}"
+                ))]
+            })?;
+            if !vout.status.success() {
+                return Err(vec![Diagnostic::unsupported(format!(
+                    "C compiler `{cc}` failed compiling vendor `{}`:\n{}",
+                    unit.source.display(),
+                    String::from_utf8_lossy(&vout.stderr)
+                ))]);
+            }
+            vendor_objs.push(obj);
+        }
+
         let mut cmd = Command::new(&cc);
         cmd.arg("-std=c11")
             .arg(if release { "-O2" } else { "-O0" })
@@ -237,10 +282,18 @@ impl Compiler {
         if let Some(src_dir) = source_dir {
             cmd.arg("-I").arg(src_dir);
         }
+        for unit in &artifacts.staged_vendor {
+            for inc in &unit.include_dirs {
+                cmd.arg("-I").arg(inc);
+            }
+        }
         cmd.args(extra_cflags);
         cmd.arg(&artifacts.c_path);
         for ffi_c in &artifacts.ffi_c_paths {
             cmd.arg(ffi_c);
+        }
+        for obj in &vendor_objs {
+            cmd.arg(obj);
         }
         cmd.arg("-o").arg(output_bin);
         if !cfg!(target_os = "windows") {
@@ -248,6 +301,9 @@ impl Compiler {
             if !options.freestanding {
                 cmd.arg("-lpthread");
             }
+        }
+        for lib in &artifacts.ffi_libs {
+            cmd.arg(format!("-l{lib}"));
         }
         cmd.args(extra_ldflags);
 
@@ -348,6 +404,40 @@ impl Compiler {
         fs::write(&rili_path, &rili_bytes)
             .map_err(|e| vec![Diagnostic::unsupported(format!("write cdylib .rili: {e}"))])?;
 
+        let mut vendor_objs = Vec::with_capacity(artifacts.staged_vendor.len());
+        for (idx, unit) in artifacts.staged_vendor.iter().enumerate() {
+            let obj = work_dir.path().join(format!("vendor_{idx}.o"));
+            let mut vcmd = Command::new(&cc);
+            vcmd.arg(if release { "-O2" } else { "-O0" })
+                .arg("-c")
+                .arg("-I")
+                .arg(work_dir.path());
+            if !cfg!(target_os = "windows") {
+                vcmd.arg("-fPIC").arg("-fvisibility=hidden");
+            }
+            for inc in &unit.include_dirs {
+                vcmd.arg("-I").arg(inc);
+            }
+            for def in &unit.defines {
+                vcmd.arg(format!("-D{def}"));
+            }
+            vcmd.args(&unit.cflags);
+            vcmd.arg(&unit.source).arg("-o").arg(&obj);
+            let vout = vcmd.output().map_err(|e| {
+                vec![Diagnostic::unsupported(format!(
+                    "failed to spawn C compiler `{cc}`: {e}"
+                ))]
+            })?;
+            if !vout.status.success() {
+                return Err(vec![Diagnostic::unsupported(format!(
+                    "C compiler `{cc}` failed compiling vendor `{}`:\n{}",
+                    unit.source.display(),
+                    String::from_utf8_lossy(&vout.stderr)
+                ))]);
+            }
+            vendor_objs.push(obj);
+        }
+
         let mut cmd = Command::new(&cc);
         cmd.arg("-std=c11").arg(if release { "-O2" } else { "-O0" });
         if !cfg!(target_os = "windows") {
@@ -362,10 +452,18 @@ impl Compiler {
         if let Some(src_dir) = source_dir {
             cmd.arg("-I").arg(src_dir);
         }
+        for unit in &artifacts.staged_vendor {
+            for inc in &unit.include_dirs {
+                cmd.arg("-I").arg(inc);
+            }
+        }
         cmd.args(extra_cflags);
         cmd.arg(&artifacts.c_path);
         for ffi_c in &artifacts.ffi_c_paths {
             cmd.arg(ffi_c);
+        }
+        for obj in &vendor_objs {
+            cmd.arg(obj);
         }
         cmd.arg("-o").arg(&dylib_path);
         if !cfg!(target_os = "windows") {
@@ -373,6 +471,9 @@ impl Compiler {
             if !options.freestanding {
                 cmd.arg("-lpthread");
             }
+        }
+        for lib in &artifacts.ffi_libs {
+            cmd.arg(format!("-l{lib}"));
         }
         cmd.args(extra_ldflags);
 

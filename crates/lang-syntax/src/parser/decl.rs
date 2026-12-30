@@ -2566,8 +2566,8 @@ impl Parser<'_> {
         let mut file = None;
         let mut modules = Vec::new();
         if self.next_text() == "/"
-            || self.is("pkg")
-            || matches!(self.current().kind, Kind::Ident(IdentKind::Value))
+            || ((self.is("pkg") || matches!(self.current().kind, Kind::Ident(IdentKind::Value)))
+                && self.next_text() != "=")
         {
             let token = self.current();
             let root = if self.eat("pkg") {

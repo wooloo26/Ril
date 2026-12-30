@@ -1720,3 +1720,241 @@ fn cli_package_root_folding_transitive_deps_and_hybrid_unit() {
         .unwrap();
     assert!(!bad_entry_chk.status.success());
 }
+
+#[test]
+fn cli_ffi_c_vendored_sources_submodule_pruning_diamond_and_all_backends() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // Base C-backed package with an active root module and an unused broken submodule.
+    let clike = root.join("clike");
+    fs::create_dir_all(clike.join("src")).unwrap();
+    fs::create_dir_all(clike.join("vendor/include")).unwrap();
+    fs::write(
+        clike.join("ril.toml"),
+        concat!(
+            "[package]\nname = \"clike\"\n\n",
+            "[[ffi.c]]\n",
+            "module = \"clike\"\n",
+            "sources = [\"vendor/add.c\"]\n",
+            "include_dirs = [\"vendor/include\"]\n",
+            "defines = [\"CLIKE_BIAS=10\"]\n",
+            "cflags = [\"-O2\", \"-Wno-unused-parameter\"]\n\n",
+            "[[ffi.c]]\n",
+            "module = \"broken\"\n",
+            "sources = [\"vendor/broken.c\"]\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        clike.join("vendor/include/clike_hdr.h"),
+        "#pragma once\n#include <stdint.h>\nint32_t clike_add(int32_t a, int32_t b);\n",
+    )
+    .unwrap();
+    fs::write(
+        clike.join("vendor/add.c"),
+        "#include \"clike_hdr.h\"\nint32_t clike_add(int32_t a, int32_t b) { return a + b + CLIKE_BIAS; }\n",
+    )
+    .unwrap();
+    fs::write(
+        clike.join("vendor/broken.c"),
+        "#error \"unused submodule vendor C source must not be compiled\"\n",
+    )
+    .unwrap();
+    fs::write(
+        clike.join("src/clike.ril"),
+        concat!(
+            "use std/ffi\n",
+            "ffi(c) Native {\n",
+            "    meta[Ffi::Symbol::(\"clike_add\")]\n",
+            "    fn add(a: I32, b: I32) @no(io) -> I32\n",
+            "}\n",
+            "pub fn add_bias(a: I32, b: I32) -> I32 { Native::add(a, b) }\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        clike.join("src/broken.ril"),
+        concat!(
+            "ffi(c) BrokenNative {\n",
+            "    fn clike_broken() @no(io) -> I32\n",
+            "}\n",
+            "pub fn trigger() -> I32 { BrokenNative::clike_broken() }\n",
+        ),
+    )
+    .unwrap();
+
+    // Diamond intermediate packages `left_u` and `right_u`, both depending on `clike`.
+    let left_u = root.join("left_u");
+    fs::create_dir_all(left_u.join("src")).unwrap();
+    fs::write(
+        left_u.join("ril.toml"),
+        "[package]\nname = \"left_u\"\n\n[dependencies]\nclike = { path = \"../clike\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        left_u.join("src/left_u.ril"),
+        "use clike\npub fn f(x: I32) -> I32 { Clike::add_bias(x, 1) }\n",
+    )
+    .unwrap();
+
+    let right_u = root.join("right_u");
+    fs::create_dir_all(right_u.join("src")).unwrap();
+    fs::write(
+        right_u.join("ril.toml"),
+        "[package]\nname = \"right_u\"\n\n[dependencies]\nclike = { path = \"../clike\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        right_u.join("src/right_u.ril"),
+        "use clike\npub fn g(x: I32) -> I32 { Clike::add_bias(x, 2) }\n",
+    )
+    .unwrap();
+
+    // Consumer package (zero-GC so both native and C11 backends can build/test it).
+    let app = root.join("app");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(app.join("tests")).unwrap();
+    fs::write(
+        app.join("ril.toml"),
+        concat!(
+            "[package]\nname = \"app\"\nno = [\"gc\"]\n\n",
+            "[dependencies]\n",
+            "left_u = { path = \"../left_u\" }\n",
+            "right_u = { path = \"../right_u\" }\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/app.ril"),
+        concat!(
+            "use left_u\nuse right_u\n",
+            "pub fn total(x: I32) -> I64 {\n",
+            "    LeftU::f(x) + RightU::g(x)\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.ril"),
+        concat!(
+            "use std/sys\nuse pkg as App\n",
+            "fn main() @io -> () {\n",
+            "    let res = App::total(5)\n",
+            "    if res != 33 { Sys::exit_immediate(1) }\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("tests/app_test.ril"),
+        concat!(
+            "use std/test\nuse app\n",
+            "meta[Test::Case]\n",
+            "fn ffi_c_diamond_total() -> () {\n",
+            "    Test::assert(App::total(5) == 33)\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    // 1. Native `ril run` (auto-compiles vendored C, deduplicates diamond, prunes unused `broken`).
+    let run_native = Command::new(ril_bin())
+        .args(["run"])
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        run_native.status.success(),
+        "native ril run with [[ffi.c]] failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_native.stdout),
+        String::from_utf8_lossy(&run_native.stderr)
+    );
+
+    // 2. Native `ril build` + run executable (also exercises cached `.o` path on 2nd compile).
+    let native_bin = root.join(format!("app_native{}", std::env::consts::EXE_SUFFIX));
+    let build_native = Command::new(ril_bin())
+        .args(["build", "-o"])
+        .arg(&native_bin)
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        build_native.status.success(),
+        "native ril build failed: {}",
+        String::from_utf8_lossy(&build_native.stderr)
+    );
+    let exec_native = Command::new(&native_bin).output().unwrap();
+    assert!(exec_native.status.success());
+
+    // 3. C11 staging (`dist/ffi/clike/...` + `<stem>.cbuild.json`).
+    let c_dist = root.join("c_dist");
+    let build_c_stage = Command::new(ril_bin())
+        .args(["build", "--target", "c", "--out-dir"])
+        .arg(&c_dist)
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        build_c_stage.status.success(),
+        "C11 staging build failed: {}",
+        String::from_utf8_lossy(&build_c_stage.stderr)
+    );
+    assert!(c_dist.join("ffi/clike/vendor/add.c").is_file());
+    assert!(
+        c_dist
+            .join("ffi/clike/vendor/include/clike_hdr.h")
+            .is_file()
+    );
+    assert!(!c_dist.join("ffi/clike/vendor/broken.c").exists());
+    let manifest_path = c_dist.join("app.cbuild.json");
+    assert!(
+        manifest_path.is_file(),
+        "expected app.cbuild.json in c_dist"
+    );
+    let manifest_text = fs::read_to_string(&manifest_path).unwrap();
+    assert!(manifest_text.contains("ffi/clike/vendor/add.c"));
+    assert!(manifest_text.contains("CLIKE_BIAS=10"));
+
+    // 4. C11 `--emit-bin` executable build + run.
+    let c_bin = root.join(format!("app_c{}", std::env::consts::EXE_SUFFIX));
+    let build_c_bin = Command::new(ril_bin())
+        .args(["build", "--target", "c", "--emit-bin", "-o"])
+        .arg(&c_bin)
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        build_c_bin.status.success(),
+        "C11 --emit-bin failed: {}",
+        String::from_utf8_lossy(&build_c_bin.stderr)
+    );
+    let exec_c = Command::new(&c_bin).output().unwrap();
+    assert!(exec_c.status.success());
+
+    // 5. `ril test` (default JIT auto-routes to AOT when active ffi(c) exists).
+    let test_default = Command::new(ril_bin())
+        .args(["test"])
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        test_default.status.success(),
+        "ril test (default) with [[ffi.c]] failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&test_default.stdout),
+        String::from_utf8_lossy(&test_default.stderr)
+    );
+
+    // 6. `ril test --backend c` compiles and runs vendored C units too.
+    let test_c = Command::new(ril_bin())
+        .args(["test", "--backend", "c"])
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        test_c.status.success(),
+        "ril test --backend c with [[ffi.c]] failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&test_c.stdout),
+        String::from_utf8_lossy(&test_c.stderr)
+    );
+}

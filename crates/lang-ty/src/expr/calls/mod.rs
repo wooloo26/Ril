@@ -593,26 +593,17 @@ impl Checker<'_> {
 
         if let Some(id) = def_id
             && self.hir.is_with_fn(id)
+            && !env.flags.shadow
+            && self.allowed_with_call_expr != Some((env.ctx.file, call_expr))
         {
-            if !env.flags.shadow && self.allowed_with_call_expr != Some((env.ctx.file, call_expr)) {
-                self.error(
-                    Code::E0624,
-                    span,
-                    format!(
-                        "'with fn {}' must be invoked in a 'with' statement",
-                        self.hir.definition(id).name.value
-                    ),
-                );
-            } else if !env.flags.shadow
-                && let Some(row) = self.call_with_effect_row(id, &generics)
-            {
-                if !row.concrete.is_empty() {
-                    self.effects.with_call_effects.insert(span, row.concrete);
-                }
-                if !row.vars.is_empty() {
-                    self.effects.with_call_effect_vars.insert(span, row.vars);
-                }
-            }
+            self.error(
+                Code::E0624,
+                span,
+                format!(
+                    "'with fn {}' must be invoked in a 'with' statement",
+                    self.hir.definition(id).name.value
+                ),
+            );
         }
 
         if !env.flags.shadow
@@ -695,6 +686,19 @@ impl Checker<'_> {
         }
 
         let bound = self.check_call_arguments(env, &call, &generics, def_id, call_args, span);
+        if !env.flags.shadow
+            && let Some(id) = def_id
+            && self.hir.is_with_fn(id)
+            && self.allowed_with_call_expr == Some((env.ctx.file, call_expr))
+            && let Some(row) = self.call_with_effect_row(id, &generics)
+        {
+            if !row.concrete.is_empty() {
+                self.effects.with_call_effects.insert(span, row.concrete);
+            }
+            if !row.vars.is_empty() {
+                self.effects.with_call_effect_vars.insert(span, row.vars);
+            }
+        }
         if !env.flags.shadow
             && !is_ctl_resume
             && env.ctx.phase != crate::env::Phase::TypeEval

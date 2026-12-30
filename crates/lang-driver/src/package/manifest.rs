@@ -118,6 +118,17 @@ pub struct ResolvedWorkspace {
     pub members: Vec<WorkspaceMember>,
 }
 
+/// Declarative `[[ffi.c]]` native/C companion source bundle in `ril.toml`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ManifestFfiC {
+    pub module: Option<String>,
+    pub sources: Vec<PathBuf>,
+    pub include_dirs: Vec<PathBuf>,
+    pub defines: Vec<String>,
+    pub cflags: Vec<String>,
+    pub libs: Vec<String>,
+}
+
 /// Parsed subset of a `ril.toml` package or repository manifest.
 #[derive(Clone, Debug, Default)]
 pub struct PackageManifest {
@@ -131,6 +142,7 @@ pub struct PackageManifest {
     pub native_target: Option<NativeTargetConfig>,
     pub js_targets: BTreeMap<String, JsTargetConfig>,
     pub c_target: Option<CTargetConfig>,
+    pub ffi_c: Vec<ManifestFfiC>,
     pub dependencies: BTreeMap<String, PathBuf>,
     pub dev_dependencies: BTreeMap<String, PathBuf>,
     pub lint: lang_lint::LintConfig,
@@ -188,13 +200,116 @@ pub(super) fn is_valid_module_ident(s: &str) -> bool {
     lang_syntax::lexer::word_kind(&derived) == Some(lang_syntax::lexer::Word::Pascal)
 }
 
-/// Parse a `ril.toml` manifest (`[package]`, `[dependencies]`, `[targets]`, `[lint]`, `[lint.options]`).
+fn validate_ffi_c_rel_path(raw: &str, line_no: usize, field: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.starts_with('/') || raw.contains('\\') || raw.contains('\0') {
+        return Err(format!(
+            "ril.toml:{line_no}: `ffi.c.{field}` path `{raw}` must be a clean relative `/` path"
+        ));
+    }
+    let path = PathBuf::from(raw);
+    if path.is_absolute()
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(format!(
+            "ril.toml:{line_no}: `ffi.c.{field}` path `{raw}` cannot escape package root"
+        ));
+    }
+    Ok(path)
+}
+
+fn validate_ffi_c_define(raw: &str, line_no: usize) -> Result<(), String> {
+    let (name, val) = match raw.split_once('=') {
+        Some((n, v)) => (n, Some(v)),
+        None => (raw, None),
+    };
+    let mut chars = name.chars();
+    let valid_name = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let valid_val = val.is_none_or(|v| {
+        !v.is_empty()
+            && v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '+' | '-'))
+    });
+    if !valid_name || !valid_val {
+        return Err(format!(
+            "ril.toml:{line_no}: invalid `ffi.c.defines` entry `{raw}`"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_ffi_c_lib(raw: &str, line_no: usize) -> Result<(), String> {
+    let ok = !raw.is_empty()
+        && !raw.starts_with('-')
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-'));
+    if !ok {
+        return Err(format!(
+            "ril.toml:{line_no}: invalid `ffi.c.libs` entry `{raw}`"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_ffi_c_flag(raw: &str, line_no: usize) -> Result<(), String> {
+    let allowed_exact = matches!(
+        raw,
+        "-std=c99"
+            | "-std=c11"
+            | "-std=gnu99"
+            | "-std=gnu11"
+            | "-fno-strict-aliasing"
+            | "-fwrapv"
+            | "-O0"
+            | "-O1"
+            | "-O2"
+            | "-O3"
+            | "-Os"
+    );
+    let allowed_wno = raw.strip_prefix("-Wno-").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    });
+    if !allowed_exact && !allowed_wno {
+        return Err(format!(
+            "ril.toml:{line_no}: disallowed `ffi.c.cflags` entry `{raw}` (only `-std=c99|c11|gnu99|gnu11`, `-Wno-*`, `-fno-strict-aliasing`, `-fwrapv`, `-O0|1|2|3|s` are permitted)"
+        ));
+    }
+    Ok(())
+}
+
+/// Parse a `ril.toml` manifest (`[package]`, `[dependencies]`, `[[ffi.c]]`, `[targets]`, `[lint]`, `[lint.options]`).
 pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
     let mut manifest = PackageManifest::default();
     let mut section = String::new();
     let logical_entries = toml_lite::collect_logical_entries(text)?;
 
     for (line_no, line) in logical_entries {
+        if let Some(arr_header) = line.strip_prefix("[[").and_then(|s| s.strip_suffix("]]"))
+            && !line.contains('=')
+        {
+            let name = arr_header.trim();
+            if name == "ffi.c" {
+                section = "ffi.c".to_owned();
+                manifest.ffi_c.push(ManifestFfiC::default());
+                continue;
+            }
+            return Err(format!(
+                "ril.toml:{line_no}: unknown array-of-tables section `[[{name}]]`"
+            ));
+        }
         if let Some(header) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
             && !line.contains('=')
         {
@@ -205,6 +320,8 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                 manifest
                     .workspace
                     .get_or_insert_with(WorkspaceConfig::default);
+            } else if section == "ffi.c" {
+                manifest.ffi_c.push(ManifestFfiC::default());
             } else if section.starts_with("lint.") && section != "lint.options" {
                 return Err(format!(
                     "ril.toml:{line_no}: unknown lint section `[{section}]`"
@@ -256,6 +373,74 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                 },
                 _ => {}
             },
+            "ffi.c" => {
+                let entry = manifest
+                    .ffi_c
+                    .last_mut()
+                    .ok_or_else(|| format!("ril.toml:{line_no}: missing `[[ffi.c]]` header"))?;
+                match key {
+                    "module" => {
+                        let m = toml_lite::unquote_string(value).ok_or_else(|| {
+                            format!("ril.toml:{line_no}: expected string for `ffi.c.module`")
+                        })?;
+                        if m.is_empty() || m.split('/').any(|seg| !is_valid_snake_ident(seg)) {
+                            return Err(format!(
+                                "ril.toml:{line_no}: invalid `ffi.c.module` value `{m}`"
+                            ));
+                        }
+                        entry.module = Some(m);
+                    }
+                    "sources" => {
+                        let items = toml_lite::parse_string_array(value, line_no, "ffi.c.sources")?;
+                        for item in items {
+                            let rel = validate_ffi_c_rel_path(&item, line_no, "sources")?;
+                            if rel.extension().and_then(|e| e.to_str()) != Some("c") {
+                                return Err(format!(
+                                    "ril.toml:{line_no}: `ffi.c.sources` entry `{item}` must have `.c` extension"
+                                ));
+                            }
+                            entry.sources.push(rel);
+                        }
+                    }
+                    "include_dirs" => {
+                        let items =
+                            toml_lite::parse_string_array(value, line_no, "ffi.c.include_dirs")?;
+                        for item in items {
+                            entry.include_dirs.push(validate_ffi_c_rel_path(
+                                &item,
+                                line_no,
+                                "include_dirs",
+                            )?);
+                        }
+                    }
+                    "defines" => {
+                        let items = toml_lite::parse_string_array(value, line_no, "ffi.c.defines")?;
+                        for item in items {
+                            validate_ffi_c_define(&item, line_no)?;
+                            entry.defines.push(item);
+                        }
+                    }
+                    "cflags" => {
+                        let items = toml_lite::parse_string_array(value, line_no, "ffi.c.cflags")?;
+                        for item in items {
+                            validate_ffi_c_flag(&item, line_no)?;
+                            entry.cflags.push(item);
+                        }
+                    }
+                    "libs" => {
+                        let items = toml_lite::parse_string_array(value, line_no, "ffi.c.libs")?;
+                        for item in items {
+                            validate_ffi_c_lib(&item, line_no)?;
+                            entry.libs.push(item);
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "ril.toml:{line_no}: unknown `ffi.c` key `{key}` (expected `module`, `sources`, `include_dirs`, `defines`, `cflags`, or `libs`)"
+                        ));
+                    }
+                }
+            }
             "dependencies" | "dev-dependencies" => {
                 if matches!(key, "std" | "pkg" | "super") {
                     return Err(format!(
@@ -643,6 +828,17 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
             "ril.toml: `test.gc_stress = true` cannot be used with `gc` in `package.no`".to_owned(),
         );
     }
+    if manifest
+        .c_target
+        .as_ref()
+        .is_some_and(|c| c.freestanding == Some(true))
+        && manifest.ffi_c.iter().any(|spec| !spec.libs.is_empty())
+    {
+        return Err(
+            "ril.toml: `ffi.c.libs` cannot be non-empty when `target.c.freestanding = true`"
+                .to_owned(),
+        );
+    }
     if let Some(ws) = &manifest.workspace {
         if ws.members.is_empty() {
             return Err("ril.toml: `[workspace].members` cannot be empty".to_owned());
@@ -1011,5 +1207,68 @@ ldflags = ["-Wl,-s"]
             "32-bit triple must be rejected in [target.native]"
         );
         assert!(parse_manifest("[target.native]\nunknown = 1\n").is_err());
+    }
+
+    #[test]
+    fn parses_and_validates_ffi_c_sections() {
+        let text = r#"
+[package]
+name = "crypto_wrap"
+
+[[ffi.c]]
+sources = ["vendor/core.c"]
+include_dirs = ["vendor/include"]
+defines = ["NDEBUG", "WRAP_VER=2"]
+cflags = ["-O2", "-Wno-unused-parameter", "-std=c99"]
+
+[[ffi.c]]
+module = "sub/extra"
+sources = ["vendor/extra.c"]
+libs = ["m"]
+"#;
+        let m = parse_manifest(text).expect("valid [[ffi.c]] manifest");
+        assert_eq!(m.ffi_c.len(), 2);
+        assert_eq!(m.ffi_c[0].module, None);
+        assert_eq!(m.ffi_c[0].sources, vec![PathBuf::from("vendor/core.c")]);
+        assert_eq!(
+            m.ffi_c[0].include_dirs,
+            vec![PathBuf::from("vendor/include")]
+        );
+        assert_eq!(m.ffi_c[0].defines, vec!["NDEBUG", "WRAP_VER=2"]);
+        assert_eq!(
+            m.ffi_c[0].cflags,
+            vec!["-O2", "-Wno-unused-parameter", "-std=c99"]
+        );
+        assert_eq!(m.ffi_c[1].module.as_deref(), Some("sub/extra"));
+        assert_eq!(m.ffi_c[1].libs, vec!["m"]);
+    }
+
+    #[test]
+    fn rejects_unsafe_ffi_c_configs() {
+        // Parent traversal & absolute paths
+        assert!(parse_manifest("[[ffi.c]]\nsources = [\"../escape.c\"]\n").is_err());
+        assert!(parse_manifest("[[ffi.c]]\nsources = [\"/etc/passwd.c\"]\n").is_err());
+        assert!(parse_manifest("[[ffi.c]]\ninclude_dirs = [\"../inc\"]\n").is_err());
+        // Non-.c source
+        assert!(parse_manifest("[[ffi.c]]\nsources = [\"vendor/foo.cpp\"]\n").is_err());
+        // Disallowed cflags (linker injection, include injection, response files)
+        assert!(parse_manifest("[[ffi.c]]\ncflags = [\"-Wl,-rpath,/tmp\"]\n").is_err());
+        assert!(parse_manifest("[[ffi.c]]\ncflags = [\"-I/usr/include\"]\n").is_err());
+        assert!(parse_manifest("[[ffi.c]]\ncflags = [\"-include\"]\n").is_err());
+        assert!(parse_manifest("[[ffi.c]]\ncflags = [\"@args.rsp\"]\n").is_err());
+        // Invalid defines & libs
+        assert!(parse_manifest("[[ffi.c]]\ndefines = [\"1BAD\"]\n").is_err());
+        assert!(parse_manifest("[[ffi.c]]\ndefines = [\"FOO;rm -rf\"]\n").is_err());
+        assert!(parse_manifest("[[ffi.c]]\nlibs = [\"-lm\"]\n").is_err());
+        assert!(parse_manifest("[[ffi.c]]\nlibs = [\"../bad\"]\n").is_err());
+        // Unknown key
+        assert!(parse_manifest("[[ffi.c]]\nldflags = [\"-s\"]\n").is_err());
+        // Freestanding forbids non-empty libs
+        assert!(
+            parse_manifest(
+                "[target.c]\nfreestanding = true\n\n[[ffi.c]]\nsources = [\"vendor/a.c\"]\nlibs = [\"m\"]\n"
+            )
+            .is_err()
+        );
     }
 }

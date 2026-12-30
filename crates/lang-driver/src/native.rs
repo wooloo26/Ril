@@ -13,7 +13,7 @@ use lang_session::{ExecOutput, VirtualPackage, run_worker};
 use lang_source::diag::Diagnostic;
 use serde::{Deserialize, Serialize};
 
-use crate::{CompileOptions, Compiler, Driver, incremental::MirKey};
+use crate::{CompileOptions, Compiler, Driver, IncrementalCache, incremental::MirKey};
 
 type Result<T> = std::result::Result<T, Vec<Diagnostic>>;
 
@@ -379,13 +379,26 @@ impl Compiler {
         let compiled = self.lower_arc(package)?;
         let use_core_rt = cranelift::program_uses_core_runtime(&compiled);
         let triple = package.triple.as_deref();
+        let mut extra_ldflags: Vec<String> = link_opts.ldflags.to_vec();
         let _ffi_tmp = if lang_cgen_c::ffi::has_c_foreign_fns(&compiled) {
-            let (tmp, extra_objs) =
-                compile_native_decl_c_objects(package, &compiled, use_core_rt, triple, link_opts)?;
+            let (tmp, extra_objs, lib_flags) = compile_native_decl_c_objects(
+                package,
+                &compiled,
+                use_core_rt,
+                triple,
+                link_opts,
+                false,
+                self.cache().and_then(IncrementalCache::disk_dir),
+            )?;
             links.extend(extra_objs);
+            extra_ldflags.extend(lib_flags);
             Some(tmp)
         } else {
             None
+        };
+        let effective_link_opts = NativeLinkOptions {
+            ldflags: &extra_ldflags,
+            ..*link_opts
         };
         if cgu_count <= 1 {
             let object = self.compile_object(package)?;
@@ -395,11 +408,18 @@ impl Compiler {
                 output,
                 use_core_rt,
                 triple,
-                link_opts,
+                &effective_link_opts,
             )
         } else {
             let objects = self.compile_objects(package, cgu_count)?;
-            link_objects_with_options(&objects, &links, output, use_core_rt, triple, link_opts)
+            link_objects_with_options(
+                &objects,
+                &links,
+                output,
+                use_core_rt,
+                triple,
+                &effective_link_opts,
+            )
         }
     }
 
@@ -536,10 +556,19 @@ impl Compiler {
         }
 
         let mut extra_links: Vec<PathBuf> = links.to_vec();
+        let mut extra_lib_flags: Vec<String> = Vec::new();
         let _ffi_tmp = if lang_cgen_c::ffi::has_c_foreign_fns(&compiled) {
-            let (tmp, extra_objs) =
-                compile_native_decl_c_objects(package, &compiled, use_core_rt, triple, link_opts)?;
+            let (tmp, extra_objs, lib_flags) = compile_native_decl_c_objects(
+                package,
+                &compiled,
+                use_core_rt,
+                triple,
+                link_opts,
+                package.unit == lang_session::Unit::Cdylib,
+                self.cache().and_then(IncrementalCache::disk_dir),
+            )?;
             extra_links.extend(extra_objs);
+            extra_lib_flags.extend(lib_flags);
             Some(tmp)
         } else {
             None
@@ -607,6 +636,7 @@ impl Compiler {
                 }
             }
             link_cmd.args(link_opts.ldflags);
+            link_cmd.args(&extra_lib_flags);
             link_cmd.arg("-o").arg(&out_lib);
             let link_out = link_cmd.output().map_err(failure)?;
             if !link_out.status.success() {
@@ -1099,99 +1129,27 @@ where
     )
 }
 
-fn compile_native_decl_c_objects(
+pub(crate) fn compile_native_decl_c_objects(
     package: &VirtualPackage,
     compiled: &mir::Program,
     use_core_rt: bool,
     triple: Option<&str>,
     link_opts: &NativeLinkOptions<'_>,
-) -> Result<(tempfile::TempDir, Vec<PathBuf>)> {
+    is_cdylib: bool,
+    cache_dir: Option<&Path>,
+) -> Result<(tempfile::TempDir, Vec<PathBuf>, Vec<String>)> {
     let (cc, cc_extra_args) = resolve_cross_cc(triple, link_opts).map_err(failure)?;
-    let (decl_headers, thunk_src) =
-        lang_cgen_c::ffi::emit_native_decl_c_artifacts(compiled, use_core_rt)
-            .map_err(|e| vec![e])?;
-    let tmp = tempfile::tempdir().map_err(failure)?;
-    for (name, content) in &decl_headers {
-        fs::write(tmp.path().join(name), content).map_err(failure)?;
-    }
-    let thunk_c = tmp.path().join("__ril_decl_thunk.c");
-    fs::write(&thunk_c, &thunk_src).map_err(failure)?;
-
-    // Collect companion `*.ffi.c` files from entry dir and all source file dirs.
-    let mut search_dirs: Vec<PathBuf> = Vec::new();
-    if let Some(p) = package.entry.parent()
-        && !p.as_os_str().is_empty()
-    {
-        search_dirs.push(p.to_path_buf());
-    }
-    for path in package.files.keys() {
-        if let Some(p) = path.parent()
-            && !p.as_os_str().is_empty()
-            && !search_dirs.contains(&p.to_path_buf())
-        {
-            search_dirs.push(p.to_path_buf());
-        }
-    }
-    for ffn in &compiled.foreign_fns {
-        if ffn.decl_target == "c"
-            && let Some(p) = Path::new(&ffn.source_file).parent()
-            && !p.as_os_str().is_empty()
-            && !search_dirs.contains(&p.to_path_buf())
-        {
-            search_dirs.push(p.to_path_buf());
-        }
-    }
-    let mut needed_stems: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for (name, _) in &decl_headers {
-        if let Some(stem) = name.strip_suffix(".decl.h") {
-            needed_stems.insert(format!("{stem}.ffi.c"));
-        }
-    }
-    let mut c_sources: Vec<PathBuf> = vec![thunk_c];
-    let mut ffi_files: Vec<PathBuf> = Vec::new();
-    for dir in &search_dirs {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if let Some(fname) = p.file_name().and_then(|n| n.to_str())
-                    && needed_stems.contains(fname)
-                    && !ffi_files.contains(&p)
-                {
-                    ffi_files.push(p);
-                }
-            }
-        }
-    }
-    ffi_files.sort();
-    c_sources.extend(ffi_files);
-
-    let mut obj_paths = Vec::with_capacity(c_sources.len());
-    for (idx, c_src) in c_sources.iter().enumerate() {
-        let obj = tmp.path().join(format!("decl_c_{idx}.o"));
-        let mut cmd = Command::new(&cc);
-        cmd.args(&cc_extra_args)
-            .arg("-std=c11")
-            .arg("-O2")
-            .arg("-c");
-        if let Some(sysroot) = link_opts.sysroot {
-            cmd.arg(format!("--sysroot={}", sysroot.display()));
-        }
-        cmd.arg("-I").arg(tmp.path());
-        for dir in &search_dirs {
-            cmd.arg("-I").arg(dir);
-        }
-        cmd.arg(c_src).arg("-o").arg(&obj);
-        let out = cmd.output().map_err(failure)?;
-        if !out.status.success() {
-            return Err(failure(format!(
-                "C11 compiler `{cc}` failed compiling {}:\n{}",
-                c_src.display(),
-                String::from_utf8_lossy(&out.stderr)
-            )));
-        }
-        obj_paths.push(obj);
-    }
-    Ok((tmp, obj_paths))
+    crate::ffi_c::compile_native_plan(
+        package,
+        compiled,
+        use_core_rt,
+        triple,
+        &cc,
+        &cc_extra_args,
+        link_opts.sysroot,
+        is_cdylib,
+        cache_dir,
+    )
 }
 
 impl Driver {
@@ -1233,21 +1191,6 @@ impl Driver {
         cranelift::jit_with_opt_and_args(&wire.program, wire.opt_level.to_backend(), wire.argv)
             .map_err(|err| vec![err])
     }
-}
-
-pub(crate) fn link_objects(
-    objects: &[Vec<u8>],
-    links: &[PathBuf],
-    output: &Path,
-    use_core_rt: bool,
-    triple: Option<&str>,
-    cc_override: Option<&str>,
-) -> Result<()> {
-    let link_opts = NativeLinkOptions {
-        linker: cc_override,
-        ..NativeLinkOptions::default()
-    };
-    link_objects_with_options(objects, links, output, use_core_rt, triple, &link_opts)
 }
 
 pub(crate) fn link_objects_with_options(

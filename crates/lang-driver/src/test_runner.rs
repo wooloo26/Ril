@@ -21,6 +21,7 @@ use lang_cgen_js::JsEmitOptions;
 use lang_cgen_native as cranelift;
 use lang_cgen_py::PyEmitOptions;
 use lang_mir as mir;
+use lang_session::VirtualPackage;
 use lang_source::{
     diag::Diagnostic,
     span::{FileId, SourceMap},
@@ -33,7 +34,6 @@ use crate::{
     c::find_c_compiler,
     js::{find_node, to_node_path},
     load_test_target,
-    native::link_objects,
     py::find_python,
 };
 
@@ -440,6 +440,8 @@ fn run_command_with_timeout(
 }
 
 fn build_temp_test_binary(
+    compiler: &Compiler,
+    package: &VirtualPackage,
     program: &mir::Program,
     opt_level: cranelift::OptLevel,
 ) -> Result<(tempfile::TempDir, PathBuf), Vec<Diagnostic>> {
@@ -451,7 +453,38 @@ fn build_temp_test_binary(
         "test_bin"
     };
     let test_bin = tmp_dir.path().join(exe_name);
-    link_objects(&[object], &[], &test_bin, false, None, None)?;
+    let use_core_rt = cranelift::program_uses_core_runtime(program);
+    let link_opts = crate::native::NativeLinkOptions::default();
+    let mut links = Vec::new();
+    let mut extra_ldflags = Vec::new();
+    let _ffi_tmp = if lang_cgen_c::ffi::has_c_foreign_fns(program) {
+        let (ftmp, extra_objs, lib_flags) = crate::native::compile_native_decl_c_objects(
+            package,
+            program,
+            use_core_rt,
+            None,
+            &link_opts,
+            false,
+            compiler.cache().and_then(|c| c.disk_dir()),
+        )?;
+        links.extend(extra_objs);
+        extra_ldflags.extend(lib_flags);
+        Some(ftmp)
+    } else {
+        None
+    };
+    let effective_opts = crate::native::NativeLinkOptions {
+        ldflags: &extra_ldflags,
+        ..link_opts
+    };
+    crate::native::link_objects_with_options(
+        &[object],
+        &links,
+        &test_bin,
+        use_core_rt,
+        None,
+        &effective_opts,
+    )?;
     Ok((tmp_dir, test_bin))
 }
 
@@ -792,8 +825,14 @@ fn run_backend_for_target(
                 compiler.lower_options_for(loaded.package.no, analysis),
             )
             .map_err(|d| vec![d])?;
-            if backend == TestBackend::Aot {
-                let (_tmp_dir, test_bin) = build_temp_test_binary(&lowered.program, backend_opt)?;
+            let needs_aot_for_ffi = lang_cgen_c::ffi::has_c_foreign_fns(&lowered.program);
+            if backend == TestBackend::Aot || needs_aot_for_ffi {
+                let (_tmp_dir, test_bin) = build_temp_test_binary(
+                    compiler,
+                    &loaded.package,
+                    &lowered.program,
+                    backend_opt,
+                )?;
                 let all_indices: Vec<usize> = (0..runnable.len()).collect();
                 Ok(execute_aot_indices(
                     target_name,
@@ -809,6 +848,7 @@ fn run_backend_for_target(
                 ))
             } else {
                 execute_jit_two_tier(
+                    compiler,
                     target_name,
                     loaded,
                     typed,
@@ -998,6 +1038,49 @@ fn run_backend_for_target(
                     vec![Diagnostic::unsupported(format!("write ril_core_rt.h: {e}"))]
                 })?;
             }
+            for (name, content) in &c_out.decl_headers {
+                fs::write(tmp_dir.path().join(name), content).map_err(|e| {
+                    vec![Diagnostic::unsupported(format!(
+                        "write C decl header `{name}`: {e}"
+                    ))]
+                })?;
+            }
+            let staged = crate::ffi_c::stage_c_plan(
+                &loaded.package,
+                &lowered.program,
+                tmp_dir.path(),
+                None,
+                &c_out.decl_headers,
+                "test_suite",
+            )?;
+            let mut vendor_objs = Vec::with_capacity(staged.vendor_units.len());
+            for (idx, unit) in staged.vendor_units.iter().enumerate() {
+                let obj = tmp_dir.path().join(format!("vendor_{idx}.o"));
+                let mut vcmd = Command::new(&cc);
+                vcmd.arg("-O1").arg("-c").arg("-I").arg(tmp_dir.path());
+                if !cfg!(target_os = "windows") {
+                    vcmd.arg("-fPIC");
+                }
+                for inc in &unit.include_dirs {
+                    vcmd.arg("-I").arg(inc);
+                }
+                for def in &unit.defines {
+                    vcmd.arg(format!("-D{def}"));
+                }
+                vcmd.args(&unit.cflags);
+                vcmd.arg(&unit.source).arg("-o").arg(&obj);
+                let vout = vcmd
+                    .output()
+                    .map_err(|e| vec![Diagnostic::unsupported(format!("spawn {cc}: {e}"))])?;
+                if !vout.status.success() {
+                    return Err(vec![Diagnostic::unsupported(format!(
+                        "C11 vendor compile failed for `{}`:\n{}",
+                        unit.source.display(),
+                        String::from_utf8_lossy(&vout.stderr)
+                    ))]);
+                }
+                vendor_objs.push(obj);
+            }
             let exe_path = tmp_dir
                 .path()
                 .join(format!("test_suite{}", std::env::consts::EXE_SUFFIX));
@@ -1006,12 +1089,25 @@ fn run_backend_for_target(
                 .arg("-std=c11")
                 .arg("-O1")
                 .arg("-I")
-                .arg(tmp_dir.path())
-                .arg(&c_path)
-                .arg("-o")
-                .arg(&exe_path);
+                .arg(tmp_dir.path());
+            for unit in &staged.vendor_units {
+                for inc in &unit.include_dirs {
+                    build.arg("-I").arg(inc);
+                }
+            }
+            build.arg(&c_path);
+            for ffi_c in &staged.companion_files {
+                build.arg(ffi_c);
+            }
+            for obj in &vendor_objs {
+                build.arg(obj);
+            }
+            build.arg("-o").arg(&exe_path);
             if !cfg!(target_os = "windows") {
                 build.arg("-lm").arg("-lpthread");
+            }
+            for lib in &staged.libs {
+                build.arg(format!("-l{lib}"));
             }
             let build_out = build
                 .output()
@@ -1167,6 +1263,7 @@ fn execute_aot_indices(
 
 #[allow(clippy::too_many_arguments)]
 fn execute_jit_two_tier(
+    compiler: &Compiler,
     target_name: &str,
     loaded: &LoadedTestTarget,
     typed: &lang_ty::TypedProgram,
@@ -1255,7 +1352,9 @@ fn execute_jit_two_tier(
     // Compiles a single temp AOT binary from the already-lowered MIR (1-3ms per test),
     // falling back to `--__test_worker --single` only if no C linker is available.
     if !tier2_indices.is_empty() && !(fail_fast && failed_any) {
-        if let Ok((_tmp_dir, test_bin)) = build_temp_test_binary(&lowered.program, backend_opt) {
+        if let Ok((_tmp_dir, test_bin)) =
+            build_temp_test_binary(compiler, &loaded.package, &lowered.program, backend_opt)
+        {
             let tier2_records = execute_aot_indices(
                 target_name,
                 typed,

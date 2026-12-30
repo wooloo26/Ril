@@ -5440,3 +5440,10 @@ mut fn evil(n: Nat, mut cell: Cell) @no(diverge) -> () {
         evil(n - 1, mut cell)
     }
 }
+
+-- @case generic_with_fn_mismatched_effect_arg_rejected_e0624 compile-fail E0624
+eff Ask<T> { fn ask() -> T }
+with fn bad_provide<T>(_v: T) @with(Ask<T>) -> () {
+--      ^ E0624
+    with Ask<int>::ask = \-> 1
+}

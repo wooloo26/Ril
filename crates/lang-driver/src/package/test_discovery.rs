@@ -10,7 +10,7 @@ use super::{
     MountInfo, PackageManifest, TestManifestConfig, default_root_resource_roots,
     loader::{
         check_manifest_cycles, check_no_stuttering_pkg_subdir, load_package_with_paths,
-        load_pending_files, queue_stdlib_overlays, register_dependencies,
+        load_pending_files, queue_stdlib_overlays, register_dependencies, resolve_ffi_c_specs,
     },
     manifest::{find_package_manifest, parse_manifest},
 };
@@ -479,6 +479,17 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
 
     if let Some((manifest_dir, manifest)) = &manifest_parsed {
         check_no_stuttering_pkg_subdir(manifest_dir, manifest)?;
+        let root_ffi = resolve_ffi_c_specs(manifest_dir, manifest)?;
+        if !root_ffi.is_empty() {
+            if matches!(target.kind, TestTargetKind::BlackBox)
+                && let Some(pkg_name) = &target.package_name
+            {
+                package
+                    .ffi_c_specs
+                    .insert(pkg_name.clone(), root_ffi.clone());
+            }
+            package.ffi_c_specs.insert(entry_mount.to_owned(), root_ffi);
+        }
         if matches!(target.kind, TestTargetKind::BlackBox)
             && let Some(pkg_name) = &target.package_name
         {

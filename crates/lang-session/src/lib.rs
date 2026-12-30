@@ -113,10 +113,22 @@ impl VirtualFile {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub struct FfiCSpec {
+    pub pkg_root: PathBuf,
+    pub module: Option<String>,
+    pub sources: Vec<PathBuf>,
+    pub include_dirs: Vec<PathBuf>,
+    pub defines: Vec<String>,
+    pub cflags: Vec<String>,
+    pub libs: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct VirtualPackage {
     pub unit: Unit,
     pub files: BTreeMap<PathBuf, VirtualFile>,
+    pub disk_paths: BTreeMap<PathBuf, PathBuf>,
     pub entry: PathBuf,
     pub budget: Option<u64>,
     pub resources: BTreeMap<(String, PathBuf), Arc<[u8]>>,
@@ -124,6 +136,7 @@ pub struct VirtualPackage {
     pub package_roots: BTreeMap<String, PathBuf>,
     pub package_names: BTreeMap<String, String>,
     pub dep_mounts: BTreeMap<(String, String), String>,
+    pub ffi_c_specs: BTreeMap<String, Vec<FfiCSpec>>,
     pub resource_errors: BTreeMap<(String, String), String>,
     pub allow_resources: bool,
     pub target: CompileTarget,
@@ -136,6 +149,7 @@ impl VirtualPackage {
         Self {
             unit,
             files: BTreeMap::new(),
+            disk_paths: BTreeMap::new(),
             entry: unit.entry().into(),
             budget: None,
             resources: BTreeMap::new(),
@@ -146,6 +160,7 @@ impl VirtualPackage {
             package_roots: BTreeMap::new(),
             package_names: BTreeMap::new(),
             dep_mounts: BTreeMap::new(),
+            ffi_c_specs: BTreeMap::new(),
             resource_errors: BTreeMap::new(),
             allow_resources: true,
             target: CompileTarget::Native,

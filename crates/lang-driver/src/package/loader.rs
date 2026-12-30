@@ -317,6 +317,65 @@ pub(super) fn load_stdlib_package(
     Ok((package, disk_paths))
 }
 
+pub(super) fn resolve_ffi_c_specs(
+    manifest_dir: &Path,
+    manifest: &PackageManifest,
+) -> Result<Vec<lang_session::FfiCSpec>, String> {
+    if manifest.ffi_c.is_empty() {
+        return Ok(Vec::new());
+    }
+    let canon_root = manifest_dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", manifest_dir.display()))?;
+    let mut out = Vec::with_capacity(manifest.ffi_c.len());
+    for entry in &manifest.ffi_c {
+        for rel in &entry.sources {
+            let full = canon_root.join(rel);
+            let canon = full.canonicalize().map_err(|e| {
+                format!(
+                    "{}: missing `ffi.c.sources` file `{}`: {e}",
+                    manifest_dir.display(),
+                    rel.display()
+                )
+            })?;
+            if !canon.starts_with(&canon_root) || !canon.is_file() {
+                return Err(format!(
+                    "{}: `ffi.c.sources` entry `{}` escapes package root or is not a file",
+                    manifest_dir.display(),
+                    rel.display()
+                ));
+            }
+        }
+        for rel in &entry.include_dirs {
+            let full = canon_root.join(rel);
+            let canon = full.canonicalize().map_err(|e| {
+                format!(
+                    "{}: missing `ffi.c.include_dirs` directory `{}`: {e}",
+                    manifest_dir.display(),
+                    rel.display()
+                )
+            })?;
+            if !canon.starts_with(&canon_root) || !canon.is_dir() {
+                return Err(format!(
+                    "{}: `ffi.c.include_dirs` entry `{}` escapes package root or is not a directory",
+                    manifest_dir.display(),
+                    rel.display()
+                ));
+            }
+        }
+        out.push(lang_session::FfiCSpec {
+            pkg_root: canon_root.clone(),
+            module: entry.module.clone(),
+            sources: entry.sources.clone(),
+            include_dirs: entry.include_dirs.clone(),
+            defines: entry.defines.clone(),
+            cflags: entry.cflags.clone(),
+            libs: entry.libs.clone(),
+        });
+    }
+    Ok(out)
+}
+
 pub(super) fn check_no_stuttering_pkg_subdir(
     manifest_dir: &Path,
     manifest: &PackageManifest,
@@ -376,6 +435,10 @@ pub(super) fn register_dependencies(
             };
             if let Some((ref dep_dir, ref dep_m)) = dep_manifest_opt {
                 check_no_stuttering_pkg_subdir(dep_dir, dep_m)?;
+                let dep_ffi = resolve_ffi_c_specs(dep_dir, dep_m)?;
+                if !dep_ffi.is_empty() {
+                    package.ffi_c_specs.insert(chosen.clone(), dep_ffi);
+                }
             }
             package
                 .resource_roots
@@ -581,6 +644,18 @@ pub fn load_package_with_paths(
     if let Some((manifest_dir, manifest)) = &manifest_info {
         check_manifest_cycles(manifest_dir, manifest)?;
         check_no_stuttering_pkg_subdir(manifest_dir, manifest)?;
+        let root_ffi = resolve_ffi_c_specs(manifest_dir, manifest)?;
+        if !root_ffi.is_empty() {
+            if in_manifest_tests
+                && !manifest.is_stdlib
+                && let Some(pkg_name) = &manifest.name
+            {
+                package
+                    .ffi_c_specs
+                    .insert(pkg_name.clone(), root_ffi.clone());
+            }
+            package.ffi_c_specs.insert(entry_mount.to_owned(), root_ffi);
+        }
         if in_manifest_tests
             && !manifest.is_stdlib
             && let Some(pkg_name) = &manifest.name
@@ -937,5 +1012,6 @@ pub(super) fn load_pending_files(
             package.package_roots.insert(mount.clone(), root.clone());
         }
     }
+    package.disk_paths = disk_paths.clone();
     Ok(())
 }

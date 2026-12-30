@@ -339,8 +339,9 @@ pkg fn parse_import() @Parser -> !<Import, Diagnostic> {
     var file: ?[]Name = None
     let mut modules: []Name = []
     let next_k = State::peek_kind(1)
-    let is_file_root = next_k == Some(Kind::Slash) || State::is_text("pkg") ||
-        State::current()._.kind == Kind::Ident(IdentKind::Value)
+    let is_file_root = next_k == Some(Kind::Slash) ||
+        ((State::is_text("pkg") || State::current()._.kind == Kind::Ident(IdentKind::Value)) &&
+            next_k != Some(Kind::Eq))
     match {
         is_file_root -> {
             let cur_sp = State::cur_span()

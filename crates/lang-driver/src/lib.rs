@@ -29,6 +29,8 @@ use lang_ty::{self as ty, TypedProgram};
 pub mod c;
 pub mod doc;
 #[cfg(feature = "native")]
+mod ffi_c;
+#[cfg(feature = "native")]
 mod file_lock;
 pub mod fix;
 pub mod fmt_tool;

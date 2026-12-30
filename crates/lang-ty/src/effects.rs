@@ -672,7 +672,14 @@ impl Checker<'_> {
             return Some(super::EffectRow::default());
         }
         let mut local = Env::new(def.name.span.file, def.scope);
-        local.generics_mut().values.clone_from(generics);
+        for (&gid, val) in generics {
+            let norm_val = match val {
+                GenericValue::Type(t) => GenericValue::Type(self.normalize(t)),
+                GenericValue::Data(v) => GenericValue::Data(v.clone()),
+                GenericValue::Effects(r) => GenericValue::Effects(self.normalize_effect_row(r)),
+            };
+            local.generics_mut().values.insert(gid, norm_val);
+        }
         let (raw, _, _) = self.expand_effect_paths(
             &mut local,
             &function.signature.obligations.with_effects,
