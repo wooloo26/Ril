@@ -12,7 +12,7 @@ use pkg/parser/cursor::(FileKind, TokenCursor)
 use pkg/spans::(SourceFile, Span)
 use pkg/spans
 use pkg/token
-use pkg/token::(IdentKind, Kind, Kw, Token, Word)
+use pkg/token::(IdentKind, Kind, Kw, Word)
 
 -- Generic-argument angle disambiguation mode for path parsing.
 pub type sum Angle {

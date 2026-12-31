@@ -8,7 +8,6 @@ use std/async_io
 use std/async_io::(Host, Ring, Simulated)
 use std/bits
 use std/fd
-use std/fd::Fd
 use std/net
 use std/parallel
 use std/platform

@@ -5579,7 +5579,6 @@ fn bad(a: U32, b: int) -> int { apply<U32, int>(a, b, small) }
 
 -- @case fd_transfer_count_is_bounded_by_request compile-pass
 use std/fd
-use std/fd::Fd
 ref fn remaining(ref file: Fd, data: bytes, requested: U62) @io @no(gc) -> !<U62, Fd::Error> {
     let written = Fd::write(ref file, data, 0, requested)?
     Ok(requested - written)

@@ -564,7 +564,7 @@ pub const PANIC_IN_FALLIBLE_FN: LintDescriptor = LintDescriptor {
     is_pedantic: false,
 };
 
-// Style (9)
+// Style
 pub const IMPORT_ORDER: LintDescriptor = LintDescriptor {
     id: "import_order",
     category: LintCategory::Style,
@@ -591,6 +591,26 @@ pub const REDUNDANT_IMPORT_ALIAS: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Hir,
     summary: "Import alias matches the default imported name",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_TYPE_QUALIFICATION: LintDescriptor = LintDescriptor {
+    id: "redundant_type_qualification",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Hir,
+    summary: "A shorter type path already denotes the same definition",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_MODULE_TYPE_IMPORT: LintDescriptor = LintDescriptor {
+    id: "redundant_module_type_import",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Hir,
+    summary: "The module import already binds this public type",
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
     is_pedantic: false,
@@ -1565,6 +1585,8 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &IMPORT_ORDER,
     &DUPLICATE_IMPORT_MODULE,
     &REDUNDANT_IMPORT_ALIAS,
+    &REDUNDANT_TYPE_QUALIFICATION,
+    &REDUNDANT_MODULE_TYPE_IMPORT,
     &REDUNDANT_PRELUDE_IMPORT,
     &REDUNDANT_VARIANT_PARENS,
     &REDUNDANT_WILDCARDS,

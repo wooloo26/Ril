@@ -2,7 +2,6 @@
 
 use std/core::(Sync, U62_MAX)
 use std/fd
-use std/fd::Fd
 use std/platform
 use std/sync as SyncMod
 use std/time

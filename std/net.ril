@@ -2,7 +2,6 @@
 
 use std/core::(I32_MAX, U16_MAX, U62_MAX, U64_MAX)
 use std/fd
-use std/fd::Fd
 use std/platform
 use std/sys
 use std/time

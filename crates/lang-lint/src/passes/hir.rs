@@ -11,7 +11,7 @@ use lang_source::{
     span::{FileId, Span},
 };
 use lang_syntax::syntax::{
-    Ast, Expr, ExprId, Import, ImportTarget, Mode, Pattern, PatternId, StmtId, StmtKind,
+    Ast, Expr, ExprId, Import, ImportTarget, Mode, Pattern, PatternId, StmtId, StmtKind, Type,
     TypeDefinition, Visibility,
 };
 
@@ -77,6 +77,8 @@ pub fn run(ctx: &mut LintContext<'_>) {
             reexported_pub_defs: &reexported_pub_defs,
         };
         check_imports_in_block(ctx, env, &ast.items, &referenced_defs);
+        check_type_qualifications(ctx, env);
+        check_module_type_imports(ctx, env);
 
         let mut outer_live: BTreeMap<String, Span> = BTreeMap::new();
         for &stmt_id in &ast.items {
@@ -89,6 +91,132 @@ pub fn run(ctx: &mut LintContext<'_>) {
                 &referenced_defs,
                 &mut outer_live,
             );
+        }
+    }
+}
+
+fn check_type_qualifications(ctx: &mut LintContext<'_>, env: HirEnv<'_>) {
+    let rule = &registry::REDUNDANT_TYPE_QUALIFICATION;
+    if !ctx.may_fire(rule) {
+        return;
+    }
+    let mut seen = BTreeSet::new();
+    for node in env.ast.types_iter() {
+        let Type::Named(path) = &node.value else {
+            continue;
+        };
+        let [.., prefix, leaf] = path.segments.as_slice() else {
+            continue;
+        };
+        let Some(Resolution::TypeAndModule(def, _)) = env.hir.resolve(prefix.name.span) else {
+            continue;
+        };
+        if !prefix.arguments.is_empty()
+            || env.hir.resolve(path.span).and_then(Resolution::definition) != Some(def)
+            || !seen.insert(path.span)
+        {
+            continue;
+        }
+        // Only remove the final qualification, retaining any type arguments.
+        let span = Span::new(env.file_id, prefix.name.span.end, leaf.name.span.end);
+        let name = &prefix.name.value;
+        let report = ctx.report(rule, span, format!("`{name}` already denotes this type"));
+        if let Some(text) = env.src.get(span.start..span.end)
+            && !text.contains("--")
+        {
+            report.with_fix(Fix {
+                id: format!("{}:{}:{}", rule.id, env.file_id.0, span.start),
+                title: format!("Use `{name}` as the type"),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(span, "")],
+                delta: None,
+            });
+        }
+    }
+}
+
+fn check_module_type_imports(ctx: &mut LintContext<'_>, env: HirEnv<'_>) {
+    let rule = &registry::REDUNDANT_MODULE_TYPE_IMPORT;
+    if !ctx.may_fire(rule) {
+        return;
+    }
+    let imports = env.ast.items.iter().filter_map(|&id| {
+        let stmt = env.ast.stmt(id);
+        let StmtKind::Import(imp) = &stmt.value.kind else {
+            return None;
+        };
+        (imp.file.is_some() && imp.modules.is_empty()).then_some((stmt, imp))
+    });
+    let modules: BTreeSet<_> = imports
+        .clone()
+        .filter_map(|(_, imp)| {
+            let ImportTarget::Module(alias) = &imp.target else {
+                return None;
+            };
+            let name = alias
+                .as_ref()
+                .map(|n| n.value.clone())
+                .or_else(|| default_module_alias(imp))?;
+            Some((module_path_key(imp), name))
+        })
+        .collect();
+    if modules.is_empty() {
+        return;
+    }
+    let scope = env.hir.module_scope(env.file_id);
+    let entries = env.hir.scope_entries(scope);
+    for (stmt, imp) in imports {
+        let ImportTarget::Items(items) = &imp.target else {
+            continue;
+        };
+        if stmt.value.visibility != Visibility::Private {
+            continue;
+        }
+        for (i, (item, alias)) in items.iter().enumerate() {
+            let name = &alias.as_ref().unwrap_or(item).value;
+            if !modules.contains(&(module_path_key(imp), name.clone()))
+                || !entries.iter().any(|(bound, res, _)| {
+                    bound == name
+                        && matches!(res, Resolution::TypeAndModule(def, module)
+                        if env.hir.file_module_type(*module) == Some(*def))
+                })
+            {
+                continue;
+            }
+            let report = ctx.report(
+                rule,
+                item.span,
+                format!("the module import already binds type `{name}`"),
+            );
+            let end = alias.as_ref().unwrap_or(item).span.end;
+            let remove = if let Some((next, _)) = items.get(i + 1) {
+                Span::new(env.file_id, item.span.start, next.span.start)
+            } else if let Some((prev, alias)) = i.checked_sub(1).and_then(|j| items.get(j)) {
+                Span::new(env.file_id, alias.as_ref().unwrap_or(prev).span.end, end)
+            } else if is_standalone_line(env.src, stmt.span) {
+                line_removal_span(env.src, stmt.span)
+            } else {
+                continue;
+            };
+            if env
+                .src
+                .get(remove.start..remove.end)
+                .is_some_and(|s| !s.contains("--"))
+            {
+                report.with_fix(Fix {
+                    id: format!("{}:{}:{}", rule.id, env.file_id.0, item.span.start),
+                    title: format!("Remove redundant import of `{name}`"),
+                    safety: FixSafety::Safe,
+                    kind: FixKind::Lint,
+                    is_preferred: true,
+                    is_organize_imports: true,
+                    edits: vec![TextEdit::new(remove, "")],
+                    delta: None,
+                });
+            }
         }
     }
 }

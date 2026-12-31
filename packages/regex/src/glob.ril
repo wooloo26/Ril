@@ -1,4 +1,4 @@
--- Path glob matcher (`regex/glob`) compiled to linear-time `Regex::Regex`.
+-- Path glob matcher (`regex/glob`) compiled to linear-time `Regex`.
 --
 -- Supports POSIX path globs:
 -- - `*` matches any characters except `/`
@@ -14,7 +14,7 @@ meta let MAX_BRACE_DEPTH: int = 32
 -- Compiled linear-time path glob pattern.
 pub type(sub) nom Glob(.{
     source: str,
-    re: Regex::Regex,
+    re: Regex,
 })
 
 fn scalar_text(cp: int) -> str {

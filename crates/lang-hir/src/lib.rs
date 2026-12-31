@@ -1509,6 +1509,13 @@ impl Program {
         id
     }
 
+    fn is_module_type(&self, def: DefinitionId) -> bool {
+        matches!(
+            self.definition(def).kind,
+            DefinitionKind::Type | DefinitionKind::Primitive(_) | DefinitionKind::Sum(_)
+        )
+    }
+
     fn insert(&mut self, scope: ScopeId, name: &Name, entry: Entry) -> Result<(), Diagnostic> {
         if name.value == "Super" {
             return Err(Diagnostic::error(
@@ -1518,12 +1525,6 @@ impl Program {
             ));
         }
         if let Some(&existing) = self.scope(scope).names.get(&name.value) {
-            let is_pun_type = |def: DefinitionId| {
-                matches!(
-                    self.definition(def).kind,
-                    DefinitionKind::Type | DefinitionKind::Primitive(_) | DefinitionKind::Sum(_)
-                )
-            };
             let scope_exposes_def = |ns: ScopeId, def: DefinitionId| {
                 self.definition(def).scope == ns
                     || self.scope(ns).names.get(&name.value).is_some_and(|e| {
@@ -1536,7 +1537,7 @@ impl Program {
             let merged = match (existing.target, entry.target) {
                 (Target::Module(module), Target::Def(def))
                 | (Target::Def(def), Target::Module(module))
-                    if scope_exposes_def(module, def) && is_pun_type(def) =>
+                    if scope_exposes_def(module, def) && self.is_module_type(def) =>
                 {
                     Some(Entry {
                         target: Target::TypeAndModule(def, module),
@@ -1545,10 +1546,10 @@ impl Program {
                 }
                 (Target::Def(a), Target::Def(b)) => {
                     let pair = match (self.definition(a).kind, self.definition(b).kind) {
-                        (DefinitionKind::Namespace(sub_scope), _) if is_pun_type(b) => {
+                        (DefinitionKind::Namespace(sub_scope), _) if self.is_module_type(b) => {
                             Some((b, sub_scope))
                         }
-                        (_, DefinitionKind::Namespace(sub_scope)) if is_pun_type(a) => {
+                        (_, DefinitionKind::Namespace(sub_scope)) if self.is_module_type(a) => {
                             Some((a, sub_scope))
                         }
                         _ => None,

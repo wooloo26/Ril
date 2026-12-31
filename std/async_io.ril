@@ -2,7 +2,6 @@
 
 use std/core::U62_MAX
 use std/fd
-use std/fd::Fd
 pub use std/fd::Error
 use std/sys
 use std/time

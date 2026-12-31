@@ -479,7 +479,13 @@ impl Walk<'_> {
                 } else {
                     return;
                 };
-                entries.push((name, Target::Module(namespace)));
+                let target = self
+                    .program
+                    .file_module_type(namespace)
+                    .map_or(Target::Module(namespace), |def| {
+                        Target::TypeAndModule(def, namespace)
+                    });
+                entries.push((name, target));
             }
             ImportTarget::Items(items) => {
                 for (name, alias) in items {

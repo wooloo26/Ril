@@ -157,7 +157,7 @@ fn skip_bracket_group(via toks: []Token, start: int) -> int {
         return n
     }
     per start..n as idx, 1 as depth {
-        let next_depth = match toks[idx].kind {
+        let next_depth = match toks[idx]._.kind {
             Kind::LeftBracket -> depth + 1
             Kind::RightBracket -> depth - 1
             _ -> depth

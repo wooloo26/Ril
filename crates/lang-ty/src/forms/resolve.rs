@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use lang_hir::{DefinitionId, DefinitionKind, StdType};
+use lang_hir::{DefinitionId, DefinitionKind, Resolution, StdType};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::{
     lexer::{Word, word_kind},
@@ -1035,6 +1035,13 @@ impl Checker<'_> {
             }
         }
         let Some(id) = resolved else {
+            if let Some(Resolution::Module(_)) = self.hir.resolve(path.span) {
+                self.error(
+                    Code::E0306,
+                    path.span,
+                    format!("{} names a module with no type binding", last.name.value),
+                );
+            }
             return Ty::Unknown;
         };
         let def = self.hir.definition(id);

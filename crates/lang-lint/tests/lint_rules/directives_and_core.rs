@@ -924,3 +924,70 @@ fn redundant_let_discard_extended_non_tail_effectful_and_exclusions() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn type_qualification_fixes_only_identical_type_bindings() -> Result<(), String> {
+    let src = concat!(
+        "use std/fd as Handle\n",
+        "pub ref fn raw(ref handle: Handle::Fd) -> I32 { Handle::raw(ref handle) }\n",
+        "pub fn error(e: Handle::Error) -> Handle::Error { e }\n",
+        "pub fn values(s: Set::Set<int>) -> Set::Set<int> { s }\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let fixes = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_type_qualification")
+        .count();
+    assert_eq!(fixes, 3, "{:?}", report.diagnostics);
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert_eq!(
+        fixed,
+        src.replace("Handle::Fd", "Handle")
+            .replace("Set::Set", "Set")
+    );
+    let rerun = run(&fixed, &LintConfig::default())?;
+    assert!(
+        rerun
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "redundant_type_qualification")
+    );
+    Ok(())
+}
+
+#[test]
+fn module_type_import_fix_preserves_exports_and_standalone_imports() -> Result<(), String> {
+    let body = "pub ref fn raw(ref handle: Fd) -> I32 { Fd::raw(ref handle) }\n";
+    let src = format!("use std/fd\nuse std/fd::Fd\n{body}");
+    let report = run(&src, &LintConfig::default())?;
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "redundant_module_type_import")
+    );
+    assert_eq!(
+        super::apply_safe_fixes(&src, &report),
+        format!("use std/fd\n{body}")
+    );
+    for group in ["Fd, Error", "Error, Fd"] {
+        let src = format!(
+            "use std/fd\nuse std/fd::({group})\n{body}pub fn same(e: Error) -> Error {{ e }}\n"
+        );
+        let report = run(&src, &LintConfig::default())?;
+        assert_eq!(
+            super::apply_safe_fixes(&src, &report),
+            src.replace(group, "Error")
+        );
+    }
+    for keep in [
+        format!("use std/fd\npub use std/fd::Fd\n{body}"),
+        "use std/fd::Fd\npub fn keep(fd: Fd) -> Fd { fd }\n".to_owned(),
+        "use std/fd as Handle\nuse std/fd::Fd\npub ref fn raw(ref h: Fd) -> I32 { Handle::raw(ref h) }\n".to_owned(),
+    ] {
+        let report = run(&keep, &LintConfig::default())?;
+        assert!(report.diagnostics.iter().all(|d| d.rule != "redundant_module_type_import"));
+    }
+    Ok(())
+}

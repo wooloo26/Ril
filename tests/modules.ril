@@ -608,3 +608,56 @@ pub fn ok() -> int { 1 }
 use pkg::code
 -- ^ E0211
 pub fn code() -> int { 200 }
+
+-- @case file_import_exposes_public_type_and_module compile-pass stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/token as Key
+pub fn read(value: Key<int>) -> int { Key::read(value) }
+pub fn local(x: int) -> int {
+    use pkg/token as Local
+    let y: Local<int> = Local::make(x)
+    Local::read(y)
+}
+-- @file pkg/token/token.ril
+pub type nom Token<T>(T)
+pub fn make<T>(x: T) -> Token<T> { Token::(x) }
+pub fn read<T>(value: Token<T>) -> T { value._ }
+
+-- @case file_import_exposes_reexported_public_type compile-pass stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/token
+pub fn alias(value: Token) -> Token::Token { value }
+-- @file pkg/token.ril
+pub use pkg/shared::Value as Token
+-- @file pkg/shared.ril
+pub type nom Value(int)
+
+-- @case file_import_does_not_expose_private_type compile-fail E0306 stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/token
+fn invalid(value: Token) -> () {}
+-- @file pkg/token.ril
+type nom Token(int)
+pub fn version() -> int { 1 }
+
+-- @case module_alias_cannot_select_an_unrelated_type compile-fail E0306 stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/data as Token
+fn invalid(value: Token) -> () {}
+-- @file pkg/data.ril
+pub type nom Token(int)
+
+-- @case module_type_checks_linear_drop compile-fail E0625 stage=access unit=lib
+use std/fd
+fn invalid(fd: Fd) -> () {}
+
+-- @case aliased_module_type_checks_double_close compile-fail E0549 stage=access unit=lib
+use std/fd as Descriptor
+fn invalid(fd: Descriptor) @io -> () {
+    Descriptor::close(fd)
+    Descriptor::close(fd)
+}
+
+-- @case module_type_checks_return_type compile-fail E0301 stage=type unit=lib
+use std/fd
+fn invalid() -> Fd { 4 }

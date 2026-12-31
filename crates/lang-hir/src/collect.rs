@@ -186,6 +186,7 @@ fn lower_impl(
     }
     program.attach_stdlib(&mut imports, &mut errors);
     program.load_imports(imports, &mut errors);
+    program.bind_file_types();
     program.record_prelude_shadowings();
     if errors.is_empty() || partial {
         walk::check(&mut program, &mut errors);
@@ -236,19 +237,23 @@ pub fn module_key(path: &Path) -> PathBuf {
     module_key_with_packages(path, &BTreeMap::new())
 }
 
+fn module_stem(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    Some(
+        name.strip_suffix(".d.ril")
+            .or_else(|| name.strip_suffix(".rili"))
+            .or_else(|| name.strip_suffix(".ril"))
+            .unwrap_or(name),
+    )
+}
+
 pub fn module_key_with_packages(path: &Path, package_names: &BTreeMap<String, String>) -> PathBuf {
     let mut result = if path.components().count() == 1 {
         Path::new("pkg").join(path)
     } else {
         path.to_owned()
     };
-    if let Some(name) = result.file_name().and_then(std::ffi::OsStr::to_str) {
-        let stem = name
-            .strip_suffix(".d.ril")
-            .or_else(|| name.strip_suffix(".rili"))
-            .or_else(|| name.strip_suffix(".ril"))
-            .unwrap_or(name)
-            .to_owned();
+    if let Some(stem) = module_stem(path) {
         result.set_file_name(stem);
     }
     let count = result.components().count();
@@ -296,6 +301,40 @@ pub(crate) fn module_name(name: &Name) -> Result<Name, Diagnostic> {
 }
 
 impl Program {
+    /// A file's public type is selected by its own stem, before package folding
+    /// or import aliasing. Inline namespaces require their own explicit binding.
+    pub fn file_module_type(&self, module: ScopeId) -> Option<DefinitionId> {
+        let scope = self.scope(module);
+        let file = scope.file;
+        if file == FileId::BUILTIN || self.roots.get(&file.0) != Some(&module) {
+            return None;
+        }
+        let stem = module_stem(&self.file(file).path)?;
+        let name = module_name(&Name::new(stem.to_owned(), Span::new(file, 0, 0))).ok()?;
+        let entry = scope.names.get(&name.value)?;
+        let def = crate::Resolution::from(entry.target).definition()?;
+        (entry.visibility == Visibility::Public && self.is_module_type(def)).then_some(def)
+    }
+
+    fn bind_file_types(&mut self) {
+        // Re-exports can introduce the matching type. Wait for all imports to
+        // settle so the result is independent of file and declaration order.
+        let types: HashMap<_, _> = self
+            .roots
+            .values()
+            .filter_map(|&scope| self.file_module_type(scope).map(|def| (scope, def)))
+            .collect();
+        for scope in &mut self.scopes {
+            for entry in scope.names.values_mut() {
+                if let Target::Module(module) = entry.target
+                    && let Some(&def) = types.get(&module)
+                {
+                    entry.target = Target::TypeAndModule(def, module);
+                }
+            }
+        }
+    }
+
     pub(crate) fn collect(
         &mut self,
         scope: ScopeId,
