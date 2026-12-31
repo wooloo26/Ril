@@ -507,7 +507,7 @@ def provenanceCases : List (String × Bool) :=
    ("loops_and_recursion_with_no_exit_typecheck_as_never",
     accepts divergentLoop && accepts divergentRecursion),
    ("while_backedge_can_make_arguments_overlap", accepts (loopAlias true false)),
-   ("for_continue_carries_aliases_to_the_next_iteration", accepts (loopAlias true false)),
+   ("per_onward_carries_aliases_to_the_next_iteration", accepts (loopAlias true false)),
    ("a_single_iteration_for_does_not_revisit_the_body", accepts (loopAlias false false)),
    ("loop_aliases_can_take_multiple_iterations_to_reach_the_call", accepts (loopAlias true true)),
    ("shared_chain_keeps_deep_aliases_after_the_loop", sharedLoopSeparated 0),

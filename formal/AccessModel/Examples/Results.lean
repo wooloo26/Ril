@@ -95,7 +95,7 @@ def cases : List (String × Bool × Bool) :=
     [0, 2].all (fun size => canExitAfterTraversal (array size) []), false),
    ("variable_length_array_can_be_inspected_by_exhaustive_iteration",
     [0, 2].all (fun size => canExitAfterTraversal (array size) (List.range size)), true),
-   ("a_break_cannot_inspect_the_rest_of_a_variable_length_array",
+   ("a_leave_cannot_inspect_the_rest_of_a_variable_length_array",
     canExitAfterTraversal (array 2) [0], false),
    ("continuing_before_inspection_leaves_a_variable_array_pending",
     canExitAfterTraversal (array 2) [1], false),
