@@ -626,6 +626,7 @@ impl Checker<'_> {
         let mut result = self.substitute_ty(&call.result, &generics);
         let has_meta = call.parameters.iter().any(|parameter| parameter.is_meta)
             || def_id.is_some_and(|id| self.is_meta_fn(id));
+        let mut deferred_view = None;
         if let Some(expect) = expected
             && Self::ty_has_infer_or_effect_infer(&result)
         {
@@ -634,7 +635,24 @@ impl Checker<'_> {
             } else {
                 result.clone()
             };
-            self.fits(env, &hint, expect);
+            // A slice view is established at the outer argument boundary.
+            // Inferring T = []U8 now would reject e.g. unwrap(Ok(bytes))
+            // before its real result could be borrowed as a view.
+            if env.flags.slice_view_arg == Some(span)
+                && let Ty::Infer(var) = self.normalize(&hint)
+                && matches!(expect.base_ty(), Ty::Array(_))
+            {
+                self.infer.slice_hints.insert(var, expect.clone());
+                deferred_view = Some(expect);
+            } else {
+                if let Ty::Infer(var) = expect
+                    && matches!(hint.base_ty(), Ty::Array(_))
+                    && let Some(view) = self.infer.slice_hints.get(var).cloned()
+                {
+                    self.bind_variable(*var, &view);
+                }
+                self.fits(env, &hint, expect);
+            }
         }
         let is_variant = !is_ctl_resume
             && def_id.is_some_and(|id| {
@@ -688,6 +706,11 @@ impl Checker<'_> {
         }
 
         let bound = self.check_call_arguments(env, &call, &generics, def_id, call_args, span);
+        if let Some(view) = deferred_view
+            && matches!(self.normalize(&result), Ty::Infer(_))
+        {
+            self.fits(env, &result, view);
+        }
         if !env.flags.shadow
             && let Some(id) = def_id
             && self.hir.is_with_fn(id)

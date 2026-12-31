@@ -277,6 +277,9 @@ impl Checker<'_> {
                         env.flags.allow_concrete_via_callback = true;
                     }
                     let prev_live_arg = env.flags.in_live_arg;
+                    let prev_slice_view = env.flags.slice_view_arg;
+                    env.flags.slice_view_arg =
+                        matches!(effective_mode, Mode::Ref | Mode::Mut).then_some(arg_span);
                     if matches!(
                         effective_mode,
                         Mode::Mut | Mode::Shared | Mode::Ref | Mode::Via
@@ -297,6 +300,17 @@ impl Checker<'_> {
                         checker.expr(env, arg.value, Some(&param_ty))
                     };
                     env.flags.in_live_arg = prev_live_arg;
+                    env.flags.slice_view_arg = prev_slice_view;
+                    // Once the source is known to be an array, the entire
+                    // contextual array type applies. Check its length and
+                    // element refinements on this argument in the usual way.
+                    if !checker.infer.slice_hints.is_empty()
+                        && let Ty::Infer(var) = checker.normalize(&param_ty)
+                        && let Some(view) = checker.infer.slice_hints.get(&var).cloned()
+                        && matches!(checker.normalize(&found).base_ty(), Ty::Array(_))
+                    {
+                        checker.bind_variable(var, &view);
+                    }
                     let coerced_view = checker.try_coerce_borrowed_slice_view(
                         env,
                         &found,

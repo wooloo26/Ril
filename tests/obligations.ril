@@ -6548,3 +6548,75 @@ fn with_input<T>(value: T, data: .{ get: fn() @Source<T> @.. -> T }) -> T {
     data.get()
 }
 fn bad() -> int { with_input<int>(2, .{ get: more }) }
+
+-- @case borrowed_slice_view_infers_generic_source_before_borrowing run-pass
+use std/test
+fn identity<T>(value: T) -> T { value }
+fn chunk() -> !<bytes, str> { Ok(bytes"abc") }
+ref fn count(ref data: []U8) -> Nat { len(ref data) }
+fn main() -> () {
+    let mut sink = Bytes::Builder::create()
+    Bytes::Builder::push(mut sink, Test::expect_ok(chunk()))
+    Bytes::Builder::push(mut sink, identity([0, 255]))
+    Bytes::Builder::push(mut sink, identity([]))
+    Bytes::Builder::push(mut sink, identity([per 33..35 as n -> n]))
+    Bytes::Builder::push(mut sink, identity(identity(bytes"!")))
+    assert(Bytes::Builder::finish(ref sink) == bytes"abc\x00\xff!\x22!")
+    assert(count(identity(Array::repeat(5, 4))) == 4)
+    assert(count(data: identity(value: bytes"hello")) == 5)
+}
+
+-- @case borrowed_slice_view_requires_length_evidence compile-fail E0364
+fn identity<T>(value: T) -> T { value }
+ref fn last(ref values: [3]U8) -> U8 { values[2] }
+fn bad() -> U8 { last(identity(bytes"x")) }
+
+-- @case borrowed_slice_view_requires_element_evidence compile-fail E0364
+fn identity<T>(value: T) -> T { value }
+ref fn count(ref values: []U8) -> Nat { len(ref values) }
+fn bad() -> Nat { count(identity([256])) }
+
+-- @case borrowed_slice_view_cannot_narrow_u8 compile-fail E0301
+fn identity<T>(value: T) -> T { value }
+ref fn small(ref values: []0..=9) -> 0..=9 {
+    if len(ref values) > 0 { values[0] } else { 0 }
+}
+fn bad(value: bytes) -> 0..=9 { small(identity(value)) }
+
+-- @case borrowed_slice_view_does_not_escape compile-fail E0301
+fn identity<T>(value: T) -> T { value }
+fn bad(value: bytes) -> []U8 { identity(value) }
+
+-- @case borrowed_slice_view_keeps_exact_literal_length compile-pass
+fn identity<T>(value: T) -> T { value }
+ref fn last(ref values: [3]U8) -> U8 { values[2] }
+fn valid() -> U8 { last(identity([1, 2, 3])) }
+
+-- @case borrowed_slice_view_rejects_short_literal compile-fail E0364
+fn identity<T>(value: T) -> T { value }
+ref fn last(ref values: [3]U8) -> U8 { values[2] }
+fn bad() -> U8 { last(identity([1, 2])) }
+
+-- @case borrowed_slice_view_checks_forwarded_fixed_length compile-pass
+fn identity<T>(value: T) -> T { value }
+ref fn last(ref values: [3]U8) -> U8 { values[2] }
+fn checked(xs: []U8) -> ?U8 {
+    if len(xs) == 3 { Some(last(identity(xs))) } else { None }
+}
+
+-- @case borrowed_slice_view_rejects_unchecked_forwarded_length compile-fail E0364
+fn identity<T>(value: T) -> T { value }
+ref fn last(ref values: [3]U8) -> U8 { values[2] }
+fn unchecked(xs: []U8) -> U8 { last(identity(xs)) }
+
+-- @case borrowed_slice_view_of_generic_buffer_preserves_live_authority run-pass
+use std/sys
+use std/test::expect_ok
+ref fn forward<T>(ref v: T) -> ref(v) T { v }
+ref fn count(ref data: []U8) -> Nat { len(ref data) }
+fn main() -> () {
+    let buf = expect_ok(Sys::Buffer::alloc<U8>(3, 5))
+    defer Sys::Buffer::free(buf)
+    assert(count(ref forward(ref buf)) == 3)
+    assert(count(forward(bytes"abc")) == 3)
+}

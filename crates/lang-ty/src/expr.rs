@@ -66,7 +66,13 @@ impl Checker<'_> {
         let check_tail = std::mem::replace(&mut env.flags.checking_fn_tail, false);
         let node = self.ast(env.ctx.file).expr(id);
         let known = expected.map(|ty| self.normalize(ty));
-        let expected = known.as_ref();
+        let array_hint = match (&node.value, &known) {
+            (Expr::Array(_) | Expr::ArrayComp { .. }, Some(Ty::Infer(var))) => {
+                self.infer.slice_hints.get(var).cloned()
+            }
+            _ => None,
+        };
+        let expected = array_hint.as_ref().or(known.as_ref());
         let span = node.span;
         let mut ctx = ExprCheckCtx {
             expected,

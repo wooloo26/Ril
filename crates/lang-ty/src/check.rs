@@ -396,6 +396,9 @@ pub(super) struct InferState {
     pub(super) never_unified: HashSet<u32>,
     pub(super) float_infers: HashSet<u32>,
     pub(super) arithmetic_infers: HashSet<u32>,
+    /// A borrowed array guides literals without fixing the representation of
+    /// an inferred result. It may still turn out to be bytes or a Sys buffer.
+    pub(super) slice_hints: HashMap<u32, Ty>,
 }
 
 #[derive(Default)]
@@ -3379,6 +3382,11 @@ impl<'a> Checker<'a> {
     pub(super) fn bind_variable(&mut self, id: u32, ty: &Ty) -> bool {
         let occurs = any_ty(ty, &mut |found| *found == Ty::Infer(id));
         if !occurs {
+            if let Some(hint) = self.infer.slice_hints.remove(&id)
+                && let Ty::Infer(target) = ty
+            {
+                self.infer.slice_hints.entry(*target).or_insert(hint);
+            }
             if let Ty::Infer(target) = ty
                 && self.infer.never_unified.contains(&id)
             {
