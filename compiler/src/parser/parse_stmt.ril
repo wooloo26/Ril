@@ -193,10 +193,6 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
             "visibility modifier is not allowed in local scope",
         ))
     }
-    if context == DeclContext::Module && Parser::kind() == FileKind::Executable &&
-        visibility != Visibility::Private {
-        return Err(Diag::error(Code::E0905, start, "executable root declarations are private"))
-    }
     let next_t = State::next_text()
     let is_meta = State::is_text("meta") &&
         (next_t == "let" || Decl::is_fn_decl_start_at(Parser::pos() + 1))

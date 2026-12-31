@@ -1652,8 +1652,27 @@ fn run_self_hosted_parity_batch(items: &[(String, Option<FileKind>, Vec<u8>)]) -
         .collect()
 }
 
+fn language_entries() -> Vec<(String, FileKind, Vec<u8>)> {
+    let mut entries = Vec::new();
+    for suite in lang_test::discover(&repo_root().join("tests")).expect("discover language suites")
+    {
+        for case in suite.cases {
+            let kind = match case.pkg.unit {
+                lang_test::Unit::Bin => FileKind::Executable,
+                lang_test::Unit::Lib | lang_test::Unit::Cdylib => FileKind::Module,
+                lang_test::Unit::Snippet => FileKind::Snippet,
+            };
+            if let Some(file) = case.pkg.files.get(&case.pkg.entry) {
+                let label = format!("{}-{}.ril", suite.name, case.id);
+                entries.push((label, kind, file.bytes.clone()));
+            }
+        }
+    }
+    entries
+}
+
 #[test]
-fn rust_and_self_hosted_frontends_match_across_repo_and_syntax_suites() {
+fn rust_and_self_hosted_frontends_match_across_repo_and_language_suites() {
     let root = repo_root();
     let mut batch: Vec<(String, Option<FileKind>, Vec<u8>)> = Vec::new();
 
@@ -1680,26 +1699,9 @@ fn rust_and_self_hosted_frontends_match_across_repo_and_syntax_suites() {
         batch.push((rel, None, bytes));
     }
 
-    // 2. All cases from tests/{source,lexer,syntax,patterns}.ril (both valid and error cases).
-    for suite_name in ["source.ril", "lexer.ril", "syntax.ril", "patterns.ril"] {
-        let suite_path = root.join("tests").join(suite_name);
-        let suite = lang_test::discover(&suite_path).expect("discover syntax suite");
-        for s in suite {
-            for case in s.cases {
-                let kind = match case.pkg.unit {
-                    lang_test::Unit::Bin => FileKind::Executable,
-                    lang_test::Unit::Lib | lang_test::Unit::Cdylib => FileKind::Module,
-                    lang_test::Unit::Snippet => FileKind::Snippet,
-                };
-                if let Some(entry_file) = case.pkg.files.get(&case.pkg.entry) {
-                    batch.push((
-                        format!("{}::{}", s.name, case.id),
-                        Some(kind),
-                        entry_file.bytes.clone(),
-                    ));
-                }
-            }
-        }
+    // Include programs whose errors belong to later compiler stages.
+    for (label, kind, bytes) in language_entries() {
+        batch.push((label, Some(kind), bytes));
     }
 
     let sh_outcomes = run_self_hosted_parity_batch(&batch);
@@ -1718,16 +1720,50 @@ fn rust_and_self_hosted_frontends_match_across_repo_and_syntax_suites() {
     );
 }
 
+fn semantic_hash(src: &SourceFile, kind: FileKind) -> Option<String> {
+    let tokens = lexer::lex(src).ok()?;
+    let ast = parser::parse(src, &tokens, kind).ok()?;
+    let mut hasher = AstHasher::new();
+    hasher.compare_layout = false;
+    hasher.hash_stmts(&ast, &ast.items);
+    Some(hasher.finish())
+}
+
+fn assert_format_roundtrip(input: &SourceFile, kind: FileKind, expected: String) {
+    let label = input.path().display();
+    let formatted = lang_driver::fmt_tool::format_source_worker(input, kind)
+        .unwrap_or_else(|diags| panic!("format {label}: {diags:?}"));
+    let output = SourceFile::from_bytes(FileId(1), input.path().to_owned(), formatted.as_bytes())
+        .expect("formatted source");
+    assert_eq!(
+        Some(expected),
+        semantic_hash(&output, kind),
+        "{label}: {} -> {formatted}",
+        input.text()
+    );
+    assert_eq!(
+        formatted,
+        lang_driver::fmt_tool::format_source_worker(&output, kind)
+            .unwrap_or_else(|diags| panic!("reformat {label}: {diags:?}")),
+        "{label} did not stabilize"
+    );
+}
+
+#[test]
+fn formatting_preserves_parseable_language_cases() {
+    for (label, kind, bytes) in language_entries() {
+        // Invalid encoding, lexer and syntax fixtures are covered by the
+        // parity test. A type error does not prevent formatting a program.
+        if let Ok(input) = SourceFile::from_bytes(FileId(1), label.into(), &bytes)
+            && let Some(hash) = semantic_hash(&input, kind)
+        {
+            assert_format_roundtrip(&input, kind, hash);
+        }
+    }
+}
+
 #[test]
 fn formatting_preserves_expression_structure_and_control_flow() {
-    fn parse_and_hash(src: &SourceFile) -> String {
-        let tokens = lexer::lex(src).expect("lex");
-        let ast = parser::parse(src, &tokens, FileKind::Module).expect("parse");
-        let mut hasher = AstHasher::new();
-        hasher.compare_layout = false;
-        hasher.hash_stmts(&ast, &ast.items);
-        hasher.finish()
-    }
     for text in [
         "fn neg(x: int) -> int { - -x }",
         "fn cmp(a:int,b:int,c:int,d:int) -> bool { a< b && c> -d }",
@@ -1754,22 +1790,9 @@ fn formatting_preserves_expression_structure_and_control_flow() {
         r"fn run(xs: []int) -> []int { xs |> Array::map \x -> { x + 1 } |> touch }",
         r"fn run(xs: []int) -> []int { xs |> Array::map \x -> x + 1 |> touch }",
     ] {
-        let source = |s: &str| {
-            SourceFile::from_bytes(FileId(1), "pkg/f.ril".into(), s.as_bytes()).expect("source")
-        };
-        let original = source(text);
-        let formatted = lang_driver::fmt_tool::format_source_worker(&original, FileKind::Module)
-            .expect("format");
-        let output = source(&formatted);
-        assert_eq!(
-            parse_and_hash(&original),
-            parse_and_hash(&output),
-            "{text} -> {formatted}"
-        );
-        assert_eq!(
-            formatted,
-            lang_driver::fmt_tool::format_source_worker(&output, FileKind::Module)
-                .expect("reformat")
-        );
+        let input =
+            SourceFile::from_bytes(FileId(1), "pkg/f.ril".into(), text.as_bytes()).expect("source");
+        let hash = semantic_hash(&input, FileKind::Module).expect("parse");
+        assert_format_roundtrip(&input, FileKind::Module, hash);
     }
 }
