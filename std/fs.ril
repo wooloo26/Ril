@@ -1270,7 +1270,7 @@ where
                 return Err(Error::AlreadyExists)
             }
             let ino = create_inode(bytes"")
-            Map::insert(mut state._.paths, norm, ino)
+            state._.paths[norm] = ino
             return Memory::open(mut state, ino, flags)
         }
         let resolved = resolve_mem_links(ref state._.symlinks, p)?
@@ -1286,7 +1286,7 @@ where
                     return Err(Error::NotFound)
                 }
                 let fresh = create_inode(bytes"")
-                Map::insert(mut state._.paths, resolved, fresh)
+                state._.paths[resolved] = fresh
                 fresh
             }
         }
@@ -1404,7 +1404,7 @@ where
             }
             None -> {
                 let ino = create_inode(data)
-                Map::insert(mut state._.paths, norm, ino)
+                state._.paths[norm] = ino
             }
         }
         Ok()
@@ -1447,7 +1447,7 @@ where
         match Map::remove(mut state._.symlinks, norm_src) {
             Some(target) -> {
                 Memory::unlink(mut state, norm_dst)
-                Map::insert(mut state._.symlinks, norm_dst, target)
+                state._.symlinks[norm_dst] = target
                 Ok()
             }
             None -> match Map::remove(mut state._.paths, norm_src) {
@@ -1456,7 +1456,7 @@ where
                         let _ = Map::remove(mut state._.symlinks, norm_dst)
                         let _ = Memory::unlink(mut state, norm_dst)
                     }
-                    Map::insert(mut state._.paths, norm_dst, ino)
+                    state._.paths[norm_dst] = ino
                     Ok()
                 }
                 None -> Err(Error::NotFound)
@@ -1469,7 +1469,7 @@ where
         if state._.paths?[norm] != None || state._.symlinks?[norm] != None {
             return Err(Error::AlreadyExists)
         }
-        Map::insert(mut state._.symlinks, norm, target)
+        state._.symlinks[norm] = target
         Ok()
     }
 

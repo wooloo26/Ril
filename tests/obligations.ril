@@ -6153,7 +6153,7 @@ fn cleanup(f: fn() -> ()) -> () { defer f() }
 fn good() @no(panic) -> () { cleanup(\-> ()) }
 
 -- @case generic_map_assignment_proves_membership_and_length compile-pass
-mut fn put<K, V>(mut m: [K: V], k: K, v: V) -> ()
+mut fn put<K, V>(mut m: [K: via V], k: K, via v: V) -> ()
 where
     -> in(k, m)
     -> Len<Pre<m>> <= Len<m>

@@ -29,6 +29,7 @@ pub(super) struct ModeConstraint {
 
 pub(super) enum ModeTest {
     Overlap(Box<ViaConflict>),
+    Store(Box<(Region, Expression)>),
     Immutable(BTreeSet<Expression>, Code),
     NonShared(BTreeSet<Expression>, Code),
 }
@@ -36,6 +37,18 @@ pub(super) enum ModeTest {
 impl ModeTest {
     fn violation(&self, input: impl Fn(&Region) -> Option<Input>) -> Option<Code> {
         match self {
+            Self::Store(store) => {
+                let (destination, source) = &**store;
+                let source = source.select(&input);
+                let compatible = matches!(
+                    (input(destination), source),
+                    (_, Some(Input::New))
+                        | (Some(Input::Plain), Some(Input::Plain))
+                        | (Some(Input::Ref), Some(Input::Ref))
+                        | (Some(Input::Shared), Some(Input::Shared))
+                );
+                (!compatible).then_some(Code::E0510)
+            }
             Self::Overlap(overlap) => overlap
                 .classify(input)
                 .map(|writable| if writable { Code::E0523 } else { Code::E0524 }),
@@ -53,6 +66,10 @@ impl ModeTest {
     fn support_regions(&self) -> Vec<Region> {
         match self {
             Self::Overlap(overlap) => overlap.support_regions(),
+            Self::Store(store) => std::iter::once(&store.0)
+                .chain(store.1.axes())
+                .cloned()
+                .collect(),
             Self::Immutable(expressions, _) | Self::NonShared(expressions, _) => expressions
                 .iter()
                 .flat_map(|expr| expr.axes().cloned())

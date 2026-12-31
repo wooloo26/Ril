@@ -2621,14 +2621,14 @@ mut fn store(mut source: Cell, mut readers: [ref]Cell, mut entries: [str: ref Ce
     source.count += 1
     Array::push(mut readers, ref source)
     -- ^ E0604
-    Map::insert(mut entries, "source", ref source)
+    entries["source"] = ref source
     -- ^ E0604
 }
 
 -- @case collection_insertion_accepts_an_existing_ref compile-pass
 mut fn store(ref source: Cell, mut readers: [ref]Cell, mut entries: [str: ref Cell]) -> () {
     Array::push(mut readers, ref source)
-    Map::insert(mut entries, "source", ref source)
+    entries["source"] = ref source
 }
 
 -- @case replacing_a_reference_slot_removes_its_old_origin compile-pass
@@ -3420,7 +3420,7 @@ fn bad() -> () {
     -- ^ E0625
 }
 
--- @case option_i_map_insert_overwriting_ctl_is_rejected compile-fail E0625
+-- @case map_assignment_overwriting_ctl_is_rejected compile-fail E0625
 eff Yield { fn pause() @ctl -> () }
 type sum Step { Done; Yielded(Ctl<fn() -> Step>) }
 fn run_step() -> Step {
@@ -3432,7 +3432,7 @@ fn bad() -> () {
     let mut m: [int: Ctl<fn() -> Step>] = [:]
     match run_step() {
         Step::Done -> ()
-        Step::Yielded(k) -> Map::insert(mut m, 1, k)
+        Step::Yielded(k) -> m[1] = k
         -- ^ E0625
     }
     if let Some(k) = Map::remove(mut m, 1) {
@@ -6413,4 +6413,42 @@ fn bad(first: Token) -> () {
     let last = per 0..2, first as current { current }
     close(last)
     close(first)
+}
+
+-- @case indexed_via_store_accepts_matching_views_and_new_values compile-pass
+mut fn put<K, V>(mut table: [K: via V], key: K, via value: V) -> ()
+where -> in(key, table) { table[key] = value }
+mut fn views(ref source: Cell, mut readers: [str: ref Cell]) -> () {
+    put(mut readers, "view", ref source)
+}
+fn fresh() -> int {
+    let mut table: [int: mut Cell] = [:]
+    put(mut table, 0, Cell.{ var count: 7 })
+    table[0].count += 1
+    table[0].count
+}
+
+-- @case indexed_via_store_rejects_alias_of_exclusive_writer compile-fail E0520
+mut fn put<K, V>(mut table: [K: via V], key: K, via value: V) -> () { table[key] = value }
+fn bad() -> () {
+    let mut table: [int: mut Cell] = [:]
+    let mut cell = Cell.{ var count: 1 }
+    put(mut table, 0, mut cell)
+}
+
+-- @case generic_replace_rejects_alias_of_exclusive_writer compile-fail E0520
+mut fn put<K, V>(mut table: [K: via V], key: K, via value: V) -> () {
+    let _ = Map::replace(mut table, key, value)
+}
+fn bad() -> () {
+    let mut table: [int: mut Cell] = [:]
+    let mut cell = Cell.{ var count: 1 }
+    put(mut table, 0, mut cell)
+}
+
+-- @case indexed_via_store_rejects_a_call_scoped_writer_as_a_ref compile-fail E0604
+mut fn put<K, V>(mut table: [K: via V], key: K, via value: V) -> () { table[key] = value }
+mut fn bad(mut source: Cell, mut table: [str: ref Cell]) -> () {
+    source.count += 1
+    put(mut table, "view", ref source)
 }

@@ -48,7 +48,7 @@ fn map_and_set_operations_under_gc_stress() -> () {
     let mut m: [str: int] = ["a": 1, "b": 2]
     assert_eq(m["a"], 1)
     assert_eq(m?["missing"] ?? 99, 99)
-    Map::insert(mut m, "c", 3)
+    m["c"] = 3
     assert_eq(len(ref m), 3)
     assert_eq(Map::remove(mut m, "b"), Some(2))
     assert_eq(len(ref m), 2)

@@ -221,7 +221,7 @@ impl<R: RootId> Dbm<R> {
             .any(|(c, k)| Self::same_container_atom(c, container) && self.atom_same_key(k, key))
     }
 
-    /// Sound update after `m[k] = v` / `Map::insert` / `Set::insert`.
+    /// Sound update after `m[k] = v` / `Set::insert`.
     /// Preserves existing `contains` facts, drops `not_contains` unless proved distinct from `key`,
     /// and optionally seeds `key ∈ container` (caller skips seeding when key type can be `f64`).
     pub fn invalidate_container_insert(

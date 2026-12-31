@@ -119,7 +119,7 @@ fn main() @io -> () {
 
     -- 2. Structural Map keys
     let mut m: [(int, int): str] = [:]
-    Map::insert(mut m, (1, 2), "pair")
+    m[(1, 2)] = "pair"
     let hit = m?[(1, 2)]
     match hit {
         Some(v) -> Io::println("map={v}")
@@ -1771,7 +1771,7 @@ fn main() @io -> () {
 
     let clk_ok = Time::unix_ms() > 1700000000000 && Time::unix_ns() > 1700000000000000000
     let mut mp: [str: int] = Map::with_capacity(8)
-    Map::insert(mut mp, "a", 1)
+    mp["a"] = 1
     let mut st: Set<int> = Set::with_capacity(8)
     Set::insert(mut st, 2)
     let col_ok = mp?["a"] == Some(1) && in(2, ref st)

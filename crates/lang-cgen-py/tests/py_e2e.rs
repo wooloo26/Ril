@@ -1509,7 +1509,7 @@ fn main() @io -> () {
         Time::unix_ns() > 1700000000000000000
 
     let mut mp: [str: int] = Map::with_capacity(8)
-    Map::insert(mut mp, "a", 1)
+    mp["a"] = 1
     let mut st: Set<int> = Set::with_capacity(8)
     Set::insert(mut st, 2)
     let col_ok = mp?["a"] == Some(1) && in(2, ref st)

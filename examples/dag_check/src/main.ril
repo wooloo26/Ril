@@ -85,7 +85,7 @@ fn main() @io -> () {
                     }
                 }
                 let deps = extract_std_imports(content)
-                Map::insert(mut graph_mut, mod_name, deps)
+                graph_mut[mod_name] = deps
                 Array::push(mut names_mut, mod_name)
             }
         }

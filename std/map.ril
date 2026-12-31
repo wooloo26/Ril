@@ -5,12 +5,7 @@ use std/core::PopPost
 -- Allocates an empty map with reserved space for at least `capacity` entries.
 pub fn with_capacity<K, V>(capacity: Nat) @gc -> new [K: V] |> LenEq<0>
 
--- Inserts or overwrites the entry for `key` in `map`.
-pub mut fn insert<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> ()
-where -> in(key, map) && Len<Pre<map>> <= Len<map> && Len<map> <= Len<Pre<map>> + 1 {
-    let _ = replace(mut map, key, value)
-}
-
+-- Use `map[key] = value` for a write that does not need the previous value.
 -- Inserts `value` for `key` in `map`, returning the previous value (`Some(old)`) if present.
 pub mut fn replace<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> via(map) ?V
 where -> in(key, map) && Len<Pre<map>> <= Len<map> && Len<map> <= Len<Pre<map>> + 1
@@ -96,7 +91,7 @@ where -> in(key, map) {
     map?[key]
         ?? {
             let v = default()
-            insert(mut map, key, v)
+            map[key] = v
             v
         }
 }
@@ -104,7 +99,7 @@ where -> in(key, map) {
 -- Updates or removes the entry for `key` in `map` using `f(current)`.
 pub mut fn update<K, V>(mut map: [K: V], key: K, f: fn(?V) @& -> ?V) @gc -> () {
     match f(map?[key]) {
-        Some(v) -> insert(mut map, key, v)
+        Some(v) -> map[key] = v
         None -> {
             let _ = remove(mut map, key)
         }
@@ -133,8 +128,7 @@ pub mut fn upsert_mut<K, V |> Meta::Writable>(
     f: fn(mut V) @& -> (),
 ) @gc -> () {
     if !in(key, map) {
-        let mut v = default()
-        insert(mut map, key, mut v)
+        map[key] = default()
     }
     f(mut map[key])
 }

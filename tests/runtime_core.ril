@@ -3231,8 +3231,8 @@ fn main() -> () {
     assert(evens == [2, 4, 6] && odds == [1, 3, 5])
 
     let mut m: [str: mut Box] = [:]
-    Map::insert(mut m, "a", Box.{ var n: 3 })
-    Map::insert(mut m, "b", Box.{ var n: 4 })
+    m["a"] = Box.{ var n: 3 }
+    m["b"] = Box.{ var n: 4 }
     var msum = 0
     Map::each(ref m, \_k, ref v -> { msum += v.n })
     assert(msum == 7)

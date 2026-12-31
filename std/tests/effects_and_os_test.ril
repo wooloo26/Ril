@@ -466,7 +466,7 @@ fn new_math_system_clock_collections_format_and_structured_errors() -> () {
     -- 3. Map::with_capacity and Set::with_capacity.
     let mut m: [str: int] = Map::with_capacity(16)
     assert_eq(len(ref m), 0)
-    Map::insert(mut m, "k", 7)
+    m["k"] = 7
     assert_eq(m?["k"], Some(7))
     let mut s: Set<int> = Set::with_capacity(16)
     assert_eq(len(ref s), 0)

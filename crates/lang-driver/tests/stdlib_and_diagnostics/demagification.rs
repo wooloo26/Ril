@@ -37,7 +37,7 @@ use std/test::assert
             let mut xs = [5, 2, 4, 1, 3]
             Array::sort(mut xs)
             let mut m: [str: int] = ["a": 10, "b": 20]
-            Map::insert(mut m, "c", 30)
+            m["c"] = 30
             let total = sum + xs[0] + (m?["c"] ?? 0) + len(String::split("x,y,z", ",")) + len(Bytes::to_array(bytes"AB"))
             Map::clear(mut m)
             Array::clear(mut xs)
@@ -80,7 +80,7 @@ use std/test::assert
             let m0: [str: int] = ["k": 1, "z": 2]
             let m1 = derive(m0, d) {
                 Map::clear(mut d)
-                Map::insert(mut d, "n", 9)
+                d["n"] = 9
             }
             assert(len(m0) == 2 && m1?["n"] == Some(9) && Map::keys(m1) == ["n"] && Map::values(m1) == [9])
             assert(String::split("ab", "") == ["", "a", "b", ""])

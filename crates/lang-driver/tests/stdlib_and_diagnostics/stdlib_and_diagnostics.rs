@@ -266,8 +266,8 @@ use std/test::assert
 
             -- Map::{insert, remove, clear, keys, values} & in(...)
             let mut m: [str: int] = [:]
-            Map::insert(mut m, "a", 1)
-            Map::insert(mut m, "b", 2)
+            m["a"] = 1
+            m["b"] = 2
             assert(len(ref m) == 2)
             assert(in("a", m) && !in("z", m))
             assert(m?["b"] == Some(2))

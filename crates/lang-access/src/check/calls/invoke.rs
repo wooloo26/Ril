@@ -1669,26 +1669,7 @@ impl<'p> Analyzer<'p> {
             return false;
         };
         self.check_draft_insertion(ctx, ledger, target, value, value_span);
-        if ctx.reachable && !ctx.probing_defer {
-            let growth_escape = target.roots.iter().any(|origin| {
-                !ctx.region_dominates(ctx.active_region, origin.alloc_region)
-                    && !ctx.region_dominates_decl(ctx.active_region, origin.region.source)
-            });
-            if growth_escape {
-                self.error(
-                    Code::E0608,
-                    span,
-                    "cannot grow outer collection inside inner Arena scope without `Arena::in_region`",
-                );
-            }
-            if ctx.active_region == AllocRegion::CallerAlloc {
-                for origin in &target.roots {
-                    if ctx.formals.contains(&Some(origin.region.source)) {
-                        self.seed(ctx, Obligation::AllocIntoMut(origin.region.source));
-                    }
-                }
-            }
-        }
+        self.check_collection_growth(ctx, target, span);
         if self.program.is_must_consume(self.ty(value_span)) {
             for decl in target.root_dependencies().collect::<BTreeSet<_>>() {
                 if let Some(slot) = ledger.slots.get(&decl).cloned()
@@ -1722,54 +1703,16 @@ impl<'p> Analyzer<'p> {
                 Coordinate::Dynamic
             };
             let place = target.slot_projection(coordinate);
-            if matches!(
-                member.mode.mode,
-                Mode::Plain | Mode::Ref | Mode::Shared | Mode::Mut
-            ) {
-                let mut stored = value.clone();
-                if *mode == Mode::Shared {
-                    for root in &mut stored.roots {
-                        root.explicit_share = true;
-                    }
-                }
-                if member.mode.mode == Mode::Mut && *mode == Mode::New {
-                    stored.requires_new = true;
-                }
-                self.store_member(
-                    (ctx, ledger),
-                    &place,
-                    stored,
-                    Access::from_mode(member.mode.mode),
-                    value_span,
-                );
-            } else {
-                if ledger
-                    .loop_snapshot(value)
-                    .origins()
-                    .any(|origin| origin.draft.is_some())
-                {
-                    self.error(
-                        Code::E0607,
-                        value_span,
-                        "draft cannot be stored in an outer object",
-                    );
-                }
-                if place.origins().any(|origin| {
-                    let source = origin.region.source;
-                    ctx.caller_sources.contains(&source)
-                        || ctx.formals.contains(&Some(source))
-                            && (!ctx.new_formals.contains(&source) || !origin.new)
-                }) {
-                    self.check_publication_source(ctx, ledger, value, value_span);
-                }
-                if !value.roots.is_empty() {
-                    let mut stored = value.clone();
-                    stored
-                        .publications
-                        .insert(ctx.owner, place.roots.iter().any(|root| !root.new));
-                    ledger.replace_member(&place, stored, false);
+            let mut stored = value.clone();
+            if *mode == Mode::Shared {
+                for root in &mut stored.roots {
+                    root.explicit_share = true;
                 }
             }
+            if member.mode.mode == Mode::Mut && *mode == Mode::New {
+                stored.requires_new = true;
+            }
+            self.store_member((ctx, ledger), &place, stored, member.mode.mode, value_span);
         }
         is_array_push
     }

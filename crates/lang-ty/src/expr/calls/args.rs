@@ -430,7 +430,7 @@ impl Checker<'_> {
                                 continue;
                             }
                         }
-                        Some((Some("Array"), "insert")) | Some((Some("Map"), "insert")) => {
+                        Some((Some("Array"), "insert")) => {
                             if let Some(Some(val_e)) = arg_by_formal.get(2) {
                                 self.record_deferred_container_write(env, local_id, *val_e);
                                 continue;

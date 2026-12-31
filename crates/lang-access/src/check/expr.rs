@@ -1368,6 +1368,12 @@ impl Analyzer<'_> {
         };
         if is_assignment(&op.value) {
             let place = self.place(ctx, ledger, left, lhs);
+            if op.value == "="
+                && let Expr::Index { base, .. } = ast.expr(left).value
+                && matches!(self.ty(ast.expr(base).span).base_ty(), Ty::Map(..))
+            {
+                self.check_collection_growth(ctx, &place, span);
+            }
             self.write(ctx, ledger, left, &place, rhs, span);
             Datum::default()
         } else if op.value == "??" {

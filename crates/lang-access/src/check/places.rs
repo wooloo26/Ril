@@ -233,7 +233,7 @@ impl<'a> Analyzer<'a> {
             .and_then(|origin| origin.region.selection.last())
         {
             let base_span = self.ast(ctx.file).expr(base).span;
-            let access = self.member_schema(base_span, coordinate).0;
+            let mode = self.schema_mode(self.ty(base_span), coordinate).0;
             let is_sys_buf_copy = matches!(
                 self.ty(base_span).erased_base(),
                 Ty::Adt(adt) if self.program.hir.is_sys_buffer(adt.definition)
@@ -251,9 +251,70 @@ impl<'a> Analyzer<'a> {
                         o.alloc_region = AllocRegion::OwnedHeap;
                     }
                 });
-                self.store_member((ctx, ledger), prior, copied, access, span);
+                self.store_member((ctx, ledger), prior, copied, mode, span);
             } else {
-                self.store_member((ctx, ledger), prior, value, access, span);
+                self.store_member((ctx, ledger), prior, value, mode, span);
+            }
+        }
+    }
+
+    pub(super) fn check_collection_growth(&mut self, ctx: &Context, target: &Datum, span: Span) {
+        if ctx.reachable && !ctx.probing_defer {
+            let growth_escape = target.roots.iter().any(|origin| {
+                !ctx.region_dominates(ctx.active_region, origin.alloc_region)
+                    && !ctx.region_dominates_decl(ctx.active_region, origin.region.source)
+            });
+            if growth_escape {
+                self.error(
+                    Code::E0608,
+                    span,
+                    "cannot grow outer collection inside inner Arena scope without `Arena::in_region`",
+                );
+            }
+            if ctx.active_region == AllocRegion::CallerAlloc {
+                for origin in &target.roots {
+                    if ctx.formals.contains(&Some(origin.region.source)) {
+                        self.seed(ctx, Obligation::AllocIntoMut(origin.region.source));
+                    }
+                }
+            }
+        }
+    }
+
+    // A via slot does not give the callee an exclusive writer. Relate its
+    // actual storage mode to the incoming value in the published via domain.
+    fn constrain_via_store(&mut self, ctx: &Context, place: &Datum, value: &Datum, span: Span) {
+        if ctx.probing_defer || value.requires_new || value.trivially_fresh {
+            return;
+        }
+        for root in &place.roots {
+            let Some(axis) = self.schema_axis(&root.region).cloned() else {
+                continue;
+            };
+            for source in &value.roots {
+                if !crate::flow::compatible(&source.branches, &root.branches) {
+                    continue;
+                }
+                let incoming = source.forwarded_mode().unwrap_or_else(|| {
+                    let fixed = match source.mode {
+                        Access::Immutable => Input::Plain,
+                        Access::Ref => Input::Ref,
+                        Access::Shared => Input::Shared,
+                        Access::Mut => Input::Mut,
+                    };
+                    crate::ModeExpression::Input(fixed)
+                });
+                self.mode_constraints.push(domains::ModeConstraint {
+                    owner: ctx.owner,
+                    conditions: Vec::new(),
+                    test: domains::ModeTest::Store(Box::new((axis.clone(), incoming))),
+                    span,
+                    message: "stored value cannot satisfy the collection member mode",
+                    secondary: Some((source.region.source, "value originates here")),
+                    help: Some(
+                        "use a fresh value for an exclusive mutable slot or supply a matching view",
+                    ),
+                });
             }
         }
     }
@@ -263,7 +324,7 @@ impl<'a> Analyzer<'a> {
         (ctx, ledger): (&Context, &mut Ledger),
         place: &Datum,
         value: Datum,
-        access: Access,
+        mode: Mode,
         span: Span,
     ) {
         let snap_val = ledger.loop_snapshot(&value);
@@ -307,17 +368,22 @@ impl<'a> Analyzer<'a> {
         if !ctx.reachable || value.roots.is_empty() {
             return;
         }
-        if access == Access::Ref {
-            self.check_stored_views(&ledger.loop_snapshot(&value), true, span);
-        }
-        if access == Access::Shared {
-            self.require_shared_replacement(&value, span, true);
-        }
-        let mut value = self.receive_member(ctx, ledger, value, access, span);
+        let mut value = if mode == Mode::Via {
+            self.constrain_via_store(ctx, place, &value, span);
+            value
+        } else {
+            if mode == Mode::Ref {
+                self.check_stored_views(&snap_val, true, span);
+            }
+            if mode == Mode::Shared {
+                self.require_shared_replacement(&value, span, true);
+            }
+            self.receive_member(ctx, ledger, value, Access::from_mode(mode), span)
+        };
         value
             .publications
             .insert(ctx.owner, place.roots.iter().any(|root| !root.new));
-        ledger.replace_member(place, value, true);
+        ledger.replace_member(place, value, mode != Mode::Via);
     }
 
     pub(super) fn check_draft_insertion(
