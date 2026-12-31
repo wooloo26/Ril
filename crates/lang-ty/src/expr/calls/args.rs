@@ -351,6 +351,7 @@ impl Checker<'_> {
                     );
                     }
                 }
+                checker.record_argument(env, span, index, arg.value, effective_mode);
                 checker.check_call_arg_mode(env, arg, parameter, arg_span);
                 if matches!(arg.mode, Mode::Mut | Mode::Shared) && !env.flags.shadow {
                     checker.check_sigma_frozen_field_mutation(env, arg.value, arg_span);

@@ -79,6 +79,7 @@ pub(super) struct StaticMapped {
 }
 
 pub(super) struct PendingSelection {
+    pub expr: ExprId,
     pub arguments: Option<Vec<syntax::Argument>>,
 }
 
@@ -436,7 +437,7 @@ impl TypedProgram {
                 plan.tag,
                 pending.arguments.as_deref(),
                 expected.as_ref(),
-                span,
+                pending.expr,
             );
             if let Some(expected) = &expected {
                 checker.require(&caller, span, &actual, expected);

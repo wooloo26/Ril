@@ -866,8 +866,19 @@ impl<'a> Collector<'a> {
             }
             Expr::DynamicMember { member, args, .. } => {
                 self.walk_expr(ctx, *member, all_fns);
-                for arg in args.iter().flatten() {
-                    self.walk_expr(ctx, arg.value, all_fns);
+                if let Some(args) = args
+                    && let Some(target) = self.program.staging.concrete_dynamic_targets.get(&span)
+                    && matches!(
+                        self.program.hir.definition(*target).kind,
+                        DefinitionKind::Function | DefinitionKind::Primitive(_)
+                    )
+                {
+                    let arguments: Vec<_> = args.iter().map(|a| a.value).collect();
+                    self.walk_call_like(ctx, span, expr_id, &arguments, all_fns);
+                } else {
+                    for arg in args.iter().flatten() {
+                        self.walk_expr(ctx, arg.value, all_fns);
+                    }
                 }
             }
             Expr::MappedRecord {

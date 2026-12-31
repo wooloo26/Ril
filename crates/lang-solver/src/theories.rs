@@ -379,6 +379,20 @@ impl<R: RootId> Dbm<R> {
         }
     }
 
+    /// Facts which may be exported to analyses that run after narrowing.
+    pub fn known_tag(&self, atom: &Atom<R>) -> Option<lang_source::symbol::Symbol> {
+        self.tag_eq.get(atom).copied()
+    }
+
+    pub fn excluded_tags<'a>(
+        &'a self,
+        atom: &'a Atom<R>,
+    ) -> impl Iterator<Item = lang_source::symbol::Symbol> + 'a {
+        self.tag_ne
+            .iter()
+            .filter_map(move |(subject, tag)| (atom == subject).then_some(*tag))
+    }
+
     pub fn entails_is_tag(
         &self,
         target: &Atom<R>,

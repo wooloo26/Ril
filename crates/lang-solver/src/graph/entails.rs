@@ -645,6 +645,13 @@ impl<R: RootId> Dbm<R> {
         self.get(u, v)
     }
 
+    /// Known disequalities in their canonical orientation.
+    pub fn disequalities(&self) -> impl Iterator<Item = (&Atom<R>, &Atom<R>, i128)> {
+        self.non_equal
+            .iter()
+            .filter_map(|&(i, j, k)| Some((self.atoms.get(i)?, self.atoms.get(j)?, k)))
+    }
+
     pub fn is_nonzero(&self, atom: &Atom<R>) -> bool {
         self.entails_ne(atom, &Atom::Zero, 0)
     }

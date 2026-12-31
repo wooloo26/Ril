@@ -574,10 +574,11 @@ impl Checker<'_> {
         callee_id: ExprId,
         args: &[Argument],
         expected: Option<&Ty>,
-        span: Span,
+        selected: Option<DefinitionId>,
     ) -> Ty {
+        let span = self.ast(env.ctx.file).expr(call_expr).span;
         let (call, generics, def_id, call_args, is_ctl_resume) =
-            match self.resolve_call_callee(env, callee_id, args, expected, span) {
+            match self.resolve_call_callee(env, callee_id, args, expected, span, selected) {
                 ResolvedCallee::EarlyReturn(ty) => return ty,
                 ResolvedCallee::Callable {
                     call,
@@ -1245,6 +1246,7 @@ impl Checker<'_> {
         args: &[Argument],
         expected: Option<&Ty>,
         span: Span,
+        selected: Option<DefinitionId>,
     ) -> ResolvedCallee {
         let ast = self.ast(env.ctx.file);
         let callee = ast.expr(callee_id);
@@ -1252,7 +1254,7 @@ impl Checker<'_> {
             Expr::Path(path) => Some(path),
             _ => None,
         };
-        let def_id = path.and_then(|p| self.resolve(p.span));
+        let def_id = selected.or_else(|| path.and_then(|p| self.resolve(p.span)));
         let effect_arguments = if let (Some(id), Some(path)) = (def_id, path) {
             let args = self.operation_instance(env, id, path);
             if !env.flags.shadow

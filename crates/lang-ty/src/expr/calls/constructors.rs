@@ -101,8 +101,9 @@ impl Checker<'_> {
         tag: ExprId,
         args: Option<&[Argument]>,
         expected: Option<&Ty>,
-        span: Span,
+        expr: ExprId,
     ) -> Ty {
+        let span = self.ast(env.ctx.file).expr(expr).span;
         if !env.flags.shadow {
             self.staging.static_dynamic_members.insert(
                 span,
@@ -123,6 +124,7 @@ impl Checker<'_> {
             && let Some(plan) = self.staging.static_dynamic_members.get_mut(&span)
         {
             plan.pending = Some(crate::staging::PendingSelection {
+                expr,
                 arguments: args.map(<[_]>::to_vec),
             });
         }
@@ -179,6 +181,14 @@ impl Checker<'_> {
                             self.staging
                                 .concrete_dynamic_targets
                                 .insert(span, member_id);
+                        }
+                        if let Some(args) = args
+                            && matches!(
+                                self.hir.definition(member_id).kind,
+                                DefinitionKind::Function | DefinitionKind::Primitive(_)
+                            )
+                        {
+                            return self.call(env, expr, expr, args, expected, Some(member_id));
                         }
                         let member_ty = self.def_type(env, member_id, span, None, args.is_some());
                         if let Some(args) = args {

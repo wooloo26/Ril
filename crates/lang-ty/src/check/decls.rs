@@ -658,6 +658,19 @@ impl Checker<'_> {
                 self.check_default_param_proofs(&mut local, fun, index, default);
             }
         }
+        if !local.flags.shadow && local.ctx.phase == Phase::Runtime {
+            let formals = fun
+                .signature
+                .params
+                .iter()
+                .enumerate()
+                .filter_map(|(index, p)| Some((self.resolve(p.name.as_ref()?.span)?, index)))
+                .collect();
+            self.proofs
+                .execution
+                .parameters
+                .insert(fun.name.span, formals);
+        }
         self.seed_fn_param_proofs(&mut local, fun);
         for (p, ty) in fun.signature.params.iter().zip(&call.parameters) {
             if !p.is_meta

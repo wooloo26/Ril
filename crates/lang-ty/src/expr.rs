@@ -74,6 +74,7 @@ impl Checker<'_> {
         };
         let expected = array_hint.as_ref().or(known.as_ref());
         let span = node.span;
+        self.record_execution(env, span);
         let mut ctx = ExprCheckCtx {
             expected,
             span,
@@ -180,7 +181,7 @@ impl Checker<'_> {
                     let arguments = std::iter::once(argument)
                         .chain(args.iter().cloned())
                         .collect::<Vec<_>>();
-                    self.call(env, id, *callee, &arguments, expected, span)
+                    self.call(env, id, *callee, &arguments, expected, None)
                 } else if matches!(target_node.value, Expr::Wrap { .. }) {
                     self.expr(env, *value, None);
                     self.error(
@@ -190,7 +191,7 @@ impl Checker<'_> {
                     );
                     Ty::Unknown
                 } else {
-                    self.call(env, id, *target, &[argument], expected, span)
+                    self.call(env, id, *target, &[argument], expected, None)
                 };
                 if *propagate {
                     self.propagate(env, result, span)
@@ -338,10 +339,10 @@ impl Checker<'_> {
             Expr::Derive {
                 base, draft, body, ..
             } => self.check_derive_expr(env, *base, draft, *body, expected, span),
-            Expr::Call { callee, args } => self.call(env, id, *callee, args, expected, span),
+            Expr::Call { callee, args } => self.call(env, id, *callee, args, expected, None),
             Expr::Wrap { path, args } => self.wrap(env, path, args, expected, span),
             Expr::DynamicMember { path, member, args } => {
-                self.dynamic_member(env, path, *member, args.as_deref(), expected, span)
+                self.dynamic_member(env, path, *member, args.as_deref(), expected, id)
             }
             Expr::Record {
                 name,
@@ -1119,28 +1120,9 @@ impl Checker<'_> {
                     tighten(Some(hl), Some(hh));
                 }
             }
-            Expr::Loop { body, exit, .. } => {
-                let mut hull: Option<(i128, i128)> = None;
-                let mut complete = true;
-                for branch_id in std::iter::once(*body).chain(*exit) {
-                    let bsp = ast.expr(branch_id).span;
-                    if self.types.get(&bsp).is_some_and(|t| matches!(t, Ty::Never)) {
-                        continue;
-                    }
-                    if let Some(&(bl, bh)) = self.proofs.expr_int_bounds.get(&bsp) {
-                        hull = Some(match hull {
-                            Some((hl, hh)) => (hl.min(bl), hh.max(bh)),
-                            None => (bl, bh),
-                        });
-                    } else {
-                        complete = false;
-                        break;
-                    }
-                }
-                if complete && let Some((hl, hh)) = hull {
-                    tighten(Some(hl), Some(hh));
-                }
-            }
+            // Loop result proofs above already join the body, range exit,
+            // and every leave value. An AST hull of body and exit would
+            // incorrectly discard the values carried by leave.
             _ => {}
         }
 

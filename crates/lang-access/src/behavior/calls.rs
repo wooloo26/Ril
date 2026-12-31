@@ -28,10 +28,19 @@ impl<'a> Collector<'a> {
             ctx.may_produce_stack_composite = true;
         }
         let callee_node = self.ast(ctx.file).expr(callee_expr);
+        let resolved = match &callee_node.value {
+            Expr::Path(path) => self.resolve_def(path.span),
+            Expr::DynamicMember { .. } => self
+                .program
+                .staging
+                .concrete_dynamic_targets
+                .get(&callee_node.span)
+                .copied(),
+            _ => None,
+        };
         // Special-case `Sys::Arena::{fixed, frame, scoped, in_region}` BEFORE walking `args` so
         // the inline `action` closure body is walked with the target `arena_depth`.
-        if let Expr::Path(path) = &callee_node.value
-            && let Some(def_id) = self.resolve_def(path.span)
+        if let Some(def_id) = resolved
             && let Some(
                 intr @ (Intrinsic::SysArenaFixed
                 | Intrinsic::SysArenaFrame
@@ -170,8 +179,7 @@ impl<'a> Collector<'a> {
         // Special-case `Par::join(left, right)` BEFORE walking `args` so both branches are
         // walked with `target_depth = 0` (isolated from any enclosing thread-local `Arena`),
         // and enforce `@no(Eff::Suspend)` (`block` + `ctl`) on both closures.
-        if let Expr::Path(path) = &callee_node.value
-            && let Some(def_id) = self.resolve_def(path.span)
+        if let Some(def_id) = resolved
             && self.program.hir.intrinsic(def_id) == Some(Intrinsic::ParJoin)
         {
             ctx.may_produce_stack_composite = true;
@@ -278,16 +286,12 @@ impl<'a> Collector<'a> {
             }
             return;
         }
-        let callee_sig = match &callee_node.value {
-            Expr::Path(path) => self
-                .resolve_def(path.span)
-                .and_then(|id| self.program.callables.get(&id).map(std::sync::Arc::as_ref)),
-            _ => None,
-        }
-        .or_else(|| match self.program.types.get(&callee_node.span) {
-            Some(lang_ty::Ty::Callable(cb)) => Some(cb.as_ref()),
-            _ => None,
-        });
+        let callee_sig = resolved
+            .and_then(|id| self.program.callables.get(&id).map(std::sync::Arc::as_ref))
+            .or_else(|| match self.program.types.get(&callee_node.span) {
+                Some(lang_ty::Ty::Callable(cb)) => Some(cb.as_ref()),
+                _ => None,
+            });
         for (arg_idx, &arg) in args.iter().enumerate() {
             let is_detached_param = callee_sig
                 .and_then(|sig| sig.parameters.get(arg_idx))
@@ -333,16 +337,14 @@ impl<'a> Collector<'a> {
             }
         }
         // Only walk callee expression if it is complex (not a plain resolved path).
-        if !matches!(callee_node.value, Expr::Path(_)) {
+        if resolved.is_none() && !matches!(callee_node.value, Expr::Path(_)) {
             self.walk_expr(ctx, callee_expr, all_fns);
         }
 
         // Case 1: Resolved definition (function, primitive, or effect op).
-        if let Expr::Path(path) = &callee_node.value
-            && let Some(def_id) = self.resolve_def(path.span)
-        {
+        if let Some(def_id) = resolved {
             // 1a. Effect operation call (`Eff::op(...)`).
-            if let Some(operation) = Operation::at(self.program, def_id, path.span) {
+            if let Some(operation) = Operation::at(self.program, def_id, callee_node.span) {
                 let is_ctl = self.program.hir.is_ctl_operation(def_id);
                 let op_label = operation.label(self.program);
                 let bound = ctx

@@ -241,10 +241,24 @@ impl Analyzer<'_> {
                     let actual_direct =
                         actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
                     for &var in &actual.effect_vars {
-                        self.use_effect_var(ctx, ledger, var, actual_direct, span);
+                        self.use_row_if(
+                            ctx,
+                            ledger,
+                            Some(var),
+                            actual_direct,
+                            span,
+                            Some(invocation.clone()),
+                        );
                     }
                     if actual.open_effects {
-                        self.use_open_effect(ctx, ledger, actual_direct, span);
+                        self.use_row_if(
+                            ctx,
+                            ledger,
+                            None,
+                            actual_direct,
+                            span,
+                            Some(invocation.clone()),
+                        );
                     }
                 }
             }

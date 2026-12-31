@@ -1207,3 +1207,71 @@ fn qualified_sum_constructors_keep_identity_and_sealing_through_interfaces() -> 
     }
     Ok(())
 }
+
+fn check_imported_cases(source: &str, cases: &[(&str, Option<&str>)]) -> Result<(), String> {
+    let wire = Driver
+        .interface(&lib_package(source))
+        .map_err(|e| format!("{e:?}"))?
+        .encode()
+        .map_err(|e| e.to_string())?;
+    for &(body, expected) in cases {
+        let entry = format!("use dep/lib\n{body}\nfn main() -> () {{}}\n");
+        for (path, contents) in [
+            ("dep/lib.ril", source.as_bytes()),
+            ("dep/lib.rili", &wire[..]),
+        ] {
+            let mut client = bin_package(&entry);
+            client.insert(path.into(), contents.to_vec());
+            let errors = Driver.check(&client, Stage::Access).result.diagnostics;
+            if let Some(code) = expected {
+                assert!(
+                    errors
+                        .iter()
+                        .any(|d| d.code.is_some_and(|c| c.as_str() == code)),
+                    "{path} {body}: {errors:?}"
+                );
+            } else {
+                assert!(errors.is_empty(), "{path} {body}: {errors:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn imported_conditional_effects_use_formal_positions() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub eff Read { fn get() -> int }
+pub fn read(n: U62) @Read -> int { if n <= 1 { return 0 }; Read::get() }
+pub fn run<@E>(n: U62, f: fn() @E -> int) @E -> int { if n > 1 { f() } else { 0 } }
+pub fn opened(n: U62, f: fn() @.. -> int) -> int { if n > 1 { f() } else { 0 } }
+"#,
+        &[
+            (
+                r#"fn test(n: 0..=1) @no(Lib::Read) -> int { Lib::read(n) }"#,
+                None,
+            ),
+            (
+                r#"fn test(n: U62) @no(Lib::Read) -> int { Lib::read(n) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(Lib::Read) -> int { Lib::run(1, \-> Lib::Read::get()) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(Lib::Read) -> int { Lib::run(2, \-> Lib::Read::get()) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(Lib::Read) -> int { Lib::opened(1, \-> Lib::Read::get()) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(Lib::Read) -> int { Lib::opened(2, \-> Lib::Read::get()) }"#,
+                Some("E0628"),
+            ),
+        ],
+    )
+}

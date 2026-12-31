@@ -163,6 +163,14 @@ impl Checker<'_> {
         local.flags.checking_fn_tail = false;
         local.frame.active_defers.clear();
         let mut parameters = Vec::new();
+        if !env.flags.shadow && env.ctx.phase == Phase::Runtime {
+            let formals = params
+                .iter()
+                .enumerate()
+                .filter_map(|(index, p)| Some((self.resolve(p.name.as_ref()?.span)?, index)))
+                .collect();
+            self.proofs.execution.parameters.insert(span, formals);
+        }
         let mut closure_param_ids: Vec<Option<lang_hir::DefinitionId>> = Vec::new();
         let mut closure_has_explicit_refinement = false;
         for (index, item) in params.iter().enumerate() {

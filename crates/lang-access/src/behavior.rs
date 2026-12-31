@@ -43,6 +43,8 @@ pub struct FieldBehavior {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BehaviorSummary {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effect_conditions: Vec<crate::EffectCondition>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_gc: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -95,6 +97,7 @@ impl BehaviorSummary {
             && !self.may_panic
             && !self.may_abort
             && !self.may_diverge
+            && self.effect_conditions.is_empty()
             && self.panic_inputs.is_empty()
             && self.returned_panic.is_none()
             && self.defer_invoked.is_empty()

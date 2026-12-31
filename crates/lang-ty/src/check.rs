@@ -541,6 +541,7 @@ impl<'a> CheckerStagingTables<'a> {
 
 #[derive(Default)]
 pub(super) struct CheckerProofTables<'a> {
+    pub(super) execution: crate::execution::ExecutionFacts,
     pub(super) narrowings: CowMap<'a, Span, usize>,
     pub(super) narrow_drops: Vec<super::NarrowDrop>,
     pub(super) proved_ops: HashSet<Span>,
@@ -582,6 +583,7 @@ impl<'a> CheckerProofTables<'a> {
 
     fn into_owned(self) -> ProofTables {
         ProofTables {
+            execution: self.execution,
             narrowings: self.narrowings.into_owned(),
             narrow_drops: self.narrow_drops,
             proved_ops: self.proved_ops,

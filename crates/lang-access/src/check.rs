@@ -30,6 +30,7 @@ mod results;
 mod snapshots;
 mod storage;
 
+mod conditional;
 mod control;
 mod effects;
 mod expr;
@@ -65,6 +66,7 @@ enum Obligation {
     OpenEffect,
     DirectOpenEffect,
     Operation(Operation),
+    Handled(Span, Operation),
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -471,6 +473,7 @@ struct Analyzer<'a> {
     checked_defers: BTreeSet<Span>,
     generic_linear_calls: Vec<GenericLinearCall>,
     effect_sites: BTreeMap<(Span, String), Span>,
+    effect_origins: BTreeMap<usize, (Span, crate::guard::Guard)>,
     hole_contexts: BTreeMap<Span, super::HoleAccessInfo>,
 }
 
@@ -515,6 +518,9 @@ impl Analyzer<'_> {
 
     pub(super) fn rollback(&mut self, cp: AnalyzerCheckpoint) {
         self.diagnostics.truncate(cp.diagnostics);
+        if self.rules.len() > cp.rules {
+            self.effect_origins.split_off(&cp.rules);
+        }
         self.rules.truncate(cp.rules);
         self.requirements.truncate(cp.requirements);
         self.deferred_errors.truncate(cp.deferred_errors);
@@ -614,6 +620,7 @@ fn collect_scoped<'a>(
         checked_defers: BTreeSet::new(),
         generic_linear_calls: Vec::new(),
         effect_sites: BTreeMap::new(),
+        effect_origins: BTreeMap::new(),
         hole_contexts: BTreeMap::new(),
     };
     struct CollectFilter<'s> {
@@ -994,6 +1001,11 @@ fn analyze_with_mode_inner(
     );
     analyzer.link_higher_order_calls();
     analyzer.check_snapshot_calls();
+    let mut analysis = Analysis {
+        imported_functions: imports.functions.keys().copied().collect(),
+        ..Analysis::default()
+    };
+    let effect_conditions = analyzer.solve_effect_conditions(&mut analysis);
     let facts = horn::solve(&analyzer.rules);
     let fix_closure = if mode == super::AnalysisMode::Fix {
         Some(analyzer.solve_fix_effect_closure(&facts))
@@ -1027,11 +1039,7 @@ fn analyze_with_mode_inner(
             analyzer.diagnostics.push(diagnostic);
         }
     }
-    let mut analysis = Analysis {
-        horn_rules: horn::oracle_input(&analyzer.rules),
-        imported_functions: imports.functions.keys().copied().collect(),
-        ..Analysis::default()
-    };
+    analysis.horn_rules = horn::oracle_input(&analyzer.rules);
     for (&definition, import) in &imports.functions {
         analysis
             .summaries
@@ -1063,6 +1071,10 @@ fn analyze_with_mode_inner(
     };
     for function in functions {
         let summary = analyzer.finish_function(&facts, &function);
+        let guards = analyzer.published_conditions(&function, &effect_conditions);
+        if !guards.is_empty() {
+            analysis.effect_conditions.insert(function.id, guards);
+        }
         if let Some((fix_rules, fix_facts, derived_by)) = &fix_closure
             && !program.hir.is_embedded_stdlib_file(function.owner.file)
         {

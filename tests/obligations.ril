@@ -6738,3 +6738,143 @@ fn control(token: Ctl<fn() @Stop -> int>) -> () { defer cancel(token) }
 eff Stop { fn finish() @ctl -> () }
 fn invoke<@E>(token: Ctl<fn() @E -> ()>) @E -> () { Ctl::resume(token) }
 fn bad(token: Ctl<fn() @Stop -> ()>) -> () { defer invoke(token) }
+
+-- @case conditional_effects_reach_only_live_rows compile-pass
+use std/io
+eff Read { fn get() -> int }
+fn get(n: U62) @Read -> int {
+    if n <= 1 { return 0 }
+    Read::get()
+}
+fn emit(n: int) @io -> () {
+    if n > 0 {
+        with Io::host()
+        Io::println("emitting")
+    }
+}
+fn invoke<@E>(n: U62, f: fn() @E -> int) @E -> int {
+    if n <= 1 { return 0 }
+    f()
+}
+fn opened(n: U62, f: fn() @.. -> int) -> int {
+    if n <= 1 { return 0 }
+    f()
+}
+fn forwarded(n: U62) @Read -> int { get(n) }
+fn shifted(n: U32) @Read -> int { forwarded(n + 1) }
+fn bounded(n: 0..=1) @no(Read) -> int { get(n) }
+fn guarded(n: U62) @no(Read) -> int {
+    if n > 1 { return 0 }
+    get(n)
+}
+fn silent() @no(io) -> () { emit(-1) }
+fn generic() @no(Read) -> int { invoke(1, \-> Read::get()) }
+fn open_row() @no(Read) -> int { opened(1, \-> Read::get()) }
+fn composed() @no(Read) -> int { shifted(0) }
+
+-- @case conditional_effects_disjoint_and_relational_paths compile-pass
+eff Log { fn log() -> () }
+fn disjoint(n: int) @Log -> () {
+    if n < 0 { Log::log() }
+    if n > 1 { Log::log() }
+}
+fn unequal(n: int) @Log -> () { if n != 3 { Log::log() } }
+fn compare(n: int, m: int) @Log -> () { if n < m { Log::log() } }
+fn safe(n: int, m: int) @no(Log) -> () {
+    disjoint(1)
+    compare(n, n)
+    unequal(3)
+    if n >= m { compare(n, m) }
+}
+
+-- @case conditional_effects_unknown_remains_obligated compile-fail E0628
+eff Read { fn get() -> int }
+fn invoke<@E>(n: U62, f: fn() @E -> int) @E -> int {
+    if n <= 1 { return 0 }
+    f()
+}
+fn unknown(n: U62) @no(Read) -> int { invoke(n, \-> Read::get()) }
+
+-- @case conditional_effects_first_argument_snapshot compile-fail E0628
+eff Hit { fn step() -> () }
+fn apply(n: int, _: int) @Hit -> () { if n > 0 { Hit::step() } }
+fn run() @no(Hit) -> () {
+    var n = 1
+    apply(n, { n = 0; n })
+}
+
+-- @case conditional_effects_preserve_copy_before_write compile-pass
+eff Hit { fn step() -> () }
+fn apply(n: int, _: int) @Hit -> () { if n > 0 { Hit::step() } }
+fn run() @no(Hit) -> () {
+    var n = 0
+    apply(n, { n = 1; n })
+}
+
+-- @case conditional_effects_mutated_length compile-fail E0628
+eff Hit { fn step() -> () }
+mut fn grow(mut xs: []int) @Hit -> () {
+    Array::push(mut xs, 3)
+    if len(ref xs) > 0 { Hit::step() }
+}
+fn run() @no(Hit) -> () {
+    let mut xs: []int = []
+    grow(mut xs)
+}
+
+-- @case selected_function_checks_effect compile-fail E0628
+sub Api {
+    pub eff Read { fn get() -> int }
+    pub fn read() @Read -> int { Read::get() }
+}
+fn rejected() @no(Api::Read) -> int { Api::["read"]() }
+
+-- @case selected_function_checks_behavior compile-fail E0628
+sub Api { pub fn fail() -> int { panic("selected") } }
+fn rejected() @no(panic) -> int { Api::["fail"]() }
+
+-- @case selected_function_checks_precondition compile-fail E0364 stage=type
+sub Api { pub fn positive(n: int) -> int where n > 0 { n } }
+fn rejected() -> int { Api::["positive"](0) }
+
+-- @case conditional_effects_generic_rows_through_open_callbacks compile-pass
+eff Hit { fn mark() -> () }
+fn report() @Hit -> () { Hit::mark() }
+fn opened(n: int, f: fn() @.. -> ()) -> () { if n > 0 { f() } }
+fn outer<@E>(n: int, f: fn() @E -> ()) @E -> () { opened(n, f) }
+fn empty<@E>(f: fn() @E -> ()) -> () { opened(0, f) }
+fn safe() @no(Hit) -> () { outer(0, report) }
+
+-- @case conditional_effects_open_callback_still_activates_generic_row compile-fail E0628
+eff Hit { fn mark() -> () }
+fn opened(n: int, f: fn() @.. -> ()) -> () { if n > 0 { f() } }
+fn outer<@E>(n: int, f: fn() @E -> ()) @E -> () { opened(n, f) }
+fn unsafe() @no(Hit) -> () { outer(1, \-> Hit::mark()) }
+
+-- @case loop_leave_is_part_of_bound_result compile-fail E0364 stage=type
+fn value(flag: bool) -> 0..=0 {
+    let n = loop 0..1 as i { if flag { leave 1 }; recur(i + 1) } else { 0 }
+    n
+}
+
+-- @case loop_leave_keeps_argument_effect compile-fail E0628
+eff Hit { fn run() -> () }
+fn fire(n: int) @Hit -> () { if n > 0 { Hit::run() } }
+fn unsafe(flag: bool) @no(Hit) -> () {
+    fire(loop 0..1 as i { if flag { leave 1 }; recur(i + 1) } else { 0 })
+}
+
+-- @case loop_leave_keeps_binding_effect compile-fail E0628
+eff Hit { fn run() -> () }
+fn fire(n: int) @Hit -> () { if n > 0 { Hit::run() } }
+fn unsafe(flag: bool) @no(Hit) -> () {
+    let n = loop 0..1 as i { if flag { leave 1 }; recur(i + 1) } else { 0 }
+    fire(n)
+}
+
+-- @case loop_leave_proves_union_of_exit_paths compile-pass
+eff Hit { fn run() -> () }
+fn fire(n: int) @Hit -> () { if n > 1 { Hit::run() } }
+fn safe(flag: bool) @no(Hit) -> () {
+    fire(loop 0..1 as i { if flag { leave 1 }; recur(i + 1) } else { 0 })
+}

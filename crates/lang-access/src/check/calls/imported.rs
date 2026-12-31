@@ -228,16 +228,24 @@ impl<'program> Analyzer<'program> {
                 let formal_param_ty =
                     self.callback_parameter(span, function.name.span, *position, signature);
                 let invoked = summary.invoked.contains(position);
+                let guard = self.imported_condition(
+                    function.name.span,
+                    crate::EffectSubject::Invoke(*position),
+                    span,
+                );
                 if invoked {
+                    let first = self.rules.len();
                     self.link_invocation(ctx, argument);
                     for source in argument.root_dependencies() {
                         self.seed(ctx, Obligation::Invoke(source));
                     }
+                    self.condition_range(first, span, &guard);
                 }
                 if let Some(formal_ty) = &formal_param_ty
                     && formal_ty.contains_any_open_effect_callable()
                 {
                     let arg_ty = self.ty(argument_span).clone();
+                    let first = self.rules.len();
                     let cb_unhandled = self.charge_open_callback_arg(
                         ctx,
                         &frozen,
@@ -250,6 +258,7 @@ impl<'program> Analyzer<'program> {
                             charge: invoked,
                         },
                     );
+                    self.condition_range(first, span, &guard);
                     if cb_unhandled {
                         for ((_, other_mode, other_val), &other_span) in arguments.iter().zip(spans)
                         {
@@ -600,10 +609,15 @@ impl<'program> Analyzer<'program> {
             ledger,
             signature,
             span,
-            super::named::RowSource::Imported(summary),
+            super::named::RowSource::Imported(owner, summary),
         );
-        for obligation in self.imported_effect_obligations(owner, signature, summary, span) {
+        for (subject, obligation) in
+            self.imported_effect_obligations(owner, signature, summary, span)
+        {
+            let start = self.rules.len();
             self.use_effect(ctx, ledger, obligation, span, None);
+            let guard = self.imported_condition(owner, subject, span);
+            self.condition_range(start, span, &guard);
         }
     }
 
@@ -613,7 +627,7 @@ impl<'program> Analyzer<'program> {
         signature: &Callable,
         summary: &Summary,
         span: Span,
-    ) -> Vec<Obligation> {
+    ) -> Vec<(crate::EffectSubject, Obligation)> {
         let mount = self
             .program
             .hir
@@ -631,7 +645,10 @@ impl<'program> Analyzer<'program> {
                 .filter(|term| term.declaration == index)
                 .peekable();
             if uses.peek().is_none() {
-                obligations.push(Obligation::Effect(applied.clone()));
+                obligations.push((
+                    crate::EffectSubject::Effect(index, None),
+                    Obligation::Effect(applied.clone()),
+                ));
             }
             for term in uses {
                 if let Some(name) = &term.operation {
@@ -643,11 +660,18 @@ impl<'program> Analyzer<'program> {
                         .into_iter()
                         .find(|operation| self.program.hir.export_name(operation.id) == actual)
                     {
-                        obligations.push(Obligation::Operation(operation));
+                        let name = self.program.hir.definition(operation.id).name.value.clone();
+                        obligations.push((
+                            crate::EffectSubject::Effect(index, Some(name)),
+                            Obligation::Operation(operation),
+                        ));
                         continue;
                     }
                 }
-                obligations.push(Obligation::Effect(applied.clone()));
+                obligations.push((
+                    crate::EffectSubject::Effect(index, None),
+                    Obligation::Effect(applied.clone()),
+                ));
             }
         }
         obligations

@@ -259,6 +259,12 @@ impl<'a> Collector<'a> {
                 }
             }
             let summary = BehaviorSummary {
+                effect_conditions: self
+                    .analysis
+                    .effect_conditions
+                    .get(&fn_id)
+                    .cloned()
+                    .unwrap_or_default(),
                 may_gc: fn_may_gc,
                 may_alloc: fn_may_gc
                     || facts.contains(&BFact {
@@ -348,6 +354,7 @@ impl<'a> Collector<'a> {
                 kind: BKind::GcAlloc,
             });
             let behavior = BehaviorSummary {
+                effect_conditions: Vec::new(),
                 may_gc: closure_may_gc,
                 may_alloc: closure_may_gc
                     || facts.contains(&BFact {

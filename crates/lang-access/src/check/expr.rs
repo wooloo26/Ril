@@ -507,7 +507,20 @@ impl Analyzer<'_> {
                 ..
             } => self.eval_mapped_tuple_access(ctx, ledger, *pattern, *body, span),
             Expr::DynamicMember { args, .. } => {
-                self.eval_dynamic_member_access(ctx, ledger, args.as_deref(), span)
+                if let Some(target) = self.program.staging.concrete_dynamic_targets.get(&span)
+                    && matches!(
+                        self.program.hir.definition(*target).kind,
+                        DefinitionKind::Function | DefinitionKind::Primitive(_)
+                    )
+                {
+                    if let Some(args) = args {
+                        self.call(ctx, ledger, id, args, span)
+                    } else {
+                        self.read_span(ctx, ledger, self.program.hir.definition(*target).name.span)
+                    }
+                } else {
+                    self.eval_dynamic_member_access(ctx, ledger, args.as_deref(), span)
+                }
             }
             Expr::Tuple(items) | Expr::Array(items) => {
                 self.check_sequence_expr(ctx, ledger, items, span)

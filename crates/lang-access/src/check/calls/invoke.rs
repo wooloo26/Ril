@@ -837,6 +837,7 @@ impl<'p> Analyzer<'p> {
                     let formal_open_effects = sig
                         .and_then(|s| s.parameters.get(*index))
                         .is_some_and(|p| p.ty.contains_any_open_effect_callable());
+                    let start = self.rules.len();
                     self.apply_closure_input(
                         ctx,
                         ledger,
@@ -848,6 +849,7 @@ impl<'p> Analyzer<'p> {
                             formal_open_effects,
                         ),
                     );
+                    self.condition_range(start, span, &crate::guard::Guard::default());
                 }
             }
         }

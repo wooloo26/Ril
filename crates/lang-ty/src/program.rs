@@ -168,6 +168,7 @@ pub struct StagingTables {
 /// Static proof, narrowing, termination, and exported proof facts.
 #[derive(Default)]
 pub struct ProofTables {
+    pub execution: crate::execution::ExecutionFacts,
     pub narrowings: HashMap<Span, usize>,
     pub narrow_drops: Vec<NarrowDrop>,
     pub proved_ops: HashSet<Span>,

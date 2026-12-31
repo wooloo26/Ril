@@ -194,6 +194,12 @@ impl<'program> Analyzer<'program> {
     ) -> Datum {
         let id = match &self.ast(ctx.file).expr(callee).value {
             Expr::Path(path) => self.definition(path.span),
+            Expr::DynamicMember { .. } => self
+                .program
+                .staging
+                .concrete_dynamic_targets
+                .get(&span)
+                .copied(),
             _ => None,
         };
         let mut result = self.call_value(ctx, ledger, callee, args, span, id);

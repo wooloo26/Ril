@@ -8,6 +8,7 @@ mod display;
 pub mod effects;
 mod env;
 mod eval;
+pub mod execution;
 mod expr;
 mod forms;
 mod hole;

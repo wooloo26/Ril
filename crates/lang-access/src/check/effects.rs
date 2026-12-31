@@ -13,19 +13,32 @@ impl Analyzer<'_> {
         direct: bool,
         span: Span,
     ) {
-        self.use_effect_var_if(ctx, ledger, var, direct, span, None);
+        self.use_row_if(ctx, ledger, Some(var), direct, span, None);
     }
 
-    pub(super) fn use_effect_var_if(
+    pub(super) fn use_open_effect(
         &mut self,
         ctx: &Context,
         ledger: &Ledger,
-        var: DefinitionId,
+        direct: bool,
+        span: Span,
+    ) {
+        self.use_row_if(ctx, ledger, None, direct, span, None);
+    }
+
+    pub(super) fn use_row_if(
+        &mut self,
+        ctx: &Context,
+        ledger: &Ledger,
+        var: Option<DefinitionId>,
         direct: bool,
         span: Span,
         condition: Option<Fact>,
     ) {
-        if ctx.probing_defer || !ctx.reachable || ctx.handled_effect_vars.contains(&var) {
+        if ctx.probing_defer
+            || !ctx.reachable
+            || var.is_some_and(|v| ctx.handled_effect_vars.contains(&v))
+        {
             return;
         }
         let mut report = |diagnostic| {
@@ -40,7 +53,11 @@ impl Analyzer<'_> {
             report(Diagnostic::error(
                 Code::E0616,
                 span,
-                "unconstrained effect row parameter may contain ctl and is prohibited in defer cleanup or fn handler arm; constrain with '@no(ctl)'",
+                if var.is_some() {
+                    "unconstrained effect row parameter may contain ctl and is prohibited in defer cleanup or fn handler arm; constrain with '@no(ctl)'"
+                } else {
+                    "open '@..' callback may contain ctl and is prohibited in defer cleanup or fn handler arm; use '@.. @no(ctl)'"
+                },
             ));
         }
         if !direct {
@@ -69,14 +86,16 @@ impl Analyzer<'_> {
                 report(diag);
             }
         }
+        self.condition_at(span);
         self.rules.push(Rule {
             premises: condition.into_iter().collect(),
             conclusion: Fact {
                 owner: ctx.owner,
-                obligation: if direct {
-                    Obligation::DirectEffectVar(var)
-                } else {
-                    Obligation::EffectVar(var)
+                obligation: match (var, direct) {
+                    (Some(var), true) => Obligation::DirectEffectVar(var),
+                    (Some(var), false) => Obligation::EffectVar(var),
+                    (None, true) => Obligation::DirectOpenEffect,
+                    (None, false) => Obligation::OpenEffect,
                 },
             },
         });
@@ -113,59 +132,6 @@ impl Analyzer<'_> {
                 );
             }
         }
-    }
-
-    pub(super) fn use_open_effect(
-        &mut self,
-        ctx: &Context,
-        ledger: &Ledger,
-        direct: bool,
-        span: Span,
-    ) {
-        if ctx.probing_defer || !ctx.reachable {
-            return;
-        }
-        if !direct && ctx.no_ctl.is_some() {
-            self.error(
-                Code::E0616,
-                span,
-                "open '@..' callback may contain ctl and is prohibited in defer cleanup or fn handler arm; use '@.. @no(ctl)'",
-            );
-        }
-        if !direct {
-            let unarmed: Vec<_> = ledger
-                .pending_linear()
-                .filter(|occ| {
-                    !ledger.linear_armed.get(*occ).is_some_and(|defer_span| {
-                        ctx.ctl_boundary.is_none_or(|b| {
-                            defer_span.file == b.file
-                                && defer_span.start >= b.start
-                                && defer_span.end <= b.end
-                        })
-                    })
-                })
-                .map(|occ| occ.span)
-                .collect();
-            for handle_span in unarmed {
-                let mut diag = Diagnostic::error(
-                    Code::E0625,
-                    span,
-                    "must-consume value must be managed by an armed defer across open '@' call",
-                );
-                if handle_span != span {
-                    diag = diag.with_label(handle_span, "unarmed must-consume value created here");
-                }
-                self.error_diag(diag);
-            }
-        }
-        self.seed(
-            ctx,
-            if direct {
-                Obligation::DirectOpenEffect
-            } else {
-                Obligation::OpenEffect
-            },
-        );
     }
 
     pub(super) fn operation(&self, id: DefinitionId, path: Span) -> Option<Operation> {
@@ -228,6 +194,16 @@ impl Analyzer<'_> {
                 }
             }
             for op in &operations {
+                // Preserve the operation and its activation even though the
+                // effect does not escape. Its handler may have behaviors.
+                self.condition_at(span);
+                self.rules.push(Rule {
+                    premises: if_exercised.iter().cloned().collect(),
+                    conclusion: Fact {
+                        owner: ctx.owner,
+                        obligation: Obligation::Handled(span, op.clone()),
+                    },
+                });
                 if !is_direct_effect
                     && self.program.hir.is_ctl_operation(op.id)
                     && ctx.ctl_boundary.is_none_or(|b| {
@@ -339,6 +315,7 @@ impl Analyzer<'_> {
             }
         } else {
             self.effect_sites.entry((ctx.owner, label)).or_insert(span);
+            self.condition_at(span);
             self.rules.push(Rule {
                 premises: if_exercised.into_iter().collect(),
                 conclusion: Fact {
@@ -405,41 +382,7 @@ impl Analyzer<'_> {
         span: Span,
         if_exercised: Option<&Fact>,
     ) {
-        for (id, effect) in &value.latent_operations {
-            self.use_effect(
-                ctx,
-                ledger,
-                Obligation::Operation(Operation {
-                    id: *id,
-                    effect: effect.clone(),
-                }),
-                span,
-                if_exercised.cloned(),
-            );
-        }
-        for effect in &value.latent_effects {
-            self.use_effect(
-                ctx,
-                ledger,
-                Obligation::Effect(effect.clone()),
-                span,
-                if_exercised.cloned(),
-            );
-        }
-        for &var in &value.latent_effect_vars {
-            self.use_effect_var(ctx, ledger, var, false, span);
-        }
-        for &var in &value.latent_direct_effect_vars {
-            self.use_effect_var(ctx, ledger, var, true, span);
-        }
-        if value.latent_open_effect || value.latent_direct_open_effect {
-            self.use_open_effect(
-                ctx,
-                ledger,
-                value.latent_direct_open_effect && !value.latent_open_effect,
-                span,
-            );
-        }
+        self.charge_latent_effects_filtered_if(ctx, ledger, value, &[], span, if_exercised);
     }
 
     pub(super) fn charge_latent_effects_filtered_if(
@@ -485,17 +428,19 @@ impl Analyzer<'_> {
             );
         }
         for &var in &value.latent_effect_vars {
-            self.use_effect_var(ctx, ledger, var, false, span);
+            self.use_row_if(ctx, ledger, Some(var), false, span, if_exercised.cloned());
         }
         for &var in &value.latent_direct_effect_vars {
-            self.use_effect_var(ctx, ledger, var, true, span);
+            self.use_row_if(ctx, ledger, Some(var), true, span, if_exercised.cloned());
         }
         if value.latent_open_effect || value.latent_direct_open_effect {
-            self.use_open_effect(
+            self.use_row_if(
                 ctx,
                 ledger,
+                None,
                 value.latent_direct_open_effect && !value.latent_open_effect,
                 span,
+                if_exercised.cloned(),
             );
         }
     }

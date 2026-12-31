@@ -11,7 +11,7 @@ pub(super) struct OpenCallbackArg<'a> {
 
 pub(super) enum RowSource<'a> {
     Local(Span),
-    Imported(&'a crate::Summary),
+    Imported(Span, &'a crate::Summary),
     Signature { indirect: bool, direct_only: bool },
 }
 
@@ -87,10 +87,24 @@ impl<'program> Analyzer<'program> {
                     let actual_direct =
                         actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
                     for &var in &actual.effect_vars {
-                        self.use_effect_var(ctx, ledger, var, actual_direct, arg_span);
+                        self.use_row_if(
+                            ctx,
+                            ledger,
+                            Some(var),
+                            actual_direct,
+                            arg_span,
+                            invocation.cloned(),
+                        );
                     }
                     if actual.open_effects {
-                        self.use_open_effect(ctx, ledger, actual_direct, arg_span);
+                        self.use_row_if(
+                            ctx,
+                            ledger,
+                            None,
+                            actual_direct,
+                            arg_span,
+                            invocation.cloned(),
+                        );
                     }
                 }
                 let is_covered = |eff: &str| {
@@ -545,6 +559,7 @@ impl<'program> Analyzer<'program> {
                     && formal_ty.contains_any_open_effect_callable()
                 {
                     let arg_ty = self.ty(arg_span).clone();
+                    let first = self.rules.len();
                     let cb_unhandled = self.charge_open_callback_arg(
                         ctx,
                         ledger,
@@ -557,6 +572,7 @@ impl<'program> Analyzer<'program> {
                             charge: true,
                         },
                     );
+                    self.condition_range(first, span, &crate::guard::Guard::default());
                     if cb_unhandled {
                         for ((_, other_mode, other_val), &other_span) in
                             values.iter().zip(value_spans)
@@ -594,6 +610,7 @@ impl<'program> Analyzer<'program> {
                 }
                 if ctx.reachable && !ctx.probing_defer {
                     for source in value.root_dependencies() {
+                        self.condition_at(span);
                         self.rules.push(Rule {
                             premises: vec![invocation.clone()],
                             conclusion: Fact {
@@ -989,6 +1006,7 @@ impl<'program> Analyzer<'program> {
                 continue;
             };
             assigned.merge(row);
+            let start = self.rules.len();
             let projection = |direct_row| match source {
                 RowSource::Local(owner) => Some(Some(Fact {
                     owner,
@@ -998,7 +1016,7 @@ impl<'program> Analyzer<'program> {
                         Obligation::EffectVar(var)
                     },
                 })),
-                RowSource::Imported(summary)
+                RowSource::Imported(_, summary)
                     if summary.direct_effect_rows.contains(&index) == direct_row =>
                 {
                     Some(None)
@@ -1022,8 +1040,14 @@ impl<'program> Analyzer<'program> {
                         self.use_effect(ctx, ledger, op, span, condition.clone());
                     }
                 }
-                for &output in &row.vars {
-                    self.use_effect_var_if(
+                for output in row
+                    .vars
+                    .iter()
+                    .copied()
+                    .map(Some)
+                    .chain(row.open.then_some(None))
+                {
+                    self.use_row_if(
                         ctx,
                         ledger,
                         output,
@@ -1032,6 +1056,10 @@ impl<'program> Analyzer<'program> {
                         condition.clone(),
                     );
                 }
+            }
+            if let RowSource::Imported(owner, _) = source {
+                let guard = self.imported_condition(owner, crate::EffectSubject::Row(index), span);
+                self.condition_range(start, span, &guard);
             }
         }
         if let Some(effects) = self.program.effects.effect_applications.get(&span) {
@@ -1057,7 +1085,7 @@ impl<'program> Analyzer<'program> {
                 }
             }
         }
-        if assigned.open || indirect && signature.open_effects {
+        if indirect && signature.open_effects {
             self.use_open_effect(ctx, ledger, direct, span);
         }
     }
@@ -1126,6 +1154,9 @@ impl<'program> Analyzer<'program> {
     ) {
         self.link_invocation(ctx, target);
         for source in target.root_dependencies() {
+            if ctx.reachable && !ctx.probing_defer {
+                self.condition_at(span);
+            }
             self.seed(ctx, Obligation::Invoke(source));
         }
         self.charge_latent_effects(ctx, ledger, target, span);

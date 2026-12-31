@@ -218,6 +218,7 @@ impl Analyzer<'_> {
         );
 
         self.diagnostics.truncate(diag_len);
+        self.effect_origins.split_off(&rules_len);
         self.rules.truncate(rules_len);
         self.requirements.truncate(req_len);
         self.deferred_errors.truncate(def_err_len);
