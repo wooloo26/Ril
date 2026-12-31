@@ -1,4 +1,5 @@
 -- Linear file descriptors, positional and sequential I/O, and readiness polling.
+-- Descriptor operations require a native or C target. For portable file access use `std/fs`.
 
 use std/core::(I32_MIN, U62_MAX)
 use std/platform

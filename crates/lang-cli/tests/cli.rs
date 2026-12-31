@@ -2145,12 +2145,16 @@ fn cli_ffi_c_vendored_sources_submodule_pruning_diamond_and_all_backends() {
 #[test]
 fn doc_displays_public_buffer_and_descriptor_operations_without_private_paths() {
     for (module, name, signature) in [
-        ("std/fd", "open", "pub ref fn open("),
-        ("std/format", "parse_u32", "pub ref fn parse_u32("),
+        ("std/fd", "open", "pub ref fn open(\n    ref path: []U8,"),
+        (
+            "std/format",
+            "parse_u32",
+            "pub ref fn parse_u32(\n    ref buf: []U8,",
+        ),
         ("std/sys", "write_flat", "pub mut fn write_flat<"),
     ] {
         let output = Command::new(ril_bin())
-            .args(["doc", module, "--symbol", name, "--signatures-only"])
+            .args(["doc", module, "--symbol", name])
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");

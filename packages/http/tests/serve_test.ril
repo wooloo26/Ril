@@ -1,0 +1,46 @@
+use std/net
+use std/task
+use std/test
+use http
+use http/server
+
+meta[Test::Case]
+fn serve_accepts_exactly_the_requested_connection_count() -> () {
+    Task::simulate(
+        seed: 1,
+        action: \->
+            Net::simulate(action: \-> {
+                let listener = Test::expect_ok(Net::Tcp::listen(Net::SocketAddress::(.{
+                    host: "127.0.0.1",
+                    port: 0,
+                })))
+                defer Net::Tcp::close_listener(listener)
+                let address = Test::expect_ok(Net::Tcp::local_address(ref listener))
+                let client = Test::expect_ok(Net::Tcp::connect(address))
+                defer Net::Tcp::close_stream(client)
+                let request = bytes"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                Test::assert_eq(Test::expect_ok(Net::Tcp::write(ref client, request)), len(request))
+                Test::expect_ok(Server::serve(ref listener, reply, max_connections: Some(0)))
+                Test::expect_ok(Server::serve(ref listener, reply, max_connections: Some(1)))
+                let response = Test::expect_ok(Net::Tcp::read(ref client, 1024))
+                Test::assert(String::starts_with(
+                    Test::expect_some(String::decode_utf8(response)),
+                    "HTTP/1.1 200",
+                ))
+            }),
+    )
+where
+    mut fn reply(
+        _req: Http::Request,
+        ref tcp: Net::TcpStream,
+        mut writer: Server::ResponseWriter,
+    ) @Net::Tcp -> !<(), Http::Error> {
+        Server::ResponseWriter::send_bytes(
+            mut writer,
+            ref tcp,
+            Http::StatusCodes::OK,
+            "text/plain",
+            bytes"ok",
+        )
+    }
+}

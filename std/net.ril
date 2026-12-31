@@ -602,11 +602,21 @@ fn address_key(address: SocketAddress) @gc -> str {
     "{address._.host}:{address._.port}"
 }
 
+-- Deterministic simulation policy. Search each candidate at most once and
+-- wrap at the end of the U16 port space, independently of host settings.
+meta let FIRST_AUTO_PORT: int = 40000
+
+type sum SimProtocol {
+    Tcp
+    Udp
+}
+
 type SimulatedNetState = .{
-    var next_id: int,
-    var next_port: int,
+    var next_id: Nat,
+    var next_port: FIRST_AUTO_PORT..=U16_MAX,
     var udp_sent_count: int,
     mut tcp_listeners: [str: U64],
+    mut tcp_clients: [str: U64],
     mut tcp_listener_addrs: [U64: SocketAddress],
     mut tcp_accept_queues: [U64: [](U64, SocketAddress)],
     mut tcp_peers: [U64: U64],
@@ -627,51 +637,122 @@ type SimulatedNetState = .{
     mut unix_rx: [U64: bytes],
 }
 
-mut fn alloc_id(mut st: SimulatedNetState) -> U64 {
-    let id = st.next_id
-    if in(id, 0..=U64_MAX) {
-        if id < U64_MAX {
-            st.next_id = id + 1
-        }
-        id
-    } else {
-        st.next_id = 2
-        1
+-- Keep the counter exact. Apply the same handle-width check as the host
+-- before publishing a socket, so an exhausted counter never reuses a live ID.
+mut fn alloc_id(mut st: SimulatedNetState) @gc -> !<U64, Error> {
+    let id = checked_u64(st.next_id)?
+    st.next_id += 1
+    Ok(id)
+}
+
+ref fn sim_in_use(ref s: SimulatedNetState, addr: SocketAddress, protocol: SimProtocol)
+    @gc -> bool {
+    let key = address_key(addr)
+    match protocol {
+        SimProtocol::Tcp -> in(key, ref s.tcp_listeners) || in(key, ref s.tcp_clients)
+        SimProtocol::Udp -> in(key, ref s.udp_by_addr)
     }
 }
 
-mut fn alloc_port(mut st: SimulatedNetState, req: U16) -> U16 {
-    if req != 0 {
-        req
-    } else {
-        let p = st.next_port
-        if in(p, 1..=U16_MAX) {
-            if p < 65000 {
-                st.next_port = p + 1
-            }
-            p
-        } else {
-            st.next_port = 40001
-            40000
-        }
+mut fn sim_address(mut s: SimulatedNetState, req: SocketAddress, protocol: SimProtocol)
+    @gc -> !<SocketAddress, Error> {
+    if req._.port != 0 {
+        if sim_in_use(ref s, req, protocol) { return Err(Error::AddressInUse) }
+        return Ok(req)
     }
+    for FIRST_AUTO_PORT..=U16_MAX {
+        let port = s.next_port
+        s.next_port = if port == U16_MAX { FIRST_AUTO_PORT } else { port + 1 }
+        let candidate = SocketAddress::(.{ host: req._.host, port })
+        if !sim_in_use(ref s, candidate, protocol) { return Ok(candidate) }
+    }
+    Err(Error::AddressNotAvailable)
 }
 
 mut fn simulate_tcp_listen(mut s: SimulatedNetState, address: SocketAddress)
     @gc -> !<TcpListener, Error> {
-    let port = alloc_port(mut s, address._.port)
-    let bound = SocketAddress::(.{ host: address._.host, port })
-    let key = address_key(bound)
-    match s.tcp_listeners?[key] {
-        Some(_) -> Err(Error::AddressInUse)
-        None -> {
-            let lid = alloc_id(mut s)
-            s.tcp_listeners[key] = lid
-            s.tcp_listener_addrs[lid] = bound
-            s.tcp_accept_queues[lid] = []
-            Ok(TcpListener::(lid))
-        }
+    let bound = sim_address(mut s, address, SimProtocol::Tcp)?
+    let lid = alloc_id(mut s)?
+    s.tcp_listeners[address_key(bound)] = lid
+    s.tcp_listener_addrs[lid] = bound
+    s.tcp_accept_queues[lid] = []
+    Ok(TcpListener::(lid))
+}
+
+mut fn simulate_tcp_connect(mut s: SimulatedNetState, address: SocketAddress)
+    @gc -> !<TcpStream, Error> {
+    let Some(lid) = s.tcp_listeners?[address_key(address)] else {
+        return Err(Error::ConnectionRefused)
     }
+    let Some(laddr) = s.tcp_listener_addrs?[lid] else { return Err(Error::Closed) }
+    let local = SocketAddress::(.{ host: "127.0.0.1", port: 0 })
+    let caddr = sim_address(mut s, local, SimProtocol::Tcp)?
+    let cid = alloc_id(mut s)?
+    let sid = alloc_id(mut s)?
+    s.tcp_clients[address_key(caddr)] = cid
+    s.tcp_peers[cid] = sid
+    s.tcp_peers[sid] = cid
+    s.tcp_rx[cid] = bytes""
+    s.tcp_rx[sid] = bytes""
+    s.tcp_stream_local_addrs[cid] = caddr
+    s.tcp_stream_peer_addrs[cid] = laddr
+    s.tcp_stream_local_addrs[sid] = laddr
+    s.tcp_stream_peer_addrs[sid] = caddr
+    s.tcp_split_state[cid] = 0
+    s.tcp_split_state[sid] = 0
+    s.tcp_write_closed[cid] = false
+    s.tcp_write_closed[sid] = false
+    s.tcp_read_closed[cid] = false
+    s.tcp_read_closed[sid] = false
+    let next_q = {
+        let mut q = match s.tcp_accept_queues?[lid] {
+            Some(existing) -> clone(existing)
+            None -> []
+        }
+        Array::push(mut q, (sid, caddr))
+        q
+    }
+    s.tcp_accept_queues[lid] = next_q
+    Ok(TcpStream::(cid))
+}
+
+mut fn simulate_udp_bind(mut s: SimulatedNetState, address: SocketAddress)
+    @gc -> !<UdpSocket, Error> {
+    let bound = sim_address(mut s, address, SimProtocol::Udp)?
+    let sid = alloc_id(mut s)?
+    s.udp_by_addr[address_key(bound)] = sid
+    s.udp_addrs[sid] = bound
+    s.udp_queues[sid] = []
+    Ok(UdpSocket::(sid))
+}
+
+mut fn simulate_unix_listen(mut s: SimulatedNetState, path: str) @gc -> !<UnixListener, Error> {
+    if in(path, ref s.unix_listeners) { return Err(Error::AddressInUse) }
+    let lid = alloc_id(mut s)?
+    s.unix_listeners[path] = lid
+    s.unix_listener_paths[lid] = path
+    s.unix_accept_queues[lid] = []
+    Ok(UnixListener::(lid))
+}
+
+mut fn simulate_unix_connect(mut s: SimulatedNetState, path: str) @gc -> !<UnixStream, Error> {
+    let Some(lid) = s.unix_listeners?[path] else { return Err(Error::NotFound) }
+    let cid = alloc_id(mut s)?
+    let sid = alloc_id(mut s)?
+    s.unix_peers[cid] = sid
+    s.unix_peers[sid] = cid
+    s.unix_rx[cid] = bytes""
+    s.unix_rx[sid] = bytes""
+    let next_q = {
+        let mut q = match s.unix_accept_queues?[lid] {
+            Some(existing) -> clone(existing)
+            None -> []
+        }
+        Array::push(mut q, sid)
+        q
+    }
+    s.unix_accept_queues[lid] = next_q
+    Ok(UnixStream::(cid))
 }
 
 ref fn sim_tcp_reader_open(ref s: SimulatedNetState, sid: U64) @gc -> bool {
@@ -694,7 +775,12 @@ mut fn sim_tcp_close_full(mut s: SimulatedNetState, id: U64) @gc -> () {
     let _ = Map::remove(mut s.tcp_rx, id)
     let _ = Map::remove(mut s.tcp_peers, id)
     let _ = Map::remove(mut s.tcp_split_state, id)
-    let _ = Map::remove(mut s.tcp_stream_local_addrs, id)
+    if let Some(local) = Map::remove(mut s.tcp_stream_local_addrs, id) {
+        let key = address_key(local)
+        if s.tcp_clients?[key] == Some(id) {
+            let _ = Map::remove(mut s.tcp_clients, key)
+        }
+    }
     let _ = Map::remove(mut s.tcp_stream_peer_addrs, id)
 }
 
@@ -777,16 +863,18 @@ mut fn sim_tcp_read_step(
     }
 }
 
--- Runs `action` against a deterministic virtual network simulator with optional latency and UDP drops.
+-- Runs `action` against a deterministic virtual network with optional latency and UDP drops.
+-- Port zero selects a free port starting at 40000. TCP and UDP bind independently.
 pub fn simulate<T, @E>(
     config: SimulationConfig = SimulationConfig::(.{}),
     action: fn() @Network @Unix @E &.. -> via T,
 ) @Time::Sleep @E @gc -> via(action) T {
     let mut s: SimulatedNetState = SimulatedNetState.{
         var next_id: 1,
-        var next_port: 40000,
+        var next_port: FIRST_AUTO_PORT,
         var udp_sent_count: 0,
         mut tcp_listeners: [:],
+        mut tcp_clients: [:],
         mut tcp_listener_addrs: [:],
         mut tcp_accept_queues: [:],
         mut tcp_peers: [:],
@@ -820,41 +908,7 @@ pub fn simulate<T, @E>(
         @ctl Tcp::connect = ^mut \address, k -> {
             defer(k) Ctl::unwind(k)
             delay()
-            let key = address_key(address)
-            let res = match s.tcp_listeners?[key] {
-                None -> Err(Error::ConnectionRefused)
-                Some(lid) -> {
-                    let cid = alloc_id(mut s)
-                    let sid = alloc_id(mut s)
-                    let cport = alloc_port(mut s, 0)
-                    let caddr = SocketAddress::(.{ host: "127.0.0.1", port: cport })
-                    let laddr = s.tcp_listener_addrs?[lid] ?? address
-                    s.tcp_peers[cid] = sid
-                    s.tcp_peers[sid] = cid
-                    s.tcp_rx[cid] = bytes""
-                    s.tcp_rx[sid] = bytes""
-                    s.tcp_stream_local_addrs[cid] = caddr
-                    s.tcp_stream_peer_addrs[cid] = laddr
-                    s.tcp_stream_local_addrs[sid] = laddr
-                    s.tcp_stream_peer_addrs[sid] = caddr
-                    s.tcp_split_state[cid] = 0
-                    s.tcp_split_state[sid] = 0
-                    s.tcp_write_closed[cid] = false
-                    s.tcp_write_closed[sid] = false
-                    s.tcp_read_closed[cid] = false
-                    s.tcp_read_closed[sid] = false
-                    let next_q = {
-                        let mut q = match s.tcp_accept_queues?[lid] {
-                            Some(existing) -> clone(existing)
-                            None -> []
-                        }
-                        Array::push(mut q, (sid, caddr))
-                        q
-                    }
-                    s.tcp_accept_queues[lid] = next_q
-                    Ok(TcpStream::(cid))
-                }
-            }
+            let res = simulate_tcp_connect(mut s, address)
             Ctl::resume(k, res)
         }
         @ctl Tcp::accept = ^mut \ref listener, k -> {
@@ -1035,21 +1089,7 @@ pub fn simulate<T, @E>(
                 None -> Err(Error::Closed)
             }
         }
-        Udp::bind = ^mut \address -> {
-            let port = alloc_port(mut s, address._.port)
-            let bound = SocketAddress::(.{ host: address._.host, port })
-            let key = address_key(bound)
-            match s.udp_by_addr?[key] {
-                Some(_) -> Err(Error::AddressInUse)
-                None -> {
-                    let sid = alloc_id(mut s)
-                    s.udp_by_addr[key] = sid
-                    s.udp_addrs[sid] = bound
-                    s.udp_queues[sid] = []
-                    Ok(UdpSocket::(sid))
-                }
-            }
-        }
+        Udp::bind = ^mut \address -> simulate_udp_bind(mut s, address)
         @ctl Udp::send_to = ^mut \ref sock, data, address, k -> {
             defer(k) Ctl::unwind(k)
             let sid = sock._
@@ -1117,42 +1157,11 @@ pub fn simulate<T, @E>(
                 None -> Err(Error::Closed)
             }
         }
-        Unix::listen = ^mut \path -> {
-            match s.unix_listeners?[path] {
-                Some(_) -> Err(Error::AddressInUse)
-                None -> {
-                    let lid = alloc_id(mut s)
-                    s.unix_listeners[path] = lid
-                    s.unix_listener_paths[lid] = path
-                    s.unix_accept_queues[lid] = []
-                    Ok(UnixListener::(lid))
-                }
-            }
-        }
+        Unix::listen = ^mut \path -> simulate_unix_listen(mut s, path)
         @ctl Unix::connect = ^mut \path, k -> {
             defer(k) Ctl::unwind(k)
             delay()
-            let res = match s.unix_listeners?[path] {
-                None -> Err(Error::NotFound)
-                Some(lid) -> {
-                    let cid = alloc_id(mut s)
-                    let sid = alloc_id(mut s)
-                    s.unix_peers[cid] = sid
-                    s.unix_peers[sid] = cid
-                    s.unix_rx[cid] = bytes""
-                    s.unix_rx[sid] = bytes""
-                    let next_q = {
-                        let mut q = match s.unix_accept_queues?[lid] {
-                            Some(existing) -> clone(existing)
-                            None -> []
-                        }
-                        Array::push(mut q, sid)
-                        q
-                    }
-                    s.unix_accept_queues[lid] = next_q
-                    Ok(UnixStream::(cid))
-                }
-            }
+            let res = simulate_unix_connect(mut s, path)
             Ctl::resume(k, res)
         }
         @ctl Unix::accept = ^mut \ref listener, k -> {

@@ -2710,8 +2710,9 @@ fn mismatch(span: Span) -> Diagnostic {
     Diagnostic::error(
         Code::E0909,
         span,
-        "declaration differs from the registered primitive signature",
+        "declaration differs from the standard library embedded in this compiler",
     )
+    .with_help("match the embedded declaration. After editing std, rebuild the compiler with `just build-compiler` and use `target/debug/ril`")
 }
 
 #[cfg(test)]

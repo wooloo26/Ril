@@ -5635,3 +5635,26 @@ where
     eff Ask { fn get() @ctl -> int }
     fn read() -> U8 { xs[n - 1] }
 }
+
+-- @case format_output_fits_its_destination compile-pass
+use std/format
+mut fn write_remaining(mut dst: [n]U8, value: U32) @no(alloc) -> !<U62, Format::Error> {
+    let count = Format::write_u32(mut dst, value)?
+    Ok(len(ref dst) - count)
+}
+
+-- @case format_output_cannot_justify_a_different_destination compile-fail E0364
+use std/format
+mut fn invalid(mut dst: [n]U8, other: bytes, value: U32) -> !<U62, Format::Error> {
+    let count = Format::write_u32(mut dst, value)?
+    Ok(len(other) - count)
+}
+
+-- @case format_output_loses_its_bound_after_resize compile-fail E0364
+use std/format
+
+mut fn invalid(mut dst: []U8, value: U32) -> !<U62, Format::Error> {
+    let count = Format::write_u32(mut dst, value)?
+    Array::clear(mut dst)
+    Ok(len(ref dst) - count)
+}

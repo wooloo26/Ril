@@ -573,13 +573,8 @@ fn test_net_sim_split_full_duplex_reunite_shutdown_eof_and_read_buffer() -> () {
                 }
                 let received = Bytes::Builder::finish(ref acc)
                 -- Client shut down write only, so server can still write its reply back!
-                let _ = match Net::Tcp::write(
-                    ref srv,
-                    Bytes::concat_all([bytes"echo:", received]),
-                ) {
-                    Ok(n) -> n
-                    Err(e) -> panic(Net::message(e))
-                }
+                let reply = Bytes::concat_all([bytes"echo:", received])
+                Test::assert_eq(Test::expect_ok(Net::Tcp::write(ref srv, reply)), len(reply))
                 match Net::Tcp::shutdown(ref srv, Net::Shutdown::Write) {
                     Ok() -> ()
                     Err(e) -> panic(Net::message(e))
@@ -771,10 +766,8 @@ fn test_net_host_split_full_duplex_reunite_shutdown_keepalive_and_read_buffer() 
                 recur()
             }
             let got = Bytes::Builder::finish(ref acc)
-            let _ = match Net::Tcp::write(ref srv, Bytes::concat_all([bytes"host:", got])) {
-                Ok(n) -> n
-                Err(e) -> panic(Net::message(e))
-            }
+            let reply = Bytes::concat_all([bytes"host:", got])
+            Test::assert_eq(Test::expect_ok(Net::Tcp::write(ref srv, reply)), len(reply))
             match Net::Tcp::shutdown(ref srv, Net::Shutdown::Write) {
                 Ok() -> ()
                 Err(e) -> panic(Net::message(e))
@@ -885,5 +878,86 @@ fn test_net_host_split_full_duplex_reunite_shutdown_keepalive_and_read_buffer() 
             Time::Timeout::TimedOut -> ()
             Time::Timeout::Completed(_) -> panic("expected host accept timeout")
         }
+    })
+}
+
+meta[Test::Case]
+fn simulated_zero_port_skips_busy_addresses() -> () {
+    with Time::simulate(0)
+    Net::simulate(action: \-> {
+        let explicit = Net::SocketAddress::(.{ host: "127.0.0.1", port: 40000 })
+        let auto = Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })
+        let reserved = Test::expect_ok(Net::Tcp::listen(explicit))
+        defer Net::Tcp::close_listener(reserved)
+        let listener = Test::expect_ok(Net::Tcp::listen(auto))
+        defer Net::Tcp::close_listener(listener)
+        let address = Test::expect_ok(Net::Tcp::local_address(ref listener))
+        Test::assert(address._.port != 0 && address._.port != explicit._.port)
+        match Net::Tcp::listen(explicit) {
+            Err(err) -> Test::assert_eq(err, Net::Error::AddressInUse)
+            Ok(duplicate) -> {
+                Net::Tcp::close_listener(duplicate)
+                Test::fail("duplicate explicit port accepted")
+            }
+        }
+    })
+}
+
+meta[Test::Case]
+fn simulated_port_reservations_include_live_clients_and_release_on_close() -> () {
+    with Time::simulate(0)
+    Net::simulate(action: \-> {
+        let server = Net::SocketAddress::(.{ host: "127.0.0.1", port: 40000 })
+        let listener = Test::expect_ok(Net::Tcp::listen(server))
+        defer Net::Tcp::close_listener(listener)
+        let client = Test::expect_ok(Net::Tcp::connect(server))
+        defer(client) Net::Tcp::close_stream(client)
+        let local = Test::expect_ok(Net::Tcp::stream_local_address(ref client))
+        Test::assert(local._.port != 0 && local._.port != server._.port)
+        match Net::Tcp::listen(local) {
+            Err(err) -> Test::assert_eq(err, Net::Error::AddressInUse)
+            Ok(duplicate) -> {
+                Net::Tcp::close_listener(duplicate)
+                Test::fail("live TCP client address reused")
+            }
+        }
+        Net::Tcp::close_stream(client)
+        let reused = Test::expect_ok(Net::Tcp::listen(local))
+        Net::Tcp::close_listener(reused)
+    })
+}
+
+meta[Test::Case]
+fn simulated_udp_skips_busy_ports_without_conflicting_with_tcp() -> () {
+    with Time::simulate(0)
+    Net::simulate(action: \-> {
+        let explicit = Net::SocketAddress::(.{ host: "127.0.0.1", port: 40000 })
+        let auto = Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })
+        let listener = Test::expect_ok(Net::Tcp::listen(explicit))
+        defer Net::Tcp::close_listener(listener)
+        let reserved = Test::expect_ok(Net::Udp::bind(explicit))
+        defer Net::Udp::close_socket(reserved)
+        let socket = Test::expect_ok(Net::Udp::bind(auto))
+        defer Net::Udp::close_socket(socket)
+        let picked = Test::expect_ok(Net::Udp::local_address(ref socket))
+        Test::assert(picked._.port != 0 && picked._.port != explicit._.port)
+    })
+}
+
+meta[Test::Case, Test::timeout_ms(30000)]
+fn simulated_allocation_wraps_after_last_port() -> () {
+    with Time::simulate(0)
+    Net::simulate(action: \-> {
+        let any = Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })
+        for 40000..=Int::U16_MAX as want {
+            let s = Test::expect_ok(Net::Udp::bind(any))
+            defer Net::Udp::close_socket(s)
+            let picked = Test::expect_ok(Net::Udp::local_address(ref s))
+            Test::assert_eq(picked._.port, want)
+        }
+        let next = Test::expect_ok(Net::Udp::bind(any))
+        defer Net::Udp::close_socket(next)
+        let picked = Test::expect_ok(Net::Udp::local_address(ref next))
+        Test::assert_eq(picked._.port, 40000)
     })
 }

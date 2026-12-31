@@ -1456,10 +1456,21 @@ fn expand_symbol(
 fn slice_trimmed(text: &str, start: usize, end: usize) -> String {
     let clamped_start = start.min(text.len());
     let clamped_end = end.min(text.len()).max(clamped_start);
-    text.get(clamped_start..clamped_end)
-        .unwrap_or("")
-        .trim()
-        .to_owned()
+    let signature = text.get(clamped_start..clamped_end).unwrap_or("").trim();
+    // Render nested and re-exported declarations at column zero, preserving
+    // relative indentation. Keep literal contents intact in raw strings.
+    let indent = text
+        .get(..clamped_start)
+        .and_then(|head| head.rsplit('\n').next())
+        .unwrap_or("");
+    if indent.is_empty()
+        || !indent.trim().is_empty()
+        || !signature.contains('\n')
+        || signature.contains("#\"")
+    {
+        return signature.to_owned();
+    }
+    signature.replace(&format!("\n{indent}"), "\n")
 }
 
 fn matches_query(item: &DocItem, query: &DocQuery) -> bool {
