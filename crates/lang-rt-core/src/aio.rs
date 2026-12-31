@@ -449,19 +449,15 @@ mod linux_uring {
 #[cfg(all(unix, not(miri), not(feature = "no-std")))]
 #[allow(unsafe_code, reason = "direct POSIX read/write on SysBufHeader.ptr")]
 fn fallback_rw(is_write: bool, fd: i32, ptr: *mut u8, len: usize) -> i64 {
-    unsafe extern "C" {
-        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
-        fn write(fd: i32, buf: *const u8, count: usize) -> isize;
-    }
     if len == 0 {
         return 0;
     }
     // SAFETY: `ptr` is valid for `len` bytes from `SysBufHeader`.
     let rc = unsafe {
         if is_write {
-            write(fd, ptr, len)
+            crate::os::write(fd, ptr.cast(), len)
         } else {
-            read(fd, ptr, len)
+            crate::os::read(fd, ptr.cast(), len)
         }
     };
     if rc >= 0 {

@@ -160,7 +160,7 @@ pub fn sys_fd_open_raw_slice(path_bytes: &[u8], flags: i64, mode: i64) -> i64 {
             os_flags |= flags & (64 | 128 | 256 | 512 | 1024 | 2048 | 524_288);
         }
         // SAFETY: `cpath_ptr` is NUL-terminated.
-        let fd = unsafe { unix_fd::open(cpath_ptr, os_flags as i32, mode as u32) };
+        let fd = unsafe { unix_fd::open(cpath_ptr.cast(), os_flags as i32, mode as u32) };
         let err = if fd < 0 { os::last_os_error(5) } else { 0 };
         if !heap_cpath.is_null() {
             // SAFETY: `heap_cpath` was allocated with `heap_layout`.
@@ -447,9 +447,8 @@ mod unix_fd {
     }
 
     unsafe extern "C" {
-        pub(super) fn open(path: *const u8, oflag: i32, ...) -> i32;
+        pub(super) fn open(path: *const core::ffi::c_char, oflag: i32, ...) -> i32;
         pub(super) fn close(fd: i32) -> i32;
-        pub(super) fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
         pub(super) fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         pub(super) fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
         pub(super) fn ioctl(fd: i32, request: u64, ...) -> i32;
@@ -457,8 +456,18 @@ mod unix_fd {
         #[cfg(not(target_os = "macos"))]
         pub(super) fn fdatasync(fd: i32) -> i32;
         pub(super) fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
-        pub(super) fn pread(fd: i32, buf: *mut u8, count: usize, offset: i64) -> isize;
-        pub(super) fn pwrite(fd: i32, buf: *const u8, count: usize, offset: i64) -> isize;
+        pub(super) fn pread(
+            fd: i32,
+            buf: *mut core::ffi::c_void,
+            count: usize,
+            offset: i64,
+        ) -> isize;
+        pub(super) fn pwrite(
+            fd: i32,
+            buf: *const core::ffi::c_void,
+            count: usize,
+            offset: i64,
+        ) -> isize;
         pub(super) fn ftruncate(fd: i32, length: i64) -> i32;
         pub(super) fn mmap(
             addr: *mut core::ffi::c_void,
@@ -918,7 +927,7 @@ pub fn sys_fd_read_at_raw_slice(fd: i32, dst: &mut [u8], file_offset: i64) -> i6
     #[cfg(unix)]
     {
         // SAFETY: `dst` is valid writable memory of length `dst.len()`.
-        let n = unsafe { unix_fd::pread(fd, dst.as_mut_ptr(), dst.len(), file_offset) };
+        let n = unsafe { unix_fd::pread(fd, dst.as_mut_ptr().cast(), dst.len(), file_offset) };
         if n < 0 {
             normalize_sys_io_errno(os::last_os_error(5))
         } else {
@@ -952,7 +961,7 @@ pub fn sys_fd_write_at_raw_slice(fd: i32, src: &[u8], file_offset: i64) -> i64 {
                 return -8;
             };
             // SAFETY: `rem` is valid readable memory of length `rem.len()`.
-            let n = unsafe { unix_fd::pwrite(fd, rem.as_ptr(), rem.len(), pos) };
+            let n = unsafe { unix_fd::pwrite(fd, rem.as_ptr().cast(), rem.len(), pos) };
             if n < 0 {
                 let norm = normalize_sys_io_errno(os::last_os_error(5));
                 if norm == -5 {
@@ -1871,7 +1880,7 @@ fn fill_os_random_slice(dst: &mut [u8]) -> i64 {
         const O_CLOEXEC: i32 = 0x80000;
         const URANDOM_PATH: &[u8] = b"/dev/urandom\0";
         // SAFETY: NUL-terminated path to OS CSPRNG device.
-        let fd = unsafe { unix_fd::open(URANDOM_PATH.as_ptr(), O_CLOEXEC) };
+        let fd = unsafe { unix_fd::open(URANDOM_PATH.as_ptr().cast(), O_CLOEXEC) };
         if fd < 0 {
             return normalize_sys_io_errno(os::last_os_error(5));
         }
@@ -1879,7 +1888,8 @@ fn fill_os_random_slice(dst: &mut [u8]) -> i64 {
         let mut err_out = 0i64;
         while filled < dst.len() {
             // SAFETY: `filled < dst.len()`.
-            let n = unsafe { unix_fd::read(fd, dst.as_mut_ptr().add(filled), dst.len() - filled) };
+            let n =
+                unsafe { os::read(fd, dst.as_mut_ptr().add(filled).cast(), dst.len() - filled) };
             if n > 0 {
                 filled += n as usize;
             } else if n == 0 {

@@ -2,6 +2,16 @@
 //! `liblrt_core.a` archives (avoiding linking Rust `std`, shrinking binaries from ~2.9 MB to ~25 KB)
 //! while continuing to work seamlessly inside `std` host builds (JIT & Windows).
 
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "shared POSIX byte I/O declarations for hosted and no-std builds"
+)]
+unsafe extern "C" {
+    pub(crate) fn read(fd: i32, buf: *mut core::ffi::c_void, count: usize) -> isize;
+    pub(crate) fn write(fd: i32, buf: *const core::ffi::c_void, count: usize) -> isize;
+}
+
 #[cfg(all(feature = "no-std", unix))]
 #[allow(unsafe_code, reason = "direct libc bindings for zero-std nogc runtime")]
 mod imp {
@@ -41,8 +51,6 @@ mod imp {
         fn getenv(name: *const u8) -> *const u8;
         fn exit(code: i32) -> !;
         fn abort() -> !;
-        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
-        fn write(fd: i32, buf: *const u8, count: usize) -> isize;
         fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
         fn nanosleep(req: *const Timespec, rem: *mut Timespec) -> i32;
         fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
@@ -261,7 +269,7 @@ mod imp {
 
     pub(crate) fn write_fd(fd: i32, data: &[u8]) -> Result<usize, i32> {
         // SAFETY: `data` is readable for `data.len()` bytes.
-        let n = unsafe { write(fd, data.as_ptr(), data.len()) };
+        let n = unsafe { super::write(fd, data.as_ptr().cast(), data.len()) };
         if n < 0 {
             Err(last_os_error(5))
         } else {
@@ -271,7 +279,7 @@ mod imp {
 
     pub(crate) fn read_fd(fd: i32, data: &mut [u8]) -> Result<usize, i32> {
         // SAFETY: `data` is writable for `data.len()` bytes.
-        let n = unsafe { read(fd, data.as_mut_ptr(), data.len()) };
+        let n = unsafe { super::read(fd, data.as_mut_ptr().cast(), data.len()) };
         if n < 0 {
             Err(last_os_error(5))
         } else {
@@ -540,12 +548,6 @@ mod imp {
             .unwrap_or(fallback)
     }
 
-    #[cfg(unix)]
-    unsafe extern "C" {
-        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
-        fn write(fd: i32, buf: *const u8, count: usize) -> isize;
-    }
-
     pub(crate) fn write_fd(fd: i32, data: &[u8]) -> Result<usize, i32> {
         let res = match fd {
             1 => {
@@ -561,7 +563,7 @@ mod imp {
             #[cfg(unix)]
             n if n >= 3 => {
                 // SAFETY: `data` is valid for `data.len()` bytes.
-                let w = unsafe { write(n, data.as_ptr(), data.len()) };
+                let w = unsafe { super::write(n, data.as_ptr().cast(), data.len()) };
                 if w < 0 {
                     return Err(last_os_error(5));
                 }
@@ -578,7 +580,7 @@ mod imp {
             #[cfg(unix)]
             n if n >= 3 => {
                 // SAFETY: `data` is writable for `data.len()` bytes.
-                let r = unsafe { read(n, data.as_mut_ptr(), data.len()) };
+                let r = unsafe { super::read(n, data.as_mut_ptr().cast(), data.len()) };
                 if r < 0 {
                     return Err(last_os_error(5));
                 }

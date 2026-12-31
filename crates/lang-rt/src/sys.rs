@@ -1679,8 +1679,8 @@ mod unix_signal {
     unsafe extern "C" {
         fn pipe(fds: *mut i32) -> i32;
         fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
-        fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+        fn read(fd: i32, buf: *mut std::ffi::c_void, count: usize) -> isize;
+        fn write(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
         fn signal(sig: i32, handler: usize) -> usize;
         #[cfg(target_os = "macos")]
         fn __error() -> *mut i32;
@@ -1725,7 +1725,7 @@ mod unix_signal {
         unsafe {
             let eptr = errno_ptr();
             let saved_errno = *eptr;
-            let _ = write(wfd, &raw const code, 1);
+            let _ = write(wfd, (&raw const code).cast(), 1);
             *eptr = saved_errno;
         }
     }
@@ -1811,7 +1811,7 @@ mod unix_signal {
             if rfd >= 0 {
                 let mut tmp = [0u8; 64];
                 // SAFETY: non-blocking drain of `rfd`.
-                while unsafe { read(rfd, tmp.as_mut_ptr(), tmp.len()) } > 0 {}
+                while unsafe { read(rfd, tmp.as_mut_ptr().cast(), tmp.len()) } > 0 {}
             }
         }
     }
@@ -1827,7 +1827,7 @@ mod unix_signal {
         if rfd >= 0 {
             loop {
                 // SAFETY: non-blocking read from self-pipe `rfd`.
-                let n = unsafe { read(rfd, buf.as_mut_ptr(), buf.len()) };
+                let n = unsafe { read(rfd, buf.as_mut_ptr().cast(), buf.len()) };
                 if n <= 0 {
                     break;
                 }
