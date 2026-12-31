@@ -420,6 +420,10 @@ mod native {
     }
 
     unsafe fn drive_prompt(raw: Raw, mut cont: ContState, mut msg: ResumeMsg) -> Value {
+        // Only the driver entered by Ctl::unwind consumes the cancellation.
+        // A prompt forwarding an outer operation can receive Abort later
+        // from its parent. Its caller must then unwind its own defers too.
+        let cancel_here = matches!(msg, ResumeMsg::Abort);
         loop {
             let (base_depth, prev_coro) = {
                 // SAFETY: no coroutine is executing while we splice frames.
@@ -489,7 +493,12 @@ mod native {
                             rt.raise(message);
                             Value::UNIT
                         }
-                        FinishMsg::Aborted => Value::UNIT,
+                        FinishMsg::Aborted => {
+                            if !cancel_here {
+                                rt.begin_abort();
+                            }
+                            Value::UNIT
+                        }
                         FinishMsg::CtlAbort { .. } => Value::UNIT,
                         FinishMsg::Exit(code) => {
                             rt.begin_exit(code);

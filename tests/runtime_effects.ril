@@ -1298,3 +1298,41 @@ fn main() -> () {
     -- Zero-GC generic `with fn` path (`Ask<U32>` + `local_ask<U32>` + `State<U32>`)
     assert(nogc_generic_with_fn() == 18)
 }
+
+-- @case outer_cancellation_crosses_started_and_resumed_inner_prompts run-pass backend=both
+eff Trace { fn mark(n: int) -> () }
+eff Outer { fn stop() @ctl -> () }
+eff Inner { fn pause() @ctl -> () }
+type sum Step { Waiting(Ctl<fn() @Trace @Outer -> Step>); Done }
+
+fn inner(pause: bool) @Trace @Outer -> Step {
+    let result: Step = {
+        with @ctl Inner::pause = \k -> Step::Waiting(k)
+        defer Trace::mark(1)
+        if pause { Inner::pause() }
+        Outer::stop()
+        Trace::mark(9)
+        Step::Done
+    }
+    result
+}
+
+fn main() -> () {
+    per [false, true] as pause {
+        let mut log: []int = []
+        with Trace::mark = ^mut \n -> Array::push(mut log, n)
+        {
+            with @ctl Outer::stop = \k -> Ctl::unwind(k)
+            defer Trace::mark(2)
+            match inner(pause) {
+                Step::Waiting(k) -> match Ctl::resume(k) {
+                    Step::Waiting(next) -> Ctl::unwind(next)
+                    Step::Done -> Trace::mark(8)
+                }
+                Step::Done -> Trace::mark(7)
+            }
+            Trace::mark(6)
+        }
+        assert(log == [1, 2])
+    }
+}
