@@ -244,6 +244,7 @@ pub sub Indexed {
 
     type sum Slot<K, V> {
         Vacant(U62)
+        Retired
         Occupied(.{ gen: U62, heap_pos: U62, key: K, value: V })
     }
 
@@ -254,8 +255,21 @@ pub sub Indexed {
         mut free_slots: []U62,
     })
 
-    fn next_gen(g: U62) -> U62 {
-        if g < U62_MAX { g + 1 } else { 1 }
+    -- Only a slot with a fresh generation may return to the free list.
+    mut fn release<K, V>(
+        mut slots: []Slot<K, V>,
+        mut free_slots: []U62,
+        idx: U62,
+        gen: U62,
+    ) @gc -> () {
+        if in(idx, 0..Core::len(ref slots)) {
+            if gen < U62_MAX {
+                slots[idx] = Slot::Vacant(gen + 1)
+                Array::push(mut free_slots, idx)
+            } else {
+                slots[idx] = Slot::Retired
+            }
+        }
     }
 
     ref fn slot_key<K: Orderable, V>(ref h: Indexed<K, V>, slot_idx: U62) -> ?K {
@@ -277,7 +291,7 @@ pub sub Indexed {
                             value: entry.value,
                         })
                 }
-                Slot::Vacant(_) -> ()
+                Slot::Vacant(_) | Slot::Retired -> ()
             }
         }
     }
@@ -435,10 +449,7 @@ pub sub Indexed {
         let _ = Array::pop(mut h._.heap)
         let out: ?(EntryId, K, V) = match h._.slots?[removed_slot] {
             Some(Slot::Occupied(entry)) -> {
-                if in(removed_slot, 0..Core::len(ref h._.slots)) {
-                    h._.slots[removed_slot] = Slot::Vacant(next_gen(entry.gen))
-                }
-                Array::push(mut h._.free_slots, removed_slot)
+                release(mut h._.slots, mut h._.free_slots, removed_slot, entry.gen)
                 Some(EntryId::(.{ slot: removed_slot, gen: entry.gen }), entry.key, entry.value)
             }
             _ -> None
@@ -495,7 +506,7 @@ pub sub Indexed {
                 } else {
                     None
                 }
-            Slot::Vacant(_) -> None
+            Slot::Vacant(_) | Slot::Retired -> None
         }
         match updated {
             Some(pos, true) -> {
@@ -534,22 +545,15 @@ pub sub Indexed {
                 } else {
                     false
                 }
-            Slot::Vacant(_) -> false
+            Slot::Vacant(_) | Slot::Retired -> false
         }
     }
 
     -- Removes all entries from `h` while advancing slot generations so old `EntryId`s stay invalidated.
     pub mut fn clear<K: Orderable, V>(mut h: Indexed<K, V>) @gc -> () {
-        for 0..Core::len(ref h._.heap) as i {
-            let slot_idx = h._.heap[i]
-            if in(slot_idx, 0..Core::len(ref h._.slots)) {
-                match h._.slots[slot_idx] {
-                    Slot::Occupied(entry) -> {
-                        h._.slots[slot_idx] = Slot::Vacant(next_gen(entry.gen))
-                        Array::push(mut h._.free_slots, slot_idx)
-                    }
-                    Slot::Vacant(_) -> ()
-                }
+        for ref h._.heap as slot_idx {
+            if let Some(Slot::Occupied(entry)) = h._.slots?[slot_idx] {
+                release(mut h._.slots, mut h._.free_slots, slot_idx, entry.gen)
             }
         }
         Array::clear(mut h._.heap)

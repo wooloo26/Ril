@@ -158,6 +158,34 @@ fn collections_slot_map_and_pair_mut() -> () {
 }
 
 meta[Test::Case]
+fn collections_slot_map_clear_preserves_stale_key_rejection() -> () {
+    let mut slots = SlotMap::create<int>()
+    let removed = Test::expect_ok(SlotMap::insert(mut slots, 10))
+    let live = Test::expect_ok(SlotMap::insert(mut slots, 20))
+    let encoded = SlotMap::key_to_u64(live)
+    Test::assert_eq(SlotMap::remove(mut slots, removed), Some(10))
+    SlotMap::clear(mut slots)
+    SlotMap::clear(mut slots)
+    Test::assert(SlotMap::is_empty(ref slots))
+
+    let first = Test::expect_ok(SlotMap::insert(mut slots, 30))
+    let second = Test::expect_ok(SlotMap::insert(mut slots, 40))
+    Test::assert(SlotMap::key_index(first) != SlotMap::key_index(second))
+    Test::assert_eq(SlotMap::size(ref slots), 2)
+    for [removed, SlotMap::key_from_u64(encoded), SlotMap::key_from_u64(0)] as stale {
+        Test::assert(!SlotMap::contains_key(ref slots, stale))
+        Test::assert_eq(SlotMap::get(ref slots, stale), None)
+        Test::assert_eq(SlotMap::replace(mut slots, stale, 99), None)
+        Test::assert_eq(SlotMap::remove(mut slots, stale), None)
+    }
+    let other = if SlotMap::key_index(first) == SlotMap::key_index(live) { second } else { first }
+    let pair = SlotMap::update_pair(mut slots, live, other, \a, b -> (b, a, ()))
+    Test::assert_eq(Test::expect_err(pair), Collections::Error::InvalidKey)
+    Test::assert_eq(SlotMap::get(ref slots, first), Some(30))
+    Test::assert_eq(SlotMap::get(ref slots, second), Some(40))
+}
+
+meta[Test::Case]
 fn collections_bit_set_and_owned_ring() -> () {
     let mut a = BitSet::with_capacity(128)
     let mut b = BitSet::create()

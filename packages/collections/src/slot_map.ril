@@ -4,7 +4,7 @@
 -- ABA stale-handle protection, and disjoint dual-slot access (`pair_mut` and `update_pair`) backed
 -- by `Array::split_mut` — decoupled completely from any ECS or game framework.
 
-use std/bits
+use std/core::(U32_MAX, U62_MAX)
 use pkg as Collections
 
 -- Compact generational slot handle (`index: U32`, `generation: U32`).
@@ -18,7 +18,7 @@ pub fn key_index(k: Key) -> U32 {
     k._.index
 }
 
--- Returns the non-zero generation counter encoded in `k`.
+-- Returns the generation encoded in `k`. Keys issued by `insert` always have a non-zero generation.
 pub fn key_generation(k: Key) -> U32 {
     k._.generation
 }
@@ -67,21 +67,21 @@ pub mut fn insert<V>(mut m: SlotMap<V>, value: V) -> !<Key, Collections::Error> 
         if idx_u62 < len(ref m._.generations) && idx_u62 < len(ref m._.values) {
             let gen = m._.generations[idx_u62]
             m._.values[idx_u62] = Some(value)
-            if m._.count < 4611686018427387903 {
+            if m._.count < U62_MAX {
                 m._.count += 1
             }
             return Ok(Key::(.{ index: idx, generation: gen }))
         }
     }
     let next_idx = len(ref m._.values)
-    if next_idx > 4294967295 {
+    if next_idx > U32_MAX {
         return Err(Collections::Error::CapacityExceeded)
     }
     let idx_u32: U32 = next_idx
     let gen: U32 = 1
     Array::push(mut m._.generations, gen)
     Array::push(mut m._.values, Some(value))
-    if m._.count < 4611686018427387903 {
+    if m._.count < U62_MAX {
         m._.count += 1
     }
     Ok(Key::(.{ index: idx_u32, generation: gen }))
@@ -93,12 +93,8 @@ pub ref fn contains_key<V>(ref m: SlotMap<V>, key: Key) -> bool {
     if idx >= len(ref m._.generations) || idx >= len(ref m._.values) {
         return false
     }
-    if m._.generations[idx] != key._.generation {
-        return false
-    }
-    -- lint: allow(redundant_bool_branch) -- V is not required to support structural ==
     match m._.values[idx] {
-        Some(_) -> true
+        Some(_) -> m._.generations[idx] == key._.generation
         None -> false
     }
 }
@@ -117,63 +113,46 @@ pub ref fn get<V>(ref m: SlotMap<V>, key: Key) -> ?V {
 
 -- Replaces the value at `key` in place, returning the previous value or `None` if stale.
 pub mut fn replace<V>(mut m: SlotMap<V>, key: Key, next: V) -> ?V {
-    let idx: U62 = key._.index
-    if idx >= len(ref m._.generations) || idx >= len(ref m._.values) {
-        return None
-    }
-    if m._.generations[idx] != key._.generation {
-        return None
-    }
-    match m._.values[idx] {
-        Some(prev) -> {
-            m._.values[idx] = Some(next)
-            Some(prev)
-        }
-        None -> None
+    let prev = get(ref m, key)?
+    let idx = key._.index
+    if idx < len(ref m._.values) {
+        m._.values[idx] = Some(next)
+        Some(prev)
+    } else {
+        None
     }
 }
 
--- Removes the entry at `key`, bumping its slot generation to invalidate stale handles.
-pub mut fn remove<V>(mut m: SlotMap<V>, key: Key) -> ?V {
-    let idx: U62 = key._.index
-    if idx >= len(ref m._.generations) || idx >= len(ref m._.values) {
-        return None
-    }
-    if m._.generations[idx] != key._.generation {
-        return None
-    }
-    match m._.values[idx] {
-        Some(prev) -> {
-            m._.values[idx] = None
-            let bumped = Bits::wrapping_add_u32(m._.generations[idx], 1)
-            let next_gen: U32 = if bumped == 0 { 1 } else { bumped }
-            m._.generations[idx] = next_gen
-            Array::push(mut m._.free_list, key._.index)
-            if m._.count > 0 {
-                m._.count -= 1
-            }
-            Some(prev)
+-- A live slot is returned to the free list at most once. Retire it at the
+-- generation limit to prevent a serialized key from ever naming a replacement.
+mut fn release<V>(mut m: SlotMap<V>, idx: U32) -> () {
+    if idx < len(ref m._.generations) &&
+        idx < len(ref m._.values) &&
+        let Some(_) = m._.values[idx] {
+        m._.values[idx] = None
+        let gen = m._.generations[idx]
+        if gen < U32_MAX {
+            m._.generations[idx] = gen + 1
+            Array::push(mut m._.free_list, idx)
         }
-        None -> None
     }
+}
+
+-- Removes the entry at `key`, retiring its slot if the generation counter is exhausted.
+pub mut fn remove<V>(mut m: SlotMap<V>, key: Key) -> ?V {
+    let prev = get(ref m, key)?
+    release(mut m, key._.index)
+    if m._.count > 0 {
+        m._.count -= 1
+    }
+    Some(prev)
 }
 
 -- Clears all live entries while advancing generations so all existing keys become invalid.
 pub mut fn clear<V>(mut m: SlotMap<V>) -> () {
-    let ng = len(ref m._.generations)
-    let nv = len(ref m._.values)
-    let n = if ng < nv { ng } else { nv }
-    Array::clear(mut m._.free_list)
-    for 0..n as i {
-        if let Some(_) = m._.values[i] {
-            m._.values[i] = None
-            let bumped = Bits::wrapping_add_u32(m._.generations[i], 1)
-            let next_gen: U32 = if bumped == 0 { 1 } else { bumped }
-            m._.generations[i] = next_gen
-        }
-        if i <= 4294967295 {
-            let idx_u32: U32 = i
-            Array::push(mut m._.free_list, idx_u32)
+    for 0..len(ref m._.values) as i {
+        if i <= U32_MAX {
+            release(mut m, i)
         }
     }
     m._.count = 0
@@ -192,20 +171,8 @@ pub mut fn update_pair<V, R, @E>(
     }
     let i1: U62 = k1._.index
     let i2: U62 = k2._.index
-    let ng = len(ref m._.generations)
-    let nv = len(ref m._.values)
-    if i1 >= ng || i2 >= ng || i1 >= nv || i2 >= nv {
-        return Err(Collections::Error::InvalidKey)
-    }
-    if m._.generations[i1] != k1._.generation || m._.generations[i2] != k2._.generation {
-        return Err(Collections::Error::InvalidKey)
-    }
-    let Some(v1) = m._.values[i1] else {
-        return Err(Collections::Error::InvalidKey)
-    }
-    let Some(v2) = m._.values[i2] else {
-        return Err(Collections::Error::InvalidKey)
-    }
+    let v1 = get(ref m, k1) |> Option::to_result(Collections::Error::InvalidKey)?
+    let v2 = get(ref m, k2) |> Option::to_result(Collections::Error::InvalidKey)?
     let (next1, next2, res) = body(v1, v2)
     if i1 < len(ref m._.values) && i2 < len(ref m._.values) {
         m._.values[i1] = Some(next1)
@@ -289,7 +256,7 @@ pub ref fn keys<V>(ref m: SlotMap<V>) -> new []Key {
     let nv = len(ref m._.values)
     let n = if ng < nv { ng } else { nv }
     for 0..n as i {
-        if let Some(_) = m._.values[i] && i <= 4294967295 {
+        if let Some(_) = m._.values[i] && i <= U32_MAX {
             let idx_u32: U32 = i
             Array::push(mut out, Key::(.{ index: idx_u32, generation: m._.generations[i] }))
         }
@@ -304,7 +271,7 @@ pub ref fn entries<V>(ref m: SlotMap<V>) -> new [](Key, V) {
     let nv = len(ref m._.values)
     let n = if ng < nv { ng } else { nv }
     for 0..n as i {
-        if let Some(v) = m._.values[i] && i <= 4294967295 {
+        if let Some(v) = m._.values[i] && i <= U32_MAX {
             let idx_u32: U32 = i
             let k = Key::(.{ index: idx_u32, generation: m._.generations[i] })
             Array::push(mut out, (k, v))

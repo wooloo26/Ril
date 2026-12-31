@@ -658,6 +658,13 @@ fn array_find_map_and_heap_keyed_indexed() -> () {
     Heap::Indexed::clear(mut ih)
     assert(Heap::Indexed::is_empty(ref ih))
     assert(!Heap::Indexed::contains(ref ih, id_e))
+    Heap::Indexed::clear(mut ih)
+    let id_f = Heap::Indexed::push(mut ih, 2, "f")
+    assert(!Heap::Indexed::update_key(mut ih, id_e, 0))
+    assert(!Heap::Indexed::update_value(mut ih, id_e, "stale"))
+    assert_eq(Heap::Indexed::remove(mut ih, id_e), None)
+    assert_eq(Heap::Indexed::peek(ref ih), Some(id_f, 2, "f"))
+    assert_eq(Heap::Indexed::get(ref ih, id_f), Some(2, "f"))
 }
 
 meta[Case]
