@@ -919,8 +919,10 @@ impl Analyzer<'_> {
                 for (idx, field) in fields.iter().enumerate() {
                     explicit_names.insert(field.name.value.as_str());
                     let coordinate = Coordinate::Field(field.name.value.clone());
-                    let field_span = field.value.map_or(field.name.span, |e| ast.expr(e).span);
-                    let mut value = if let Some(expr) = field.value {
+                    let field_span = field
+                        .explicit_value()
+                        .map_or(field.name.span, |e| ast.expr(e).span);
+                    let mut value = if let Some(expr) = field.explicit_value() {
                         self.eval_exit_expr(ctx, ledger, expr, leaf_exit)
                     } else {
                         let val = self.read_span(ctx, ledger, field.name.span);

@@ -546,7 +546,7 @@ impl<'a> Collector<'a> {
         else {
             return None;
         };
-        Some(fields.iter().filter_map(|f| f.value).collect())
+        Some(fields.iter().filter_map(|f| f.explicit_value()).collect())
     }
 
     fn binding_used_only_by_block_with_handlers(
@@ -643,7 +643,7 @@ impl<'a> Collector<'a> {
         };
         let mut map = BTreeMap::new();
         for field in fields {
-            let owner = if let Some(val) = field.value {
+            let owner = if let Some(val) = field.explicit_value() {
                 self.callable_owner(ctx, val)
             } else if let Some(def_id) = self.resolve_def(field.name.span) {
                 ctx.local_callables.get(&def_id).copied().or_else(|| {
@@ -806,10 +806,10 @@ pub(super) fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
                     .any(|a| expr_contains_transfer(ast, a.value))
         }
         Expr::Record { fields, spread, .. } => {
-            fields
-                .iter()
-                .any(|f| f.value.is_some_and(|e| expr_contains_transfer(ast, e)))
-                || spread.is_some_and(|e| expr_contains_transfer(ast, e))
+            fields.iter().any(|f| {
+                f.explicit_value()
+                    .is_some_and(|e| expr_contains_transfer(ast, e))
+            }) || spread.is_some_and(|e| expr_contains_transfer(ast, e))
         }
         Expr::MappedRecord {
             iterable, value, ..

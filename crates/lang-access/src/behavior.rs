@@ -972,7 +972,7 @@ fn build_stack_array_summary_hints(
             }
             Expr::Record { fields, spread, .. } => {
                 for f in fields {
-                    if let Some(v) = f.value {
+                    if let Some(v) = f.explicit_value() {
                         walk_expr_resize(program, ast, fn_id, param_index, v, resizing, edges);
                     }
                 }

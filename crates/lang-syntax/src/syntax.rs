@@ -993,7 +993,15 @@ pub enum InTarget {
 pub struct ValueField {
     pub name: Name,
     pub storage: Storage,
-    pub value: Option<ExprId>,
+    /// The field initializer. A shorthand field is a path at the name span.
+    pub expression: ExprId,
+    pub shorthand: bool,
+}
+
+impl ValueField {
+    pub fn explicit_value(&self) -> Option<ExprId> {
+        (!self.shorthand).then_some(self.expression)
+    }
 }
 
 #[derive(Clone, Debug)]

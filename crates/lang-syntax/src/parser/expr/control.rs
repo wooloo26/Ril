@@ -2,7 +2,7 @@ use crate::{
     lexer::{IdentKind, Kind, Kw, Word},
     syntax::{
         AccessorStep, Condition, ConditionItem, Expr, ExprId, Literal, LiteralKind, MatchArm, Mode,
-        StringPart, ValueField,
+        Path, Segment, StringPart, ValueField,
     },
 };
 use lang_source::diag::Code;
@@ -600,15 +600,26 @@ impl Parser<'_> {
             }
             let storage = self.storage(false)?;
             let name = self.name(Some(Word::Value), false)?;
-            let value = if self.eat(":") {
-                Some(self.expr()?)
+            let shorthand = !self.eat(":");
+            let expression = if shorthand {
+                self.ast.add_expr(
+                    name.span,
+                    Expr::Path(Path {
+                        span: name.span,
+                        segments: vec![Segment {
+                            name: name.clone(),
+                            arguments: Vec::new(),
+                        }],
+                    }),
+                )
             } else {
-                None
+                self.expr()?
             };
             fields.push(ValueField {
                 name,
                 storage,
-                value,
+                expression,
+                shorthand,
             });
             self.skip_lines();
             if !self.eat(",") {

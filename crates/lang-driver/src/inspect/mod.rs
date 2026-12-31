@@ -1236,7 +1236,7 @@ fn collect_effect_tiers(
             }
             Expr::Record { fields, spread, .. } => {
                 for f in fields {
-                    if let Some(v) = f.value {
+                    if let Some(v) = f.explicit_value() {
                         walk_expr(ast, file_id, v, out);
                     }
                 }

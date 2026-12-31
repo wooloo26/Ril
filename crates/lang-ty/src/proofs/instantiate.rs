@@ -786,7 +786,7 @@ impl Checker<'_> {
                     }
                     return self.project_expr_to_place(env, source, path);
                 };
-                if let Some(val) = field.value {
+                if let Some(val) = field.explicit_value() {
                     self.project_expr_to_place(env, val, rest_path)
                 } else {
                     let id = self.resolve(field.name.span)?;
@@ -875,7 +875,7 @@ impl Checker<'_> {
                     expr = if let Some(field) =
                         fields.iter().find(|f| f.name.value == name.as_str())
                     {
-                        field.value?
+                        field.explicit_value()?
                     } else {
                         self.project_expr_path(env, (*spread)?, std::slice::from_ref(seg))?
                     };

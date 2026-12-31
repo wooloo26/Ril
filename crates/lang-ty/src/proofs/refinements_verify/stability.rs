@@ -439,7 +439,7 @@ impl Checker<'_> {
                     let mut dst = target.clone();
                     dst.path
                         .push(crate::solver::PathStep::field(&field.name.value));
-                    if let Some(val_expr) = field.value {
+                    if let Some(val_expr) = field.explicit_value() {
                         self.seed_field_expr_into_scratch(env, scratch, &dst, val_expr);
                     }
                 }

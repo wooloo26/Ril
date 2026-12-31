@@ -1212,7 +1212,7 @@ impl Checker<'_> {
                     syntax::Expr::Record { fields, .. } => {
                         for field in fields {
                             if field.storage.mode == Mode::Shared {
-                                if let Some(val) = field.value {
+                                if let Some(val) = field.explicit_value() {
                                     let span = ast.expr(val).span;
                                     for (_, ref_id) in self.hir.references_within(span) {
                                         self.shared_escaped.insert(ref_id);

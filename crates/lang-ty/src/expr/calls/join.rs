@@ -22,12 +22,9 @@ fn literal_shape(expr: &Expr) -> Option<(JoinShape, Vec<ExprId>)> {
             name: None,
             fields,
             spread: None,
-        } if fields
-            .iter()
-            .all(|f| f.storage.is_plain() && f.value.is_some()) =>
-        {
+        } if fields.iter().all(|f| f.storage.is_plain()) => {
             let names = fields.iter().map(|f| f.name.value.clone()).collect();
-            let exprs = fields.iter().filter_map(|f| f.value).collect();
+            let exprs = fields.iter().map(|f| f.expression).collect();
             Some((JoinShape::Record(names), exprs))
         }
         _ => None,
@@ -232,7 +229,6 @@ impl Checker<'_> {
     fn known_job_origin(
         &self,
         env: &Env,
-        input: ExprId,
         shape: &JoinShape,
         origins: Option<&[ExprId]>,
         index: usize,
@@ -249,26 +245,13 @@ impl Checker<'_> {
             Expr::Path(path) => function(path.span),
             _ => false,
         };
-        if let Some(sources) = origins {
-            return if *shape == JoinShape::Array {
+        origins.is_some_and(|sources| {
+            if *shape == JoinShape::Array {
                 sources.iter().all(known)
             } else {
                 sources.get(index).is_some_and(known)
-            };
-        }
-        let (JoinShape::Record(names), Expr::Record { fields, .. }) =
-            (shape, &ast.expr(input).value)
-        else {
-            return false;
-        };
-        names
-            .get(index)
-            .and_then(|name| fields.iter().find(|f| f.name.value == *name))
-            .is_some_and(|f| {
-                f.value
-                    .as_ref()
-                    .map_or_else(|| function(f.name.span), known)
-            })
+            }
+        })
     }
 
     fn join_callbacks(
@@ -352,7 +335,7 @@ impl Checker<'_> {
             if literal.is_none() && !empty {
                 let mut stored = contract.clone();
                 stored.effect_infers.push(self.fresh_effect());
-                let checked_origin = self.known_job_origin(env, input, shape, origins, idx);
+                let checked_origin = self.known_job_origin(env, shape, origins, idx);
                 if checked_origin && !callback.is_detach() {
                     // The capture graph is available at this call site. Keep
                     // the full detachment requirement in the access contract.

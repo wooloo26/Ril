@@ -318,7 +318,7 @@ fn collect_where_helper_groups_expr(
         }
         Expr::Record { fields, .. } => {
             for f in fields {
-                if let Some(v) = f.value {
+                if let Some(v) = f.explicit_value() {
                     collect_where_helper_groups_expr(index, ast, v, visible_locals, out);
                 }
             }

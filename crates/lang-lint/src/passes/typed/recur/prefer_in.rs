@@ -972,7 +972,7 @@ impl UsageScan {
             }
             Expr::Record { fields, spread, .. } => {
                 for f in fields {
-                    if let Some(v) = f.value {
+                    if let Some(v) = f.explicit_value() {
                         self.visit_expr(typed, ast, v, false);
                     }
                 }

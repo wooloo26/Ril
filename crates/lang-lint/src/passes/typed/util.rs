@@ -333,9 +333,10 @@ pub(super) fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
                 || contains_control_transfer(ast, *key)
                 || contains_control_transfer(ast, *value)
         }
-        Expr::Record { fields, .. } => fields
-            .iter()
-            .any(|f| f.value.is_some_and(|v| contains_control_transfer(ast, v))),
+        Expr::Record { fields, .. } => fields.iter().any(|f| {
+            f.explicit_value()
+                .is_some_and(|v| contains_control_transfer(ast, v))
+        }),
         Expr::Interpolated(parts) => parts.iter().any(
             |p| matches!(p, StringPart::Interpolation(e) if contains_control_transfer(ast, *e)),
         ),

@@ -1080,7 +1080,7 @@ impl Checker<'_> {
                     BTreeMap::new()
                 };
                 for field in fields {
-                    let value = if let Some(expr) = field.value {
+                    let value = if let Some(expr) = field.explicit_value() {
                         self.evaluate(env, slots, expr, fuel)?
                     } else if let Some(id) = self.resolve(field.name.span) {
                         self.eval_def(env, slots, id, field.name.span, fuel)?

@@ -1781,7 +1781,7 @@ impl Checker<'_> {
                     .iter()
                     .any(|&e| expr_may_need_expected_type(checker, file, e)),
                 Expr::Record { fields, .. } => fields.iter().any(|f| {
-                    f.value
+                    f.explicit_value()
                         .is_some_and(|v| expr_may_need_expected_type(checker, file, v))
                 }),
                 Expr::Path(p) => checker.resolve(p.span).is_some_and(|id| {

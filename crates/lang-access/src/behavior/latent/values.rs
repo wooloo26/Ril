@@ -426,7 +426,7 @@ impl<'a> Evaluator<'a> {
                     .map(|expr| self.value((file, expr)))
                     .unwrap_or_default();
                 for field in fields {
-                    let child = if let Some(expr) = field.value {
+                    let child = if let Some(expr) = field.explicit_value() {
                         self.value((file, expr))
                     } else if let Some(def) = self.resolve(field.name.span) {
                         self.binding(def, None)

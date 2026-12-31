@@ -231,7 +231,7 @@ impl TypedProgram {
             }
             Expr::Record { fields, spread, .. } => {
                 for f in fields {
-                    if let Some(v) = f.value {
+                    if let Some(v) = f.explicit_value() {
                         self.scan_expr_for_stack_arrays(file, v, hints, out);
                     }
                 }
@@ -794,7 +794,7 @@ impl TypedProgram {
             }
             Expr::Record { fields, spread, .. } => {
                 fields.iter().all(|f| {
-                    f.value.map_or_else(
+                    f.explicit_value().map_or_else(
                         || {
                             self.hir
                                 .resolve(f.name.span)

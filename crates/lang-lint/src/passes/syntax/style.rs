@@ -1247,7 +1247,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
         }
         Expr::Record { fields, .. } => {
             for f in fields {
-                if let Some(val_id) = f.value {
+                if let Some(val_id) = f.explicit_value() {
                     check_redundant_binding_mode(
                         ctx,
                         file_id,

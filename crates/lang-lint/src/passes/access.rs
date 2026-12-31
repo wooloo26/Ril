@@ -881,7 +881,7 @@ fn walk_expr(
         }
         Expr::Record { fields, .. } => {
             for f in fields {
-                if let Some(v) = f.value {
+                if let Some(v) = f.explicit_value() {
                     walk_expr(ctx, env, v, in_loop, false);
                 }
             }

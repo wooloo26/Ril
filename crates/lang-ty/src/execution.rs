@@ -334,7 +334,7 @@ impl Checker<'_> {
         match &node.value {
             Expr::Record { fields, .. } => {
                 for field in fields {
-                    if let Some(value) = field.value {
+                    if let Some(value) = field.explicit_value() {
                         add(PathStep::field(&field.name.value), value);
                     }
                 }

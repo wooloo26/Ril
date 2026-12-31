@@ -755,7 +755,12 @@ impl Checker<'_> {
                     fields: entries, ..
                 } => entries
                     .iter()
-                    .map(|entry| (entry.name.value.as_str(), (entry.name.span, entry.value)))
+                    .map(|entry| {
+                        (
+                            entry.name.value.as_str(),
+                            (entry.name.span, entry.explicit_value()),
+                        )
+                    })
                     .collect(),
                 _ => HashMap::new(),
             };

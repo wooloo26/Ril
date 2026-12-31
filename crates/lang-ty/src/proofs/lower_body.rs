@@ -751,7 +751,7 @@ impl Checker<'_> {
                 {
                     for f in fields {
                         if let Some(rf) = rhs_fields.iter().find(|rf| rf.name.value == f.name.value)
-                            && let Some(val_expr) = rf.value
+                            && let Some(val_expr) = rf.explicit_value()
                         {
                             if let Some(sub_pat_id) = f.pattern {
                                 let sub_pat = self.ast(file).pattern(sub_pat_id).value.clone();

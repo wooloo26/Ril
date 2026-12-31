@@ -1084,7 +1084,7 @@ impl Checker<'_> {
             syntax::Expr::Record { fields, spread, .. } => {
                 for field in fields {
                     let f_bor = matches!(field.storage.mode, Mode::Ref | Mode::Mut | Mode::Shared);
-                    if let Some(val) = field.value {
+                    if let Some(val) = field.explicit_value() {
                         self.collect_closure_linear_uses(
                             env,
                             val,

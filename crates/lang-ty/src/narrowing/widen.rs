@@ -853,7 +853,7 @@ impl Checker<'_> {
             }
             Expr::Record { fields, spread, .. } => {
                 for f in fields {
-                    if let Some(v) = f.value {
+                    if let Some(v) = f.explicit_value() {
                         self.widen_step_expr(wctx, cur, v, st)?;
                     }
                 }

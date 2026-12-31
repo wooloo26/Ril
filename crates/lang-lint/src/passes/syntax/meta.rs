@@ -766,7 +766,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, in_
         }
         Expr::Record { fields, spread, .. } => {
             for f in fields {
-                if let Some(v) = f.value {
+                if let Some(v) = f.explicit_value() {
                     walk_expr(ctx, env, v, in_meta);
                 }
             }

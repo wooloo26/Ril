@@ -1117,20 +1117,7 @@ impl<'a> TirLowerer<'a> {
         fields
             .iter()
             .map(|field| {
-                let value = if let Some(val_id) = field.value {
-                    self.lower_expr(file, val_id)
-                } else {
-                    let span = field.name.span;
-                    self.push_expr(TirExprNode {
-                        kind: TirExpr::Path {
-                            def: self.resolve(span),
-                            path_span: span,
-                        },
-                        ty: self.typed.types.get(&span).cloned(),
-                        span,
-                        narrowing_depth: 0,
-                    })
-                };
+                let value = self.lower_expr(file, field.expression);
                 TirRecordField {
                     name: field.name.value.clone(),
                     value,

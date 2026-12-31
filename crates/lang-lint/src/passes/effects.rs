@@ -1114,7 +1114,7 @@ fn collect_ctl_handlers_expr(
         }
         Expr::Record { fields, .. } => {
             for f in fields {
-                if let Some(v) = f.value {
+                if let Some(v) = f.explicit_value() {
                     collect_ctl_handlers_expr(typed, ast, v, out);
                 }
             }

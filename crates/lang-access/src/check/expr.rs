@@ -1420,8 +1420,10 @@ impl Analyzer<'_> {
         for field in fields {
             explicit_names.insert(field.name.value.as_str());
             let coordinate = Coordinate::Field(field.name.value.clone());
-            let field_span = field.value.map_or(field.name.span, |id| ast.expr(id).span);
-            let mut value = if let Some(expr) = field.value {
+            let field_span = field
+                .explicit_value()
+                .map_or(field.name.span, |id| ast.expr(id).span);
+            let mut value = if let Some(expr) = field.explicit_value() {
                 self.expr(ctx, ledger, expr)
             } else {
                 let val = self.read_span(ctx, ledger, field.name.span);

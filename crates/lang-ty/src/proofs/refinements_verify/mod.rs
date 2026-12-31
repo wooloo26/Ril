@@ -915,7 +915,7 @@ impl Checker<'_> {
                         if let Some(expected_member) = expected_fields.get(&field.name.value)
                             && Self::ty_contains_refinement(&expected_member.ty)
                         {
-                            if let Some(val_expr) = field.value {
+                            if let Some(val_expr) = field.explicit_value() {
                                 let val_span = self.ast(env.ctx.file).expr(val_expr).span;
                                 self.verify_ty_refinements_with_code(
                                     env,

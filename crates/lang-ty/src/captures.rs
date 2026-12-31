@@ -405,7 +405,7 @@ impl<'ast> AstVisitor<'ast> for CaptureWalker<'_> {
             }
             Expr::Record { fields, spread, .. } => {
                 for field in fields {
-                    if let Some(expr) = field.value {
+                    if let Some(expr) = field.explicit_value() {
                         self.visit_expr(ast, expr);
                     } else {
                         self.record_span_ref(field.name.span);

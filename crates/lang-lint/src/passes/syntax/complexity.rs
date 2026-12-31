@@ -196,7 +196,7 @@ pub(super) fn check_deep_nesting_expr(
         }
         Expr::Record { fields, .. } => {
             for f in fields {
-                if let Some(v) = f.value {
+                if let Some(v) = f.explicit_value() {
                     check_deep_nesting_expr(ctx, ast, v, depth, stack);
                 }
             }

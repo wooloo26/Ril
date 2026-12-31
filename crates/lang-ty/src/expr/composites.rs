@@ -606,7 +606,7 @@ impl Checker<'_> {
                 continue;
             }
             let ty = self.field_expr(env, field, found.as_ref().map(|m| &m.ty));
-            if let Some(val_expr) = field.value {
+            if let Some(val_expr) = field.explicit_value() {
                 if let Some(p) = self.resolve_place(env, val_expr) {
                     val_bounds.insert(
                         field.name.value.clone(),
@@ -645,12 +645,12 @@ impl Checker<'_> {
                 {
                     if found.ty.mentions_self_fields() {
                         deferred_sigma.push((
-                            field.value,
+                            field.explicit_value(),
                             field.name.span,
                             ty.clone(),
                             found.ty.clone(),
                         ));
-                    } else if let Some(val_expr) = field.value {
+                    } else if let Some(val_expr) = field.explicit_value() {
                         let val_span = self.ast(env.ctx.file).expr(val_expr).span;
                         self.verify_ty_refinements(
                             env,
@@ -896,7 +896,7 @@ impl Checker<'_> {
     }
 
     fn field_expr(&mut self, env: &mut Env, field: &ValueField, expected: Option<&Ty>) -> Ty {
-        if let Some(expr) = field.value {
+        if let Some(expr) = field.explicit_value() {
             self.expr(env, expr, expected)
         } else if let Some(id) = self.resolve(field.name.span) {
             let ty = self.def_type(env, id, field.name.span, expected, false);

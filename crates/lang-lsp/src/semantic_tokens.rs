@@ -560,7 +560,7 @@ fn collect_ast_roles(
             }
             Expr::Record { fields, .. } => {
                 for f in fields {
-                    if f.name.span.file == file_id && f.value.is_some() {
+                    if f.name.span.file == file_id && f.explicit_value().is_some() {
                         insert_token(tokens_by_start, text, f.name.span, TT_PROPERTY, 0);
                     }
                 }

@@ -194,7 +194,7 @@ impl<'a> Collector<'a> {
                         } = &self.ast(ctx.file).expr(rhs_inner).value
                         {
                             let field_exprs: Vec<ExprId> =
-                                fields.iter().filter_map(|f| f.value).collect();
+                                fields.iter().filter_map(|f| f.explicit_value()).collect();
                             for v in field_exprs {
                                 self.walk_expr(ctx, v, all_fns);
                             }
@@ -497,7 +497,7 @@ impl<'a> Collector<'a> {
             }
             Expr::Record { fields, spread, .. } => {
                 for field in fields {
-                    if let Some(v) = field.value {
+                    if let Some(v) = field.explicit_value() {
                         self.walk_expr(ctx, v, all_fns);
                     } else {
                         self.check_field_shorthand(ctx, field.name.span);
@@ -1151,7 +1151,7 @@ impl<'a> Collector<'a> {
         };
         let mut map = BTreeMap::new();
         for field in fields {
-            if let Some(mut val) = field.value {
+            if let Some(mut val) = field.explicit_value() {
                 while let Expr::Unary { op, value } = &ast.expr(val).value
                     && matches!(op.value.as_str(), "ref" | "^mut" | "mut")
                 {

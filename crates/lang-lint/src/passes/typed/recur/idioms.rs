@@ -510,10 +510,10 @@ fn expr_has_recur_jump_or_return(ast: &Ast, expr_id: ExprId) -> bool {
                 .iter()
                 .any(|&(k, v)| visit_expr(ast, k, visited) || visit_expr(ast, v, visited)),
             Expr::Record { fields, spread, .. } => {
-                fields
-                    .iter()
-                    .any(|f| f.value.is_some_and(|v| visit_expr(ast, v, visited)))
-                    || spread.is_some_and(|s| visit_expr(ast, s, visited))
+                fields.iter().any(|f| {
+                    f.explicit_value()
+                        .is_some_and(|v| visit_expr(ast, v, visited))
+                }) || spread.is_some_and(|s| visit_expr(ast, s, visited))
             }
             Expr::Wrap { args, .. } => args.iter().any(|a| visit_expr(ast, a.value, visited)),
             Expr::Derive { base, body, .. } => {

@@ -1124,7 +1124,7 @@ impl GenericLinearityWalker<'_> {
                     }
                 }
                 for f in fields {
-                    if let Some(expr) = f.value {
+                    if let Some(expr) = f.explicit_value() {
                         if self.walk_expr(expr, live) {
                             return true;
                         }

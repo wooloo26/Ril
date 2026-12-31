@@ -143,7 +143,7 @@ impl Walk<'_> {
                         self.report(Code::E0210, field.name.span, "duplicate record field");
                     }
                     self.storage(&field.storage);
-                    if let Some(value) = field.value {
+                    if let Some(value) = field.explicit_value() {
                         self.expr(value);
                     } else {
                         self.resolve_name(&field.name);

@@ -244,7 +244,7 @@ impl<'a> Collector<'a> {
             if member.mode.variable || member.mode.mode != lang_syntax::syntax::Mode::Plain {
                 return false;
             }
-            let flat_ok = if let Some(v) = f.value {
+            let flat_ok = if let Some(v) = f.explicit_value() {
                 self.expr_flat_sret_bytes(file, v).is_some()
             } else {
                 self.expr_fits_small_int(f.name.span)
@@ -258,7 +258,7 @@ impl<'a> Collector<'a> {
                     has_callable = true;
                 }
                 _ if f
-                    .value
+                    .explicit_value()
                     .is_some_and(|v| self.is_readonly_closure_record_expr(file, v, depth + 1)) =>
                 {
                     has_callable = true;
@@ -337,7 +337,7 @@ impl<'a> Collector<'a> {
                 let mut child_sum = 0u64;
                 let mut has_nested = false;
                 for f in fields {
-                    let val_bytes = if let Some(v) = f.value {
+                    let val_bytes = if let Some(v) = f.explicit_value() {
                         self.expr_flat_sret_bytes(file, v)?
                     } else if self.expr_fits_small_int(f.name.span) {
                         0

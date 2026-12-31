@@ -1146,7 +1146,7 @@ impl AstHasher {
                 for f in fields {
                     self.mix_name(&f.name);
                     self.hash_storage(ast, &f.storage);
-                    self.hash_opt_expr(ast, f.value);
+                    self.hash_opt_expr(ast, f.explicit_value());
                 }
                 self.hash_opt_expr(ast, *spread);
             }

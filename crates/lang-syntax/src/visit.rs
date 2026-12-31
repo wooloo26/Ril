@@ -459,7 +459,7 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             }
             for field in fields {
                 v.visit_storage(ast, &field.storage);
-                if let Some(value) = field.value {
+                if let Some(value) = field.explicit_value() {
                     v.visit_expr(ast, value);
                 }
             }

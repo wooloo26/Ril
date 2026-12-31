@@ -1183,7 +1183,7 @@ impl Checker<'_> {
                     explicit.insert(f.name.value.as_str());
                     let mut sub = prefix.clone();
                     sub.path.push(PathStep::field(&f.name.value));
-                    if let Some(v) = f.value {
+                    if let Some(v) = f.explicit_value() {
                         self.seed_place_from_expr(env, &sub, v);
                     } else if let Some(src) = self.resolve(f.name.span) {
                         let src_place = Place::local(src);
@@ -1520,7 +1520,7 @@ impl Checker<'_> {
                 .all(|&e| self.var_only_nonneg_literal_adds(env, e, target)),
             Expr::Record { fields, spread, .. } => {
                 fields.iter().all(|f| {
-                    f.value
+                    f.explicit_value()
                         .is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
                 }) && spread.is_none_or(|s| self.var_only_nonneg_literal_adds(env, s, target))
             }

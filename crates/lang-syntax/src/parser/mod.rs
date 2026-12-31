@@ -1132,6 +1132,30 @@ mod tests {
         parse(&src, &tokens, kind).unwrap_or_else(|e| panic!("parse failed on `{text}`: {e}"))
     }
 
+    #[test]
+    fn shorthand_fields_have_a_path_initializer_at_the_binding_use() {
+        use crate::syntax::Expr;
+        let ast = must_parse(
+            "fn run() -> () { let _ = .{ read, write: write } }\n",
+            FileKind::Module,
+        );
+        let Some(fields) = ast.expressions().find_map(|node| match &node.value {
+            Expr::Record { fields, .. } => Some(fields),
+            _ => None,
+        }) else {
+            panic!("expected a record")
+        };
+        let [short, explicit] = fields.as_slice() else {
+            panic!("expected two fields")
+        };
+        assert!(short.explicit_value().is_none());
+        let init = ast.expr(short.expression);
+        assert_eq!(init.span, short.name.span);
+        assert!(matches!(&init.value, Expr::Path(path) if path.span == init.span));
+        assert_eq!(explicit.explicit_value(), Some(explicit.expression));
+        assert_ne!(ast.expr(explicit.expression).span, explicit.name.span);
+    }
+
     fn must_fail_parse(text: &str, kind: FileKind) {
         let src =
             SourceFile::from_bytes(FileId(11), PathBuf::from("pkg/fail.ril"), text.as_bytes())

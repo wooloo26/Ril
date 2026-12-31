@@ -489,7 +489,7 @@ fn collect_locals_in_expr(
         }
         Expr::Record { fields, spread, .. } => {
             for f in fields {
-                if let Some(v) = f.value
+                if let Some(v) = f.explicit_value()
                     && span_contains(ast.expr(v).span, hole)
                 {
                     collect_locals_in_expr(hir, ast, v, hole, out);
