@@ -115,72 +115,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     if src_len > dst_len {
         return Err(Crypto::Error::BufferTooSmall)
     }
-    let mut block: [64]U8 = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ]
+    let mut block: [64]U8 = [for 0..64 -> 0]
     var pos: U62 = 0
     var ctr = initial_counter
     let blocks = (src_len + 63) / 64
@@ -348,7 +283,7 @@ pub sub Poly1305 {
     }
 
     mut fn process_buffered(mut st: Poly1305, hibit: U32) -> () {
-        let mut blk: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let mut blk: [16]U8 = [for 0..16 -> 0]
         Endian::write_u32_le(mut blk, 0, st._.b0)
         Endian::write_u32_le(mut blk, 4, st._.b1)
         Endian::write_u32_le(mut blk, 8, st._.b2)
@@ -484,9 +419,9 @@ pub use Poly1305::Poly1305
 mut fn poly1305_pad16(mut st: Poly1305, byte_len: U62) -> () {
     let rem = byte_len % 16
     if rem != 0 {
-        let zeros: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let zeros: [16]U8 = [for 0..16 -> 0]
         let pad_len: 1..=15 = 16 - rem
-        let mut slice_buf: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let mut slice_buf: [16]U8 = [for 0..16 -> 0]
         for 0..pad_len as i {
             slice_buf[i] = zeros[i]
         }
@@ -508,107 +443,9 @@ mut fn compute_aead_tag_len(
     mut tag_out: [n]U8,
 ) -> !<U62, Crypto::Error>
 where -> Len<tag_out> == Len<Pre<tag_out>> {
-    let mut otk_block: [64]U8 = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ]
+    let mut otk_block: [64]U8 = [for 0..64 -> 0]
     chacha20_block(ref key, 0, ref nonce, mut otk_block, offset: 0)?
-    let mut otk: [32]U8 = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ]
+    let mut otk: [32]U8 = [for 0..32 -> 0]
     for 0..32 as i {
         otk[i] = otk_block[i]
     }
@@ -624,72 +461,7 @@ where -> Len<tag_out> == Len<Pre<tag_out>> {
     if ct_len == len(ref ciphertext) {
         Poly1305::update(mut poly, ref ciphertext)
     } else {
-        let mut chunk: [64]U8 = [
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ]
+        let mut chunk: [64]U8 = [for 0..64 -> 0]
         var pos: U62 = 0
         let steps = (ct_len + 63) / 64
         -- lint: allow(deep_nesting) -- process full blocks and the final partial block in fixed stack buffers
@@ -718,7 +490,7 @@ where -> Len<tag_out> == Len<Pre<tag_out>> {
     }
     poly1305_pad16(mut poly, ct_len)
 
-    let mut lens: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut lens: [16]U8 = [for 0..16 -> 0]
     let aad_len = len(ref aad)
     Endian::write_u32_le(mut lens, 0, aad_len & 0xFFFFFFFF)
     Endian::write_u32_le(mut lens, 4, (aad_len >> 32) & 0xFFFFFFFF)
@@ -728,7 +500,7 @@ where -> Len<tag_out> == Len<Pre<tag_out>> {
     if len(ref tag_out) < 16 {
         return Err(Crypto::Error::BufferTooSmall)
     }
-    let mut tag16: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut tag16: [16]U8 = [for 0..16 -> 0]
     Poly1305::finish_into(mut poly, mut tag16, offset: 0)?
     for 0..16 as i {
         tag_out[i] = tag16[i]
@@ -797,7 +569,7 @@ where -> Len<plaintext_out> == Len<Pre<plaintext_out>> {
     if ct_len > len(ref plaintext_out) {
         return Err(Crypto::Error::BufferTooSmall)
     }
-    let mut expected_tag: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut expected_tag: [16]U8 = [for 0..16 -> 0]
     compute_aead_tag_len(
         ref key,
         ref nonce,
@@ -818,7 +590,7 @@ where -> Len<plaintext_out> == Len<Pre<plaintext_out>> {
 pub fn seal(key: bytes, nonce: bytes, aad: bytes, plaintext: bytes) -> !<bytes, Crypto::Error> {
     let pt_len = len(plaintext)
     let mut ct: []U8 = Array::repeat<U8>(0, pt_len)
-    let mut tag: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut tag: [16]U8 = [for 0..16 -> 0]
     seal_into(key, nonce, aad, plaintext, mut ct, mut tag)?
     let mut b = Bytes::Builder::with_capacity(pt_len + 16)
     Bytes::Builder::push_slice(mut b, ref ct)

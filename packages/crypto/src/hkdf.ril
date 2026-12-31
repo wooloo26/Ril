@@ -17,40 +17,7 @@ where -> Len<prk_out> == Len<Pre<prk_out>> {
         return Err(Crypto::Error::BufferTooSmall)
     }
     if len(ref salt) == 0 {
-        let zeros: [32]U8 = [
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ]
+        let zeros: [32]U8 = [for 0..32 -> 0]
         HmacMod::sha256_into(zeros, ref ikm, mut prk_out, offset: 0)
     } else {
         HmacMod::sha256_into(ref salt, ref ikm, mut prk_out, offset: 0)
@@ -80,40 +47,7 @@ where -> Len<okm_out> == Len<Pre<okm_out>> {
         return Ok(0)
     }
     let blocks: 1..=255 = (out_clamped + 31) / 32
-    let mut t_prev: [32]U8 = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ]
+    let mut t_prev: [32]U8 = [for 0..32 -> 0]
     let mut ctr_byte: [1]U8 = [0]
     var written: 0..=8160 = 0
     for 0..blocks as b0
@@ -148,40 +82,7 @@ pub mut fn derive_key_into(
     mut okm_out: [n]U8,
 ) -> !<U62, Crypto::Error>
 where -> Len<okm_out> == Len<Pre<okm_out>> {
-    let mut prk: [32]U8 = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ]
+    let mut prk: [32]U8 = [for 0..32 -> 0]
     extract_into(ref salt, ref ikm, mut prk)?
     let res = expand_into(ref prk, ref info, out_len, mut okm_out)
     Crypto::zeroize(mut prk)

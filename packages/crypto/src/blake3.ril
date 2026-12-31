@@ -167,7 +167,7 @@ type nom OutputNode(.{
 })
 
 fn output_chaining_value(node: OutputNode) -> Flat::ImmWords8 {
-    let mut full: [16]U32 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut full: [16]U32 = [for 0..16 -> 0]
     compress_words(
         node._.input_cv,
         node._.block_words,
@@ -186,73 +186,8 @@ where -> Len<dst> == Len<Pre<dst>> {
     if offset > dst_len || out_len > dst_len - offset {
         return
     }
-    let mut full: [16]U32 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    let mut blk_bytes: [64]U8 = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ]
+    let mut full: [16]U32 = [for 0..16 -> 0]
+    let mut blk_bytes: [64]U8 = [for 0..64 -> 0]
     var written: U62 = 0
     var ctr_lo: U32 = 0
     var ctr_hi: U32 = 0
@@ -400,72 +335,7 @@ ref fn chunk_cv_snapshot(ref cs: ChunkState) -> Flat::ImmWords8 {
 }
 
 ref fn chunk_block_snapshot_padded(ref cs: ChunkState, block_len: 0..=64) -> Flat::ImmWords16 {
-    let mut buf: [64]U8 = [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ]
+    let mut buf: [64]U8 = [for 0..64 -> 0]
     for 0..block_len as i {
         buf[i] = chunk_get_b_u8(ref cs, i)
     }
@@ -541,7 +411,7 @@ mut fn chunk_update(mut cs: ChunkState, ref src: []U8, start: U62, count: U62) -
         return
     }
     var pos: U62 = 0
-    let mut out16: [16]U32 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut out16: [16]U32 = [for 0..16 -> 0]
     loop @diverge {
         if pos >= count {
             break ()
@@ -763,40 +633,7 @@ pub sub Hasher {
     pub fn create_derive_key(context: str) -> new Hasher {
         let mut ctx_h = create_internal(Super::iv_imm(), Super::FLAG_DERIVE_KEY_CONTEXT)
         update(mut ctx_h, String::encode_utf8(context))
-        let mut ctx_key_bytes: [32]U8 = [
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ]
+        let mut ctx_key_bytes: [32]U8 = [for 0..32 -> 0]
         match finalize_into(ref ctx_h, mut ctx_key_bytes, offset: 0, out_len: 32) {
             Ok(_) -> ()
             Err(_) -> ()
