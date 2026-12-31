@@ -28,15 +28,15 @@ pub(crate) struct ConcNotifyData {
     pub(crate) waiters: Vec<u64>,
 }
 
-/// Shared cross-core heap coordinator for per-core TLAB Immix workers (`Par::join`,
+/// Shared cross-core heap coordinator for per-core TLAB Immix workers (`Parallel::join`,
 /// `Task::blocking`), lock-free `Sync::SharedCell` RCU atomic slots, adaptive `Sync::Channel`
 /// fiber waiter queues, and epoch-based `Task::Notify` primitives.
 pub(crate) struct SharedHeap {
-    /// Count of active parallel OS worker `Runtime`s forked from the parent heap.
-    /// While `> 0`, threads bump-allocate into independent 64 KiB Immix TLAB blocks without
-    /// running STW sweep; upon rejoin, worker blocks merge back before GC resumes.
+    /// Active fork scopes and blocking workers. Until they finish, the
+    /// collector cannot see all roots (including inline fork output slots).
+    /// Workers merge their independent 64 KiB TLABs before collection resumes.
     pub(crate) active_workers: AtomicUsize,
-    /// Dedicated count of active `Par::join` worker threads, capped to prevent OS thread
+    /// Dedicated count of active `Parallel::join` worker threads, capped to prevent OS thread
     /// explosion under deep recursive fork-join parallelism.
     pub(crate) active_par_workers: AtomicUsize,
     /// Owned `AtomicU64` slots for `Sync::SharedCell` (traced as GC roots on every cycle).

@@ -574,7 +574,7 @@ pub unsafe fn static_ring_len(ring_h: u64) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
-// Fork-join OS worker pool (`Par::join`)
+// Fork-join OS worker pool (`Parallel::join`)
 // ---------------------------------------------------------------------------
 
 pub fn par_available() -> u64 {
@@ -600,34 +600,45 @@ struct ParTask {
     panic_len: usize,
 }
 
-type ParThunkFn = unsafe extern "C" fn(*mut CoreRuntime, u64, u64) -> u64;
-type ParZeroFn = unsafe extern "C" fn(*mut CoreRuntime, u64) -> u64;
-
-unsafe fn run_par_branch(
-    rt: *mut CoreRuntime,
+/// Invoke a single compiled branch with the existing binary fork ABI.
+///
+/// # Safety
+/// `rt` must point to the branch's exclusive runtime. The exposed code
+/// address must implement the indicated ABI for `R`, with a live `env`.
+/// A nonzero output address must point to a distinct, aligned parent slot,
+/// including the full trailing return buffer when `sret_flag` is set.
+#[inline]
+pub unsafe fn run_par_branch<R>(
+    rt: *mut R,
     fn_ptr: u64,
     env: u64,
     out_buf: u64,
     sret_flag: bool,
     is_thunk: bool,
 ) {
-    let sret_ptr = if sret_flag {
-        out_buf.wrapping_add(8)
-    } else {
-        0
-    };
+    type Thunk<R> = unsafe extern "C" fn(*mut R, u64, u64) -> u64;
+    type Zero<R> = unsafe extern "C" fn(*mut R, u64) -> u64;
+    let code = core::ptr::with_exposed_provenance::<()>(fn_ptr as usize);
     let val = if is_thunk {
-        // SAFETY: `fn_ptr` is a `Work::ParThunk` (`fn(rt, env, sret_ptr) -> u64`).
-        let f: ParThunkFn = unsafe { core::mem::transmute::<u64, ParThunkFn>(fn_ptr) };
-        unsafe { f(rt, env, sret_ptr) }
+        let sret = if sret_flag {
+            out_buf.wrapping_add(8)
+        } else {
+            0
+        };
+        // SAFETY: the thunk flag identifies the three-argument ABI.
+        let run = unsafe { core::mem::transmute::<*const (), Thunk<R>>(code) };
+        // SAFETY: the caller supplies the environment and return buffer.
+        unsafe { run(rt, env, sret) }
     } else {
-        // SAFETY: `fn_ptr` is a 0-arity closure (`fn(rt, env) -> u64`).
-        let f: ParZeroFn = unsafe { core::mem::transmute::<u64, ParZeroFn>(fn_ptr) };
-        unsafe { f(rt, env) }
+        // SAFETY: without the thunk flag the code takes just runtime and environment.
+        let run = unsafe { core::mem::transmute::<*const (), Zero<R>>(code) };
+        // SAFETY: the same exclusive-runtime and environment contract applies.
+        unsafe { run(rt, env) }
     };
     if out_buf != 0 {
-        // SAFETY: `out_buf` is an 8-byte aligned stack slot with at least 8 bytes.
-        unsafe { *(out_buf as *mut u64) = val };
+        let output = core::ptr::with_exposed_provenance_mut::<u64>(out_buf as usize);
+        // SAFETY: the caller reserved at least one aligned return word.
+        unsafe { output.write(val) };
     }
 }
 

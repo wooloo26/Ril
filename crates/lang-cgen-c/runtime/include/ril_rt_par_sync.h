@@ -1,5 +1,5 @@
 /*
- * Ril Zero-GC Portable C11 Runtime — Fork-Join Par::join, Mutex & Channel
+ * Ril Zero-GC Portable C11 Runtime — Fork-Join Parallel::join, Mutex & Channel
  */
 
 #ifndef RIL_RT_PAR_SYNC_H
@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-/* --- Fork-join Par::join, Mutex, and Channel --- */
+/* --- Fork-join Parallel::join, Mutex, and Channel --- */
 typedef uint64_t (*RilParThunkFn)(RilCoreRuntime *, uint64_t, uint64_t);
 typedef uint64_t (*RilParZeroFn)(RilCoreRuntime *, uint64_t);
 

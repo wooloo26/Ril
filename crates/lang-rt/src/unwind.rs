@@ -121,7 +121,7 @@ impl Runtime {
     }
 
     /// Forks a per-core worker `Runtime` with its own 64 KiB Immix TLAB, empty arena,
-    /// and a shallow copy of read-only outer effect handlers for parallel branches (`Par::join`,
+    /// and a shallow copy of read-only outer effect handlers for parallel branches (`Parallel::join`,
     /// `Task::blocking`).
     pub(crate) fn fork_worker(&self) -> Self {
         let mut worker = Self {

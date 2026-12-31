@@ -1,7 +1,7 @@
 //! Three-pool M:N concurrency runtime (`std/conc`):
 //! - Pool 1: Cooperative M:N `corosensei` fiber scheduler with deterministic seeded simulation
 //!   (`Task::simulate`), real OS timers (`Task::host`), and non-blocking `poll` fd reactor.
-//! - Pool 2: Multi-core per-core TLAB Immix fork-join (`Par::join` in `ffi/sys.rs`).
+//! - Pool 2: Multi-core per-core TLAB Immix fork-join (`Parallel::join` in `ffi/sys.rs`).
 //! - Pool 3: Dedicated OS blocking thread pool (`Task::blocking`) so blocking FFI / I/O
 //!   never starves Pool 1 cooperative fibers.
 
