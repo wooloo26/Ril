@@ -409,6 +409,10 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         registers.insert(*result, out);
                         store_root(&mut builder, root_frame, &root_layout, *result, out);
                     }
+                    Instruction::RefineSmallInt(value) => {
+                        let tagged = reg(&registers, *value)?;
+                        registers.insert(*result, tagged);
+                    }
                     Instruction::BoolNot(value) => {
                         let a = reg(&registers, *value)?;
                         // TAG_FALSE = 0b010 (2), TAG_TRUE = 0b110 (6); XOR 4 flips cleanly.
@@ -1052,6 +1056,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             | Instruction::StackSretBuf(_)
             | Instruction::IntBinOp { .. }
             | Instruction::IntUnaryOp { .. }
+            | Instruction::RefineSmallInt(_)
             | Instruction::BoolNot(_)
             | Instruction::EqConst { .. }
             | Instruction::FloatConst(_)

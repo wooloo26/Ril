@@ -841,6 +841,9 @@ pub enum Instruction {
         op: IntUnaryOp,
         value: Register,
     },
+    /// The same tagged value, proved to fit a small integer at this use.
+    /// Its source may still be boxed on other control-flow paths.
+    RefineSmallInt(Register),
     BoolNot(Register),
     EqConst {
         value: Register,
@@ -907,6 +910,7 @@ impl Instruction {
             | Self::I64Neg(value)
             | Self::U64BitUnary { value, .. }
             | Self::IntToF64(value)
+            | Self::RefineSmallInt(value)
             | Self::BoolNot(value)
             | Self::EqConst { value, .. } => visit(*value),
             Self::IntBinOp { left, right, .. }
@@ -985,6 +989,7 @@ impl Instruction {
             | Self::I64Neg(value)
             | Self::U64BitUnary { value, .. }
             | Self::IntToF64(value)
+            | Self::RefineSmallInt(value)
             | Self::BoolNot(value)
             | Self::EqConst { value, .. } => remap(value),
             Self::IntBinOp { left, right, .. }

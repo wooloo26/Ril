@@ -473,6 +473,10 @@ pub fn cgu_fingerprint(
                         h.update([21, *op as u8]);
                         h.update((value.0 as u64).to_le_bytes());
                     }
+                    Instruction::RefineSmallInt(r) => {
+                        h.update([142]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
                     Instruction::BoolNot(r) => {
                         h.update([22]);
                         h.update((r.0 as u64).to_le_bytes());

@@ -307,6 +307,9 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
         Instruction::IntUnaryOp { op, value } => {
             let _ = write!(out, "int.{} r{}", fmt_int_un(*op), value.0);
         }
+        Instruction::RefineSmallInt(r) => {
+            let _ = write!(out, "refine.smi r{}", r.0);
+        }
         Instruction::BoolNot(r) => {
             let _ = write!(out, "bool.not r{}", r.0);
         }

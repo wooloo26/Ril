@@ -410,6 +410,7 @@ fn classify_inst_domain(func: &Function, dst: Register, inst: &Instruction) -> M
         | Instruction::F64ToF32(_)
         | Instruction::BitcastF32ToU32(_)
         | Instruction::BitcastU32ToF32(_)
+        | Instruction::RefineSmallInt(_)
         | Instruction::BoolNot(_)
         | Instruction::EqConst { .. } => MemDomain::Scalar,
         Instruction::IntBinOp { .. } | Instruction::IntUnaryOp { .. } => {

@@ -869,6 +869,7 @@ pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
             op: *op,
             value: *value,
         },
+        Instruction::RefineSmallInt(r) => Instruction::RefineSmallInt(*r),
         Instruction::BoolNot(r) => Instruction::BoolNot(*r),
         Instruction::EqConst { value, constant } => Instruction::EqConst {
             value: *value,

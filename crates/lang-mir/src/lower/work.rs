@@ -1214,54 +1214,22 @@ impl<'a> Lowering<'a> {
         }
         if let Some(def_id) = named_def
             && let Some(call) = builder.global.typed.callables.get(&def_id)
+            && Builder::fits_small_int(builder.ty_int_bounds(Some(&call.result)))
         {
-            const SMALL_INT_MIN: i128 = -(1i128 << 62);
-            const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
-            let concrete_ret = builder.concrete(&call.result);
-            let ret_is_small = match &concrete_ret {
-                Ty::Literal(Value::Int(n)) => num_traits::ToPrimitive::to_i128(n)
-                    .is_some_and(|v| (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&v)),
-                Ty::Refined(base, refs) if matches!(base.as_ref(), Ty::Int) => {
-                    let mut lo = i128::MIN;
-                    let mut hi = i128::MAX;
-                    let mut bounded = false;
-                    for r in refs {
-                        if let lang_ty::TypeRefinement::IntRange {
-                            lo: rlo,
-                            hi: rhi,
-                            inclusive,
-                        } = r
-                        {
-                            if let Some(lang_ty::BoundExpr::Const(v)) = rlo {
-                                lo = lo.max(*v);
-                                bounded = true;
-                            }
-                            if let Some(lang_ty::BoundExpr::Const(v)) = rhi {
-                                hi = hi.min(if *inclusive { *v } else { v.saturating_sub(1) });
-                                bounded = true;
-                            }
-                        }
-                    }
-                    bounded && lo <= hi && lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX
-                }
-                _ => false,
-            };
-            if ret_is_small {
-                let ret_regs: Vec<Register> = builder
+            for idx in 0..builder.function.blocks.len() {
+                if let Some(Terminator::Return(r)) = builder
                     .function
                     .blocks
-                    .iter()
-                    .filter_map(|b| match b.terminator {
-                        Some(Terminator::Return(r)) => Some(r),
-                        _ => None,
-                    })
-                    .collect();
-                for r in ret_regs {
-                    if let Some(slot) = builder.function.reg_types.get_mut(r.0)
-                        && matches!(*slot, MirTy::Any | MirTy::Int)
-                    {
-                        *slot = MirTy::SmallInt;
-                    }
+                    .get(idx)
+                    .and_then(|block| block.terminator.as_ref())
+                    && matches!(
+                        builder.function.reg_types.get(r.0),
+                        Some(MirTy::Any | MirTy::Int)
+                    )
+                {
+                    let block = BlockId(idx);
+                    let narrowed = builder.instruction_at(block, Instruction::RefineSmallInt(*r));
+                    builder.term_at(block, Terminator::Return(narrowed));
                 }
             }
         }
@@ -1549,50 +1517,26 @@ impl<'a> Lowering<'a> {
 }
 
 impl Builder<'_, '_> {
+    pub(super) fn fits_small_int(bounds: Option<(i128, i128)>) -> bool {
+        bounds.is_some_and(|(lo, hi)| {
+            lo <= hi
+                && lo >= lang_abi::value::SMALL_INT_MIN as i128
+                && hi <= lang_abi::value::SMALL_INT_MAX as i128
+        })
+    }
+
+    pub(super) fn def_is_small_int(&self, def: DefinitionId) -> bool {
+        Self::fits_small_int(self.global.typed.proofs.param_int_bounds.get(&def).copied())
+            || Self::fits_small_int(self.ty_int_bounds(self.global.typed.bindings.get(&def)))
+    }
+
+    // Only fresh entry parameters and loads can be refined at their definition.
     pub(super) fn mark_def_small_int(&mut self, def: DefinitionId, value: Register) {
-        const SMALL_INT_MIN: i128 = -(1i128 << 62);
-        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
-        if let Some(&(lo, hi)) = self.global.typed.proofs.param_int_bounds.get(&def)
-            && lo <= hi
-            && lo >= SMALL_INT_MIN
-            && hi <= SMALL_INT_MAX
+        if self.def_is_small_int(def)
             && let Some(slot) = self.function.reg_types.get_mut(value.0)
+            && matches!(*slot, MirTy::Any | MirTy::Int)
         {
             *slot = MirTy::SmallInt;
-        } else if let Some(param_ty) = self.global.typed.bindings.get(&def) {
-            let concrete = self.concrete(param_ty);
-            if let Ty::Refined(base, refs) = &concrete
-                && matches!(base.as_ref(), Ty::Int)
-            {
-                let mut lo = i128::MIN;
-                let mut hi = i128::MAX;
-                let mut bounded = false;
-                for r in refs {
-                    if let lang_ty::TypeRefinement::IntRange {
-                        lo: rlo,
-                        hi: rhi,
-                        inclusive,
-                    } = r
-                    {
-                        if let Some(lang_ty::BoundExpr::Const(v)) = rlo {
-                            lo = lo.max(*v);
-                            bounded = true;
-                        }
-                        if let Some(lang_ty::BoundExpr::Const(v)) = rhi {
-                            hi = hi.min(if *inclusive { *v } else { v.saturating_sub(1) });
-                            bounded = true;
-                        }
-                    }
-                }
-                if bounded
-                    && lo <= hi
-                    && lo >= SMALL_INT_MIN
-                    && hi <= SMALL_INT_MAX
-                    && let Some(slot) = self.function.reg_types.get_mut(value.0)
-                {
-                    *slot = MirTy::SmallInt;
-                }
-            }
         }
     }
 }

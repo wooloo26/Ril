@@ -3919,3 +3919,36 @@ fn main() -> () {
     assert(in(pos, 0..len(raw)) && raw[pos] == ']')
     assert(find_byte_regression(raw, 'z') == len(raw))
 }
+
+-- @case guarded_small_int_view_does_not_retype_earlier_wide_uses run-pass backend=both
+use std/core::U62_MAX
+use std/sys
+
+fn checked_hex(text: bytes) -> ?U62 {
+    let Ok(value) = Sys::Format::parse_hex_u64(text, 0, len(text)) else { return None }
+    if value <= U62_MAX { Some(value) } else { None }
+}
+
+fn clipped(value: U64) -> U62 {
+    if value > U62_MAX { return U62_MAX }
+    value
+}
+
+fn signed(value: I64) -> ?I32 {
+    if in(value, -2147483648..=2147483647) {
+        let small: I32 = value
+        return Some(small)
+    }
+    None
+}
+
+fn main() -> () {
+    assert(checked_hex(bytes"3FFFFFFFFFFFFFFF") == Some(U62_MAX))
+    assert(checked_hex(bytes"4000000000000000") == None)
+    assert(checked_hex(bytes"FFFFFFFFFFFFFFFF") == None)
+    assert(clipped(17) == 17)
+    assert(clipped(4611686018427387904) == U62_MAX)
+    assert(signed(-9223372036854775808) == None)
+    assert(signed(9223372036854775807) == None)
+    assert(signed(-2147483648) == Some(-2147483648))
+}

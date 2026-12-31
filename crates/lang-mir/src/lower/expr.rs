@@ -8,6 +8,7 @@ impl<'a> Builder<'_, 'a> {
             .ty
             .as_ref()
             .is_some_and(|ty| self.concrete(ty) == Ty::Never);
+        let first_new_reg = self.function.registers;
         let mut value = self.expr_impl(id)?;
         if is_never {
             self.terminate(Terminator::Unreachable);
@@ -17,57 +18,28 @@ impl<'a> Builder<'_, 'a> {
             let zero = self.integer("0");
             value = self.runtime(RuntimeOp::Load, vec![value, zero]);
         }
-        const SMALL_INT_MIN: i128 = -(1i128 << 62);
-        const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
         if depth == 0 {
-            let bounds_small = self
+            let bounds = self
                 .global
                 .typed
                 .proofs
                 .expr_int_bounds
                 .get(&node.span)
-                .is_some_and(|&(lo, hi)| lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX);
-            let ty_small = !bounds_small
-                && node.ty.as_ref().is_some_and(|ty| {
-                    let concrete = self.concrete(ty);
-                    match &concrete {
-                        Ty::Literal(Value::Int(n)) => num_traits::ToPrimitive::to_i128(n)
-                            .is_some_and(|v| (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&v)),
-                        Ty::Refined(base, refs) if matches!(base.as_ref(), Ty::Int) => {
-                            let mut lo = i128::MIN;
-                            let mut hi = i128::MAX;
-                            let mut bounded = false;
-                            for r in refs {
-                                if let lang_ty::TypeRefinement::IntRange {
-                                    lo: rlo,
-                                    hi: rhi,
-                                    inclusive,
-                                } = r
-                                {
-                                    if let Some(lang_ty::BoundExpr::Const(v)) = rlo {
-                                        lo = lo.max(*v);
-                                        bounded = true;
-                                    }
-                                    if let Some(lang_ty::BoundExpr::Const(v)) = rhi {
-                                        hi = hi.min(if *inclusive {
-                                            *v
-                                        } else {
-                                            v.saturating_sub(1)
-                                        });
-                                        bounded = true;
-                                    }
-                                }
-                            }
-                            bounded && lo <= hi && lo >= SMALL_INT_MIN && hi <= SMALL_INT_MAX
-                        }
-                        _ => false,
-                    }
-                });
-            if (bounds_small || ty_small)
-                && let Some(slot) = self.function.reg_types.get_mut(value.0)
-                && matches!(*slot, MirTy::Any | MirTy::Int)
+                .copied()
+                .or_else(|| self.ty_int_bounds(node.ty.as_ref()));
+            if Self::fits_small_int(bounds)
+                && matches!(
+                    self.function.reg_types.get(value.0),
+                    Some(MirTy::Any | MirTy::Int)
+                )
             {
-                *slot = MirTy::SmallInt;
+                // A use inside a guard can have tighter bounds than its defining
+                // register. Changing that register would also change the guard.
+                if value.0 < first_new_reg {
+                    value = self.instruction(Instruction::RefineSmallInt(value));
+                } else if let Some(slot) = self.function.reg_types.get_mut(value.0) {
+                    *slot = MirTy::SmallInt;
+                }
             } else if self.global.target.is_c()
                 && self.function.reg_types.get(value.0) == Some(&MirTy::Any)
                 && let Some(ty) = &node.ty

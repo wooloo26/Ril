@@ -1517,6 +1517,7 @@ fn emit_instruction(
             };
             assign(out, &format!("{helper}(r{})", value.0));
         }
+        Instruction::RefineSmallInt(v) => assign(out, &format!("r{}", v.0)),
         Instruction::BoolNot(v) => {
             assign(
                 out,

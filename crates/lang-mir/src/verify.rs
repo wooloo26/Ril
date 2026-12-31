@@ -264,6 +264,16 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
             .ok_or_else(|| err(function, format!("invalid block {:?}", id)))?;
         for (inst_idx, (dst, inst)) in block.instructions.iter().enumerate() {
             match inst {
+                Instruction::RefineSmallInt(src)
+                    if reg_abi(*src) != ScalarAbi::Value
+                        || function.reg_types.get(dst.0) != Some(&MirTy::SmallInt) =>
+                {
+                    return Err(err(
+                        function,
+                        "small integer refinement requires a tagged input and a SmallInt output"
+                            .to_owned(),
+                    ));
+                }
                 Instruction::FunctionAddress(fid) => {
                     if fid.0 >= function_count {
                         return Err(err(

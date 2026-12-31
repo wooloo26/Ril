@@ -511,6 +511,9 @@ fn emit_instruction(out: &mut String, dst: Register, inst: &Instruction) {
             };
             let _ = writeln!(out, "            _r{d} = {expr}");
         }
+        Instruction::RefineSmallInt(r) => {
+            let _ = writeln!(out, "            _r{d} = _r{}", r.0);
+        }
         Instruction::BoolNot(r) => {
             let _ = writeln!(out, "            _r{d} = (not _r{})", r.0);
         }

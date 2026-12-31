@@ -577,8 +577,19 @@ impl Builder<'_, '_> {
         }
     }
 
+    fn binding_value(&mut self, id: DefinitionId, value: Register) -> Register {
+        if matches!(
+            self.function.reg_types.get(value.0),
+            Some(MirTy::Any | MirTy::Int)
+        ) && self.def_is_small_int(id)
+        {
+            return self.instruction(Instruction::RefineSmallInt(value));
+        }
+        value
+    }
+
     pub(super) fn bind_def(&mut self, id: DefinitionId, value: Register) {
-        self.mark_def_small_int(id, value);
+        let value = self.binding_value(id, value);
         let value = if self.global.is_boxed(id) {
             self.build_tuple(vec![value])
         } else if self.use_stack_flat()
@@ -596,7 +607,7 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn bind_param_def(&mut self, id: DefinitionId, value: Register) {
-        self.mark_def_small_int(id, value);
+        let value = self.binding_value(id, value);
         let value = if self.global.is_boxed(id) {
             self.build_tuple(vec![value])
         } else {
