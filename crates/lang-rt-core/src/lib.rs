@@ -221,23 +221,27 @@ pub(crate) const fn untag_small_int(raw: u64) -> Option<i64> {
     }
 }
 
+/// Encode an eight-byte-aligned runtime handle as a tagged integer. A
+/// handle stored in a record or closure must never look like a GC object.
 #[inline]
-pub(crate) fn encode_handle<T>(ptr: *mut T) -> u64 {
+pub fn encode_handle<T>(ptr: *mut T) -> u64 {
     if ptr.is_null() {
         return tag_small_int(0);
     }
-    let addr = ptr as usize;
+    let addr = ptr.expose_provenance();
     debug_assert_eq!(addr & 7, 0, "Sys handle must be 8-byte aligned");
     tag_small_int((addr >> 3) as i64)
 }
 
+/// Recover an exposed address. The owner of the handle supplies the type
+/// and lifetime guarantee before using the pointer.
 #[inline]
-pub(crate) fn decode_handle<T>(handle: u64) -> *mut T {
+pub fn decode_handle<T>(handle: u64) -> *mut T {
     let Some(shifted) = untag_small_int(handle) else {
         return core::ptr::null_mut();
     };
     if shifted <= 0 {
         return core::ptr::null_mut();
     }
-    ((shifted as usize) << 3) as *mut T
+    core::ptr::with_exposed_provenance_mut((shifted as usize) << 3)
 }

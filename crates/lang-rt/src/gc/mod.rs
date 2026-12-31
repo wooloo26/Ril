@@ -40,7 +40,7 @@ pub(crate) struct SharedHeap {
     /// explosion under deep recursive fork-join parallelism.
     pub(crate) active_par_workers: AtomicUsize,
     /// Owned `AtomicU64` slots for `Sync::SharedCell` (traced as GC roots on every cycle).
-    shared_cells: Mutex<Vec<usize>>,
+    shared_cells: Mutex<Vec<Arc<AtomicU64>>>,
     /// Cooperative fiber waiter queues keyed by live `Sync::Channel` handle (`ChanRing`).
     pub(crate) chan_waiters: Mutex<HashMap<u64, ChanWaiters>>,
     /// Epoch-based cooperative wake notifications (`Task::Notify`), storing zero GC values.
@@ -60,21 +60,6 @@ pub(crate) type ExternalWake = (u64, Option<(u64, bool)>);
 impl Default for SharedHeap {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-#[allow(
-    unsafe_code,
-    reason = "manages lock-free AtomicU64 slots for SharedCell and traces them as GC roots"
-)]
-impl Drop for SharedHeap {
-    fn drop(&mut self) {
-        if let Ok(mut cells) = self.shared_cells.lock() {
-            for addr in cells.drain(..) {
-                // SAFETY: every address was created by `Box::into_raw(Box::new(AtomicU64::new(..)))`.
-                let _ = unsafe { Box::from_raw(addr as *mut AtomicU64) };
-            }
-        }
     }
 }
 
@@ -103,51 +88,57 @@ impl SharedHeap {
     }
 
     pub(crate) fn create_cell(&self, init: Value) -> u64 {
-        let ptr = Box::into_raw(Box::new(AtomicU64::new(init.0)));
-        if let Ok(mut cells) = self.shared_cells.lock() {
-            cells.push(ptr as usize);
-        }
-        ptr as u64
+        // Only the payload is a GC root. The shared registry owns the
+        // atomic at a stable address for the lifetime of every worker.
+        let cell = Arc::new(AtomicU64::new(init.0));
+        let handle = lang_rt_core::encode_handle(Arc::as_ptr(&cell).cast_mut());
+        self.shared_cells
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(cell);
+        handle
     }
 
     #[inline]
     pub(crate) unsafe fn load_cell(handle: u64) -> Value {
-        if handle == 0 || (handle & 7) != 0 {
+        let cell = lang_rt_core::decode_handle::<AtomicU64>(handle);
+        if cell.is_null() {
             return Value::UNIT;
         }
-        // SAFETY: `handle` points to a live `AtomicU64` slot owned by `SharedHeap`.
-        Value(unsafe { (*(handle as *const AtomicU64)).load(Ordering::Acquire) })
+        // SAFETY: the originating shared heap owns this live slot.
+        Value(unsafe { (*cell).load(Ordering::Acquire) })
     }
 
     #[inline]
     pub(crate) unsafe fn store_cell(handle: u64, val: Value) {
-        if handle == 0 || (handle & 7) != 0 {
-            return;
+        let cell = lang_rt_core::decode_handle::<AtomicU64>(handle);
+        if !cell.is_null() {
+            // SAFETY: the originating shared heap owns this live slot.
+            unsafe { (*cell).store(val.0, Ordering::Release) };
         }
-        // SAFETY: `handle` points to a live `AtomicU64` slot owned by `SharedHeap`.
-        unsafe { (*(handle as *const AtomicU64)).store(val.0, Ordering::Release) };
     }
 
     #[inline]
     pub(crate) unsafe fn cas_cell(handle: u64, expected: Value, next: Value) -> bool {
-        if handle == 0 || (handle & 7) != 0 {
+        let cell = lang_rt_core::decode_handle::<AtomicU64>(handle);
+        if cell.is_null() {
             return false;
         }
-        // SAFETY: `handle` points to a live `AtomicU64` slot owned by `SharedHeap`.
+        // SAFETY: the originating shared heap owns this live slot.
         unsafe {
-            (*(handle as *const AtomicU64))
+            (*cell)
                 .compare_exchange(expected.0, next.0, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         }
     }
 
     pub(crate) fn visit_cell_roots(&self, mut visit: impl FnMut(Value)) {
-        if let Ok(cells) = self.shared_cells.lock() {
-            for &addr in cells.iter() {
-                // SAFETY: every registered address points to a live `AtomicU64` owned by `self`.
-                let raw = unsafe { (*(addr as *const AtomicU64)).load(Ordering::Acquire) };
-                visit(Value(raw));
-            }
+        let cells = self
+            .shared_cells
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for cell in cells.iter() {
+            visit(Value(cell.load(Ordering::Acquire)));
         }
     }
 }

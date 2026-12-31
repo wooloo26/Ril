@@ -1336,7 +1336,10 @@ unsafe extern "C" fn lrt_ffi_tag_make(
 mod par_tests {
     use std::sync::atomic::Ordering;
 
-    use super::lrt_par_join;
+    use super::{
+        lrt_par_join, lrt_shared_cell_cas, lrt_shared_cell_load, lrt_shared_cell_new,
+        lrt_shared_cell_store,
+    };
     use crate::{Object, Runtime, Value};
 
     unsafe extern "C" fn allocate(rt: *mut Runtime, _: u64) -> u64 {
@@ -1351,6 +1354,47 @@ mod par_tests {
         rt.gc.collect_minor(&[]);
         rt.gc.collect(Vec::new());
         Value::UNIT.0
+    }
+
+    #[test]
+    fn shared_cell_handles_are_immediate_and_only_the_payload_is_traced() {
+        let mut rt = Runtime::default();
+        let first = rt.gc.alloc(Object::Tuple(vec![Value::TRUE]));
+        // SAFETY: the runtime owns the new slot until the end of the test.
+        let handle = unsafe { lrt_shared_cell_new(&raw mut rt, first) };
+        assert!(handle.small_int().is_some());
+        assert!(handle.as_ptr().is_none());
+        // A watch endpoint or a capture can embed a handle in a GC object.
+        let wrapped = rt.gc.alloc(Object::Tuple(vec![handle]));
+        rt.gc.collect_minor(&[wrapped]);
+        rt.gc.collect(vec![wrapped]);
+        assert_eq!(rt.gc.live_objects(), 2);
+        for _ in 0..64 {
+            // SAFETY: the same live runtime owns the entire registry.
+            unsafe { lrt_shared_cell_new(&raw mut rt, Value::UNIT) };
+        }
+        let second = rt.gc.alloc(Object::Tuple(vec![Value::FALSE]));
+        // SAFETY: `handle` belongs to `rt` and stays stable as the registry grows.
+        unsafe {
+            assert_eq!(lrt_shared_cell_load(&raw mut rt, handle), first);
+            assert_eq!(
+                lrt_shared_cell_cas(&raw mut rt, handle, first, second),
+                Value::TRUE
+            );
+            assert_eq!(
+                lrt_shared_cell_cas(&raw mut rt, handle, first, first),
+                Value::FALSE
+            );
+        }
+        rt.gc.collect(Vec::new());
+        assert_eq!(rt.gc.live_objects(), 1);
+        // SAFETY: the original handle remains valid after both collections.
+        unsafe {
+            assert_eq!(lrt_shared_cell_load(&raw mut rt, handle), second);
+            lrt_shared_cell_store(&raw mut rt, handle, Value::UNIT);
+        }
+        rt.gc.collect(Vec::new());
+        assert_eq!(rt.gc.live_objects(), 0);
     }
 
     #[test]
