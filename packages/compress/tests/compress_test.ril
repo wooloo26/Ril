@@ -5,9 +5,9 @@ use compress/deflate
 use compress/lz4
 use compress/zstd
 
--- Strict `@no(gc)` C11 test verifying pure-Ril LZ4 block compression with zero C dependencies.
+-- Strict `@no(alloc)` C11 test verifying pure-Ril LZ4 block compression with zero C dependencies.
 meta[Test::Case]
-fn compress_lz4_nogc_c11() @no(gc) -> () {
+fn compress_lz4_nogc_c11() @no(alloc) -> () {
     let mut src: [64]U8 = [for 0..64 -> 0]
     for 0..64 as i {
         -- Highly repetitive 4-byte pattern ("ABCD" x 16) to exercise LZ4 match emission & RLE decode.
@@ -61,6 +61,29 @@ fn compress_lz4_framed_roundtrip_all_targets() -> () {
     -- Empty input roundtrip
     let empty_c = Test::expect_ok(Lz4::compress(bytes""))
     Test::assert_eq(Test::expect_ok(Lz4::decompress(empty_c)), bytes"")
+}
+
+meta[Test::Case]
+fn compress_lz4_slice_inputs_and_frame_limits() -> () {
+    let block = bytes"\x30abc"
+    Test::assert_eq(Test::expect_ok(Lz4::decompress_block(block, 3)), bytes"abc")
+    Test::assert_eq(Test::expect_ok(Lz4::compress_block(bytes"abc")), block)
+    let frame = bytes"\x04\x22\x4D\x18\x03\0\0\0\x30abc"
+    Test::assert_eq(Test::expect_ok(Lz4::compress(bytes"abc")), frame)
+    Test::assert_eq(Test::expect_ok(Lz4::decompress(frame, 3)), bytes"abc")
+    Test::assert_eq(Test::expect_err(Lz4::decompress(frame, 2)), Compress::Error::BufferTooSmall)
+    Test::assert_eq(
+        Test::expect_err(Lz4::decompress_block(block, 2)),
+        Compress::Error::Wire(Compress::WireError::BufferTooSmall),
+    )
+    Test::assert_eq(
+        Test::expect_err(Lz4::decompress(bytes"\x04\x22\x4D\x18", 3)),
+        Compress::Error::Wire(Compress::WireError::TruncatedInput),
+    )
+    Test::assert_eq(
+        Test::expect_err(Lz4::decompress(bytes"\x04\x22\x4D\x18\x04\0\0\0\x30abc", 4)),
+        Compress::Error::CorruptData("decoded LZ4 length mismatch"),
+    )
 }
 
 meta[Platform::Targets::(["native"])]

@@ -1,11 +1,11 @@
 -- Official Ril compression package root (`compress`).
 --
 -- Thin root exporting shared compression errors and framing formats with zero C dependencies:
--- - `compress/lz4`     — 100% pure-Ril `@no(gc, alloc)` LZ4 block codec + framed `bytes` helpers (all 5 targets, C11 MCU-ready)
+-- - `compress/lz4`     — 100% pure-Ril `@no(alloc)` LZ4 block codec + framed `bytes` helpers (all 5 targets, C11 MCU-ready)
 -- - `compress/deflate` — Streaming & one-shot Raw Deflate / Zlib / Gzip via module-scoped `[[ffi.c]]` (`libz`)
 -- - `compress/zstd`    — Streaming & one-shot Zstandard via module-scoped `[[ffi.c]]` (`libzstd`)
 
--- Flat `@no(gc, alloc)` error for zero-allocation compression/decompression over fixed slices.
+-- Flat `@no(alloc)` error for zero-allocation compression/decompression over fixed slices.
 pub type sum WireError {
     BufferTooSmall
     CorruptData
@@ -14,7 +14,7 @@ pub type sum WireError {
 }
 
 -- Returns a static diagnostic string for `error`.
-pub fn wire_error_message(error: WireError) @no(gc, alloc) -> str {
+pub fn wire_error_message(error: WireError) @no(alloc) -> str {
     match error {
         WireError::BufferTooSmall -> "destination buffer too small"
         WireError::CorruptData -> "corrupt compressed stream"
