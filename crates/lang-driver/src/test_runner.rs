@@ -59,6 +59,15 @@ impl TestBackend {
             Self::All => "all",
         }
     }
+
+    const fn compile_target(self) -> CompileTarget {
+        match self {
+            Self::Jit | Self::Aot | Self::All => CompileTarget::Native,
+            Self::C => CompileTarget::C,
+            Self::Js => CompileTarget::JsNode,
+            Self::Py => CompileTarget::Py,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -539,7 +548,7 @@ pub fn run_native_tests(
     type PreparedSlot = std::sync::Mutex<Option<PreparedRes>>;
 
     let prepare_target = |target: &TestTarget| -> PreparedRes {
-        let loaded = load_test_target(target).map_err(|msg| {
+        let mut loaded = load_test_target(target).map_err(|msg| {
             Box::new(TargetCompileError {
                 target_name: target.name.clone(),
                 sources: SourceMap::default(),
@@ -547,6 +556,7 @@ pub fn run_native_tests(
                 diagnostics: vec![Diagnostic::unsupported(msg)],
             })
         })?;
+        loaded.package.target = options.backend.compile_target();
         let (typed, analysis) = match compiler.analyze_arc(&loaded.package) {
             Ok((typed, analysis, _, _)) => (typed, analysis),
             Err(diagnostics) => {
@@ -814,7 +824,76 @@ fn run_backend_for_target(
     jobs: usize,
     fail_fast: bool,
 ) -> Result<Vec<TestResultRecord>, Vec<Diagnostic>> {
-    match backend {
+    let desired_target = backend.compile_target();
+    let mut target_skipped_records: Vec<TestResultRecord> = Vec::new();
+    let reanalyzed: Option<(
+        Arc<lang_ty::TypedProgram>,
+        Arc<lang_access::Analysis>,
+        Vec<TestCaseDesc>,
+    )> = if typed.hir.target == desired_target {
+        None
+    } else {
+        let mut pkg = loaded.package.clone();
+        pkg.target = desired_target;
+        let (re_typed, re_analysis, _, _) = compiler.analyze_arc(&pkg)?;
+        let only_files: HashSet<FileId> = loaded
+            .test_logical_paths
+            .iter()
+            .map(|p| FileId::from_path(p))
+            .collect();
+        let (all_re_tests, test_diags) =
+            lang_access::tests::discover_tests(&re_typed, &re_analysis, Some(&only_files));
+        if !test_diags.is_empty() {
+            return Err(test_diags);
+        }
+        let by_id: BTreeMap<&str, &TestCaseDesc> = all_re_tests
+            .iter()
+            .map(|c| (c.full_id.as_str(), c))
+            .collect();
+        let mut matched: Vec<TestCaseDesc> = Vec::new();
+        for c in runnable {
+            if let Some(found) = by_id.get(c.full_id.as_str()) {
+                if let Some(reason) = &found.skip_reason {
+                    let (file, line) = case_file_and_line(&re_typed, &loaded.disk_paths, found);
+                    target_skipped_records.push(TestResultRecord {
+                        target: target_name.to_owned(),
+                        full_id: found.full_id.clone(),
+                        display_name: found.display_name.clone(),
+                        file,
+                        line,
+                        is_io: found.is_io,
+                        tags: found.tags.clone(),
+                        duration_ms: 0,
+                        status: TestStatus::Skipped {
+                            reason: reason.clone(),
+                        },
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    });
+                } else {
+                    matched.push((*found).clone());
+                }
+            }
+        }
+        Some((re_typed, re_analysis, matched))
+    };
+    let (typed, analysis, runnable_owned): (
+        &lang_ty::TypedProgram,
+        &lang_access::Analysis,
+        Option<Vec<&TestCaseDesc>>,
+    ) = match &reanalyzed {
+        Some((re_typed, re_analysis, matched)) => (
+            re_typed.as_ref(),
+            re_analysis.as_ref(),
+            Some(matched.iter().collect()),
+        ),
+        None => (typed, analysis, None),
+    };
+    let runnable: &[&TestCaseDesc] = runnable_owned.as_deref().unwrap_or(runnable);
+    if runnable.is_empty() {
+        return Ok(target_skipped_records);
+    }
+    let mut records = match backend {
         TestBackend::Jit | TestBackend::Aot => {
             let runnable_defs: Vec<lang_hir::DefinitionId> =
                 runnable.iter().map(|c| c.def_id).collect();
@@ -1000,7 +1079,9 @@ fn run_backend_for_target(
                 }
             }
             if nogc_cases.is_empty() {
-                return Ok(results.into_iter().flatten().collect());
+                let mut out: Vec<TestResultRecord> = results.into_iter().flatten().collect();
+                out.extend(target_skipped_records);
+                return Ok(out);
             }
             let Some(cc) = find_c_compiler(None) else {
                 return Err(vec![Diagnostic::unsupported(
@@ -1143,7 +1224,9 @@ fn run_backend_for_target(
             Ok(results.into_iter().flatten().collect())
         }
         TestBackend::All => unreachable!("TestBackend::All is expanded by caller"),
-    }
+    }?;
+    records.extend(target_skipped_records);
+    Ok(records)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -11,13 +11,47 @@ use crate::{
 };
 
 impl Checker<'_> {
+    fn is_caller_target_inactive(&mut self, env: &Env) -> bool {
+        for fn_id in [env.fn_ctx.current_fn, env.fn_ctx.enclosing_fn]
+            .into_iter()
+            .flatten()
+        {
+            let fn_def = self.hir.definition(fn_id);
+            let fn_file = fn_def.name.span.file;
+            let fn_scope = fn_def.scope;
+            if let Some(stmt_id) = fn_def.stmt
+                && let Some(allowed) = self.stmt_target_allowlist(fn_file, fn_scope, stmt_id)
+                && !allowed
+                    .iter()
+                    .any(|pat| self.hir.target.matches_target_pattern(pat))
+            {
+                return true;
+            }
+        }
+        let enclosing_subs = self.hir.enclosing_sub_stmts(env.ctx.scope);
+        for (sub_scope, sub_file, sub_stmt) in enclosing_subs {
+            let parent_scope = self.hir.parent_scope(sub_scope).unwrap_or(sub_scope);
+            if let Some(allowed) = self.stmt_target_allowlist(sub_file, parent_scope, sub_stmt)
+                && !allowed
+                    .iter()
+                    .any(|pat| self.hir.target.matches_target_pattern(pat))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(in crate::expr) fn check_target_availability(
         &mut self,
         env: &Env,
         id: DefinitionId,
         span: Span,
     ) {
-        if env.flags.shadow || self.hir.is_stdlib_file(env.ctx.file) {
+        if env.flags.shadow
+            || self.hir.is_stdlib_file(env.ctx.file)
+            || self.is_caller_target_inactive(env)
+        {
             return;
         }
         if let Some(info) = self.hir.decl_info(id)

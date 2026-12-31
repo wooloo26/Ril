@@ -1,0 +1,12 @@
+[package]
+name = "tls"
+version = "0.1.0"
+edition = "2026"
+description = "Official Ril Sans-I/O TLS package with memory-BIO OpenSSL host bridge and deterministic passthrough test handler"
+
+[[ffi.c]]
+module = "tls"
+sources = ["c/tls_openssl.c"]
+defines = ["_POSIX_C_SOURCE=200809L"]
+cflags = ["-std=c11"]
+libs = []

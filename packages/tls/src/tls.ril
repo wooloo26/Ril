@@ -1,0 +1,901 @@
+-- Official Ril Sans-I/O TLS package (`tls`).
+--
+-- Architecture:
+-- - `linear Tls::Session` is a pure-memory Sans-I/O TLS state machine (`@no(ctl)`): callers feed
+--   ciphertext bytes in and drain ciphertext/plaintext bytes out without handing OS sockets to C.
+-- - `linear Tls::Stream` composes a single `Tls::Session` with a single `Net::TcpStream` and
+--   deliberately omits `split` to avoid concurrent TLS rekey/alert deadlocks. Full-duplex
+--   protocols (such as WSS) drive `Tls::Session` inside one dedicated driver fiber alongside split
+--   `(Net::TcpReader, Net::TcpWriter)`.
+-- - `Tls::passthrough()` provides a 100% pure-Ril 1-RTT framed test handler usable on all 5
+--   targets under `Net::simulate()`; `Tls::host()` bridges native memory-BIO OpenSSL via `[[ffi.c]]`.
+
+use std/bits
+use std/net
+use std/platform
+use std/sys
+
+-- Structured TLS error sum composing underlying `Net::Error` transport failures.
+pub type sum Error {
+    HandshakeFailed(str)
+    CertificateInvalid(str)
+    InvalidConfig(str)
+    ProtocolError(str)
+    AlertReceived(U8)
+    PeerClosed
+    ..Net::Error
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::HandshakeFailed(msg) -> "TLS handshake failed: {msg}"
+        Error::CertificateInvalid(msg) -> "TLS certificate invalid: {msg}"
+        Error::InvalidConfig(msg) -> "invalid TLS configuration: {msg}"
+        Error::ProtocolError(msg) -> "TLS protocol error: {msg}"
+        Error::AlertReceived(code) -> "TLS alert received ({code})"
+        Error::PeerClosed -> "TLS peer sent close_notify"
+        Net::Error as net_err -> Net::message(net_err)
+    }
+}
+
+-- Client TLS configuration (`ca_pem` accepts PEM roots, e.g. from `Meta::embed_bytes`).
+pub type nom Config(.{
+    server_name: str,
+    alpn: []str = [],
+    ca_pem: bytes = bytes"",
+    verify_peer: bool = true,
+})
+
+-- Server TLS configuration with PEM certificate and private key bytes.
+pub type nom ServerConfig(.{
+    cert_pem: bytes,
+    key_pem: bytes,
+    alpn: []str = [],
+})
+
+-- Pure-memory output produced by a single Sans-I/O TLS state transition.
+pub type nom StepResult(.{
+    ciphertext_out: bytes,
+    plaintext_out: bytes,
+    handshake_complete: bool,
+    peer_closed: bool,
+    need_more_input: bool,
+})
+
+-- Pure-memory Sans-I/O TLS engine capability (`@no(ctl)` on every operation).
+pub eff Engine {
+    fn create_client(config: Config) @no(ctl) -> !<U64, Error>
+    fn create_server(config: ServerConfig) @no(ctl) -> !<U64, Error>
+    fn handshake_step(handle: U64) @no(ctl) -> !<StepResult, Error>
+    fn feed_ciphertext(handle: U64, data: bytes) @no(ctl) -> !<StepResult, Error>
+    fn write_plaintext(handle: U64, data: bytes) @no(ctl) -> !<bytes, Error>
+    fn shutdown_notify(handle: U64) @no(ctl) -> !<bytes, Error>
+    fn is_handshake_complete(handle: U64) @no(ctl) -> bool
+    fn negotiated_alpn(handle: U64) @no(ctl) -> ?str
+    fn destroy(handle: U64) @no(ctl) -> ()
+}
+
+-- Widens a `Net::Error` into a fallible `Tls::Error` result via sum-inclusion propagation.
+fn fail_net<T>(err: Net::Error) -> !<T, Error> {
+    let res: !<T, Net::Error> = Err(err)
+    let v = res?
+    Ok(v)
+}
+
+-- Encodes ALPN protocol names into RFC 7301 length-prefixed wire format.
+fn encode_alpn_wire(alpn: []str) -> !<bytes, Error> {
+    let mut b = Bytes::Builder::create()
+    for alpn as name {
+        let p = String::encode_utf8(name)
+        let plen = len(p)
+        if plen == 0 || plen > 255 {
+            return Err(Error::InvalidConfig("ALPN protocol name must be 1..=255 bytes"))
+        }
+        let plen_u8: U8 = plen
+        Bytes::Builder::push_u8(mut b, plen_u8)
+        Bytes::Builder::push(mut b, p)
+    }
+    Ok(Bytes::Builder::finish(ref b))
+}
+
+-- Decodes RFC 7301 length-prefixed ALPN wire bytes into protocol names.
+fn decode_alpn_wire(raw: bytes) -> new !<[]str, Error> {
+    let mut out: []str = []
+    let n = len(raw)
+    var pos: U62 = 0
+    loop {
+        if pos >= n {
+            break
+        }
+        let plen: U62 = raw[pos]
+        pos += 1
+        if plen == 0 || plen > n - pos {
+            return Err(Error::ProtocolError("malformed ALPN protocol list"))
+        }
+        let Some(proto) = String::decode_utf8(Bytes::from_slice(raw, pos, plen)) else {
+            return Err(Error::ProtocolError("non-UTF-8 ALPN protocol"))
+        }
+        Array::push(mut out, proto)
+        pos += plen
+        recur()
+    }
+    Ok(out)
+}
+
+-- Must-consume pure-memory Sans-I/O TLS session state machine.
+pub sub Session {
+    -- Linear handle owning an active `Tls::Engine` session.
+    pub linear type(sub) nom Session(U64)
+
+    -- Creates a new client-side Sans-I/O TLS session.
+    pub fn create_client(config: Super::Config) @Super::Engine -> !<Session, Super::Error> {
+        let handle = Super::Engine::create_client(config)?
+        Ok(Session::(handle))
+    }
+
+    -- Creates a new server-side Sans-I/O TLS session.
+    pub fn create_server(config: Super::ServerConfig) @Super::Engine -> !<Session, Super::Error> {
+        let handle = Super::Engine::create_server(config)?
+        Ok(Session::(handle))
+    }
+
+    -- Advances the TLS handshake and drains any outbound handshake ciphertext.
+    pub ref fn handshake_step(ref session: Session)
+        @Super::Engine -> !<Super::StepResult, Super::Error> {
+        match ref session {
+            Session::(handle) -> Super::Engine::handshake_step(handle)
+        }
+    }
+
+    -- Feeds inbound ciphertext bytes into `session`, producing outbound ciphertext and decrypted plaintext.
+    pub ref fn feed_ciphertext(ref session: Session, data: bytes)
+        @Super::Engine -> !<Super::StepResult, Super::Error> {
+        match ref session {
+            Session::(handle) -> Super::Engine::feed_ciphertext(handle, data)
+        }
+    }
+
+    -- Encrypts `data` into outbound TLS ciphertext records.
+    pub ref fn write_plaintext(ref session: Session, data: bytes)
+        @Super::Engine -> !<bytes, Super::Error> {
+        match ref session {
+            Session::(handle) -> Super::Engine::write_plaintext(handle, data)
+        }
+    }
+
+    -- Produces a TLS `close_notify` alert record to send before closing the transport.
+    pub ref fn shutdown_notify(ref session: Session) @Super::Engine -> !<bytes, Super::Error> {
+        match ref session {
+            Session::(handle) -> Super::Engine::shutdown_notify(handle)
+        }
+    }
+
+    -- Reports whether the TLS handshake has completed.
+    pub ref fn is_handshake_complete(ref session: Session) @Super::Engine -> bool {
+        match ref session {
+            Session::(handle) -> Super::Engine::is_handshake_complete(handle)
+        }
+    }
+
+    -- Returns the ALPN protocol negotiated during the handshake, if any.
+    pub ref fn alpn(ref session: Session) @Super::Engine -> ?str {
+        match ref session {
+            Session::(handle) -> Super::Engine::negotiated_alpn(handle)
+        }
+    }
+
+    -- Releases the underlying `Tls::Engine` handle and consumes `session`.
+    pub fn close(session: Session) @Super::Engine -> () {
+        let Session::(handle) = session
+        Super::Engine::destroy(handle)
+    }
+}
+
+pub use Session::Session
+
+-- Writes all bytes in `data` onto `tcp`, looping across partial writes.
+ref fn tcp_write_all(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !<(), Error> {
+    let total = len(data)
+    var pos: U62 = 0
+    loop
+    where pos <= total {
+        if pos >= total {
+            break
+        }
+        let rem = total - pos
+        let n = Net::Tcp::write_slice(ref tcp, data, pos, rem)?
+        if n == 0 {
+            return fail_net(Net::Error::BrokenPipe)
+        }
+        let step = if n > rem { rem } else { n }
+        pos += step
+        recur()
+    }
+    Ok()
+}
+
+type nom StreamBuf(.{
+    mut buf: []U8,
+    var pos: U62,
+    var eof: bool,
+    var alpn: ?str,
+})
+
+-- Single-owner linear TLS stream over a TCP transport (deliberately omits `split`).
+pub sub Stream {
+    use std/net
+
+    -- Linear TLS stream owning both `Net::TcpStream` and `Tls::Session`.
+    pub linear type(sub) nom Stream(.{
+        tcp: Net::TcpStream,
+        session: Super::Session,
+        mut state: Super::StreamBuf,
+    })
+
+    mut fn drive_handshake(mut stream: Stream) @Super::Engine @Net::Tcp -> !<(), Super::Error> {
+        match mut stream {
+            Stream::(.{ ref tcp, ref session, mut state }) -> {
+                loop @diverge {
+                    let step = Super::Session::handshake_step(ref session)?
+                    if len(step._.ciphertext_out) > 0 {
+                        Super::tcp_write_all(ref tcp, step._.ciphertext_out)?
+                    }
+                    if len(step._.plaintext_out) > 0 {
+                        for 0..len(step._.plaintext_out) as i {
+                            Array::push(mut state._.buf, step._.plaintext_out[i])
+                        }
+                    }
+                    if step._.peer_closed {
+                        state._.eof = true
+                    }
+                    if step._.handshake_complete {
+                        state._.alpn = Super::Session::alpn(ref session)
+                        return Ok()
+                    }
+                    let chunk = Net::Tcp::read(ref tcp, 16384)?
+                    if len(chunk) == 0 {
+                        return Super::fail_net(Net::Error::UnexpectedEof)
+                    }
+                    let fed = Super::Session::feed_ciphertext(ref session, chunk)?
+                    if len(fed._.ciphertext_out) > 0 {
+                        Super::tcp_write_all(ref tcp, fed._.ciphertext_out)?
+                    }
+                    if len(fed._.plaintext_out) > 0 {
+                        for 0..len(fed._.plaintext_out) as i {
+                            Array::push(mut state._.buf, fed._.plaintext_out[i])
+                        }
+                    }
+                    if fed._.peer_closed {
+                        state._.eof = true
+                    }
+                    if fed._.handshake_complete {
+                        state._.alpn = Super::Session::alpn(ref session)
+                        return Ok()
+                    }
+                    recur()
+                }
+            }
+        }
+    }
+
+    fn connect_with_session(tcp: Net::TcpStream, session: Super::Session)
+        @Super::Engine @Net::Tcp -> new !<Stream, Super::Error> {
+        let mut stream = Stream::(.{
+            tcp,
+            session,
+            mut state: Super::StreamBuf::(.{
+                mut buf: [],
+                var pos: 0,
+                var eof: false,
+                var alpn: None,
+            }),
+        })
+        defer(stream) close(stream)
+        drive_handshake(mut stream)?
+        Ok(stream)
+    }
+
+    -- Performs a client TLS handshake over `tcp`, closing `tcp` automatically on failure or cancel.
+    pub fn connect(tcp: Net::TcpStream, config: Super::Config)
+        @Super::Engine @Net::Tcp -> new !<Stream, Super::Error> {
+        let session = match Super::Session::create_client(config) {
+            Ok(s) -> s
+            Err(err) -> {
+                Net::Tcp::close_stream(tcp)
+                return Err(err)
+            }
+        }
+        connect_with_session(tcp, session)
+    }
+
+    -- Performs a server TLS handshake over `tcp`, closing `tcp` automatically on failure or cancel.
+    pub fn accept(tcp: Net::TcpStream, config: Super::ServerConfig)
+        @Super::Engine @Net::Tcp -> new !<Stream, Super::Error> {
+        let session = match Super::Session::create_server(config) {
+            Ok(s) -> s
+            Err(err) -> {
+                Net::Tcp::close_stream(tcp)
+                return Err(err)
+            }
+        }
+        connect_with_session(tcp, session)
+    }
+
+    -- Reads up to `max_bytes` of decrypted plaintext (`bytes""` on clean EOF).
+    pub mut fn read(mut stream: Stream, max_bytes: Nat)
+        @Super::Engine @Net::Tcp -> !<bytes, Super::Error> {
+        if max_bytes == 0 {
+            return Ok(bytes"")
+        }
+        match mut stream {
+            Stream::(.{ ref tcp, ref session, mut state }) ->
+                loop @diverge {
+                    let blen = len(ref state._.buf)
+                    let cur_pos = state._.pos
+                    if cur_pos < blen {
+                        let avail = blen - cur_pos
+                        let take = if max_bytes < avail { max_bytes } else { avail }
+                        let out = Bytes::from_slice(ref state._.buf, cur_pos, take)
+                        let next_pos = cur_pos + take
+                        state._.pos = next_pos
+                        if next_pos >= len(ref state._.buf) {
+                            Array::clear(mut state._.buf)
+                            state._.pos = 0
+                        }
+                        return Ok(out)
+                    }
+                    if state._.eof {
+                        return Ok(bytes"")
+                    }
+                    let chunk = Net::Tcp::read(ref tcp, 16384)?
+                    if len(chunk) == 0 {
+                        state._.eof = true
+                        return Ok(bytes"")
+                    }
+                    let step = Super::Session::feed_ciphertext(ref session, chunk)?
+                    if len(step._.ciphertext_out) > 0 {
+                        Super::tcp_write_all(ref tcp, step._.ciphertext_out)?
+                    }
+                    if len(step._.plaintext_out) > 0 {
+                        for 0..len(step._.plaintext_out) as i {
+                            Array::push(mut state._.buf, step._.plaintext_out[i])
+                        }
+                    }
+                    if step._.peer_closed {
+                        state._.eof = true
+                    }
+                    recur()
+                }
+        }
+    }
+
+    -- Encrypts and writes `data` to the underlying TCP transport, returning bytes written.
+    pub ref fn write(ref stream: Stream, data: bytes)
+        @Super::Engine @Net::Tcp -> !<U62, Super::Error> {
+        if len(data) == 0 {
+            return Ok(0)
+        }
+        match ref stream {
+            Stream::(.{ ref tcp, ref session, .. }) -> {
+                let ct = Super::Session::write_plaintext(ref session, data)?
+                if len(ct) > 0 {
+                    Super::tcp_write_all(ref tcp, ct)?
+                }
+                Ok(len(data))
+            }
+        }
+    }
+
+    -- Encrypts and writes all bytes in `data` to the underlying TCP transport.
+    pub ref fn write_all(ref stream: Stream, data: bytes)
+        @Super::Engine @Net::Tcp -> !<(), Super::Error> {
+        write(ref stream, data)?
+        Ok()
+    }
+
+    -- Returns the ALPN protocol negotiated for `stream`, if any.
+    pub ref fn alpn(ref stream: Stream) -> ?str {
+        match ref stream {
+            Stream::(.{ state, .. }) -> state._.alpn
+        }
+    }
+
+    -- Sends a TLS `close_notify` alert and shuts down the TCP write direction.
+    pub ref fn shutdown(ref stream: Stream) @Super::Engine @Net::Tcp -> !<(), Super::Error> {
+        match ref stream {
+            Stream::(.{ ref tcp, ref session, .. }) -> {
+                let alert = Super::Session::shutdown_notify(ref session)?
+                if len(alert) > 0 {
+                    Super::tcp_write_all(ref tcp, alert)?
+                }
+                Net::Tcp::shutdown(ref tcp, Net::Shutdown::Write)?
+                Ok()
+            }
+        }
+    }
+
+    -- Closes both the TLS session and underlying TCP stream, consuming `stream`.
+    pub fn close(stream: Stream) @Super::Engine @Net::Tcp -> () {
+        let Stream::(.{ tcp, session, .. }) = stream
+        Super::Session::close(session)
+        Net::Tcp::close_stream(tcp)
+    }
+}
+
+pub use Stream::Stream
+
+-- Deterministic pure-Ril passthrough TLS state used by `Tls::passthrough()`.
+type nom PassState(.{
+    is_server: bool,
+    alpn_offered: []str,
+    var handshake_sent: bool,
+    var handshake_done: bool,
+    var negotiated: ?str,
+    var peer_closed: bool,
+    mut rx_buf: []U8,
+})
+
+fn select_alpn(server_list: []str, client_list: []str) -> ?str {
+    for server_list as cand {
+        for client_list as offered {
+            if offered == cand {
+                return Some(cand)
+            }
+        }
+    }
+    None
+}
+
+fn make_pass_hello(magic: bytes, alpn_wire: bytes) -> bytes {
+    let mut b = Bytes::Builder::create()
+    Bytes::Builder::push(mut b, magic)
+    let alen = len(alpn_wire)
+    Bytes::Builder::push_u8(mut b, (alen >> 8) & 0xFF)
+    Bytes::Builder::push_u8(mut b, alen & 0xFF)
+    Bytes::Builder::push(mut b, alpn_wire)
+    Bytes::Builder::finish(ref b)
+}
+
+fn make_pass_app_records(data: bytes) -> bytes {
+    let mut b = Bytes::Builder::create()
+    let total = len(data)
+    var pos: U62 = 0
+    loop {
+        if pos >= total {
+            break
+        }
+        let rem = total - pos
+        let chunk_len = if rem < 16384 { rem } else { 16384 }
+        Bytes::Builder::push_u8(mut b, 0x17)
+        Bytes::Builder::push_u8(mut b, (chunk_len >> 8) & 0xFF)
+        Bytes::Builder::push_u8(mut b, chunk_len & 0xFF)
+        Bytes::Builder::push_range(mut b, data, pos, chunk_len)
+        pos += chunk_len
+        recur()
+    }
+    Bytes::Builder::finish(ref b)
+}
+
+mut fn pass_try_handshake(mut st: PassState) -> !<bytes, Error> {
+    var ct_out = bytes""
+    if !st._.is_server && !st._.handshake_sent {
+        let wire = encode_alpn_wire(st._.alpn_offered)?
+        ct_out = make_pass_hello(bytes"RILT", wire)
+        st._.handshake_sent = true
+    }
+    let avail = len(ref st._.rx_buf)
+    if avail < 6 {
+        return Ok(ct_out)
+    }
+    let need_magic = if st._.is_server { bytes"RILT" } else { bytes"RILS" }
+    if st._.rx_buf[0] != need_magic[0] || st._.rx_buf[1] != need_magic[1] ||
+        st._.rx_buf[2] != need_magic[2] ||
+        st._.rx_buf[3] != need_magic[3] {
+        return Err(Error::HandshakeFailed("invalid passthrough TLS hello magic"))
+    }
+    let hi: U62 = st._.rx_buf[4]
+    let lo: U62 = st._.rx_buf[5]
+    let alen = (hi << 8) | lo
+    if avail < 6 + alen {
+        return Ok(ct_out)
+    }
+    let raw_alpn = Bytes::from_slice(ref st._.rx_buf, 6, alen)
+    let peer_list = decode_alpn_wire(raw_alpn)?
+    let rest_len = avail - (6 + alen)
+    let rest = Bytes::from_slice(ref st._.rx_buf, 6 + alen, rest_len)
+    Array::clear(mut st._.rx_buf)
+    for 0..rest_len as i {
+        Array::push(mut st._.rx_buf, rest[i])
+    }
+    if st._.is_server {
+        let chosen = select_alpn(st._.alpn_offered, peer_list)
+        st._.negotiated = chosen
+        let reply_list: []str = match chosen {
+            Some(p) -> [p]
+            None -> []
+        }
+        let wire = encode_alpn_wire(reply_list)?
+        ct_out = make_pass_hello(bytes"RILS", wire)
+        st._.handshake_sent = true
+        st._.handshake_done = true
+    } else {
+        st._.negotiated = if len(peer_list) > 0 { Some(peer_list[0]) } else { None }
+        st._.handshake_done = true
+    }
+    Ok(ct_out)
+}
+
+mut fn pass_process(mut st: PassState) -> !<StepResult, Error> {
+    let ct_out = if !st._.handshake_done { pass_try_handshake(mut st)? } else { bytes"" }
+    let mut pt_builder = Bytes::Builder::create()
+
+    if st._.handshake_done {
+        var pos: U62 = 0
+        let total = len(ref st._.rx_buf)
+        loop
+        where pos <= total {
+            if total - pos < 3 {
+                break
+            }
+            let tag = st._.rx_buf[pos]
+            let hi: U62 = st._.rx_buf[pos + 1]
+            let lo: U62 = st._.rx_buf[pos + 2]
+            let rlen = (hi << 8) | lo
+            if total - pos < 3 + rlen {
+                break
+            }
+            match tag {
+                0x17 ->
+                    if rlen > 0 {
+                        Bytes::Builder::push_range(mut pt_builder, ref st._.rx_buf, pos + 3, rlen)
+                    }
+                0x15 -> st._.peer_closed = true
+                _ -> return Err(Error::ProtocolError("unknown passthrough TLS record tag"))
+            }
+            pos += 3 + rlen
+            recur()
+        }
+        if pos > 0 && pos <= total {
+            let rem = total - pos
+            let tail = Bytes::from_slice(ref st._.rx_buf, pos, rem)
+            Array::clear(mut st._.rx_buf)
+            for 0..rem as i {
+                Array::push(mut st._.rx_buf, tail[i])
+            }
+        }
+    }
+
+    Ok(StepResult::(.{
+        ciphertext_out: ct_out,
+        plaintext_out: Bytes::Builder::finish(ref pt_builder),
+        handshake_complete: st._.handshake_done,
+        peer_closed: st._.peer_closed,
+        need_more_input: !st._.handshake_done || len(ref st._.rx_buf) > 0,
+    }))
+}
+
+mut fn pass_feed(mut st: PassState, data: bytes) -> !<StepResult, Error> {
+    let n = len(data)
+    for 0..n as i {
+        Array::push(mut st._.rx_buf, data[i])
+    }
+    pass_process(mut st)
+}
+
+type nom PassStore(.{
+    mut sessions: [U64: mut PassState],
+    var next_id: U64,
+})
+
+-- Installs a 100% pure-Ril deterministic 1-RTT framed TLS passthrough handler (all 5 targets).
+pub with fn passthrough() @with(Engine) -> () {
+    let mut store = PassStore::(.{ mut sessions: [:], var next_id: 1 })
+
+    with {
+        Engine::create_client = ^mut \config -> {
+            encode_alpn_wire(config._.alpn)?
+            let id = store._.next_id
+            store._.next_id = Bits::wrapping_add_u64(id, 1)
+            store._.sessions[id] =
+                PassState::(.{
+                    is_server: false,
+                    alpn_offered: config._.alpn,
+                    var handshake_sent: false,
+                    var handshake_done: false,
+                    var negotiated: None,
+                    var peer_closed: false,
+                    mut rx_buf: [],
+                })
+            Ok(id)
+        }
+        Engine::create_server = ^mut \config -> {
+            encode_alpn_wire(config._.alpn)?
+            let id = store._.next_id
+            store._.next_id = Bits::wrapping_add_u64(id, 1)
+            store._.sessions[id] =
+                PassState::(.{
+                    is_server: true,
+                    alpn_offered: config._.alpn,
+                    var handshake_sent: false,
+                    var handshake_done: false,
+                    var negotiated: None,
+                    var peer_closed: false,
+                    mut rx_buf: [],
+                })
+            Ok(id)
+        }
+        Engine::handshake_step = ^mut \handle -> {
+            if !in(handle, ref store._.sessions) {
+                return fail_net(Net::Error::Closed)
+            }
+            pass_process(mut store._.sessions[handle])
+        }
+        Engine::feed_ciphertext = ^mut \handle, data -> {
+            if !in(handle, ref store._.sessions) {
+                return fail_net(Net::Error::Closed)
+            }
+            pass_feed(mut store._.sessions[handle], data)
+        }
+        Engine::write_plaintext = ^mut \handle, data -> {
+            if !in(handle, ref store._.sessions) {
+                return fail_net(Net::Error::Closed)
+            }
+            if !store._.sessions[handle]._.handshake_done {
+                return Err(Error::ProtocolError("TLS handshake not complete"))
+            }
+            Ok(make_pass_app_records(data))
+        }
+        Engine::shutdown_notify = ^mut \handle -> {
+            if !in(handle, ref store._.sessions) {
+                return Ok(bytes"")
+            }
+            Ok(bytes"\x15\x00\x00")
+        }
+        Engine::is_handshake_complete = ^mut \handle -> {
+            if !in(handle, ref store._.sessions) {
+                return false
+            }
+            store._.sessions[handle]._.handshake_done
+        }
+        Engine::negotiated_alpn = ^mut \handle -> {
+            if !in(handle, ref store._.sessions) {
+                return None
+            }
+            store._.sessions[handle]._.negotiated
+        }
+        Engine::destroy = ^mut \handle -> {
+            let _ = Map::remove(mut store._.sessions, handle)
+        }
+    }
+}
+
+ffi(c) RilTls {
+    ref fn create_client(
+        ref sni: Sys::Buffer<U8>,
+        ref alpn_wire: Sys::Buffer<U8>,
+        ref ca_pem: Sys::Buffer<U8>,
+        verify_peer: U32,
+    ) @io @no(gc, ctl, panic, abort, diverge) -> U64
+
+    ref fn create_server(
+        ref cert_pem: Sys::Buffer<U8>,
+        ref key_pem: Sys::Buffer<U8>,
+        ref alpn_wire: Sys::Buffer<U8>,
+    ) @io @no(gc, ctl, panic, abort, diverge) -> U64
+
+    ref fn feed_ciphertext(handle: U64, ref data: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn handshake_step(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    mut fn read_plaintext(handle: U64, mut out_buf: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    ref fn write_plaintext(handle: U64, ref data: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    mut fn drain_ciphertext(handle: U64, mut out_buf: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn shutdown_notify(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn is_handshake_complete(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    mut fn get_alpn(handle: U64, mut out_buf: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    mut fn last_error(mut out_buf: Sys::Buffer<U8>) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn destroy(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn native_last_error() @io -> str {
+    let Ok(mut buf) = Sys::Buffer::alloc<U8>(256, 0) else {
+        return "out of memory"
+    }
+    defer Sys::Buffer::free(buf)
+    let n = RilTls::last_error(mut buf)
+    if n <= 0 {
+        return "unknown OpenSSL error"
+    }
+    let blen = len(ref buf)
+    let count: U62 = if n > blen { blen } else { n }
+    String::decode_utf8(Bytes::from_slice(ref buf, 0, count)) ?? "OpenSSL error"
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn native_drain_ct(handle: U64) @io -> bytes {
+    let Ok(mut tmp) = Sys::Buffer::alloc<U8>(16384, 0) else {
+        return bytes""
+    }
+    defer Sys::Buffer::free(tmp)
+    let mut b = Bytes::Builder::create()
+    loop @diverge {
+        let n = RilTls::drain_ciphertext(handle, mut tmp)
+        if n <= 0 {
+            break
+        }
+        let blen = len(ref tmp)
+        let count: U62 = if n > blen { blen } else { n }
+        Bytes::Builder::push_range(mut b, ref tmp, 0, count)
+        recur()
+    }
+    Bytes::Builder::finish(ref b)
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn native_drain_pt(handle: U64) @io -> !<(bytes, bool), Error> {
+    let Ok(mut tmp) = Sys::Buffer::alloc<U8>(16384, 0) else {
+        return Err(Error::ProtocolError("out of memory"))
+    }
+    defer Sys::Buffer::free(tmp)
+    let mut b = Bytes::Builder::create()
+    var peer_closed = false
+    loop @diverge {
+        let n = RilTls::read_plaintext(handle, mut tmp)
+        match {
+            n > 0 -> {
+                let blen = len(ref tmp)
+                let count: U62 = if n > blen { blen } else { n }
+                Bytes::Builder::push_range(mut b, ref tmp, 0, count)
+                recur()
+            }
+            n == -2 -> {
+                peer_closed = true
+                break
+            }
+            n == 0 -> break
+            _ -> return Err(Error::ProtocolError(native_last_error()))
+        }
+    }
+    Ok(Bytes::Builder::finish(ref b), peer_closed)
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn alloc_copy_bytes(data: bytes) -> !<Sys::Buffer<U8>, Error> {
+    let n = len(data)
+    let Ok(mut buf) = Sys::Buffer::alloc<U8>(n, 0) else {
+        return Err(Error::ProtocolError("out of memory"))
+    }
+    if n > 0 && n <= len(ref buf) {
+        Bytes::copy_slice(mut buf, 0, data, 0, n)
+    }
+    Ok(buf)
+}
+
+-- Installs the native host TLS engine backed by memory-BIO OpenSSL (`[[ffi.c]]`).
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub with fn host() @io @with(Engine) -> () {
+    with Engine::create_client = \config -> {
+        let alpn_wire = encode_alpn_wire(config._.alpn)?
+        let sni_bytes = String::encode_utf8(config._.server_name)
+        let sni_buf = alloc_copy_bytes(sni_bytes)?
+        defer Sys::Buffer::free(sni_buf)
+        let alpn_buf = alloc_copy_bytes(alpn_wire)?
+        defer Sys::Buffer::free(alpn_buf)
+        let ca_buf = alloc_copy_bytes(config._.ca_pem)?
+        defer Sys::Buffer::free(ca_buf)
+        let verify_u32: U32 = if config._.verify_peer { 1 } else { 0 }
+        let h = RilTls::create_client(ref sni_buf, ref alpn_buf, ref ca_buf, verify_u32)
+        if h == 0 {
+            return Err(Error::InvalidConfig(native_last_error()))
+        }
+        Ok(h)
+    }
+
+    with Engine::create_server = \config -> {
+        let alpn_wire = encode_alpn_wire(config._.alpn)?
+        let cert_buf = alloc_copy_bytes(config._.cert_pem)?
+        defer Sys::Buffer::free(cert_buf)
+        let key_buf = alloc_copy_bytes(config._.key_pem)?
+        defer Sys::Buffer::free(key_buf)
+        let alpn_buf = alloc_copy_bytes(alpn_wire)?
+        defer Sys::Buffer::free(alpn_buf)
+        let h = RilTls::create_server(ref cert_buf, ref key_buf, ref alpn_buf)
+        if h == 0 {
+            return Err(Error::InvalidConfig(native_last_error()))
+        }
+        Ok(h)
+    }
+
+    with Engine::handshake_step = \handle -> {
+        let rc = RilTls::handshake_step(handle)
+        let ct = native_drain_ct(handle)
+        if rc < 0 {
+            return Err(Error::HandshakeFailed(native_last_error()))
+        }
+        let done = rc == 1
+        let (pt, peer_closed) = if done { native_drain_pt(handle)? } else { (bytes"", false) }
+        Ok(StepResult::(.{
+            ciphertext_out: ct,
+            plaintext_out: pt,
+            handshake_complete: done,
+            peer_closed,
+            need_more_input: !done,
+        }))
+    }
+
+    with Engine::feed_ciphertext = \handle, data -> {
+        let in_buf = alloc_copy_bytes(data)?
+        defer Sys::Buffer::free(in_buf)
+        let fed = RilTls::feed_ciphertext(handle, ref in_buf)
+        if fed < 0 {
+            return Err(Error::ProtocolError(native_last_error()))
+        }
+        let rc = RilTls::handshake_step(handle)
+        if rc < 0 {
+            return Err(Error::HandshakeFailed(native_last_error()))
+        }
+        let done = rc == 1
+        let (pt, peer_closed) = if done { native_drain_pt(handle)? } else { (bytes"", false) }
+        let ct = native_drain_ct(handle)
+        Ok(StepResult::(.{
+            ciphertext_out: ct,
+            plaintext_out: pt,
+            handshake_complete: done,
+            peer_closed,
+            need_more_input: !done,
+        }))
+    }
+
+    with Engine::write_plaintext = \handle, data -> {
+        if len(data) == 0 {
+            return Ok(bytes"")
+        }
+        let in_buf = alloc_copy_bytes(data)?
+        defer Sys::Buffer::free(in_buf)
+        let rc = RilTls::write_plaintext(handle, ref in_buf)
+        if rc < 0 {
+            return Err(Error::ProtocolError(native_last_error()))
+        }
+        Ok(native_drain_ct(handle))
+    }
+
+    with Engine::shutdown_notify = \handle -> {
+        RilTls::shutdown_notify(handle)
+        Ok(native_drain_ct(handle))
+    }
+
+    with Engine::is_handshake_complete = \handle -> RilTls::is_handshake_complete(handle) != 0
+
+    with Engine::negotiated_alpn = \handle -> {
+        let Ok(mut buf) = Sys::Buffer::alloc<U8>(256, 0) else {
+            return None
+        }
+        defer Sys::Buffer::free(buf)
+        let n = RilTls::get_alpn(handle, mut buf)
+        if n <= 0 {
+            return None
+        }
+        let blen = len(ref buf)
+        let count: U62 = if n > blen { blen } else { n }
+        String::decode_utf8(Bytes::from_slice(ref buf, 0, count))
+    }
+
+    with Engine::destroy = \handle -> {
+        RilTls::destroy(handle)
+        ()
+    }
+}

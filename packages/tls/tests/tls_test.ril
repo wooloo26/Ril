@@ -1,0 +1,211 @@
+use std/net
+use std/platform
+use std/process
+use std/task
+use std/test
+use tls
+
+meta[Test::Case]
+fn sans_io_session_passthrough_handshake_and_alpn() -> () {
+    with Tls::passthrough()
+
+    let client = Test::expect_ok(Tls::Session::create_client(Tls::Config::(.{
+        server_name: "example.local",
+        alpn: ["h2", "http/1.1"],
+    })))
+    defer Tls::Session::close(client)
+
+    let server = Test::expect_ok(Tls::Session::create_server(Tls::ServerConfig::(.{
+        cert_pem: bytes"",
+        key_pem: bytes"",
+        alpn: ["http/1.1"],
+    })))
+    defer Tls::Session::close(server)
+
+    -- 1. Client emits ClientHello.
+    let s1 = Test::expect_ok(Tls::Session::handshake_step(ref client))
+    Test::assert(!s1._.handshake_complete)
+    Test::assert(len(s1._.ciphertext_out) > 0)
+
+    -- 2. Server consumes ClientHello, negotiates "http/1.1", emits ServerHello.
+    let s2 = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, s1._.ciphertext_out))
+    Test::assert(s2._.handshake_complete)
+    Test::assert_eq(Tls::Session::alpn(ref server), Some("http/1.1"))
+    Test::assert(len(s2._.ciphertext_out) > 0)
+
+    -- 3. Client consumes ServerHello (even fragmented 1 byte at a time!).
+    let sh = s2._.ciphertext_out
+    var done = false
+    for 0..len(sh) as i {
+        let step = Test::expect_ok(Tls::Session::feed_ciphertext(
+            ref client,
+            Bytes::from_slice(sh, i, 1),
+        ))
+        if step._.handshake_complete {
+            done = true
+        }
+    }
+    Test::assert(done)
+    Test::assert(Tls::Session::is_handshake_complete(ref client))
+    Test::assert_eq(Tls::Session::alpn(ref client), Some("http/1.1"))
+
+    -- 4. Application data exchange + close_notify alert.
+    let ct = Test::expect_ok(Tls::Session::write_plaintext(ref client, bytes"hello sans-io tls"))
+    let recv = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, ct))
+    Test::assert_eq(recv._.plaintext_out, bytes"hello sans-io tls")
+    Test::assert(!recv._.peer_closed)
+
+    let alert = Test::expect_ok(Tls::Session::shutdown_notify(ref client))
+    let closed = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, alert))
+    Test::assert(closed._.peer_closed)
+}
+
+meta[Test::Case]
+fn tls_stream_over_simulated_tcp_full_exchange() -> () {
+    Task::simulate(
+        seed: 42,
+        action: \->
+            Net::simulate(action: \-> {
+                with Tls::passthrough()
+
+                let addr = Net::SocketAddress::(.{ host: "127.0.0.1", port: 8443 })
+                let listener = Test::expect_ok(Net::Tcp::listen(addr))
+
+                let (server_res, client_res) = Task::join(
+                    \-> {
+                        defer Net::Tcp::close_listener(listener)
+                        let (conn, _) = Net::Tcp::accept(ref listener)?
+                        let mut stream = Tls::Stream::accept(
+                            conn,
+                            Tls::ServerConfig::(.{
+                                cert_pem: bytes"",
+                                key_pem: bytes"",
+                                alpn: ["http/1.1"],
+                            }),
+                        )?
+                        defer Tls::Stream::close(stream)
+                        let req = Tls::Stream::read(mut stream, 4096)?
+                        Tls::Stream::write_all(ref stream, bytes"ECHO:")?
+                        Tls::Stream::write_all(ref stream, req)?
+                        Tls::Stream::shutdown(ref stream)?
+                        Ok(Tls::Stream::alpn(ref stream))
+                    },
+                    \-> {
+                        let conn = Net::Tcp::connect(addr)?
+                        let mut stream = Tls::Stream::connect(
+                            conn,
+                            Tls::Config::(.{
+                                server_name: "localhost",
+                                alpn: ["http/1.1"],
+                            }),
+                        )?
+                        defer Tls::Stream::close(stream)
+                        Tls::Stream::write_all(ref stream, bytes"ping over tls")?
+                        let mut out = Bytes::Builder::create()
+                        loop @diverge {
+                            let chunk = Tls::Stream::read(mut stream, 7)?
+                            if len(chunk) == 0 {
+                                break
+                            }
+                            Bytes::Builder::push(mut out, chunk)
+                            recur()
+                        }
+                        Ok(Bytes::Builder::finish(ref out), Tls::Stream::alpn(ref stream))
+                    },
+                )
+                Test::assert_eq(Test::expect_ok(server_res), Some("http/1.1"))
+                let (reply, alpn) = Test::expect_ok(client_res)
+                Test::assert_eq(reply, bytes"ECHO:ping over tls")
+                Test::assert_eq(alpn, Some("http/1.1"))
+            }),
+    )
+}
+
+meta[Platform::Targets::(["native"])]
+meta[Test::Case]
+fn native_openssl_sans_io_real_tls_handshake() @io -> () {
+    with Process::host()
+    let gen = Process::run(Process::Command::(.{
+        program: "sh",
+        args: [
+            "-c",
+            "d=$(mktemp -d) && openssl req -x509 -newkey rsa:2048 -keyout \"$d/k.pem\" -out \"$d/c.pem\" -days 1 -nodes -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' 2>/dev/null && cat \"$d/c.pem\" && printf '===SPLIT===' && cat \"$d/k.pem\" && rm -rf \"$d\"",
+        ],
+    }))
+    let Ok(out) = gen else {
+        return
+    }
+    if out._.status != 0 {
+        return
+    }
+    let Some(text) = String::decode_utf8(out._.stdout) else {
+        return
+    }
+    let parts = String::split(text, "===SPLIT===")
+    if len(parts) != 2 {
+        return
+    }
+    let cert_pem = String::encode_utf8(parts[0])
+    let key_pem = String::encode_utf8(parts[1])
+
+    with Tls::host()
+
+    let client = Test::expect_ok(Tls::Session::create_client(Tls::Config::(.{
+        server_name: "localhost",
+        alpn: ["h2", "http/1.1"],
+        ca_pem: cert_pem,
+        verify_peer: true,
+    })))
+    defer Tls::Session::close(client)
+
+    let server = Test::expect_ok(Tls::Session::create_server(Tls::ServerConfig::(.{
+        cert_pem,
+        key_pem,
+        alpn: ["http/1.1"],
+    })))
+    defer Tls::Session::close(server)
+
+    -- Drive real OpenSSL TLS 1.3 memory-BIO handshake to completion in memory!
+    var c_to_s = Test::expect_ok(Tls::Session::handshake_step(ref client))._.ciphertext_out
+    var rounds: int = 0
+    loop @diverge {
+        if Tls::Session::is_handshake_complete(ref client) &&
+            Tls::Session::is_handshake_complete(ref server) {
+            break
+        }
+        Test::assert(rounds < 16)
+        rounds += 1
+        var s_to_c = bytes""
+        if len(c_to_s) > 0 {
+            let ss = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, c_to_s))
+            s_to_c = ss._.ciphertext_out
+            c_to_s = bytes""
+        }
+        if len(s_to_c) > 0 {
+            let cs = Test::expect_ok(Tls::Session::feed_ciphertext(ref client, s_to_c))
+            c_to_s = cs._.ciphertext_out
+        }
+        recur()
+    }
+
+    Test::assert_eq(Tls::Session::alpn(ref client), Some("http/1.1"))
+    Test::assert_eq(Tls::Session::alpn(ref server), Some("http/1.1"))
+
+    let enc = Test::expect_ok(Tls::Session::write_plaintext(
+        ref client,
+        bytes"real OpenSSL TLS 1.3 works!",
+    ))
+    let dec = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, enc))
+    Test::assert_eq(dec._.plaintext_out, bytes"real OpenSSL TLS 1.3 works!")
+
+    let enc2 = Test::expect_ok(Tls::Session::write_plaintext(
+        ref server,
+        bytes"server reply encrypted",
+    ))
+    let dec2 = Test::expect_ok(Tls::Session::feed_ciphertext(ref client, enc2))
+    Test::assert_eq(dec2._.plaintext_out, bytes"server reply encrypted")
+
+    let alert = Test::expect_ok(Tls::Session::shutdown_notify(ref client))
+    let fin = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, alert))
+    Test::assert(fin._.peer_closed)
+}

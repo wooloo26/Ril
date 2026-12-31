@@ -594,9 +594,23 @@ impl<'a> Analyzer<'a> {
         projected_ty: &Ty,
     ) -> Datum {
         let mut selected = ledger.project_schema(base, coordinate.clone(), mode);
+        if self.program.is_must_consume(projected_ty)
+            && base
+                .roots
+                .iter()
+                .any(|r| r.mode == Access::Ref || r.call_scoped_access)
+        {
+            for root in &mut selected.roots {
+                if root.mode == Access::Immutable {
+                    root.mode = Access::Ref;
+                }
+                root.call_scoped_access = true;
+            }
+        }
         let is_draft_or_confined = base.origins().any(|origin| origin.draft.is_some())
             || selected.origins().any(|origin| origin.draft.is_some());
         if self.program.is_writable(projected_ty) == Some(false)
+            && !self.program.is_must_consume(projected_ty)
             && !matches!(projected_ty.erased_base(), Ty::Callable(_))
             && !is_draft_or_confined
         {

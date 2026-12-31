@@ -68,6 +68,7 @@ pub fn discover_tests(
             &file.ast.items,
             &mut prefix,
             &mut inherited_tags,
+            None,
         );
     }
     let mut tests = collector.tests;
@@ -111,10 +112,13 @@ impl TestCollector<'_> {
         items: &[StmtId],
         prefix: &mut Vec<String>,
         inherited_tags: &mut Vec<String>,
+        inherited_target_skip: Option<&str>,
     ) {
         let typed = self.typed;
         for &stmt_id in items {
             let stmt = ast.stmt(stmt_id);
+            let stmt_target_skip = target_skip_reason(typed, ast, &stmt.value.attrs);
+            let active_target_skip = inherited_target_skip.or(stmt_target_skip.as_deref());
             match &stmt.value.kind {
                 StmtKind::Sub { name, items, .. } => {
                     let prev_len = inherited_tags.len();
@@ -127,7 +131,14 @@ impl TestCollector<'_> {
                         }
                     }
                     prefix.push(name.value.clone());
-                    self.collect_items(file, ast, items, prefix, inherited_tags);
+                    self.collect_items(
+                        file,
+                        ast,
+                        items,
+                        prefix,
+                        inherited_tags,
+                        active_target_skip,
+                    );
                     prefix.pop();
                     inherited_tags.truncate(prev_len);
                 }
@@ -136,7 +147,7 @@ impl TestCollector<'_> {
                     let diagnostics = &mut self.diagnostics;
                     let mut is_test = false;
                     let mut display_name = None;
-                    let mut skip_reason = None;
+                    let mut skip_reason = active_target_skip.map(str::to_owned);
                     let mut should_panic = None;
                     let mut tags = inherited_tags.clone();
                     let mut gc_stress = false;
@@ -298,6 +309,40 @@ impl TestCollector<'_> {
             }
         }
     }
+}
+
+fn target_skip_reason(
+    typed: &TypedProgram,
+    ast: &Ast,
+    attrs: &[lang_syntax::syntax::ExprId],
+) -> Option<String> {
+    for &attr_id in attrs {
+        let attr_span = ast.expr(attr_id).span;
+        let Some(Ty::Adt(adt)) = typed.types.get(&attr_span) else {
+            continue;
+        };
+        if typed.hir.std_type(adt.definition) != Some(lang_hir::StdType::PlatformTargets) {
+            continue;
+        }
+        let Some(val) = typed.staging.static_values.get(&attr_span) else {
+            continue;
+        };
+        let items = match val {
+            Value::Array(items) => items.as_slice(),
+            Value::Tag(_, inner) => match inner.first() {
+                Some(Value::Array(items)) => items.as_slice(),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let matched = items.iter().any(
+            |item| matches!(item, Value::Str(pat) if typed.hir.target.matches_target_pattern(pat)),
+        );
+        if !matched {
+            return Some(format!("unavailable on target '{}'", typed.hir.target));
+        }
+    }
+    None
 }
 
 fn testing_attr(typed: &TypedProgram, attr_span: Span) -> Option<(&str, Option<&Value>)> {
