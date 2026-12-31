@@ -183,6 +183,9 @@ fn bytes_and_string_cursors_ascii_and_invalid_utf8_coverage() -> () {
 
     -- String predicates, repr, scalar_at, trim_start/end, contains, and Cursor helpers
     assert_eq(String::repr("hi\n\"x\""), "\"hi\\n\\\"x\\\"\"")
+    assert_eq(String::repr("it's {{😀}}\0\u{1}"), #""it's {{😀}}\0\u{1}""#)
+    assert_eq(String::repr(bytes"A\n\"\\\0\xff"), #"bytes"A\n\"\\\0\xff""#)
+    assert_eq(String::split("", ""), ["", ""])
     assert_eq(String::scalar_at("A😀中", 0), 'A')
     assert_eq(String::scalar_at("A😀中", 1), '😀')
     assert_eq(String::scalar_at("A😀中", 2), '中')

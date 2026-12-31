@@ -491,6 +491,21 @@ export function $text(rt, v) {
         return v;
     return $mkStr($inspectStr(rt, v, new Set(), 0));
 }
+function literalEscape(code) {
+    if (code === 92)
+        return "\\\\";
+    if (code === 34)
+        return '\\"';
+    if (code === 10)
+        return "\\n";
+    if (code === 13)
+        return "\\r";
+    if (code === 9)
+        return "\\t";
+    if (code === 0)
+        return "\\0";
+    return undefined;
+}
 export function $inspectStr(rt, v, active, depth) {
     v = $unwrapDraft(v);
     if (depth > 96)
@@ -508,20 +523,16 @@ export function $inspectStr(rt, v, active, depth) {
     if (v.k === K_STR) {
         let out = '"';
         for (const ch of v.s) {
-            if (ch === "\\")
-                out += "\\\\";
-            else if (ch === '"')
-                out += '\\"';
-            else if (ch === "\n")
-                out += "\\n";
-            else if (ch === "\r")
-                out += "\\r";
-            else if (ch === "\t")
-                out += "\\t";
+            const code = ch.charCodeAt(0);
+            const escaped = literalEscape(code);
+            if (escaped !== undefined)
+                out += escaped;
             else if (ch === "{")
                 out += "{{";
             else if (ch === "}")
                 out += "}}";
+            else if (code < 32 || (code >= 127 && code < 160))
+                out += `\\u{${code.toString(16)}}`;
             else
                 out += ch;
         }
@@ -530,7 +541,10 @@ export function $inspectStr(rt, v, active, depth) {
     if (v.k === K_BYTES) {
         let out = 'bytes"';
         for (const b of v.b) {
-            if (b >= 0x20 && b <= 0x7e && b !== 0x22 && b !== 0x5c)
+            const escaped = literalEscape(b);
+            if (escaped !== undefined)
+                out += escaped;
+            else if (b >= 0x20 && b <= 0x7e)
                 out += String.fromCharCode(b);
             else
                 out += `\\x${b.toString(16).padStart(2, "0")}`;

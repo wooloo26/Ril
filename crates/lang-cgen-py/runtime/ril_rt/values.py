@@ -433,6 +433,22 @@ def _format_f64(v: float) -> str:
     return s
 
 
+_LITERAL_ESCAPES = {
+    ord("\\"): "\\\\",
+    ord('"'): '\\"',
+    10: "\\n",
+    13: "\\r",
+    9: "\\t",
+    0: "\\0",
+}
+_STR_ESCAPES = {
+    **{c: f"\\u{{{c:x}}}" for c in (*range(32), *range(127, 160))},
+    **_LITERAL_ESCAPES,
+    ord("{"): "{{",
+    ord("}"): "}}",
+}
+
+
 def _inspect_str(rt: _RuntimeLike, root: Any) -> str:
     # Iterative formatting using explicit frame stack
     visited: set[int] = set()
@@ -449,9 +465,12 @@ def _inspect_str(rt: _RuntimeLike, root: Any) -> str:
         if tv is float:
             return _format_f64(v)
         if tv is _RilStr:
-            return repr(v.v).replace("'", '"')
+            return f'"{v.v.translate(_STR_ESCAPES)}"'
         if tv is _RilBytes:
-            return "bytes(" + ", ".join(str(b) for b in v.v) + ")"
+            body = "".join(
+                _LITERAL_ESCAPES.get(b, chr(b) if 32 <= b <= 126 else f"\\x{b:02x}") for b in v.v
+            )
+            return 'bytes"' + body + '"'
         if tv is _RilUnitTag:
             return (
                 rt.tag_names[v.tag_id] if 0 <= v.tag_id < len(rt.tag_names) else f"Tag#{v.tag_id}"

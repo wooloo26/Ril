@@ -81,7 +81,7 @@ def _op_str_split(rt: _RilRuntime, s: Any, sep: Any) -> _RilArr:
     sv = _unwrap_draft(s).v
     pv = _unwrap_draft(sep).v
     if pv == "":
-        return _RilArr([_RilStr(ch) for ch in sv])
+        return _RilArr([_RilStr(""), *(_RilStr(ch) for ch in sv), _RilStr("")])
     return _RilArr([_RilStr(part) for part in sv.split(pv)])
 
 
