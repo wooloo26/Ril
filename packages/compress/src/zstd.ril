@@ -1,0 +1,217 @@
+-- Streaming and one-shot Zstandard compression (`compress/zstd`).
+--
+-- Backed by module-scoped `[[ffi.c]]` (`c/zstd_shim.c`) loading `libzstd` dynamically.
+-- Importing only `compress/lz4` never compiles or links this module's C bridge.
+
+use std/platform
+use std/sys
+use pkg as Compress
+
+-- Linear streaming Zstd encoder (must be consumed by `encoder_finish` or `encoder_close`).
+pub linear type(sub) nom Encoder(.{
+    handle: U64,
+})
+
+-- Linear streaming Zstd decoder (must be consumed by `decoder_finish` or `decoder_close`).
+pub linear type(sub) nom Decoder(.{
+    handle: U64,
+})
+
+ffi(c) RilZstd {
+    fn create_encoder(level: I32) @io @no(gc, ctl, panic, abort, diverge) -> U64
+
+    fn create_decoder() @io @no(gc, ctl, panic, abort, diverge) -> U64
+
+    ref fn write(handle: U64, ref data: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn finish(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    mut fn drain(handle: U64, mut out_buf: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    mut fn last_error(mut out_buf: Sys::Buffer<U8>) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn destroy(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn native_last_error() @io -> str {
+    let Ok(mut buf) = Sys::Buffer::alloc<U8>(256, 0) else {
+        return "out of memory"
+    }
+    defer Sys::Buffer::free(buf)
+    let n = RilZstd::last_error(mut buf)
+    if n <= 0 {
+        return "unknown zstd error"
+    }
+    let blen = len(ref buf)
+    let count: U62 = if n > blen { blen } else { n }
+    String::decode_utf8(Bytes::from_slice(ref buf, 0, count)) ?? "zstd error"
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn alloc_copy_bytes(data: bytes) -> !<Sys::Buffer<U8>, Compress::Error> {
+    let n = len(data)
+    let Ok(mut buf) = Sys::Buffer::alloc<U8>(n, 0) else {
+        return Err(Compress::Error::OutOfMemory)
+    }
+    if n > 0 && n <= len(ref buf) {
+        Bytes::copy_slice(mut buf, 0, data, 0, n)
+    }
+    Ok(buf)
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn native_drain(handle: U64) @io -> !<bytes, Compress::Error> {
+    let Ok(mut tmp) = Sys::Buffer::alloc<U8>(16384, 0) else {
+        return Err(Compress::Error::OutOfMemory)
+    }
+    defer Sys::Buffer::free(tmp)
+    let mut b = Bytes::Builder::create()
+    loop @diverge {
+        let n = RilZstd::drain(handle, mut tmp)
+        if n <= 0 {
+            break
+        }
+        let blen = len(ref tmp)
+        let count: U62 = if n > blen { blen } else { n }
+        Bytes::Builder::push_range(mut b, ref tmp, 0, count)
+        recur()
+    }
+    Ok(Bytes::Builder::finish(ref b))
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn map_rc_error(rc: I32) @io -> Compress::Error {
+    match rc {
+        -2 -> Compress::Error::StreamFinished
+        -4 -> Compress::Error::OutOfMemory
+        _ -> Compress::Error::CorruptData(native_last_error())
+    }
+}
+
+-- Creates a streaming Zstd `Encoder` (`level` in `-7..=22`, default `3`).
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn encoder_create(level: I32 = 3) @io -> !<Encoder, Compress::Error> {
+    let min_lvl: I32 = -7
+    let max_lvl: I32 = 22
+    if !in(level, min_lvl..=max_lvl) {
+        return Err(Compress::Error::InvalidLevel(level))
+    }
+    let h = RilZstd::create_encoder(level)
+    if h == 0 {
+        return Err(Compress::Error::NativeLibraryUnavailable(native_last_error()))
+    }
+    Ok(Encoder::(.{ handle: h }))
+}
+
+-- Feeds `chunk` into `enc` and returns compressed bytes emitted so far.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn encoder_write(ref enc: Encoder, chunk: bytes) @io -> !<bytes, Compress::Error> {
+    let in_buf = alloc_copy_bytes(chunk)?
+    defer Sys::Buffer::free(in_buf)
+    let rc = RilZstd::write(enc._.handle, ref in_buf)
+    if rc < 0 {
+        return Err(map_rc_error(rc))
+    }
+    native_drain(enc._.handle)
+}
+
+-- Finalizes and closes `enc`, returning the trailing Zstd frame bytes.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn encoder_finish(enc: Encoder) @io -> !<bytes, Compress::Error> {
+    let handle = match enc {
+        Encoder::(.{ handle }) -> handle
+    }
+    defer {
+        let _ = RilZstd::destroy(handle)
+    }
+    let rc = RilZstd::finish(handle)
+    if rc < 0 {
+        return Err(map_rc_error(rc))
+    }
+    native_drain(handle)
+}
+
+-- Destroys `enc` without finishing (for `defer` cleanup).
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn encoder_close(enc: Encoder) @io -> () {
+    let handle = match enc {
+        Encoder::(.{ handle }) -> handle
+    }
+    let _ = RilZstd::destroy(handle)
+}
+
+-- Creates a streaming Zstd `Decoder`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn decoder_create() @io -> !<Decoder, Compress::Error> {
+    let h = RilZstd::create_decoder()
+    if h == 0 {
+        return Err(Compress::Error::NativeLibraryUnavailable(native_last_error()))
+    }
+    Ok(Decoder::(.{ handle: h }))
+}
+
+-- Feeds compressed `chunk` into `dec` and returns decompressed bytes produced so far.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn decoder_write(ref dec: Decoder, chunk: bytes) @io -> !<bytes, Compress::Error> {
+    let in_buf = alloc_copy_bytes(chunk)?
+    defer Sys::Buffer::free(in_buf)
+    let rc = RilZstd::write(dec._.handle, ref in_buf)
+    if rc < 0 {
+        return Err(map_rc_error(rc))
+    }
+    native_drain(dec._.handle)
+}
+
+-- Verifies Zstd frame completion, closes `dec`, and returns trailing decompressed bytes.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn decoder_finish(dec: Decoder) @io -> !<bytes, Compress::Error> {
+    let handle = match dec {
+        Decoder::(.{ handle }) -> handle
+    }
+    defer {
+        let _ = RilZstd::destroy(handle)
+    }
+    let rc = RilZstd::finish(handle)
+    if rc < 0 {
+        return Err(map_rc_error(rc))
+    }
+    native_drain(handle)
+}
+
+-- Destroys `dec` without verifying completion (for `defer` cleanup).
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn decoder_close(dec: Decoder) @io -> () {
+    let handle = match dec {
+        Decoder::(.{ handle }) -> handle
+    }
+    let _ = RilZstd::destroy(handle)
+}
+
+-- One-shot Zstd compression of `data`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn compress(data: bytes, level: I32 = 3) @io -> !<bytes, Compress::Error> {
+    let enc = encoder_create(level)?
+    defer(enc) encoder_close(enc)
+    let mut b = Bytes::Builder::create()
+    let part = encoder_write(ref enc, data)?
+    Bytes::Builder::push(mut b, part)
+    let tail = encoder_finish(enc)?
+    Bytes::Builder::push(mut b, tail)
+    Ok(Bytes::Builder::finish(ref b))
+}
+
+-- One-shot Zstd decompression of `data`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn decompress(data: bytes) @io -> !<bytes, Compress::Error> {
+    let dec = decoder_create()?
+    defer(dec) decoder_close(dec)
+    let mut b = Bytes::Builder::create()
+    let part = decoder_write(ref dec, data)?
+    Bytes::Builder::push(mut b, part)
+    let tail = decoder_finish(dec)?
+    Bytes::Builder::push(mut b, tail)
+    Ok(Bytes::Builder::finish(ref b))
+}

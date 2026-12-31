@@ -1,0 +1,238 @@
+-- Streaming and one-shot Raw Deflate, Zlib, and Gzip (`compress/deflate`).
+--
+-- Backed by module-scoped `[[ffi.c]]` (`c/deflate_zlib.c`) loading `libz` dynamically.
+-- Importing only `compress/lz4` never compiles or links this module's C bridge.
+
+use std/platform
+use std/sys
+use pkg as Compress
+
+-- Linear streaming Deflate/Zlib/Gzip encoder (must be consumed by `finish` or `close`).
+pub linear type(sub) nom Encoder(.{
+    handle: U64,
+    format: Compress::Format,
+})
+
+-- Linear streaming Deflate/Zlib/Gzip decoder (must be consumed by `finish` or `close`).
+pub linear type(sub) nom Decoder(.{
+    handle: U64,
+    format: Compress::Format,
+})
+
+ffi(c) RilDeflate {
+    fn create_encoder(format: U32, level: I32) @io @no(gc, ctl, panic, abort, diverge) -> U64
+
+    fn create_decoder(format: U32) @io @no(gc, ctl, panic, abort, diverge) -> U64
+
+    ref fn write(handle: U64, ref data: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn finish(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    mut fn drain(handle: U64, mut out_buf: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    mut fn last_error(mut out_buf: Sys::Buffer<U8>) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn destroy(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+}
+
+fn format_code(format: Compress::Format) -> U32 {
+    match format {
+        Compress::Format::Raw -> 0
+        Compress::Format::Zlib -> 1
+        Compress::Format::Gzip -> 2
+    }
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn native_last_error() @io -> str {
+    let Ok(mut buf) = Sys::Buffer::alloc<U8>(256, 0) else {
+        return "out of memory"
+    }
+    defer Sys::Buffer::free(buf)
+    let n = RilDeflate::last_error(mut buf)
+    if n <= 0 {
+        return "unknown zlib error"
+    }
+    let blen = len(ref buf)
+    let count: U62 = if n > blen { blen } else { n }
+    String::decode_utf8(Bytes::from_slice(ref buf, 0, count)) ?? "zlib error"
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn alloc_copy_bytes(data: bytes) -> !<Sys::Buffer<U8>, Compress::Error> {
+    let n = len(data)
+    let Ok(mut buf) = Sys::Buffer::alloc<U8>(n, 0) else {
+        return Err(Compress::Error::OutOfMemory)
+    }
+    if n > 0 && n <= len(ref buf) {
+        Bytes::copy_slice(mut buf, 0, data, 0, n)
+    }
+    Ok(buf)
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn native_drain(handle: U64) @io -> !<bytes, Compress::Error> {
+    let Ok(mut tmp) = Sys::Buffer::alloc<U8>(16384, 0) else {
+        return Err(Compress::Error::OutOfMemory)
+    }
+    defer Sys::Buffer::free(tmp)
+    let mut b = Bytes::Builder::create()
+    loop @diverge {
+        let n = RilDeflate::drain(handle, mut tmp)
+        if n <= 0 {
+            break
+        }
+        let blen = len(ref tmp)
+        let count: U62 = if n > blen { blen } else { n }
+        Bytes::Builder::push_range(mut b, ref tmp, 0, count)
+        recur()
+    }
+    Ok(Bytes::Builder::finish(ref b))
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn map_rc_error(rc: I32) @io -> Compress::Error {
+    match rc {
+        -2 -> Compress::Error::StreamFinished
+        -4 -> Compress::Error::OutOfMemory
+        _ -> Compress::Error::CorruptData(native_last_error())
+    }
+}
+
+-- Creates a streaming Deflate/Zlib/Gzip `Encoder` (`level` in `0..=9` or `-1` for default).
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn encoder_create(
+    format: Compress::Format = Compress::Format::Zlib,
+    level: I32 = 6,
+) @io -> !<Encoder, Compress::Error> {
+    let min_lvl: I32 = -1
+    let max_lvl: I32 = 9
+    if !in(level, min_lvl..=max_lvl) {
+        return Err(Compress::Error::InvalidLevel(level))
+    }
+    let h = RilDeflate::create_encoder(format_code(format), level)
+    if h == 0 {
+        return Err(Compress::Error::NativeLibraryUnavailable(native_last_error()))
+    }
+    Ok(Encoder::(.{ handle: h, format }))
+}
+
+-- Feeds `chunk` into `enc` and returns any compressed bytes emitted so far.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn encoder_write(ref enc: Encoder, chunk: bytes) @io -> !<bytes, Compress::Error> {
+    let in_buf = alloc_copy_bytes(chunk)?
+    defer Sys::Buffer::free(in_buf)
+    let rc = RilDeflate::write(enc._.handle, ref in_buf)
+    if rc < 0 {
+        return Err(map_rc_error(rc))
+    }
+    native_drain(enc._.handle)
+}
+
+-- Flushes, finalizes, and closes `enc`, returning the trailing compressed bytes.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn encoder_finish(enc: Encoder) @io -> !<bytes, Compress::Error> {
+    let handle = match enc {
+        Encoder::(.{ handle, .. }) -> handle
+    }
+    defer {
+        let _ = RilDeflate::destroy(handle)
+    }
+    let rc = RilDeflate::finish(handle)
+    if rc < 0 {
+        return Err(map_rc_error(rc))
+    }
+    native_drain(handle)
+}
+
+-- Destroys `enc` without finishing (for error/cancellation cleanup in `defer`).
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn encoder_close(enc: Encoder) @io -> () {
+    let handle = match enc {
+        Encoder::(.{ handle, .. }) -> handle
+    }
+    let _ = RilDeflate::destroy(handle)
+}
+
+-- Creates a streaming Deflate/Zlib/Gzip `Decoder`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn decoder_create(format: Compress::Format = Compress::Format::Zlib)
+    @io -> !<Decoder, Compress::Error> {
+    let h = RilDeflate::create_decoder(format_code(format))
+    if h == 0 {
+        return Err(Compress::Error::NativeLibraryUnavailable(native_last_error()))
+    }
+    Ok(Decoder::(.{ handle: h, format }))
+}
+
+-- Feeds compressed `chunk` into `dec` and returns decompressed bytes produced so far.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn decoder_write(ref dec: Decoder, chunk: bytes) @io -> !<bytes, Compress::Error> {
+    let in_buf = alloc_copy_bytes(chunk)?
+    defer Sys::Buffer::free(in_buf)
+    let rc = RilDeflate::write(dec._.handle, ref in_buf)
+    if rc < 0 {
+        return Err(map_rc_error(rc))
+    }
+    native_drain(dec._.handle)
+}
+
+-- Verifies stream completion, closes `dec`, and returns any trailing decompressed bytes.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn decoder_finish(dec: Decoder) @io -> !<bytes, Compress::Error> {
+    let handle = match dec {
+        Decoder::(.{ handle, .. }) -> handle
+    }
+    defer {
+        let _ = RilDeflate::destroy(handle)
+    }
+    let rc = RilDeflate::finish(handle)
+    if rc < 0 {
+        return Err(map_rc_error(rc))
+    }
+    native_drain(handle)
+}
+
+-- Destroys `dec` without verifying stream completion (for `defer` cleanup).
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn decoder_close(dec: Decoder) @io -> () {
+    let handle = match dec {
+        Decoder::(.{ handle, .. }) -> handle
+    }
+    let _ = RilDeflate::destroy(handle)
+}
+
+-- One-shot compression of `data` using Raw Deflate, Zlib, or Gzip.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn compress(
+    data: bytes,
+    format: Compress::Format = Compress::Format::Zlib,
+    level: I32 = 6,
+) @io -> !<bytes, Compress::Error> {
+    let enc = encoder_create(format, level)?
+    defer(enc) encoder_close(enc)
+    let mut b = Bytes::Builder::create()
+    let part = encoder_write(ref enc, data)?
+    Bytes::Builder::push(mut b, part)
+    let tail = encoder_finish(enc)?
+    Bytes::Builder::push(mut b, tail)
+    Ok(Bytes::Builder::finish(ref b))
+}
+
+-- One-shot decompression of `data` using Raw Deflate, Zlib, or Gzip.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn decompress(
+    data: bytes,
+    format: Compress::Format = Compress::Format::Zlib,
+) @io -> !<bytes, Compress::Error> {
+    let dec = decoder_create(format)?
+    defer(dec) decoder_close(dec)
+    let mut b = Bytes::Builder::create()
+    let part = decoder_write(ref dec, data)?
+    Bytes::Builder::push(mut b, part)
+    let tail = decoder_finish(dec)?
+    Bytes::Builder::push(mut b, tail)
+    Ok(Bytes::Builder::finish(ref b))
+}

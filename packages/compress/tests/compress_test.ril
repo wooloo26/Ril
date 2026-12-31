@@ -1,0 +1,118 @@
+use std/platform
+use std/test
+use compress
+use compress/deflate
+use compress/lz4
+use compress/zstd
+
+-- Strict `@no(gc)` C11 test verifying pure-Ril LZ4 block compression with zero C dependencies.
+meta[Test::Case]
+fn compress_lz4_nogc_c11() @no(gc) -> () {
+    let mut src: [64]U8 = [for 0..64 -> 0]
+    for 0..64 as i {
+        -- Highly repetitive 4-byte pattern ("ABCD" x 16) to exercise LZ4 match emission & RLE decode.
+        let m = i % 4
+        let b: U8 = match m {
+            0 -> 65
+            1 -> 66
+            2 -> 67
+            _ -> 68
+        }
+        src[i] = b
+    }
+    let mut comp: [96]U8 = [for 0..96 -> 0]
+    let comp_len = match Lz4::compress_block_slice(ref src, mut comp) {
+        Ok(n) -> n
+        Err(_) -> {
+            Test::assert(false)
+            return
+        }
+    }
+    -- 64 repetitive bytes must compress dramatically smaller than 64 bytes.
+    Test::assert(comp_len > 0 && comp_len < 24)
+
+    -- Decompress exact compressed prefix range into `out` with zero allocation.
+    let mut out: [64]U8 = [for 0..64 -> 0]
+    let dec_len = match Lz4::decompress_block_range(ref comp, 0, comp_len, mut out) {
+        Ok(n) -> n
+        Err(_) -> {
+            Test::assert(false)
+            return
+        }
+    }
+    Test::assert(dec_len == 64)
+    for 0..64 as i {
+        Test::assert(out[i] == src[i])
+    }
+}
+
+meta[Test::Case]
+fn compress_lz4_framed_roundtrip_all_targets() -> () {
+    let mut b = Bytes::Builder::create()
+    for 0..40 {
+        Bytes::Builder::push(mut b, String::encode_utf8("Ril zero-GC LZ4 block compression! "))
+    }
+    let payload = Bytes::Builder::finish(ref b)
+    let compressed = Test::expect_ok(Lz4::compress(payload))
+    Test::assert(len(compressed) < len(payload) / 4)
+    let restored = Test::expect_ok(Lz4::decompress(compressed))
+    Test::assert_eq(restored, payload)
+
+    -- Empty input roundtrip
+    let empty_c = Test::expect_ok(Lz4::compress(bytes""))
+    Test::assert_eq(Test::expect_ok(Lz4::decompress(empty_c)), bytes"")
+}
+
+meta[Platform::Targets::(["native"])]
+meta[Test::Case, Test::tag("native_ffi")]
+fn compress_deflate_zlib_gzip_and_zstd_streaming() @io -> () {
+    let mut b = Bytes::Builder::create()
+    for 0..100 {
+        Bytes::Builder::push(
+            mut b,
+            String::encode_utf8("Baldur-scale save archive chunk 0123456789\n"),
+        )
+    }
+    let payload = Bytes::Builder::finish(ref b)
+
+    -- Raw Deflate, Zlib, and Gzip one-shot roundtrips
+    for [Compress::Format::Raw, Compress::Format::Zlib, Compress::Format::Gzip] as fmt {
+        let comp = Test::expect_ok(Deflate::compress(payload, fmt, 6))
+        Test::assert(len(comp) < len(payload) / 5)
+        let dec = Test::expect_ok(Deflate::decompress(comp, fmt))
+        Test::assert_eq(dec, payload)
+    }
+
+    -- Streaming multi-chunk Deflate (Gzip)
+    let enc = Test::expect_ok(Deflate::encoder_create(Compress::Format::Gzip, 6))
+    let mut stream_comp = Bytes::Builder::create()
+    Bytes::Builder::push(
+        mut stream_comp,
+        Test::expect_ok(Deflate::encoder_write(ref enc, bytes"hello ")),
+    )
+    Bytes::Builder::push(
+        mut stream_comp,
+        Test::expect_ok(Deflate::encoder_write(ref enc, bytes"streaming gzip world!")),
+    )
+    Bytes::Builder::push(mut stream_comp, Test::expect_ok(Deflate::encoder_finish(enc)))
+    let gz_bytes = Bytes::Builder::finish(ref stream_comp)
+    Test::assert_eq(gz_bytes?[0], Some(0x1F))
+    Test::assert_eq(gz_bytes?[1], Some(0x8B))
+    Test::assert_eq(
+        Test::expect_ok(Deflate::decompress(gz_bytes, Compress::Format::Gzip)),
+        bytes"hello streaming gzip world!",
+    )
+
+    -- Zstd one-shot & streaming roundtrip
+    let zc = Test::expect_ok(Zstd::compress(payload, 3))
+    Test::assert(len(zc) < len(payload) / 5)
+    Test::assert_eq(Test::expect_ok(Zstd::decompress(zc)), payload)
+
+    let zenc = Test::expect_ok(Zstd::encoder_create(3))
+    let mut zb = Bytes::Builder::create()
+    Bytes::Builder::push(mut zb, Test::expect_ok(Zstd::encoder_write(ref zenc, bytes"chunk-1|")))
+    Bytes::Builder::push(mut zb, Test::expect_ok(Zstd::encoder_write(ref zenc, bytes"chunk-2")))
+    Bytes::Builder::push(mut zb, Test::expect_ok(Zstd::encoder_finish(zenc)))
+    let zframe = Bytes::Builder::finish(ref zb)
+    Test::assert_eq(Test::expect_ok(Zstd::decompress(zframe)), bytes"chunk-1|chunk-2")
+}

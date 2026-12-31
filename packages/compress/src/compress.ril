@@ -1,0 +1,57 @@
+-- Official Ril compression package root (`compress`).
+--
+-- Thin root exporting shared compression errors and framing formats with zero C dependencies:
+-- - `compress/lz4`     — 100% pure-Ril `@no(gc, alloc)` LZ4 block codec + framed `bytes` helpers (all 5 targets, C11 MCU-ready)
+-- - `compress/deflate` — Streaming & one-shot Raw Deflate / Zlib / Gzip via module-scoped `[[ffi.c]]` (`libz`)
+-- - `compress/zstd`    — Streaming & one-shot Zstandard via module-scoped `[[ffi.c]]` (`libzstd`)
+
+-- Flat `@no(gc, alloc)` error for zero-allocation compression/decompression over fixed slices.
+pub type sum WireError {
+    BufferTooSmall
+    CorruptData
+    TruncatedInput
+    InvalidOffset
+}
+
+-- Returns a static diagnostic string for `error`.
+pub fn wire_error_message(error: WireError) @no(gc, alloc) -> str {
+    match error {
+        WireError::BufferTooSmall -> "destination buffer too small"
+        WireError::CorruptData -> "corrupt compressed stream"
+        WireError::TruncatedInput -> "unexpected end of compressed input"
+        WireError::InvalidOffset -> "invalid LZ4 match offset"
+    }
+}
+
+-- Framing format for `compress/deflate`.
+pub type sum Format {
+    Raw
+    Zlib
+    Gzip
+}
+
+-- Rich compression/decompression error sum.
+pub type sum Error {
+    Wire(WireError)
+    CorruptData(str)
+    BufferTooSmall
+    InvalidLevel(I32)
+    StreamFinished
+    UnsupportedFormat(str)
+    NativeLibraryUnavailable(str)
+    OutOfMemory
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::Wire(w) -> wire_error_message(w)
+        Error::CorruptData(msg) -> "corrupt compressed data: {msg}"
+        Error::BufferTooSmall -> "output buffer too small"
+        Error::InvalidLevel(lvl) -> "invalid compression level: {lvl}"
+        Error::StreamFinished -> "compression stream already finished"
+        Error::UnsupportedFormat(msg) -> "unsupported compression format: {msg}"
+        Error::NativeLibraryUnavailable(lib) -> "native compression library unavailable: {lib}"
+        Error::OutOfMemory -> "compression out of memory"
+    }
+}

@@ -1,0 +1,199 @@
+-- Path glob matcher (`regex/glob`) compiled to linear-time `Regex::Regex`.
+--
+-- Supports POSIX path globs:
+-- - `*` matches any characters except `/`
+-- - `**` matches across `/` path segments (`**/` matches zero or more directories)
+-- - `?` matches any single character except `/`
+-- - `[abc]`, `[a-z]`, `[!abc]` / `[^abc]` character classes
+-- - `{a,b,c}` brace alternation (including nested globs)
+
+use pkg as Regex
+
+meta let MAX_BRACE_DEPTH: int = 32
+
+-- Compiled linear-time path glob pattern.
+pub type(sub) nom Glob(.{
+    source: str,
+    re: Regex::Regex,
+})
+
+fn scalar_text(cp: int) -> str {
+    String::from_scalar(cp) ?? ""
+}
+
+mut fn push_escaped_scalar(mut buf: []str, ch: int) -> () {
+    let s = scalar_text(ch)
+    match ch {
+        '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' | '\\' ->
+            Array::push(mut buf, "\\{s}")
+        _ -> Array::push(mut buf, s)
+    }
+}
+
+-- Parses a `[...]` glob character class starting right after `'['`, returning `(fragment, next_idx)`.
+fn parse_glob_class(scalars: []int, start: int, end: int) -> !<(str, int), Regex::Error> {
+    let mut cls: []str = ["["]
+    var i = start
+    if in(i, 0..end) && i < len(scalars) && (scalars[i] == '!' || scalars[i] == '^') {
+        Array::push(mut cls, "^")
+        i += 1
+    }
+    var closed = false
+    var first = true
+    loop {
+        if !in(i, 0..end) || i >= len(scalars) {
+            break
+        }
+        let c = scalars[i]
+        i += 1
+        if c == ']' && !first {
+            closed = true
+            break
+        }
+        first = false
+        if c == '\\' {
+            Array::push(mut cls, "\\\\")
+        } else {
+            Array::push(mut cls, scalar_text(c))
+        }
+        recur()
+    }
+    if !closed {
+        return Err(Regex::Error::UnclosedClass)
+    }
+    Array::push(mut cls, "]")
+    Ok(String::join(ref cls, ""), i)
+}
+
+-- Parses a `{a,b,c}` brace group starting right after `'{'`, returning `(fragment, next_idx)`.
+fn parse_glob_braces(
+    scalars: []int,
+    start: int,
+    end: int,
+    brace_depth: int,
+) -> !<(str, int), Regex::Error> {
+    if brace_depth > MAX_BRACE_DEPTH {
+        return Err(Regex::Error::PatternTooLarge)
+    }
+    var i = start
+    var depth: int = 1
+    var seg_start = i
+    let mut alts: []str = []
+    var closed = false
+    loop {
+        if !in(i, 0..end) || i >= len(scalars) {
+            break
+        }
+        let c = scalars[i]
+        match {
+            c == '{' -> depth += 1
+            c == '}' && depth == 1 -> {
+                -- lint: allow(may_abort, may_diverge) -- brace nesting depth capped at MAX_BRACE_DEPTH (32)
+                let frag = translate_glob(scalars, seg_start, i, brace_depth + 1)?
+                Array::push(mut alts, frag)
+                i += 1
+                closed = true
+                break
+            }
+            c == '}' -> depth -= 1
+            c == ',' && depth == 1 -> {
+                let frag = translate_glob(scalars, seg_start, i, brace_depth + 1)?
+                Array::push(mut alts, frag)
+                seg_start = i + 1
+            }
+            _ -> ()
+        }
+        i += 1
+        recur()
+    }
+    if !closed {
+        return Err(Regex::Error::UnexpectedToken("unclosed '{{' in glob"))
+    }
+    let joined = String::join(ref alts, "|")
+    Ok("(?:{joined})", i)
+}
+
+-- Translates a glob pattern slice `scalars[start..end]` into a Thompson NFA regex fragment.
+fn translate_glob(
+    scalars: []int,
+    start: int,
+    end: int,
+    brace_depth: int,
+) -> !<str, Regex::Error> {
+    let mut parts: []str = []
+    var i = start
+    loop @diverge {
+        if !in(i, 0..end) || i >= len(scalars) {
+            break
+        }
+        let ch = scalars[i]
+        match ch {
+            '*' -> {
+                if i + 1 < end && i + 1 < len(scalars) && scalars[i + 1] == '*' {
+                    i += 2
+                    if i < end && i < len(scalars) && scalars[i] == '/' {
+                        i += 1
+                        Array::push(mut parts, "(?:.*/)?")
+                    } else {
+                        Array::push(mut parts, ".*")
+                    }
+                } else {
+                    i += 1
+                    Array::push(mut parts, "[^/]*")
+                }
+            }
+            '?' -> {
+                i += 1
+                Array::push(mut parts, "[^/]")
+            }
+            '[' -> {
+                let (frag, next_i) = parse_glob_class(scalars, i + 1, end)?
+                Array::push(mut parts, frag)
+                i = next_i
+            }
+            '{' -> {
+                -- lint: allow(may_abort, may_diverge) -- brace nesting depth capped at MAX_BRACE_DEPTH (32)
+                let (frag, next_i) = parse_glob_braces(scalars, i + 1, end, brace_depth)?
+                Array::push(mut parts, frag)
+                i = next_i
+            }
+            '\\' -> {
+                i += 1
+                if i < end && i < len(scalars) {
+                    push_escaped_scalar(mut parts, scalars[i])
+                    i += 1
+                } else {
+                    return Err(Regex::Error::InvalidEscape("trailing backslash in glob"))
+                }
+            }
+            _ -> {
+                push_escaped_scalar(mut parts, ch)
+                i += 1
+            }
+        }
+        recur()
+    }
+    Ok(String::join(ref parts, ""))
+}
+
+-- Compiles a POSIX path glob `src` into a linear-time `Glob`.
+pub fn compile(src: str) -> !<Glob, Regex::Error> {
+    let scalars = String::scalars(src)
+    let n: int = len(scalars)
+    if n == 0 {
+        return Err(Regex::Error::EmptyPattern)
+    }
+    let body = translate_glob(scalars, 0, n, 0)?
+    let re = Regex::compile("^{body}$")?
+    Ok(Glob::(.{ source: src, re }))
+}
+
+-- Returns the original glob pattern string.
+pub fn pattern(g: Glob) -> str {
+    g._.source
+}
+
+-- Returns `true` if `path` matches `g` (full-string match).
+pub fn is_match(g: Glob, path: str) -> bool {
+    Regex::is_match(g._.re, path)
+}

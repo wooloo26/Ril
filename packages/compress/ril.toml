@@ -1,0 +1,19 @@
+[package]
+name = "compress"
+version = "0.1.0"
+edition = "2026"
+description = "Official Ril compression package with zero-GC pure-Ril LZ4 and streaming Deflate/Zlib/Gzip and Zstd"
+
+[[ffi.c]]
+module = "deflate"
+sources = ["c/deflate_zlib.c"]
+defines = ["_POSIX_C_SOURCE=200809L"]
+cflags = ["-std=c11"]
+libs = []
+
+[[ffi.c]]
+module = "zstd"
+sources = ["c/zstd_shim.c"]
+defines = ["_POSIX_C_SOURCE=200809L"]
+cflags = ["-std=c11"]
+libs = []
