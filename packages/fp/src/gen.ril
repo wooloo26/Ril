@@ -34,8 +34,8 @@ pub fn next<T, @E>(gen: Gen<T, @E>) @E -> Step<T, @E> {
     Ctl::resume(k)
 }
 
--- Cancels `gen` cleanly, unwinding its suspended continuation and running its LIFO `defer` blocks.
-pub fn close<T, @E>(gen: Gen<T, @E>) -> () {
+-- Unwinds armed LIFO cleanups. Only direct operations from `@E` can run during cancellation.
+pub fn close<T, @E>(gen: Gen<T, @E>) @E -> () {
     let Gen::(k) = gen
     Ctl::unwind(k)
 }

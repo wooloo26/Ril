@@ -287,6 +287,16 @@ impl Analyzer<'_> {
                 }
             }
         }
+        for (index, &var) in sig.effect_vars.iter().enumerate() {
+            if used_effect_vars.contains(&var)
+                && !facts.contains(&Fact {
+                    owner: fun.owner,
+                    obligation: Obligation::EffectVar(var),
+                })
+            {
+                summary.direct_effect_rows.push(index);
+            }
+        }
         for &var in &used_effect_vars {
             if !sig.effect_vars.contains(&var) {
                 let var_name = &self.program.hir.definition(var).name.value;

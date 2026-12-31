@@ -167,21 +167,13 @@ impl Analyzer<'_> {
                         .extract_ctl_callable(self.ty(self.ast(ctx.file).expr(arg.value).span))
                 {
                     for effect in &c.effects {
-                        if effect == "io" {
-                            self.effect(ctx, ledger, "io", span);
-                        } else {
-                            for op in self.effect_operations(effect) {
-                                if !self.program.hir.is_ctl_operation(op.id) {
-                                    self.use_effect(
-                                        ctx,
-                                        ledger,
-                                        crate::check::Obligation::Operation(op),
-                                        span,
-                                        None,
-                                    );
-                                }
-                            }
-                        }
+                        self.charge_cleanup_effect(ctx, ledger, effect, span, None);
+                    }
+                    for &var in &c.effect_vars {
+                        self.use_effect_var(ctx, ledger, var, true, span);
+                    }
+                    if c.open_effects {
+                        self.use_open_effect(ctx, ledger, true, span);
                     }
                 }
                 return Datum::default();

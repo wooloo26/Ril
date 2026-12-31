@@ -430,6 +430,24 @@ impl Checker<'_> {
                         );
                     }
                 }
+                if !env.flags.shadow
+                    && let Some(call) = self.extract_ctl_callable(&first)
+                {
+                    for label in &call.effects {
+                        if label == "io"
+                            || self
+                                .effect_definition(label)
+                                .is_some_and(|id| self.hir.effect_has_fn(id))
+                        {
+                            env.flow.effects.effects_seen.insert(label.clone());
+                        }
+                    }
+                    env.flow
+                        .effects
+                        .effect_vars_seen
+                        .extend(call.effect_vars.iter().copied());
+                    env.flow.effects.direct_open_effects_seen |= call.open_effects;
+                }
                 self.invalidate_live(
                     env,
                     Code::E0310,

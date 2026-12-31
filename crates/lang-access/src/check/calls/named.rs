@@ -9,6 +9,12 @@ pub(super) struct OpenCallbackArg<'a> {
     pub(super) charge: bool,
 }
 
+pub(super) enum RowSource<'a> {
+    Local(Span),
+    Imported(&'a crate::Summary),
+    Signature { indirect: bool, direct_only: bool },
+}
+
 impl<'program> Analyzer<'program> {
     pub(super) fn callback_parameter(
         &self,
@@ -962,46 +968,96 @@ impl<'program> Analyzer<'program> {
         ledger: &Ledger,
         signature: &Callable,
         span: Span,
-        indirect: bool,
-        direct_only: bool,
+        source: RowSource<'_>,
     ) {
-        let mut row = lang_ty::EffectRow::default();
-        for &var in &signature.effect_vars {
-            if let Some(arg) = self.program.effect_argument(span, var) {
-                row.merge(arg);
-            } else if indirect {
-                row.vars.push(var);
+        use lang_syntax::syntax::ForbiddenBehavior;
+        let mut assigned = lang_ty::EffectRow::default();
+        let direct_only = matches!(
+            source,
+            RowSource::Signature {
+                direct_only: true,
+                ..
+            }
+        );
+        let indirect = matches!(source, RowSource::Signature { indirect: true, .. });
+        let direct = direct_only || signature.forbids_behavior(ForbiddenBehavior::Ctl);
+        for (index, &var) in signature.effect_vars.iter().enumerate() {
+            let Some(row) = self.program.effect_argument(span, var) else {
+                if indirect {
+                    self.use_effect_var(ctx, ledger, var, direct, span);
+                }
+                continue;
+            };
+            assigned.merge(row);
+            let projection = |direct_row| match source {
+                RowSource::Local(owner) => Some(Some(Fact {
+                    owner,
+                    obligation: if direct_row {
+                        Obligation::DirectEffectVar(var)
+                    } else {
+                        Obligation::EffectVar(var)
+                    },
+                })),
+                RowSource::Imported(summary)
+                    if summary.direct_effect_rows.contains(&index) == direct_row =>
+                {
+                    Some(None)
+                }
+                RowSource::Signature { .. } if !direct_row => Some(None),
+                _ => None,
+            };
+            for direct_row in [false, true] {
+                let Some(condition) = projection(direct_row) else {
+                    continue;
+                };
+                for label in &row.concrete {
+                    if direct_row {
+                        self.charge_cleanup_effect(ctx, ledger, label, span, condition.clone());
+                    } else {
+                        let op = if direct_only {
+                            Obligation::DirectEffect(label.clone())
+                        } else {
+                            Obligation::Effect(label.clone())
+                        };
+                        self.use_effect(ctx, ledger, op, span, condition.clone());
+                    }
+                }
+                for &output in &row.vars {
+                    self.use_effect_var_if(
+                        ctx,
+                        ledger,
+                        output,
+                        direct || direct_row,
+                        span,
+                        condition.clone(),
+                    );
+                }
             }
         }
         if let Some(effects) = self.program.effects.effect_applications.get(&span) {
-            let declared = self.applied_labels(signature, span);
             for effect in effects {
-                if !declared.contains(effect) && !row.concrete.contains(effect) {
-                    row.concrete.push(effect.clone());
+                if !self.applied_labels(signature, span).contains(effect)
+                    && !assigned.concrete.contains(effect)
+                {
+                    let obligation = if direct_only {
+                        Obligation::DirectEffect(effect.clone())
+                    } else {
+                        Obligation::Effect(effect.clone())
+                    };
+                    self.use_effect(ctx, ledger, obligation, span, None);
                 }
             }
         }
         if let Some(vars) = self.program.effects.effect_var_applications.get(&span) {
             for &var in vars {
-                if !row.vars.contains(&var) {
-                    row.vars.push(var);
+                if !assigned.vars.contains(&var)
+                    && !(indirect && signature.effect_vars.contains(&var))
+                {
+                    self.use_effect_var(ctx, ledger, var, direct, span);
                 }
             }
         }
-        for label in row.concrete {
-            let obligation = if direct_only {
-                Obligation::DirectEffect(label)
-            } else {
-                Obligation::Effect(label)
-            };
-            self.use_effect(ctx, ledger, obligation, span, None);
-        }
-        let direct =
-            direct_only || signature.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
-        for var in row.vars {
-            self.use_effect_var(ctx, ledger, var, direct, span);
-        }
-        if row.open || (indirect && signature.open_effects) {
+        if assigned.open || indirect && signature.open_effects {
             self.use_open_effect(ctx, ledger, direct, span);
         }
     }
@@ -1042,7 +1098,19 @@ impl<'program> Analyzer<'program> {
                 self.effect(ctx, ledger, &applied, span);
             }
         }
-        self.charge_row_arguments(ctx, ledger, signature, span, indirect, direct_only);
+        self.charge_row_arguments(
+            ctx,
+            ledger,
+            signature,
+            span,
+            owner.map_or(
+                RowSource::Signature {
+                    indirect,
+                    direct_only,
+                },
+                RowSource::Local,
+            ),
+        );
     }
 
     pub(in crate::check) fn link_invocation(&mut self, ctx: &Context, target: &Datum) {

@@ -595,7 +595,13 @@ impl<'program> Analyzer<'program> {
         summary: &Summary,
         span: Span,
     ) {
-        self.charge_row_arguments(ctx, ledger, signature, span, false, false);
+        self.charge_row_arguments(
+            ctx,
+            ledger,
+            signature,
+            span,
+            super::named::RowSource::Imported(summary),
+        );
         for obligation in self.imported_effect_obligations(owner, signature, summary, span) {
             self.use_effect(ctx, ledger, obligation, span, None);
         }

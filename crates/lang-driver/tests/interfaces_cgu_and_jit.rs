@@ -1112,3 +1112,57 @@ pub with fn install() @with(Input<int>) @with(Input<bool>) -> () {
     }
     Ok(())
 }
+
+#[test]
+fn cleanup_effect_rows_preserve_direct_projection_across_interfaces() -> Result<(), String> {
+    let source = r#"
+pub fn close<@E>(k: Ctl<fn() @E -> ()>) @E -> () { Ctl::unwind(k) }
+pub fn relay<@E>(k: Ctl<fn() @E -> ()>) @E -> () { close(k) }
+pub fn resume<@E>(k: Ctl<fn() @E -> ()>) @E -> () { Ctl::resume(k) }
+"#;
+    let interface = Driver
+        .interface(&lib_package(source))
+        .map_err(|e| format!("{e:?}"))?;
+    let wire = interface.encode().map_err(|e| e.to_string())?;
+    for (body, expected) in [
+        (
+            "fn stop(k: Ctl<fn() @Port -> ()>) -> () { with Port::flush = \\-> (); defer Lib::relay(k) }",
+            None,
+        ),
+        (
+            "fn stop(k: Ctl<fn() @Port -> ()>) -> () { defer Lib::close(k) }",
+            Some("E0612"),
+        ),
+        (
+            "fn stop(k: Ctl<fn() @Port -> ()>) -> () { with Port::flush = \\-> (); defer Lib::resume(k) }",
+            Some("E0616"),
+        ),
+        (
+            "fn stop(k: Ctl<fn() @io -> ()>) @no(io) -> () { Lib::relay(k) }",
+            Some("E0628"),
+        ),
+    ] {
+        let entry = format!(
+            "use dep/lib\neff Port {{ fn flush() -> (); fn wait() @ctl -> () }}\n{body}\nfn main() -> () {{}}\n"
+        );
+        for (path, bytes) in [
+            ("dep/lib.ril", source.as_bytes()),
+            ("dep/lib.rili", wire.as_slice()),
+        ] {
+            let mut client = bin_package(&entry);
+            client.insert(path.into(), bytes.to_vec());
+            let errors = Driver.check(&client, Stage::Access).result.diagnostics;
+            if let Some(code) = expected {
+                assert!(
+                    errors
+                        .iter()
+                        .any(|d| d.code.is_some_and(|c| c.as_str() == code)),
+                    "{path} {body}: {errors:?}"
+                );
+            } else {
+                assert!(errors.is_empty(), "{path} {body}: {errors:?}");
+            }
+        }
+    }
+    Ok(())
+}

@@ -13,15 +13,35 @@ impl Analyzer<'_> {
         direct: bool,
         span: Span,
     ) {
+        self.use_effect_var_if(ctx, ledger, var, direct, span, None);
+    }
+
+    pub(super) fn use_effect_var_if(
+        &mut self,
+        ctx: &Context,
+        ledger: &Ledger,
+        var: DefinitionId,
+        direct: bool,
+        span: Span,
+        condition: Option<Fact>,
+    ) {
         if ctx.probing_defer || !ctx.reachable || ctx.handled_effect_vars.contains(&var) {
             return;
         }
+        let mut report = |diagnostic| {
+            if let Some(premise) = &condition {
+                self.deferred_errors
+                    .push((vec![premise.clone()], diagnostic));
+            } else {
+                self.error_diag(diagnostic);
+            }
+        };
         if !direct && ctx.no_ctl.is_some() {
-            self.error(
+            report(Diagnostic::error(
                 Code::E0616,
                 span,
                 "unconstrained effect row parameter may contain ctl and is prohibited in defer cleanup or fn handler arm; constrain with '@no(ctl)'",
-            );
+            ));
         }
         if !direct {
             let unarmed: Vec<_> = ledger
@@ -46,17 +66,53 @@ impl Analyzer<'_> {
                 if handle_span != span {
                     diag = diag.with_label(handle_span, "unarmed must-consume value created here");
                 }
-                self.error_diag(diag);
+                report(diag);
             }
         }
-        self.seed(
-            ctx,
-            if direct {
-                Obligation::DirectEffectVar(var)
-            } else {
-                Obligation::EffectVar(var)
+        self.rules.push(Rule {
+            premises: condition.into_iter().collect(),
+            conclusion: Fact {
+                owner: ctx.owner,
+                obligation: if direct {
+                    Obligation::DirectEffectVar(var)
+                } else {
+                    Obligation::EffectVar(var)
+                },
             },
-        );
+        });
+    }
+
+    /// Cleanup cannot suspend. For a mixed effect charge the direct
+    /// operations individually so a ctl-only instance needs no handler.
+    pub(super) fn charge_cleanup_effect(
+        &mut self,
+        ctx: &Context,
+        ledger: &Ledger,
+        effect: &str,
+        span: Span,
+        condition: Option<Fact>,
+    ) {
+        if effect == "io" {
+            self.use_effect(
+                ctx,
+                ledger,
+                Obligation::DirectEffect(effect.to_owned()),
+                span,
+                condition,
+            );
+            return;
+        }
+        for op in self.effect_operations(effect) {
+            if !self.program.hir.is_ctl_operation(op.id) {
+                self.use_effect(
+                    ctx,
+                    ledger,
+                    Obligation::Operation(op),
+                    span,
+                    condition.clone(),
+                );
+            }
+        }
     }
 
     pub(super) fn use_open_effect(

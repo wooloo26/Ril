@@ -22,6 +22,9 @@ pub struct Summary {
     pub return_allocations: Vec<ReturnAllocation>,
     pub effects: Vec<String>,
     pub effect_uses: Vec<EffectUse>,
+    /// Positions in the declared effect row variables used only for direct operations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct_effect_rows: Vec<usize>,
     pub invocations: Vec<Invocation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mode_calls: Vec<CallbackModeCall>,
@@ -90,6 +93,10 @@ impl Summary {
                 .effects
                 .iter()
                 .all(|effect| self.effects.contains(effect))
+            && self
+                .direct_effect_rows
+                .iter()
+                .all(|i| revised.direct_effect_rows.contains(i))
             && revised.effect_uses.iter().all(|effect| {
                 self.effect_uses.iter().any(|old| {
                     old.effect == effect.effect

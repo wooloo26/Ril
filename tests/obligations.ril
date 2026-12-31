@@ -6707,3 +6707,34 @@ fn bad() -> () {
     with Input<bool>::read = \-> 0
     work()
 }
+
+-- @case unwind_requires_residual_row compile-fail E0612
+fn cancel<@E>(token: Ctl<fn() @E -> int>) -> () { Ctl::unwind(token) }
+
+-- @case unwind_preserves_generic_io compile-fail E0628
+fn cancel<@E>(token: Ctl<fn() @E -> int>) @E -> () { Ctl::unwind(token) }
+fn bad(token: Ctl<fn() @io -> int>) @no(io) -> () { cancel(token) }
+
+-- @case unwind_preserves_generic_direct_effect compile-fail E0612
+eff Log { fn flush() -> () }
+fn cancel<@E>(token: Ctl<fn() @E -> int>) @E -> () { Ctl::unwind(token) }
+fn bad(token: Ctl<fn() @Log -> int>) -> () { cancel(token) }
+
+-- @case unwind_discharges_only_direct_operations_of_generic_effects compile-pass
+eff Port {
+    fn wait() @ctl -> ()
+    fn flush() -> ()
+}
+eff Stop { fn finish() @ctl -> () }
+fn cancel<@E>(token: Ctl<fn() @E -> int>) @E -> () { Ctl::unwind(token) }
+fn forward<@E>(token: Ctl<fn() @E -> int>) @E -> () { cancel(token) }
+fn direct(token: Ctl<fn() @Port -> int>) -> () {
+    with Port::flush = \-> ()
+    defer forward(token)
+}
+fn control(token: Ctl<fn() @Stop -> int>) -> () { defer cancel(token) }
+
+-- @case unwind_does_not_hide_resumption_in_defer compile-fail E0616
+eff Stop { fn finish() @ctl -> () }
+fn invoke<@E>(token: Ctl<fn() @E -> ()>) @E -> () { Ctl::resume(token) }
+fn bad(token: Ctl<fn() @Stop -> ()>) -> () { defer invoke(token) }
