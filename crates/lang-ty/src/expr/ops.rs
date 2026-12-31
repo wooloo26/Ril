@@ -596,18 +596,11 @@ impl Checker<'_> {
             }
             Some(saved)
         } else if name == "??" && a.as_option(self.hir).is_some() {
-            // The fallback runs only for None. As with && and ||, keep
-            // the original state as the alternate short-circuit path.
-            let saved = env.flow.refinements.clone();
-            if self.expr_sum_tag(env.ctx.file, left).as_deref() == Some("Some") {
-                env.flow.refinements.dbm.unsat = true;
-            } else if let Some(place) = self.place(env, left) {
-                env.flow
-                    .refinements
-                    .dbm
-                    .add_is_tag(crate::solver::Atom::Val(place), "None");
-            }
-            Some(saved)
+            let mut present = env.flow.refinements.clone();
+            let (dctx, absent) = env.split_dbm();
+            self.relate_option_tag(dctx, &mut present.dbm, left, true);
+            self.relate_option_tag(dctx, absent, left, false);
+            Some(present)
         } else {
             None
         };

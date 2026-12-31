@@ -7,3 +7,5 @@ pub(crate) mod inspect;
 pub(crate) mod lint;
 pub(crate) mod target;
 pub(crate) mod test;
+
+const NO_ATOMS: &str = "gc,alloc,io,ctl,block,panic,abort,diverge,all";

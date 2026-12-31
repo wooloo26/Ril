@@ -59,6 +59,10 @@ pub struct StdlibFnFact {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_alloc: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_ctl: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_block: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_panic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_abort: bool,
@@ -189,6 +193,8 @@ pub(crate) struct FunctionBehavior {
     pub effects: Vec<String>,
     may_gc: bool,
     may_alloc: bool,
+    may_ctl: bool,
+    may_block: bool,
     may_panic: bool,
     may_abort: bool,
     may_diverge: bool,
@@ -219,34 +225,21 @@ pub(crate) fn classify_function(
             .get(&def_id)
             .is_some_and(|s| s.effect_uses.iter().any(|u| u.effect == "io"));
 
-    if no_filter.gc && gc_class == "gc" {
-        return None;
-    }
-    if no_filter.alloc && matches!(gc_class, "gc" | "alloc") {
-        return None;
-    }
-    if no_filter.io && has_io {
-        return None;
-    }
-    if no_filter.ctl
-        && !callable.forbids_behavior(ForbiddenBehavior::Ctl)
-        && (typed.hir.is_ctl_operation(def_id) || beh.is_some_and(|b| b.may_ctl))
+    let may_ctl = !callable.forbids_behavior(ForbiddenBehavior::Ctl)
+        && (typed.hir.is_ctl_operation(def_id) || beh.is_some_and(|b| b.may_ctl));
+    let may_block =
+        !callable.forbids_behavior(ForbiddenBehavior::Block) && beh.is_some_and(|b| b.may_block);
+    // A polymorphic memory classification is useful to callers but it
+    // does not by itself guarantee an exclusion for arbitrary inputs.
+    if (no_filter.gc && may_gc)
+        || (no_filter.alloc && may_alloc)
+        || (no_filter.io && has_io)
+        || (no_filter.ctl && may_ctl)
+        || (no_filter.block && may_block)
+        || (no_filter.panic && may_panic)
+        || (no_filter.abort && may_abort)
+        || (no_filter.diverge && may_diverge)
     {
-        return None;
-    }
-    if no_filter.block
-        && !callable.forbids_behavior(ForbiddenBehavior::Block)
-        && beh.is_some_and(|b| b.may_block)
-    {
-        return None;
-    }
-    if no_filter.panic && may_panic {
-        return None;
-    }
-    if no_filter.abort && may_abort {
-        return None;
-    }
-    if no_filter.diverge && may_diverge {
         return None;
     }
 
@@ -262,6 +255,8 @@ pub(crate) fn classify_function(
         effects,
         may_gc,
         may_alloc,
+        may_ctl,
+        may_block,
         may_panic,
         may_abort,
         may_diverge,
@@ -348,6 +343,8 @@ pub fn build_stdlib_report(
                 effects,
                 may_gc,
                 may_alloc,
+                may_ctl,
+                may_block,
                 may_panic,
                 may_abort,
                 may_diverge,
@@ -382,6 +379,8 @@ pub fn build_stdlib_report(
                 effects,
                 may_gc,
                 may_alloc,
+                may_ctl,
+                may_block,
                 may_panic,
                 may_abort,
                 may_diverge,

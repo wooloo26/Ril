@@ -28,7 +28,7 @@ pub(crate) struct DocArgs {
     /// Filter functions compatible with `@no(...)` (e.g. `--no gc`).
     #[arg(
         long = "no",
-        value_name = "gc,alloc,io,ctl,block,panic,abort,diverge,all"
+        value_name = super::NO_ATOMS
     )]
     pub(crate) no: Vec<String>,
     /// Include private and package-visible declarations.

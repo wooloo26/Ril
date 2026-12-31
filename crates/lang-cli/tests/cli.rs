@@ -2163,3 +2163,88 @@ fn doc_displays_public_buffer_and_descriptor_operations_without_private_paths() 
         assert!(!text.contains("Native::"), "{text}");
     }
 }
+
+#[test]
+fn local_inspect_and_doc_share_behavior_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("jobs.ril");
+    fs::write(
+        &src,
+        r#"
+pub fn apply(enabled: bool, f: fn() -> int) -> int { if enabled { f() } else { 0 } }
+pub fn skip(f: fn() -> int) -> int { apply(false, f) }
+pub fn active(f: fn() -> int) -> int { apply(true, f) }
+pub fn pure() -> int { 42 }
+pub fn fail() -> int { panic("active") }
+"#,
+    )
+    .unwrap();
+    for profile in ["gc", "alloc", "panic", "abort", "block", "diverge", "all"] {
+        let output = Command::new(ril_bin())
+            .arg("inspect")
+            .arg(&src)
+            .args(["--no", profile, "--symbols-only"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], true, "{report}");
+        let mut symbols = report["symbols"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["sym"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        symbols.sort_unstable();
+        let output = Command::new(ril_bin())
+            .arg("doc")
+            .arg(&src)
+            .args(["--no", profile, "--format", "json"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let mut items = doc["modules"][0]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        items.sort_unstable();
+        assert_eq!(symbols, items, "{profile} -- {report}");
+        assert!(
+            symbols.contains(&"pure") && symbols.contains(&"skip"),
+            "{profile} -- {symbols:?}"
+        );
+        assert!(
+            !symbols.contains(&"apply") && !symbols.contains(&"active"),
+            "{profile} -- {symbols:?}"
+        );
+        if matches!(profile, "panic" | "all") {
+            assert!(!symbols.contains(&"fail"));
+        }
+    }
+}
+
+#[test]
+fn all_no_flags_show_the_complete_builtin_set() {
+    for command in ["check", "build", "run", "doc", "inspect"] {
+        let output = Command::new(ril_bin())
+            .args([command, "--help"])
+            .output()
+            .unwrap();
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            help.contains("gc,alloc,io,ctl,block,panic,abort,diverge,all"),
+            "{command}: {help}"
+        );
+    }
+}

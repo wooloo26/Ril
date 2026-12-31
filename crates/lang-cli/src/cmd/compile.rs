@@ -30,7 +30,7 @@ pub(crate) struct BuildArgs {
     pub(crate) output: Option<PathBuf>,
     #[arg(long, value_name = "native|c|js/node|js/browser|py")]
     pub(crate) target: Option<String>,
-    #[arg(long = "no", value_name = "gc,io,panic,abort,diverge,all")]
+    #[arg(long = "no", value_name = super::NO_ATOMS)]
     pub(crate) no: Vec<String>,
     #[arg(long, value_name = "TRIPLE")]
     pub(crate) triple: Option<String>,
@@ -85,7 +85,7 @@ pub(crate) struct RunArgs {
     pub(crate) path: PathBuf,
     #[arg(long, value_name = "native|c|js/node|js/browser|py")]
     pub(crate) target: Option<String>,
-    #[arg(long = "no", value_name = "gc,io,panic,abort,diverge,all")]
+    #[arg(long = "no", value_name = super::NO_ATOMS)]
     pub(crate) no: Vec<String>,
     #[arg(long, value_name = "CC")]
     pub(crate) cc: Option<String>,

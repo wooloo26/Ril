@@ -27,7 +27,7 @@ pub(crate) struct InspectArgs {
     pub(crate) incremental: Option<PathBuf>,
     #[arg(long, conflicts_with = "incremental")]
     pub(crate) no_incremental: bool,
-    #[arg(long = "no", value_name = "gc,io,panic,abort,diverge,all")]
+    #[arg(long = "no", value_name = super::NO_ATOMS)]
     pub(crate) no: Vec<String>,
     #[arg(long)]
     pub(crate) pretty: bool,
@@ -95,6 +95,7 @@ pub(crate) fn run(args: InspectArgs) -> Result<ExitCode, String> {
         Err(err) => return Ok(emit_fatal(&err, args.pretty)),
     };
     let query = lang_driver::inspect::InspectQuery {
+        no_filter,
         files: args.files,
         symbols: args.symbols,
         at: parsed_at,

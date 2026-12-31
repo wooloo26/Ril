@@ -7227,3 +7227,13 @@ fn full() -> int { end_offset([1, 2]) }
 
 -- @case within_len_does_not_permit_indexing_the_end compile-fail E0362 stage=type
 fn read(xs: []int, idx: int |> WithinLen<xs>) -> int { xs[idx] }
+
+-- @case optional_lookup_fallback_retains_membership compile-pass
+mut fn get_or_add(mut values: [int: int], key: int) -> int where -> in(key, values) {
+    values?[key] ?? { values[key] = 42; 42 }
+}
+
+-- @case optional_lookup_fallback_must_establish_membership compile-fail E0364 stage=type
+ref fn read_only(ref values: [int: int], key: int) -> int where -> in(key, values) {
+    values?[key] ?? 42
+}

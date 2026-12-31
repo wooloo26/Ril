@@ -261,6 +261,39 @@ impl Checker<'_> {
         }
     }
 
+    /// A successful optional map lookup also proves membership. Both an
+    /// explicit comparison against None and a fallback split use this fact.
+    pub(crate) fn relate_option_tag(
+        &self,
+        dctx: DbmCtx<'_>,
+        dbm: &mut Dbm,
+        expr: ExprId,
+        present: bool,
+    ) -> bool {
+        if let Some((base, index)) = self.is_map_safe_index_in(dctx.file, expr)
+            && let Some(place) = self.resolve_place_in(dctx.file, base)
+            && let Some(key) = self.key_expr_to_atom(dctx, dbm, index)
+        {
+            if present {
+                dbm.add_contains(Atom::Val(place), key);
+            } else {
+                dbm.add_not_contains(Atom::Val(place), key);
+            }
+        } else if let Some(tag) = self.expr_sum_tag(dctx.file, expr)
+            && matches!(tag.as_str(), "Some" | "None")
+        {
+            dbm.unsat |= (tag == "Some") != present;
+        } else if let Some(p) = self.resolve_place_in(dctx.file, expr) {
+            if present {
+                dbm.add_not_tag(Atom::Val(p.clone()), "None");
+            }
+            dbm.add_is_tag(Atom::Val(p), if present { "Some" } else { "None" });
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub(crate) fn relate_proofs(&self, env: &mut Env, test: ExprId, truth: bool) {
         let (dctx, dbm) = env.split_dbm();
         self.relate_proofs_in_dbm(dctx, dbm, test, truth);
@@ -472,24 +505,7 @@ impl Checker<'_> {
                     if let Some(cmp_expr) = compared {
                         let non_none =
                             matches!((op.value.as_str(), truth), ("==", false) | ("!=", true));
-                        if let Some((base, index)) = self.is_map_safe_index_in(dctx.file, cmp_expr)
-                            && let Some(c_place) = self.resolve_place_in(dctx.file, base)
-                            && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, index)
-                        {
-                            if non_none {
-                                dbm.add_contains(Atom::Val(c_place), k_atom);
-                            } else {
-                                dbm.add_not_contains(Atom::Val(c_place), k_atom);
-                            }
-                            return;
-                        }
-                        if let Some(p) = self.resolve_place_in(dctx.file, cmp_expr) {
-                            if non_none {
-                                dbm.add_not_tag(Atom::Val(p.clone()), "None".to_owned());
-                                dbm.add_is_tag(Atom::Val(p), "Some".to_owned());
-                            } else {
-                                dbm.add_is_tag(Atom::Val(p), "None".to_owned());
-                            }
+                        if self.relate_option_tag(dctx, dbm, cmp_expr, non_none) {
                             return;
                         }
                     }

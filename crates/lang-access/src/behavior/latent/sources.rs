@@ -75,6 +75,17 @@ pub(super) struct Source {
 }
 
 impl Source {
+    /// The same event under strictly fewer handler requirements already
+    /// covers paths through further resumption of these handlers.
+    fn subsumes(&self, other: &Self) -> bool {
+        self.via_handlers.len() < other.via_handlers.len()
+            && self.kind == other.kind
+            && self.origin == other.origin
+            && self.in_defer == other.in_defer
+            && self.cleanup_only == other.cleanup_only
+            && self.via_handlers.is_subset(&other.via_handlers)
+    }
+
     pub(super) fn direct(fact: BFact) -> Self {
         Self {
             kind: fact.kind,
@@ -94,13 +105,26 @@ impl Sources {
         if when.impossible() {
             return false;
         }
-        match self.0.entry(source) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(when);
-                true
-            }
-            std::collections::btree_map::Entry::Occupied(mut entry) => entry.get_mut().join(&when),
+        if !source.via_handlers.is_empty()
+            && self
+                .0
+                .iter()
+                .any(|(known, guard)| known.subsumes(&source) && guard.covers(&when))
+        {
+            return false;
         }
+        let mut joined = when;
+        if let Some(old) = self.0.get(&source) {
+            let mut updated = old.clone();
+            if !updated.join(&joined) {
+                return false;
+            }
+            joined = updated;
+        }
+        self.0
+            .retain(|key, guard| !source.subsumes(key) || !joined.covers(guard));
+        self.0.insert(source, joined);
+        true
     }
 
     pub(super) fn possible(origin: Origin, cleanup: bool) -> Self {

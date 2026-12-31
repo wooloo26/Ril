@@ -126,6 +126,7 @@ impl AtQuery {
 
 #[derive(Clone, Debug, Default)]
 pub struct InspectQuery {
+    pub no_filter: lang_source::target::NoProfile,
     pub files: Vec<String>,
     pub symbols: Vec<String>,
     pub at: Vec<AtQuery>,
@@ -603,6 +604,28 @@ pub fn build_report_with_mir(
 
     let ok = !diagnostics.iter().any(|d| d.sev == "error");
 
+    let allowed = (!query.no_filter.is_empty()).then(|| {
+        let mut set = BTreeSet::new();
+        if let (Some(typed), Some(analysis)) = (&partial.typed, &partial.analysis) {
+            for &id in typed.callables.keys() {
+                if !typed
+                    .hir
+                    .is_embedded_stdlib_file(typed.hir.definition(id).name.span.file)
+                    && !analysis.tainted_defs.contains(&id)
+                    && stdlib::classify_function(typed, analysis, id, query.no_filter).is_some()
+                {
+                    set.insert(id);
+                }
+            }
+        }
+        set
+    });
+    let matches_profile = |id: Option<lang_hir::DefinitionId>| {
+        allowed
+            .as_ref()
+            .is_none_or(|set| id.is_some_and(|id| set.contains(&id)))
+    };
+
     let mut symbols: Vec<((usize, usize, usize), SymbolFact)> = Vec::new();
     let mut sites: Vec<((usize, usize, usize), SiteFact)> = Vec::new();
 
@@ -619,7 +642,9 @@ pub fn build_report_with_mir(
                 continue;
             }
             let sym_name = display_symbol_name(typed, def_id);
-            if !symbol_matches_filter(&sym_name, &def.name.value, &query.symbols) {
+            if !matches_profile(Some(def_id))
+                || !symbol_matches_filter(&sym_name, &def.name.value, &query.symbols)
+            {
                 continue;
             }
             let full_span = def.stmt.map_or(def.name.span, |s| {
@@ -642,6 +667,9 @@ pub fn build_report_with_mir(
                     if !index.file_matches_filter(closure.span.file, &query.files)
                         || !index.span_matches_at(closure.span, &query.at)
                     {
+                        continue;
+                    }
+                    if !matches_profile(closure.enclosing) {
                         continue;
                     }
                     let enc_name = closure.enclosing.map(|id| display_symbol_name(typed, id));
@@ -705,6 +733,9 @@ pub fn build_report_with_mir(
                         continue;
                     }
                     let enclosing = find_enclosing_fn(typed, via_call.span);
+                    if !matches_profile(enclosing) {
+                        continue;
+                    }
                     let enc_name = enclosing.map(|id| display_symbol_name(typed, id));
                     if !query.symbols.is_empty()
                         && !enc_name.as_deref().is_some_and(|n| {
@@ -752,6 +783,9 @@ pub fn build_report_with_mir(
                     {
                         continue;
                     }
+                    if !matches_profile(w.enclosing) {
+                        continue;
+                    }
                     let enc_name = w.enclosing.map(|id| display_symbol_name(typed, id));
                     if !query.symbols.is_empty()
                         && !enc_name.as_deref().is_some_and(|n| {
@@ -788,6 +822,9 @@ pub fn build_report_with_mir(
                     if !index.file_matches_filter(ec.span.file, &query.files)
                         || !index.span_matches_at(ec.span, &query.at)
                     {
+                        continue;
+                    }
+                    if !matches_profile(ec.enclosing) {
                         continue;
                     }
                     let enc_name = ec.enclosing.map(|id| display_symbol_name(typed, id));
@@ -830,6 +867,9 @@ pub fn build_report_with_mir(
                     continue;
                 }
                 let enclosing = find_enclosing_fn(typed, nd.span);
+                if !matches_profile(enclosing) {
+                    continue;
+                }
                 let enc_name = enclosing.map(|id| display_symbol_name(typed, id));
                 if !query.symbols.is_empty()
                     && !enc_name.as_deref().is_some_and(|n| {
@@ -907,6 +947,9 @@ pub fn build_report_with_mir(
     {
         let mut proved_ops: Vec<((usize, usize, usize), String)> = Vec::new();
         for &span in &typed.proofs.proved_ops {
+            if allowed.is_some() && !matches_profile(find_enclosing_fn(typed, span)) {
+                continue;
+            }
             if typed.hir.is_embedded_stdlib_file(span.file)
                 || !index.file_matches_filter(span.file, &query.files)
                 || !index.span_matches_at(span, &query.at)
@@ -924,6 +967,9 @@ pub fn build_report_with_mir(
         proved_ops.dedup();
         let mut proved_terminating_loops: Vec<((usize, usize, usize), String)> = Vec::new();
         for &span in &typed.proofs.proved_terminating_loops {
+            if allowed.is_some() && !matches_profile(find_enclosing_fn(typed, span)) {
+                continue;
+            }
             if typed.hir.is_embedded_stdlib_file(span.file)
                 || !index.file_matches_filter(span.file, &query.files)
                 || !index.span_matches_at(span, &query.at)
@@ -948,7 +994,9 @@ pub fn build_report_with_mir(
                 continue;
             }
             let sym_name = display_symbol_name(typed, def_id);
-            if symbol_matches_filter(&sym_name, &def.name.value, &query.symbols) {
+            if matches_profile(Some(def_id))
+                && symbol_matches_filter(&sym_name, &def.name.value, &query.symbols)
+            {
                 proved_terminating_fns.push(sym_name);
             }
         }
@@ -969,7 +1017,7 @@ pub fn build_report_with_mir(
     let effect_tiers = if query.wants_effect_tiers()
         && let Some(typed) = &partial.typed
     {
-        collect_effect_tiers(&mut index, typed, query, mir_info)
+        collect_effect_tiers(&mut index, typed, query, mir_info, &matches_profile)
     } else {
         Vec::new()
     };
@@ -993,6 +1041,7 @@ fn collect_effect_tiers(
     typed: &lang_ty::TypedProgram,
     query: &InspectQuery,
     mir_info: Option<&MirEffectInfo>,
+    matches_profile: &impl Fn(Option<lang_hir::DefinitionId>) -> bool,
 ) -> Vec<InspectEffectTier> {
     use lang_hir::Resolution;
     use lang_syntax::syntax::{Ast, Expr, ExprId, GuardArm, Pattern, StmtId, StmtKind};
@@ -1201,6 +1250,9 @@ fn collect_effect_tiers(
             continue;
         }
         let enclosing_id = find_enclosing_fn(typed, site.stmt_span);
+        if !matches_profile(enclosing_id) {
+            continue;
+        }
         let enc_name = enclosing_id.map(|id| display_symbol_name(typed, id));
         if !query.symbols.is_empty()
             && !enc_name.as_deref().is_some_and(|n| {

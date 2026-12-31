@@ -96,6 +96,18 @@ impl Guard {
         self.0.is_none()
     }
 
+    /// Sufficient syntactic implication test for redundant path elimination.
+    /// Every alternative in other has to entail an alternative here.
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        let Some(left) = &self.0 else { return true };
+        let Some(right) = &other.0 else { return false };
+        right.paths.iter().all(|path| {
+            left.paths
+                .iter()
+                .any(|required| required.iter().all(|pred| path.contains(pred)))
+        })
+    }
+
     pub(crate) fn and(&self, other: &Self) -> Self {
         let Some(a) = &self.0 else {
             return other.clone();
