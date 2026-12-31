@@ -13,23 +13,14 @@ use super::{
     BKind, Binding, Call, Collector, Graph, Location, Owner, Suspension, Value, values::Evaluator,
 };
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct Operation {
-    definition: DefinitionId,
-    effect: String,
+use crate::check::Operation;
+
+fn operation(program: &TypedProgram, path: Span) -> Option<Operation> {
+    let id = program.hir.resolve(path)?.definition()?;
+    Operation::at(program, id, path)
 }
 
 impl Operation {
-    fn at(program: &TypedProgram, path: Span) -> Option<Self> {
-        let definition = program.hir.resolve(path)?.definition()?;
-        let effect = program.effects.operation_effects.get(&path)?;
-        let parent = program.hir.operation_effect(definition)?;
-        (program.effect_definition(effect) == Some(parent)).then(|| Self {
-            definition,
-            effect: effect.clone(),
-        })
-    }
-
     fn as_input(&self, program: &TypedProgram, param: DefinitionId) -> Option<Suspension> {
         let lang_ty::Ty::Callable(signature) = program.bindings.get(&param)?.base_ty() else {
             return None;
@@ -40,7 +31,7 @@ impl Operation {
             .position(|label| label == &self.effect)?;
         Some(Suspension {
             effect,
-            operation: program.hir.definition(self.definition).name.value.clone(),
+            operation: program.hir.definition(self.id).name.value.clone(),
         })
     }
 }
@@ -121,7 +112,7 @@ fn boundary(program: &TypedProgram, (file, id): Location) -> Option<Boundary> {
     if !does_not_resume(program, ast, body) {
         return None;
     }
-    let operation = Operation::at(program, handler.operation.span)?;
+    let operation = operation(program, handler.operation.span)?;
     let (site, callee) = direct_call(ast, *next)?;
     Some(Boundary {
         operation,
@@ -147,7 +138,7 @@ impl Graph {
                 continue;
             };
             let rest = Owner::Suspended(cut.site);
-            if Operation::at(program, cut.callee).as_ref() == Some(&cut.operation) {
+            if operation(program, cut.callee).as_ref() == Some(&cut.operation) {
                 // Evaluate the operation's arguments before suspension. A
                 // following expression outside this block still runs now.
                 let suffix = Span::new(cut.site.file, cut.site.end, cut.scope.end);
@@ -227,8 +218,8 @@ impl Graph {
                     break;
                 }
                 if let Some((site, callee)) = direct_call(ast, stmt)
-                    && let Some(op) = Operation::at(program, callee)
-                    && program.hir.is_ctl_operation(op.definition)
+                    && let Some(op) = operation(program, callee)
+                    && program.hir.is_ctl_operation(op.id)
                 {
                     sites.insert(owner, site);
                     self.prefixes.insert((owner, op), Owner::Before(site));
@@ -297,7 +288,7 @@ impl Evaluator<'_> {
             .effect_operations(parent)
             .find(|&id| hir.definition(id).name.value == until.operation)?;
         let op = Operation {
-            definition,
+            id: definition,
             effect: effect.clone(),
         };
         self.producer_value((file, arg), op)

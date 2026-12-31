@@ -91,9 +91,38 @@ impl SchemaRequirement {
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct Operation {
-    id: DefinitionId,
-    effect: String,
+pub(crate) struct Operation {
+    pub(crate) id: DefinitionId,
+    pub(crate) effect: String,
+}
+
+impl Operation {
+    pub(crate) fn at(program: &TypedProgram, id: DefinitionId, occurrence: Span) -> Option<Self> {
+        let parent = program.hir.operation_effect(id)?;
+        let effect = program
+            .effects
+            .operation_effects
+            .get(&occurrence)
+            .cloned()
+            .unwrap_or_else(|| program.hir.effect_label(parent));
+        Some(Self { id, effect })
+    }
+
+    pub(crate) fn label(&self, program: &TypedProgram) -> String {
+        let prefix = if program.hir.is_ctl_operation(self.id) {
+            "@ctl "
+        } else {
+            ""
+        };
+        let name = self
+            .effect
+            .rsplit_once("::")
+            .map_or(self.effect.as_str(), |(_, name)| name);
+        format!(
+            "{prefix}{name}::{}",
+            program.hir.definition(self.id).name.value
+        )
+    }
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]

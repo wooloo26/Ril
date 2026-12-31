@@ -11,12 +11,13 @@ mod witness;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::check::Operation;
 use lang_hir::DefinitionId;
 use lang_source::{
     span::{FileId, Span},
     target::NoProfile,
 };
-use lang_syntax::syntax::{ForbiddenBehavior, Handler, Mode};
+use lang_syntax::syntax::{ForbiddenBehavior, Mode};
 use lang_ty::{Callable, TypedProgram};
 use serde::{Deserialize, Serialize};
 
@@ -73,7 +74,7 @@ pub struct BehaviorSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returned_panic: Option<Vec<ReturnedPanic>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub defer_effects: Vec<String>,
+    pub defer_effects: Vec<crate::EffectUse>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub returned_fields: BTreeMap<String, FieldBehavior>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -292,7 +293,7 @@ pub fn is_total(callable: &Callable, summary: &Summary, behavior: &BehaviorSumma
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Owner {
     Fn(DefinitionId),
-    WithOp(DefinitionId, DefinitionId),
+    WithOp(DefinitionId, usize, DefinitionId),
     Closure(Span),
     /// A producer invoked only up to a particular control operation.
     Before(Span),
@@ -315,6 +316,17 @@ enum BKind {
 }
 
 impl BKind {
+    const ALL: [Self; 8] = [
+        Self::Gc,
+        Self::GcAlloc,
+        Self::Alloc,
+        Self::Ctl,
+        Self::Block,
+        Self::Panic,
+        Self::Abort,
+        Self::Diverge,
+    ];
+
     fn from_forbidden(b: ForbiddenBehavior) -> Self {
         match b {
             ForbiddenBehavior::Gc => Self::Gc,
@@ -360,50 +372,6 @@ struct RuleOrigin {
     follow_premise: Option<usize>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct HandlerKey {
-    is_ctl: bool,
-    op: String,
-}
-
-impl HandlerKey {
-    fn from_handler(handler: &Handler) -> Self {
-        let op = handler
-            .operation
-            .segments
-            .iter()
-            .map(|s| s.name.value.as_str())
-            .collect::<Vec<_>>()
-            .join("::");
-        Self {
-            is_ctl: handler.is_ctl,
-            op,
-        }
-    }
-
-    fn matches_op(&self, op: &str) -> bool {
-        self.op == op || self.op.split("::").next() == Some(op)
-    }
-
-    fn effect_head(&self) -> &str {
-        let eff = self
-            .op
-            .rsplit_once("::")
-            .map_or(self.op.as_str(), |(prefix, _)| {
-                prefix.rsplit("::").next().unwrap_or(prefix)
-            });
-        eff.split('<').next().unwrap_or(eff)
-    }
-
-    fn label(&self) -> String {
-        if self.is_ctl {
-            format!("@ctl {}", self.op)
-        } else {
-            self.op.clone()
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 enum FactoryFieldTarget {
     Fn(DefinitionId),
@@ -446,7 +414,7 @@ struct ClosureMeta {
     effect_ops: Vec<String>,
 }
 
-type HandlerBinding = (HandlerKey, Span, Option<Owner>);
+type HandlerBinding = (Operation, Span, Option<Owner>);
 type CallSiteHandlers = (
     Owner,
     Option<DefinitionId>,
@@ -473,10 +441,10 @@ struct Collector<'a> {
     origins: Vec<RuleOrigin>,
     call_edges: BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span, bool)>>,
     defer_invoked: BTreeMap<DefinitionId, BTreeSet<usize>>,
-    defer_effects: BTreeMap<DefinitionId, BTreeSet<String>>,
+    defer_effects: BTreeMap<DefinitionId, BTreeSet<Operation>>,
     latent: latent::Graph,
     call_site_handlers: Vec<CallSiteHandlers>,
-    param_installed_handlers: BTreeMap<(DefinitionId, usize), Vec<(HandlerKey, Owner)>>,
+    param_installed_handlers: BTreeMap<(DefinitionId, usize), Vec<(Operation, Owner)>>,
     wrapper_cb_sites: Vec<WrapperCbSite>,
     defer_records: Vec<(Span, Option<DefinitionId>, Owner, Owner, bool)>,
     defer_callback_records: Vec<(Span, Option<DefinitionId>, Owner)>,
@@ -488,7 +456,7 @@ struct Collector<'a> {
     with_sites: Vec<WithSiteFact>,
     effect_calls: Vec<EffectCallSiteFact>,
     factory_record_fields: BTreeMap<DefinitionId, BTreeMap<String, FactoryFieldTarget>>,
-    with_fn_ops: BTreeMap<DefinitionId, Vec<(String, DefinitionId)>>,
+    with_fn_ops: BTreeMap<DefinitionId, Vec<(String, Owner)>>,
     ctl_handler_k_params: BTreeSet<DefinitionId>,
 }
 

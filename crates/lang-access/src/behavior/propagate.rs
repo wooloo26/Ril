@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::check::Operation;
 use lang_hir::DefinitionId;
 use lang_source::span::Span;
 
@@ -106,27 +107,15 @@ impl<'a> Collector<'a> {
             if !imported.installed_ops.is_empty()
                 && let Some(callable) = self.program.callables.get(&def_id)
             {
-                let mount = self
-                    .program
-                    .hir
-                    .file(self.program.hir.definition(def_id).name.span.file)
-                    .path
-                    .components()
-                    .next()
-                    .and_then(|c| c.as_os_str().to_str())
-                    .unwrap_or("pkg");
-                for eff in &callable.with_effects {
+                for (index, eff) in callable.with_effects.iter().enumerate() {
                     if let Some(eff_def) = self.program.effect_definition(eff) {
                         for op_id in self.program.hir.effect_operations(eff_def) {
-                            let op_export = self.program.hir.export_name(op_id);
-                            let fb = imported.installed_ops.get(&op_export).or_else(|| {
-                                let pkg_key = op_export
-                                    .strip_prefix(&format!("{mount}/"))
-                                    .map(|rest| format!("pkg/{rest}"));
-                                pkg_key.and_then(|k| imported.installed_ops.get(&k))
-                            });
-                            if let Some(fb) = fb {
-                                let op_owner = Owner::WithOp(def_id, op_id);
+                            let op_name = &self.program.hir.definition(op_id).name.value;
+                            if let Some(fb) =
+                                imported.installed_ops.get(&format!("{index}/{op_name}"))
+                            {
+                                let op_owner = Owner::WithOp(def_id, index, op_id);
+                                let op_export = self.program.hir.export_name(op_id);
                                 let origin = RuleOrigin {
                                     at: None,
                                     call: Some(op_export),
@@ -206,19 +195,108 @@ impl<'a> Collector<'a> {
         }
     }
 
+    pub(super) fn applied_labels(&self, callee: DefinitionId, site: Span) -> &[String] {
+        self.program
+            .effects
+            .instantiated_labels
+            .get(&site)
+            .or_else(|| self.program.callables.get(&callee).map(|sig| &sig.effects))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn applied_deferred_op(
+        &self,
+        callee: DefinitionId,
+        site: Span,
+        mut op: Operation,
+    ) -> Operation {
+        if let Some(sig) = self.program.callables.get(&callee)
+            && let Some(index) = sig
+                .effects
+                .iter()
+                .position(|template| template == &op.effect)
+            && let Some(actual) = self.applied_labels(callee, site).get(index)
+        {
+            op.effect.clone_from(actual);
+        }
+        op
+    }
+
+    pub(super) fn applied_operations(
+        &self,
+        callee: DefinitionId,
+        site: Span,
+    ) -> BTreeSet<Operation> {
+        let mut ops = BTreeSet::new();
+        let declared = self.applied_labels(callee, site);
+        let row = self.program.effects.effect_applications.get(&site);
+        let summary = self.analysis.summaries.get(&callee);
+        for (index, label) in declared.iter().chain(row.into_iter().flatten()).enumerate() {
+            let Some(parent) = self.program.effect_definition(label) else {
+                continue;
+            };
+            if index >= declared.len() && declared.contains(label) {
+                continue;
+            }
+            for id in self.program.hir.effect_operations(parent) {
+                if index < declared.len()
+                    && let Some(summary) = summary
+                {
+                    let mut uses = summary
+                        .effect_uses
+                        .iter()
+                        .filter(|term| term.declaration == index)
+                        .peekable();
+                    if uses.peek().is_some()
+                        && !uses.any(|term| {
+                            term.operation.as_deref().is_none_or(|name| {
+                                name.rsplit("::").next()
+                                    == Some(self.program.hir.definition(id).name.value.as_str())
+                            })
+                        })
+                    {
+                        continue;
+                    }
+                }
+                ops.insert(Operation {
+                    id,
+                    effect: label.clone(),
+                });
+            }
+        }
+        ops
+    }
+
     pub(super) fn propagate_defer_effects(&mut self) {
         for (&def_id, imported) in &self.imports.behaviors {
-            if !imported.defer_effects.is_empty() {
-                self.defer_effects
-                    .entry(def_id)
-                    .or_default()
-                    .extend(imported.defer_effects.iter().cloned());
+            let Some(call) = self.program.callables.get(&def_id) else {
+                continue;
+            };
+            for usage in &imported.defer_effects {
+                if let Some(label) = call.effects.get(usage.declaration)
+                    && let Some(parent) = self.program.effect_definition(label)
+                {
+                    for id in self.program.hir.effect_operations(parent) {
+                        if usage
+                            .operation
+                            .as_ref()
+                            .is_none_or(|name| *name == self.program.hir.definition(id).name.value)
+                        {
+                            self.defer_effects
+                                .entry(def_id)
+                                .or_default()
+                                .insert(Operation {
+                                    id,
+                                    effect: label.clone(),
+                                });
+                        }
+                    }
+                }
             }
         }
         loop {
             let mut changed = false;
-            for (_, caller_opt, callee_id, _call_span, active_handlers) in &self.call_site_handlers
-            {
+            for (_, caller_opt, callee_id, call_span, active_handlers) in &self.call_site_handlers {
                 let Some(caller_id) = *caller_opt else {
                     continue;
                 };
@@ -226,7 +304,8 @@ impl<'a> Collector<'a> {
                     continue;
                 };
                 for op in callee_ops {
-                    let handled = active_handlers.iter().any(|(k, _, _)| k.matches_op(&op));
+                    let op = self.applied_deferred_op(*callee_id, *call_span, op);
+                    let handled = active_handlers.iter().any(|(k, _, _)| *k == op);
                     if !handled && self.defer_effects.entry(caller_id).or_default().insert(op) {
                         changed = true;
                     }
@@ -242,46 +321,19 @@ impl<'a> Collector<'a> {
             // A handler installed inside a returned closure runs when that
             // closure runs, even when the enclosing function has returned.
             if !active_handlers.is_empty() {
-                let mut eff_heads: BTreeSet<String> = BTreeSet::new();
-                if let Some(callable) = self.program.callables.get(&callee_id) {
-                    for head in callable.effect_heads() {
-                        eff_heads.insert(head.to_string());
-                    }
-                }
-                if let Some(callee_summary) = self.analysis.summaries.get(&callee_id) {
-                    for eff in &callee_summary.effects {
-                        let stripped = eff.strip_prefix('@').unwrap_or(eff.as_str());
-                        let base = stripped.split('<').next().unwrap_or(stripped);
-                        let head = base.rsplit("::").next().unwrap_or(base);
-                        eff_heads.insert(head.to_string());
-                    }
-                }
-                for eff_head in eff_heads {
-                    if eff_head == "io" {
-                        continue;
-                    }
-                    let mut seen_ops = BTreeSet::new();
-                    for (op_key, _, handler_owner) in active_handlers.iter().rev() {
-                        if op_key.effect_head() == eff_head
-                            && seen_ops.insert(op_key.op.as_str())
-                            && let Some(owner) = *handler_owner
-                        {
-                            let op_label = op_key.label();
-                            let origin = RuleOrigin {
-                                at: Some(call_span),
-                                call: Some(op_label),
-                                cause: None,
-                                detail: None,
-                                follow_premise: Some(0),
-                            };
-                            self.link(owner, caller, BKind::Gc, origin.clone());
-                            self.link(owner, caller, BKind::GcAlloc, origin.clone());
-                            self.link(owner, caller, BKind::Alloc, origin.clone());
-                            self.link(owner, caller, BKind::Ctl, origin.clone());
-                            self.link(owner, caller, BKind::Block, origin.clone());
-                            self.link(owner, caller, BKind::Panic, origin.clone());
-                            self.link(owner, caller, BKind::Abort, origin.clone());
-                            self.link(owner, caller, BKind::Diverge, origin);
+                for op in self.applied_operations(callee_id, call_span) {
+                    if let Some((key, _, Some(owner))) =
+                        active_handlers.iter().rev().find(|(k, _, _)| *k == op)
+                    {
+                        let origin = RuleOrigin {
+                            at: Some(call_span),
+                            call: Some(key.label(self.program)),
+                            cause: None,
+                            detail: None,
+                            follow_premise: Some(0),
+                        };
+                        for kind in BKind::ALL {
+                            self.link(*owner, caller, kind, origin.clone());
                         }
                     }
                 }
@@ -290,12 +342,10 @@ impl<'a> Collector<'a> {
                 continue;
             };
             for op in callee_ops {
-                let bound = active_handlers
-                    .iter()
-                    .rev()
-                    .find(|(k, _, _)| k.matches_op(&op));
+                let op = self.applied_deferred_op(callee_id, call_span, op);
+                let bound = active_handlers.iter().rev().find(|(k, _, _)| *k == op);
                 if let Some((op_key, with_span, handler_owner)) = bound {
-                    let op_label = op_key.label();
+                    let op_label = op_key.label(self.program);
                     let defer_owner = Owner::Defer(*with_span);
                     if let Some(owner) = *handler_owner {
                         self.link(
@@ -338,11 +388,35 @@ impl<'a> Collector<'a> {
             };
             let mut seen_ops = BTreeSet::new();
             for (op_key, handler_owner) in handlers.into_iter().rev() {
-                if !seen_ops.insert(op_key.op.clone()) {
+                if !seen_ops.insert(op_key.clone()) {
                     continue;
                 }
                 let matches = match &cb_heads {
-                    Some(heads) => heads.iter().any(|h| h == op_key.effect_head()),
+                    Some(labels) => {
+                        let applied = self
+                            .program
+                            .callables
+                            .get(&callee_id)
+                            .and_then(|sig| sig.parameters.get(cb_idx))
+                            .and_then(|param| match param.ty.base_ty() {
+                                lang_ty::Ty::Callable(cb) => {
+                                    cb.effects.iter().position(|e| e == &op_key.effect)
+                                }
+                                _ => None,
+                            })
+                            .and_then(|index| {
+                                let ty = self
+                                    .program
+                                    .effects
+                                    .callback_types
+                                    .get(&(call_span, callee_id, cb_idx))?;
+                                let lang_ty::Ty::Callable(cb) = ty.base_ty() else {
+                                    return None;
+                                };
+                                cb.effects.get(index)
+                            });
+                        labels.contains(applied.unwrap_or(&op_key.effect))
+                    }
                     None => true,
                 };
                 if !matches {
@@ -350,21 +424,17 @@ impl<'a> Collector<'a> {
                 }
                 let origin = RuleOrigin {
                     at: Some(call_span),
-                    call: Some(op_key.label()),
+                    call: Some(op_key.label(self.program)),
                     cause: None,
                     detail: None,
                     follow_premise: Some(0),
                 };
-                self.link(handler_owner, caller_owner, BKind::Gc, origin.clone());
-                self.link(handler_owner, caller_owner, BKind::Alloc, origin.clone());
-                self.link(handler_owner, caller_owner, BKind::Ctl, origin.clone());
-                self.link(handler_owner, caller_owner, BKind::Block, origin.clone());
-                self.link(handler_owner, caller_owner, BKind::Panic, origin.clone());
+                for kind in BKind::ALL {
+                    self.link(handler_owner, caller_owner, kind, origin.clone());
+                }
                 for &post in &post_defers {
                     self.link(handler_owner, post, BKind::Panic, origin.clone());
                 }
-                self.link(handler_owner, caller_owner, BKind::Abort, origin.clone());
-                self.link(handler_owner, caller_owner, BKind::Diverge, origin);
             }
         }
     }

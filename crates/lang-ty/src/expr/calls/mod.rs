@@ -718,7 +718,19 @@ impl Checker<'_> {
             && let Some(row) = self.call_with_effect_row(id, &generics)
         {
             if !row.concrete.is_empty() {
-                self.effects.with_call_effects.insert(span, row.concrete);
+                // Keep each installed operation attached to its declaration,
+                // even if substitution changes the lexical order of labels.
+                let mut labels: Vec<_> = call
+                    .with_effects
+                    .iter()
+                    .map(|label| self.substitute_effect_label(label, &generics))
+                    .collect();
+                for label in row.concrete {
+                    if !labels.contains(&label) {
+                        labels.push(label);
+                    }
+                }
+                self.effects.with_call_effects.insert(span, labels);
             }
             if !row.vars.is_empty() {
                 self.effects.with_call_effect_vars.insert(span, row.vars);

@@ -209,8 +209,8 @@ impl<'a> Collector<'a> {
             });
             let mut installed_ops = BTreeMap::new();
             if let Some(ops) = self.with_fn_ops.get(&fn_id) {
-                for (op_export, op_id) in ops {
-                    let op_owner = Owner::WithOp(fn_id, *op_id);
+                for (op_export, op_owner) in ops {
+                    let op_owner = *op_owner;
                     let op_may_gc = facts.contains(&BFact {
                         owner: op_owner,
                         kind: BKind::Gc,
@@ -302,8 +302,20 @@ impl<'a> Collector<'a> {
                 defer_effects: self
                     .defer_effects
                     .get(&fn_id)
-                    .map(|s| s.iter().cloned().collect())
-                    .unwrap_or_default(),
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|op| {
+                        let sig = self.program.callables.get(&fn_id)?;
+                        Some(crate::EffectUse {
+                            declaration: sig
+                                .effects
+                                .iter()
+                                .position(|label| label == &op.effect)?,
+                            effect: op.effect.clone(),
+                            operation: Some(self.program.hir.definition(op.id).name.value.clone()),
+                        })
+                    })
+                    .collect(),
                 returned_fields,
                 installed_ops,
             };

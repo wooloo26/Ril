@@ -1098,37 +1098,25 @@ impl<'a> Collector<'a> {
                 }
                 if let Some(call) = self.program.callables.get(&def_id).cloned() {
                     let mut recorded_ops = Vec::new();
-                    for eff in &call.with_effects {
+                    for (index, eff) in call.with_effects.iter().enumerate() {
                         if let Some(eff_def) = self.program.effect_definition(eff) {
-                            let eff_short = self.program.hir.definition(eff_def).name.value.clone();
                             for op_id in self.program.hir.effect_operations(eff_def) {
                                 let op_short = &self.program.hir.definition(op_id).name.value;
-                                let op_export = self.program.hir.export_name(op_id);
-                                recorded_ops.push((op_export, op_id));
-                                let suffix = format!("::{op_short}");
-                                if let Some((hkey, hspan, Some(src_owner))) =
-                                    installed.iter().rev().find(|(k, _, _)| {
-                                        k.effect_head() == eff_short && k.op.ends_with(&suffix)
-                                    })
+                                let dst_owner = Owner::WithOp(def_id, index, op_id);
+                                recorded_ops.push((format!("{index}/{op_short}"), dst_owner));
+                                if let Some((hkey, hspan, Some(src_owner))) = installed
+                                    .iter()
+                                    .rev()
+                                    .find(|(k, _, _)| k.id == op_id && &k.effect == eff)
                                 {
-                                    let dst_owner = Owner::WithOp(def_id, op_id);
                                     let origin = RuleOrigin {
                                         at: Some(*hspan),
-                                        call: Some(hkey.label()),
+                                        call: Some(hkey.label(self.program)),
                                         cause: None,
                                         detail: None,
                                         follow_premise: Some(0),
                                     };
-                                    for kind in [
-                                        BKind::Gc,
-                                        BKind::GcAlloc,
-                                        BKind::Alloc,
-                                        BKind::Ctl,
-                                        BKind::Block,
-                                        BKind::Panic,
-                                        BKind::Abort,
-                                        BKind::Diverge,
-                                    ] {
+                                    for kind in BKind::ALL {
                                         self.link(*src_owner, dst_owner, kind, origin.clone());
                                     }
                                 }

@@ -6,7 +6,7 @@ use super::{
     BFact, BKind, Collector, DirectBehaviorSite, EffectCallSiteFact, KnownFieldTarget, Owner,
     RuleOrigin, WalkCtx, WitnessCause, walk::display_def_name,
 };
-use crate::horn;
+use crate::{check::Operation, horn};
 
 impl<'a> Collector<'a> {
     pub(super) fn walk_call_like(
@@ -342,21 +342,14 @@ impl<'a> Collector<'a> {
             && let Some(def_id) = self.resolve_def(path.span)
         {
             // 1a. Effect operation call (`Eff::op(...)`).
-            if let Some(eff_id) = self.program.hir.operation_effect(def_id) {
-                let eff_name = &self.program.hir.definition(eff_id).name.value;
-                let op_short = &self.program.hir.definition(def_id).name.value;
+            if let Some(operation) = Operation::at(self.program, def_id, path.span) {
                 let is_ctl = self.program.hir.is_ctl_operation(def_id);
-                let op_label = if is_ctl {
-                    format!("@ctl {eff_name}::{op_short}")
-                } else {
-                    format!("{eff_name}::{op_short}")
-                };
-                let lookup_key = format!("{eff_name}::{op_short}");
+                let op_label = operation.label(self.program);
                 let bound = ctx
                     .handlers
                     .iter()
                     .rev()
-                    .find(|(k, _, _)| k.op == lookup_key)
+                    .find(|(k, _, _)| *k == operation)
                     .cloned();
                 if ctx.user_file {
                     self.effect_calls.push(EffectCallSiteFact {
@@ -398,7 +391,7 @@ impl<'a> Collector<'a> {
                         self.defer_effects
                             .entry(fn_id)
                             .or_default()
-                            .insert(lookup_key);
+                            .insert(operation);
                     }
                 }
                 return;
@@ -1160,7 +1153,7 @@ impl<'a> Collector<'a> {
             detail: None,
             follow_premise: Some(0),
         };
-        let ctl_handled = self.callee_ctl_all_handled(ctx, def_id);
+        let ctl_handled = self.callee_ctl_all_handled(ctx, def_id, call_span);
         self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Gc, origin.clone());
         if ctx.arena_depth == 0 {
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::GcAlloc, origin.clone());
@@ -1252,41 +1245,26 @@ impl<'a> Collector<'a> {
             call_span,
             ctx.handlers.clone(),
         ));
-        if ctx.in_defer
-            && let Some(callable) = self.program.callables.get(&def_id)
-        {
-            for eff_head in callable.effect_heads() {
-                if eff_head == "io" {
-                    continue;
-                }
-                let mut matched_any = false;
-                for (k, _, handler_owner) in ctx.handlers.iter().rev() {
-                    if k.effect_head() == eff_head {
-                        matched_any = true;
-                        if let Some(owner) = *handler_owner {
-                            let label = k.label();
-                            self.link_in_ctx(
-                                owner,
-                                ctx,
-                                BKind::Panic,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: Some(label.clone()),
-                                    cause: None,
-                                    detail: Some(format!(
-                                        "handler for '{label}' invoked via defer call"
-                                    )),
-                                    follow_premise: Some(0),
-                                },
-                            );
-                        }
+        if ctx.in_defer {
+            for op in self.applied_operations(def_id, call_span) {
+                if let Some((_, _, handler)) = ctx.handlers.iter().rev().find(|(k, _, _)| *k == op)
+                {
+                    if let Some(owner) = *handler {
+                        self.link_in_ctx(
+                            owner,
+                            ctx,
+                            BKind::Panic,
+                            RuleOrigin {
+                                at: Some(call_span),
+                                call: Some(op.label(self.program)),
+                                cause: None,
+                                detail: Some("handler invoked in cleanup".into()),
+                                follow_premise: Some(0),
+                            },
+                        );
                     }
-                }
-                if !matched_any && let Some(fn_id) = ctx.enclosing_fn {
-                    self.defer_effects
-                        .entry(fn_id)
-                        .or_default()
-                        .insert(eff_head.to_owned());
+                } else if let Some(id) = ctx.enclosing_fn {
+                    self.defer_effects.entry(id).or_default().insert(op);
                 }
             }
         }
@@ -1352,13 +1330,7 @@ impl<'a> Collector<'a> {
             if let Some(lang_ty::Ty::Callable(c)) = self.program.types.get(&arg_span) {
                 let cb_heads =
                     if !c.open_effects && c.effect_vars.is_empty() && c.effect_infers.is_empty() {
-                        let mut heads = Vec::new();
-                        for eff in &c.effects {
-                            let base = eff.split('<').next().unwrap_or(eff.as_str());
-                            let head = base.rsplit("::").next().unwrap_or(base);
-                            heads.push(head.to_owned());
-                        }
-                        Some(heads)
+                        Some(c.effects.clone())
                     } else {
                         None
                     };
@@ -1390,7 +1362,7 @@ impl<'a> Collector<'a> {
             .unwrap_or_else(|| args.iter().copied().map(Some).collect())
     }
 
-    fn callee_ctl_all_handled(&self, ctx: &WalkCtx, def_id: DefinitionId) -> bool {
+    fn callee_ctl_all_handled(&self, ctx: &WalkCtx, def_id: DefinitionId, site: Span) -> bool {
         if ctx.handlers.is_empty() {
             return false;
         }
@@ -1403,7 +1375,7 @@ impl<'a> Collector<'a> {
         {
             return false;
         }
-        callable.effects.iter().all(|eff| {
+        self.applied_labels(def_id, site).iter().all(|eff| {
             if !self.program.effect_has_ctl(eff) {
                 return true;
             }
@@ -1420,13 +1392,9 @@ impl<'a> Collector<'a> {
                 return false;
             }
             ctl_ops.into_iter().all(|op_id| {
-                let op_eff = self.program.hir.operation_effect(op_id).unwrap_or(eff_def);
-                let key = format!(
-                    "{}::{}",
-                    self.program.hir.definition(op_eff).name.value,
-                    self.program.hir.definition(op_id).name.value
-                );
-                ctx.handlers.iter().any(|(k, _, _)| k.op == key)
+                ctx.handlers
+                    .iter()
+                    .any(|(k, _, _)| k.id == op_id && &k.effect == eff)
             })
         })
     }

@@ -1075,3 +1075,40 @@ pub fn resume<@E>(k: Ctl<fn() @E -> ()>) @E -> () { Ctl::resume(k) }
     }
     Ok(())
 }
+
+#[test]
+fn installed_handlers_remain_distinct_across_imports() -> Result<(), String> {
+    let source = r#"
+pub eff Input<T> { fn read() -> int }
+pub with fn install() @with(Input<int>) @with(Input<bool>) -> () {
+    with Input<int>::read = \-> 7
+    with Input<bool>::read = \-> panic("only bool")
+}
+"#;
+    let wire = Driver
+        .interface(&lib_package(source))
+        .map_err(|e| format!("{e:?}"))?
+        .encode()
+        .map_err(|e| e.to_string())?;
+    for (ty, fails) in [("int", false), ("bool", true)] {
+        let entry = format!(
+            "use dep/lib as Streams\nfn main() @no(panic) -> () {{ with Streams::install(); let _ = Streams::Input<{ty}>::read() }}\n"
+        );
+        for (path, contents) in [
+            ("dep/lib.ril", source.as_bytes()),
+            ("dep/lib.rili", &wire[..]),
+        ] {
+            let mut client = bin_package(&entry);
+            client.insert(path.into(), contents.to_vec());
+            let errors = Driver.check(&client, Stage::Access).result.diagnostics;
+            assert_eq!(errors.is_empty(), !fails, "{ty} {path}: {errors:?}");
+            assert!(
+                errors
+                    .iter()
+                    .all(|d| d.code == Some(lang_source::diag::Code::E0628)),
+                "{errors:?}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -6639,3 +6639,71 @@ fn invoke(r: .{ f: fn() @no(diverge) -> int }) @no(abort) -> int { call(r.f) }
 -- @case forwarded_field_preserves_declared_guarantees compile-pass
 fn call(f: fn() -> int) -> int { f() }
 fn invoke(r: .{ f: fn() @no(alloc, block, abort) -> int }) @no(alloc, block, abort) -> int { call(r.f) }
+
+-- @case qualified_handler_keeps_behavior compile-fail E0628
+sub Provider { pub eff Input { fn read() -> int } }
+fn bad() @no(panic) -> int {
+    with Provider::Input::read = \-> panic("qualified operation")
+    Provider::Input::read()
+}
+
+-- @case handler_instance_uses_matching_operation compile-fail E0628
+eff Input<T> { fn read() -> int }
+fn bad() @no(panic) -> int {
+    with Input<int>::read = \-> panic("actual handler")
+    with Input<bool>::read = \-> 0
+    Input<int>::read()
+}
+
+-- @case handler_instance_through_named_generic_call compile-fail E0628
+eff Input<T> { fn read() -> int }
+fn read<T>() @Input<T> -> int { Input<T>::read() }
+fn bad() @no(panic) -> int {
+    with Input<int>::read = \-> panic("actual handler")
+    with Input<bool>::read = \-> 0
+    read<int>()
+}
+
+-- @case handler_instance_through_whole_effect_call compile-fail E0628
+eff Input<T> { fn read() -> int }
+fn bad() @no(panic) -> int {
+    with Input<int> = .{ read: \-> panic("actual handler") }
+    with Input<bool> = .{ read: \-> 0 }
+    Input<int>::read()
+}
+
+-- @case handler_instance_keeps_unrelated_operations_separate compile-pass
+eff Input<T> { fn read() -> int }
+fn read<T>() @Input<T> -> int { Input<T>::read() }
+fn direct() @no(panic) -> int {
+    with Input<int>::read = \-> 1
+    with Input<bool>::read = \-> panic("wrong instance")
+    Input<int>::read()
+}
+fn named() @no(panic) -> int {
+    with Input<int>::read = \-> 1
+    with Input<bool>::read = \-> panic("wrong instance")
+    read<int>()
+}
+
+-- @case handler_instance_tracks_host_blocking compile-fail E0628
+use std/io
+eff Input<T> { fn read() -> int }
+fn bad() @io @no(block) -> int {
+    with Input<int>::read = \-> {
+        with Io::host()
+        Io::println("handled")
+        1
+    }
+    with Input<bool>::read = \-> 0
+    Input<int>::read()
+}
+
+-- @case handler_instance_keeps_deferred_operation compile-fail E0628
+eff Input<T> { fn read() -> int }
+fn work() @Input<int> -> () { defer { let _ = Input<int>::read() } }
+fn bad() -> () {
+    with Input<int>::read = \-> panic("cleanup")
+    with Input<bool>::read = \-> 0
+    work()
+}

@@ -295,7 +295,7 @@ pub(super) struct Graph {
     returns: BTreeMap<Owner, Value>,
     demands: BTreeMap<Owner, Sources>,
     suspended: BTreeMap<Owner, BTreeSet<Owner>>,
-    prefixes: BTreeMap<(Owner, suspension::Operation), Owner>,
+    prefixes: BTreeMap<(Owner, crate::check::Operation), Owner>,
 }
 
 impl Graph {

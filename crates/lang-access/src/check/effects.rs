@@ -113,15 +113,7 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn operation(&self, id: DefinitionId, path: Span) -> Option<Operation> {
-        let definition = self.program.hir.operation_effect(id)?;
-        let effect = self
-            .program
-            .effects
-            .operation_effects
-            .get(&path)
-            .cloned()
-            .unwrap_or_else(|| self.program.hir.effect_label(definition));
-        Some(Operation { id, effect })
+        Operation::at(self.program, id, path)
     }
 
     pub(super) fn effect_operations(&self, effect: &str) -> Vec<Operation> {

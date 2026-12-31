@@ -8,7 +8,7 @@ use lang_syntax::syntax::{
 use lang_ty::Ty;
 
 use crate::behavior::{
-    BFact, BKind, Collector, ForbidCheck, ForbidTarget, HandlerKey, Owner, RuleOrigin, WalkCtx,
+    BFact, BKind, Collector, ForbidCheck, ForbidTarget, Operation, Owner, RuleOrigin, WalkCtx,
     WithSiteFact, WitnessCause,
 };
 use crate::horn;
@@ -279,18 +279,15 @@ impl<'a> Collector<'a> {
                         .get(&target_span)
                         .cloned()
                     {
-                        for eff in effects {
+                        for (index, eff) in effects.into_iter().enumerate() {
                             if let Some(eff_def) = self.program.effect_definition(&eff) {
-                                let eff_short =
-                                    self.program.hir.definition(eff_def).name.value.clone();
                                 for op_id in self.program.hir.effect_operations(eff_def) {
-                                    let op_short = &self.program.hir.definition(op_id).name.value;
-                                    let is_ctl = self.program.hir.is_ctl_operation(op_id);
-                                    let handler_key = HandlerKey {
-                                        is_ctl,
-                                        op: format!("{eff_short}::{op_short}"),
+                                    let handler_key = Operation {
+                                        id: op_id,
+                                        effect: eff.clone(),
                                     };
-                                    let op_owner = callee_def.map(|d| Owner::WithOp(d, op_id));
+                                    let op_owner =
+                                        callee_def.map(|d| Owner::WithOp(d, index, op_id));
                                     ctx.handlers.push((handler_key, stmt_span, op_owner));
                                 }
                             }
@@ -423,12 +420,17 @@ impl<'a> Collector<'a> {
             }
             for op_id in op_ids {
                 let op_short = &self.program.hir.definition(op_id).name.value;
-                let orig_eff_id = self.program.hir.operation_effect(op_id).unwrap_or(eff_def);
-                let orig_eff_name = &self.program.hir.definition(orig_eff_id).name.value;
-                let handler_key = HandlerKey {
-                    is_ctl: false,
-                    op: format!("{orig_eff_name}::{op_short}"),
-                };
+                let effect = self
+                    .program
+                    .effects
+                    .effect_handler_ops
+                    .get(&handler.operation.span)
+                    .and_then(|ops| ops.iter().find(|op| op.operation == op_id))
+                    .map_or_else(
+                        || self.program.hir.effect_label(eff_def),
+                        |op| op.effect_label.clone(),
+                    );
+                let handler_key = Operation { id: op_id, effect };
                 let field_owner = fields
                     .as_ref()
                     .and_then(|map| map.get(op_short))
@@ -439,7 +441,12 @@ impl<'a> Collector<'a> {
             return;
         }
         let handler_owner = self.callable_owner(ctx, handler.value);
-        let handler_key = HandlerKey::from_handler(handler);
+        let Some(handler_key) = self
+            .resolve_def(handler.operation.span)
+            .and_then(|id| Operation::at(self.program, id, handler.operation.span))
+        else {
+            return;
+        };
         let handler_span = self.ast(ctx.file).expr(handler.value).span;
         let resolved_op = self.resolve_def(handler.operation.span);
         if handler.is_ctl {
@@ -456,8 +463,8 @@ impl<'a> Collector<'a> {
                     with_span,
                     WitnessCause::CtlStack,
                     format!(
-                        "`with @ctl {}` handler requires coroutine stack (use abort-only `fn ... @ctl -> never` or strictly tail-resumptive `Ctl::resume(k, ...)` in `@no(gc)`)",
-                        handler_key.op
+                        "`with {}` handler requires coroutine stack (use abort-only `fn ... @ctl -> never` or strictly tail-resumptive `Ctl::resume(k, ...)` in `@no(gc)`)",
+                        handler_key.label(self.program)
                     ),
                 );
             }
@@ -467,7 +474,7 @@ impl<'a> Collector<'a> {
         {
             let forbids = op_call.effective_forbid_behaviors();
             if !forbids.is_empty() {
-                let op_name = handler_key.label();
+                let op_name = handler_key.label(self.program);
                 let actual_opaque = self.program.types.get(&handler_span);
                 for behavior in forbids {
                     let target = if let Some(owner) = handler_owner {
@@ -502,7 +509,7 @@ impl<'a> Collector<'a> {
             self.with_sites.push(WithSiteFact {
                 span: with_span,
                 enclosing: ctx.enclosing_fn,
-                op: handler_key.label(),
+                op: handler_key.label(self.program),
                 scope,
                 handler_span,
             });
@@ -638,14 +645,11 @@ impl<'a> Collector<'a> {
                 let def_id = self.resolve_def(path.span)?;
                 if let Some(&owner) = ctx.local_callables.get(&def_id) {
                     Some(owner)
-                } else if let Some(eff_id) = self.program.hir.operation_effect(def_id) {
-                    let eff_name = &self.program.hir.definition(eff_id).name.value;
-                    let op_short = &self.program.hir.definition(def_id).name.value;
-                    let lookup_key = format!("{eff_name}::{op_short}");
+                } else if let Some(key) = Operation::at(self.program, def_id, path.span) {
                     ctx.handlers
                         .iter()
                         .rev()
-                        .find(|(k, _, _)| k.op == lookup_key)
+                        .find(|(k, _, _)| *k == key)
                         .and_then(|(_, _, owner)| *owner)
                         .or(Some(Owner::Fn(def_id)))
                 } else if matches!(
