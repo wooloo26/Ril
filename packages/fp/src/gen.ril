@@ -1,0 +1,73 @@
+-- Linear one-shot algebraic-effect coroutine generators (`fp/gen`, `@gc`).
+--
+-- Backed directly by Ril's one-shot `Ctl` continuations: generators are `linear` handles that
+-- guarantee any early termination runs `Ctl::unwind`, triggering all armed LIFO `defer` cleanups
+-- inside the generator body without leaks.
+
+-- Yield effect suspended inside a `Gen<T>` coroutine body.
+pub eff Yield<T> {
+    fn send(value: T) @ctl -> ()
+}
+
+-- Single step outcome produced by starting or advancing a `Gen<T>`.
+pub type sum Step<T> {
+    Yielded(T, Gen<T>)
+    Done
+}
+
+-- Must-consume suspended generator continuation handle.
+pub linear type(sub) nom Gen<T>(Ctl<fn() -> Step<T>>)
+
+-- Starts running `body` up to its first `Yield<T>::send(v)` or completion (`Step::Done`).
+pub fn start<T>(body: fn() @Yield<T> &.. -> ()) -> Step<T> {
+    let out: Step<T> = {
+        with @ctl Yield<T>::send = \value, k -> Step::Yielded(value, Gen::(k))
+        body()
+        Step::Done
+    }
+    out
+}
+
+-- Advances a suspended `gen` to the next yielded value or completion (`Step::Done`).
+pub fn next<T>(gen: Gen<T>) -> Step<T> {
+    let Gen::(k) = gen
+    Ctl::resume(k)
+}
+
+-- Cancels `gen` cleanly, unwinding its suspended continuation and running its LIFO `defer` blocks.
+pub fn close<T>(gen: Gen<T>) -> () {
+    let Gen::(k) = gen
+    Ctl::unwind(k)
+}
+
+-- Drains a generator starting from `first_step` completely into a fresh array.
+pub fn collect<T>(first_step: Step<T>) -> new []T {
+    let mut out: []T = []
+    loop @diverge first_step as step {
+        match step {
+            Step::Yielded(v, rest) -> {
+                Array::push(mut out, v)
+                recur(next(rest))
+            }
+            Step::Done -> return out
+        }
+    }
+}
+
+-- Collects at most `limit` values from `first_step` and cleanly unwinds the remainder via `close`.
+pub fn take_collect<T>(first_step: Step<T>, limit: U62) -> new []T {
+    let mut out: []T = []
+    loop first_step as step, limit as rem {
+        match step {
+            Step::Yielded(v, rest) ->
+                if rem == 0 {
+                    close(rest)
+                    return out
+                } else {
+                    Array::push(mut out, v)
+                    recur(next(rest), rem - 1)
+                }
+            Step::Done -> return out
+        }
+    }
+}

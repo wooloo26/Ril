@@ -1,0 +1,192 @@
+-- Algebraic FP effect building blocks (`fp/effect`).
+--
+-- Provides `Ask<R>` (reader), `State<S>` (with O(1) snapshot rollback `transaction`), `Fail<E>`
+-- (typed early abort), and `Emit<T>` (push-stream producer + zero-GC fold/count + `@gc` collect).
+
+-- Read-only lexical environment capability (`Reader` equivalent).
+pub eff Ask<R> {
+    fn get() @no(ctl) -> R
+}
+
+-- Installs a constant `@Ask<R>` value for the rest of the current lexical block.
+pub with fn provide_ask<R>(value: R) @with(Ask<R>) -> () {
+    with Ask<R>::get = \-> value
+}
+
+-- Runs `action` with `Ask<R>` bound to `value`.
+pub fn run_ask<R, T, @E>(value: R, action: fn() @Ask<R> @E &.. -> T) @E -> T {
+    with Ask<R>::get = \-> value
+    action()
+}
+
+-- Runs `action` with a locally transformed `@Ask<R>` environment.
+pub fn local_ask<R, T, @E>(
+    transform: fn(R) @& -> R,
+    action: fn() @Ask<R> @E &.. -> T,
+) @Ask<R> @E -> T {
+    let derived = transform(Ask<R>::get())
+    with Ask<R>::get = \-> derived
+    action()
+}
+
+-- Lexical value-state capability (`State` equivalent).
+pub eff State<S> {
+    fn get() @no(ctl) -> S
+    fn put(next: S) @no(ctl) -> ()
+}
+
+-- Transforms the current `@State<S>` via `f`, storing and returning the new state.
+pub fn state_modify<S, @E>(f: fn(S) @E &.. -> S) @State<S> @E -> S {
+    let next = f(State<S>::get())
+    State<S>::put(next)
+    next
+}
+
+-- Runs `action` with `@State<S>` initialized to `init`, returning `(result, final_state)`.
+pub fn run_state<S, T, @E>(init: S, action: fn() @State<S> @E &.. -> T) @E -> (T, S) {
+    var cur = init
+    with {
+        State<S>::get = ^mut \-> cur
+        State<S>::put = ^mut \next -> {
+            cur = next
+        }
+    }
+    let res = action()
+    (res, cur)
+}
+
+-- Runs `action` with `@State<S>` initialized to `init`, returning only the result.
+pub fn eval_state<S, T, @E>(init: S, action: fn() @State<S> @E &.. -> T) @E -> T {
+    let (res, _) = run_state(init, action)
+    res
+}
+
+-- Runs `action` with `@State<S>` initialized to `init`, returning only the final state.
+pub fn exec_state<S, T, @E>(init: S, action: fn() @State<S> @E &.. -> T) @E -> S {
+    let (_, final_state) = run_state(init, action)
+    final_state
+}
+
+-- Runs `action` transactionally against `@State<S>`: if `action` returns `Err(e)`, restores
+-- the O(1) pre-transaction immutable snapshot automatically before returning `Err(e)`.
+pub fn transaction<S, T, E, @Eff>(action: fn() @State<S> @Eff &.. -> !<T, E>)
+    @State<S> @Eff -> !<T, E> {
+    let snapshot = State<S>::get()
+    match action() {
+        Ok(v) -> Ok(v)
+        Err(err) -> {
+            State<S>::put(snapshot)
+            Err(err)
+        }
+    }
+}
+
+-- Typed early-failure effect (`Error` / short-circuiting `Either` equivalent).
+pub eff Fail<E> {
+    fn raise(err: E) @ctl -> never
+}
+
+-- Unwraps `res`, raising `Fail<E>::raise` on `Err`.
+pub fn fail_from_result<T, E>(res: !<T, E>) @Fail<E> -> T {
+    match res {
+        Ok(v) -> v
+        Err(err) -> Fail<E>::raise(err)
+    }
+}
+
+-- Unwraps `opt`, raising `Fail<E>::raise(err)` on `None`.
+pub fn fail_from_option<T, E>(opt: ?T, err: E) @Fail<E> -> T {
+    match opt {
+        Some(v) -> v
+        None -> Fail<E>::raise(err)
+    }
+}
+
+-- Captures `@Fail<E>` inside `action` and converts it into a regular `!<T, E>`.
+pub fn to_result<T, E, @Eff>(action: fn() @Fail<E> @Eff &.. -> T) @Eff -> !<T, E> {
+    let out: !<T, E> = {
+        with @ctl Fail<E>::raise = \err -> Err(err)
+        Ok(action())
+    }
+    out
+}
+
+-- Recovers from `@Fail<E>` inside `action` by invoking `fallback(err)`.
+pub fn recover<T, E, @Eff>(
+    action: fn() @Fail<E> @Eff &.. -> T,
+    fallback: fn(E) @Eff &.. -> T,
+) @Eff -> T {
+    match to_result<T, E>(action) {
+        Ok(v) -> v
+        Err(err) -> fallback(err)
+    }
+}
+
+-- Push-stream producer effect (`Writer` / streaming `Emitter` equivalent).
+pub eff Emit<T> {
+    fn send(item: T) @no(ctl) -> ()
+}
+
+-- Folds every value emitted by `action` into `init` in zero-GC streaming fashion.
+pub fn fold_emit<T, Acc, R, @E>(
+    init: Acc,
+    step: fn(Acc, T) @& @no(ctl) -> Acc,
+    action: fn() @Emit<T> @E &.. -> R,
+) @E -> (R, Acc) {
+    var acc = init
+    with Emit<T>::send = ^mut \item -> {
+        acc = step(acc, item)
+    }
+    let res = action()
+    (res, acc)
+}
+
+-- Counts how many items `action` emits without allocating a collection (`@no(gc)`).
+pub fn count_emit<T, R, @E>(action: fn() @Emit<T> @E &.. -> R) @E -> (R, U62) {
+    let zero: U62 = 0
+    fold_emit<T, U62, R>(
+        zero,
+        \n, _ -> if n < 4611686018427387903 { n + 1 } else { n },
+        action,
+    )
+}
+
+-- Collects all items emitted by `action` into an immutable array.
+pub fn collect_emit<T, R, @E>(action: fn() @Emit<T> @E &.. -> R) @E -> (R, []T) {
+    let mut items: []T = []
+    let res = {
+        with Emit<T>::send = ^mut \item -> {
+            Array::push(mut items, item)
+        }
+        action()
+    }
+    (res, Array::concat([], ref items))
+}
+
+-- Transforms every item emitted by `action` via `f` and forwards it to the outer `@Emit<B>`.
+pub fn map_emit<A, B, R, @E>(
+    f: fn(A) @& @no(ctl) -> B,
+    action: fn() @Emit<A> @E &.. -> R,
+) @Emit<B> @E -> R {
+    with Emit<A>::send = \item -> Emit<B>::send(f(item))
+    action()
+}
+
+-- Forwards only items emitted by `action` satisfying `pred` to the outer `@Emit<T>`.
+pub fn filter_emit<T, R, @E>(
+    pred: fn(T) @& @no(ctl) -> bool,
+    action: fn() @Emit<T> @E &.. -> R,
+) @Emit<T> @E -> R {
+    with Emit<T>::send = \item ->
+        if pred(item) {
+            Emit<T>::send(item)
+        }
+    action()
+}
+
+-- Emits every element of slice `xs` in order.
+pub ref fn emit_slice<T>(ref xs: []T) @Emit<T> -> () {
+    for ref xs as item {
+        Emit<T>::send(item)
+    }
+}

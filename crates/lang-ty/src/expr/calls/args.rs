@@ -6,7 +6,7 @@ use lang_syntax::syntax::{Argument, Expr, ExprId, Mode};
 
 use crate::{
     Callable, Ty,
-    check::{Checker, Env, Phase, substitute},
+    check::{Checker, Env, Phase},
 };
 
 use super::{BoundCallArgs, CallEffectSite, CallMutationKind};
@@ -82,9 +82,10 @@ impl Checker<'_> {
 
         // Determine if any closure/accessor argument needs Phase 2 deferral: ONLY when its
         // substituted parameter type still contains `Ty::Infer` AND a later non-closure arg exists.
+        let ast = self.ast(env.ctx.file);
         let is_closure_like = |expr_id: ExprId| -> bool {
             matches!(
-                self.ast(env.ctx.file).expr(expr_id).value,
+                ast.expr(expr_id).value,
                 Expr::Closure { .. } | Expr::Accessor(_)
             )
         };
@@ -104,7 +105,7 @@ impl Checker<'_> {
             if !has_later_non_closure {
                 continue;
             }
-            let sub_ty = substitute(&parameter.ty, generics);
+            let sub_ty = self.substitute_ty(&parameter.ty, generics);
             if self.contains_infer(&sub_ty) {
                 if let Some(slot) = deferred_mask.get_mut(pos) {
                     *slot = true;
@@ -130,7 +131,7 @@ impl Checker<'_> {
                     .parameters
                     .get(index)
                     .unwrap_or_else(|| lang_source::ice!("bound argument without parameter"));
-                let mut param_ty = substitute(&parameter.ty, generics);
+                let mut param_ty = checker.substitute_ty(&parameter.ty, generics);
                 if !generics.is_empty()
                     && let Some(callee_id) = def_id
                     && crate::check::any_ty(&parameter.ty, &mut |t| matches!(t, Ty::Unknown))

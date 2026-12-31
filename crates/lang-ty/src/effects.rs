@@ -311,7 +311,7 @@ impl Checker<'_> {
             })
             .collect();
         let label = label(self.hir, effect, &arguments);
-        self.effects.effect_instances.insert(
+        self.record_effect_instance(
             label.clone(),
             Instance {
                 definition: effect,
@@ -320,6 +320,21 @@ impl Checker<'_> {
             },
         );
         label
+    }
+
+    fn record_effect_instance(&mut self, label: String, inst: Instance) {
+        let variants = self
+            .effects
+            .effect_instance_variants
+            .entry(label.clone())
+            .or_default();
+        if !variants
+            .iter()
+            .any(|v| v.definition == inst.definition && v.arguments == inst.arguments)
+        {
+            variants.push(inst.clone());
+        }
+        self.effects.effect_instances.insert(label, inst);
     }
 
     /// Resolves `Meta::ops(<@Eff>)` / `<Eff::["op"]>` effect targets (`Effect` or `EffectAlias`)
@@ -634,6 +649,271 @@ impl Checker<'_> {
     ) -> super::EffectRow {
         let (row, _, _) = self.expand_effect_paths(env, paths, false, false);
         row
+    }
+
+    fn generic_arg_match_score(
+        arg: &GenericValue,
+        generics: &HashMap<DefinitionId, GenericValue>,
+    ) -> usize {
+        let mut count = 0;
+        match arg {
+            GenericValue::Type(ty) => {
+                crate::check::visit_ty(ty, &mut |t| {
+                    if let Ty::Param(id) = t
+                        && generics.contains_key(id)
+                    {
+                        count += 1;
+                    }
+                    true
+                });
+            }
+            GenericValue::Data(Value::Type(ty)) => {
+                crate::check::visit_ty(ty, &mut |t| {
+                    if let Ty::Param(id) = t
+                        && generics.contains_key(id)
+                    {
+                        count += 1;
+                    }
+                    true
+                });
+            }
+            GenericValue::Effects(row) => {
+                for v in &row.vars {
+                    if generics.contains_key(v) {
+                        count += 1;
+                    }
+                }
+            }
+            GenericValue::Data(_) => {}
+        }
+        count
+    }
+
+    pub(super) fn substitute_effect_label(
+        &mut self,
+        eff: &str,
+        generics: &HashMap<DefinitionId, GenericValue>,
+    ) -> String {
+        if generics.is_empty() {
+            return eff.to_owned();
+        }
+        let inst = self
+            .effects
+            .effect_instance_variants
+            .get(eff)
+            .and_then(|variants| {
+                variants
+                    .iter()
+                    .filter(|v| !v.arguments.is_empty())
+                    .filter_map(|v| {
+                        let score: usize = v
+                            .arguments
+                            .iter()
+                            .map(|arg| Self::generic_arg_match_score(arg, generics))
+                            .sum();
+                        (score > 0).then_some((score, v))
+                    })
+                    .max_by_key(|(score, _)| *score)
+                    .map(|(_, v)| v.clone())
+            })
+            .or_else(|| {
+                let single = self.effects.effect_instances.get(eff)?;
+                let score: usize = single
+                    .arguments
+                    .iter()
+                    .map(|arg| Self::generic_arg_match_score(arg, generics))
+                    .sum();
+                (score > 0).then(|| single.clone())
+            });
+        let Some(inst) = inst else {
+            return eff.to_owned();
+        };
+        let norm_generics: HashMap<DefinitionId, GenericValue> = generics
+            .iter()
+            .map(|(&id, v)| {
+                let nv = match v {
+                    GenericValue::Type(t) => GenericValue::Type(self.normalize(t)),
+                    GenericValue::Effects(r) => GenericValue::Effects(self.normalize_effect_row(r)),
+                    other => other.clone(),
+                };
+                (id, nv)
+            })
+            .collect();
+        let new_args: Vec<GenericValue> = inst
+            .arguments
+            .iter()
+            .map(|arg| match arg {
+                GenericValue::Type(ty) => {
+                    let sub = self.substitute_ty(ty, &norm_generics);
+                    GenericValue::Type(self.normalize(&sub))
+                }
+                GenericValue::Effects(row) => {
+                    let sub = crate::subst::substitute_effect_row(row, &norm_generics);
+                    GenericValue::Effects(self.normalize_effect_row(&sub))
+                }
+                GenericValue::Data(Value::Type(ty)) => {
+                    let sub = self.substitute_ty(ty, &norm_generics);
+                    GenericValue::Data(Value::Type(Box::new(self.normalize(&sub))))
+                }
+                other => other.clone(),
+            })
+            .collect();
+        let new_label = label(self.hir, inst.definition, &new_args);
+        if new_label != eff {
+            let new_bindings = inst
+                .bindings
+                .iter()
+                .map(|(&k, v)| {
+                    let nv = match v {
+                        GenericValue::Type(ty) => {
+                            let sub = self.substitute_ty(ty, &norm_generics);
+                            GenericValue::Type(self.normalize(&sub))
+                        }
+                        GenericValue::Effects(row) => {
+                            let sub = crate::subst::substitute_effect_row(row, &norm_generics);
+                            GenericValue::Effects(self.normalize_effect_row(&sub))
+                        }
+                        other => other.clone(),
+                    };
+                    (k, nv)
+                })
+                .collect();
+            self.record_effect_instance(
+                new_label.clone(),
+                Instance {
+                    definition: inst.definition,
+                    arguments: new_args,
+                    bindings: new_bindings,
+                },
+            );
+        }
+        new_label
+    }
+
+    pub(super) fn substitute_ty(
+        &mut self,
+        ty: &Ty,
+        generics: &HashMap<DefinitionId, GenericValue>,
+    ) -> Ty {
+        let base = substitute(ty, generics);
+        if generics.is_empty() {
+            return base;
+        }
+        self.instantiate_callable_effects_in_ty(&base, generics)
+    }
+
+    fn instantiate_callable_effects_in_ty(
+        &mut self,
+        ty: &Ty,
+        generics: &HashMap<DefinitionId, GenericValue>,
+    ) -> Ty {
+        match ty {
+            Ty::Callable(call) => {
+                let mut changed = false;
+                let effects: Vec<String> = call
+                    .effects
+                    .iter()
+                    .map(|eff| {
+                        let sub = self.substitute_effect_label(eff, generics);
+                        if sub != *eff {
+                            changed = true;
+                        }
+                        sub
+                    })
+                    .collect();
+                let with_effects: Vec<String> = call
+                    .with_effects
+                    .iter()
+                    .map(|eff| {
+                        let sub = self.substitute_effect_label(eff, generics);
+                        if sub != *eff {
+                            changed = true;
+                        }
+                        sub
+                    })
+                    .collect();
+                let parameters: Vec<crate::Parameter> = call
+                    .parameters
+                    .iter()
+                    .map(|p| {
+                        let new_ty = self.instantiate_callable_effects_in_ty(&p.ty, generics);
+                        if new_ty != p.ty {
+                            changed = true;
+                        }
+                        crate::Parameter {
+                            ty: new_ty,
+                            ..p.clone()
+                        }
+                    })
+                    .collect();
+                let result = self.instantiate_callable_effects_in_ty(&call.result, generics);
+                if result != call.result {
+                    changed = true;
+                }
+                if !changed {
+                    ty.clone()
+                } else {
+                    Ty::Callable(std::sync::Arc::new(crate::Callable {
+                        parameters,
+                        result,
+                        effects,
+                        with_effects,
+                        ..(**call).clone()
+                    }))
+                }
+            }
+            Ty::Refined(inner, r) => {
+                let next = self.instantiate_callable_effects_in_ty(inner, generics);
+                if next == **inner {
+                    ty.clone()
+                } else {
+                    Ty::Refined(Box::new(next), r.clone())
+                }
+            }
+            Ty::Tuple(items) => {
+                let mut changed = false;
+                let next: Vec<crate::Member> = items
+                    .iter()
+                    .map(|m| {
+                        let nt = self.instantiate_callable_effects_in_ty(&m.ty, generics);
+                        if nt != m.ty {
+                            changed = true;
+                        }
+                        crate::Member {
+                            ty: nt,
+                            ..m.clone()
+                        }
+                    })
+                    .collect();
+                if changed { Ty::Tuple(next) } else { ty.clone() }
+            }
+            Ty::Adt(adt) => {
+                let mut changed = false;
+                let args: Vec<GenericValue> = adt
+                    .arguments
+                    .iter()
+                    .map(|arg| match arg {
+                        GenericValue::Type(t) => {
+                            let nt = self.instantiate_callable_effects_in_ty(t, generics);
+                            if nt != *t {
+                                changed = true;
+                            }
+                            GenericValue::Type(nt)
+                        }
+                        other => other.clone(),
+                    })
+                    .collect();
+                if changed {
+                    Ty::Adt(std::sync::Arc::new(crate::Adt {
+                        arguments: args,
+                        ..(**adt).clone()
+                    }))
+                } else {
+                    ty.clone()
+                }
+            }
+            _ => ty.clone(),
+        }
     }
 
     pub(super) fn call_effect_row(

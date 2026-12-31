@@ -13,7 +13,7 @@ use lang_syntax::syntax::{Argument, Expr, ExprId, Mode};
 
 use crate::{
     Callable, Ty,
-    check::{Checker, Env, Phase, substitute},
+    check::{Checker, Env, Phase},
 };
 
 pub(super) enum ResolvedCallee {
@@ -345,7 +345,7 @@ impl Checker<'_> {
         }
         self.types
             .insert(target.span, Ty::Callable(Arc::clone(&call)));
-        let mut result = substitute(&call.result, &generics);
+        let mut result = self.substitute_ty(&call.result, &generics);
         let expected_ret = env.fn_ctx.expected_return.clone();
         if let Some(expect) = &expected_ret {
             self.fits(env, &result, expect);
@@ -621,7 +621,7 @@ impl Checker<'_> {
             }
         }
 
-        let mut result = substitute(&call.result, &generics);
+        let mut result = self.substitute_ty(&call.result, &generics);
         let has_meta = call.parameters.iter().any(|parameter| parameter.is_meta)
             || def_id.is_some_and(|id| self.is_meta_fn(id));
         if let Some(expect) = expected
@@ -1785,7 +1785,8 @@ impl Checker<'_> {
                 continue;
             };
             let norm_arg = self.normalize(raw_arg_ty);
-            let norm_param = self.normalize(&substitute(&param.ty, generics));
+            let sub_param = self.substitute_ty(&param.ty, generics);
+            let norm_param = self.normalize(&sub_param);
             if norm_arg != norm_param {
                 continue;
             }

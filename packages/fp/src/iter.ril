@@ -1,0 +1,285 @@
+-- Effect-fused lazy iterator pipelines (`fp/iter`, `@gc`).
+--
+-- Modeled directly on Ril's algebraic one-shot `@Gen::Yield<T>` effect: `Iter<T>` is an immutable,
+-- replayable stream producer (`fn() @Gen::Yield<T> -> ()`) with zero per-element thunk
+-- allocations, direct `|>` composability, O(1) short-circuiting (`take`, `find`, `any`, `all`)
+-- via `Ctl::unwind`, and leak-free coroutine-backed `zip` via `fp/gen`.
+
+use pkg/effect as Eff
+use pkg/gen
+
+-- Immutable lazy stream producer yielding values via `@Gen::Yield<T>`.
+pub type(sub) nom Iter<T>(fn() @Gen::Yield<T> -> ())
+
+-- Wraps any `@Gen::Yield<T>` producer thunk as a composable `Iter<T>`.
+pub fn from_yield<T>(body: fn() @Gen::Yield<T> -> ()) -> Iter<T> {
+    Iter::(body)
+}
+
+-- Drives `it`, yielding every produced element into the surrounding `@Gen::Yield<T>` handler.
+pub fn to_yield<T>(it: Iter<T>) @Gen::Yield<T> -> () {
+    -- lint: allow(may_diverge) -- driving an arbitrary user iterator producer may not terminate
+    it._()
+}
+
+-- Drives `it`, forwarding every produced element into `@Eff::Emit<T>`.
+pub fn to_emit<T>(it: Iter<T>) @Eff::Emit<T> -> () {
+    with @ctl Gen::Yield<T>::send = \item, k -> {
+        defer(k) Ctl::unwind(k)
+        Eff::Emit<T>::send(item)
+        Ctl::resume(k)
+    }
+    to_yield(it)
+}
+
+-- Returns an empty iterator.
+pub fn empty<T>() -> Iter<T> {
+    Iter::(\-> ())
+}
+
+-- Creates a lazy iterator over immutable array `xs`.
+pub fn from_array<T>(xs: []T) -> Iter<T> {
+    Iter::(\-> {
+        for xs as item {
+            Gen::Yield<T>::send(item)
+        }
+    })
+}
+
+-- Creates a lazy iterator over half-open integer range `start..end`.
+pub fn range(start: int, end: int) -> Iter<int> {
+    Iter::(\-> {
+        if start < end {
+            for start..end as i {
+                Gen::Yield<int>::send(i)
+            }
+        }
+    })
+}
+
+-- Creates a lazy iterator from an unfold step function `f(state) -> ?(item, next_state)`.
+pub fn unfold<S, T>(init: S, f: fn(S) -> ?(T, S)) -> Iter<T> {
+    Iter::(\-> {
+        loop @diverge init as state {
+            match f(state) {
+                Some(item, next_state) -> {
+                    Gen::Yield<T>::send(item)
+                    recur(next_state)
+                }
+                None -> return
+            }
+        }
+    })
+}
+
+-- Lazily maps every element of `it` via `f`.
+pub fn map<A, B>(it: Iter<A>, f: fn(A) -> B) -> Iter<B> {
+    Iter::(\-> {
+        with @ctl Gen::Yield<A>::send = \a, k -> {
+            defer(k) Ctl::unwind(k)
+            Gen::Yield<B>::send(f(a))
+            Ctl::resume(k)
+        }
+        to_yield(it)
+    })
+}
+
+-- Lazily retains only elements satisfying `pred`.
+pub fn filter<T>(it: Iter<T>, pred: fn(T) -> bool) -> Iter<T> {
+    Iter::(\-> {
+        with @ctl Gen::Yield<T>::send = \item, k -> {
+            defer(k) Ctl::unwind(k)
+            if pred(item) {
+                Gen::Yield<T>::send(item)
+            }
+            Ctl::resume(k)
+        }
+        to_yield(it)
+    })
+}
+
+-- Lazily filters and maps elements in a single step.
+pub fn filter_map<A, B>(it: Iter<A>, f: fn(A) -> ?B) -> Iter<B> {
+    Iter::(\-> {
+        with @ctl Gen::Yield<A>::send = \a, k -> {
+            defer(k) Ctl::unwind(k)
+            if let Some(b) = f(a) {
+                Gen::Yield<B>::send(b)
+            }
+            Ctl::resume(k)
+        }
+        to_yield(it)
+    })
+}
+
+fn take_drive<T>(it: Iter<T>, n: U62) @Gen::Yield<T> -> () {
+    if n > 0 {
+        var rem = n
+        with @ctl Gen::Yield<T>::send = ^mut \item, k -> {
+            defer(k) Ctl::unwind(k)
+            Gen::Yield<T>::send(item)
+            if rem > 1 {
+                rem -= 1
+                Ctl::resume(k)
+            } else {
+                Ctl::unwind(k)
+            }
+        }
+        to_yield(it)
+    }
+}
+
+-- Lazily yields at most `n` elements from `it`, unwinding the upstream producer via `Ctl::unwind`.
+pub fn take<T>(it: Iter<T>, n: U62) -> Iter<T> {
+    Iter::(\-> take_drive(it, n))
+}
+
+fn skip_drive<T>(it: Iter<T>, n: U62) @Gen::Yield<T> -> () {
+    var rem = n
+    with @ctl Gen::Yield<T>::send = ^mut \item, k -> {
+        defer(k) Ctl::unwind(k)
+        if rem > 0 {
+            rem -= 1
+        } else {
+            Gen::Yield<T>::send(item)
+        }
+        Ctl::resume(k)
+    }
+    to_yield(it)
+}
+
+-- Lazily skips the first `n` elements of `it`.
+pub fn skip<T>(it: Iter<T>, n: U62) -> Iter<T> {
+    Iter::(\-> skip_drive(it, n))
+}
+
+fn enumerate_drive<T>(it: Iter<T>) @Gen::Yield<(U62, T)> -> () {
+    var idx: U62 = 0
+    with @ctl Gen::Yield<T>::send = ^mut \item, k -> {
+        defer(k) Ctl::unwind(k)
+        Gen::Yield<(U62, T)>::send((idx, item))
+        if idx < 4611686018427387903 {
+            idx += 1
+        }
+        Ctl::resume(k)
+    }
+    to_yield(it)
+}
+
+-- Lazily pairs each element with its 0-based index.
+pub fn enumerate<T>(it: Iter<T>) -> Iter<(U62, T)> {
+    Iter::(\-> enumerate_drive(it))
+}
+
+-- Lazily chains `second` after `first` finishes.
+pub fn chain<T>(first: Iter<T>, second: Iter<T>) -> Iter<T> {
+    Iter::(\-> {
+        to_yield(first)
+        to_yield(second)
+    })
+}
+
+-- Lazily zips two iterators, stopping as soon as either ends and cleanly unwinding any remaining
+-- suspended generator continuations via `defer`.
+pub fn zip<A, B>(a: Iter<A>, b: Iter<B>) -> Iter<(A, B)> {
+    Iter::(\-> {
+        let s0 = Gen::start<A>(\-> to_yield(a))
+        let s1 = Gen::start<B>(\-> to_yield(b))
+        loop @diverge s0 as sa, s1 as sb {
+            match (sa, sb) {
+                (Gen::Step::Yielded(va, ga), Gen::Step::Yielded(vb, gb)) -> {
+                    defer(ga) Gen::close(ga)
+                    defer(gb) Gen::close(gb)
+                    Gen::Yield<(A, B)>::send((va, vb))
+                    recur(Gen::next(ga), Gen::next(gb))
+                }
+                (Gen::Step::Yielded(_, ga), Gen::Step::Done) -> {
+                    Gen::close(ga)
+                    return
+                }
+                (Gen::Step::Done, Gen::Step::Yielded(_, gb)) -> {
+                    Gen::close(gb)
+                    return
+                }
+                (Gen::Step::Done, Gen::Step::Done) -> return
+            }
+        }
+    })
+}
+
+-- Folds all elements of `it` into `init`.
+pub fn fold<T, Acc, @E>(it: Iter<T>, init: Acc, f: fn(Acc, T) @E &.. -> Acc) @E -> Acc {
+    var acc = init
+    with @ctl Gen::Yield<T>::send = ^mut \item, k -> {
+        defer(k) Ctl::unwind(k)
+        acc = f(acc, item)
+        Ctl::resume(k)
+    }
+    to_yield(it)
+    acc
+}
+
+-- Collects all elements of `it` into a fresh array.
+pub fn collect<T>(it: Iter<T>) -> new []T {
+    let mut out: []T = []
+    with @ctl Gen::Yield<T>::send = ^mut \item, k -> {
+        Array::push(mut out, item)
+        Ctl::resume(k)
+    }
+    to_yield(it)
+    out
+}
+
+-- Returns the first element satisfying `pred`, unwinding the producer immediately on match.
+pub fn find<T, @E>(it: Iter<T>, pred: fn(T) @E &.. -> bool) @E -> ?T {
+    let out: ?T = {
+        with @ctl Gen::Yield<T>::send = \item, k -> {
+            defer(k) Ctl::unwind(k)
+            if pred(item) {
+                Ctl::unwind(k)
+                Some(item)
+            } else {
+                Ctl::resume(k)
+            }
+        }
+        to_yield(it)
+        None
+    }
+    out
+}
+
+-- Reports whether any element satisfies `pred`, short-circuiting on the first match.
+pub fn any<T, @E>(it: Iter<T>, pred: fn(T) @E &.. -> bool) @E -> bool {
+    find(it, pred) != None
+}
+
+-- Reports whether every element satisfies `pred`, unwinding immediately on the first failure.
+pub fn all<T, @E>(it: Iter<T>, pred: fn(T) @E &.. -> bool) @E -> bool {
+    let out: bool = {
+        with @ctl Gen::Yield<T>::send = \item, k -> {
+            defer(k) Ctl::unwind(k)
+            if !pred(item) {
+                Ctl::unwind(k)
+                false
+            } else {
+                Ctl::resume(k)
+            }
+        }
+        to_yield(it)
+        true
+    }
+    out
+}
+
+-- Counts the number of elements produced by `it`.
+pub fn count<T>(it: Iter<T>) -> U62 {
+    var n: U62 = 0
+    with @ctl Gen::Yield<T>::send = ^mut \_, k -> {
+        if n < 4611686018427387903 {
+            n += 1
+        }
+        Ctl::resume(k)
+    }
+    to_yield(it)
+    n
+}

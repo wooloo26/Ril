@@ -811,10 +811,9 @@ impl Checker<'_> {
                 let rep = cached.clone();
                 return (rep != Ty::Adt(Arc::new(adt.clone()))).then_some(rep);
             }
-        } else if let Some(layout) = self.adts.nominal_layouts.get(&adt.definition) {
+        } else if let Some(layout) = self.adts.nominal_layouts.get(&adt.definition).cloned() {
             if adt.arguments.is_empty() {
-                let rep = layout.clone();
-                return (rep != Ty::Adt(Arc::new(adt.clone()))).then_some(rep);
+                return (layout != Ty::Adt(Arc::new(adt.clone()))).then_some(layout);
             }
             let def = self.hir.definition(adt.definition);
             if let Some(stmt) = def.stmt
@@ -833,7 +832,7 @@ impl Checker<'_> {
                         Some((id, value.clone()))
                     })
                     .collect();
-                let rep = crate::check::substitute(layout, &args);
+                let rep = self.substitute_ty(&layout, &args);
                 return (rep != Ty::Adt(Arc::new(adt.clone()))).then_some(rep);
             }
         }

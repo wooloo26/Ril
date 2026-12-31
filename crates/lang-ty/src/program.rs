@@ -222,6 +222,7 @@ pub struct EffectHandlerOp {
 #[derive(Default)]
 pub struct EffectTables {
     pub effect_instances: BTreeMap<String, effects::Instance>,
+    pub(crate) effect_instance_variants: HashMap<String, Vec<effects::Instance>>,
     pub operation_effects: HashMap<Span, String>,
     pub operation_instances: HashMap<Span, effects::Instance>,
     pub effect_handler_ops: HashMap<Span, Vec<EffectHandlerOp>>,

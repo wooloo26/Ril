@@ -1,0 +1,24 @@
+-- Official Ril functional programming package (`fp`).
+--
+-- Thin package root exporting shared lightweight error definitions. Submodules are imported
+-- directly on demand:
+-- - `fp/fn` (`@no(gc)` combinators + `@gc` higher-order adapters)
+-- - `fp/order` (`@no(gc)` total-order combinators over `Core::Ordering`)
+-- - `fp/effect` (`@no(gc)` `Ask`, `State` with snapshot rollback `transaction`, `Fail`, `Emit`)
+-- - `fp/data` (`@no(gc)` `Either<L, R>` and accumulative `Validation<T, E>`)
+-- - `fp/iter` (`@gc` consuming pull-based iterator pipelines)
+-- - `fp/gen` (`@gc` linear one-shot `Ctl` coroutine generators)
+
+-- Structured error sum for FP collection and generator operations.
+pub type sum Error {
+    EmptyInput
+    Cancelled
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::EmptyInput -> "functional operation received empty input"
+        Error::Cancelled -> "functional stream was cancelled"
+    }
+}
