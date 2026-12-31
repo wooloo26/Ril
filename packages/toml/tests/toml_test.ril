@@ -104,13 +104,13 @@ fn toml_deep_arrays_and_dotted_keys_use_explicit_stacks() -> () {
     let closes = String::repeat("]", 1200)
     let nested = "value = {opens}1{closes}\n"
     Test::assert_eq(Toml::stringify(Test::expect_ok(Toml::parse(nested))), nested)
-    let _ = Test::expect_err(Toml::parse("value = {opens}1"))
+    Test::expect_err(Toml::parse("value = {opens}1"))
     let path = String::repeat("part.", 512)
     let deep = Test::expect_ok(Toml::parse("{path}leaf = 1"))
     Test::assert(String::contains(Toml::stringify(deep), "leaf = 1"))
     let tables = String::repeat("{{ k = ", 320)
     let ends = String::repeat(" }}", 320)
-    let _ = Test::expect_ok(Toml::parse("key = {tables}0{ends}"))
+    Test::expect_ok(Toml::parse("key = {tables}0{ends}"))
     let _ = Test::expect_err(Toml::parse("key = {tables}0"))
 }
 
@@ -128,7 +128,7 @@ fn toml_tables_update_only_the_latest_array_item() -> () {
         let Some(Toml::Value::Table(child)) = item?["child"] else { panic("missing child") }
         Test::assert_eq(child?["flag"], Some(Toml::Value::Bool(i == 0)))
     }
-    let _ = Test::expect_err(Toml::parse("x = {{ a = 1, a.b = 2 }}"))
-    let _ = Test::expect_err(Toml::parse("x = [1, 2}}\n"))
+    Test::expect_err(Toml::parse("x = {{ a = 1, a.b = 2 }}"))
+    Test::expect_err(Toml::parse("x = [1, 2}}\n"))
     let _ = Test::expect_err(Toml::parse("x = {{a = 1 b = 2}}"))
 }

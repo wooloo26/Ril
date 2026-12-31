@@ -90,35 +90,37 @@ fn console_and_json_lines_handlers() -> () {
     )
 }
 
-fn verify_nogc_raw_log() @no(gc) -> I32 {
-    var count: I32 = 0
+meta[Test::Case]
+fn log_nogc_raw_boundary() @no(gc) -> () {
+    var delivered = false
+    var duplicate = false
     var last_len: U62 = 0
     with Log::RawLog::write = \lvl, ref msg -> {
         if Log::level_enabled(lvl, Log::Level::Info) {
-            if count < 1000000 {
-                count += 1
-            }
+            if delivered { duplicate = true }
+            delivered = true
             last_len = len(ref msg)
         }
     }
-    let tag = Log::level_ascii(Log::Level::Warn)
-    if len(tag) != 4 {
-        return 1
-    }
+    Test::assert(len(Log::level_ascii(Log::Level::Warn)) == len(bytes"WARN"))
     let msg: [4]U8 = ['p', 'i', 'n', 'g']
     Log::raw_emit(Log::Level::Debug, msg)
+    Test::assert(!delivered)
     Log::raw_emit(Log::Level::Warn, msg)
-    if count != 1 || last_len != 4 {
-        return 2
-    }
+    Test::assert(delivered && !duplicate && last_len == len(msg))
     with Log::raw_noop()
     Log::raw_emit(Log::Level::Error, msg)
-    0
+    Test::assert(!duplicate)
 }
 
 meta[Test::Case]
-fn log_nogc_raw_boundary() @no(gc) -> () {
-    if verify_nogc_raw_log() != 0 {
-        panic("log @no(gc) verification failed")
-    }
+fn json_lines_preserve_unicode_and_escape_control_characters() -> () {
+    let record = Log::Record::(.{
+        level: Log::Level::Info,
+        target: "模块",
+        message: "中\n😀\u{1}尾",
+        fields: [Log::field("键", "\"值\"")],
+    })
+    let expected = "{{\"level\":\"INFO\",\"target\":\"模块\",\"message\":\"中\\n😀\\u0001尾\",\"fields\":{{\"键\":\"\\\"值\\\"\"}}}}"
+    Test::assert_eq(Log::format_json_line(record), expected)
 }

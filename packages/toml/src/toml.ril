@@ -40,11 +40,11 @@ pub type sum Value {
     Table([str: Value])
 }
 
-meta let BACKSPACE: str = String::from_scalar(8) ?? ""
-meta let FORM_FEED: str = String::from_scalar(12) ?? ""
+meta let BACKSPACE: str = "\u{8}"
+meta let FORM_FEED: str = "\u{C}"
 
-fn slice_utf8(data: bytes, start: int, end: int) -> str {
-    String::decode_utf8(data?[start..end] ?? bytes"") ?? ""
+fn decode_text(data: bytes, pos: U62) -> !<str, Error> {
+    Option::to_result(String::decode_utf8(data), Error::Syntax(pos, "invalid UTF-8 in TOML text"))
 }
 
 fn is_inline_ws(b: U8) -> bool {
@@ -167,26 +167,25 @@ mut fn skip_optional_newline(mut c: Bytes::Cursor) -> () {
     ()
 }
 
-mut fn consume_trailing_quotes(mut c: Bytes::Cursor, mut out: String::Builder) -> () {
+mut fn consume_trailing_quotes(mut c: Bytes::Cursor, mut out: Bytes::Builder) -> () {
     if Bytes::Cursor::consume_byte(mut c, '"') {
-        String::Builder::push(mut out, "\"")
+        Bytes::Builder::push_u8(mut out, '"')
         if Bytes::Cursor::consume_byte(mut c, '"') {
-            String::Builder::push(mut out, "\"")
+            Bytes::Builder::push_u8(mut out, '"')
         }
     }
 }
 
 mut fn parse_multiline_basic_string(mut c: Bytes::Cursor) -> !<str, Error> {
     skip_optional_newline(mut c)
-    let mut out = String::Builder::create()
-    let data = c._.data
-    let max_steps = len(data) - Bytes::Cursor::position(ref c) + 2
+    let mut out = Bytes::Builder::create()
+    let start = Bytes::Cursor::position(ref c)
+    let max_steps = len(c._.data) - start + 1
     for 0..max_steps {
         if Bytes::Cursor::consume(mut c, bytes"\"\"\"") {
             consume_trailing_quotes(mut c, mut out)
-            return Ok(String::Builder::finish(ref out))
+            return decode_text(Bytes::Builder::finish(ref out), start)
         }
-        let pos = Bytes::Cursor::position(ref c)
         let Some(ch) = next_byte(mut c) else {
             return Err(Error::UnexpectedEof)
         }
@@ -201,10 +200,10 @@ mut fn parse_multiline_basic_string(mut c: Bytes::Cursor) -> !<str, Error> {
                 )
             } else {
                 Bytes::Cursor::set_position(mut c, peek_after)
-                String::Builder::push(mut out, parse_basic_escape(mut c)?)
+                Bytes::Builder::push_str(mut out, parse_basic_escape(mut c)?)
             }
         } else {
-            String::Builder::push(mut out, slice_utf8(data, pos, pos + 1))
+            Bytes::Builder::push_u8(mut out, ch)
         }
     }
     Err(Error::UnexpectedEof)
@@ -223,58 +222,35 @@ mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, Error> {
     let mut b = String::Builder::create()
     let init_pos = Bytes::Cursor::position(ref c)
     let max_steps = n - init_pos + 1
-    for 0..max_steps, (init_pos, init_pos) as (pos, seg_start) {
-        if !in(pos, 0..n) {
+    var pos: U62 = init_pos
+    var seg_start: U62 = init_pos
+    for 0..max_steps {
+        if pos >= n {
             return Err(Error::UnexpectedEof)
         }
         let ch = data[pos]
         match {
             ch == '"' -> {
                 if pos > seg_start {
-                    String::Builder::push(mut b, slice_utf8(data, seg_start, pos))
+                    String::Builder::push(mut b, decode_text(data[seg_start..pos], seg_start)?)
                 }
                 Bytes::Cursor::set_position(mut c, pos + 1)
                 return Ok(String::Builder::finish(ref b))
             }
             ch == '\\' -> {
                 if pos > seg_start {
-                    String::Builder::push(mut b, slice_utf8(data, seg_start, pos))
+                    String::Builder::push(mut b, decode_text(data[seg_start..pos], seg_start)?)
                 }
                 Bytes::Cursor::set_position(mut c, pos + 1)
                 String::Builder::push(mut b, parse_basic_escape(mut c)?)
-                let next_pos = Bytes::Cursor::position(ref c)
-                (next_pos, next_pos)
+                pos = Bytes::Cursor::position(ref c)
+                seg_start = pos
             }
             ch == '\n' || ch == '\r' -> return Err(Error::Syntax(
                 pos,
                 "unescaped newline in basic string",
             ))
-            _ -> (pos + 1, seg_start)
-        }
-    }
-    Err(Error::UnexpectedEof)
-}
-
-mut fn parse_multiline_literal_string(mut c: Bytes::Cursor) -> !<str, Error> {
-    skip_optional_newline(mut c)
-    let body_start = Bytes::Cursor::position(ref c)
-    let data = c._.data
-    let n = len(data)
-    let max_steps = n - body_start + 1
-    for 0..max_steps {
-        let pos = Bytes::Cursor::position(ref c)
-        if Bytes::Cursor::consume(mut c, bytes"'''") {
-            var extra: U62 = 0
-            if Bytes::Cursor::consume_byte(mut c, '\'') {
-                extra += 1
-                if Bytes::Cursor::consume_byte(mut c, '\'') {
-                    extra += 1
-                }
-            }
-            return Ok(slice_utf8(data, body_start, pos + extra))
-        }
-        if next_byte(mut c) == None {
-            return Err(Error::UnexpectedEof)
+            _ -> pos += 1
         }
     }
     Err(Error::UnexpectedEof)
@@ -285,23 +261,30 @@ mut fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, Error> {
     if !Bytes::Cursor::consume_byte(mut c, '\'') {
         return Err(Error::Syntax(start, "expected single quote"))
     }
-    if Bytes::Cursor::consume(mut c, bytes"''") {
-        return parse_multiline_literal_string(mut c)
-    }
-    let body_start = Bytes::Cursor::position(ref c)
+    let multiline = Bytes::Cursor::consume(mut c, bytes"''")
+    if multiline { skip_optional_newline(mut c) }
     let data = c._.data
+    let body_start = Bytes::Cursor::position(ref c)
     let n = len(data)
-    let max_steps = n - body_start + 1
-    for 0..max_steps {
-        let pos = Bytes::Cursor::position(ref c)
-        let Some(ch) = next_byte(mut c) else {
-            return Err(Error::UnexpectedEof)
-        }
-        if ch == '\'' {
-            return Ok(slice_utf8(data, body_start, pos))
-        }
-        if ch == '\n' || ch == '\r' {
+    for body_start..n as pos {
+        let ch = data[pos]
+        if !multiline && (ch == '\n' || ch == '\r') {
             return Err(Error::Syntax(pos, "newline in single-line literal string"))
+        }
+        if ch != '\'' { continue }
+        if !multiline {
+            Bytes::Cursor::set_position(mut c, pos + 1)
+            return decode_text(data[body_start..pos], body_start)
+        }
+        if pos + 3 <= n && data[pos + 1] == '\'' && data[pos + 2] == '\'' {
+            -- Up to two extra quotes belong to the string, before its closing delimiter.
+            var end: U62 = pos + 3
+            if end < n && data[end] == '\'' {
+                end += 1
+                if end < n && data[end] == '\'' { end += 1 }
+            }
+            Bytes::Cursor::set_position(mut c, end)
+            return decode_text(data[body_start..end - 3], body_start)
         }
     }
     Err(Error::UnexpectedEof)
@@ -317,9 +300,7 @@ mut fn parse_single_key(mut c: Bytes::Cursor) -> !<str, Error> {
             if !is_bare_key_byte(ch) {
                 return Err(Error::Syntax(pos, "expected TOML key"))
             }
-            Bytes::Cursor::skip_while(mut c, is_bare_key_byte)
-            let raw = Bytes::Cursor::slice_from(ref c, pos)
-            Ok(String::decode_utf8(raw) ?? "")
+            decode_text(Bytes::Cursor::take_while(mut c, is_bare_key_byte), pos)
         }
         None -> Err(Error::UnexpectedEof)
     }
@@ -343,23 +324,11 @@ mut fn parse_key_path(mut c: Bytes::Cursor) -> !<[]str, Error> {
 }
 
 fn strip_underscores(text: str, pos: U62) -> !<str, Error> {
-    let raw = String::encode_utf8(text)
-    let n = len(raw)
-    let mut b = Bytes::Builder::with_capacity(n)
-    var prev_us = false
-    for 0..n as i {
-        let ch = raw[i]
-        if ch == '_' {
-            if i == 0 || i + 1 == n || prev_us {
-                return Err(Error::Syntax(pos, "invalid '_' separator in number"))
-            }
-            prev_us = true
-        } else {
-            prev_us = false
-            Bytes::Builder::push_u8(mut b, ch)
-        }
+    if String::starts_with(text, "_") || String::ends_with(text, "_") ||
+        String::contains(text, "__") {
+        return Err(Error::Syntax(pos, "invalid '_' separator in number"))
     }
-    Ok(String::decode_utf8(Bytes::Builder::finish(ref b)) ?? "")
+    Ok(String::replace(text, "_", ""))
 }
 
 fn parse_radix_int(text: str, radix: int, pos: U62) -> !<int, Error> {
@@ -398,14 +367,15 @@ fn is_scalar_delim(b: U8) -> bool {
 
 mut fn parse_bare_scalar(mut c: Bytes::Cursor) -> !<Value, Error> {
     let start = Bytes::Cursor::position(ref c)
-    Bytes::Cursor::skip_while(mut c, \b -> !is_scalar_delim(b))
-    let text = String::decode_utf8(Bytes::Cursor::slice_from(ref c, start)) ?? ""
+    let text = decode_text(Bytes::Cursor::take_while(mut c, \b -> !is_scalar_delim(b)), start)?
     if len(String::encode_utf8(text)) == 10 && looks_like_datetime(text) {
         let saved = Bytes::Cursor::position(ref c)
         if Bytes::Cursor::consume_byte(mut c, ' ') {
             let t_start = Bytes::Cursor::position(ref c)
-            Bytes::Cursor::skip_while(mut c, \b -> !is_scalar_delim(b))
-            let tail = String::decode_utf8(Bytes::Cursor::slice_from(ref c, t_start)) ?? ""
+            let tail = decode_text(
+                Bytes::Cursor::take_while(mut c, \b -> !is_scalar_delim(b)),
+                t_start,
+            )?
             if looks_like_datetime(tail) {
                 return Ok(Value::Datetime("{text} {tail}"))
             }
@@ -735,19 +705,34 @@ fn is_bare_key_str(s: str) -> bool {
 }
 
 fn format_basic_string(s: str) -> str {
-    let raw = String::encode_utf8(s)
+    let scalars = String::scalars(s)
+    let n = len(scalars)
     let mut b = String::Builder::create()
     String::Builder::push(mut b, "\"")
-    for 0..len(raw) as i {
-        let ch = raw[i]
-        match ch {
-            '"' -> String::Builder::push(mut b, "\\\"")
-            '\\' -> String::Builder::push(mut b, "\\\\")
-            '\n' -> String::Builder::push(mut b, "\\n")
-            '\r' -> String::Builder::push(mut b, "\\r")
-            '\t' -> String::Builder::push(mut b, "\\t")
-            _ -> String::Builder::push(mut b, slice_utf8(raw, i, i + 1))
+    let tail = for 0..n as i, 0 as start {
+        let ch = scalars[i]
+        if ch >= ' ' && ch != 0x7F && ch != '"' && ch != '\\' {
+            continue start
         }
+        if in(start, 0..i) {
+            String::Builder::push(mut b, s[start..i])
+        }
+        let escape = match ch {
+            '"' -> "\\\""
+            '\\' -> "\\\\"
+            '\n' -> "\\n"
+            '\r' -> "\\r"
+            '\t' -> "\\t"
+            _ -> {
+                let hex = String::pad_start(Int::format(ch, 16), 4, "0")
+                "\\u{hex}"
+            }
+        }
+        String::Builder::push(mut b, escape)
+        i + 1
+    }
+    if in(tail, 0..n) {
+        String::Builder::push(mut b, s[tail..])
     }
     String::Builder::push(mut b, "\"")
     String::Builder::finish(ref b)

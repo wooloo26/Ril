@@ -1,6 +1,7 @@
 -- Minimal capability-based structured logging contract (`eff Log`, lexical spans, 4 basic handlers, and `@no(gc)` `RawLog`).
 
 use std/io
+use json
 
 -- Severity level ordered from most verbose (`Trace`) to most severe (`Error`).
 pub type sum Level {
@@ -154,81 +155,6 @@ pub fn with_span<T, @E>(
     action()
 }
 
-fn hex_nibble_str(n: 0..=15) -> str {
-    match n {
-        0 -> "0"
-        1 -> "1"
-        2 -> "2"
-        3 -> "3"
-        4 -> "4"
-        5 -> "5"
-        6 -> "6"
-        7 -> "7"
-        8 -> "8"
-        9 -> "9"
-        10 -> "a"
-        11 -> "b"
-        12 -> "c"
-        13 -> "d"
-        14 -> "e"
-        _ -> "f"
-    }
-}
-
-mut fn push_json_escaped(mut b: String::Builder, text: str) -> () {
-    String::Builder::push(mut b, "\"")
-    let bs = String::encode_utf8(text)
-    let n = len(bs)
-    var chunk_start: U62 = 0
-    for 0..n as i {
-        let ch = bs[i]
-        let esc = match ch {
-            '"' -> Some("\\\"")
-            '\\' -> Some("\\\\")
-            '\n' -> Some("\\n")
-            '\r' -> Some("\\r")
-            '\t' -> Some("\\t")
-            _ -> None
-        }
-        match esc {
-            Some(rep) -> {
-                if i > chunk_start {
-                    let seg = String::decode_utf8(Bytes::from_slice(
-                        bs,
-                        chunk_start,
-                        i - chunk_start,
-                    ))
-                        ?? ""
-                    String::Builder::push(mut b, seg)
-                }
-                String::Builder::push(mut b, rep)
-                chunk_start = i + 1
-            }
-            None ->
-                if ch < 0x20 {
-                    if i > chunk_start {
-                        let seg = String::decode_utf8(Bytes::from_slice(
-                            bs,
-                            chunk_start,
-                            i - chunk_start,
-                        ))
-                            ?? ""
-                        String::Builder::push(mut b, seg)
-                    }
-                    let hi: 0..=15 = (ch >> 4) & 0x0F
-                    let lo: 0..=15 = ch & 0x0F
-                    String::Builder::push(mut b, "\\u00{hex_nibble_str(hi)}{hex_nibble_str(lo)}")
-                    chunk_start = i + 1
-                }
-        }
-    }
-    if chunk_start < n {
-        let tail = String::decode_utf8(Bytes::from_slice(bs, chunk_start, n - chunk_start)) ?? ""
-        String::Builder::push(mut b, tail)
-    }
-    String::Builder::push(mut b, "\"")
-}
-
 -- Formats `record` as a single human-readable console line (`[LEVEL] target: message k=v ...`).
 pub fn format_console(record: Record) -> str {
     let mut b = String::Builder::create()
@@ -253,11 +179,11 @@ pub fn format_console(record: Record) -> str {
 pub fn format_json_line(record: Record) -> str {
     let mut b = String::Builder::create()
     String::Builder::push(mut b, "{{\"level\":")
-    push_json_escaped(mut b, level_name(record._.level))
+    String::Builder::push(mut b, Json::escape_str(level_name(record._.level)))
     String::Builder::push(mut b, ",\"target\":")
-    push_json_escaped(mut b, record._.target)
+    String::Builder::push(mut b, Json::escape_str(record._.target))
     String::Builder::push(mut b, ",\"message\":")
-    push_json_escaped(mut b, record._.message)
+    String::Builder::push(mut b, Json::escape_str(record._.message))
     if len(record._.fields) > 0 {
         String::Builder::push(mut b, ",\"fields\":{{")
         for 0..len(record._.fields) as i {
@@ -265,9 +191,9 @@ pub fn format_json_line(record: Record) -> str {
                 String::Builder::push(mut b, ",")
             }
             let f = record._.fields[i]
-            push_json_escaped(mut b, f._.key)
+            String::Builder::push(mut b, Json::escape_str(f._.key))
             String::Builder::push(mut b, ":")
-            push_json_escaped(mut b, f._.value)
+            String::Builder::push(mut b, Json::escape_str(f._.value))
         }
         String::Builder::push(mut b, "}}")
     }

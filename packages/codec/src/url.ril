@@ -214,11 +214,10 @@ fn parse_authority(authority: str) -> !<(str, ?U16), Codec::Error> {
     if len(authority) == 0 {
         return Err(Codec::Error::InvalidInput)
     }
-    if String::starts_with(authority, "[") {
-        let Some(host_part, rest) = String::split_once(authority, "]") else {
+    if let Some(bracketed) = String::strip_prefix(authority, "[") {
+        let Some(host, rest) = String::split_once(bracketed, "]") else {
             return Err(Codec::Error::InvalidInput)
         }
-        let host = String::strip_prefix(host_part, "[") ?? ""
         if len(host) == 0 {
             return Err(Codec::Error::InvalidInput)
         }

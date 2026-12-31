@@ -1,0 +1,49 @@
+use std/test
+use toml
+
+type nom Text(.{ title: str })
+
+meta[Test::Case]
+fn unicode_text_round_trips_without_losing_multibyte_scalars() -> () {
+    let original = Text::(.{ title: "Ril · 中文 😀 café" })
+    let wire = Toml::encode(original)
+    Test::assert_eq(Test::expect_ok(Toml::decode<Text>(wire)), original)
+}
+
+meta[Test::Case]
+fn multiline_basic_text_preserves_unicode_and_escaped_newlines() -> () {
+    let source = "title = \"\"\"\n中文 😀\\\n  café\\n尾声\"\"\"\n"
+    let value = Test::expect_ok(Toml::decode<Text>(source))
+    Test::assert_eq(value._.title, "中文 😀café\n尾声")
+}
+
+meta[Test::Case]
+fn quoted_keys_controls_and_trailing_quotes_preserve_text() -> () {
+    let text = "中\u{8}\u{C}\u{7F}\t😀\r\n\\\"尾"
+    let before = Toml::Value::Table(["中文 😀": Toml::Value::Str(text)])
+    let encoded = Toml::stringify(before)
+    Test::assert_eq(Test::expect_ok(Toml::parse(encoded)), before)
+    let cases = [
+        ("title = '中文 😀'\n", "中文 😀"),
+        ("title = '''\n中文 😀\ncafé''''\n", "中文 😀\ncafé'"),
+        ("title = '''中文 😀'''''\n", "中文 😀''"),
+        ("title = \"\"\"中文 😀\"\"\"\"\n", "中文 😀\""),
+        ("title = \"\"\"中文 😀\"\"\"\"\"\n", "中文 😀\"\""),
+    ]
+    for cases as (source, want) {
+        let value = Test::expect_ok(Toml::decode<Text>(source))
+        Test::assert_eq(value._.title, want)
+    }
+}
+
+meta[Test::Case]
+fn invalid_multiline_and_unicode_escapes_are_reported() -> () {
+    for [
+        "title = '''中",
+        "title = \"\"\"😀",
+        "title = \"\\uD800\"",
+        "title = \"\\U00110000\"",
+    ] as source {
+        let _ = Test::expect_err(Toml::parse(source))
+    }
+}

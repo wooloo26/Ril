@@ -113,8 +113,8 @@ pub fn parse(argv: []str, spec: Spec) -> !<Parsed, Error> {
                 }
                 recur(i + 1, rest_positional)
             }
-            if String::starts_with(tok, "-") && len(tok) > 1 {
-                let consumed_next = parse_short_opt(i, tok)?
+            if let Some(short) = String::strip_prefix(tok, "-") && len(short) > 0 {
+                let consumed_next = parse_short_opt(i, short)?
                 if consumed_next {
                     recur(i + 2, rest_positional)
                 }
@@ -173,8 +173,7 @@ pub fn parse(argv: []str, spec: Spec) -> !<Parsed, Error> {
             Err(Error::UnknownOption("--{name}"))
         }
 
-        mut fn parse_short_opt(i: Nat, tok: str) &up(mut state) -> !<bool, Error> {
-            let short = String::strip_prefix(tok, "-") ?? ""
+        mut fn parse_short_opt(i: Nat, short: str) &up(mut state) -> !<bool, Error> {
             if in(short, flag_set) {
                 Set::insert(mut state.flags, short)
                 return Ok(false)
