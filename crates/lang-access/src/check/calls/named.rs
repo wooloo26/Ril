@@ -10,6 +10,19 @@ pub(super) struct OpenCallbackArg<'a> {
 }
 
 impl<'program> Analyzer<'program> {
+    pub(super) fn callback_parameter(
+        &self,
+        site: Span,
+        name: Span,
+        index: usize,
+        signature: Option<&Callable>,
+    ) -> Option<Ty> {
+        self.definition(name)
+            .and_then(|id| self.program.effects.callback_types.get(&(site, id, index)))
+            .or_else(|| signature?.parameters.get(index).map(|p| &p.ty))
+            .cloned()
+    }
+
     pub(super) fn charge_open_callback_arg(
         &mut self,
         ctx: &Context,
@@ -327,7 +340,12 @@ impl<'program> Analyzer<'program> {
                 }
             }
         }
-        if let Some(sig) = sig {
+        // A storage replay specializes the callback's writes at the outer
+        // call site. Its effects were already checked at the invocation,
+        // inside the callee's handlers and with its own effect arguments.
+        if invocation.is_empty()
+            && let Some(sig) = sig
+        {
             self.charge_call_effects(
                 ctx,
                 ledger,
@@ -514,9 +532,7 @@ impl<'program> Analyzer<'program> {
                     self.forward_via_input(ctx, ledger, value, (fun.name.span, formal), span);
                 }
                 self.link_invocation_if(ctx, value, Some(&invocation));
-                let formal_param_ty = sig
-                    .and_then(|s| s.parameters.get(*index))
-                    .map(|p| p.ty.clone());
+                let formal_param_ty = self.callback_parameter(span, fun.name.span, *index, sig);
                 if ctx.reachable
                     && !ctx.probing_defer
                     && let Some(formal_ty) = &formal_param_ty

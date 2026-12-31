@@ -173,7 +173,11 @@ impl<'program> Analyzer<'program> {
             (span, &frozen),
             (arguments, spans),
         );
-        if let Some(signature) = signature {
+        // Replaying storage must not re-perform the callback's effects
+        // outside the handlers at its original invocation.
+        if invocation.is_empty()
+            && let Some(signature) = signature
+        {
             self.charge_imported_effects(
                 ctx,
                 &frozen,
@@ -221,9 +225,8 @@ impl<'program> Analyzer<'program> {
                         argument_span,
                     );
                 }
-                let formal_param_ty = signature
-                    .and_then(|s| s.parameters.get(*position))
-                    .map(|p| p.ty.clone());
+                let formal_param_ty =
+                    self.callback_parameter(span, function.name.span, *position, signature);
                 let invoked = summary.invoked.contains(position);
                 if invoked {
                     self.link_invocation(ctx, argument);

@@ -288,7 +288,13 @@ impl Checker<'_> {
                 ) {
                     let generic = self.call_argument_types(env, id, &seg.arguments, path.span);
                     self.validate_generic_uses(env, id, &generic, path.span);
-                    return substitute(&ty, &generic);
+                    let specialized = self.substitute_ty(&ty, &generic);
+                    // Taking a function value needs the same concrete callee
+                    // environment as calling it, including effect instances.
+                    if !env.flags.shadow && !generic.is_empty() {
+                        self.generic_arguments.insert(path.span, generic);
+                    }
+                    return specialized;
                 }
             }
             ty

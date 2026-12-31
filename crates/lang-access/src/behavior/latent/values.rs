@@ -15,7 +15,7 @@ use super::{
 pub(super) struct Evaluator<'a> {
     pub(super) graph: &'a Graph,
     pub(super) program: &'a TypedProgram,
-    active: BTreeSet<DefinitionId>,
+    pub(super) active: BTreeSet<DefinitionId>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -34,7 +34,7 @@ impl<'a> Evaluator<'a> {
             .and_then(Resolution::definition)
     }
 
-    fn callable(&self, owner: Owner) -> Value {
+    pub(super) fn callable(&self, owner: Owner) -> Value {
         let mut sources = Sources::default();
         sources.owners.insert(owner);
         if let Some(deps) = self.graph.demands.get(&owner) {
@@ -62,6 +62,9 @@ impl<'a> Evaluator<'a> {
         match binding {
             Binding::Continuation(owner, handler) => {
                 let mut k = self.callable(*owner);
+                for &rest in self.graph.suspended.get(owner).into_iter().flatten() {
+                    k.merge(&self.callable(rest));
+                }
                 if let Some(exit) = self.graph.exits.get(handler) {
                     for (component, effects) in &exit.0 {
                         if let Projection::Call(item) = component {
@@ -94,6 +97,7 @@ impl<'a> Evaluator<'a> {
                         parameter: *parameter,
                         in_defer: false,
                         projection,
+                        until: None,
                     };
                     value
                         .0
@@ -171,6 +175,13 @@ impl<'a> Evaluator<'a> {
                     .is_some_and(|ty| self.excludes_panic(ty, payload.as_ref())) =>
             {
                 Value::default()
+            }
+            Projection::Call(None)
+                if let Some(until) = &input.until
+                    && let Some(value) =
+                        self.until_suspension((file, arg), call, input.parameter, until) =>
+            {
+                value
             }
             Projection::Call(payload) => self.selected((file, arg), payload.as_ref()),
             Projection::ResumeResult(payload, result) => {

@@ -306,6 +306,20 @@ sub Proven {
     pkg fn generator() -> new []int {
         Gen::start<int>(\-> Gen::Yield<int>::send(42)) |> Gen::collect()
     }
+
+    pkg fn first(later: fn() -> ()) -> ?int {
+        let step = Gen::start<int>(\-> {
+            Gen::Yield<int>::send(42)
+            later()
+        })
+        match step {
+            Gen::Step::Yielded(value, rest) -> {
+                Gen::close(rest)
+                Some(value)
+            }
+            Gen::Step::Done -> None
+        }
+    }
 }
 
 meta[Test::Case]
@@ -314,6 +328,7 @@ fn fp_pure_producers_callbacks_and_continuations() -> () {
     Test::assert_eq(Proven::pipeline(), [4, 6])
     Test::assert_eq(Proven::zip(), [(1, 10), (2, 11)])
     Test::assert_eq(Proven::generator(), [42])
+    Test::assert_eq(Proven::first(\-> panic("closed generator resumed")), Some(42))
     let numbered = Iter::enumerate(Iter::range(2, 5)) |> Iter::collect()
     let expected: [](Nat, int) = [(0, 2), (1, 3), (2, 4)]
     Test::assert_eq(numbered, expected)

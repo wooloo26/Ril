@@ -575,6 +575,16 @@ impl Checker<'_> {
             named_schema,
             nominal_adt,
         } = schema;
+        // Keep the concrete effects of a callback supplied in an anonymous,
+        // read-only field. Widening it to @.. here loses the evidence needed
+        // when the callee invokes that field under a handler.
+        let infer_field = |field: &Member| {
+            !named_schema
+                && (open
+                    || field.ty.has_via_members()
+                    || (field.mode.is_readonly_up()
+                        && matches!(field.ty.base_ty(), Ty::Callable(c) if c.open_effects)))
+        };
         let mut provided: HashSet<String> = HashSet::new();
         let mut val_bounds: std::collections::HashMap<String, crate::BoundExpr> =
             std::collections::HashMap::new();
@@ -666,8 +676,7 @@ impl Checker<'_> {
                         );
                     }
                 }
-                if fits && !named_schema && (open || found.ty.has_via_members()) && ty != Ty::Never
-                {
+                if fits && infer_field(found) && ty != Ty::Never {
                     found.ty = ty;
                 }
                 let explicit = self.member_mode(env, &field.storage);
@@ -726,11 +735,7 @@ impl Checker<'_> {
                             },
                         );
                     }
-                    if fits
-                        && !named_schema
-                        && (open || found.ty.has_via_members())
-                        && smem.ty != Ty::Never
-                    {
+                    if fits && infer_field(found) && smem.ty != Ty::Never {
                         found.ty = smem.ty.clone();
                     }
                     if found.mode.mode == Mode::Via {

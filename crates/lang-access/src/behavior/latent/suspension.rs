@@ -1,0 +1,341 @@
+//! A control handler which only packages or unwinds its continuation cannot resume it.
+//! A matching, unconditional operation therefore splits the current execution
+//! from work reached only on resumption. All other handlers keep the whole body.
+
+use std::collections::BTreeMap;
+
+use lang_hir::{DefinitionId, DefinitionKind, Intrinsic, Resolution};
+use lang_source::span::Span;
+use lang_syntax::syntax::{Ast, Expr, ExprId, StmtId, StmtKind};
+use lang_ty::TypedProgram;
+
+use super::{
+    BKind, Binding, Call, Collector, Graph, Location, Owner, Suspension, Value, values::Evaluator,
+};
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct Operation {
+    definition: DefinitionId,
+    effect: String,
+}
+
+impl Operation {
+    fn at(program: &TypedProgram, path: Span) -> Option<Self> {
+        let definition = program.hir.resolve(path)?.definition()?;
+        let effect = program.effects.operation_effects.get(&path)?;
+        let parent = program.hir.operation_effect(definition)?;
+        (program.effect_definition(effect) == Some(parent)).then(|| Self {
+            definition,
+            effect: effect.clone(),
+        })
+    }
+
+    fn as_input(&self, program: &TypedProgram, param: DefinitionId) -> Option<Suspension> {
+        let lang_ty::Ty::Callable(signature) = program.bindings.get(&param)?.base_ty() else {
+            return None;
+        };
+        let effect = signature
+            .effects
+            .iter()
+            .position(|label| label == &self.effect)?;
+        Some(Suspension {
+            effect,
+            operation: program.hir.definition(self.definition).name.value.clone(),
+        })
+    }
+}
+
+fn does_not_resume(program: &TypedProgram, ast: &Ast, expr: ExprId) -> bool {
+    let data = |id| does_not_resume(program, ast, id);
+    match &ast.expr(expr).value {
+        Expr::Path(_) | Expr::Unit | Expr::Literal(_) => true,
+        Expr::Tuple(items) => items.iter().copied().all(data),
+        Expr::Wrap { args, .. } => args.iter().all(|arg| data(arg.value)),
+        Expr::Call { callee, args } => {
+            let Expr::Path(path) = &ast.expr(*callee).value else {
+                return false;
+            };
+            program
+                .hir
+                .resolve(path.span)
+                .and_then(Resolution::definition)
+                .is_some_and(|id| {
+                    matches!(program.hir.definition(id).kind, DefinitionKind::Variant(_))
+                        || program.hir.intrinsic(id) == Some(Intrinsic::UnwindCtl)
+                })
+                && args.iter().all(|arg| data(arg.value))
+        }
+        Expr::Block { statements, .. } => matches!(statements.as_slice(),
+            [stmt] if matches!(ast.stmt(*stmt).value.kind, StmtKind::Expr(value) if data(value))),
+        _ => false,
+    }
+}
+
+fn direct_call(ast: &Ast, stmt: StmtId) -> Option<(Span, Span)> {
+    let stmt = &ast.stmt(stmt).value;
+    if !stmt.attrs.is_empty() {
+        return None;
+    }
+    let StmtKind::Expr(id) = stmt.kind else {
+        return None;
+    };
+    let call = ast.expr(id);
+    let Expr::Call { callee, .. } = call.value else {
+        return None;
+    };
+    let Expr::Path(path) = &ast.expr(callee).value else {
+        return None;
+    };
+    Some((call.span, path.span))
+}
+
+struct Boundary {
+    operation: Operation,
+    site: Span,
+    callee: Span,
+    scope: Span,
+}
+
+fn boundary(program: &TypedProgram, (file, id): Location) -> Option<Boundary> {
+    let ast = &program.hir.file(file).ast;
+    let block = ast.expr(id);
+    let Expr::Block { statements, .. } = &block.value else {
+        return None;
+    };
+    let [first, next, ..] = statements.as_slice() else {
+        return None;
+    };
+    let binding = &ast.stmt(*first).value;
+    let StmtKind::With(handlers) = &binding.kind else {
+        return None;
+    };
+    let [handler] = handlers.as_slice() else {
+        return None;
+    };
+    if !handler.is_ctl || !binding.attrs.is_empty() {
+        return None;
+    }
+    let Expr::Closure { body, .. } = ast.expr(handler.value).value else {
+        return None;
+    };
+    if !does_not_resume(program, ast, body) {
+        return None;
+    }
+    let operation = Operation::at(program, handler.operation.span)?;
+    let (site, callee) = direct_call(ast, *next)?;
+    Some(Boundary {
+        operation,
+        site,
+        callee,
+        scope: block.span,
+    })
+}
+
+impl Graph {
+    pub(super) fn split_suspensions(&mut self, collector: &mut Collector<'_>) {
+        let program = collector.program;
+        let mut dormant: BTreeMap<Owner, Vec<(Span, Owner)>> = BTreeMap::new();
+        let mut resumed = Vec::new();
+        for binding in self.bindings.values() {
+            let Binding::Continuation(owner, handler) = binding else {
+                continue;
+            };
+            let Some(&block) = self.scopes.get(handler) else {
+                continue;
+            };
+            let Some(cut) = boundary(program, block) else {
+                continue;
+            };
+            let rest = Owner::Suspended(cut.site);
+            if Operation::at(program, cut.callee).as_ref() == Some(&cut.operation) {
+                // Evaluate the operation's arguments before suspension. A
+                // following expression outside this block still runs now.
+                let suffix = Span::new(cut.site.file, cut.site.end, cut.scope.end);
+                dormant.entry(*owner).or_default().push((suffix, rest));
+                self.suspended.entry(*owner).or_default().insert(rest);
+            } else if let Some(param) = program
+                .hir
+                .resolve(cut.callee)
+                .and_then(Resolution::definition)
+                && matches!(self.bindings.get(&param), Some(Binding::Parameter(root, _)) if root == owner)
+                && let Some(until) = cut.operation.as_input(program, param)
+                && let Some(usage) = self
+                    .invoked
+                    .iter_mut()
+                    .find(|u| u.owner == *owner && u.span == cut.site)
+            {
+                // An arbitrary producer may return without suspending, so
+                // keep the code following its invocation in the caller.
+                let mut full = usage.clone();
+                full.owner = rest;
+                resumed.push(full);
+                usage.until = Some(until);
+                self.suspended.entry(*owner).or_default().insert(rest);
+            }
+        }
+        let has_producers = !resumed.is_empty()
+            || collector
+                .imports
+                .behaviors
+                .values()
+                .any(|b| b.panic_inputs.iter().any(|p| p.until.is_some()));
+        self.invoked.extend(resumed);
+        if !dormant.is_empty() {
+            let relocate = |owner: &mut Owner, at: Span| {
+                if let Some(ranges) = dormant.get(owner)
+                    && let Some((_, dest)) = ranges
+                        .iter()
+                        .find(|(r, _)| r.file == at.file && r.start <= at.start && at.end <= r.end)
+                {
+                    *owner = *dest;
+                }
+            };
+            for (rule, origin) in collector.rules.iter_mut().zip(&collector.origins) {
+                if rule.conclusion.kind == BKind::Panic
+                    && let Some(at) = origin.at
+                {
+                    relocate(&mut rule.conclusion.owner, at);
+                }
+            }
+            for usage in &mut self.invoked {
+                relocate(&mut usage.owner, usage.span);
+            }
+        }
+        if has_producers {
+            self.producer_prefixes(collector);
+        }
+    }
+
+    fn producer_prefixes(&mut self, collector: &mut Collector<'_>) {
+        let program = collector.program;
+        let mut sites = BTreeMap::new();
+        for (&owner, bodies) in &self.bodies {
+            // The first expression is the whole function or closure. Other
+            // entries are results of individual return statements.
+            let Some(&(file, root)) = bodies.first() else {
+                continue;
+            };
+            let ast = &program.hir.file(file).ast;
+            let Expr::Block { statements, .. } = &ast.expr(root).value else {
+                continue;
+            };
+            for &stmt in statements {
+                if matches!(
+                    ast.stmt(stmt).value.kind,
+                    StmtKind::With(_) | StmtKind::WithCall { .. }
+                ) {
+                    break;
+                }
+                if let Some((site, callee)) = direct_call(ast, stmt)
+                    && let Some(op) = Operation::at(program, callee)
+                    && program.hir.is_ctl_operation(op.definition)
+                {
+                    sites.insert(owner, site);
+                    self.prefixes.insert((owner, op), Owner::Before(site));
+                    break;
+                }
+            }
+        }
+        if sites.is_empty() {
+            return;
+        }
+        // Keep all unlocated facts and every argument of the operation.
+        // The original owner is unchanged for ordinary calls and resumption.
+        let prefix = |owner, at: Option<Span>| {
+            let &site = sites.get(&owner)?;
+            (!at.is_some_and(|at| at.file == site.file && at.start >= site.end))
+                .then_some(Owner::Before(site))
+        };
+        let mut rules = Vec::new();
+        for (rule, origin) in collector.rules.iter().zip(&collector.origins) {
+            if rule.conclusion.kind == BKind::Panic
+                && let Some(before) = prefix(rule.conclusion.owner, origin.at)
+            {
+                let mut copy = rule.clone();
+                copy.conclusion.owner = before;
+                rules.push((copy, origin.clone()));
+            }
+        }
+        for (rule, origin) in rules {
+            collector.push_rule(rule, origin);
+        }
+        let mut invoked = Vec::new();
+        for usage in &self.invoked {
+            if let Some(before) = prefix(usage.owner, Some(usage.span)) {
+                let mut copy = usage.clone();
+                copy.owner = before;
+                invoked.push(copy);
+            }
+        }
+        self.invoked.extend(invoked);
+    }
+}
+
+impl Evaluator<'_> {
+    pub(super) fn until_suspension(
+        &mut self,
+        (file, arg): Location,
+        call: &Call,
+        parameter: usize,
+        until: &Suspension,
+    ) -> Option<Value> {
+        let Owner::Fn(callee) = call.callee else {
+            return None;
+        };
+        let ty = self
+            .program
+            .effects
+            .callback_types
+            .get(&(call.site, callee, parameter))?;
+        let lang_ty::Ty::Callable(signature) = ty.base_ty() else {
+            return None;
+        };
+        let effect = signature.effects.get(until.effect)?;
+        let hir = &self.program.hir;
+        let parent = self.program.effect_definition(effect)?;
+        let definition = hir
+            .effect_operations(parent)
+            .find(|&id| hir.definition(id).name.value == until.operation)?;
+        let op = Operation {
+            definition,
+            effect: effect.clone(),
+        };
+        self.producer_value((file, arg), op)
+    }
+
+    fn producer_value(&mut self, (file, arg): Location, op: Operation) -> Option<Value> {
+        let hir = &self.program.hir;
+        let node = hir.file(file).ast.expr(arg);
+        let owner = match &node.value {
+            Expr::Closure { .. } => Owner::Closure(node.span),
+            Expr::Path(path) => {
+                let id = hir.resolve(path.span)?.definition()?;
+                if let Some(Binding::From(inits)) = self.graph.bindings.get(&id)
+                    && let [(loc, None)] = inits.as_slice()
+                    && !self.graph.loop_values.contains_key(&id)
+                    && self.active.insert(id)
+                {
+                    let value = self.producer_value(*loc, op);
+                    self.active.remove(&id);
+                    return value;
+                }
+                if let Some(Binding::Parameter(_, _)) = self.graph.bindings.get(&id) {
+                    // Forward the promise only if this formal has the very
+                    // same effect instance in its own declared signature.
+                    let next = op.as_input(self.program, id)?;
+                    let mut value = self.value((file, arg));
+                    for sources in value.0.values_mut() {
+                        sources.until(&next);
+                    }
+                    return Some(value);
+                }
+                Owner::Fn(id)
+            }
+            _ => return None,
+        };
+        self.graph
+            .prefixes
+            .get(&(owner, op))
+            .map(|&prefix| self.callable(prefix))
+    }
+}

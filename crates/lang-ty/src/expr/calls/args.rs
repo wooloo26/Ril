@@ -1549,7 +1549,20 @@ impl Checker<'_> {
                         .get(&ast.expr(arg_expr).span)
                         .cloned()
                         .unwrap_or(Ty::Unknown);
-                    self.collect_open_callback_effects_seen(env, &param.ty, &arg_ty);
+                    // Explicit effects can be handled inside the callee and
+                    // need not occur in its outward row. Specialize them
+                    // independently of the effects contributed by row arguments.
+                    if let Some(callee) = def_id
+                        && param.ty.any_nested_callable(&|c| !c.effects.is_empty())
+                    {
+                        let applied = self.instantiate_callable_effects_in_ty(&param.ty, generics);
+                        self.collect_open_callback_effects_seen(env, &applied, &arg_ty);
+                        self.effects
+                            .callback_types
+                            .insert((span, callee, index), applied);
+                    } else {
+                        self.collect_open_callback_effects_seen(env, &param.ty, &arg_ty);
+                    }
                 }
             }
         }

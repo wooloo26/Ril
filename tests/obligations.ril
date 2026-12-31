@@ -6281,3 +6281,270 @@ fn bad() @no(panic) -> int {
     let invoke = \-> second()
     invoke()
 }
+
+-- @case cancel_suspended_control_excludes_suffix compile-pass unit=lib
+eff Stop { fn emit(value: int) @ctl -> () }
+type sum Step { Waiting(Ctl<fn() -> Step>); Done }
+fn begin(f: fn() -> ()) @no(panic) -> Step {
+    let s: Step = {
+        with @ctl Stop::emit = \_, k -> Step::Waiting(k)
+        Stop::emit(42)
+        f()
+        panic("after resume")
+    }
+    s
+}
+fn cancel() @no(panic) -> () {
+    if let Step::Waiting(k) = begin(\-> panic("later")) { Ctl::unwind(k) }
+}
+
+-- @case resume_suspended_control_invokes_suffix compile-fail E0628 unit=lib
+eff Stop { fn emit(value: int) @ctl -> () }
+type sum Step { Waiting(Ctl<fn() -> Step>); Done }
+fn begin(f: fn() -> ()) -> Step {
+    let s: Step = {
+        with @ctl Stop::emit = \_, k -> Step::Waiting(k)
+        Stop::emit(1)
+        f()
+        Step::Done
+    }
+    s
+}
+fn bad() @no(panic) -> Step {
+    match begin(\-> panic("resumed")) {
+        Step::Waiting(k) -> Ctl::resume(k)
+        Step::Done -> Step::Done
+    }
+}
+
+-- @case suspended_control_argument_runs_first compile-fail E0628 unit=lib
+eff Stop { fn emit(value: int) @ctl -> () }
+type sum Step { Waiting(Ctl<fn() -> Step>); Done }
+fn bad(flag: bool) @no(panic) -> Step {
+    let s: Step = {
+        with @ctl Stop::emit = \_, k -> Step::Waiting(k)
+        Stop::emit(if flag { 1 } else { panic("in argument") })
+        Step::Done
+    }
+    s
+}
+
+-- @case suspended_control_only_defers_to_end_of_prompt compile-fail E0628 unit=lib
+eff Pause { fn pause() @ctl -> () }
+type sum Step { Waiting(Ctl<fn() -> Step>); Done }
+fn bad(flag: bool) @no(panic) -> Step {
+    let s: Step = {
+        with @ctl Pause::pause = \k -> Step::Waiting(k)
+        Pause::pause()
+        Step::Done
+    }
+    if flag { panic("outside") }
+    s
+}
+
+-- @case resumed_in_handler_still_executes_suffix compile-fail E0628 unit=lib
+eff Pause { fn pause() @ctl -> () }
+fn bad() @no(panic) -> () {
+    with @ctl Pause::pause = \k -> Ctl::resume(k)
+    Pause::pause()
+    panic("immediate")
+}
+
+-- @case suspended_producer_generic_and_forwarded compile-pass unit=lib
+eff Pause<T> { fn pause(n: T) @ctl -> () }
+type sum Step { Waiting(Ctl<fn() -> Step>); Done }
+fn start<T>(body: fn() @Pause<T> &.. -> ()) -> Step {
+    let first: Step = {
+        with @ctl Pause<T>::pause = \_, k -> Step::Waiting(k)
+        body()
+        Step::Done
+    }
+    first
+}
+fn forward(f: fn() @Pause<int> -> ()) -> Step { start<int>(f) }
+fn producer() @Pause<int> -> () { Pause<int>::pause(1); panic("resumed") }
+fn cancel(s: Step) -> () {
+    if let Step::Waiting(k) = s { Ctl::unwind(k) }
+}
+fn valid(later: fn() -> ()) @no(panic) -> () {
+    let alias = producer
+    cancel(start<int>(alias))
+    cancel(forward(\-> { Pause<int>::pause(2); panic("resumed") }))
+    cancel(start<int>(\-> { Pause<int>::pause(3); later() }))
+}
+
+-- @case suspended_producer_resume_invokes_body compile-fail E0628 unit=lib
+eff Pause { fn pause() @ctl -> () }
+type sum Step { Waiting(Ctl<fn() -> Step>); Done }
+fn start(body: fn() @Pause -> ()) -> Step {
+    let first: Step = {
+        with @ctl Pause::pause = \k -> Step::Waiting(k)
+        body()
+        Step::Done
+    }
+    first
+}
+fn bad() @no(panic) -> Step {
+    match start(\-> { Pause::pause(); panic("resumed") }) {
+        Step::Waiting(k) -> Ctl::resume(k)
+        Step::Done -> Step::Done
+    }
+}
+
+-- @case suspended_producer_cannot_skip_early_callback compile-fail E0628 unit=lib
+eff Pause { fn pause() @ctl -> () }
+type sum Step { Waiting(Ctl<fn() -> Step>); Done }
+fn start(body: fn() @Pause &.. -> ()) -> Step {
+    let first: Step = {
+        with @ctl Pause::pause = \k -> Step::Waiting(k)
+        body()
+        Step::Done
+    }
+    first
+}
+fn bad(early: fn() -> ()) @no(panic) -> Step {
+    start(\-> { early(); Pause::pause() })
+}
+
+-- @case suspended_producer_different_effect_instance compile-fail E0628 unit=lib
+eff Pause<T> { fn pause(n: T) @ctl -> () }
+type sum Step<@E> { Waiting(Ctl<fn() @E -> Step<@E>>); Done }
+fn start<T, @E>(body: fn() @Pause<T> @E -> ()) @E -> Step<@E> {
+    let first: Step<@E> = {
+        with @ctl Pause<T>::pause = \_, k -> Step::Waiting(k)
+        body()
+        Step::Done
+    }
+    first
+}
+fn bad() @Pause<str> @no(panic) -> Step<@Pause<str>> {
+    start<int, @Pause<str>>(\-> { Pause<str>::pause("message"); panic("not suspended") })
+}
+
+-- @case suspended_producer_conditional_call compile-fail E0628 unit=lib
+eff Pause { fn pause() @ctl -> () }
+type sum Step { Waiting(Ctl<fn() -> Step>); Done }
+fn start(body: fn() @Pause -> ()) -> Step {
+    let first: Step = {
+        with @ctl Pause::pause = \k -> Step::Waiting(k)
+        body()
+        Step::Done
+    }
+    first
+}
+fn bad(flag: bool) @no(panic) -> Step {
+    start(\-> { if flag { Pause::pause() }; panic("reachable") })
+}
+
+-- @case suspended_producer_shadowed_by_immediate_handler compile-fail E0628 unit=lib
+eff Pause { fn pause() @ctl -> () }
+type sum Step { Waiting(Ctl<fn() -> Step>); Done }
+fn start(body: fn() @Pause -> ()) -> Step {
+    let first: Step = {
+        with @ctl Pause::pause = \k -> Step::Waiting(k)
+        body()
+        Step::Done
+    }
+    first
+}
+fn bad() @no(panic) -> Step {
+    start(\-> {
+        with @ctl Pause::pause = \k -> Ctl::resume(k)
+        Pause::pause()
+        panic("reachable")
+    })
+}
+
+-- @case storage_replay_respects_named_callback_handlers compile-pass
+eff Source<T> { fn read() -> T }
+eff Extra { fn get() -> int }
+fn simple() @Source<int> -> int { Source<int>::read() }
+fn multiple() @Source<int> @Extra -> int { Source<int>::read() + Extra::get() }
+fn provide<T, @E>(init: T, f: fn() @Source<T> @E &.. -> T) @E -> T {
+    with Source<T>::read = \-> init
+    f()
+}
+fn named() -> int { provide<int>(2, simple) }
+fn explicit() -> int { provide<int, @()>(3, simple) }
+fn remaining() @Extra -> int { provide<int>(3, multiple) }
+
+-- @case storage_replay_keeps_unhandled_callback_effect compile-fail E0612
+eff Source<T> { fn read() -> T }
+eff Extra { fn get() -> int }
+fn multiple() @Source<int> @Extra -> int { Source<int>::read() + Extra::get() }
+fn provide<T, @E>(init: T, f: fn() @Source<T> @E &.. -> T) @E -> T {
+    with Source<T>::read = \-> init
+    f()
+}
+fn missing() -> int { provide<int>(3, multiple) }
+
+-- @case suspended_control_direct_unwind_skips_suffix run-pass
+eff Stop { fn finish() @ctl -> () }
+fn end() @no(panic) -> () {
+    with @ctl Stop::finish = \k -> Ctl::unwind(k)
+    Stop::finish()
+    panic("unreachable")
+}
+fn main() -> () { end() }
+
+-- @case specialized_callback_effects_in_function_values run-pass
+eff Source<T> { fn read() -> T }
+fn produce() @Source<int> -> int { Source<int>::read() }
+fn choose() @Source<bool> -> bool { Source<bool>::read() }
+fn supply<T>(x: T, f: fn() @Source<T> -> T) -> T {
+    with Source<T>::read = \-> x
+    f()
+}
+fn main() -> () {
+    let get = supply<int>
+    let select = supply<bool>
+    assert(get(42, produce) == 42)
+    assert(select(true, choose))
+}
+
+-- @case specialized_callback_effects_on_open_rows compile-pass
+eff Source<T> { fn read() -> T }
+eff Extra { fn get() -> int }
+fn produce() @Source<int> -> int { Source<int>::read() }
+fn multiple() @Source<int> @Extra -> int { Source<int>::read() + Extra::get() }
+fn supply<T>(init: T, f: fn() @Source<T> @.. &.. -> T) -> T {
+    with Source<T>::read = \-> init
+    f()
+}
+fn named() -> int { supply<int>(2, produce) }
+fn closure() -> int { supply<int>(2, \-> Source<int>::read()) }
+fn remaining() @Extra -> int { supply<int>(3, multiple) }
+
+-- @case specialized_callback_effects_open_row_requires_uncovered_effect compile-fail E0612
+eff Source<T> { fn read() -> T }
+eff Extra { fn get() -> int }
+fn multiple() @Source<int> @Extra -> int { Source<int>::read() + Extra::get() }
+fn supply<T>(init: T, f: fn() @Source<T> @.. &.. -> T) -> T {
+    with Source<T>::read = \-> init
+    f()
+}
+fn missing() -> int { supply<int>(3, multiple) }
+
+-- @case specialized_callback_effects_on_read_only_record_fields run-pass
+eff Source<T> { fn read() -> T }
+fn producer() @Source<int> -> int { Source<int>::read() }
+fn with_input<T>(value: T, data: .{ get: fn() @Source<T> @.. -> T }) -> T {
+    with Source<T>::read = \-> value
+    data.get()
+}
+fn main() -> () {
+    let values = .{ get: producer }
+    assert(with_input<int>(1, .{ get: producer }) == 1)
+    assert(with_input<int>(2, .{ get: \-> Source<int>::read() }) == 2)
+    assert(with_input<int>(3, .{ ..values }) == 3)
+}
+
+-- @case specialized_callback_effects_on_fields_preserve_other_effects compile-fail E0612
+eff Source<T> { fn read() -> T }
+eff Extra { fn extra() -> int }
+fn more() @Source<int> @Extra -> int { Source<int>::read() + Extra::extra() }
+fn with_input<T>(value: T, data: .{ get: fn() @Source<T> @.. -> T }) -> T {
+    with Source<T>::read = \-> value
+    data.get()
+}
+fn bad() -> int { with_input<int>(2, .{ get: more }) }

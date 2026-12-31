@@ -802,118 +802,40 @@ impl Checker<'_> {
         self.instantiate_callable_effects_in_ty(&base, generics)
     }
 
-    fn instantiate_callable_effects_in_ty(
+    pub(super) fn instantiate_callable_effects_in_ty(
         &mut self,
         ty: &Ty,
         generics: &HashMap<DefinitionId, GenericValue>,
     ) -> Ty {
-        match ty {
-            Ty::Callable(call) => {
-                let mut changed = false;
-                let effects: Vec<String> = call
-                    .effects
-                    .iter()
-                    .map(|eff| {
-                        let sub = self.substitute_effect_label(eff, generics);
-                        if sub != *eff {
-                            changed = true;
-                        }
-                        sub
-                    })
-                    .collect();
-                let with_effects: Vec<String> = call
-                    .with_effects
-                    .iter()
-                    .map(|eff| {
-                        let sub = self.substitute_effect_label(eff, generics);
-                        if sub != *eff {
-                            changed = true;
-                        }
-                        sub
-                    })
-                    .collect();
-                let parameters: Vec<crate::Parameter> = call
-                    .parameters
-                    .iter()
-                    .map(|p| {
-                        let new_ty = self.instantiate_callable_effects_in_ty(&p.ty, generics);
-                        if new_ty != p.ty {
-                            changed = true;
-                        }
-                        crate::Parameter {
-                            ty: new_ty,
-                            ..p.clone()
-                        }
-                    })
-                    .collect();
-                let result = self.instantiate_callable_effects_in_ty(&call.result, generics);
-                if result != call.result {
-                    changed = true;
-                }
-                if !changed {
-                    ty.clone()
-                } else {
-                    Ty::Callable(std::sync::Arc::new(crate::Callable {
-                        parameters,
-                        result,
-                        effects,
-                        with_effects,
-                        ..(**call).clone()
-                    }))
-                }
-            }
-            Ty::Refined(inner, r) => {
-                let next = self.instantiate_callable_effects_in_ty(inner, generics);
-                if next == **inner {
-                    ty.clone()
-                } else {
-                    Ty::Refined(Box::new(next), r.clone())
-                }
-            }
-            Ty::Tuple(items) => {
-                let mut changed = false;
-                let next: Vec<crate::Member> = items
-                    .iter()
-                    .map(|m| {
-                        let nt = self.instantiate_callable_effects_in_ty(&m.ty, generics);
-                        if nt != m.ty {
-                            changed = true;
-                        }
-                        crate::Member {
-                            ty: nt,
-                            ..m.clone()
-                        }
-                    })
-                    .collect();
-                if changed { Ty::Tuple(next) } else { ty.clone() }
-            }
-            Ty::Adt(adt) => {
-                let mut changed = false;
-                let args: Vec<GenericValue> = adt
-                    .arguments
-                    .iter()
-                    .map(|arg| match arg {
-                        GenericValue::Type(t) => {
-                            let nt = self.instantiate_callable_effects_in_ty(t, generics);
-                            if nt != *t {
-                                changed = true;
-                            }
-                            GenericValue::Type(nt)
-                        }
-                        other => other.clone(),
-                    })
-                    .collect();
-                if changed {
-                    Ty::Adt(std::sync::Arc::new(crate::Adt {
-                        arguments: args,
-                        ..(**adt).clone()
-                    }))
-                } else {
-                    ty.clone()
-                }
-            }
-            _ => ty.clone(),
+        if generics.is_empty() {
+            return ty.clone();
         }
+        crate::subst::transform(ty, &mut |node| {
+            let Ty::Callable(call) = node else {
+                return None;
+            };
+            let mut instantiate = |labels: &[String]| {
+                labels
+                    .iter()
+                    .map(|label| self.substitute_effect_label(label, generics))
+                    .collect::<Vec<_>>()
+            };
+            let effects = instantiate(&call.effects);
+            let with_effects = instantiate(&call.with_effects);
+            if effects == call.effects && with_effects == call.with_effects {
+                // The shared type walker descends through all container kinds.
+                return None;
+            }
+            // A replacement stops that descent, so specialize its children here.
+            let mut applied = (**call).clone();
+            applied.effects = effects;
+            applied.with_effects = with_effects;
+            for param in &mut applied.parameters {
+                param.ty = self.instantiate_callable_effects_in_ty(&param.ty, generics);
+            }
+            applied.result = self.instantiate_callable_effects_in_ty(&applied.result, generics);
+            Some(Ty::Callable(std::sync::Arc::new(applied)))
+        })
     }
 
     pub(super) fn call_effect_row(

@@ -959,3 +959,63 @@ pub fn identity<T: int>(x: T) -> T { x }
     );
     Ok(())
 }
+
+#[test]
+fn rili_keeps_suspension_and_resumption_distinct() -> Result<(), String> {
+    let lib = lib_package(
+        r#"
+pub eff Pause<T> { fn pause(n: T) @ctl -> () }
+pub type sum Step { Waiting(Ctl<fn() -> Step>); Done }
+pub fn start<T>(action: fn() @Pause<T> -> ()) -> Step {
+    let first: Step = {
+        with @ctl Pause<T>::pause = \_, k -> Step::Waiting(k)
+        action()
+        Step::Done
+    }
+    first
+}
+pub fn close(step: Step) -> () {
+    if let Step::Waiting(k) = step { Ctl::unwind(k) }
+}
+pub fn resume(step: Step) -> Step {
+    match step {
+        Step::Waiting(k) -> Ctl::resume(k)
+        Step::Done -> Step::Done
+    }
+}
+"#,
+    );
+    let wire = Driver
+        .interface(&lib)
+        .map_err(|e| format!("{e:?}"))?
+        .encode()
+        .map_err(|e| e.to_string())?;
+    let check = |body: &str| {
+        let mut consumer = bin_package(&format!(
+            r#"use dep/lib as Tasks
+fn action() @Tasks::Pause<int> -> () {{
+    Tasks::Pause<int>::pause(42)
+    panic("resumed")
+}}
+fn main() @no(panic) -> () {{ {body} }}
+"#
+        ));
+        consumer.insert("dep/lib.rili".into(), wire.clone());
+        Driver.check(&consumer, Stage::Access).result.diagnostics
+    };
+    let good = check("Tasks::close(Tasks::start<int>(action))");
+    assert!(good.is_empty(), "{good:?}");
+    for bad in [
+        "Tasks::close(Tasks::resume(Tasks::start<int>(action)))",
+        r#"Tasks::close(Tasks::start<int>(\-> panic("before")))"#,
+    ] {
+        let errors = check(bad);
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
+            "{bad} produced {errors:?}"
+        );
+    }
+    Ok(())
+}

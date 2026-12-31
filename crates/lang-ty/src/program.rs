@@ -229,6 +229,9 @@ pub struct EffectTables {
     pub effect_handler_labels: HashMap<Span, Vec<String>>,
     pub effect_clause_expansions: HashMap<Span, (Vec<String>, Vec<DefinitionId>)>,
     pub effect_applications: HashMap<Span, Vec<String>>,
+    /// Formal callback types with explicit effect labels specialized at the
+    /// call site. Preserve their declared order and keep row variables separate.
+    pub callback_types: HashMap<(Span, DefinitionId, usize), Ty>,
     pub effect_var_applications: HashMap<Span, Vec<DefinitionId>>,
     pub with_call_effects: HashMap<Span, Vec<String>>,
     pub with_call_effect_vars: HashMap<Span, Vec<DefinitionId>>,

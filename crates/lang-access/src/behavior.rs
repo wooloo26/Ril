@@ -4,7 +4,7 @@
 
 mod calls;
 mod latent;
-pub use latent::{PanicInput, Payload, Projection, ReturnedPanic};
+pub use latent::{PanicInput, Payload, Projection, ReturnedPanic, Suspension};
 mod propagate;
 mod walk;
 mod witness;
@@ -294,6 +294,10 @@ enum Owner {
     Fn(DefinitionId),
     WithOp(DefinitionId, DefinitionId),
     Closure(Span),
+    /// A producer invoked only up to a particular control operation.
+    Before(Span),
+    /// Work that requires resuming a packaged continuation.
+    Suspended(Span),
     Defer(Span),
     PostDefer(Span),
 }

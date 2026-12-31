@@ -21,6 +21,8 @@ Operational reference for the `ril` CLI, package/workspace manifests (`ril.toml`
 | `ril lsp` | Run the Language Server Protocol server over stdio |
 | `ril emit-ir [PATH] --format mir\|clif\|horn` | Dump lowered MIR, Cranelift IR, or Horn access facts |
 
+In `ril inspect`, `panic_inputs` lists the zero-based parameters whose invocation can contribute panic. An optional `until` identifies the operation that suspends execution and its zero-based position in the callback’s declared list of concrete effects. `returned_panic` describes callable payloads in the result, including values obtained on resumption. The compiler carries the same information across `.rili` boundaries.
+
 Common workspace flags on `check`, `build`, `test`, `fmt`, `lint`, and `fix`:
 - `--workspace`: operate across all members declared in `[workspace].members`.
 - `-p <PKG>` / `--package <PKG>`: select specific workspace member(s).

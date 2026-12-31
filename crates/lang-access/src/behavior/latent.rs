@@ -3,6 +3,7 @@
 //! actual arguments. The ordinary Horn graph still owns direct panic facts and
 //! their witnesses.
 
+mod suspension;
 mod values;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,11 +34,21 @@ pub enum Projection {
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub struct Suspension {
+    /// Position in the callback's declared effects. A package-local type or
+    /// definition ID would not survive importing an interface.
+    pub effect: usize,
+    pub operation: String,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct PanicInput {
     pub parameter: usize,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_defer: bool,
     pub projection: Projection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<Suspension>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -91,10 +102,31 @@ impl Sources {
         self
     }
 
+    fn until(&mut self, stop: &Suspension) {
+        self.inputs = std::mem::take(&mut self.inputs)
+            .into_iter()
+            .map(|(owner, mut input)| {
+                input.until = Some(stop.clone());
+                (owner, input)
+            })
+            .collect();
+    }
+
     fn exported(&self, owner: Owner) -> Vec<PanicInput> {
         self.inputs
             .iter()
             .filter(|(o, _)| *o == owner)
+            .filter(|(_, slot)| {
+                // A full invocation already covers the prefix.
+                slot.until.is_none()
+                    || !self.inputs.contains(&(
+                        owner,
+                        PanicInput {
+                            until: None,
+                            ..slot.clone()
+                        },
+                    ))
+            })
             .map(|(_, slot)| slot.clone())
             .collect()
     }
@@ -234,15 +266,17 @@ enum Binding {
 
 #[derive(Debug)]
 struct Call {
+    site: Span,
     callee: Owner,
     args: Vec<Option<ExprId>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Invocation {
     owner: Owner,
     value: Location,
     span: Span,
+    until: Option<Suspension>,
 }
 
 #[derive(Default)]
@@ -260,6 +294,8 @@ pub(super) struct Graph {
     closure_inputs: BTreeMap<Owner, BTreeSet<DefinitionId>>,
     returns: BTreeMap<Owner, Value>,
     demands: BTreeMap<Owner, Sources>,
+    suspended: BTreeMap<Owner, BTreeSet<Owner>>,
+    prefixes: BTreeMap<(Owner, suspension::Operation), Owner>,
 }
 
 impl Graph {
@@ -415,7 +451,14 @@ impl Graph {
     }
 
     pub(super) fn call(&mut self, span: Span, callee: Owner, args: Vec<Option<ExprId>>) {
-        self.calls.insert(span, Call { callee, args });
+        self.calls.insert(
+            span,
+            Call {
+                site: span,
+                callee,
+                args,
+            },
+        );
     }
 
     pub(super) fn invoke(&mut self, ctx: &WalkCtx, span: Span, expr: ExprId) {
@@ -424,6 +467,7 @@ impl Graph {
                 owner,
                 value: (ctx.file, expr),
                 span,
+                until: None,
             });
         }
     }
@@ -552,6 +596,7 @@ impl Graph {
     }
 
     fn solve(&mut self, collector: &mut Collector<'_>) {
+        self.split_suspensions(collector);
         self.initialize(collector);
         let mut edges: Vec<_> = self
             .recursive
@@ -595,7 +640,10 @@ impl Graph {
                 .collect();
             let mut contributions = Vec::new();
             for usage in &self.invoked {
-                let sources = evaluator.value(usage.value).all();
+                let mut sources = evaluator.value(usage.value).all();
+                if let Some(until) = &usage.until {
+                    sources.until(until);
+                }
                 contributions.push((usage.owner, Some(usage.span), sources));
             }
             for &(source, target, span) in &edges {
