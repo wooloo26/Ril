@@ -7555,3 +7555,18 @@ fn store<@E>(f:fn() @E @no(Notice) -> ()) -> () {
     let _ = \@no(Notice) -> if false { Notice::ping() }
     let _ = \@no(Notice) -> { with Notice::ping = \-> (); Notice::ping() }
 }
+
+-- @case repeated_input_keeps_each_invocation_argument compile-fail E0628
+fn twice(f: fn(int) -> int) -> int { let _ = f(0); f(1) }
+fn positive(n: int) -> int { if n > 0 { panic("positive") }; 0 }
+fn bad() @no(panic) -> int { twice(positive) }
+
+-- @case repeated_input_keeps_each_selected_field compile-fail E0628
+type Work = .{ first: fn() -> int, second: fn() -> int }
+fn run(pair: Work) -> int { let _ = pair.first(); pair.second() }
+fn bad() @no(panic) -> int { run(.{ first: \-> 1, second: \-> panic("second") }) }
+
+-- @case repeated_input_respects_each_guard compile-pass
+fn twice(f: fn(int) -> int) -> int { let _ = f(-1); f(0) }
+fn positive(n: int) -> int { if n > 0 { panic("positive") }; 0 }
+fn safe() @no(panic) -> int { twice(positive) }

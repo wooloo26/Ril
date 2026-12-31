@@ -1,4 +1,7 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use lang_hir::{DefinitionId, DefinitionKind, Intrinsic, Resolution};
 use lang_source::span::{FileId, Span};
@@ -9,6 +12,18 @@ use super::{
     Binding, Graph, Guard, Input, Location, Origin, Owner, Payload, Projection, Sources, Value,
 };
 
+/// Resolution of a projected argument is independent of the requested
+/// behavior and of the proof arguments supplied at its later invocation.
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+struct ArgumentKey {
+    site: Span,
+    callee: Owner,
+    parameter: usize,
+    projection: Projection,
+    handled: Vec<super::Suspension>,
+    until: Option<super::Suspension>,
+}
+
 /// Reads a single iteration of the interprocedural solution. A local binding
 /// can be revisited through a loop back edge. Its other initializers still
 /// contribute, so only that cyclic edge is skipped.
@@ -16,6 +31,8 @@ pub(super) struct Evaluator<'a> {
     pub(super) graph: &'a Graph,
     pub(super) program: &'a TypedProgram,
     pub(super) active: BTreeSet<DefinitionId>,
+    incomplete: bool,
+    arguments: BTreeMap<ArgumentKey, Rc<Value>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -24,7 +41,39 @@ impl<'a> Evaluator<'a> {
             graph,
             program,
             active: BTreeSet::new(),
+            incomplete: false,
+            arguments: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn enter_binding(&mut self, id: DefinitionId) -> bool {
+        let fresh = self.active.insert(id);
+        self.incomplete |= !fresh;
+        fresh
+    }
+
+    /// The graph is immutable for one evaluator's lifetime. Reuse complete
+    /// results across kinds and nested calls, but never publish a partial
+    /// value obtained by cutting a cycle in an ancestor's traversal.
+    pub(super) fn argument(&mut self, call: &super::Call, input: &Input) -> Rc<Value> {
+        let key = ArgumentKey {
+            site: call.site,
+            callee: call.callee,
+            parameter: input.parameter,
+            projection: input.projection.clone(),
+            handled: input.handled.clone(),
+            until: input.until.clone(),
+        };
+        if let Some(value) = self.arguments.get(&key) {
+            return Rc::clone(value);
+        }
+        let outer = std::mem::take(&mut self.incomplete);
+        let value = Rc::new(self.resolve_argument(call, input));
+        if !self.incomplete {
+            self.arguments.insert(key, Rc::clone(&value));
+        }
+        self.incomplete |= outer;
+        value
     }
 
     fn resolve(&self, span: Span) -> Option<DefinitionId> {
@@ -181,7 +230,7 @@ impl<'a> Evaluator<'a> {
                 value
             }
             Binding::From(inits) => {
-                if !self.active.insert(def) {
+                if !self.enter_binding(def) {
                     return Value::default();
                 }
                 let mut value = Value::default();

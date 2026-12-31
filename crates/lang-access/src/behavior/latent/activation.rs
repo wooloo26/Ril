@@ -364,7 +364,7 @@ impl values::Evaluator<'_> {
         Some(retained)
     }
 
-    pub(super) fn argument(&mut self, call: &Call, input: &Input) -> Value {
+    pub(super) fn resolve_argument(&mut self, call: &Call, input: &Input) -> Value {
         let Some(&Some(arg)) = call.args.get(input.parameter) else {
             return Value::unknown();
         };
@@ -489,14 +489,15 @@ impl values::Evaluator<'_> {
             });
             let needed = input.required.or(source.kind);
             let arg = self.argument(call, &input);
-            for (part, actual) in arg.0 {
+            for (part, actual) in &arg.0 {
                 if part.is_result() || part.is_cleanup() != input.projection.is_cleanup() {
                     continue;
                 }
-                for (mut item, guard) in actual.0 {
+                for (item, guard) in &actual.0 {
                     if item.kind != needed {
                         continue;
                     }
+                    let mut item = item.clone();
                     if item.kind != source.kind {
                         if let Origin::Input(_, slot) = &mut item.origin
                             && let Some(kind) = item.kind
@@ -510,9 +511,9 @@ impl values::Evaluator<'_> {
                     // arguments as if they belonged to the callback itself.
                     let forwarded = self.forwarded(call, &input, &item);
                     let guard = if let Some(args) = &args {
-                        item.invoke(&guard, args, call.site)
+                        item.invoke(guard, args, call.site)
                     } else {
-                        guard
+                        guard.clone()
                     };
                     item.via_handlers.extend(handlers.iter().cloned());
                     item.in_defer |= source.in_defer;

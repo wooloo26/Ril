@@ -530,7 +530,7 @@ impl Evaluator<'_> {
                 if let Some(Binding::From(inits)) = self.graph.bindings.get(&id)
                     && let [(loc, None)] = inits.as_slice()
                     && !self.graph.loop_values.contains_key(&id)
-                    && self.active.insert(id)
+                    && self.enter_binding(id)
                 {
                     let value = self.producer_value(*loc, op);
                     self.active.remove(&id);
