@@ -84,10 +84,17 @@ pub fn sum_prefix(xs: []int, n: 0..=Len<xs>) -> int {
 
 `meta fn` computes compile-time values and `type fn` computes erased types and zero-cost predicates in the same Ril syntax. Even integer widths (`U8 = 0..=255`) are plain `type` aliases.
 
-Generic arguments use `Buffer<width>` for a name and `Buffer<{ width * height }>` for a computation. A block can also supply a predicate such as `All<{\n: int -> n > 0}>` or compute a type from a quoted value.
+Write a name as `Store<width>` and a computation as `Store<{ width * height }>`. A static block can also compute a type or supply an anonymous predicate. Here the predicate captures the compile-time parameter `limit`.
 
 ```ril
+use std/core::All
+
 pub type U24 = 0..=0xFFFFFF
+pub type Store<n: Nat> = [n]U8
+
+pub fn count_below(meta limit: int, xs: []int |> All<{\n: int -> n < limit}>) -> int {
+    len(xs)
+}
 
 pub meta fn has_field(fields: []Meta::Field, name: str) -> bool {
     per fields as f {

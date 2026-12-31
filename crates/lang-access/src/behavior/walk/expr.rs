@@ -284,7 +284,9 @@ impl<'a> Collector<'a> {
                 self.walk_expr(ctx, *value, all_fns);
             }
             Expr::Pipeline { value, target, .. } => {
-                self.walk_expr(ctx, *value, all_fns);
+                // The call walker visits the left operand as argument zero
+                // in the callee's context. A separate walk would materialize
+                // a captured join literal before its scheduling boundary.
                 let target_node = self.ast(ctx.file).expr(*target);
                 match &target_node.value {
                     Expr::Call { callee, args } => {

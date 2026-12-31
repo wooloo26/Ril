@@ -92,3 +92,15 @@ fn stored_flat_results_and_captures_keep_their_slots() -> () {
     let (x, y, z) = Parallel::join((g, fraction, g))
     if x + y + z != 13.5 { panic("stored float") }
 }
+
+fn sum_slots(seed: U32) -> U32 {
+    let named: .{ base: U32, step: U32 } = .{ step: \-> 1, base: \-> seed } |> Parallel::join
+    let items: [3]U32 = [\-> named.base, \-> named.step, \-> seed] |> Parallel::join
+    if items[0] != seed || items[1] != 1 || items[2] != seed { panic("wrong slot") }
+    named.base
+}
+
+meta[Test::Case]
+fn piped_captures_need_no_intermediate_container() -> () {
+    if sum_slots(9) != 9 { panic("lost seed") }
+}

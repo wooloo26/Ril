@@ -3356,9 +3356,18 @@ fn main() @io @no(gc) -> () {
     //    `Atomic::scoped`, `Array::split_mut`, and sequential `Parallel::join` MUST compile cleanly!
     let fs_ok_src = r#"
 @no(alloc)
+use std/bits
 use std/core::Sync
 use std/parallel
 use std/sys
+
+pub fn slots(seed: U32) @no(alloc, ctl, block, panic, abort, diverge) -> U32 {
+    let parts: [3]U32 = [\-> seed, \-> 3, \-> 5] |> Parallel::join
+    let pair: .{ z: U32, a: U32 } = .{ z: \-> 7, a: \-> seed } |> Parallel::join
+    let x = Bits::wrapping_sub_u32(parts[0], parts[1])
+    let y = Bits::wrapping_sub_u32(pair.a, pair.z)
+    Bits::wrapping_add_u32(Bits::wrapping_add_u32(x, y), parts[2])
+}
 
 pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, ctl, block, panic, abort, diverge) -> U64 {
     let mut arr: [16]U32 = [per 0..16 as i -> i]
@@ -3417,6 +3426,30 @@ pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, ctl, block, panic, 
         cc_out.status.success(),
         "freestanding par/atomic compile failed:\n{}",
         String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    // Link the freestanding object to a host harness. The generated
+    // library still uses the serial fork and no hosted runtime services.
+    let harness = fs_dir.join("probe.c");
+    fs::write(
+        &harness,
+        r#"#include "fs_par.h"
+int main(void) {
+    const uint32_t inputs[] = {0u, 3u, 42u, UINT32_MAX / 2u, UINT32_MAX};
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
+        uint32_t seed = inputs[i];
+        if (fs_par_slots(seed) != (uint32_t)(2u * seed - 5u)) return 1;
+    }
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let out = strict_compile_and_run(&fs_dir, &[&harness, &fs_obj], "freestanding_slots")?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 
     let dynamic = r#"
@@ -3618,13 +3651,20 @@ fn main() @io -> () {{
     );
     assert_eq!(String::from_utf8_lossy(&c_out.stdout), "RING!");
 
-    // `--target c` (`@no(gc)`) must statically reject `Sync::SharedCell` and `Task::scope` (E0628).
+    // The C11 backend excludes managed cells and task scheduling (E0628).
     for bad_src in [
         r#"
 @no(gc)
 use std/sync
 fn main() -> () {
     let _ = Sync::SharedCell::create(1)
+}
+"#,
+        r#"
+@no(gc)
+use std/task
+fn main() -> () {
+    Task::simulate(1, 0, \-> { let _ = Task::join((\-> 1, \-> 2, \-> 3)) })
 }
 "#,
         r#"
