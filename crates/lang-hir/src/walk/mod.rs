@@ -338,7 +338,8 @@ impl Walk<'_> {
                 } else {
                     match self
                         .program
-                        .lookup(self.scope, namespace, &segment.name, qual_err)
+                        .lookup_member(self.scope, namespace, &segment.name, qual_err)
+                        .map(|e| e.target)
                     {
                         Ok(target) => {
                             self.record(&segment.name, target);
@@ -491,7 +492,8 @@ impl Walk<'_> {
                 for (name, alias) in items {
                     match self
                         .program
-                        .lookup(self.scope, namespace, name, Code::E0209)
+                        .lookup_member(self.scope, namespace, name, Code::E0209)
+                        .map(|e| e.target)
                     {
                         Ok(target) => {
                             if self.program.namespace(target) == Some(self.scope) {
@@ -511,13 +513,11 @@ impl Walk<'_> {
                     .scope(namespace)
                     .names
                     .iter()
-                    .filter(|(_, entry)| {
-                        self.program.namespace(entry.target) != Some(self.scope)
-                            && self
-                                .program
-                                .visible(namespace, self.scope, entry.visibility)
+                    .filter_map(|(name, entry)| {
+                        let entry = self.program.view(namespace, self.scope, *entry)?;
+                        (self.program.namespace(entry.target) != Some(self.scope))
+                            .then(|| (name.clone(), entry.target))
                     })
-                    .map(|(name, entry)| (name.clone(), entry.target))
                     .collect();
                 let span = import
                     .modules

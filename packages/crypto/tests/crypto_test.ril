@@ -85,11 +85,11 @@ fn sha256_and_sha512_nist_vectors() -> () {
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
     )
     -- Streaming SHA-256 matches one-shot.
-    let mut s256 = Sha256::Sha256::create()
-    Sha256::Sha256::update(mut s256, bytes"abcdbcdecdefdefgefghfghighij")
-    Sha256::Sha256::update(mut s256, bytes"hijkijkljklmklmnlmnomnopnopq")
+    let mut s256 = Sha256::create()
+    Sha256::update(mut s256, bytes"abcdbcdecdefdefgefghfghighij")
+    Sha256::update(mut s256, bytes"hijkijkljklmklmnlmnomnopnopq")
     Test::assert_eq(
-        hex_of(Sha256::Sha256::finish(ref s256)),
+        hex_of(Sha256::finish(ref s256)),
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
     )
 

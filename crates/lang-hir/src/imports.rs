@@ -18,11 +18,14 @@ impl Program {
         mut pending: Vec<(ScopeId, StmtId)>,
         errors: &mut Vec<Diagnostic>,
     ) {
-        let mut active_globs: Vec<(ScopeId, StmtId)> = Vec::new();
-        let mut reported_glob_conflicts: BTreeSet<(ScopeId, String)> = BTreeSet::new();
+        // A local binding may gain its public type or namespace through a
+        // chain of re-exports. Recheck incomplete bindings until no component
+        // changes, then report the conflicts that still exist.
+        let mut edges = BTreeSet::new();
+        let mut bound = BTreeSet::new();
         loop {
             let mut retry = Vec::new();
-            let mut missing = Vec::new();
+            let mut pending_errors = Vec::new();
             let mut changed = false;
             for (scope, id) in pending {
                 let file = self.scope(scope).file;
@@ -30,91 +33,57 @@ impl Program {
                 let StmtKind::Import(import) = &stmt.value.kind else {
                     continue;
                 };
-                let is_glob = matches!(import.target, ImportTarget::Glob);
                 let vis = stmt.value.visibility;
-                let import_span = self.import_span(import);
-                match self.import_targets(scope, import) {
-                    Ok((target_namespace, targets)) => {
-                        self.record_package_edge(scope, target_namespace, import_span);
-                        let mut inserted_any = false;
-                        for (name, entry) in targets {
-                            if vis > entry.visibility {
-                                errors.push(Diagnostic::error(
-                                    Code::E0201,
-                                    name.span,
-                                    "import visibility would widen the target visibility",
-                                ));
-                            } else if let Err(err) = self.insert(
-                                scope,
-                                &name,
-                                Entry {
-                                    target: entry.target,
-                                    visibility: vis,
-                                },
-                            ) {
-                                if !is_glob
-                                    || reported_glob_conflicts.insert((scope, name.value.clone()))
-                                {
-                                    errors.push(err);
-                                }
-                            } else {
-                                self.promote_reexported_visibility(scope, entry.target, vis);
-                                inserted_any = true;
-                            }
-                        }
-                        if is_glob {
-                            active_globs.push((scope, id));
-                            if inserted_any {
-                                changed = true;
-                            }
-                        } else {
-                            changed = true;
-                        }
-                    }
-                    Err(err) if err.code == Some(Code::E0209) => {
+                let span = self.import_span(import);
+                let mut revisit = matches!(import.target, ImportTarget::Glob);
+                let (namespace, targets) = match self.import_targets(scope, import) {
+                    Ok(result) => result,
+                    Err(err) => {
+                        pending_errors.push(err);
                         retry.push((scope, id));
-                        missing.push(err);
+                        continue;
                     }
-                    Err(err) => errors.push(err),
-                }
-            }
-            for &(scope, id) in &active_globs {
-                let file = self.scope(scope).file;
-                let stmt = self.file(file).ast.stmt(id);
-                let StmtKind::Import(import) = &stmt.value.kind else {
-                    continue;
                 };
-                let vis = stmt.value.visibility;
-                if let Ok((_, targets)) = self.import_targets(scope, import) {
-                    for (name, entry) in targets {
-                        if vis > entry.visibility {
-                            if reported_glob_conflicts.insert((scope, name.value.clone())) {
-                                errors.push(Diagnostic::error(
-                                    Code::E0201,
-                                    name.span,
-                                    "import visibility would widen the target visibility",
-                                ));
-                            }
-                        } else if let Err(err) = self.insert(
-                            scope,
-                            &name,
-                            Entry {
-                                target: entry.target,
-                                visibility: vis,
-                            },
-                        ) {
-                            if reported_glob_conflicts.insert((scope, name.value.clone())) {
-                                errors.push(err);
-                            }
-                        } else {
-                            self.promote_reexported_visibility(scope, entry.target, vis);
-                            changed = true;
-                        }
+                if edges.insert((scope, span)) {
+                    self.record_package_edge(scope, namespace, span);
+                }
+                for (name, entry) in targets {
+                    let Some(entry) = entry.at(vis) else {
+                        pending_errors.push(Diagnostic::error(
+                            Code::E0201,
+                            name.span,
+                            "import visibility would widen the target visibility",
+                        ));
+                        revisit = true;
+                        continue;
+                    };
+                    revisit |= matches!(entry.target, Target::Def(def) if self.is_module_type(def)
+                        || matches!(self.definition(def).kind, DefinitionKind::Namespace(_)));
+                    let key = (scope, name.span, name.value.clone());
+                    let before = self.scope(scope).names.get(&name.value).copied();
+                    if bound.contains(&key)
+                        && (!matches!(entry.target, Target::TypeAndModule(..))
+                            || before.is_some_and(|prior| prior.target == entry.target))
+                    {
+                        continue;
                     }
+                    if let Err(err) = self.insert(scope, &name, Entry::new(entry.target, vis)) {
+                        pending_errors.push(err);
+                        revisit = true;
+                        continue;
+                    }
+                    bound.insert(key);
+                    if self.scope(scope).names.get(&name.value).copied() != before {
+                        self.promote_reexported_visibility(scope, entry.target, vis);
+                        changed = true;
+                    }
+                }
+                if revisit {
+                    retry.push((scope, id));
                 }
             }
             if !changed {
-                errors.extend(missing);
+                errors.extend(pending_errors);
                 break;
             }
             pending = retry;
@@ -416,7 +385,7 @@ impl Program {
                             .scope(namespace)
                             .names
                             .get(&part.value)
-                            .map(|entry| entry.visibility);
+                            .map(|entry| entry.path_visibility(target));
                         (target, vis)
                     }
                     Err(_)
@@ -445,7 +414,7 @@ impl Program {
                             .scope(self.prelude)
                             .names
                             .get(&part.value)
-                            .map(|entry| entry.visibility);
+                            .map(|entry| entry.path_visibility(target));
                         (target, vis)
                     }
                     Err(err) => return Err(err),
@@ -520,17 +489,12 @@ impl Program {
                         .unwrap_or_else(|| lang_source::ice!("import has no module name"));
                     module_name(filename)?
                 };
-                bindings.push((
-                    name,
-                    Entry {
-                        target: Target::Module(namespace),
-                        visibility: path_vis,
-                    },
-                ));
+                bindings.push((name, Entry::new(Target::Module(namespace), path_vis)));
             }
             ImportTarget::Items(items) => {
                 for (name, alias) in items {
-                    let mut target = self.lookup(scope, namespace, name, Code::E0209)?;
+                    let entry = self.lookup_member(scope, namespace, name, Code::E0209)?;
+                    let mut target = entry.target;
                     if let Target::TypeAndModule(def, ns) = target
                         && self.is_same_or_ancestor(ns, scope)
                     {
@@ -543,19 +507,20 @@ impl Program {
                             "module cannot import itself",
                         ));
                     }
-                    let visibility = self
-                        .scope(namespace)
-                        .names
-                        .get(&name.value)
-                        .map_or(item_path_vis, |entry| item_path_vis.min(entry.visibility));
                     bindings.push((
                         alias.as_ref().unwrap_or(name).clone(),
-                        Entry { target, visibility },
+                        Entry {
+                            target,
+                            ..entry.limit(item_path_vis)
+                        },
                     ));
                 }
             }
             ImportTarget::Glob => {
                 for (name, entry) in &self.scope(namespace).names {
+                    let Some(entry) = self.view(namespace, scope, *entry) else {
+                        continue;
+                    };
                     if self.namespace(entry.target) == Some(scope) {
                         continue;
                     }
@@ -566,23 +531,10 @@ impl Program {
                     ) {
                         continue;
                     }
-                    if self
-                        .scope(scope)
-                        .names
-                        .get(name)
-                        .is_some_and(|existing| existing.target == entry.target)
-                    {
-                        continue;
-                    }
-                    if self.visible(namespace, scope, entry.visibility) {
-                        bindings.push((
-                            Name::new(name.clone(), self.import_span(import)),
-                            Entry {
-                                target: entry.target,
-                                visibility: item_path_vis.min(entry.visibility),
-                            },
-                        ));
-                    }
+                    bindings.push((
+                        Name::new(name.clone(), self.import_span(import)),
+                        entry.limit(item_path_vis),
+                    ));
                 }
             }
         }

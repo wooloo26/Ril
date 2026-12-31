@@ -426,6 +426,7 @@ impl Checker<'_> {
                             caller: crate::env::StagingEnv::from_env(env),
                             path: path.clone(),
                             tag: *tag,
+                            pending: None,
                         },
                     );
                 }
@@ -442,7 +443,14 @@ impl Checker<'_> {
                         _ => Ty::Param(def_id),
                     }
                 } else {
-                    self.constructor_type(env, path, Some(&normalized))
+                    let parent = match &tag_eval {
+                        Ok(crate::Value::Str(s)) => self
+                            .hir
+                            .sum_selector(path.span, env.effective_scope(), s)
+                            .map(|(id, _)| id),
+                        _ => None,
+                    };
+                    self.selected_sum_type(env, path, parent, Some(&normalized))
                 };
                 let norm_target = self.normalize(&target_ty);
                 self.types.insert(path.span, norm_target.clone());
@@ -455,7 +463,11 @@ impl Checker<'_> {
                 }
 
                 let tag_str = match tag_eval {
-                    Ok(crate::Value::Str(s)) => Some(s),
+                    Ok(crate::Value::Str(s)) => Some(
+                        self.hir
+                            .sum_selector(path.span, env.effective_scope(), &s)
+                            .map_or(s, |(_, name)| name.to_owned()),
+                    ),
                     Err(crate::eval::Signal::Dependent(_)) => None,
                     Ok(_) => {
                         self.error(

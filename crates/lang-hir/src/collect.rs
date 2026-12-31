@@ -187,6 +187,7 @@ fn lower_impl(
     program.attach_stdlib(&mut imports, &mut errors);
     program.load_imports(imports, &mut errors);
     program.bind_file_types();
+    program.validate_member_tables(&mut errors);
     program.record_prelude_shadowings();
     if errors.is_empty() || partial {
         walk::check(&mut program, &mut errors);
@@ -304,6 +305,10 @@ impl Program {
     /// A file's public type is selected by its own stem, before package folding
     /// or import aliasing. Inline namespaces require their own explicit binding.
     pub fn file_module_type(&self, module: ScopeId) -> Option<DefinitionId> {
+        self.file_type_entry(module).map(|(def, _)| def)
+    }
+
+    pub(super) fn file_type_entry(&self, module: ScopeId) -> Option<(DefinitionId, Entry)> {
         let scope = self.scope(module);
         let file = scope.file;
         if file == FileId::BUILTIN || self.roots.get(&file.0) != Some(&module) {
@@ -313,7 +318,8 @@ impl Program {
         let name = module_name(&Name::new(stem.to_owned(), Span::new(file, 0, 0))).ok()?;
         let entry = scope.names.get(&name.value)?;
         let def = crate::Resolution::from(entry.target).definition()?;
-        (entry.visibility == Visibility::Public && self.is_module_type(def)).then_some(def)
+        (entry.visibility == Visibility::Public && self.is_module_type(def))
+            .then_some((def, *entry))
     }
 
     fn bind_file_types(&mut self) {

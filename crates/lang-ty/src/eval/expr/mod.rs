@@ -859,9 +859,14 @@ impl Checker<'_> {
             }
             Expr::Call { callee, args } => self.eval_call(env, slots, *callee, args, span, fuel),
             Expr::Wrap { path, args } => self.eval_wrap(env, slots, path, args, span, fuel),
-            Expr::DynamicMember { member, args, .. } => {
-                self.eval_dynamic_member(env, slots, *member, args.as_deref(), span, fuel)
-            }
+            Expr::DynamicMember { path, member, args } => self.eval_dynamic_member(
+                env,
+                slots,
+                (path.span, *member),
+                args.as_deref(),
+                span,
+                fuel,
+            ),
             Expr::MappedRecord {
                 pattern,
                 iterable,

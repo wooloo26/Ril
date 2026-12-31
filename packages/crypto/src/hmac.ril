@@ -131,9 +131,9 @@ pub sub HmacSha256 {
         let mut key_block: [64]U8 = [per 0..64 -> 0]
         let klen = len(ref key)
         if klen > 64 {
-            let mut state = Sha256Mod::Sha256::create()
-            Sha256Mod::Sha256::update(mut state, ref key)
-            Sha256Mod::Sha256::write_digest(ref state, mut key_block, 0)
+            let mut state = Sha256Mod::create()
+            Sha256Mod::update(mut state, ref key)
+            Sha256Mod::write_digest(ref state, mut key_block, 0)
         } else {
             per 0..klen as i {
                 key_block[i] = key[i]
@@ -317,7 +317,7 @@ pub sub HmacSha256 {
         per 0..8 as i {
             Endian::write_u32_be(mut inner_hash, i * 4, h[i])
         }
-        let mut outer = Sha256Mod::Sha256::create_from_state(
+        let mut outer = Sha256Mod::create_from_state(
             mac._.oh0,
             mac._.oh1,
             mac._.oh2,
@@ -329,8 +329,8 @@ pub sub HmacSha256 {
             64,
             0,
         )
-        Sha256Mod::Sha256::update(mut outer, ref inner_hash)
-        Sha256Mod::Sha256::write_digest(ref outer, mut dst, offset)
+        Sha256Mod::update(mut outer, ref inner_hash)
+        Sha256Mod::write_digest(ref outer, mut dst, offset)
     }
 
     -- Verifies `expected_tag` against `mac` in constant time (`@no(gc)`).
@@ -543,9 +543,9 @@ pub sub HmacSha512 {
         let mut key_block: [128]U8 = [per 0..128 -> 0]
         let klen = len(ref key)
         if klen > 128 {
-            let mut state = Sha512Mod::Sha512::create()
-            Sha512Mod::Sha512::update(mut state, ref key)
-            Sha512Mod::Sha512::write_digest(ref state, mut key_block, 0)
+            let mut state = Sha512Mod::create()
+            Sha512Mod::update(mut state, ref key)
+            Sha512Mod::write_digest(ref state, mut key_block, 0)
         } else {
             per 0..klen as i {
                 key_block[i] = key[i]
@@ -782,7 +782,7 @@ pub sub HmacSha512 {
             Endian::write_u32_be(mut inner_hash, i * 8, h_hi[i])
             Endian::write_u32_be(mut inner_hash, i * 8 + 4, h_lo[i])
         }
-        let mut outer = Sha512Mod::Sha512::create_from_state(
+        let mut outer = Sha512Mod::create_from_state(
             mac._.olo0,
             mac._.olo1,
             mac._.olo2,
@@ -802,8 +802,8 @@ pub sub HmacSha512 {
             128,
             0,
         )
-        Sha512Mod::Sha512::update(mut outer, ref inner_hash)
-        Sha512Mod::Sha512::write_digest(ref outer, mut dst, offset)
+        Sha512Mod::update(mut outer, ref inner_hash)
+        Sha512Mod::write_digest(ref outer, mut dst, offset)
     }
 
     -- Verifies `expected_tag` against `mac` in constant time (`@no(gc)`).

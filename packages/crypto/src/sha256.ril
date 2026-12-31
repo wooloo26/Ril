@@ -145,7 +145,7 @@ pkg mut fn compress_block_arr(mut h: [8]U32, ref block: []U8, offset: U62) -> ()
 }
 
 -- Streaming zero-GC SHA-256 hasher state and operations.
-pub sub Sha256 {
+sub State {
     use std/bits
     use std/endian
     use pkg as Crypto
@@ -433,7 +433,8 @@ pub sub Sha256 {
     }
 }
 
-pub use Sha256::Sha256
+pub use State::(Sha256, create, update, finish, finish_into)
+pkg use State::(create_from_state, write_digest)
 
 -- Computes one-shot SHA-256 of `data` into `dst[offset..offset + 32]` (`@no(gc)`).
 pub mut fn digest_into(
@@ -442,14 +443,14 @@ pub mut fn digest_into(
     offset: U62 = 0,
 ) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
-    let mut h = Sha256::create()
-    Sha256::update(mut h, ref data)
-    Sha256::finish_into(ref h, mut dst, offset: offset)
+    let mut h = create()
+    update(mut h, ref data)
+    finish_into(ref h, mut dst, offset: offset)
 }
 
 -- Computes one-shot SHA-256 of `data`, returning a 32-byte `bytes` digest.
 pub fn digest(data: bytes) -> bytes |> LenEquals<DIGEST_LEN> {
-    let mut h = Sha256::create()
-    Sha256::update(mut h, data)
-    Sha256::finish(ref h)
+    let mut h = create()
+    update(mut h, data)
+    finish(ref h)
 }

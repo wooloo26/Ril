@@ -78,10 +78,15 @@ pub(super) struct StaticMapped {
     pub kind: MappedKind,
 }
 
+pub(super) struct PendingSelection {
+    pub arguments: Option<Vec<syntax::Argument>>,
+}
+
 pub(super) struct StaticDynamicMember {
     pub caller: StagingEnv,
     pub path: syntax::Path,
     pub tag: ExprId,
+    pub pending: Option<PendingSelection>,
 }
 
 pub(super) struct StaticGenericWrap {
@@ -414,7 +419,37 @@ impl TypedProgram {
         };
         let mut caller = realize_override(&plan.caller, statics, types);
         let mut checker = self.static_checker();
-        let ty = if let Some(def_id) = checker.resolve(plan.path.span)
+        let variant = self
+            .hir
+            .sum_selector(plan.path.span, caller.effective_scope(), &tag);
+        let tag = variant.map_or(tag, |(_, name)| name.to_owned());
+        let expected = self
+            .types
+            .get(&span)
+            .map(|ty| self.specialize_ty(ty, statics, types));
+        let ty = if let Some(pending) = &plan.pending {
+            // A dependent selector can only be checked against the chosen
+            // constructor after the surrounding meta call has been specialized.
+            let actual = checker.dynamic_member(
+                &mut caller,
+                &plan.path,
+                plan.tag,
+                pending.arguments.as_deref(),
+                expected.as_ref(),
+                span,
+            );
+            if let Some(expected) = &expected {
+                checker.require(&caller, span, &actual, expected);
+            }
+            if let Some(err) = checker
+                .diagnostics
+                .drain(..)
+                .find(|d| d.severity == lang_source::diag::Severity::Error)
+            {
+                return Err(err);
+            }
+            actual
+        } else if let Some(def_id) = checker.resolve(plan.path.span)
             && checker.hir.definition(def_id).kind == lang_hir::DefinitionKind::Generic
         {
             match caller.generics.values.get(&def_id) {
@@ -422,7 +457,12 @@ impl TypedProgram {
                 _ => Ty::Unknown,
             }
         } else {
-            checker.constructor_type(&mut caller, &plan.path, None)
+            checker.selected_sum_type(
+                &mut caller,
+                &plan.path,
+                variant.map(|(id, _)| id),
+                expected.as_ref(),
+            )
         };
         let Ty::Adt(adt) = checker.normalize(&ty) else {
             return Err(Diagnostic::error(
@@ -431,6 +471,13 @@ impl TypedProgram {
                 "dynamic variant requires a sum type",
             ));
         };
+        if !checker.is_fully_accessible_in(&adt, caller.effective_scope()) {
+            return Err(Diagnostic::error(
+                Code::E0308,
+                span,
+                "sum variants are sealed",
+            ));
+        }
         let variants = checker.sum_variants(&adt);
         let Some(payload) = variants.get(&tag) else {
             return Err(Diagnostic::error(
@@ -468,17 +515,24 @@ impl TypedProgram {
         };
         let member_name = self.eval_dynamic_tag(span, statics, types)?;
         let caller = realize_override(&plan.caller, statics, types);
-        let found =
-            self.hir
-                .scope_entries(target_scope)
-                .into_iter()
-                .find_map(|(name, res, vis)| {
-                    if name == member_name {
-                        res.definition().map(|id| (id, vis))
-                    } else {
-                        None
-                    }
-                });
+        if self
+            .hir
+            .sum_selector(plan.path.span, caller.effective_scope(), &member_name)
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let found = self
+            .hir
+            .qualified_entries(target_scope, caller.effective_scope())
+            .into_iter()
+            .find_map(|(name, res, vis)| {
+                if name == member_name {
+                    res.definition().map(|id| (id, vis))
+                } else {
+                    None
+                }
+            });
         let Some((member_id, vis)) = found else {
             return Err(Diagnostic::error(
                 Code::E0209,

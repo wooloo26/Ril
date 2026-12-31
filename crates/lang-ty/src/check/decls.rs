@@ -3752,7 +3752,12 @@ impl Checker<'_> {
                 }
                 self.primitive_type(env, &def.name.value, span, callee)
             }
-            _ => Ty::Unknown,
+            DefinitionKind::Namespace(_)
+            | DefinitionKind::Effect(_)
+            | DefinitionKind::EffectAlias => {
+                self.error(Code::E0319, span, "namespace cannot be used as a value");
+                Ty::Unknown
+            }
         }
     }
 

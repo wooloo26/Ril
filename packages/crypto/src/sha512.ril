@@ -182,7 +182,7 @@ pkg mut fn compress_block_arr(mut h_lo: [8]U32, mut h_hi: [8]U32, ref block: []U
 }
 
 -- Streaming zero-GC SHA-512 hasher state and operations.
-pub sub Sha512 {
+sub State {
     use std/bits
     use std/endian
     use pkg as Crypto
@@ -546,7 +546,8 @@ pub sub Sha512 {
     }
 }
 
-pub use Sha512::Sha512
+pub use State::(Sha512, create, update, finish, finish_into)
+pkg use State::(create_from_state, write_digest)
 
 -- Computes one-shot SHA-512 of `data` into `dst[offset..offset + 64]` (`@no(gc)`).
 pub mut fn digest_into(
@@ -555,14 +556,14 @@ pub mut fn digest_into(
     offset: U62 = 0,
 ) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
-    let mut h = Sha512::create()
-    Sha512::update(mut h, ref data)
-    Sha512::finish_into(ref h, mut dst, offset: offset)
+    let mut h = create()
+    update(mut h, ref data)
+    finish_into(ref h, mut dst, offset: offset)
 }
 
 -- Computes one-shot SHA-512 of `data`, returning a 64-byte `bytes` digest.
 pub fn digest(data: bytes) -> bytes |> LenEquals<DIGEST_LEN> {
-    let mut h = Sha512::create()
-    Sha512::update(mut h, data)
-    Sha512::finish(ref h)
+    let mut h = create()
+    update(mut h, data)
+    finish(ref h)
 }

@@ -80,12 +80,8 @@ impl Program {
             None,
             visibility,
         );
-        self.scope_mut(scope).names.insert(
-            name.into(),
-            Entry {
-                target: Target::Def(def),
-                visibility,
-            },
-        );
+        self.scope_mut(scope)
+            .names
+            .insert(name.into(), Entry::new(Target::Def(def), visibility));
     }
 }

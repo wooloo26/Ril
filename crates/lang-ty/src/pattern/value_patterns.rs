@@ -190,12 +190,16 @@ impl Checker<'_> {
                     }
                 }
             }
-            (Pattern::DynamicConstructor { tag, payload, .. }, Value::Tag(vtag, vitems)) => {
+            (Pattern::DynamicConstructor { path, tag, payload }, Value::Tag(vtag, vitems)) => {
                 let mut tag_env = env.clone();
                 tag_env.ctx.phase = crate::check::Phase::MetaValue;
                 let Ok(Value::Str(expected_tag)) = self.evaluate_static(&tag_env, *tag) else {
                     return Ok(false);
                 };
+                let expected_tag = self
+                    .hir
+                    .sum_selector(path.span, env.effective_scope(), &expected_tag)
+                    .map_or(expected_tag, |(_, name)| name.to_owned());
                 if &expected_tag != vtag {
                     return Ok(false);
                 }

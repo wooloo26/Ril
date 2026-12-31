@@ -1166,3 +1166,44 @@ pub fn resume<@E>(k: Ctl<fn() @E -> ()>) @E -> () { Ctl::resume(k) }
     }
     Ok(())
 }
+
+#[test]
+fn qualified_sum_constructors_keep_identity_and_sealing_through_interfaces() -> Result<(), String> {
+    for (visibility, blocked) in [("", false), ("(sub)", true), ("(pkg)", true)] {
+        let source = format!(
+            "pub type{visibility} sum Lib<T> {{ Value(T); Empty }}\npub fn version() -> int {{ 1 }}\n"
+        );
+        let wire = Driver
+            .interface(&lib_package(&source))
+            .map_err(|e| format!("{e:?}"))?
+            .encode()
+            .map_err(|e| e.to_string())?;
+        for (path, data) in [
+            ("dep/lib.ril", source.as_bytes()),
+            ("dep/lib.rili", wire.as_slice()),
+        ] {
+            for value in [r#"Box<int>::Value(1)"#, r#"Box<int>::["Value"](1)"#] {
+                let mut client = bin_package(&format!(
+                    "use dep/lib as Box\nfn main() -> () {{ let x: Box<int> = {value}; let _ = Box::version() }}\n"
+                ));
+                client.insert(path.into(), data.to_vec());
+                let errors = Driver.check(&client, Stage::Access).result.diagnostics;
+                if blocked {
+                    // An opaque binary interface does not publish constructor names.
+                    let expected = if path.ends_with(".rili") {
+                        lang_source::diag::Code::E0209
+                    } else {
+                        lang_source::diag::Code::E0308
+                    };
+                    assert!(
+                        errors.iter().any(|e| e.code == Some(expected)),
+                        "{path} {value} {visibility} produced {errors:?}"
+                    );
+                } else {
+                    assert!(errors.is_empty(), "{path} {value} produced {errors:?}");
+                }
+            }
+        }
+    }
+    Ok(())
+}

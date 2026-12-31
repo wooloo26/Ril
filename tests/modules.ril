@@ -661,3 +661,328 @@ fn invalid(fd: Descriptor) @io -> () {
 -- @case module_type_checks_return_type compile-fail E0301 stage=type unit=lib
 use std/fd
 fn invalid() -> Fd { 4 }
+
+-- @case namespace_cannot_raise_visibility_of_private_type compile-fail E0203 stage=hir unit=lib
+type nom Hidden(int)
+pub sub Hidden { pub fn make() -> int { 1 } }
+
+-- @case namespace_cannot_be_published_by_unrelated_type compile-fail E0203 stage=hir unit=lib
+sub Public { pub fn make() -> int { 1 } }
+pub type nom Public(int)
+
+-- @case unrelated_foreign_namespace_and_type_collide compile-fail E0203 stage=hir unit=lib
+pub type nom Raw(int)
+pub ffi(c) Raw { fn value() @io -> I32 }
+
+-- @case module_alias_cannot_select_a_different_member compile-fail E0203 stage=hir unit=lib
+-- @file pkg/main.ril
+use pkg/token as Key
+use pkg/token::Other as Key
+-- @file pkg/token.ril
+pub type nom Token(int)
+pub type nom Other(int)
+
+-- @case module_alias_cannot_select_a_different_member_in_reverse compile-fail E0203 stage=hir unit=lib
+-- @file pkg/main.ril
+use pkg/token::Other as Key
+use pkg/token as Key
+-- @file pkg/token.ril
+pub type nom Token(int)
+pub type nom Other(int)
+
+-- @case module_primary_namespace_is_unique compile-fail E0203 stage=hir unit=lib
+-- @file pkg/main.ril
+use pkg/key
+-- @file pkg/key.ril
+pub sub Key { pub type nom Key(int) }
+pub use Key::Key
+
+-- @case module_public_type_reexport_keeps_module_private compile-fail E0209 unit=lib
+-- @file pkg/main.ril
+use pkg/facade::Token
+fn bad() -> int { Token::witness() }
+-- @file pkg/facade.ril
+use pkg/token
+pub use pkg/token::Token
+-- @file pkg/token.ril
+pub type nom Token(int)
+pub fn witness() -> int { 33 }
+
+-- @case module_type_binds_reexported_companion compile-pass stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/companion::Session as Conn
+pub fn make() -> Conn { Conn::(Conn::number()) }
+-- @file pkg/companion.ril
+pub sub Session {
+    pub type nom Session(int)
+    pub fn number() -> int { 42 }
+}
+pub use Session::Session
+
+-- @case module_reexported_companion_glob compile-pass stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/companion::*
+pub fn make() -> Session { Session::(Session::number()) }
+-- @file pkg/companion.ril
+pub sub Session {
+    pub type nom Session(int)
+    pub fn number() -> int { 42 }
+}
+pub use Session::Session
+
+-- @case module_sum_variants_on_qualified_type compile-pass stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/flag
+use pkg/shape as Value
+pub fn on() -> Flag { Flag::On }
+pub fn flip(x: Flag) -> Flag {
+    match x { Flag::On -> Flag::Off; Flag::Off -> Flag::On }
+}
+pub fn local() -> Flag { use Flag::Off; Off }
+pub fn shape() -> Value<int> { Value<int>::Circle(4) }
+-- @file pkg/flag.ril
+pub type sum Flag { On; Off }
+-- @file pkg/shape.ril
+pub type sum Shape<T> { Circle(T); Square(T) }
+
+-- @case module_sum_variant_not_in_lexical_scope compile-fail E0204 unit=lib
+-- @file pkg/main.ril
+use pkg/flag
+-- @file pkg/flag.ril
+pub type sum Flag { On; Off }
+pub fn bad() -> Flag { On }
+
+-- @case module_sum_conflicting_constructor compile-fail E0203 stage=hir unit=lib
+-- @file pkg/main.ril
+use pkg/flag
+-- @file pkg/flag.ril
+pub type sum Flag { On; Off }
+pub sub On { pub fn get() -> int { 1 } }
+
+-- @case module_sum_duplicate_reexport_is_same_definition compile-pass unit=lib
+-- @file pkg/main.ril
+use pkg/flag
+pub fn on() -> Flag { Flag::On }
+-- @file pkg/flag.ril
+pub type sum Flag { On; Off }
+pub use Flag::On
+
+-- @case namespace_cannot_be_used_as_value compile-fail E0319 stage=type unit=lib
+sub Helper { pub fn x() -> int { 1 } }
+fn bad() -> int { Helper }
+
+-- @case namespace_effect_cannot_be_used_as_value compile-fail E0319 stage=type unit=lib
+eff Helper { fn x() -> int }
+fn bad() -> int { Helper }
+
+-- @case namespace_cannot_be_called compile-fail E0319 stage=type unit=lib
+sub Helper { pub fn x() -> int { 1 } }
+fn bad() -> int { Helper() }
+
+-- @case module_public_type_reexport_keeps_namespace_private_for_glob compile-fail E0209 unit=lib
+-- @file pkg/main.ril
+use pkg/facade::*
+fn bad() -> int { Token::witness() }
+-- @file pkg/facade.ril
+use pkg/token
+pub use pkg/token::Token
+-- @file pkg/token.ril
+pub type nom Token(int)
+pub fn witness() -> int { 33 }
+
+-- @case module_companion_public_type_private_sub compile-fail E0209 unit=lib
+-- @file pkg/main.ril
+use pkg/adapter::Session
+fn bad() -> int { Session::internal() }
+-- @file pkg/adapter.ril
+sub Session { pub type nom Session(int); pub fn internal() -> int { 42 } }
+pub use Session::Session
+
+-- @case module_companion_public_sub_private_type_import compile-fail E0306 stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/adapter::Session
+fn bad(x: Session) -> int { Session::number() }
+-- @file pkg/adapter.ril
+pub sub Session { pub type nom Session(int); pub fn number() -> int { 42 } }
+use Session::Session
+
+-- @case module_sum_constructor_qualified_dynamic run-pass
+-- @file pkg/main.ril
+use pkg/shade as Color
+use std/test::assert
+fn main() -> () {
+    let s = Color::other(Color::Night)
+    let d: Color = Color::["Day"]
+    assert(s == d)
+}
+-- @file pkg/shade.ril
+pub type sum Shade { Night; Day }
+pub fn other(s: Shade) -> Shade { match s { Shade::Night -> Shade::Day; Shade::Day -> Shade::Night } }
+
+-- @case module_sum_constructor_sealing_static compile-fail E0308 stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/shade
+pub fn bad() -> Shade { Shade::Night }
+-- @file pkg/shade.ril
+pub type(sub) sum Shade { Night; Day }
+
+-- @case module_sum_constructor_sealing_dynamic compile-fail E0308 stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/shade
+pub fn bad() -> Shade { Shade::["Night"] }
+-- @file pkg/shade.ril
+pub type(sub) sum Shade { Night; Day }
+
+-- @case module_sum_glob_does_not_open_constructor_scope compile-fail E0204 unit=lib
+-- @file pkg/main.ril
+use pkg/shade::*
+fn bad() -> Shade { Night }
+-- @file pkg/shade.ril
+pub type sum Shade { Night; Day }
+
+-- @case module_sum_explicit_variant_import compile-pass stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/shade
+use pkg/shade::Night
+use Shade::Day
+fn choose(ok: bool) -> Shade { if ok { Day } else { Night } }
+-- @file pkg/shade.ril
+pub type sum Shade { Night; Day }
+
+-- @case module_sum_dynamic_uses_constructor_payload_and_alias run-pass
+-- @file pkg/main.ril
+use pkg/shade as Tone
+use std/test::assert
+fn picked(meta tag: str) -> Tone { Tone::[tag](42) }
+fn main() -> () {
+    assert(Tone::["One"](1) == Tone::One(1))
+    assert(Tone::["Pair"]((2, 3)) == Tone::Pair(2, 3))
+    assert(Tone::["Single"](4) == Tone::One(4))
+    assert(picked("One") == Tone::Single(42))
+    assert(picked("Single") == Tone::One(42))
+}
+-- @file pkg/shade.ril
+pub type sum Shade { One(int); Pair(int, int); Night }
+pub use Shade::One as Single
+
+-- @case module_sum_dynamic_respects_explicit_type_arguments compile-fail E0301 stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/shape
+fn bad() -> Shape<bool> { Shape<int>::["Circle"](true) }
+-- @file pkg/shape.ril
+pub type sum Shape<T> { Circle(T); Other }
+
+-- @case module_sum_dynamic_respects_sealed_dependent_selector compile-fail E0308 stage=type
+-- @file pkg/main.ril
+use pkg/chip
+fn get(meta tag: str) -> Chip { Chip::[tag] }
+fn main() -> () { let _ = get("Issued") }
+-- @file pkg/chip.ril
+pub type(sub) sum Chip { Issued; Missing }
+
+-- @case module_sum_dynamic_keeps_module_function run-pass
+-- @file pkg/main.ril
+use pkg/chip
+use std/test::assert
+fn get(meta tag: str) -> int { Chip::[tag]() }
+fn main() -> () { assert(get("other") == 7) }
+-- @file pkg/chip.ril
+pub type(sub) sum Chip { Issued; Missing }
+pub fn other() -> int { 7 }
+
+-- @case module_late_private_sub_reexports_same_type compile-pass stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/later::Session
+fn get() -> Session { Session::(42) }
+-- @file pkg/later.ril
+sub Session { pub use pkg/outer_type::OuterType as Session }
+pub use Session::Session
+-- @file pkg/outer_type.ril
+pub type nom OuterType(int)
+
+-- @case module_late_matching_alias_is_order_independent compile-pass stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/alias as Session
+use pkg/outer_type::OuterType as Session
+pub fn get() -> Session { Session::(Session::extra()) }
+-- @file pkg/alias.ril
+pub use pkg/outer_type::OuterType as Alias
+pub fn extra() -> int { 42 }
+-- @file pkg/outer_type.ril
+pub type nom OuterType(int)
+
+-- @case module_sum_nested_companion_qualifies_constructor run-pass
+-- @file pkg/main.ril
+use pkg/nest
+use std/test::assert
+fn main() -> () { assert(Nest::Canvas::Red == Nest::Canvas::["Red"]) }
+-- @file pkg/nest.ril
+pub sub Canvas { pub type sum Canvas { Red; Blue } }
+pub use Canvas::Canvas
+
+-- @case module_sum_dependent_payload_requires_matching_type compile-fail E0301 stage=type
+-- @file pkg/main.ril
+use pkg/shape
+fn make(meta tag: str) -> Shape<int> { Shape<int>::[tag](true) }
+fn main() -> () { let _ = make("Circle") }
+-- @file pkg/shape.ril
+pub type sum Shape<T> { Circle(T); NoneValue }
+
+-- @case module_sum_dependent_result_requires_matching_type compile-fail E0301 stage=type
+-- @file pkg/main.ril
+use pkg/shape
+fn make(meta tag: str) -> Shape<int> { Shape<bool>::[tag](true) }
+fn main() -> () { let _ = make("Circle") }
+-- @file pkg/shape.ril
+pub type sum Shape<T> { Circle(T); NoneValue }
+
+-- @case module_sum_ctfe_constructor_alias compile-pass stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/tone
+meta fn value(t: Tone) -> int {
+    match t {
+        Tone::["Single"](x) -> x
+        Tone::Night -> 0
+    }
+}
+meta Meta::assert(Tone::["Single"](7) == Tone::One(7))
+meta Meta::assert(value(Tone::One(14)) == 14)
+-- @file pkg/tone.ril
+pub type sum Tone { One(int); Night }
+pub use Tone::One as Single
+
+-- @case module_qualified_constructor_from_another_sum run-pass
+-- @file pkg/main.ril
+use pkg/shade
+use pkg/paint
+use std/test::assert
+fn main() -> () {
+    let x: Shade = Paint::["Single"](5)
+    assert(x == Shade::One(5))
+}
+-- @file pkg/paint.ril
+pub type sum Paint { Red(int); Blue }
+pub use pkg/shade::Shade::One as Single
+-- @file pkg/shade.ril
+pub type sum Shade { One(int); Night }
+
+-- @case module_nested_companion_rejects_variant_conflicts compile-fail E0203 stage=hir unit=lib
+pub sub Canvas {
+    pub type sum Canvas { Red(int); Blue }
+    pub sub Red { pub fn number() -> int { 11 } }
+}
+pub use Canvas::Canvas
+
+-- @case module_matching_types_have_order_independent_glob_visibility compile-pass stage=type unit=lib
+-- @file pkg/main.ril
+use pkg/first
+use pkg/second
+pub fn value() -> First::Token { Second::Token::(42) }
+-- @file pkg/first.ril
+use pkg/token::Token
+pub use pkg/token::*
+-- @file pkg/second.ril
+pub use pkg/token::*
+use pkg/token::Token
+-- @file pkg/token.ril
+pub type nom Token(int)

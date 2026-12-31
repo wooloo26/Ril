@@ -222,7 +222,7 @@ impl Checker<'_> {
         &mut self,
         env: &mut Env,
         slots: &mut Frame,
-        tag: ExprId,
+        (path, tag): (Span, ExprId),
         args: Option<&[Argument]>,
         span: Span,
         fuel: &mut Budget,
@@ -247,6 +247,10 @@ impl Checker<'_> {
         {
             values = items.clone();
         }
+        let tag_name = self
+            .hir
+            .sum_selector(path, env.effective_scope(), &tag_name)
+            .map_or(tag_name, |(_, name)| name.to_owned());
         Ok(Value::Tag(tag_name, values))
     }
 

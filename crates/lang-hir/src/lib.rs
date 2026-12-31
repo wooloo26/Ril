@@ -5,6 +5,7 @@ mod builtins;
 mod collect;
 mod effects;
 mod imports;
+mod names;
 mod prelude;
 pub mod resources;
 mod walk;
@@ -661,10 +662,11 @@ struct Scope {
     sub_stmt: Option<StmtId>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 struct Entry {
     target: Target,
     visibility: Visibility,
+    module_visibility: Visibility,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1278,12 +1280,10 @@ impl Program {
         self.scope(scope)
             .names
             .iter()
-            .map(|(name, entry)| {
-                (
-                    name.clone(),
-                    Resolution::from(entry.target),
-                    entry.visibility,
-                )
+            .flat_map(|(name, entry)| {
+                entry
+                    .components()
+                    .map(move |(item, visibility)| (name.clone(), item, visibility))
             })
             .collect()
     }
@@ -1295,9 +1295,7 @@ impl Program {
             .names
             .iter()
             .filter_map(|(name, entry)| {
-                if !self.visible(scope, caller, entry.visibility) {
-                    return None;
-                }
+                let entry = self.view(scope, caller, *entry)?;
                 if only_builtins {
                     let is_builtin_prim = matches!(
                         entry.target,
@@ -1516,72 +1514,6 @@ impl Program {
         )
     }
 
-    fn insert(&mut self, scope: ScopeId, name: &Name, entry: Entry) -> Result<(), Diagnostic> {
-        if name.value == "Super" {
-            return Err(Diagnostic::error(
-                Code::E0203,
-                name.span,
-                format!("duplicate or protected declaration {}", name.value),
-            ));
-        }
-        if let Some(&existing) = self.scope(scope).names.get(&name.value) {
-            let scope_exposes_def = |ns: ScopeId, def: DefinitionId| {
-                self.definition(def).scope == ns
-                    || self.scope(ns).names.get(&name.value).is_some_and(|e| {
-                        matches!(
-                            e.target,
-                            Target::Def(id) | Target::TypeAndModule(id, _) if id == def
-                        )
-                    })
-            };
-            let merged = match (existing.target, entry.target) {
-                (Target::Module(module), Target::Def(def))
-                | (Target::Def(def), Target::Module(module))
-                    if scope_exposes_def(module, def) && self.is_module_type(def) =>
-                {
-                    Some(Entry {
-                        target: Target::TypeAndModule(def, module),
-                        visibility: existing.visibility.max(entry.visibility),
-                    })
-                }
-                (Target::Def(a), Target::Def(b)) => {
-                    let pair = match (self.definition(a).kind, self.definition(b).kind) {
-                        (DefinitionKind::Namespace(sub_scope), _) if self.is_module_type(b) => {
-                            Some((b, sub_scope))
-                        }
-                        (_, DefinitionKind::Namespace(sub_scope)) if self.is_module_type(a) => {
-                            Some((a, sub_scope))
-                        }
-                        _ => None,
-                    };
-                    pair.filter(|&(def, sub_scope)| {
-                        self.definition(def).scope == scope || scope_exposes_def(sub_scope, def)
-                    })
-                    .map(|(def, sub_scope)| Entry {
-                        target: Target::TypeAndModule(def, sub_scope),
-                        visibility: existing.visibility.max(entry.visibility),
-                    })
-                }
-                _ => None,
-            };
-            if let Some(merged) = merged {
-                self.scope_mut(scope)
-                    .names
-                    .insert(name.value.clone(), merged);
-                return Ok(());
-            }
-            return Err(Diagnostic::error(
-                Code::E0203,
-                name.span,
-                format!("duplicate or protected declaration {}", name.value),
-            ));
-        }
-        self.scope_mut(scope)
-            .names
-            .insert(name.value.clone(), entry);
-        Ok(())
-    }
-
     fn register(
         &mut self,
         scope: ScopeId,
@@ -1597,14 +1529,7 @@ impl Program {
             Some(stmt),
             visibility.min(self.scope(scope).cap),
         );
-        self.insert(
-            scope,
-            &name,
-            Entry {
-                target: Target::Def(def),
-                visibility,
-            },
-        )?;
+        self.insert(scope, &name, Entry::new(Target::Def(def), visibility))?;
         Ok(def)
     }
 
@@ -1814,6 +1739,13 @@ impl Program {
                     ));
                 }
             }
+            let entry = self.view(scope, caller, *entry).ok_or_else(|| {
+                Diagnostic::error(
+                    Code::E0201,
+                    name.span,
+                    format!("{} is private to its module", name.value),
+                )
+            })?;
             let target = match entry.target {
                 Target::Module(target) if self.is_same_or_ancestor(target, caller) => {
                     return Err(Diagnostic::error(
@@ -1827,15 +1759,7 @@ impl Program {
                 }
                 other => other,
             };
-            return if self.visible(scope, caller, entry.visibility) {
-                Ok(target)
-            } else {
-                Err(Diagnostic::error(
-                    Code::E0201,
-                    name.span,
-                    format!("{} is private to its module", name.value),
-                ))
-            };
+            return Ok(target);
         }
         Err(Diagnostic::error(
             Code::E0204,
@@ -1852,15 +1776,16 @@ impl Program {
         missing: Code,
     ) -> Result<Target, Diagnostic> {
         if let Some(entry) = self.scope(scope).names.get(&name.value) {
-            return if self.visible(scope, caller, entry.visibility) {
-                Ok(entry.target)
-            } else {
-                Err(Diagnostic::error(
-                    Code::E0201,
-                    name.span,
-                    format!("{} is private to its module", name.value),
-                ))
-            };
+            return self
+                .view(scope, caller, *entry)
+                .map(|e| e.target)
+                .ok_or_else(|| {
+                    Diagnostic::error(
+                        Code::E0201,
+                        name.span,
+                        format!("{} is private to its module", name.value),
+                    )
+                });
         }
         Err(Diagnostic::error(
             missing,

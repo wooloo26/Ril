@@ -405,9 +405,29 @@ fn try_namespace_completion(
         return None;
     };
     let mut items = Vec::new();
-    for (name, res, vis) in typed.hir.scope_entries(target_scope) {
+    for (name, res, vis) in typed.hir.qualified_entries(target_scope, viewer) {
         if !typed.hir.is_visible(target_scope, viewer, vis) {
             continue;
+        }
+        if let Some(id) = res.definition()
+            && let DefinitionKind::Variant(sum) = typed.hir.definition(id).kind
+            && let Some(stmt) = typed.hir.definition(sum).stmt
+            && let lang_syntax::syntax::StmtKind::Type(decl) =
+                &typed.hir.ast_for(sum).stmt(stmt).value.kind
+        {
+            let owner = typed.hir.definition(sum).scope;
+            let visible = match decl.rep_vis {
+                lang_syntax::syntax::RepVisibility::Transparent => true,
+                lang_syntax::syntax::RepVisibility::Package => {
+                    typed.hir.same_package(owner, viewer)
+                }
+                lang_syntax::syntax::RepVisibility::Sub => {
+                    typed.hir.is_same_or_ancestor(owner, viewer)
+                }
+            };
+            if !visible {
+                continue;
+            }
         }
         if !prefix.is_empty()
             && !name

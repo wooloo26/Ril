@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use lang_hir::DefinitionKind;
+use lang_hir::{DefinitionId, DefinitionKind};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Argument, ExprId, Mode};
 
@@ -94,7 +94,7 @@ impl Checker<'_> {
     }
 
     #[inline(never)]
-    pub(in crate::expr) fn dynamic_member(
+    pub(crate) fn dynamic_member(
         &mut self,
         env: &mut Env,
         path: &syntax::Path,
@@ -110,6 +110,7 @@ impl Checker<'_> {
                     caller: crate::env::StagingEnv::from_env(env),
                     path: path.clone(),
                     tag,
+                    pending: None,
                 },
             );
         }
@@ -117,6 +118,14 @@ impl Checker<'_> {
         tag_env.ctx.phase = Phase::MetaValue;
         self.expect(&mut tag_env, tag, &Ty::Str);
         let tag_eval = self.evaluate_static(&tag_env, tag);
+        if !env.flags.shadow
+            && matches!(tag_eval, Err(crate::eval::Signal::Dependent(_)))
+            && let Some(plan) = self.staging.static_dynamic_members.get_mut(&span)
+        {
+            plan.pending = Some(crate::staging::PendingSelection {
+                arguments: args.map(<[_]>::to_vec),
+            });
+        }
 
         // Check if `path` refers to a `sub` or `module` namespace (for `Api::[name]`).
         let namespace_scope = match self.hir.resolve(path.span) {
@@ -131,18 +140,29 @@ impl Checker<'_> {
             }
             _ => None,
         };
-        if let Some(target_scope) = namespace_scope {
+        let variant = match &tag_eval {
+            Ok(crate::Value::Str(name)) => self
+                .hir
+                .sum_selector(path.span, env.effective_scope(), name)
+                .map(|(id, tag)| (id, tag.to_owned())),
+            _ => None,
+        };
+        if let Some(target_scope) = namespace_scope
+            && variant.is_none()
+        {
             match tag_eval {
                 Ok(crate::Value::Str(member_name)) => {
-                    let found = self.hir.scope_entries(target_scope).into_iter().find_map(
-                        |(name, res, vis)| {
+                    let found = self
+                        .hir
+                        .qualified_entries(target_scope, env.effective_scope())
+                        .into_iter()
+                        .find_map(|(name, res, vis)| {
                             if name == member_name {
                                 res.definition().map(|id| (id, vis))
                             } else {
                                 None
                             }
-                        },
-                    );
+                        });
                     if let Some((member_id, vis)) = found {
                         if !self
                             .hir
@@ -203,13 +223,20 @@ impl Checker<'_> {
                 _ => Ty::Param(def_id),
             }
         } else {
-            self.constructor_type(env, path, expected)
+            self.selected_sum_type(env, path, variant.as_ref().map(|(id, _)| *id), expected)
         };
         let norm_target = self.normalize(&target_ty);
         self.types.insert(path.span, norm_target.clone());
+        if let Ty::Adt(adt) = &norm_target
+            && adt.kind == AdtKind::Sum
+            && !self.is_fully_accessible_in(adt, env.effective_scope())
+        {
+            self.error(Code::E0308, span, "sum variants are sealed");
+            return Ty::Unknown;
+        }
 
         let tag_str = match tag_eval {
-            Ok(crate::Value::Str(s)) => Some(s),
+            Ok(crate::Value::Str(s)) => Some(variant.map_or(s, |(_, tag)| tag)),
             Err(crate::eval::Signal::Dependent(_)) => None,
             Ok(_) => {
                 self.error(
@@ -256,10 +283,6 @@ impl Checker<'_> {
                 span,
                 "dynamic variant '::[...]' requires a sum type",
             );
-            return Ty::Unknown;
-        }
-        if !self.is_fully_accessible_in(adt, env.effective_scope()) {
-            self.error(Code::E0308, span, "sum variants are sealed");
             return Ty::Unknown;
         }
         let variants = self.sum_variants(adt);
@@ -348,6 +371,32 @@ impl Checker<'_> {
             }
         }
         norm_target
+    }
+
+    pub(crate) fn selected_sum_type(
+        &mut self,
+        env: &mut Env,
+        path: &syntax::Path,
+        selected: Option<DefinitionId>,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        if let Some(parent) = selected
+            && self.resolve(path.span) != Some(parent)
+        {
+            if let Some(ty) = expected
+                && matches!(ty.base_ty(), Ty::Adt(a) if a.definition == parent)
+            {
+                return ty.clone();
+            }
+            let args = path
+                .segments
+                .last()
+                .map_or(&[][..], |segment| segment.arguments.as_slice());
+            return self
+                .resolve_variant_adt(env, parent, args, path.span)
+                .map_or(Ty::Unknown, Ty::Adt);
+        }
+        self.constructor_type(env, path, expected)
     }
 
     fn call_resolved_dynamic(
