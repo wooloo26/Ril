@@ -4906,6 +4906,7 @@ use std/test
 
 type nom Pair(.{ x: U32, y: I32, active: bool })
 type nom Sample(.{ value: f64, weight: f32 })
+type nom Day(I32)
 type sum Event {
     Empty
     Value(U16)
@@ -4918,8 +4919,17 @@ fn same(a: Event, b: Event) -> bool { a == b }
 fn sample(value: f64, weight: f32) -> Sample { Sample::(.{ value, weight }) }
 fn equal(a: Sample, b: Sample) -> bool { a == b }
 fn result(v: U16) -> !<U16, Ordering> { Ok(v) }
+fn day(v: I32) -> !<Day, Ordering> { Ok(Day::(v)) }
+fn same_day(a: I32, b: I32) -> bool {
+    let Ok(x) = day(a) else { return false }
+    let Ok(y) = day(b) else { return false }
+    x == y
+}
 
 fn main() @no(alloc) -> () {
+    Test::assert(same_day(-1, -1))
+    Test::assert(!same_day(-1, 1))
+    Test::assert(Day::(-1) != Day::(1))
     let a = wrap(42)
     Test::assert(same(a, wrap(42)))
     Test::assert(!same(a, wrap(43)))

@@ -3175,6 +3175,8 @@ MetaFnDecl  ::= { MetaAttr } [ Visibility ] "meta" [ FnWriteMode ] "fn" ValueNam
 
 `StaticProof` (`|> RefinementPred`) and first-class refinement, range, sized-array, and literal-union types attach zero-cost compile-time verification obligations backed by erased `type` functions (returning `bool`), integer/`f64` ranges, and parenthesized static boolean expressions `(expr)` (`true` accepts, `false` rejects with `E0323`; non-`bool` fails `E0306`). Verification metadata is erased at runtime and applies in type expressions, record fields, generic parameters, function/callable parameters, named return specs, immutable `let` bindings (`let x |> NonZero = 5`), `recur` loop state annotations and invariants, and non-linear nominal invariants (`type nom Port(1..=65535)` and `sub`-sealed mutable Pack/Unpack invariants).
 
+Sum constructors check refined payloads at construction, including tuple shorthand and dynamic variant selection. A constructor used as a callable retains its input preconditions. Anonymous callbacks and direct effect handlers check dependent `Ok` and `Some` payloads on each return path. Parameter correspondence is positional. An ignored parameter still ranges over its declared domain.
+
 ```ril
 pub type Span = .{ lo: int, hi: int }
 pub type fn NonEmptySpan<s: Span> -> bool { s.lo < s.hi }

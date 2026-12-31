@@ -17,7 +17,7 @@ pub ref fn repr<T>(ref value: T) @gc -> str
 pub fn scalar_at(text: str, index |> InBounds<text>) -> UnicodeScalar
 
 -- Returns all Unicode scalar code points of `text`.
-pub fn scalars(text: str) @gc -> new []int
+pub fn scalars(text: str) @gc -> new []int |> SameLen<text>
 
 -- Builds a `str` from Unicode scalar code points, returning `None` if any value is invalid.
 pub ref fn from_scalars(ref values: []int) @gc -> ?str
@@ -381,7 +381,7 @@ pub fn split_whitespace(text: str) @gc -> new []str {
                 recur(i + 1)
             }
             let end = scan_non_ws(i + 1)
-            Array::push(mut out, from_scalars(sc[i..end]) ?? "")
+            Array::push(mut out, text[i..end])
             recur(end)
         }
     }
@@ -504,29 +504,17 @@ pub fn trim(text: str) @gc -> str
 
 -- Splits `text` on `\n` or `\r\n`, omitting a single trailing empty line.
 pub fn lines(text: str) @gc -> new []str {
-    let mut out: []str = []
-    let tb = encode_utf8(text)
-    let n = len(tb)
-    if n == 0 {
-        return out
-    }
-    let final_start = for 0..n as i, 0 as start {
-        if tb[i] == '\n' {
-            let line_end = if i > start && in(i - 1, 0..n) && tb[i - 1] == '\r' {
-                i - 1
-            } else {
-                i
-            }
-            Array::push(mut out, decode_utf8(tb[start..line_end]) ?? "")
-            i + 1
-        } else {
-            start
+    let mut parts = split(text, "\n")
+    let last = len(ref parts) - 1
+    for 0..last as i {
+        if let Some(line) = strip_suffix(parts[i], "\r") {
+            parts[i] = line
         }
     }
-    if in(final_start, 0..n) {
-        Array::push(mut out, decode_utf8(tb[final_start..n]) ?? "")
+    if parts[last] == "" {
+        let _ = Array::pop(mut parts)
     }
-    out
+    parts
 }
 
 -- Repeats `text` `count` times.

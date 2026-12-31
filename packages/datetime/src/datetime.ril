@@ -7,6 +7,7 @@ pub type sum Error {
     InvalidDate
     InvalidTime
     InvalidOffset
+    OffsetUnavailable
     InvalidFormat
     OutOfRange
 }
@@ -17,6 +18,7 @@ pub fn message(error: Error) -> str {
         Error::InvalidDate -> "invalid calendar date"
         Error::InvalidTime -> "invalid wall-clock time"
         Error::InvalidOffset -> "invalid UTC offset"
+        Error::OffsetUnavailable -> "local UTC offset unavailable"
         Error::InvalidFormat -> "invalid date-time format"
         Error::OutOfRange -> "date-time value out of supported range"
     }
@@ -330,6 +332,8 @@ pub sub Time {
     -- Fraction of a second measured in nanoseconds.
     pub type Nanosecond = 0..NS_PER_SECOND
 
+    meta let FRACTION_DIGITS = len(Int::format(NS_PER_SECOND - 1))
+
     -- Time of day (`hour: 0..=23`, `minute: 0..=59`, `second: 0..=59`, `nanosecond: 0..=999_999_999`).
     pub type(sub) nom Time(.{
         hour: 0..24,
@@ -390,22 +394,13 @@ pub sub Time {
         if ns == 0 {
             return base
         }
-        let mut digits: [9]U8 = [for 0..9 -> '0']
-        var rem: U32 = ns
-        for 0..9 as k {
-            let idx: 0..=8 = 8 - k
-            let d: 0..=9 = rem % 10
-            digits[idx] = '0' + d
-            rem /= 10
-        }
-        var trim: 1..=9 = 9
-        for 0..8 as k {
-            let idx: 1..=8 = 8 - k
-            if trim == idx + 1 && digits[idx] == '0' {
-                trim = idx
+        let digits = String::pad_start("{ns}", FRACTION_DIGITS, "0")
+        let frac = loop len(digits) as end {
+            if end > 0 && String::scalar_at(digits, end - 1) == '0' {
+                recur(end - 1)
             }
+            digits[..end]
         }
-        let frac = String::decode_utf8(Bytes::from_slice(ref digits, 0, trim)) ?? ""
         "{base}.{frac}"
     }
 
@@ -853,13 +848,15 @@ pub sub OffsetDateTime {
         OffsetDateTime::(.{ datetime: Super::DateTime::now_utc(), offset: Super::Offset::UTC })
     }
 
-    -- Returns the current local instant using `Time::SystemClock::local_offset_seconds` (falls back to UTC when unavailable).
-    pub fn now_local() @StdTime::SystemClock -> OffsetDateTime {
+    -- Returns the current local instant or an error if the clock has no valid UTC offset.
+    pub fn now_local() @StdTime::SystemClock -> !<OffsetDateTime, Super::Error> {
         let utc = now_utc()
         let secs = to_unix_seconds(utc)
-        let off_secs = StdTime::SystemClock::local_offset_seconds(secs) ?? 0
-        let off = Result::to_option(Super::Offset::from_seconds(off_secs)) ?? Super::Offset::UTC
-        Result::to_option(to_offset(utc, off)) ?? utc
+        let Some(off_secs) = StdTime::SystemClock::local_offset_seconds(secs) else {
+            return Err(Super::Error::OffsetUnavailable)
+        }
+        let off = Super::Offset::from_seconds(off_secs)?
+        to_offset(utc, off)
     }
 
     -- Formats `odt` as an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`).

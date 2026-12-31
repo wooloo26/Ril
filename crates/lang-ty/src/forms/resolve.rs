@@ -1724,10 +1724,34 @@ impl Checker<'_> {
                 }
             })
             .collect();
+        self.variant_callable(params, adt_ty, result_mode)
+    }
+
+    // Constructors can be passed as functions. Carry the payload checks
+    // in the callable so taking a reference cannot widen its input domain.
+    fn variant_callable(
+        &mut self,
+        parameters: Vec<Parameter>,
+        result: Ty,
+        result_mode: Mode,
+    ) -> Ty {
+        let mut preconditions = Vec::new();
+        let locals = std::collections::HashMap::new();
+        for (param_idx, param) in parameters.iter().enumerate() {
+            if Self::ty_contains_refinement(&param.ty) {
+                let subject = crate::solver::ProofPlace {
+                    param_idx,
+                    path: Vec::new(),
+                    is_entry: false,
+                };
+                self.export_ty_refinements(&param.ty, &subject, &locals, false, &mut preconditions);
+            }
+        }
         Ty::Callable(Arc::new(Callable {
-            parameters: params,
-            result: adt_ty,
+            parameters,
+            result,
             result_mode,
+            preconditions,
             ..unknown_callable()
         }))
     }
@@ -1861,12 +1885,7 @@ impl Checker<'_> {
                                 }
                             })
                             .collect();
-                        Ty::Callable(Arc::new(Callable {
-                            parameters: params,
-                            result: result_ty,
-                            result_mode,
-                            ..unknown_callable()
-                        }))
+                        self.variant_callable(params, result_ty, result_mode)
                     } else {
                         result_ty
                     };
@@ -1940,12 +1959,7 @@ impl Checker<'_> {
                             }
                         })
                         .collect();
-                    Ty::Callable(Arc::new(Callable {
-                        parameters: params,
-                        result: adt,
-                        result_mode,
-                        ..unknown_callable()
-                    }))
+                    self.variant_callable(params, adt, result_mode)
                 } else {
                     adt
                 };

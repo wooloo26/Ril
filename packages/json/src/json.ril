@@ -1,6 +1,10 @@
 -- Pure-Ril RFC 8259 JSON parser, serializer, reflection codec, and dynamic navigation helpers.
 
--- Structured JSON parsing and typed decoding error.
+use std/float::Finite
+use codec
+use codec/base64
+
+-- Structured JSON parsing, conversion and serialization error.
 pub type sum Error {
     Syntax(U62, str)
     UnexpectedEof
@@ -10,6 +14,8 @@ pub type sum Error {
     UnknownField(str, str)
     InvalidVariant(str, str)
     InvalidValue(str, str)
+    NonFiniteNumber
+    Base64(Codec::Error)
 }
 
 -- Returns a human-readable diagnostic message for `error`.
@@ -23,6 +29,8 @@ pub fn message(error: Error) -> str {
         Error::UnknownField(path, key) -> "{path}.{key}: unknown field"
         Error::InvalidVariant(path, detail) -> "{path}: {detail}"
         Error::InvalidValue(path, detail) -> "{path}: {detail}"
+        Error::NonFiniteNumber -> "JSON numbers must be finite"
+        Error::Base64(err) -> "base64 encoding failed: {Codec::message(err)}"
     }
 }
 
@@ -31,7 +39,7 @@ pub type sum Value {
     Null
     Bool(bool)
     Int(int)
-    Float(f64)
+    Float(f64 |> Finite)
     Str(str)
     Array([]Value)
     Object([str: Value])
@@ -62,8 +70,8 @@ pub type sum Attr {
 
 pub use Attr::(Rename, Alias, OmitNone, Skip, Strict)
 
-meta let BACKSPACE: str = String::from_scalar(8) ?? ""
-meta let FORM_FEED: str = String::from_scalar(12) ?? ""
+meta let BACKSPACE: str = "\u{8}"
+meta let FORM_FEED: str = "\u{C}"
 
 type nom Frame(.{
     is_obj: bool,
@@ -76,8 +84,12 @@ type sum ParseStep {
     AfterValue(Value)
 }
 
-fn slice_utf8(data: bytes, start: int, end: int) -> str {
-    String::decode_utf8(data?[start..end] ?? bytes"") ?? ""
+fn parse_segment(data: bytes, start: U62, end: U62) -> !<str, Error>
+where start <= end && end <= Len<data> {
+    Option::to_result(
+        String::decode_utf8(data[start..end]),
+        Error::Syntax(start, "invalid UTF-8 in JSON string"),
+    )
 }
 
 fn is_ws(b: U8) -> bool {
@@ -97,110 +109,9 @@ fn hex_val(b: int) -> int {
     }
 }
 
-meta let B64_ALPHABET: bytes = bytes"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-fn encode_base64(data: bytes) -> str {
-    let n = len(data)
-    if n == 0 {
-        return ""
-    }
-    let mut out = Bytes::Builder::with_capacity(((n + 2) / 3) * 4)
-    let full_groups = n / 3
-    for 0..full_groups as g {
-        let i = g * 3
-        let b0 = data[i]
-        let b1 = data[i + 1]
-        let b2 = data[i + 2]
-        Bytes::Builder::push_u8(mut out, B64_ALPHABET[(b0 >> 2) & 0x3F])
-        Bytes::Builder::push_u8(mut out, B64_ALPHABET[((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0F)])
-        Bytes::Builder::push_u8(mut out, B64_ALPHABET[((b1 & 0x0F) << 2) | ((b2 >> 6) & 0x03)])
-        Bytes::Builder::push_u8(mut out, B64_ALPHABET[b2 & 0x3F])
-    }
-    let tail_start = full_groups * 3
-    let rem = n - tail_start
-    match {
-        rem == 2 -> {
-            let b0 = data[tail_start]
-            let b1 = data[tail_start + 1]
-            Bytes::Builder::push_u8(mut out, B64_ALPHABET[(b0 >> 2) & 0x3F])
-            Bytes::Builder::push_u8(mut out, B64_ALPHABET[((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0F)])
-            Bytes::Builder::push_u8(mut out, B64_ALPHABET[(b1 & 0x0F) << 2])
-            Bytes::Builder::push_u8(mut out, '=')
-        }
-        rem == 1 -> {
-            let b0 = data[tail_start]
-            Bytes::Builder::push_u8(mut out, B64_ALPHABET[(b0 >> 2) & 0x3F])
-            Bytes::Builder::push_u8(mut out, B64_ALPHABET[(b0 & 0x03) << 4])
-            Bytes::Builder::push_u8(mut out, '=')
-            Bytes::Builder::push_u8(mut out, '=')
-        }
-        _ -> ()
-    }
-    String::decode_utf8(Bytes::Builder::finish(ref out)) ?? ""
-}
-
-fn b64_val(b: U8) -> int {
-    match b {
-        'A'..='Z' -> b - 'A'
-        'a'..='z' -> b - 'a' + 26
-        '0'..='9' -> b - '0' + 52
-        '+' -> 62
-        '/' -> 63
-        _ -> -1
-    }
-}
-
 fn decode_base64(text: str, path: str) -> !<bytes, Error> {
-    let raw = String::encode_utf8(text)
-    let n = len(raw)
-    if n == 0 {
-        return Ok(bytes"")
-    }
-    if n % 4 != 0 {
-        return Err(Error::InvalidValue(path, "invalid base64 length"))
-    }
-    let groups = n / 4
-    let mut out = Bytes::Builder::with_capacity(groups * 3)
-    for 0..groups as g {
-        let i = g * 4
-        let c0 = raw[i]
-        let c1 = raw[i + 1]
-        let c2 = raw[i + 2]
-        let c3 = raw[i + 3]
-        let v0 = b64_val(c0)
-        let v1 = b64_val(c1)
-        if v0 < 0 || v1 < 0 {
-            return Err(Error::InvalidValue(path, "invalid base64 character"))
-        }
-        let is_last = g + 1 == groups
-        if c2 == '=' {
-            if !is_last || c3 != '=' || (v1 & 0x0F) != 0 {
-                return Err(Error::InvalidValue(path, "invalid base64 padding"))
-            }
-            Bytes::Builder::push_u8(mut out, ((v0 << 2) | (v1 >> 4)) & 0xFF)
-            break
-        }
-        let v2 = b64_val(c2)
-        if v2 < 0 {
-            return Err(Error::InvalidValue(path, "invalid base64 character"))
-        }
-        if c3 == '=' {
-            if !is_last || (v2 & 0x03) != 0 {
-                return Err(Error::InvalidValue(path, "invalid base64 padding"))
-            }
-            Bytes::Builder::push_u8(mut out, ((v0 << 2) | (v1 >> 4)) & 0xFF)
-            Bytes::Builder::push_u8(mut out, (((v1 & 0x0F) << 4) | (v2 >> 2)) & 0xFF)
-            break
-        }
-        let v3 = b64_val(c3)
-        if v3 < 0 {
-            return Err(Error::InvalidValue(path, "invalid base64 character"))
-        }
-        Bytes::Builder::push_u8(mut out, ((v0 << 2) | (v1 >> 4)) & 0xFF)
-        Bytes::Builder::push_u8(mut out, (((v1 & 0x0F) << 4) | (v2 >> 2)) & 0xFF)
-        Bytes::Builder::push_u8(mut out, (((v2 & 0x03) << 6) | v3) & 0xFF)
-    }
-    Ok(Bytes::Builder::finish(ref out))
+    Base64::decode(text)
+        |> Result::map_error(\e -> Error::InvalidValue(path, "invalid base64: {Codec::message(e)}"))
 }
 
 mut fn parse_hex4(mut c: Bytes::Cursor) -> !<int, Error> {
@@ -241,7 +152,10 @@ mut fn parse_unicode_escape(mut c: Bytes::Cursor) -> !<str, Error> {
         return Err(Error::Syntax(lo_pos, "invalid low surrogate in JSON string"))
     }
     let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
-    Ok(String::from_scalar(full) ?? "")
+    Option::to_result(
+        String::from_scalar(full),
+        Error::Syntax(start, "invalid Unicode scalar in JSON string"),
+    )
 }
 
 mut fn parse_string(mut c: Bytes::Cursor) -> !<str, Error> {
@@ -254,22 +168,24 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, Error> {
     let mut b = String::Builder::create()
     let init_pos = Bytes::Cursor::position(ref c)
     let max_steps = n - init_pos + 1
-    for 0..max_steps, (init_pos, init_pos) as (pos, seg_start) {
-        if !in(pos, 0..n) {
+    var pos: U62 = init_pos
+    var seg_start: U62 = init_pos
+    for 0..max_steps {
+        if pos >= n {
             return Err(Error::UnexpectedEof)
         }
         let ch = data[pos]
         match {
             ch == '"' -> {
                 if pos > seg_start {
-                    String::Builder::push(mut b, slice_utf8(data, seg_start, pos))
+                    String::Builder::push(mut b, parse_segment(data, seg_start, pos)?)
                 }
                 Bytes::Cursor::set_position(mut c, pos + 1)
                 return Ok(String::Builder::finish(ref b))
             }
             ch == '\\' -> {
                 if pos > seg_start {
-                    String::Builder::push(mut b, slice_utf8(data, seg_start, pos))
+                    String::Builder::push(mut b, parse_segment(data, seg_start, pos)?)
                 }
                 let esc_pos = pos + 1
                 if esc_pos >= n {
@@ -293,10 +209,11 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, Error> {
                     }
                     _ -> return Err(Error::Syntax(esc_pos, "invalid JSON escape sequence"))
                 }
-                (next_pos, next_pos)
+                pos = next_pos
+                seg_start = next_pos
             }
             ch < ' ' -> return Err(Error::Syntax(pos, "unescaped control byte in JSON string"))
-            _ -> (pos + 1, seg_start)
+            _ -> pos += 1
         }
     }
     Err(Error::UnexpectedEof)
@@ -318,7 +235,9 @@ mut fn parse_number(mut c: Bytes::Cursor) -> !<Value, Error> {
         }
         Bytes::Cursor::skip_while(mut c, String::is_ascii_digit)
     }
-    let text = String::decode_utf8(Bytes::Cursor::slice_from(ref c, start)) ?? ""
+    let Some(text) = String::decode_utf8(Bytes::Cursor::slice_from(ref c, start)) else {
+        return Err(Error::Syntax(start, "invalid UTF-8 in JSON number"))
+    }
     if is_float {
         match Float::parse<f64>(text) {
             Some(f) -> Ok(Value::Float(f))
@@ -517,7 +436,7 @@ pub fn parse(text: str) -> !<Value, Error> {
 
 -- Escapes `text` as a double-quoted JSON string literal.
 pub fn escape_str(text: str) -> str {
-    let data = String::encode_utf8(text)
+    let data = String::scalars(text)
     let n = len(data)
     let first_esc = for 0..n as i {
         let ch = data[i]
@@ -533,13 +452,13 @@ pub fn escape_str(text: str) -> str {
     let mut b = String::Builder::create()
     String::Builder::push(mut b, "\"")
     if first_esc > 0 {
-        String::Builder::push(mut b, slice_utf8(data, 0, first_esc))
+        String::Builder::push(mut b, text[..first_esc])
     }
     let seg_start = for first_esc..n as i, first_esc as start {
         let ch = data[i]
         if ch == '"' || ch == '\\' || ch < ' ' {
             if in(start, 0..i) {
-                String::Builder::push(mut b, slice_utf8(data, start, i))
+                String::Builder::push(mut b, text[start..i])
             }
             match ch {
                 '"' -> String::Builder::push(mut b, "\\\"")
@@ -557,7 +476,7 @@ pub fn escape_str(text: str) -> str {
         start
     }
     if in(seg_start, 0..n) {
-        String::Builder::push(mut b, slice_utf8(data, seg_start, n))
+        String::Builder::push(mut b, text[seg_start..])
     }
     String::Builder::push(mut b, "\"")
     String::Builder::finish(ref b)
@@ -568,7 +487,8 @@ type sum WriteFrame {
     ObjectFrame([](str, Value), int)
 }
 
-fn stringify_with_indent(val: Value, pretty: bool) -> str {
+-- Serializes a validated JSON tree. Every floating-point payload is already finite.
+pub fn stringify(val: Value, pretty: bool = false) -> str {
     let mut b = String::Builder::create()
     let mut frames: []WriteFrame = []
     push_value(val)
@@ -746,59 +666,65 @@ mut fn encode_record_field<FieldTy>(
     fval: FieldTy,
     field_omit: bool,
     child_omit: bool,
-) -> () {
+) -> !<(), Error> {
     meta match <FieldTy> {
         <Patch<let U>> -> {
             let pv: Patch<U> = fval
             match pv {
                 Patch::Absent -> ()
                 Patch::Null -> obj[wire_key] = Value::Null
-                Patch::Set(inner) -> obj[wire_key] = to_value(inner, omit_none: child_omit)
+                Patch::Set(inner) -> obj[wire_key] = to_value(inner, omit_none: child_omit)?
             }
         }
         <?let U> -> {
             let ov: ?U = fval
             match ov {
-                Some(inner) -> obj[wire_key] = to_value(inner, omit_none: child_omit)
+                Some(inner) -> obj[wire_key] = to_value(inner, omit_none: child_omit)?
                 None ->
                     if !field_omit {
                         obj[wire_key] = Value::Null
                     }
             }
         }
-        _ -> obj[wire_key] = to_value(fval, omit_none: child_omit)
+        _ -> obj[wire_key] = to_value(fval, omit_none: child_omit)?
     }
+    Ok()
+}
+
+fn float_value(x: f64) -> !<Value, Error> {
+    if Float::is_finite(x) { Ok(Value::Float(x)) } else { Err(Error::NonFiniteNumber) }
 }
 
 -- Converts any supported Ril value into a dynamic `Json::Value` tree.
 -- lint: allow(may_abort) -- type-directed recursion bounded by finite runtime value depth
 -- lint: allow(may_diverge) -- type-directed recursion over arbitrary generic T
-pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
-    meta match <T> {
+pub fn to_value<T>(val: T, omit_none: bool = false) -> !<Value, Error> {
+    let tree = meta match <T> {
         <bool> -> Value::Bool(val)
         <int> -> Value::Int(val)
-        <f32> -> Value::Float(Float::to_f64(val))
-        <f64> -> Value::Float(val)
+        <f32> -> float_value(Float::to_f64(val))?
+        <f64> -> float_value(val)?
         <str> -> Value::Str(val)
-        <bytes> -> Value::Str(encode_base64(val))
+        <bytes> -> Value::Str(Base64::encode(val) |> Result::map_error(\e -> Error::Base64(e))?)
         <()> -> Value::Null
         <Value> -> val
         <?let U> -> match val {
-            Some(inner) -> to_value(inner, omit_none: omit_none)
+            Some(inner) -> to_value(inner, omit_none: omit_none)?
             None -> Value::Null
         }
         <Patch<let U>> -> match val {
-            Patch::Set(inner) -> to_value(inner, omit_none: omit_none)
+            Patch::Set(inner) -> to_value(inner, omit_none: omit_none)?
             Patch::Null | Patch::Absent -> Value::Null
         }
-        <Set<let E>> -> Value::Array([for val as elem -> to_value(elem, omit_none: omit_none)])
-        <[]let E> -> Value::Array([for val as elem -> to_value(elem, omit_none: omit_none)])
-        <[str: let V]> -> Value::Object([for val as (k, v) -> k: to_value(v, omit_none: omit_none)])
+        <Set<let E>> -> Value::Array([for val as elem -> to_value(elem, omit_none: omit_none)?])
+        <[]let E> -> Value::Array([for val as elem -> to_value(elem, omit_none: omit_none)?])
+        <[str: let V]> ->
+            Value::Object([for val as (k, v) -> k: to_value(v, omit_none: omit_none)?])
         <(..)> -> {
             let frozen = {
                 let mut items: []Value = []
                 meta for 0..Meta::tuple_arity(<T>) as i {
-                    Array::push(mut items, to_value<T.[i]>(val.[i], omit_none: omit_none))
+                    Array::push(mut items, to_value<T.[i]>(val.[i], omit_none: omit_none)?)
                 }
                 items
             }
@@ -822,7 +748,7 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
                             val._.[f.key],
                             field_omit,
                             type_omit,
-                        )
+                        )?
                     }
                 }
                 obj
@@ -839,7 +765,7 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
                         val.[f.key],
                         omit_none,
                         omit_none,
-                    )
+                    )?
                 }
                 obj
             }
@@ -847,34 +773,34 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
         }
         <_::(let Inner)> -> {
             let inner: Inner = val._
-            to_value(inner, omit_none: omit_none)
+            to_value(inner, omit_none: omit_none)?
         }
-        <_::{ .. }> -> match val {
-            meta for Meta::sum_cases(<T>) as c {
-                T::[c.tag](payload) -> {
-                    let wire_tag = meta attr_rename(
-                        Meta::attributes(<T::[c.tag]>, <Attr>),
-                        c.tag,
-                    )
-                    meta if c.arity == 0 {
-                        Value::Str(wire_tag)
-                    } else {
-                        let obj = [wire_tag: to_value<T.[c.tag]>(payload, omit_none: omit_none)]
-                        Value::Object(obj)
+        <_::{ .. }> ->
+            (match val {
+                meta for Meta::sum_cases(<T>) as c {
+                    T::[c.tag](payload) -> {
+                        let wire_tag = meta attr_rename(
+                            Meta::attributes(<T::[c.tag]>, <Attr>),
+                            c.tag,
+                        )
+                        meta if c.arity == 0 {
+                            Ok(Value::Str(wire_tag))
+                        } else {
+                            to_value<T.[c.tag]>(payload, omit_none: omit_none)
+                                |> Result::map(\child -> Value::Object([wire_tag: child]))
+                        }
                     }
                 }
-            }
-        }
+            })?
         _ -> meta Meta::compile_error("Json::to_value does not support this type")
     }
+    Ok(tree)
 }
 
--- Serializes any supported Ril value (including `Json::Value`) to JSON text.
-pub fn encode<T>(val: T, pretty: bool = false, omit_none: bool = false) -> str {
-    meta match <T> {
-        <Value> -> stringify_with_indent(val, pretty)
-        _ -> stringify_with_indent(to_value(val, omit_none: omit_none), pretty)
-    }
+-- Serializes a typed Ril value, reporting non-finite numbers and Base64 failures.
+pub fn encode<T>(val: T, pretty: bool = false, omit_none: bool = false) -> !<str, Error> {
+    let tree = to_value(val, omit_none: omit_none)?
+    Ok(stringify(tree, pretty: pretty))
 }
 
 fn decode_missing_field<FieldTy>(field_path: str) -> !<FieldTy, Error> {
@@ -1211,33 +1137,33 @@ pub ref fn as_object(ref val: Value) -> ?[str: Value] {
     }
 }
 
--- Returns a new `Json::Value::Object` snapshot with `key` set to `Json::to_value(val)`.
-pub fn set<T>(obj: Value, key: str, val: T) -> Value {
-    match obj {
-        Value::Object(m) -> Value::Object(m |> derive(d) { d[key] = to_value(val) })
-        _ -> obj
+-- Sets an object member after converting `val`, rejecting non-object receivers.
+pub fn set<T>(obj: Value, key: str, val: T) -> !<Value, Error> {
+    let Value::Object(m) = obj else {
+        return Err(Error::TypeMismatch("$", "object", kind_name(obj)))
     }
+    let child = to_value(val)?
+    Ok(Value::Object(m |> derive(d) { d[key] = child }))
 }
 
--- Returns a new `Json::Value::Object` snapshot with `key` removed.
-pub fn remove(obj: Value, key: str) -> Value {
-    match obj {
-        Value::Object(m) ->
-            Value::Object(
-                m
-                    |> derive(d) {
-                        let _ = Map::remove(mut d, key)
-                    }
-            )
-        _ -> obj
+-- Removes an object member if present, rejecting non-object receivers.
+pub fn remove(obj: Value, key: str) -> !<Value, Error> {
+    let Value::Object(m) = obj else {
+        return Err(Error::TypeMismatch("$", "object", kind_name(obj)))
     }
+    Ok(Value::Object(
+        m
+            |> derive(d) {
+                let _ = Map::remove(mut d, key)
+            }
+    ))
 }
 
--- Returns a new `Json::Value::Array` snapshot with `Json::to_value(val)` appended.
-pub fn push<T>(arr: Value, val: T) -> Value {
-    match arr {
-        Value::Array(items) ->
-            Value::Array(items |> derive(d) { Array::push(mut d, to_value(val)) })
-        _ -> arr
+-- Appends an element after converting `val`, rejecting non-array receivers.
+pub fn push<T>(arr: Value, val: T) -> !<Value, Error> {
+    let Value::Array(items) = arr else {
+        return Err(Error::TypeMismatch("$", "array", kind_name(arr)))
     }
+    let child = to_value(val)?
+    Ok(Value::Array(items |> derive(d) { Array::push(mut d, child) }))
 }

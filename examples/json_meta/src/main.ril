@@ -57,7 +57,7 @@ fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
     }
 }
 
-fn config_to_json(cfg: ServiceConfig) -> Json::Value {
+fn config_to_json(cfg: ServiceConfig) -> !<Json::Value, Json::Error> {
     Json::to_value(.{
         name: cfg._.name,
         port: cfg._.port,
@@ -111,7 +111,13 @@ fn main() @io -> () {
             draft._.port = 9090
             Array::push(mut draft._.tags, "canary")
         }
-    let encoded = Json::encode(canary)
+    let encoded = match Json::encode(canary) {
+        Ok(text) -> text
+        Err(e) -> {
+            Io::eprintln("encode failed: {Json::message(e)}")
+            return
+        }
+    }
     match Json::decode<ServiceConfig>(encoded) {
         Ok(decoded) -> {
             let wrapped = rewrap_nominal(decoded)
@@ -146,19 +152,13 @@ fn verify_json_meta_example() -> () {
     Test::assert(base._.port == 8080 && len(base._.tags) == 2)
     Test::assert(canary._.port == 9090 && len(canary._.tags) == 3)
 
-    let encoded = Json::encode(canary)
-    let Ok(decoded) = Json::decode<ServiceConfig>(encoded) else {
-        panic("decode failed")
-    }
+    let encoded = Test::expect_ok(Json::encode(canary))
+    let decoded = Test::expect_ok(Json::decode<ServiceConfig>(encoded))
     -- Manual `Meta::fields` mapped-record decode still works directly too.
-    let Ok(parsed_val) = Json::parse(encoded) else {
-        panic("json parse failed")
-    }
-    let Ok(manual) = config_from_json(parsed_val) else {
-        panic("manual decode failed")
-    }
+    let parsed_val = Test::expect_ok(Json::parse(encoded))
+    let manual = Test::expect_ok(config_from_json(parsed_val))
     Test::assert(manual._.name == decoded._.name && manual._.port == decoded._.port)
-    let manual_encoded = Json::encode(config_to_json(canary))
+    let manual_encoded = Json::stringify(Test::expect_ok(config_to_json(canary)))
     Test::assert(len(manual_encoded) > 0)
     let wrapped = rewrap_nominal(decoded)
     Test::assert(wrapped._.name == "gateway")

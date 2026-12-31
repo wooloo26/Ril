@@ -332,7 +332,7 @@ pkg fn format_compare_row(
     )
 }
 
-pkg fn compare_records_to_json(records: []CompareRecord) -> str {
+pkg fn compare_records_to_json(records: []CompareRecord) -> !<str, Json::Error> {
     Json::encode(.{ benchmarks: records }, pretty: true)
 }
 
@@ -509,7 +509,13 @@ pkg fn run_compare_cli(
     }
 
     if let Some(json_out) = Cli::option(parsed, "json") {
-        let payload = compare_records_to_json(records)
+        let payload = match compare_records_to_json(records) {
+            Ok(text) -> text
+            Err(e) -> {
+                Io::eprintln("cannot encode benchmark results: {Json::message(e)}")
+                return 1
+            }
+        }
         match Common::write_json_file(json_out, payload) {
             Ok() -> Io::println("Saved JSON report to {json_out}")
             Err(e) -> {

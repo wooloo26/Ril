@@ -1093,6 +1093,15 @@ impl Checker<'_> {
             return;
         }
         if let Some(id) = def_id {
+            if matches!(self.hir.definition(id).kind, DefinitionKind::Variant(_)) {
+                for (param, arg) in call.parameters.iter().zip(arg_by_formal) {
+                    if let Some(expr) = arg {
+                        let ty = self.substitute_ty(&param.ty, generics);
+                        self.verify_variant_payload(env, *expr, &ty);
+                    }
+                }
+                return;
+            }
             if let Some(ctl_proof) = env.fn_ctx.ctl_resume_proofs.get(&id).cloned() {
                 if let Some(Some(resume_arg)) = arg_by_formal.first() {
                     let arg_span = self.ast(env.ctx.file).expr(*resume_arg).span;

@@ -29,7 +29,7 @@ fn main() -> () {
         let Ok(parsed) = Json::parse(payload) else {
             panic("benchmark failed")
         }
-        let out = Json::encode(parsed)
+        let out = Json::stringify(parsed)
         acc + len(out)
     }
     if total_len != iterations * len(payload) {

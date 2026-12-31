@@ -85,7 +85,7 @@ fn run_one(
     }))
 }
 
-fn results_to_json(results: []BenchResult) -> str {
+fn results_to_json(results: []BenchResult) -> !<str, Json::Error> {
     results
         |> Array::map(
             \r ->
@@ -261,7 +261,13 @@ pkg fn run_bench_cli(
     }
 
     if let Some(json_out) = Cli::option(parsed, "json") {
-        let payload = results_to_json(results)
+        let payload = match results_to_json(results) {
+            Ok(text) -> text
+            Err(e) -> {
+                Io::eprintln("cannot encode benchmark results: {Json::message(e)}")
+                return 1
+            }
+        }
         match Common::write_json_file(json_out, payload) {
             Ok() -> Io::println("wrote benchmark JSON to {json_out}")
             Err(e) -> {

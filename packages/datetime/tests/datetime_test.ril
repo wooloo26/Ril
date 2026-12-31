@@ -1,6 +1,5 @@
 -- Black-box tests for `packages/datetime`.
 
-use std/core::Ordering
 use std/test
 use std/time
 use datetime
@@ -84,7 +83,7 @@ fn rfc3339_and_offsets() -> () {
     -- Fake SystemClock for now_utc & now_local.
     with Time::system_clock_fake(1700000000500000000, 0, offset_seconds: Some(28800))
     let now_u = Datetime::OffsetDateTime::now_utc()
-    let now_l = Datetime::OffsetDateTime::now_local()
+    let now_l = Test::expect_ok(Datetime::OffsetDateTime::now_local())
     Test::assert_eq(Datetime::OffsetDateTime::to_unix_seconds(now_u), 1700000000)
     Test::assert_eq(Datetime::OffsetDateTime::to_unix_ms(now_u), 1700000000500)
     Test::assert_eq(Datetime::Offset::seconds(Datetime::OffsetDateTime::offset(now_l)), 28800)
@@ -105,47 +104,34 @@ fn http_date_all_three_formats() -> () {
     )
 }
 
-fn verify_nogc_datetime() @no(gc) -> I32 {
-    let d = match Datetime::Date::create(2024, 2, 29) {
-        Ok(v) -> v
-        Err(_) -> return 1
-    }
-    let days = Datetime::Date::to_unix_days(d)
-    let back = match Datetime::Date::from_unix_days(days) {
-        Ok(v) -> v
-        Err(_) -> return 2
-    }
-    if Datetime::Date::year(back) != Datetime::Date::year(d) ||
-        Datetime::Date::month(back) != Datetime::Date::month(d) ||
-        Datetime::Date::day(back) != Datetime::Date::day(d) {
-        return 3
-    }
-    let dt = match Datetime::DateTime::from_unix_seconds(-86400, nanosecond: 500000000) {
-        Ok(v) -> v
-        Err(_) -> return 4
-    }
-    if Datetime::DateTime::to_unix_seconds(dt) != -86400 {
-        return 5
-    }
-    let off = match Datetime::Offset::from_hm(8, 0) {
-        Ok(v) -> v
-        Err(_) -> return 6
-    }
-    let odt = match Datetime::OffsetDateTime::from_unix_seconds(0, off: off) {
-        Ok(v) -> v
-        Err(_) -> return 7
-    }
-    if Datetime::Time::hour(Datetime::DateTime::time(Datetime::OffsetDateTime::datetime(odt))) !=
-        8 ||
-        Datetime::OffsetDateTime::to_unix_seconds(odt) != 0 {
-        return 8
-    }
-    0
-}
-
 meta[Test::Case]
 fn datetime_nogc_boundary() @no(gc) -> () {
-    if verify_nogc_datetime() != 0 {
-        panic("datetime @no(gc) verification failed")
+    let Ok(d) = Datetime::Date::create(2024, 2, 29) else {
+        Test::fail("valid leap day rejected")
     }
+    let days = Datetime::Date::to_unix_days(d)
+    let Ok(back) = Datetime::Date::from_unix_days(days) else {
+        Test::fail("leap day did not round trip")
+    }
+    Test::assert(back == d)
+    Test::assert(Datetime::Date::year(back) == 2024)
+    Test::assert(Datetime::Date::month(back) == 2)
+    Test::assert(Datetime::Date::day(back) == 29)
+    let yesterday = -Time::SECONDS_PER_DAY
+    let Ok(dt) = Datetime::DateTime::from_unix_seconds(
+        yesterday,
+        nanosecond: Time::NS_PER_SECOND / 2,
+    ) else {
+        Test::fail("pre-epoch time rejected")
+    }
+    Test::assert(Datetime::DateTime::to_unix_seconds(dt) == yesterday)
+    let Ok(off) = Datetime::Offset::from_hm(8, 0) else {
+        Test::fail("valid offset rejected")
+    }
+    let Ok(odt) = Datetime::OffsetDateTime::from_unix_seconds(0, off: off) else {
+        Test::fail("epoch with offset rejected")
+    }
+    let local = Datetime::OffsetDateTime::datetime(odt)
+    Test::assert(Datetime::Time::hour(Datetime::DateTime::time(local)) == 8)
+    Test::assert(Datetime::OffsetDateTime::to_unix_seconds(odt) == 0)
 }

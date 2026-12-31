@@ -300,7 +300,7 @@ impl Checker<'_> {
                         self.expect(env, single.value, &Ty::Unit);
                     }
                     [one] => {
-                        self.expect(env, single.value, one);
+                        self.expect_variant_payload(env, single.value, one);
                     }
                     many => {
                         let modes = self
@@ -320,7 +320,7 @@ impl Checker<'_> {
                                 })
                                 .collect(),
                         );
-                        self.expect(env, single.value, &tuple_ty);
+                        self.expect_variant_payload(env, single.value, &tuple_ty);
                         if !env.flags.shadow {
                             self.tuple_payloads.insert(span, many.len());
                         }
@@ -342,7 +342,7 @@ impl Checker<'_> {
                                 "variant constructor does not accept named arguments",
                             );
                         }
-                        self.expect(env, arg.value, payload_ty);
+                        self.expect_variant_payload(env, arg.value, payload_ty);
                     }
                 }
             }
@@ -823,6 +823,23 @@ impl Checker<'_> {
         self.named_type(env, path)
     }
 
+    fn expect_variant_payload(&mut self, env: &mut Env, expr: ExprId, expected: &Ty) {
+        self.expect(env, expr, expected);
+        self.verify_variant_payload(env, expr, expected);
+    }
+
+    pub(super) fn verify_variant_payload(&mut self, env: &mut Env, expr: ExprId, expected: &Ty) {
+        if !env.flags.shadow && Self::ty_contains_refinement(&self.normalize(expected)) {
+            self.verify_ty_refinements(
+                env,
+                expr,
+                expected,
+                self.ast(env.ctx.file).expr(expr).span,
+                "variant payload does not satisfy refined type",
+            );
+        }
+    }
+
     pub(super) fn check_tuple_payload(
         &mut self,
         env: &mut Env,
@@ -842,7 +859,7 @@ impl Checker<'_> {
                 "tuple payload must be plain",
             );
         }
-        self.expect(env, argument.value, &tuple);
+        self.expect_variant_payload(env, argument.value, &tuple);
         self.tuple_payloads.insert(span, parts.len());
         true
     }

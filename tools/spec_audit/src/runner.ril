@@ -92,7 +92,7 @@ fn run_audit(
     }
 
     if json_mode {
-        Io::println(Json::encode(
+        let encoded = Json::encode(
             .{
                 spec_codes: trace._.spec_code_count,
                 rust_codes: trace._.rust_code_count,
@@ -103,7 +103,9 @@ fn run_audit(
                 error_count: len(ref all_errors),
             },
             pretty: true,
-        ))
+        )
+            |> Result::map_error(Json::message)?
+        Io::println(encoded)
     } else {
         Io::println(
             "spec_audit: {trace._.spec_code_count} SPEC codes ({trace._.rust_code_count} in codes.rs), {spec_report._.code_fences} code fences, {spec_report._.ebnf_fences} ebnf fences"

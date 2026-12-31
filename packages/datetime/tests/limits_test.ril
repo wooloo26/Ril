@@ -111,3 +111,37 @@ fn unix_ns_endpoints_without_gc() @no(gc) -> () {
         panic("Unix nanosecond conversion lost precision")
     }
 }
+
+meta[Test::Case]
+fn local_time_preserves_unavailable_and_invalid_offsets() -> () {
+    with Time::system_clock_fake(0, 0, offset_seconds: None)
+    Test::assert_eq(
+        Test::expect_err(Datetime::OffsetDateTime::now_local()),
+        Datetime::Error::OffsetUnavailable,
+    )
+    with Time::system_clock_fake(0, 0, offset_seconds: Some(Time::SECONDS_PER_DAY))
+    Test::assert_eq(
+        Test::expect_err(Datetime::OffsetDateTime::now_local()),
+        Datetime::Error::InvalidOffset,
+    )
+    with Time::system_clock_fake(0, 0, offset_seconds: Some(0))
+    Test::assert_eq(
+        Test::expect_ok(Datetime::OffsetDateTime::now_local()),
+        Datetime::OffsetDateTime::now_utc(),
+    )
+}
+
+meta[Test::Case]
+fn fractional_seconds_trim_only_trailing_zeroes() -> () {
+    check(0, "00:00:00")
+    check(1, "00:00:00.000000001")
+    check(100, "00:00:00.0000001")
+    check(Time::NS_PER_MS, "00:00:00.001")
+    check(Time::NS_PER_SECOND - 1, "00:00:00.999999999")
+where
+    fn check(nanos: Datetime::Time::Nanosecond, expected: str) -> () {
+        let t = Test::expect_ok(Datetime::Time::create(0, 0, 0, ns: nanos))
+        Test::assert_eq(Datetime::Time::format_iso(t), expected)
+        Test::assert_eq(Test::expect_ok(Datetime::Time::parse_iso(expected)), t)
+    }
+}

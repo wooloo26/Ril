@@ -24,9 +24,9 @@ pub fn is_absolute(path: str) -> bool {
 pub fn normalize(path: str) @gc -> str {
     let p = to_posix(path)
     let abs = String::starts_with(p, "/")
-    let b = String::encode_utf8(p)
-    let (drive, body) = if len(b) >= 2 && String::is_ascii_alphabetic(b[0]) && b[1] == ':' {
-        (String::decode_utf8(b[..2]) ?? "", String::decode_utf8(b[2..]) ?? "")
+    let (drive, body) = if len(p) >= 2 && String::is_ascii_alphabetic(String::scalar_at(p, 0)) &&
+        String::scalar_at(p, 1) == ':' {
+        (p[..2], p[2..])
     } else {
         ("", p)
     }

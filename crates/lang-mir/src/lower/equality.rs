@@ -29,11 +29,14 @@ impl Builder<'_, '_> {
         self.global.typed.flat_sret_bytes(&left)?;
         self.global.typed.flat_sret_bytes(&right)?;
         let layout = self.equality_layout(&left)?;
-        // Scalar comparisons already have their own lowering. Only annotate
-        // registers freshly loaded from the verified composite layouts.
+        // A nominal wrapping a bounded integer may arrive as an erased
+        // sum payload. Its declared layout still proves it fits an immediate.
         if !matches!(
             layout,
-            FlatEquality::Record(_) | FlatEquality::Tuple(_) | FlatEquality::Sum(_)
+            FlatEquality::Record(_)
+                | FlatEquality::Tuple(_)
+                | FlatEquality::Sum(_)
+                | FlatEquality::Word(MirTy::SmallInt)
         ) {
             return None;
         }
@@ -96,6 +99,16 @@ impl Builder<'_, '_> {
         right: Register,
         equal: bool,
     ) -> Register {
+        if matches!(layout, FlatEquality::Word(MirTy::SmallInt)) {
+            // Refine this use without retagging registers used on other paths.
+            let left = self.instruction(Instruction::RefineSmallInt(left));
+            let right = self.instruction(Instruction::RefineSmallInt(right));
+            return self.instruction(Instruction::IntBinOp {
+                op: if equal { IntBinOp::Eq } else { IntBinOp::Ne },
+                left,
+                right,
+            });
+        }
         let yes = self.block(0);
         let no = self.block(0);
         let join = self.block(1);

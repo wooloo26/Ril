@@ -5738,3 +5738,42 @@ fn read(f: fn(n: U32) -> !<bytes |> LenEq<n>, int>) -> !<bytes |> LenEq<8>, int>
 
 -- @case callable_literal_argument_does_not_prove_another_value compile-fail E0364
 fn read(f: fn(n: U32) -> !<bytes |> LenEq<n>, int>) -> !<bytes |> LenEq<8>, int> { f(9) }
+
+-- @case sum_variant_rejects_out_of_range_payload compile-fail E0364
+type sum Field { Small(0..=5) }
+fn bad() -> Field { Field::Small(6) }
+
+-- @case sum_variant_enforces_named_float_predicate compile-fail E0364
+type sum Number { Finite(f64 |> Float::Finite) }
+fn bad() -> Number { Number::Finite(Float::NAN) }
+
+-- @case sum_variant_validates_packed_tuple compile-fail E0364
+type sum Field { Pair(U8, U8) }
+fn bad() -> Field { Field::Pair((0, 256)) }
+
+-- @case dynamic_variant_enforces_refined_payload compile-fail E0364
+type sum Field { Small(0..=5) }
+fn bad(n: int) -> Field { Field::["Small"](n) }
+
+-- @case sum_constructor_as_function_preserves_preconditions compile-fail E0364
+type sum Field { Small(0..=5) }
+fn bad(n: int) -> Field {
+    let make = Field::Small
+    make(n)
+}
+
+-- @case gadt_variant_enforces_refined_payload compile-fail E0364
+type sum Op<T> { At(U8) -> Op<int> }
+fn bad(n: int) -> Op<int> { Op::At(n) }
+
+-- @case valid_refined_sum_constructors compile-pass
+type sum Field { Small(0..=5)
+    Pair(U8, U8)
+    Number(f64 |> Float::Finite)
+}
+fn good(x: f64) -> Field {
+    if Float::is_finite(x) { return Field::Number(x) }
+    let make = Field::Small
+    if x < 0.0 { return make(0) }
+    Field::Pair((1, 255))
+}
