@@ -807,6 +807,35 @@ pub fn run_native_tests(
     Ok(summary)
 }
 
+// Python parses a main script afresh for every worker. Compile the suite
+// once so isolated tests only load its bytecode. Keep it beside the source
+// for relative FFI imports and remove both with the target's temporary dir.
+fn compile_python_tests(bin: &str, source: &Path) -> Result<PathBuf, Vec<Diagnostic>> {
+    let bytecode = source.with_extension("pyc");
+    let compiled = Command::new(bin)
+        .args([
+            "-I",
+            "-c",
+            "import py_compile, sys\npy_compile.compile(sys.argv[1], sys.argv[2], doraise=True)",
+        ])
+        .arg(source)
+        .arg(&bytecode)
+        .output()
+        .map_err(|e| {
+            vec![Diagnostic::unsupported(format!(
+                "compile Python tests: {e}"
+            ))]
+        })?;
+    if !compiled.status.success() {
+        return Err(vec![Diagnostic::unsupported(format!(
+            "cannot compile Python tests ({}): {}",
+            compiled.status,
+            String::from_utf8_lossy(&compiled.stderr).trim(),
+        ))]);
+    }
+    Ok(bytecode)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_backend_for_target(
     compiler: &Compiler,
@@ -1034,6 +1063,11 @@ fn run_backend_for_target(
             let py_path = tmp_dir.path().join("test_suite.py");
             fs::write(&py_path, &py_out.py)
                 .map_err(|e| vec![Diagnostic::unsupported(format!("write test py: {e}"))])?;
+            let entry = if runnable.len() > 1 {
+                compile_python_tests(&py_bin, &py_path)?
+            } else {
+                py_path
+            };
             let all_indices: Vec<usize> = (0..runnable.len()).collect();
             Ok(execute_subprocess_indices(
                 target_name,
@@ -1046,7 +1080,7 @@ fn run_backend_for_target(
                 fail_fast,
                 |idx, _| {
                     let mut cmd = Command::new(&py_bin);
-                    cmd.arg(&py_path).env("__TEST_INDEX", idx.to_string());
+                    cmd.arg(&entry).env("__TEST_INDEX", idx.to_string());
                     cmd
                 },
             ))
