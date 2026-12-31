@@ -10,9 +10,9 @@ type nom Actor(.{
     mp: int,
 })
 
--- Strict `@no(gc, alloc)` C11 test for stack `Ring` over `[8]U8` and `SlotMap::Key` bit packing.
+-- Strict `@no(alloc)` C11 test for stack `Ring` over `[8]U8` and `SlotMap::Key` bit packing.
 meta[Test::Case]
-fn collections_byte_ring_nogc_c11() @no(gc) -> () {
+fn collections_byte_ring_nogc_c11() @no(alloc) -> () {
     let mut storage: [8]U8 = [for 0..8 -> 0]
     let mut ring = ByteRing::create()
     let cap8: U62 = 8
@@ -73,6 +73,15 @@ fn collections_heap_byte_ring() @no(gc) -> () {
                 Some(b) -> Test::assert(b == 66)
                 None -> Test::assert(false)
             }
+            let src = bytes"xyz"
+            Test::assert(ByteRing::write_slice(mut ring, mut storage, src, 0, 3) == 3)
+            match ByteRing::buf_peek(ref ring, ref storage) {
+                Some(b) -> Test::assert(b == 120)
+                None -> Test::assert(false)
+            }
+            let mut dst: [3]U8 = [for 0..3 -> 0]
+            Test::assert(ByteRing::read_slice(mut ring, ref storage, mut dst, 0, 3) == 3)
+            Test::assert(dst[0] == 120 && dst[1] == 121 && dst[2] == 122)
             Test::assert(ByteRing::is_empty(ref ring))
         }
         Err(_) -> Test::assert(false)
