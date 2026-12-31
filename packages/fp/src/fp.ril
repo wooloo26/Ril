@@ -2,8 +2,8 @@
 --
 -- Thin package root exporting shared lightweight error definitions. Submodules are imported
 -- directly on demand:
--- - `fp/fn` (`@no(gc)` combinators + `@gc` higher-order adapters)
--- - `fp/order` (`@no(gc)` total-order combinators over `Core::Ordering`)
+-- - `fp/fn` (direct combinators and closure-returning adapters)
+-- - `fp/order` (orderings, key projections and comparators)
 -- - `fp/effect` (`Ask`, `State` with rollback, `Fail`, and `Emit` with zero-GC folds or allocating collection)
 -- - `fp/data` (`Either<L, R>` and `Validation<T, E>` with an array of accumulated errors)
 -- - `fp/iter` (lazy, replayable pipelines driven by `Gen::Yield<T>`)

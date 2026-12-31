@@ -1,6 +1,6 @@
--- Zero-GC ordering combinators over `Core::Ordering` (`fp/order`).
+-- Ordering combinators over `Core::Ordering` (`fp/order`).
 --
--- Pure Ril `@no(gc)` across all 5 targets, including strict C11.
+-- Comparisons inherit the behavior of the supplied key or comparator.
 
 use std/core::compare
 

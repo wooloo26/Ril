@@ -77,6 +77,35 @@ fn fp_nogc_c11_boundary() @no(gc) -> () {
 }
 
 meta[Test::Case]
+fn fp_nogc_direct_combinators() @no(gc) -> () {
+    let a: U32 = 2
+    let b: U32 = 5
+    let sum: U32 = 7
+    let diff: U32 = 3
+    Test::assert(Fn::apply(a, Fn::identity<U32>) == a)
+    Test::assert(
+        Fn::pipe2<U32, U32, U32>(
+            a,
+            \x -> Bits::wrapping_add_u32(x, 1),
+            \x -> Bits::wrapping_mul_u32(x, 2),
+        ) ==
+            6
+    )
+    Test::assert(Fn::tap(a, \n -> Test::assert(n < b)) == a)
+    let mut xs: [2]U32 = [b, a]
+    Test::assert(!Order::is_sorted_by(ref xs, Core::compare<U32>))
+    Fn::tap_mut(mut xs, \mut ys -> { ys[0] = 2 })
+    Test::assert(Order::is_sorted_by(ref xs, Core::compare<U32>))
+    Test::assert(Fn::on(a, b, Fn::identity<U32>, Bits::wrapping_add_u32) == sum)
+    Test::assert(Fn::flip_apply(a, b, Bits::wrapping_sub_u32) == diff)
+    Test::assert(Fn::apply_if(a, true, \x -> Bits::wrapping_add_u32(x, 1)) == diff)
+    Test::assert(Order::is_less(Order::compare_by(a, b, Fn::identity<U32>)))
+    Test::assert(Order::is_greater(Order::compare_by_desc(a, b, Fn::identity<U32>)))
+    Test::assert(Order::min_by(a, b, Core::compare<U32>) == a)
+    Test::assert(Order::max_by(a, b, Core::compare<U32>) == b)
+}
+
+meta[Test::Case]
 fn fp_nogc_effects_c11_boundary() @no(gc) -> () {
     let one: U32 = 1
     let v120: U32 = 120

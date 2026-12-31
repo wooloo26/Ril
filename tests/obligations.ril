@@ -4275,6 +4275,20 @@ fn bad() -> () {
 fn apply(f: fn() -> int) -> int { f() }
 fn bad(cb: fn() -> int) @no(gc) -> int { apply(cb) }
 
+-- @case gc_callback_propagates_only_when_invoked compile-pass
+fn apply_if(x: int, use_it: bool, f: fn(int) -> int) -> int {
+    if use_it { f(x) } else { x }
+}
+fn allocating(x: int) -> int { let xs: []int = [x]; xs[0] }
+fn skip(x: int) @no(gc) -> int { apply_if(x, false, allocating) }
+
+-- @case gc_callback_propagates_real_allocation compile-fail E0628
+fn apply_if(x: int, use_it: bool, f: fn(int) -> int) -> int {
+    if use_it { f(x) } else { x }
+}
+fn allocating(x: int) -> int { let xs: []int = [x]; xs[0] }
+fn execute(x: int) @no(gc) -> int { apply_if(x, true, allocating) }
+
 -- @case forbid_behavior_gc_rejects_heap_alloc_e0628 compile-fail E0628
 fn bad() @no(gc) -> new []int { [1, 2, 3] }
 

@@ -1,8 +1,7 @@
--- Zero-GC function combinators and higher-order adapters (`fp/fn`).
+-- Function combinators and higher-order adapters (`fp/fn`).
 --
--- Direct combinators (`identity`, `apply`, `pipe2`, `pipe3`, `tap`, `tap_mut`, `on`, `flip_apply`,
--- `both`) are 100% `@no(gc)` and compile cleanly on strict C11. Closure-returning adapters
--- (`compose`, `then`, `always`, `flip`, `negate`) live alongside them for `@gc` pipelines.
+-- Direct combinators can run without GC when their arguments and invoked callbacks allow it.
+-- Returning a captured closure can require allocation even before that closure runs.
 
 -- Identity function returning `x` unchanged.
 pub fn identity<T>(x: T) -> T {

@@ -225,7 +225,7 @@ test-packages *args: doc-packages
         just compiler="{{compiler}}" _run-ril check --target js/browser "$src"
     done
     # Mixed modules exercise their @no(gc) entry points in black-box tests.
-    for src in packages/codec/src/{crc,varint}.ril packages/fp/src/{fn,order}.ril packages/crypto/src/crypto.ril; do
+    for src in packages/codec/src/{crc,varint}.ril packages/crypto/src/crypto.ril; do
         just compiler="{{compiler}}" _run-ril check --no gc "$src"
     done
     for manifest in packages/*/ril.toml; do
