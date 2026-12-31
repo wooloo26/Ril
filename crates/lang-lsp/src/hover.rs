@@ -252,6 +252,24 @@ pub(crate) fn render_definition_hover(
             let (mut_params, shared_params) =
                 lang_driver::inspect::expanded_mut_params(typed, analysis, id);
             let mut meta_parts = Vec::new();
+            if !behavior.panic_inputs.is_empty() {
+                let names = lang_driver::inspect::function_param_names(typed, id);
+                let mut params = behavior
+                    .panic_inputs
+                    .iter()
+                    .map(|input| {
+                        names
+                            .get(input.parameter)
+                            .and_then(Option::as_ref)
+                            .map_or_else(
+                                || format!("argument {}", input.parameter + 1),
+                                |name| format!("`{name}`"),
+                            )
+                    })
+                    .collect::<Vec<_>>();
+                params.dedup();
+                meta_parts.push(format!("**Panic depends on** {}", params.join(", ")));
+            }
             if summary.nonreturning && !matches!(callable.result, Ty::Never) {
                 meta_parts.push("**Returns** `never`".to_owned());
             }

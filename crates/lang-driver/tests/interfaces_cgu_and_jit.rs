@@ -774,3 +774,61 @@ fn main() -> () {
     );
     Ok(())
 }
+
+#[test]
+fn rili_preserves_conditional_and_stored_panic_dependencies() -> Result<(), String> {
+    let source = r#"
+pub type(sub) nom Lib(fn() -> int)
+pub fn delay(f: fn() -> int) -> Lib { Lib::(f) }
+pub fn map(v: Lib, f: fn(int) -> int) -> Lib { Lib::(\-> f(v._())) }
+pub fn force(v: Lib) -> int { v._() }
+pub fn cleanup(v: Lib) -> () { defer { let _ = v._() } }
+pub fn pure() -> Lib { Lib::(\-> 42) }
+pub fn dangerous() -> Lib { Lib::(\-> panic("later")) }
+"#;
+    let iface = Driver
+        .interface(&lib_package(source))
+        .map_err(|e| format!("{e:?}"))?;
+    let wire = iface.encode().map_err(|e| e.to_string())?;
+    let check = |body: &str| {
+        let mut consumer = bin_package(&format!(
+            "use dep/lib as Task\nfn main() @no(panic) -> () {{ {body} }}\n"
+        ));
+        consumer.insert("dep/lib.rili".into(), wire.clone());
+        Driver.check(&consumer, Stage::Access).result.diagnostics
+    };
+    for body in [
+        "let task: Task = Task::pure(); let _ = Task::force(task)",
+        "let _ = Task::delay(\\-> 7) |> Task::map(\\n -> n + 1) |> Task::force()",
+        "let _ = Task::dangerous()",
+        "Task::cleanup(Task::pure())",
+        "let _ = Task::pure() |> Task::map(\\_ -> panic(\"lazy\"))",
+    ] {
+        let diagnostics = check(body);
+        assert!(diagnostics.is_empty(), "{body} produced {diagnostics:?}");
+    }
+    for body in [
+        "let _ = Task::force(Task::dangerous())",
+        "let _ = Task::delay(\\-> panic(\"producer\")) |> Task::map(\\n -> n + 1) |> Task::force()",
+        "let _ = Task::pure() |> Task::map(\\_ -> panic(\"map\")) |> Task::force()",
+    ] {
+        let diagnostics = check(body);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
+            "{body} produced {diagnostics:?}"
+        );
+    }
+    let mut cleanup =
+        bin_package("use dep/lib\nfn main() -> () { Lib::cleanup(Lib::dangerous()) }\n");
+    cleanup.insert("dep/lib.rili".into(), wire);
+    let diagnostics = Driver.check(&cleanup, Stage::Access).result.diagnostics;
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
+        "cleanup must reject a stored panicking callback, got {diagnostics:?}"
+    );
+    Ok(())
+}

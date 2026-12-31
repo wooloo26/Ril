@@ -5969,3 +5969,185 @@ fn pair() -> (fn() @no(panic) -> int, int) { (\-> 5, 1) }
 fn weaker(r: Rec) -> .{ run: fn() -> int } { r }
 fn weaker_ctl(k: Ctl<fn() @no(panic) -> int>) -> Ctl<fn() -> int> { k }
 fn guarded_ctl(k: Ctl<fn() @no(panic) -> int>) @no(panic) -> int { Ctl::resume(k) }
+
+-- @case stored_callback_is_charged_at_invocation compile-pass
+type nom Delay(fn() -> int)
+fn run(d: Delay) -> int { d._() }
+fn delay(f: fn() -> int) -> Delay { Delay::(f) }
+fn chain(d: Delay, f: fn(int) -> int) -> Delay { Delay::(\-> f(run(d))) }
+fn later() @no(panic) -> Delay { chain(delay(\-> panic("later")), \x -> x) }
+fn good() @no(panic) -> int { delay(\-> 20) |> chain(\x -> x + 1) |> run() }
+fn known(f: fn() @no(panic) -> int) @no(panic) -> int { run(delay(f)) }
+
+-- @case invoking_stored_callback_activates_producer compile-fail E0628
+type nom Delay(fn() -> int)
+fn run(d: Delay) -> int { d._() }
+fn chain(d: Delay, f: fn(int) -> int) -> Delay { Delay::(\-> f(run(d))) }
+fn bad() @no(panic) -> int {
+    Delay::(\-> panic("producer")) |> chain(\x -> x + 1) |> run()
+}
+
+-- @case invoking_stored_callback_activates_mapping compile-fail E0628
+type nom Delay(fn() -> int)
+fn run(d: Delay) -> int { d._() }
+fn chain(d: Delay, f: fn(int) -> int) -> Delay { Delay::(\-> f(run(d))) }
+fn bad() @no(panic) -> int {
+    Delay::(\-> 1) |> chain(\_ -> panic("mapping")) |> run()
+}
+
+-- @case stored_callback_selects_only_called_field compile-pass
+type Methods = .{ yes: fn() -> int, no: fn() -> int }
+fn run(m: Methods) -> int { m.yes() }
+fn good() @no(panic) -> int { run(.{ yes: \-> 1, no: \-> panic("unused") }) }
+
+-- @case stored_callback_rejects_called_field compile-fail E0628
+type Methods = .{ yes: fn() -> int, no: fn() -> int }
+fn run(m: Methods) -> int { m.yes() }
+fn bad() @no(panic) -> int { run(.{ yes: \-> panic("called"), no: \-> 1 }) }
+
+-- @case returned_callback_proved_only_with_concrete_argument compile-pass
+fn delay(f: fn() -> int) -> fn() -> int { \-> f() }
+fn proven() -> fn() @no(panic) -> int { delay(\-> 42) }
+fn use_delay() @no(panic) -> int { delay(\-> 42)() }
+
+-- @case returned_callback_does_not_strengthen_unknown_capture compile-fail E0534
+fn bad(f: fn() -> int) -> fn() @no(panic) -> int { \-> f() }
+
+-- @case returned_callback_does_not_strengthen_unknown_forwarding compile-fail E0534
+fn invoke(f: fn() -> int) -> int { f() }
+fn bad(f: fn() -> int) -> fn() @no(panic) -> int { \-> invoke(f) }
+
+-- @case returned_callback_does_not_strengthen_unknown_abort compile-fail E0534
+fn bad(f: fn() -> int) -> fn() @no(abort) -> int { \-> f() }
+
+-- @case returned_callback_does_not_strengthen_unknown_divergence compile-fail E0534
+fn bad(f: fn() -> int) -> fn() @no(diverge) -> int { \-> f() }
+
+-- @case recursive_callback_arguments_may_swap compile-fail E0628
+fn swap(i: int, f: fn() -> int, g: fn() -> int) -> int {
+    if i > 0 { return swap(i - 1, g, f) }
+    f()
+}
+fn bad() @no(panic) -> int { swap(1, \-> 42, \-> panic("recur")) }
+
+-- @case loop_callback_updates_its_origins compile-fail E0628
+fn bad() @no(panic) -> int {
+    let first: fn() -> int = \-> 0
+    loop first as f, 1 as n {
+        if n < 1 { return f() }
+        recur(\-> panic("loop"), n - 1)
+    }
+}
+
+-- @case mutable_callback_cannot_reuse_proof_of_initial_value compile-fail E0628
+fn bad() @no(panic) -> int {
+    var f: fn() -> int = \-> 1
+    f = \-> panic("var")
+    f()
+}
+
+-- @case stored_ctl_accepts_proved_body compile-pass unit=lib
+eff Pause { fn pause() @ctl -> () }
+type sum Step {
+    Waiting(Ctl<fn() @no(panic) -> Step>)
+    Done
+}
+fn begin() -> Step {
+    let step: Step = {
+        with @ctl Pause::pause = \k -> Step::Waiting(k)
+        Pause::pause()
+        Step::Done
+    }
+    step
+}
+fn cancel() @no(panic) -> () {
+    match begin() {
+        Step::Waiting(k) -> Ctl::unwind(k)
+        Step::Done -> ()
+    }
+}
+fn resumed() @no(panic) -> Step {
+    match begin() {
+        Step::Waiting(k) -> Ctl::resume(k)
+        Step::Done -> Step::Done
+    }
+}
+
+-- @case stored_ctl_cannot_hide_panic compile-fail E0534 unit=lib
+eff Pause { fn pause() @ctl -> () }
+type sum Step {
+    Waiting(Ctl<fn() @no(panic) -> Step>)
+    Done
+}
+fn begin() -> Step {
+    let step: Step = {
+        with @ctl Pause::pause = \k -> Step::Waiting(k)
+        Pause::pause()
+        panic("resumed")
+    }
+    step
+}
+
+-- @case stored_callable_from_resumption_is_checked compile-fail E0628 unit=lib
+eff Pause { fn pause() @ctl -> () }
+type sum Step {
+    Waiting(Ctl<fn() -> Step>)
+    Done(fn() -> int)
+}
+fn begin() -> Step {
+    let step: Step = {
+        with @ctl Pause::pause = \k -> Step::Waiting(k)
+        Pause::pause()
+        Step::Done(\-> panic("returned"))
+    }
+    step
+}
+fn run(s: Step) -> int {
+    match s {
+        Step::Done(_) -> 0
+        Step::Waiting(k) -> match Ctl::resume(k) {
+            Step::Done(f) -> f()
+            Step::Waiting(kk) -> { Ctl::unwind(kk); 0 }
+        }
+    }
+}
+fn check() @no(panic) -> () { let _ = run(begin()) }
+
+-- @case panic_inputs_use_parameter_order_for_named_calls compile-pass
+fn pick(first: fn() -> int, second: fn() -> int) -> int { first() }
+fn later(first: fn() -> int, second: fn() -> int) -> fn() -> int { first }
+fn direct() @no(panic) -> int { pick(second: \-> panic("unused"), first: \-> 42) }
+fn deferred() @no(panic) -> int { later(second: \-> panic("unused"), first: \-> 42)() }
+
+-- @case panic_inputs_reject_named_invoked_callback compile-fail E0628
+fn pick(first: fn() -> int, second: fn() -> int) -> int { first() }
+fn bad() @no(panic) -> int { pick(second: \-> 42, first: \-> panic("called")) }
+
+-- @case panic_inputs_reject_named_returned_callback compile-fail E0628
+fn later(first: fn() -> int, second: fn() -> int) -> fn() -> int { first }
+fn bad() @no(panic) -> int { later(second: \-> 42, first: \-> panic("called"))() }
+
+-- @case panic_exclusion_survives_widening_a_concrete_argument compile-pass
+type Weak = .{ f: fn() -> int }
+type Strong = .{ f: fn() @no(panic) -> int }
+fn invoke(r: Weak) -> int { r.f() }
+fn forward(r: Strong) @no(panic) -> int { invoke(r) }
+fn force(k: Ctl<fn() -> int>) -> int { Ctl::resume(k) }
+fn advance(k: Ctl<fn() @no(panic) -> int>) @no(panic) -> int { force(k) }
+
+-- @case cleanup_requires_non_panicking_concrete_callback compile-fail E0628
+fn cleanup(f: fn() -> ()) -> () { defer f() }
+fn bad() -> () { cleanup(\-> panic("cleanup")) }
+
+-- @case cleanup_requires_non_panicking_stored_callback compile-fail E0628
+fn cleanup(r: .{ f: fn() -> () }) -> () { defer r.f() }
+fn bad() -> () { cleanup(.{ f: \-> panic("cleanup") }) }
+
+-- @case cleanup_conserves_callback_requirement_through_wrappers compile-fail E0628
+fn cleanup(f: fn() -> ()) -> () { defer f() }
+fn through(f: fn() -> ()) -> () { cleanup(f) }
+fn bad() -> () { through(\-> panic("cleanup")) }
+
+-- @case cleanup_accepts_proved_callback compile-pass
+fn cleanup(f: fn() -> ()) -> () { defer f() }
+fn good() @no(panic) -> () { cleanup(\-> ()) }

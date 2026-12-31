@@ -279,10 +279,11 @@ impl<'a> Collector<'a> {
                     owner,
                     kind: BKind::Block,
                 }),
-                may_panic: facts.contains(&BFact {
-                    owner,
-                    kind: BKind::Panic,
-                }),
+                may_panic: self.latent.depends_on_capture(owner)
+                    || facts.contains(&BFact {
+                        owner,
+                        kind: BKind::Panic,
+                    }),
                 may_abort: facts.contains(&BFact {
                     owner,
                     kind: BKind::Abort,
@@ -291,6 +292,8 @@ impl<'a> Collector<'a> {
                     owner,
                     kind: BKind::Diverge,
                 }),
+                panic_inputs: self.latent.inputs(owner),
+                returned_panic: self.latent.returned(owner, &facts),
                 defer_invoked: self
                     .defer_invoked
                     .get(&fn_id)
@@ -353,10 +356,11 @@ impl<'a> Collector<'a> {
                     owner,
                     kind: BKind::Block,
                 }),
-                may_panic: facts.contains(&BFact {
-                    owner,
-                    kind: BKind::Panic,
-                }),
+                may_panic: self.latent.depends_on_capture(owner)
+                    || facts.contains(&BFact {
+                        owner,
+                        kind: BKind::Panic,
+                    }),
                 may_abort: facts.contains(&BFact {
                     owner,
                     kind: BKind::Abort,
@@ -365,6 +369,8 @@ impl<'a> Collector<'a> {
                     owner,
                     kind: BKind::Diverge,
                 }),
+                panic_inputs: self.latent.inputs(owner),
+                returned_panic: self.latent.returned(owner, &facts),
                 defer_invoked: Vec::new(),
                 defer_effects: Vec::new(),
                 returned_fields: BTreeMap::new(),
@@ -445,7 +451,9 @@ impl<'a> Collector<'a> {
         for check in &self.forbid_checks {
             let kind = BKind::from_forbidden(check.behavior);
             match check.target {
-                super::ForbidTarget::OpaqueMissing => {
+                super::ForbidTarget::Value(file, expr)
+                    if self.latent.proves_value(self.program, (file, expr), &facts) => {}
+                super::ForbidTarget::Value(..) | super::ForbidTarget::OpaqueMissing => {
                     out.forbid_violations.push(super::ForbidViolation {
                         span: check.span,
                         behavior: check.behavior,
@@ -456,6 +464,23 @@ impl<'a> Collector<'a> {
                 }
                 super::ForbidTarget::Owner(owner) => {
                     let fact = BFact { owner, kind };
+                    if self
+                        .latent
+                        .lacks_exclusion(self.program, owner, check.behavior)
+                        && !facts.contains(&fact)
+                    {
+                        out.forbid_violations.push(super::ForbidViolation {
+                            span: check.span,
+                            behavior: check.behavior,
+                            message: format!(
+                                "{} through a callback or continuation lacking this guarantee",
+                                check.message
+                            ),
+                            witness: Vec::new(),
+                            is_coercion: check.is_coercion,
+                        });
+                        continue;
+                    }
                     let matched_fact = if facts.contains(&fact) {
                         Some(fact)
                     } else if kind == BKind::Gc {

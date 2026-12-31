@@ -217,7 +217,8 @@ impl<'a> Collector<'a> {
         }
         loop {
             let mut changed = false;
-            for (caller_opt, callee_id, _call_span, active_handlers) in &self.call_site_handlers {
+            for (_, caller_opt, callee_id, _call_span, active_handlers) in &self.call_site_handlers
+            {
                 let Some(caller_id) = *caller_opt else {
                     continue;
                 };
@@ -237,13 +238,10 @@ impl<'a> Collector<'a> {
         }
         let mut recorded_defer_handlers = BTreeSet::new();
         let call_sites = std::mem::take(&mut self.call_site_handlers);
-        for (caller_opt, callee_id, call_span, active_handlers) in call_sites {
-            // Cross-function `with` handler behavior linking: when `callee_id` performs an
-            // effect handled by an active `with` handler in `caller_opt`, link that handler's
-            // behaviors (including `BKind::Gc`) into `caller_opt`!
-            if let Some(caller_id) = caller_opt
-                && !active_handlers.is_empty()
-            {
+        for (caller, caller_opt, callee_id, call_span, active_handlers) in call_sites {
+            // A handler installed inside a returned closure runs when that
+            // closure runs, even when the enclosing function has returned.
+            if !active_handlers.is_empty() {
                 let mut eff_heads: BTreeSet<String> = BTreeSet::new();
                 if let Some(callable) = self.program.callables.get(&callee_id) {
                     for head in callable.effect_heads() {
@@ -276,14 +274,14 @@ impl<'a> Collector<'a> {
                                 detail: None,
                                 follow_premise: Some(0),
                             };
-                            self.link(owner, Owner::Fn(caller_id), BKind::Gc, origin.clone());
-                            self.link(owner, Owner::Fn(caller_id), BKind::GcAlloc, origin.clone());
-                            self.link(owner, Owner::Fn(caller_id), BKind::Alloc, origin.clone());
-                            self.link(owner, Owner::Fn(caller_id), BKind::Ctl, origin.clone());
-                            self.link(owner, Owner::Fn(caller_id), BKind::Block, origin.clone());
-                            self.link(owner, Owner::Fn(caller_id), BKind::Panic, origin.clone());
-                            self.link(owner, Owner::Fn(caller_id), BKind::Abort, origin.clone());
-                            self.link(owner, Owner::Fn(caller_id), BKind::Diverge, origin);
+                            self.link(owner, caller, BKind::Gc, origin.clone());
+                            self.link(owner, caller, BKind::GcAlloc, origin.clone());
+                            self.link(owner, caller, BKind::Alloc, origin.clone());
+                            self.link(owner, caller, BKind::Ctl, origin.clone());
+                            self.link(owner, caller, BKind::Block, origin.clone());
+                            self.link(owner, caller, BKind::Panic, origin.clone());
+                            self.link(owner, caller, BKind::Abort, origin.clone());
+                            self.link(owner, caller, BKind::Diverge, origin);
                         }
                     }
                 }

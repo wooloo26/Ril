@@ -547,17 +547,7 @@ impl<'a> Collector<'a> {
                         if !callee_call.is_some_and(|c| {
                             c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic)
                         }) {
-                            self.seed_in_ctx(
-                                ctx,
-                                BKind::Panic,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: detail.clone(),
-                                    cause: Some(WitnessCause::IndirectCall),
-                                    detail: detail.clone(),
-                                    follow_premise: None,
-                                },
-                            );
+                            self.latent.invoke(ctx, call_span, k_arg);
                         }
                         if !callee_call.is_some_and(|c| {
                             c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Abort)
@@ -673,6 +663,12 @@ impl<'a> Collector<'a> {
 
             // 1d. Formal parameter callback call (`f(...)`, including captured outer formal params).
             if ctx.parametric_formals.contains(&def_id) {
+                self.latent.closure_input(ctx.owner, def_id);
+                if !matches!(self.program.bindings.get(&def_id).map(lang_ty::Ty::base_ty),
+                    Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic))
+                {
+                    self.latent.invoke(ctx, call_span, callee_expr);
+                }
                 if let Some(&formal_idx) = ctx.formal_indices.get(&def_id)
                     && let Some(fn_id) = ctx.enclosing_fn
                 {
@@ -708,6 +704,9 @@ impl<'a> Collector<'a> {
                             });
                         let fname = self.program.hir.definition(def_id).name.value.clone();
                         for b in forbids {
+                            if b == lang_syntax::syntax::ForbiddenBehavior::Panic {
+                                continue;
+                            }
                             let may_violate = if b == lang_syntax::syntax::ForbiddenBehavior::Ctl {
                                 formal_call.is_none_or(|c| {
                                     !c.forbids_behavior(b)
@@ -744,6 +743,11 @@ impl<'a> Collector<'a> {
 
             // 1e. Known local closure binding call (`let f = \...; f()`).
             if let Some(&closure_span) = ctx.local_closures.get(&def_id) {
+                self.latent.call(
+                    call_span,
+                    Owner::Closure(closure_span),
+                    self.formal_arguments(call_span, args),
+                );
                 let name = def.name.value.clone();
                 self.link_all_in_ctx(
                     Owner::Closure(closure_span),
@@ -808,6 +812,11 @@ impl<'a> Collector<'a> {
 
         // Case 2: Indirect call to a direct closure literal (`(\x -> ...)(1)`) or accessor (`(\.1)(pair)`).
         if matches!(&callee_node.value, Expr::Closure { .. } | Expr::Accessor(_)) {
+            self.latent.call(
+                call_span,
+                Owner::Closure(callee_node.span),
+                self.formal_arguments(call_span, args),
+            );
             self.link_all_in_ctx(
                 Owner::Closure(callee_node.span),
                 ctx,
@@ -843,6 +852,11 @@ impl<'a> Collector<'a> {
                     return;
                 }
                 KnownFieldTarget::Closure(closure_span) => {
+                    self.latent.call(
+                        call_span,
+                        Owner::Closure(closure_span),
+                        self.formal_arguments(call_span, args),
+                    );
                     let call_name = format!(
                         "{}.{}",
                         self.program.hir.definition(base_id).name.value,
@@ -862,6 +876,7 @@ impl<'a> Collector<'a> {
                     return;
                 }
                 KnownFieldTarget::Imported(fb) if !ctx.in_defer => {
+                    self.latent.invoke(ctx, call_span, callee_expr);
                     let detail = Some(format!(
                         "{}.{}",
                         self.program.hir.definition(base_id).name.value,
@@ -1056,17 +1071,7 @@ impl<'a> Collector<'a> {
         if !callee_call
             .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic))
         {
-            self.seed_in_ctx(
-                ctx,
-                BKind::Panic,
-                RuleOrigin {
-                    at: Some(call_span),
-                    call: None,
-                    cause: Some(WitnessCause::IndirectCall),
-                    detail: detail.clone(),
-                    follow_premise: None,
-                },
-            );
+            self.latent.invoke(ctx, call_span, callee_expr);
         }
         if !callee_call
             .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Abort))
@@ -1220,49 +1225,32 @@ impl<'a> Collector<'a> {
                 ),
             );
         }
-        // Check `@no(...)` contracts required on callable parameters of `callee`.
+        // Argument expressions were visited in source order. All behavioral
+        // dependencies and parameter contracts use the declaration order.
+        let args = self.formal_arguments(call_span, args);
         if let Some(callee_sig) = self.program.callables.get(&def_id) {
-            for (idx, param) in callee_sig.parameters.iter().enumerate() {
-                let lang_ty::Ty::Callable(expected_cb) = &param.ty else {
-                    continue;
-                };
-                let forbids = expected_cb.effective_forbid_behaviors();
-                if forbids.is_empty() {
-                    continue;
-                }
-                let Some(&arg_expr) = args.get(idx) else {
-                    continue;
-                };
-                let arg_span = self.ast(ctx.file).expr(arg_expr).span;
-                let cb_owner = self.callable_owner(ctx, arg_expr);
-                let actual_ty = self.program.types.get(&arg_span);
-                for behavior in forbids {
-                    if behavior == lang_syntax::syntax::ForbiddenBehavior::Ctl {
-                        continue;
-                    }
-                    let target = if let Some(owner) = cb_owner {
-                        super::ForbidTarget::Owner(owner)
-                    } else if matches!(actual_ty, Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(behavior))
-                    {
-                        continue;
-                    } else {
-                        super::ForbidTarget::OpaqueMissing
-                    };
-                    self.forbid_checks.push(super::ForbidCheck {
-                        span: arg_span,
-                        behavior,
-                        target,
-                        message: format!(
-                            "callable argument does not satisfy `@no({})` required by `{callee_name}`",
-                            behavior.as_str()
-                        ),
-                        is_coercion: true,
-                    });
+            for (param, &arg) in callee_sig.parameters.iter().zip(&args) {
+                let Some(arg) = arg else { continue };
+                if matches!(param.ty.base_ty(), lang_ty::Ty::Callable(c) if c.has_any_forbid()) {
+                    self.check_callable_coercion(
+                        ctx,
+                        arg,
+                        &param.ty,
+                        &format!("parameter of `{callee_name}`"),
+                    );
                 }
             }
         }
-        self.call_site_handlers
-            .push((ctx.enclosing_fn, def_id, call_span, ctx.handlers.clone()));
+        if ctx.owner == Owner::Fn(def_id) {
+            self.latent.recursive_call(ctx.owner, call_span);
+        }
+        self.call_site_handlers.push((
+            ctx.owner,
+            ctx.enclosing_fn,
+            def_id,
+            call_span,
+            ctx.handlers.clone(),
+        ));
         if ctx.in_defer
             && let Some(callable) = self.program.callables.get(&def_id)
         {
@@ -1313,13 +1301,14 @@ impl<'a> Collector<'a> {
         // Higher-order parametricity: link callback arguments invoked by callee.
         if let Some(summary) = self.analysis.summaries.get(&def_id) {
             for &cb_idx in &summary.invoked {
-                if let Some(&arg_expr) = args.get(cb_idx) {
+                if let Some(&Some(arg_expr)) = args.get(cb_idx) {
                     self.link_callback_arg(
                         ctx,
                         call_span,
                         arg_expr,
                         false,
-                        callee_discharges_panic,
+                        callee_discharges_panic
+                            || (!ctx.in_defer && def.kind == DefinitionKind::Function),
                     );
                 }
             }
@@ -1328,7 +1317,7 @@ impl<'a> Collector<'a> {
         {
             for (cb_idx, param) in callee_sig.parameters.iter().enumerate() {
                 if matches!(param.ty.base_ty(), lang_ty::Ty::Callable(_))
-                    && let Some(&arg_expr) = args.get(cb_idx)
+                    && let Some(&Some(arg_expr)) = args.get(cb_idx)
                     && let Some(cb_owner) = self.callable_owner(ctx, arg_expr)
                 {
                     let origin = RuleOrigin {
@@ -1357,6 +1346,7 @@ impl<'a> Collector<'a> {
         // Record callable arguments for call-site specialized handler linking (covers both ordinary
         // and `via` wrapper functions such as `Io::host` / `Time::host`).
         for (cb_idx, &arg_expr) in args.iter().enumerate() {
+            let Some(arg_expr) = arg_expr else { continue };
             let arg_span = self.ast(ctx.file).expr(arg_expr).span;
             if let Some(lang_ty::Ty::Callable(c)) = self.program.types.get(&arg_span) {
                 let cb_heads =
@@ -1383,11 +1373,20 @@ impl<'a> Collector<'a> {
         }
         if let Some(imported) = self.imports.behaviors.get(&def_id) {
             for &cb_idx in &imported.defer_invoked {
-                if let Some(&arg_expr) = args.get(cb_idx) {
+                if let Some(&Some(arg_expr)) = args.get(cb_idx) {
                     self.link_callback_arg(ctx, call_span, arg_expr, true, false);
                 }
             }
         }
+        self.latent.call(call_span, Owner::Fn(def_id), args);
+    }
+
+    fn formal_arguments(&self, span: Span, args: &[ExprId]) -> Vec<Option<ExprId>> {
+        self.program
+            .named_call_arguments
+            .get(&span)
+            .cloned()
+            .unwrap_or_else(|| args.iter().copied().map(Some).collect())
     }
 
     fn callee_ctl_all_handled(&self, ctx: &WalkCtx, def_id: DefinitionId) -> bool {
@@ -1491,6 +1490,7 @@ impl<'a> Collector<'a> {
             && let Some(def_id) = self.resolve_def(path.span)
             && ctx.parametric_formals.contains(&def_id)
         {
+            self.latent.closure_input(ctx.owner, def_id);
             if let Some(enclosing_id) = ctx.enclosing_fn
                 && let Some(enclosing_call) = self.program.callables.get(&enclosing_id)
             {

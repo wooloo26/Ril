@@ -458,6 +458,10 @@ impl Checker<'_> {
         {
             self.error(Code::E0314, span, "required argument is missing");
         }
+        if !env.flags.shadow && args.iter().any(|arg| arg.name.is_some()) {
+            self.named_call_arguments
+                .insert(span, arg_by_formal.clone());
+        }
         BoundCallArgs {
             used,
             arg_by_formal,

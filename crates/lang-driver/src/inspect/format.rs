@@ -282,6 +282,8 @@ pub(super) fn build_symbol_fact(
             effect_ops: Vec::new(),
             may_gc: Vec::new(),
             may_panic: Vec::new(),
+            panic_inputs: Vec::new(),
+            returned_panic: None,
             may_abort: Vec::new(),
             may_diverge: Vec::new(),
         };
@@ -373,6 +375,8 @@ pub(super) fn build_symbol_fact(
         effect_ops: effect_ops.into_iter().collect(),
         may_gc,
         may_panic,
+        panic_inputs: behavior.panic_inputs,
+        returned_panic: behavior.returned_panic,
         may_abort,
         may_diverge,
     }

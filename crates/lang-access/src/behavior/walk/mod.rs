@@ -1072,6 +1072,8 @@ impl<'a> Collector<'a> {
         };
 
         if let Some(body) = function.body {
+            self.latent.parameters(owner, &ctx.formal_indices);
+            self.latent.result(owner, file, body);
             if function.is_with {
                 let body_node = self.ast(file).expr(body);
                 let body_span = body_node.span;
@@ -1247,12 +1249,20 @@ impl<'a> Collector<'a> {
         let expr_span = self.ast(ctx.file).expr(expr_id).span;
         let cb_owner = self.callable_owner(ctx, expr_id);
         let actual_ty = self.program.types.get(&expr_span);
-        self.check_callable_value(expr_span, actual_ty, expected_cb, cb_owner, context);
+        self.check_callable_value(
+            expr_span,
+            Some(expr_id),
+            actual_ty,
+            expected_cb,
+            cb_owner,
+            context,
+        );
     }
 
     fn check_callable_value(
         &mut self,
         expr_span: Span,
+        expr_id: Option<ExprId>,
         actual_ty: Option<&Ty>,
         expected_cb: &lang_ty::Callable,
         cb_owner: Option<Owner>,
@@ -1266,6 +1276,10 @@ impl<'a> Collector<'a> {
                 super::ForbidTarget::Owner(owner)
             } else if matches!(actual_ty, Some(Ty::Callable(c)) if c.forbids_behavior(behavior)) {
                 continue;
+            } else if behavior == lang_syntax::syntax::ForbiddenBehavior::Panic
+                && let Some(expr) = expr_id
+            {
+                super::ForbidTarget::Value(expr_span.file, expr)
             } else {
                 super::ForbidTarget::OpaqueMissing
             };
@@ -1282,12 +1296,33 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn check_nested_contract(&mut self, span: Span, actual: &Ty, expected: &Ty) {
+    fn check_nested_contract(
+        &mut self,
+        span: Span,
+        expr: Option<ExprId>,
+        actual: &Ty,
+        expected: &Ty,
+    ) {
         for behavior in actual.missing_nested_behaviors(expected) {
+            // A concrete continuation can justify its own invocation promise.
+            // It cannot justify a stronger type for some value it later returns.
+            let target = if behavior == lang_syntax::syntax::ForbiddenBehavior::Panic
+                && let Some(expr) = expr
+                && let Some(from) = self.program.extract_ctl_callable(actual)
+                && let Some(to) = self.program.extract_ctl_callable(expected)
+                && to.forbids_behavior(behavior)
+                && !from.forbids_behavior(behavior)
+                && from.result == to.result
+                && from.parameters == to.parameters
+            {
+                super::ForbidTarget::Value(span.file, expr)
+            } else {
+                super::ForbidTarget::OpaqueMissing
+            };
             self.forbid_checks.push(super::ForbidCheck {
                 span,
                 behavior,
-                target: super::ForbidTarget::OpaqueMissing,
+                target,
                 message: format!(
                     "stored callable does not establish `@no({})` required by the destination type",
                     behavior.as_str()
@@ -1317,10 +1352,10 @@ impl<'a> Collector<'a> {
                         .contains_key(&def)
                         .then_some(Owner::Fn(def))
                 });
-            self.check_callable_value(span, actual, cb, owner, "record field");
+            self.check_callable_value(span, None, actual, cb, owner, "record field");
         }
         if let Some(actual) = actual {
-            self.check_nested_contract(span, actual, expected);
+            self.check_nested_contract(span, None, actual, expected);
         }
     }
 }

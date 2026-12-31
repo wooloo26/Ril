@@ -59,6 +59,14 @@ impl<'a> Collector<'a> {
                     let value = &binding.value;
                     let fallback = &binding.fallback;
                     if let Some(expr) = value {
+                        if !binding.storage.variable
+                            && !matches!(
+                                binding.storage.mode,
+                                lang_syntax::syntax::Mode::Mut | lang_syntax::syntax::Mode::Shared
+                            )
+                        {
+                            self.latent.bind(self.program, ctx.file, *pattern, *expr);
+                        }
                         let local_with_record = if let Pattern::Binding(pat_storage, name) =
                             &self.ast(ctx.file).pattern(*pattern).value
                             && !binding.storage.variable
@@ -106,10 +114,13 @@ impl<'a> Collector<'a> {
                             &self.ast(ctx.file).pattern(*pattern).value
                             && let Some(binding_id) = self.resolve_def(name.span)
                         {
-                            if matches!(
-                                &self.ast(ctx.file).expr(*expr).value,
-                                Expr::Closure { .. } | Expr::Accessor(_)
-                            ) {
+                            if !binding.storage.variable
+                                && !pat_storage.variable
+                                && matches!(
+                                    &self.ast(ctx.file).expr(*expr).value,
+                                    Expr::Closure { .. } | Expr::Accessor(_)
+                                )
+                            {
                                 ctx.local_closures
                                     .insert(binding_id, self.ast(ctx.file).expr(*expr).span);
                             }
@@ -219,6 +230,11 @@ impl<'a> Collector<'a> {
                     let scope = Span::new(ctx.file, stmt_span.start, block_span.end);
                     let in_with_fn_root = capture_handlers.is_some();
                     for handler in handlers {
+                        if handler.is_ctl
+                            && let Some(owner) = self.callable_owner(ctx, handler.value)
+                        {
+                            self.latent.handler(block_span, owner);
+                        }
                         self.register_handler(
                             ctx,
                             handler,
@@ -333,6 +349,8 @@ impl<'a> Collector<'a> {
                 && let Some(k_id) = self.resolve_def(name.span)
             {
                 self.ctl_handler_k_params.insert(k_id);
+                self.latent
+                    .continuation(k_id, ctx.owner, Owner::Closure(ast.expr(cur).span));
             }
         }
         let is_whole_effect = self

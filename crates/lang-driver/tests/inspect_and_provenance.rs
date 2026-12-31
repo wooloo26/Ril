@@ -1132,3 +1132,31 @@ fn main() -> () {
     assert_eq!(st.stackful_reason, Some("non_tail_resume"));
     assert_eq!(st.mir_outcome, Some("stackful_runtime"));
 }
+
+#[test]
+fn inspection_separates_called_and_returned_callbacks() {
+    let out = inspect_src(
+        r#"
+type nom Delay(fn() -> int)
+fn store(f: fn() -> int) -> Delay { Delay::(f) }
+fn run(d: Delay) -> int { d._() }
+fn pure_run() -> int { run(store(\-> 42)) }
+fn main() -> () { let _ = pure_run() }
+"#,
+        Unit::Bin,
+        &InspectQuery::default(),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let symbols = out["symbols"].as_array().expect("symbol list");
+    let find = |name: &str| symbols.iter().find(|s| s["sym"] == name).expect("symbol");
+    let store = find("store");
+    assert!(store.get("panic_inputs").is_none());
+    assert!(store.get("may_panic").is_none());
+    assert_eq!(store["returned_panic"][0]["inputs"][0]["parameter"], 0);
+    let run = find("run");
+    assert_eq!(run["panic_inputs"][0]["parameter"], 0);
+    assert!(run.get("total").is_none());
+    let pure = find("pure_run");
+    assert!(pure.get("panic_inputs").is_none());
+    assert!(pure.get("may_panic").is_none());
+}

@@ -3,7 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use lang_access::{Summary, behavior::is_pure};
+use lang_access::{
+    Summary,
+    behavior::{PanicInput, ReturnedPanic, is_pure},
+};
 use lang_hir::Program;
 use lang_source::span::{FileId, SourceFile, SourceMap, Span};
 use lang_ty::Ty;
@@ -336,6 +339,10 @@ pub struct SymbolFact {
     pub may_gc: Vec<WitnessStepJson>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_panic: Vec<WitnessStepJson>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub panic_inputs: Vec<PanicInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub returned_panic: Option<Vec<ReturnedPanic>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_abort: Vec<WitnessStepJson>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -362,6 +369,10 @@ pub enum SiteFact {
         may_gc: Vec<WitnessStepJson>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         may_panic: Vec<WitnessStepJson>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        panic_inputs: Vec<PanicInput>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        returned_panic: Option<Vec<ReturnedPanic>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         may_abort: Vec<WitnessStepJson>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -652,7 +663,7 @@ pub fn build_report_with_mir(
                                     !cap.starts_with("mut ") && !cap.starts_with("^mut ")
                                 });
                             let t = p
-                                && !closure.behavior.may_panic
+                                && !closure.behavior.can_panic()
                                 && !closure.behavior.may_abort
                                 && !closure.behavior.may_diverge;
                             (p, t)
@@ -678,6 +689,8 @@ pub fn build_report_with_mir(
                             effect_ops: closure.effect_ops.clone(),
                             may_gc,
                             may_panic,
+                            panic_inputs: closure.behavior.panic_inputs.clone(),
+                            returned_panic: closure.behavior.returned_panic.clone(),
                             may_abort,
                             may_diverge,
                         },

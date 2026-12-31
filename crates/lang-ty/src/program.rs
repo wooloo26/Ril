@@ -561,6 +561,8 @@ pub struct TypedProgram {
     pub via_callable_coercions: HashMap<Span, Vec<Mode>>,
     /// Contextual callable contracts to discharge after collecting behavior facts.
     pub callable_expectations: HashMap<Span, Ty>,
+    /// Named calls in parameter order, retaining holes for omitted default arguments.
+    pub named_call_arguments: HashMap<Span, Vec<Option<lang_syntax::syntax::ExprId>>>,
     pub slice_view_coercions: HashMap<Span, SliceViewKind>,
     pub closure_consumed_linear: HashMap<Span, Vec<DefinitionId>>,
     pub interrupt_fns: BTreeMap<DefinitionId, String>,
@@ -671,6 +673,7 @@ impl TypedProgram {
             receptions: HashMap::new(),
             via_callable_coercions: HashMap::new(),
             callable_expectations: HashMap::new(),
+            named_call_arguments: HashMap::new(),
             slice_view_coercions: HashMap::new(),
             closure_consumed_linear: HashMap::new(),
             interrupt_fns: BTreeMap::new(),

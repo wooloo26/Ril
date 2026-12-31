@@ -609,7 +609,7 @@ fn behavior_modifiers(analysis: Option<&Analysis>, def_id: DefinitionId) -> u32 
         return 0;
     };
     let mut mods = 0;
-    if beh.may_panic {
+    if beh.can_panic() {
         mods |= MOD_PANIC;
     }
     if beh.may_abort {

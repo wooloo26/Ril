@@ -3,6 +3,8 @@
 //! site facts (closures, `with` handlers, effect call dispatch, `defer` double-panic warnings).
 
 mod calls;
+mod latent;
+pub use latent::{PanicInput, Payload, Projection, ReturnedPanic};
 mod propagate;
 mod walk;
 mod witness;
@@ -62,6 +64,14 @@ pub struct BehaviorSummary {
     pub may_diverge: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defer_invoked: Vec<usize>,
+    /// Arguments invoked before the call returns. Each input contributes its
+    /// own possible panic at the call site.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panic_inputs: Vec<PanicInput>,
+    /// Callable contents of the result. Only executing a returned value
+    /// activates these dependencies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_panic: Option<Vec<ReturnedPanic>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defer_effects: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -71,6 +81,11 @@ pub struct BehaviorSummary {
 }
 
 impl BehaviorSummary {
+    /// Upper bound before the caller supplies concrete arguments.
+    pub fn can_panic(&self) -> bool {
+        self.may_panic || !self.panic_inputs.is_empty()
+    }
+
     pub fn is_empty(&self) -> bool {
         !self.may_gc
             && !self.may_alloc
@@ -79,6 +94,8 @@ impl BehaviorSummary {
             && !self.may_panic
             && !self.may_abort
             && !self.may_diverge
+            && self.panic_inputs.is_empty()
+            && self.returned_panic.is_none()
             && self.defer_invoked.is_empty()
             && self.defer_effects.is_empty()
             && self.returned_fields.is_empty()
@@ -266,7 +283,7 @@ pub fn is_pure(callable: &Callable, summary: &Summary) -> bool {
 /// Totality predicate: observationally pure + no panic + no process abort + terminating.
 pub fn is_total(callable: &Callable, summary: &Summary, behavior: &BehaviorSummary) -> bool {
     is_pure(callable, summary)
-        && !behavior.may_panic
+        && !behavior.can_panic()
         && !behavior.may_abort
         && !behavior.may_diverge
         && !summary.nonreturning
@@ -310,6 +327,7 @@ impl BKind {
 #[derive(Clone, Debug)]
 enum ForbidTarget {
     Owner(Owner),
+    Value(FileId, lang_syntax::syntax::ExprId),
     OpaqueMissing,
 }
 
@@ -426,6 +444,7 @@ struct ClosureMeta {
 
 type HandlerBinding = (HandlerKey, Span, Option<Owner>);
 type CallSiteHandlers = (
+    Owner,
     Option<DefinitionId>,
     DefinitionId,
     Span,
@@ -451,6 +470,7 @@ struct Collector<'a> {
     call_edges: BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span, bool)>>,
     defer_invoked: BTreeMap<DefinitionId, BTreeSet<usize>>,
     defer_effects: BTreeMap<DefinitionId, BTreeSet<String>>,
+    latent: latent::Graph,
     call_site_handlers: Vec<CallSiteHandlers>,
     param_installed_handlers: BTreeMap<(DefinitionId, usize), Vec<(HandlerKey, Owner)>>,
     wrapper_cb_sites: Vec<WrapperCbSite>,
@@ -513,6 +533,7 @@ pub(crate) fn analyze_with_plan(
         call_edges: BTreeMap::new(),
         defer_invoked: BTreeMap::new(),
         defer_effects: BTreeMap::new(),
+        latent: latent::Graph::default(),
         call_site_handlers: Vec::new(),
         param_installed_handlers: BTreeMap::new(),
         wrapper_cb_sites: Vec::new(),
@@ -558,6 +579,7 @@ pub(crate) fn analyze_with_plan(
     // 3. Tarjan SCC recursion + `defer_effects` & cross-function `with` handler fixpoint.
     collector.seed_recursion();
     collector.propagate_defer_effects();
+    collector.propagate_callback_panics();
 
     // 4. Solve Horn system via BFS and assemble shortest witness trees.
     let stack_arrays = std::mem::take(&mut collector.stack_arrays);

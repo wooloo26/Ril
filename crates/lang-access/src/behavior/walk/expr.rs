@@ -39,7 +39,7 @@ impl<'a> Collector<'a> {
                     | Expr::Closure { .. }
             ) && let Some(actual) = self.program.types.get(&span)
             {
-                self.check_nested_contract(span, actual, expected);
+                self.check_nested_contract(span, Some(expr_id), actual, expected);
             }
         }
         match &node.value {
@@ -80,6 +80,7 @@ impl<'a> Collector<'a> {
                 helpers,
             } => {
                 self.walk_block(ctx, statements, helpers, span, all_fns);
+                self.latent.block(span, expr_id);
             }
             Expr::Derive { base, body, .. } => {
                 self.walk_expr(ctx, *base, all_fns);
@@ -685,6 +686,8 @@ impl<'a> Collector<'a> {
                 exit,
             } => {
                 for init in inits {
+                    self.latent
+                        .bind(self.program, ctx.file, init.pattern, init.value);
                     self.walk_expr(ctx, init.value, all_fns);
                 }
                 if !self.program.proofs.proved_terminating_loops.contains(&span) {
@@ -712,7 +715,9 @@ impl<'a> Collector<'a> {
                     });
                 }
                 self.walk_block(ctx, &[], &spec.helpers, span, all_fns);
+                self.latent.enter_loop(inits);
                 self.walk_expr(ctx, *body, all_fns);
+                self.latent.exit_loop();
                 if let Some(exit) = exit {
                     self.walk_expr(ctx, *exit, all_fns);
                 }
@@ -765,6 +770,7 @@ impl<'a> Collector<'a> {
                 );
             }
             Expr::RecurJump { args } => {
+                self.latent.recur(self.program, ctx.file, args);
                 for arg in args {
                     self.walk_expr(ctx, arg.value, all_fns);
                 }
@@ -784,6 +790,11 @@ impl<'a> Collector<'a> {
                     return;
                 }
                 self.walk_expr(ctx, *value, all_fns);
+                for arm in arms {
+                    arm.for_each_case(&mut |pattern, _, _| {
+                        self.latent.bind(self.program, ctx.file, pattern, *value);
+                    });
+                }
                 self.walk_match_arms(ctx, arms, all_fns);
             }
             Expr::GuardMatch { is_meta, arms } => {
@@ -836,8 +847,11 @@ impl<'a> Collector<'a> {
                     }
                 }
             }
-            Expr::Transfer { value, .. } => {
+            Expr::Transfer { kind, value } => {
                 if let Some(v) = value {
+                    if *kind == lang_syntax::syntax::Transfer::Return {
+                        self.latent.result(ctx.owner, ctx.file, *v);
+                    }
                     self.walk_expr(ctx, *v, all_fns);
                     if let Some(fn_id) = ctx.enclosing_fn
                         && let Some(call) = self.program.callables.get(&fn_id)
@@ -1019,6 +1033,7 @@ impl<'a> Collector<'a> {
                 lang_syntax::syntax::ConditionItem::Let {
                     pattern, value: e, ..
                 } => {
+                    self.latent.bind(self.program, ctx.file, *pattern, *e);
                     self.walk_expr(ctx, *e, all_fns);
                     self.walk_pattern_exprs(ctx, *pattern, all_fns);
                 }
@@ -1188,7 +1203,7 @@ impl<'a> Collector<'a> {
             .map(|(name, member)| (name.clone(), member.clone()))
             .collect::<BTreeMap<_, _>>();
         if !inherited.is_empty() {
-            self.check_nested_contract(source_span, actual, &Ty::Record(inherited, true));
+            self.check_nested_contract(source_span, None, actual, &Ty::Record(inherited, true));
         }
     }
 
@@ -1377,6 +1392,9 @@ impl<'a> Collector<'a> {
             may_produce_stack_composite: false,
             user_file: ctx.user_file,
         };
+        self.latent
+            .parameters(closure_owner, &closure_ctx.formal_indices);
+        self.latent.result(closure_owner, ctx.file, body);
         self.walk_expr(&mut closure_ctx, body, all_fns);
         if arena_depth == 0
             && closure_ctx.may_produce_stack_composite
