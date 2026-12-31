@@ -37,6 +37,15 @@ interface ChildState {
 }
 
 // @ril-section: OS_HOST
+function terminateChild(state: ChildState): void {
+  if (!state.done) state.child.kill("SIGKILL");
+  // A descendant may have inherited the child's pipes. Once the handle is
+  // consumed those streams must not keep the event loop alive.
+  state.child.stdin?.destroy();
+  state.child.stdout?.destroy();
+  state.child.stderr?.destroy();
+}
+
 function mapSignal(sig: NodeJS.Signals | null): RilSum {
   if (!sig) return $NONE;
   const code = (os.constants.signals as Record<string, number | undefined>)[sig];
@@ -572,7 +581,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
           if (timeoutSum.tag === 1) {
             timer = setTimeout(() => {
               timer = null;
-              state.child.kill("SIGKILL");
+              terminateChild(state);
               resolve(true);
             }, Number(timeoutSum.f[0]));
           }
@@ -594,6 +603,8 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
             timer = null;
           }
           state.waitResolve = null;
+          children.delete(hid);
+          terminateChild(state);
         },
       };
     },
@@ -619,7 +630,7 @@ registerNodeHostExtender((adapter: RilHostAdapter): void => {
       const hid = handle as bigint;
       const state = children.get(hid);
       if (!state) return $ok($UNIT);
-      state.child.kill("SIGKILL");
+      terminateChild(state);
       children.delete(hid);
       return $ok($UNIT);
     },

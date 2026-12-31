@@ -10,11 +10,13 @@ import {
   $mkArr,
   $mkBytes,
   $mkStr,
+  $some,
   type RilBytes,
   type RilStr,
   type RilSum,
+  type RilTuple,
 } from "../src/values.ts";
-import { $ops, createRuntime } from "../src/vm.ts";
+import { $ops, type AwaitSignal, createRuntime } from "../src/vm.ts";
 
 const EXPECTED_RUNTIME_MODULES = [
   "devtools.js",
@@ -90,6 +92,40 @@ describe("@ril/runtime browser & node host adapters and runtime/ sync", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("consumes child handles on kill, timeout, and cancelled wait", async () => {
+    const host = createNodeHost();
+    const rt = createRuntime({ host });
+    function spawnSleeper(): bigint {
+      const result = host.procSpawn!(
+        rt,
+        $mkStr(process.execPath),
+        $mkArr([$mkStr("-e"), $mkStr("setTimeout(() => {}, 5000)")]),
+        $ops.$NONE,
+        $ops.$mkMap([]),
+        false,
+        $mkBytes(new Uint8Array()),
+      ) as RilSum;
+      assert.equal(result.tag, 2);
+      return result.f[0] as bigint;
+    }
+
+    const killed = spawnSleeper();
+    assert.equal((host.procKill!(rt, killed) as RilSum).tag, 2);
+    assert.equal((host.procTryWait!(rt, killed) as RilSum).tag, 3);
+
+    const cancelled = spawnSleeper();
+    const wait = host.procWait!(rt, cancelled, $ops.$NONE) as AwaitSignal;
+    wait.cancel!();
+    assert.equal((host.procTryWait!(rt, cancelled) as RilSum).tag, 3);
+
+    const timed = spawnSleeper();
+    const limited = host.procWait!(rt, timed, $some(10n)) as AwaitSignal;
+    const result = limited.onResolve!(await limited.promise) as RilSum;
+    assert.equal(result.tag, 2);
+    assert.equal((result.f[0] as RilTuple).f[2], true);
+    assert.equal((host.procTryWait!(rt, timed) as RilSum).tag, 3);
   });
 
   it("keeps crates/lang-cgen-js/runtime/*.js synced with compiled dist/ with zero stale files", () => {
