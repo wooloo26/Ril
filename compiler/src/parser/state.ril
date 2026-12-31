@@ -601,24 +601,21 @@ pub fn separators() @Parser -> bool {
 }
 
 -- Peeks a binary operator (handling glued multi-token ops `<<=`, `>>=`, `<<`, `>>`, `<=`, `>=`, `??`).
-pub fn peek_binary_op() @Parser -> ?(str, int) {
-    if at_kind(Kind::Gt) &&
-        let Some(trial) = Parser::angle_trial() &&
-        trial.shift &&
-        trial.closing == Parser::pos() {
-        return Some(">>", 2)
-    }
-    match {
-        at_glue3(Kind::Lt, Kind::Lt, Kind::Eq) -> return Some("<<=", 3)
-        at_glue3(Kind::Gt, Kind::Gt, Kind::Eq) -> return Some(">>=", 3)
-        at_glue(Kind::Lt, Kind::Lt) -> return Some("<<", 2)
-        at_glue(Kind::Gt, Kind::Gt) -> return Some(">>", 2)
-        at_glue(Kind::Lt, Kind::Eq) -> return Some("<=", 2)
-        at_glue(Kind::Gt, Kind::Eq) -> return Some(">=", 2)
-        at_glue(Kind::Question, Kind::Question) -> return Some("??", 2)
-        _ -> ()
-    }
+pub fn peek_binary_op() @Parser -> ?(str, 1..=3) {
+    -- Only inspect a second token for a possible compound operator.
     let op = match current()._.kind {
+        Kind::Lt if at_glue3(Kind::Lt, Kind::Lt, Kind::Eq) -> return Some("<<=", 3)
+        Kind::Lt if at_glue(Kind::Lt, Kind::Lt) -> return Some("<<", 2)
+        Kind::Lt if at_glue(Kind::Lt, Kind::Eq) -> return Some("<=", 2)
+        Kind::Lt -> "<"
+        Kind::Gt if let Some(trial) = Parser::angle_trial() &&
+            trial.shift &&
+            trial.closing == Parser::pos() -> return Some(">>", 2)
+        Kind::Gt if at_glue3(Kind::Gt, Kind::Gt, Kind::Eq) -> return Some(">>=", 3)
+        Kind::Gt if at_glue(Kind::Gt, Kind::Gt) -> return Some(">>", 2)
+        Kind::Gt if at_glue(Kind::Gt, Kind::Eq) -> return Some(">=", 2)
+        Kind::Gt -> ">"
+        Kind::Question if at_glue(Kind::Question, Kind::Question) -> return Some("??", 2)
         Kind::PipePipe -> "||"
         Kind::AmpAmp -> "&&"
         Kind::Pipe -> "|"
@@ -626,8 +623,6 @@ pub fn peek_binary_op() @Parser -> ?(str, int) {
         Kind::Amp -> "&"
         Kind::EqEq -> "=="
         Kind::BangEq -> "!="
-        Kind::Lt -> "<"
-        Kind::Gt -> ">"
         Kind::Plus -> "+"
         Kind::Minus -> "-"
         Kind::Star -> "*"

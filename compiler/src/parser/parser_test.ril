@@ -703,11 +703,25 @@ fn angle_alternatives_require_two_complete_parses() -> () {
         "(a<b>) > 1",
         "a<b && c> -d",
         "f<{{ 16 >> 1 }}>(x)",
+        "word >>= 1",
+        "word <<= 1",
+        "n >= 0 && n <= size",
+        "a ^ ^read()",
+        "a ^= b",
+        "xs?[0] ?? 0",
     ]
     per accepted as text {
         let _ = parse_ok(181, "fn test() -> () {{ {text} }}", FileKind::Module)
     }
-    let rejected = ["outer(a<b,c>(d))", "outer(f < T, U >(v))", "a < b >> 1", "a<b> > 1"]
+    let rejected = [
+        "outer(a<b,c>(d))",
+        "outer(f < T, U >(v))",
+        "a < b >> 1",
+        "a<b> > 1",
+        "a < = 1",
+        "a > = 1",
+        "a > > = 1",
+    ]
     per rejected as text {
         let code = parse_err_code(182, "fn test() -> () {{ {text} }}", FileKind::Module)
         Test::assert_eq(code, Code::E0120)

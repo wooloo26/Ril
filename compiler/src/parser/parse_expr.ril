@@ -109,11 +109,14 @@ fn checked_expr(min: int, context: ExprContext, list: bool) @Parser -> !<ExprId,
     let start = Parser::pos()
     let last = Parser::last()
     let mark = Parser::choice_count()
+    let result = nested_expression(min, context)
+    -- No candidate was recorded. Keep the original result and skip rollback.
+    if Parser::choice_count() == mark { return result }
     defer Parser::truncate_choices(mark)
-    let parsed = ^nested_expression(min, context)
+    if let Err(_) = result { return result }
     loop @diverge {
-        if Parser::choice_count() <= mark { return Ok(parsed) }
-        let Some(choice) = Parser::pop_choice() else { return Ok(parsed) }
+        if Parser::choice_count() <= mark { return result }
+        let Some(choice) = Parser::pop_choice() else { return result }
         if choice.depth != Parser::delimiters_len() ||
             !(choice.shift || list && !State::at_kind(Kind::Colon)) {
             recur()
@@ -250,8 +253,7 @@ pkg fn parse_expr_tail(
             ))
         }
         previous_nonassoc = if assoc == Assoc::Non { Some(power) } else { None }
-        let safe_count = if op_count < 1 { 1 } else { op_count }
-        let op_span = State::bump_tokens(safe_count)
+        let op_span = State::bump_tokens(op_count)
         let op = Ids::spanned(op_str, op_span)
         State::skip_lines()
         let start = Parser::expr(left)._.span
