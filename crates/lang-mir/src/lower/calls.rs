@@ -119,6 +119,16 @@ impl Builder<'_, '_> {
             return self.lower_variant_call(&tag, args, span);
         }
         let id = def.ok_or_else(|| self.unsupported(span, "unresolved call"))?;
+        // Structured calls use the private Ril worker selected during
+        // checking. Its single argument is still evaluated by this call.
+        let id = self
+            .global
+            .typed
+            .effects
+            .joins
+            .get(&span)
+            .and_then(|join| join.worker)
+            .unwrap_or(id);
         let def_info = self.global.typed.hir.definition(id);
         let name = def_info.name.value.as_str();
         if matches!(def_info.kind, DefinitionKind::Primitive(_)) {

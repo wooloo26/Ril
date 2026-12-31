@@ -474,3 +474,209 @@ fn bad() -> () {
     user_spawn(mut s, \-> read_h(ref h))
     --                ^ E0534
 }
+
+-- @case task_join_union_preserves_distinct_effect_instances compile-pass
+use std/task
+eff Hit<T> { fn send(v: T) -> () }
+fn launch() @Task @Hit<int> @Hit<str> -> () {
+    let _ = Task::join((\-> Hit<int>::send(0), \-> true, \-> Hit<str>::send("x")))
+}
+
+-- @case task_join_rejects_a_hidden_third_effect compile-fail E0612
+use std/task
+eff Hit<T> { fn send(v: T) -> () }
+fn launch() @Task @Hit<int> -> () {
+-- ^ E0612
+    let _ = Task::join((\-> Hit<int>::send(0), \-> true, \-> Hit<str>::send("x")))
+}
+
+-- @case task_join_import_and_array_length compile-pass
+use std/task
+use std/task::join as together
+fn run(xs: []Task::TaskFn<int, @>) @Task -> new []int |> SameLen<xs> { xs |> together }
+
+-- @case task_join_rejects_unproved_array_length compile-fail E0364
+use std/task
+fn run(xs: []Task::TaskFn<int, @>) @Task -> new [2]int { xs |> Task::join }
+-- ^ E0364
+
+-- @case task_join_keeps_one_argument_boundary compile-fail E0314 stage=type
+use std/task
+fn run() @Task -> () { let _ = Task::join(\-> 1, \-> 2) }
+-- ^ E0314
+
+-- @case task_join_labels_do_not_construct_a_record compile-fail E0314 stage=type
+use std/task
+fn run() @Task -> () { let _ = Task::join(user: \-> 1, count: \-> 2) }
+-- ^ E0314
+
+-- @case task_join_requires_an_array_type_for_empty_input compile-fail E0344 stage=type
+use std/task
+fn run() @Task -> () { let _ = Task::join([]) }
+-- ^ E0344
+
+-- @case task_join_rejects_a_grouped_single_function compile-fail E0301 stage=type
+use std/task
+fn run() @Task -> () { let _ = Task::join((\-> 42)) }
+-- ^ E0301
+
+-- @case task_join_checks_result_types_without_an_output_hint compile-fail E0301 stage=type
+use std/task
+fn run() @Task -> str { let (x,y) = Task::join((\-> 1,\-> true)); x }
+-- ^ E0301
+
+-- @case task_join_rejects_wrong_branch_arity compile-fail E0314 stage=type
+use std/task
+fn run() @Task -> () { let _ = Task::join((\-> 1, \-> 2, \x: int -> x)) }
+-- ^ E0314
+
+-- @case task_join_rejects_a_reused_capture compile-fail E0549
+use std/task
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn run() @Task -> int {
+    let t = Ticket::(3)
+    let (a, b) = Task::join((\-> take(t), \-> take(t)))
+    -- ^ E0549
+    a + b
+}
+
+-- @case task_join_reports_uninspected_siblings_on_propagation compile-fail E0720
+use std/task
+fn load(n: int) -> !<int, str> { Ok(n) }
+fn run() @Task -> !<int, str> {
+    let (a,b) = Task::join((\-> load(1),\-> load(2)))
+    -- ^ E0720
+    Ok(^a + ^b)
+}
+
+-- @case task_join_rejects_panic_with_unclaimed_linear_output compile-fail E0534
+use std/task
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn run() @Task -> int {
+    let (a,b) = Task::join((\-> Ticket::(1), \-> panic("cancel")))
+    -- ^ E0534
+    take(a)
+}
+
+-- @case task_join_rejects_suspension_with_unclaimed_linear_output compile-fail E0534
+use std/task
+use std/time
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn run() @Task @Time::Sleep -> int {
+    let (a,b) = Task::join((\-> Ticket::(1), \-> { Time::sleep_ms(1); 2 }))
+    -- ^ E0534
+    take(a) + b
+}
+
+-- @case task_join_rejects_live_capture_in_third_branch compile-fail E0523
+use std/task
+fn run() @Task -> int {
+    let mut a: []int = []
+    let _ = Task::join((\-> 1, \-> 2, \-> Array::push(mut a, 2)))
+    -- ^ E0523
+    len(ref a)
+}
+
+-- @case task_join_rejects_factory_exit_after_linear_transfer compile-fail E0625
+use std/task
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn load() -> !<fn() &detach -> int, str> { Err("empty") }
+fn run() @Task -> !<int, str> {
+    let t = Ticket::(1)
+    let (a,b) = Task::join((\-> take(t), ^load()))
+    -- ^ E0625
+    Ok(a + b)
+}
+
+-- @case task_join_statically_empty_input_has_no_callback_effects compile-pass
+use std/task
+use std/time
+fn known() @Task -> int {
+    let jobs: []Task::TaskFn<int, @Time::Sleep> = []
+    len(Task::join(jobs))
+}
+fn empty(jobs: [0]Task::TaskFn<int, @Time::Sleep>) @Task -> int { len(Task::join(jobs)) }
+
+-- @case task_join_dynamic_array_charges_callback_effects compile-fail E0612
+use std/task
+use std/time
+fn unknown(jobs: []Task::TaskFn<int, @Time::Sleep>) @Task -> int { len(Task::join(jobs)) }
+-- ^ E0612
+
+-- @case task_join_dynamic_array_uses_callback_exclusions compile-pass
+use std/task
+fn run(jobs: []fn() @Task @no(panic) &detach -> int) @Task @no(panic) -> new []int {
+    Task::join(jobs)
+}
+
+-- @case task_join_reports_unbounded_callback_failure compile-fail E0628
+use std/task
+fn run(jobs: []Task::TaskFn<int, @>) @Task @no(panic) -> new []int { Task::join(jobs) }
+-- ^ E0628
+
+-- @case task_join_requires_branch_effects_to_fit_the_declared_row compile-fail E0616 stage=type
+use std/task
+use std/time
+fn run(jobs: []Task::TaskFn<int, @Time::Sleep>) @Task @Time::Sleep -> new []int {
+    Task::join<[]Task::TaskFn<int, @Time::Sleep>, @>(jobs)
+    -- ^ E0616
+}
+
+-- @case task_join_rejects_stateful_outer_handler compile-fail E0523
+use std/task
+eff Put { fn send(n: int) -> () }
+fn run() @Task -> int {
+    var n = 0
+    with Put::send = \v -> n += v
+    let _ = Task::join((\-> Put::send(1), \-> 0))
+    -- ^ E0523
+    n
+}
+
+-- @case task_join_input_factories_cannot_unwind_past_pending_callbacks compile-fail E0534
+use std/task
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn make(fail: bool) -> fn() &detach -> int {
+    if fail { panic("failed") }
+    \-> 1
+}
+fn run(fail: bool) @Task -> int {
+    let t = Ticket::(1)
+    let (a,b) = Task::join((\-> take(t), make(fail)))
+    -- ^ E0534
+    a + b
+}
+
+-- @case task_join_requires_a_fresh_one_shot_array compile-fail E0548
+use std/task
+fn run(jobs: []linear fn() &detach -> int) @Task -> new []int { Task::join(jobs) }
+-- ^ E0548
+
+-- @case task_join_unknown_linear_result_needs_callback_guarantees compile-fail E0534
+use std/task
+linear type nom Ticket(int)
+fn run(jobs: (fn() &detach -> Ticket, fn() &detach -> int)) @Task -> int {
+    let (t, n) = Task::join(jobs)
+    -- ^ E0534
+    let Ticket::(value) = t
+    value + n
+}
+
+-- @case task_join_projects_branch_effects_through_stored_tuple compile-fail E0628
+use std/task
+fn run(jobs: (fn() &detach -> int, fn() &detach -> int)) @Task -> int {
+    let (a,b) = Task::join(jobs)
+    a + b
+}
+fn bad() @Task @no(panic) -> int { run((\-> 1, \-> panic("bad"))) }
+-- ^ E0628
+
+-- @case task_join_cannot_run_without_gc compile-fail E0628
+use std/task
+fn run() @Task @no(gc) -> () { let _ = Task::join((\-> 1, \-> 2, \-> 3)) }
+-- ^ E0628

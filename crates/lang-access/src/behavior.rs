@@ -3,6 +3,7 @@
 //! site facts (closures, `with` handlers, effect call dispatch, `defer` double-panic warnings).
 
 mod calls;
+mod joins;
 mod latent;
 pub(crate) use latent::effects::{ActionInput, ActionTarget, EffectPlan};
 pub use latent::{

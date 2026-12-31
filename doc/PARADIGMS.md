@@ -216,6 +216,8 @@ Ordinary GC code and `@no(gc)` / `@no(alloc)` code share one language without fu
 | **Effects & `@ctl`** | Direct `eff fn`, stackful `@ctl` (`Task` fibers) | Direct `eff fn`, abort-only `@ctl -> never`, tail-resumptive `@ctl` (`AsyncIo::host`) | Same as `@no(gc)` |
 | **Concurrency** | `Sync::SharedCell`, `Mutex`, `Channel`, `Task`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sync::Mutex`, `Channel`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sys::Atomic::{scoped, static_cell}`, `Sys::Mmio`, `Sys::Static`, `AsyncIo` |
 
+Pass a single structure to `Task::join`. Use `Task::join((f, g, h))` for positions, `.{ user: f, count: g } |> Task::join` for names, or `jobs |> Task::join` for an array. All jobs start before the first wait. Records use field-name order for scheduling. The initializers themselves still run in source order.
+
 ```ril
 use std/parallel
 use std/sync
@@ -235,6 +237,16 @@ mut fn par_scale(mut xs: [n]int, factor: int) @no(Effect::Suspend) -> () {
             ()
         })
     }
+}
+
+fn read_pair() -> (str, int) {
+    Task::simulate(42, 0, \-> {
+        let result = .{
+            title: \-> { Time::sleep_ms(30); "Ril" },
+            count: \-> { Time::sleep_ms(10); 3 },
+        } |> Task::join
+        (result.title, result.count)
+    })
 }
 
 fn concurrency_demo() -> int {

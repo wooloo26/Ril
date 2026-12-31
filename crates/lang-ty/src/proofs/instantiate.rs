@@ -117,7 +117,8 @@ impl Checker<'_> {
                             if let Some(id) = self.resolve(path.span)
                                 && !self.locals.live.contains(&id)
                                 && self.hir.definition(id).name.span.file == env.ctx.file
-                                && let Some(&expr) = self.proof_scratch.array_literals.get(&id) =>
+                                && let Some(&expr) =
+                                    self.proof_scratch.structural_literals.get(&id) =>
                         {
                             &self.ast(env.ctx.file).expr(expr).value
                         }

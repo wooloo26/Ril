@@ -2323,7 +2323,10 @@ impl Checker<'_> {
         let _bound = self.bind_in_pattern(&mut body_env, mode, pattern, &elem_ty, &facts);
         let out_ty = self.expr(&mut body_env, body, expected_elem.as_ref());
         let final_elem_ty = if let Some(exp) = &expected_elem
-            && matches!(self.normalize(exp), Ty::Refined(..) | Ty::Literal(_))
+            && matches!(
+                self.normalize(exp),
+                Ty::Refined(..) | Ty::Literal(_) | Ty::Callable(_)
+            )
             && self.fits(&body_env, &out_ty, exp)
         {
             if !env.flags.shadow {

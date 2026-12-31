@@ -2277,6 +2277,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim("Task", "spawn", Runtime, None, Some(ConcSpawn), GC),
         prim("Task", "await", Runtime, None, Some(ConcJoin), GC),
+        prim("Task", "join", Runtime, None, Some(TaskJoin), GC),
         prim("Task", "race", Runtime, None, Some(ConcRace), GC),
         prim("Task", "race_any", Runtime, None, Some(ConcRaceAny), GC),
         prim(
@@ -3022,6 +3023,7 @@ mod tests {
             | Intrinsic::ConcScopeExit
             | Intrinsic::ConcSpawn
             | Intrinsic::ConcJoin
+            | Intrinsic::TaskJoin
             | Intrinsic::ConcRace
             | Intrinsic::ConcRaceAny
             | Intrinsic::ConcWaitFd

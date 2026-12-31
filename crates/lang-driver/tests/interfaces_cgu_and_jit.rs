@@ -2075,3 +2075,58 @@ pub fn count(meta n: Nat, xs: Store<{ n * 2 }>) -> int { len(xs) }
         ],
     )
 }
+
+#[test]
+fn structured_task_calls_keep_per_slot_effects_and_lengths_across_imports() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+use std/task
+pub fn run(jobs: (fn() &detach -> int, fn() &detach -> int)) @Task -> int {
+    let (x, y) = Task::join(jobs)
+    x + y
+}
+pub fn batch(jobs: []Task::TaskFn<int, @>) @Task -> new []int |> SameLen<jobs> {
+    Task::join(jobs)
+}
+pub fn pair<@E, @F>(f: fn() @E &detach -> int, g: fn() @F &detach -> bool) @Task @E @F -> (int, bool) {
+    Task::join((f, g))
+}
+"#,
+        &[
+            (
+                r"use std/task
+fn good() @Task @no(panic) -> int { Lib::run((\-> 1, \-> 2)) }",
+                None,
+            ),
+            (
+                r#"use std/task
+fn bad() @Task @no(panic) -> int { Lib::run((\-> 1, \-> panic("danger"))) }"#,
+                Some("E0628"),
+            ),
+            (
+                r"use std/task
+fn batch(jobs: [4]Task::TaskFn<int, @>) @Task -> int { Lib::batch(jobs)[3] }",
+                None,
+            ),
+            (
+                r"use std/task
+fn batch(jobs: [4]Task::TaskFn<int, @>) @Task -> int { Lib::batch(jobs)[4] }",
+                Some("E0362"),
+            ),
+            (
+                r"use std/task
+eff A { fn read() -> int }
+eff B { fn check() -> bool }
+fn good() @Task @A @B -> (int, bool) { Lib::pair(\-> A::read(), \-> B::check()) }",
+                None,
+            ),
+            (
+                r"use std/task
+eff A { fn read() -> int }
+eff B { fn check() -> bool }
+fn bad() @Task @A -> (int, bool) { Lib::pair(\-> A::read(), \-> B::check()) }",
+                Some("E0612"),
+            ),
+        ],
+    )
+}

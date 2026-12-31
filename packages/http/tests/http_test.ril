@@ -185,7 +185,7 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                 let doc_bytes = bytes"0123456789"
                 let doc_etag = "\"v1\""
 
-                let (srv_res, cli_res) = Task::join(
+                let (srv_res, cli_res) = Task::join((
                     \-> {
                         defer Net::Tcp::close_listener(listener)
                         -- Handle 4 sequential client connections: Range 206, Range 416, ETag 304, SSE stream.
@@ -295,7 +295,7 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                         Test::assert_eq(ref tokens, ["A", "B"])
                         Ok()
                     },
-                )
+                ))
                 Test::expect_ok(srv_res)
                 Test::expect_ok(cli_res)
             }),
@@ -337,7 +337,7 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
                 let addr = Net::SocketAddress::(.{ host: "127.0.0.1", port: 9443 })
                 let listener = Test::expect_ok(Net::Tcp::listen(addr))
 
-                let (srv_res, cli_res) = Task::join(
+                let (srv_res, cli_res) = Task::join((
                     \-> {
                         defer Net::Tcp::close_listener(listener)
                         let (conn, _) = match Net::Tcp::accept(ref listener) {
@@ -413,7 +413,7 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
                                 (got_texts, got_pong, got_bin)
                             },
                         ),
-                )
+                ))
                 let srv_seen = Test::expect_ok(srv_res)
                 Test::assert_eq(srv_seen, ["msg1", "msg2"])
                 let (cli_texts, cli_pong, cli_bin) = Test::expect_ok(cli_res)
@@ -435,7 +435,7 @@ fn http_https_staged_client_with_timeout_over_simulated_net() -> () {
                 let addr = Net::SocketAddress::(.{ host: "127.0.0.1", port: 8444 })
                 let listener = Test::expect_ok(Net::Tcp::listen(addr))
 
-                let (srv_res, cli_res) = Task::join(
+                let (srv_res, cli_res) = Task::join((
                     \-> {
                         defer Net::Tcp::close_listener(listener)
                         let (conn, _) = match Net::Tcp::accept(ref listener) {
@@ -480,7 +480,7 @@ fn http_https_staged_client_with_timeout_over_simulated_net() -> () {
                                 Err(Http::Error::ProtocolError("unexpected timeout"))
                         }
                     },
-                )
+                ))
                 Test::expect_ok(srv_res)
                 let (status, body) = Test::expect_ok(cli_res)
                 Test::assert_eq(status, 200)
@@ -498,7 +498,7 @@ fn http_response_framing_at_peer_eof() -> () {
                 with Tls::passthrough()
                 let addr = Net::SocketAddress::(.{ host: "127.0.0.1", port: 8081 })
                 let listener = Test::expect_ok(Net::Tcp::listen(addr))
-                let _ = Task::join(
+                let _ = Task::join((
                     \-> {
                         defer Net::Tcp::close_listener(listener)
                         -- Coalesce each head with its payload, then close immediately.
@@ -535,7 +535,7 @@ fn http_response_framing_at_peer_eof() -> () {
                             Test::assert_eq(error, expected)
                         }
                     },
-                )
+                ))
             }),
     )
 }

@@ -220,9 +220,35 @@ pub struct EffectHandlerOp {
     pub instance: effects::Instance,
 }
 
+/// Outer container of a structured call. Record labels are kept in
+/// evaluation order. A stored record already uses canonical field order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JoinShape {
+    Unit,
+    Tuple,
+    Record(Vec<String>),
+    Array,
+}
+
+/// A structural join remains a one-argument call. The callback contract is
+/// per slot so independent effects and result origins are never conflated.
+/// A literal exposes its branches directly to access checking before storage.
+#[derive(Clone)]
+pub struct JoinCall {
+    pub shape: JoinShape,
+    pub input: lang_syntax::syntax::ExprId,
+    pub literal: Option<Vec<lang_syntax::syntax::Argument>>,
+    /// Original branch expressions of a literal or a known immutable
+    /// binding. These provide evidence only. They are never re-evaluated.
+    pub origins: Option<Vec<lang_syntax::syntax::ExprId>>,
+    pub branches: Arc<Callable>,
+    pub worker: Option<DefinitionId>,
+}
+
 /// Resolved effect instances, operations, and polymorphic effect applications.
 #[derive(Default)]
 pub struct EffectTables {
+    pub joins: HashMap<Span, JoinCall>,
     pub effect_instances: BTreeMap<String, effects::Instance>,
     pub(crate) effect_instance_variants: HashMap<String, Vec<effects::Instance>>,
     pub operation_effects: HashMap<Span, String>,

@@ -6620,3 +6620,25 @@ fn bad(flag: bool) -> ?Item {
     let pending = if flag { Some(h) } else { None }
     pending
 }
+
+-- @case propagation_checks_outstanding_linear_values_without_defer compile-fail E0625
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn load(x: int) -> !<int, str> { Ok(x) }
+fn bad() -> !<int, str> {
+    let t = Ticket::(1)
+    -- ^ E0625
+    let x = ^load(1)
+    Ok(take(t) + x)
+}
+
+-- @case propagated_pipeline_runs_the_same_exit_check compile-fail E0625
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn load(x: int) -> !<int, str> { Ok(x) }
+fn bad() -> !<int, str> {
+    let t = Ticket::(1)
+    -- ^ E0625
+    let x = 1 |> ^load
+    Ok(take(t) + x)
+}

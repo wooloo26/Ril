@@ -427,6 +427,15 @@ impl Analyzer<'_> {
             }
             let tag = value.known_variant();
             if tag != Some(success) {
+                // An error is a real exit even when no cleanup has been
+                // registered. Keep the continuing path untouched and check
+                // both prefix and pipeline propagation here.
+                if !ctx.probing_defer {
+                    let mut exiting = path.clone();
+                    let mut exit_ctx = ctx.clone();
+                    self.run_defers(&mut exit_ctx, &mut exiting, 0);
+                    self.check_linear(&exiting, &BTreeSet::new());
+                }
                 if tag.is_some() {
                     path.inspect(&value);
                     self.check_results(&path, &Inspections::new());

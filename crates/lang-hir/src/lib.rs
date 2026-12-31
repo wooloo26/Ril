@@ -312,6 +312,7 @@ pub enum Intrinsic {
     ConcScopeExit,
     ConcSpawn,
     ConcJoin,
+    TaskJoin,
     ConcRace,
     ConcRaceAny,
     ConcWaitFd,
@@ -504,6 +505,18 @@ impl Intrinsic {
         use Intrinsic::*;
         !matches!(self, Len | Clone | ResumeCtl | UnwindCtl)
     }
+}
+
+/// Runtime representation selected by a structured join.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JoinInput {
+    Fields,
+    Array,
+    LinearArray,
+}
+
+impl JoinInput {
+    pub const ALL: [Self; 3] = [Self::Fields, Self::Array, Self::LinearArray];
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -957,6 +970,15 @@ impl Program {
         }
         while let Some(def_id) = queue.pop_front() {
             let def = self.definition(def_id);
+            if self.intrinsic(def_id) == Some(Intrinsic::TaskJoin) {
+                for input in JoinInput::ALL {
+                    if let Some(worker) = self.join_worker(def_id, input)
+                        && reachable.insert(worker)
+                    {
+                        queue.push_back(worker);
+                    }
+                }
+            }
             let Some(stmt) = def.stmt else {
                 continue;
             };
@@ -971,6 +993,19 @@ impl Program {
             }
         }
         reachable
+    }
+
+    /// Select the private Ril implementation after the input shape is known.
+    /// Resolve in the primitive's defining scope, independently of import names.
+    pub fn join_worker(&self, id: DefinitionId, input: JoinInput) -> Option<DefinitionId> {
+        let name = match (self.intrinsic(id)?, input) {
+            (Intrinsic::TaskJoin, JoinInput::Array) => "collect_tasks",
+            (Intrinsic::TaskJoin, JoinInput::LinearArray) => "consume_tasks",
+            (Intrinsic::TaskJoin, JoinInput::Fields) => "collect_fields",
+            _ => return None,
+        };
+        let entry = self.scope(self.definition(id).scope).names.get(name)?;
+        Resolution::from(entry.target).definition()
     }
 
     pub fn is_effect_param(&self, id: DefinitionId) -> bool {

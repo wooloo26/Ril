@@ -453,13 +453,6 @@ impl Analyzer<'_> {
                         value.requires_new = false;
                     }
                     "^" => {
-                        if !ctx.defers.is_empty() && ctx.reachable && !ctx.probing_defer {
-                            let mut err_ledger = ledger.clone();
-                            err_ledger.consume_datum_linear(&value);
-                            let mut err_ctx = ctx.clone();
-                            self.run_defers(&mut err_ctx, &mut err_ledger, 0);
-                            self.check_linear(&err_ledger, &BTreeSet::new());
-                        }
                         value = self.propagated(ctx, ledger, value, op.span);
                     }
                     _ => value = Datum::default(),

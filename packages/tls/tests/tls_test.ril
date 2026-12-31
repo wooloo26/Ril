@@ -76,7 +76,7 @@ fn tls_stream_over_simulated_tcp_full_exchange() -> () {
                 let addr = Net::SocketAddress::(.{ host: "127.0.0.1", port: 8443 })
                 let listener = Test::expect_ok(Net::Tcp::listen(addr))
 
-                let (server_res, client_res) = Task::join(
+                let (server_res, client_res) = Task::join((
                     \-> {
                         defer Net::Tcp::close_listener(listener)
                         let (conn, _) = ^Net::Tcp::accept(ref listener)
@@ -117,7 +117,7 @@ fn tls_stream_over_simulated_tcp_full_exchange() -> () {
                         }
                         Ok(Bytes::Builder::finish(ref out), Tls::Stream::alpn(ref stream))
                     },
-                )
+                ))
                 Test::assert_eq(Test::expect_ok(server_res), Some("http/1.1"))
                 let (reply, alpn) = Test::expect_ok(client_res)
                 Test::assert_eq(reply, bytes"ECHO:ping over tls")

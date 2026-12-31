@@ -310,7 +310,7 @@ pub type fn JoinOut<Jobs> -> type {
     }
     match <Jobs> {
         <()> -> <()>
-        <[]let F> -> <[]BranchResult<F>>
+        <[]let F> -> <[](F |> BranchResult)>
         _ ->
             match {
                 Tuple<Jobs> -> <(per 0..tuple_arity(<Jobs>) as i -> Jobs.[i] |> BranchResult)>

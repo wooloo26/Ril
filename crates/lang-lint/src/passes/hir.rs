@@ -41,6 +41,19 @@ pub fn run(ctx: &mut LintContext<'_>) {
             .push((span, res));
     }
 
+    // Private shape-specific workers are selected by the checked call
+    // even when the source module contains no calls to its public join.
+    for (id, def) in hir.definitions() {
+        if hir.is_stdlib_file(def.name.span.file)
+            && ctx.is_target_file(def.name.span.file)
+            && hir.intrinsic(id) == Some(lang_hir::Intrinsic::TaskJoin)
+        {
+            for input in lang_hir::JoinInput::ALL {
+                referenced_defs.extend(hir.join_worker(id, input));
+            }
+        }
+    }
+
     if ctx.may_fire(&registry::SHADOWED_DECLARATION) {
         for shadowed in hir.shadowed_declarations() {
             if ctx.is_target_file(shadowed.span.file) {

@@ -268,3 +268,13 @@ fn constructor(
 fn data_constructor(definition: &Definition) -> bool {
     matches!(definition.kind, DefinitionKind::Variant(_))
 }
+
+fn join_coordinate(plan: &lang_ty::JoinCall, index: usize) -> Coordinate {
+    match &plan.shape {
+        lang_ty::JoinShape::Record(names) => names
+            .get(index)
+            .map_or(Coordinate::Dynamic, |name| Coordinate::Field(name.clone())),
+        lang_ty::JoinShape::Array if plan.origins.is_none() => Coordinate::Dynamic,
+        _ => Coordinate::Index(index.to_string()),
+    }
+}

@@ -177,6 +177,14 @@ impl<'a> Collector<'a> {
             }
             return;
         }
+        if let Some(plan) = self.program.effects.joins.get(&call_span)
+            && let Some(id) = resolved
+            && self.program.hir.intrinsic(id) == Some(Intrinsic::TaskJoin)
+        {
+            self.walk_structured_join(ctx, call_span, plan, all_fns);
+            self.link_named_function_call(ctx, call_span, id, args, false);
+            return;
+        }
         // Special-case `Par::join(left, right)` BEFORE walking `args` so both branches are
         // walked with `target_depth = 0` (isolated from any enclosing thread-local `Arena`),
         // and enforce `@no(Eff::Suspend)` (`block` + `ctl`) on both closures.

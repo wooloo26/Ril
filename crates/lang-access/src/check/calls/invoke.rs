@@ -618,8 +618,22 @@ impl<'p> Analyzer<'p> {
         let name = def.map_or("", |def| def.name.value.as_str());
         let primitive = def.is_some_and(|def| matches!(def.kind, DefinitionKind::Primitive(_)));
         let module = id.and_then(|id| self.program.hir.primitive_module(id));
-        let sig = id
-            .and_then(|id| self.program.callables.get(&id).map(|s| s.as_ref()))
+        let join = self.program.effects.joins.get(&span);
+        let args = join
+            .and_then(|plan| plan.literal.as_deref())
+            .unwrap_or(args);
+        let sig = join
+            .and_then(|plan| {
+                if plan.literal.is_some() {
+                    Some(plan.branches.as_ref())
+                } else {
+                    // A destructive array worker requires a fresh input.
+                    plan.worker.and_then(|worker| {
+                        self.program.callables.get(&worker).map(|sig| sig.as_ref())
+                    })
+                }
+            })
+            .or_else(|| id.and_then(|id| self.program.callables.get(&id).map(|s| s.as_ref())))
             .or_else(|| match self.ty(callee.span) {
                 Ty::Callable(sig) => Some(sig.as_ref()),
                 _ => None,
@@ -691,7 +705,9 @@ impl<'p> Analyzer<'p> {
                 self.invoke_callable_obligations(ctx, ledger, target, span);
             }
         }
-        let syntax = id.and_then(|id| self.function_syntax(id));
+        let syntax = id
+            .filter(|_| join.is_none())
+            .and_then(|id| self.function_syntax(id));
         let indirect_template = target.as_ref().is_some_and(|target| {
             target.roots.iter().any(|root| {
                 ctx.formals.contains(&Some(root.region.source))
@@ -703,13 +719,7 @@ impl<'p> Analyzer<'p> {
         });
         let is_constructor = def.is_some_and(data_constructor);
         let packed_tuple = self.program.packed_tuple_payloads.contains(&span);
-        let EvaluatedCallArgs {
-            mut values,
-            value_spans,
-            arg_fresh,
-            arg_was_shared,
-            choices,
-        } = self.evaluate_call_arguments(
+        let mut evaluated = self.evaluate_call_arguments(
             ctx,
             ledger,
             &CallTargetMeta {
@@ -728,6 +738,20 @@ impl<'p> Analyzer<'p> {
             packed_tuple,
             span,
         );
+
+        // A stored structure is evaluated and consumed once as a whole.
+        // Its slots still need independent detachment and effect checks.
+        if let Some(plan) = join.filter(|p| p.literal.is_none()) {
+            evaluated.project_jobs(self.program, ctx.file, ledger, plan);
+        }
+        let sig = join.map(|p| p.branches.as_ref()).or(sig);
+        let EvaluatedCallArgs {
+            mut values,
+            value_spans,
+            arg_fresh,
+            arg_was_shared,
+            choices,
+        } = evaluated;
 
         // Constructors store identities. Materialize the argument graph for
         // overlap checks, but keep the original edges in the constructed value.
@@ -1142,6 +1166,7 @@ impl<'p> Analyzer<'p> {
             }
         ];
         let mut values: Vec<CallArgument> = Vec::new();
+        let mut waiting = Datum::default();
         let mut value_spans = Vec::new();
         let mut arg_fresh = Vec::new();
         let mut arg_was_shared = Vec::new();
@@ -1301,6 +1326,12 @@ impl<'p> Analyzer<'p> {
                 && !(meta.primitive && matches!(meta.name, "len" | "repr"))
             {
                 self.consume_linear(ctx, ledger, &mut value);
+                if position + 1 < args.len() && self.program.effects.joins.contains_key(&call_span)
+                {
+                    // Capture transfers out of the source binding now. A
+                    // later factory may still leave before the group starts.
+                    ledger.record_linear(&mut waiting, node.span, false);
+                }
             }
             if !meta.is_constructor {
                 let callee_scope = meta.def.map_or_else(|| self.hir_scope(ctx), |d| d.scope);
@@ -1339,6 +1370,9 @@ impl<'p> Analyzer<'p> {
             value_spans.push(node.span);
             arg_fresh.push(was_fresh);
             arg_was_shared.push(was_shared);
+        }
+        if ctx.reachable && !ledger.no_continuation {
+            ledger.consume_datum_linear(&waiting);
         }
         EvaluatedCallArgs {
             values,
@@ -2170,4 +2204,48 @@ struct EvaluatedCallArgs {
     arg_fresh: Vec<bool>,
     arg_was_shared: Vec<bool>,
     choices: Vec<(usize, Input, Span)>,
+}
+
+impl EvaluatedCallArgs {
+    fn project_jobs(
+        &mut self,
+        program: &lang_ty::TypedProgram,
+        file: lang_source::span::FileId,
+        ledger: &Ledger,
+        plan: &lang_ty::JoinCall,
+    ) {
+        let Some((_, _, input)) = self.values.pop() else {
+            return;
+        };
+        let ast = &program.hir.file(file).ast;
+        let site = ast.expr(plan.input).span;
+        let shared = self.arg_was_shared.pop().unwrap_or(false);
+        self.arg_fresh.clear();
+        self.value_spans.clear();
+        let count = plan
+            .origins
+            .as_ref()
+            .map_or(plan.branches.parameters.len(), Vec::len);
+        for index in 0..count {
+            let pos = if plan.shape == lang_ty::JoinShape::Array {
+                0
+            } else {
+                index
+            };
+            let value = ledger.project(
+                &input,
+                super::join_coordinate(plan, index),
+                Access::Immutable,
+            );
+            let span = plan
+                .origins
+                .as_ref()
+                .and_then(|items| items.get(index))
+                .map_or(site, |&expr| ast.expr(expr).span);
+            self.arg_fresh.push(value.requires_new);
+            self.arg_was_shared.push(shared);
+            self.value_spans.push(span);
+            self.values.push((pos, Mode::Plain, value));
+        }
+    }
 }

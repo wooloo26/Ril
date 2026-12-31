@@ -347,6 +347,57 @@ impl Analyzer<'_> {
                     span,
                 );
             }
+            Some(Intrinsic::TaskJoin) => {
+                let Some(plan) = self.program.effects.joins.get(&span) else {
+                    return self.snapshot_value(span);
+                };
+                if plan.shape == lang_ty::JoinShape::Unit {
+                    return Datum::default();
+                }
+                let writable = self.program.is_writable(self.ty(span)) == Some(true);
+                let mut result = if writable {
+                    Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc)
+                } else {
+                    Datum::immutable_alloc(span, AllocRegion::StaticOrGc)
+                };
+                for (index, (_, _, callback)) in args.iter().enumerate() {
+                    // Each slot is a distinct call, even when several
+                    // slots name the same function. Rebase the callback's
+                    // local paths and allocations at this invocation.
+                    let invocation = [InvocationSite {
+                        span,
+                        ordinal: index,
+                    }];
+                    let entry = CallEntry {
+                        arguments: &[],
+                        spans: &[],
+                        ledger,
+                        span,
+                        invocation: &invocation,
+                        environment: None,
+                    };
+                    let payload = self.callback_return(callback, &entry).unwrap_or_else(|| {
+                        let mut value = if callback.result_fresh {
+                            Datum::opaque_new(span)
+                        } else {
+                            self.snapshot_value(span)
+                        };
+                        value.transform(&mut |root| root.region.set_invocation(&invocation));
+                        value
+                    });
+                    let coordinate = super::join_coordinate(plan, index);
+                    let mode = self.member_schema(span, &coordinate).0;
+                    let mut payload = self.receive_member(ctx, ledger, payload, mode, span);
+                    if !writable && payload.requires_new {
+                        payload.freeze();
+                    }
+                    result.members.insert(coordinate, payload);
+                }
+                if plan.shape == lang_ty::JoinShape::Array {
+                    result.array_len = plan.origins.as_ref().map(Vec::len);
+                }
+                return result;
+            }
             Some(Intrinsic::ParJoin) => {
                 let left_payload = self.extract_callback_return(
                     ctx,

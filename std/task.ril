@@ -61,15 +61,64 @@ pub mut fn spawn<T |> Meta::Portable, @E>(
 -- Suspends until `task` completes and returns its result, propagating panics.
 pub fn await<T>(task: Handle<T>) @Task @gc -> T
 
--- Runs `left` and `right` concurrently in a structured scope and returns both results.
-pub fn join<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
-    left: linear fn() @Task @E1 &detach -> A,
-    right: linear fn() @Task @E2 &detach -> B,
-) @Task @E1 @E2 @gc -> (A, B) {
+-- Runs the zero-argument branches in a tuple, record or array in one task scope.
+-- Branch expressions run once in source order. Tasks start before any await.
+-- Records start and await by field name, tuples and arrays by position.
+-- Each result occupies its original slot, including an Err returned as a value.
+pub fn join<Jobs, @E>(jobs: Jobs) @Task @E @gc -> Jobs |> Meta::JoinOut
+
+-- The checker validates each callable before choosing the structural mapping.
+fn collect_fields<Jobs, @E>(jobs: Jobs) @Task @E @gc -> Jobs |> Meta::JoinOut {
     with scope() as mut s
-    let t1 = spawn(mut s, left)
-    let t2 = spawn(mut s, right)
-    (await(t1), await(t2))
+    meta if Meta::Tuple<Jobs> {
+        let handles = (per 0..Meta::tuple_arity(<Jobs>) as i -> spawn<
+            Jobs.[i] |> Meta::BranchResult,
+            @E,
+        >(mut s, jobs.[i]))
+        (per 0..Meta::tuple_arity(<Jobs>) as i -> await<Jobs.[i] |> Meta::BranchResult>(
+            handles.[i]
+        ))
+    } else {
+        meta if Meta::Record<Jobs> {
+            let handles = .{ per Meta::field_keys(<Jobs>) as key -> (key): spawn<
+                Jobs.[key] |> Meta::BranchResult,
+                @E,
+            >(mut s, jobs.[key]) }
+            .{ per Meta::field_keys(<Jobs>) as key -> (key): await<
+                Jobs.[key] |> Meta::BranchResult
+            >(handles.[key]) }
+        } else {
+            ()
+        }
+    }
+}
+
+-- lint: allow(may_diverge) -- each job runs at most once and supplies its own termination behavior
+fn collect_tasks<T |> Meta::Portable, @E>(jobs: []TaskFn<T, @E>)
+    @Task @E @gc -> new []T |> SameLen<jobs> {
+    with scope() as mut s
+    let handles = [per jobs as job -> spawn(mut s, job)]
+    [per handles as handle -> await(handle)]
+}
+
+-- An owned array of one-shot branches is drained in source order. Reversing
+-- once keeps both the order of spawn and the total number of operations linear.
+-- lint: allow(may_diverge) -- each step removes one job before calling it
+fn consume_tasks<T |> Meta::Portable, @E>(new jobs: []linear fn() @Task @E &detach -> T)
+    @Task @E @gc -> new []T {
+    with scope() as mut s
+    let mut handles: []Handle<T> = Array::with_capacity(len(ref jobs))
+    Array::reverse(mut jobs)
+    loop {
+        match Array::pop(mut jobs) {
+            Some(job) -> {
+                Array::push(mut handles, spawn(mut s, job))
+                recur()
+            }
+            None -> ()
+        }
+    }
+    [per handles as handle -> await(handle)]
 }
 
 -- Races `first` and `second` concurrently, cancelling and unwinding the losing branch immediately.

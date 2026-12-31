@@ -230,9 +230,9 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
         Test::assert_eq(len(r1), 10)
         Test::assert_eq(r1, r2)
 
-        -- Structured 2-branch Task::join(a, b) mirrors Parallel::join(a, b).
+        -- Two tasks share one scope and retain their positions.
         Task::simulate(7, 0, \-> {
-            let (x, y) = Task::join(
+            let (x, y) = Task::join((
                 \-> {
                     Time::sleep_ms(10)
                     20
@@ -241,7 +241,7 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
                     Time::sleep_ms(5)
                     22
                 },
-            )
+            ))
             Test::assert_eq(x + y, 42)
             Test::assert_eq(Time::now_ms(), 10)
         })
@@ -1222,7 +1222,7 @@ fn test_task_notify_sync_mutex_and_parallel_join_panic() @io -> () {
     Test::sweep_seeds(
         \seed -> {
             Task::simulate(seed, 0, \-> {
-                let (x, y) = Task::join(
+                let (x, y) = Task::join((
                     \-> {
                         Task::yield_now()
                         19
@@ -1231,7 +1231,7 @@ fn test_task_notify_sync_mutex_and_parallel_join_panic() @io -> () {
                         Task::yield_now()
                         23
                     },
-                )
+                ))
                 Test::assert_eq(x + y, 42)
             })
         },
@@ -1284,10 +1284,10 @@ fn test_task_spawn_and_join_linear_move_and_prestart_cancel_zero_leak() -> () {
         }
         Test::assert_eq(Sync::SharedCell::load(log).events, [101, 202])
 
-        -- 3. `Task::join` accepts two `linear fn` branches moving distinct linear handles.
+        -- 3. Each branch consumes a distinct linear handle.
         let h_left = TrackedLinearHandle::(301)
         let h_right = TrackedLinearHandle::(302)
-        let (lv, rv) = Task::join(
+        let (lv, rv) = Task::join((
             \-> {
                 defer release_tracked_handle(h_left, log)
                 Time::sleep_ms(10)
@@ -1298,7 +1298,7 @@ fn test_task_spawn_and_join_linear_move_and_prestart_cancel_zero_leak() -> () {
                 Time::sleep_ms(5)
                 23
             },
-        )
+        ))
         Test::assert_eq(lv + rv, 42)
         let final_events = Sync::SharedCell::load(log).events
         Test::assert_eq(len(final_events), 4)

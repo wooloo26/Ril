@@ -445,6 +445,11 @@ impl<'a> Evaluator<'a> {
                 value
             }
             Expr::Array(items) => self.aggregate(file, items.iter().copied()).flattened(),
+            Expr::ArrayComp { body, .. }
+                if matches!(ast.expr(*body).value, Expr::Closure { .. }) =>
+            {
+                self.value((file, *body)).flattened()
+            }
             Expr::Map(items) => self
                 .aggregate(file, items.iter().map(|(_, v)| *v))
                 .flattened(),

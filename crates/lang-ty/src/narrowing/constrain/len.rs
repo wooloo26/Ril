@@ -22,6 +22,12 @@ impl Checker<'_> {
             return;
         }
         dbm.add_le(Atom::Zero, target.clone(), 0);
+        if let Some(join) = self.effects.joins.get(&self.ast(dctx.file).expr(expr).span)
+            && join.shape == crate::JoinShape::Array
+        {
+            self.constrain_len_expr(dctx, dbm, target, join.input);
+            return;
+        }
         if let Some(n) = self.literal_collection_len_in(dctx.file, expr) {
             dbm.add_eq(target.clone(), Atom::Zero, n as i128);
             return;

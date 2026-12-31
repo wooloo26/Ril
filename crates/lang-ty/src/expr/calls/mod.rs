@@ -1,6 +1,7 @@
 mod args;
 mod closure;
 mod constructors;
+mod join;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -577,7 +578,7 @@ impl Checker<'_> {
         selected: Option<DefinitionId>,
     ) -> Ty {
         let span = self.ast(env.ctx.file).expr(call_expr).span;
-        let (call, generics, def_id, call_args, is_ctl_resume) =
+        let (call, mut generics, def_id, call_args, is_ctl_resume) =
             match self.resolve_call_callee(env, callee_id, args, expected, span, selected) {
                 ResolvedCallee::EarlyReturn(ty) => return ty,
                 ResolvedCallee::Callable {
@@ -706,7 +707,23 @@ impl Checker<'_> {
             return self.normalize(&result);
         }
 
-        let bound = self.check_call_arguments(env, &call, &generics, def_id, call_args, span);
+        let bound = if let Some(id) = def_id
+            && self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::TaskJoin)
+        {
+            let (bound, output) = self.check_structured_join(
+                env,
+                id,
+                &call,
+                &mut generics,
+                call_args,
+                expected,
+                span,
+            );
+            result = output;
+            bound
+        } else {
+            self.check_call_arguments(env, &call, &generics, def_id, call_args, span)
+        };
         if let Some(view) = deferred_view
             && matches!(self.normalize(&result), Ty::Infer(_))
         {

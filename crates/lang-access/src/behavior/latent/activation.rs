@@ -184,6 +184,20 @@ impl values::Evaluator<'_> {
             .program
             .types
             .get(&self.program.hir.file(file).ast.expr(expr).span);
+        // The invocation is of the selected callable, whose effect and
+        // exclusion rows may differ from the other slots of the producer.
+        let selected = ty.and_then(|ty| {
+            if let Some(key) = &usage.selection {
+                key.select_type(self.program, ty)
+            } else if self.program.effects.joins.contains_key(&usage.span)
+                && let Ty::Array(item) = ty.base_ty()
+            {
+                Some(item.ty.clone())
+            } else {
+                None
+            }
+        });
+        let ty = selected.as_ref().or(ty);
         if let Some(ty) = ty {
             let ops = usage
                 .handlers

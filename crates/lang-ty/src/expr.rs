@@ -398,8 +398,19 @@ impl Checker<'_> {
                             span,
                         });
                 }
-                for &item in items {
+                for (i, &item) in items.iter().enumerate() {
                     self.receive_literal_element(env, item, &mut member);
+                    // A postcondition inferred from the first closure is not
+                    // a requirement on all the other elements of an array.
+                    if i == 0
+                        && items.len() > 1
+                        && expected_base.is_none()
+                        && let Ty::Callable(mut cb) = self.normalize(&member.ty)
+                        && !cb.postconditions.is_empty()
+                    {
+                        std::sync::Arc::make_mut(&mut cb).postconditions.clear();
+                        member.ty = Ty::Callable(cb);
+                    }
                 }
                 Ty::Array(Box::new(member))
             }

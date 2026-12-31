@@ -329,6 +329,17 @@ impl Graph {
     }
 
     pub(super) fn invocation(&mut self, ctx: &WalkCtx, span: Span, expr: ExprId, action: Action) {
+        self.invoke_slot(ctx, span, expr, action, None);
+    }
+
+    pub(super) fn invoke_slot(
+        &mut self,
+        ctx: &WalkCtx,
+        span: Span,
+        expr: ExprId,
+        action: Action,
+        selection: Option<Payload>,
+    ) {
         for owner in std::iter::once(ctx.owner).chain(ctx.active_post_defers.iter().copied()) {
             self.invoked.push(Invocation {
                 owner,
@@ -341,7 +352,7 @@ impl Graph {
                     .iter()
                     .map(|(op, _, owner)| (op.clone(), *owner))
                     .collect(),
-                selection: None,
+                selection: selection.clone(),
                 until: None,
             });
         }
