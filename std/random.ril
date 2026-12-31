@@ -4,9 +4,10 @@ use std/bits
 use std/core::U62_MAX
 use std/endian
 
--- The requested output is too large or the entropy source failed.
+-- Invalid input to a random generator or a host entropy failure.
 pub type sum Error {
     InvalidLength
+    InvalidState
     Unsupported
     OsError(I32)
 }
@@ -15,6 +16,7 @@ pub type sum Error {
 pub fn message(error: Error) -> str {
     match error {
         Error::InvalidLength -> "random byte count exceeds the maximum buffer length"
+        Error::InvalidState -> "all-zero random generator state"
         Error::Unsupported -> "host entropy source unsupported"
         Error::OsError(_) -> "host entropy OS error"
     }
@@ -211,13 +213,13 @@ pub sub Rng {
         )
     }
 
-    -- Restores an `Rng` from a previously captured 4-word state tuple (all-zero falls back to seed `0`).
-    pub fn from_state(st: (U64, U64, U64, U64)) -> new Rng {
+    -- Restores a serialized state. The all-zero state would never advance.
+    pub fn from_state(st: (U64, U64, U64, U64)) -> new !<Rng, Super::Error> {
         let (s0, s1, s2, s3) = st
         if s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 {
-            return from_seed(0)
+            return Err(Super::Error::InvalidState)
         }
-        make_rng(s0, s1, s2, s3)
+        Ok(make_rng(s0, s1, s2, s3))
     }
 
     -- Captures the full 256-bit internal state of `rng` for deterministic replay or serialization.
@@ -230,7 +232,8 @@ pub sub Rng {
         )
     }
 
-    pkg ref fn copy(ref rng: Rng) -> new Rng {
+    -- Copies a live generator at its current position without advancing either stream.
+    pub ref fn copy(ref rng: Rng) -> new Rng {
         Rng::(.{
             var s0_lo: rng._.s0_lo,
             var s0_hi: rng._.s0_hi,

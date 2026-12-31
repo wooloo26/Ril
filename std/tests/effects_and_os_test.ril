@@ -693,7 +693,7 @@ fn random_rng_state_fork_and_bridges() -> () {
     let snap = Random::Rng::state(ref r1)
     let v1 = Random::Rng::next_u64(mut r1)
     let v2 = Random::Rng::next_u64(mut r1)
-    let mut restored = Random::Rng::from_state(snap)
+    let mut restored = expect_ok(Random::Rng::from_state(snap))
     assert_eq(Random::Rng::next_u64(mut restored), v1)
     assert_eq(Random::Rng::next_u64(mut restored), v2)
 
@@ -722,11 +722,11 @@ fn random_rng_state_fork_and_bridges() -> () {
 
     -- with_rng advances caller rng in place; from_rng takes an isolated snapshot/fork
     let mut live = Random::Rng::from_seed(77)
+    let replay = Random::Rng::copy(ref live)
     let before = Random::Rng::state(ref live)
     let drawn = Random::with_rng(mut live, \-> expect_ok(Random::next_u64()))
     let after = Random::Rng::state(ref live)
     assert(before != after)
-    let replay = Random::Rng::from_state(before)
     let replay_val = {
         with Random::from_rng(replay)
         expect_ok(Random::next_u64())

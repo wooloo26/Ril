@@ -49,3 +49,15 @@ fn signed_ranges_cross_zero_and_reach_both_machine_edges() @no(alloc) -> () {
     let point = Random::Rng::next_range_i64(mut wide, I64_MIN, I64_MAX)
     Test::assert(point - I64_MIN == draw)
 }
+
+meta[Test::Case]
+fn rng_rejects_invalid_serialized_state_and_copies_live_state() -> () {
+    let error = Test::expect_err(Random::Rng::from_state((0, 0, 0, 0)))
+    Test::assert_eq(error, Random::Error::InvalidState)
+    let mut original = Random::Rng::from_seed(0)
+    let mut copied = Random::Rng::copy(ref original)
+    let first = Random::Rng::next_u64(mut original)
+    Test::assert_eq(Random::Rng::next_u64(mut copied), first)
+    let restored = Test::expect_ok(Random::Rng::from_state((0, 0, 0, 1)))
+    Test::assert_eq(Random::Rng::state(restored), (0, 0, 0, 1))
+}
