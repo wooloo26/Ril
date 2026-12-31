@@ -1298,7 +1298,7 @@ export interface RilRuntimeOps {
   handlerPop(rt: RilRuntime): RilValue;
   handlerEnterFn(rt: RilRuntime, opId: RilValue): RilValue;
   handlerLeaveFn(rt: RilRuntime): RilValue;
-  trunc(rt: RilRuntime, x: number): bigint;
+  trunc(rt: RilRuntime, x: number): RilSum;
   closure(rt: RilRuntime, fn: RilGeneratorFn, arity: RilValue, env: RilValue): RilClosure;
   closureAddress(rt: RilRuntime, clo: RilValue, expectedArity: RilValue): RilGeneratorFn | null;
   closureEnvironment(rt: RilRuntime, clo: RilValue): RilValue;

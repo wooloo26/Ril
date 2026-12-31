@@ -8,7 +8,7 @@ use lang_abi::features::RuntimeFeatures;
 use lang_abi::ops::RuntimeOp;
 use lang_source::target::CompileTarget;
 
-use crate::{FloatUnaryOp, Instruction, Program, Target, Terminator};
+use crate::{FloatBinOp, FloatUnaryOp, Instruction, Program, Target, Terminator};
 
 /// Computes the transitive `RuntimeFeatures` mask required by `program`.
 ///
@@ -35,6 +35,17 @@ pub fn required_runtime_features(program: &Program, reachable: Option<&[bool]>) 
                         if matches!(inst, Instruction::F32UnaryOp { .. }) {
                             features |= RuntimeFeatures::MATH_FMT;
                         }
+                    }
+                    Instruction::Float(bits) | Instruction::FloatConst(bits)
+                        if f64::from_bits(*bits).is_nan() =>
+                    {
+                        features |= RuntimeFeatures::MATH_FMT;
+                    }
+                    Instruction::FloatBinOp {
+                        op: FloatBinOp::Div,
+                        ..
+                    } if program.target == CompileTarget::Py => {
+                        features |= RuntimeFeatures::MATH_FMT;
                     }
                     Instruction::BitcastF64ToU64(_)
                     | Instruction::BitcastU64ToF64(_)

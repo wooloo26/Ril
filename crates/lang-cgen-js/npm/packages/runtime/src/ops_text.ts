@@ -523,12 +523,8 @@ registerOps({
     return $mkStr((value as bigint).toString(r));
   },
 
-  trunc(rt: RilRuntime, x: number): bigint {
-    if (!Number.isFinite(x)) {
-      rt.raise("cannot convert non-finite f64 to int");
-      return 0n;
-    }
-    return BigInt(Math.trunc(x));
+  trunc(_rt: RilRuntime, x: number): RilSum {
+    return Number.isFinite(x) ? $some(BigInt(Math.trunc(x))) : $NONE;
   },
   sysFormatF64(rt: RilRuntime, dst: RilValue, x: number): bigint {
     let text: string;

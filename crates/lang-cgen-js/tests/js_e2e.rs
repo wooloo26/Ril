@@ -651,6 +651,14 @@ fn main() @io -> () {
     Endian::write_f32_le(mut raw, 0, Float::from_bits_u32(bits))
     let rt_bits = Float::to_bits_u32(Endian::read_f32_le(ref raw, 0))
     let f64_bits = Float::to_bits_u64(Float::to_f64(r))
+    let nan32 = Float::from_bits_u32(0x7FC01234)
+    let nan64 = Float::from_bits_u64(0x7FF800000000ABCD)
+    if Float::to_bits_u32(nan32) != 0x7FC01234 ||
+        Float::to_bits_u64(nan64) != 0x7FF800000000ABCD ||
+        Float::to_int_truncating(nan32) != None ||
+        Float::to_int_truncating(-3.75) != Some(-3) {
+        panic("bad floating-point conversion")
+    }
     with Io::output_host()
     Io::println("{rounded}:{rt_bits}:{f64_bits}")
 }

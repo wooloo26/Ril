@@ -139,6 +139,11 @@ pub(crate) fn emit_program(
 
     // 3. Emit static tables: rodata, tagNames, recordShapes, and Runtime instance.
     emit_static_tables(&mut w, program);
+    if features.contains(RuntimeFeatures::MATH_FMT) {
+        // Each bitcast writes and reads synchronously. Going through a JS array
+        // literal instead can canonicalize NaN payloads before the typed store.
+        w.line("const $floatBits = new DataView(new ArrayBuffer(8));");
+    }
 
     // 4. Emit foreign function boundary wrappers ($decl_N).
     for (idx, ffn) in program.foreign_fns.iter().enumerate() {
@@ -490,6 +495,12 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
             let text = std::str::from_utf8(bytes).unwrap_or("0");
             w.line(&format!("        $r{d} = {text}n;"));
         }
+        Instruction::Float(bits) | Instruction::FloatConst(bits)
+            if f64::from_bits(*bits).is_nan() =>
+        {
+            w.line(&format!("        $floatBits.setBigUint64(0, {bits}n);"));
+            w.line(&format!("        $r{d} = $floatBits.getFloat64(0);"));
+        }
         Instruction::Float(bits) | Instruction::FloatConst(bits) => {
             let mut s = String::new();
             emit_js_f64(f64::from_bits(*bits), &mut s);
@@ -499,16 +510,12 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
             w.line(&format!("        $r{d} = $r{};", r.0));
         }
         Instruction::BitcastF64ToU64(r) => {
-            w.line(&format!(
-                "        $r{d} = (new BigUint64Array(new Float64Array([$r{}]).buffer))[0];",
-                r.0
-            ));
+            w.line(&format!("        $floatBits.setFloat64(0, $r{});", r.0));
+            w.line(&format!("        $r{d} = $floatBits.getBigUint64(0);"));
         }
         Instruction::BitcastU64ToF64(r) => {
-            w.line(&format!(
-                "        $r{d} = (new Float64Array(new BigUint64Array([BigInt.asUintN(64, $r{})]).buffer))[0];",
-                r.0
-            ));
+            w.line(&format!("        $floatBits.setBigUint64(0, $r{});", r.0));
+            w.line(&format!("        $r{d} = $floatBits.getFloat64(0);"));
         }
         Instruction::FloatBinOp { op, left, right } => {
             let op_s = match op {
@@ -548,6 +555,10 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
         }
         Instruction::IntToF64(r) => {
             w.line(&format!("        $r{d} = Number($r{});", r.0));
+        }
+        Instruction::F32Const(bits) if f32::from_bits(*bits).is_nan() => {
+            w.line(&format!("        $floatBits.setUint32(0, {bits});"));
+            w.line(&format!("        $r{d} = $floatBits.getFloat32(0);"));
         }
         Instruction::F32Const(bits) => {
             let mut s = String::new();
@@ -600,16 +611,15 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
             w.line(&format!("        $r{d} = Math.fround(Number($r{}));", r.0));
         }
         Instruction::BitcastF32ToU32(r) => {
-            w.line(&format!(
-                "        $r{d} = BigInt((new Uint32Array(new Float32Array([$r{}]).buffer))[0]);",
-                r.0
-            ));
+            w.line(&format!("        $floatBits.setFloat32(0, $r{});", r.0));
+            w.line(&format!("        $r{d} = BigInt($floatBits.getUint32(0));"));
         }
         Instruction::BitcastU32ToF32(r) => {
             w.line(&format!(
-                "        $r{d} = (new Float32Array(new Uint32Array([Number($r{}) >>> 0]).buffer))[0];",
+                "        $floatBits.setUint32(0, Number($r{}));",
                 r.0
             ));
+            w.line(&format!("        $r{d} = $floatBits.getFloat32(0);"));
         }
         Instruction::Text(bytes) => {
             let text = std::str::from_utf8(bytes).unwrap_or("");

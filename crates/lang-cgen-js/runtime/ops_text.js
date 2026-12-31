@@ -505,12 +505,8 @@ registerOps({
         }
         return $mkStr(value.toString(r));
     },
-    trunc(rt, x) {
-        if (!Number.isFinite(x)) {
-            rt.raise("cannot convert non-finite f64 to int");
-            return 0n;
-        }
-        return BigInt(Math.trunc(x));
+    trunc(_rt, x) {
+        return Number.isFinite(x) ? $some(BigInt(Math.trunc(x))) : $NONE;
     },
     sysFormatF64(rt, dst, x) {
         let text;

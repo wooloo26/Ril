@@ -53,7 +53,9 @@ describe("@ril/runtime text, math & collection ops", () => {
     assert.equal(($ops.parseIntRadix(rt, $mkStr("deadbeef"), 16n) as RilSum).f[0], 0xdeadbeefn);
     assert.equal($ops.parseIntRadix(rt, $mkStr("1_000"), 10n), $NONE);
     assert.equal($ops.formatIntRadix(rt, -255n, 16n).s, "-ff");
-    assert.equal($ops.trunc(rt, -2.9), -2n);
+    assert.equal($ops.trunc(rt, -2.9).f[0], -2n);
+    assert.equal($ops.trunc(rt, Number.POSITIVE_INFINITY), $NONE);
+    assert.equal($ops.trunc(rt, Number.NaN), $NONE);
   });
 
   it("supports array sort (NaN last), slice, splitView/commit & structural Maps", () => {

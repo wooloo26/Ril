@@ -7,9 +7,11 @@ from ril_rt.math_fmt import (
     _f32,
     _f32_from_bits,
     _f32_to_bits,
+    _f64_div,
     _f64_from_bits,
     _f64_rem,
     _f64_to_bits,
+    _math_ln,
     _math_round,
     _op_format_int_radix,
     _op_parse_int_radix,
@@ -38,6 +40,18 @@ from ril_rt.str_bytes import (
     _op_str_trim,
 )
 from ril_rt.values import _NONE, _mk_arr, _mk_bytes, _mk_str
+
+
+def test_ieee_zero_divisors_log_and_nan_payloads() -> None:
+    assert _f64_div(1.0, 0.0) == math.inf
+    assert _f64_div(1.0, -0.0) == -math.inf
+    assert _f64_div(-1.0, -0.0) == math.inf
+    assert math.isnan(_f64_div(-0.0, 0.0))
+    assert math.isnan(_f64_div(math.nan, -0.0))
+    assert _math_ln(-0.0) == -math.inf
+    assert math.isnan(_math_ln(-1.0))
+    assert _f32_to_bits(_f32_from_bits(0x7FC01234)) == 0x7FC01234
+    assert _f64_to_bits(_f64_from_bits(0x7FF800000000ABCD)) == 0x7FF800000000ABCD
 
 
 def test_math_bitcasts_and_parsing() -> None:

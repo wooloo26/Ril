@@ -39,6 +39,14 @@ def _math_atan(x: float) -> float:
     return math.atan(x)
 
 
+def _math_ln(x: float) -> float:
+    if x < 0.0:
+        return math.nan
+    if x == 0.0:
+        return -math.inf
+    return math.log(x)
+
+
 def _math_log2(x: float) -> float:
     if math.isnan(x) or x < 0.0:
         return float("nan")
@@ -144,6 +152,15 @@ def _math_fma_f32(a: float, b: float, c: float) -> float:
     return _fraction_to_f32(res)
 
 
+def _f64_div(a: float, b: float) -> float:
+    # Python raises for both signs of zero. Ril follows IEEE 754.
+    if b != 0.0:
+        return a / b
+    if a == 0.0 or math.isnan(a):
+        return math.nan
+    return math.copysign(math.inf, a) * math.copysign(1.0, b)
+
+
 def _f64_rem(a: float, b: float) -> float:
     if math.isnan(a) or math.isnan(b) or math.isinf(a) or b == 0.0:
         return float("nan")
@@ -175,10 +192,6 @@ def _f64_trunc(x: float) -> float:
 
 
 def _f32(x: float) -> float:
-    if math.isnan(x):
-        return float("nan")
-    if math.isinf(x):
-        return x
     try:
         return float(struct.unpack("<f", struct.pack("<f", float(x)))[0])
     except OverflowError:
