@@ -13,7 +13,7 @@ pub mut fn extract_into(
     ref salt: []U8,
     ref ikm: []U8,
     mut prk_out: [n]U8,
-) -> !<U62 |> ValidOffset<prk_out>, Crypto::Error>
+) -> !<U62 |> WithinLen<prk_out>, Crypto::Error>
 where -> Len<prk_out> == Len<Pre<prk_out>> {
     if len(ref prk_out) < DIGEST_LEN {
         return Err(Crypto::Error::BufferTooSmall)
@@ -43,7 +43,7 @@ pub mut fn expand_into(
     ref info: []U8,
     out_len: U62,
     mut okm_out: [n]U8,
-) -> !<U62 |> ValidOffset<okm_out>, Crypto::Error>
+) -> !<U62 |> WithinLen<okm_out>, Crypto::Error>
 where -> Len<okm_out> == Len<Pre<okm_out>> {
     if len(ref prk) < DIGEST_LEN {
         return Err(Crypto::Error::InvalidKeyLength)
@@ -91,7 +91,7 @@ pub mut fn derive_key_into(
     ref info: []U8,
     out_len: U62,
     mut okm_out: [n]U8,
-) -> !<U62 |> ValidOffset<okm_out>, Crypto::Error>
+) -> !<U62 |> WithinLen<okm_out>, Crypto::Error>
 where -> Len<okm_out> == Len<Pre<okm_out>> {
     let mut prk: [DIGEST_LEN]U8 = [per 0..DIGEST_LEN -> 0]
     write_prk(ref salt, ref ikm, mut prk)

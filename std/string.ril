@@ -38,7 +38,7 @@ where -> Len<dst> == Len<Pre<dst>>
 pub mut fn encode_utf8_into(
     mut dst: [n]U8,
     text: str,
-) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+) -> !<U62 |> WithinLen<dst>, Bytes::WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     let count = encode_utf8_into_raw(mut dst, text)
     Bytes::written_count(count, len(ref dst))
@@ -157,7 +157,7 @@ pub sub Cursor {
     }
 
     -- Returns the current UTF-8 byte offset of `c`.
-    pub ref fn position(ref c: Cursor) -> int |> ValidOffset<c._.data> {
+    pub ref fn position(ref c: Cursor) -> int |> WithinLen<c._.data> {
         c._.pos
     }
 

@@ -50,7 +50,7 @@ pub mut fn encode_component_into(
     ref src: []U8,
     mut dst: [n]U8,
     space_as_plus: bool = false,
-) -> !<U62 |> ValidOffset<dst>, Codec::Error>
+) -> !<U62 |> WithinLen<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)
@@ -91,7 +91,7 @@ pub mut fn decode_component_into(
     ref src: []U8,
     mut dst: [n]U8,
     plus_as_space: bool = false,
-) -> !<U62 |> ValidOffset<dst>, Codec::Error>
+) -> !<U62 |> WithinLen<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)

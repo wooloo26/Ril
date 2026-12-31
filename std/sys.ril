@@ -126,7 +126,7 @@ pub sub Buffer {
     -- Splits `buf` into disjoint mutable views `[0..mid)` and `[mid..len)` for `body`.
     pub mut fn split_mut<T, R, @E>(
         mut buf: Buffer<T>,
-        mid |> ValidOffset<buf>,
+        mid |> WithinLen<buf>,
         body: linear fn(
             mut Buffer<T> |> LenEquals<mid>,
             mut Buffer<T> |> LenEquals<Len<buf> - mid>,

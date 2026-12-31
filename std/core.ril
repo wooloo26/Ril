@@ -221,7 +221,7 @@ pub type fn SameLen<xs: A, ys: B, A |> HasLen, B |> HasLen> -> bool { Len<xs> ==
 pub type fn InBounds<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..Len<xs>) }
 
 -- Valid cursor or slice boundary (`0 <= i <= Len<xs>`).
-pub type fn ValidOffset<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..=Len<xs>) }
+pub type fn WithinLen<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..=Len<xs>) }
 
 -- Postcondition for popping an element from a `HasLen` container.
 pub type fn PopPost<res: Option<E>, xs: C, E, C |> HasLen> -> bool {

@@ -268,7 +268,7 @@ pub sub HmacSha256 {
         ref mac: HmacSha256,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
+    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
     where -> Len<dst> == Len<Pre<dst>> {
         if offset > len(ref dst) || Sha256Mod::DIGEST_LEN > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
@@ -359,7 +359,7 @@ pub mut fn sha256_into(
     ref data: []U8,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
+) -> !<U62 |> WithinLen<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let mut m = HmacSha256::create(ref key)
     HmacSha256::update(mut m, ref data)
@@ -719,7 +719,7 @@ pub sub HmacSha512 {
         ref mac: HmacSha512,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
+    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
     where -> Len<dst> == Len<Pre<dst>> {
         if offset > len(ref dst) || Sha512Mod::DIGEST_LEN > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
@@ -832,7 +832,7 @@ pub mut fn sha512_into(
     ref data: []U8,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
+) -> !<U62 |> WithinLen<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let mut m = HmacSha512::create(ref key)
     HmacSha512::update(mut m, ref data)

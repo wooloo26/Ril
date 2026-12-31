@@ -25,7 +25,7 @@ pub use std/core::(
     U32,
     U62,
     U64,
-    ValidOffset,
+    WithinLen,
     len,
     panic,
 )

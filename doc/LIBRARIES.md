@@ -30,7 +30,7 @@ A package named `p` starts at `src/p.ril`. Omit `[package].entry` for libraries.
 
 ## Bounds and allocation
 
-Validate input once and keep the proof in a sealed field, a refined result or a `where` clause. `InBounds<xs>` permits reading an element. `ValidOffset<xs>` also permits the end. Use `SameLen<xs>` for a second container and `LenEquals<n>` for a number.
+Validate input once and keep the proof in a sealed field, a refined result or a `where` clause. `InBounds<xs>` permits reading an element. `WithinLen<xs>` also permits the end. Use `SameLen<xs>` for a second container and `LenEquals<n>` for a number.
 
 Use `Nat` for unbounded counts. Check capacity where storage requires it. Explain protocol limits at their definition. Never patch a missing proof with a cap, default, assertion or panic. Test the limit and the first value outside it. See [proof checks](TOOLCHAIN.md#reviewing-integer-bounds).
 

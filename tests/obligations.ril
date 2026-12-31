@@ -909,10 +909,10 @@ fn avg_checked(xs: []int, months |> Positive) -> int {
 }
 
 -- @case static_proof_lower_bound_and_insert_sorted compile-pass
-fn lower_bound(xs: []int, target: int) -> int |> ValidOffset<xs> {
+fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
     loop 0..len(xs) as lo..hi
     where
-        ValidOffset<lo, xs>
+        WithinLen<lo, xs>
     {
         let mid = lo + (hi - lo) / 2
         if xs[mid] < target {
@@ -7219,3 +7219,11 @@ fn bad() @no(panic) -> int { run<@>(\-> panic("ordinary failure")) }
 eff Clock { fn now() -> int }
 fn run<@E>(f: fn() @E -> int) @E -> int { f() }
 fn bad() -> int { run<@>(\-> Clock::now()) }
+
+-- @case within_len_allows_end_offset_of_empty_and_nonempty_arrays compile-pass
+fn end_offset(xs: []int) -> int |> WithinLen<xs> { len(xs) }
+fn empty() -> int { end_offset([]) }
+fn full() -> int { end_offset([1, 2]) }
+
+-- @case within_len_does_not_permit_indexing_the_end compile-fail E0362 stage=type
+fn read(xs: []int, idx: int |> WithinLen<xs>) -> int { xs[idx] }

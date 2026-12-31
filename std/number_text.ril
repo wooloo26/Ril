@@ -40,7 +40,7 @@ mut fn write_decimal(
     mut dst: [n]U8,
     magnitude: U64,
     negative: bool,
-) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+) -> !<U62 |> WithinLen<dst>, Bytes::WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     let sign: 0..=1 = if negative { 1 } else { 0 }
     let count = decimal_digits(magnitude) + sign
@@ -58,19 +58,19 @@ where -> Len<dst> == Len<Pre<dst>> {
 }
 
 -- Writes an unsigned 32-bit decimal integer and returns the byte count.
-pub mut fn write_u32(mut dst: [n]U8, x: U32) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+pub mut fn write_u32(mut dst: [n]U8, x: U32) -> !<U62 |> WithinLen<dst>, Bytes::WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     write_decimal(mut dst, x, false)
 }
 
 -- Writes an unsigned 64-bit decimal integer and returns the byte count.
-pub mut fn write_u64(mut dst: [n]U8, x: U64) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+pub mut fn write_u64(mut dst: [n]U8, x: U64) -> !<U62 |> WithinLen<dst>, Bytes::WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     write_decimal(mut dst, x, false)
 }
 
 -- Writes a signed 32-bit decimal integer and returns the byte count.
-pub mut fn write_i32(mut dst: [n]U8, x: I32) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+pub mut fn write_i32(mut dst: [n]U8, x: I32) -> !<U62 |> WithinLen<dst>, Bytes::WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     if x >= 0 { return write_decimal(mut dst, x, false) }
     let magnitude: U32 = -x
@@ -78,7 +78,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 }
 
 -- Writes a signed 64-bit decimal integer and returns the byte count.
-pub mut fn write_i64(mut dst: [n]U8, x: I64) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+pub mut fn write_i64(mut dst: [n]U8, x: I64) -> !<U62 |> WithinLen<dst>, Bytes::WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     if x >= 0 { return write_decimal(mut dst, x, false) }
     if x == I64_MIN { return write_decimal(mut dst, I64_MAX + 1, true) }
@@ -86,13 +86,13 @@ where -> Len<dst> == Len<Pre<dst>> {
 }
 
 -- Writes an unsigned 32-bit integer in lowercase hexadecimal without a prefix.
-pub mut fn write_hex_u32(mut dst: [n]U8, x: U32) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+pub mut fn write_hex_u32(mut dst: [n]U8, x: U32) -> !<U62 |> WithinLen<dst>, Bytes::WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     write_hex_u64(mut dst, x)
 }
 
 -- Writes an unsigned 64-bit integer in lowercase hexadecimal without a prefix.
-pub mut fn write_hex_u64(mut dst: [n]U8, x: U64) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+pub mut fn write_hex_u64(mut dst: [n]U8, x: U64) -> !<U62 |> WithinLen<dst>, Bytes::WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     let digits = hex_digits(x)
     if digits > len(ref dst) { return Err(Bytes::WriteError::BufferTooSmall) }
@@ -108,7 +108,7 @@ mut fn write_f64_raw(mut dst: [n]U8, x: f64) -> -1..=U62_MAX where -> Len<dst> =
 pub mut fn write_f64(
     mut dst: [n]U8,
     x: f64,
-) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+) -> !<U62 |> WithinLen<dst>, Bytes::WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     let count = write_f64_raw(mut dst, x)
     Bytes::written_count(count, len(ref dst))
@@ -120,7 +120,7 @@ mut fn write_f32_raw(mut dst: [n]U8, x: f32) -> -1..=U62_MAX where -> Len<dst> =
 pub mut fn write_f32(
     mut dst: [n]U8,
     x: f32,
-) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+) -> !<U62 |> WithinLen<dst>, Bytes::WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     let count = write_f32_raw(mut dst, x)
     Bytes::written_count(count, len(ref dst))

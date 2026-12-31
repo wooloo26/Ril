@@ -170,7 +170,7 @@ pkg fn hex_digit(nibble: 0..=15) -> U8 {
 pub mut fn copy_into(
     mut dst: [n]U8,
     ref src: []U8,
-) -> !<U62 |> ValidOffset<dst>, WriteError>
+) -> !<U62 |> WithinLen<dst>, WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     let count = len(ref src)
     if count > len(ref dst) { return Err(WriteError::BufferTooSmall) }
@@ -183,7 +183,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 pub mut fn encode_hex_into(
     mut dst: [n]U8,
     ref src: []U8,
-) -> !<U62 |> ValidOffset<dst>, WriteError>
+) -> !<U62 |> WithinLen<dst>, WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     let count = len(ref src)
     let capacity = len(ref dst)
@@ -316,12 +316,12 @@ pub sub Cursor {
     }
 
     -- Returns the current byte offset of `c`.
-    pub ref fn position(ref c: Cursor) -> int |> ValidOffset<c._.data> {
+    pub ref fn position(ref c: Cursor) -> int |> WithinLen<c._.data> {
         c._.pos
     }
 
     -- Sets the byte offset of `c` to `offset`.
-    pub mut fn set_position(mut c: Cursor, offset |> ValidOffset<c._.data>) -> () {
+    pub mut fn set_position(mut c: Cursor, offset |> WithinLen<c._.data>) -> () {
         c._.pos = offset
     }
 

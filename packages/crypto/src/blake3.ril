@@ -496,7 +496,7 @@ mut fn compress_oneshot_with_key(
     mut dst: [n]U8,
     offset: U62,
     out_len: U62,
-) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
+) -> !<U62 |> WithinLen<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let dst_len = len(ref dst)
     if offset > dst_len || out_len > dst_len - offset {
@@ -710,7 +710,7 @@ pub sub Hasher {
         mut dst: [n]U8,
         offset: U62 = 0,
         out_len: U62 = 32,
-    ) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
+    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
     where -> Len<dst> == Len<Pre<dst>> {
         if offset > len(ref dst) || out_len > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
@@ -770,7 +770,7 @@ pub mut fn hash_into(
     mut dst: [n]U8,
     offset: U62 = 0,
     out_len: U62 = 32,
-) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
+) -> !<U62 |> WithinLen<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     compress_oneshot_with_key(iv_imm(), 0, ref data, mut dst, offset, out_len)
 }
@@ -782,7 +782,7 @@ pub mut fn keyed_hash_into(
     mut dst: [n]U8,
     offset: U62 = 0,
     out_len: U62 = 32,
-) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
+) -> !<U62 |> WithinLen<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let kw = key_from_bytes32(ref key)?
     compress_oneshot_with_key(kw, FLAG_KEYED_HASH, ref data, mut dst, offset, out_len)

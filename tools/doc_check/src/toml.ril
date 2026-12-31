@@ -36,8 +36,7 @@ mut fn skip_inline_ws(mut c: Bytes::Cursor) @no(gc) -> () {
     Bytes::Cursor::skip_while(mut c, is_inline_ws)
 }
 
-fn skip_to_newline(data: bytes, start |> ValidOffset<data>)
-    @no(gc) -> start.. |> ValidOffset<data> {
+fn skip_to_newline(data: bytes, start |> WithinLen<data>) @no(gc) -> start.. |> WithinLen<data> {
     let n = len(data)
     per start..n as pos {
         if data[pos] == '\n' {

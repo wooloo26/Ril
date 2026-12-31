@@ -73,7 +73,7 @@ pub ref fn from_bytes(ref src: []U8, offset: U62 = 0) -> !<Uuid, Codec::Error> {
 
 -- Writes `uuid` as 16 big-endian bytes into `dst[offset..offset + 16]`.
 pub mut fn write_bytes(uuid: Uuid, mut dst: [n]U8, offset: U62 = 0)
-    -> !<U62 |> ValidOffset<dst>, Codec::Error>
+    -> !<U62 |> WithinLen<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     if offset > len(ref dst) || 16 > len(ref dst) - offset {
         return Err(Codec::Error::BufferTooSmall)
@@ -148,7 +148,7 @@ pub fn timestamp_ms(uuid: Uuid) -> ?TimestampMs {
 
 -- Formats `uuid` as 36 lowercase hyphenated ASCII bytes (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`) into `dst`.
 pub mut fn write_string(uuid: Uuid, mut dst: [n]U8, offset: U62 = 0)
-    -> !<U62 |> ValidOffset<dst>, Codec::Error>
+    -> !<U62 |> WithinLen<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     if offset > len(ref dst) || 36 > len(ref dst) - offset {
         return Err(Codec::Error::BufferTooSmall)
@@ -354,7 +354,7 @@ pub sub Ulid {
 
     -- Formats `id` as 26 uppercase Crockford Base32 ASCII bytes into `dst[offset..offset + 26]`.
     pub mut fn write_string(id: Ulid, mut dst: [n]U8, offset: U62 = 0)
-        -> !<U62 |> ValidOffset<dst>, Codec::Error>
+        -> !<U62 |> WithinLen<dst>, Codec::Error>
     where -> Len<dst> == Len<Pre<dst>> {
         if offset > len(ref dst) || 26 > len(ref dst) - offset {
             return Err(Codec::Error::BufferTooSmall)

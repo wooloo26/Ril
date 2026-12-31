@@ -475,7 +475,7 @@ sub State {
         ref state: Sha512,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
+    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
     where -> Len<dst> == Len<Pre<dst>> {
         if offset > len(ref dst) || Super::DIGEST_LEN > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
@@ -554,7 +554,7 @@ pub mut fn digest_into(
     ref data: []U8,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
+) -> !<U62 |> WithinLen<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let mut h = create()
     update(mut h, ref data)

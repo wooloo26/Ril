@@ -286,7 +286,7 @@ fn is_prelude_reexported_item(module: &str, name: &str) -> bool {
                 | "U32"
                 | "U62"
                 | "U64"
-                | "ValidOffset"
+                | "WithinLen"
                 | "len"
                 | "panic"
         ),
