@@ -294,3 +294,29 @@ pub meta fn embed_text(path: str) -> str
 
 -- Embeds raw bytes from a file under configured `[resources]` roots.
 pub meta fn embed_bytes(path: str) -> bytes
+
+pkg type fn BranchResult<F> -> type {
+    match <F> {
+        <fn() @& -> let R> -> <R>
+        _ -> compile_error("a join branch must be a zero-argument function")
+    }
+}
+
+-- Maps a tuple, record or array of zero-argument functions to its result types.
+-- Each function contributes one slot, including functions returning tuples.
+pub type fn JoinOut<Jobs> -> type {
+    if type_kind(<Jobs>) == TypeKind::Nominal {
+        compile_error("project the nominal payload before joining")
+    }
+    match <Jobs> {
+        <()> -> <()>
+        <[]let F> -> <[]BranchResult<F>>
+        _ ->
+            match {
+                Tuple<Jobs> -> <(per 0..tuple_arity(<Jobs>) as i -> Jobs.[i] |> BranchResult)>
+                Record<Jobs> -> <.{ per field_keys(<Jobs>) as key -> (key): Jobs.[key]
+                    |> BranchResult }>
+                _ -> compile_error("join expects a tuple, record or array of functions")
+            }
+    }
+}

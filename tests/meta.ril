@@ -2427,3 +2427,26 @@ type F<n: Nat> = [n]int
 fn make(meta flag: bool) -> new F<{ if flag { 1 } else { Meta::compile_error("disabled") } }> { [1] }
 -- ^ E0832
 fn test() -> new [1]int { make(false) }
+
+-- @case join_out_maps_only_the_outer_shape compile-pass
+type Jobs = (linear fn() -> int, fn() -> str, fn() -> (int, bool))
+type Loads = .{ user: fn() -> str, count: fn() -> int }
+fn tuple() -> Meta::JoinOut<Jobs> { (2, "ril", (42, true)) }
+fn record() -> Meta::JoinOut<Loads> { .{ count: 1, user: "a" } }
+fn array() -> new Meta::JoinOut<[]fn() -> int> { [1, 2, 3] }
+fn unit() -> Meta::JoinOut<()> { () }
+fn empty_record() -> Meta::JoinOut<.{}> { .{} }
+fn generic<T>(x: T) -> Meta::JoinOut<(fn() -> T, fn() -> int)> { (x, 42) }
+
+-- @case join_out_requires_actual_callable_slots compile-fail E0832
+fn bad() -> Meta::JoinOut<.{ a: fn() -> int, b: fn(int) -> str }> { .{ a: 2, b: "" } }
+-- ^ E0832
+
+-- @case join_out_preserves_the_selected_result_kind compile-fail E0301
+fn bad() -> Meta::JoinOut<(fn() -> int, fn() -> bool)> { (true, 2) }
+-- ^ E0301
+
+-- @case join_out_requires_nominal_projection compile-fail E0832
+type nom Jobs(.{ read: fn() -> int })
+fn bad() -> Meta::JoinOut<Jobs> { .{ read: 42 } }
+-- ^ E0832
