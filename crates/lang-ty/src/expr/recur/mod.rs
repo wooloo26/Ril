@@ -157,7 +157,7 @@ impl Checker<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::expr) fn check_for_loop(
+    pub(in crate::expr) fn check_per_loop(
         &mut self,
         env: &mut Env,
         expr_id: ExprId,
@@ -181,10 +181,10 @@ impl Checker<'_> {
             ..
         } = *ctx;
         if is_meta {
-            return self.check_meta_for(env, source, pattern, body, span);
+            return self.check_meta_per(env, source, pattern, body, span);
         }
         use crate::check::{RecurFrame, RecurSlot};
-        use crate::sct::{ForFoldState, LoopBreakTrack, LoopFrameKind};
+        use crate::sct::{LoopBreakTrack, LoopFrameKind, PerFoldState};
         use crate::solver::{Atom, Dbm, Place};
 
         let is_fold = state.is_some();
@@ -211,7 +211,7 @@ impl Checker<'_> {
                             st.value,
                             &norm_ann,
                             val_span,
-                            "for initial accumulator does not satisfy state refinement",
+                            "initial `per` accumulator does not satisfy state refinement",
                         );
                     }
                     (norm_ann, *inner)
@@ -231,7 +231,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0345,
                         self.ast(env.ctx.file).pattern(inner_pat).span,
-                        "for accumulator pattern must be irrefutable",
+                        "per accumulator pattern must be irrefutable",
                     );
                 }
             }
@@ -249,7 +249,7 @@ impl Checker<'_> {
         let mut slots = Vec::new();
         let mut init_constraints: Vec<(DefinitionId, ExprId)> = Vec::new();
         let mut all_state_defs: Vec<DefinitionId> = Vec::new();
-        let mut fold_state: Option<ForFoldState> = None;
+        let mut fold_state: Option<PerFoldState> = None;
 
         if let Some((st, acc_ty, inner_pat)) = evaluated_state {
             self.pattern(&mut loop_env, inner_pat, &acc_ty);
@@ -296,7 +296,7 @@ impl Checker<'_> {
                 simple_name,
                 acyclic_structural: acyclic,
             });
-            fold_state = Some(ForFoldState {
+            fold_state = Some(PerFoldState {
                 ty: acc_ty,
                 simple_def,
             });
@@ -373,10 +373,10 @@ impl Checker<'_> {
                     lang_source::diag::Diagnostic::error(
                         Code::E0120,
                         inv.span,
-                        "'where recur(...)' is not allowed on 'for' loops because finite iteration is guaranteed to terminate",
+                        "'where recur(...)' is not allowed on 'per' loops because finite iteration is guaranteed to terminate",
                     )
                     .with_help(
-                        "remove `where recur(...)`; `for` loops over ranges and collections terminate automatically",
+                        "remove `where recur(...)`; `per` loops over ranges and collections terminate automatically",
                     ),
                 );
             } else {
@@ -387,7 +387,7 @@ impl Checker<'_> {
         self.repack_all_unpacked(
             env,
             span,
-            "mutable invariant must be restored before entering 'for' loop",
+            "mutable invariant must be restored before entering 'per' loop",
         );
 
         let entry_dbm = {
@@ -420,7 +420,7 @@ impl Checker<'_> {
                 &mut entry_env,
                 &spec.invariants,
                 span,
-                "'for' loop invariant not satisfied on entry",
+                "'per' loop invariant not satisfied on entry",
             );
         }
 
@@ -537,7 +537,7 @@ impl Checker<'_> {
             Some(Ty::Unit)
         };
         loop_env.frame.recur_frame = Some(Box::new(RecurFrame {
-            kind: LoopFrameKind::For {
+            kind: LoopFrameKind::Per {
                 state: fold_state.clone(),
                 range_cursor_def,
                 break_expected,
@@ -615,13 +615,13 @@ impl Checker<'_> {
                         body,
                         &fs.ty,
                         body_span,
-                        "fold 'for' body does not satisfy accumulator refinement",
+                        "fold 'per' body does not satisfy accumulator refinement",
                     );
                 }
                 self.repack_all_unpacked(
                     &mut loop_env,
                     body_span,
-                    "mutable invariant must be restored at end of 'for' iteration",
+                    "mutable invariant must be restored at end of 'per' iteration",
                 );
                 if !spec.invariants.is_empty() && !loop_env.flow.refinements.dbm.unsat {
                     let mut next_dbm = loop_env.flow.refinements.dbm.clone();
@@ -671,7 +671,7 @@ impl Checker<'_> {
                         &mut next_env,
                         &spec.invariants,
                         span,
-                        "loop invariant is not preserved by 'for' iteration",
+                        "loop invariant is not preserved by 'per' iteration",
                     );
                 }
             }
@@ -682,7 +682,7 @@ impl Checker<'_> {
                 self.repack_all_unpacked(
                     &mut loop_env,
                     body_span,
-                    "mutable invariant must be restored at end of 'for' iteration",
+                    "mutable invariant must be restored at end of 'per' iteration",
                 );
                 if !spec.invariants.is_empty() {
                     if let Some(i_def) = range_cursor_def {
@@ -698,14 +698,14 @@ impl Checker<'_> {
                             &mut next_env,
                             &spec.invariants,
                             span,
-                            "loop invariant is not preserved by 'for' iteration",
+                            "loop invariant is not preserved by 'per' iteration",
                         );
                     } else {
                         self.verify_loop_invariants(
                             &mut loop_env,
                             &spec.invariants,
                             span,
-                            "loop invariant is not preserved by 'for' iteration",
+                            "loop invariant is not preserved by 'per' iteration",
                         );
                     }
                 }
@@ -865,7 +865,7 @@ impl Checker<'_> {
             return result_ty;
         }
 
-        // 0-state `for` without `else`: evaluates to `()`.
+        // 0-state `per` without `else`: evaluates to `()`.
         let mut out_dbm = exhaust_dbm;
         Self::project_out_loop_atoms(
             &mut out_dbm,
@@ -1541,7 +1541,7 @@ impl Checker<'_> {
                     "'loop ... else' exit block requires a bounded range cursor",
                 )
                 .with_help(
-                    "add a bounded range cursor like `loop 0..n as i { ... } else { ... }`, or exit via `break val`",
+                    "add a bounded range cursor like `loop 0..n as i { ... } else { ... }`, or exit via `leave val`",
                 ),
             );
         }
@@ -1763,7 +1763,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0707,
                         self.ast(env.ctx.file).expr(body).span,
-                        "bounded loop without 'else' must end every body path with 'recur(...)', 'break', 'return', '?', or 'panic'; for early value exit add 'else { ... }'",
+                        "bounded loop without 'else' must end every body path with 'recur(...)', 'leave', 'return', '?', or 'panic'; for early value exit add 'else { ... }'",
                     );
                 }
                 let mut exit_dbm = exit_env.flow.refinements.dbm;
@@ -2536,7 +2536,7 @@ impl Checker<'_> {
     }
 
     #[inline(never)]
-    fn check_meta_for(
+    fn check_meta_per(
         &mut self,
         env: &mut Env,
         source: ExprId,

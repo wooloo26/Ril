@@ -136,7 +136,7 @@ pkg fn fmt_fixed_safe(v: f64, decimals: 0..=12) -> str {
 
 -- Parses runtime `RIL_GC_STATS <json>` lines emitted to stderr when `RIL_GC_STATS=1`.
 pkg fn parse_gc_stats(stderr_text: str) -> ?GcReport {
-    for String::lines(stderr_text) as line {
+    per String::lines(stderr_text) as line {
         if let Some(rest) = String::strip_prefix(line, "RIL_GC_STATS ") &&
             let Ok(report) = Json::decode<GcReport>(rest) {
             return Some(report)
@@ -155,7 +155,7 @@ pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
         return out
     }
     let items = Json::as_array(root) ?? Json::get_as<[]Json::Value>(root, "benchmarks") ?? []
-    for items as item {
+    per items as item {
         let name = Json::get_as<str>(item, "name") ?? ""
         let c_ms = Json::get_as<f64>(item, "compile_ms") ?? 0.0
         let r_med = Json::get_as<f64>(item, "ril_median_ms") ?? 0.0
@@ -200,12 +200,12 @@ pkg mut fn summarize_samples(mut samples: []int) @no(gc) -> SampleStats {
     let drop = m / 20 + (if m % 20 > 0 { 1 } else { 0 })
     let p95_idx = if drop <= m { m - drop } else { 0 }
     let p95_ms = ns_to_ms(samples[p95_idx])
-    let total_ms = for ref samples as s, 0.0 as acc {
+    let total_ms = per ref samples as s, 0.0 as acc {
         acc + ns_to_ms(s)
     }
     let mean_ms = total_ms / Int::to_float<f64>(n)
     let variance = if n > 1 {
-        let sq_sum = for ref samples as s, 0.0 as acc {
+        let sq_sum = per ref samples as s, 0.0 as acc {
             let d = ns_to_ms(s) - mean_ms
             acc + d * d
         }
@@ -216,7 +216,7 @@ pkg mut fn summarize_samples(mut samples: []int) @no(gc) -> SampleStats {
     let stddev_ms = Math::sqrt(variance)
     -- `samples` is sorted ascending, so `|s - median|` is V-shaped around `mid`:
     -- merge outward in O(n) with zero allocations to obtain the `(mid - 1)`-th and `mid`-th deviations.
-    let (.., prev_dev, cur_dev) = for 0..=mid, (mid, mid, 0.0, 0.0) as (l, r, _prev_d, cur_d): (
+    let (.., prev_dev, cur_dev) = per 0..=mid, (mid, mid, 0.0, 0.0) as (l, r, _prev_d, cur_d): (
         0..=n,
         0..=n,
         f64,
@@ -253,7 +253,7 @@ pkg fn run_timed_cmd(
     runs: 1..,
     label: str,
 ) @Time::Clock @Process::Runner -> !<SampleStats, str> {
-    for 0..warmup {
+    per 0..warmup {
         let warm_out = Result::map_error(
             Process::run(Process::Command::(.{ program, args })),
             Process::message,
@@ -265,7 +265,7 @@ pkg fn run_timed_cmd(
     }
 
     let mut samples: []int = []
-    for 0..runs {
+    per 0..runs {
         let rt0 = Time::now_ns()
         let run_out = Result::map_error(
             Process::run(Process::Command::(.{ program, args })),
@@ -408,7 +408,7 @@ fn discover_suite_dir(
         })
     Array::sort_by(mut found, \a, b -> String::compare(a.0, b.0))
     Ok(
-        [for ref found as (stem, path) -> BenchEntry::(.{
+        [per ref found as (stem, path) -> BenchEntry::(.{
             suite,
             stem,
             key: "{suite}/{stem}",

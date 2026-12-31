@@ -13,7 +13,7 @@ fn solar_mass() -> f64 {
 }
 
 mut fn advance(mut s: [35]f64, dt: f64) -> () {
-    for 0..5 as i {
+    per 0..5 as i {
         let xi = s[i]
         let yi = s[5 + i]
         let zi = s[10 + i]
@@ -21,7 +21,7 @@ mut fn advance(mut s: [35]f64, dt: f64) -> () {
         var vxi = s[15 + i]
         var vyi = s[20 + i]
         var vzi = s[25 + i]
-        for (i + 1)..5 as j {
+        per (i + 1)..5 as j {
             let dx = xi - s[j]
             let dy = yi - s[5 + j]
             let dz = zi - s[10 + j]
@@ -40,7 +40,7 @@ mut fn advance(mut s: [35]f64, dt: f64) -> () {
         s[20 + i] = vyi
         s[25 + i] = vzi
     }
-    for 0..5 as k {
+    per 0..5 as k {
         s[k] = s[k] + dt * s[15 + k]
         s[5 + k] = s[5 + k] + dt * s[20 + k]
         s[10 + k] = s[10 + k] + dt * s[25 + k]
@@ -48,13 +48,13 @@ mut fn advance(mut s: [35]f64, dt: f64) -> () {
 }
 
 ref fn energy(ref s: [35]f64) -> f64 {
-    for 0..5 as i, 0.0 as e {
+    per 0..5 as i, 0.0 as e {
         let mi = s[30 + i]
         let vxi = s[15 + i]
         let vyi = s[20 + i]
         let vzi = s[25 + i]
         let ke = 0.5 * mi * (vxi * vxi + vyi * vyi + vzi * vzi)
-        let pe = for (i + 1)..5 as j, 0.0 as p {
+        let pe = per (i + 1)..5 as j, 0.0 as p {
             let dx = s[i] - s[j]
             let dy = s[5 + i] - s[5 + j]
             let dz = s[10 + i] - s[10 + j]
@@ -120,7 +120,7 @@ fn main() @io -> () {
     var px = 0.0
     var py = 0.0
     var pz = 0.0
-    for 0..5 as i {
+    per 0..5 as i {
         let m = s[30 + i]
         px += s[15 + i] * m
         py += s[20 + i] * m
@@ -134,7 +134,7 @@ fn main() @io -> () {
     if !(e0 > -0.169076 && e0 < -0.169074) {
         Sys::exit_immediate(1)
     }
-    for 0..50000 {
+    per 0..50000 {
         advance(mut s, 0.01)
     }
     let e1 = energy(ref s)

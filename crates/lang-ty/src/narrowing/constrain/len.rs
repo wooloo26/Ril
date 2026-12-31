@@ -233,7 +233,7 @@ impl Checker<'_> {
                     self.constrain_len_expr(dctx, dbm, target, tail);
                 }
             }
-            Expr::For { .. } | Expr::Loop { .. } => {
+            Expr::Per { .. } | Expr::Loop { .. } => {
                 if let Some(proofs) = dctx.call_proofs.get(&expr) {
                     for cp in proofs {
                         if let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {

@@ -8,7 +8,7 @@ exclusive, must-consume host handles:
 - Block-scoped reservations forbid slot replacement, aliasing/escape, and early
   conflicting handoff, and are deterministically deactivated at lexical `.leaveScope`.
 - `defer` bodies must evaluate to `()` (`E0301`), forbid unhandled `ctl` (`E0616`),
-  forbid escaping `return`/`break`/`continue`/`?` (`E0707`), and require covering
+  forbid escaping `return`/`leave`/`onward`/`?` (`E0707`), and require covering
   handlers to precede the `defer` (`E0612`). -/
 namespace AccessModel.Integrated
 

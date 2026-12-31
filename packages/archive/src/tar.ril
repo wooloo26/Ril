@@ -19,7 +19,7 @@ pub type nom Entry(.{
 
 fn is_all_zero_block(block: bytes) -> bool {
     let n = len(block)
-    for 0..n as i {
+    per 0..n as i {
         if block[i] != 0 {
             return false
         }
@@ -33,9 +33,9 @@ fn parse_cstr_slice(block: bytes, offset: U62, max_len: U62) -> !<str, Archive::
         return Err(Archive::Error::CorruptArchive("truncated tar header field"))
     }
     var actual: U62 = 0
-    for 0..max_len as i {
+    per 0..max_len as i {
         if block[offset + i] == 0 {
-            break
+            leave
         }
         actual += 1
     }
@@ -54,23 +54,23 @@ fn parse_octal_field(block: bytes, offset: U62, max_len: U62) -> !<U62, Archive:
     var pos: U62 = 0
     loop {
         if pos >= max_len {
-            break
+            leave
         }
         let b = block[offset + pos]
         if b == ' ' || b == 0 {
             pos += 1
             recur()
         }
-        break
+        leave
     }
     var acc: U62 = 0
     loop {
         if pos >= max_len {
-            break
+            leave
         }
         let b = block[offset + pos]
         if b == 0 || b == ' ' {
-            break
+            leave
         }
         if !in(b, '0'..='7') {
             return Err(Archive::Error::CorruptArchive("invalid octal digit in tar header"))
@@ -88,7 +88,7 @@ fn parse_octal_field(block: bytes, offset: U62, max_len: U62) -> !<U62, Archive:
 
 -- Treat the checksum bytes as spaces both when writing and when verifying.
 ref fn header_checksum(ref block: []U8) -> int where Len<block> == TAR_BLOCK {
-    for 0..TAR_BLOCK as i, 0 as sum {
+    per 0..TAR_BLOCK as i, 0 as sum {
         let b = if in(i, 148..156) { ' ' } else { block[i] }
         sum + b
     }
@@ -110,7 +110,7 @@ where
     }
     let digits = width - 1
     var v = value
-    for 0..digits as i {
+    per 0..digits as i {
         let pos = offset + (digits - 1 - i)
         hdr[pos] = (v & 7) + '0'
         v >>= 3
@@ -132,7 +132,7 @@ fn padding(size: U62) -> 0..TAR_BLOCK {
 -- Mode occupies seven octal digits. Size and Unix modification time each occupy eleven.
 pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
     let mut b = Bytes::Builder::create()
-    for entries as entry {
+    per entries as entry {
         let clean_path = Archive::validate_entry_path(entry._.path)?
         let path_bytes = String::encode_utf8(clean_path)
         let plen = len(path_bytes)
@@ -143,8 +143,8 @@ pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
         }
         let dlen = len(entry._.data)
 
-        let mut hdr: [TAR_BLOCK]U8 = [for 0..TAR_BLOCK -> 0]
-        for 0..plen as i {
+        let mut hdr: [TAR_BLOCK]U8 = [per 0..TAR_BLOCK -> 0]
+        per 0..plen as i {
             hdr[i] = path_bytes[i]
         }
         write_octal(mut hdr, 100, 8, entry._.mode)?
@@ -156,7 +156,7 @@ pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
         hdr[156] = '0'
         -- ustar magic "ustar\0" at 257..263 and version "00" at 263..265
         let magic = bytes"ustar\x0000"
-        for 0..8 as mi {
+        per 0..8 as mi {
             hdr[257 + mi] = magic[mi]
         }
 
@@ -166,12 +166,12 @@ pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
 
         Bytes::Builder::push(mut b, Bytes::from_slice(ref hdr, 0, TAR_BLOCK))
         Bytes::Builder::push(mut b, entry._.data)
-        for 0..padding(dlen) {
+        per 0..padding(dlen) {
             Bytes::Builder::push_u8(mut b, 0)
         }
     }
     -- Two zero blocks terminate the archive.
-    for 0..(2 * TAR_BLOCK) {
+    per 0..(2 * TAR_BLOCK) {
         Bytes::Builder::push_u8(mut b, 0)
     }
     Ok(Bytes::Builder::finish(ref b))
@@ -216,11 +216,11 @@ pub fn list_entries() @Archive::Source -> new !<[]Archive::EntryMeta, Archive::E
     var offset: U62 = 0
     loop {
         if offset > total || total - offset < TAR_BLOCK {
-            break
+            leave
         }
         let hdr = Archive::Source::read_at(offset, TAR_BLOCK)?
         if is_all_zero_block(hdr) {
-            break
+            leave
         }
         let entry_meta = parse_tar_header(hdr)?
         Array::push(mut out, entry_meta)
@@ -241,11 +241,11 @@ pub fn read_entry(target_path: str) @Archive::Source -> !<bytes, Archive::Error>
     var offset: U62 = 0
     loop {
         if offset > total || total - offset < TAR_BLOCK {
-            break
+            leave
         }
         let hdr = Archive::Source::read_at(offset, TAR_BLOCK)?
         if is_all_zero_block(hdr) {
-            break
+            leave
         }
         let entry_meta = parse_tar_header(hdr)?
         let data_off = offset + TAR_BLOCK

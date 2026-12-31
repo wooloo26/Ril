@@ -59,7 +59,7 @@ pub ref fn back<T>(ref d: Deque<T>) -> ?T {
 -- Removes and returns the front element of `d` in amortized O(1), or `None` if empty.
 pub mut fn pop_front<T>(mut d: Deque<T>) @gc -> ?T {
     if Core::len(ref d._.front) == 0 {
-        for 0..Core::len(ref d._.back) {
+        per 0..Core::len(ref d._.back) {
             if let Some(v) = Array::pop(mut d._.back) {
                 Array::push(mut d._.front, v)
             }
@@ -71,7 +71,7 @@ pub mut fn pop_front<T>(mut d: Deque<T>) @gc -> ?T {
 -- Removes and returns the back element of `d` in amortized O(1), or `None` if empty.
 pub mut fn pop_back<T>(mut d: Deque<T>) @gc -> ?T {
     if Core::len(ref d._.back) == 0 {
-        for 0..Core::len(ref d._.front) {
+        per 0..Core::len(ref d._.front) {
             if let Some(v) = Array::pop(mut d._.front) {
                 Array::push(mut d._.back, v)
             }

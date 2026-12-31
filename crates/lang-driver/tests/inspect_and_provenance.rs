@@ -899,7 +899,7 @@ pub fn bad_next(xs: []int, i: int |> InBounds<xs>) -> int {
     // 2. Resizing `xs` inside a loop emits an explicit loop-invalidation note for `len(xs)`.
     let resize_src = r#"
 pub mut fn bad_pop_in_loop(mut xs: []int, i: int |> InBounds<xs>, n: Nat) -> () {
-    for 0..n as _ {
+    per 0..n as _ {
         let _ = Array::pop(mut xs)
         let _ = xs[i]
     }
@@ -916,7 +916,7 @@ pub mut fn bad_pop_in_loop(mut xs: []int, i: int |> InBounds<xs>, n: Nat) -> () 
     // 3. Element-only mutation `xs[0] = 0` preserves `len(xs)` and must NOT emit a false len-invalidation note.
     let elem_only_src = r#"
 pub mut fn bad_elem_write_only(mut xs: []int |> NonEmpty, i: int |> InBounds<xs>, n: Nat) -> () {
-    for 0..n as _ {
+    per 0..n as _ {
         xs[0] = 0
         let _ = xs[i + 1]
     }

@@ -161,7 +161,7 @@ fn write_bytes_host(path: str, data: bytes) @io @gc -> !<(), Error> {
 
 fn read_dir_host(path: str) @io @gc -> new !<[]DirEntry, Error> {
     let raw = Result::map_error(read_dir_raw(path), decode_error)?
-    Ok([for raw as (name, tag) -> DirEntry::(.{ name, kind: decode_kind(tag) })])
+    Ok([per raw as (name, tag) -> DirEntry::(.{ name, kind: decode_kind(tag) })])
 }
 
 fn metadata_host(path: str) @io @gc -> !<Metadata, Error> {
@@ -718,7 +718,7 @@ pub fn write_text(path: str, text: str) @Write @gc -> !<(), Error> {
 
 -- Crash-safely writes `data` to `path` via unique sibling temp file (`O_CREAT|O_EXCL`), `sync`, atomic `rename`, and parent `sync`.
 pub fn write_atomic(path: str, data: bytes) @Write @gc -> !<(), Error> {
-    for 0..64 as attempt {
+    per 0..64 as attempt {
         let tmp = if attempt == 0 {
             "{path}.ril_tmp"
         } else {
@@ -731,7 +731,7 @@ pub fn write_atomic(path: str, data: bytes) @Write @gc -> !<(), Error> {
             append: false,
         })
         match File::open_write(tmp, opts) {
-            Err(Error::AlreadyExists) -> continue
+            Err(Error::AlreadyExists) -> onward
             Err(e) -> return Err(e)
             Ok(file) -> {
                 var committed = false
@@ -783,7 +783,7 @@ pub fn copy_dir_all(src: str, dst: str) @FileSystem @gc -> !<(), Error> {
         Write::create_dir_all(cur_dst)?
         let entries = Read::read_dir(cur_src)?
         let mut subdirs: [](str, str) = []
-        for entries as entry {
+        per entries as entry {
             let from = Path::join(cur_src, entry._.name)
             let to = Path::join(cur_dst, entry._.name)
             match entry._.kind {
@@ -815,7 +815,7 @@ pub fn walk(root: str, should_skip_dir: fn(str) @& -> bool) @Read @gc -> new !<[
         }
         let entries = Read::read_dir(dir)?
         let mut subdirs: []str = []
-        for entries as entry {
+        per entries as entry {
             let full = Path::join(dir, entry._.name)
             match entry._.kind {
                 FileKind::Dir -> {
@@ -928,7 +928,7 @@ fn dir_prefix(norm: str) @gc -> str {
 }
 
 ref fn resolve_mem_links(ref symlinks: [str: str], p: str) @gc -> !<str, Error> {
-    for 0..16, Path::normalize(p) as cur {
+    per 0..16, Path::normalize(p) as cur {
         match symlinks?[cur] {
             None -> return Ok(cur)
             Some(target) ->
@@ -963,7 +963,7 @@ fn overwrite_bytes_at(prev: bytes, offset: U62, patch: bytes) @gc -> bytes {
     let prev_len = len(prev)
     let end = if offset <= U62_MAX - patch_len { offset + patch_len } else { U62_MAX }
     let out_len = if end > prev_len { end } else { prev_len }
-    let mut buf: []U8 = [for 0..out_len -> 0]
+    let mut buf: []U8 = [per 0..out_len -> 0]
     if prev_len > 0 && prev_len <= out_len {
         Bytes::copy_slice(mut buf, 0, prev, 0, prev_len)
     }
@@ -984,7 +984,7 @@ fn resize_bytes(prev: bytes, new_len: U62) @gc -> bytes {
     if new_len < prev_len {
         return Bytes::from_slice(prev, 0, new_len)
     }
-    let mut buf: []U8 = [for 0..new_len -> 0]
+    let mut buf: []U8 = [per 0..new_len -> 0]
     if prev_len > 0 {
         Bytes::copy_slice(mut buf, 0, prev, 0, prev_len)
     }
@@ -1086,7 +1086,7 @@ pub sub Memory {
     -- Returns an immutable snapshot of all files currently reachable by path in `mem`.
     pub ref fn snapshot(ref mem: Memory) @gc -> new [str: bytes] {
         let mut out: [str: bytes] = [:]
-        for ref mem._.paths as (p, ino) {
+        per ref mem._.paths as (p, ino) {
             if in(ino, ref mem._.inodes) {
                 out[p] = mem._.inodes[ino].data
             }
@@ -1113,7 +1113,7 @@ pub with fn memory(
         var next_handle: 1,
         var clock_ms: start_ms,
     })
-    for initial as (k, v) {
+    per initial as (k, v) {
         let norm = Path::normalize(k)
         Memory::unlink(mut state, norm)
         let ino = Memory::insert_inode(mut state, v)
@@ -1191,10 +1191,10 @@ where
         }
         let mut seen: Set<str> = Set::create<str>()
         let mut entries: []DirEntry = []
-        for ref state._.paths as (k, _) {
+        per ref state._.paths as (k, _) {
             add_entry(mut seen, mut entries, prefix, k, FileKind::File)
         }
-        for ref state._.symlinks as (k, _) {
+        per ref state._.symlinks as (k, _) {
             add_entry(mut seen, mut entries, prefix, k, FileKind::Symlink)
         }
         Ok(entries)
@@ -1222,12 +1222,12 @@ where
 
     ref fn mem_dir_exists(norm: str) @gc &up(ref state) -> bool {
         let prefix = dir_prefix(norm)
-        for ref state._.paths as (k, _) {
+        per ref state._.paths as (k, _) {
             if String::starts_with(k, prefix) {
                 return true
             }
         }
-        for ref state._.symlinks as (k, _) {
+        per ref state._.symlinks as (k, _) {
             if String::starts_with(k, prefix) {
                 return true
             }
@@ -1427,13 +1427,13 @@ where
         let norm = Path::normalize(p)
         let prefix = dir_prefix(norm)
         let ks = Map::keys(ref state._.paths)
-        for ks as k {
+        per ks as k {
             if k == norm || String::starts_with(k, prefix) {
                 let _ = Memory::unlink(mut state, k)
             }
         }
         let lks = Map::keys(ref state._.symlinks)
-        for lks as k {
+        per lks as k {
             if k == norm || String::starts_with(k, prefix) {
                 let _ = Map::remove(mut state._.symlinks, k)
             }

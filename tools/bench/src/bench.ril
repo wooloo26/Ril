@@ -215,7 +215,7 @@ pkg fn run_bench_cli(
     let mut regressions: []str = []
     let results: []BenchResult = {
         let mut out: []BenchResult = []
-        for bench_entries as entry {
+        per bench_entries as entry {
             match run_one(cfg, entry) {
                 Ok(res) -> {
                     let c_txt = String::pad_start(Common::fmt_fixed_safe(res._.compile_ms, 1), 7)

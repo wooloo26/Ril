@@ -14,8 +14,8 @@ mut fn mul_av(ref v: []f64, mut out: []f64) -> () {
     if len(ref out) < n {
         return
     }
-    for 0..n as i {
-        let sum = for 0..n as j, 0.0 as acc {
+    per 0..n as i {
+        let sum = per 0..n as j, 0.0 as acc {
             acc + eval_a(i, j) * v[j]
         }
         out[i] = sum
@@ -27,8 +27,8 @@ mut fn mul_atv(ref v: []f64, mut out: []f64) -> () {
     if len(ref out) < n {
         return
     }
-    for 0..n as i {
-        let sum = for 0..n as j, 0.0 as acc {
+    per 0..n as i {
+        let sum = per 0..n as j, 0.0 as acc {
             acc + eval_a(j, i) * v[j]
         }
         out[i] = sum
@@ -41,7 +41,7 @@ fn main() -> () {
     let mut v = Array::repeat(0.0, n)
     let mut tmp = Array::repeat(0.0, n)
 
-    for 0..10 {
+    per 0..10 {
         mul_av(ref u, mut tmp)
         mul_atv(ref tmp, mut v)
         mul_av(ref v, mut tmp)
@@ -54,7 +54,7 @@ fn main() -> () {
     }
     var vbv = 0.0
     var vv = 0.0
-    for 0..m as i {
+    per 0..m as i {
         vbv += u[i] * v[i]
         vv += v[i] * v[i]
     }

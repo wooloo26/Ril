@@ -350,7 +350,7 @@ pub fn snapshot_aliases() -> (!<int, str>, !<int, str>) {
                 true,
             ),
             (
-                "let xs = Fallible::batch(); loop 0..len(xs) as i..end { match xs[i] { Ok(_) -> (); Err(_) -> () }; break } else { () }",
+                "let xs = Fallible::batch(); loop 0..len(xs) as i..end { match xs[i] { Ok(_) -> (); Err(_) -> () }; leave } else { () }",
                 false,
             ),
             ("let _ = Fallible::varying_batch(flag)", false),
@@ -359,7 +359,7 @@ pub fn snapshot_aliases() -> (!<int, str>, !<int, str>) {
                 true,
             ),
             (
-                "let xs = Fallible::varying_batch(flag); loop 0..len(xs) as i..end { match xs[i] { Ok(_) -> (); Err(_) -> () }; break } else { () }",
+                "let xs = Fallible::varying_batch(flag); loop 0..len(xs) as i..end { match xs[i] { Ok(_) -> (); Err(_) -> () }; leave } else { () }",
                 false,
             ),
             ("let _ = Fallible::lookup_table()", false),
@@ -368,7 +368,7 @@ pub fn snapshot_aliases() -> (!<int, str>, !<int, str>) {
                 true,
             ),
             (
-                "let es = Map::entries(Fallible::lookup_table()); loop 0..len(es) as i..end { let (_, item) = es[i]; match item { Ok(_) -> (); Err(_) -> () }; break } else { () }",
+                "let es = Map::entries(Fallible::lookup_table()); loop 0..len(es) as i..end { let (_, item) = es[i]; match item { Ok(_) -> (); Err(_) -> () }; leave } else { () }",
                 false,
             ),
             (

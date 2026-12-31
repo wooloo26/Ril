@@ -85,7 +85,7 @@ mut fn skip_comment(mut c: Bytes::Cursor) -> () {
 mut fn skip_ws_and_comments(mut c: Bytes::Cursor) -> () {
     let data = c._.data
     let max_steps = len(data) - Bytes::Cursor::position(ref c) + 2
-    for 0..max_steps {
+    per 0..max_steps {
         skip_inline_ws(mut c)
         match Bytes::Cursor::peek(ref c) {
             Some('#') -> skip_comment(mut c)
@@ -119,7 +119,7 @@ mut fn parse_hex_n(mut c: Bytes::Cursor, digits: U62) -> !<int, Error> {
     if pos + digits > len(data) {
         return Err(Error::Syntax(pos, "unterminated unicode escape"))
     }
-    let val = for 0..digits as k, 0 as acc {
+    let val = per 0..digits as k, 0 as acc {
         let d = hex_val(data[pos + k])
         if d < 0 {
             return Err(Error::Syntax(pos + k, "invalid hex digit in unicode escape"))
@@ -181,7 +181,7 @@ mut fn parse_multiline_basic_string(mut c: Bytes::Cursor) -> !<str, Error> {
     let mut out = Bytes::Builder::create()
     let start = Bytes::Cursor::position(ref c)
     let max_steps = len(c._.data) - start + 1
-    for 0..max_steps {
+    per 0..max_steps {
         if Bytes::Cursor::consume(mut c, bytes"\"\"\"") {
             consume_trailing_quotes(mut c, mut out)
             return decode_text(Bytes::Builder::finish(ref out), start)
@@ -224,7 +224,7 @@ mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, Error> {
     let max_steps = n - init_pos + 1
     var pos: U62 = init_pos
     var seg_start: U62 = init_pos
-    for 0..max_steps {
+    per 0..max_steps {
         if pos >= n {
             return Err(Error::UnexpectedEof)
         }
@@ -266,12 +266,12 @@ mut fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, Error> {
     let data = c._.data
     let body_start = Bytes::Cursor::position(ref c)
     let n = len(data)
-    for body_start..n as pos {
+    per body_start..n as pos {
         let ch = data[pos]
         if !multiline && (ch == '\n' || ch == '\r') {
             return Err(Error::Syntax(pos, "newline in single-line literal string"))
         }
-        if ch != '\'' { continue }
+        if ch != '\'' { onward }
         if !multiline {
             Bytes::Cursor::set_position(mut c, pos + 1)
             return decode_text(data[body_start..pos], body_start)
@@ -311,10 +311,10 @@ mut fn parse_key_path(mut c: Bytes::Cursor) -> !<[]str, Error> {
         let mut parts: []str = []
         Array::push(mut parts, parse_single_key(mut c)?)
         let max_parts = len(c._.data) - Bytes::Cursor::position(ref c) + 1
-        for 0..max_parts {
+        per 0..max_parts {
             skip_inline_ws(mut c)
             if !Bytes::Cursor::consume_byte(mut c, '.') {
-                break
+                leave
             }
             Array::push(mut parts, parse_single_key(mut c)?)
         }
@@ -339,7 +339,7 @@ fn parse_radix_int(text: str, radix: int, pos: U62) -> !<int, Error> {
         return Err(Error::Syntax(pos, "empty radix integer"))
     }
     var acc = 0
-    for 0..n as i {
+    per 0..n as i {
         let d = hex_val(raw[i])
         if !in(d, 0..radix) {
             return Err(Error::Syntax(pos, "invalid digit in radix integer"))
@@ -479,7 +479,7 @@ fn update_path(root: Table, path: []str, edit: Edit, inline: bool = false) -> !<
     let n = len(path)
     if n == 0 { return Ok(root) }
     let mut parents: []Parent = []
-    let leaf = for 0..(n - 1) as i, root as table {
+    let leaf = per 0..(n - 1) as i, root as table {
         let key = path[i]
         match table?[key] {
             Some(Value::Array(items)) -> {
@@ -503,7 +503,7 @@ fn update_path(root: Table, path: []str, edit: Edit, inline: bool = false) -> !<
     }
     let changed = apply_edit(leaf, path[n - 1], edit)?
     let count = len(ref parents)
-    let result = for 0..count as i, changed as child {
+    let result = per 0..count as i, changed as child {
         match parents[count - i - 1] {
             Parent::Field(table, key) -> with_key(table, key, Value::Table(child))
             Parent::LastItem(table, key, items) -> {
@@ -623,7 +623,7 @@ mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, Error> {
     let mut items: []Value = []
     -- Each non-final step consumes a scalar, opening delimiter, comma or closing delimiter.
     let remaining = Bytes::Cursor::remaining(ref c)
-    for 0..=remaining, Step::WantValue as step {
+    per 0..=remaining, Step::WantValue as step {
         match step {
             Step::WantValue -> start_value(mut c, mut frames, len(ref items))?
             Step::Complete(value) -> {
@@ -646,7 +646,7 @@ pub fn parse(text: str) -> !<Value, Error> {
     var root: [str: Value] = [:]
     var current_section: []str = []
     let max_steps = len(c._.data) + 2
-    for 0..max_steps {
+    per 0..max_steps {
         skip_ws_and_comments(mut c)
         if Bytes::Cursor::is_eof(ref c) {
             return Ok(Value::Table(root))
@@ -696,7 +696,7 @@ fn is_bare_key_str(s: str) -> bool {
     if len(raw) == 0 {
         return false
     }
-    for raw as b {
+    per raw as b {
         if !is_bare_key_byte(b) {
             return false
         }
@@ -709,10 +709,10 @@ fn format_basic_string(s: str) -> str {
     let n = len(scalars)
     let mut b = String::Builder::create()
     String::Builder::push(mut b, "\"")
-    let tail = for 0..n as i, 0 as start {
+    let tail = per 0..n as i, 0 as start {
         let ch = scalars[i]
         if ch >= ' ' && ch != 0x7F && ch != '"' && ch != '\\' {
-            continue start
+            onward start
         }
         if in(start, 0..i) {
             String::Builder::push(mut b, s[start..i])
@@ -758,7 +758,7 @@ fn format_float(f: f64) -> str {
 }
 
 fn sorted_keys(tbl: [str: Value]) -> new []str {
-    let mut ks: []str = [for tbl as (k, _) -> k]
+    let mut ks: []str = [per tbl as (k, _) -> k]
     Array::sort_by(mut ks, compare<str>)
     ks
 }
@@ -771,7 +771,7 @@ type sum InlinePart {
 mut fn write_inline(mut out: String::Builder, value: Value) -> () {
     let mut parts = [InlinePart::Item(value)]
     loop @diverge {
-        let Some(part) = Array::pop(mut parts) else { break }
+        let Some(part) = Array::pop(mut parts) else { leave }
         match part {
             InlinePart::Text(text) -> String::Builder::push(mut out, text)
             InlinePart::Item(item) -> start_inline(mut out, mut parts, item)
@@ -790,7 +790,7 @@ mut fn start_inline(mut out: String::Builder, mut parts: []InlinePart, item: Val
         Value::Array(items) -> {
             String::Builder::push(mut out, "[")
             Array::push(mut parts, InlinePart::Text("]"))
-            for 0..len(items) as step {
+            per 0..len(items) as step {
                 let i = len(items) - 1 - step
                 Array::push(mut parts, InlinePart::Item(items[i]))
                 if i > 0 { Array::push(mut parts, InlinePart::Text(", ")) }
@@ -800,7 +800,7 @@ mut fn start_inline(mut out: String::Builder, mut parts: []InlinePart, item: Val
             let keys = sorted_keys(table)
             String::Builder::push(mut out, "{{ ")
             Array::push(mut parts, InlinePart::Text(" }}"))
-            for 0..len(keys) as step {
+            per 0..len(keys) as step {
                 let i = len(keys) - 1 - step
                 let key = keys[i]
                 if let Some(field) = table?[key] {
@@ -817,7 +817,7 @@ fn is_table_array(items: []Value) -> bool {
     if len(items) == 0 {
         return false
     }
-    for items as item {
+    per items as item {
         match item {
             Value::Table(_) -> ()
             _ -> return false
@@ -835,15 +835,15 @@ mut fn write_section(mut out: String::Builder, mut pending: []Section, section: 
         String::Builder::push(mut out, "\n{header}\n")
     }
     let mut children: []Section = []
-    for sorted_keys(section.fields) as key {
-        let Some(value) = section.fields?[key] else { continue }
+    per sorted_keys(section.fields) as key {
+        let Some(value) = section.fields?[key] else { onward }
         let name = format_key(key)
         let path = if prefix == "" { name } else { "{prefix}.{name}" }
         match value {
             Value::Table(fields) ->
                 Array::push(mut children, Section.{ path, fields, array: false })
             Value::Array(items) if is_table_array(items) -> {
-                for items as item {
+                per items as item {
                     if let Value::Table(fields) = item {
                         Array::push(mut children, Section.{ path, fields, array: true })
                     }
@@ -868,7 +868,7 @@ pub fn stringify(val: Value) -> str {
         Value::Table(fields) -> {
             let mut pending = [Section.{ path: "", fields, array: false }]
             loop @diverge {
-                let Some(section) = Array::pop(mut pending) else { break }
+                let Some(section) = Array::pop(mut pending) else { leave }
                 write_section(mut out, mut pending, section)
                 recur()
             }
@@ -901,12 +901,12 @@ pub fn to_value<T>(val: T) -> Value {
         <f64> -> Value::Float(val)
         <str> -> Value::Str(val)
         <Value> -> val
-        <[]let E> -> Value::Array([for val as elem -> to_value(elem)])
-        <[str: let V]> -> Value::Table([for val as (k, v) -> k: to_value(v)])
+        <[]let E> -> Value::Array([per val as elem -> to_value(elem)])
+        <[str: let V]> -> Value::Table([per val as (k, v) -> k: to_value(v)])
         <_::(.{ .. })> -> {
             let frozen = {
                 let mut tbl: [str: Value] = [:]
-                meta for Meta::fields(<T>) as f {
+                meta per Meta::fields(<T>) as f {
                     meta match <T._.[f.key]> {
                         <?let U> -> {
                             let ov: ?U = val._.[f.key]
@@ -924,7 +924,7 @@ pub fn to_value<T>(val: T) -> Value {
         <.{ .. }> -> {
             let frozen = {
                 let mut tbl: [str: Value] = [:]
-                meta for Meta::fields(<T>) as f {
+                meta per Meta::fields(<T>) as f {
                     meta match <T.[f.key]> {
                         <?let U> -> {
                             let ov: ?U = val.[f.key]
@@ -993,16 +993,16 @@ fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
         <?let U> -> Ok(Some(from_value_at<U>(val, path)?))
         <[]let E> -> match val {
             Value::Array(items) ->
-                Ok([for 0..len(items) as i -> from_value_at<E>(items[i], "{path}[{i}]")?])
+                Ok([per 0..len(items) as i -> from_value_at<E>(items[i], "{path}[{i}]")?])
             _ -> Err(Error::TypeMismatch(path, "array", kind_name(val)))
         }
         <[str: let V]> -> match val {
-            Value::Table(tbl) -> Ok([for tbl as (k, v) -> k: from_value_at<V>(v, "{path}.{k}")?])
+            Value::Table(tbl) -> Ok([per tbl as (k, v) -> k: from_value_at<V>(v, "{path}.{k}")?])
             _ -> Err(Error::TypeMismatch(path, "table", kind_name(val)))
         }
         <_::(.{ .. })> -> match val {
             Value::Table(tbl) -> {
-                let rec = .{ for Meta::fields(<T>) as f -> (f.key): match tbl?[f.key] {
+                let rec = .{ per Meta::fields(<T>) as f -> (f.key): match tbl?[f.key] {
                     Some(fv) -> from_value_at<T._.[f.key]>(fv, "{path}.{f.key}")?
                     None -> decode_missing<T._.[f.key]>("{path}.{f.key}")?
                 } }
@@ -1013,7 +1013,7 @@ fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
         <.{ .. }> -> match val {
             Value::Table(tbl) ->
                 Ok(
-                    .{ for Meta::fields(<T>) as f -> (f.key): match tbl?[f.key] {
+                    .{ per Meta::fields(<T>) as f -> (f.key): match tbl?[f.key] {
                         Some(fv) -> from_value_at<T.[f.key]>(fv, "{path}.{f.key}")?
                         None -> decode_missing<T.[f.key]>("{path}.{f.key}")?
                     } }

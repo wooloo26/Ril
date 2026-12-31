@@ -848,8 +848,8 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> !<TypeNode, Diagnos
         State::close_delim(")")?
         return Ok(TypeNode::Unit)
     }
-    if !pattern && State::is_text("for") {
-        let (.., pat, iterable) = ParseExpr::parse_for_clause(false)?
+    if !pattern && State::is_text("per") {
+        let (.., pat, iterable) = ParseExpr::parse_per_clause(false)?
         State::skip_lines()
         State::require_text("->")?
         State::skip_lines()
@@ -894,7 +894,7 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> !<TypeNode, Diagnos
             }
             Ok(Parser::ty(only)._.value)
         }
-        _ -> Ok(TypeNode::Tuple([for elements as (_, st, ty) -> (st, ty)]))
+        _ -> Ok(TypeNode::Tuple([per elements as (_, st, ty) -> (st, ty)]))
     }
 }
 
@@ -909,7 +909,7 @@ fn parse_nominal_or_sum_pattern(outer: ?Name) @Parser -> new !<TypeNode, Diagnos
             0 -> Parser::add_ty(sp, TypeNode::Unit)
             1 -> items[0]
             _ -> {
-                let elems: [](Storage, TypeId) = [for items as item -> (
+                let elems: [](Storage, TypeId) = [per items as item -> (
                     Nodes::plain_storage(),
                     item,
                 )]
@@ -1006,8 +1006,8 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
                 State::skip_lines()
             } else {
                 let attrs = ParseStmt::parse_member_attributes()?
-                if !pattern && len(attrs) == 0 && len(ref fields) == 0 && State::is_text("for") {
-                    let (.., pat, iterable) = ParseExpr::parse_for_clause(false)?
+                if !pattern && len(attrs) == 0 && len(ref fields) == 0 && State::is_text("per") {
+                    let (.., pat, iterable) = ParseExpr::parse_per_clause(false)?
                     State::skip_lines()
                     State::require_text("->")?
                     State::skip_lines()
@@ -1105,8 +1105,8 @@ fn parse_sum_literal_type() @Parser -> new !<TypeNode, Diagnostic> {
     State::separators()
     loop @diverge {
         if !State::is_text("}}") {
-            let item = if State::is_text("for") {
-                let (.., pat, iterable) = ParseExpr::parse_for_clause(false)?
+            let item = if State::is_text("per") {
+                let (.., pat, iterable) = ParseExpr::parse_per_clause(false)?
                 State::skip_lines()
                 State::require_text("->")?
                 State::skip_lines()

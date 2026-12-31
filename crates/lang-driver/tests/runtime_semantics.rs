@@ -293,7 +293,7 @@ eff Stop {
 type Cell = .{ val: int }
 
 fn each_range(lo: int, hi: int, f: fn(int) @& -> ()) -> () {
-    for lo..hi as i {
+    per lo..hi as i {
         f(i)
     }
 }
@@ -820,7 +820,7 @@ fn tier1_fresh(n: int) -> int {
 -- Tier 1 inside loop: fresh per-iteration record reused in place
 fn tier1_loop_fresh(n: int) -> int {
     var acc = 0
-    for 0..n as i {
+    per 0..n as i {
         let p = Point.{ x: i, y: 1.0 }
         let q = p |> derive(d) { d.x = d.x * 2 }
         acc += q.x
@@ -849,7 +849,7 @@ fn guard_nested_child() -> (int, int) {
 fn guard_outer_loop_base() -> int {
     let base = Point.{ x: 3, y: 1.0 }
     var sum = 0
-    for 0..4 as i {
+    per 0..4 as i {
         let next = base |> derive(d) { d.x = d.x + i }
         sum += next.x
     }
@@ -971,7 +971,7 @@ fn call_win2() -> int {
 
 -- Win 3a: Summary proves plain `xs` does not escape even though return type is non-scalar `?I32`
 fn first_pos(xs: []I32) -> ?I32 {
-    for xs as x {
+    per xs as x {
         if x > 0 { return Some(x) }
     }
     None

@@ -40,7 +40,7 @@ pub fn empty<T>() -> Iter<T> {
 -- Creates a lazy iterator over immutable array `xs`.
 pub fn from_array<T>(xs: []T) -> Iter<T> {
     Iter::(\-> {
-        for xs as item {
+        per xs as item {
             Gen::Yield<T>::send(item)
         }
     })
@@ -50,7 +50,7 @@ pub fn from_array<T>(xs: []T) -> Iter<T> {
 pub fn range(start: int, end: int) -> Iter<int> {
     Iter::(\-> {
         if start < end {
-            for start..end as i {
+            per start..end as i {
                 Gen::Yield<int>::send(i)
             }
         }

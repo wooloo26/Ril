@@ -177,7 +177,7 @@ pkg fn wrap_parens(doc: DocId, depth: int) @Fmt -> DocId {
     if depth <= 0 {
         return doc
     }
-    for 0..depth, doc as cur {
+    per 0..depth, doc as cur {
         let l = text("(")
         let r = text(")")
         concat([l, cur, r])
@@ -233,7 +233,7 @@ pkg ref fn delimited_list(
     let first_pad = if pad_flat { line() } else { soft_line() }
     Array::push(mut inner, first_pad)
 
-    for 0..n as idx {
+    per 0..n as idx {
         let item = items[idx]
         let (leading, had_leading) = Fmt::emit_leading(item._.span._.start, idx > 0)
         if had_leading {
@@ -324,7 +324,7 @@ pkg fn braced_block<T>(
     }
     let mut inner: []DocId = []
     var prev_end: ?int = None
-    for 0..n as idx {
+    per 0..n as idx {
         let item = items[idx]
         let sp = item_span(item)
         let next_lim = if idx + 1 < n {

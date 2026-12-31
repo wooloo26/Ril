@@ -76,7 +76,7 @@ pub fn apply_if<T, @E>(x: T, cond: bool, f: fn(T) @E &.. -> T) @E -> T {
 -- Applies `step` to `init` exactly `count` times, returning the final value.
 pub fn iterate_n<T, @E>(init: T, count: U62, step: fn(T) @E &.. -> T) @E -> T {
     var acc = init
-    for 0..count {
+    per 0..count {
         acc = step(acc)
     }
     acc

@@ -1,7 +1,7 @@
 use super::*;
 
 impl Builder<'_, '_> {
-    pub(super) fn for_loop(
+    pub(super) fn per_loop(
         &mut self,
         source: &TirInSource,
         pattern: TirPatId,
@@ -293,7 +293,7 @@ impl Builder<'_, '_> {
 
     pub(super) fn loop_break(&mut self, value: Option<TirExprId>, span: Span) -> Result<()> {
         let Some(target) = self.recurs.last().cloned() else {
-            return Err(self.unsupported(span, "break without enclosing loop"));
+            return Err(self.unsupported(span, "leave without enclosing loop"));
         };
         if self.current.is_none() {
             return Ok(());
@@ -319,10 +319,10 @@ impl Builder<'_, '_> {
 
     pub(super) fn loop_continue(&mut self, value: Option<TirExprId>, span: Span) -> Result<()> {
         let Some(target) = self.recurs.last().cloned() else {
-            return Err(self.unsupported(span, "continue without enclosing loop"));
+            return Err(self.unsupported(span, "onward without enclosing loop"));
         };
         let Some(info) = target.for_continue else {
-            return Err(self.unsupported(span, "continue without enclosing for loop"));
+            return Err(self.unsupported(span, "onward without enclosing per loop"));
         };
         if self.current.is_none() {
             return Ok(());

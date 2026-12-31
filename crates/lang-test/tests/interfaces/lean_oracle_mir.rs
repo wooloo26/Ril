@@ -58,7 +58,7 @@ fn bump(p: Point) -> Point {
 
 fn fresh_loop(n: Nat) -> int {
     var acc = 0
-    for 0..n as i {
+    per 0..n as i {
         let p = Point.{ x: i, y: 1.0 }
         let q = p |> derive(d) { d.x = d.x * 2 }
         acc += q.x
@@ -89,7 +89,7 @@ fn make_vec(a: U32, b: U32) -> Vec2 {
 fn sum_local(v: Vec2) -> U32 {
     let xs: []U32 = [1, 2, 3, 4]
     var acc: U32 = 0
-    for xs as x {
+    per xs as x {
         acc = Bits::wrapping_add_u32(acc, x)
     }
     Bits::wrapping_add_u32(acc, Bits::wrapping_add_u32(v.x, v.y))
@@ -118,7 +118,7 @@ fn arena_work() @no(gc) -> !<U32, Sys::AllocError> {
         Array::push(mut xs, 10)
         Array::push(mut xs, 20)
         var sum: U32 = 0
-        for ref xs as v {
+        per ref xs as v {
             sum = Bits::wrapping_add_u32(sum, v)
         }
         sum
@@ -158,7 +158,7 @@ mut fn bump_acc(mut a: Acc, d: int) -> () {
 }
 
 fn first_pos(xs: []I32) -> ?I32 {
-    for xs as x {
+    per xs as x {
         if x > 0 { return Some(x) }
     }
     None

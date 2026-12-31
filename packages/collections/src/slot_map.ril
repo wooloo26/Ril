@@ -163,7 +163,7 @@ pub mut fn remove<V>(mut m: SlotMap<V>, key: Key) -> ?V {
 -- Clears all live entries while advancing generations so all existing keys become invalid.
 pub mut fn clear<V>(mut m: SlotMap<V>) -> () {
     let n = len(ref m._.values)
-    for 0..n as i
+    per 0..n as i
     where len(ref m._.values) == n && len(ref m._.generations) == n {
         if let Some(_) = m._.values[i] {
             release(mut m._.generations, mut m._.values, mut m._.free_list, i)
@@ -244,7 +244,7 @@ pub mut fn pair_mut<V, R>(
 -- Returns all live keys in slot-index order.
 pub ref fn keys<V>(ref m: SlotMap<V>) -> new []Key {
     let mut out: []Key = []
-    for 0..len(ref m._.values) as i {
+    per 0..len(ref m._.values) as i {
         if let Some(_) = m._.values[i] {
             Array::push(mut out, Key::(.{ index: i, generation: m._.generations[i] }))
         }
@@ -255,7 +255,7 @@ pub ref fn keys<V>(ref m: SlotMap<V>) -> new []Key {
 -- Returns all live `(Key, V)` pairs in slot-index order.
 pub ref fn entries<V>(ref m: SlotMap<V>) -> new [](Key, V) {
     let mut out: [](Key, V) = []
-    for 0..len(ref m._.values) as i {
+    per 0..len(ref m._.values) as i {
         if let Some(v) = m._.values[i] {
             let k = Key::(.{ index: i, generation: m._.generations[i] })
             Array::push(mut out, (k, v))

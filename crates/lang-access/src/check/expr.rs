@@ -679,7 +679,7 @@ impl Analyzer<'_> {
                 base, draft, body, ..
             } => self.check_derive_expr(ctx, ledger, *base, draft, *body, span),
             Expr::If { .. } => self.check_if_access(ctx, ledger, id, None),
-            Expr::For {
+            Expr::Per {
                 is_meta,
                 source,
                 mode,
@@ -688,7 +688,7 @@ impl Analyzer<'_> {
                 body,
                 exit,
                 ..
-            } => self.check_for_loop(
+            } => self.check_per_loop(
                 ctx,
                 ledger,
                 (*is_meta, *source, *mode, *pattern),
@@ -740,11 +740,11 @@ impl Analyzer<'_> {
                 }
             }
             Expr::Transfer {
-                kind: Transfer::Break,
+                kind: Transfer::Leave,
                 value,
             } => self.check_loop_break(ctx, ledger, *value, span),
             Expr::Transfer {
-                kind: Transfer::Continue,
+                kind: Transfer::Onward,
                 value,
             } => self.check_loop_continue(ctx, ledger, *value, span),
             Expr::Transfer {

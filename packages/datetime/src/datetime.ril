@@ -430,8 +430,8 @@ pub sub Time {
             return Err(Super::Error::InvalidFormat)
         }
         -- Normalize the first nine digits, checking any discarded digits too.
-        let mut digits: [9]U8 = [for 0..9 -> '0']
-        for 9..n as i {
+        let mut digits: [9]U8 = [per 0..9 -> '0']
+        per 9..n as i {
             let b = bs[i]
             if !in(b, '0'..='9') {
                 return Err(Super::Error::InvalidFormat)
@@ -735,7 +735,7 @@ pub sub DateTime {
                 let raw_parts = String::split(trimmed, " ")
                 let tokens = {
                     let mut acc: []str = []
-                    for raw_parts as p {
+                    per raw_parts as p {
                         if len(p) > 0 {
                             Array::push(mut acc, p)
                         }
@@ -879,7 +879,7 @@ pub sub OffsetDateTime {
             return Err(Super::Error::InvalidFormat)
         }
         var tz_idx: U62 = n
-        for 19..n as i {
+        per 19..n as i {
             let b = bs[i]
             if tz_idx == n && (b == 'Z' || b == 'z' || b == '+' || b == '-') {
                 tz_idx = i

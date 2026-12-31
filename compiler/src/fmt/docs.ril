@@ -105,7 +105,7 @@ pub mut fn force_flat(mut arena: DocArena, body: DocId) -> DocId {
 pub mut fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
     var count = 0
     var first = EMPTY
-    for parts as part {
+    per parts as part {
         if part != EMPTY {
             if count == 0 {
                 first = part
@@ -118,7 +118,7 @@ pub mut fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
         1 -> first
         _ -> {
             let start = len(ref arena._.items)
-            for parts as part {
+            per parts as part {
                 if part != EMPTY {
                     Array::push(mut arena._.items, part)
                 }
@@ -211,7 +211,7 @@ mut fn push_concat_rev(
     if start > total || count > total - start {
         panic("invalid formatter concatenation")
     }
-    for 0..count as offset, sp as cur_sp {
+    per 0..count as offset, sp as cur_sp {
         let idx = start + (count - 1 - offset)
         let child = arena._.items[idx]._
         if child >= parent.doc { panic("cyclic formatter concatenation") }
@@ -238,7 +238,7 @@ fn fits_raw_text(s: str, remaining: int, mode: Mode) -> RawFit {
 }
 
 mut fn strip_trailing_spaces(mut chunks: []str) -> () {
-    for 0..len(ref chunks) {
+    per 0..len(ref chunks) {
         let n = len(ref chunks)
         if n == 0 {
             return
@@ -416,7 +416,7 @@ where
         &up(mut st) -> () {
         let n = st.suffix_len
         let cap = len(ref sfx)
-        for 0..n as offset {
+        per 0..n as offset {
             let idx = n - 1 - offset
             if idx >= cap { panic("invalid formatter suffix position") }
             st.stack_len = push(mut sb, st.stack_len, sfx[idx])

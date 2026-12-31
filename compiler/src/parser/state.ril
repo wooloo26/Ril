@@ -289,9 +289,9 @@ pub fn skip_newlines_from(idx: int) @Parser -> Nat {
     let toks = Parser::tokens()
     let n = len(toks)
     let start = if idx < 0 { 0 } else { idx }
-    for start..n as i {
+    per start..n as i {
         if toks[i]._.kind != Kind::Newline {
-            break i
+            leave i
         }
     } else {
         n
@@ -477,7 +477,7 @@ pub fn bump_text_span() @Parser -> (str, Span) {
 
 pub fn bump_tokens(count: 1..) @Parser -> Span {
     let first = bump_span()
-    let last_sp = for 1..count, first as _ {
+    let last_sp = per 1..count, first as _ {
         bump_span()
     }
     Spans::join(first, last_sp)
@@ -545,10 +545,10 @@ pub fn continue_lines(accepts: fn(int) @Parser &.. -> bool) @Parser -> () {
 pub fn separators() @Parser -> bool {
     let toks = Parser::tokens()
     let initial = Parser::pos()
-    let end = for initial..len(toks) as i {
+    let end = per initial..len(toks) as i {
         let k = toks[i]._.kind
         if k != Kind::Semi && k != Kind::Newline {
-            break i
+            leave i
         }
     } else {
         len(toks)
@@ -781,7 +781,7 @@ pub fn matching_angle() @Parser -> bool {
     let total = len(toks)
     var depth = 0
     let mut groups: []Kind = []
-    for start_pos..total as idx {
+    per start_pos..total as idx {
         let tok = toks[idx]
         match tok._.kind {
             Kind::LeftParen -> Array::push(mut groups, Kind::RightParen)

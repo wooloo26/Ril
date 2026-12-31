@@ -96,7 +96,7 @@ pub fn collect<T>(via xs: []?T) @gc -> ?[]T {
     let values = {
         let mut out: []T = Array::with_capacity(len(ref xs))
         var saw_none = false
-        for xs as item {
+        per xs as item {
             match item {
                 Some(v) ->
                     if !saw_none {

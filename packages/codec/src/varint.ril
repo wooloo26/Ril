@@ -31,7 +31,7 @@ pub fn zigzag_decode(v: U64) -> I64 {
 pub fn encoded_len_u64(v: U64) -> U62 {
     var cur = v
     var count: U62 = 1
-    for 0..9 {
+    per 0..9 {
         if cur < 0x80 {
             return count
         }
@@ -55,7 +55,7 @@ where -> Len<dst> == Len<Pre<dst>> {
         return Err(Codec::Error::BufferTooSmall)
     }
     var cur = v
-    for 0..need as i {
+    per 0..need as i {
         let low7: U8 = cur & 0x7F
         cur >>= 7
         let byte: U8 = if i + 1 < need { low7 | 0x80 } else { low7 }
@@ -71,7 +71,7 @@ pub ref fn decode_u64(ref src: []U8, offset: U62 = 0) -> !<(U64, U62), Codec::Er
         return Err(Codec::Error::UnexpectedEof)
     }
     var acc: U64 = 0
-    for 0..10 as i {
+    per 0..10 as i {
         let idx = offset + i
         if idx >= src_len {
             return Err(Codec::Error::UnexpectedEof)
@@ -103,7 +103,7 @@ pub ref fn decode_u64_parts(ref src: []U8, offset: U62 = 0) -> !<(U32, U32, U62)
         return Err(Codec::Error::UnexpectedEof)
     }
     var acc: U64 = 0
-    for 0..10 as i {
+    per 0..10 as i {
         let idx = offset + i
         if idx >= src_len {
             return Err(Codec::Error::UnexpectedEof)
@@ -159,7 +159,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     let dst_len = len(ref dst)
     var cur = v
     var pos = offset
-    for 0..5 as i {
+    per 0..5 as i {
         if pos >= dst_len {
             return Err(Codec::Error::BufferTooSmall)
         }
@@ -183,7 +183,7 @@ pub ref fn decode_u32(ref src: []U8, offset: U62 = 0) -> !<(U32, U62), Codec::Er
     }
     let avail = src_len - offset
     var acc: U32 = 0
-    for 0..5 as i {
+    per 0..5 as i {
         if i >= avail {
             return Err(Codec::Error::UnexpectedEof)
         }

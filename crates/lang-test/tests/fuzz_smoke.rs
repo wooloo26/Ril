@@ -227,7 +227,7 @@ fn fuzz_smoke_fix_convergence() {
         "type fn Small<x: int> -> bool { x >= 0 && x <= 10 }\nfn main() -> () { let a: int |> Small = 5; let _ = a }\n",
         "fn f(x: ?int) -> ?int { match x { Some(v) -> Some(v + 1); None -> None } }\nfn main() -> () { let _ = f(Some(1)) }\n",
         "fn f(r: !<int, str>) -> ?int { match r { Ok(v) -> Some(v); Err(_) -> None } }\nfn main() -> () { let _ = f(Ok(2)) }\n",
-        "fn f(xs: []int) -> []int { let mut out: []int = []; for xs as x { Array::push(mut out, x) }; out }\nfn main() -> () { let _ = f([1, 2]) }\n",
+        "fn f(xs: []int) -> []int { let mut out: []int = []; per xs as x { Array::push(mut out, x) }; out }\nfn main() -> () { let _ = f([1, 2]) }\n",
     ];
     let compiler = Compiler::incremental(CompileOptions::default());
     let opts = FixOptions {
@@ -301,7 +301,7 @@ fn fuzz_smoke_parse_and_check_stability() {
     let seeds = [
         "fn main() -> () { let x = 1; let _ = x }",
         "type sum Opt<T> { No; Yes(T) }\nfn main() -> () { match Opt::Yes(1) { Opt::Yes(v) -> { let _ = v }; Opt::No -> () } }",
-        "fn f(a: int) -> int { for 0..10 as i, a as acc { acc + i } }\nfn main() -> () { let _ = f(0) }",
+        "fn f(a: int) -> int { per 0..10 as i, a as acc { acc + i } }\nfn main() -> () { let _ = f(0) }",
         "type nom Boxed(.{ x: int })\nfn main() -> () { let b = Boxed::(.{ x: 3 }); let _ = b._.x }",
     ];
     let mut rng = Prng(0xABCD_1234_5678_9EF0u64);

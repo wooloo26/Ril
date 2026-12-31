@@ -261,7 +261,7 @@ fn parse_prefix(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     let next_is_meta_ctrl = match State::peek_token(1) {
         Some(t) ->
             t._.kind == Kind::Keyword(Kw::If) || t._.kind == Kind::Keyword(Kw::Match) ||
-                t._.kind == Kind::Keyword(Kw::For)
+                t._.kind == Kind::Keyword(Kw::Per)
         None -> false
     }
     if !context._.static_only && State::at_kind(Kind::Keyword(Kw::Meta)) && !next_is_meta_ctrl {
@@ -458,9 +458,9 @@ fn all_ascii_digits(s: str) -> bool {
     if n == 0 {
         return false
     }
-    for 0..n as i {
+    per 0..n as i {
         let b = raw[i]
-        if !in(b, '0'..='9') { break false }
+        if !in(b, '0'..='9') { leave false }
     } else {
         true
     }
@@ -573,14 +573,14 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
             State::bump_span()
             Control::parse_match_expr(true)?
         }
-        tok_txt == "meta" && State::next_text() == "for" -> {
+        tok_txt == "meta" && State::next_text() == "per" -> {
             State::bump_span()
-            Control::parse_for_expr(true)?
+            Control::parse_per_expr(true)?
         }
         tok_txt == "if" -> Control::parse_if_expr(false)?
         tok_txt == "in" -> parse_in_expr()?
         tok_txt == "derive" -> parse_derive_expr()?
-        tok_txt == "for" -> Control::parse_for_expr(false)?
+        tok_txt == "per" -> Control::parse_per_expr(false)?
         tok_txt == "loop" -> Control::parse_loop_expr()?
         tok_txt == "recur" -> Control::parse_recur_jump_expr()?
         tok_txt == "match" -> Control::parse_match_expr(false)?
@@ -609,7 +609,7 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
                 Expr::TransferExpr(Transfer::Return, val)
             }
         }
-        tok_txt == "break" -> {
+        tok_txt == "leave" -> {
             State::bump_span()
             let ck = State::current()._.kind
             let ct = State::text()
@@ -619,9 +619,9 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
                     _ -> false
                 }
             let val = if !at_stop { Some(parse_expression(1, context)?) } else { None }
-            Expr::TransferExpr(Transfer::Break, val)
+            Expr::TransferExpr(Transfer::Leave, val)
         }
-        tok_txt == "continue" -> {
+        tok_txt == "onward" -> {
             State::bump_span()
             let ck = State::current()._.kind
             let ct = State::text()
@@ -631,13 +631,13 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
                     _ -> false
                 }
             let val = if !at_stop { Some(parse_expression(1, context)?) } else { None }
-            Expr::TransferExpr(Transfer::Continue, val)
+            Expr::TransferExpr(Transfer::Onward, val)
         }
         tok_txt == "(" -> {
             State::open_delim("(", ")", Layout::List)?
             State::skip_lines()
-            if State::is_text("for") {
-                let (.., pat, iterable) = parse_for_clause(false)?
+            if State::is_text("per") {
+                let (.., pat, iterable) = parse_per_clause(false)?
                 State::skip_lines()
                 State::require_text("->")?
                 State::skip_lines()
@@ -681,7 +681,7 @@ fn has_top_level_quote_dynamic_member() @Parser -> bool {
     let toks = Parser::tokens()
     let total = len(toks)
     let start = Parser::pos()
-    for start..total as idx, 0 as depth {
+    per start..total as idx, 0 as depth {
         let tok = toks[idx]
         match tok._.kind {
             Kind::Eof | Kind::Semi | Kind::RightBrace -> return false
@@ -987,9 +987,9 @@ pkg fn parse_in_target() @Parser -> !<InTarget, Diagnostic> {
     }
 }
 
-pkg fn parse_for_clause(allow_mode: bool)
+pkg fn parse_per_clause(allow_mode: bool)
     @Parser -> !<(Mode, ?Span, PatternId, ExprId), Diagnostic> {
-    State::require_text("for")?
+    State::require_text("per")?
     State::skip_lines()
     let source = parse_expression(
         1,
@@ -1009,7 +1009,7 @@ pkg fn parse_for_clause(allow_mode: bool)
             return Err(Diag::error(
                 Code::E0120,
                 ms ?? State::cur_span(),
-                "'for ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed",
+                "'per ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed",
             ))
         }
         (m, ms)
@@ -1019,7 +1019,7 @@ pkg fn parse_for_clause(allow_mode: bool)
             return Err(Diag::error(
                 Code::E0120,
                 ms ?? State::cur_span(),
-                "access modes are not allowed in mapped 'for ... as ...' pattern",
+                "access modes are not allowed in mapped 'per ... as ...' pattern",
             ))
         }
         (Mode::Plain, None)
@@ -1029,7 +1029,7 @@ pkg fn parse_for_clause(allow_mode: bool)
         return Err(Diag::error(
             Code::E0120,
             var_sp,
-            "'var' is not allowed in 'for ... as ...' pattern",
+            "'var' is not allowed in 'per ... as ...' pattern",
         ))
     }
     if let Some(bad_mode_sp) = Pat::pattern_forbidden_mode_span(pat, allow_mode) {
@@ -1037,9 +1037,9 @@ pkg fn parse_for_clause(allow_mode: bool)
             Code::E0120,
             bad_mode_sp,
             if allow_mode {
-                "'for ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed"
+                "'per ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed"
             } else {
-                "access modes are not allowed in mapped 'for ... as ...' pattern"
+                "access modes are not allowed in mapped 'per ... as ...' pattern"
             },
         ))
     }
@@ -1049,8 +1049,8 @@ pkg fn parse_for_clause(allow_mode: bool)
 fn parse_record_or_mapped(name: ?Path) @Parser -> new !<Expr, Diagnostic> {
     State::open_delim(".{{", "}}", Layout::List)?
     State::skip_lines()
-    if State::is_text("for") {
-        let (.., pat, iterable) = parse_for_clause(false)?
+    if State::is_text("per") {
+        let (.., pat, iterable) = parse_per_clause(false)?
         State::skip_lines()
         State::require_text("->")?
         State::skip_lines()
@@ -1112,8 +1112,8 @@ fn parse_collection() @Parser -> !<ExprId, Diagnostic> {
             State::close_delim("]")?
             Expr::ArrayExpr([])
         }
-        State::is_text("for") -> {
-            let (mode, mode_span, pat, source) = parse_for_clause(true)?
+        State::is_text("per") -> {
+            let (mode, mode_span, pat, source) = parse_per_clause(true)?
             State::skip_lines()
             State::require_text("->")?
             State::skip_lines()

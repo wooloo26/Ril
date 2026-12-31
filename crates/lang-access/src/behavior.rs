@@ -894,7 +894,7 @@ fn build_stack_array_summary_hints(
                     }
                 }
             }
-            Expr::For {
+            Expr::Per {
                 source,
                 state,
                 body,

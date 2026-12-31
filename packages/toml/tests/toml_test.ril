@@ -123,7 +123,7 @@ fn toml_tables_update_only_the_latest_array_item() -> () {
     let Toml::Value::Table(root) = first else { panic("expected a table") }
     let Some(Toml::Value::Array(items)) = root?["items"] else { panic("missing items") }
     Test::assert_eq(len(items), 2)
-    for 0..len(items) as i {
+    per 0..len(items) as i {
         let Toml::Value::Table(item) = items[i] else { panic("missing table") }
         let Some(Toml::Value::Table(child)) = item?["child"] else { panic("missing child") }
         Test::assert_eq(child?["flag"], Some(Toml::Value::Bool(i == 0)))

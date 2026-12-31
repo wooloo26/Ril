@@ -643,7 +643,7 @@ fn main() @io -> () {
     let bs = Bits::swap_bytes_u64(a)
     let c = Bits::count_ones_u64(s1) + Bits::leading_zeros_u64(bs) + Bits::trailing_zeros_u64(r)
     let out = Bits::wrapping_add_u64(s1 ^ bs, c)
-    let mut raw: [8]U8 = [for 0..8 as _ -> 0]
+    let mut raw: [8]U8 = [per 0..8 as _ -> 0]
     Endian::write_u64_be(mut raw, 0, out)
     let roundtrip = Endian::read_u64_be(ref raw, 0)
     let min_i64 |> I64 = -9223372036854775808
@@ -680,7 +680,7 @@ fn main() @io -> () {
     let rounded = p24 + 1.0 == p24
     let r = Math::sqrt<f32>(9.0) + 1.5
     let bits = Float::to_bits_u32(r)
-    let mut raw: [4]U8 = [for 0..4 as _ -> 0]
+    let mut raw: [4]U8 = [per 0..4 as _ -> 0]
     Endian::write_f32_le(mut raw, 0, Float::from_bits_u32(bits))
     let rt_bits = Float::to_bits_u32(Endian::read_f32_le(ref raw, 0))
     let f64_bits = Float::to_bits_u64(Float::to_f64(r))
@@ -717,14 +717,14 @@ type Log = .{ var a |> U8, var b |> U8 }
 mut fn inner_fill(n |> U32, mut log: Log) -> U32 {
     defer { log.a = 9 }
     let mut xs: []U32 = Array::with_capacity(n)
-    for 0..n as i {
+    per 0..n as i {
         Array::push(mut xs, i)
     }
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
 fn main() @io -> () {
-    let mut small: [32]U8 = [for 0..32 as _ -> 0]
+    let mut small: [32]U8 = [per 0..32 as _ -> 0]
     let mut log: Log = Log.{ var a: 0, var b: 0 }
     let oom_res: !<U32, Sys::AllocError> = Sys::Arena::fixed(mut small, \ref _ -> {
         defer { log.b = 8 }
@@ -738,7 +738,7 @@ fn main() @io -> () {
     let mut keep: []int = Array::with_capacity(4)
     let dual_res = Sys::Arena::scoped(1024, \ref outer -> {
         let scratch: []U32 = [3, 6, 9]
-        for scratch as x {
+        per scratch as x {
             Sys::Arena::in_region(ref outer, \ -> {
                 Array::push(mut keep, x + 1)
             })
@@ -1457,7 +1457,7 @@ fn main() @io -> () {
         String::decode_utf8(got) ?? ""
     })
 
-    let mut rbuf: [16]U8 = [for 0..16 as _ -> 0]
+    let mut rbuf: [16]U8 = [per 0..16 as _ -> 0]
     match Random::fill(mut rbuf) { Ok() -> (); Err(_) -> panic("random failed") }
     let seeded_ok = {
         with Random::seeded(42)
@@ -1781,7 +1781,7 @@ fn main() @io -> () {
         Err(_) -> false
     }
 
-    let mut buf: [32]U8 = [for 0..32 -> 0]
+    let mut buf: [32]U8 = [per 0..32 -> 0]
     let ns = match Format::write_str(mut buf, "hi") { Ok(n) -> n; Err(_) -> 0 }
     let nf = match Format::write_f64(mut buf, 3.14) { Ok(n) -> n; Err(_) -> 0 }
     let f32_v: f32 = 1.5
@@ -1862,7 +1862,7 @@ fn main() @io -> () {
 }
 
 #[test]
-fn js_e2e_for_loop_break_continue_lifo_defer_linear_and_ctl() {
+fn js_e2e_per_loop_leave_onward_lifo_defer_linear_and_ctl() {
     let source = r#"
 use std/io
 
@@ -1876,7 +1876,7 @@ mut fn release(mut log: []int, t: Tok) -> () {
 
 fn build_range(n: Nat) -> new [n]int {
     let mut out: []int = []
-    for 0..n as i
+    per 0..n as i
     where Len<out> == i {
         Array::push(mut out, i)
     }
@@ -1885,7 +1885,7 @@ fn build_range(n: Nat) -> new [n]int {
 
 fn double_same_len(xs: []int) -> new []int |> SameLen<xs> {
     let mut out: []int = []
-    for xs as x {
+    per xs as x {
         Array::push(mut out, x * 2)
     }
     out
@@ -1899,36 +1899,36 @@ fn main() @io -> () {
 
     let mut log: []int = []
     with @ctl Step::bonus = \x, k -> Ctl::resume(k, x * 10)
-    let fold_sum = for 1..=5 as i, 0 as acc {
+    let fold_sum = per 1..=5 as i, 0 as acc {
         let t1 = Tok::(i * 10 + 1)
         defer release(mut log, t1)
         let t2 = Tok::(i * 10 + 2)
         defer release(mut log, t2)
         let add = Step::bonus(i)
         match {
-            i == 2 -> continue acc + add
-            i == 4 -> break acc + add
+            i == 2 -> onward acc + add
+            i == 4 -> leave acc + add
             _ -> acc + add + 1
         }
     }
 
-    let hit = for 0..5 as i {
+    let hit = per 0..5 as i {
         if i == 3 && in(i, 1..5) {
-            break i * 10
+            leave i * 10
         }
     } else {
         -1
     }
-    let miss = for 0..3 as i {
+    let miss = per 0..3 as i {
         if i == 9 {
-            break i
+            leave i
         }
     } else {
         -7
     }
     let dual = loop 0..5 as lo..hi, 0 as s {
         if lo == 2 {
-            break s + hi
+            leave s + hi
         }
         recur(lo: lo + 1, s: s + lo)
     } else {

@@ -87,7 +87,7 @@ mut fn push_u32_le(mut b: Bytes::Builder, v: U32) -> () {
 
 fn compute_crc32(data: bytes) -> U32 {
     let n = len(data)
-    let arr: []U8 = [for 0..n as i -> data[i]]
+    let arr: []U8 = [per 0..n as i -> data[i]]
     Crc::crc32(arr)
 }
 
@@ -113,7 +113,7 @@ fn locate_eocd() @Archive::Source -> !<EocdInfo, Archive::Error> {
     var found = false
     var eocd_pos: U62 = 0
     let max_start = tlen - 22
-    for 0..=max_start as rev {
+    per 0..=max_start as rev {
         let pos = max_start - rev
         let sig = read_u32_le(tail, pos)?
         if sig == SIG_EOCD {
@@ -121,7 +121,7 @@ fn locate_eocd() @Archive::Source -> !<EocdInfo, Archive::Error> {
             if pos + 22 + comment_len == tlen {
                 found = true
                 eocd_pos = pos
-                break
+                leave
             }
         }
     }
@@ -145,7 +145,7 @@ pub fn list_entries() @Archive::Source -> new !<[]ZipEntryInfo, Archive::Error> 
     let cd_len = len(cd)
     let mut out: []ZipEntryInfo = []
     var pos: U62 = 0
-    for 0..eocd._.entry_count {
+    per 0..eocd._.entry_count {
         if pos > cd_len || cd_len - pos < 46 {
             return Err(Archive::Error::CorruptArchive("truncated zip central directory header"))
         }
@@ -201,7 +201,7 @@ pub fn list_entries() @Archive::Source -> new !<[]ZipEntryInfo, Archive::Error> 
 
 fn find_entry_info(clean_target: str) @Archive::Source -> !<ZipEntryInfo, Archive::Error> {
     let entries = list_entries()?
-    for entries as info {
+    per entries as info {
         if info._.entry._.path == clean_target {
             return Ok(info)
         }
@@ -298,7 +298,7 @@ mut fn finalize_zip_bytes(
         return Err(Archive::Error::UnsupportedFeature("zip entry count exceeds 65535"))
     }
     var cd_size: int = 0
-    for records as rec {
+    per records as rec {
         let nlen = len(rec._.name_bytes)
         let nlen_u16: U16 = nlen & 0xFFFF
         push_u32_le(mut b, SIG_CENTRAL_HDR)
@@ -345,7 +345,7 @@ pub fn write_zip(entries: []Entry) -> !<bytes, Archive::Error> {
     let mut records: []BuiltRecord = []
     var offset: U62 = 0
 
-    for entries as entry {
+    per entries as entry {
         let clean_path = Archive::validate_entry_path(entry._.path)?
         let name_bytes = String::encode_utf8(clean_path)
         let nlen = len(name_bytes)
@@ -404,7 +404,7 @@ pub fn write_zip_deflate(entries: []Entry, level: I32 = 6) @io -> !<bytes, Archi
     let mut records: []BuiltRecord = []
     var offset: U62 = 0
 
-    for entries as entry {
+    per entries as entry {
         let clean_path = Archive::validate_entry_path(entry._.path)?
         let name_bytes = String::encode_utf8(clean_path)
         let nlen = len(name_bytes)

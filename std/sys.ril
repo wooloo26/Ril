@@ -38,9 +38,9 @@ pub sub Buffer {
     meta fn is_pure_tag_sum<T>() -> bool {
         match <T> {
             <_::{ .. }> ->
-                for Meta::sum_cases(<T>) as c {
+                per Meta::sum_cases(<T>) as c {
                     if c.arity != 0 {
-                        break false
+                        leave false
                     }
                 } else {
                     true
@@ -79,11 +79,11 @@ pub sub Buffer {
                 if n == 0 || n > 64 {
                     return false
                 }
-                for Meta::fields(<T>) as f {
+                per Meta::fields(<T>) as f {
                     match <T.[f.key]> {
                         <let F> ->
                             if !is_flat_record_field<F>() {
-                                break false
+                                leave false
                             }
                     }
                 } else {
@@ -258,14 +258,14 @@ where -> Len<dst> == Len<Pre<dst>> {
     meta match <T> {
         <()> -> ()
         <_::(.{ .. })> ->
-            meta for Meta::fields(<T>) as f {
+            meta per Meta::fields(<T>) as f {
                 let foff = meta Meta::offset_of(<T>, f.key)
                 if in(foff, 0..=total) && offset <= total - foff {
                     write_inner<T._.[f.key]>(val._.[f.key], mut dst, offset + foff)
                 }
             }
         <.{ .. }> ->
-            meta for Meta::fields(<T>) as f {
+            meta per Meta::fields(<T>) as f {
                 let foff = meta Meta::offset_of(<T>, f.key)
                 if in(foff, 0..=total) && offset <= total - foff {
                     write_inner<T.[f.key]>(val.[f.key], mut dst, offset + foff)
@@ -278,19 +278,19 @@ where -> Len<dst> == Len<Pre<dst>> {
             let stride = meta stride_of<Elem>()
             let n = len(val)
             if stride > 0 && offset <= total {
-                let _ = for 0..n as i, offset as cur {
+                let _ = per 0..n as i, offset as cur {
                     write_inner(val[i], mut dst, cur)
                     if stride <= total - cur {
                         cur + stride
                     } else {
-                        break cur
+                        leave cur
                     }
                 }
             }
         }
         <(..)> -> {
             var field_off: U62 = 0
-            meta for 0..Meta::tuple_arity(<T>) as i {
+            meta per 0..Meta::tuple_arity(<T>) as i {
                 let align: 1..=U62_MAX = meta flat_align<T.[i]>()
                 let elem_sz: U62 = meta flat_size<T.[i]>()
                 let rem = field_off % align

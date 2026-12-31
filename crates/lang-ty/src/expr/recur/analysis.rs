@@ -303,7 +303,7 @@ impl Checker<'_> {
             fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: ExprId) {
                 match &ast.expr(id).value {
                     Expr::Closure { .. } | Expr::Meta(_) => {}
-                    Expr::For {
+                    Expr::Per {
                         source,
                         state,
                         exit,

@@ -13,8 +13,8 @@ fn eval_a(i: 0..200, j: 0..200) -> f64 {
 }
 
 mut fn mul_av(ref v: [200]f64, mut out: [200]f64) -> () {
-    for 0..200 as i {
-        let sum = for 0..200 as j, 0.0 as acc {
+    per 0..200 as i {
+        let sum = per 0..200 as j, 0.0 as acc {
             acc + eval_a(i, j) * v[j]
         }
         out[i] = sum
@@ -22,8 +22,8 @@ mut fn mul_av(ref v: [200]f64, mut out: [200]f64) -> () {
 }
 
 mut fn mul_atv(ref v: [200]f64, mut out: [200]f64) -> () {
-    for 0..200 as i {
-        let sum = for 0..200 as j, 0.0 as acc {
+    per 0..200 as i {
+        let sum = per 0..200 as j, 0.0 as acc {
             acc + eval_a(j, i) * v[j]
         }
         out[i] = sum
@@ -31,11 +31,11 @@ mut fn mul_atv(ref v: [200]f64, mut out: [200]f64) -> () {
 }
 
 fn main() @io -> () {
-    let mut u: [200]f64 = [for 0..200 -> 1.0]
-    let mut v: [200]f64 = [for 0..200 -> 0.0]
-    let mut tmp: [200]f64 = [for 0..200 -> 0.0]
+    let mut u: [200]f64 = [per 0..200 -> 1.0]
+    let mut v: [200]f64 = [per 0..200 -> 0.0]
+    let mut tmp: [200]f64 = [per 0..200 -> 0.0]
 
-    for 0..10 {
+    per 0..10 {
         mul_av(ref u, mut tmp)
         mul_atv(ref tmp, mut v)
         mul_av(ref v, mut tmp)
@@ -44,7 +44,7 @@ fn main() @io -> () {
 
     var vbv = 0.0
     var vv = 0.0
-    for 0..200 as i {
+    per 0..200 as i {
         vbv += u[i] * v[i]
         vv += v[i] * v[i]
     }

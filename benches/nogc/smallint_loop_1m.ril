@@ -10,7 +10,7 @@ meta let ITERATIONS: int = 1000000
 meta let EXPECTED_SUM: int = (ITERATIONS / 8) * 4 * 4
 
 fn main() @io -> () {
-    let total = for 0..ITERATIONS as i, 0 as acc
+    let total = per 0..ITERATIONS as i, 0 as acc
     where 0 <= acc && acc <= EXPECTED_SUM {
         let step = (i & 7) - (i & 3)
         let next = acc + step

@@ -33,7 +33,7 @@ pub ref fn constant_time_eq(ref a: []U8, ref b: []U8) -> bool {
         return false
     }
     var diff: U8 = 0
-    for 0..n as i {
+    per 0..n as i {
         diff |= a[i] ^ b[i]
     }
     diff == 0
@@ -41,14 +41,14 @@ pub ref fn constant_time_eq(ref a: []U8, ref b: []U8) -> bool {
 
 -- Overwrites every byte of `buf` with `0` (`@no(gc)`).
 pub mut fn zeroize(mut buf: [n]U8) -> () where -> Len<buf> == Len<Pre<buf>> {
-    for 0..len(ref buf) as i {
+    per 0..len(ref buf) as i {
         buf[i] = 0
     }
 }
 
 -- Overwrites every `U32` word of `buf` with `0` (`@no(gc)`).
 pub mut fn zeroize_u32(mut buf: [n]U32) -> () where -> Len<buf> == Len<Pre<buf>> {
-    for 0..len(ref buf) as i {
+    per 0..len(ref buf) as i {
         buf[i] = 0
     }
 }
@@ -66,7 +66,7 @@ pub sub SecretBytes {
         let Ok(mut buf) = Sys::Buffer::alloc<U8>(n, 0) else {
             return Err(Super::Error::OutOfMemory)
         }
-        for 0..n as i {
+        per 0..n as i {
             buf[i] = src[i]
         }
         Ok(SecretBytes::(buf))
@@ -99,7 +99,7 @@ pub sub SecretBytes {
                 if sz > len(ref dst) {
                     return Err(Super::Error::BufferTooSmall)
                 }
-                for 0..sz as i {
+                per 0..sz as i {
                     dst[i] = buf[i]
                 }
                 Ok(sz)

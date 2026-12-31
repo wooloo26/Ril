@@ -61,14 +61,14 @@ impl Parser<'_> {
                 self.bump();
                 self.match_expr(true)?
             }
-            "meta" if self.next_text() == "for" => {
+            "meta" if self.next_text() == "per" => {
                 self.bump();
-                self.for_expr(true, start)?
+                self.per_expr(true, start)?
             }
             "if" => self.if_expr(false, context)?,
             "in" => self.in_expr()?,
             "derive" => self.derive_expr()?,
-            "for" => self.for_expr(false, start)?,
+            "per" => self.per_expr(false, start)?,
             "loop" => self.loop_expr(start)?,
             "recur" => self.recur_jump_expr(start)?,
             "match" => self.match_expr(false)?,
@@ -100,11 +100,11 @@ impl Parser<'_> {
                     }
                 }
             }
-            "break" | "continue" => {
-                let kind = if self.text() == "break" {
-                    Transfer::Break
+            "leave" | "onward" => {
+                let kind = if self.text() == "leave" {
+                    Transfer::Leave
                 } else {
-                    Transfer::Continue
+                    Transfer::Onward
                 };
                 self.bump();
                 let value = if !matches!(self.current().kind, Kind::Newline | Kind::Eof)
@@ -119,8 +119,8 @@ impl Parser<'_> {
             "(" => {
                 self.open("(", ")", Layout::List)?;
                 self.skip_lines();
-                if self.is("for") {
-                    let (_, _, pattern, iterable) = self.parse_for_clause(false)?;
+                if self.is("per") {
+                    let (_, _, pattern, iterable) = self.parse_per_clause(false)?;
                     self.skip_lines();
                     self.require("->")?;
                     self.skip_lines();

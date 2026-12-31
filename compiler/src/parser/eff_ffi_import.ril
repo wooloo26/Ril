@@ -172,9 +172,9 @@ fn parse_decl_target_segment() @Parser -> !<Name, Diagnostic> {
 
 fn has_escape_or_control(s: str) -> bool {
     let raw = String::encode_utf8(s)
-    for raw as b {
+    per raw as b {
         if b == '\\' || b < 0x20 || b == 0x7F {
-            break true
+            leave true
         }
     } else {
         false

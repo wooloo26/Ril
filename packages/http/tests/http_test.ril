@@ -56,7 +56,7 @@ fn http_core_url_headers_and_wire_codec() -> () {
     let mut dec = Wire::ChunkedDecoder::create()
     let mut out = Bytes::Builder::create()
     var finished = false
-    for 0..len(wire_chunked) as i {
+    per 0..len(wire_chunked) as i {
         let (part, done) = Test::expect_ok(Wire::ChunkedDecoder::feed(
             mut dec,
             Bytes::from_slice(wire_chunked, i, 1),
@@ -115,7 +115,7 @@ fn http_sse_streaming_parser_and_formatter() -> () {
     let raw = bytes": heartbeat\r\nevent: token\r\nid: 42\r\nretry: 1500\r\ndata: hello\r\ndata: world\r\n\r\ndata:second\n\n"
     let mut p = Sse::Parser::create()
     let mut events: []Sse::Event = []
-    for 0..len(raw) as i {
+    per 0..len(raw) as i {
         let batch = Test::expect_ok(Sse::Parser::feed(mut p, Bytes::from_slice(raw, i, 1)))
         Array::extend(mut events, batch)
     }
@@ -189,7 +189,7 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                     \-> {
                         defer Net::Tcp::close_listener(listener)
                         -- Handle 4 sequential client connections: Range 206, Range 416, ETag 304, SSE stream.
-                        for 0..4 {
+                        per 0..4 {
                             let (conn, _) = match Net::Tcp::accept(ref listener) {
                                 Ok(pair) -> pair
                                 Err(e) -> return Http::fail_net<()>(e)
@@ -283,10 +283,10 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                             let chunk = Client::StreamBody::read_chunk(mut b4, 3)?
                             Test::assert(len(chunk) <= 3)
                             if len(chunk) == 0 {
-                                break
+                                leave
                             }
                             let evs = Sse::Parser::feed(mut parser, chunk)?
-                            for evs as ev {
+                            per evs as ev {
                                 Array::push(mut tokens, ev._.data)
                             }
                             recur()
@@ -312,7 +312,7 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
 
     -- Frame encode/parse with masking and 16-bit extended length (> 125 bytes)
     let mut big = Bytes::Builder::with_capacity(300)
-    for 0..300 as i {
+    per 0..300 as i {
         Bytes::Builder::push_u8(mut big, i & 0xFF)
     }
     let big_bytes = Bytes::Builder::finish(ref big)
@@ -363,7 +363,7 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
                                             recur()
                                         }
                                         Ok(Some(Ws::Message::Ping(_))) -> recur()
-                                        _ -> break
+                                        _ -> leave
                                     }
                                 }
                                 seen
@@ -389,7 +389,7 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
                                 var got_bin = bytes""
                                 loop @diverge {
                                     if len(ref got_texts) == 3 && got_pong && len(got_bin) == 4 {
-                                        break
+                                        leave
                                     }
                                     match Ws::receive(rx) {
                                         Ok(Some(Ws::Message::Text(t))) -> {
@@ -406,7 +406,7 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
                                             got_bin = b
                                             recur()
                                         }
-                                        _ -> break
+                                        _ -> leave
                                     }
                                 }
                                 Ws::close(tx, 1000, "bye")
@@ -502,7 +502,7 @@ fn http_response_framing_at_peer_eof() -> () {
                     \-> {
                         defer Net::Tcp::close_listener(listener)
                         -- Coalesce each head with its payload, then close immediately.
-                        for [
+                        per [
                             bytes"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nfinal",
                             bytes"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort",
                             bytes"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n",
@@ -526,7 +526,7 @@ fn http_response_framing_at_peer_eof() -> () {
                             Test::expect_ok(Client::StreamBody::read_all(body)),
                             bytes"nal",
                         )
-                        for 0..2 {
+                        per 0..2 {
                             let (_, truncated) = Test::expect_ok(Client::send_request(url))
                             let error = Test::expect_err(Client::StreamBody::read_all(truncated))
                             let expected = Test::expect_err(Http::fail_net<bytes>(
@@ -543,7 +543,7 @@ fn http_response_framing_at_peer_eof() -> () {
 meta[Test::Case]
 fn chunked_every_split_and_trailing_bytes() -> () {
     let wire = bytes"3;ext=v\r\nabc\r\n2\r\nde\r\n0\r\nX-Trailer: yes\r\n\r\nGET "
-    for 0..=len(wire) as split {
+    per 0..=len(wire) as split {
         let mut dec = Wire::ChunkedDecoder::create(5)
         let (a, _) = Test::expect_ok(Wire::ChunkedDecoder::feed(mut dec, wire[..split]))
         let (b, done) = Test::expect_ok(Wire::ChunkedDecoder::feed(mut dec, wire[split..]))
@@ -623,7 +623,7 @@ fn wire_unsigned_numbers_cover_u62_without_signs_or_truncation() -> () {
     Test::assert_eq(Wire::parse_u62_hex("10000000000000000"), None)
     Test::assert_eq(Wire::parse_u62_hex(Wire::format_hex(max)), Some(max))
     Test::assert_eq(Wire::format_hex(0), "0")
-    for ["", "-1", "+1", " 1", "1 ", "0x1", "1_0"] as text {
+    per ["", "-1", "+1", " 1", "1 ", "0x1", "1_0"] as text {
         Test::assert_eq(Wire::parse_u62_dec(text), None)
         Test::assert_eq(Wire::parse_u62_hex(text), None)
     }

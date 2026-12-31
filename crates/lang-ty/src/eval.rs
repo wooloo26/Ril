@@ -33,8 +33,8 @@ pub(crate) enum Signal {
         message: String,
     },
     Return(Value),
-    Break(Value),
-    Continue(Value),
+    Leave(Value),
+    Onward(Value),
     Recur(Vec<(Option<String>, RecurEvalArg)>),
 }
 

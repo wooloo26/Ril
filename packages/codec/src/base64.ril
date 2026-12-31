@@ -118,7 +118,7 @@ where -> Len<dst> == Len<Pre<dst>> {
         }
         _ -> ()
     }
-    for 0..full as group {
+    per 0..full as group {
         let si = group * 3
         let di = group * 4
         let b0 = src[si]
@@ -202,9 +202,9 @@ where -> Len<dst> == Len<Pre<dst>> {
         }
         _ -> ()
     }
-    for 0..(raw_len / 4) as group {
+    per 0..(raw_len / 4) as group {
         -- A padded final quartet was consumed by the tail above.
-        if group >= full { break }
+        if group >= full { leave }
         let si = group * 4
         let di = group * 3
         let v0 = decode_byte(src[si], alphabet)?

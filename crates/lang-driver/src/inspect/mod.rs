@@ -1087,7 +1087,7 @@ fn collect_effect_tiers(
                     }
                 }
             }
-            Expr::For {
+            Expr::Per {
                 source,
                 state,
                 body,

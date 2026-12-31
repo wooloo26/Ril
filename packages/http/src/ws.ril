@@ -31,7 +31,7 @@ fn sha1_digest(data: bytes) -> bytes {
     let mut padded = Bytes::Builder::with_capacity(total)
     Bytes::Builder::push(mut padded, data)
     Bytes::Builder::push_u8(mut padded, 0x80)
-    for 0..pad_zeros {
+    per 0..pad_zeros {
         Bytes::Builder::push_u8(mut padded, 0)
     }
     let bit_len: U64 = Bits::wrapping_mul_u64(n, 8)
@@ -52,10 +52,10 @@ fn sha1_digest(data: bytes) -> bytes {
     var h4: U32 = 0xC3D2E1F0
 
     let blocks = len(msg) / 64
-    for 0..blocks as blk {
+    per 0..blocks as blk {
         let base = blk * 64
         let mut w: []U32 = []
-        for 0..16 as i {
+        per 0..16 as i {
             let off = base + i * 4
             let b0: U32 = msg[off]
             let b1: U32 = msg[off + 1]
@@ -63,7 +63,7 @@ fn sha1_digest(data: bytes) -> bytes {
             let b3: U32 = msg[off + 3]
             Array::push(mut w, (b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
         }
-        for 16..80 as i {
+        per 16..80 as i {
             let x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]
             Array::push(mut w, Bits::rotate_left_u32(x, 1))
         }
@@ -72,7 +72,7 @@ fn sha1_digest(data: bytes) -> bytes {
         var c = h2
         var d = h3
         var e = h4
-        for 0..80 as i {
+        per 0..80 as i {
             let f: U32 = match {
                 i < 20 -> (b & c) | ((b ^ 0xFFFFFFFF) & d)
                 i < 40 -> b ^ c ^ d
@@ -104,7 +104,7 @@ fn sha1_digest(data: bytes) -> bytes {
 
     let mut out = Bytes::Builder::with_capacity(20)
     let words: [5]U32 = [h0, h1, h2, h3, h4]
-    for 0..5 as i {
+    per 0..5 as i {
         let word = words[i]
         Bytes::Builder::push_u8(mut out, (word >> 24) & 0xFF)
         Bytes::Builder::push_u8(mut out, (word >> 16) & 0xFF)
@@ -210,7 +210,7 @@ pub fn encode_frame(frame: Frame, mask_key: ?[4]U8 = None) -> bytes {
                 Bytes::Builder::push_u8(mut b, mk[1])
                 Bytes::Builder::push_u8(mut b, mk[2])
                 Bytes::Builder::push_u8(mut b, mk[3])
-                for 0..plen as i {
+                per 0..plen as i {
                     Bytes::Builder::push_u8(mut b, payload[i] ^ mk[i & 3])
                 }
             } else {
@@ -299,7 +299,7 @@ pub fn parse_frame(
         let mask: [4]U8 = [m0, m1, m2, m3]
         let start = pos + 4
         let mut out = Bytes::Builder::with_capacity(plen)
-        for 0..plen as i {
+        per 0..plen as i {
             Bytes::Builder::push_u8(mut out, buf[start + i] ^ mask[i & 3])
         }
         Bytes::Builder::finish(ref out)
@@ -551,7 +551,7 @@ ref fn write_half_all(ref writer: Net::TcpWriter, data: bytes) @Net::Tcp -> !<()
     loop
     where pos <= total {
         if pos >= total {
-            break
+            leave
         }
         let rem = total - pos
         let n = match Net::Tcp::write_half_slice(ref writer, data, pos, rem) {
@@ -641,7 +641,7 @@ mut fn take_message(mut buf: []U8, max_payload: U62) -> !<?Message, Http::Error>
         return Ok(None)
     }
     Array::clear(mut buf)
-    for consumed..len(cur) as i {
+    per consumed..len(cur) as i {
         Array::push(mut buf, cur[i])
     }
     Ok(Some(frame_to_message(frame)?))
@@ -676,10 +676,10 @@ fn run_driver_session<T, @E>(
                 Ok(chunk) -> {
                     if len(chunk) == 0 {
                         queue_push(reader_q, DriverEvent::NetEof)
-                        break
+                        leave
                     }
                     if !queue_push(reader_q, DriverEvent::NetBytes(chunk)) {
-                        break
+                        leave
                     }
                     recur()
                 }
@@ -691,7 +691,7 @@ fn run_driver_session<T, @E>(
                         }
                         Ok() -> ()
                     }
-                    break
+                    leave
                 }
             }
         }
@@ -706,7 +706,7 @@ fn run_driver_session<T, @E>(
         defer queue_close(out_q)
         defer queue_close(drv_q)
 
-        let mut rx_buf: []U8 = [for initial_plaintext as byte -> byte]
+        let mut rx_buf: []U8 = [per initial_plaintext as byte -> byte]
         var mask_counter: U32 = 0x13572468
 
         -- Frames coalesced with the upgrade use the same handling as later reads.
@@ -736,7 +736,7 @@ fn run_driver_session<T, @E>(
                 }
                 DriverEvent::Received(Message::Close(code, reason)) -> {
                     queue_push(out_q, RxItem::Msg(Message::Close(code, reason)))
-                    break
+                    leave
                 }
                 DriverEvent::Received(msg) -> {
                     queue_push(out_q, RxItem::Msg(msg))
@@ -747,21 +747,21 @@ fn run_driver_session<T, @E>(
                         Ok(pair) -> pair
                         Err(he) -> {
                             queue_push(out_q, RxItem::Failed(he))
-                            break
+                            leave
                         }
                     }
                     if peer_closed && len(plain) == 0 {
-                        break
+                        leave
                     }
-                    for plain as byte {
+                    per plain as byte {
                         Array::push(mut rx_buf, byte)
                     }
                     recur()
                 }
-                DriverEvent::NetEof -> break
+                DriverEvent::NetEof -> leave
                 DriverEvent::NetErr(err) -> {
                     queue_push(out_q, RxItem::Failed(err))
-                    break
+                    leave
                 }
                 DriverEvent::SendMsg(msg) -> {
                     let mk: ?[4]U8 = if is_client {
@@ -780,7 +780,7 @@ fn run_driver_session<T, @E>(
                         Ok() -> recur()
                         Err(err) -> {
                             queue_push(out_q, RxItem::Failed(err))
-                            break
+                            leave
                         }
                     }
                 }
@@ -799,7 +799,7 @@ fn run_driver_session<T, @E>(
                     let wire = encode_frame(message_to_frame(Message::Close(code, reason)), mk)
                     Result::ignore(driver_send_wire(ref tls_opt, ref tcp_w, wire))
                     driver_shutdown_tls(ref tls_opt, ref tcp_w)
-                    break
+                    leave
                 }
             }
         }
@@ -819,7 +819,7 @@ ref fn tcp_write_all_stream(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !
     loop
     where pos <= total {
         if pos >= total {
-            break
+            leave
         }
         let rem = total - pos
         let n = match Net::Tcp::write_slice(ref tcp, data, pos, rem) {
@@ -849,7 +849,7 @@ mut fn drive_tls_handshake_on_tcp(
         if len(step._.ciphertext_out) > 0 {
             tcp_write_all_stream(ref tcp, step._.ciphertext_out)?
         }
-        for 0..len(step._.plaintext_out) as i {
+        per 0..len(step._.plaintext_out) as i {
             Array::push(mut pt_buf, step._.plaintext_out[i])
         }
         if step._.handshake_complete {
@@ -869,7 +869,7 @@ mut fn drive_tls_handshake_on_tcp(
         if len(fed._.ciphertext_out) > 0 {
             tcp_write_all_stream(ref tcp, fed._.ciphertext_out)?
         }
-        for 0..len(fed._.plaintext_out) as i {
+        per 0..len(fed._.plaintext_out) as i {
             Array::push(mut pt_buf, fed._.plaintext_out[i])
         }
         if fed._.handshake_complete {
@@ -992,7 +992,7 @@ pub fn connect<T, @E>(
                     } else {
                         bytes""
                     }
-                break
+                leave
             }
             None -> {
                 let raw = match Net::Tcp::read(ref tcp, 8192) {
@@ -1003,7 +1003,7 @@ pub fn connect<T, @E>(
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
                 let plain = stream_feed_driver_tls(ref tcp, ref tls_opt, raw)?
-                for plain as byte {
+                per plain as byte {
                     Array::push(mut pt_buf, byte)
                 }
                 recur()
@@ -1057,7 +1057,7 @@ pub fn accept<T, @E>(
                     } else {
                         bytes""
                     }
-                break
+                leave
             }
             None -> {
                 let raw = match Net::Tcp::read(ref tcp, 8192) {
@@ -1068,7 +1068,7 @@ pub fn accept<T, @E>(
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
                 let plain = stream_feed_driver_tls(ref tcp, ref tls_opt, raw)?
-                for plain as byte {
+                per plain as byte {
                     Array::push(mut pt_buf, byte)
                 }
                 recur()

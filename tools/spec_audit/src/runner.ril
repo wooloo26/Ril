@@ -73,10 +73,10 @@ fn run_audit(
 
     let std_files_checked = if check_std_docs {
         let std_files = collect_ext(Path::join(root, "std"), "ril")
-        for std_files as sp, 0 as checked {
+        per std_files as sp, 0 as checked {
             let posix = Path::to_posix(sp)
             if String::contains(posix, "/tests/") || String::ends_with(posix, "_test.ril") {
-                continue checked
+                onward checked
             }
             match Fs::read_text(sp) {
                 Ok(src) -> {

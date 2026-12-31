@@ -79,7 +79,7 @@ pub ref fn is_sorted_by<T, @E>(ref xs: []T, cmp: fn(T, T) @E &.. -> Ordering) @E
     if n <= 1 {
         return true
     }
-    for 0..(n - 1) as i {
+    per 0..(n - 1) as i {
         if is_greater(cmp(xs[i], xs[i + 1])) {
             return false
         }

@@ -103,7 +103,7 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
 fn parse_type_fn_decl() @Parser -> !<TypeDecl, Diagnostic> {
     let name = State::parse_name(Some(Word::Pascal), false)?
     let params = ParsePath::parse_generics()?
-    for params as param {
+    per params as param {
         if param.is_effect {
             return Err(Diag::error(Code::E0335, param.name._.span, "type functions are pure"))
         }
@@ -376,7 +376,7 @@ fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
         _ -> {
             let tuple = {
                 let mut tuple: [](Storage, TypeId) = []
-                for elements as (_, st, elem_ty) {
+                per elements as (_, st, elem_ty) {
                     check_tuple_elem_record_vis(elem_ty)?
                     Array::push(mut tuple, (st, elem_ty))
                 }
@@ -517,7 +517,7 @@ fn check_tuple_elem_record_vis(elem_ty: TypeId) @Parser -> !<(), Diagnostic> {
     let TypeNode::Record(fields, _) = Parser::ty(elem_ty)._.value else {
         return Ok()
     }
-    for fields as f {
+    per fields as f {
         if f.visibility != RepVisibility::Transparent {
             return Err(Diag::error(
                 Code::E0120,

@@ -108,7 +108,7 @@ pub fn simulate<T, @E>(
             let mut dst = buf
             let cap = len(ref dst)
             let count = if len(payload) < cap { len(payload) } else { cap }
-            for 0..count as i {
+            per 0..count as i {
                 dst[i] = payload[i]
             }
             Ok(ready(dst, count))

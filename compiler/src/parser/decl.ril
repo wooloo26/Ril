@@ -92,7 +92,7 @@ pkg fn parse_function(
             let mut keep_spans: []Span = []
             let effs = raw_sig.obligations._.effects
             let spans = raw_sig.obligations._.effect_spans
-            for 0..len(effs) as i {
+            per 0..len(effs) as i {
                 let path = effs[i]
                 let eff_span = spans?[i] ?? path._.span
                 let is_bare_ctl = len(path._.segments) == 1 &&
@@ -156,7 +156,7 @@ fn skip_bracket_group(via toks: []Token, start: int) -> int {
     if !in(start, 0..n) {
         return n
     }
-    for start..n as idx, 1 as depth {
+    per start..n as idx, 1 as depth {
         let next_depth = match toks[idx].kind {
             Kind::LeftBracket -> depth + 1
             Kind::RightBracket -> depth - 1
@@ -829,11 +829,11 @@ pkg mut fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> !<(), 
         ))
     }
     let src = Parser::source()
-    for items as item {
+    per items as item {
         let item_text = String::trim(Spans::slice_span(src, item._.span))
-        let dup = for forbids as existing {
+        let dup = per forbids as existing {
             if String::trim(Spans::slice_span(src, existing._.span)) == item_text {
-                break true
+                leave true
             }
         } else {
             false
@@ -873,11 +873,11 @@ mut fn parse_with_clause(
         ))
     }
     let src = Parser::source()
-    for items as item {
+    per items as item {
         let item_text = String::trim(Spans::slice_span(src, item._.span))
-        let dup = for with_effects as existing {
+        let dup = per with_effects as existing {
             if String::trim(Spans::slice_span(src, existing._.span)) == item_text {
-                break true
+                leave true
             }
         } else {
             false

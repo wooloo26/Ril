@@ -233,7 +233,7 @@ pub fn is_valid_token(s: str) -> bool {
     if n == 0 {
         return false
     }
-    for 0..n as i {
+    per 0..n as i {
         if !is_tchar(raw[i]) {
             return false
         }
@@ -244,7 +244,7 @@ pub fn is_valid_token(s: str) -> bool {
 -- Reports whether `s` is safe for an HTTP header field value (forbids CR, LF, and NUL).
 pub fn is_valid_header_value(s: str) -> bool {
     let raw = String::encode_utf8(s)
-    for raw as c {
+    per raw as c {
         if c == 0 || c == '\n' || c == '\r' {
             return false
         }
@@ -259,13 +259,13 @@ pub fn headers_empty() -> new Headers {
 
 -- Constructs `Headers` from a list of `(name, value)` pairs.
 pub fn headers_from(pairs: [](str, str)) -> new Headers {
-    Headers::([for pairs as (name, value) -> Header::(.{ name, value })])
+    Headers::([per pairs as (name, value) -> Header::(.{ name, value })])
 }
 
 -- Returns the first value matching `name` (ASCII case-insensitive), if present.
 pub fn header_get(headers: Headers, name: str) -> ?str {
     let target = ascii_lower(name)
-    for headers._ as h {
+    per headers._ as h {
         if ascii_lower(h._.name) == target {
             return Some(h._.value)
         }
@@ -277,7 +277,7 @@ pub fn header_get(headers: Headers, name: str) -> ?str {
 pub fn header_get_all(headers: Headers, name: str) -> new []str {
     let target = ascii_lower(name)
     let mut out: []str = []
-    for headers._ as h {
+    per headers._ as h {
         if ascii_lower(h._.name) == target {
             Array::push(mut out, h._.value)
         }
@@ -302,7 +302,7 @@ pub fn header_append(headers: Headers, name: str, value: str) -> new Headers {
 pub fn header_set(headers: Headers, name: str, value: str) -> new Headers {
     let target = ascii_lower(name)
     let mut out: []Header = []
-    for headers._ as h {
+    per headers._ as h {
         if ascii_lower(h._.name) != target {
             Array::push(mut out, h)
         }
@@ -315,7 +315,7 @@ pub fn header_set(headers: Headers, name: str, value: str) -> new Headers {
 pub fn header_remove(headers: Headers, name: str) -> new Headers {
     let target = ascii_lower(name)
     let mut out: []Header = []
-    for headers._ as h {
+    per headers._ as h {
         if ascii_lower(h._.name) != target {
             Array::push(mut out, h)
         }

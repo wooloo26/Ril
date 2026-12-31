@@ -513,7 +513,7 @@ fn recur_single_cursor_and_named_partial_update_respect_all_exclusions() -> Resu
         "    loop 0..len(xs) as lo..hi {\n",
         "        let mid = lo + (hi - lo) / 2\n",
         "        match {\n",
-        "            xs[mid] == target -> break Some(mid)\n",
+        "            xs[mid] == target -> leave Some(mid)\n",
         "            xs[mid] < target -> recur((mid + 1)..hi)\n",
         "            _ -> recur(lo..mid)\n",
         "        }\n",
@@ -942,7 +942,7 @@ fn nested_angle_generic_arg_lint() -> Result<(), String> {
 }
 
 #[test]
-fn prefer_for_detects_simple_range_and_container_loops_without_false_positives()
+fn prefer_per_detects_simple_range_and_container_loops_without_false_positives()
 -> Result<(), String> {
     let src = concat!(
         "pub mut fn demo(xs: []int, mut ys: []int, n: int) -> int {\n",
@@ -952,7 +952,7 @@ fn prefer_for_detects_simple_range_and_container_loops_without_false_positives()
         "        Array::push(mut out, xs[i] + 1)\n",
         "        recur(i + 1)\n",
         "    }\n",
-        "    -- 2. Range form candidate: mutates ys in place (must NOT suggest `for ys as elem`)\n",
+        "    -- 2. Range form candidate: mutates ys in place (must NOT suggest `per ys as elem`)\n",
         "    loop 0..len(ref ys) as i {\n",
         "        ys[i] = ys[i] + 1\n",
         "        recur(i + 1)\n",
@@ -962,7 +962,7 @@ fn prefer_for_detects_simple_range_and_container_loops_without_false_positives()
         "        Array::push(mut out, 0)\n",
         "        recur(k + 1)\n",
         "    }\n",
-        "    -- 4. Accumulator slot with `else`: suggests `for xs as elem`\n",
+        "    -- 4. Accumulator slot with `else`: suggests `per xs as elem`\n",
         "    let sum = loop 0..len(xs) as i, 0 as acc {\n",
         "        recur(i + 1, acc + xs[i])\n",
         "    } else {\n",
@@ -1005,30 +1005,30 @@ fn prefer_for_detects_simple_range_and_container_loops_without_false_positives()
     let hits: Vec<_> = report
         .diagnostics
         .iter()
-        .filter(|d| d.rule == "prefer_for")
+        .filter(|d| d.rule == "prefer_per")
         .collect();
     assert_eq!(
         hits.len(),
         4,
-        "expected exactly 4 prefer_for hits, got: {hits:?}"
+        "expected exactly 4 prefer_per hits, got: {hits:?}"
     );
     assert!(
-        hits[0].message.contains("for xs as elem"),
+        hits[0].message.contains("per xs as elem"),
         "expected container suggestion, got: {:?}",
         hits[0]
     );
     assert!(
-        hits[1].message.contains("for 0..len(ref ys) as i"),
+        hits[1].message.contains("per 0..len(ref ys) as i"),
         "mutated array must suggest range form, got: {:?}",
         hits[1]
     );
     assert!(
-        hits[2].message.contains("for 0..n"),
-        "unused cursor should suggest omitted wildcard `for 0..n`, got: {:?}",
+        hits[2].message.contains("per 0..n"),
+        "unused cursor should suggest omitted wildcard `per 0..n`, got: {:?}",
         hits[2]
     );
     assert!(
-        hits[3].message.contains("for xs as elem"),
+        hits[3].message.contains("per xs as elem"),
         "accumulator loop indexing xs should suggest container form, got: {:?}",
         hits[3]
     );
@@ -1189,7 +1189,7 @@ fn needless_return_checks_tail_match_and_if_else_while_exempting_ctl_and_recur()
         "    }\n",
         "}\n",
         "pub fn recur_early_return_exempt(xs: []int) -> int {\n",
-        "    for xs as x {\n",
+        "    per xs as x {\n",
         "        if x > 0 {\n",
         "            return x\n",
         "        }\n",
@@ -1299,16 +1299,16 @@ fn new_idiom_lints_comprehension_slice_iter_alloc_and_compound_assign() -> Resul
         "pub fn demo(xs: []int, mp: [str: int], mut m2: [str: int]) -> int {\n",
         "    -- 1. prefer_comprehension (array + map)\n",
         "    let mut doubled: []int = []\n",
-        "    for xs as x {\n",
+        "    per xs as x {\n",
         "        Array::push(mut doubled, x * 2)\n",
         "    }\n",
         "    let mut bumped: [str: int] = [:]\n",
-        "    for mp as (k, v) {\n",
+        "    per mp as (k, v) {\n",
         "        bumped[k] = v + 1\n",
         "    }\n",
         "    -- Exempt: conditional push (filter)\n",
         "    let mut evens: []int = []\n",
-        "    for xs as x {\n",
+        "    per xs as x {\n",
         "        if x % 2 == 0 {\n",
         "            Array::push(mut evens, x)\n",
         "        }\n",
@@ -1320,12 +1320,12 @@ fn new_idiom_lints_comprehension_slice_iter_alloc_and_compound_assign() -> Resul
         "    -- 3. redundant_iter_allocation (read-only fires; mutated exempt)\n",
         "    var total = 0\n",
         "    let entries = Map::entries(mp)\n",
-        "    for entries as (k, v) {\n",
+        "    per entries as (k, v) {\n",
         "        total = total + v\n",
         "        let _ = len(k)\n",
         "    }\n",
         "    let keys = Map::keys(ref m2)\n",
-        "    for keys as k {\n",
+        "    per keys as k {\n",
         "        Map::remove(mut m2, k)\n",
         "    }\n",
         "    -- 4. prefer_compound_assign\n",
@@ -1402,7 +1402,7 @@ fn p2_fixes_prefer_let_else_modes_and_open_state_callback_and_via_recur_in() -> 
         "}\n",
         "pub ref fn via_iter_suggests_via(ref xs: [via]Cell, f: fn(via Cell) @& -> int) -> int {\n",
         "    var total = 0\n",
-        "    for 0..len(ref xs) as i {\n",
+        "    per 0..len(ref xs) as i {\n",
         "        total += f(xs[i])\n",
         "    }\n",
         "    total\n",
@@ -1428,10 +1428,10 @@ fn p2_fixes_prefer_let_else_modes_and_open_state_callback_and_via_recur_in() -> 
         "expected prefer_let_else on `let mut` only (skipping `var`), got: {:?}",
         count("prefer_let_else")
     );
-    let via_hits = count("prefer_for");
-    assert_eq!(via_hits.len(), 1, "expected 1 prefer_for on via array");
+    let via_hits = count("prefer_per");
+    assert_eq!(via_hits.len(), 1, "expected 1 prefer_per on via array");
     assert!(
-        via_hits[0].message.contains("for xs as via elem"),
+        via_hits[0].message.contains("per xs as via elem"),
         "expected `via elem` suggestion, got: {:?}",
         via_hits[0]
     );
@@ -1453,30 +1453,30 @@ fn p2_fixes_prefer_let_else_modes_and_open_state_callback_and_via_recur_in() -> 
 }
 
 #[test]
-fn redundant_for_wildcard_unit_return_and_loop_unit_else_autofix() -> Result<(), String> {
+fn redundant_per_wildcard_unit_return_and_loop_unit_else_autofix() -> Result<(), String> {
     let src = concat!(
         "pub fn demo(flag: bool, n: Nat) -> () {\n",
         "    if flag {\n",
         "        return ()\n",
         "    }\n",
-        "    let mut zeros: [4]int = [for 0..4 as _ -> 0]\n",
+        "    let mut zeros: [4]int = [per 0..4 as _ -> 0]\n",
         "    var count = 0\n",
-        "    for 0..n as _ {\n",
+        "    per 0..n as _ {\n",
         "        count += 1\n",
         "    }\n",
-        "    let _ = for 0..4 as _, 0 as cur {\n",
+        "    let _ = per 0..4 as _, 0 as cur {\n",
         "        if cur < 4 {\n",
         "            zeros[cur] = cur\n",
         "            cur + 1\n",
         "        } else {\n",
-        "            break cur\n",
+        "            leave cur\n",
         "        }\n",
         "    }\n",
-        "    for 0..n {\n",
+        "    per 0..n {\n",
         "        if count > 0 {\n",
         "            count -= 1\n",
         "        } else {\n",
-        "            break\n",
+        "            leave\n",
         "        }\n",
         "    } else {\n",
         "        ()\n",
@@ -1493,10 +1493,10 @@ fn redundant_for_wildcard_unit_return_and_loop_unit_else_autofix() -> Result<(),
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        count("redundant_for_wildcard").len(),
+        count("redundant_per_wildcard").len(),
         3,
-        "expected 3 redundant_for_wildcard hits, got: {:?}",
-        count("redundant_for_wildcard")
+        "expected 3 redundant_per_wildcard hits, got: {:?}",
+        count("redundant_per_wildcard")
     );
     assert_eq!(
         count("redundant_unit_return").len(),
@@ -1513,14 +1513,14 @@ fn redundant_for_wildcard_unit_return_and_loop_unit_else_autofix() -> Result<(),
     let fixed = super::apply_safe_fixes(src, &report);
     assert!(
         fixed.contains("        return\n")
-            && fixed.contains("[for 0..4 -> 0]")
-            && fixed.contains("for 0..n {")
-            && fixed.contains("for 0..4, 0 as cur {"),
+            && fixed.contains("[per 0..4 -> 0]")
+            && fixed.contains("per 0..n {")
+            && fixed.contains("per 0..4, 0 as cur {"),
         "unexpected fixed output:\n{fixed}"
     );
     let after = run(&fixed, &LintConfig::default())?;
     for rule in [
-        "redundant_for_wildcard",
+        "redundant_per_wildcard",
         "redundant_unit_return",
         "redundant_loop_unit_else",
     ] {
@@ -1535,21 +1535,21 @@ fn redundant_for_wildcard_unit_return_and_loop_unit_else_autofix() -> Result<(),
 }
 
 #[test]
-fn redundant_break_and_redundant_continue_fire_and_autofix_safely() -> Result<(), String> {
+fn redundant_leave_and_redundant_onward_fire_and_autofix_safely() -> Result<(), String> {
     let src = concat!(
         "pub fn fold_sum(xs: []int) -> int {\n",
-        "    for xs as x, 0 as acc {\n",
+        "    per xs as x, 0 as acc {\n",
         "        if x < 0 {\n",
-        "            continue acc\n",
+        "            onward acc\n",
         "        }\n",
-        "        continue acc + x\n",
+        "        onward acc + x\n",
         "    }\n",
         "}\n",
         "pub fn skip_end(xs: []int) -> int {\n",
         "    var total = 0\n",
-        "    for xs as x {\n",
+        "    per xs as x {\n",
         "        total += x\n",
-        "        continue\n",
+        "        onward\n",
         "    }\n",
         "    total\n",
         "}\n",
@@ -1558,24 +1558,24 @@ fn redundant_break_and_redundant_continue_fire_and_autofix_safely() -> Result<()
         "        if i < n {\n",
         "            recur(i + 1)\n",
         "        }\n",
-        "        break i\n",
+        "        leave i\n",
         "    }\n",
         "}\n",
-        "-- Exempt: 0-state search `for` MUST keep `break` (cannot fall through with a value)\n",
+        "-- Exempt: 0-state search `per` MUST keep `leave` (cannot fall through with a value)\n",
         "pub fn search_exempt(xs: []int) -> ?int {\n",
-        "    for xs as x {\n",
+        "    per xs as x {\n",
         "        if x > 5 {\n",
-        "            break Some(x)\n",
+        "            leave Some(x)\n",
         "        }\n",
         "    } else {\n",
         "        None\n",
         "    }\n",
         "}\n",
-        "-- Exempt: bounded `loop` without `else` requires explicit `break` (cannot fall through)\n",
+        "-- Exempt: bounded `loop` without `else` requires explicit `leave` (cannot fall through)\n",
         "pub fn bounded_unit_exempt(n: int) -> () {\n",
         "    loop 0..n as i {\n",
         "        if i == 3 {\n",
-        "            break\n",
+        "            leave\n",
         "        }\n",
         "        recur(i + 1)\n",
         "    }\n",
@@ -1585,26 +1585,26 @@ fn redundant_break_and_redundant_continue_fire_and_autofix_safely() -> Result<()
     let rb: Vec<_> = report
         .diagnostics
         .iter()
-        .filter(|d| d.rule == "redundant_break")
+        .filter(|d| d.rule == "redundant_leave")
         .collect();
     let rc: Vec<_> = report
         .diagnostics
         .iter()
-        .filter(|d| d.rule == "redundant_continue")
+        .filter(|d| d.rule == "redundant_onward")
         .collect();
-    assert_eq!(rb.len(), 1, "expected 1 redundant_break hit, got: {rb:?}");
+    assert_eq!(rb.len(), 1, "expected 1 redundant_leave hit, got: {rb:?}");
     assert_eq!(
         rc.len(),
         2,
-        "expected 2 redundant_continue hits (fold tail + 0-state tail), got: {rc:?}"
+        "expected 2 redundant_onward hits (fold tail + 0-state tail), got: {rc:?}"
     );
     let fixed = super::apply_safe_fixes(src, &report);
     assert!(
         fixed.contains("        acc + x\n") && fixed.contains("        i\n"),
-        "expected redundant break/continue cleaned:\n{fixed}"
+        "expected redundant leave/onward cleaned:\n{fixed}"
     );
     let after = run(&fixed, &LintConfig::default())?;
-    for rule in ["redundant_break", "redundant_continue"] {
+    for rule in ["redundant_leave", "redundant_onward"] {
         let rem: Vec<_> = after
             .diagnostics
             .iter()
@@ -1862,7 +1862,7 @@ fn phase4c_redundancy_lints_and_proof_upgrades_with_safe_fixes() -> Result<(), S
 }
 
 #[test]
-fn stage3_simplify_type_fn_prelude_combinators_for_loops_and_meta_args() -> Result<(), String> {
+fn stage3_simplify_type_fn_prelude_combinators_per_loops_and_meta_args() -> Result<(), String> {
     let src = concat!(
         "use std/core::(Nat, Positive as PosAlias, U8_MAX)\n",
         "use std/option::(Some, None)\n",
@@ -1909,15 +1909,15 @@ fn stage3_simplify_type_fn_prelude_combinators_for_loops_and_meta_args() -> Resu
         "    let _sl = xs?[0..len(xs)]\n",
         "    let mut slice_out: []int = []\n",
         "    if len(xs) >= 3 {\n",
-        "        for 1..3 as i {\n",
+        "        per 1..3 as i {\n",
         "            Array::push(mut slice_out, xs[i])\n",
         "        }\n",
         "    }\n",
-        "    let _s = for xs as v, \"\" as acc {\n",
+        "    let _s = per xs as v, \"\" as acc {\n",
         "        \"{acc}{v}\"\n",
         "    }\n",
         "    let empty: []int = []\n",
-        "    let _a = for xs as v, empty as acc {\n",
+        "    let _a = per xs as v, empty as acc {\n",
         "        Array::concat(acc, [v])\n",
         "    }\n",
         "    len(ref slice_out)\n",
@@ -1986,7 +1986,7 @@ fn stage3_simplify_type_fn_prelude_combinators_for_loops_and_meta_args() -> Resu
     assert_eq!(
         hits("manual_array_slice").len(),
         1,
-        "expected for 1..3 slice copy; got {:?}",
+        "expected per 1..3 slice copy; got {:?}",
         hits("manual_array_slice")
     );
     assert!(

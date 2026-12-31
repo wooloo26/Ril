@@ -462,7 +462,7 @@ impl Checker<'_> {
                         state.result = self.join(env, span, state.result.clone(), found);
                     }
                 }
-                MatchArm::MetaFor {
+                MatchArm::MetaPer {
                     is_meta: arm_is_meta,
                     pattern,
                     source,
@@ -475,7 +475,7 @@ impl Checker<'_> {
                     {
                         let insert_span = Span::new(mr_span.file, mr_span.start, mr_span.start);
                         let fix = lang_source::fix::Fix {
-                            id: format!("E0810:meta_for_arm:{}:{}", mr_span.file.0, mr_span.start),
+                            id: format!("E0810:meta_per_arm:{}:{}", mr_span.file.0, mr_span.start),
                             title: "Insert `meta ` prefix".to_owned(),
                             safety: lang_source::fix::FixSafety::Safe,
                             kind: lang_source::fix::FixKind::SyntaxForm,
@@ -488,7 +488,7 @@ impl Checker<'_> {
                             lang_source::diag::Diagnostic::error(
                                 Code::E0810,
                                 *mr_span,
-                                "compile-time 'for' arm in runtime 'match' requires 'meta for'",
+                                "compile-time 'per' arm in runtime 'match' requires 'meta per'",
                             )
                             .with_fix(fix),
                         );

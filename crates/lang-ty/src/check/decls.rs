@@ -1238,7 +1238,7 @@ impl Checker<'_> {
                 syntax::Expr::If { is_meta: true, .. }
                 | syntax::Expr::Match { is_meta: true, .. }
                 | syntax::Expr::GuardMatch { is_meta: true, .. }
-                | syntax::Expr::For { is_meta: true, .. } => Some(*expr),
+                | syntax::Expr::Per { is_meta: true, .. } => Some(*expr),
                 _ => None,
             };
             if let Some(target) = eval_target {
@@ -3309,11 +3309,11 @@ impl Checker<'_> {
     fn is_valid_c_interrupt_symbol(sym: &str) -> bool {
         const C_KEYWORDS: &[&str] = &[
             "auto",
-            "break",
+            "leave",
             "case",
             "char",
             "const",
-            "continue",
+            "onward",
             "default",
             "do",
             "double",
@@ -3321,7 +3321,7 @@ impl Checker<'_> {
             "enum",
             "extern",
             "float",
-            "for",
+            "per",
             "goto",
             "if",
             "inline",

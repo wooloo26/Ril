@@ -41,9 +41,9 @@ type ParseScratch = .{
 fn count_heading_hashes(tdata: bytes) @no(gc) -> 0..=7 {
     let n = len(tdata)
     let limit = if n < 7 { n } else { 7 }
-    for 0..limit as lv {
+    per 0..limit as lv {
         if tdata[lv] != '#' {
-            break lv
+            leave lv
         }
     } else {
         limit
@@ -81,16 +81,16 @@ pkg fn parse_document(path: str, text: str) -> Document {
                 var mut fence_body: String::Builder::create(),
             }
 
-            for 0..len(lines) as li {
+            per 0..len(lines) as li {
                 let raw = lines[li]
                 let line_no = li + 1
                 let tdata = String::encode_utf8(String::trim_start(raw))
                 if let Some(fl) = detect_fence_line(tdata) && handle_fence_line(fl, line_no) {
-                    continue
+                    onward
                 }
                 if let FenceState::Inside(_) = sc.fence {
                     String::Builder::push_line(mut sc.fence_body, raw)
-                    continue
+                    onward
                 }
                 handle_heading(tdata, line_no)
                 MarkdownInline::scan_html_anchors(raw, mut doc._.anchors)
@@ -213,12 +213,12 @@ mut fn doc_has_anchor(
 pkg fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> () {
     let mut extra_anchors: [str: Set<str>] = [:]
 
-    for docs as (doc_path, doc) {
+    per docs as (doc_path, doc) {
         let doc_dir = Path::parent(doc_path) ?? "."
-        for doc._.links as link {
+        per doc._.links as link {
             let target = link._.target
             if MarkdownInline::has_url_scheme(target) || String::starts_with(target, "//") {
-                continue
+                onward
             }
             let (raw_path_part, fragment) = match String::split_once(target, "#") {
                 Some(p, f) -> (p, Some(MarkdownInline::percent_decode(f)))
@@ -240,7 +240,7 @@ pkg fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> 
                 ?? Path::normalize(resolved_raw)
             if !Fs::exists(resolved) {
                 Diag::emit(doc_path, link._.line, 1, "MD004", "missing local link target: {target}")
-                continue
+                onward
             }
             if let Some(frag) = fragment &&
                 frag != "" &&

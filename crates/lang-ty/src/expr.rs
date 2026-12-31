@@ -495,7 +495,7 @@ impl Checker<'_> {
                 yes,
                 no,
             } => self.check_if(env, *is_meta, condition, *yes, *no, &mut ctx),
-            Expr::For {
+            Expr::Per {
                 is_meta,
                 source,
                 mode,
@@ -505,7 +505,7 @@ impl Checker<'_> {
                 spec,
                 body,
                 exit,
-            } => self.check_for_loop(
+            } => self.check_per_loop(
                 env,
                 id,
                 (*is_meta, *source, *mode, *mode_span, *pattern),
@@ -679,8 +679,8 @@ impl Checker<'_> {
             Expr::Transfer { kind, value } => {
                 match kind {
                     Transfer::Return => self.check_return(env, *value, span),
-                    Transfer::Break => self.check_loop_break(env, *value, span),
-                    Transfer::Continue => self.check_loop_continue(env, *value, span),
+                    Transfer::Leave => self.check_loop_break(env, *value, span),
+                    Transfer::Onward => self.check_loop_continue(env, *value, span),
                 }
                 Ty::Never
             }
@@ -1395,7 +1395,7 @@ impl Checker<'_> {
             | Expr::If { .. }
             | Expr::Match { .. }
             | Expr::GuardMatch { .. }
-            | Expr::For { .. }
+            | Expr::Per { .. }
             | Expr::Loop { .. }
             | Expr::Block { .. }
             | Expr::Meta(_) => true,

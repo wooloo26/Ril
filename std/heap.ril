@@ -116,7 +116,7 @@ pub ref fn to_sorted_array<T: Orderable>(ref h: Heap<T>) @gc -> new []T {
     let mut copy = from_array(ref h._.items)
     let total = len(ref copy)
     let mut out: []T = Array::with_capacity(total)
-    for 0..total {
+    per 0..total {
         if let Some(v) = pop(mut copy) {
             Array::push(mut out, v)
         }
@@ -225,7 +225,7 @@ pub sub Keyed {
         Array::extend(mut copy._.items, ref h._.items)
         let total = len(ref copy)
         let mut out: [](K, V) = Array::with_capacity(total)
-        for 0..total {
+        per 0..total {
             if let Some(pair) = pop(mut copy) {
                 Array::push(mut out, pair)
             }
@@ -327,13 +327,13 @@ pub sub Indexed {
         loop start..n as idx {
             let left = idx * 2 + 1
             if left >= n || idx >= Core::len(ref h._.heap) || left >= Core::len(ref h._.heap) {
-                break ()
+                leave ()
             }
             let Some(kc) = slot_key(ref h, h._.heap[idx]) else {
-                break ()
+                leave ()
             }
             let Some(kl) = slot_key(ref h, h._.heap[left]) else {
-                break ()
+                leave ()
             }
             let right = left + 1
             let right_k = match h._.heap?[right] {
@@ -551,7 +551,7 @@ pub sub Indexed {
 
     -- Removes all entries from `h` while advancing slot generations so old `EntryId`s stay invalidated.
     pub mut fn clear<K: Orderable, V>(mut h: Indexed<K, V>) @gc -> () {
-        for ref h._.heap as slot_idx {
+        per ref h._.heap as slot_idx {
             if let Some(Slot::Occupied(entry)) = h._.slots?[slot_idx] {
                 release(mut h._.slots, mut h._.free_slots, slot_idx, entry.gen)
             }

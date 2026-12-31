@@ -50,7 +50,7 @@ pub mut fn insert(mut s: BitSet, bit: U62) -> bool {
     let word_idx = bit / WORD_BITS
     let shift: 0..WORD_BITS = bit % WORD_BITS
     let mask: U32 = 1 << shift
-    for len(ref s._.words)..=word_idx {
+    per len(ref s._.words)..=word_idx {
         Array::push(mut s._.words, 0)
     }
     let old = s._.words[word_idx]
@@ -105,7 +105,7 @@ pub ref fn union(ref a: BitSet, ref b: BitSet) -> new BitSet {
     let n = if na > nb { na } else { nb }
     let mut words: []U32 = []
     var total: Nat = 0
-    for 0..n as i {
+    per 0..n as i {
         let w: U32 = word_or_zero(ref a, i) | word_or_zero(ref b, i)
         Array::push(mut words, w)
         total += Bits::count_ones_u32(w)
@@ -120,7 +120,7 @@ pub ref fn intersection(ref a: BitSet, ref b: BitSet) -> new BitSet {
     let n = if na < nb { na } else { nb }
     let mut words: []U32 = []
     var total: Nat = 0
-    for 0..n as i {
+    per 0..n as i {
         let w: U32 = a._.words[i] & b._.words[i]
         Array::push(mut words, w)
         total += Bits::count_ones_u32(w)
@@ -133,7 +133,7 @@ pub ref fn difference(ref a: BitSet, ref b: BitSet) -> new BitSet {
     let n = len(ref a._.words)
     let mut words: []U32 = []
     var total: Nat = 0
-    for 0..n as i {
+    per 0..n as i {
         let wb = word_or_zero(ref b, i)
         let w: U32 = a._.words[i] & (0xFFFFFFFF ^ wb)
         Array::push(mut words, w)
@@ -149,7 +149,7 @@ pub ref fn symmetric_difference(ref a: BitSet, ref b: BitSet) -> new BitSet {
     let n = if na > nb { na } else { nb }
     let mut words: []U32 = []
     var total: Nat = 0
-    for 0..n as i {
+    per 0..n as i {
         let w: U32 = word_or_zero(ref a, i) ^ word_or_zero(ref b, i)
         Array::push(mut words, w)
         total += Bits::count_ones_u32(w)
@@ -160,7 +160,7 @@ pub ref fn symmetric_difference(ref a: BitSet, ref b: BitSet) -> new BitSet {
 -- Reports whether every bit set in `a` is also set in `b`.
 pub ref fn is_subset(ref a: BitSet, ref b: BitSet) -> bool {
     let n = len(ref a._.words)
-    for 0..n as i {
+    per 0..n as i {
         let wa = a._.words[i]
         if wa != 0 {
             let wb = word_or_zero(ref b, i)
@@ -178,12 +178,12 @@ pub ref fn to_array(ref s: BitSet) -> new !<[]U62, Collections::Error> {
     let capacity = Collections::array_capacity(s._.count)?
     let mut out = Array::with_capacity<U62>(capacity)
     let n = len(ref s._.words)
-    for 0..n as i {
+    per 0..n as i {
         var w = s._.words[i]
         let base = i * WORD_BITS
-        for 0..WORD_BITS {
+        per 0..WORD_BITS {
             let shift = Bits::trailing_zeros_u32(w)
-            if shift == WORD_BITS { break }
+            if shift == WORD_BITS { leave }
             Array::push(mut out, base + shift)
             w &= Int::U32_MAX ^ (1 << shift)
         }

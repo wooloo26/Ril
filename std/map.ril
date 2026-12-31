@@ -30,24 +30,24 @@ pub ref fn entries<K, V>(ref map: [K: V]) @gc -> new [](K, V) |> SameLen<map>
 
 -- Returns all values of `map` in insertion order.
 pub ref fn values<K, V>(ref map: [K: V]) @gc -> new []V |> SameLen<map> {
-    [for map as (_, v) -> v]
+    [per map as (_, v) -> v]
 }
 
 -- Builds a map from `(key, value)` pairs; later duplicate keys overwrite earlier ones.
 pub ref fn from_entries<K, V>(ref pairs: [](K, V)) @gc -> new [K: V] {
-    [for pairs as (k, v) -> k: v]
+    [per pairs as (k, v) -> k: v]
 }
 
 -- Transforms each value of `map` with `f`, preserving keys and insertion order.
 pub ref fn map_values<K, V, U>(ref map: [K: via V], f: fn(via V) @& -> U) @gc -> new [K: U] {
-    [for map as (k, via v) -> k: f(v)]
+    [per map as (k, via v) -> k: f(v)]
 }
 
 -- Transforms each `(key, value)` entry with `f`; later duplicate keys overwrite earlier ones.
 pub ref fn map_entries<K, V, K2, V2>(ref map: [K: via V], f: fn(K, via V) @& -> (K2, V2))
     @gc -> new [K2: V2] {
     let mut out: [K2: V2] = [:]
-    for map as (k, via v) {
+    per map as (k, via v) {
         let (k2, v2) = f(k, v)
         out[k2] = v2
     }
@@ -57,7 +57,7 @@ pub ref fn map_entries<K, V, K2, V2>(ref map: [K: via V], f: fn(K, via V) @& -> 
 -- Retains only entries of `map` satisfying `pred(k, v)`.
 pub ref fn filter<K, V>(ref map: [K: V], pred: fn(K, V) @& -> bool) @gc -> new [K: V] {
     let mut out: [K: V] = [:]
-    for map as (k, v) {
+    per map as (k, v) {
         if pred(k, v) {
             out[k] = v
         }
@@ -67,8 +67,8 @@ pub ref fn filter<K, V>(ref map: [K: V], pred: fn(K, V) @& -> bool) @gc -> new [
 
 -- Combines `base` and `overrides`, with `overrides` winning on duplicate keys.
 pub ref fn merge<K, V>(ref base: [K: V], ref overrides: [K: V]) @gc -> new [K: V] {
-    let mut out: [K: V] = [for base as (k, v) -> k: v]
-    for overrides as (k, v) {
+    let mut out: [K: V] = [per base as (k, v) -> k: v]
+    per overrides as (k, v) {
         out[k] = v
     }
     out
@@ -85,7 +85,7 @@ pub mut fn clear<K, V>(mut map: [K: via V]) @gc -> () where -> Len<map> == 0 {
 
 -- Calls `f(k, v)` for each entry of `map` in insertion order.
 pub ref fn each<K, V>(ref map: [K: via V], f: fn(K, via V) @& -> ()) -> () {
-    for map as (k, via v) {
+    per map as (k, via v) {
         f(k, v)
     }
 }
@@ -143,12 +143,12 @@ pub mut fn upsert_mut<K, V |> Meta::Writable>(
 pub mut fn retain<K, V>(mut map: [K: via V], pred: fn(K, via V) @& -> bool) @gc -> ()
 where -> Len<map> <= Len<Pre<map>> {
     let mut drop_keys: []K = []
-    for ref map as (k, via v) {
+    per ref map as (k, via v) {
         if !pred(k, v) {
             Array::push(mut drop_keys, k)
         }
     }
-    for ref drop_keys as k {
+    per ref drop_keys as k {
         let _ = remove(mut map, k)
     }
 }

@@ -38,7 +38,7 @@ pkg fn print_stmt_list(via stmts: []StmtId, container_end: int) @Fmt -> DocId {
     var prev_end: ?int = None
     let n = len(ref stmts)
 
-    for 0..n as idx {
+    per 0..n as idx {
         let stmt_id = stmts[idx]
         let sp = Arena::stmt(Fmt::ast(), stmt_id)._.span
         let next_limit = if idx + 1 < n {
@@ -117,11 +117,11 @@ pkg fn build_where_clause(
         return (Docs::EMPTY, Docs::EMPTY)
     }
     let mut entries: []WhereEntry = []
-    for helpers as h {
+    per helpers as h {
         let sp = Arena::stmt(Fmt::ast(), h)._.span
         Array::push(mut entries, WhereEntry::StmtEntry(h, sp))
     }
-    for proofs as proof {
+    per proofs as proof {
         Array::push(mut entries, WhereEntry::ProofEntry(proof))
     }
     sort_where_entries(mut entries)
@@ -143,7 +143,7 @@ pkg fn build_where_clause(
     let mut body_parts: []DocId = []
     var prev_end: ?int = None
     let ne = len(ref entries)
-    for 0..ne as idx {
+    per 0..ne as idx {
         let entry = entries[idx]
         let sp = where_entry_span(entry)
         let next_lim = if idx + 1 < ne {
@@ -174,7 +174,7 @@ pkg fn build_where_clause(
                 }
                 WhereProofKind::Recur(measures) -> {
                     let mut docs: []SpannedDoc = []
-                    for measures as e {
+                    per measures as e {
                         let d = FmtExpr::print_expr(e)
                         let esp = Arena::expr(Fmt::ast(), e)._.span
                         Array::push(mut docs, SpannedDoc::(.{ span: esp, doc: d }))
@@ -344,7 +344,7 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
     let mut parts: []DocId = [vis, Context::text("use ")]
     var has_prefix = false
     if let Some(file) = imp.file {
-        for 0..len(file) as i {
+        per 0..len(file) as i {
             if i > 0 {
                 Array::push(mut parts, Context::text("/"))
             }
@@ -352,7 +352,7 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
         }
         has_prefix = true
     }
-    for imp.modules as m {
+    per imp.modules as m {
         if has_prefix {
             Array::push(mut parts, Context::text("::"))
         }
@@ -377,7 +377,7 @@ fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {
                 }
             } else {
                 let mut docs: []SpannedDoc = []
-                for items as (nm, alias) {
+                per items as (nm, alias) {
                     let mut p: []DocId = [Context::text(nm._.value)]
                     if let Some(a) = alias {
                         Array::push(mut p, Context::text(" as "))
@@ -472,7 +472,7 @@ fn print_with_stmt(via handlers: []Handler, sp: Span) @Fmt -> DocId {
     let mut parts: []DocId = [Context::text("with {{")]
     let mut inner: []DocId = []
     var prev_end: ?int = None
-    for 0..nhand as idx {
+    per 0..nhand as idx {
         let h = handlers[idx]
         let hsp = Spans::join(h.operation._.span, Arena::expr(Fmt::ast(), h.value)._.span)
         let next_lim = if idx + 1 < nhand {

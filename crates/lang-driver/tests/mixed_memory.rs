@@ -74,13 +74,13 @@ fn build_outer(i |> U32) @no(gc) -> Outer {
 fn main() @io -> () {
     let mut items: []Outer = []
     let mut junk: []str = []
-    for 0..48 as i {
+    per 0..48 as i {
         let o = build_outer(i)
         Array::push(mut items, o)
         Array::push(mut junk, "gc-pressure-{i}")
     }
     assert(len(ref items) == 48 && len(ref junk) == 48)
-    for 0..len(ref items) as i {
+    per 0..len(ref items) as i {
         let o = items[i]
         let fx = Int::to_float<f64>(i) + 0.25
         let fy = Int::to_float<f64>(i) * 2.0 + 0.5
@@ -122,7 +122,7 @@ fn main() @io -> () {
     let neg_zero_bits: int |> U64 = 0x8000_0000_0000_0000
     let mut opts: []?f64 = []
     let mut pairs: [](f64, f64) = []
-    for 0..40 as i {
+    per 0..40 as i {
         let bits = if i % 2 == 0 { ptr_like_bits } else { neg_zero_bits }
         let opt = maybe_f64(i % 3 != 0, bits)
         let cloned_opt = clone([opt])[0]
@@ -132,14 +132,14 @@ fn main() @io -> () {
         Array::push(mut pairs, cloned_p)
     }
     assert(len(ref opts) == 40 && len(ref pairs) == 40)
-    for 0..len(ref opts) as i {
+    per 0..len(ref opts) as i {
         let expected_bits = if i % 2 == 0 { ptr_like_bits } else { neg_zero_bits }
         match opts[i] {
             Some(v) -> assert(i % 3 != 0 && Float::to_bits_u64(v) == expected_bits)
             None -> assert(i % 3 == 0)
         }
     }
-    for 0..len(ref pairs) as i {
+    per 0..len(ref pairs) as i {
         let expected_bits = if i % 2 == 0 { ptr_like_bits } else { neg_zero_bits }
         let (x, y) = pairs[i]
         assert(Float::to_bits_u64(x) == expected_bits)
@@ -168,7 +168,7 @@ fn pick_static_bytes(idx |> U8) @no(gc) -> bytes {
 
 fn main() @io -> () {
     let mut m: [bytes: int] = [:]
-    for 0..30 as i {
+    per 0..30 as i {
         let idx = i % 3
         let raw = pick_static_bytes(idx)
         assert(len(raw) >= 11)
@@ -205,18 +205,18 @@ fn compute_in_arena() @no(gc) -> !<Summary, Sys::AllocError> {
     Sys::Arena::scoped(65536, \ref _ -> {
         let mut pairs: [](f64, f64) = Array::with_capacity(32)
         let mut opts: []?f64 = Array::with_capacity(32)
-        for 0..32 as i {
+        per 0..32 as i {
             let a = Int::to_float<f64>(i) + 0.5
             let b = Int::to_float<f64>(i) * 3.0 + 0.25
             Array::push(mut pairs, (a, b))
             Array::push(mut opts, Some(a + b))
         }
         var sum = 0.0
-        for 0..len(ref pairs) as i {
+        per 0..len(ref pairs) as i {
             let (a, b) = pairs[i]
             sum += a + b
         }
-        for 0..len(ref opts) as i {
+        per 0..len(ref opts) as i {
             match opts[i] {
                 Some(v) -> sum += v
                 None -> ()
@@ -231,14 +231,14 @@ fn compute_in_arena() @no(gc) -> !<Summary, Sys::AllocError> {
 
 fn main() @io -> () {
     let mut results: []Summary = []
-    for 0..16 as _ {
+    per 0..16 as _ {
         match compute_in_arena() {
             Ok(s) -> Array::push(mut results, s)
             Err(_) -> assert(false)
         }
     }
     assert(len(ref results) == 16)
-    for 0..len(ref results) as i {
+    per 0..len(ref results) as i {
         let s = results[i]
         assert(s.first_x == 0.5)
         assert(s.mid_y == 48.25)
@@ -276,7 +276,7 @@ fn nested_evac() @no(gc) -> !<NestedOut, Sys::AllocError> {
         let inner_res: !<Pair, Sys::AllocError> = Sys::Arena::scoped(32768, \ref outer_tok -> {
             let mut scratch_ints: []U32 = Array::with_capacity(8)
             let mut scratch_floats: []f64 = Array::with_capacity(8)
-            for 0..8 as i {
+            per 0..8 as i {
                 let v_u32 = i * 10 + 1
                 let f = if i == 3 {
                     Float::from_bits_u64(ptr_bits)
@@ -306,7 +306,7 @@ fn nested_evac() @no(gc) -> !<NestedOut, Sys::AllocError> {
             acc
         }
         var sum_f64 = 0.0
-        for 0..len(ref outer_floats) as i {
+        per 0..len(ref outer_floats) as i {
             if i != 3 {
                 sum_f64 += outer_floats[i]
             }
@@ -319,14 +319,14 @@ fn nested_evac() @no(gc) -> !<NestedOut, Sys::AllocError> {
 fn main() @io -> () {
     let ptr_bits: int |> U64 = 0x4029_0000_0000_0010
     let mut kept: []NestedOut = []
-    for 0..10 as _ {
+    per 0..10 as _ {
         match nested_evac() {
             Ok(b) -> Array::push(mut kept, b)
             Err(_) -> assert(false)
         }
     }
     assert(len(ref kept) == 10)
-    for 0..len(ref kept) as k {
+    per 0..len(ref kept) as k {
         let b = kept[k]
         assert(b.p.k == 51)
         assert(Float::to_bits_u64(b.p.v) == ptr_bits)
@@ -358,7 +358,7 @@ type Record = .{ pos: Vec2, vel: Vec2, id |> U32 }
 
 fn main() @io -> () {
     let mut kept: []Record = []
-    for 0..24 as i {
+    per 0..24 as i {
         let r: !<Record, Sys::AllocError> = Sys::Arena::scoped(4096, \ref _ -> {
             let mut tmp: []f64 = Array::with_capacity(4)
             Array::push(mut tmp, Int::to_float<f64>(i) + 0.5)
@@ -374,7 +374,7 @@ fn main() @io -> () {
         let _noise = "alloc-noise-{i}"
     }
     -- Also verify fixed small arena triggers OOM cleanly in GC mode.
-    let mut tiny: [16]U8 = [for 0..16 as _ -> 0]
+    let mut tiny: [16]U8 = [per 0..16 as _ -> 0]
     let oom: !<int, Sys::AllocError> = Sys::Arena::fixed(mut tiny, \ref _ -> {
         let mut xs: []U32 = Array::with_capacity(64)
         Array::push(mut xs, 1)
@@ -385,7 +385,7 @@ fn main() @io -> () {
         _ -> assert(false)
     }
     assert(len(ref kept) == 24)
-    for 0..len(ref kept) as i {
+    per 0..len(ref kept) as i {
         let rec = kept[i]
         let x = Int::to_float<f64>(i) + 0.5
         let y = Int::to_float<f64>(i) + 1.5
@@ -416,7 +416,7 @@ fn advance(s: State) @no(gc) -> State {
 
 fn run_loop() @no(gc) -> State {
     var cur: State = .{ inner: .{ a: 1.5, b: 2.5 }, step: 0 }
-    for 0..20 as _ {
+    per 0..20 as _ {
         -- Direct self-referencing nested flat var assignment.
         cur = .{ inner: cur.inner, step: if cur.step < 100000 { cur.step + 1 } else { cur.step } }
         -- Self-updating via sret callee.
@@ -427,11 +427,11 @@ fn run_loop() @no(gc) -> State {
 
 fn main() @io -> () {
     let mut states: []State = []
-    for 0..16 as _ {
+    per 0..16 as _ {
         Array::push(mut states, run_loop())
     }
     assert(len(ref states) == 16)
-    for 0..len(ref states) as i {
+    per 0..len(ref states) as i {
         let s = states[i]
         assert(s.step == 40)
         assert(s.inner.a == 21.5)
@@ -472,7 +472,7 @@ fn par_in_arena(base |> U32) @no(gc) -> !<Pair, Sys::AllocError> {
 
 fn main() @io -> () {
     let mut out: [](Pair, Pair) = []
-    for 0..16 as i {
+    per 0..16 as i {
         -- GC caller running Parallel::join directly on @no(gc) flat-returning callees.
         let (a, b) = Parallel::join(
             \-> make_pair(i, 1.5),
@@ -491,7 +491,7 @@ fn main() @io -> () {
         }
     }
     assert(len(ref out) == 16)
-    for 0..len(ref out) as i {
+    per 0..len(ref out) as i {
         let (a, b) = out[i]
         assert(a.id == i && a.score == Int::to_float<f64>(i) * 1.5 + 0.5)
         assert(b.id == i + 10 && b.score == Int::to_float<f64>(i + 10) * 2.5 + 0.5)
@@ -518,13 +518,13 @@ fn make_builder(x |> U32, w: f64) @no(gc) -> fn(int |> U32) @no(gc) -> Point {
 fn main() @io -> () {
     let mk = make_builder(7, 0.25)
     let mut pts: []Point = []
-    for 0..32 as i {
+    per 0..32 as i {
         let p = mk(i)
         Array::push(mut pts, p)
         let _junk = "closure-sret-{i}"
     }
     assert(len(ref pts) == 32)
-    for 0..len(ref pts) as i {
+    per 0..len(ref pts) as i {
         let p = pts[i]
         assert(p.x == 7 && p.y == i && p.w == 0.25 + Int::to_float<f64>(i))
     }
@@ -576,7 +576,7 @@ fn run_nogc_effects(v |> U32) @no(gc) -> (int |> U32, int |> U8) {
 
 fn main() @io -> () {
     let mut log: []str = []
-    for 0..20 as i {
+    per 0..20 as i {
         let (r, t) = run_nogc_effects(i)
         if i < 10 {
             assert(r == i * 7 && t == 9)
@@ -614,10 +614,10 @@ ref fn hash_slice(ref arr: [16]U32, seed |> U32) @no(gc) -> U32 {
 fn main() @io -> () {
     let Ok(mut buf) = Sys::Buffer::alloc<U8>(16, 5) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(buf)
-    let mut fixed: [16]U32 = [for 0..16 as i -> i + 1]
+    let mut fixed: [16]U32 = [per 0..16 as i -> i + 1]
     let mut strs: []str = []
 
-    for 0..32 as i {
+    per 0..32 as i {
         let idx = i % 16
         buf[idx] = (i * 3) % 256
         fixed[idx] = i + 100

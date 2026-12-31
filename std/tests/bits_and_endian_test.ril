@@ -34,7 +34,7 @@ fn bits_and_endian_64_bit_operations() -> () {
     Test::assert_eq(meta_rot, 0xEF0123456789ABCD)
     Test::assert_eq(meta_add, 1)
 
-    let mut raw: [8]U8 = [for 0..8 -> 0]
+    let mut raw: [8]U8 = [per 0..8 -> 0]
     Endian::write_u64_be(mut raw, 0, v)
     Test::assert_eq<int>(Endian::read_u64_be(ref raw, 0), v)
     Test::assert_eq<int>(Endian::read_u64_le(ref raw, 0), Bits::swap_bytes_u64(v))
@@ -106,7 +106,7 @@ fn bits_u8_u16_u32_and_endian_all_widths() -> () {
     Test::assert_eq(Bits::reverse_bits_u16(0x000F), 0xF000)
 
     -- Endian U16 / U32 / F32 / F64 (BE and LE), including signed zero and NaN payload bit preservation
-    let mut raw: [16]U8 = [for 0..16 -> 0]
+    let mut raw: [16]U8 = [per 0..16 -> 0]
     Endian::write_u16_be(mut raw, 0, 0x1234)
     Test::assert_eq(raw[0], 0x12)
     Test::assert_eq(raw[1], 0x34)

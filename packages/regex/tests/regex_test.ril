@@ -14,7 +14,7 @@ fn regex_core_matching_replace_and_split() -> () {
     Test::assert_eq(m._.end, 14)
 
     let all = Regex::find_all(re, "a-10 b-200 c-3000")
-    let texts = [for all as item -> item._.text]
+    let texts = [per all as item -> item._.text]
     Test::assert_eq(texts, ["a-10", "b-200", "c-3000"])
 
     Test::assert_eq(Regex::replace_all(re, "x-12, y-345", "ID"), "ID, ID")
@@ -36,11 +36,11 @@ meta[Test::Case]
 fn regex_linear_time_redos_proof() -> () {
     let mut pat_parts: []str = []
     let mut input_parts: []str = []
-    for 0..25 {
+    per 0..25 {
         Array::push(mut pat_parts, "a?")
         Array::push(mut input_parts, "a")
     }
-    for 0..25 {
+    per 0..25 {
         Array::push(mut pat_parts, "a")
     }
     let pat = String::join(ref pat_parts, "")
@@ -89,12 +89,12 @@ fn regex_search_keeps_leftmost_longest_offsets_and_empty_matches() -> () {
     let re = Test::expect_ok(Regex::compile("a|ab+|b"))
     let matches = Regex::find_all(re, "猫abb子ab")
     Test::assert_eq(
-        [for matches as hit -> (hit._.start, hit._.end, hit._.text)],
+        [per matches as hit -> (hit._.start, hit._.end, hit._.text)],
         [(3, 6, "abb"), (9, 11, "ab")],
     )
     let at_end = Test::expect_ok(Regex::compile("$"))
     let suffixes = Regex::find_all(at_end, "猫a")
-    Test::assert_eq([for suffixes as m -> (m._.start, m._.end)], [(4, 4)])
+    Test::assert_eq([per suffixes as m -> (m._.start, m._.end)], [(4, 4)])
     let optional = Test::expect_ok(Regex::compile("x?"))
     Test::assert_eq(Regex::replace_all(optional, "ab", "."), ".a.b.")
 }

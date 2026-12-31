@@ -259,7 +259,7 @@ impl Walk<'_> {
                     self.expr(*no);
                 }
             }
-            Expr::For {
+            Expr::Per {
                 is_meta,
                 source,
                 pattern,
@@ -327,7 +327,7 @@ impl Walk<'_> {
                     self.bind_pattern(*pattern, false);
                 }
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
-                self.recurs.push(super::LoopTarget::For);
+                self.recurs.push(super::LoopTarget::Per);
                 self.expr(*body);
                 self.recurs.pop();
                 self.fn_top_block = prev_top;
@@ -418,7 +418,7 @@ impl Walk<'_> {
                             "'recur(...)' has no enclosing 'loop'",
                         );
                     }
-                    Some(super::LoopTarget::For) => {
+                    Some(super::LoopTarget::Per) => {
                         self.errors.push(
                             Diagnostic::error(
                                 Code::E0707,
@@ -426,7 +426,7 @@ impl Walk<'_> {
                                 "'recur(...)' is only valid inside a 'loop'",
                             )
                             .with_help(
-                                "use 'continue' (or let the body finish) to advance a 'for' loop",
+                                "use 'onward' (or let the body finish) to advance a 'per' loop",
                             ),
                         );
                     }
@@ -515,23 +515,23 @@ impl Walk<'_> {
                             self.report(Code::E0707, node.span, "control transfer has no target");
                         }
                     }
-                    Transfer::Break => {
+                    Transfer::Leave => {
                         if self.recurs.is_empty() {
                             self.report(
                                 Code::E0707,
                                 node.span,
-                                "'break' is only valid inside a 'for' or 'loop'",
+                                "'leave' is only valid inside a 'per' or 'loop'",
                             );
                         }
                     }
-                    Transfer::Continue => match self.recurs.last() {
-                        Some(super::LoopTarget::For) => {}
+                    Transfer::Onward => match self.recurs.last() {
+                        Some(super::LoopTarget::Per) => {}
                         Some(super::LoopTarget::Loop(_)) => {
                             self.errors.push(
                                 Diagnostic::error(
                                     Code::E0707,
                                     node.span,
-                                    "'continue' is only valid inside a 'for' loop",
+                                    "'onward' is only valid inside a 'per' loop",
                                 )
                                 .with_help("use 'recur(...)' to advance a 'loop'"),
                             );
@@ -540,7 +540,7 @@ impl Walk<'_> {
                             self.report(
                                 Code::E0707,
                                 node.span,
-                                "'continue' is only valid inside a 'for' loop",
+                                "'onward' is only valid inside a 'per' loop",
                             );
                         }
                     },
@@ -700,7 +700,7 @@ impl Walk<'_> {
                             self.visit_non_tail(ast, arg.value);
                         }
                     }
-                    Expr::For {
+                    Expr::Per {
                         is_meta,
                         source,
                         state,
@@ -811,7 +811,7 @@ impl Walk<'_> {
                             }
                             self.visit_with_tail(ast, *body, tail);
                         }
-                        lang_syntax::syntax::MatchArm::MetaFor { source, arms, .. } => {
+                        lang_syntax::syntax::MatchArm::MetaPer { source, arms, .. } => {
                             self.visit_non_tail(ast, *source);
                             self.visit_match_arms_tail(ast, arms, tail);
                         }
@@ -863,7 +863,7 @@ impl Walk<'_> {
                     self.expr(*body);
                     self.frames.pop();
                 }
-                lang_syntax::syntax::MatchArm::MetaFor {
+                lang_syntax::syntax::MatchArm::MetaPer {
                     pattern,
                     source,
                     arms,

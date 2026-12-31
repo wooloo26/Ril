@@ -32,7 +32,7 @@ fn validate_tokens(
     let mut closers: []Closer = []
     let frozen: []RefUse = {
         let mut refs: []RefUse = []
-        for 0..n as idx, true as expect_atom {
+        per 0..n as idx, true as expect_atom {
             let tok = toks[idx]
             match tok._.kind {
                 EbnfLexer::TokKind::Eof -> {
@@ -150,7 +150,7 @@ mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Repor
     let lines = String::lines(block._.content)
     var mut cur_body = String::Builder::create()
 
-    let st = for 0..len(lines) as i, BlockParseState.{
+    let st = per 0..len(lines) as i, BlockParseState.{
         has_any: false,
         saw_prefix_content: false,
         active: ActiveProd::Idle,
@@ -230,16 +230,16 @@ fn collect_grammar_defs(
     let mut defs: [str: (str, int)] = [:]
     let mut edges: [str: []str] = [:]
 
-    for blocks as block {
+    per blocks as block {
         if block._.language != "ebnf" {
-            continue
+            onward
         }
         let mut parsed: []Production = []
         parse_block(block, mut parsed)
         if Array::any(block._.sections, \s -> in(s, notation_sections)) {
-            continue
+            onward
         }
-        for ref parsed as prod {
+        per ref parsed as prod {
             if let Some(prev_path, prev_line) = defs?[prod._.name] {
                 Diag::emit(
                     block._.path,
@@ -248,10 +248,10 @@ fn collect_grammar_defs(
                     "EBNF002",
                     "duplicate production {prod._.name} (first at {prev_path}:{prev_line})",
                 )
-                continue
+                onward
             }
             defs[prod._.name] = (block._.path, prod._.line)
-            edges[prod._.name] = [for prod._.refs as r -> r._.name]
+            edges[prod._.name] = [per prod._.refs as r -> r._.name]
             Array::push(mut all_prods, prod)
         }
     }
@@ -263,8 +263,8 @@ fn check_undefined_refs(
     defs: [str: (str, int)],
     externals: Set<str>,
 ) @Diag::Report -> () {
-    for all_prods as prod {
-        for prod._.refs as r {
+    per all_prods as prod {
+        per prod._.refs as r {
             if defs?[r._.name] == None && !in(r._.name, externals) {
                 Diag::emit(
                     prod._.path,
@@ -289,7 +289,7 @@ fn check_reachability(
     }
     let mut reachable: Set<str> = Set::create<str>()
     let mut queue: []str = []
-    for roots as root_name {
+    per roots as root_name {
         if defs?[root_name] != None && !in(root_name, ref reachable) {
             Set::insert(mut reachable, root_name)
             Array::push(mut queue, root_name)
@@ -300,7 +300,7 @@ fn check_reachability(
             let Some(nexts) = edges?[cur] else {
                 recur()
             }
-            for nexts as nxt {
+            per nexts as nxt {
                 if defs?[nxt] != None && !in(nxt, ref reachable) {
                     Set::insert(mut reachable, nxt)
                     Array::push(mut queue, nxt)
@@ -309,7 +309,7 @@ fn check_reachability(
             recur()
         }
     }
-    for all_prods as prod {
+    per all_prods as prod {
         if !in(prod._.name, ref reachable) {
             Diag::emit(
                 prod._.path,

@@ -28,15 +28,15 @@ pub(super) struct RecurSlot {
 }
 
 #[derive(Clone)]
-pub(super) struct ForFoldState {
+pub(super) struct PerFoldState {
     pub(super) ty: Ty,
     pub(super) simple_def: Option<DefinitionId>,
 }
 
 #[derive(Clone)]
 pub(super) enum LoopFrameKind {
-    For {
-        state: Option<ForFoldState>,
+    Per {
+        state: Option<PerFoldState>,
         range_cursor_def: Option<DefinitionId>,
         break_expected: Option<Ty>,
         has_exit: bool,

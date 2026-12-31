@@ -71,8 +71,8 @@ pub(super) fn line_removal_span(src: &str, span: Span) -> Span {
 }
 
 /// Collects every `Expr::RecurJump` targeting the immediately enclosing `loop`
-/// (stopping at nested `Loop`/`For` bodies, `Closure`, `Meta`, `Function`, `Defer`,
-/// while still visiting inner `Loop.inits`/`Loop.exit` and `For.source`/`For.state`/`For.exit`).
+/// (stopping at nested `Loop`/`Per` bodies, `Closure`, `Meta`, `Function`, `Defer`,
+/// while still visiting inner `Loop.inits`/`Loop.exit` and `Per.source`/`Per.state`/`Per.exit`).
 pub(super) fn collect_direct_recur_jumps(ast: &Ast, expr_id: ExprId, out: &mut Vec<ExprId>) {
     struct Collector<'a> {
         out: &'a mut Vec<ExprId>,
@@ -100,7 +100,7 @@ pub(super) fn collect_direct_recur_jumps(ast: &Ast, expr_id: ExprId, out: &mut V
                         self.visit_expr(ast, *exit);
                     }
                 }
-                Expr::For {
+                Expr::Per {
                     source,
                     state,
                     exit,

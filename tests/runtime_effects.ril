@@ -1289,8 +1289,8 @@ fn main() -> () {
         with emit_take<str>(2)
         with emit_map(\n: int -> "v{n}")
         with emit_filter(\n: int -> n % 2 == 0)
-        for [1, 2, 3, 4, 5, 6] as x {
-            if Emit<int>::send(x) == Flow::Stop { break }
+        per [1, 2, 3, 4, 5, 6] as x {
+            if Emit<int>::send(x) == Flow::Stop { leave }
         }
     }
     assert(out == ["v2", "v4"])

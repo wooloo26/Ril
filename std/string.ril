@@ -128,9 +128,9 @@ pub sub Cursor {
         if !in(offset, 0..=n) || m > n - offset {
             return false
         }
-        for 0..m as i {
+        per 0..m as i {
             if data[offset + i] != needle[i] {
-                break false
+                leave false
             }
         } else {
             true
@@ -325,9 +325,9 @@ pub fn split_n(text: str, separator: str, max_parts: Positive) @gc -> new []str 
         let parts = split(text, "")
         let n = len(parts)
         if n <= max_parts {
-            return [for 0..n as i -> parts[i]]
+            return [per 0..n as i -> parts[i]]
         }
-        let mut out: []str = [for 0..max_parts - 1 as i -> parts[i]]
+        let mut out: []str = [per 0..max_parts - 1 as i -> parts[i]]
         Array::push(mut out, join(parts[max_parts - 1..]))
         return out
     }
@@ -506,7 +506,7 @@ pub fn trim(text: str) @gc -> str
 pub fn lines(text: str) @gc -> new []str {
     let mut parts = split(text, "\n")
     let last = len(ref parts) - 1
-    for 0..last as i {
+    per 0..last as i {
         if let Some(line) = strip_suffix(parts[i], "\r") {
             parts[i] = line
         }

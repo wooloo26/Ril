@@ -4,7 +4,7 @@ mod prefer_in;
 mod single_cursor;
 
 pub(in crate::passes::typed) use array_and_accum::{
-    check_for_array_concat, check_for_string_accum, check_recur_array_concat,
+    check_per_array_concat, check_per_string_accum, check_recur_array_concat,
     check_recur_string_accum,
 };
 pub(in crate::passes::typed) use idioms::{
@@ -123,7 +123,7 @@ pub(in crate::passes::typed) fn len_of_expr_mode(
     (a_txt.is_some() && a_txt == t_txt).then_some(arg0.mode)
 }
 
-pub(in crate::passes::typed) fn check_for_lints(
+pub(in crate::passes::typed) fn check_per_lints(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
     file_path: &str,
@@ -131,17 +131,17 @@ pub(in crate::passes::typed) fn check_for_lints(
 ) {
     let want_array_extend = ctx.may_fire(&registry::MANUAL_ARRAY_EXTEND);
     let want_array_slice = ctx.may_fire(&registry::MANUAL_ARRAY_SLICE);
-    let want_prefer_for = ctx.may_fire(&registry::PREFER_FOR);
-    if !want_array_extend && !want_array_slice && !want_prefer_for {
+    let want_prefer_per = ctx.may_fire(&registry::PREFER_PER);
+    if !want_array_extend && !want_array_slice && !want_prefer_per {
         return;
     }
     let mut reported = if want_array_extend {
-        array_and_accum::check_manual_array_extend_for(ctx, env, file_path, expr_id)
+        array_and_accum::check_manual_array_extend_per(ctx, env, file_path, expr_id)
     } else {
         false
     };
     if !reported && (want_array_extend || want_array_slice) {
-        reported = array_and_accum::check_manual_array_copy_for(
+        reported = array_and_accum::check_manual_array_copy_per(
             ctx,
             env,
             file_path,
@@ -150,8 +150,8 @@ pub(in crate::passes::typed) fn check_for_lints(
             want_array_slice,
         );
     }
-    if want_prefer_for && !reported {
-        prefer_in::check_prefer_for_on_for(ctx, env, expr_id);
+    if want_prefer_per && !reported {
+        prefer_in::check_prefer_per_on_per(ctx, env, expr_id);
     }
 }
 
@@ -190,7 +190,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
     let want_named_partial = ctx.may_fire(&registry::RECUR_NAMED_PARTIAL_UPDATE);
     let want_array_extend = ctx.may_fire(&registry::MANUAL_ARRAY_EXTEND);
     let want_array_slice = ctx.may_fire(&registry::MANUAL_ARRAY_SLICE);
-    let want_prefer_for = ctx.may_fire(&registry::PREFER_FOR);
+    let want_prefer_per = ctx.may_fire(&registry::PREFER_PER);
     let want_redundant_diverge = ctx.may_fire(&registry::REDUNDANT_LOOP_DIVERGE);
     if !want_trivial
         && !want_invariant
@@ -200,7 +200,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
         && !want_named_partial
         && !want_array_extend
         && !want_array_slice
-        && !want_prefer_for
+        && !want_prefer_per
         && !want_redundant_diverge
     {
         return;
@@ -217,11 +217,11 @@ pub(in crate::passes::typed) fn check_recur_lints(
         let node = ast.expr(id);
         match &node.value {
             Expr::RecurJump { args } => out.push((node.span, args.as_slice())),
-            Expr::Loop { exit: Some(e), .. } | Expr::For { exit: Some(e), .. } => {
+            Expr::Loop { exit: Some(e), .. } | Expr::Per { exit: Some(e), .. } => {
                 collect_jumps(typed, ast, *e, out);
             }
             Expr::Loop { exit: None, .. }
-            | Expr::For { exit: None, .. }
+            | Expr::Per { exit: None, .. }
             | Expr::Closure { .. }
             | Expr::Meta(_) => {}
             Expr::Derive { base, body, .. } => {
@@ -658,8 +658,8 @@ pub(in crate::passes::typed) fn check_recur_lints(
     if want_single_cursor && !reported_array_copy_loop {
         single_cursor::check_recur_single_cursor(ctx, &loop_ctx);
     }
-    if want_prefer_for && !reported_array_copy_loop {
-        prefer_in::check_prefer_for_on_loop(ctx, &loop_ctx, allow_diverge);
+    if want_prefer_per && !reported_array_copy_loop {
+        prefer_in::check_prefer_per_on_loop(ctx, &loop_ctx, allow_diverge);
     }
 
     // 7. `recur_named_partial_update`
@@ -870,7 +870,7 @@ pub(in crate::passes::typed) fn contains_nested_control_flow(ast: &Ast, expr_id:
         Expr::If { .. }
         | Expr::Match { .. }
         | Expr::GuardMatch { .. }
-        | Expr::For { .. }
+        | Expr::Per { .. }
         | Expr::Loop { .. } => true,
         Expr::Derive { base, body, .. } => {
             contains_nested_control_flow(ast, *base) || contains_nested_control_flow(ast, *body)

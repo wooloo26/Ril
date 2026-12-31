@@ -225,7 +225,7 @@ pub fn format_fixed<F: Float>(value: F |> Finite, decimals: 0..=12) @gc -> str {
         <f32> -> to_f64(value)
         <f64> -> value
     }
-    let scale = for 0..decimals, 1 as power {
+    let scale = per 0..decimals, 1 as power {
         power * 10
     }
     let bits = to_bits_u64(v64)

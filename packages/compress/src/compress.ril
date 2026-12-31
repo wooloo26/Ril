@@ -81,7 +81,7 @@ pkg sub Output {
                 return Err(failure(n, last_error))
             }
             if n == 0 {
-                break
+                leave
             }
             if n > len(ref tmp) {
                 return Err(Error::BufferTooSmall)

@@ -151,7 +151,7 @@ mut fn compress_words(
     round(mut st, ref m)
     permute(mut m)
     round(mut st, ref m)
-    for 0..8 as i {
+    per 0..8 as i {
         out[i] = st[i] ^ st[i + 8]
         out[i + 8] = st[i + 8] ^ Flat::imm8_get(cv, i)
     }
@@ -167,7 +167,7 @@ type nom OutputNode(.{
 })
 
 fn output_chaining_value(node: OutputNode) -> Flat::ImmWords8 {
-    let mut full: [16]U32 = [for 0..16 -> 0]
+    let mut full: [16]U32 = [per 0..16 -> 0]
     compress_words(
         node._.input_cv,
         node._.block_words,
@@ -185,13 +185,13 @@ where
     offset + out_len <= Len<dst>
     -> Len<dst> == Len<Pre<dst>>
 {
-    let mut full: [16]U32 = [for 0..16 -> 0]
-    let mut blk_bytes: [64]U8 = [for 0..64 -> 0]
+    let mut full: [16]U32 = [per 0..16 -> 0]
+    let mut blk_bytes: [64]U8 = [per 0..64 -> 0]
     var written: U62 = 0
     var ctr_lo: U32 = 0
     var ctr_hi: U32 = 0
     let blocks = (out_len + 63) / 64
-    for 0..blocks
+    per 0..blocks
     where written <= out_len {
         compress_words(
             node._.input_cv,
@@ -202,12 +202,12 @@ where
             node._.flags | FLAG_ROOT,
             mut full,
         )
-        for 0..16 as w {
+        per 0..16 as w {
             Endian::write_u32_le(mut blk_bytes, w * 4, full[w])
         }
         let rem = out_len - written
         let take = if rem < 64 { rem } else { 64 }
-        for 0..take as i {
+        per 0..take as i {
             dst[offset + written + i] = blk_bytes[i]
         }
         written += take
@@ -334,8 +334,8 @@ ref fn chunk_cv_snapshot(ref cs: ChunkState) -> Flat::ImmWords8 {
 }
 
 ref fn chunk_block_snapshot_padded(ref cs: ChunkState, block_len: 0..=64) -> Flat::ImmWords16 {
-    let mut buf: [64]U8 = [for 0..64 -> 0]
-    for 0..block_len as i {
+    let mut buf: [64]U8 = [per 0..64 -> 0]
+    per 0..block_len as i {
         buf[i] = chunk_get_b_u8(ref cs, i)
     }
     let lo = Flat::imm8_from(
@@ -410,10 +410,10 @@ mut fn chunk_update(mut cs: ChunkState, ref src: []U8, start: U62, count: U62) -
         return
     }
     var pos: U62 = 0
-    let mut out16: [16]U32 = [for 0..16 -> 0]
+    let mut out16: [16]U32 = [per 0..16 -> 0]
     loop @diverge {
         if pos >= count {
-            break ()
+            leave ()
         }
         if cs._.block_len == 64 {
             let bw = chunk_block_snapshot_padded(ref cs, 64)
@@ -431,7 +431,7 @@ mut fn chunk_update(mut cs: ChunkState, ref src: []U8, start: U62, count: U62) -
             if cs._.blocks_compressed < 16 {
                 cs._.blocks_compressed += 1
             }
-            for 0..16 as i {
+            per 0..16 as i {
                 chunk_set_b_u32(mut cs, i, 0)
             }
             cs._.block_len = 0
@@ -440,7 +440,7 @@ mut fn chunk_update(mut cs: ChunkState, ref src: []U8, start: U62, count: U62) -
         let rem = count - pos
         let take = if rem < want { rem } else { want }
         let bl = cs._.block_len
-        for 0..take as i {
+        per 0..take as i {
             if bl + i < 64 && start + pos + i < src_len {
                 chunk_set_b_u8(mut cs, bl + i, src[start + pos + i])
             }
@@ -519,7 +519,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     var chunk_lo: U32 = 0
     var chunk_hi: U32 = 0
     let full_chunks = (data_len - 1) / 1024
-    for 0..full_chunks
+    per 0..full_chunks
     where pos <= data_len {
         if pos + 1024 <= data_len {
             let mut cs = chunk_create(key, chunk_lo, chunk_hi, flags)
@@ -535,7 +535,7 @@ where -> Len<dst> == Len<Pre<dst>> {
             var total_hi = chunk_hi
             loop {
                 if (total_lo & 1) != 0 || stack_len == 0 {
-                    break ()
+                    leave ()
                 }
                 stack_len -= 1
                 let base = stack_len * 8
@@ -560,7 +560,7 @@ where -> Len<dst> == Len<Pre<dst>> {
             }
             if stack_len < 54 {
                 let base = stack_len * 8
-                for 0..8 as i {
+                per 0..8 as i {
                     stack[base + i] = Flat::imm8_get(cur_cv, i)
                 }
                 stack_len += 1
@@ -572,7 +572,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     var out_node = chunk_output(ref last_cs)
     loop @diverge {
         if stack_len == 0 {
-            break ()
+            leave ()
         }
         stack_len -= 1
         let base = stack_len * 8
@@ -636,7 +636,7 @@ pub sub Hasher {
     pub fn create_derive_key(context: str) -> new Hasher {
         let mut ctx_h = create_internal(Super::iv_imm(), Super::FLAG_DERIVE_KEY_CONTEXT)
         update(mut ctx_h, String::encode_utf8(context))
-        let mut ctx_key_bytes: [Super::KEY_LEN]U8 = [for 0..Super::KEY_LEN -> 0]
+        let mut ctx_key_bytes: [Super::KEY_LEN]U8 = [per 0..Super::KEY_LEN -> 0]
         write_output(ref ctx_h, mut ctx_key_bytes, 0, Super::KEY_LEN)
         let kw = Super::read_key(ref ctx_key_bytes)
         create_internal(kw, Super::FLAG_DERIVE_KEY_MATERIAL)
@@ -649,7 +649,7 @@ pub sub Hasher {
         var t_hi = total_hi
         loop @diverge {
             if (t_lo & 1) != 0 || len(ref h._.cv_stack) < 8 {
-                break ()
+                leave ()
             }
             let base = len(ref h._.cv_stack) - 8
             let l_copy = Flat::imm8_from(
@@ -662,7 +662,7 @@ pub sub Hasher {
                 h._.cv_stack[base + 6],
                 h._.cv_stack[base + 7],
             )
-            for 0..8 {
+            per 0..8 {
                 let _ = Array::pop(mut h._.cv_stack)
             }
             cur =
@@ -671,7 +671,7 @@ pub sub Hasher {
             t_hi >>= 1
             recur()
         }
-        for 0..8 as i {
+        per 0..8 as i {
             Array::push(mut h._.cv_stack, Flat::imm8_get(cur, i))
         }
     }
@@ -682,7 +682,7 @@ pub sub Hasher {
         var pos: U62 = 0
         loop @diverge {
             if pos >= n {
-                break ()
+                leave ()
             }
             if Super::chunk_len(ref h._.chunk) == 1024 {
                 let cv_snap = Super::output_chaining_value(Super::chunk_output(ref h._.chunk))
@@ -726,7 +726,7 @@ pub sub Hasher {
     {
         var out_node = Super::chunk_output(ref h._.chunk)
         let stack_entries = len(ref h._.cv_stack) / 8
-        for 0..stack_entries as step {
+        per 0..stack_entries as step {
             let entry_idx = stack_entries - 1 - step
             let base = entry_idx * 8
             if base + 8 <= len(ref h._.cv_stack) {
@@ -749,7 +749,7 @@ pub sub Hasher {
 
     -- Finalizes `h` into a 32-byte `bytes` digest.
     pub ref fn finalize(ref h: Hasher) -> bytes |> LenEq<Super::OUT_LEN> {
-        let mut buf: [Super::OUT_LEN]U8 = [for 0..Super::OUT_LEN -> 0]
+        let mut buf: [Super::OUT_LEN]U8 = [per 0..Super::OUT_LEN -> 0]
         write_output(ref h, mut buf, 0, Super::OUT_LEN)
         Bytes::from_u8(ref buf)
     }

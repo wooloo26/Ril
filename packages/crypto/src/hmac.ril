@@ -128,20 +128,20 @@ pub sub HmacSha256 {
 
     -- Creates a fresh HMAC-SHA256 state keyed with `key` (`@no(gc)`).
     pub ref fn create(ref key: []U8) -> new HmacSha256 {
-        let mut key_block: [64]U8 = [for 0..64 -> 0]
+        let mut key_block: [64]U8 = [per 0..64 -> 0]
         let klen = len(ref key)
         if klen > 64 {
             let mut state = Sha256Mod::Sha256::create()
             Sha256Mod::Sha256::update(mut state, ref key)
             Sha256Mod::Sha256::write_digest(ref state, mut key_block, 0)
         } else {
-            for 0..klen as i {
+            per 0..klen as i {
                 key_block[i] = key[i]
             }
         }
-        let mut ipad: [64]U8 = [for 0..64 -> 0]
-        let mut opad: [64]U8 = [for 0..64 -> 0]
-        for 0..64 as i {
+        let mut ipad: [64]U8 = [per 0..64 -> 0]
+        let mut opad: [64]U8 = [per 0..64 -> 0]
+        per 0..64 as i {
             ipad[i] = key_block[i] ^ 0x36
             opad[i] = key_block[i] ^ 0x5c
         }
@@ -227,7 +227,7 @@ pub sub HmacSha256 {
             let need: 0..=64 = 64 - mac._.block_len
             let take = if n < need { n } else { need }
             let base = mac._.block_len
-            for 0..take as i {
+            per 0..take as i {
                 if base + i < 64 && i < n {
                     set_b_u8(mut mac, base + i, data[i])
                 }
@@ -238,8 +238,8 @@ pub sub HmacSha256 {
             }
             pos = take
             if mac._.block_len == 64 {
-                let mut tmp: [64]U8 = [for 0..64 -> 0]
-                for 0..16 as i {
+                let mut tmp: [64]U8 = [per 0..64 -> 0]
+                per 0..16 as i {
                     Endian::write_u32_le(mut tmp, i * 4, get_b_u32(ref mac, i))
                 }
                 compress_inner(mut mac, ref tmp, 0)
@@ -248,7 +248,7 @@ pub sub HmacSha256 {
         }
         let rem_after = n - pos
         let full_blocks = rem_after / 64
-        for 0..full_blocks {
+        per 0..full_blocks {
             if pos + 64 <= n {
                 compress_inner(mut mac, ref data, pos)
                 pos += 64
@@ -256,7 +256,7 @@ pub sub HmacSha256 {
         }
         let tail = n - pos
         if tail > 0 && tail < 64 {
-            for 0..tail as i {
+            per 0..tail as i {
                 set_b_u8(mut mac, i, data[pos + i])
             }
             mac._.block_len = tail
@@ -292,9 +292,9 @@ pub sub HmacSha256 {
             mac._.h6,
             mac._.h7,
         ]
-        let mut pad: [64]U8 = [for 0..64 -> 0]
+        let mut pad: [64]U8 = [per 0..64 -> 0]
         let bl = mac._.block_len
-        for 0..bl as i {
+        per 0..bl as i {
             pad[i] = get_b_u8(ref mac, i)
         }
         if bl < 64 {
@@ -302,7 +302,7 @@ pub sub HmacSha256 {
         }
         if bl >= 56 {
             Sha256Mod::compress_block_arr(mut h, ref pad, 0)
-            for 0..64 as i {
+            per 0..64 as i {
                 pad[i] = 0
             }
         }
@@ -313,8 +313,8 @@ pub sub HmacSha256 {
         Endian::write_u32_be(mut pad, 60, bit_lo)
         Sha256Mod::compress_block_arr(mut h, ref pad, 0)
 
-        let mut inner_hash: [32]U8 = [for 0..32 -> 0]
-        for 0..8 as i {
+        let mut inner_hash: [32]U8 = [per 0..32 -> 0]
+        per 0..8 as i {
             Endian::write_u32_be(mut inner_hash, i * 4, h[i])
         }
         let mut outer = Sha256Mod::Sha256::create_from_state(
@@ -338,14 +338,14 @@ pub sub HmacSha256 {
         if len(ref expected_tag) != Sha256Mod::DIGEST_LEN {
             return false
         }
-        let mut computed: [Sha256Mod::DIGEST_LEN]U8 = [for 0..Sha256Mod::DIGEST_LEN -> 0]
+        let mut computed: [Sha256Mod::DIGEST_LEN]U8 = [per 0..Sha256Mod::DIGEST_LEN -> 0]
         write_tag(ref mac, mut computed, 0)
         Crypto::constant_time_eq(ref computed, ref expected_tag)
     }
 
     -- Finalizes `mac` into a 32-byte `bytes` value.
     pub ref fn finish(ref mac: HmacSha256) -> bytes |> LenEq<Sha256Mod::DIGEST_LEN> {
-        let mut out: [Sha256Mod::DIGEST_LEN]U8 = [for 0..Sha256Mod::DIGEST_LEN -> 0]
+        let mut out: [Sha256Mod::DIGEST_LEN]U8 = [per 0..Sha256Mod::DIGEST_LEN -> 0]
         write_tag(ref mac, mut out, 0)
         Bytes::from_u8(ref out)
     }
@@ -540,20 +540,20 @@ pub sub HmacSha512 {
 
     -- Creates a fresh HMAC-SHA512 state keyed with `key` (`@no(gc)`).
     pub ref fn create(ref key: []U8) -> new HmacSha512 {
-        let mut key_block: [128]U8 = [for 0..128 -> 0]
+        let mut key_block: [128]U8 = [per 0..128 -> 0]
         let klen = len(ref key)
         if klen > 128 {
             let mut state = Sha512Mod::Sha512::create()
             Sha512Mod::Sha512::update(mut state, ref key)
             Sha512Mod::Sha512::write_digest(ref state, mut key_block, 0)
         } else {
-            for 0..klen as i {
+            per 0..klen as i {
                 key_block[i] = key[i]
             }
         }
-        let mut ipad: [128]U8 = [for 0..128 -> 0]
-        let mut opad: [128]U8 = [for 0..128 -> 0]
-        for 0..128 as i {
+        let mut ipad: [128]U8 = [per 0..128 -> 0]
+        let mut opad: [128]U8 = [per 0..128 -> 0]
+        per 0..128 as i {
             ipad[i] = key_block[i] ^ 0x36
             opad[i] = key_block[i] ^ 0x5c
         }
@@ -678,7 +678,7 @@ pub sub HmacSha512 {
             let need: 0..=128 = 128 - mac._.block_len
             let take = if n < need { n } else { need }
             let base = mac._.block_len
-            for 0..take as i {
+            per 0..take as i {
                 if base + i < 128 && i < n {
                     set_b_u8(mut mac, base + i, data[i])
                 }
@@ -689,8 +689,8 @@ pub sub HmacSha512 {
             }
             pos = take
             if mac._.block_len == 128 {
-                let mut tmp: [128]U8 = [for 0..128 -> 0]
-                for 0..128 as i {
+                let mut tmp: [128]U8 = [per 0..128 -> 0]
+                per 0..128 as i {
                     tmp[i] = get_b_u8(ref mac, i)
                 }
                 compress_inner(mut mac, ref tmp, 0)
@@ -699,7 +699,7 @@ pub sub HmacSha512 {
         }
         let rem_after = n - pos
         let full_blocks = rem_after / 128
-        for 0..full_blocks {
+        per 0..full_blocks {
             if pos + 128 <= n {
                 compress_inner(mut mac, ref data, pos)
                 pos += 128
@@ -707,7 +707,7 @@ pub sub HmacSha512 {
         }
         let tail = n - pos
         if tail > 0 && tail < 128 {
-            for 0..tail as i {
+            per 0..tail as i {
                 set_b_u8(mut mac, i, data[pos + i])
             }
             mac._.block_len = tail
@@ -753,9 +753,9 @@ pub sub HmacSha512 {
             mac._.hi6,
             mac._.hi7,
         ]
-        let mut pad: [128]U8 = [for 0..128 -> 0]
+        let mut pad: [128]U8 = [per 0..128 -> 0]
         let bl = mac._.block_len
-        for 0..bl as i {
+        per 0..bl as i {
             pad[i] = get_b_u8(ref mac, i)
         }
         if bl < 128 {
@@ -763,7 +763,7 @@ pub sub HmacSha512 {
         }
         if bl >= 112 {
             Sha512Mod::compress_block_arr(mut h_lo, mut h_hi, ref pad, 0)
-            for 0..128 as i {
+            per 0..128 as i {
                 pad[i] = 0
             }
         }
@@ -777,8 +777,8 @@ pub sub HmacSha512 {
         Endian::write_u32_be(mut pad, 124, bit_lo)
         Sha512Mod::compress_block_arr(mut h_lo, mut h_hi, ref pad, 0)
 
-        let mut inner_hash: [64]U8 = [for 0..64 -> 0]
-        for 0..8 as i {
+        let mut inner_hash: [64]U8 = [per 0..64 -> 0]
+        per 0..8 as i {
             Endian::write_u32_be(mut inner_hash, i * 8, h_hi[i])
             Endian::write_u32_be(mut inner_hash, i * 8 + 4, h_lo[i])
         }
@@ -811,14 +811,14 @@ pub sub HmacSha512 {
         if len(ref expected_tag) != Sha512Mod::DIGEST_LEN {
             return false
         }
-        let mut computed: [Sha512Mod::DIGEST_LEN]U8 = [for 0..Sha512Mod::DIGEST_LEN -> 0]
+        let mut computed: [Sha512Mod::DIGEST_LEN]U8 = [per 0..Sha512Mod::DIGEST_LEN -> 0]
         write_tag(ref mac, mut computed, 0)
         Crypto::constant_time_eq(ref computed, ref expected_tag)
     }
 
     -- Finalizes `mac` into a 64-byte `bytes` value.
     pub ref fn finish(ref mac: HmacSha512) -> bytes |> LenEq<Sha512Mod::DIGEST_LEN> {
-        let mut out: [Sha512Mod::DIGEST_LEN]U8 = [for 0..Sha512Mod::DIGEST_LEN -> 0]
+        let mut out: [Sha512Mod::DIGEST_LEN]U8 = [per 0..Sha512Mod::DIGEST_LEN -> 0]
         write_tag(ref mac, mut out, 0)
         Bytes::from_u8(ref out)
     }

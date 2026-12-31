@@ -1564,7 +1564,7 @@ impl Checker<'_> {
                         && self.var_only_nonneg_literal_adds(env, *body, target)
                 }
             }),
-            Expr::For {
+            Expr::Per {
                 source,
                 state,
                 body,

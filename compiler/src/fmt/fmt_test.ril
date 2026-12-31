@@ -341,7 +341,7 @@ meta[Test::Case]
 fn doc_render_bounded_line_suffix_and_nested_groups() -> () {
     let mut arena = Docs::new_arena()
     let mut parts: []Docs::DocId = []
-    for 0..16 as i {
+    per 0..16 as i {
         let label = Docs::text(mut arena, "item_{i}")
         let suf = Docs::line_suffix(mut arena, Docs::text(mut arena, " -- note {i}"))
         let body = Docs::group_concat(
@@ -484,15 +484,15 @@ fn tuple_destructuring_collapses_sticky_trailing_comma_and_recur_wraps_cleanly()
     Test::assert_eq(fmt_idempotent(long_recur), expected_long_recur)
 
     let unified_comps = lines([
-        "type Select<T, fs> = .{{ for fs as f -> f.slot f.access (f.key): T.[f.key] }}",
-        "type MutSlot<T, fs> = .{{ for fs as f -> f.slot mut (f.key): T.[f.key] }}",
-        "type PlainMap<K> = .{{ for K as k -> (k): int }}",
-        "type Tup<K> = (for K as k -> int)",
+        "type Select<T, fs> = .{{ per fs as f -> f.slot f.access (f.key): T.[f.key] }}",
+        "type MutSlot<T, fs> = .{{ per fs as f -> f.slot mut (f.key): T.[f.key] }}",
+        "type PlainMap<K> = .{{ per K as k -> (k): int }}",
+        "type Tup<K> = (per K as k -> int)",
         "fn comps(xs: []int) -> () {{",
-        "    let a = [for xs as x -> x + 1]",
-        "    let m = [for xs as x -> x: x * 2]",
-        "    let r = .{{ for [\"a\", \"b\"] as k -> (k): 1 }}",
-        "    let t = (for [1, 2] as x -> x)",
+        "    let a = [per xs as x -> x + 1]",
+        "    let m = [per xs as x -> x: x * 2]",
+        "    let r = .{{ per [\"a\", \"b\"] as k -> (k): 1 }}",
+        "    let t = (per [1, 2] as x -> x)",
         "    let _ = (a, m, r, t)",
         "}}",
     ])
@@ -537,16 +537,16 @@ meta[Test::Case]
 fn in_let_typed_and_field_ref_roundtrip() -> () {
     let src = lines([
         "fn check(xs: []int, pairs: [](str, int), rows: []Row) -> []str {{",
-        "    for xs as x: int {{",
+        "    per xs as x: int {{",
         "        let _ = x",
         "    }}",
-        "    for 1..5 as n |> Positive {{",
+        "    per 1..5 as n |> Positive {{",
         "        let _ = n",
         "    }}",
-        "    for rows as .{{ id, ref items }} {{",
+        "    per rows as .{{ id, ref items }} {{",
         "        let _ = (id, len(ref items))",
         "    }}",
-        "    [for pairs as (k, _): (str, int) -> k]",
+        "    [per pairs as (k, _): (str, int) -> k]",
         "}}",
     ])
     Test::assert_eq(fmt_idempotent(src), src)
@@ -680,12 +680,12 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
 
     let merged_recur_src = lines([
         "fn demo(xs: []int, ys: []int) -> int {{",
-        "    let s = for xs as x, 0 as acc {{",
+        "    let s = per xs as x, 0 as acc {{",
         "        if x < 0 {{",
-        "            continue acc",
+        "            onward acc",
         "        }}",
         "        if x > 99 {{",
-        "            break acc",
+        "            leave acc",
         "        }}",
         "        acc + x",
         "    }}",
@@ -701,11 +701,11 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
 
     let meta_recur_src = lines([
         "fn demo<T>(v: T) -> str {{",
-        "    meta for Meta::fields(<T>) as f {{",
+        "    meta per Meta::fields(<T>) as f {{",
         "        let _ = f.key",
         "    }}",
         "    match v {{",
-        "        meta for Meta::sum_cases(<T>) as c {{",
+        "        meta per Meta::sum_cases(<T>) as c {{",
         "            meta if c.arity == 0 {{",
         "                T::[c.tag] -> c.tag",
         "            }} else {{",
@@ -810,7 +810,7 @@ fn single_arg_no_trailing_comma_and_control_flow_hugging() -> () {
     let for_input = lines([
         "fn fold_ok(xs: []int) -> !<int, str> {{",
         "    Ok(",
-        "        for xs as x, 0 as acc {{",
+        "        per xs as x, 0 as acc {{",
         "            acc + x",
         "        }},",
         "    )",
@@ -818,7 +818,7 @@ fn single_arg_no_trailing_comma_and_control_flow_hugging() -> () {
     ])
     let for_expected = lines([
         "fn fold_ok(xs: []int) -> !<int, str> {{",
-        "    Ok(for xs as x, 0 as acc {{",
+        "    Ok(per xs as x, 0 as acc {{",
         "        acc + x",
         "    }})",
         "}}",
@@ -835,7 +835,7 @@ fn single_arg_no_trailing_comma_and_control_flow_hugging() -> () {
         "        flag -> 1",
         "        _ -> 2",
         "    }})",
-        "    let c = Box::(for 0..x as i, 0 as acc {{",
+        "    let c = Box::(per 0..x as i, 0 as acc {{",
         "        acc + i",
         "    }})",
         "    let d = Ok(if flag {{",
@@ -948,7 +948,7 @@ fn single_arg_no_trailing_comma_and_control_flow_hugging() -> () {
     let outer_comment_src = lines([
         "fn keep_comment(xs: []int) -> !<int, str> {{",
         "    Ok(",
-        "        for xs as x, 0 as acc {{",
+        "        per xs as x, 0 as acc {{",
         "            acc + x",
         "        }}",
         "        -- trailing note",
@@ -971,7 +971,7 @@ fn doc_render_expands_shared_nodes_and_grows_command_stack() -> () {
     let text = Docs::text(mut arena, "x")
     let pair = Docs::concat(mut arena, [text, text])
     let quartet = Docs::concat(mut arena, [pair, pair])
-    let root = Docs::concat(mut arena, [for 0..300 -> quartet])
+    let root = Docs::concat(mut arena, [per 0..300 -> quartet])
     let expected = String::repeat("x", 1200)
     Test::assert_eq(Docs::render(ref arena, root), "{expected}\n")
 }

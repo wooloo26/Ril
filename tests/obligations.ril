@@ -935,7 +935,7 @@ fn binary_search(xs: []int, target: int) -> ?(int |> InBounds<xs>) {
     loop 0..len(xs) as lo..hi {
         let mid = lo + (hi - lo) / 2
         match {
-            xs[mid] == target -> break Some(mid)
+            xs[mid] == target -> leave Some(mid)
             xs[mid] < target -> recur((mid + 1)..hi)
             _ -> recur(lo..mid)
         }
@@ -2439,7 +2439,7 @@ fn binary_search(xs: [n]int, target: int) -> ?(0..n) {
     loop 0..len(xs) as lo..hi {
         let mid = lo + (hi - lo) / 2
         match {
-            xs[mid] == target -> break Some(mid)
+            xs[mid] == target -> leave Some(mid)
             xs[mid] < target -> recur((mid + 1)..hi)
             _ -> recur(lo..mid)
         }
@@ -2608,7 +2608,7 @@ fn binary_named(xs: [n]int, target: int) -> ?(0..n) {
     loop 0..len(xs) as lo..hi {
         let mid = lo + (hi - lo) / 2
         match {
-            xs[mid] == target -> break Some(mid)
+            xs[mid] == target -> leave Some(mid)
             xs[mid] < target -> recur(lo: mid + 1)
             _ -> recur(hi: mid)
         }
@@ -4561,7 +4561,7 @@ mut fn slice_copy_bounds_via_diff_sum_monotonicity(
     let want = if count < avail { count } else { avail }
     let slen = len(src)
     let copy_n = if slen < want { slen } else { want }
-    for 0..copy_n as i {
+    per 0..copy_n as i {
         dst[off + i] = src[i]
     }
     copy_n
@@ -5089,7 +5089,7 @@ with fn bad() @with(io) -> () {
 fn bad() -> int {
     let mut xs = [10, 20, 30]
     var total = 0
-    for 0..len(ref xs) as i {
+    per 0..len(ref xs) as i {
         let _ = Array::pop(mut xs)
         total += xs[i]
     }
@@ -5099,7 +5099,7 @@ fn bad() -> int {
 -- @case array_comp_in_range_snapshots_length_before_pop_e0362 compile-fail E0362 stage=type
 fn bad() -> []int {
     let mut xs = [10, 20, 30]
-    [for 0..len(ref xs) as i -> {
+    [per 0..len(ref xs) as i -> {
         let _ = Array::pop(mut xs)
         xs[i]
     }]
@@ -5119,17 +5119,17 @@ mut fn advance_and_debit(mut c: Cursor, step: U64) @no(gc) -> () {
 
 -- @case omitted_in_wildcard_and_stateful_recur_in_unit_exit_pass compile-pass
 fn ok(xs: []int, n: Nat) -> int {
-    let mut zeros: [4]int = [for 0..4 -> 0]
+    let mut zeros: [4]int = [per 0..4 -> 0]
     var acc = 0
-    for 0..n {
+    per 0..n {
         acc += 1
     }
-    let _ = for 0..10, 0 as cur {
+    let _ = per 0..10, 0 as cur {
         if cur < 4 {
             zeros[cur] = cur + 1
             cur + 1
         } else {
-            break cur
+            leave cur
         }
     }
     -- Two-argument `in(x, range)` remains a boolean state slot, not an iterator.
@@ -5141,7 +5141,7 @@ fn ok(xs: []int, n: Nat) -> int {
         }
     }
     -- Compile-time `meta recur in(0..2)` also supports omitting `as _`.
-    meta for 0..2 {
+    meta per 0..2 {
         acc += 1
     }
     acc + kept + zeros[0] + len(xs)
@@ -5149,7 +5149,7 @@ fn ok(xs: []int, n: Nat) -> int {
 
 -- @case stateful_recur_in_non_unit_without_else_e0707 compile-fail E0707 stage=type
 fn bad(n: Nat) -> int {
-    for 0..n, 0 as cur {
+    per 0..n, 0 as cur {
         if cur < 3 {
             cur
         } else {
@@ -5160,9 +5160,9 @@ fn bad(n: Nat) -> int {
 
 -- @case phase4a_widen_recur_in_jump_advances_iter_soundness_e0362 compile-fail E0362 stage=type
 fn bad(xs: []int, limit: 3..=100) -> int {
-    for 2..limit as p {
+    per 2..limit as p {
         if p == 2 {
-            continue
+            onward
         } else {
             -- If widening failed to advance `p`, `p == 2` would falsely hold here.
             return xs[p - 2]
@@ -5201,7 +5201,7 @@ fn ok(buf: []U8, n: 1..=1000, x: U8) -> int where len(buf) == 4 * n {
 mut fn drain_array_param(mut xs: []int) -> int {
     loop 0 as acc {
         let Some(v) = Array::pop(mut xs) else {
-            break acc
+            leave acc
         }
         recur(acc + v)
     }
@@ -5210,14 +5210,14 @@ mut fn drain_array_param(mut xs: []int) -> int {
 mut fn drain_map_param(mut m: [str: int]) -> int {
     loop 0 as acc {
         let Some((_, v)) = Map::pop_entry(mut m) else {
-            break acc
+            leave acc
         }
         recur(acc + v)
     }
 }
 
 fn fold_min_index(xs: []int |> NonEmpty) -> int {
-    let best = for 0..len(xs) as i, 0 as best {
+    let best = per 0..len(xs) as i, 0 as best {
         if xs[i] < xs[best] { i } else { best }
     }
     xs[best]
@@ -5229,7 +5229,7 @@ fn find_byte_private(data: bytes, target: int) -> int {
         if data[cur] != target {
             recur(cur + 1)
         }
-        break cur
+        leave cur
     } else {
         cur
     }
@@ -5244,10 +5244,10 @@ fn use_find_byte(data: bytes) -> ?int {
     }
 }
 
--- @case for_range_where_invariant_builds_exact_len_pass compile-pass
+-- @case per_range_where_invariant_builds_exact_len_pass compile-pass
 pub fn build_range_for(n: Nat) -> new [n]int {
     let mut out: []int = []
-    for 0..n as i
+    per 0..n as i
     where Len<out> == i {
         Array::push(mut out, i)
     }
@@ -5256,7 +5256,7 @@ pub fn build_range_for(n: Nat) -> new [n]int {
 
 pub fn build_inclusive_for(n: Nat) -> new []int |> LenEq<n + 1> {
     let mut out: []int = []
-    for 0..=n as i
+    per 0..=n as i
     where Len<out> == i {
         Array::push(mut out, i)
     }
@@ -5265,63 +5265,63 @@ pub fn build_inclusive_for(n: Nat) -> new []int |> LenEq<n + 1> {
 
 pub fn build_range_with_continue(n: Nat) -> new [n]int {
     let mut out: []int = []
-    for 0..n as i
+    per 0..n as i
     where Len<out> == i {
         if i == 2 {
             Array::push(mut out, 0)
-            continue
+            onward
         }
         Array::push(mut out, i)
     }
     out
 }
 
--- @case for_range_where_empty_range_soundness_rejects_unproved_len_e0364 compile-fail E0364
+-- @case per_range_where_empty_range_soundness_rejects_unproved_len_e0364 compile-fail E0364
 pub fn bad_unconstrained_n(n: int) -> new []int |> LenEq<n> {
     let mut out: []int = []
-    for 0..n as i
+    per 0..n as i
     where Len<out> == i {
         Array::push(mut out, i)
     }
     out
 }
 
--- @case for_range_where_continue_without_step_fails_e0364 compile-fail E0364
+-- @case per_range_where_onward_without_step_fails_e0364 compile-fail E0364
 pub fn bad_continue_skip(n: Nat) -> new [n]int {
     let mut out: []int = []
-    for 0..n as i
+    per 0..n as i
     where Len<out> == i {
         if i == 2 {
-            continue
+            onward
         }
         Array::push(mut out, i)
     }
     out
 }
 
--- @case for_collection_where_rejects_elem_binder_e0204 compile-fail E0204
+-- @case per_collection_where_rejects_elem_binder_e0204 compile-fail E0204
 pub fn bad_coll_where(xs: []int) -> () {
-    for xs as x
+    per xs as x
     where x >= 0 {
         let _ = x
     }
 }
 
--- @case for_range_else_rejects_cursor_binder_e0204 compile-fail E0204
+-- @case per_range_else_rejects_cursor_binder_e0204 compile-fail E0204
 pub fn bad_range_else_cursor(n: Nat) -> int {
-    for 0..n as i {
+    per 0..n as i {
         if i == 3 {
-            break i
+            leave i
         }
     } else {
         i
     }
 }
 
--- @case for_collection_implicit_counter_proves_same_len_and_filter_bound_pass compile-pass
+-- @case per_collection_implicit_counter_proves_same_len_and_filter_bound_pass compile-pass
 pub fn double_all_no_where(xs: []int) -> new []int |> SameLen<xs> {
     let mut out: []int = []
-    for xs as x {
+    per xs as x {
         Array::push(mut out, x * 2)
     }
     out
@@ -5329,9 +5329,9 @@ pub fn double_all_no_where(xs: []int) -> new []int |> SameLen<xs> {
 
 pub fn filter_pos_bound(xs: []int) -> new []int |> \out -> Len<out> <= Len<xs> {
     let mut out: []int = []
-    for xs as x {
+    per xs as x {
         if x <= 0 {
-            continue
+            onward
         }
         Array::push(mut out, x)
     }
@@ -5340,42 +5340,42 @@ pub fn filter_pos_bound(xs: []int) -> new []int |> \out -> Len<out> <= Len<xs> {
 
 pub fn prefix_until_zero(xs: []int) -> new []int |> \out -> Len<out> <= Len<xs> {
     let mut out: []int = []
-    for xs as x {
+    per xs as x {
         if x == 0 {
-            break
+            leave
         }
         Array::push(mut out, x)
     }
     out
 }
 
--- @case for_collection_early_break_rejects_same_len_e0364 compile-fail E0364
+-- @case per_collection_early_leave_rejects_same_len_e0364 compile-fail E0364
 pub fn bad_break_same_len(xs: []int) -> new []int |> SameLen<xs> {
     let mut out: []int = []
-    for xs as x {
+    per xs as x {
         if x == 0 {
-            break
+            leave
         }
         Array::push(mut out, x)
     }
     out
 }
 
--- @case for_collection_continue_skip_rejects_same_len_e0364 compile-fail E0364
+-- @case per_collection_onward_skip_rejects_same_len_e0364 compile-fail E0364
 pub fn bad_continue_same_len(xs: []int) -> new []int |> SameLen<xs> {
     let mut out: []int = []
-    for xs as x {
+    per xs as x {
         if x == 0 {
-            continue
+            onward
         }
         Array::push(mut out, x)
     }
     out
 }
 
--- @case for_fold_container_len_export_and_break_soundness_pass compile-pass
+-- @case per_fold_container_len_export_and_leave_soundness_pass compile-pass
 pub fn append_all_nonempty(seed: []int |> NonEmpty, more: []int) -> new []int |> NonEmpty {
-    for more as x, mut clone(seed) as mut acc {
+    per more as x, mut clone(seed) as mut acc {
         Array::push(mut acc, x)
         acc
     }
@@ -5385,20 +5385,20 @@ pub fn append_all_early_break_nonempty(
     seed: []int |> NonEmpty,
     more: []int,
 ) -> new []int |> NonEmpty {
-    for more as x, mut clone(seed) as mut acc {
+    per more as x, mut clone(seed) as mut acc {
         if x < 0 {
-            break acc
+            leave acc
         }
         Array::push(mut acc, x)
         acc
     }
 }
 
--- @case for_fold_container_break_empty_rejects_nonempty_e0364 compile-fail E0364
+-- @case per_fold_container_leave_empty_rejects_nonempty_e0364 compile-fail E0364
 pub fn bad_fold_break_empty(seed: []int |> NonEmpty, more: []int) -> new []int |> NonEmpty {
-    for more as x, mut clone(seed) as mut acc {
+    per more as x, mut clone(seed) as mut acc {
         if x == 0 {
-            break []
+            leave []
         }
         Array::push(mut acc, x)
         acc
@@ -5410,7 +5410,7 @@ fn kw_code(word: str) @no(gc) -> 0..=3 {
     match word {
         "fn" -> 1
         "let" -> 2
-        "for" -> 3
+        "per" -> 3
         _ -> 0
     }
 }
@@ -5422,7 +5422,7 @@ fn bytes_match_pair(a: bytes, b: bytes) @no(gc) -> bool {
 fn main() -> () {
     assert(kw_code("fn") == 1)
     assert(kw_code("let") == 2)
-    assert(kw_code("for") == 3)
+    assert(kw_code("per") == 3)
     assert(kw_code("other") == 0)
     assert(bytes_match_pair(bytes"ok", bytes"ok"))
     assert(!bytes_match_pair(bytes"ok", bytes"no"))
@@ -5503,7 +5503,7 @@ fn bad() @io -> I32 { Browser::Raw::read() }
 fn decimal_digits(n: U32) -> U32 {
     var rem: U32 = n
     loop {
-        if rem == 0 { break }
+        if rem == 0 { leave }
         rem /= 10
         recur()
     }
@@ -5512,7 +5512,7 @@ fn decimal_digits(n: U32) -> U32 {
 fn hex_shift(n: U62) -> U62 {
     var v: U62 = n
     loop {
-        if v == 0 { break }
+        if v == 0 { leave }
         v >>= 4
         recur()
     }
@@ -5542,7 +5542,7 @@ fn bad(n: 1..10) -> int {
 fn bad(n: U32) -> () {
     var x: U32 = n
     loop {
-        if x == 0 { break }
+        if x == 0 { leave }
         x /= 1
         recur()
     }
@@ -5552,7 +5552,7 @@ fn bad(n: U32) -> () {
 fn bad(n: U32) -> () {
     var x: U32 = n
     loop {
-        if x == 0 { break }
+        if x == 0 { leave }
         x >>= 0
         recur()
     }

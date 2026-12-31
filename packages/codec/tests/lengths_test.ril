@@ -50,10 +50,10 @@ fn variable_length_codecs_agree_with_their_sizing_functions() -> () {
     Test::assert_eq(Test::expect_ok(Url::encode_query([])), "")
     Test::assert_eq(Test::expect_ok(Base64::encode_url(bytes"")), "")
     let lengths: []U62 = [0, 1, 253, 254, 255, 507, 508, 509]
-    for lengths as n {
+    per lengths as n {
         let raw = Bytes::from_u8(Array::repeat<U8>(42, n))
         let zeros = Bytes::from_u8(Array::repeat<U8>(0, n))
-        for [raw, zeros, Bytes::concat_all([raw, bytes"\x00", raw])] as data {
+        per [raw, zeros, Bytes::concat_all([raw, bytes"\x00", raw])] as data {
             let encoded = Test::expect_ok(Cobs::encode(data))
             Test::assert_eq(len(encoded), Cobs::encoded_len(data))
             Test::assert(len(encoded) <= Cobs::max_encoded_len(len(data)))
@@ -81,8 +81,8 @@ fn base64_short_tail_buffers_are_unchanged() @no(alloc) -> () {
 
 meta[Test::Case]
 fn base64_alphabets_and_tail_widths_round_trip() -> () {
-    let all = Bytes::from_u8([for 0..256 as b -> b])
-    for 0..=len(all) as n {
+    let all = Bytes::from_u8([per 0..256 as b -> b])
+    per 0..=len(all) as n {
         let raw = Bytes::from_slice(all, 0, n)
         let standard = Test::expect_ok(Base64::encode(raw))
         let url = Test::expect_ok(Base64::encode_url(raw))

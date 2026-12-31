@@ -17,7 +17,7 @@ fn skip_hidden(name: str) -> bool {
 
 pkg fn find_formal_dir(start: str) @Fs::Read -> str {
     let initial = Fs::canonicalize(start) |> Result::value_or(start)
-    for 0..16, initial as cur {
+    per 0..16, initial as cur {
         if Fs::is_file(Path::join(cur, "Cargo.toml")) && Fs::is_dir(Path::join(cur, "formal")) {
             return Path::join(cur, "formal")
         }
@@ -240,7 +240,7 @@ pkg fn run_all(
     let output = audit_entrypoint(formal_dir, scratch_root, "Audit")?
     audit_entrypoint(formal_dir, scratch_root, "Main")?
     let probes = rejection_probes()
-    for 0..len(probes) as i {
+    per 0..len(probes) as i {
         audit_rejection(formal_dir, scratch_root, i, probes[i])?
     }
     trailing_declaration_rejection(formal_dir, scratch_root)?

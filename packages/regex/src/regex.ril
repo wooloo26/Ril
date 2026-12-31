@@ -224,9 +224,9 @@ mut fn parse_uint_digits(mut p: Parser) -> !<int, Error> {
     var acc: int = 0
     var count: int = 0
     loop @diverge {
-        let Some(cp) = p_peek(ref p) else { break }
+        let Some(cp) = p_peek(ref p) else { leave }
         if !in(cp, '0'..='9') {
-            break
+            leave
         }
         p._.pos += 1
         if acc > 10000 {
@@ -273,7 +273,7 @@ mut fn parse_class(mut p: Parser) -> !<Ast, Error> {
             return Err(Error::UnclosedClass)
         }
         if ch == ']' && !first {
-            break
+            leave
         }
         first = false
         var lo: int = 0
@@ -382,7 +382,7 @@ mut fn parse_quantified(mut p: Parser, depth: int) -> !<Ast, Error> {
     -- lint: allow(may_abort, may_diverge) -- recursion depth capped at MAX_NESTING_DEPTH (64)
     var node = parse_atom(mut p, depth)?
     loop @diverge {
-        let Some(ch) = p_peek(ref p) else { break }
+        let Some(ch) = p_peek(ref p) else { leave }
         match ch {
             '*' -> {
                 p._.pos += 1
@@ -404,7 +404,7 @@ mut fn parse_quantified(mut p: Parser, depth: int) -> !<Ast, Error> {
                 node = parse_brace_quantifier(mut p, node)?
                 recur()
             }
-            _ -> break
+            _ -> leave
         }
     }
     Ok(node)
@@ -413,9 +413,9 @@ mut fn parse_quantified(mut p: Parser, depth: int) -> !<Ast, Error> {
 mut fn parse_concat(mut p: Parser, depth: int) -> !<Ast, Error> {
     let mut items: []Ast = []
     loop @diverge {
-        let Some(ch) = p_peek(ref p) else { break }
+        let Some(ch) = p_peek(ref p) else { leave }
         if ch == '|' || ch == ')' {
-            break
+            leave
         }
         -- lint: allow(may_abort, may_diverge) -- recursion depth capped at MAX_NESTING_DEPTH (64)
         let part = parse_quantified(mut p, depth)?
@@ -438,7 +438,7 @@ mut fn parse_alt(mut p: Parser, depth: int) -> !<Ast, Error> {
     let first = parse_concat(mut p, depth)?
     let mut branches: []Ast = [first]
     loop @diverge {
-        let Some('|') = p_peek(ref p) else { break }
+        let Some('|') = p_peek(ref p) else { leave }
         p._.pos += 1
         let next_b = parse_concat(mut p, depth)?
         Array::push(mut branches, next_b)
@@ -494,7 +494,7 @@ mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) -> !<(), Error> {
             Ok()
         }
         Ast::Concat(parts) -> {
-            for parts as part {
+            per parts as part {
                 -- lint: allow(may_abort, may_diverge) -- AST depth bounded by MAX_NESTING_DEPTH (64)
                 compile_ast(mut ops, part, depth + 1)?
             }
@@ -506,7 +506,7 @@ mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) -> !<(), Error> {
                 return Ok()
             }
             let mut end_jumps: []int = []
-            for 0..nb as i {
+            per 0..nb as i {
                 if i + 1 == nb {
                     compile_ast(mut ops, branches[i], depth + 1)?
                 } else {
@@ -520,7 +520,7 @@ mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) -> !<(), Error> {
                 }
             }
             let after_all: int = len(ref ops)
-            for end_jumps as jpc {
+            per end_jumps as jpc {
                 patch_inst(mut ops, jpc, Inst::Jump(after_all))
             }
             Ok()
@@ -552,7 +552,7 @@ mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) -> !<(), Error> {
         }
         Ast::Repeat(inner, min_n, max_opt) -> {
             if min_n > 0 {
-                for 0..min_n {
+                per 0..min_n {
                     compile_ast(mut ops, inner, depth + 1)?
                 }
             }
@@ -560,7 +560,7 @@ mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) -> !<(), Error> {
                 None -> compile_ast(mut ops, Ast::Star(inner), depth + 1)
                 Some(max_n) -> {
                     if max_n > min_n {
-                        for 0..(max_n - min_n) {
+                        per 0..(max_n - min_n) {
                             compile_ast(mut ops, Ast::Opt(inner), depth + 1)?
                         }
                     }
@@ -601,10 +601,10 @@ pub fn pattern(re: Regex) -> str {
 
 fn match_class(cls: CharClass, cp: int) -> bool {
     var hit = false
-    for cls._.ranges as r {
+    per cls._.ranges as r {
         if in(cp, r._.lo..=r._.hi) {
             hit = true
-            break
+            leave
         }
     }
     if cls._.negated { !hit } else { hit }
@@ -627,8 +627,8 @@ type nom StateSet(.{
 
 fn state_set(n: Nat) -> new StateSet {
     StateSet::(.{
-        mut seen_gen: [for 0..n -> 0],
-        mut state_start: [for 0..n -> 0],
+        mut seen_gen: [per 0..n -> 0],
+        mut state_start: [per 0..n -> 0],
         mut active: [],
     })
 }
@@ -645,7 +645,7 @@ mut fn add_state(
     let gen = pos + 1
     let mut work = [pc]
     loop @diverge {
-        let Some(cur) = Array::pop(mut work) else { break }
+        let Some(cur) = Array::pop(mut work) else { leave }
         if !in(cur, 0..len(re._.ops)) || cur >= len(ref set._.seen_gen) ||
             cur >= len(ref set._.state_start) {
             recur()
@@ -673,11 +673,11 @@ mut fn add_state(
 type Span = .{ start: int, end: int }
 
 ref fn accepted(re: Regex, ref set: StateSet, end: int, previous: ?Span) -> ?Span {
-    for set._.active as pc, previous as best {
-        if !in(pc, 0..len(re._.ops)) || pc >= len(ref set._.state_start) { continue best }
-        let Inst::Match = re._.ops[pc] else { continue best }
+    per set._.active as pc, previous as best {
+        if !in(pc, 0..len(re._.ops)) || pc >= len(ref set._.state_start) { onward best }
+        let Inst::Match = re._.ops[pc] else { onward best }
         let start = set._.state_start[pc]
-        if let Some(old) = best && old.start < start { continue best }
+        if let Some(old) = best && old.start < start { onward best }
         Some(Span.{ start, end })
     }
 }
@@ -698,14 +698,14 @@ fn find_span(re: Regex, scalars: []int, from_char: int) -> ?Span {
     let size = len(re._.ops)
     let mut sets: [mut]StateSet = [state_set(size), state_set(size)]
     var best: ?Span = None
-    for from_char..=n as idx {
+    per from_char..=n as idx {
         if best == None {
             add_state(re, 0, idx, (idx, n), mut sets[0])
         }
         best = accepted(re, ref sets[0], idx, best)
-        if idx == n { break }
+        if idx == n { leave }
         let active = advance(ref sets[0], mut sets[1], idx, scalars[idx], best)
-        if best != None && !active { break }
+        if best != None && !active { leave }
         Array::swap(mut sets, 0, 1)
     }
     best
@@ -718,10 +718,10 @@ where
         best: ?Span,
     ) -> bool {
         Array::clear(mut next._.active)
-        for cur._.active as pc {
-            if !in(pc, 0..len(re._.ops)) || pc >= len(ref cur._.state_start) { continue }
+        per cur._.active as pc {
+            if !in(pc, 0..len(re._.ops)) || pc >= len(ref cur._.state_start) { onward }
             let start = cur._.state_start[pc]
-            if let Some(hit) = best && start > hit.start { continue }
+            if let Some(hit) = best && start > hit.start { onward }
             if matches_scalar(re, re._.ops[pc], cp) {
                 add_state(re, pc + 1, start, (idx + 1, n), mut next)
             }
@@ -742,7 +742,7 @@ fn build_scalar_index(text: str) -> ([]int, []int) {
     let offsets = {
         let mut arr: []int = []
         var bpos: int = 0
-        for scalars as cp {
+        per scalars as cp {
             Array::push(mut arr, bpos)
             bpos += utf8_scalar_byte_len(cp)
         }
@@ -770,8 +770,8 @@ pub fn find_all(re: Regex, text: str) -> new []Match {
     let raw = String::encode_utf8(text)
     let mut out: []Match = []
     loop 0..=len(scalars) as pos {
-        let Some(hit) = find_span(re, scalars, pos) else { break }
-        let Some(m) = materialize(hit, offsets, raw) else { break }
+        let Some(hit) = find_span(re, scalars, pos) else { leave }
+        let Some(m) = materialize(hit, offsets, raw) else { leave }
         Array::push(mut out, m)
         if hit.end > hit.start && hit.end > pos {
             recur(hit.end)
@@ -795,7 +795,7 @@ pub fn replace_all(re: Regex, text: str, replacement: str) -> str {
     let total = len(raw)
     let mut b = Bytes::Builder::create()
     var last: int = 0
-    for matches as m {
+    per matches as m {
         if in(last, 0..m._.start) && m._.start <= total {
             Bytes::Builder::push(mut b, Bytes::from_slice(raw, last, m._.start - last))
         }
@@ -815,7 +815,7 @@ pub fn split(re: Regex, text: str) -> new []str {
     let total = len(raw)
     let mut parts: []str = []
     var last: int = 0
-    for matches as m {
+    per matches as m {
         let piece = if in(last, 0..=m._.start) && m._.start <= total {
             String::decode_utf8(Bytes::from_slice(raw, last, m._.start - last)) ?? ""
         } else {

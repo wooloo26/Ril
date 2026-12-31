@@ -21,7 +21,7 @@ This specification defines Ril's syntax, static semantics, access modes, state a
 | Records & constructors | Anonymous records and record type aliases attach `.{...}` (`Alias.{ id: 1 }`); sum variants are default-qualified (`Shape::Rect(10.0, 20.0)`; prelude `Ok(42)`, `Some(x)`) with tight `(...)`; payload nominal types wrap via tight `::(...)` (`UserId::(42)`, `User::(.{ id: 1 })`) |
 | Type forms | Transparent aliases (`type A = B`), erased type functions (`type fn F<...> -> Ret { ... }`, including `-> [linear] type[(sub\|pkg)] nom \| sum` and mapped sums `<sum { ... }>`), and closed type sets (`Orderable`); erased nominal types (`type nom A(B)` / `type nom A`) and sums (`type sum S { ... }`, including type-indexed GADT variants `Case(...) -> S<...>`); unified outer `sub`/`pkg` representation visibility (`type(sub) nom A(B)`, `type(sub) sum S { ... }`); must-consume `linear` types (`linear type nom` / `linear type sum`); zero-overhead refinements (`\|>`), ranges (`0..n`), sized arrays (`[n]T`), literal unions, Sigma records, and nominal invariants |
 | Reachable authority use | `var` requires slot replacement, `mut` requires writable use, `^mut` parameters require surviving retention, and named effect/state clauses must be minimal (`E0527`, `E0529`, `E0626`) |
-| `where` & static layer | Two static exits: `meta fn`/`meta let` materialize compile-time constants (`meta expr`/`meta if`/`meta match`/`meta for`), while erased `type` functions compute types and zero-cost refinement predicates. Braceless `where` hoists local helpers and contract/termination clauses (`where recur(...)`) |
+| `where` & static layer | Two static exits: `meta fn`/`meta let` materialize compile-time constants (`meta expr`/`meta if`/`meta match`/`meta per`), while erased `type` functions compute types and zero-cost refinement predicates. Braceless `where` hoists local helpers and contract/termination clauses (`where recur(...)`) |
 | Purity, effects & defects | Purity excludes outward effects and non-pure state obligations; `eff` separates direct `fn` ops from one-shot algebraic `@ctl` ops, `with fn` and `@with(...)` compose reusable scoped handlers, `@io` is the built-in system effect, and defects unwind active `defer` statements LIFO |
 
 ### Ril at a Glance
@@ -73,11 +73,11 @@ fn demo() -> str {
 | 2 | [Conformance, Abstract Machine, and Failure Model](#conformance-abstract-machine-and-failure-model) | EBNF notation, conformance, evaluation order, memory model, purity, and failure boundaries |
 | 3 | [Lexical Structure and Source Layout](#lexical-structure-and-source-layout) | UTF-8 source text, `--` comments, layout, casing invariants, keywords, and literals |
 | 4 | [Type System and Representation Visibility](#type-system-and-representation-visibility) | Values vs. shared objects, records, collections, sums, nominals, `sub`/`pkg`, `linear`, refinements, subtyping, and generics |
-| 5 | [Bindings, Expressions, Control Flow, and Pattern Matching](#bindings-expressions-control-flow-and-pattern-matching) | `let`/`var`, operators, indexing/slicing, pipelines, spread/assignment, blocks, `if`/`for`/`loop`/`match`, and narrowing |
+| 5 | [Bindings, Expressions, Control Flow, and Pattern Matching](#bindings-expressions-control-flow-and-pattern-matching) | `let`/`var`, operators, indexing/slicing, pipelines, spread/assignment, blocks, `if`/`per`/`loop`/`match`, and narrowing |
 | 6 | [Functions, Closures, and Callables](#functions-closures-and-callables) | Named `fn`s, dual-tier `where`, parameters/defaults, return provenance, callable types, and closures |
 | 7 | [Access Modes, State, and Provenance](#access-modes-state-and-provenance) | Deep immutability/`clone`, `new` promotion, reachable authority, `&up`/state clauses, exclusivity, `via`, and `derive` |
 | 8 | [Effects, Continuations, Deferred Cleanup, and Linear Obligations](#effects-continuations-deferred-cleanup-and-linear-obligations) | `eff` (`fn`/`@ctl`), `with` / `with fn` / `@with`, `@io`, `defer`, mandatory `!<T, E>` & linear consumption, and `Panic::recover` |
-| 9 | [Static Computation, Refinements, and Introspection](#static-computation-refinements-and-introspection) | `fn`/`meta`/`type` phases, refinements, static proof guarantees, termination, `type<T>`, `meta match`/`meta for`, `Meta`, and `meta[...]` |
+| 9 | [Static Computation, Refinements, and Introspection](#static-computation-refinements-and-introspection) | `fn`/`meta`/`type` phases, refinements, static proof guarantees, termination, `type<T>`, `meta match`/`meta per`, `Meta`, and `meta[...]` |
 | 10 | [Modules, Packages, Visibility, and Prelude](#modules-packages-visibility-and-prelude) | Acyclic module DAG, imports/`pub`/`pkg`/`sub`, `Meta::embed_*`, `main`, interface compatibility, and prelude primitives |
 | 11 | [Diagnostic Error Codes Summary](#diagnostic-error-codes-summary) | Complete canonical index of all 143 `E0xxx` diagnostics |
 ---
@@ -321,9 +321,9 @@ QualifiedName      ::= { "Super" "::" } { PathSegment "::" } Identifier
 The following 30 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
 
 ```text
-as       break    continue defer    derive   eff      else     ffi
-fn       for      if       in       let      loop     match    meta
-mut      new      pkg      pub      recur    ref      return   sub
+as       defer    derive   eff      else     ffi      fn       if
+in       leave    let      loop     match    meta     mut      new
+onward   per      pkg      pub      recur    ref      return   sub
 type     use      var      via      where    with
 ```
 
@@ -829,7 +829,7 @@ pub fn can_slice(xs: [n]int, lo: int, hi: int) -> ValidSlice<n, lo, hi> {
 
 -- Auto-implicit 0-quantity indices 'm', 'k', 'n' link dimensions without boilerplate:
 pub fn dot(a: [n]int, b: [n]int) -> int {
-    for 0..len(a) as i, 0 as acc {
+    per 0..len(a) as i, 0 as acc {
         acc + a[i] * b[i] -- 'b[i]' proved in-bounds via shared 'n'
     }
 }
@@ -1183,10 +1183,10 @@ AtomExpr                 ::= Literal
                            | ArrayExpr
                            | MapExpr
                            | TypeQuoteExpr
-                           | IfExpr | MatchExpr | MetaForExpr | ForExpr | LoopExpr | RecurJumpExpr
+                           | IfExpr | MatchExpr | MetaPerExpr | PerExpr | LoopExpr | RecurJumpExpr
                            | "(" Expression ")"
 InExpr                   ::= "in" "(" Expression "," ( RangeExpr | Expression ) ")"
-ForClause                ::= [ "ref" | "via" ] ( RangeExpr | Expression ) [ "as" Pattern [ ":" TypeExpression | StaticProof { StaticProof } ] ]
+PerClause                ::= [ "ref" | "via" ] ( RangeExpr | Expression ) [ "as" Pattern [ ":" TypeExpression | StaticProof { StaticProof } ] ]
 DeriveExpr               ::= "derive" ( ValueName | "(" Expression "," ( ValueName | Wildcard ) [ "," ] ")" ) Block
 WrapExpr                 ::= TypeReference "::(" [ ArgumentList ] ")"
 HoleExpr                 ::= "..."
@@ -1195,8 +1195,8 @@ RecordExpr               ::= [ TypeReference ] ".{" [ RecordSpread | RecordValue
 RecordSpread             ::= ".." Expression
 RecordValueField         ::= [ MemberMode ] FieldLabel [ ":" Expression ]
 TupleExpr                ::= "(" Expression "," Expression { "," Expression } [ "," ] ")"
-ArrayCompExpr            ::= "[" "for" ForClause "->" Expression "]"
-MapCompExpr              ::= "[" "for" ForClause "->" Expression ":" Expression "]"
+ArrayCompExpr            ::= "[" "per" PerClause "->" Expression "]"
+MapCompExpr              ::= "[" "per" PerClause "->" Expression ":" Expression "]"
 ArrayExpr                ::= "[" [ Expression { "," Expression } [ "," ] ] "]"
 MapExpr                  ::= "[" ":" "]"
                            | "[" MapEntry { "," MapEntry } [ "," ] "]"
@@ -1425,7 +1425,7 @@ fn binary_search(xs: [n]int, target: int) -> ?(0..n) {
     loop 0..len(xs) as lo..hi {
         let mid = lo + (hi - lo) / 2
         match {
-            xs[mid] == target -> break Some(mid)
+            xs[mid] == target -> leave Some(mid)
             xs[mid] < target  -> recur(lo: mid + 1)
             _                 -> recur(hi: mid)
         }
@@ -1435,10 +1435,10 @@ fn binary_search(xs: [n]int, target: int) -> ?(0..n) {
 }
 
 fn find_odd_sum() -> int {
-    for 1..=10 as i, 0 as acc {
+    per 1..=10 as i, 0 as acc {
         match {
-            i > 7      -> break acc
-            i % 2 == 0 -> continue acc
+            i > 7      -> leave acc
+            i % 2 == 0 -> onward acc
             _          -> acc + i
         }
     }
@@ -1452,43 +1452,43 @@ let _: bool = find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1)
 -- if 1 { () }                                                -- Error [E0301]: condition must be 'bool'
 -- let _ = if true { 1 } else { "no" }                        -- Error [E0301]: incompatible branch types 'int' and 'str'
 -- recur()                                                    -- Error [E0707]: 'recur(...)' outside a 'loop'
--- break                                                      -- Error [E0707]: 'break' outside a loop
--- continue                                                   -- Error [E0707]: 'continue' outside a 'for' loop
+-- leave                                                      -- Error [E0707]: 'leave' outside a loop
+-- onward                                                     -- Error [E0707]: 'onward' outside a 'per' loop
 -- loop 0 as i { 1 + recur(i + 1) }                           -- Error [E0707]: 'recur(...)' must be in tail position
 -- loop 0..5 as i { if i == 2 { recur(i + 1) } }              -- Error [E0707]: single-cursor loop without 'else' must diverge on every body path
 -- loop 0..5 as lo..hi { recur((lo - 1)..hi) }                -- Error [E0323]: range jump expands bounds
 -- loop 0 as i, 1 as acc { recur(i: i + 1, i: i + 2) }        -- Error [E0210]: duplicate named recur argument
 -- loop 0 as i { recur(nope: i + 1) }                         -- Error [E0204]: unknown named recur slot
 -- loop 0 as i, 0 as acc { let acc = 1; recur(i: i + 1) }     -- Error [E0203]: omitted slot 'acc' shadowed by local binding
--- for 0..5 as i { recur() }                                  -- Error [E0707]: 'recur(...)' prohibited inside 'for'
--- loop 0 as i { continue }                                   -- Error [E0707]: 'continue' prohibited inside 'loop'
+-- per 0..5 as i { recur() }                                  -- Error [E0707]: 'recur(...)' prohibited inside 'per'
+-- loop 0 as i { onward }                                   -- Error [E0707]: 'onward' prohibited inside 'loop'
 ```
 
 - **Conditionals (`E0120`, `E0301`)**: `if cond { a } else { b }` requires `cond: bool` (`E0301`) and a common join type across normal branches (`E0301`). Without `else`, the `then` block must have type `()` or `never`. Multi-way conditional branches use guard `match { cond -> ...; _ -> ... }` (or `meta match { ... }` for compile-time branching); chaining `else` directly with `if` or `meta if` fails `E0120`. `if` conditions also support `&&`-separated `let`-chains (`if let Some(a) = x && a > 0 && let Ok(b) = f(a)`), matching partial patterns left-to-right.
-- **`for` Terminating Iteration & Fold Loops (`for ForClause [, LoopInit] [LoopSpec] { ... } [else { ... }]`)**:
-  - **Unified source iteration (`E0120`, `E0345`, `E0537`, `E0548`)**: `for [ref | via] source [as pat [: T | |> Guard]]` iterates deterministically over integer ranges (`a..b`, `a..=b`), arrays (`[]T`), `bytes`, maps (`[K: V]` yielding `(k, v)`), and sets (`Set<T>` yielding `k`); omitting `as pat` ignores each element as `_` (e.g. `for 0..n { ... }`). Every `for` loop is guaranteed to terminate (`@diverge` and `where recur(...)` are forbidden, `E0120`) and holds an active read-only iteration lock over `source` during the body (`E0537` on concurrent mutation of `source`, `E0548` on containers of must-consume `linear` values; released upon entering any `else` block). `pat` must be irrefutable (`E0345`), forbids `var`/`mut`/`^mut` (`E0120`), admits source-level `ref`/`via` (or nested `ref`/`via` sub-bindings such as `for ref map as (k, ref v)` / `for via xs as x`, with `via` requiring a mode-dependent source in a `via` scope, `E0412`/`E0550`), and seeds element refinements (`a <= i < b`, `U8`, `All<P>`, `KeyIn`) into the solver.
+- **`per` Terminating Iteration & Fold Loops (`per PerClause [, LoopInit] [LoopSpec] { ... } [else { ... }]`)**:
+  - **Unified source iteration (`E0120`, `E0345`, `E0537`, `E0548`)**: `per [ref | via] source [as pat [: T | |> Guard]]` iterates deterministically over integer ranges (`a..b`, `a..=b`), arrays (`[]T`), `bytes`, maps (`[K: V]` yielding `(k, v)`), and sets (`Set<T>` yielding `k`); omitting `as pat` ignores each element as `_` (e.g. `per 0..n { ... }`). Every `per` loop is guaranteed to terminate (`@diverge` and `where recur(...)` are forbidden, `E0120`) and holds an active read-only iteration lock over `source` during the body (`E0537` on concurrent mutation of `source`, `E0548` on containers of must-consume `linear` values; released upon entering any `else` block). `pat` must be irrefutable (`E0345`), forbids `var`/`mut`/`^mut` (`E0120`), admits source-level `ref`/`via` (or nested `ref`/`via` sub-bindings such as `per ref map as (k, ref v)` / `per via xs as x`, with `via` requiring a mode-dependent source in a `via` scope, `E0412`/`E0550`), and seeds element refinements (`a <= i < b`, `U8`, `All<P>`, `KeyIn`) into the solver.
   - **0-state vs. 1-state fold semantics (`E0120`, `E0301`, `E0707`)**:
-    - *0-state `for`*: Body must yield `()` (or diverge); `continue` (without value; `continue expr` fails `E0301`) advances to the next element; `break` exits early with `()`, or `break expr` exits early with value `expr` when paired with `else { ... }` (which handles exhaustion and joins its type with all `break expr` exits; `break expr` without `else` fails `E0301`).
-    - *1-state fold `for`* (`for source as pat, init as acc { ... }`): At most one accumulator slot is permitted (`E0120` on multiple state slots or `else`). Each iteration evaluates to the next state value (via body tail expression or `continue next_state`; bare `continue` fails `E0301`), `break expr` exits early with a value compatible with the state type, and exhaustion yields the final state value.
-    - `recur(...)` is forbidden inside `for` (`E0707`).
-    - *Range `where` cursor scoping & implicit collection counter widening*: In a range `for a..b as i` (or `a..=b as i`) with a simple identifier pattern `i`, `i` is in scope in `where` clauses (with entry value `a`, stepped to `i + 1` on body fallthrough and `continue`, and exact exhaustion join at loop exit; `i` remains out of scope in `else`). For collection/bytes `for xs as x` loops, the solver synthesizes an implicit iteration counter so length-preserving or filtering builds (e.g. `Len<out> == Len<xs>` or `Len<out> <= Len<xs>`) prove automatically without manual invariants.
-  - **Compile-time `meta for` & comprehensions (`[for ... -> elem]`, `[for ... -> k: v]`)**:
-    - `meta for source [as pat] { ... }` unrolls over a compile-time collection or range in runtime blocks and `match` arm blocks (`meta for Meta::sum_cases(<T>) as c { S::[c.tag](payload) -> ... }`).
-    - Array comprehension `[for ForClause -> expr]` constructs `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative ranges), checks `expr` under a multi-iteration fixpoint (`E0549`/`E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
-    - Map comprehension `[for ForClause -> key: value]` constructs `new [K: V]` (`0 <= Len<out> <= Len<source>`, last-write-wins, `E0328`, `E0625`, `E0720`).
+    - *0-state `per`*: Body must yield `()` (or diverge); `onward` (without value; `onward expr` fails `E0301`) advances to the next element; `leave` exits early with `()`, or `leave expr` exits early with value `expr` when paired with `else { ... }` (which handles exhaustion and joins its type with all `leave expr` exits; `leave expr` without `else` fails `E0301`).
+    - *1-state fold `per`* (`per source as pat, init as acc { ... }`): At most one accumulator slot is permitted (`E0120` on multiple state slots or `else`). Each iteration evaluates to the next state value (via body tail expression or `onward next_state`; bare `onward` fails `E0301`), `leave expr` exits early with a value compatible with the state type, and exhaustion yields the final state value.
+    - `recur(...)` is forbidden inside `per` (`E0707`).
+    - *Range `where` cursor scoping & implicit collection counter widening*: In a range `per a..b as i` (or `a..=b as i`) with a simple identifier pattern `i`, `i` is in scope in `where` clauses (with entry value `a`, stepped to `i + 1` on body fallthrough and `onward`, and exact exhaustion join at loop exit; `i` remains out of scope in `else`). For collection/bytes `per xs as x` loops, the solver synthesizes an implicit iteration counter so length-preserving or filtering builds (e.g. `Len<out> == Len<xs>` or `Len<out> <= Len<xs>`) prove automatically without manual invariants.
+  - **Compile-time `meta per` & comprehensions (`[per ... -> elem]`, `[per ... -> k: v]`)**:
+    - `meta per source [as pat] { ... }` unrolls over a compile-time collection or range in runtime blocks and `match` arm blocks (`meta per Meta::sum_cases(<T>) as c { S::[c.tag](payload) -> ... }`).
+    - Array comprehension `[per PerClause -> expr]` constructs `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative ranges), checks `expr` under a multi-iteration fixpoint (`E0549`/`E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
+    - Map comprehension `[per PerClause -> key: value]` constructs `new [K: V]` (`0 <= Len<out> <= Len<source>`, last-write-wins, `E0328`, `E0625`, `E0720`).
 - **`loop` General State & Cursor Loops (`loop [@diverge] [LoopInitList] [LoopSpec] { ... } [else { ... }]`)**:
-  - **State initializers & access modes (`E0120`, `E0410`, `E0510`)**: Each initializer `[mode] expr as pat` evaluates left-to-right once on entry. Plain slots bind deeply immutable snapshots (`let`); shared-object slots additionally admit `ref`, `^mut`, `via`, and `new`-only `mut` (`var` fails `E0120`; `mut` rejects already-bound outer sources `E0510`; value types reject access modes `E0410`). Zero-argument `loop { ... }` declares a stateless loop driven by tight `recur()` and `break [val]`.
+  - **State initializers & access modes (`E0120`, `E0410`, `E0510`)**: Each initializer `[mode] expr as pat` evaluates left-to-right once on entry. Plain slots bind deeply immutable snapshots (`let`); shared-object slots additionally admit `ref`, `^mut`, `via`, and `new`-only `mut` (`var` fails `E0120`; `mut` rejects already-bound outer sources `E0510`; value types reject access modes `E0410`). Zero-argument `loop { ... }` declares a stateless loop driven by tight `recur()` and `leave [val]`.
   - **Auto-guarded single-cursor & dual-endpoint ranges (`E0323`, `E0707`, `E0120`)**:
     - Single-cursor `a..b as i` (or `a..=b as i`) snapshots `(a_0, b_0)`, checks `i < b_0` (or `i <= b_0`) before each iteration (seeding `a_0 <= i < b_0`), and verifies `i <= i'` on every `recur(...)` jump (`E0323` on backward jump).
     - Dual-endpoint `a..b as lo..hi` (or `a..=b as lo..=hi`) snapshots `(a_0, b_0)` and **automatically guards** `lo < hi` (or `lo <= hi`) before entering each iteration (seeding `a_0 <= lo < hi <= b_0` directly in the body without requiring an inner `if lo < hi`), while checking non-expansion `lo <= lo' && hi' <= hi` on every `recur(...)` jump (`E0323`). When the body resizes an outer collection `xs`, `b_0 == Len<xs>` is soundly dropped.
-    - Without `else`, a range-headed `loop` returns `()` on exhaustion and requires every body path to end in `recur(...)`, `break`, `return`, `?`, or `panic` (`E0707` on bare fallthrough value without `else`). With `else { ... }`, exhaustion evaluates the `else` block (with loop state bindings and negated guard in scope) and joins its type with all `break [val]` exits. Non-range `loop` headers forbid `else` (`E0120`).
-  - **Tight `recur(...)` & `break [val]` (`E0203`, `E0204`, `E0210`, `E0314`, `E0707`)**:
+    - Without `else`, a range-headed `loop` returns `()` on exhaustion and requires every body path to end in `recur(...)`, `leave`, `return`, `?`, or `panic` (`E0707` on bare fallthrough value without `else`). With `else { ... }`, exhaustion evaluates the `else` block (with loop state bindings and negated guard in scope) and joins its type with all `leave [val]` exits. Non-range `loop` headers forbid `else` (`E0120`).
+  - **Tight `recur(...)` & `leave [val]` (`E0203`, `E0204`, `E0210`, `E0314`, `E0707`)**:
     - Tight `recur(...)` (no whitespace before `(`) jumps in strict tail position to the innermost enclosing `loop` with either full positional arguments or named partial updates `recur(slot: expr, ...)` (including `lo`/`hi` of a `lo..hi` range; omitted slots carry forward unchanged, `E0203` if shadowed, `E0210` duplicate label, `E0204` unknown label, `E0314` mixed positional/named).
-    - `break [expr]` (type `never`) exits the innermost enclosing `loop` (or `for`) early (`break` ≡ `break ()`); `continue` is forbidden inside `loop` (`E0707`). Both `break` and `continue` (and `recur(...)`) cannot cross closures, `defer`, `derive`, or `with @ctl` boundaries (`E0707`). A `loop @diverge` with no `break` exits has type `never`.
+    - `leave [expr]` (type `never`) exits the innermost enclosing `loop` (or `per`) early (`leave` ≡ `leave ()`); `onward` is forbidden inside `loop` (`E0707`). Both `leave` and `onward` (and `recur(...)`) cannot cross closures, `defer`, `derive`, or `with @ctl` boundaries (`E0707`). A `loop @diverge` with no `leave` exits has type `never`.
   - **Iteration-end `defer`, `linear`, and `Result` (`E0549`, `E0625`, `E0720`)**:
-    - Every `recur(...)`, `continue`, or `break` evaluates its operand first, runs armed iteration-local `defer` cleanups LIFO (and pops iteration-local non-`ctl` `with` handlers), checks linear obligations and pending `Result`s (`E0625`/`E0720`), then transfers in constant stack space (never incurring `@abort`). Must-consume linear values / `Ctl<...>` may be threaded 1:1 as `loop` state slots; consuming an outer linear value inside any loop fails `E0549`.
+    - Every `recur(...)`, `onward`, or `leave` evaluates its operand first, runs armed iteration-local `defer` cleanups LIFO (and pops iteration-local non-`ctl` `with` handlers), checks linear obligations and pending `Result`s (`E0625`/`E0720`), then transfers in constant stack space (never incurring `@abort`). Must-consume linear values / `Ctl<...>` may be threaded 1:1 as `loop` state slots; consuming an outer linear value inside any loop fails `E0549`.
   - **Loop invariants, termination gate (`E0709`), & `loop @diverge`**:
-    - Both `for` and `loop` admit optional inline named predicates and a braceless `where` clause (`RefinementPred`, local `type` declarations, and for `loop` only, `recur(e1, ...)`; `->` exit syntax fails `E0120`) verified on entry and every back-edge (`E0323`).
+    - Both `per` and `loop` admit optional inline named predicates and a braceless `where` clause (`RefinementPred`, local `type` declarations, and for `loop` only, `recur(e1, ...)`; `->` exit syntax fails `E0120`) verified on entry and every back-edge (`E0323`).
     - Every `loop` must be proved terminating by `where recur(...)` or automatic termination checking (bounded/doubling cursors, linear bounds, collection draining via `pop`/`pop_entry`/`remove`, and deeply immutable algebraic substructures); otherwise it fails `E0709` unless opted out via `loop @diverge` (forbidden in erased `type` functions `E0810`, tracked as `@diverge`). See [Static Refinements, Termination, and Static Proof Guarantees](#static-refinements-termination-and-static-proof-guarantees).
 - **Control Transfers & Guaranteed Tail Jumps (`E0707`, `E0711`, `E0604`, `E0625`, `E0720`)**:
   - `return [expr]` exits the innermost enclosing `fn` or `\... ->` closure (`return` ≡ `return ()`; escaping `defer` or nested `ctl`-handling `with` fails `E0707`, while top-level `return`/`?` under a function-level statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary).
@@ -1501,8 +1501,8 @@ IfExpr          ::= [ "meta" ] "if" ConditionChain Block
 ConditionChain  ::= ConditionItem { "&&" ConditionItem }
 ConditionItem   ::= "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern "=" Expression
                   | Expression
-MetaForExpr     ::= "meta" "for" ForClause Block
-ForExpr         ::= "for" ForClause [ "," LoopInit ] [ LoopSpec ] Block [ "else" Block ]
+MetaPerExpr     ::= "meta" "per" PerClause Block
+PerExpr         ::= "per" PerClause [ "," LoopInit ] [ LoopSpec ] Block [ "else" Block ]
 LoopExpr        ::= "loop" [ "@diverge" ] [ LoopInitList ] [ LoopSpec ] Block [ "else" Block ]
 LoopInitList    ::= LoopInit { "," LoopInit } [ "," ]
 LoopInit        ::= [ "mut" | "ref" | "^mut" | "via" ] RecurArgExpr "as" LoopPattern
@@ -1515,8 +1515,8 @@ RecurJumpExpr   ::= "recur" "(" [ RecurJumpArg { "," RecurJumpArg } [ "," ] ] ")
 RecurJumpArg    ::= [ ValueName ":" ] [ "mut" | "ref" | "^mut" ] RecurArgExpr
 ControlTransfer ::= "return" "recur" QualifiedName "(" [ ArgumentList ] ")"
                   | "return" [ Expression ]
-                  | "break" [ Expression ]
-                  | "continue" [ Expression ]
+                  | "leave" [ Expression ]
+                  | "onward" [ Expression ]
 ```
 
 ### Let-Else Bindings
@@ -1622,7 +1622,7 @@ GuardMatchBlock      ::= "{" [ GuardArm { Separator GuardArm } [ Separator ] ] "
 GuardArm             ::= "_" "->" ( Expression | ControlTransfer )
                        | ConditionChain "->" ( Expression | ControlTransfer )
 MatchArm             ::= [ "|" ] Pattern [ "if" Expression ] "->" ( Expression | ControlTransfer )
-                       | "meta" "for" ForClause "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}"
+                       | "meta" "per" PerClause "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}"
                        | "meta" "if" ConditionChain "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}" [ "else" "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}" ]
 Pattern              ::= OrPattern
 OrPattern            ::= SinglePattern { "|" SinglePattern }
@@ -1763,7 +1763,7 @@ where
     type StepFn<Input, Out, Fail> = fn(Input) @io -> !<Out, Fail>
 {
     let mut out: []R = []
-    for xs as x {
+    per xs as x {
         Array::push(mut out, step(x)?)
     }
     Ok(out)
@@ -1788,7 +1788,7 @@ where
 ```ril
 pub fn collect_positive(xs: []int, limit: int) -> new []int {
     let mut state = State.{ mut out: [], var seen: 0 }
-    for xs as x {
+    per xs as x {
         visit(x)
     }
     state.out
@@ -2325,7 +2325,7 @@ let global_factor = 3                  -- Pure module constant
 fn scale_all(xs: []int, offset: int) -> new []int {
     var total = 0
     let mut out: []int = []
-    for xs as x {
+    per xs as x {
         let scaled = transform(x)
         add_total(scaled)
         Array::push(mut out, scaled)
@@ -2752,7 +2752,7 @@ fn run_fifo(entry: fn() @Scheduler -> ()) -> () {
     let mut ready: []TaskItem = [TaskItem::Fresh(entry)]
     defer {
         loop {
-            if len(ref ready) == 0 { break }
+            if len(ref ready) == 0 { leave }
             let item = Array::remove(mut ready, 0)
             match item {
                 TaskItem::Cont(k)  -> Ctl::unwind(k)
@@ -2762,7 +2762,7 @@ fn run_fifo(entry: fn() @Scheduler -> ()) -> () {
         }
     }
     loop @diverge {
-        if len(ref ready) == 0 { break }
+        if len(ref ready) == 0 { leave }
         let item = Array::remove(mut ready, 0)
         let outcome = match item {
             TaskItem::Fresh(f) -> step_fresh(f)
@@ -2971,7 +2971,7 @@ let _: bool = run_with_cleanup(\-> ()) == ["body", "cleanup"]
 | :--- | :--- |
 | Syntax & type (`E0120`, `E0301`, `E0720`) | Statement only (not an expression); body checks against `()` and must inspect any `Result`. Nested `defer { ...; defer ... }` runs inner `defer`s LIFO when the outer `defer` finishes |
 | Registration & evaluation | Flow-sensitively armed when reached (early exits before `defer` skip it); evaluated lazily at exit (observing final `var` values) **after** any block/return/`?` result expression |
-| Control flow, effects & implicit `@no(ctl, panic)` (`E0707`, `E0616`, `E0612`, `E0628`) | Forbids outer `return`/`?`/`break`/`continue`/`recur(...)` (`E0707`), unhandled `@ctl` (`E0616`; locally handled `{ with @ctl ...; ... }` is allowed), and any operation or callee with implicit `@panic` (`E0628`, since `defer` carries implicit `@no(ctl, panic)`, statically preventing double-panic abort). Synchronous `@io`, `fn` ops, and `Ctl::unwind(k)` are charged at the `defer` site (`E0612`); invoking an open `@..` callback constrains it to `no_ctl` (`E0616`) |
+| Control flow, effects & implicit `@no(ctl, panic)` (`E0707`, `E0616`, `E0612`, `E0628`) | Forbids outer `return`/`?`/`leave`/`onward`/`recur(...)` (`E0707`), unhandled `@ctl` (`E0616`; locally handled `{ with @ctl ...; ... }` is allowed), and any operation or callee with implicit `@panic` (`E0628`, since `defer` carries implicit `@no(ctl, panic)`, statically preventing double-panic abort). Synchronous `@io`, `fn` ops, and `Ctl::unwind(k)` are charged at the `defer` site (`E0612`); invoking an open `@..` callback constrains it to `no_ctl` (`E0616`) |
 | Provenance & LIFO checking (`E0549`, `E0535`, `E0553`, `E0604`, `E0527`, `E0625`) | Checked in reverse (LIFO) order at every exit edge. Does not lock sequential `ref`/`mut` uses in the body; `defer close(mut conn)` satisfies `E0527`. Once armed, the body and later `defer`s cannot freeze (`E0535`), escape (`E0604`), share via `^mut` (`E0510`/`E0604`), or reassign a `var mut` slot (`E0553`). Plain `defer body` always runs unconditionally at every scope exit (subsequent consumption of a linear binding consumed by `body` fails `E0549`). Guarded `defer(x) body` (tightly attached `(`) guards a single owned non-`var` unconsumed linear binding `x` (`E0625`/`E0549` otherwise): `body` must consume `x` on every normal exit path and must not consume any other outer linear binding (`E0625`). Consuming, destructuring, or returning `x` on a path statically disarms `defer(x)` at zero runtime cost (early exits such as `?` or panic unwind still run `body`); merging branches where `x` was consumed on only one branch fails `E0625` |
 | Unwinding & `with` stacking | Shares one block LIFO stack with statement `with` (`with` above `defer` covers it). Runs once per reached registration on normal exit, `return`, `recur(...)` iteration tail jump (after evaluating next-iteration arguments and before binding the next state), `?`, panic unwinding, and `Ctl::unwind`. Because `defer` carries implicit `@no(ctl, panic)` (`E0628`), cleanup cannot trigger a double-panic abort |
 
@@ -3008,7 +3008,7 @@ fn handle_log() @Io::Console -> !<(), str> {
 eff Pause { fn yield_step() @ctl -> () }
 
 fn inspect_all(xs: []!<int, str>) -> int {
-    for xs as item, 0 as sum {
+    per xs as item, 0 as sum {
         let v = match item { Ok(x) -> x; Err(_) -> 0 }
         sum + v
     }
@@ -3115,11 +3115,11 @@ let _: bool = describe(7) == "int:7" && describe(true) == "true"
 | :--- | :--- |
 | Erased `type` evaluation (`type` functions, refinements, contracts) | `type` functions, `std/core` erased built-ins (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`) and `in(...)`, `meta fn` (with compile-time constant arguments in symbolic mode, `E0814`), confined closures, `Meta::*` introspection, and dual-phase core ops in ground mode (runtime `fn` prohibited, `E0810`) |
 | Compile-time `meta` evaluation (`meta fn`, `meta let`, `meta[...]`, `meta expr`, and `meta` parameter arguments) | `meta fn`, pure static `type` functions (for compile-time constants/predicates; returning `type<T>` remains forbidden, `E0816`), confined closures, `Meta::*` introspection (`Meta::assert`, `Meta::compile_error`, reflection), and dual-phase core operations (`len`, `clone`, `derive`, `panic`, `String::repr`, plus pure `Array`/`Map`/`Set`/`String`/`Bytes`/`Int`/`Float`/`Math`) |
-| Runtime (`fn`, closures) | Ordinary `fn`, closures, and runtime/dual-phase built-ins. Enters compile-time evaluation explicitly via `meta expr` / `meta { ... }` / `meta if` / `meta match` / `meta for` (yielding immutable snapshots) or when passing arguments to a `meta` parameter; cannot call erased `type` functions directly (`E0810`) and bridges to erased proofs solely via return types and `where ->` postconditions |
+| Runtime (`fn`, closures) | Ordinary `fn`, closures, and runtime/dual-phase built-ins. Enters compile-time evaluation explicitly via `meta expr` / `meta { ... }` / `meta if` / `meta match` / `meta per` (yielding immutable snapshots) or when passing arguments to a `meta` parameter; cannot call erased `type` functions directly (`E0810`) and bridges to erased proofs solely via return types and `where ->` postconditions |
 
 - **Unified compile-time `meta` semantics, runtime `meta` entry points, and top-level `meta` statements (`E0301`, `E0810`, `E0814`, `E0816`, `E0520`, `E0707`)**:
-  - `meta expr` / `meta { ... }` enters compile-time evaluation from runtime code or module/`sub` top level (nesting `meta expr` inside `meta fn`, `meta let`, `meta[...]`, `meta expr`, `meta` parameter arguments, or `type fn` fails `E0810`). Inside `meta fn`, `type fn`, `meta { ... }` blocks, and `meta` parameter arguments, code already runs in the unified compile-time context: plain `let`, `if`, `match`, `for`, `match`-arm `for`/`if`, and plain `meta fn` parameters automatically carry full compile-time staging, branch pruning, static unrolling, and type-level key binding without repeating `meta` (while writing `meta` prefixes inside compile-time contexts remains accepted by the compiler and flagged by the `redundant_meta` lint). In runtime `match`, `for`/`if` arms require `meta for`/`meta if` (`E0810` without `meta`). Calling a `meta fn` directly in runtime code outside a `meta` context or taking a first-class runtime reference to a `meta fn` fails `E0810`.
-  - A module/`sub` top-level `meta` statement (`meta Meta::assert(...)`, `meta { ... }`, `meta if ...`, `meta match ...`, `meta for ...`) wraps the full statement expression in compile-time evaluation and must evaluate to `()` or `never` (`E0301` on silently discarded non-unit values; use `meta let NAME = ...` to bind compile-time constants).
+  - `meta expr` / `meta { ... }` enters compile-time evaluation from runtime code or module/`sub` top level (nesting `meta expr` inside `meta fn`, `meta let`, `meta[...]`, `meta expr`, `meta` parameter arguments, or `type fn` fails `E0810`). Inside `meta fn`, `type fn`, `meta { ... }` blocks, and `meta` parameter arguments, code already runs in the unified compile-time context: plain `let`, `if`, `match`, `per`, `match`-arm `per`/`if`, and plain `meta fn` parameters automatically carry full compile-time staging, branch pruning, static unrolling, and type-level key binding without repeating `meta` (while writing `meta` prefixes inside compile-time contexts remains accepted by the compiler and flagged by the `redundant_meta` lint). In runtime `match`, `per`/`if` arms require `meta per`/`meta if` (`E0810` without `meta`). Calling a `meta fn` directly in runtime code outside a `meta` context or taking a first-class runtime reference to a `meta fn` fails `E0810`.
+  - A module/`sub` top-level `meta` statement (`meta Meta::assert(...)`, `meta { ... }`, `meta if ...`, `meta match ...`, `meta per ...`) wraps the full statement expression in compile-time evaluation and must evaluate to `()` or `never` (`E0301` on silently discarded non-unit values; use `meta let NAME = ...` to bind compile-time constants).
   - A runtime `meta` expression evaluates at compile time to a deeply immutable snapshot with `new` stripped (`E0520` on `let mut`; use `clone(...)` for a mutable copy), forbids escaping `type<T>`, callables, must-consume resources, or live-mode containers (`E0816`), and acts as a control-transfer barrier (`E0707`). Tight `meta[...]` is reserved exclusively for declaration/member attributes (`E0120` in expression position; write spaced `meta [...]` for a compile-time array literal).
   - Constant-argument `meta fn` calls fold automatically inside type bounds, refinements, and static proofs.
   - The operand of `meta expr`, the condition of `meta if`, and the scrutinee (plus arm guards) of `meta match` must be compile-time known (`E0814` on outer runtime locals or non-static values, `E0810` on runtime calls).
@@ -3189,7 +3189,7 @@ pub fn make_span(lo |> Below<hi>, hi: Positive) -> Span |> NonEmptySpan {
 
 pub fn build_range(n: Nat) -> new [n]int {
     let mut out: []int = []
-    for 0..n as i
+    per 0..n as i
     where
         (Len<out> == i)
     {
@@ -3240,7 +3240,7 @@ test_proofs()
   - *Symbolic mode* (runtime symbols or `0`-quantity indices): executes in the acyclic total fragment (`E0313` recursion cycles, `E0810` `panic`/`assert`, `E0361` `/`/`%`/`<<`/`>>`, `E0814` non-constant `meta fn` args or runtime-symbol base-type branching). Static `<...>` arguments accept pure static expressions (parenthesize `>`/`>=`/`>>`).
 - **Nominal & mapped sum construction in `type fn` (`-> [linear] type[(sub|pkg)] nom | sum`, `E0308`, `E0318`, `E0625`)**:
   - `type fn Name<Params...> -> [linear] type[(sub|pkg)] nom { <RepType> }` defines a generative nominal type constructor whose representation type is computed by the body (including dependent refinements such as `type fn Matrix<r: Positive, c: Positive> -> type nom { let total = r * c; <[total]f64> }`), wrapped with `Name<...>::(...)` and unwrapped with `._` under the declared `sub`/`pkg` visibility and optional `linear` discipline.
-  - `type fn Name<Params...> -> [linear] type[(sub|pkg)] sum { <sum { ... }> }` defines a generative algebraic sum type constructor whose variants come from static `<sum { ... }>` literals (combining static cases, spreads, and mapped comprehensions `for expr as pat -> ("Tag")(Payload)`). `<sum { ... }>` is permitted solely as the return of a `type fn ... -> type sum` (`E0318` elsewhere), and `->` GADT result annotations are prohibited inside `<sum { ... }>` (`E0120`).
+  - `type fn Name<Params...> -> [linear] type[(sub|pkg)] sum { <sum { ... }> }` defines a generative algebraic sum type constructor whose variants come from static `<sum { ... }>` literals (combining static cases, spreads, and mapped comprehensions `per expr as pat -> ("Tag")(Payload)`). `<sum { ... }>` is permitted solely as the return of a `type fn ... -> type sum` (`E0318` elsewhere), and `->` GADT result annotations are prohibited inside `<sum { ... }>` (`E0120`).
 - **Guaranteed static proof domain (`E0323`, `E0361`, `E0362`)**: Leading generic type parameters of a predicate `type` function deduce automatically from the subject and arguments (`i |> InBounds<xs>`, `k |> in(m)`, `-> new []U |> SameLen<xs>`). Ril guarantees deterministic static verification across the following semantic fragment:
 
   | Proof domain | Statically verified properties |
@@ -3251,7 +3251,7 @@ test_proofs()
   | IEEE-754 `f32` / `f64` | Width-aware strict classification, interval, and transitive ordering over `Float = f32 \| f64` (`Float::NonNaN`, `Float::Finite`, `Float::IffFinite`, `Float::IffNaN`, `Float::NonZero`, `Float::Positive`, `Float::NonNegative`, `Float::UnitInterval`, `f32`/`f64` ranges, outward-rounded integer conversions, and `+0.0 == -0.0` soundness) |
 
 - **Termination (`where recur(...)` & automatic termination checking, `E0323`, `E0709`, `E0120`)**:
-  - Both `loop` expressions and named functions accept `where recur(e1, e2, ...)` (with tight `(`) lexicographic non-negative integer termination measures (`E0323` on failure; `where -> recur(...)`, empty `where recur()`, or `where recur(...)` on `eff` operations / `for` loops fails `E0120`).
+  - Both `loop` expressions and named functions accept `where recur(e1, e2, ...)` (with tight `(`) lexicographic non-negative integer termination measures (`E0323` on failure; `where -> recur(...)`, empty `where recur()`, or `where recur(...)` on `eff` operations / `per` loops fails `E0120`).
   - Direct and mutual recursion over bounded integer counters, collection lengths, range widths, and acyclic deeply immutable strictly positive algebraic substructures are automatically proved terminating (clearing implicit `@diverge`; sealed representations and mutable/shared cyclic graphs are never assumed acyclic). Runtime recursive call cycles still retain call-stack `@abort`.
 - **Callable contracts, invariants & `derive` (`E0323`, `E0363`, `E0534`, `E0552`, `E0910`)**:
   - `CallableType` values, closures, function tables, and `Ctl<...>` continuations carry contravariant preconditions and covariant postconditions matched under positional α-equivalence (`E0534` on incompatibility).
@@ -3392,7 +3392,7 @@ PrimitivePattern      ::= PrimitiveType
 
 ```ril
 meta fn has_key(keys: []str, target: str) -> bool {
-    for keys as k {
+    per keys as k {
         if k == target { return true }
     }
     false
@@ -3400,7 +3400,7 @@ meta fn has_key(keys: []str, target: str) -> bool {
 
 meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
     let mut out: []Meta::Field = []
-    for fields as f {
+    per fields as f {
         if has_key(keys, f.key) {
             Array::push(mut out, f)
         }
@@ -3410,7 +3410,7 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 
 type fn Select<T: .{ .. }, keys: []str> -> type {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ for chosen as f -> f.slot f.access (f.key): T.[f.key] }>
+    <.{ per chosen as f -> f.slot f.access (f.key): T.[f.key] }>
 }
 
 type Model = .{ id: int, var title: str, mut rows: []int }
@@ -3447,8 +3447,8 @@ meta Meta::assert(len(Meta::attributes(<Args._.query>, <Doc>)) == 1)
 
 -- Rejected introspection and mapped-record forms:
 -- meta let _ = Meta::fields(<int>)   -- Error [E0301]: type rejected by static check
--- type BadMap = .{ for [1, 2] as k -> (k): int } -- Error [E0341]: mapped record key must evaluate to 'str'
--- type BadKey = .{ for ["fn"] as k -> (k): int } -- Error [E0815]: keyword 'fn' is not a valid FieldLabel
+-- type BadMap = .{ per [1, 2] as k -> (k): int } -- Error [E0341]: mapped record key must evaluate to 'str'
+-- type BadKey = .{ per ["fn"] as k -> (k): int } -- Error [E0815]: keyword 'fn' is not a valid FieldLabel
 -- type BadIdx = (int, str).[-1]         -- Error [E0815]: negative static tuple index '-1'
 ```
 
@@ -3461,13 +3461,13 @@ meta Meta::assert(len(Meta::attributes(<Args._.query>, <Doc>)) == 1)
     - `Meta::tuple_arity<T |> Meta::Tuple>(<T>) -> int` returns tuple arity (`0` for `()`).
     - `Meta::sum_tags<T |> Meta::Sum>(<T>) -> []str` (pure-Ril self-hosted over `Meta::sum_cases`) lists deduplicated case tags in UTF-8 byte order; `Meta::sum_cases<T |> Meta::Sum>(<T>) -> []Meta::SumCase` returns `.{ tag: str, arity: int }` descriptors (`E0301` non-sum; `E0308` sealed sum; for type-indexed GADT sums, returns only statically reachable variants and defers on unresolved type arguments).
 - **Mapped records, tuples & sums**:
-  - Record types (`.{ for expr as pat -> [ModeModifier] (key): type }`) and value-level mapped record literals (`.{ for expr as pat -> [ModeModifier] (key): expr }` / `Alias.{ for expr as pat -> [ModeModifier] (key): expr }`) iterate static collections or ranges and evaluate `(key)` in the scope of `pat` (requiring `str` `E0341`, valid non-keyword `FieldLabel` `E0815`, and no duplicates `E0210`).
-  - Mapped tuple types (`(for expr as pat -> type)`) and values (`(for expr as pat -> expr)`) iterate static collections or ranges to synthesize nonempty tuples (`E0312` on single-element tuples; empty comprehension yields `()`; tuple elements have immutable slots, `E0356` on storage modifiers).
-  - Mapped sum types (`<sum { for expr as pat -> (tag)[(Payload...)] }>`, returned from `type fn ... -> [linear] type[(sub|pkg)] sum`) iterate static collections or ranges and evaluate `(tag)` as a `PascalCase` variant name (`E0341` non-`str`, `E0815` invalid tag identifier, `E0210` duplicate tag; `E0318` outside `type fn ... -> type sum`).
-- **Generic inverse nominal wrapping, dynamic member reflection & exhaustive sum dispatch (`T::(raw)`, `::[expr]`, `meta for`)**:
+  - Record types (`.{ per expr as pat -> [ModeModifier] (key): type }`) and value-level mapped record literals (`.{ per expr as pat -> [ModeModifier] (key): expr }` / `Alias.{ per expr as pat -> [ModeModifier] (key): expr }`) iterate static collections or ranges and evaluate `(key)` in the scope of `pat` (requiring `str` `E0341`, valid non-keyword `FieldLabel` `E0815`, and no duplicates `E0210`).
+  - Mapped tuple types (`(per expr as pat -> type)`) and values (`(per expr as pat -> expr)`) iterate static collections or ranges to synthesize nonempty tuples (`E0312` on single-element tuples; empty comprehension yields `()`; tuple elements have immutable slots, `E0356` on storage modifiers).
+  - Mapped sum types (`<sum { per expr as pat -> (tag)[(Payload...)] }>`, returned from `type fn ... -> [linear] type[(sub|pkg)] sum`) iterate static collections or ranges and evaluate `(tag)` as a `PascalCase` variant name (`E0341` non-`str`, `E0815` invalid tag identifier, `E0210` duplicate tag; `E0318` outside `type fn ... -> type sum`).
+- **Generic inverse nominal wrapping, dynamic member reflection & exhaustive sum dispatch (`T::(raw)`, `::[expr]`, `meta per`)**:
   - Inside a `meta match <T>` arm matching `<_::(let Inner)>`, `T::(raw)` constructs the generic nominal wrapper from an `Inner` value (enforcing `E0308` on sealed types and `E0323` on unverified nominal invariants per concrete instantiation).
   - `S::[tag](args)` constructs or pattern-matches a sum case dynamically from a compile-time `str` tag (`E0301` non-sum, `E0336` unknown case). A constructor with multiple payload fields accepts their tuple as a single expression, so `S::[tag](payload)` rebuilds the variant from a value of type `S.[tag]`. A single tuple-valued field stays intact.
-  - Exhaustive generic sum dispatch composes `match` with `meta for Meta::sum_cases(<T>) as c { T::[c.tag](payload) -> ... }` (using `meta if c.arity == 0 { T::[c.tag] -> ... } else { T::[c.tag](payload) -> ... }`), specializing each case statically with full access to outer `mut` captures, `return`, and linear sum consumption (`E0625`).
+  - Exhaustive generic sum dispatch composes `match` with `meta per Meta::sum_cases(<T>) as c { T::[c.tag](payload) -> ... }` (using `meta if c.arity == 0 { T::[c.tag] -> ... } else { T::[c.tag](payload) -> ... }`), specializing each case statically with full access to outer `mut` captures, `return`, and linear sum consumption (`E0625`).
   - `Namespace::[name]` / `Namespace::[name](args)` resolves a member statically on a `sub` or module namespace by compile-time `str` name (`E0201` private, `E0202` missing).
 - **Metadata, defaults, resource embedding & declaration reflection (`Meta`)**: `Meta::attributes(target, <A>)` (accepting quoted `<T>`, `<T._.field>`, `<T._.[key]>`, `<Sum::Variant>`, `<Sum::[tag]>`, `<fn>`, `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`, or `<Sub::["fn"]>`), `Meta::operations(<@Eff>)`, `Meta::functions(<Sub>)`, self-hosted `Meta::has_default<T |> Meta::NominalRecord>(<T>, key)`, `Meta::default_value<T |> Meta::NominalRecord>(<T>, key) -> ?T._.[key]`, and `Meta::embed_text(path)` / `Meta::embed_bytes(path)`.
 
@@ -3480,7 +3480,7 @@ SumLiteralType            ::= "sum" "{" [ SumLiteralItem { Separator SumLiteralI
 SumLiteralItem            ::= MappedComprehensionClause "->" "(" Expression ")" [ "(" [ VariantPayloadType ] ")" ]
                             | VariantSpread
                             | VariantDecl
-MappedComprehensionClause ::= "for" ( RangeExpr | Expression ) "as" Pattern
+MappedComprehensionClause ::= "per" ( RangeExpr | Expression ) "as" Pattern
 ModeModifier              ::= RecordFieldMode | MappedModeExpr [ MappedModeExpr ] | "var" MappedModeExpr | MappedModeExpr ( "mut" | "^mut" | "ref" )
 MappedModeExpr            ::= QualifiedName { "." ( FieldLabel | Wildcard ) }
 DynamicMemberExpr         ::= QualifiedName "::" "[" Expression "]" [ "(" [ ArgumentList ] ")" ]
@@ -3848,7 +3848,7 @@ Package and workspace manifests (`ril.toml`), compilation targets (`native`, `c`
 | :---: | :--- | :--- |
 | **`E0702`** | [`InvalidLocalDeclarationPlacementError`](#block-expressions-and-local-declarations); [Dual-Tier Where Invariants](#dual-tier-where-invariants) | Disallowed declaration placed inline in a block, block `where`, signature `where`, or loop `where` clause. |
 | **`E0705`** | [`InvalidWhereScopeReferenceError`](#dual-tier-where-invariants) | Function signature or signature `where` item references a body-local binding or body `where` declaration. |
-| **`E0707`** | [`InvalidControlTransferContextError`](#conditional-and-loop-expressions) | `return`, `?`, `break`, `continue`, or `recur(...)` used outside a valid enclosing function or loop, in non-tail position, or across a `defer`/`derive`/`ctl` boundary. |
+| **`E0707`** | [`InvalidControlTransferContextError`](#conditional-and-loop-expressions) | `return`, `?`, `leave`, `onward`, or `recur(...)` used outside a valid enclosing function or loop, in non-tail position, or across a `defer`/`derive`/`ctl` boundary. |
 | **`E0708`** | [`InvalidMetadataPlacementError`](#declaration-metadata-attributes) | Metadata attribute (`meta[...]`) or `Sys::Interrupt` contract placed on an unsupported declaration or syntax position. |
 | **`E0709`** | [`UnprovedLoopTerminationError`](#conditional-and-loop-expressions) | Loop or recursive call cannot be proved to terminate and omits explicit `@diverge`. |
 | **`E0710`** | [`TerminationProofFailedError`](#conditional-and-loop-expressions) | Explicit `where recur(...)` termination measure is not non-negative on entry or does not decrease across recursive/loop jumps. |

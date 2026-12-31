@@ -16,9 +16,9 @@ pub(crate) struct WidenIterInit {
     pub(crate) def_id: Option<DefinitionId>,
     pub(crate) all_defs: Vec<DefinitionId>,
     /// Monotone `+1` iteration counter `(counter_atom, lo_atom, hi_atom, inclusive)`:
-    /// - Named range `for lo..hi as i`: `(Atom::Val(i), lo_snap, hi_snap, inclusive)`
-    /// - Wildcard range `for lo..hi`: `(k_atom, lo_snap, hi_snap, inclusive)`
-    /// - Collection `for xs as x`: `(k_atom, Atom::Zero, len_snap, false)`
+    /// - Named range `per lo..hi as i`: `(Atom::Val(i), lo_snap, hi_snap, inclusive)`
+    /// - Wildcard range `per lo..hi`: `(k_atom, lo_snap, hi_snap, inclusive)`
+    /// - Collection `per xs as x`: `(k_atom, Atom::Zero, len_snap, false)`
     pub(crate) counter: Option<(Atom, Atom, Atom, bool)>,
     pub(crate) is_bytes: bool,
 }
@@ -892,8 +892,7 @@ impl Checker<'_> {
                 if let Some(v) = value {
                     self.widen_step_expr(wctx, cur, *v, st)?;
                 }
-                if *kind == syntax::Transfer::Continue && !wctx.iter_inits.is_empty() && !cur.unsat
-                {
+                if *kind == syntax::Transfer::Onward && !wctx.iter_inits.is_empty() && !cur.unsat {
                     self.widen_record_for_step(wctx, cur.clone(), *value, st);
                 }
                 cur.unsat = true;
@@ -906,7 +905,7 @@ impl Checker<'_> {
                 cur.unsat = true;
                 Some(())
             }
-            Expr::For {
+            Expr::Per {
                 source,
                 state,
                 body: inner,

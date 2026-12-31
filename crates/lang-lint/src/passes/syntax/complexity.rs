@@ -38,7 +38,7 @@ pub(super) fn check_deep_nesting_expr(
             }
             stack.pop();
         }
-        Expr::For {
+        Expr::Per {
             source,
             state,
             body,
@@ -50,7 +50,7 @@ pub(super) fn check_deep_nesting_expr(
                 check_deep_nesting_expr(ctx, ast, st.value, depth, stack);
             }
             let next = depth + 1;
-            stack.push("for");
+            stack.push("per");
             if next > max_nesting {
                 report_deep_nesting(ctx, ast, expr_id, next, stack);
                 stack.pop();
@@ -244,7 +244,7 @@ fn peak_nesting_depth(ast: &Ast, expr_id: ExprId, current: usize) -> usize {
             let n = no.map_or(current + 1, |e| peak_nesting_depth(ast, e, current + 1));
             y.max(n)
         }
-        Expr::For { body, exit, .. } | Expr::Loop { body, exit, .. } => {
+        Expr::Per { body, exit, .. } | Expr::Loop { body, exit, .. } => {
             let b = peak_nesting_depth(ast, *body, current + 1);
             let ex = exit.map_or(current + 1, |e| peak_nesting_depth(ast, e, current + 1));
             b.max(ex)
@@ -425,7 +425,7 @@ fn collect_cognitive(
                 collect_cognitive(ast, src, *n, nesting + 1, total, hotspots);
             }
         }
-        Expr::For {
+        Expr::Per {
             source,
             state,
             body,
@@ -438,7 +438,7 @@ fn collect_cognitive(
             }
             let cost = 1 + nesting;
             *total += cost;
-            hotspots.push((line_number_at(src, node.span.start), cost, "for"));
+            hotspots.push((line_number_at(src, node.span.start), cost, "per"));
             collect_cognitive(ast, src, *body, nesting + 1, total, hotspots);
             if let Some(e) = exit {
                 collect_cognitive(ast, src, *e, nesting + 1, total, hotspots);

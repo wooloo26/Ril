@@ -409,7 +409,7 @@ pub ref fn set_range<T: Orderable>(ref s: BTreeSet<T>, lo: T, hi: T)
     -> new !<[]T, Collections::Error> {
     let pairs = map_range(ref s._.inner, lo, hi)?
     let mut out: []T = []
-    for pairs as pair {
+    per pairs as pair {
         let (k, _) = pair
         Array::push(mut out, k)
     }

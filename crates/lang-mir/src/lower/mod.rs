@@ -632,7 +632,7 @@ impl<'a> Lowering<'a> {
                     self.collect_tir_tail_jumps(*n, out);
                 }
             }
-            TirExpr::For {
+            TirExpr::Per {
                 source,
                 state,
                 body,
@@ -696,7 +696,7 @@ impl<'a> Lowering<'a> {
                     }
                 }
             }
-            TirExpr::Return(v) | TirExpr::Break(v) | TirExpr::Continue(v) => {
+            TirExpr::Return(v) | TirExpr::Leave(v) | TirExpr::Onward(v) => {
                 if let Some(e) = v {
                     self.collect_tir_tail_jumps(*e, out);
                 }

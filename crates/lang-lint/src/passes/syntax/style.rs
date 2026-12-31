@@ -449,7 +449,7 @@ fn walk_type(
                         payload,
                         ..
                     } => {
-                        check_redundant_for_wildcard(
+                        check_redundant_per_wildcard(
                             ctx,
                             file_id,
                             ast,
@@ -493,7 +493,7 @@ fn walk_type(
             field,
             ..
         } => {
-            check_redundant_for_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            check_redundant_per_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
             walk_type(ctx, file_id, ast, src, *field, false);
         }
         Type::MappedTuple {
@@ -502,7 +502,7 @@ fn walk_type(
             elem,
             ..
         } => {
-            check_redundant_for_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            check_redundant_per_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
             walk_type(ctx, file_id, ast, src, *elem, false);
         }
         Type::Callable(sig) => {
@@ -921,7 +921,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 walk_expr(ctx, env, *n, next_nesting);
             }
         }
-        Expr::For {
+        Expr::Per {
             source,
             mode,
             pattern,
@@ -932,11 +932,11 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             ..
         } => {
             let next_nesting = nesting + 1;
-            check_redundant_for_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
+            check_redundant_per_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
             walk_expr(ctx, env, *source, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
             if let Some(st) = state {
-                check_loop_init_style(ctx, file_id, ast, src, st, "for");
+                check_loop_init_style(ctx, file_id, ast, src, st, "per");
                 walk_expr(ctx, env, st.value, nesting);
                 walk_pattern(ctx, file_id, ast, src, st.pattern);
             }
@@ -981,7 +981,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             body,
             ..
         } => {
-            check_redundant_for_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
+            check_redundant_per_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
             walk_expr(ctx, env, *source, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
             walk_expr(ctx, env, *body, nesting + 1);
@@ -994,7 +994,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             value,
             ..
         } => {
-            check_redundant_for_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
+            check_redundant_per_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
             walk_expr(ctx, env, *source, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
             walk_expr(ctx, env, *key, nesting + 1);
@@ -1065,13 +1065,13 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                             }
                             walk_expr(ctx, env, *body, next_nesting);
                         }
-                        lang_syntax::syntax::MatchArm::MetaFor {
+                        lang_syntax::syntax::MatchArm::MetaPer {
                             pattern,
                             source,
                             arms,
                             ..
                         } => {
-                            check_redundant_for_wildcard(
+                            check_redundant_per_wildcard(
                                 ctx,
                                 file_id,
                                 ast,
@@ -1181,8 +1181,8 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             }
             let ctx_label = match kind {
                 lang_syntax::syntax::Transfer::Return => "return expression",
-                lang_syntax::syntax::Transfer::Break => "break expression",
-                lang_syntax::syntax::Transfer::Continue => "continue expression",
+                lang_syntax::syntax::Transfer::Leave => "leave expression",
+                lang_syntax::syntax::Transfer::Onward => "onward expression",
             };
             check_redundant_parens_on(ctx, file_id, ast, src, *v, ctx_label);
             walk_expr(ctx, env, *v, nesting);
@@ -1442,7 +1442,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             iterable,
             value,
         } => {
-            check_redundant_for_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            check_redundant_per_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
             walk_expr(ctx, env, *iterable, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
             walk_expr(ctx, env, *value, nesting + 1);
@@ -1454,7 +1454,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             value,
             ..
         } => {
-            check_redundant_for_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            check_redundant_per_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
             walk_expr(ctx, env, *iterable, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
             walk_expr(ctx, env, *key, nesting + 1);
@@ -1521,7 +1521,7 @@ fn check_loop_init_style(
     }
 }
 
-fn check_redundant_for_wildcard(
+fn check_redundant_per_wildcard(
     ctx: &mut LintContext<'_>,
     file_id: FileId,
     ast: &Ast,
@@ -1530,7 +1530,7 @@ fn check_redundant_for_wildcard(
     source: ExprId,
     pattern: lang_syntax::syntax::PatternId,
 ) {
-    if mode != Mode::Plain || !ctx.may_fire(&registry::REDUNDANT_FOR_WILDCARD) {
+    if mode != Mode::Plain || !ctx.may_fire(&registry::REDUNDANT_PER_WILDCARD) {
         return;
     }
     let pat_node = ast.pattern(pattern);
@@ -1546,7 +1546,7 @@ fn check_redundant_for_wildcard(
         return;
     }
     let fix = Fix {
-        id: format!("redundant_for_wildcard:{}:{}", file_id.0, del_span.start),
+        id: format!("redundant_per_wildcard:{}:{}", file_id.0, del_span.start),
         title: "Omit redundant `as _`".to_owned(),
         safety: FixSafety::Safe,
         kind: FixKind::Lint,
@@ -1556,9 +1556,9 @@ fn check_redundant_for_wildcard(
         delta: None,
     };
     ctx.report(
-        &registry::REDUNDANT_FOR_WILDCARD,
+        &registry::REDUNDANT_PER_WILDCARD,
         del_span,
-        "redundant `as _` on `for` clause; omit `as _` directly",
+        "redundant `as _` on `per` clause; omit `as _` directly",
     )
     .with_fix(fix);
 }
@@ -1675,7 +1675,7 @@ fn check_redundant_loop_unit_else(
     ctx.report(
         &registry::REDUNDANT_LOOP_UNIT_ELSE,
         del_span,
-        "redundant `else { () }` on `for` loop",
+        "redundant `else { () }` on `per` loop",
     )
     .with_fix(fix);
 }

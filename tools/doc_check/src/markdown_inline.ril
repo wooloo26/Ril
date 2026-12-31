@@ -12,9 +12,9 @@ pkg fn slice_utf8(data: bytes, lo: int, hi: int) -> str {
 fn find_byte(data: bytes, start: int, target: int) @no(gc) -> U62 {
     let n = len(data)
     let lo = if in(start, 0..n) { start } else { n }
-    for lo..n as cur {
+    per lo..n as cur {
         if data[cur] == target {
-            break cur
+            leave cur
         }
     } else {
         n
@@ -24,9 +24,9 @@ fn find_byte(data: bytes, start: int, target: int) @no(gc) -> U62 {
 pkg fn count_byte_run(data: bytes, start: int, target: int) @no(gc) -> (U62, U62) {
     let n = len(data)
     let lo = if in(start, 0..n) { start } else { n }
-    let end = for lo..n as cur {
+    let end = per lo..n as cur {
         if data[cur] != target {
-            break cur
+            leave cur
         }
     } else {
         n
@@ -53,7 +53,7 @@ fn hex_val(b: int) @no(gc) -> -1..=15 {
 
 mut fn push_stripped_range(data: bytes, lo: int, hi: int, mut b: Bytes::Builder) -> () {
     let n = len(data)
-    for lo..hi as p {
+    per lo..hi as p {
         if in(p, 0..n) {
             let lc = data[p]
             if lc != '`' && lc != '*' {
@@ -96,7 +96,7 @@ pkg mut fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
     let data = String::encode_utf8(plain)
     let n = len(data)
     let mut b = Bytes::Builder::create()
-    for 0..n as i {
+    per 0..n as i {
         let c = data[i]
         match {
             c == ' ' -> Bytes::Builder::push_byte(mut b, '-')
@@ -172,9 +172,9 @@ fn skip_inline_code(data: bytes, start: int) @no(gc) -> U62 {
 fn scan_link_target_span(data: bytes, start_pos: int) @no(gc) -> (U62, U62, 0..=1) {
     let n = len(data)
     let lo = if in(start_pos, 0..n) { start_pos } else { n }
-    let start = for lo..n as cur {
+    let start = per lo..n as cur {
         if data[cur] != ' ' && data[cur] != '\t' {
-            break cur
+            leave cur
         }
     } else {
         n
@@ -261,12 +261,12 @@ fn has_url_scheme_bytes(data: bytes) @no(gc) -> bool {
     if n == 0 || !is_ascii_alpha(data[0]) {
         return false
     }
-    for 1..n as i {
+    per 1..n as i {
         let c = data[i]
         match {
-            c == ':' -> break true
+            c == ':' -> leave true
             !is_ascii_alpha(c) && !in(c, '0'..='9') && c != '+' && c != '-' &&
-                c != '.' -> break false
+                c != '.' -> leave false
             _ -> ()
         }
     } else {

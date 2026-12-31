@@ -89,7 +89,7 @@ fn fail_net<T>(err: Net::Error) -> !<T, Error> {
 -- Encodes ALPN protocol names into RFC 7301 length-prefixed wire format.
 fn encode_alpn_wire(alpn: []str) -> !<bytes, Error> {
     let mut b = Bytes::Builder::create()
-    for alpn as name {
+    per alpn as name {
         let p = String::encode_utf8(name)
         let plen = len(p)
         if plen == 0 || plen > 255 {
@@ -109,7 +109,7 @@ fn decode_alpn_wire(raw: bytes) -> new !<[]str, Error> {
     var pos: U62 = 0
     loop {
         if pos >= n {
-            break
+            leave
         }
         let plen: U62 = raw[pos]
         pos += 1
@@ -204,7 +204,7 @@ ref fn tcp_write_all(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !<(), Er
     loop
     where pos <= total {
         if pos >= total {
-            break
+            leave
         }
         let rem = total - pos
         let n = Net::Tcp::write_slice(ref tcp, data, pos, rem)?
@@ -245,7 +245,7 @@ pub sub Stream {
                         Super::tcp_write_all(ref tcp, step._.ciphertext_out)?
                     }
                     if len(step._.plaintext_out) > 0 {
-                        for 0..len(step._.plaintext_out) as i {
+                        per 0..len(step._.plaintext_out) as i {
                             Array::push(mut state._.buf, step._.plaintext_out[i])
                         }
                     }
@@ -265,7 +265,7 @@ pub sub Stream {
                         Super::tcp_write_all(ref tcp, fed._.ciphertext_out)?
                     }
                     if len(fed._.plaintext_out) > 0 {
-                        for 0..len(fed._.plaintext_out) as i {
+                        per 0..len(fed._.plaintext_out) as i {
                             Array::push(mut state._.buf, fed._.plaintext_out[i])
                         }
                     }
@@ -361,7 +361,7 @@ pub sub Stream {
                         Super::tcp_write_all(ref tcp, step._.ciphertext_out)?
                     }
                     if len(step._.plaintext_out) > 0 {
-                        for 0..len(step._.plaintext_out) as i {
+                        per 0..len(step._.plaintext_out) as i {
                             Array::push(mut state._.buf, step._.plaintext_out[i])
                         }
                     }
@@ -440,8 +440,8 @@ type nom PassState(.{
 })
 
 fn select_alpn(server_list: []str, client_list: []str) -> ?str {
-    for server_list as cand {
-        for client_list as offered {
+    per server_list as cand {
+        per client_list as offered {
             if offered == cand {
                 return Some(cand)
             }
@@ -466,7 +466,7 @@ fn make_pass_app_records(data: bytes) -> bytes {
     var pos: U62 = 0
     loop {
         if pos >= total {
-            break
+            leave
         }
         let rem = total - pos
         let chunk_len = if rem < 16384 { rem } else { 16384 }
@@ -508,7 +508,7 @@ mut fn pass_try_handshake(mut st: PassState) -> !<bytes, Error> {
     let rest_len = avail - (6 + alen)
     let rest = Bytes::from_slice(ref st._.rx_buf, 6 + alen, rest_len)
     Array::clear(mut st._.rx_buf)
-    for 0..rest_len as i {
+    per 0..rest_len as i {
         Array::push(mut st._.rx_buf, rest[i])
     }
     if st._.is_server {
@@ -539,14 +539,14 @@ mut fn pass_process(mut st: PassState) -> !<StepResult, Error> {
         loop
         where pos <= total {
             if total - pos < 3 {
-                break
+                leave
             }
             let tag = st._.rx_buf[pos]
             let hi: U62 = st._.rx_buf[pos + 1]
             let lo: U62 = st._.rx_buf[pos + 2]
             let rlen = (hi << 8) | lo
             if total - pos < 3 + rlen {
-                break
+                leave
             }
             match tag {
                 0x17 ->
@@ -563,7 +563,7 @@ mut fn pass_process(mut st: PassState) -> !<StepResult, Error> {
             let rem = total - pos
             let tail = Bytes::from_slice(ref st._.rx_buf, pos, rem)
             Array::clear(mut st._.rx_buf)
-            for 0..rem as i {
+            per 0..rem as i {
                 Array::push(mut st._.rx_buf, tail[i])
             }
         }
@@ -580,7 +580,7 @@ mut fn pass_process(mut st: PassState) -> !<StepResult, Error> {
 
 mut fn pass_feed(mut st: PassState, data: bytes) -> !<StepResult, Error> {
     let n = len(data)
-    for 0..n as i {
+    per 0..n as i {
         Array::push(mut st._.rx_buf, data[i])
     }
     pass_process(mut st)
@@ -742,7 +742,7 @@ fn drain_ciphertext(handle: U64) @io -> !<bytes, Error> {
             return Err(Error::ProtocolError(native_last_error()))
         }
         if n == 0 {
-            break
+            leave
         }
         if n > len(ref tmp) {
             return Err(Error::ProtocolError("invalid ciphertext length"))
@@ -773,9 +773,9 @@ fn drain_plaintext(handle: U64) @io -> !<(bytes, bool), Error> {
             }
             n == -2 -> {
                 peer_closed = true
-                break
+                leave
             }
-            n == 0 -> break
+            n == 0 -> leave
             _ -> return Err(Error::ProtocolError(native_last_error()))
         }
     }

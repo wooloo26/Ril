@@ -1,7 +1,7 @@
 --! lint: allow(may_abort) -- recursive-descent parser bounded by 96-level State::nested depth limit
 --! lint: allow(may_diverge) -- recursive-descent parser strictly advances cursor on every step
 
--- Block, `with`, `if`, `match`, `for`, `loop`, and `recur` parsing.
+-- Block, `with`, `if`, `match`, `per`, `loop`, and `recur` parsing.
 
 use pkg/ast/ids::(ExprId, StmtId)
 use pkg/ast/nodes::(
@@ -60,22 +60,22 @@ pkg fn parse_recur_jump_expr() @Parser -> !<Expr, Diagnostic> {
     Ok(Expr::RecurJump(args))
 }
 
-pkg fn parse_for_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
+pkg fn parse_per_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
     if is_meta {
-        let (mode, mode_span, pat, source) = ParseExpr::parse_for_clause(false)?
+        let (mode, mode_span, pat, source) = ParseExpr::parse_per_clause(false)?
         State::skip_lines()
         if State::is_text(",") {
             return Err(Diag::error(
                 Code::E0120,
                 State::cur_span(),
-                "'meta for' does not accept an accumulator state",
+                "'meta per' does not accept an accumulator state",
             ))
         }
         if State::is_text("where") {
             return Err(Diag::error(
                 Code::E0120,
                 State::cur_span(),
-                "'where' loop clauses are not allowed on 'meta for'",
+                "'where' loop clauses are not allowed on 'meta per'",
             ))
         }
         let body = parse_block()?
@@ -84,13 +84,13 @@ pkg fn parse_for_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
             return Err(Diag::error(
                 Code::E0120,
                 State::cur_span(),
-                "'else' exit block is not allowed on 'meta for'",
+                "'else' exit block is not allowed on 'meta per'",
             ))
         }
         let meta_spec = LoopSpec::(.{ invariants: [], helpers: [] })
-        return Ok(Expr::ForExpr(true, source, mode, mode_span, pat, None, meta_spec, body, None))
+        return Ok(Expr::PerExpr(true, source, mode, mode_span, pat, None, meta_spec, body, None))
     }
-    let (mode, mode_span, pat, source) = ParseExpr::parse_for_clause(true)?
+    let (mode, mode_span, pat, source) = ParseExpr::parse_per_clause(true)?
     State::skip_lines()
     let state: ?LoopInit = if State::eat_text(",") {
         State::skip_lines()
@@ -109,7 +109,7 @@ pkg fn parse_for_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
                 return Err(Diag::error(
                     Code::E0120,
                     var_sp,
-                    "'var' is not allowed on fold 'for' accumulator bindings",
+                    "'var' is not allowed on fold 'per' accumulator bindings",
                 ))
             }
             State::skip_lines()
@@ -120,7 +120,7 @@ pkg fn parse_for_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
                     return Err(Diag::error(
                         Code::E0120,
                         State::cur_span(),
-                        "fold 'for' accepts at most one accumulator state; bundle multiple values in a tuple `(a, b)` or use 'loop'",
+                        "fold 'per' accepts at most one accumulator state; bundle multiple values in a tuple `(a, b)` or use 'loop'",
                     ))
                 }
             }
@@ -137,7 +137,7 @@ pkg fn parse_for_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
             return Err(Diag::error(
                 Code::E0120,
                 State::last_span(),
-                "fold 'for' returns its final accumulator on normal exit and does not accept an 'else' block",
+                "fold 'per' returns its final accumulator on normal exit and does not accept an 'else' block",
             ))
         }
         State::skip_lines()
@@ -145,7 +145,7 @@ pkg fn parse_for_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
     } else {
         None
     }
-    Ok(Expr::ForExpr(false, source, mode, mode_span, pat, state, spec, body, exit))
+    Ok(Expr::PerExpr(false, source, mode, mode_span, pat, state, spec, body, exit))
 }
 
 pkg fn parse_loop_expr() @Parser -> !<Expr, Diagnostic> {
@@ -268,13 +268,13 @@ fn parse_match_arms_block() @Parser -> new !<[]MatchArm, Diagnostic> {
 
 fn parse_match_arm() @Parser -> !<MatchArm, Diagnostic> {
     match {
-        (State::is_text("meta") && State::next_text() == "for") || State::is_text("for") -> {
+        (State::is_text("meta") && State::next_text() == "per") || State::is_text("per") -> {
             let start = State::cur_span()
             let is_meta = State::eat_text("meta")
-            let (.., pat, source) = ParseExpr::parse_for_clause(false)?
+            let (.., pat, source) = ParseExpr::parse_per_clause(false)?
             State::skip_lines()
             let inner = parse_match_arms_block()?
-            Ok(MatchArm::MetaFor(is_meta, pat, source, inner, State::join_last(start)))
+            Ok(MatchArm::MetaPer(is_meta, pat, source, inner, State::join_last(start)))
         }
         (State::is_text("meta") && State::next_text() == "if") || State::is_text("if") -> {
             let start = State::cur_span()
@@ -403,7 +403,7 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
         ConditionItem::LetCond(.., e, _) -> e
     }
     let n_ops = len(ref op_spans)
-    let folded = for 0..n_ops as i, first_expr as acc {
+    let folded = per 0..n_ops as i, first_expr as acc {
         let right = match items[i + 1] {
             ConditionItem::ExprCond(e) -> e
             ConditionItem::LetCond(.., e, _) -> e

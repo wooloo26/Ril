@@ -35,7 +35,7 @@ fn hex_value(b: U8) -> I32 {
 pub ref fn encoded_component_len(ref src: []U8, space_as_plus: bool = false) -> U64 {
     let n = len(ref src)
     var escaped: U62 = 0
-    for 0..n as i {
+    per 0..n as i {
         if !is_unreserved(src[i]) && !(space_as_plus && src[i] == ' ') {
             escaped += 1
         }
@@ -55,7 +55,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)
     var out = 0
-    for 0..src_len as i {
+    per 0..src_len as i {
         let b = src[i]
         match {
             is_unreserved(b) -> {
@@ -155,7 +155,7 @@ pub fn decode_component(text: str, plus_as_space: bool = false) -> !<str, Codec:
 pub fn encode_query(pairs: [](str, str)) -> !<str, Codec::Error> {
     let mut b = String::Builder::create()
     var total: Nat = 0
-    for 0..len(pairs) as i {
+    per 0..len(pairs) as i {
         let (k, v) = pairs[i]
         let key = encode_component(k, space_as_plus: true)?
         let value = encode_component(v, space_as_plus: true)?
@@ -179,7 +179,7 @@ pub fn decode_query(query: str) -> !<[](str, str), Codec::Error> {
     let parts = String::split(body, "&")
     let frozen = {
         let mut out: [](str, str) = []
-        for parts as part {
+        per parts as part {
             if len(part) > 0 {
                 let (k_raw, v_raw) = match String::split_once(part, "=") {
                     Some(k, v) -> (k, v)

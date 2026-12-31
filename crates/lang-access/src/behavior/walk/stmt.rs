@@ -782,7 +782,7 @@ pub(super) fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
                 || expr_contains_transfer(ast, *yes)
                 || no.is_some_and(|e| expr_contains_transfer(ast, e))
         }
-        Expr::For {
+        Expr::Per {
             source,
             state,
             body,

@@ -42,7 +42,7 @@ fn int_arithmetic_euclidean_four_quadrants_and_radix_parse_format() -> () {
         (0, 5, 0, 0),
         (0, -5, 0, 0),
     ]
-    for cases as (a, b, exp_q, exp_r) {
+    per cases as (a, b, exp_q, exp_r) {
         if b != 0 {
             let q = Int::div_euclidean(a, b)
             let r = Int::rem_euclidean(a, b)

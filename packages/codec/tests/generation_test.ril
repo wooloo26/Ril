@@ -24,7 +24,7 @@ fn identifiers_propagate_entropy_errors() -> () {
 meta[Test::Case]
 fn timestamps_reject_both_outside_values_before_drawing_entropy() -> () {
     let invalid: []I64 = [-1, Uuid::TIMESTAMP_LIMIT]
-    for invalid as ms {
+    per invalid as ms {
         with at(ms)
         with Random::seeded(123)
         Test::assert_eq(Test::expect_err(Uuid::v7()), Uuid::GenerationError::InvalidTimestamp)
@@ -41,7 +41,7 @@ fn timestamps_reject_both_outside_values_before_drawing_entropy() -> () {
 meta[Test::Case]
 fn timestamp_endpoints_and_fixed_width_text_agree() -> () {
     let valid: []Uuid::TimestampMs = [0, Uuid::TIMESTAMP_LIMIT - 1]
-    for valid as ms {
+    per valid as ms {
         with at(ms)
         with Random::seeded(34)
         let uuid = Test::expect_ok(Uuid::v7())
@@ -49,7 +49,7 @@ fn timestamp_endpoints_and_fixed_width_text_agree() -> () {
         Test::assert_eq(Test::expect_ok(Uuid::from_bytes(Uuid::to_bytes(uuid))), uuid)
         let ulid = Test::expect_ok(Uuid::Ulid::generate())
         Test::assert_eq(Uuid::Ulid::timestamp_ms(ulid), ms)
-        let mut raw: [36]U8 = [for 0..36 -> 0]
+        let mut raw: [36]U8 = [per 0..36 -> 0]
         let Ok(n) = Uuid::write_string(uuid, mut raw) else { Test::fail("UUID output did not fit") }
         Test::assert_eq(
             String::encode_utf8(Uuid::to_string(uuid)),

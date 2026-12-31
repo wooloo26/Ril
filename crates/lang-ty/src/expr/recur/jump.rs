@@ -864,7 +864,7 @@ impl Checker<'_> {
         };
 
         let val_ty = match &frame.kind {
-            LoopFrameKind::For {
+            LoopFrameKind::Per {
                 state: None,
                 has_exit: false,
                 ..
@@ -878,17 +878,17 @@ impl Checker<'_> {
                             lang_source::diag::Diagnostic::error(
                                 Code::E0301,
                                 val_span,
-                                "'for' loop with a value-returning 'break' requires an 'else { ... }' block",
+                                "'per' loop with a value-returning 'leave' requires an 'else { ... }' block",
                             )
                             .with_help(
-                                "add 'else { <default> }' after the 'for' body, or use bare 'break'",
+                                "add 'else { <default> }' after the 'per' body, or use bare 'leave'",
                             ),
                         );
                     }
                 }
                 Ty::Unit
             }
-            LoopFrameKind::For {
+            LoopFrameKind::Per {
                 state: Some(fold_state),
                 ..
             } => {
@@ -907,7 +907,7 @@ impl Checker<'_> {
                             val_expr,
                             &fold_state.ty,
                             val_span,
-                            "break value does not satisfy accumulator refinement",
+                            "leave value does not satisfy accumulator refinement",
                         );
                     }
                     found
@@ -917,17 +917,17 @@ impl Checker<'_> {
                             lang_source::diag::Diagnostic::error(
                                 Code::E0301,
                                 span,
-                                "fold 'for' requires 'break <value>' matching the accumulator type",
+                                "fold 'per' requires 'leave <value>' matching the accumulator type",
                             )
                             .with_help(
-                                "pass a break value matching the accumulator, e.g. 'break acc'",
+                                "pass a leave value matching the accumulator, e.g. 'leave acc'",
                             ),
                         );
                     }
                     Ty::Unit
                 }
             }
-            LoopFrameKind::For {
+            LoopFrameKind::Per {
                 state: None,
                 break_expected,
                 has_exit: true,
@@ -954,7 +954,7 @@ impl Checker<'_> {
                                 val_expr,
                                 exp,
                                 val_span,
-                                "break value does not satisfy refined type",
+                                "leave value does not satisfy refined type",
                             );
                         }
                     }
@@ -978,7 +978,7 @@ impl Checker<'_> {
         self.repack_all_unpacked(
             &mut post_env,
             span,
-            "mutable invariant must be restored before 'break'",
+            "mutable invariant must be restored before 'leave'",
         );
         if frame.is_fn_tail {
             self.verify_fn_return_proofs(&mut post_env, value, span);
@@ -1029,7 +1029,7 @@ impl Checker<'_> {
             }
             return;
         };
-        let LoopFrameKind::For {
+        let LoopFrameKind::Per {
             state,
             range_cursor_def,
             ..
@@ -1052,10 +1052,10 @@ impl Checker<'_> {
                             lang_source::diag::Diagnostic::error(
                                 Code::E0301,
                                 val_span,
-                                "'continue' in a 0-state 'for' loop cannot take a value",
+                                "'onward' in a 0-state 'per' loop cannot take a value",
                             )
                             .with_help(
-                                "use bare 'continue', or add an accumulator state ', init as acc' to pass a value with 'continue'",
+                                "use bare 'onward', or add an accumulator state ', init as acc' to pass a value with 'onward'",
                             ),
                         );
                     }
@@ -1077,7 +1077,7 @@ impl Checker<'_> {
                             val_expr,
                             &fold_state.ty,
                             val_span,
-                            "continue value does not satisfy accumulator refinement",
+                            "onward value does not satisfy accumulator refinement",
                         );
                     }
                 } else if !self.fits(env, &Ty::Unit, &fold_state.ty) {
@@ -1085,9 +1085,9 @@ impl Checker<'_> {
                         lang_source::diag::Diagnostic::error(
                             Code::E0301,
                             span,
-                            "fold 'for' requires 'continue <next_acc>' with the next accumulator value",
+                            "fold 'per' requires 'onward <next_acc>' with the next accumulator value",
                         )
-                        .with_help("pass the next accumulator value, e.g. 'continue acc'"),
+                        .with_help("pass the next accumulator value, e.g. 'onward acc'"),
                     );
                 }
             }
@@ -1103,7 +1103,7 @@ impl Checker<'_> {
         self.repack_all_unpacked(
             &mut post_env,
             span,
-            "mutable invariant must be restored before 'continue'",
+            "mutable invariant must be restored before 'onward'",
         );
 
         if !frame.invariants.is_empty() && !env.flags.shadow && !post_env.flow.refinements.dbm.unsat
@@ -1158,7 +1158,7 @@ impl Checker<'_> {
                 &mut next_env,
                 &frame.invariants,
                 span,
-                "for loop invariant not preserved by 'continue'",
+                "per loop invariant not preserved by 'onward'",
             );
         }
 

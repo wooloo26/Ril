@@ -153,13 +153,13 @@ where -> Len<dst> == Len<Pre<dst>> {
     if offset > len(ref dst) || 36 > len(ref dst) - offset {
         return Err(Codec::Error::BufferTooSmall)
     }
-    let mut raw: [16]U8 = [for 0..16 -> 0]
+    let mut raw: [16]U8 = [per 0..16 -> 0]
     put_bytes(uuid, mut raw, 0)
     dst[offset + 8] = '-'
     dst[offset + 13] = '-'
     dst[offset + 18] = '-'
     dst[offset + 23] = '-'
-    for 0..16 as i {
+    per 0..16 as i {
         let dashes: 0..=4 = match {
             i >= 10 -> 4
             i >= 8 -> 3
@@ -188,8 +188,8 @@ pub ref fn parse_bytes(ref src: []U8) -> !<Uuid, Codec::Error> {
         n == 32 -> false
         _ -> return Err(Codec::Error::InvalidLength)
     }
-    let mut raw: [16]U8 = [for 0..16 -> 0]
-    for 0..16 as i {
+    let mut raw: [16]U8 = [per 0..16 -> 0]
+    per 0..16 as i {
         let dashes: 0..=4 = if hyphenated {
             match {
                 i >= 10 -> 4
@@ -230,7 +230,7 @@ pub fn v7() @Time::SystemClock @Random::Entropy -> !<Uuid, GenerationError> {
 
 -- Returns the 16-byte big-endian representation.
 pub fn to_bytes(uuid: Uuid) -> bytes |> LenEq<16> {
-    let mut buf: [16]U8 = [for 0..16 -> 0]
+    let mut buf: [16]U8 = [per 0..16 -> 0]
     put_bytes(uuid, mut buf, 0)
     Bytes::from_u8(ref buf)
 }
@@ -240,7 +240,7 @@ pub fn to_string(uuid: Uuid) -> str {
     let raw = to_bytes(uuid)
     let alphabet = "0123456789abcdef"
     let mut text = String::Builder::create()
-    for 0..16 as i {
+    per 0..16 as i {
         if i == 4 || i == 6 || i == 8 || i == 10 {
             String::Builder::push(mut text, "-")
         }
@@ -359,7 +359,7 @@ pub sub Ulid {
         if offset > len(ref dst) || 26 > len(ref dst) - offset {
             return Err(Codec::Error::BufferTooSmall)
         }
-        for 0..26 as i {
+        per 0..26 as i {
             dst[offset + i] = DIGITS[digit(id, i)]
         }
         Ok(26)
@@ -382,12 +382,12 @@ pub sub Ulid {
         var w1: U32 = 0
         var w2: U32 = 0
         var w3: U32 = 0
-        for 1..26 as idx {
+        per 1..26 as idx {
             let d = crockford_decode(src[idx])
             if d < 0 {
                 return Err(Codec::Error::InvalidInput)
             }
-            for 0..5 as b {
+            per 0..5 as b {
                 let bit_val: 0..=1 = (d >> (4 - b)) & 1
                 let gbit: 3..128 = idx * 5 + b - 2
                 let shift: 0..=31 = 31 - (gbit % 32)
@@ -406,7 +406,7 @@ pub sub Ulid {
     -- Formats `id` as a 26-character Crockford Base32 string.
     pub fn to_string(id: Ulid) -> str {
         let mut text = String::Builder::create()
-        for 0..26 as i {
+        per 0..26 as i {
             let index = digit(id, i)
             String::Builder::push(mut text, ALPHABET[index..=index])
         }

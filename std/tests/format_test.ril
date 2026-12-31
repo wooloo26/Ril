@@ -18,7 +18,7 @@ fn decimal_u16_accepts_exact_slices_and_rejects_overflow() @no(alloc) -> () {
 
 meta[Test::Case]
 fn decimal_round_trips_in_fixed_storage() @no(alloc) -> () {
-    let mut buf: [20]U8 = [for 0..20 -> 0]
+    let mut buf: [20]U8 = [per 0..20 -> 0]
     let mut tiny: [2]U8 = [0, 0]
     let Ok(n) = Format::write_u32(mut buf, U32_MAX) else { panic("write U32_MAX") }
     Test::assert(Format::parse_u32(ref buf, 0, n) == Ok(U32_MAX))
@@ -35,7 +35,7 @@ fn decimal_round_trips_in_fixed_storage() @no(alloc) -> () {
 meta[Platform::Targets::(["native", "js", "py"])]
 meta[Test::Case]
 fn full_width_decimal_and_hex_results() @no(alloc) -> () {
-    let mut buf: [20]U8 = [for 0..20 -> 0]
+    let mut buf: [20]U8 = [per 0..20 -> 0]
     let Ok(n) = Format::write_u64(mut buf, U64_MAX) else { panic("write U64_MAX") }
     let parsed = Format::parse_u64(ref buf, 0, n)
     let Ok(value) = parsed else { panic("parse U64_MAX") }
@@ -63,7 +63,7 @@ fn full_width_decimal_and_hex_results() @no(alloc) -> () {
 
 meta[Test::Case]
 fn bytes_hex_text_and_invalid_digits() @no(alloc) -> () {
-    let mut buf: [6]U8 = [for 0..6 -> 0]
+    let mut buf: [6]U8 = [per 0..6 -> 0]
     let src: [3]U8 = [0x0A, 0xBC, 0x00]
     Test::assert(Format::write_bytes(mut buf, src) == Ok(3))
     Test::assert(buf[0] == 0x0A && buf[1] == 0xBC && buf[2] == 0)
@@ -80,7 +80,7 @@ fn bytes_hex_text_and_invalid_digits() @no(alloc) -> () {
 
 meta[Test::Case]
 fn decimal_float_and_non_finite_spellings() @no(alloc) -> () {
-    let mut buf: [64]U8 = [for 0..64 -> 0]
+    let mut buf: [64]U8 = [per 0..64 -> 0]
     Test::assert(Format::write_f64(mut buf, Float::NAN) == Ok(3))
     Test::assert(buf[0] == 'N' && buf[1] == 'a' && buf[2] == 'N')
     Test::assert(Format::write_f64(mut buf, Float::INFINITY) == Ok(3))

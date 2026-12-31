@@ -155,7 +155,7 @@ pub fn from_row<T>(row: Row) -> !<T, Error> {
     let vals = row._.values
     meta match <T> {
         <_::(.{ .. })> -> {
-            let rec = .{ for Meta::fields(<T>) as f -> (f.key): match vals?[f.key] {
+            let rec = .{ per Meta::fields(<T>) as f -> (f.key): match vals?[f.key] {
                 Some(v) -> decode_value<T._.[f.key]>(v, f.key)?
                 None -> decode_missing_col<T._.[f.key]>(f.key)?
             } }
@@ -163,7 +163,7 @@ pub fn from_row<T>(row: Row) -> !<T, Error> {
         }
         <.{ .. }> ->
             Ok(
-                .{ for Meta::fields(<T>) as f -> (f.key): match vals?[f.key] {
+                .{ per Meta::fields(<T>) as f -> (f.key): match vals?[f.key] {
                     Some(v) -> decode_value<T.[f.key]>(v, f.key)?
                     None -> decode_missing_col<T.[f.key]>(f.key)?
                 } }
@@ -354,7 +354,7 @@ sub Column {
         defer Sys::Buffer::free(buf)
         let mut columns: []str = []
         let mut values: [str: Value] = [:]
-        for 0..ncols as col {
+        per 0..ncols as col {
             let name = decode_text(read(stmt_h, col, Part::Name, mut buf)?, col)?
             let value = match RilSqlite::column_type(stmt_h, col) {
                 1 -> Value::Int(RilSqlite::column_int64(stmt_h, col))
@@ -408,7 +408,7 @@ fn query_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<[]Row, Error>
     let rows = {
         let mut out: []Row = []
         loop @diverge {
-            let Some(row) = step_row(ref stmt)? else { break }
+            let Some(row) = step_row(ref stmt)? else { leave }
             Array::push(mut out, row)
             recur()
         }
@@ -510,7 +510,7 @@ pub ref fn bind_all(ref stmt: Stmt, params: []Value) @io -> !<(), Error> {
     if len(params) > I32_MAX {
         return Err(Error::SqlError(25, "too many bind parameters"))
     }
-    for 0..len(params) as i {
+    per 0..len(params) as i {
         bind_one_handle(stmt._.handle, i + 1, params[i])?
     }
     Ok()
@@ -537,7 +537,7 @@ pub ref fn query(ref db: Db, sql: str, params: []Value = []) @io -> !<[]Row, Err
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub ref fn query_as<T>(ref db: Db, sql: str, params: []Value = []) @io -> new !<[]T, Error> {
     let rows = query(ref db, sql, params)?
-    Ok([for rows as row -> from_row<T>(row)?])
+    Ok([per rows as row -> from_row<T>(row)?])
 }
 
 -- Runs `action` inside a `BEGIN IMMEDIATE` transaction with `defer`-guaranteed automatic `ROLLBACK`

@@ -167,7 +167,7 @@ pub type Signature = .{
     where_proofs: []WhereProof,
 }
 
--- `where` invariants and helper declarations attached to a `for` or `loop` expression.
+-- `where` invariants and helper declarations attached to a `per` or `loop` expression.
 pub type nom LoopSpec(.{
     invariants: []WhereProof = [],
     helpers: []StmtId = [],
@@ -355,7 +355,7 @@ pub type sum StringPart {
 -- Arm of a value `match` expression.
 pub type sum MatchArm {
     Case(PatternId, ?Condition, ExprId)
-    MetaFor(bool, PatternId, ExprId, []MatchArm, Span)
+    MetaPer(bool, PatternId, ExprId, []MatchArm, Span)
     MetaIf(bool, Condition, []MatchArm, []MatchArm, Span)
 }
 
@@ -365,7 +365,7 @@ pub type sum GuardArm {
     Cond(Condition, ExprId)
 }
 
--- Slot initializer in `loop init as pat` or fold `for source as pat, init as acc`.
+-- Slot initializer in `loop init as pat` or fold `per source as pat, init as acc`.
 pub type LoopInit = .{
     value: ExprId,
     mode: Mode,
@@ -436,7 +436,7 @@ pub type sum Expr {
     Quote(QuoteTarget)
     MetaExpr(ExprId)
     IfExpr(bool, Condition, ExprId, ?ExprId)
-    ForExpr(bool, ExprId, Mode, ?Span, PatternId, ?LoopInit, LoopSpec, ExprId, ?ExprId)
+    PerExpr(bool, ExprId, Mode, ?Span, PatternId, ?LoopInit, LoopSpec, ExprId, ?ExprId)
     LoopExpr(bool, []LoopInit, LoopSpec, ExprId, ?ExprId)
     RecurJump([]RecurArg)
     MatchExpr(bool, Mode, ExprId, []MatchArm)

@@ -80,7 +80,7 @@ fn make_bodies() -> new [mut]Body {
     var px = 0.0
     var py = 0.0
     var pz = 0.0
-    for bodies as ref b {
+    per bodies as ref b {
         px += b.vx * b.mass
         py += b.vy * b.mass
         pz += b.vz * b.mass
@@ -93,8 +93,8 @@ fn make_bodies() -> new [mut]Body {
 
 mut fn advance(mut bodies: [mut]Body, dt: f64) -> () {
     let n = len(ref bodies)
-    for 0..n as i {
-        for (i + 1)..n as j {
+    per 0..n as i {
+        per (i + 1)..n as j {
             let dx = bodies[i].x - bodies[j].x
             let dy = bodies[i].y - bodies[j].y
             let dz = bodies[i].z - bodies[j].z
@@ -111,7 +111,7 @@ mut fn advance(mut bodies: [mut]Body, dt: f64) -> () {
             bodies[j].vz = bodies[j].vz + dz * mi * mag
         }
     }
-    for 0..n as k {
+    per 0..n as k {
         bodies[k].x = bodies[k].x + dt * bodies[k].vx
         bodies[k].y = bodies[k].y + dt * bodies[k].vy
         bodies[k].z = bodies[k].z + dt * bodies[k].vz
@@ -120,10 +120,10 @@ mut fn advance(mut bodies: [mut]Body, dt: f64) -> () {
 
 ref fn energy(ref bodies: [mut]Body) -> f64 {
     let n = len(ref bodies)
-    for 0..n as i, 0.0 as e {
+    per 0..n as i, 0.0 as e {
         let ref bi = bodies[i]
         let ke = 0.5 * bi.mass * (bi.vx * bi.vx + bi.vy * bi.vy + bi.vz * bi.vz)
-        let pe = for (i + 1)..n as j, 0.0 as p {
+        let pe = per (i + 1)..n as j, 0.0 as p {
             let ref bj = bodies[j]
             let dx = bi.x - bj.x
             let dy = bi.y - bj.y
@@ -141,7 +141,7 @@ fn main() -> () {
     if !(e0 > -0.169076 && e0 < -0.169074) {
         panic("benchmark check failed")
     }
-    for 0..50000 {
+    per 0..50000 {
         advance(mut bodies, 0.01)
     }
     let e1 = energy(ref bodies)

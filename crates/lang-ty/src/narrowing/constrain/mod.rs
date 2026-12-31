@@ -1143,7 +1143,7 @@ impl Checker<'_> {
                     *dbm = j;
                 }
             }
-            Expr::For { .. } | Expr::Loop { .. } => {
+            Expr::Per { .. } | Expr::Loop { .. } => {
                 if let Some(proofs) = dctx.call_proofs.get(&expr) {
                     for cp in proofs {
                         if cp.is_payload {

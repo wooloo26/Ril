@@ -51,7 +51,7 @@ pkg fn scan_codes(text: str) -> new []str {
     let mut out: []str = []
     loop 0..n as i..end_n {
         if end_n < 5 || i > end_n - 5 {
-            break
+            leave
         }
         if code_id_at(data, i) && let Some(code) = String::decode_utf8(data[i..i + 5]) {
             if !in(code, ref seen) {
@@ -69,7 +69,7 @@ pkg fn scan_codes(text: str) -> new []str {
 pkg fn extract_rust_codes(src: str) -> new []str {
     let mut seen: Set<str> = Set::create<str>()
     let mut out: []str = []
-    for String::lines(src) as raw_line {
+    per String::lines(src) as raw_line {
         let line = String::trim(raw_line)
         if String::starts_with(line, "(E0") {
             let data = String::encode_utf8(line)
@@ -84,9 +84,9 @@ pkg fn extract_rust_codes(src: str) -> new []str {
 
 fn count_leading_ticks(data: bytes) @no(gc) -> U62 {
     let n = len(data)
-    for 0..n as t {
+    per 0..n as t {
         if data[t] != '`' {
-            break t
+            leave t
         }
     } else {
         n
@@ -94,7 +94,7 @@ fn count_leading_ticks(data: bytes) @no(gc) -> U62 {
 }
 
 fn bracket_delta(bs: bytes, init: U62) @no(gc) -> U62 {
-    for bs as b, init as d {
+    per bs as b, init as d {
         match b {
             '[' -> if d < Int::U62_MAX { d + 1 } else { d }
             ']' -> if d > 0 { d - 1 } else { 0 }
@@ -122,15 +122,15 @@ pkg fn audit_spec(spec_text: str) -> SpecReport {
             let mut code_seen: Set<str> = Set::create<str>()
             var fence = FenceState::Outside
 
-            for 0..len(lines) as li {
+            per 0..len(lines) as li {
                 let line_no = li + 1
                 let trimmed = String::trim_start(lines[li])
                 if String::starts_with(trimmed, "```") {
                     handle_fence(trimmed, line_no)
-                    continue
+                    onward
                 }
                 if let FenceState::Inside(..) = fence {
-                    continue
+                    onward
                 }
                 if String::starts_with(trimmed, "| **`E0") &&
                     let Some(code) = code_at(String::encode_utf8(trimmed), 5) {
@@ -204,20 +204,20 @@ meta let PUB_DECL_PREFIXES: []str = [
 pkg fn audit_std_docs(path: str, src: str) -> new []str {
     let lines = String::lines(src)
     let mut errors: []str = []
-    for 0..len(lines) as li, (false, 0) as (prev_is_doc, meta_depth): (bool, U62) {
+    per 0..len(lines) as li, (false, 0) as (prev_is_doc, meta_depth): (bool, U62) {
         let line_no = li + 1
         let trimmed = String::trim(lines[li])
         if meta_depth > 0 {
-            continue (prev_is_doc, bracket_delta(String::encode_utf8(trimmed), meta_depth))
+            onward (prev_is_doc, bracket_delta(String::encode_utf8(trimmed), meta_depth))
         }
         if String::starts_with(trimmed, "-- lint:") || String::starts_with(trimmed, "--! lint:") {
-            continue (prev_is_doc, 0)
+            onward (prev_is_doc, 0)
         }
         if String::starts_with(trimmed, "--") {
-            continue (true, 0)
+            onward (true, 0)
         }
         if String::starts_with(trimmed, "meta[") {
-            continue (prev_is_doc, bracket_delta(String::encode_utf8(trimmed), 0))
+            onward (prev_is_doc, bracket_delta(String::encode_utf8(trimmed), 0))
         }
         let is_pub_decl = Array::any(PUB_DECL_PREFIXES, \p -> String::starts_with(trimmed, p))
         if is_pub_decl && !prev_is_doc {

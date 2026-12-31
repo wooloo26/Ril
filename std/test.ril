@@ -94,10 +94,10 @@ fn unified_diff(expected: str, actual: str) @gc -> str {
     String::Builder::push_line(mut b, "--- expected")
     String::Builder::push_line(mut b, "+++ actual")
     if n == 0 || m == 0 || n * m > LCS_CELL_BUDGET {
-        for left as l {
+        per left as l {
             String::Builder::push_line(mut b, "-{l}")
         }
-        for right as r {
+        per right as r {
             String::Builder::push_line(mut b, "+{r}")
         }
         return String::Builder::finish(ref b)
@@ -105,12 +105,12 @@ fn unified_diff(expected: str, actual: str) @gc -> str {
     let stride = m + 1
     let total = (n + 1) * stride
     let mut dp: []int = Array::repeat(0, total)
-    for 0..n as ri {
+    per 0..n as ri {
         let i = n - 1 - ri
         let row_off = i * stride
         let next_off = (i + 1) * stride
         let left_line = left[i]
-        for 0..m as rj {
+        per 0..m as rj {
             let j = m - 1 - rj
             let idx = row_off + j
             let diag = next_off + j + 1
@@ -304,7 +304,7 @@ pub fn forall(
     trials: 1..=U62_MAX = 100,
     seed: U64 = 1,
 ) @gc -> () {
-    for 0..trials as i {
+    per 0..trials as i {
         let cur_seed = Bits::wrapping_add_u64(seed, i)
         match Panic::recover(\-> {
             with Random::seeded(cur_seed)
@@ -325,7 +325,7 @@ pub fn sweep_seeds(
     count: 1..=U62_MAX = 64,
     start_seed: U64 = 0,
 ) @gc -> () {
-    for 0..count as i {
+    per 0..count as i {
         let cur_seed = Bits::wrapping_add_u64(start_seed, i)
         match Panic::recover(\-> body(cur_seed)) {
             Ok(_) -> ()

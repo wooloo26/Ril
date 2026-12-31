@@ -592,7 +592,7 @@ impl Program {
                     );
                 }
             }
-            Expr::For {
+            Expr::Per {
                 source,
                 state,
                 body,
@@ -818,7 +818,7 @@ impl Program {
                         .is_none_or(|g| self.span_free_of_def(g.span, k_id))
                         && self.expr_is_strictly_tail_resumptive(file, *body, k_id)
                 }
-                MatchArm::MetaFor { arms, .. } => {
+                MatchArm::MetaPer { arms, .. } => {
                     self.match_arms_strictly_tail_resumptive(file, arms, k_id)
                 }
                 MatchArm::MetaIf {

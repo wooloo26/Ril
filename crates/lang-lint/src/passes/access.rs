@@ -653,7 +653,7 @@ fn walk_expr(
             walk_expr(ctx, env, *base, in_loop, false);
             walk_expr(ctx, env, *body, in_loop, false);
         }
-        Expr::For {
+        Expr::Per {
             source,
             state,
             spec,
@@ -785,7 +785,7 @@ fn walk_expr(
                             }
                             walk_expr(ctx, env, *body, in_loop, in_new_fn);
                         }
-                        lang_syntax::syntax::MatchArm::MetaFor { source, arms, .. } => {
+                        lang_syntax::syntax::MatchArm::MetaPer { source, arms, .. } => {
                             walk_expr(ctx, env, *source, in_loop, false);
                             walk_match_arms(ctx, env, arms, in_loop, in_new_fn);
                         }
@@ -1261,7 +1261,7 @@ fn expr_has_runtime_action(
                 || expr_has_runtime_action(typed, analysis, ast, *target)
                 || callee_has_runtime_action(typed, analysis, ast, *target)
         }
-        Expr::For {
+        Expr::Per {
             source,
             state,
             body,

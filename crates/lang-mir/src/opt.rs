@@ -2362,7 +2362,7 @@ fn unbox_scalar_block_params(
 
 /// Removes any block parameter `p` of a Jump-targeted block `B` where every incoming edge
 /// passes either the same register `r` or `p` itself (e.g. immutable `let` bindings carried
-/// across `if`/`match`/`while`/`for` merge blocks).
+/// across `if`/`match`/`while`/`per` merge blocks).
 fn eliminate_redundant_block_params(function: &mut Function) -> bool {
     let order = function.rpo();
     let mut invoke_targets = BTreeSet::new();

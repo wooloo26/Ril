@@ -265,7 +265,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     if count > len(ref dst) {
         return Err(Error::BufferTooSmall)
     }
-    for 0..count as i {
+    per 0..count as i {
         dst[i] = src[i]
     }
     Ok(count)
@@ -282,7 +282,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     if count > cap || count > cap - count {
         return Err(Error::BufferTooSmall)
     }
-    for 0..count as i {
+    per 0..count as i {
         let b = src[i]
         dst[i + i] = hex_ascii((b >> 4) & 0xF)
         dst[i + i + 1] = hex_ascii(b & 0xF)

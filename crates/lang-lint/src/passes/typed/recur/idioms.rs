@@ -52,7 +52,7 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
         let StmtKind::Expr(loop_expr_id) = ast.stmt(s1).value.kind else {
             continue;
         };
-        let Expr::For {
+        let Expr::Per {
             is_meta: false,
             source,
             mode,
@@ -114,14 +114,14 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                         let omitted_wild = *mode == Mode::Plain
                             && matches!(ast.pattern(*pattern).value, Pattern::Wildcard);
                         let gen_header = if omitted_wild {
-                            format!("for {src_txt}")
+                            format!("per {src_txt}")
                         } else {
                             let pat_txt = src.get(pat_span.start..pat_span.end).unwrap_or("x");
                             let mode_prefix = match mode.as_str() {
                                 Some(m) => format!("{m} "),
                                 None => String::new(),
                             };
-                            format!("for {src_txt} as {mode_prefix}{pat_txt}")
+                            format!("per {src_txt} as {mode_prefix}{pat_txt}")
                         };
                         match kind {
                             CompKind::Array => {
@@ -163,7 +163,7 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                                         None
                                     };
                                     // Avoid duplicating `manual_array_extend` / `manual_array_slice` on plain copies
-                                    // (`for arr as x { push(mut out, x) }` and `for lo..hi as i { push(mut out, arr[i]) }`).
+                                    // (`per arr as x { push(mut out, x) }` and `per lo..hi as i { push(mut out, arr[i]) }`).
                                     let is_plain_array_copy = effective_val.is_some_and(|ev| {
                                         let pat_inner = match &ast.pattern(*pattern).value {
                                             Pattern::Typed { pattern, .. } => *pattern,
@@ -222,7 +222,7 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                                             &registry::PREFER_COMPREHENSION,
                                             ast.expr(loop_expr_id).span,
                                             format!(
-                                                "array populated unconditionally in `for` loop can use comprehension `{suggestion}`"
+                                                "array populated unconditionally in `per` loop can use comprehension `{suggestion}`"
                                             ),
                                         )
                                         .with_help(format!("rewrite using `{suggestion}`"));
@@ -252,7 +252,7 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                                         &registry::PREFER_COMPREHENSION,
                                         ast.expr(loop_expr_id).span,
                                         format!(
-                                            "map populated unconditionally in `for` loop can use comprehension `{suggestion}`"
+                                            "map populated unconditionally in `per` loop can use comprehension `{suggestion}`"
                                         ),
                                     )
                                     .with_help(format!("rewrite using `{suggestion}`"));
@@ -295,12 +295,12 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                     &registry::REDUNDANT_ITER_ALLOCATION,
                     ast.expr(init_expr).span,
                     format!(
-                        "`{}` allocates an intermediate array solely for `for` iteration; iterate `{src_txt}` directly",
+                        "`{}` allocates an intermediate array solely for `per` iteration; iterate `{src_txt}` directly",
                         alloc_info.fn_label
                     ),
                 )
                 .with_help(format!(
-                    "use `for {src_txt} as {}` directly",
+                    "use `per {src_txt} as {}` directly",
                     alloc_info.pat_hint
                 ));
             }
@@ -308,8 +308,8 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
     }
 }
 
-/// Checks direct `for Map::entries(m)` / `for Map::keys(m)` / `for Set::to_array(s)`
-/// on `for` loops and array/map comprehensions.
+/// Checks direct `per Map::entries(m)` / `per Map::keys(m)` / `per Set::to_array(s)`
+/// on `per` loops and array/map comprehensions.
 pub(in crate::passes::typed) fn check_direct_iter_alloc(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
@@ -345,7 +345,7 @@ pub(in crate::passes::typed) fn check_direct_iter_alloc(
         ),
     )
     .with_help(format!(
-        "use `for {src_txt} as {}` directly",
+        "use `per {src_txt} as {}` directly",
         alloc_info.pat_hint
     ));
 }
@@ -433,11 +433,11 @@ fn expr_has_recur_jump_or_return(ast: &Ast, expr_id: ExprId) -> bool {
             Expr::RecurJump { .. }
             | Expr::TailJump { .. }
             | Expr::Transfer {
-                kind: Transfer::Return | Transfer::Break | Transfer::Continue,
+                kind: Transfer::Return | Transfer::Leave | Transfer::Onward,
                 ..
             } => true,
-            // Do not descend into nested `For`/`Loop` or `Closure` (their jumps/returns belong to them).
-            Expr::For { .. } | Expr::Loop { .. } | Expr::Closure { .. } => false,
+            // Do not descend into nested `Per`/`Loop` or `Closure` (their jumps/returns belong to them).
+            Expr::Per { .. } | Expr::Loop { .. } | Expr::Closure { .. } => false,
             Expr::Block {
                 statements,
                 helpers,

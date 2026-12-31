@@ -177,7 +177,7 @@ fn collect_where_helper_groups_expr(
                             }
                             collect_where_helper_groups_expr(index, ast, *body, &arm_locals, out);
                         }
-                        lang_syntax::syntax::MatchArm::MetaFor {
+                        lang_syntax::syntax::MatchArm::MetaPer {
                             pattern,
                             source,
                             arms,
@@ -214,7 +214,7 @@ fn collect_where_helper_groups_expr(
             collect_where_helper_groups_expr(index, ast, *value, visible_locals, out);
             collect_match_arms(index, ast, arms, visible_locals, out);
         }
-        Expr::For {
+        Expr::Per {
             source,
             pattern,
             state,

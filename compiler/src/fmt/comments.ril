@@ -29,7 +29,7 @@ fn has_blank_line_before(data: bytes, start: int) @no(gc) -> bool {
         start > n -> n
         _ -> start
     }
-    for 0..lim as step, false as saw_nl {
+    per 0..lim as step, false as saw_nl {
         let prev = lim - 1 - step
         let b = data[prev]
         match {
@@ -44,7 +44,7 @@ fn has_blank_line_before(data: bytes, start: int) @no(gc) -> bool {
 fn has_blank_line_after(data: bytes, end: int) @no(gc) -> bool {
     let n = len(data)
     let start = if end < 0 { 0 } else { end }
-    for start..n as i, false as saw_nl {
+    per start..n as i, false as saw_nl {
         let b = data[i]
         match {
             b == '\n' -> if saw_nl { return true } else { true }
@@ -61,7 +61,7 @@ pub fn build(
     via trivia: []Trivia,
 ) -> new CommentStore {
     let mut code_lines: []int = []
-    for tokens as tok {
+    per tokens as tok {
         if tok._.kind != Kind::Newline && tok._.kind != Kind::Eof {
             add_code_line(Spans::line_of(source, tok._.span._.start))
             let last_byte = if tok._.span._.end > tok._.span._.start {
@@ -74,7 +74,7 @@ pub fn build(
     }
 
     let mut comments: []Comment = []
-    for trivia as triv {
+    per trivia as triv {
         if triv._.kind == TriviaKind::LineComment {
             let raw = Spans::trim_end_bytes(
                 Spans::slice_span(source, triv._.span),
@@ -114,7 +114,7 @@ where
             return
         }
         Array::push(mut code_lines, line)
-        for 0..n as step {
+        per 0..n as step {
             let pos = n - step
             if !(in(pos, 1..len(ref code_lines)) && code_lines[pos - 1] > code_lines[pos]) {
                 return
@@ -135,11 +135,11 @@ pub ref fn peek(ref store: CommentStore) -> ?Comment {
 
 pub ref fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) @no(gc) -> bool {
     let n = len(store._.comments)
-    for store._.cursor..n as i {
+    per store._.cursor..n as i {
         let c = store._.comments[i]
         match {
-            c._.span._.start >= end_byte -> break false
-            c._.span._.start >= start_byte -> break true
+            c._.span._.start >= end_byte -> leave false
+            c._.span._.start >= start_byte -> leave true
             _ -> ()
         }
     } else {
@@ -159,7 +159,7 @@ pub mut fn emit_leading(
     let comments = store._.comments
     let n = len(comments)
 
-    for store._.cursor..n as i {
+    per store._.cursor..n as i {
         let c = comments[i]
         if c._.span._.start >= before_byte {
             return finish_leading(mut arena, ref parts, count, last_blank_after)
@@ -258,7 +258,7 @@ pub mut fn emit_dangling(
     let comments = store._.comments
     let n = len(comments)
 
-    for store._.cursor..n as i {
+    per store._.cursor..n as i {
         let c = comments[i]
         if c._.span._.start >= before_byte {
             if count == 0 {

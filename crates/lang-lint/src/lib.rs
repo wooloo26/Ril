@@ -424,7 +424,7 @@ fn collect_pruned_meta_spans(typed: &TypedProgram) -> BTreeMap<FileId, Vec<Span>
             for arm in arms {
                 match arm {
                     lang_syntax::syntax::MatchArm::Case { .. } => {}
-                    lang_syntax::syntax::MatchArm::MetaFor { arms, .. } => {
+                    lang_syntax::syntax::MatchArm::MetaPer { arms, .. } => {
                         collect_pruned_match_arms(typed, ast, arms, entry);
                     }
                     lang_syntax::syntax::MatchArm::MetaIf { yes, no, span, .. } => {

@@ -229,7 +229,7 @@ fn json_canonical_sum_payloads_have_no_arity_table() -> () {
     let group = Fields::Group(3, "three")
     let mixed = Fields::Mixed(1.25, true, "mixed")
     let wide = Fields::Wide(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
-    for [pair, group, mixed, wide] as value {
+    per [pair, group, mixed, wide] as value {
         let wire = expect_ok(Json::encode(value))
         let decoded = expect_ok(Json::decode<Fields>(wire))
         assert_eq(decoded, value)
@@ -242,7 +242,7 @@ fn binary_fields_share_the_codec_and_reject_invalid_tail_bits() -> () {
     let data = bytes"\xFB\xFF"
     assert_eq(expect_ok(Json::encode(data)), "\"+/8=\"")
     let wires = ["\"+/9=\"", "\"-_8=\"", "\"+/8\"", "\"/w==/w==\""]
-    for wires as wire {
+    per wires as wire {
         let err = expect_err(Json::decode<bytes>(wire))
         assert_contains(Json::message(err), "base64")
     }
@@ -252,7 +252,7 @@ fn binary_fields_share_the_codec_and_reject_invalid_tail_bits() -> () {
 
 meta[Case]
 fn typed_encoding_reports_invalid_numbers_and_receivers() -> () {
-    for [Float::NAN, Float::INFINITY, Float::NEG_INFINITY] as x {
+    per [Float::NAN, Float::INFINITY, Float::NEG_INFINITY] as x {
         assert_eq(expect_err(Json::encode(.{ scores: [x] })), Json::Error::NonFiniteNumber)
         assert_eq(expect_err(Json::to_value(Float::to_f32(x))), Json::Error::NonFiniteNumber)
     }

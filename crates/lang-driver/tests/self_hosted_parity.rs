@@ -1219,7 +1219,7 @@ impl AstHasher {
                 self.hash_expr(ast, *yes);
                 self.hash_opt_expr(ast, *no);
             }
-            Expr::For {
+            Expr::Per {
                 is_meta,
                 source,
                 mode,
@@ -1336,8 +1336,8 @@ impl AstHasher {
                 self.mix(36);
                 self.mix(match kind {
                     Transfer::Return => 0,
-                    Transfer::Break => 1,
-                    Transfer::Continue => 2,
+                    Transfer::Leave => 1,
+                    Transfer::Onward => 2,
                 });
                 self.hash_opt_expr(ast, *value);
             }
@@ -1398,7 +1398,7 @@ impl AstHasher {
                     }
                     self.hash_expr(ast, *body);
                 }
-                MatchArm::MetaFor {
+                MatchArm::MetaPer {
                     is_meta,
                     pattern,
                     source,

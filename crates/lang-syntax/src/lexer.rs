@@ -34,15 +34,15 @@ impl IdentKind {
 #[repr(u8)]
 pub enum Kw {
     As,
-    Break,
-    Continue,
+    Leave,
+    Onward,
     Defer,
     Derive,
     Eff,
     Else,
     Ffi,
     Fn,
-    For,
+    Per,
     If,
     In,
     Let,
@@ -76,15 +76,15 @@ impl Kw {
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "as" => Some(Self::As),
-            "break" => Some(Self::Break),
-            "continue" => Some(Self::Continue),
+            "leave" => Some(Self::Leave),
+            "onward" => Some(Self::Onward),
             "defer" => Some(Self::Defer),
             "derive" => Some(Self::Derive),
             "eff" => Some(Self::Eff),
             "else" => Some(Self::Else),
             "ffi" => Some(Self::Ffi),
             "fn" => Some(Self::Fn),
-            "for" => Some(Self::For),
+            "per" => Some(Self::Per),
             "if" => Some(Self::If),
             "in" => Some(Self::In),
             "let" => Some(Self::Let),
@@ -112,15 +112,15 @@ impl Kw {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::As => "as",
-            Self::Break => "break",
-            Self::Continue => "continue",
+            Self::Leave => "leave",
+            Self::Onward => "onward",
             Self::Defer => "defer",
             Self::Derive => "derive",
             Self::Eff => "eff",
             Self::Else => "else",
             Self::Ffi => "ffi",
             Self::Fn => "fn",
-            Self::For => "for",
+            Self::Per => "per",
             Self::If => "if",
             Self::In => "in",
             Self::Let => "let",
@@ -153,12 +153,12 @@ impl Kw {
                 KwSemanticRole::Modifier
             }
             Self::As
-            | Self::Break
-            | Self::Continue
+            | Self::Leave
+            | Self::Onward
             | Self::Defer
             | Self::Derive
             | Self::Else
-            | Self::For
+            | Self::Per
             | Self::If
             | Self::In
             | Self::Loop
@@ -212,8 +212,8 @@ impl Prim {
 }
 
 pub const KEYWORDS: &[&str] = &[
-    "as", "break", "continue", "defer", "derive", "eff", "else", "ffi", "fn", "for", "if", "in",
-    "let", "loop", "match", "meta", "mut", "new", "pkg", "pub", "recur", "ref", "return", "sub",
+    "as", "defer", "derive", "eff", "else", "ffi", "fn", "if", "in", "leave", "let", "loop",
+    "match", "meta", "mut", "new", "onward", "per", "pkg", "pub", "recur", "ref", "return", "sub",
     "type", "use", "var", "via", "where", "with",
 ];
 

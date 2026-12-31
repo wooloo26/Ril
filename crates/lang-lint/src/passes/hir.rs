@@ -1121,7 +1121,7 @@ fn walk_expr(
                 walk_expr(ctx, env, *n, referenced_defs, outer_live);
             }
         }
-        Expr::For {
+        Expr::Per {
             source,
             mode,
             pattern,
@@ -1297,7 +1297,7 @@ fn walk_expr(
                             }
                             walk_expr(ctx, env, *body, referenced_defs, &arm_live);
                         }
-                        lang_syntax::syntax::MatchArm::MetaFor {
+                        lang_syntax::syntax::MatchArm::MetaPer {
                             pattern,
                             source,
                             arms,

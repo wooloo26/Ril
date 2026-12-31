@@ -62,7 +62,7 @@ pkg fn print_meta_attrs(
 ) @Fmt -> DocId {
     let groups = Tokens::meta_attr_groups(Fmt::tokens(), Fmt::ast(), stmt_start, limit_end, attrs)
     let mut parts: []DocId = []
-    for 0..len(groups) as idx {
+    per 0..len(groups) as idx {
         let g = groups[idx]
         if idx > 0 {
             Array::push(mut parts, Context::hard_line())
@@ -84,11 +84,11 @@ pkg fn print_meta_attrs(
                 let edoc = FmtExpr::print_expr(e)
                 let close = Context::text("]")
                 Array::push(mut parts, Context::concat([open, edoc, close]))
-                continue
+                onward
             }
         }
         let mut items: []SpannedDoc = []
-        for g._.attrs as e {
+        per g._.attrs as e {
             let esp = Arena::expr(Fmt::ast(), e)._.span
             let edoc = FmtExpr::print_expr(e)
             Array::push(mut items, SpannedDoc::(.{ span: esp, doc: edoc }))
@@ -106,7 +106,7 @@ pkg fn print_meta_attrs(
 
 pkg fn print_signature_parts(sig: Signature, params_search_start: int) @Fmt -> DocId {
     let mut param_items: []SpannedDoc = []
-    for sig.params as p {
+    per sig.params as p {
         let psp = param_span(p, sig.params_close_span)
         let pdoc = print_parameter(p)
         Array::push(mut param_items, SpannedDoc::(.{ span: psp, doc: pdoc }))
@@ -212,7 +212,7 @@ fn print_return_mode(
                 Context::text("new")
             } else {
                 let mut items: []SpannedDoc = []
-                for contained as (st, path) {
+                per contained as (st, path) {
                     let s = Ty::print_storage(st, true)
                     let p = Ty::print_path(path)
                     Array::push(
@@ -237,7 +237,7 @@ fn print_return_mode(
                 Context::text(label)
             } else {
                 let mut parts: []DocId = [Context::text("{label}(")]
-                for 0..len(ref sources) as i {
+                per 0..len(ref sources) as i {
                     if i > 0 {
                         Array::push(mut parts, Context::text(" | "))
                     }
@@ -338,13 +338,13 @@ pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId 
         None ->
             if has_sig_where {
                 var where_end = 0
-                for fun.helpers as h {
+                per fun.helpers as h {
                     let he = Arena::stmt(Fmt::ast(), h)._.span._.end
                     if he > where_end {
                         where_end = he
                     }
                 }
-                for fun.signature.where_proofs as wp {
+                per fun.signature.where_proofs as wp {
                     if wp.span._.end > where_end {
                         where_end = wp.span._.end
                     }
@@ -489,7 +489,7 @@ mut fn print_type_data_def(
                 Context::line(),
                 Context::if_break(Context::text("| "), Docs::EMPTY),
             ]
-            for 0..len(members) as i {
+            per 0..len(members) as i {
                 if i > 0 {
                     Array::push(mut union_parts, Context::line())
                     Array::push(mut union_parts, Context::text("| "))
@@ -519,7 +519,7 @@ mut fn print_type_data_def(
     if let TypeNode::Tuple(elems) = ty_val &&
         Tokens::nominal_tuple_is_unwrapped(Fmt::tokens(), payload_start) {
         let mut items: []SpannedDoc = []
-        for elems as (st, tid) {
+        per elems as (st, tid) {
             let s = Ty::print_storage(st, true)
             let t = Ty::print_type(tid)
             let doc = Context::concat([s, t])
@@ -606,7 +606,7 @@ pkg fn print_variant(variant: Variant, next_limit: int) @Fmt -> DocId {
                     Array::push(mut parts, Context::text("()"))
                 } else {
                     let mut items: []SpannedDoc = []
-                    for types as (st, t) {
+                    per types as (st, t) {
                         let tsp = Arena::ty(Fmt::ast(), t)._.span
                         let sdoc = Ty::print_storage(st, true)
                         let tdoc = Ty::print_type(t)
@@ -749,7 +749,7 @@ pkg fn print_effect_alias(
     match {
         len(ref items) >= 2 -> {
             let mut sum_parts: []DocId = [Context::line()]
-            for 0..len(ref items) as i {
+            per 0..len(ref items) as i {
                 if i > 0 {
                     Array::push(mut sum_parts, Context::line())
                     Array::push(mut sum_parts, Context::text("+ "))
@@ -822,7 +822,7 @@ pkg fn print_decl(vis: DocId, spec: DeclSpec) @Fmt -> DocId {
     let target = spec._.target
     let items = spec._.items
     let mut parts: []DocId = [vis, Context::text("ffi(")]
-    for 0..len(target) as idx {
+    per 0..len(target) as idx {
         if idx > 0 {
             Array::push(mut parts, Context::text("/"))
         }

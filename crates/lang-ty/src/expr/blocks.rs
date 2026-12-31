@@ -148,7 +148,7 @@ impl Checker<'_> {
                         }
                     }
                 }
-                Expr::For { body, exit, .. } | Expr::Loop { body, exit, .. } => {
+                Expr::Per { body, exit, .. } | Expr::Loop { body, exit, .. } => {
                     visit_expr(checker, file, *body, out);
                     if let Some(e) = exit {
                         visit_expr(checker, file, *e, out);
@@ -169,7 +169,7 @@ impl Checker<'_> {
         ) {
             match arm {
                 syntax::MatchArm::Case { body, .. } => visit_expr(checker, file, *body, out),
-                syntax::MatchArm::MetaFor { arms, .. } => {
+                syntax::MatchArm::MetaPer { arms, .. } => {
                     for a in arms {
                         visit_match_arm(checker, file, a, out);
                     }

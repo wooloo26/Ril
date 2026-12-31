@@ -347,7 +347,7 @@ pub fn signal_simulate<T, @E>(
     with Task::scope() as mut s
     Task::spawn(mut s, \-> {
         var elapsed: int = 0
-        for sorted as (at_ms, sig) {
+        per sorted as (at_ms, sig) {
             if at_ms > elapsed {
                 let dt = at_ms - elapsed
                 if in(dt, 0..=U62_MAX) {

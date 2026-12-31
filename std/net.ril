@@ -660,7 +660,7 @@ mut fn sim_address(mut s: SimulatedNetState, req: SocketAddress, protocol: SimPr
         if sim_in_use(ref s, req, protocol) { return Err(Error::AddressInUse) }
         return Ok(req)
     }
-    for FIRST_AUTO_PORT..=U16_MAX {
+    per FIRST_AUTO_PORT..=U16_MAX {
         let port = s.next_port
         s.next_port = if port == U16_MAX { FIRST_AUTO_PORT } else { port + 1 }
         let candidate = SocketAddress::(.{ host: req._.host, port })

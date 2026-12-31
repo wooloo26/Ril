@@ -100,13 +100,13 @@ where
     }
 
     fn pow_word_base() @gc -> 1.. {
-        for 0..words, 1 as bound {
+        per 0..words, 1 as bound {
             bound * word_base
         }
     }
 
     fn draw_wide() @Entropy @gc -> !<Nat, Error> {
-        let value = for 0..words, 0 as acc
+        let value = per 0..words, 0 as acc
         where acc >= 0 {
             let chunk: U62 = next_u64()? >> 2
             acc * word_base + chunk
@@ -294,9 +294,9 @@ pub sub Rng {
         var a1: U64 = 0
         var a2: U64 = 0
         var a3: U64 = 0
-        for 0..4 as i {
+        per 0..4 as i {
             let word = jump[i]
-            for 0..64 as b {
+            per 0..64 as b {
                 if ((word >> b) & 1) != 0 {
                     a0 ^= pack_u64(rng._.s0_lo, rng._.s0_hi)
                     a1 ^= pack_u64(rng._.s1_lo, rng._.s1_hi)
@@ -387,7 +387,7 @@ pub sub Rng {
             }
             let tail = total - offset
             var rem: U64 = word
-            for 0..tail as i {
+            per 0..tail as i {
                 dst[offset + i] = rem & U8_MAX
                 rem >>= 8
             }

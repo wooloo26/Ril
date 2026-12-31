@@ -9,7 +9,7 @@ fn bit_indices_and_counts_survive_growth_and_set_operations() -> () {
     let mut a = BitSet::create()
     let mut b = BitSet::with_capacity(33)
     let expected: []U62 = [0, 31, 32, 63, 64, 127, 128, 1023]
-    for expected as i {
+    per expected as i {
         Test::assert(BitSet::insert(mut a, i))
         Test::assert(!BitSet::insert(mut a, i))
         Test::assert(BitSet::contains(ref a, i))
@@ -40,24 +40,24 @@ meta[Test::Case]
 fn tree_sizes_survive_rotations_replacements_and_deletions() -> () {
     let mut m = Btree::map_create<int, int>()
     let mut s = Btree::set_create<int>()
-    for 0..100 as i {
+    per 0..100 as i {
         Test::assert_none(Btree::map_insert(mut m, i, i))
         Test::assert(Btree::set_insert(mut s, i))
         Test::assert_eq(Btree::map_len(ref m), i + 1)
         Test::assert_eq(Btree::set_len(ref s), i + 1)
     }
     let saved = clone(ref m)
-    for 0..100 as i {
+    per 0..100 as i {
         Test::assert_eq(Btree::map_insert(mut m, i, 2 * i), Some(i))
         Test::assert(!Btree::set_insert(mut s, i))
     }
     Test::assert_eq(Btree::map_len(ref m), 100)
     Test::assert_eq(Btree::set_len(ref s), 100)
-    Test::assert_eq(Test::expect_ok(Btree::map_values(ref m)), [for 0..100 as i -> 2 * i])
+    Test::assert_eq(Test::expect_ok(Btree::map_values(ref m)), [per 0..100 as i -> 2 * i])
     Test::assert_eq(len(Test::expect_ok(Btree::map_entries(ref m))), 100)
     Test::assert_eq(len(Test::expect_ok(Btree::map_range(ref m, 2, 1))), 0)
     Test::assert_eq(Test::expect_ok(Btree::set_range(ref s, 92, 94)), [92, 93, 94])
-    for 0..100 as i {
+    per 0..100 as i {
         let k = (i * 37) % 100
         Test::assert_eq(Btree::map_remove(mut m, k), Some(2 * k))
         Test::assert(Btree::set_remove(mut s, k))
@@ -83,7 +83,7 @@ fn slot_count_and_both_writes_match_the_live_keys() -> () {
     Test::assert_eq(SlotMap::size(ref m), 3)
     let invalid = SlotMap::key_from_u64(Int::U64_MAX)
     var calls = 0
-    for [b, invalid] as stale {
+    per [b, invalid] as stale {
         let err = SlotMap::update_pair(mut m, a, stale, \x, y -> {
             calls += 1
             (y, x, ())

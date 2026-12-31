@@ -90,10 +90,10 @@ fn unquote_param(v: str) -> str {
 -- Extracts the `boundary=...` parameter from a `Content-Type: multipart/...` header value.
 pub fn parse_boundary(content_type: str) -> ?str {
     let parts = String::split(content_type, ";")
-    for 1..len(parts) as i {
+    per 1..len(parts) as i {
         let seg = Wire::trim_ows(parts[i])
         let Some(raw_k, raw_v) = String::split_once(seg, "=") else {
-            continue
+            onward
         }
         let key = Http::ascii_lower(Wire::trim_ows(raw_k))
         if key == "boundary" {
@@ -111,10 +111,10 @@ fn parse_content_disposition(value: str) -> (str, ?str) {
     let segs = String::split(value, ";")
     var name = ""
     var filename: ?str = None
-    for 1..len(segs) as i {
+    per 1..len(segs) as i {
         let seg = Wire::trim_ows(segs[i])
         let Some(raw_k, raw_v) = String::split_once(seg, "=") else {
-            continue
+            onward
         }
         let key = Http::ascii_lower(Wire::trim_ows(raw_k))
         let val = unquote_param(raw_v)
@@ -141,17 +141,17 @@ fn find_bytes(haystack: bytes, needle: bytes, from: U62) -> ?U62 {
     loop
     where i <= last {
         var matched = true
-        for 0..nlen as j {
+        per 0..nlen as j {
             if haystack[i + j] != needle[j] {
                 matched = false
-                break
+                leave
             }
         }
         if matched {
             return Some(i)
         }
         if i >= last {
-            break
+            leave
         }
         i += 1
         recur()
@@ -165,9 +165,9 @@ fn parse_part_headers(raw_head: bytes) -> !<PartHead, Http::Error> {
     }
     let lines = String::split(text, "\r\n")
     var headers = Http::headers_empty()
-    for lines as line {
+    per lines as line {
         if len(line) == 0 {
-            continue
+            onward
         }
         let Some(raw_n, raw_v) = String::split_once(line, ":") else {
             return Err(Http::Error::InvalidHeader("malformed multipart header line"))
@@ -211,7 +211,7 @@ pub fn parse_multipart(
             return Err(Http::Error::MalformedMessage("truncated multipart stream"))
         }
         if body[pos] == '-' && body[pos + 1] == '-' {
-            break
+            leave
         }
         if body[pos] != '\r' || body[pos + 1] != '\n' {
             return Err(Http::Error::MalformedMessage("expected CRLF after multipart boundary"))
@@ -286,7 +286,7 @@ pub fn encode_closing_boundary(boundary: str) -> bytes {
 -- Encodes `parts` into a complete `multipart/form-data` body delimited by `boundary`.
 pub fn encode_multipart(boundary: str, parts: []Part) -> !<bytes, Http::Error> {
     let mut b = Bytes::Builder::create()
-    for parts as part {
+    per parts as part {
         let hdr = encode_part_header(boundary, part._.head)?
         Bytes::Builder::push(mut b, hdr)
         Bytes::Builder::push(mut b, part._.body)

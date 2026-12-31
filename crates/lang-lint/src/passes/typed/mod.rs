@@ -352,7 +352,7 @@ pub(super) fn walk_stmt(
                                     | Expr::If { is_meta: false, .. }
                                     | Expr::Match { is_meta: false, .. }
                                     | Expr::GuardMatch { is_meta: false, .. }
-                                    | Expr::For { is_meta: false, .. }
+                                    | Expr::Per { is_meta: false, .. }
                                     | Expr::Loop { .. }
                             );
                         let replacement = if needs_parens {

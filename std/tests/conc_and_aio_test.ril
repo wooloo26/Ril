@@ -25,7 +25,7 @@ type CounterSnap = .{ var count: int, var events: []int }
 
 fn alloc_gc_batch(start: int, n: 0..=4096) -> new []BoxedItem {
     let mut out: []BoxedItem = []
-    for 0..n as i {
+    per 0..n as i {
         let v = start + i
         Array::push(mut out, BoxedItem.{ id: v, tag: "item_{v}" })
     }
@@ -67,7 +67,7 @@ fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
     let cell = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
     Parallel::join(
         \-> {
-            for 0..200 {
+            per 0..200 {
                 let _ = Sync::SharedCell::update(cell, \snap -> {
                     let next = derive(snap, d) {
                         d.count += 1
@@ -77,7 +77,7 @@ fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
             }
         },
         \-> {
-            for 0..200 {
+            per 0..200 {
                 let _ = Sync::SharedCell::update(cell, \snap -> {
                     let next = derive(snap, d) {
                         d.count += 1
@@ -210,13 +210,13 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
             Task::simulate(42, 0, \-> {
                 with Task::scope() as mut s
                 let a = Task::spawn(mut s, \-> {
-                    for 0..5 as i {
+                    per 0..5 as i {
                         push_event(log, 100 + i)
                         Task::yield_now()
                     }
                 })
                 let b = Task::spawn(mut s, \-> {
-                    for 0..5 as i {
+                    per 0..5 as i {
                         push_event(log, 200 + i)
                         Task::yield_now()
                     }
@@ -361,7 +361,7 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
             let t_blk = Task::spawn(mut s, \-> {
                 Task::blocking(\-> {
                     var acc = 0
-                    for 0..1000 as i {
+                    per 0..1000 as i {
                         acc += i
                     }
                     acc
@@ -380,7 +380,7 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
 
 mut fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
     let n = if len(text) < len(ref buf) { len(text) } else { len(ref buf) }
-    for 0..n as i {
+    per 0..n as i {
         buf[i] = text[i]
     }
 }
@@ -572,7 +572,7 @@ fn test_with_as_parameterized_and_fallible_sugar() -> () {
 
 ref fn sum_u32_seq(ref xs: []U32) -> int {
     let n = len(ref xs)
-    for 0..n as i, 0 as acc {
+    per 0..n as i, 0 as acc {
         acc + xs[i]
     }
 }
@@ -581,7 +581,7 @@ ref fn sum_u32_seq(ref xs: []U32) -> int {
 mut fn inc_u32_seq(mut xs: [k]U32) -> () {
     let n = len(ref xs)
     if n <= 2 {
-        for 0..n as i {
+        per 0..n as i {
             xs[i] = Bits::wrapping_add_u32(xs[i], 1)
         }
     } else {

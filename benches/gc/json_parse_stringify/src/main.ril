@@ -8,7 +8,7 @@ use json
 fn build_payload(count: int) -> str {
     let mut b = String::Builder::create()
     String::Builder::push(mut b, "{{\"service\":\"ril-bench\",\"version\":1,\"items\":[")
-    for 0..count as i {
+    per 0..count as i {
         if i > 0 {
             String::Builder::push(mut b, ",")
         }
@@ -25,7 +25,7 @@ fn build_payload(count: int) -> str {
 fn main() -> () {
     let payload = build_payload(60)
     let iterations = 20
-    let total_len = for 0..iterations, 0 as acc {
+    let total_len = per 0..iterations, 0 as acc {
         let Ok(parsed) = Json::parse(payload) else {
             panic("benchmark failed")
         }

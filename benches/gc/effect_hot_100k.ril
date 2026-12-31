@@ -18,13 +18,13 @@ eff Yield {
 }
 
 fn run_fn_effect(n: int) @Counter -> int {
-    for 0..n as i, 0 as acc {
+    per 0..n as i, 0 as acc {
         acc + Counter::step(i & 7)
     }
 }
 
 fn run_tail_ctl(n: int) @TailAcc -> int {
-    for 0..n as i, 0 as acc {
+    per 0..n as i, 0 as acc {
         acc + TailAcc::add(i & 7)
     }
 }
@@ -54,7 +54,7 @@ fn main() -> () {
             yield_sum += v
             Ctl::resume(k)
         }
-        for 0..2000 as i {
+        per 0..2000 as i {
             Yield::emit(i * 2)
         }
     }

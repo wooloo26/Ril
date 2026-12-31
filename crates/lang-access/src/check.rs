@@ -669,7 +669,7 @@ fn collect_scoped<'a>(
                             | Expr::If { is_meta: true, .. }
                             | Expr::Match { is_meta: true, .. }
                             | Expr::GuardMatch { is_meta: true, .. }
-                            | Expr::For { is_meta: true, .. }
+                            | Expr::Per { is_meta: true, .. }
                     ) =>
                 {
                     if filter.tainted_stmt_spans.contains(&stmt_node.span)

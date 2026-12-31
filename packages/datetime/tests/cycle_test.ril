@@ -6,7 +6,7 @@ meta[Test::Case, Test::timeout_ms(60000)]
 fn gregorian_cycle() @no(gc) -> () {
     -- Days in years 1..1969, ending just before the epoch.
     let before_epoch = 1969 * 365 + 1969 / 4 - 1969 / 100 + 1969 / 400
-    for 0..400 as i {
+    per 0..400 as i {
         let y = i - 200
         let completed = y - 1
         -- Convert truncated division to floor for negative years.
@@ -16,7 +16,7 @@ fn gregorian_cycle() @no(gc) -> () {
         let jan1 = completed * 365 + y4 - y100 + y400 - before_epoch
         let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
         let days = if leap { 366 } else { 365 }
-        for 0..days as k {
+        per 0..days as k {
             let n = jan1 + k
             let Ok(d) = Datetime::Date::from_unix_days(n) else { panic("date out of range") }
             let m = Datetime::Date::month(d)

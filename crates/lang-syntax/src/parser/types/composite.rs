@@ -37,8 +37,8 @@ impl Parser<'_> {
             }
             let field_start = self.current().span;
             let attrs = self.member_attributes()?;
-            if !pattern && attrs.is_empty() && fields.is_empty() && self.is("for") {
-                let (_, _, pattern, iterable) = self.parse_for_clause(false)?;
+            if !pattern && attrs.is_empty() && fields.is_empty() && self.is("per") {
+                let (_, _, pattern, iterable) = self.parse_per_clause(false)?;
                 self.skip_lines();
                 self.require("->")?;
                 self.skip_lines();

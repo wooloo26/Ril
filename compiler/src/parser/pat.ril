@@ -415,9 +415,9 @@ fn parse_record_pattern() @Parser -> new !<Pattern, Diagnostic> {
 
 fn pattern_list_var_span(items: []PatternId) @Parser -> ?Span {
     let n = len(items)
-    for 0..n as i {
+    per 0..n as i {
         if let Some(sp) = pattern_var_span(items[i]) {
-            break Some(sp)
+            leave Some(sp)
         }
     } else {
         None
@@ -436,13 +436,13 @@ pkg fn pattern_var_span(id: PatternId) @Parser -> ?Span {
         Pattern::DynamicConstructor(.., Some(pid)) -> pattern_var_span(pid)
         Pattern::RecordPat(fields, _) -> {
             let n = len(fields)
-            for 0..n as i {
+            per 0..n as i {
                 let f = fields[i]
                 if f.storage._.variable {
                     return Some(f.storage._.keyword_span ?? f.name._.span)
                 }
                 if let Some(pid) = f.pattern && let Some(sp) = pattern_var_span(pid) {
-                    break Some(sp)
+                    leave Some(sp)
                 }
             } else {
                 None
@@ -459,7 +459,7 @@ fn mode_forbidden_in_let(mode: Mode, allow_read_mode: bool) -> bool {
 }
 
 fn pattern_list_forbidden_mode_span(items: []PatternId, allow_ref: bool) @Parser -> ?Span {
-    for items as pid {
+    per items as pid {
         if let Some(sp) = pattern_forbidden_mode_span(pid, allow_ref) {
             return Some(sp)
         }
@@ -478,7 +478,7 @@ pkg fn pattern_forbidden_mode_span(id: PatternId, allow_ref: bool) @Parser -> ?S
         Pattern::Constructor(_, Some(items)) -> pattern_list_forbidden_mode_span(items, allow_ref)
         Pattern::DynamicConstructor(.., Some(pid)) -> pattern_forbidden_mode_span(pid, allow_ref)
         Pattern::RecordPat(fields, _) -> {
-            for fields as f {
+            per fields as f {
                 if mode_forbidden_in_let(f.storage._.mode, allow_ref) {
                     return Some(f.storage._.mode_span ?? f.name._.span)
                 }

@@ -566,7 +566,7 @@ fn test_net_sim_split_full_duplex_reunite_shutdown_eof_and_read_buffer() -> () {
                         Err(e) -> panic(Net::message(e))
                     }
                     if len(chunk) == 0 {
-                        break
+                        leave
                     }
                     Bytes::Builder::push_slice(mut acc, chunk)
                     recur()
@@ -760,7 +760,7 @@ fn test_net_host_split_full_duplex_reunite_shutdown_keepalive_and_read_buffer() 
                     Err(e) -> panic(Net::message(e))
                 }
                 if len(chunk) == 0 {
-                    break
+                    leave
                 }
                 Bytes::Builder::push_slice(mut acc, chunk)
                 recur()
@@ -835,7 +835,7 @@ fn test_net_host_split_full_duplex_reunite_shutdown_keepalive_and_read_buffer() 
                     Ok(n, b) -> {
                         if n == 0 {
                             Sys::Buffer::free(b)
-                            break
+                            leave
                         }
                         if n <= len(ref b) {
                             Bytes::Builder::push_slice(mut out, Bytes::from_slice(ref b, 0, n))
@@ -949,7 +949,7 @@ fn simulated_allocation_wraps_after_last_port() -> () {
     with Time::simulate(0)
     Net::simulate(action: \-> {
         let any = Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })
-        for 40000..=Int::U16_MAX as want {
+        per 40000..=Int::U16_MAX as want {
             let s = Test::expect_ok(Net::Udp::bind(any))
             defer Net::Udp::close_socket(s)
             let picked = Test::expect_ok(Net::Udp::local_address(ref s))

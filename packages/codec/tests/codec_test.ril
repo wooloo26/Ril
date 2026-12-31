@@ -87,9 +87,9 @@ fn url_percent_query_and_parse() -> () {
 
 meta[Test::Case]
 fn varint_leb128_and_zigzag() -> () {
-    let mut buf: [16]U8 = [for 0..16 -> 0]
+    let mut buf: [16]U8 = [per 0..16 -> 0]
     let u_cases: []U64 = [0, 1, 127, 128, 16383, 16384, 0xFFFFFFFF, U64_MAX]
-    for u_cases as v {
+    per u_cases as v {
         let written = Test::expect_ok(Varint::encode_u64(v, mut buf, offset: 0))
         Test::assert_eq(written, Varint::encoded_len_u64(v))
         let (decoded, used) = Test::expect_ok(Varint::decode_u64(ref buf, offset: 0))
@@ -103,7 +103,7 @@ fn varint_leb128_and_zigzag() -> () {
     Test::assert_eq(buf[1], 0x01)
 
     let i_cases: []I64 = [0, -1, 1, -2, 2, -64, 64, -1000000, 1000000, I64_MIN, I64_MAX]
-    for i_cases as v {
+    per i_cases as v {
         let written = Test::expect_ok(Varint::encode_i64(v, mut buf, offset: 2))
         let (decoded, used) = Test::expect_ok(Varint::decode_i64(ref buf, offset: 2))
         Test::assert_eq(decoded, v)
@@ -164,7 +164,7 @@ fn cobs_framing_roundtrip() -> () {
     let sample = bytes"\x11\x22\x00\x33\x00\x00\x44"
     let enc = Test::expect_ok(Cobs::encode(sample))
     -- COBS output never contains 0x00.
-    for enc as byte {
+    per enc as byte {
         Test::assert(byte != 0)
     }
     Test::assert_eq(Test::expect_ok(Cobs::decode(enc)), sample)
@@ -239,8 +239,8 @@ fn uuid_and_ulid_roundtrip() -> () {
 fn verify_nogc_primitives() @no(gc) -> !<(), Codec::Error> {
     -- Base64 zero-GC encode_into / decode_into.
     let src: [3]U8 = ['f', 'o', 'o']
-    let mut b64: [8]U8 = [for 0..8 -> 0]
-    let mut out: [8]U8 = [for 0..8 -> 0]
+    let mut b64: [8]U8 = [per 0..8 -> 0]
+    let mut out: [8]U8 = [per 0..8 -> 0]
     let n_enc = Base64::encode_into(src, mut b64)?
     Test::assert(n_enc == 4 && b64[0] == 'Z' && b64[3] == 'v')
     let b64_4: [4]U8 = [b64[0], b64[1], b64[2], b64[3]]
@@ -249,12 +249,12 @@ fn verify_nogc_primitives() @no(gc) -> !<(), Codec::Error> {
 
     -- URL percent zero-GC.
     let raw_url: [3]U8 = ['a', ' ', 'b']
-    let mut enc_url: [8]U8 = [for 0..8 -> 0]
+    let mut enc_url: [8]U8 = [per 0..8 -> 0]
     let u_len = Url::encode_component_into(raw_url, mut enc_url)?
     Test::assert(u_len == 5 && enc_url[1] == '%' && enc_url[2] == '2' && enc_url[3] == '0')
 
     -- Varint zero-GC (C11 unboxed).
-    let mut vbuf: [10]U8 = [for 0..10 -> 0]
+    let mut vbuf: [10]U8 = [per 0..10 -> 0]
     let vn = Varint::encode_i32(-300, mut vbuf, offset: 0)?
     Test::assert(vn == 2)
     let (vval, vused): (I32, U62) = Varint::decode_i32(ref vbuf, offset: 0)?
@@ -267,8 +267,8 @@ fn verify_nogc_primitives() @no(gc) -> !<(), Codec::Error> {
 
     -- COBS zero-GC.
     let csrc: [4]U8 = [0x11, 0x00, 0x22, 0x33]
-    let mut cenc: [8]U8 = [for 0..8 -> 0]
-    let mut cdec: [8]U8 = [for 0..8 -> 0]
+    let mut cenc: [8]U8 = [per 0..8 -> 0]
+    let mut cdec: [8]U8 = [per 0..8 -> 0]
     let cn = Cobs::encode_into(csrc, mut cenc)?
     Test::assert(cn == 5)
     let cenc5: [5]U8 = [cenc[0], cenc[1], cenc[2], cenc[3], cenc[4]]
@@ -279,13 +279,13 @@ fn verify_nogc_primitives() @no(gc) -> !<(), Codec::Error> {
     let mut rng = Random::Rng::from_seed(7)
     let ms: Uuid::TimestampMs = Uuid::TIMESTAMP_LIMIT - 1
     let u7 = Uuid::v7_from_rng(ms, mut rng)
-    let mut ustr: [36]U8 = [for 0..36 -> 0]
+    let mut ustr: [36]U8 = [per 0..36 -> 0]
     let un = Uuid::write_string(u7, mut ustr, offset: 0)?
     Test::assert(un == 36)
     let u7_back = Uuid::parse_bytes(ref ustr)?
     Test::assert(Uuid::equal(u7_back, u7))
     let ul = Uuid::Ulid::from_rng(ms, mut rng)
-    let mut lstr: [26]U8 = [for 0..26 -> 0]
+    let mut lstr: [26]U8 = [per 0..26 -> 0]
     let ln = Uuid::Ulid::write_string(ul, mut lstr, offset: 0)?
     Test::assert(ln == 26)
     let ul_back = Uuid::Ulid::parse_bytes(ref lstr)?

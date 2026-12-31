@@ -13,7 +13,7 @@ fn main() -> () {
             Array::push(mut out, v)
             Ctl::resume(k)
         }
-        for 0..200 as i {
+        per 0..200 as i {
             Yield::emit(i * 2)
         }
     }

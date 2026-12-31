@@ -8,8 +8,8 @@ use compress/zstd
 -- Strict `@no(alloc)` C11 test verifying pure-Ril LZ4 block compression with zero C dependencies.
 meta[Test::Case]
 fn compress_lz4_nogc_c11() @no(alloc) -> () {
-    let mut src: [64]U8 = [for 0..64 -> 0]
-    for 0..64 as i {
+    let mut src: [64]U8 = [per 0..64 -> 0]
+    per 0..64 as i {
         -- Highly repetitive 4-byte pattern ("ABCD" x 16) to exercise LZ4 match emission & RLE decode.
         let m = i % 4
         let b: U8 = match m {
@@ -20,7 +20,7 @@ fn compress_lz4_nogc_c11() @no(alloc) -> () {
         }
         src[i] = b
     }
-    let mut comp: [64]U8 = [for 0..64 -> 0]
+    let mut comp: [64]U8 = [per 0..64 -> 0]
     let comp_len = match Lz4::compress_block_slice(ref src, mut comp) {
         Ok(count) -> count
         Err(error) -> Test::fail(Compress::wire_error_message(error))
@@ -28,13 +28,13 @@ fn compress_lz4_nogc_c11() @no(alloc) -> () {
     Test::assert(comp_len > 0 && comp_len < len(ref src))
 
     -- Decompress exact compressed prefix range into `out` with zero allocation.
-    let mut out: [64]U8 = [for 0..64 -> 0]
+    let mut out: [64]U8 = [per 0..64 -> 0]
     let dec_len = match Lz4::decompress_block_range(ref comp, 0, comp_len, mut out) {
         Ok(count) -> count
         Err(error) -> Test::fail(Compress::wire_error_message(error))
     }
     Test::assert(dec_len == 64)
-    for 0..64 as i {
+    per 0..64 as i {
         Test::assert(out[i] == src[i])
     }
 }
@@ -42,7 +42,7 @@ fn compress_lz4_nogc_c11() @no(alloc) -> () {
 meta[Test::Case]
 fn compress_lz4_framed_roundtrip_all_targets() -> () {
     let mut b = Bytes::Builder::create()
-    for 0..40 {
+    per 0..40 {
         Bytes::Builder::push(mut b, String::encode_utf8("Ril zero-GC LZ4 block compression! "))
     }
     let payload = Bytes::Builder::finish(ref b)
@@ -83,7 +83,7 @@ meta[Platform::Targets::(["native"])]
 meta[Test::Case, Test::tag("native_ffi")]
 fn compress_deflate_zlib_gzip_and_zstd_streaming() @io -> () {
     let mut b = Bytes::Builder::create()
-    for 0..100 {
+    per 0..100 {
         Bytes::Builder::push(
             mut b,
             String::encode_utf8("Baldur-scale save archive chunk 0123456789\n"),
@@ -92,7 +92,7 @@ fn compress_deflate_zlib_gzip_and_zstd_streaming() @io -> () {
     let payload = Bytes::Builder::finish(ref b)
 
     -- Raw Deflate, Zlib, and Gzip one-shot roundtrips
-    for [Compress::Format::Raw, Compress::Format::Zlib, Compress::Format::Gzip] as fmt {
+    per [Compress::Format::Raw, Compress::Format::Zlib, Compress::Format::Gzip] as fmt {
         let comp = Test::expect_ok(Deflate::compress(payload, fmt, 6))
         Test::assert(len(comp) < len(payload) / 5)
         let dec = Test::expect_ok(Deflate::decompress(comp, fmt))
@@ -137,7 +137,7 @@ meta[Platform::Targets::(["native"])]
 meta[Test::Case, Test::tag("native_ffi")]
 fn native_empty_multiple_drains_and_truncated_frames() @io -> () {
     let large = String::encode_utf8(String::repeat("streaming", 10000))
-    for [bytes"", large] as payload {
+    per [bytes"", large] as payload {
         let stream = Test::expect_ok(Deflate::compress(payload))
         Test::assert_eq(Test::expect_ok(Deflate::decompress(stream)), payload)
         let frame = Test::expect_ok(Zstd::compress(payload))

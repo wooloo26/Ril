@@ -166,7 +166,7 @@ pub fn format_console(record: Record) -> str {
         String::Builder::push(mut b, ": ")
     }
     String::Builder::push(mut b, record._.message)
-    for record._.fields as f {
+    per record._.fields as f {
         String::Builder::push(mut b, " ")
         String::Builder::push(mut b, f._.key)
         String::Builder::push(mut b, "=")
@@ -186,7 +186,7 @@ pub fn format_json_line(record: Record) -> str {
     String::Builder::push(mut b, Json::escape_str(record._.message))
     if len(record._.fields) > 0 {
         String::Builder::push(mut b, ",\"fields\":{{")
-        for 0..len(record._.fields) as i {
+        per 0..len(record._.fields) as i {
             if i > 0 {
                 String::Builder::push(mut b, ",")
             }

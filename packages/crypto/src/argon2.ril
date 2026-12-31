@@ -257,12 +257,12 @@ mut fn blake2b_compress(
     if offset > len(ref block) || 128 > len(ref block) - offset {
         return
     }
-    let mut m: [16]U64 = [for 0..16 -> 0]
-    for 0..16 as i {
+    let mut m: [16]U64 = [per 0..16 -> 0]
+    per 0..16 as i {
         m[i] = Endian::read_u64_le(ref block, offset + i * 8)
     }
-    let mut h: [8]U64 = [for 0..8 -> 0]
-    for 0..8 as i {
+    let mut h: [8]U64 = [per 0..8 -> 0]
+    per 0..8 as i {
         let hi64: U64 = h_hi[i]
         let lo64: U64 = h_lo[i]
         h[i] = (hi64 << 32) | lo64
@@ -285,7 +285,7 @@ mut fn blake2b_compress(
         if is_last { blake2b_iv(6) ^ 0xFFFFFFFFFFFFFFFF } else { blake2b_iv(6) },
         blake2b_iv(7),
     ]
-    for 0..12 as r {
+    per 0..12 as r {
         blake2b_g(mut v, 0, 4, 8, 12, m[blake2b_sigma(r, 0)], m[blake2b_sigma(r, 1)])
         blake2b_g(mut v, 1, 5, 9, 13, m[blake2b_sigma(r, 2)], m[blake2b_sigma(r, 3)])
         blake2b_g(mut v, 2, 6, 10, 14, m[blake2b_sigma(r, 4)], m[blake2b_sigma(r, 5)])
@@ -295,7 +295,7 @@ mut fn blake2b_compress(
         blake2b_g(mut v, 2, 7, 8, 13, m[blake2b_sigma(r, 12)], m[blake2b_sigma(r, 13)])
         blake2b_g(mut v, 3, 4, 9, 14, m[blake2b_sigma(r, 14)], m[blake2b_sigma(r, 15)])
     }
-    for 0..8 as i {
+    per 0..8 as i {
         let nh = h[i] ^ v[i] ^ v[i + 8]
         h_lo[i] = nh & 0xFFFFFFFF
         h_hi[i] = (nh >> 32) & 0xFFFFFFFF
@@ -450,9 +450,9 @@ mut fn blake2b_compress_state(
 }
 
 fn blake2b_create(out_len: 1..=64) -> new Blake2b {
-    let mut lo_a: [8]U32 = [for 0..8 -> 0]
-    let mut hi_a: [8]U32 = [for 0..8 -> 0]
-    for 0..8 as i {
+    let mut lo_a: [8]U32 = [per 0..8 -> 0]
+    let mut hi_a: [8]U32 = [per 0..8 -> 0]
+    per 0..8 as i {
         let iv = blake2b_iv(i)
         let w = if i == 0 { iv ^ (0x01010000 | out_len) } else { iv }
         lo_a[i] = w & 0xFFFFFFFF
@@ -514,11 +514,11 @@ mut fn blake2b_add_total(mut st: Blake2b, delta: U32) -> U64 {
 
 mut fn blake2b_update(mut st: Blake2b, ref data: []U8) -> () {
     let n = len(ref data)
-    for 0..n as i {
+    per 0..n as i {
         if st._.buf_len == 128 {
             let t = blake2b_add_total(mut st, 128)
-            let mut tmp: [128]U8 = [for 0..128 -> 0]
-            for 0..128 as bi {
+            let mut tmp: [128]U8 = [per 0..128 -> 0]
+            per 0..128 as bi {
                 tmp[bi] = b2_get_u8(ref st, bi)
             }
             blake2b_compress_state(mut st, ref tmp, 0, t, false)
@@ -542,12 +542,12 @@ mut fn blake2b_finish_into(mut st: Blake2b, mut dst: [n]U8, offset: U62) -> ()
 where -> Len<dst> == Len<Pre<dst>> {
     let bl = st._.buf_len
     let t = blake2b_add_total(mut st, bl)
-    let mut tmp: [128]U8 = [for 0..128 -> 0]
-    for 0..bl as i {
+    let mut tmp: [128]U8 = [per 0..128 -> 0]
+    per 0..bl as i {
         tmp[i] = b2_get_u8(ref st, i)
     }
     blake2b_compress_state(mut st, ref tmp, 0, t, true)
-    let mut full: [64]U8 = [for 0..64 -> 0]
+    let mut full: [64]U8 = [per 0..64 -> 0]
     let lo_out: [8]U32 = [
         st._.lo0,
         st._.lo1,
@@ -568,13 +568,13 @@ where -> Len<dst> == Len<Pre<dst>> {
         st._.hi6,
         st._.hi7,
     ]
-    for 0..8 as i {
+    per 0..8 as i {
         Endian::write_u32_le(mut full, i * 8, lo_out[i])
         Endian::write_u32_le(mut full, i * 8 + 4, hi_out[i])
     }
     let out_n = st._.out_len
     let dst_len = len(ref dst)
-    for 0..out_n as i {
+    per 0..out_n as i {
         if i < 64 && offset < dst_len && i < dst_len - offset {
             dst[offset + i] = full[i]
         }
@@ -595,13 +595,13 @@ where -> Len<dst> == Len<Pre<dst>> {
         blake2b_finish_into(mut h, mut dst, 0)
         return
     }
-    let mut v: [64]U8 = [for 0..64 -> 0]
+    let mut v: [64]U8 = [per 0..64 -> 0]
     let mut h0 = blake2b_create(64)
     blake2b_update_u32_le(mut h0, out_len)
     blake2b_update(mut h0, ref seed)
     blake2b_finish_into(mut h0, mut v, 0)
     let dst_len = len(ref dst)
-    for 0..32 as i {
+    per 0..32 as i {
         if i < dst_len {
             dst[i] = v[i]
         }
@@ -617,12 +617,12 @@ where -> Len<dst> == Len<Pre<dst>> {
             if pos <= dst_len {
                 blake2b_finish_into(mut ht, mut dst, pos)
             }
-            break
+            leave
         }
         let mut hn = blake2b_create(64)
         blake2b_update(mut hn, ref v)
         blake2b_finish_into(mut hn, mut v, 0)
-        for 0..32 as i {
+        per 0..32 as i {
             if pos + i < dst_len {
                 dst[pos + i] = v[i]
             }
@@ -685,38 +685,38 @@ mut fn argon2_compress_in_buf(
         128 > mlen - work_z {
         return
     }
-    for 0..128 as i {
+    per 0..128 as i {
         let r = mem[x_base + i] ^ mem[y_base + i]
         mem[work_r + i] = r
         mem[work_z + i] = r
     }
-    let mut tmp: [16]U64 = [for 0..16 -> 0]
+    let mut tmp: [16]U64 = [per 0..16 -> 0]
     -- Row-wise P over 8 rows of 16 words.
-    for 0..8 as row {
+    per 0..8 as row {
         let rbase = work_z + row * 16
-        for 0..16 as k {
+        per 0..16 as k {
             tmp[k] = mem[rbase + k]
         }
         permute_p16(mut tmp)
-        for 0..16 as k {
+        per 0..16 as k {
             mem[rbase + k] = tmp[k]
         }
     }
     -- Column-wise P over 8 pairs of columns (`2*col`, `2*col + 1`) across all 8 rows.
-    for 0..8 as col {
-        for 0..8 as row {
+    per 0..8 as col {
+        per 0..8 as row {
             let idx = work_z + row * 16 + col * 2
             tmp[row * 2] = mem[idx]
             tmp[row * 2 + 1] = mem[idx + 1]
         }
         permute_p16(mut tmp)
-        for 0..8 as row {
+        per 0..8 as row {
             let idx = work_z + row * 16 + col * 2
             mem[idx] = tmp[row * 2]
             mem[idx + 1] = tmp[row * 2 + 1]
         }
     }
-    for 0..128 as i {
+    per 0..128 as i {
         let val = mem[work_z + i] ^ mem[work_r + i]
         if xor_dst {
             mem[dst_base + i] = mem[dst_base + i] ^ val
@@ -746,7 +746,7 @@ mut fn next_argon2i_addresses(
     if input_base > mlen || 128 > mlen - input_base || addr_base > mlen || 128 > mlen - addr_base {
         return
     }
-    for 0..128 as i {
+    per 0..128 as i {
         mem[input_base + i] = 0
     }
     mem[input_base] = pass
@@ -828,7 +828,7 @@ where -> Len<out> == Len<Pre<out>> {
     blake2b_update(mut h0_st, ref secret)
     blake2b_update_u32_le(mut h0_st, len(ref associated_data) & 0xFFFFFFFF)
     blake2b_update(mut h0_st, ref associated_data)
-    let mut h0_seed: [72]U8 = [for 0..72 -> 0]
+    let mut h0_seed: [72]U8 = [per 0..72 -> 0]
     blake2b_finish_into(mut h0_st, mut h0_seed, 0)
 
     -- Scratch 1024-byte buffer in zero-GC manual memory for H'(1024, ...).
@@ -841,14 +841,14 @@ where -> Len<out> == Len<Pre<out>> {
     }
 
     -- Fill first two blocks of every lane: B[lane][0] and B[lane][1].
-    for 0..p as lane {
+    per 0..p as lane {
         let lane_u62: U62 = lane
-        for 0..2 as blk_idx {
+        per 0..2 as blk_idx {
             Endian::write_u32_le(mut h0_seed, 64, blk_idx)
             Endian::write_u32_le(mut h0_seed, 68, lane)
             h_prime_into(ref h0_seed, 1024, mut blk_bytes)
             let base: U62 = (lane_u62 * lane_len + blk_idx) * 128
-            for 0..128 as w {
+            per 0..128 as w {
                 if base < len(ref mem) && w < len(ref mem) - base &&
                     w * 8 + 8 <= len(ref blk_bytes) {
                     mem[base + w] = Endian::read_u64_le(ref blk_bytes, w * 8)
@@ -860,10 +860,10 @@ where -> Len<out> == Len<Pre<out>> {
 
     -- Execute `t_cost` passes across 4 slices and `p` lanes.
     -- lint: allow(deep_nesting) -- keep the pass, slice, lane and segment traversal in specification order
-    for 0..t_cost as pass {
-        for 0..4 as slice {
+    per 0..t_cost as pass {
+        per 0..4 as slice {
             let data_independent = pass == 0 && slice < 2
-            for 0..p as lane {
+            per 0..p as lane {
                 let lane_u62: U62 = lane
                 let start_idx: U32 = if pass == 0 && slice == 0 { 2 } else { 0 }
                 var addr_counter: U32 = 0
@@ -884,7 +884,7 @@ where -> Len<out> == Len<Pre<out>> {
                         addr_counter,
                     )
                 }
-                for start_idx..segment_len as idx {
+                per start_idx..segment_len as idx {
                     let cur_col: U32 = slice * segment_len + idx
                     let prev_col: U32 = if cur_col == 0 { lane_len - 1 } else { cur_col - 1 }
                     let prev_base: U62 = (lane_u62 * lane_len + prev_col) * 128
@@ -974,9 +974,9 @@ where -> Len<out> == Len<Pre<out>> {
 
     -- Finalize: XOR the last column of all lanes into `work_r`, serialize LE, and run `H'(tag_len, C)`.
     let last_col: U62 = lane_len - 1
-    for 0..128 as w {
+    per 0..128 as w {
         var acc: U64 = 0
-        for 0..p as lane {
+        per 0..p as lane {
             let lane_u62: U62 = lane
             let idx = (lane_u62 * lane_len + last_col) * 128 + w
             if idx < len(ref mem) {

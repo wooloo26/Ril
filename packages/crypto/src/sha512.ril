@@ -105,8 +105,8 @@ pkg mut fn compress_block_arr(mut h_lo: [8]U32, mut h_hi: [8]U32, ref block: []U
     if offset > len(ref block) || 128 > len(ref block) - offset {
         return
     }
-    let mut w: [16]U64 = [for 0..16 -> 0]
-    for 0..16 as i {
+    let mut w: [16]U64 = [per 0..16 -> 0]
+    per 0..16 as i {
         w[i] = Endian::read_u64_be(ref block, offset + i * 8)
     }
     var a = pack_u64(h_lo[0], h_hi[0])
@@ -117,7 +117,7 @@ pkg mut fn compress_block_arr(mut h_lo: [8]U32, mut h_hi: [8]U32, ref block: []U
     var f = pack_u64(h_lo[5], h_hi[5])
     var g = pack_u64(h_lo[6], h_hi[6])
     var hh = pack_u64(h_lo[7], h_hi[7])
-    for 0..80 as t {
+    per 0..80 as t {
         let wt: U64 = if t < 16 {
             w[t]
         } else {
@@ -434,7 +434,7 @@ pub sub Sha512 {
             let need: 0..=128 = 128 - state._.block_len
             let take = if n < need { n } else { need }
             let base = state._.block_len
-            for 0..take as i {
+            per 0..take as i {
                 if base + i < 128 && i < n {
                     set_b_u8(mut state, base + i, data[i])
                 }
@@ -445,8 +445,8 @@ pub sub Sha512 {
             }
             pos = take
             if state._.block_len == 128 {
-                let mut tmp: [128]U8 = [for 0..128 -> 0]
-                for 0..128 as i {
+                let mut tmp: [128]U8 = [per 0..128 -> 0]
+                per 0..128 as i {
                     tmp[i] = get_b_u8(ref state, i)
                 }
                 compress_state(mut state, ref tmp, 0)
@@ -455,7 +455,7 @@ pub sub Sha512 {
         }
         let rem_after = n - pos
         let full_blocks = rem_after / 128
-        for 0..full_blocks {
+        per 0..full_blocks {
             if pos + 128 <= n {
                 compress_state(mut state, ref data, pos)
                 pos += 128
@@ -463,7 +463,7 @@ pub sub Sha512 {
         }
         let tail = n - pos
         if tail > 0 && tail < 128 {
-            for 0..tail as i {
+            per 0..tail as i {
                 set_b_u8(mut state, i, data[pos + i])
             }
             state._.block_len = tail
@@ -509,9 +509,9 @@ pub sub Sha512 {
             state._.hi6,
             state._.hi7,
         ]
-        let mut pad: [128]U8 = [for 0..128 -> 0]
+        let mut pad: [128]U8 = [per 0..128 -> 0]
         let bl = state._.block_len
-        for 0..bl as i {
+        per 0..bl as i {
             pad[i] = get_b_u8(ref state, i)
         }
         if bl < 128 {
@@ -519,7 +519,7 @@ pub sub Sha512 {
         }
         if bl >= 112 {
             Super::compress_block_arr(mut h_lo, mut h_hi, ref pad, 0)
-            for 0..128 as i {
+            per 0..128 as i {
                 pad[i] = 0
             }
         }
@@ -532,7 +532,7 @@ pub sub Sha512 {
         Endian::write_u32_be(mut pad, 120, bit_hi)
         Endian::write_u32_be(mut pad, 124, bit_lo)
         Super::compress_block_arr(mut h_lo, mut h_hi, ref pad, 0)
-        for 0..8 as i {
+        per 0..8 as i {
             Endian::write_u32_be(mut dst, offset + i * 8, h_hi[i])
             Endian::write_u32_be(mut dst, offset + i * 8 + 4, h_lo[i])
         }
@@ -540,7 +540,7 @@ pub sub Sha512 {
 
     -- Finalizes `state` and returns the 64-byte digest as immutable `bytes`.
     pub ref fn finish(ref state: Sha512) -> bytes |> LenEq<Super::DIGEST_LEN> {
-        let mut out: [Super::DIGEST_LEN]U8 = [for 0..Super::DIGEST_LEN -> 0]
+        let mut out: [Super::DIGEST_LEN]U8 = [per 0..Super::DIGEST_LEN -> 0]
         write_digest(ref state, mut out, 0)
         Bytes::from_u8(ref out)
     }

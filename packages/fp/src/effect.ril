@@ -186,7 +186,7 @@ pub fn filter_emit<T, R, @E>(
 
 -- Emits every element of slice `xs` in order.
 pub ref fn emit_slice<T>(ref xs: []T) @Emit<T> -> () {
-    for ref xs as item {
+    per ref xs as item {
         Emit<T>::send(item)
     }
 }

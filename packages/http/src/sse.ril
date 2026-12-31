@@ -32,7 +32,7 @@ pub fn format_event(ev: Event) -> bytes {
         Bytes::Builder::push_u8(mut b, 10)
     }
     let lines = String::split(ev._.data, "\n")
-    for lines as line {
+    per lines as line {
         Bytes::Builder::push(mut b, bytes"data: ")
         Bytes::Builder::push_str(mut b, line)
         Bytes::Builder::push_u8(mut b, 10)
@@ -135,10 +135,10 @@ pub sub Parser {
             "id" -> {
                 let raw = String::encode_utf8(value)
                 var has_nul = false
-                for raw as byte {
+                per raw as byte {
                     if byte == 0 {
                         has_nul = true
-                        break
+                        leave
                     }
                 }
                 if !has_nul {
@@ -158,12 +158,12 @@ pub sub Parser {
     pub mut fn feed(mut p: Parser, chunk: bytes) -> new !<[]Super::Event, Http::Error> {
         let mut out: []Super::Event = []
         let n = len(chunk)
-        for 0..n as i {
+        per 0..n as i {
             let b = chunk[i]
             if p._.skip_next_lf {
                 p._.skip_next_lf = false
                 if b == 10 {
-                    continue
+                    onward
                 }
             }
             if b == 10 || b == 13 {

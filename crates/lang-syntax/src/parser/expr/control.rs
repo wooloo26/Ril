@@ -44,7 +44,7 @@ impl Parser<'_> {
         })
     }
 
-    pub(super) fn for_expr(
+    pub(super) fn per_expr(
         &mut self,
         is_meta: bool,
         start: lang_source::span::Span,
@@ -55,27 +55,27 @@ impl Parser<'_> {
                 .error(
                     Code::E0120,
                     self.peek_token(1).map_or(start, |t| t.span),
-                    "'@diverge' is not allowed on 'for' because finite iteration is guaranteed to terminate",
+                    "'@diverge' is not allowed on 'per' because finite iteration is guaranteed to terminate",
                 )
                 .with_help(
                     "remove `@diverge`, or use `loop @diverge ...` for potentially non-terminating loops",
                 ));
         }
-        let (mode, mode_span, pattern, source) = self.parse_for_clause(!is_meta)?;
+        let (mode, mode_span, pattern, source) = self.parse_per_clause(!is_meta)?;
         self.skip_lines();
         if is_meta {
             if self.is(",") {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "'meta for' does not accept an accumulator state",
+                    "'meta per' does not accept an accumulator state",
                 ));
             }
             if self.is("where") {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "'where' loop clauses are not allowed on 'meta for'",
+                    "'where' loop clauses are not allowed on 'meta per'",
                 ));
             }
             let body = self.block()?;
@@ -87,10 +87,10 @@ impl Parser<'_> {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "'else' exit block is not allowed on 'meta for'",
+                    "'else' exit block is not allowed on 'meta per'",
                 ));
             }
-            return Ok(Expr::For {
+            return Ok(Expr::Per {
                 is_meta: true,
                 source,
                 mode,
@@ -123,10 +123,10 @@ impl Parser<'_> {
                         .error(
                             Code::E0120,
                             var_span,
-                            "'var' is not allowed on 'for' accumulator bindings; update the accumulator by returning or continuing with the next value",
+                            "'var' is not allowed on 'per' accumulator bindings; update the accumulator by returning or continuing with the next value",
                         )
                         .with_help(
-                            "remove `var` and return the updated accumulator value at the end of the body or via `continue next_val`",
+                            "remove `var` and return the updated accumulator value at the end of the body or via `onward next_val`",
                         ));
                 }
                 state = Some(Box::new(LoopInit {
@@ -142,7 +142,7 @@ impl Parser<'_> {
                             .error(
                                 Code::E0120,
                                 self.current().span,
-                                "fold 'for' accepts a single accumulator state; group multiple states into a tuple pattern or use 'loop'",
+                                "fold 'per' accepts a single accumulator state; group multiple states into a tuple pattern or use 'loop'",
                             )
                             .with_help(
                                 "combine states into a tuple `(a, b)` or switch to `loop a0 as a, b0 as b { ... recur(...) }`",
@@ -164,10 +164,10 @@ impl Parser<'_> {
                     .error(
                         Code::E0120,
                         else_span,
-                        "fold 'for' returns its final accumulator on normal exit and does not accept an 'else' block",
+                        "fold 'per' returns its final accumulator on normal exit and does not accept an 'else' block",
                     )
                     .with_help(
-                        "remove `else`, or omit the accumulator state if you want a search loop with `break val` / `else`",
+                        "remove `else`, or omit the accumulator state if you want a search loop with `leave val` / `else`",
                     ));
             }
             self.skip_lines();
@@ -175,7 +175,7 @@ impl Parser<'_> {
         } else {
             None
         };
-        Ok(Expr::For {
+        Ok(Expr::Per {
             is_meta: false,
             source,
             mode,
@@ -280,10 +280,10 @@ impl Parser<'_> {
                 .error(
                     Code::E0120,
                     start,
-                    "'recur' jumps require '(...)' arguments; use 'loop' or 'for' to start a loop",
+                    "'recur' jumps require '(...)' arguments; use 'loop' or 'per' to start a loop",
                 )
                 .with_help(
-                    "use `for xs as x { ... }` for finite iteration, `loop s0 as s { ... recur(s1) }` for general loops, or `recur(args)` inside a `loop`",
+                    "use `per xs as x { ... }` for finite iteration, `loop s0 as s { ... recur(s1) }` for general loops, or `recur(args)` inside a `loop`",
                 ));
         }
         self.open("(", ")", Layout::List)?;
@@ -339,13 +339,13 @@ impl Parser<'_> {
         self.separators();
         let mut arms = Vec::new();
         while !self.is("}") {
-            if (self.is("meta") && self.next_text() == "for") || self.is("for") {
+            if (self.is("meta") && self.next_text() == "per") || self.is("per") {
                 let start = self.current().span;
                 let is_meta = self.eat("meta");
-                let (_, _, pattern, source) = self.parse_for_clause(false)?;
+                let (_, _, pattern, source) = self.parse_per_clause(false)?;
                 self.skip_lines();
                 let inner = self.parse_match_arms_block()?;
-                arms.push(MatchArm::MetaFor {
+                arms.push(MatchArm::MetaPer {
                     is_meta,
                     pattern,
                     source,
@@ -561,8 +561,8 @@ impl Parser<'_> {
     ) -> Result<Expr> {
         self.open(".{", "}", Layout::List)?;
         self.skip_lines();
-        if self.is("for") {
-            let (_, _, pattern, iterable) = self.parse_for_clause(false)?;
+        if self.is("per") {
+            let (_, _, pattern, iterable) = self.parse_per_clause(false)?;
             self.skip_lines();
             self.require("->")?;
             self.skip_lines();
@@ -634,8 +634,8 @@ impl Parser<'_> {
         } else if self.is("]") {
             self.close("]")?;
             Expr::Array(Vec::new())
-        } else if self.is("for") {
-            let (mode, mode_span, pattern, source) = self.parse_for_clause(true)?;
+        } else if self.is("per") {
+            let (mode, mode_span, pattern, source) = self.parse_per_clause(true)?;
             self.skip_lines();
             self.require("->")?;
             self.skip_lines();

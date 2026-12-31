@@ -41,8 +41,8 @@ pkg fn validate_bytes(data: bytes, strip_comments: bool) @no(gc) -> ScanStatus {
     }
 where
     fn find_nl(start: 0..n) @no(gc) -> start..=n {
-        for start..n as p {
-            if data[p] == '\n' { break p }
+        per start..n as p {
+            if data[p] == '\n' { leave p }
         } else {
             n
         }
@@ -61,7 +61,7 @@ where
     }
 
     fn has_colon(pos: 0..n, end: pos..=n) @no(gc) -> bool {
-        for pos..end as k {
+        per pos..end as k {
             if data[k] == ':' {
                 return true
             }

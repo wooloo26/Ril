@@ -77,7 +77,7 @@ struct SignatureBarrier {
 
 #[derive(Clone)]
 enum LoopTarget {
-    For,
+    Per,
     Loop(Vec<(String, DefinitionId)>),
 }
 

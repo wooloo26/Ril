@@ -1090,7 +1090,7 @@ type Shelf = .{ var ^mut item: Cell }
     write(mut shelf, ^mut retained)
 }
 
--- @case an_unreachable_loop_break_cannot_ground_a_later_write compile-fail E0527
+-- @case an_unreachable_loop_leave_cannot_ground_a_later_write compile-fail E0527
 fn diverge() -> () {
     loop @diverge {
         if false { () } else { recur() }
@@ -1102,7 +1102,7 @@ mut fn change(mut cell: Cell) -> () {
     cell.count += 1
 }
 
--- @case each_reachable_loop_break_preserves_its_recursive_store compile-fail E0527
+-- @case each_reachable_loop_leave_preserves_its_recursive_store compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
 ^mut fn publish(mut shelf: Shelf, ^mut source: Cell, again: bool) -> () {
     loop {
@@ -1535,7 +1535,7 @@ fn run() -> () {
     -- ^ E0720
     loop 0..len(values) as i..end {
         match values[i] { Ok(_) -> (); Err(_) -> () }
-        break
+        leave
     }
 }
 
@@ -1579,12 +1579,12 @@ fn run(flag: bool) -> () {
     }
 }
 
--- @case a_break_cannot_inspect_the_rest_of_a_variable_length_array compile-fail E0720
+-- @case a_leave_cannot_inspect_the_rest_of_a_variable_length_array compile-fail E0720
 fn run(values: []!<int, str>) -> () {
 -- ^ E0720
     loop 0..len(values) as i..end {
         match values[i] { Ok(_) -> (); Err(_) -> () }
-        break
+        leave
     }
 }
 
@@ -1784,7 +1784,7 @@ fn run(first: []!<int, str>, second: []!<int, str>, swap: bool) -> () {
     }
     loop 0..len(right) as i..end {
         match right[i] { Ok(_) -> (); Err(_) -> () }
-        break
+        leave
     }
 }
 
@@ -1880,7 +1880,7 @@ fn run(batch: [str: !<int, str>]) -> () {
     loop 0..len(entries) as i..end {
         let (_, value) = entries[i]
         match value { Ok(_) -> (); Err(_) -> () }
-        break
+        leave
     }
 }
 
@@ -2713,7 +2713,7 @@ fn update(again: bool) -> int {
     target.count
 }
 
--- @case for_continue_carries_aliases_to_the_next_iteration compile-fail E0524
+-- @case per_onward_carries_aliases_to_the_next_iteration compile-fail E0524
 mut fn copy(mut target: Cell, ref reader: Cell) -> () { target.count = reader.count }
 fn update() -> int {
     let mut target = Cell.{ var count: 0 }
@@ -2768,7 +2768,7 @@ fn update(again: bool) -> int {
     target.count
 }
 
--- @case only_break_paths_contribute_to_normal_loop_storage compile-fail E0527
+-- @case only_leave_paths_contribute_to_normal_loop_storage compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
 ^mut fn replace(mut shelf: Shelf, ^mut replacement: Cell, again: bool) -> () {
     loop @diverge {
@@ -4839,7 +4839,7 @@ mut fn bad(mut xs: []Box |> (\a -> len(a) > 0)) -> int {
 
 -- @case recur_in_push_mutation_during_iteration_e0537 compile-fail E0537
 mut fn bad(mut xs: []int) -> () {
-    for xs as x {
+    per xs as x {
         if x > 0 {
             Array::push(mut xs, x)
             --              ^ E0537
@@ -4849,7 +4849,7 @@ mut fn bad(mut xs: []int) -> () {
 
 -- @case recur_in_index_mutation_during_iteration_e0537 compile-fail E0537
 mut fn bad(mut xs: []int |> (\a -> len(a) > 0)) -> () {
-    for xs as x {
+    per xs as x {
         xs[0] = x
         -- ^ E0537
     }
@@ -4858,7 +4858,7 @@ mut fn bad(mut xs: []int |> (\a -> len(a) > 0)) -> () {
 -- @case recur_in_linear_container_rejected_e0548 compile-fail E0553
 linear type nom Handle(int)
 fn bad(xs: []Handle) -> []Handle {
-    for xs as _h {
+    per xs as _h {
     --               ^ E0553
         ()
     }
@@ -4869,7 +4869,7 @@ fn bad(xs: []Handle) -> []Handle {
 linear type nom Token(int)
 fn make_tok(n: int) -> Token { Token::(n) }
 fn bad(flag: bool) -> new !<[]Token, str> {
-    let out = [for 0..3 as i -> {
+    let out = [per 0..3 as i -> {
     --        ^ E0625
         if flag && i == 1 {
             return Err("stop")
@@ -4890,20 +4890,20 @@ fn bad() -> () {
 }
 
 -- @case mapped_tuple_rejects_storage_mode_e0356 compile-fail E0356
-type BadTuple = (for 0..3 as _ -> mut int)
+type BadTuple = (per 0..3 as _ -> mut int)
 --                                      ^ E0356
 
 -- @case map_comp_rejects_linear_value_e0625 compile-fail E0625
 linear type nom Token(int)
 fn bad() -> new [int: Token] {
-    [for 0..3 as i -> i % 2: Token::(i)]
+    [per 0..3 as i -> i % 2: Token::(i)]
     -- ^ E0625
 }
 
 -- @case map_comp_rejects_generic_linear_value_e0625 compile-fail E0625
 linear type nom Token(int)
 fn build_map<V>(n: int, make: fn(int) -> V) -> new [int: V] {
-    [for 0..n as i -> i % 2: make(i)]
+    [per 0..n as i -> i % 2: make(i)]
 }
 fn bad() -> new [int: Token] {
     build_map(3, \i -> Token::(i))
@@ -4913,7 +4913,7 @@ fn bad() -> new [int: Token] {
 -- @case map_comp_forbids_mutation_during_iteration_e0537 compile-fail E0537
 fn bad() -> new [int: int] {
     let mut xs = [1, 2, 3]
-    [for ref xs as x -> x: {
+    [per ref xs as x -> x: {
         Array::push(mut xs, x)
         --          ^ E0537
         x
@@ -4923,27 +4923,27 @@ fn bad() -> new [int: int] {
 -- @case map_comp_rejects_uninspected_result_value_e0720 compile-fail E0720
 fn fallible(n: int) -> !<int, str> { Ok(n) }
 fn bad() -> new [int: !<int, str>] {
-    [for 0..3 as i -> i % 2: fallible(i)]
+    [per 0..3 as i -> i % 2: fallible(i)]
     --                         ^ E0720
 }
 
 -- @case in_let_nested_mut_rejected_e0120 compile-fail E0120
 mut fn bad(mut m: [str: mut []int]) -> () {
-    for ref m as (k, mut v) {
+    per ref m as (k, mut v) {
         Array::push(mut v, len(k))
     }
 }
 
 -- @case in_let_shared_rejected_e0120 compile-fail E0120
 mut fn bad(mut xs: [^mut][]int) -> () {
-    for ref xs as ^mut x {
+    per ref xs as ^mut x {
         Array::push(^mut x, 1)
     }
 }
 
 -- @case in_let_via_non_writable_rejected_e0550 compile-fail E0550
 fn bad(via xs: []int) -> () {
-    for xs as via x {
+    per xs as via x {
         let _ = x
     }
 }
@@ -4951,7 +4951,7 @@ fn bad(via xs: []int) -> () {
 -- @case in_let_field_ref_on_value_rejected_e0410 compile-fail E0401
 type Row = .{ id: int, items: []int }
 fn bad(rows: []Row) -> () {
-    for rows as .{ ref id, items } {
+    per rows as .{ ref id, items } {
         let _ = (id, items)
     }
 }
@@ -4959,13 +4959,13 @@ fn bad(rows: []Row) -> () {
 -- @case in_let_field_ref_escape_in_array_comp_e0535 compile-fail E0535
 type Row = .{ id: int, items: []int }
 fn bad(rows: []Row) -> new [][]int {
-    [for rows as .{ id: _, ref items } -> items]
+    [per rows as .{ id: _, ref items } -> items]
 }
 
 -- @case in_let_unproved_guard_rejected_e0323 compile-fail E0364
 fn bad() -> int {
     var acc = 0
-    for 0..5 as x |> Positive {
+    per 0..5 as x |> Positive {
         acc += x
     }
     acc
@@ -5229,14 +5229,14 @@ ref fn bad(ref fd: Fd) @AsyncIo::Ring<AsyncIo::Host> @io -> () {
 
 -- @case d1_recur_in_diverge_rejected_e0120 compile-fail E0120
 fn bad() -> () {
-    loop @diverge for 0..3 as i {
+    loop @diverge per 0..3 as i {
         let _ = i
     }
 }
 
 -- @case d1_recur_in_where_recur_rejected_e0120 compile-fail E0120
 fn bad(n: int) -> () {
-    for 0..3 as i
+    per 0..3 as i
     where recur(n) {
         let _ = i
     }
@@ -5244,8 +5244,8 @@ fn bad(n: int) -> () {
 
 -- @case d1_recur_in_iter_var_out_of_scope_in_else_e0204 compile-fail E0204
 fn bad(xs: []int) -> int {
-    for xs as x {
-        if x > 0 { break x }
+    per xs as x {
+        if x > 0 { leave x }
     } else {
         x
     }
@@ -5253,7 +5253,7 @@ fn bad(xs: []int) -> int {
 
 -- @case d1_recur_in_state_without_else_early_exit_e0707 compile-fail E0707
 fn bad(xs: []int) -> int {
-    for xs as x, 0 as acc {
+    per xs as x, 0 as acc {
         recur(acc + x)
     }
 }
@@ -6120,7 +6120,7 @@ fn bad() -> new Boxed {
 -- @case mapped_record_requires_explicit_mode_e0357 compile-fail E0357
 type TwoVars = .{ var a: int, var b: int }
 fn bad() -> TwoVars {
-    .{ for ["a", "b"] as k -> (k): 1 }
+    .{ per ["a", "b"] as k -> (k): 1 }
 }
 
 -- @case shorthand_record_field_propagates_expected_detach_fn_pass compile-pass
@@ -6133,9 +6133,9 @@ fn ok() -> Ops {
 -- @case recur_in_else_releases_iteration_hold_pass compile-pass
 fn ok(target: int) -> int {
     let mut xs: []int = [1, 2, 3]
-    for xs as x {
+    per xs as x {
         if x == target {
-            break x
+            leave x
         }
     } else {
         Array::push(mut xs, target)
@@ -6146,11 +6146,11 @@ fn ok(target: int) -> int {
 -- @case recur_in_body_keeps_iteration_hold_e0537 compile-fail E0537
 fn bad(target: int) -> int {
     let mut xs: []int = [1, 2, 3]
-    for xs as x {
+    per xs as x {
         if x == target {
             Array::push(mut xs, target)
             --              ^ E0537
-            break x
+            leave x
         }
     } else {
         target
@@ -6307,53 +6307,53 @@ fn bad(r: Range) -> Range {
     }
 }
 
--- @case track_b_linear_and_pending_results_across_break_continue_pass compile-pass
+-- @case track_b_linear_and_pending_results_across_leave_onward_pass compile-pass
 linear type nom Handle(int)
 fn close(h: Handle) -> () {
     let Handle::(_) = h
 }
 fn ok(xs: []!<int, str>) -> int {
-    for 0..5 as i {
+    per 0..5 as i {
         let h = Handle::(i)
         defer close(h)
         if i == 1 {
-            continue
+            onward
         }
         if i == 3 {
-            break
+            leave
         }
     }
-    for xs as item {
+    per xs as item {
         match item {
-            Ok(_) -> continue
+            Ok(_) -> onward
             Err(_) -> ()
         }
     }
     0
 }
 
--- @case track_b_for_break_leaves_pending_results_e0720 compile-fail E0720
+-- @case track_b_per_leave_leaves_pending_results_e0720 compile-fail E0720
 fn bad(xs: []!<int, str>) -> () {
 -- ^ E0720
-    for xs as item {
+    per xs as item {
         match item {
-            Ok(_) -> break
+            Ok(_) -> leave
             Err(_) -> ()
         }
     }
 }
 
--- @case track_b_linear_unconsumed_on_break_e0625 compile-fail E0625
+-- @case track_b_linear_unconsumed_on_leave_e0625 compile-fail E0625
 linear type nom Handle(int)
 fn close(h: Handle) -> () {
     let Handle::(_) = h
 }
 fn bad() -> () {
-    for 0..4 as i {
+    per 0..4 as i {
         let h = Handle::(i)
         -- ^ E0625
         if i == 2 {
-            break
+            leave
         }
         close(h)
     }

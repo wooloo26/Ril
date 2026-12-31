@@ -229,11 +229,11 @@ impl<'a> Parser<'a> {
         Lookahead::new(self.tokens, self.pos)
     }
 
-    /// Parses data-first `for <source> [as [ref | via] pat]`.
+    /// Parses data-first `per <source> [as [ref | via] pat]`.
     /// Omitting `as pat` synthesizes a zero-width `Pattern::Wildcard` at the end of `<source>`.
     /// When `allow_mode` is `true`, permits optional `ref` or `via` (rejecting `mut`/`^mut` under
     /// read-only iteration); when `false`, forbids mode modifiers before `pat`.
-    pub(in crate::parser) fn parse_for_clause(
+    pub(in crate::parser) fn parse_per_clause(
         &mut self,
         allow_mode: bool,
     ) -> Result<(
@@ -242,7 +242,7 @@ impl<'a> Parser<'a> {
         crate::syntax::PatternId,
         crate::syntax::ExprId,
     )> {
-        self.require("for")?;
+        self.require("per")?;
         self.skip_lines();
         let source = self.expression(
             1,
@@ -273,7 +273,7 @@ impl<'a> Parser<'a> {
                 return Err(self.error(
                     Code::E0120,
                     ms.unwrap_or(self.current().span),
-                    "'for ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed",
+                    "'per ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed",
                 ));
             }
             (m, ms)
@@ -288,7 +288,7 @@ impl<'a> Parser<'a> {
                 return Err(self.error(
                     Code::E0120,
                     ms.unwrap_or(self.current().span),
-                    "access modes are not allowed in mapped 'for ... as ...' pattern",
+                    "access modes are not allowed in mapped 'per ... as ...' pattern",
                 ));
             }
             (crate::syntax::Mode::Plain, None)
@@ -298,7 +298,7 @@ impl<'a> Parser<'a> {
             return Err(self.error(
                 Code::E0120,
                 var_span,
-                "'var' is not allowed in 'for ... as ...' pattern",
+                "'var' is not allowed in 'per ... as ...' pattern",
             ));
         }
         if let Some(bad_mode_span) =
@@ -308,9 +308,9 @@ impl<'a> Parser<'a> {
                 Code::E0120,
                 bad_mode_span,
                 if allow_mode {
-                    "'for ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed"
+                    "'per ... as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed"
                 } else {
-                    "access modes are not allowed in mapped 'for ... as ...' pattern"
+                    "access modes are not allowed in mapped 'per ... as ...' pattern"
                 },
             ));
         }
@@ -626,7 +626,7 @@ impl<'a> Parser<'a> {
                 "enum" => Some("Ril uses `type sum Name { ... }` for sum types"),
                 "const" => Some("Ril uses `meta let NAME = ...` for compile-time constants"),
                 "while" => Some(
-                    "Ril uses `loop` with `break`/`recur(...)` or `for` over ranges/collections",
+                    "Ril uses `loop` with `leave`/`recur(...)` or `per` over ranges/collections",
                 ),
                 "|" => Some("Ril closures use `\\x -> ...` and match arms use `->`"),
                 _ => None,

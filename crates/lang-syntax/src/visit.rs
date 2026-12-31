@@ -549,7 +549,7 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_expr(ast, *no);
             }
         }
-        Expr::For {
+        Expr::Per {
             source,
             pattern,
             state,
@@ -1141,7 +1141,7 @@ pub fn walk_match_arm<'ast, V: AstVisitor<'ast> + ?Sized>(
             }
             v.visit_expr(ast, *body);
         }
-        MatchArm::MetaFor {
+        MatchArm::MetaPer {
             pattern,
             source,
             arms,

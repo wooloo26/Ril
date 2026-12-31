@@ -781,8 +781,8 @@ pub enum Member {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Transfer {
     Return,
-    Break,
-    Continue,
+    Leave,
+    Onward,
 }
 
 #[derive(Clone, Debug)]
@@ -798,7 +798,7 @@ pub enum MatchArm {
         guard: Option<Condition>,
         body: ExprId,
     },
-    MetaFor {
+    MetaPer {
         is_meta: bool,
         pattern: PatternId,
         source: ExprId,
@@ -833,7 +833,7 @@ impl MatchArm {
                 guard,
                 body,
             } => f(*pattern, guard.as_ref(), *body),
-            Self::MetaFor { arms, .. } => {
+            Self::MetaPer { arms, .. } => {
                 for arm in arms {
                     arm.for_each_case(f);
                 }
@@ -861,7 +861,7 @@ impl MatchArm {
                 }
                 f(*body);
             }
-            Self::MetaFor { source, arms, .. } => {
+            Self::MetaPer { source, arms, .. } => {
                 f(*source);
                 for arm in arms {
                     arm.for_each_expr(f);
@@ -895,7 +895,7 @@ impl MatchArm {
                 guard,
                 body,
             } => f(*pattern, guard.as_ref(), *body),
-            Self::MetaFor { arms, .. } => arms.iter().any(|a| a.any_case(f)),
+            Self::MetaPer { arms, .. } => arms.iter().any(|a| a.any_case(f)),
             Self::MetaIf { yes, no, .. } => {
                 yes.iter().any(|a| a.any_case(f)) || no.iter().any(|a| a.any_case(f))
             }
@@ -911,7 +911,7 @@ impl MatchArm {
                     })
                 }) || f(*body)
             }
-            Self::MetaFor { source, arms, .. } => f(*source) || arms.iter().any(|a| a.any_expr(f)),
+            Self::MetaPer { source, arms, .. } => f(*source) || arms.iter().any(|a| a.any_expr(f)),
             Self::MetaIf {
                 condition, yes, no, ..
             } => {
@@ -1115,7 +1115,7 @@ pub enum Expr {
         yes: ExprId,
         no: Option<ExprId>,
     },
-    For {
+    Per {
         is_meta: bool,
         source: ExprId,
         mode: Mode,

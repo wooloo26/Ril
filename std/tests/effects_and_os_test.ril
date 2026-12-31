@@ -316,7 +316,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     assert_eq(Result::map_error(Fs::read_bytes(mmap_file), Fs::message)?, bytes"0123WXYZ89ABCDEF")
 
     -- 3. `Random::fill` across `[N]U8`, `Sys::Buffer<U8>` & `Random::host`.
-    let mut r_fixed: [32]U8 = [for 0..32 -> 0]
+    let mut r_fixed: [32]U8 = [per 0..32 -> 0]
     match Random::fill(mut r_fixed) {
         Ok() -> ()
         Err(_) -> return Err("Random::fill fixed failed")
@@ -330,7 +330,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
         Err(_) -> return Err("Random::fill Sys::Buffer failed")
     }
     var any_nonzero = false
-    for 0..32 as i {
+    per 0..32 as i {
         if r_fixed?[i] != Some(0) || r_buf?[i] != Some(0) {
             any_nonzero = true
         }
@@ -360,7 +360,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
         return Err("open read exact failed")
     }
     defer Fd::close(rfd)
-    let mut rbuf: [16]U8 = [for 0..16 -> 0]
+    let mut rbuf: [16]U8 = [per 0..16 -> 0]
     match Fd::read_exact(ref rfd, mut rbuf, 0, 11) {
         Ok() -> ()
         Err(_) -> return Err("read_exact 11 failed")
@@ -390,7 +390,7 @@ fn duration_random_helpers_and_sys_format_bytes_hex() -> () {
     -- Random: next_bool, next_f64, next_range (small & huge), shuffle
     with Random::seeded(0x123456789ABCDEF0)
     let _b = expect_ok(Random::next_bool())
-    for 0..16 {
+    per 0..16 {
         let f = expect_ok(Random::next_f64())
         assert_eq(in(f, 0.0..1.0), true)
         let r = expect_ok(Random::next_range(-10, 10))
@@ -474,7 +474,7 @@ fn new_math_system_clock_collections_format_and_structured_errors() -> () {
     assert_eq(in(9, ref s), true)
 
     -- 4. Format::write_str / write_f64 / write_f32.
-    let mut buf: [32]U8 = [for 0..32 -> 0]
+    let mut buf: [32]U8 = [per 0..32 -> 0]
     assert_eq(expect_ok(Format::write_str(mut buf, "hello")), 5)
     assert_eq(buf?[0], Some('h'))
     assert_eq(buf?[4], Some('o'))
@@ -639,7 +639,7 @@ fn io_env_time_random_and_test_helpers_coverage() -> () {
     forall(
         \-> {
             let n = expect_ok(Random::next_range(0, 24))
-            let mut xs = [for 0..n -> expect_ok(Random::next_range(-100, 100))]
+            let mut xs = [per 0..n -> expect_ok(Random::next_range(-100, 100))]
             Array::sort(mut xs)
             assert(Array::is_sorted(ref xs))
         },
@@ -707,7 +707,7 @@ fn random_rng_state_fork_and_bridges() -> () {
     assert(p_val != c1_val && c1_val != c2_val && p_val != c2_val)
 
     -- Ranges, bool, f64, shuffle
-    for 0..32 {
+    per 0..32 {
         let u = Random::Rng::next_range_u62(mut parent, 10, 20)
         assert(in(u, 10..20))
         let s = Random::Rng::next_range_i64(mut parent, -50, 50)

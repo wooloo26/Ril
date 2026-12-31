@@ -38,9 +38,9 @@ mut fn skip_inline_ws(mut c: Bytes::Cursor) @no(gc) -> () {
 
 fn skip_to_newline(data: bytes, start |> WithinLen<data>) @no(gc) -> start.. |> WithinLen<data> {
     let n = len(data)
-    for start..n as pos {
+    per start..n as pos {
         if data[pos] == '\n' {
-            break pos
+            leave pos
         }
     } else {
         n
@@ -167,12 +167,12 @@ mut fn parse_dotted_key(mut c: Bytes::Cursor) -> new !<[]str, str> {
     let mut parts: []str = []
     Array::push(mut parts, parse_key_part(mut c)?)
     let max_steps = len(c._.data) - Bytes::Cursor::position(ref c) + 1
-    for 0..max_steps {
+    per 0..max_steps {
         skip_inline_ws(mut c)
         if Bytes::Cursor::consume_byte(mut c, '.') {
             Array::push(mut parts, parse_key_part(mut c)?)
         } else {
-            break
+            leave
         }
     }
     Ok(parts)
@@ -182,7 +182,7 @@ mut fn parse_str_array(mut c: Bytes::Cursor) -> new !<[]str, str> {
     Bytes::Cursor::advance(mut c)
     let mut items: []str = []
     let max_steps = len(c._.data) - Bytes::Cursor::position(ref c) + 1
-    for 0..max_steps {
+    per 0..max_steps {
         skip_ws_and_comments(mut c)
         if Bytes::Cursor::consume_byte(mut c, ']') {
             return Ok(items)
@@ -190,7 +190,7 @@ mut fn parse_str_array(mut c: Bytes::Cursor) -> new !<[]str, str> {
         Array::push(mut items, parse_string(mut c)?)
         skip_ws_and_comments(mut c)
         if Bytes::Cursor::consume_byte(mut c, ',') {
-            continue
+            onward
         }
         if Bytes::Cursor::consume_byte(mut c, ']') {
             return Ok(items)
@@ -218,16 +218,16 @@ fn freeze_tables(
     children: []ChildEdge,
 ) -> [str: Value] {
     let mut built: [int: [str: Value]] = [:]
-    for 0..node_count as step {
+    per 0..node_count as step {
         let id = node_count - 1 - step
         let tbl: [str: Value] = {
             let mut t: [str: Value] = [:]
-            for scalars as e {
+            per scalars as e {
                 if e._.node == id {
                     t[e._.key] = e._.val
                 }
             }
-            for children as e {
+            per children as e {
                 if e._.parent == id && let Some(sub_t) = Map::remove(mut built, e._.child) {
                     t[e._.key] = Value::Table(sub_t)
                 }
@@ -246,10 +246,10 @@ pkg fn parse(text: str) -> !<[str: Value], str> {
         let mut scalars: []ScalarEdge = []
         let mut children: []ChildEdge = []
         let max_steps = len(c._.data) + 1
-        for 0..max_steps, 0 as current_node {
+        per 0..max_steps, 0 as current_node {
             skip_ws_and_comments(mut c)
             if Bytes::Cursor::is_eof(ref c) {
-                break current_node
+                leave current_node
             }
             if Bytes::Cursor::consume_byte(mut c, '[') {
                 let header = parse_dotted_key(mut c)?
@@ -258,7 +258,7 @@ pkg fn parse(text: str) -> !<[str: Value], str> {
                     return Err("expected ']' closing TOML table header")
                 }
                 skip_rest_of_line(mut c)?
-                continue walk_path(0, header, len(header))
+                onward walk_path(0, header, len(header))
             }
             let key_parts = parse_dotted_key(mut c)?
             skip_inline_ws(mut c)
@@ -282,11 +282,11 @@ pkg fn parse(text: str) -> !<[str: Value], str> {
         mut fn walk_path(start: int, path: []str, count: int)
             &up(var node_count, mut children) -> int {
             let limit = if count < len(path) { count } else { len(path) }
-            for 0..limit as i, start as cur {
+            per 0..limit as i, start as cur {
                 let key = path[i]
-                for children as e {
+                per children as e {
                     if e._.parent == cur && e._.key == key {
-                        break e._.child
+                        leave e._.child
                     }
                 } else {
                     let cid = node_count

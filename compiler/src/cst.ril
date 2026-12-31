@@ -81,7 +81,7 @@ pub fn lex_cst(source: SourceFile) -> CstFile {
 pub fn reconstruct(cst: CstFile, source: SourceFile) -> str {
     let mut sb = String::Builder::create()
     let total = len(source._.data)
-    let end_cursor = for 0..len(cst._.elements) as i, 0 as cursor {
+    let end_cursor = per 0..len(cst._.elements) as i, 0 as cursor {
         let sp = element_span(cst._.elements[i])
         if sp._.start > cursor {
             String::Builder::push(mut sb, Spans::slice(source, cursor, sp._.start))
@@ -114,10 +114,10 @@ pub fn is_lint_directive_comment(trimmed_line: str) -> bool {
 -- Returns `true` if `text` is a conformance test suite file (`-- @suite` on first non-empty line).
 pub fn is_suite_file(text: str) -> bool {
     let lines = String::lines(text)
-    for lines as line {
+    per lines as line {
         let trimmed = String::trim(line)
         if trimmed != "" {
-            break String::starts_with(trimmed, "-- @suite")
+            leave String::starts_with(trimmed, "-- @suite")
         }
     } else {
         false

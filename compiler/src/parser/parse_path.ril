@@ -236,14 +236,14 @@ pkg fn parse_mapped_field_storage() @Parser -> !<Storage, Diagnostic> {
     var mode = init_mode
     var mode_span = init_span
     let mut exprs: []ExprId = []
-    for 0..3 {
+    per 0..3 {
         if len(ref exprs) < 2 {
             if mode == Mode::Plain {
                 let (m2, ms2) = State::parse_mode_spanned(modes)
                 if m2 != Mode::Plain {
                     mode = m2
                     mode_span = ms2
-                    continue
+                    onward
                 }
             }
             if is_mapped_mode_ident() {
@@ -253,11 +253,11 @@ pkg fn parse_mapped_field_storage() @Parser -> !<Storage, Diagnostic> {
                     !is_mapped_storage_stop(State::skip_newlines_from(Parser::pos())) {
                     State::commit(cp)
                     Array::push(mut exprs, expr)
-                    continue
+                    onward
                 }
             }
         }
-        break
+        leave
     }
     let n_exprs = len(ref exprs)
     let (slot_expr, access_expr) = match {
@@ -575,9 +575,9 @@ fn is_likely_value_expr_type(id: TypeId) @Parser -> bool {
             if n == 0 {
                 return false
             }
-            for 0..n as i {
+            per 0..n as i {
                 let (_, item) = items[i]
-                if !is_likely_value_expr_type(item) { break false }
+                if !is_likely_value_expr_type(item) { leave false }
             } else {
                 true
             }

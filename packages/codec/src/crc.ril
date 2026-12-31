@@ -14,9 +14,9 @@ pub sub Crc8 {
     pub mut fn update(mut crc: Crc8, ref data: []U8) -> () {
         var s = crc._.state
         let n = len(ref data)
-        for 0..n as i {
+        per 0..n as i {
             s ^= data[i]
-            for 0..8 {
+            per 0..8 {
                 if (s & 0x80) != 0 {
                     s = ((s << 1) & 0xFF) ^ 0x07
                 } else {
@@ -56,10 +56,10 @@ pub sub Crc16 {
     pub mut fn update(mut crc: Crc16, ref data: []U8) -> () {
         var s: U32 = crc._.state
         let n = len(ref data)
-        for 0..n as i {
+        per 0..n as i {
             let b: U32 = data[i]
             s = (s ^ (b << 8)) & 0xFFFF
-            for 0..8 {
+            per 0..8 {
                 if (s & 0x8000) != 0 {
                     s = ((s << 1) ^ 0x1021) & 0xFFFF
                 } else {
@@ -99,10 +99,10 @@ pub sub Crc32 {
     pub mut fn update(mut crc: Crc32, ref data: []U8) -> () {
         var s = crc._.state
         let n = len(ref data)
-        for 0..n as i {
+        per 0..n as i {
             let b: U32 = data[i]
             s ^= b
-            for 0..8 {
+            per 0..8 {
                 let lsb = s & 1
                 let shifted = s >> 1
                 s = if lsb != 0 { shifted ^ 0xEDB88320 } else { shifted }
@@ -140,10 +140,10 @@ pub sub Crc32c {
     pub mut fn update(mut crc: Crc32c, ref data: []U8) -> () {
         var s = crc._.state
         let n = len(ref data)
-        for 0..n as i {
+        per 0..n as i {
             let b: U32 = data[i]
             s ^= b
-            for 0..8 {
+            per 0..8 {
                 let lsb = s & 1
                 let shifted = s >> 1
                 s = if lsb != 0 { shifted ^ 0x82F63B78 } else { shifted }

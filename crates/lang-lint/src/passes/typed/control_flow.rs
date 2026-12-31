@@ -109,7 +109,7 @@ fn check_needless_return_expr(
                 check_needless_return_expr(ctx, file_id, ast, src, arm_body);
             }
         }
-        Expr::For {
+        Expr::Per {
             exit: Some(exit_expr),
             ..
         }
@@ -123,26 +123,26 @@ fn check_needless_return_expr(
     }
 }
 
-pub(super) fn check_redundant_break(
+pub(super) fn check_redundant_leave(
     ctx: &mut LintContext<'_>,
     file_id: FileId,
     ast: &Ast,
     src: &str,
     body_id: ExprId,
 ) {
-    if !ctx.may_fire(&registry::REDUNDANT_BREAK) {
+    if !ctx.may_fire(&registry::REDUNDANT_LEAVE) {
         return;
     }
-    check_redundant_tail_transfer_value(ctx, file_id, ast, src, body_id, Transfer::Break);
+    check_redundant_tail_transfer_value(ctx, file_id, ast, src, body_id, Transfer::Leave);
 }
 
-pub(super) fn check_redundant_continue(
+pub(super) fn check_redundant_onward(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
     is_fold: bool,
     body_id: ExprId,
 ) {
-    if !ctx.may_fire(&registry::REDUNDANT_CONTINUE) {
+    if !ctx.may_fire(&registry::REDUNDANT_ONWARD) {
         return;
     }
     if is_fold {
@@ -152,10 +152,10 @@ pub(super) fn check_redundant_continue(
             env.ast,
             env.src,
             body_id,
-            Transfer::Continue,
+            Transfer::Onward,
         );
     } else {
-        check_redundant_unit_continue_expr(ctx, env, body_id);
+        check_redundant_unit_onward_expr(ctx, env, body_id);
     }
 }
 
@@ -189,15 +189,15 @@ fn check_redundant_tail_transfer_value(
             let val_span = ast.expr(*val_id).span;
             if let Some(val_txt) = src.get(val_span.start..val_span.end) {
                 let (rule, kw, msg) = match target_kind {
-                    Transfer::Break => (
-                        &registry::REDUNDANT_BREAK,
-                        "break",
-                        "unnecessary `break` on final tail expression of `loop`",
+                    Transfer::Leave => (
+                        &registry::REDUNDANT_LEAVE,
+                        "leave",
+                        "unnecessary `leave` on final tail expression of `loop`",
                     ),
-                    Transfer::Continue => (
-                        &registry::REDUNDANT_CONTINUE,
-                        "continue",
-                        "unnecessary `continue` on final tail expression of fold `for`",
+                    Transfer::Onward => (
+                        &registry::REDUNDANT_ONWARD,
+                        "onward",
+                        "unnecessary `onward` on final tail expression of fold `per`",
                     ),
                     Transfer::Return => return,
                 };
@@ -253,11 +253,7 @@ fn check_redundant_tail_transfer_value(
     }
 }
 
-fn check_redundant_unit_continue_expr(
-    ctx: &mut LintContext<'_>,
-    env: TypedEnv<'_>,
-    expr_id: ExprId,
-) {
+fn check_redundant_unit_onward_expr(ctx: &mut LintContext<'_>, env: TypedEnv<'_>, expr_id: ExprId) {
     let TypedEnv {
         typed,
         file_id,
@@ -284,7 +280,7 @@ fn check_redundant_unit_continue_expr(
             if matches!(
                 ast.expr(last_expr).value,
                 Expr::Transfer {
-                    kind: Transfer::Continue,
+                    kind: Transfer::Onward,
                     value: None
                 }
             ) {
@@ -310,17 +306,17 @@ fn check_redundant_unit_continue_expr(
                     }
                     let del_span = Span::new(file_id, del_start, stmt_span.end);
                     let mut builder = ctx.report(
-                        &registry::REDUNDANT_CONTINUE,
+                        &registry::REDUNDANT_ONWARD,
                         stmt_span,
-                        "unnecessary trailing `continue` at end of `for` body",
+                        "unnecessary trailing `onward` at end of `per` body",
                     );
                     if src
                         .get(del_span.start..del_span.end)
                         .is_some_and(|s| !s.contains("--"))
                     {
                         builder = builder.with_fix(Fix {
-                            id: format!("redundant_continue:{}:{}", file_id.0, stmt_span.start),
-                            title: "Remove unnecessary trailing `continue`".to_owned(),
+                            id: format!("redundant_onward:{}:{}", file_id.0, stmt_span.start),
+                            title: "Remove unnecessary trailing `onward`".to_owned(),
                             safety: FixSafety::Safe,
                             kind: FixKind::Lint,
                             is_preferred: true,
@@ -332,19 +328,19 @@ fn check_redundant_unit_continue_expr(
                     let _ = builder;
                 }
             } else {
-                check_redundant_unit_continue_expr(ctx, env, last_expr);
+                check_redundant_unit_onward_expr(ctx, env, last_expr);
             }
         }
         Expr::If { yes, no, .. } => {
-            check_redundant_unit_continue_expr(ctx, env, *yes);
+            check_redundant_unit_onward_expr(ctx, env, *yes);
             if let Some(no_expr) = no {
-                check_redundant_unit_continue_expr(ctx, env, *no_expr);
+                check_redundant_unit_onward_expr(ctx, env, *no_expr);
             }
         }
         Expr::Match { arms, .. } => {
             for arm in arms {
                 arm.for_each_case(&mut |_, _, arm_body| {
-                    check_redundant_unit_continue_expr(ctx, env, arm_body);
+                    check_redundant_unit_onward_expr(ctx, env, arm_body);
                 });
             }
         }
@@ -354,7 +350,7 @@ fn check_redundant_unit_continue_expr(
                     lang_syntax::syntax::GuardArm::Wildcard(b)
                     | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
                 };
-                check_redundant_unit_continue_expr(ctx, env, arm_body);
+                check_redundant_unit_onward_expr(ctx, env, arm_body);
             }
         }
         _ => {}

@@ -20,7 +20,7 @@ fn fixed_width_results_carry_their_lengths_to_callers() -> () {
     Test::assert_eq([len(a), len(b), len(c), len(d), len(e), len(f)], [32, 64, 32, 64, 32, 32])
     let h = Blake3::Hasher::create()
     let lengths: []U62 = [0, 1, 31, 32, 33, 64, 65]
-    for lengths as n {
+    per lengths as n {
         let bytes_out: bytes |> LenEq<n> = Blake3::Hasher::finalize_xof(h, n)
         Test::assert_eq(len(bytes_out), n)
     }
@@ -29,7 +29,7 @@ fn fixed_width_results_carry_their_lengths_to_callers() -> () {
 meta[Test::Case]
 fn short_destinations_return_an_error_before_writing() @no(gc) -> () {
     let input: [1]U8 = [1]
-    let mut out: [32]U8 = [for 0..32 -> 42]
+    let mut out: [32]U8 = [per 0..32 -> 42]
     Test::assert(
         Sha256::digest_into(input, mut out, offset: 1) == Err(Crypto::Error::BufferTooSmall)
     )

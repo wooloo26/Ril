@@ -92,7 +92,7 @@ pub fn is_range_pattern() @Parser -> bool {
     }
     let toks = Parser::tokens()
     let total = len(toks)
-    for idx0..total as idx, 0 as depth {
+    per idx0..total as idx, 0 as depth {
         let k = toks[idx]._.kind
         match k {
             Kind::Eof -> return false
@@ -121,7 +121,7 @@ fn skip_angle_group(start: int) @Parser -> int {
     let toks = Parser::tokens()
     let total = len(toks)
     let lo = if start < 0 { 0 } else { start }
-    for lo..total as idx, 0 as depth {
+    per lo..total as idx, 0 as depth {
         match toks[idx]._.kind {
             Kind::Lt -> depth + 1
             Kind::Gt -> {
@@ -143,7 +143,7 @@ pub fn is_handler_arm() @Parser -> bool {
     }
     let toks = Parser::tokens()
     let start = Parser::pos()
-    for 0..len(toks), (start, false) as (idx, seen_sep) {
+    per 0..len(toks), (start, false) as (idx, seen_sep) {
         let Some(tok) = toks?[idx] else {
             return false
         }
@@ -176,7 +176,7 @@ pub fn paren_followed_by_range() @Parser -> bool {
     let toks = Parser::tokens()
     let start = Parser::pos()
     let total = len(toks)
-    for start..total as idx, 0 as depth {
+    per start..total as idx, 0 as depth {
         match toks[idx]._.kind {
             Kind::LeftParen -> depth + 1
             Kind::RightParen -> {
@@ -317,7 +317,7 @@ fn is_generic_call_after_lt(lt_pos: int) @Parser -> bool {
     if !in(start, 0..total) {
         return false
     }
-    for start..total as idx, 1 as a_depth {
+    per start..total as idx, 1 as a_depth {
         match toks[idx]._.kind {
             Kind::Lt -> a_depth + 1
             Kind::Gt -> {
@@ -391,7 +391,7 @@ pkg fn prescan_paren_type(pattern: bool) @Parser -> ParenScan {
     var has_expr_op = false
     var has_type_only = false
     var depth = 0
-    for first_pos..total as idx {
+    per first_pos..total as idx {
         let Some(tok) = toks?[idx] else {
             return ParenScan::(.{ has_comma, has_expr_op, has_type_only })
         }
@@ -431,14 +431,14 @@ pkg fn prescan_paren_type(pattern: bool) @Parser -> ParenScan {
                         prev_k == Some(Kind::Bang)
                     if tok._.kind == Kind::Lt && tok._.tight_left && prev_pascal_or_bang {
                         depth += 1
-                        continue
+                        onward
                     }
                     if tok._.kind == Kind::Lt && tok._.tight_left &&
                         prev_k == Some(Kind::Ident(IdentKind::Value)) &&
                         is_generic_call_after_lt(idx) {
                         has_expr_op = true
                         depth += 1
-                        continue
+                        onward
                     }
                     has_expr_op = true
                 }

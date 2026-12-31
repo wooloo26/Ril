@@ -41,7 +41,7 @@ pub fn demo() -> (int, int, str) {
 
 ## Linear cleanup, refinements, and loops
 
-There are no hidden destructors: resources use `linear type nom` / `linear type sum` (`E0625`) paired with LIFO `defer`, and fallible `!<T, E>` results cannot be ignored (`E0720`). Nominal types always project their payload explicitly via `._`. Value rules live in erased `type fn` refinements (`|>`), `xs[i]` requires a static bounds proof (checked `xs?[i]` returns `?T`), and `for` / `loop` verify termination by default.
+There are no hidden destructors: resources use `linear type nom` / `linear type sum` (`E0625`) paired with LIFO `defer`, and fallible `!<T, E>` results cannot be ignored (`E0720`). Nominal types always project their payload explicitly via `._`. Value rules live in erased `type fn` refinements (`|>`), `xs[i]` requires a static bounds proof (checked `xs?[i]` returns `?T`), and `per` / `loop` verify termination by default.
 
 ```ril
 sub File {
@@ -61,10 +61,10 @@ pub fn inspect_file(id: int) -> !<int, str> {
     }
 }
 
--- Loop invariant proves exact output length `n`; `for` fold proves `xs[i]` in-bounds
+-- Loop invariant proves exact output length `n`; `per` fold proves `xs[i]` in-bounds
 pub fn build_range(n: Nat) -> new [n]int {
     let mut out: []int = []
-    for 0..n as i
+    per 0..n as i
     where Len<out> == i {
         Array::push(mut out, i)
     }
@@ -72,7 +72,7 @@ pub fn build_range(n: Nat) -> new [n]int {
 }
 
 pub fn sum_prefix(xs: []int, n: 0..=Len<xs>) -> int {
-    for 0..n as i, 0 as acc {
+    per 0..n as i, 0 as acc {
         acc + xs[i]
     }
 }
@@ -86,7 +86,7 @@ pub fn sum_prefix(xs: []int, n: 0..=Len<xs>) -> int {
 pub type U24 = 0..=0xFFFFFF
 
 pub meta fn has_field(fields: []Meta::Field, name: str) -> bool {
-    for fields as f {
+    per fields as f {
         if f.key == name { return true }
     }
     false

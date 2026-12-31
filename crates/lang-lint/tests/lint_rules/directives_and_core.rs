@@ -741,7 +741,7 @@ fn redundant_meta_lint_and_safe_autofix_boundaries() -> Result<(), String> {
         "    meta let a = n + 1\n",
         "    meta let UPPER = 2\n",
         "    var total = 0\n",
-        "    meta for 0..2 as _ {\n",
+        "    meta per 0..2 as _ {\n",
         "        total += m\n",
         "    }\n",
         "    meta if a > 0 {\n",
@@ -779,7 +779,7 @@ fn redundant_meta_lint_and_safe_autofix_boundaries() -> Result<(), String> {
     assert_eq!(
         hits.len(),
         9,
-        "expected 9 redundant_meta diagnostics (n, m, a, UPPER, meta for, meta if, meta match, type fn meta if, meta block inner — NOT runtime meta if body), got: {hits:?}"
+        "expected 9 redundant_meta diagnostics (n, m, a, UPPER, meta per, meta if, meta match, type fn meta if, meta block inner — NOT runtime meta if body), got: {hits:?}"
     );
     let safe_fix_count = hits.iter().filter(|d| !d.fixes.is_empty()).count();
     assert_eq!(
@@ -791,7 +791,7 @@ fn redundant_meta_lint_and_safe_autofix_boundaries() -> Result<(), String> {
         fixed.contains("meta fn compute(n: int, m: int) -> int")
             && fixed.contains("let a = n + 1")
             && fixed.contains("meta let UPPER = 2")
-            && fixed.contains("    for 0..2 {")
+            && fixed.contains("    per 0..2 {")
             && fixed.contains("meta let rt_const = 5"),
         "unexpected autofix result:\n{fixed}"
     );
@@ -881,7 +881,7 @@ fn redundant_let_discard_extended_non_tail_effectful_and_exclusions() -> Result<
         "pub fn demo(flag: bool) -> !<int, str> {\n",
         "    let mut xs: []int = []\n",
         "    let _ = bump(mut xs, 1)\n",
-        "    let _ = for 0..2 as i, 0 as acc {\n",
+        "    let _ = per 0..2 as i, 0 as acc {\n",
         "        bump(mut xs, i) + acc\n",
         "    }\n",
         "    let _ = fallible(flag)?\n",

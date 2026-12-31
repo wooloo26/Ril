@@ -19,15 +19,15 @@ pub type sum IdentKind {
 
 pub type sum Kw {
     As
-    Break
-    Continue
+    Leave
+    Onward
     Defer
     Derive
     Eff
     Else
     Ffi
     Fn
-    For
+    Per
     If
     In
     Let
@@ -219,15 +219,15 @@ pub fn ident_as_word(ident: IdentKind) @no(gc) -> Word {
 pub fn kw_parse(word: str) @no(gc) -> ?Kw {
     match word {
         "as" -> Some(Kw::As)
-        "break" -> Some(Kw::Break)
-        "continue" -> Some(Kw::Continue)
+        "leave" -> Some(Kw::Leave)
+        "onward" -> Some(Kw::Onward)
         "defer" -> Some(Kw::Defer)
         "derive" -> Some(Kw::Derive)
         "eff" -> Some(Kw::Eff)
         "else" -> Some(Kw::Else)
         "ffi" -> Some(Kw::Ffi)
         "fn" -> Some(Kw::Fn)
-        "for" -> Some(Kw::For)
+        "per" -> Some(Kw::Per)
         "if" -> Some(Kw::If)
         "in" -> Some(Kw::In)
         "let" -> Some(Kw::Let)
@@ -255,15 +255,15 @@ pub fn kw_parse(word: str) @no(gc) -> ?Kw {
 pub fn kw_as_str(kw: Kw) @no(gc) -> str {
     match kw {
         Kw::As -> "as"
-        Kw::Break -> "break"
-        Kw::Continue -> "continue"
+        Kw::Leave -> "leave"
+        Kw::Onward -> "onward"
         Kw::Defer -> "defer"
         Kw::Derive -> "derive"
         Kw::Eff -> "eff"
         Kw::Else -> "else"
         Kw::Ffi -> "ffi"
         Kw::Fn -> "fn"
-        Kw::For -> "for"
+        Kw::Per -> "per"
         Kw::If -> "if"
         Kw::In -> "in"
         Kw::Let -> "let"
@@ -341,9 +341,9 @@ pub fn word_kind(word: str) -> ?Word {
     if n == 0 {
         return None
     }
-    let all_ident = for 0..n as i {
+    let all_ident = per 0..n as i {
         if !is_ascii_ident_char(raw[i]) {
-            break false
+            leave false
         }
     } else {
         true
@@ -366,7 +366,7 @@ fn all_lower_or_digit_parts(raw: bytes, start: Nat) @no(gc) -> bool {
     if start >= n || !is_ascii_lower(raw[start]) {
         return false
     }
-    let need_char = for start..n as i, true as need_char {
+    let need_char = per start..n as i, true as need_char {
         let b = raw[i]
         match {
             b == '_' -> if need_char { return false } else { true }
@@ -383,7 +383,7 @@ pub fn is_canonical_constant(word: str) -> bool {
     if n == 0 || !is_ascii_upper(raw[0]) {
         return false
     }
-    let need_char = for 0..n as i, true as need_char {
+    let need_char = per 0..n as i, true as need_char {
         let b = raw[i]
         match {
             b == '_' -> if need_char { return false } else { true }
@@ -399,10 +399,10 @@ fn is_canonical_pascal(raw: bytes) @no(gc) -> bool {
     if n == 0 || !is_ascii_upper(raw[0]) {
         return false
     }
-    for 0..n as i {
+    per 0..n as i {
         let b = raw[i]
         if !(is_ascii_alpha(b) || is_ascii_digit(b)) {
-            break false
+            leave false
         }
     } else {
         true
@@ -543,7 +543,7 @@ pub fn kind_name(kind: Kind) -> str {
         Kind::Ident(IdentKind::Value) -> "Ident(Value)"
         Kind::Ident(IdentKind::Pascal) -> "Ident(Pascal)"
         Kind::Ident(IdentKind::Wildcard) -> "Ident(Wildcard)"
-        meta for Meta::sum_cases(<Kind>) as c {
+        meta per Meta::sum_cases(<Kind>) as c {
             meta if c.arity == 0 {
                 Kind::[c.tag] ->
                     meta (Meta::attributes(<Kind::[c.tag]>, <DebugName>)?[0]._ ?? c.tag)

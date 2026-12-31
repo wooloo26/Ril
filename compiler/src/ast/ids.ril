@@ -66,8 +66,8 @@ pub type nom Literal(.{
 
 pub type sum Transfer {
     Return
-    Break
-    Continue
+    Leave
+    Onward
 }
 
 pub fn spanned<T>(value: T, span: Span) -> Spanned<T> {

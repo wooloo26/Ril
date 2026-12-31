@@ -32,9 +32,9 @@ pub ref fn matches_at(
     if !in(offset, 0..=n) || m > n - offset {
         return false
     }
-    for 0..m as i {
+    per 0..m as i {
         if data[offset + i] != needle[i] {
-            break false
+            leave false
         }
     } else {
         true
@@ -74,9 +74,9 @@ pub ref fn index_of(
         return None
     }
     let limit = n - m
-    for 0..limit as i {
+    per 0..limit as i {
         if matches_at(ref data, i, ref needle) {
-            break Some(i)
+            leave Some(i)
         }
     } else {
         if matches_at(ref data, limit, ref needle) {
@@ -156,7 +156,7 @@ where offset + count <= Len<src>
 
 -- Copies every byte of `data` into a new `[]int`.
 pub fn to_array(data: bytes) @gc -> new []int |> SameLen<data> {
-    [for data as b -> b]
+    [per data as b -> b]
 }
 
 -- Concatenates all byte chunks in `parts` in a single allocation.

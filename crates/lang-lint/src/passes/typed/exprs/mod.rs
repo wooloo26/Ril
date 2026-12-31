@@ -596,7 +596,7 @@ pub(in crate::passes::typed) fn walk_expr(
                 walk_expr(ctx, env, *n, clean_flags);
             }
         }
-        Expr::For {
+        Expr::Per {
             is_meta,
             source,
             pattern,
@@ -607,12 +607,12 @@ pub(in crate::passes::typed) fn walk_expr(
             ..
         } => {
             if !*is_meta {
-                super::recur::check_for_lints(ctx, env, clean_flags.file_path, expr_id);
+                super::recur::check_per_lints(ctx, env, clean_flags.file_path, expr_id);
                 super::recur::check_direct_iter_alloc(ctx, env, *source, &[*body]);
-                super::control_flow::check_redundant_continue(ctx, env, state.is_some(), *body);
+                super::control_flow::check_redundant_onward(ctx, env, state.is_some(), *body);
                 if let Some(st) = state {
-                    super::recur::check_for_string_accum(ctx, typed, ast, src, st, *body);
-                    super::recur::check_for_array_concat(ctx, typed, ast, src, st, *body);
+                    super::recur::check_per_string_accum(ctx, typed, ast, src, st, *body);
+                    super::recur::check_per_array_concat(ctx, typed, ast, src, st, *body);
                 }
             }
             walk_pattern(ctx, env, *pattern);
@@ -680,7 +680,7 @@ pub(in crate::passes::typed) fn walk_expr(
                 )
             });
             if !has_auto_exit || exit.is_some() {
-                super::control_flow::check_redundant_break(ctx, file_id, ast, src, *body);
+                super::control_flow::check_redundant_leave(ctx, file_id, ast, src, *body);
             }
             for init in inits {
                 walk_pattern(ctx, env, init.pattern);
@@ -798,7 +798,7 @@ pub(in crate::passes::typed) fn walk_expr(
                             }
                             walk_expr(ctx, env, *body, clean_flags);
                         }
-                        lang_syntax::syntax::MatchArm::MetaFor {
+                        lang_syntax::syntax::MatchArm::MetaPer {
                             pattern,
                             source,
                             arms,

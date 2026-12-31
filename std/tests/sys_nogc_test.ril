@@ -51,7 +51,7 @@ fn nogc_arena_and_buffer_kernel() @alloc @no(gc) -> bool {
         return false
     }
 
-    let mut backing: [256]U8 = [for 0..256 -> 0]
+    let mut backing: [256]U8 = [per 0..256 -> 0]
     let fixed_ok = match Sys::Arena::fixed(mut backing, \ref tok -> {
         Sys::Arena::in_region(ref tok, \-> {
             let v: U62 = 55
@@ -80,7 +80,7 @@ fn nogc_arena_and_buffer_kernel() @alloc @no(gc) -> bool {
         return false
     }
 
-    for 0..6 as i {
+    per 0..6 as i {
         a[i] = i + 1
     }
     if Sys::Buffer::equal(ref a, ref b) {
@@ -217,7 +217,7 @@ fn nogc_bits_endian_and_core_kernel() @no(gc) -> bool {
     }
 
     -- Endian u16 / u32 / u64 / f32 / f64 BE + LE roundtrips
-    let mut mem: [16]U8 = [for 0..16 -> 0]
+    let mut mem: [16]U8 = [per 0..16 -> 0]
     Endian::write_u16_be(mut mem, 0, 0x1234)
     Endian::write_u16_le(mut mem, 2, 0x1234)
     Endian::write_u32_be(mut mem, 4, 0x11223344)
@@ -327,9 +327,9 @@ fn nogc_rng_and_slice_ops_kernel() @no(gc) -> U32 {
     let r_u62 = Random::Rng::next_range_u62(mut rng, 5, 15)
     let r_i64 = Random::Rng::next_range_i64(mut rng, -100, 100)
     Test::assert(in(r_u62, 5..15) && in(r_i64, -100..100), "random range endpoints")
-    let mut raw: [16]U8 = [for 0..16 -> 0]
+    let mut raw: [16]U8 = [per 0..16 -> 0]
     Random::Rng::fill(mut rng, mut raw)
-    let mut dst: [16]U8 = [for 0..16 -> 0]
+    let mut dst: [16]U8 = [per 0..16 -> 0]
     Bytes::copy_slice(mut dst, 4, ref raw, 2, 8)
     if dst[4] != raw[2] || dst[11] != raw[9] {
         return 5
@@ -427,7 +427,7 @@ fn fd_seek_read_at_write_at_truncate_and_size_on_c11() @io @no(gc) -> () {
 
 meta[Test::Case]
 fn flat_bytes_preserve_padding_offsets_and_short_destinations() @no(alloc) -> () {
-    let mut dst: [12]U8 = [for 0..12 -> 0xFF]
+    let mut dst: [12]U8 = [per 0..12 -> 0xFF]
     let pair: (I16, U32) = (-2, 0x11223344)
     let Ok(n) = Sys::write_flat(pair, mut dst, 2) else { panic("tuple did not fit") }
     Test::assert(n == 8)

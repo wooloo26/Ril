@@ -64,7 +64,7 @@ sub Block {
             let b: U8 = rem & 0xFF
             dst[dp] = b
             dp += 1
-            break
+            leave
         }
         Ok(dp)
     }
@@ -99,7 +99,7 @@ sub Block {
         if lit_len > cap - dp {
             return Err(Compress::WireError::BufferTooSmall)
         }
-        for 0..lit_len as i {
+        per 0..lit_len as i {
             dst[dp + i] = src[anchor + i]
         }
         Ok(dp + lit_len)
@@ -117,7 +117,7 @@ sub Block {
             return emit_literals_only(ref src, 0, slen, mut dst, 0)
         }
 
-        let mut table: [256]U32 = [for 0..256 -> 0]
+        let mut table: [256]U32 = [per 0..256 -> 0]
         let match_limit = slen - LZ4_LAST_LITERALS
         let mflimit = slen - LZ4_MFLIMIT
         var pos: U62 = 0
@@ -126,7 +126,7 @@ sub Block {
 
         loop {
             if pos > mflimit {
-                break
+                leave
             }
             let b0 = src[pos]
             let b1 = src[pos + 1]
@@ -162,10 +162,10 @@ sub Block {
             var mlen: U62 = LZ4_MIN_MATCH
             loop {
                 if pos + mlen >= match_limit || cand + mlen >= slen {
-                    break
+                    leave
                 }
                 if src[pos + mlen] != src[cand + mlen] {
-                    break
+                    leave
                 }
                 mlen += 1
                 recur()
@@ -193,7 +193,7 @@ sub Block {
             if lit_len > cap - dp || anchor > slen || lit_len > slen - anchor {
                 return Err(Compress::WireError::BufferTooSmall)
             }
-            for 0..lit_len as i {
+            per 0..lit_len as i {
                 dst[dp + i] = src[anchor + i]
             }
             dp += lit_len
@@ -250,7 +250,7 @@ sub Block {
 
         loop {
             if sp >= slen {
-                break
+                leave
             }
             let token = src[sp]
             sp += 1
@@ -270,7 +270,7 @@ sub Block {
                     }
                     lit_len += ext_u62
                     if ext < c255 {
-                        break
+                        leave
                     }
                     recur()
                 }
@@ -282,7 +282,7 @@ sub Block {
             if lit_len > cap - dp {
                 return Err(Compress::WireError::BufferTooSmall)
             }
-            for 0..lit_len as i {
+            per 0..lit_len as i {
                 dst[dp + i] = src[sp + i]
             }
             dp += lit_len
@@ -290,7 +290,7 @@ sub Block {
 
             -- Last sequence in a valid LZ4 block ends immediately after literals.
             if sp >= slen {
-                break
+                leave
             }
             if slen - sp < 2 {
                 return Err(Compress::WireError::TruncatedInput)
@@ -319,7 +319,7 @@ sub Block {
                     }
                     match_len += ext_u62
                     if ext < c255 {
-                        break
+                        leave
                     }
                     recur()
                 }
@@ -329,7 +329,7 @@ sub Block {
                 return Err(Compress::WireError::BufferTooSmall)
             }
             var mpos = dp - match_off
-            for 0..match_len {
+            per 0..match_len {
                 if mpos >= dp || dp >= cap {
                     return Err(Compress::WireError::CorruptData)
                 }
@@ -352,7 +352,7 @@ sub Block {
 
 -- Compresses `src` into a raw LZ4 block.
 pub fn compress_block(src: bytes) -> !<bytes, Compress::Error> {
-    let mut dst: []U8 = [for 0..max_compressed_bound(len(src)) -> 0]
+    let mut dst: []U8 = [per 0..max_compressed_bound(len(src)) -> 0]
     let written = compress_block_slice(src, mut dst)
         |> Result::map_error(\e -> Compress::Error::Wire(e))?
     if written > len(ref dst) {
@@ -363,7 +363,7 @@ pub fn compress_block(src: bytes) -> !<bytes, Compress::Error> {
 
 fn decode_block(src: bytes, offset: U62, capacity: U62) -> !<bytes, Compress::Error>
 where offset <= Len<src> {
-    let mut dst: []U8 = [for 0..capacity -> 0]
+    let mut dst: []U8 = [per 0..capacity -> 0]
     let written = decompress_block_range(src, offset, len(src) - offset, mut dst)
         |> Result::map_error(\e -> Compress::Error::Wire(e))?
     if written > len(ref dst) {
@@ -386,7 +386,7 @@ pub fn compress(src: bytes) -> !<bytes, Compress::Error> {
         return Err(Compress::Error::BufferTooSmall)
     }
     let block = compress_block(src)?
-    let mut header: [8]U8 = [for 0..8 -> 0]
+    let mut header: [8]U8 = [per 0..8 -> 0]
     Endian::write_u32_le(mut header, 0, FRAME_MAGIC)
     Endian::write_u32_le(mut header, 4, slen)
     let mut b = Bytes::Builder::create()

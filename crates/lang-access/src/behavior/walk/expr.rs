@@ -620,7 +620,7 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, *no_expr, all_fns);
                 }
             }
-            Expr::For {
+            Expr::Per {
                 is_meta,
                 source,
                 state,
@@ -880,7 +880,7 @@ impl<'a> Collector<'a> {
                     }
                     self.walk_expr(ctx, *body, all_fns);
                 }
-                MatchArm::MetaFor { arms, span, .. } => {
+                MatchArm::MetaPer { arms, span, .. } => {
                     if self
                         .program
                         .staging

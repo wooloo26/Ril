@@ -67,7 +67,7 @@ fn config_to_json(cfg: ServiceConfig) -> !<Json::Value, Json::Error> {
 }
 
 fn config_from_json(val: Json::Value) -> !<ServiceConfig, str> {
-    let raw = .{ for Meta::fields(<ServiceConfig>) as f -> (f.key): match Json::get(val, f.key) {
+    let raw = .{ per Meta::fields(<ServiceConfig>) as f -> (f.key): match Json::get(val, f.key) {
         Some(field_val) -> decode_field<ServiceConfig._.[f.key]>(field_val, f.key)?
         None ->
             meta if f.has_default {
@@ -94,7 +94,7 @@ fn rewrap_nominal<T>(x: T) -> T {
 
 fn describe_mode<T |> Meta::Sum>(m: T) -> str {
     match m {
-        meta for Meta::sum_cases(<T>) as c {
+        meta per Meta::sum_cases(<T>) as c {
             T::[c.tag](_) -> "{c.tag}/{c.arity}"
         }
     }

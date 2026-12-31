@@ -93,7 +93,7 @@ pub fn etag_matches(if_none_match: str, etag: str) -> bool {
         return false
     }
     let items = String::split(if_none_match, ",")
-    for items as item {
+    per items as item {
         let cand = strip_weak_etag(item)
         if cand == "*" || cand == target {
             return true
@@ -119,7 +119,7 @@ ref fn tcp_write_all(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !<(), Ht
     loop
     where pos <= total {
         if pos >= total {
-            break
+            leave
         }
         let rem = total - pos
         let n = match Net::Tcp::write_slice(ref tcp, data, pos, rem) {
@@ -445,11 +445,11 @@ mut fn read_request_from_buf(
                     bytes""
                 }
                 Array::clear(mut buf)
-                for tail as byte {
+                per tail as byte {
                     Array::push(mut buf, byte)
                 }
                 head_opt = Some(head)
-                break
+                leave
             }
             None -> {
                 let chunk = match Net::Tcp::read(ref tcp, 8192) {
@@ -462,7 +462,7 @@ mut fn read_request_from_buf(
                     }
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
-                for chunk as byte {
+                per chunk as byte {
                     Array::push(mut buf, byte)
                 }
                 recur()
@@ -482,7 +482,7 @@ mut fn read_request_from_buf(
             }
             loop @diverge {
                 if len(ref buf) >= need {
-                    break
+                    leave
                 }
                 let chunk = match Net::Tcp::read(ref tcp, 16384) {
                     Ok(c) -> c
@@ -491,7 +491,7 @@ mut fn read_request_from_buf(
                 if len(chunk) == 0 {
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
-                for chunk as byte {
+                per chunk as byte {
                     Array::push(mut buf, byte)
                 }
                 recur()
@@ -500,7 +500,7 @@ mut fn read_request_from_buf(
             let rem = len(ref buf) - need
             let tail = Bytes::from_slice(ref buf, need, rem)
             Array::clear(mut buf)
-            for 0..rem as i {
+            per 0..rem as i {
                 Array::push(mut buf, tail[i])
             }
             out
@@ -517,7 +517,7 @@ mut fn read_request_from_buf(
             var done = done0
             loop @diverge {
                 if done {
-                    break
+                    leave
                 }
                 let chunk = match Net::Tcp::read(ref tcp, 16384) {
                     Ok(c) -> c
@@ -534,7 +534,7 @@ mut fn read_request_from_buf(
                 recur()
             }
             let leftover = Wire::ChunkedDecoder::remaining_bytes(ref dec)
-            for leftover as byte {
+            per leftover as byte {
                 Array::push(mut buf, byte)
             }
             Bytes::Builder::finish(ref out)
@@ -610,7 +610,7 @@ pub ref fn serve<@E>(
     with Task::scope() as mut scope
     loop @diverge max_connections as remaining {
         let next: ?U62 = match remaining {
-            Some(n) -> if n == 0 { break } else { Some(n - 1) }
+            Some(n) -> if n == 0 { leave } else { Some(n - 1) }
             None -> None
         }
         let (conn, _) = match Net::Tcp::accept(ref listener) {

@@ -84,8 +84,8 @@ pkg mut fn compress_block_arr(mut h: [8]U32, ref block: []U8, offset: U62) -> ()
     if offset > len(ref block) || 64 > len(ref block) - offset {
         return
     }
-    let mut w: [16]U32 = [for 0..16 -> 0]
-    for 0..16 as i {
+    let mut w: [16]U32 = [per 0..16 -> 0]
+    per 0..16 as i {
         w[i] = Endian::read_u32_be(ref block, offset + i * 4)
     }
     var a = h[0]
@@ -96,7 +96,7 @@ pkg mut fn compress_block_arr(mut h: [8]U32, ref block: []U8, offset: U62) -> ()
     var f = h[5]
     var g = h[6]
     var hh = h[7]
-    for 0..64 as t {
+    per 0..64 as t {
         let wt: U32 = if t < 16 {
             w[t]
         } else {
@@ -335,7 +335,7 @@ pub sub Sha256 {
             let need: 0..=64 = 64 - state._.block_len
             let take = if n < need { n } else { need }
             let base = state._.block_len
-            for 0..take as i {
+            per 0..take as i {
                 if base + i < 64 && i < n {
                     set_b_u8(mut state, base + i, data[i])
                 }
@@ -346,8 +346,8 @@ pub sub Sha256 {
             }
             pos = take
             if state._.block_len == 64 {
-                let mut tmp: [64]U8 = [for 0..64 -> 0]
-                for 0..16 as i {
+                let mut tmp: [64]U8 = [per 0..64 -> 0]
+                per 0..16 as i {
                     Endian::write_u32_le(mut tmp, i * 4, get_b_u32(ref state, i))
                 }
                 compress_state(mut state, ref tmp, 0)
@@ -356,7 +356,7 @@ pub sub Sha256 {
         }
         let rem_after = n - pos
         let full_blocks = rem_after / 64
-        for 0..full_blocks {
+        per 0..full_blocks {
             if pos + 64 <= n {
                 compress_state(mut state, ref data, pos)
                 pos += 64
@@ -364,7 +364,7 @@ pub sub Sha256 {
         }
         let tail = n - pos
         if tail > 0 && tail < 64 {
-            for 0..tail as i {
+            per 0..tail as i {
                 set_b_u8(mut state, i, data[pos + i])
             }
             state._.block_len = tail
@@ -400,9 +400,9 @@ pub sub Sha256 {
             state._.h6,
             state._.h7,
         ]
-        let mut pad: [64]U8 = [for 0..64 -> 0]
+        let mut pad: [64]U8 = [per 0..64 -> 0]
         let bl = state._.block_len
-        for 0..bl as i {
+        per 0..bl as i {
             pad[i] = get_b_u8(ref state, i)
         }
         if bl < 64 {
@@ -410,7 +410,7 @@ pub sub Sha256 {
         }
         if bl >= 56 {
             Super::compress_block_arr(mut h, ref pad, 0)
-            for 0..64 as i {
+            per 0..64 as i {
                 pad[i] = 0
             }
         }
@@ -420,14 +420,14 @@ pub sub Sha256 {
         Endian::write_u32_be(mut pad, 56, bit_hi)
         Endian::write_u32_be(mut pad, 60, bit_lo)
         Super::compress_block_arr(mut h, ref pad, 0)
-        for 0..8 as i {
+        per 0..8 as i {
             Endian::write_u32_be(mut dst, offset + i * 4, h[i])
         }
     }
 
     -- Finalizes `state` and returns the 32-byte digest as immutable `bytes`.
     pub ref fn finish(ref state: Sha256) -> bytes |> LenEq<Super::DIGEST_LEN> {
-        let mut out: [Super::DIGEST_LEN]U8 = [for 0..Super::DIGEST_LEN -> 0]
+        let mut out: [Super::DIGEST_LEN]U8 = [per 0..Super::DIGEST_LEN -> 0]
         write_digest(ref state, mut out, 0)
         Bytes::from_u8(ref out)
     }

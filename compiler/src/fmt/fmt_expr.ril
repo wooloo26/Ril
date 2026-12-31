@@ -171,16 +171,16 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             Context::delimited_list("[", "]", docs, (sp._.start, sp._.end))
         }
         Expr::ArrayComp(mode, _, pattern, source, body) -> {
-            let mut parts: []DocId = [Context::text("[for ")]
-            append_for_header(mut parts, source, mode, pattern)
+            let mut parts: []DocId = [Context::text("[per ")]
+            append_per_header(mut parts, source, mode, pattern)
             Array::push(mut parts, Context::text(" -> "))
             Array::push(mut parts, print_expr(body))
             Array::push(mut parts, Context::text("]"))
             Context::concat(ref parts)
         }
         Expr::MapComp(mode, _, pattern, source, key, value) -> {
-            let mut parts: []DocId = [Context::text("[for ")]
-            append_for_header(mut parts, source, mode, pattern)
+            let mut parts: []DocId = [Context::text("[per ")]
+            append_per_header(mut parts, source, mode, pattern)
             Array::push(mut parts, Context::text(" -> "))
             Array::push(mut parts, print_expr(key))
             Array::push(mut parts, Context::text(": "))
@@ -193,8 +193,8 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             Context::delimited_list("(", ")", docs, (sp._.start, sp._.end))
         }
         Expr::MappedTuple(pattern, iterable, value) -> {
-            let mut parts: []DocId = [Context::text("(for ")]
-            append_for_header(mut parts, iterable, Mode::Plain, pattern)
+            let mut parts: []DocId = [Context::text("(per ")]
+            append_per_header(mut parts, iterable, Mode::Plain, pattern)
             Array::push(mut parts, Context::text(" -> "))
             Array::push(mut parts, print_expr(value))
             Array::push(mut parts, Context::text(")"))
@@ -235,7 +235,7 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             yes,
             no,
         ) -> Control::print_if(is_meta, condition, yes, no)
-        Expr::ForExpr(
+        Expr::PerExpr(
             is_meta,
             source,
             mode,
@@ -245,7 +245,7 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             spec,
             body,
             exit,
-        ) -> Control::print_for_loop(is_meta, (source, mode, pattern), state, spec, (body, exit))
+        ) -> Control::print_per_loop(is_meta, (source, mode, pattern), state, spec, (body, exit))
         Expr::LoopExpr(
             allow_diverge,
             inits,
@@ -268,7 +268,7 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
         ) -> Control::print_closure(params, obligations, body)
         Expr::Accessor(steps) -> {
             let mut parts: []DocId = [Context::text("\\")]
-            for steps as (safe, step) {
+            per steps as (safe, step) {
                 Array::push(mut parts, Context::text(if safe { "?." } else { "." }))
                 match step {
                     AccessorStep::MemberStep(mem) -> Array::push(mut parts, print_member(mem))
@@ -280,8 +280,8 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
         Expr::TransferExpr(kind, value) -> {
             let kw = match kind {
                 Transfer::Return -> "return"
-                Transfer::Break -> "break"
-                Transfer::Continue -> "continue"
+                Transfer::Leave -> "leave"
+                Transfer::Onward -> "onward"
             }
             match value {
                 Some(val) -> {
@@ -371,7 +371,7 @@ fn print_expr_literal(lit: Literal, sp: Span) @Fmt -> DocId {
 
 fn print_interpolated(via parts: []StringPart) @Fmt -> DocId {
     let mut out: []DocId = [Context::text("\"")]
-    for parts as part {
+    per parts as part {
         match part {
             StringPart::Text(s) -> Array::push(mut out, Context::text(s))
             StringPart::Interpolation(e) -> {
@@ -523,7 +523,7 @@ fn print_record_expr(
         None -> Docs::EMPTY
     }
     let mut items: []SpannedDoc = []
-    for fields as f {
+    per fields as f {
         var fsp = f.name._.span
         if let Some(ksp) = f.storage._.keyword_span {
             fsp = Spans::join(ksp, fsp)
@@ -550,7 +550,7 @@ fn print_record_expr(
     Context::concat([prefix, body])
 }
 
-pkg mut fn append_for_header(
+pkg mut fn append_per_header(
     mut parts: []DocId,
     source: ExprId,
     mode: Mode,
@@ -573,8 +573,8 @@ fn print_mapped_record_expr(spec: MappedRecSpec) @Fmt -> DocId {
         Some(p) -> Ty::print_path(p)
         None -> Docs::EMPTY
     }
-    let mut parts: []DocId = [prefix, Context::text(".{{ for ")]
-    append_for_header(mut parts, spec._.iterable, Mode::Plain, spec._.pattern)
+    let mut parts: []DocId = [prefix, Context::text(".{{ per ")]
+    append_per_header(mut parts, spec._.iterable, Mode::Plain, spec._.pattern)
     Array::push(mut parts, Context::text(" -> "))
     Array::push(mut parts, Ty::print_storage(spec._.storage, true))
     Array::push(mut parts, Context::text("("))
@@ -587,7 +587,7 @@ fn print_mapped_record_expr(spec: MappedRecSpec) @Fmt -> DocId {
 
 fn print_expr_items(via items: []ExprId) @Fmt -> new []SpannedDoc {
     let mut docs: []SpannedDoc = []
-    for items as e {
+    per items as e {
         let esp = Arena::expr(Fmt::ast(), e)._.span
         let doc = print_expr(e)
         Array::push(mut docs, SpannedDoc::(.{ span: esp, doc }))
@@ -597,7 +597,7 @@ fn print_expr_items(via items: []ExprId) @Fmt -> new []SpannedDoc {
 
 fn print_arg_items(via args: []Argument) @Fmt -> new []SpannedDoc {
     let mut docs: []SpannedDoc = []
-    for args as a {
+    per args as a {
         let asp = Arena::expr(Fmt::ast(), a.value)._.span
         let doc = print_argument(a)
         Array::push(mut docs, SpannedDoc::(.{ span: asp, doc }))
@@ -610,7 +610,7 @@ fn print_map_expr(via entries: [](ExprId, ExprId), sp: Span) @Fmt -> DocId {
         return Context::text("[:]")
     }
     let mut docs: []SpannedDoc = []
-    for entries as (k, v) {
+    per entries as (k, v) {
         let kd = print_expr(k)
         let col = Context::text(": ")
         let vd = print_expr(v)
@@ -630,10 +630,10 @@ fn print_map_expr(via entries: [](ExprId, ExprId), sp: Span) @Fmt -> DocId {
 fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
     let mut rev_steps: []PipeStep = []
     let max_chain = Arena::expr_count(Fmt::ast()) + 1
-    let root_id = for 0..max_chain, top as cur {
+    let root_id = per 0..max_chain, top as cur {
         if cur != top &&
             Tokens::paren_depth(Fmt::tokens(), Arena::expr(Fmt::ast(), cur)._.span, false) > 0 {
-            break cur
+            leave cur
         }
         match Arena::expr(Fmt::ast(), cur)._.value {
             Expr::Pipeline(value, pipe_span, mode, _, target, propagate) -> {
@@ -666,7 +666,7 @@ fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
                 )
                 base
             }
-            _ -> break cur
+            _ -> leave cur
         }
     }
 
@@ -679,7 +679,7 @@ fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
         Fmt::has_comment_in(root_span._.end, top_span._.end)
 
     let mut tail: []DocId = []
-    for 0..ns as offset {
+    per 0..ns as offset {
         let step = rev_steps[ns - 1 - offset]
         let (leading, had_l) = Fmt::emit_leading(
             step._.pipe_span._.start,
@@ -749,7 +749,7 @@ fn is_huggable_arg(expr_id: ExprId, single_arg: bool) @Fmt -> bool {
         | Expr::Block(..)
         | Expr::MatchExpr(..)
         | Expr::GuardMatch(..)
-        | Expr::ForExpr(..)
+        | Expr::PerExpr(..)
         | Expr::LoopExpr(..)
         | Expr::DeriveExpr(.., None) -> true
         Expr::IfExpr(.., yes, no) -> single_arg || Control::if_is_multiline(yes, no)
@@ -771,7 +771,7 @@ fn print_call(callee: ExprId, args: []Argument, sp: Span) @Fmt -> DocId {
             match {
                 na > 1 -> {
                     let mut init_items: []SpannedDoc = []
-                    for 0..(na - 1) as i {
+                    per 0..(na - 1) as i {
                         let a = args[i]
                         let asp = Arena::expr(Fmt::ast(), a.value)._.span
                         let adoc = print_argument(a)
@@ -813,7 +813,7 @@ fn print_call(callee: ExprId, args: []Argument, sp: Span) @Fmt -> DocId {
             !Fmt::has_comment_in(callee_span._.end, last_sp._.start) &&
             !Fmt::has_comment_in(last_sp._.end, sp._.end) {
             let mut parts: []DocId = [callee_doc, Context::text("(")]
-            for 0..na as idx {
+            per 0..na as idx {
                 if idx > 0 {
                     Array::push(mut parts, Context::text(", "))
                 }

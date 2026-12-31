@@ -16,7 +16,7 @@ use super::{
     len_of_expr_mode,
 };
 
-pub(super) fn check_manual_array_extend_for(
+pub(super) fn check_manual_array_extend_per(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
     file_path: &str,
@@ -30,7 +30,7 @@ pub(super) fn check_manual_array_extend_for(
     }
     let spanned = ast.expr(expr_id);
     let loop_span = spanned.span;
-    let Expr::For {
+    let Expr::Per {
         is_meta: false,
         source,
         mode: Mode::Plain,
@@ -92,7 +92,7 @@ pub(super) fn check_manual_array_extend_for(
                 &registry::MANUAL_ARRAY_EXTEND,
                 loop_span,
                 format!(
-                    "`for` loop appending every element of `{src_txt}` into `{dst_txt}` can use `Array::extend`"
+                    "`per` loop appending every element of `{src_txt}` into `{dst_txt}` can use `Array::extend`"
                 ),
             )
             .with_help(format!("use `Array::extend(mut {dst_txt}, {src_txt})`"));
@@ -102,7 +102,7 @@ pub(super) fn check_manual_array_extend_for(
     false
 }
 
-pub(super) fn check_manual_array_copy_for(
+pub(super) fn check_manual_array_copy_per(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
     file_path: &str,
@@ -118,7 +118,7 @@ pub(super) fn check_manual_array_copy_for(
     }
     let spanned = ast.expr(expr_id);
     let loop_span = spanned.span;
-    let Expr::For {
+    let Expr::Per {
         is_meta: false,
         source,
         mode: Mode::Plain,
@@ -216,7 +216,7 @@ pub(super) fn check_manual_array_copy_for(
                     ctx.report(
                         &registry::MANUAL_ARRAY_EXTEND,
                         loop_span,
-                        "manual `for` loop pushing every element into an array can use `Array::extend`",
+                        "manual `per` loop pushing every element into an array can use `Array::extend`",
                     )
                     .with_help(format!("consider `Array::extend(mut {dst_txt}, {src_arg})`"));
                     return true;
@@ -229,7 +229,7 @@ pub(super) fn check_manual_array_copy_for(
                 ctx.report(
                     &registry::MANUAL_ARRAY_SLICE,
                     loop_span,
-                    "manual `for` loop copying a contiguous subrange can use array slicing",
+                    "manual `per` loop copying a contiguous subrange can use array slicing",
                 )
                 .with_help(format!(
                     "consider `{src_txt}[{lo_txt}..{hi_txt}]` or `Array::extend(mut {dst_txt}, {src_txt}[{lo_txt}..{hi_txt}])`"
@@ -542,14 +542,14 @@ pub(in crate::passes::typed) fn check_recur_array_concat(
     }
 }
 
-fn collect_for_step_exprs(ast: &Ast, expr_id: ExprId, out: &mut Vec<ExprId>) {
+fn collect_per_step_exprs(ast: &Ast, expr_id: ExprId, out: &mut Vec<ExprId>) {
     fn collect_direct_continues(ast: &Ast, expr_id: ExprId, out: &mut Vec<ExprId>) {
         match &ast.expr(expr_id).value {
             Expr::Transfer {
-                kind: Transfer::Continue,
+                kind: Transfer::Onward,
                 value: Some(v),
             } => out.push(*v),
-            Expr::For { .. } | Expr::Loop { .. } | Expr::Closure { .. } => {}
+            Expr::Per { .. } | Expr::Loop { .. } | Expr::Closure { .. } => {}
             Expr::Block { statements, .. } => {
                 for &s in statements {
                     match &ast.stmt(s).value.kind {
@@ -632,7 +632,7 @@ fn collect_for_step_exprs(ast: &Ast, expr_id: ExprId, out: &mut Vec<ExprId>) {
     collect_direct_continues(ast, expr_id, out);
 }
 
-pub(in crate::passes::typed) fn check_for_string_accum(
+pub(in crate::passes::typed) fn check_per_string_accum(
     ctx: &mut LintContext<'_>,
     typed: &TypedProgram,
     ast: &Ast,
@@ -663,7 +663,7 @@ pub(in crate::passes::typed) fn check_for_string_accum(
     }
     let slot_name = name.value.as_str();
     let mut step_exprs = Vec::new();
-    collect_for_step_exprs(ast, body, &mut step_exprs);
+    collect_per_step_exprs(ast, body, &mut step_exprs);
     for val_id in step_exprs {
         if let Expr::Interpolated(parts) = &ast.expr(val_id).value {
             let refs_slot = parts.iter().any(|p| {
@@ -681,7 +681,7 @@ pub(in crate::passes::typed) fn check_for_string_accum(
                     &registry::STRING_CONCAT_IN_LOOP,
                     ast.expr(val_id).span,
                     format!(
-                        "repeated string interpolation on `for` accumulator `{slot_name}` is O(n²)"
+                        "repeated string interpolation on `per` accumulator `{slot_name}` is O(n²)"
                     ),
                 )
                 .with_help(
@@ -693,7 +693,7 @@ pub(in crate::passes::typed) fn check_for_string_accum(
     }
 }
 
-pub(in crate::passes::typed) fn check_for_array_concat(
+pub(in crate::passes::typed) fn check_per_array_concat(
     ctx: &mut LintContext<'_>,
     typed: &TypedProgram,
     ast: &Ast,
@@ -724,14 +724,14 @@ pub(in crate::passes::typed) fn check_for_array_concat(
     }
     let slot_name = name.value.as_str();
     let mut step_exprs = Vec::new();
-    collect_for_step_exprs(ast, body, &mut step_exprs);
+    collect_per_step_exprs(ast, body, &mut step_exprs);
     for val_id in step_exprs {
         if crate::passes::typed::exprs::is_array_concat_of_place(typed, ast, val_id, slot_name, src)
         {
             ctx.report(
                 &registry::ARRAY_CONCAT_IN_LOOP,
                 ast.expr(val_id).span,
-                format!("repeated `Array::concat` on `for` accumulator `{slot_name}` is O(n²)"),
+                format!("repeated `Array::concat` on `per` accumulator `{slot_name}` is O(n²)"),
             )
             .with_help("use `let mut` with `Array::push` or `Array::extend` instead");
             return;

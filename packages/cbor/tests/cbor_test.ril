@@ -14,7 +14,7 @@ type nom SaveFrame(.{
 -- Strict `@no(alloc)` C11 test for streaming `Cbor::Writer` & `Cbor::Reader`.
 meta[Test::Case]
 fn cbor_streaming_nogc_c11() @no(alloc) -> () {
-    let mut buf: [64]U8 = [for 0..64 -> 0]
+    let mut buf: [64]U8 = [per 0..64 -> 0]
     let mut w = Cbor::writer_create()
     match Cbor::write_array_header(mut w, mut buf, 4) {
         Ok(_) -> ()
@@ -77,7 +77,7 @@ fn cbor_streaming_nogc_c11() @no(alloc) -> () {
 
 meta[Test::Case]
 fn cbor_header_full_width_and_bounds() @no(alloc) -> () {
-    let mut raw: [9]U8 = [for 0..9 -> 0]
+    let mut raw: [9]U8 = [per 0..9 -> 0]
     let mut w = Cbor::writer_create()
     match Cbor::write_uint(mut w, mut raw, U64_MAX) {
         Ok() -> Test::assert(Cbor::writer_len(ref w) == 9)
@@ -119,7 +119,7 @@ fn cbor_shortest_header_widths_and_partial_inputs() -> () {
         0x100000000,
         0xFEDCBA9876543210,
     ]
-    for args as arg {
+    per args as arg {
         let data = Test::expect_ok(Cbor::encode_value(Cbor::Value::Unsigned(arg)))
         let width = match {
             arg < 24 -> 1
@@ -129,7 +129,7 @@ fn cbor_shortest_header_widths_and_partial_inputs() -> () {
             _ -> 9
         }
         Test::assert_eq(len(data), width)
-        let mut buf: [9]U8 = [for 0..9 -> 0]
+        let mut buf: [9]U8 = [per 0..9 -> 0]
         let mut w = Cbor::writer_create()
         Test::expect_ok(Cbor::write_uint(mut w, mut buf, arg))
         Test::assert_eq(Cbor::writer_len(ref w), width)
@@ -140,7 +140,7 @@ fn cbor_shortest_header_widths_and_partial_inputs() -> () {
         Test::assert_eq(Cbor::reader_remaining(ref r, data), 0)
         let mut direct = Cbor::reader_create()
         Test::assert_eq(Test::expect_ok(Cbor::read_uint(mut direct, data)), arg)
-        for 0..len(data) as i {
+        per 0..len(data) as i {
             let mut partial = Cbor::reader_create()
             let short = data[..i]
             Test::assert_eq(
@@ -151,7 +151,7 @@ fn cbor_shortest_header_widths_and_partial_inputs() -> () {
         }
     }
     let mut w = Cbor::writer_create()
-    let mut short: [3]U8 = [for 0..3 -> 0]
+    let mut short: [3]U8 = [per 0..3 -> 0]
     Test::assert_eq(
         Test::expect_err(Cbor::write_uint(mut w, mut short, 0x12345678)),
         Cbor::WireError::BufferTooSmall,
@@ -172,7 +172,7 @@ fn cbor_shortest_header_widths_and_partial_inputs() -> () {
 
 meta[Test::Case]
 fn cbor_wide_writes_under_no_alloc() @no(alloc) -> () {
-    let mut data: [18]U8 = [for 0..18 -> 0]
+    let mut data: [18]U8 = [per 0..18 -> 0]
     let mut w = Cbor::writer_create()
     match Cbor::write_i64(mut w, mut data, I64_MIN) {
         Ok() -> Test::assert(Cbor::writer_len(ref w) == 9)
@@ -278,7 +278,7 @@ fn cbor_rfc8949_appendix_a_and_deterministic_maps() -> () {
     Test::assert_eq(Test::expect_err(Cbor::encode_value(dup)), Cbor::Error::DuplicateMapKey)
 
     -- Streaming `write_i64` / `read_i64` and `write_f64` / `read_f64` boundary values
-    let mut i64_buf: [32]U8 = [for 0..32 -> 0]
+    let mut i64_buf: [32]U8 = [per 0..32 -> 0]
     let mut iw = Cbor::writer_create()
     let big_neg: I64 = -5000000000
     Test::expect_ok(Cbor::write_i64(mut iw, mut i64_buf, big_neg))
@@ -307,7 +307,7 @@ meta[Test::Case]
 fn cbor_deep_nesting_tags_and_truncated_containers() -> () {
     let mut nested = Bytes::Builder::create()
     let mut tags = Bytes::Builder::create()
-    for 0..1200 {
+    per 0..1200 {
         Bytes::Builder::push_u8(mut nested, 0x81)
         Bytes::Builder::push_u8(mut tags, 0xC0)
     }

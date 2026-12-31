@@ -1325,7 +1325,7 @@ pub type sum Mode { Fast; Slow(int) }
 
 pub type fn TagOf<S |> Meta::Sum> -> type sum {
     <sum {
-        for Meta::sum_cases(<S>) as c -> (c.tag)
+        per Meta::sum_cases(<S>) as c -> (c.tag)
     }>
 }
 

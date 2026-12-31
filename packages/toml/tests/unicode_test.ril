@@ -30,7 +30,7 @@ fn quoted_keys_controls_and_trailing_quotes_preserve_text() -> () {
         ("title = \"\"\"中文 😀\"\"\"\"\n", "中文 😀\""),
         ("title = \"\"\"中文 😀\"\"\"\"\"\n", "中文 😀\"\""),
     ]
-    for cases as (source, want) {
+    per cases as (source, want) {
         let value = Test::expect_ok(Toml::decode<Text>(source))
         Test::assert_eq(value._.title, want)
     }
@@ -38,7 +38,7 @@ fn quoted_keys_controls_and_trailing_quotes_preserve_text() -> () {
 
 meta[Test::Case]
 fn invalid_multiline_and_unicode_escapes_are_reported() -> () {
-    for [
+    per [
         "title = '''中",
         "title = \"\"\"😀",
         "title = \"\\uD800\"",

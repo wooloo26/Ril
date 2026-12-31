@@ -35,7 +35,7 @@ mut fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
         ),
         Fs::message,
     )?
-    for walked as p {
+    per walked as p {
         if String::ends_with(p, ".ril") {
             Array::push(mut out, p)
         }
@@ -45,7 +45,7 @@ mut fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
 
 fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Output -> new !<[]str, int> {
     let mut files: []str = []
-    for paths as p {
+    per paths as p {
         match {
             String::ends_with(p, ".ril") -> Array::push(mut files, p)
             _ -> if let Err(msg) = collect_ril_files(p, mut files) {
@@ -79,12 +79,12 @@ fn cmd_lex(file_path: str) @Fs::Read @Io::Output -> int {
         Err(code) -> return code
     }
     let out = Lexer::lex_with_recovery(src)
-    for out._.tokens as tok {
+    per out._.tokens as tok {
         let kname = Token::kind_name(tok._.kind)
         let tl = if tok._.tight_left { "1" } else { "0" }
         Io::println("{kname}\t{tok._.span._.start}\t{tok._.span._.end}\t{tl}")
     }
-    for out._.diagnostics as d {
+    per out._.diagnostics as d {
         let code = Diag::code_str(d._.code)
         Io::eprintln("DIAG\t{code}\t{d._.span._.start}\t{d._.span._.end}\t{d._.message}")
     }
@@ -98,7 +98,7 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Output -> int {
     }
     var checked = 0
     var failed = 0
-    for files as f {
+    per files as f {
         match Fs::read_bytes(f) {
             Err(err) -> {
                 Io::eprintln("READ_ERR {f}: {Fs::message(err)}")
@@ -146,7 +146,7 @@ fn cmd_parse(file_path: str) @Fs::Read @Io::Output -> int {
     }
     let lex_out = Lexer::lex_with_recovery(src)
     if len(lex_out._.diagnostics) > 0 {
-        for lex_out._.diagnostics as d {
+        per lex_out._.diagnostics as d {
             Io::eprintln("LEX_ERR {file_path}: {Diag::code_str(d._.code)} {d._.message}")
         }
         return 1
@@ -184,7 +184,7 @@ fn cmd_parse_check(paths: []str) @Fs::Read @Io::Output -> int {
     }
     var checked = 0
     var failed = 0
-    for files as f {
+    per files as f {
         if check_single_parse_file(f) {
             checked += 1
         } else {
@@ -242,7 +242,7 @@ fn parse_fmt_kind(name: str) -> ?FileKind {
 }
 
 fn emit_fmt_diags(via diags: []Diag::Diagnostic) @Io::Output -> () {
-    for diags as d {
+    per diags as d {
         let code = Diag::code_str(d._.code)
         let msg = escape_diag_msg(d._.message)
         Io::eprintln("DIAG\t{code}\t{d._.span._.start}\t{d._.span._.end}\t{msg}")
@@ -390,7 +390,7 @@ fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Output -> ()
         Err(diags) -> {
             let count = len(diags)
             Io::println("ERR\t{count}")
-            for diags as d {
+            per diags as d {
                 let code = Diag::code_str(d._.code)
                 let msg = escape_diag_msg(d._.message)
                 Io::println("DIAG\t{code}\t{d._.span._.start}\t{d._.span._.end}\t{msg}")
@@ -452,9 +452,9 @@ fn run_stdin_frames(
         }
     }
     let mut cur = Bytes::Cursor::create(raw)
-    for 0..len(raw) {
+    per 0..len(raw) {
         if Bytes::Cursor::is_eof(ref cur) {
-            break
+            leave
         }
         let header_bytes = Bytes::Cursor::take_until(mut cur, '\n')
         if !Bytes::Cursor::consume_byte(mut cur, '\n') {
@@ -544,7 +544,7 @@ fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Console -> int {
     }
     var changed = 0
     var errors = 0
-    for files as f {
+    per files as f {
         let status = format_single_file(f, kind_name, check_only, show_diff)
         match status {
             1 -> changed += 1

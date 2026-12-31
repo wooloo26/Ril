@@ -208,13 +208,13 @@ pub(crate) fn extract_lhs_expr_bounds(text: &str, op_start: usize) -> Option<(us
                         && matches!(
                             word,
                             "return"
-                                | "break"
-                                | "continue"
+                                | "leave"
+                                | "onward"
                                 | "let"
                                 | "var"
                                 | "if"
                                 | "else"
-                                | "for"
+                                | "per"
                                 | "loop"
                                 | "recur"
                                 | "match"

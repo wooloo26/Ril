@@ -93,7 +93,7 @@ pub fn either_to_result<L, R>(e: Either<L, R>) -> !<R, L> {
 pub ref fn partition_eithers<L, R>(ref xs: []Either<L, R>) -> ([]L, []R) {
     let mut lefts: []L = []
     let mut rights: []R = []
-    for ref xs as item {
+    per ref xs as item {
         match item {
             Either::Left(l) -> Array::push(mut lefts, l)
             Either::Right(r) -> Array::push(mut rights, r)
@@ -162,7 +162,7 @@ pub fn map_errors<T, E, E2, @Eff>(v: Validation<T, E>, f: fn(E) @Eff &.. -> E2)
     match v {
         Validation::Valid(x) -> Validation::Valid(x)
         Validation::Invalid(errs) -> {
-            let mapped = [for errs as e -> f(e)]
+            let mapped = [per errs as e -> f(e)]
             Validation::Invalid(mapped)
         }
     }
@@ -206,7 +206,7 @@ pub fn combine3<A, B, C, R, E, @Eff>(
 pub ref fn sequence_validations<T, E>(ref xs: []Validation<T, E>) -> new Validation<[]T, E> {
     let mut vals: []T = []
     let mut errs: []E = []
-    for ref xs as item {
+    per ref xs as item {
         match item {
             Validation::Valid(v) ->
                 if len(ref errs) == 0 {

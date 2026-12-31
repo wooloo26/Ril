@@ -505,7 +505,7 @@ impl Checker<'_> {
                     Ok(Value::Unit)
                 }
             }
-            Expr::For {
+            Expr::Per {
                 is_meta,
                 source,
                 mode,
@@ -544,7 +544,7 @@ impl Checker<'_> {
                         *mode,
                     )? {
                         slots.locals = saved_locals;
-                        return Err(defect(span, "irrefutable 'for ... as ...' pattern failed"));
+                        return Err(defect(span, "irrefutable 'per ... as ...' pattern failed"));
                     }
                     let outcome = self.evaluate(&mut iter_env, slots, *body, fuel);
                     for (k, v) in saved_locals {
@@ -556,12 +556,12 @@ impl Checker<'_> {
                                 acc_val = Some(result);
                             }
                         }
-                        Err(Signal::Continue(next)) => {
+                        Err(Signal::Onward(next)) => {
                             if acc_val.is_some() {
                                 acc_val = Some(next);
                             }
                         }
-                        Err(Signal::Break(val)) => {
+                        Err(Signal::Leave(val)) => {
                             return Ok(val);
                         }
                         Err(other) => return Err(other),
@@ -733,7 +733,7 @@ impl Checker<'_> {
                     }
                     match outcome {
                         Ok(result) => return Ok(result),
-                        Err(Signal::Break(val)) => return Ok(val),
+                        Err(Signal::Leave(val)) => return Ok(val),
                         Err(Signal::Recur(updates)) => {
                             let is_named = updates.iter().any(|(n, _)| n.is_some());
                             if is_named {
@@ -1160,8 +1160,8 @@ impl Checker<'_> {
                 };
                 Err(match kind {
                     Transfer::Return => Signal::Return(val),
-                    Transfer::Break => Signal::Break(val),
-                    Transfer::Continue => Signal::Continue(val),
+                    Transfer::Leave => Signal::Leave(val),
+                    Transfer::Onward => Signal::Onward(val),
                 })
             }
             Expr::TailJump { .. } => Err(nonstatic(span)),
@@ -1405,7 +1405,7 @@ impl Checker<'_> {
                         return self.evaluate(&mut local, slots, *body, fuel).map(Some);
                     }
                 }
-                MatchArm::MetaFor {
+                MatchArm::MetaPer {
                     pattern,
                     source,
                     arms: inner,

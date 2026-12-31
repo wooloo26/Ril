@@ -48,7 +48,7 @@ fn tight_brace_unary_minus_lexes_as_brace_and_minus() -> () {
     let src = make_src(2, "pkg/neg.ril", "fn neg() -> int {{-1}}\n")
     let tokens = Test::expect_ok(Lexer::lex(src))
     let mut texts: []str = []
-    for tokens as t {
+    per tokens as t {
         if t._.kind != Kind::Newline && t._.kind != Kind::Eof {
             Array::push(mut texts, Token::token_text(src, t))
         }
@@ -59,12 +59,12 @@ fn tight_brace_unary_minus_lexes_as_brace_and_minus() -> () {
 meta[Test::Case]
 fn word_kind_and_canonical_casing_classify_pascal_and_constants() -> () {
     let pascals = ["T", "T1", "V2", "A10", "V2Beta", "Sha256", "Point", "AB", "IO", "HTTP"]
-    for pascals as w {
+    per pascals as w {
         Test::assert_eq(Token::word_kind(w), Some(Word::Pascal))
         Test::assert(Token::is_canonical_word(w, Word::Pascal))
     }
     let constants = ["N", "PI", "IO", "A_1", "V1_0", "MAX_LEN", "A2B"]
-    for constants as w {
+    per constants as w {
         Test::assert_eq(Token::word_kind(w), Some(Word::Pascal))
         Test::assert(Token::is_canonical_constant(w))
     }
@@ -90,7 +90,7 @@ fn hybrid_atomic_splits_conflict_tokens_and_preserves_unambiguous_ops() -> () {
     let src = make_src(4, "pkg/ops.ril", "<!<int, str>>==<!<int, str>> ^mut &up a??b a?.b\n")
     let tokens = Test::expect_ok(Lexer::lex(src))
     let mut kinds: []Kind = []
-    for tokens as tok {
+    per tokens as tok {
         let k = tok._.kind
         if k != Kind::Newline && k != Kind::Eof {
             Array::push(mut kinds, k)
@@ -142,7 +142,7 @@ fn char_literals_and_nested_interpolation_lex_cleanly() -> () {
     )
     let tokens = Test::expect_ok(Lexer::lex(valid))
     let mut chars: []str = []
-    for tokens as t {
+    per tokens as t {
         if t._.kind == Kind::Char {
             Array::push(mut chars, Token::token_text(valid, t))
         }
@@ -173,7 +173,7 @@ fn char_literals_and_nested_interpolation_lex_cleanly() -> () {
         ("let x = \"don\\'t\"\n", Code::E0108),
         ("let x = '\u{0007}'\n", Code::E0105),
     ]
-    for 0..len(bad_cases) as i {
+    per 0..len(bad_cases) as i {
         let (text, want) = bad_cases[i]
         let file = make_src(20 + i, "pkg/bad.ril", text)
         let out = Lexer::lex_with_recovery(file)
@@ -237,11 +237,11 @@ fn directives_and_deterministic_prng_cst_reconstruct_are_lossless() -> () {
     ]
     let mask = 0xFFFF_FFFF_FFFF_FFFF
     var state = 0xC570_1234_5678_9ABC
-    for 0..80 as case_idx {
+    per 0..80 as case_idx {
         state = (state + 0x9E37_79B9_7F4A_7C15) & mask
         let count = 5 + (state % 20)
         let mut sb = String::Builder::create()
-        for 0..count as _ {
+        per 0..count as _ {
             state = (state + 0x9E37_79B9_7F4A_7C15) & mask
             let z1 = ((state ^ (state >> 30)) * 0xBF58_476D_1CE4_E5B9) & mask
             let z2 = ((z1 ^ (z1 >> 27)) * 0x94D0_49BB_1331_11EB) & mask
@@ -268,4 +268,21 @@ fn bounded_lexer_recovers_unterminated_strings_raw_literals_and_escapes() -> () 
     Test::assert_eq(out._.diagnostics[0]._.code, Code::E0107)
     let cst = Cst::lex_cst(src)
     Test::assert_eq(Cst::reconstruct(cst, src), src._.text)
+}
+
+meta[Test::Case]
+fn keyword_spellings_agree_with_the_byte_scanner() -> () {
+    meta per Meta::sum_cases(<Kw>) as variant {
+        check(Kw::[variant.tag])
+    }
+where
+    fn check(keyword: Kw) -> () {
+        let word = Token::kw_as_str(keyword)
+        Test::assert_eq(Token::kw_parse(word), Some(keyword))
+        let tokens = Test::expect_ok(Lexer::lex(make_src(1, "pkg/keyword.ril", word)))
+        Test::assert_eq(
+            Array::first(tokens) |> Option::map(\t -> t._.kind),
+            Some(Kind::Keyword(keyword)),
+        )
+    }
 }

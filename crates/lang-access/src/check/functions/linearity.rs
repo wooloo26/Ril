@@ -697,7 +697,7 @@ impl GenericLinearityWalker<'_> {
 
                 self.merge_branches(&base_live, &surviving, live)
             }
-            Expr::For {
+            Expr::Per {
                 source,
                 pattern,
                 state,
@@ -1215,7 +1215,7 @@ impl GenericLinearityWalker<'_> {
                     lang_syntax::syntax::Transfer::Return => {
                         self.mark_unguarded_live_drops(live);
                     }
-                    lang_syntax::syntax::Transfer::Break => {
+                    lang_syntax::syntax::Transfer::Leave => {
                         if let Some(locals) = self.loop_local_stack.last().cloned() {
                             for d in locals {
                                 if live.remove(&d) && !self.is_guarded(d) {
@@ -1227,7 +1227,7 @@ impl GenericLinearityWalker<'_> {
                             breaks.push(live.clone());
                         }
                     }
-                    lang_syntax::syntax::Transfer::Continue => {
+                    lang_syntax::syntax::Transfer::Onward => {
                         if let Some(locals) = self.loop_local_stack.last().cloned() {
                             for d in locals {
                                 if live.remove(&d) && !self.is_guarded(d) {

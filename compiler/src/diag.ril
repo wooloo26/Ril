@@ -60,7 +60,7 @@ pub fn error(code: Code, span: Span, message: str) -> Diagnostic {
 
 pub fn code_str(code: Code) @no(gc) -> str {
     match code {
-        meta for Meta::sum_tags(<Code>) as tag {
+        meta per Meta::sum_tags(<Code>) as tag {
             Code::[tag] -> tag
         }
     }

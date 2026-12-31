@@ -1699,12 +1699,12 @@ fn cli_doc_expand_signatures_auto_fix_hints_and_e0120_help() {
         ),
         (
             "for_diverge.ril",
-            "pub fn f(n: Nat) -> () {\n    for @diverge 0..n as _ {}\n}\n",
+            "pub fn f(n: Nat) -> () {\n    per @diverge 0..n as _ {}\n}\n",
             "loop @diverge",
         ),
         (
             "where_brace.ril",
-            "pub fn f(n: Nat) -> () {\n    for 0..n as i where { i >= 0 } {}\n}\n",
+            "pub fn f(n: Nat) -> () {\n    per 0..n as i where { i >= 0 } {}\n}\n",
             "directly after `where`",
         ),
     ] {

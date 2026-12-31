@@ -16,8 +16,8 @@ use crate::{LintContext, passes::util::TypedEnv, registry};
 use super::super::util::{is_zero_int, unwrap_refined_ty};
 use super::{RecurLoopCtx, is_path_to_def, is_var_plus_one};
 
-/// Case A: `for 0..len([ref] xs) as i` where `i` is ONLY used as `xs[i]`.
-pub(super) fn check_prefer_for_on_for(
+/// Case A: `per 0..len([ref] xs) as i` where `i` is ONLY used as `xs[i]`.
+pub(super) fn check_prefer_per_on_per(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
     expr_id: ExprId,
@@ -27,7 +27,7 @@ pub(super) fn check_prefer_for_on_for(
     } = env;
     let spanned = ast.expr(expr_id);
     let loop_span = spanned.span;
-    let Expr::For {
+    let Expr::Per {
         is_meta: false,
         source,
         mode: Mode::Plain,
@@ -86,18 +86,18 @@ pub(super) fn check_prefer_for_on_for(
             _ => "elem",
         };
         ctx.report(
-            &registry::PREFER_FOR,
+            &registry::PREFER_PER,
             loop_span,
             format!(
-                "`for 0..len(...)` only indexing `{src_txt}` can iterate `{src_txt}` directly with `for {src_txt} as {elem_pat}`"
+                "`per 0..len(...)` only indexing `{src_txt}` can iterate `{src_txt}` directly with `per {src_txt} as {elem_pat}`"
             ),
         )
-        .with_help(format!("rewrite to `for {src_txt} as {elem_pat} {{ ... }}`"));
+        .with_help(format!("rewrite to `per {src_txt} as {elem_pat} {{ ... }}`"));
     }
 }
 
 /// Case B: Single-cursor `loop lo..hi as i` (with 0 or 1 extra accumulator slot) stepping `+1`.
-pub(super) fn check_prefer_for_on_loop(
+pub(super) fn check_prefer_per_on_loop(
     ctx: &mut LintContext<'_>,
     loop_ctx: &RecurLoopCtx<'_>,
     allow_diverge: bool,
@@ -129,7 +129,7 @@ pub(super) fn check_prefer_for_on_loop(
     {
         return;
     }
-    // `for` supports 0-state traversal (inits.len() == 1) or 1-state fold (inits.len() == 2).
+    // `per` supports 0-state traversal (inits.len() == 1) or 1-state fold (inits.len() == 2).
     // Multi-state loops with >= 2 non-cursor slots stay as `loop`.
     if inits.len() > 2 {
         return;
@@ -187,7 +187,7 @@ pub(super) fn check_prefer_for_on_loop(
             continue;
         }
 
-        // For 2-slot `loop lo..hi as i, acc_init as acc ... else { acc }`, only suggest fold `for`
+        // For 2-slot `loop lo..hi as i, acc_init as acc ... else { acc }`, only suggest fold `per`
         // when `else` simply returns the accumulator binding (not a distinct fallback expression).
         if state_inits.len() == 2 {
             let other_idx = 1 - state_idx;
@@ -292,13 +292,13 @@ pub(super) fn check_prefer_for_on_loop(
                 _ => "elem",
             };
             ctx.report(
-                &registry::PREFER_FOR,
+                &registry::PREFER_PER,
                 loop_span,
                 format!(
-                    "range `loop` indexing `{src_txt}` with `+1` step can use `for {src_txt} as {elem_pat}`"
+                    "range `loop` indexing `{src_txt}` with `+1` step can use `per {src_txt} as {elem_pat}`"
                 ),
             )
-            .with_help(format!("rewrite to `for {src_txt} as {elem_pat}`"));
+            .with_help(format!("rewrite to `per {src_txt} as {elem_pat}`"));
             return;
         }
 
@@ -307,20 +307,20 @@ pub(super) fn check_prefer_for_on_loop(
         } else {
             cursor_name.value.as_str()
         };
-        let for_clause = if pat_txt == "_" {
-            format!("for {range_txt}")
+        let per_clause = if pat_txt == "_" {
+            format!("per {range_txt}")
         } else {
-            format!("for {range_txt} as {pat_txt}")
+            format!("per {range_txt} as {pat_txt}")
         };
         let mut builder = ctx
             .report(
-                &registry::PREFER_FOR,
+                &registry::PREFER_PER,
                 loop_span,
-                format!("range `loop` with `+1` step can use `{for_clause}`"),
+                format!("range `loop` with `+1` step can use `{per_clause}`"),
             )
-            .with_help(format!("rewrite to `{for_clause}`"));
+            .with_help(format!("rewrite to `{per_clause}`"));
         if state_inits.len() == 1
-            && let Some(fix) = build_range_prefer_for_fix(
+            && let Some(fix) = build_range_prefer_per_fix(
                 file_id,
                 ast,
                 src,
@@ -340,7 +340,7 @@ pub(super) fn check_prefer_for_on_loop(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_range_prefer_for_fix(
+fn build_range_prefer_per_fix(
     file_id: lang_source::span::FileId,
     ast: &Ast,
     src: &str,
@@ -362,14 +362,14 @@ fn build_range_prefer_for_fix(
     }
     let range_txt = src.get(range_span.start..range_span.end)?;
     let new_header = if pat_txt == "_" {
-        format!("for {range_txt}")
+        format!("per {range_txt}")
     } else {
         let new_pat = if matches!(ast.pattern(init.pattern).value, Pattern::Typed { .. }) {
             src.get(full_pat_span.start..full_pat_span.end)?
         } else {
             pat_txt
         };
-        format!("for {range_txt} as {new_pat}")
+        format!("per {range_txt} as {new_pat}")
     };
     let mut edits = vec![TextEdit::new(header_span, new_header.clone())];
 
@@ -412,12 +412,12 @@ fn build_range_prefer_for_fix(
             if src.get(jump_span.start..jump_span.end)?.contains("--") {
                 return None;
             }
-            edits.push(TextEdit::new(jump_span, "continue".to_owned()));
+            edits.push(TextEdit::new(jump_span, "onward".to_owned()));
         }
     }
 
     Some(Fix {
-        id: format!("prefer_for:{}:{}", file_id.0, header_span.start),
+        id: format!("prefer_per:{}:{}", file_id.0, header_span.start),
         title: format!("Rewrite to `{new_header}`"),
         safety: FixSafety::Safe,
         kind: FixKind::Lint,
@@ -816,7 +816,7 @@ impl UsageScan {
                                 }
                                 v.visit_expr(typed, ast, *body, false);
                             }
-                            lang_syntax::syntax::MatchArm::MetaFor { source, arms, .. } => {
+                            lang_syntax::syntax::MatchArm::MetaPer { source, arms, .. } => {
                                 v.visit_expr(typed, ast, *source, false);
                                 visit_arms(v, typed, ast, arms);
                             }
@@ -871,7 +871,7 @@ impl UsageScan {
                     }
                 }
             }
-            Expr::For {
+            Expr::Per {
                 source,
                 mode,
                 state,

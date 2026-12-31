@@ -38,7 +38,7 @@ ref fn tcp_write_all(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !<(), Ht
     loop
     where pos <= total {
         if pos >= total {
-            break
+            leave
         }
         let rem = total - pos
         let n = match Net::Tcp::write_slice(ref tcp, data, pos, rem) {
@@ -121,7 +121,7 @@ mut fn drive_client_tls_handshake(
                 if len(step._.ciphertext_out) > 0 {
                     tcp_write_all(ref tcp, step._.ciphertext_out)?
                 }
-                for step._.plaintext_out as byte {
+                per step._.plaintext_out as byte {
                     Array::push(mut pt_buf, byte)
                 }
                 if step._.handshake_complete {
@@ -141,7 +141,7 @@ mut fn drive_client_tls_handshake(
                 if len(fed._.ciphertext_out) > 0 {
                     tcp_write_all(ref tcp, fed._.ciphertext_out)?
                 }
-                for fed._.plaintext_out as byte {
+                per fed._.plaintext_out as byte {
                     Array::push(mut pt_buf, byte)
                 }
                 if fed._.handshake_complete {
@@ -294,7 +294,7 @@ pub sub StreamBody {
         loop {
             let chunk = read_chunk(mut b, 16384)?
             if len(chunk) == 0 {
-                break
+                leave
             }
             let clen = len(chunk)
             if clen > max_bytes || total > max_bytes - clen {
@@ -408,7 +408,7 @@ pub fn send_request(
             }
             None -> {
                 let (chunk, peer_closed) = conn_read_raw(ref tcp, ref tls_opt, 8192)?
-                for chunk as byte {
+                per chunk as byte {
                     Array::push(mut rx, byte)
                 }
                 if len(chunk) == 0 && peer_closed {
@@ -460,7 +460,7 @@ pub sub BodyStream {
         loop {
             let chunk = read_chunk(ref body, 16384)?
             if len(chunk) == 0 {
-                break
+                leave
             }
             let clen = len(chunk)
             if clen > max_bytes || total > max_bytes - clen {

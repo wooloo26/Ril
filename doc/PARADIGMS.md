@@ -6,7 +6,7 @@ A concise, code-first guide to Ril's mental model, core syntax, state paradigms,
 
 ## 1. Mental model (Ril vs. Rust)
 
-Ril uses familiar keywords (`let`, `mut`, `ref`, `match`, `for`, `loop`) with **different semantics** from Rust. Do not project ownership, borrowing, lifetimes, moves, or `Drop` onto Ril:
+Ril uses familiar keywords (`let`, `mut`, `ref`, `match`, `per`, `loop`) with **different semantics** from Rust. Do not project ownership, borrowing, lifetimes, moves, or `Drop` onto Ril:
 
 | Rust concept | Ril reality |
 | :--- | :--- |
@@ -14,7 +14,7 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`, `for`, `loop`) with **
 | `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). Declarations prefix `ref fn` / `mut fn` / `^mut fn`; `&up`/`&env`/`&no(up)`/`&detach`/`&..`/`@&` are state clauses; `-> new(...)`/`ref(...)`/`^mut(...)`/`via(...)` express return provenance. |
 | Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks unbound newly constructed `Writable` values (plus scope-exit promotion of `let mut` locals and single-capturer closures). |
 | Affine `Drop` destructors | Reclamation never runs user code (under GC or `@no(gc)`). Deterministic cleanup uses LIFO `defer` paired with must-consume `linear` types (`linear type nom` / `linear type sum`, `E0625`). |
-| `for` / `while` / `loop` | 3-pillar structured loops: `for` for terminating iteration & folds (`continue` / `break`), `loop` + tight `recur(...)` + `break` for general state/cursor/dual-endpoint loops (termination-checked unless `loop @diverge`), and `return recur target(...)` for constant-stack tail jumps. |
+| `for` / `while` / `loop` | 3-pillar structured loops: `per` for terminating iteration & folds (`onward` / `leave`), `loop` + tight `recur(...)` + `leave` for general state/cursor/dual-endpoint loops (termination-checked unless `loop @diverge`), and `return recur target(...)` for constant-stack tail jumps. |
 | `struct` / `enum` / `trait` | Unified `type` family: aliases & erased `type fn` (incl. `-> type nom \| sum` and `<sum { ... }>`), nominal wrappers (`type nom`, wrapped with `T::(...)` and always unwrapped explicitly with `._`), algebraic & GADT sums (`type sum`), and orthogonal `sub`/`pkg` visibility. |
 | Exceptions / `async` coloring | One-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with`, `with fn`, `@with(...)`) without function coloring; fallible `!<T, E>` values must be inspected (`E0720`). |
 | GC vs. manual memory | **Uncolored mixing**: GC by default; `@no(gc)` / `@no(alloc)` opt out per function, `sub`, file, or `ril.toml` in the same language. |
@@ -57,20 +57,20 @@ fn core_demo() -> (int, int, int) {
 }
 ```
 
-### Structured loops (`for`, `loop`, `recur`, `break`, `continue`), phases, and proofs
+### Structured loops (`per`, `loop`, `recur`, `leave`, `onward`), phases, and proofs
 
-- `for [ref | via] source [as pat] [, init as acc] [where ...] { ... } [else { ... }]` always terminates over ranges, arrays, `bytes`, maps, and sets (`[for ... -> elem]` / `[for ... -> k: v]` for comprehensions; `meta for` for compile-time unrolling). 0-state `for` steps via `continue` / fallthrough and exits via `break [val]` + optional `else`; 1-state `for` folds via `continue next` / tail expression and returns the final state.
-- `loop [@diverge] [inits] [where ...] { ... } [else { ... }]` drives stateful, single-cursor (`a..b as i`), or auto-guarded dual-endpoint (`a..b as lo..hi`) loops with tight `recur(...)` and `break [val]`, proving termination automatically unless `loop @diverge`.
+- `per [ref | via] source [as pat] [, init as acc] [where ...] { ... } [else { ... }]` always terminates over ranges, arrays, `bytes`, maps, and sets (`[per ... -> elem]` / `[per ... -> k: v]` for comprehensions; `meta per` for compile-time unrolling). 0-state `per` steps via `onward` / fallthrough and exits via `leave [val]` + optional `else`; 1-state `per` folds via `onward next` / tail expression and returns the final state.
+- `loop [@diverge] [inits] [where ...] { ... } [else { ... }]` drives stateful, single-cursor (`a..b as i`), or auto-guarded dual-endpoint (`a..b as lo..hi`) loops with tight `recur(...)` and `leave [val]`, proving termination automatically unless `loop @diverge`.
 - `return recur target(args...)` guarantees constant-stack tail jumps for self-recursion, `where` siblings, and same-module top-level functions (clearing `@abort` on pure tail-jump cycles).
 - `in(x, target)` is a pure membership predicate (ranges, maps, sets, `meta` type sets, and static `|>` refinements).
-- Three phases: `fn` (runtime), `meta fn` / `meta let` (compile-time, entered via `meta expr` / `meta if` / `meta match` / `meta for`), and erased `type` / `type fn` (zero-cost proofs & type constructors).
+- Three phases: `fn` (runtime), `meta fn` / `meta let` (compile-time, entered via `meta expr` / `meta if` / `meta match` / `meta per`), and erased `type` / `type fn` (zero-cost proofs & type constructors).
 
 ```ril
 fn binary_search(xs: [n]int, target: int) -> ?(0..n) {
     loop 0..len(xs) as lo..hi {
         let mid = lo + (hi - lo) / 2
         match {
-            xs[mid] == target -> break Some(mid)
+            xs[mid] == target -> leave Some(mid)
             xs[mid] < target  -> recur(lo: mid + 1)
             _                 -> recur(hi: mid)
         }
@@ -80,8 +80,8 @@ fn binary_search(xs: [n]int, target: int) -> ?(0..n) {
 }
 
 fn sum_positive(xs: []int) -> int {
-    for xs as x, 0 as acc {
-        if x <= 0 { continue acc }
+    per xs as x, 0 as acc {
+        if x <= 0 { onward acc }
         acc + x
     }
 }
@@ -173,7 +173,7 @@ fn paradigms_demo(deltas: []int) -> int {
     let mut seen: []int = []
     {
         with Audit::record = \d -> Array::push(mut seen, d)
-        for deltas as d {
+        per deltas as d {
             Ledger::record(mut led, d)
             ctr.bump(d)
             Audit::record(d)
@@ -187,7 +187,7 @@ fn paradigms_demo(deltas: []int) -> int {
 
 ## 4. Systems, `@no(gc)`, and concurrency
 
-Ordinary GC code and `@no(gc)` / `@no(alloc)` code share one language without function coloring (all access modes, `type`/`nom`/`sum`/`linear`, `for`/`loop`/`recur`, refinements, direct `eff fn`, abort-only & tail-resumptive `@ctl`, non-escaping closures, `meta`, `defer`, `Parallel::join`, and `Sys::Atomic` work identically). Only five boundaries differ:
+Ordinary GC code and `@no(gc)` / `@no(alloc)` code share one language without function coloring (all access modes, `type`/`nom`/`sum`/`linear`, `per`/`loop`/`recur`, refinements, direct `eff fn`, abort-only & tail-resumptive `@ctl`, non-escaping closures, `meta`, `defer`, `Parallel::join`, and `Sys::Atomic` work identically). Only five boundaries differ:
 
 | Boundary | Default (GC) | `@no(gc)` (`@alloc`) | `@no(gc, alloc)` / `--freestanding` |
 | :--- | :--- | :--- | :--- |
@@ -206,7 +206,7 @@ use std/time
 mut fn par_scale(mut xs: [n]int, factor: int) @no(Effect::Suspend) -> () {
     let m = len(ref xs)
     if m <= 16 {
-        for 0..m as i { xs[i] *= factor }
+        per 0..m as i { xs[i] *= factor }
     } else {
         Array::split_mut(mut xs, m / 2, \mut left, mut right -> {
             let _ = Parallel::join(

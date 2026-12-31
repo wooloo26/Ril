@@ -128,7 +128,7 @@ sub Fixed {
         let space = free_space(ref r, ref buf)
         let take = if want < space { want } else { space }
         var written: U62 = 0
-        for 0..take as i {
+        per 0..take as i {
             if push(mut r, mut buf, src[offset + i]) {
                 written += 1
             }
@@ -154,7 +154,7 @@ sub Fixed {
         let buffered = r._.count
         let take = if want < buffered { want } else { buffered }
         var read_n: U62 = 0
-        for 0..take as i {
+        per 0..take as i {
             if let Some(b) = pop(mut r, ref buf) {
                 dst[offset + i] = b
                 read_n += 1

@@ -171,7 +171,7 @@ impl TypedProgram {
                     }
                 }
             }
-            Expr::For {
+            Expr::Per {
                 source,
                 state,
                 body,
@@ -732,7 +732,7 @@ impl TypedProgram {
                     }) && self.expr_stays_local(ast, *body, aliases, value_escapes, hints)
                 }
             }),
-            Expr::For {
+            Expr::Per {
                 source,
                 state,
                 body,

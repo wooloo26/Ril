@@ -180,9 +180,9 @@ sub Wire {
         arg: U64,
     ) -> !<(), WireError>
     where -> Len<dst> == Len<Pre<dst>> {
-        let mut raw: [9]U8 = [for 0..9 -> 0]
+        let mut raw: [9]U8 = [per 0..9 -> 0]
         let count = encode_head(mut raw, major, arg)
-        for 0..count as i {
+        per 0..count as i {
             write_byte(mut w, mut dst, raw[i])?
         }
         Ok()
@@ -232,10 +232,10 @@ sub Wire {
     -- Writes the exact bits of an IEEE-754 single-precision number.
     pub mut fn write_f32(mut w: Writer, mut dst: [n]U8, val: f32) -> !<(), WireError>
     where -> Len<dst> == Len<Pre<dst>> {
-        let mut raw: [4]U8 = [for 0..4 -> 0]
+        let mut raw: [4]U8 = [per 0..4 -> 0]
         Endian::write_f32_be(mut raw, 0, val)
         write_byte(mut w, mut dst, 0xFA)?
-        for 0..4 as i {
+        per 0..4 as i {
             write_byte(mut w, mut dst, raw[i])?
         }
         Ok()
@@ -254,9 +254,9 @@ sub Wire {
     -- Writes an IEEE-754 double-precision number with a canonical quiet NaN.
     pub mut fn write_f64(mut w: Writer, mut dst: [n]U8, val: f64) -> !<(), WireError>
     where -> Len<dst> == Len<Pre<dst>> {
-        let mut raw: [9]U8 = [for 0..9 -> 0]
+        let mut raw: [9]U8 = [per 0..9 -> 0]
         encode_f64(mut raw, val)
-        for 0..9 as i {
+        per 0..9 as i {
             write_byte(mut w, mut dst, raw[i])?
         }
         Ok()
@@ -276,7 +276,7 @@ sub Wire {
             return Err(WireError::BufferTooSmall)
         }
         write_head(mut w, mut dst, MAJOR_BYTES, count)?
-        for 0..count as i {
+        per 0..count as i {
             write_byte(mut w, mut dst, src[offset + i])?
         }
         Ok()
@@ -437,10 +437,10 @@ sub Wire {
                 } else {
                     var m: U64 = mant
                     var e: U64 = 1009
-                    for 0..10 {
+                    per 0..10 {
                         let bit10: U64 = 0x400
                         if (m & bit10) != zero64 {
-                            break
+                            leave
                         }
                         m = (m & 0x3FF) << 1
                         if e > zero64 {
@@ -527,7 +527,7 @@ pub type sum Value {
 }
 
 mut fn push_head(mut b: Bytes::Builder, major: U8, arg: U64) -> () {
-    let mut raw: [9]U8 = [for 0..9 -> 0]
+    let mut raw: [9]U8 = [per 0..9 -> 0]
     let count = Wire::encode_head(mut raw, major, arg)
     Bytes::Builder::push_range(mut b, ref raw, 0, count)
 }
@@ -556,21 +556,21 @@ mut fn write_item(mut b: Bytes::Builder, mut work: []WriteStep, val: Value) -> (
         }
         Value::Array(items) -> {
             push_head(mut b, MAJOR_ARRAY, len(items))
-            for 0..len(items) as i {
+            per 0..len(items) as i {
                 Array::push(mut work, WriteStep::Item(items[len(items) - 1 - i]))
             }
         }
         Value::Map(pairs) -> {
             push_head(mut b, MAJOR_MAP, len(pairs))
             Array::push(mut work, WriteStep::FinishMap(len(pairs)))
-            for pairs as (key, value) {
+            per pairs as (key, value) {
                 Array::push(mut work, WriteStep::StartKey(key, value))
             }
         }
         Value::Bool(flag) -> Bytes::Builder::push_u8(mut b, if flag { 0xF5 } else { 0xF4 })
         Value::Null -> Bytes::Builder::push_u8(mut b, 0xF6)
         Value::Float(f) -> {
-            let mut raw: [9]U8 = [for 0..9 -> 0]
+            let mut raw: [9]U8 = [per 0..9 -> 0]
             Wire::encode_f64(mut raw, f)
             Bytes::Builder::push_slice(mut b, ref raw)
         }
@@ -579,7 +579,7 @@ mut fn write_item(mut b: Bytes::Builder, mut work: []WriteStep, val: Value) -> (
 
 mut fn finish_map(mut work: []WriteStep, mut keys: [](bytes, Value), count: U62) -> !<(), Error> {
     let mut entries: [](bytes, Value) = []
-    for 0..count {
+    per 0..count {
         let Some(entry) = Array::pop(mut keys) else {
             return Err(Error::InvalidValue("$", "missing encoded map key"))
         }
@@ -588,7 +588,7 @@ mut fn finish_map(mut work: []WriteStep, mut keys: [](bytes, Value), count: U62)
     -- Reverse order here yields ascending byte order on the LIFO work stack.
     Array::sort_by(mut entries, \a, b -> compare(b.[0], a.[0]))
     var previous: ?bytes = None
-    for ref entries as (key, value) {
+    per ref entries as (key, value) {
         if previous == Some(key) {
             return Err(Error::DuplicateMapKey)
         }
@@ -605,7 +605,7 @@ pub fn encode_value(val: Value) -> !<bytes, Error> {
     let mut outputs: [mut]Bytes::Builder = [Bytes::Builder::create()]
     let mut keys: [](bytes, Value) = []
     loop @diverge {
-        let Some(step) = Array::pop(mut work) else { break }
+        let Some(step) = Array::pop(mut work) else { leave }
         write_step(mut work, mut outputs, mut keys, step)?
         recur()
     }
@@ -728,20 +728,20 @@ pub fn decode_value(data: bytes) -> !<Value, Error> {
     let mut r = reader_create()
     let mut frames: []ReadFrame = []
     let mut values: []Value = []
-    for 0..len(data) {
+    per 0..len(data) {
         let head = read_head_parts(mut r, data) |> Result::map_error(\e -> Error::Wire(e))?
         let major = head.major
         let arg = head_argument(head)
-        if major == MAJOR_TAG { continue }
+        if major == MAJOR_TAG { onward }
         if major == MAJOR_ARRAY || major == MAJOR_MAP {
             let frame = read_frame(major, arg, len(ref values), reader_remaining(ref r, data))?
             Array::push(mut frames, frame)
         } else {
             Array::push(mut values, read_scalar(mut r, data, major, head.additional, arg)?)
         }
-        for 0..len(ref frames) {
-            let Some(frame) = Array::last(ref frames) else { break }
-            if len(ref values) - frame.start < frame.count { break }
+        per 0..len(ref frames) {
+            let Some(frame) = Array::last(ref frames) else { leave }
+            if len(ref values) - frame.start < frame.count { leave }
             let val = build_container(ref values, frame)?
             Array::truncate(mut values, frame.start)
             Array::push(mut values, val)
@@ -806,18 +806,18 @@ pub fn to_value<T>(val: T) -> !<Value, Error> {
             Some(inner) -> to_value(inner)
             None -> Ok(Value::Null)
         }
-        <[]let E> -> Ok(Value::Array([for val as elem -> to_value(elem)?]))
-        <[str: let V]> -> Ok(Value::Map([for val as (k, v) -> (Value::Text(k), to_value(v)?)]))
+        <[]let E> -> Ok(Value::Array([per val as elem -> to_value(elem)?]))
+        <[str: let V]> -> Ok(Value::Map([per val as (k, v) -> (Value::Text(k), to_value(v)?)]))
         <_::(.{ .. })> -> {
             let mut pairs: [](Value, Value) = []
-            meta for Meta::fields(<T>) as f {
+            meta per Meta::fields(<T>) as f {
                 Array::push(mut pairs, (Value::Text(f.key), to_value<T._.[f.key]>(val._.[f.key])?))
             }
             Ok(Value::Map(Array::concat([], ref pairs)))
         }
         <.{ .. }> -> {
             let mut pairs: [](Value, Value) = []
-            meta for Meta::fields(<T>) as f {
+            meta per Meta::fields(<T>) as f {
                 Array::push(mut pairs, (Value::Text(f.key), to_value<T.[f.key]>(val.[f.key])?))
             }
             Ok(Value::Map(Array::concat([], ref pairs)))
@@ -837,7 +837,7 @@ pub fn encode<T>(val: T) -> !<bytes, Error> {
 }
 
 fn find_text_key(pairs: [](Value, Value), target: str) -> ?Value {
-    for pairs as pair {
+    per pairs as pair {
         let (k, v) = pair
         if let Value::Text(ks) = k && ks == target {
             return Some(v)
@@ -903,14 +903,14 @@ fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
         }
         <[]let E> -> match val {
             Value::Array(items) ->
-                Ok([for 0..len(items) as i -> from_value_at<E>(items[i], "{path}[{i}]")?])
+                Ok([per 0..len(items) as i -> from_value_at<E>(items[i], "{path}[{i}]")?])
             _ -> Err(Error::TypeMismatch(path, "array", kind_name(val)))
         }
         <[str: let V]> -> match val {
             Value::Map(pairs) -> {
                 let frozen = {
                     let mut out: [str: V] = [:]
-                    for pairs as pair {
+                    per pairs as pair {
                         let (k, v) = pair
                         match k {
                             Value::Text(ks) -> out[ks] = from_value_at<V>(v, "{path}.{ks}")?
@@ -925,7 +925,7 @@ fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
         }
         <_::(.{ .. })> -> match val {
             Value::Map(pairs) -> {
-                let rec = .{ for Meta::fields(<T>) as f -> (f.key): match find_text_key(
+                let rec = .{ per Meta::fields(<T>) as f -> (f.key): match find_text_key(
                     pairs,
                     f.key,
                 ) {
@@ -939,7 +939,7 @@ fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
         <.{ .. }> -> match val {
             Value::Map(pairs) ->
                 Ok(
-                    .{ for Meta::fields(<T>) as f -> (f.key): match find_text_key(pairs, f.key) {
+                    .{ per Meta::fields(<T>) as f -> (f.key): match find_text_key(pairs, f.key) {
                         Some(fv) -> from_value_at<T.[f.key]>(fv, "{path}.{f.key}")?
                         None -> decode_missing<T.[f.key]>("{path}.{f.key}")?
                     } }

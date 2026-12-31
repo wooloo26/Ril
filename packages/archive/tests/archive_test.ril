@@ -30,7 +30,7 @@ fn archive_zip_slip_path_traversal_guard() -> () {
         "..",
         nul_path,
     ]
-    for bad_paths as bad {
+    per bad_paths as bad {
         let err = Test::expect_err(Archive::validate_entry_path(bad))
         match err {
             Archive::Error::UnsafePath(_) -> ()
@@ -116,7 +116,7 @@ meta[Platform::Targets::(["native"])]
 meta[Test::Case, Test::tag("native_ffi")]
 fn archive_zip_deflate_compression_and_crc_check() @io -> () {
     let mut big = Bytes::Builder::create()
-    for 0..80 {
+    per 0..80 {
         Bytes::Builder::push(mut big, String::encode_utf8("Archiver document line 0123456789\n"))
     }
     let big_bytes = Bytes::Builder::finish(ref big)

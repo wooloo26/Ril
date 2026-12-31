@@ -53,7 +53,7 @@ fn infer_file_kind_distinguishes_executable_from_module() -> () {
 meta[Test::Case]
 fn bodyless_where_stops_before_private_runtime_functions() -> () {
     let header = "pub ref fn read(ref xs: []U8, n: U62) -> bytes where n <= Len<xs>"
-    for ["", "ref ", "mut ", "^mut ", "with ", "meta[Test::Case]\nmut "] as prefix {
+    per ["", "ref ", "mut ", "^mut ", "with ", "meta[Test::Case]\nmut "] as prefix {
         let text = lines([header, "", "-- Next item.", "{prefix}fn next() -> ()", ""])
         let ast = parse_ok(9, text, FileKind::Module)
         let items = Arena::items(ast)
@@ -331,15 +331,15 @@ fn parses_separators_recovery_and_mapped_storage() -> () {
         "fn ok_after_seps() -> int {{",
         "    1;;;2",
         "}}",
-        "type Mapped<K> = .{{ for K as k -> mut (k): int }}",
-        "type Select<T, fs> = .{{ for fs as f -> f.slot f.access (f.key): T.[f.key] }}",
-        "type MutSlot<T, fs> = .{{ for fs as f -> f.slot mut (f.key): T.[f.key] }}",
-        "type Tup<K> = (for K as k -> int)",
+        "type Mapped<K> = .{{ per K as k -> mut (k): int }}",
+        "type Select<T, fs> = .{{ per fs as f -> f.slot f.access (f.key): T.[f.key] }}",
+        "type MutSlot<T, fs> = .{{ per fs as f -> f.slot mut (f.key): T.[f.key] }}",
+        "type Tup<K> = (per K as k -> int)",
         "fn comps(xs: []int) -> () {{",
-        "    let a = [for xs as x -> x + 1]",
-        "    let m = [for xs as x -> x: x * 2]",
-        "    let r = .{{ for [\"a\", \"b\"] as k -> (k): 1 }}",
-        "    let t = (for [1, 2] as x -> x)",
+        "    let a = [per xs as x -> x + 1]",
+        "    let m = [per xs as x -> x: x * 2]",
+        "    let r = .{{ per [\"a\", \"b\"] as k -> (k): 1 }}",
+        "    let t = (per [1, 2] as x -> x)",
         "    let _ = (a, m, r, t)",
         "}}",
         "",
@@ -506,12 +506,12 @@ fn parses_linear_fn_types_and_generic_args() -> () {
 }
 
 meta[Test::Case]
-fn parses_for_loop_break_continue_and_comprehensions() -> () {
+fn parses_per_loop_leave_onward_and_comprehensions() -> () {
     let src = lines([
         "fn demo(xs: []int, ys: []int) -> int {{",
-        "    let s = for xs as x, 0 as acc {{",
-        "        if x < 0 {{ continue acc }}",
-        "        if x > 99 {{ break acc }}",
+        "    let s = per xs as x, 0 as acc {{",
+        "        if x < 0 {{ onward acc }}",
+        "        if x > 99 {{ leave acc }}",
         "        acc + x",
         "    }}",
         "    let mem = loop in(3, xs) as found, 0..2 as i {{",
@@ -519,8 +519,8 @@ fn parses_for_loop_break_continue_and_comprehensions() -> () {
         "    }} else {{",
         "        found",
         "    }}",
-        "    let _ = [for xs as x -> x + 1]",
-        "    let _ = [for xs as x -> x: x * 2]",
+        "    let _ = [per xs as x -> x + 1]",
+        "    let _ = [per xs as x -> x: x * 2]",
         "    if mem {{ s + len(ys) }} else {{ s }}",
         "}}",
         "",
@@ -530,7 +530,7 @@ fn parses_for_loop_break_continue_and_comprehensions() -> () {
     Test::assert_eq(
         parse_err_code(
             55,
-            "fn f() -> () {{ for 0..3 as i, 0 as a, 1 as b {{ a }} }}\n",
+            "fn f() -> () {{ per 0..3 as i, 0 as a, 1 as b {{ a }} }}\n",
             FileKind::Module,
         ),
         Code::E0120,
@@ -538,7 +538,7 @@ fn parses_for_loop_break_continue_and_comprehensions() -> () {
     Test::assert_eq(
         parse_err_code(
             56,
-            "fn f(xs: []int) -> () {{ for xs as mut x {{ () }} }}\n",
+            "fn f(xs: []int) -> () {{ per xs as mut x {{ () }} }}\n",
             FileKind::Module,
         ),
         Code::E0120,
@@ -546,14 +546,14 @@ fn parses_for_loop_break_continue_and_comprehensions() -> () {
 }
 
 meta[Test::Case]
-fn parses_meta_for_in_blocks_and_match() -> () {
+fn parses_meta_per_in_blocks_and_match() -> () {
     let src = lines([
         "fn demo<T>(v: T) -> str {{",
-        "    meta for Meta::fields(<T>) as f {{",
+        "    meta per Meta::fields(<T>) as f {{",
         "        let _ = f.key",
         "    }}",
         "    match v {{",
-        "        meta for Meta::sum_cases(<T>) as c {{",
+        "        meta per Meta::sum_cases(<T>) as c {{",
         "            meta if c.arity == 0 {{",
         "                T::[c.tag] -> c.tag",
         "            }} else {{",
@@ -569,7 +569,7 @@ fn parses_meta_for_in_blocks_and_match() -> () {
     Test::assert_eq(
         parse_err_code(
             58,
-            "fn f() -> () {{ meta for 0..2 as i, 0 as a {{ () }} }}\n",
+            "fn f() -> () {{ meta per 0..2 as i, 0 as a {{ () }} }}\n",
             FileKind::Module,
         ),
         Code::E0120,
@@ -577,7 +577,7 @@ fn parses_meta_for_in_blocks_and_match() -> () {
     Test::assert_eq(
         parse_err_code(
             59,
-            "fn f() -> () {{ meta for 0..2 as i {{ () }} else {{ () }} }}\n",
+            "fn f() -> () {{ meta per 0..2 as i {{ () }} else {{ () }} }}\n",
             FileKind::Module,
         ),
         Code::E0120,
@@ -655,12 +655,12 @@ meta[Test::Case]
 fn parses_omitted_as_wildcard_in_generators() -> () {
     let src = lines([
         "fn demo(n: int) -> () {{",
-        "    let zs = [for 0..4 -> 0]",
-        "    for 0..n {{ () }}",
-        "    let _ = for 0..n, 0 as cur {{",
-        "        if cur < 3 {{ cur + 1 }} else {{ break cur }}",
+        "    let zs = [per 0..4 -> 0]",
+        "    per 0..n {{ () }}",
+        "    let _ = per 0..n, 0 as cur {{",
+        "        if cur < 3 {{ cur + 1 }} else {{ leave cur }}",
         "    }}",
-        "    meta for 0..2 {{ () }}",
+        "    meta per 0..2 {{ () }}",
         "    let _ = zs",
         "}}",
         "",

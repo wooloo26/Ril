@@ -838,14 +838,14 @@ impl<'a> TirLowerer<'a> {
                 yes: self.lower_expr(file, *yes),
                 no: no.map(|n| self.lower_expr(file, n)),
             },
-            Expr::For {
+            Expr::Per {
                 is_meta: true,
                 body,
                 ..
             } => TirExpr::MetaRecur {
                 body: self.lower_expr(file, *body),
             },
-            Expr::For {
+            Expr::Per {
                 is_meta: false,
                 source,
                 pattern,
@@ -853,7 +853,7 @@ impl<'a> TirLowerer<'a> {
                 body,
                 exit,
                 ..
-            } => TirExpr::For {
+            } => TirExpr::Per {
                 source: self.lower_in_source(file, *source),
                 pattern: self.lower_pat(file, *pattern),
                 state: state.as_deref().map(|st| {
@@ -919,8 +919,8 @@ impl<'a> TirLowerer<'a> {
             },
             Expr::Transfer { kind, value } => match kind {
                 Transfer::Return => TirExpr::Return(value.map(|v| self.lower_expr(file, v))),
-                Transfer::Break => TirExpr::Break(value.map(|v| self.lower_expr(file, v))),
-                Transfer::Continue => TirExpr::Continue(value.map(|v| self.lower_expr(file, v))),
+                Transfer::Leave => TirExpr::Leave(value.map(|v| self.lower_expr(file, v))),
+                Transfer::Onward => TirExpr::Onward(value.map(|v| self.lower_expr(file, v))),
             },
             Expr::TailJump { target, args } => TirExpr::TailJump {
                 target: self.resolve(target.span),
@@ -1094,7 +1094,7 @@ impl<'a> TirLowerer<'a> {
                     guard_span: guard.as_ref().map(|g| g.span),
                     body: self.lower_expr(file, *body),
                 },
-                MatchArm::MetaFor { arms, span, .. } => TirMatchArm::MetaRecur {
+                MatchArm::MetaPer { arms, span, .. } => TirMatchArm::MetaRecur {
                     span: *span,
                     arms: self.lower_match_arms(file, arms),
                 },

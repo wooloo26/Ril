@@ -31,7 +31,7 @@ fn hex_of(data: bytes) -> str {
     ]
     let n = len(data)
     let mut out: []U8 = Array::repeat<U8>(0, n * 2)
-    for 0..n as i {
+    per 0..n as i {
         let b = data[i]
         let hi: 0..=15 = (b >> 4) & 0x0F
         let lo: 0..=15 = b & 0x0F
@@ -47,7 +47,7 @@ fn from_hex(text: str) -> bytes {
     let bs = String::encode_utf8(text)
     let pairs = len(bs) / 2
     let mut out: []U8 = Array::repeat<U8>(0, pairs)
-    for 0..pairs as i {
+    per 0..pairs as i {
         {
             let b0 = bs[i * 2]
             let b1 = bs[i * 2 + 1]
@@ -117,7 +117,7 @@ fn blake3_official_vectors_including_merkle_tree() -> () {
         "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
     )
     let mut seq = Array::repeat<U8>(0, 2049)
-    for 0..2049 as i {
+    per 0..2049 as i {
         seq[i] = i % 251
     }
     let s1 = Bytes::from_slice(ref seq, 0, 1)
@@ -151,7 +151,7 @@ fn blake3_official_vectors_including_merkle_tree() -> () {
         hex_of(Blake3::Hasher::finalize(ref bh)),
         "5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030",
     )
-    let mut out_nogc: [32]U8 = [for 0..32 -> 0]
+    let mut out_nogc: [32]U8 = [per 0..32 -> 0]
     Test::expect_ok(Blake3::hash_into(s2049, mut out_nogc))
     Test::assert_eq(
         hex_of(Bytes::from_slice(ref out_nogc, 0, 32)),
@@ -235,7 +235,7 @@ fn argon2id_rfc9106_test_vector() -> () {
         parallelism: 4,
         output_len: 32,
     })
-    let mut tag: [32]U8 = [for 0..32 -> 0]
+    let mut tag: [32]U8 = [per 0..32 -> 0]
     Test::expect_ok(Argon2::hash_with_ad_into(pwd, salt, secret, ad, params, mut tag))
     Test::assert_eq(
         hex_of(Bytes::from_slice(ref tag, 0, 32)),
@@ -308,7 +308,7 @@ fn verify_nogc_crypto() @no(gc) -> I32 {
 
     -- SHA-256 "abc" -> first byte 0xba, last byte 0xad.
     let msg: [3]U8 = ['a', 'b', 'c']
-    let mut d256: [32]U8 = [for 0..32 -> 0]
+    let mut d256: [32]U8 = [per 0..32 -> 0]
     match Sha256::digest_into(msg, mut d256) {
         Ok(_) -> ()
         Err(_) -> return 3
@@ -318,7 +318,7 @@ fn verify_nogc_crypto() @no(gc) -> I32 {
     }
 
     -- SHA-512 "abc" -> first byte 0xdd, last byte 0x9f.
-    let mut d512: [64]U8 = [for 0..64 -> 0]
+    let mut d512: [64]U8 = [per 0..64 -> 0]
     match Sha512::digest_into(msg, mut d512) {
         Ok(_) -> ()
         Err(_) -> return 5
@@ -329,7 +329,7 @@ fn verify_nogc_crypto() @no(gc) -> I32 {
 
     -- BLAKE3 "" -> first byte 0xaf, last byte 0x62.
     let empty: [0]U8 = []
-    let mut b3: [32]U8 = [for 0..32 -> 0]
+    let mut b3: [32]U8 = [per 0..32 -> 0]
     match Blake3::hash_into(empty, mut b3) {
         Ok(_) -> ()
         Err(_) -> return 7
@@ -339,12 +339,12 @@ fn verify_nogc_crypto() @no(gc) -> I32 {
     }
 
     -- HMAC-SHA256 & HKDF-SHA256 zero-GC.
-    let mut mac: [32]U8 = [for 0..32 -> 0]
+    let mut mac: [32]U8 = [per 0..32 -> 0]
     match Hmac::sha256_into(raw_key, msg, mut mac) {
         Ok(_) -> ()
         Err(_) -> return 9
     }
-    let mut derived: [32]U8 = [for 0..32 -> 0]
+    let mut derived: [32]U8 = [per 0..32 -> 0]
     match Hkdf::derive_key_into(msg, raw_key, msg, 32, mut derived) {
         Ok(_) -> ()
         Err(_) -> return 10
@@ -354,7 +354,7 @@ fn verify_nogc_crypto() @no(gc) -> I32 {
     let nonce: [12]U8 = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     let mut ct: [3]U8 = [0, 0, 0]
     let mut pt_back: [3]U8 = [0, 0, 0]
-    let mut tag: [16]U8 = [for 0..16 -> 0]
+    let mut tag: [16]U8 = [per 0..16 -> 0]
     match Chacha20Poly1305::seal_into(raw_key, nonce, msg, msg, mut ct, mut tag) {
         Ok(_) -> ()
         Err(_) -> return 11
@@ -370,7 +370,7 @@ fn verify_nogc_crypto() @no(gc) -> I32 {
     -- Argon2id zero-GC on Sys::Buffer<U64>.
     let salt: [8]U8 = ['s', 'a', 'l', 't', '1', '2', '3', '4']
     let p_min = Argon2::Params::(.{ memory_kib: 8, iterations: 1, parallelism: 1, output_len: 16 })
-    let mut a2_out: [16]U8 = [for 0..16 -> 0]
+    let mut a2_out: [16]U8 = [per 0..16 -> 0]
     match Argon2::hash_into(msg, salt, p_min, mut a2_out) {
         Ok(_) -> ()
         Err(_) -> return 14

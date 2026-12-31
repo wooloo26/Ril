@@ -49,7 +49,7 @@ pub fn file_id_from_path(path: str) -> FileId {
     let raw = String::encode_utf8(path)
     let mask = 0xFFFF_FFFF_FFFF_FFFF
     let prime = 0x0000_0100_0000_01B3
-    let hash = for raw as ch, 0xCBF2_9CE4_8422_2325 as h {
+    let hash = per raw as ch, 0xCBF2_9CE4_8422_2325 as h {
         let b = if ch == '\\' { '/' } else { ch }
         ((h ^ b) * prime) & mask
     }
@@ -147,7 +147,7 @@ fn invalid_utf8_span(id: FileId, raw: bytes) -> Span {
 
 fn compute_line_starts(data: bytes) -> new []int {
     let mut lines: []int = [0]
-    for 0..len(data) as i {
+    per 0..len(data) as i {
         if data[i] == '\n' {
             Array::push(mut lines, i + 1)
         }

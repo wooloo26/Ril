@@ -36,7 +36,7 @@ fn sans_io_session_passthrough_handshake_and_alpn() -> () {
     -- 3. Client consumes ServerHello (even fragmented 1 byte at a time!).
     let sh = s2._.ciphertext_out
     var done = false
-    for 0..len(sh) as i {
+    per 0..len(sh) as i {
         let step = Test::expect_ok(Tls::Session::feed_ciphertext(
             ref client,
             Bytes::from_slice(sh, i, 1),
@@ -110,7 +110,7 @@ fn tls_stream_over_simulated_tcp_full_exchange() -> () {
                         loop @diverge {
                             let chunk = Tls::Stream::read(mut stream, 7)?
                             if len(chunk) == 0 {
-                                break
+                                leave
                             }
                             Bytes::Builder::push(mut out, chunk)
                             recur()
@@ -167,7 +167,7 @@ fn native_openssl_sans_io_real_tls_handshake() @io -> () {
     loop @diverge {
         if Tls::Session::is_handshake_complete(ref client) &&
             Tls::Session::is_handshake_complete(ref server) {
-            break
+            leave
         }
         if len(c_to_s) == 0 {
             Test::fail("handshake stalled with no pending ciphertext")

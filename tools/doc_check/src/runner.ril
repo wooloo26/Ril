@@ -19,7 +19,7 @@ fn should_skip_dir(name: str) -> bool {
 
 fn find_root(start: str) @Fs::Read -> str {
     let initial = Fs::canonicalize(start) |> Result::value_or(start)
-    for 0..16, initial as cur {
+    per 0..16, initial as cur {
         if Fs::is_file(Path::join(cur, "doc/SPEC.md")) {
             return cur
         }
@@ -64,7 +64,7 @@ fn collect_markdown_files(inputs: []str) @Fs::Read -> !<[]str, str> {
     let mut seen: Set<str> = Set::create<str>()
     let frozen: []str = {
         let mut out: []str = []
-        for inputs as raw {
+        per inputs as raw {
             if !Fs::exists(raw) {
                 return Err("input does not exist: {raw}")
             }
@@ -73,13 +73,13 @@ fn collect_markdown_files(inputs: []str) @Fs::Read -> !<[]str, str> {
                     return Err("input must be a Markdown file or directory: {raw}")
                 }
                 add_unique_path(raw, mut seen, mut out)
-                continue
+                onward
             }
             let walked = match Fs::walk(raw, should_skip_dir) {
                 Ok(xs) -> xs
                 Err(e) -> return Err("cannot walk {raw}: {Fs::message(e)}")
             }
-            for walked as f {
+            per walked as f {
                 if Path::extension(f) == Some("md") {
                     add_unique_path(f, mut seen, mut out)
                 }
@@ -145,7 +145,7 @@ pkg fn run_cli(argv: []str) @Fs::Read @Env::Environment @Io::Output -> int {
         let (docs, blocks_snap): ([str: Markdown::Document], []Diag::CodeBlock) = {
             let mut dmap: [str: Markdown::Document] = [:]
             let mut all_blocks: []Diag::CodeBlock = []
-            for selected as p {
+            per selected as p {
                 match Fs::read_text(p) {
                     Ok(text) -> {
                         let doc = Markdown::parse_document(p, text)

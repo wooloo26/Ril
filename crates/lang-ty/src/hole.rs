@@ -301,7 +301,7 @@ fn collect_locals_in_expr(
                 }
             }
         }
-        Expr::For {
+        Expr::Per {
             source,
             pattern,
             state,
@@ -610,7 +610,7 @@ fn collect_locals_in_match_arms(
                     return;
                 }
             }
-            MatchArm::MetaFor {
+            MatchArm::MetaPer {
                 pattern,
                 arms: nested,
                 span,

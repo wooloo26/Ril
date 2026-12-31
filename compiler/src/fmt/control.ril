@@ -1,7 +1,7 @@
 --! lint: allow(may_abort) -- mutually recursive AST descent bounded by finite parser depth
 --! lint: allow(may_diverge) -- mutually recursive AST descent bounded by finite parser depth
 
--- Block, `with`, `if`, `match`, `for`, `loop`, and closure formatting for `ril fmt`.
+-- Block, `with`, `if`, `match`, `per`, `loop`, and closure formatting for `ril fmt`.
 
 use pkg/ast/arena
 use pkg/ast/ids
@@ -205,7 +205,7 @@ mut fn finish_loop_doc(
     Context::concat(ref parts)
 }
 
-pkg fn print_for_loop(
+pkg fn print_per_loop(
     is_meta: bool,
     clause: (ExprId, Mode, PatternId),
     state: ?LoopInit,
@@ -214,11 +214,11 @@ pkg fn print_for_loop(
 ) @Fmt -> DocId {
     let (source, mode, pattern) = clause
     let mut parts: []DocId = if is_meta {
-        [Context::text("meta for ")]
+        [Context::text("meta per ")]
     } else {
-        [Context::text("for ")]
+        [Context::text("per ")]
     }
-    FmtExpr::append_for_header(mut parts, source, mode, pattern)
+    FmtExpr::append_per_header(mut parts, source, mode, pattern)
     if let Some(st) = state {
         Array::push(mut parts, Context::text(", "))
         append_loop_init(mut parts, st)
@@ -246,7 +246,7 @@ pkg fn print_loop_expr(
         }
         len(ref inits) > 1 -> {
             let mut init_parts: []DocId = [Context::line()]
-            for 0..len(ref inits) as idx {
+            per 0..len(ref inits) as idx {
                 append_loop_init(mut init_parts, inits[idx])
                 if idx + 1 < len(ref inits) {
                     Array::push(mut init_parts, Context::text(","))
@@ -286,7 +286,7 @@ mut fn append_loop_init(mut parts: []DocId, init: LoopInit) @Fmt -> () {
 pkg fn print_recur_jump(via args: []RecurArg, sp: Span) @Fmt -> DocId {
     let kw = Context::text("recur")
     let mut docs: []SpannedDoc = []
-    for args as arg {
+    per args as arg {
         let end_span = Arena::expr(Fmt::ast(), arg.value)._.span
         let start_span = match arg.name {
             Some(n) -> n._.span
@@ -337,7 +337,7 @@ fn match_arm_span(arm: MatchArm) @Fmt -> Span {
                 Arena::pattern(Fmt::ast(), pat)._.span,
                 Arena::expr(Fmt::ast(), body)._.span,
             )
-        MatchArm::MetaFor(.., sp) | MatchArm::MetaIf(.., sp) -> sp
+        MatchArm::MetaPer(.., sp) | MatchArm::MetaIf(.., sp) -> sp
     }
 }
 
@@ -369,7 +369,7 @@ pkg fn print_guard_match(
     if na > 0 {
         let mut inner: []DocId = []
         var prev_end: ?int = None
-        for 0..na as idx {
+        per 0..na as idx {
             let arm = arms[idx]
             let asp = guard_arm_span(arm)
             let next_lim = if idx + 1 < na {
@@ -429,7 +429,7 @@ pkg fn print_closure(
 ) @Fmt -> DocId {
     let mut parts: []DocId = [Context::text("\\")]
     let np = len(ref params)
-    for 0..np as i {
+    per 0..np as i {
         if i > 0 {
             Array::push(mut parts, Context::text(", "))
         }
@@ -486,7 +486,7 @@ fn print_condition(cond: Condition) @Fmt -> DocId {
         return print_condition_item(cond.items[0])
     }
     let mut parts: []DocId = []
-    for 0..n as idx {
+    per 0..n as idx {
         let item = cond.items[idx]
         if idx == 0 {
             Array::push(mut parts, print_condition_item(item))
@@ -539,10 +539,10 @@ fn print_match_arm(arm: MatchArm) @Fmt -> DocId {
                 Context::concat(ref arm_parts)
             }
         }
-        MatchArm::MetaFor(is_meta, pattern, source, inner, sp) -> {
+        MatchArm::MetaPer(is_meta, pattern, source, inner, sp) -> {
             let pat_sp = Arena::pattern(Fmt::ast(), pattern)._.span
             let mut parts: []DocId = [
-                Context::text(if is_meta { "meta for " } else { "for " }),
+                Context::text(if is_meta { "meta per " } else { "per " }),
                 FmtExpr::print_expr(source),
             ]
             if pat_sp._.start < pat_sp._.end {

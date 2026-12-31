@@ -14,7 +14,7 @@ fn main() @io -> () {
     is_prime[0] = 0
     is_prime[1] = 0
 
-    for 2..448 as p {
+    per 2..448 as p {
         if is_prime[p] != 0 {
             let start = p * p
             loop start..200000 as m {

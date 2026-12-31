@@ -276,9 +276,9 @@ fn emit_all(nodes: []Node, root: int) -> new []Inst {
     let mut work: []EmitOp = [EmitOp::Visit(root)]
     let max_steps = 4 * len(nodes) + 4
 
-    for 0..max_steps {
+    per 0..max_steps {
         let Some(op) = Array::pop(mut work) else {
-            break
+            leave
         }
         match op {
             EmitOp::Visit(id) -> emit_visit(id)
@@ -401,11 +401,11 @@ pub fn compile(pattern: str, ignore_case: bool = false) -> !<Regex, str> {
 
 fn matches_class(b: int, neg: bool, ranges: []CharRange, ignore_case: bool) -> bool {
     let c = if ignore_case { lower_ascii(b) } else { b }
-    let hit = for ranges as r {
+    let hit = per ranges as r {
         let lo = if ignore_case { lower_ascii(r.lo) } else { r.lo }
         let hi = if ignore_case { lower_ascii(r.hi) } else { r.hi }
         if in(c, lo..=hi) {
-            break true
+            leave true
         }
     } else {
         false
@@ -414,9 +414,9 @@ fn matches_class(b: int, neg: bool, ranges: []CharRange, ignore_case: bool) -> b
 }
 
 fn has_match(insts: []Inst, states: []int) -> bool {
-    for states as pc {
+    per states as pc {
         if pc >= 0 && pc < len(insts) && let Inst::Match = insts[pc] {
-            break true
+            leave true
         }
     } else {
         false
@@ -442,7 +442,7 @@ pub fn is_match(re: Regex, text: str) -> bool {
     } else {
         n
     }
-    for 0..=max_start as start_pos {
+    per 0..=max_start as start_pos {
         let init_cur: []int = {
             let mut init: []int = []
             add_state(0, start_pos, mut init)
@@ -466,7 +466,7 @@ pub fn is_match(re: Regex, text: str) -> bool {
             }
         }
         if matched {
-            break true
+            leave true
         }
     } else {
         false
@@ -528,7 +528,7 @@ where
 
     fn step_states(cur: []int, b: int, pos: int) -> new []int {
         let mut nxt: []int = []
-        for cur as pc {
+        per cur as pc {
             if in(pc, 0..len(insts)) {
                 match insts[pc] {
                     Inst::Byte(expected) -> {

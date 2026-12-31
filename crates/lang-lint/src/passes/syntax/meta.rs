@@ -509,7 +509,7 @@ fn walk_match_arms(
                 }
                 walk_expr(ctx, env, *body, in_meta);
             }
-            MatchArm::MetaFor {
+            MatchArm::MetaPer {
                 is_meta,
                 source,
                 arms,
@@ -522,10 +522,10 @@ fn walk_match_arms(
                         env.tokens,
                         span.start,
                         span.end,
-                        Kind::Keyword(Kw::For),
+                        Kind::Keyword(Kw::Per),
                     )
                 {
-                    report_redundant_meta(ctx, env, meta_span, next_span, "for", true, None);
+                    report_redundant_meta(ctx, env, meta_span, next_span, "per", true, None);
                 }
                 walk_expr(ctx, env, *source, true);
                 walk_match_arms(ctx, env, arms, in_meta);
@@ -630,7 +630,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, in_
                 }
             }
         }
-        Expr::For {
+        Expr::Per {
             is_meta,
             source,
             state,
@@ -645,10 +645,10 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, in_
                     env.tokens,
                     span.start,
                     span.end,
-                    Kind::Keyword(Kw::For),
+                    Kind::Keyword(Kw::Per),
                 )
             {
-                report_redundant_meta(ctx, env, meta_span, next_span, "for", true, None);
+                report_redundant_meta(ctx, env, meta_span, next_span, "per", true, None);
             }
             walk_expr(ctx, env, *source, in_meta || *is_meta);
             if let Some(st) = state {

@@ -23,7 +23,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     var code_idx: U62 = 0
     var write_idx: U62 = 1
     var code: 1..=254 = 1
-    for 0..src_len as i
+    per 0..src_len as i
     where code_idx < dst_len && write_idx <= dst_len {
         let b = src[i]
         if b == 0 {
@@ -79,7 +79,7 @@ where -> Len<dst> == Len<Pre<dst>> {
         if read_idx + 1 + copy_len > src_len {
             return Err(Codec::Error::UnexpectedEof)
         }
-        for 0..copy_len as k {
+        per 0..copy_len as k {
             let b = src[read_idx + 1 + k]
             if b == 0 {
                 return Err(Codec::Error::InvalidInput)
@@ -109,7 +109,7 @@ pub ref fn encoded_len(ref data: []U8) -> U64 {
     let n = len(ref data)
     var full: U62 = 0
     var run: 0..254 = 0
-    for 0..n as i {
+    per 0..n as i {
         match {
             data[i] == 0 -> run = 0
             run == 253 -> {

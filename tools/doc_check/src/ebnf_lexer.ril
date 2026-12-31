@@ -79,10 +79,10 @@ fn scan_char_class(data: bytes, pos |> InBounds<data>) @no(gc) -> ?U62 {
 fn scan_string_end(data: bytes, start: int, quote: int) @no(gc) -> U62 {
     let n = len(data)
     let lo = if in(start, 0..n) { start } else { n }
-    for lo..n as cur {
+    per lo..n as cur {
         let b = data[cur]
         if b == quote || b == '\n' || b == '\r' {
-            break cur
+            leave cur
         }
     } else {
         n
@@ -92,9 +92,9 @@ fn scan_string_end(data: bytes, start: int, quote: int) @no(gc) -> U62 {
 fn scan_ident_end(data: bytes, start: int) @no(gc) -> U62 {
     let n = len(data)
     let lo = if in(start, 0..n) { start } else { n }
-    for lo..n as cur {
+    per lo..n as cur {
         if !is_ident_cont(data[cur]) {
-            break cur
+            leave cur
         }
     } else {
         n

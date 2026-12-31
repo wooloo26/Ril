@@ -16,8 +16,8 @@ meta let TOTAL: int = BATCHES * BATCH_SUM
 
 mut fn run_batch(mut arena: Sys::Arena) @io -> !<U32, Sys::AllocError> {
     Sys::Arena::frame(mut arena, \ref _ -> {
-        let pts: []Pt = [for 0..POINTS as k -> .{ x: k, y: k * 3 + 1 }]
-        for 0..POINTS as i, 0 as acc
+        let pts: []Pt = [per 0..POINTS as k -> .{ x: k, y: k * 3 + 1 }]
+        per 0..POINTS as i, 0 as acc
         where 0 <= acc && acc <= BATCH_SUM {
             let p = pts[i]
             let next = acc + p.x + p.y
@@ -33,7 +33,7 @@ fn main() @io -> () {
     }
     defer Sys::Arena::free(arena)
 
-    let total = for 0..BATCHES, 0 as acc
+    let total = per 0..BATCHES, 0 as acc
     where 0 <= acc && acc <= TOTAL {
         let Ok(batch) = run_batch(mut arena) else { Sys::exit_immediate(12) }
         let next = acc + batch

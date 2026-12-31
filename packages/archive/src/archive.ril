@@ -59,7 +59,7 @@ pub fn validate_entry_path(raw_path: str) -> !<str, Error> {
         return Err(Error::UnsafePath(raw_path))
     }
     -- Reject NUL bytes and backslashes anywhere in the path.
-    for 0..n as i {
+    per 0..n as i {
         let b = raw[i]
         if b == 0 || b == '\\' {
             return Err(Error::UnsafePath(raw_path))
@@ -76,7 +76,7 @@ pub fn validate_entry_path(raw_path: str) -> !<str, Error> {
 
     let mut clean_parts: []str = []
     var seg_start: U62 = 0
-    for 0..=n as i {
+    per 0..=n as i {
         let at_sep = if i < n { raw[i] == '/' } else { true }
         if at_sep {
             let seg_len = i - seg_start

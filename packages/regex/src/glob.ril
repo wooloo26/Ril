@@ -42,13 +42,13 @@ fn parse_glob_class(scalars: []int, start: int, end: int) -> !<(str, int), Regex
     var first = true
     loop {
         if !in(i, 0..end) || i >= len(scalars) {
-            break
+            leave
         }
         let c = scalars[i]
         i += 1
         if c == ']' && !first {
             closed = true
-            break
+            leave
         }
         first = false
         if c == '\\' {
@@ -82,7 +82,7 @@ fn parse_glob_braces(
     var closed = false
     loop {
         if !in(i, 0..end) || i >= len(scalars) {
-            break
+            leave
         }
         let c = scalars[i]
         match {
@@ -93,7 +93,7 @@ fn parse_glob_braces(
                 Array::push(mut alts, frag)
                 i += 1
                 closed = true
-                break
+                leave
             }
             c == '}' -> depth -= 1
             c == ',' && depth == 1 -> {
@@ -124,7 +124,7 @@ fn translate_glob(
     var i = start
     loop @diverge {
         if !in(i, 0..end) || i >= len(scalars) {
-            break
+            leave
         }
         let ch = scalars[i]
         match ch {

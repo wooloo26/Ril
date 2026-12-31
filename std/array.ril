@@ -19,9 +19,9 @@ pub mut fn sort<T: Orderable>(mut xs: [n]T) -> () where -> Len<xs> == Len<Pre<xs
 
 -- Reports whether `xs` contains an element equal to `target`.
 pub ref fn contains<T>(ref xs: [via]T, ref target: T) -> bool {
-    for xs as via x {
+    per xs as via x {
         if x == target {
-            break true
+            leave true
         }
     } else {
         false
@@ -166,25 +166,25 @@ pub ref fn last<T>(ref xs: [via]T) -> ref(xs) ?T {
 
 -- Returns a new array containing `n` copies of `value`.
 pub fn repeat<T>(value: T, n: Nat) @gc -> new []T |> LenEq<n> {
-    [for 0..n -> value]
+    [per 0..n -> value]
 }
 
 mut fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) @gc -> ()
 where -> Len<xs> == Len<Pre<xs>> {
     let n = len(ref xs)
     let mut done: []bool = repeat(false, n)
-    for 0..n as start {
+    per 0..n as start {
         if !(start < len(ref done) && !done[start]) {
-            continue
+            onward
         }
-        let _ = for 0..n, start as cur {
+        let _ = per 0..n, start as cur {
             if !(in(cur, 0..n) && cur < len(ref done) && cur < len(ref perm) && !done[cur]) {
-                break cur
+                leave cur
             }
             done[cur] = true
             let next = perm[cur]
             if !(in(next, 0..n) && next < len(ref done) && !done[next]) {
-                break cur
+                leave cur
             }
             swap(mut xs, cur, next)
             next
@@ -199,7 +199,7 @@ where -> Len<xs> == Len<Pre<xs>> {
     if n <= 1 {
         return
     }
-    let mut order: []int = [for 0..n as i -> i]
+    let mut order: []int = [per 0..n as i -> i]
     loop 1 as width, 0 as left
     where Len<xs> == Len<Pre<xs>> {
         if width < n {
@@ -251,7 +251,7 @@ where
                 _ -> recur(step: step + 1)
             }
         }
-        for 0..len(ref merged) as k {
+        per 0..len(ref merged) as k {
             if left + k < len(ref order) {
                 order[left + k] = merged[k]
             }
@@ -261,9 +261,9 @@ where
 
 -- Returns the 0-based index of the first element equal to `target`, or `None`.
 pub ref fn index_of<T>(ref xs: [via]T, ref target: T) -> ?(U62 |> InBounds<xs>) {
-    for 0..len(ref xs) as i {
+    per 0..len(ref xs) as i {
         if xs[i] == target {
-            break Some(i)
+            leave Some(i)
         }
     } else {
         None
@@ -298,7 +298,7 @@ pub ref fn min_by<T>(ref xs: [via]T, compare: fn(via T, via T) @& -> Ordering) -
     if n == 0 {
         return None
     }
-    let best = for 1..n as i, 0 as best {
+    let best = per 1..n as i, 0 as best {
         if compare(xs[i], xs[best]) == Ordering::Less { i } else { best }
     }
     Some(xs[best])
@@ -310,7 +310,7 @@ pub ref fn max_by<T>(ref xs: [via]T, compare: fn(via T, via T) @& -> Ordering) -
     if n == 0 {
         return None
     }
-    let best = for 1..n as i, 0 as best {
+    let best = per 1..n as i, 0 as best {
         if compare(xs[i], xs[best]) == Ordering::Greater { i } else { best }
     }
     Some(xs[best])
@@ -322,9 +322,9 @@ pub ref fn is_sorted_by<T>(ref xs: [via]T, compare: fn(via T, via T) @& -> Order
     if n <= 1 {
         return true
     }
-    for 1..n as i {
+    per 1..n as i {
         if compare(xs[i - 1], xs[i]) == Ordering::Greater {
-            break false
+            leave false
         }
     } else {
         true
@@ -337,7 +337,7 @@ pub ref fn min<T: Orderable>(ref xs: []T) -> ?T {
     if n == 0 {
         return None
     }
-    let best = for 1..n as i, 0 as best {
+    let best = per 1..n as i, 0 as best {
         if Core::compare(xs[i], xs[best]) == Ordering::Less { i } else { best }
     }
     Some(xs[best])
@@ -349,7 +349,7 @@ pub ref fn max<T: Orderable>(ref xs: []T) -> ?T {
     if n == 0 {
         return None
     }
-    let best = for 1..n as i, 0 as best {
+    let best = per 1..n as i, 0 as best {
         if Core::compare(xs[i], xs[best]) == Ordering::Greater { i } else { best }
     }
     Some(xs[best])
@@ -361,9 +361,9 @@ pub ref fn is_sorted<T: Orderable>(ref xs: []T) -> bool {
     if n <= 1 {
         return true
     }
-    for 1..n as i {
+    per 1..n as i {
         if Core::compare(xs[i - 1], xs[i]) == Ordering::Greater {
-            break false
+            leave false
         }
     } else {
         true
@@ -394,16 +394,16 @@ pub ref fn windows<T>(ref xs: []T, size: Positive) @gc -> new [][]T {
         return []
     }
     let win_count = n - size + 1
-    [for 0..win_count as i -> xs[i..i + size]]
+    [per 0..win_count as i -> xs[i..i + size]]
 }
 
 -- Returns a new array containing `a` followed by `b`.
 pub ref fn concat<T>(ref a: []T, ref b: []T) @gc -> new []T {
     let mut out: []T = []
-    for a as x {
+    per a as x {
         push(mut out, x)
     }
-    for b as x {
+    per b as x {
         push(mut out, x)
     }
     out
@@ -412,8 +412,8 @@ pub ref fn concat<T>(ref a: []T, ref b: []T) @gc -> new []T {
 -- Flattens one level of nested arrays into a single new array.
 pub ref fn flatten<T>(ref parts: [][]T) @gc -> new []T {
     let mut out: []T = []
-    for parts as chunk {
-        for chunk as x {
+    per parts as chunk {
+        per chunk as x {
             push(mut out, x)
         }
     }
@@ -422,20 +422,20 @@ pub ref fn flatten<T>(ref parts: [][]T) @gc -> new []T {
 
 -- Appends all elements of `src` to `dst` in place.
 pub mut fn extend<T>(mut dst: []T, ref src: []T) @gc -> () {
-    for src as x {
+    per src as x {
         push(mut dst, x)
     }
 }
 
 -- Transforms each element of `xs` with `f` in order.
 pub ref fn map<T, U>(ref xs: [via]T, f: fn(via T) @& -> U) @gc -> new []U |> SameLen<xs> {
-    [for xs as via x -> f(x)]
+    [per xs as via x -> f(x)]
 }
 
 -- Transforms each `(index, elem)` pair of `xs` with `f` in order.
 pub ref fn map_indexed<T, U>(ref xs: [via]T, f: fn(0..Len<xs>, via T) @& -> U)
     @gc -> new []U |> SameLen<xs> {
-    [for 0..len(ref xs) as i -> f(i, xs[i])]
+    [per 0..len(ref xs) as i -> f(i, xs[i])]
 }
 
 -- Applies fallible `f` to each element of `xs`, short-circuiting on the first `Err(e)`.
@@ -446,13 +446,13 @@ pub ref fn map_indexed<T, U>(ref xs: [via]T, f: fn(0..Len<xs>, via T) @& -> U)
 -- Test::assert(ok_res == Ok([10, 20, 30]))
 -- ```
 pub ref fn try_map<T, U, E>(ref xs: [via]T, f: fn(via T) @& -> !<U, E>) @gc -> new !<[]U, E> {
-    Ok([for xs as via x -> f(x)?])
+    Ok([per xs as via x -> f(x)?])
 }
 
 -- Folds `xs` left-to-right starting at `init`, short-circuiting on the first `Err(e)`.
 pub ref fn try_fold<T, Acc, E>(ref xs: [via]T, init: Acc, f: fn(Acc, via T) @& -> !<Acc, E>)
     -> !<Acc, E> {
-    Ok(for xs as via x, init as acc {
+    Ok(per xs as via x, init as acc {
         f(acc, x)?
     })
 }
@@ -460,9 +460,9 @@ pub ref fn try_fold<T, Acc, E>(ref xs: [via]T, init: Acc, f: fn(Acc, via T) @& -
 -- Maps each element of `xs` to an array and flattens the results in order.
 pub ref fn flat_map<T, U>(ref xs: [via]T, f: fn(via T) @& -> []U) @gc -> new []U {
     let mut out: []U = []
-    for xs as via x {
+    per xs as via x {
         let ys = f(x)
-        for ys as y {
+        per ys as y {
             push(mut out, y)
         }
     }
@@ -472,7 +472,7 @@ pub ref fn flat_map<T, U>(ref xs: [via]T, f: fn(via T) @& -> []U) @gc -> new []U
 -- Applies `f` to each element of `xs`, retaining only `Some(v)` results in order.
 pub ref fn filter_map<T, U>(ref xs: [via]T, f: fn(via T) @& -> ?U) @gc -> new []U {
     let mut out: []U = []
-    for xs as via x {
+    per xs as via x {
         if let Some(y) = f(x) {
             push(mut out, y)
         }
@@ -483,13 +483,13 @@ pub ref fn filter_map<T, U>(ref xs: [via]T, f: fn(via T) @& -> ?U) @gc -> new []
 -- Pairs elements of `a` and `b` up to the shorter length.
 pub ref fn zip<A, B>(ref a: []A, ref b: []B) @gc -> new [](A, B) {
     let n = min_int(len(ref a), len(ref b))
-    [for 0..n as i -> (a[i], b[i])]
+    [per 0..n as i -> (a[i], b[i])]
 }
 
 -- Retains only elements of `xs` satisfying `pred`.
 pub ref fn filter<T>(ref xs: []T, pred: fn(T) @& -> bool) @gc -> new []T {
     let mut out: []T = []
-    for xs as x {
+    per xs as x {
         if pred(x) {
             push(mut out, x)
         }
@@ -499,16 +499,16 @@ pub ref fn filter<T>(ref xs: []T, pred: fn(T) @& -> bool) @gc -> new []T {
 
 -- Reduces `xs` left-to-right starting from `init`.
 pub ref fn fold<T, Acc>(ref xs: [via]T, init: Acc, f: fn(Acc, via T) @& -> Acc) -> Acc {
-    for xs as via x, init as acc {
+    per xs as via x, init as acc {
         f(acc, x)
     }
 }
 
 -- Reports whether `pred` holds for at least one element of `xs`.
 pub ref fn any<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> bool {
-    for xs as via x {
+    per xs as via x {
         if pred(x) {
-            break true
+            leave true
         }
     } else {
         false
@@ -517,9 +517,9 @@ pub ref fn any<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> bool {
 
 -- Reports whether `pred` holds for every element of `xs`.
 pub ref fn all<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> bool {
-    for xs as via x {
+    per xs as via x {
         if !pred(x) {
-            break false
+            leave false
         }
     } else {
         true
@@ -528,9 +528,9 @@ pub ref fn all<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> bool {
 
 -- Returns the first element of `xs` satisfying `pred`, or `None`.
 pub ref fn find<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> ref(xs) ?T {
-    for xs as via x {
+    per xs as via x {
         if pred(x) {
-            break Some(x)
+            leave Some(x)
         }
     } else {
         None
@@ -539,9 +539,9 @@ pub ref fn find<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> ref(xs) ?T {
 
 -- Returns the index of the first element of `xs` satisfying `pred`, or `None`.
 pub ref fn find_index<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> ?(U62 |> InBounds<xs>) {
-    for 0..len(ref xs) as i {
+    per 0..len(ref xs) as i {
         if pred(xs[i]) {
-            break Some(i)
+            leave Some(i)
         }
     } else {
         None
@@ -550,10 +550,10 @@ pub ref fn find_index<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> ?(U62 |>
 
 -- Applies `f` to each element of `xs` in order and returns the first `Some` result, or `None`.
 pub ref fn find_map<T, U>(ref xs: [via]T, f: fn(via T) @& -> via ?U) -> via(f) ?U {
-    for xs as via x {
+    per xs as via x {
         -- lint: allow(single_arm_match) -- `match via` preserves mode-polymorphic provenance
         match via f(x) {
-            Some(mapped) -> break Some(mapped)
+            Some(mapped) -> leave Some(mapped)
             None -> ()
         }
     } else {
@@ -574,14 +574,14 @@ pub ref fn count<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> Nat {
 
 -- Calls `f(x)` for each element of `xs` in order.
 pub ref fn each<T>(ref xs: [via]T, f: fn(via T) @& -> ()) -> () {
-    for xs as via x {
+    per xs as via x {
         f(x)
     }
 }
 
 -- Calls fallible `f(x)` for each element of `xs`, short-circuiting on the first `Err(e)`.
 pub ref fn try_each<T, E>(ref xs: [via]T, f: fn(via T) @& -> !<(), E>) -> !<(), E> {
-    for xs as via x {
+    per xs as via x {
         f(x)?
     }
     Ok()
@@ -589,7 +589,7 @@ pub ref fn try_each<T, E>(ref xs: [via]T, f: fn(via T) @& -> !<(), E>) -> !<(), 
 
 -- Calls `f(i, xs[i])` for each index and element of `xs` in order.
 pub ref fn each_indexed<T>(ref xs: [via]T, f: fn(0..Len<xs>, via T) @& -> ()) -> () {
-    for 0..len(ref xs) as i {
+    per 0..len(ref xs) as i {
         f(i, xs[i])
     }
 }
@@ -598,7 +598,7 @@ pub ref fn each_indexed<T>(ref xs: [via]T, f: fn(0..Len<xs>, via T) @& -> ()) ->
 pub ref fn partition<T>(ref xs: []T, pred: fn(T) @& -> bool) @gc -> new (mut []T, mut []T) {
     let mut yes: []T = []
     let mut no: []T = []
-    for xs as x {
+    per xs as x {
         if pred(x) {
             push(mut yes, x)
         } else {

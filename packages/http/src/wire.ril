@@ -36,7 +36,7 @@ pub fn find_crlf(buf: bytes, from: U62 = 0) -> ?(U62 |> from..=(Len<buf> - 2)) {
     let limit = n - 1
     loop {
         if i >= limit {
-            break
+            leave
         }
         if buf[i] == '\r' && buf[i + 1] == '\n' {
             return Some(i)
@@ -57,7 +57,7 @@ pub fn find_header_end(buf: bytes) -> ?(0..=(Len<buf> - 4)) {
     let limit = n - 3
     loop {
         if i >= limit {
-            break
+            leave
         }
         if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
             return Some(i)
@@ -91,11 +91,11 @@ pkg fn trim_ows(s: str) -> str {
     var start: U62 = 0
     loop {
         if start >= n {
-            break
+            leave
         }
         let c = String::scalar_at(s, start)
         if c != ' ' && c != '\t' {
-            break
+            leave
         }
         start += 1
         recur()
@@ -103,11 +103,11 @@ pkg fn trim_ows(s: str) -> str {
     var end = n
     loop {
         if end <= start {
-            break
+            leave
         }
         let c = String::scalar_at(s, end - 1)
         if c != ' ' && c != '\t' {
-            break
+            leave
         }
         end -= 1
         recur()
@@ -130,7 +130,7 @@ fn parse_header_lines(
             _ -> limit
         }
         if line_end <= pos {
-            break
+            leave
         }
         if len(ref out) >= limits._.max_headers {
             return Err(Http::Error::TooManyHeaders(limits._.max_headers))
@@ -150,7 +150,7 @@ fn parse_header_lines(
         }
         Array::push(mut out, Http::Header::(.{ name, value }))
         if line_end >= limit || limit - line_end < 2 {
-            break
+            leave
         }
         recur(line_end + 2)
     }
@@ -261,7 +261,7 @@ pub fn encode_request_head(head: Http::RequestHead) -> !<bytes, Http::Error> {
     Bytes::Builder::push_u8(mut b, 32)
     Bytes::Builder::push_str(mut b, head._.version)
     Bytes::Builder::push(mut b, bytes"\r\n")
-    for head._.headers._ as h {
+    per head._.headers._ as h {
         if !Http::is_valid_token(h._.name) {
             return Err(Http::Error::InvalidHeader("invalid header name '{h._.name}'"))
         }
@@ -290,7 +290,7 @@ pub fn encode_response_head(head: Http::ResponseHead) -> !<bytes, Http::Error> {
         Bytes::Builder::push_str(mut b, reason)
     }
     Bytes::Builder::push(mut b, bytes"\r\n")
-    for head._.headers._ as h {
+    per head._.headers._ as h {
         if !Http::is_valid_token(h._.name) {
             return Err(Http::Error::InvalidHeader("invalid header name '{h._.name}'"))
         }
@@ -315,7 +315,7 @@ fn framing(headers: Http::Headers, request: bool) -> !<BodyFraming, Http::Error>
         ))
     }
     if len(encodings) > 0 {
-        for encodings as encoding {
+        per encodings as encoding {
             if String::contains(Http::ascii_lower(encoding), "chunked") {
                 return Ok(BodyFraming::Chunked)
             }
@@ -328,7 +328,7 @@ fn framing(headers: Http::Headers, request: bool) -> !<BodyFraming, Http::Error>
     let Some(count) = parse_u62_dec(first) else {
         return Err(Http::Error::InvalidHeader("invalid Content-Length"))
     }
-    for 1..len(lengths) as i {
+    per 1..len(lengths) as i {
         let Some(other) = parse_u62_dec(lengths[i]) else {
             return Err(Http::Error::InvalidHeader("invalid Content-Length"))
         }
@@ -461,11 +461,11 @@ pub sub ChunkedDecoder {
             let Some(end) = Super::find_crlf(buf, i) else {
                 let keep = if buf[n - 1] == '\r' { n - 1 } else { n }
                 dec._.stage = Stage::Trailers(in_line || keep > i)
-                break keep
+                leave keep
             }
             if end == i && !in_line {
                 dec._.stage = Stage::Done
-                break end + 2
+                leave end + 2
             }
             recur(end + 2, false)
         } else {
@@ -486,7 +486,7 @@ pub sub ChunkedDecoder {
         let consumed = loop 0..n as i {
             match dec._.stage {
                 Stage::Size -> {
-                    let Some(end) = size_end(buf, i)? else { break i }
+                    let Some(end) = size_end(buf, i)? else { leave i }
                     begin_chunk(mut dec, buf[i..end])?
                     recur(end + 2)
                 }
@@ -503,7 +503,7 @@ pub sub ChunkedDecoder {
                     recur(i + take)
                 }
                 Stage::PayloadEnd -> {
-                    if n - i < 2 { break i }
+                    if n - i < 2 { leave i }
                     if buf[i] != '\r' || buf[i + 1] != '\n' {
                         return Err(Http::Error::MalformedMessage(
                             "missing CRLF after chunk payload"

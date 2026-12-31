@@ -409,7 +409,7 @@ impl Analyzer<'_> {
                 Expr::RecurJump { .. }
                 | Expr::Transfer { .. }
                 | Expr::TailJump { .. }
-                | Expr::For { .. }
+                | Expr::Per { .. }
                 | Expr::Loop { .. } => true,
                 Expr::Block { statements, .. } => statements
                     .iter()
@@ -620,7 +620,7 @@ impl Analyzer<'_> {
     }
 
     #[inline(never)]
-    fn check_meta_for_access(
+    fn check_meta_per_access(
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
@@ -834,7 +834,7 @@ impl Analyzer<'_> {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn check_for_loop(
+    pub(super) fn check_per_loop(
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
@@ -845,7 +845,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         if is_meta {
-            return self.check_meta_for_access(ctx, ledger, pattern, body, span);
+            return self.check_meta_per_access(ctx, ledger, pattern, body, span);
         }
         if !ctx.runtime
             && self
@@ -1076,7 +1076,7 @@ impl Analyzer<'_> {
         let body_span = ast.expr(body).span;
         let has_range_cursor = slot_infos.iter().any(|s| s.is_range);
         let has_iters = !iter_inits.is_empty();
-        let is_for_fold = has_iters && !state_inits.is_empty();
+        let is_per_fold = has_iters && !state_inits.is_empty();
         let auto_step_for = has_iters;
         let has_auto_exit = has_range_cursor || has_iters;
         let scope = ctx.scope;
@@ -1190,10 +1190,10 @@ impl Analyzer<'_> {
             let traversal_invalid = self.recur_traversal_invalid.remove(&span);
             if auto_step_for {
                 if local.reachable && !inside.no_continuation {
-                    if is_for_fold {
+                    if is_per_fold {
                         let mut fold_val = exit_val;
                         if let Some(slot) = slot_infos.first() {
-                            self.check_for_fold_step_mode(
+                            self.check_per_fold_step_mode(
                                 &local,
                                 &mut inside,
                                 slot,
@@ -1292,7 +1292,7 @@ impl Analyzer<'_> {
                 // The `else` / fold-exit runs only after the loop finishes,
                 // so this loop's `HoldKind::Iteration` holds are released before evaluating it.
                 guard_exit_ledger.holds.truncate(prior_holds);
-                let guard_exit_val = if is_for_fold {
+                let guard_exit_val = if is_per_fold {
                     guard_exit_ledger
                         .slots
                         .retain(|id, _| entry.slots.contains_key(id));
@@ -1733,7 +1733,7 @@ impl Analyzer<'_> {
             .origins()
             .any(|origin| origin.draft.is_some())
         {
-            self.error(Code::E0607, val_span, "draft cannot escape via 'break'");
+            self.error(Code::E0607, val_span, "draft cannot escape via 'leave'");
         }
         if ctx.reachable {
             let target_depth = ctx.recur_defer_depth.unwrap_or(ctx.defers.len());
@@ -1744,7 +1744,7 @@ impl Analyzer<'_> {
                 ledger,
                 &val,
                 val_span,
-                "break value was consumed by defer",
+                "leave value was consumed by defer",
             );
             if let Some(owner) = ctx.recur_owner {
                 self.loop_breaks
@@ -1776,7 +1776,7 @@ impl Analyzer<'_> {
                 .origins()
                 .any(|origin| origin.draft.is_some())
             {
-                self.error(Code::E0607, val_span, "draft cannot escape via 'continue'");
+                self.error(Code::E0607, val_span, "draft cannot escape via 'onward'");
             }
             if !slots.is_empty() {
                 next_datums.push(d);
@@ -1794,11 +1794,11 @@ impl Analyzer<'_> {
                     ledger,
                     d,
                     val_span,
-                    "continue value was consumed by defer",
+                    "onward value was consumed by defer",
                 );
             }
             if let (Some(slot), Some(d)) = (slots.first(), next_datums.first_mut()) {
-                self.check_for_fold_step_mode(ctx, ledger, slot, d, val_span);
+                self.check_per_fold_step_mode(ctx, ledger, slot, d, val_span);
             }
             if let Some(owner) = ctx.recur_owner {
                 self.recur_jumps
@@ -1812,7 +1812,7 @@ impl Analyzer<'_> {
         Datum::default()
     }
 
-    fn check_for_fold_step_mode(
+    fn check_per_fold_step_mode(
         &mut self,
         ctx: &Context,
         ledger: &mut Ledger,

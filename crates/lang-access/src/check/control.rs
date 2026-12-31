@@ -82,7 +82,7 @@ impl Analyzer<'_> {
         let ast = self.ast(ctx.file);
         for arm in arms {
             match arm {
-                MatchArm::MetaFor {
+                MatchArm::MetaPer {
                     pattern,
                     arms: inner,
                     span: mr_span,

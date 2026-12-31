@@ -1397,7 +1397,7 @@ impl Checker<'_> {
                     }
                 }
             }
-            syntax::Expr::For {
+            syntax::Expr::Per {
                 source,
                 mode,
                 pattern,
