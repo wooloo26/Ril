@@ -206,14 +206,21 @@ doc-packages: _ensure-compiler
 test-packages *args: doc-packages
     #!/usr/bin/env bash
     set -euo pipefail
-    shopt -s globstar
+    shopt -s globstar nullglob
     sources=()
+    tests=(std/tests/**/*_test.ril packages/*/tests/**/*_test.ril)
     for src in packages/*/src/**/*.ril; do
-        [[ "$src" == *_test.ril ]] || sources+=("$src")
+        if [[ "$src" == *_test.ril ]]; then
+            tests+=("$src")
+        else
+            sources+=("$src")
+        fi
     done
     # Thin roots intentionally leave optional submodules out of their import graph.
     echo "[packages] linting and checking ${#sources[@]} modules for js/browser"
     just compiler="{{compiler}}" _run-ril lint --deny warnings --deny unverified_ffi_contract --deny explicit_panic "${sources[@]}"
+    echo "[packages] linting ${#tests[@]} library test modules"
+    just compiler="{{compiler}}" _run-ril lint --deny warnings --deny unnamed_large_bound --deny silent_range_fallback "${tests[@]}"
     for src in "${sources[@]}"; do
         just compiler="{{compiler}}" _run-ril check --target js/browser "$src"
     done

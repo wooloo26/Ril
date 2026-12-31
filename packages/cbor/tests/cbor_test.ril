@@ -100,7 +100,7 @@ fn cbor_header_full_width_and_bounds() @no(alloc) -> () {
     raw[1] = 0x3F
     let mut limit = Cbor::reader_create()
     match Cbor::read_head_u62(mut limit, ref raw) {
-        Ok(_, _, value) -> Test::assert(value == U62_MAX)
+        Ok(.., value) -> Test::assert(value == U62_MAX)
         Err(_) -> Test::assert(false)
     }
 }
@@ -142,7 +142,7 @@ fn cbor_shortest_header_widths_and_partial_inputs() -> () {
         Test::assert_eq(Test::expect_ok(Cbor::read_uint(mut direct, data)), arg)
         for 0..len(data) as i {
             let mut partial = Cbor::reader_create()
-            let short = data[0..i]
+            let short = data[..i]
             Test::assert_eq(
                 Test::expect_err(Cbor::read_head_parts(mut partial, short)),
                 Cbor::WireError::UnexpectedEof,

@@ -123,7 +123,7 @@ fn sqlite_wal_fts5_json1_and_task_blocking() @io -> () {
         ref db,
         "CREATE VIRTUAL TABLE notes_fts USING fts5(title, body);",
     ))
-    let _ = Test::expect_ok(Sqlite::execute(
+    Test::expect_ok(Sqlite::execute(
         ref db,
         "INSERT INTO notes_fts (title, body) VALUES (?, ?);",
         [
@@ -131,7 +131,7 @@ fn sqlite_wal_fts5_json1_and_task_blocking() @io -> () {
             Sqlite::Value::Text("Ril algebraic effects and WAL indexing"),
         ],
     ))
-    let _ = Test::expect_ok(Sqlite::execute(
+    Test::expect_ok(Sqlite::execute(
         ref db,
         "INSERT INTO notes_fts (title, body) VALUES (?, ?);",
         [Sqlite::Value::Text("Recipe"), Sqlite::Value::Text("Sourdough bread fermentation")],
@@ -204,7 +204,7 @@ fn sqlite_distinguishes_invalid_text_and_releases_failed_statements() @io -> () 
     let invalid = Test::expect_err(Sqlite::query(ref db, "SELECT 1, CAST(X'FF' AS TEXT)"))
     Test::assert_eq(invalid, Sqlite::Error::InvalidUtf8(1))
     Test::expect_ok(Sqlite::exec(ref db, "CREATE TABLE temp_data (value TEXT)"))
-    let _ = Test::expect_err(Sqlite::execute(
+    Test::expect_err(Sqlite::execute(
         ref db,
         "INSERT INTO temp_data VALUES (?)",
         [Sqlite::Value::Text("first"), Sqlite::Value::Text("extra")],
@@ -223,7 +223,7 @@ fn sqlite_text_is_utf8_independent_of_database_encoding() @io -> () {
         ref db,
         "PRAGMA encoding='UTF-16le'; CREATE TABLE words (word TEXT, raw BLOB);",
     ))
-    let _ = Test::expect_ok(Sqlite::execute(
+    Test::expect_ok(Sqlite::execute(
         ref db,
         "INSERT INTO words VALUES (?, ?)",
         [Sqlite::Value::Text("猫"), Sqlite::Value::Blob(bytes"\x00\xff")],

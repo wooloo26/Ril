@@ -182,17 +182,10 @@ pub ref fn to_array(ref s: BitSet) -> new !<[]U62, Collections::Error> {
         var w = s._.words[i]
         let base = i * WORD_BITS
         for 0..WORD_BITS {
-            if w == 0 {
-                break
-            }
-            let tz: 0..=32 = Bits::trailing_zeros_u32(w)
-            if tz < WORD_BITS {
-                let bit_pos = base + tz
-                Array::push(mut out, bit_pos)
-                let shift: 0..WORD_BITS = tz
-                let mask: U32 = 1 << shift
-                w &= 0xFFFFFFFF ^ mask
-            }
+            let shift = Bits::trailing_zeros_u32(w)
+            if shift == WORD_BITS { break }
+            Array::push(mut out, base + shift)
+            w &= Int::U32_MAX ^ (1 << shift)
         }
     }
     Ok(out)

@@ -164,24 +164,22 @@ fn native_openssl_sans_io_real_tls_handshake() @io -> () {
 
     -- Drive real OpenSSL TLS 1.3 memory-BIO handshake to completion in memory!
     var c_to_s = Test::expect_ok(Tls::Session::handshake_step(ref client))._.ciphertext_out
-    var rounds: int = 0
     loop @diverge {
         if Tls::Session::is_handshake_complete(ref client) &&
             Tls::Session::is_handshake_complete(ref server) {
             break
         }
-        Test::assert(rounds < 16)
-        rounds += 1
-        var s_to_c = bytes""
-        if len(c_to_s) > 0 {
-            let ss = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, c_to_s))
-            s_to_c = ss._.ciphertext_out
-            c_to_s = bytes""
+        if len(c_to_s) == 0 {
+            Test::fail("handshake stalled with no pending ciphertext")
         }
-        if len(s_to_c) > 0 {
-            let cs = Test::expect_ok(Tls::Session::feed_ciphertext(ref client, s_to_c))
-            c_to_s = cs._.ciphertext_out
-        }
+        let ss = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, c_to_s))
+        let s_to_c = ss._.ciphertext_out
+        c_to_s =
+            if len(s_to_c) > 0 {
+                Test::expect_ok(Tls::Session::feed_ciphertext(ref client, s_to_c))._.ciphertext_out
+            } else {
+                bytes""
+            }
         recur()
     }
 

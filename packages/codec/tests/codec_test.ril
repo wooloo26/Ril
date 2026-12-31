@@ -164,8 +164,8 @@ fn cobs_framing_roundtrip() -> () {
     let sample = bytes"\x11\x22\x00\x33\x00\x00\x44"
     let enc = Test::expect_ok(Cobs::encode(sample))
     -- COBS output never contains 0x00.
-    for 0..len(enc) as i {
-        Test::assert(enc[i] != 0)
+    for enc as byte {
+        Test::assert(byte != 0)
     }
     Test::assert_eq(Test::expect_ok(Cobs::decode(enc)), sample)
 
@@ -236,124 +236,66 @@ fn uuid_and_ulid_roundtrip() -> () {
     Test::assert_eq(Uuid::Ulid::timestamp_ms(eulid), 1700000001001)
 }
 
-fn verify_nogc_primitives() @no(gc) -> I32 {
+fn verify_nogc_primitives() @no(gc) -> !<(), Codec::Error> {
     -- Base64 zero-GC encode_into / decode_into.
     let src: [3]U8 = ['f', 'o', 'o']
     let mut b64: [8]U8 = [for 0..8 -> 0]
     let mut out: [8]U8 = [for 0..8 -> 0]
-    let n_enc = match Base64::encode_into(src, mut b64) {
-        Ok(n) -> n
-        Err(_) -> return 1
-    }
-    if n_enc != 4 || b64[0] != 'Z' || b64[3] != 'v' {
-        return 2
-    }
+    let n_enc = Base64::encode_into(src, mut b64)?
+    Test::assert(n_enc == 4 && b64[0] == 'Z' && b64[3] == 'v')
     let b64_4: [4]U8 = [b64[0], b64[1], b64[2], b64[3]]
-    let n_dec = match Base64::decode_into(b64_4, mut out) {
-        Ok(n) -> n
-        Err(_) -> return 3
-    }
-    if n_dec != 3 || out[0] != 'f' || out[2] != 'o' {
-        return 4
-    }
+    let n_dec = Base64::decode_into(b64_4, mut out)?
+    Test::assert(n_dec == 3 && out[0] == 'f' && out[2] == 'o')
 
     -- URL percent zero-GC.
     let raw_url: [3]U8 = ['a', ' ', 'b']
     let mut enc_url: [8]U8 = [for 0..8 -> 0]
-    let u_len = match Url::encode_component_into(raw_url, mut enc_url) {
-        Ok(n) -> n
-        Err(_) -> return 5
-    }
-    if u_len != 5 || enc_url[1] != '%' || enc_url[2] != '2' || enc_url[3] != '0' {
-        return 6
-    }
+    let u_len = Url::encode_component_into(raw_url, mut enc_url)?
+    Test::assert(u_len == 5 && enc_url[1] == '%' && enc_url[2] == '2' && enc_url[3] == '0')
 
     -- Varint zero-GC (C11 unboxed).
     let mut vbuf: [10]U8 = [for 0..10 -> 0]
-    let vn = match Varint::encode_i32(-300, mut vbuf, offset: 0) {
-        Ok(n) -> n
-        Err(_) -> return 7
-    }
-    if vn != 2 {
-        return 8
-    }
-    let (vval, vused): (I32, U62) = match Varint::decode_i32(ref vbuf, offset: 0) {
-        Ok(v, u) -> (v, u)
-        Err(_) -> return 9
-    }
-    if vval != -300 || vused != 2 {
-        return 10
-    }
+    let vn = Varint::encode_i32(-300, mut vbuf, offset: 0)?
+    Test::assert(vn == 2)
+    let (vval, vused): (I32, U62) = Varint::decode_i32(ref vbuf, offset: 0)?
+    Test::assert(vval == -300 && vused == 2)
 
     -- CRC zero-GC.
     let check: [9]U8 = ['1', '2', '3', '4', '5', '6', '7', '8', '9']
-    if Crc::crc8(check) != 0xF4 || Crc::crc16(check) != 0x29B1 {
-        return 11
-    }
-    if Crc::crc32(check) != 0xCBF43926 || Crc::crc32c(check) != 0xE3069283 {
-        return 12
-    }
+    Test::assert(Crc::crc8(check) == 0xF4 && Crc::crc16(check) == 0x29B1)
+    Test::assert(Crc::crc32(check) == 0xCBF43926 && Crc::crc32c(check) == 0xE3069283)
 
     -- COBS zero-GC.
     let csrc: [4]U8 = [0x11, 0x00, 0x22, 0x33]
     let mut cenc: [8]U8 = [for 0..8 -> 0]
     let mut cdec: [8]U8 = [for 0..8 -> 0]
-    let cn = match Cobs::encode_into(csrc, mut cenc) {
-        Ok(n) -> n
-        Err(_) -> return 13
-    }
-    if cn != 5 {
-        return 14
-    }
+    let cn = Cobs::encode_into(csrc, mut cenc)?
+    Test::assert(cn == 5)
     let cenc5: [5]U8 = [cenc[0], cenc[1], cenc[2], cenc[3], cenc[4]]
-    let dn = match Cobs::decode_into(cenc5, mut cdec) {
-        Ok(n) -> n
-        Err(_) -> return 15
-    }
-    if dn != 4 || cdec[0] != 0x11 || cdec[1] != 0 || cdec[3] != 0x33 {
-        return 16
-    }
+    let dn = Cobs::decode_into(cenc5, mut cdec)?
+    Test::assert(dn == 4 && cdec[0] == 0x11 && cdec[1] == 0 && cdec[3] == 0x33)
 
     -- UUID & ULID zero-GC.
     let mut rng = Random::Rng::from_seed(7)
-    let u7 = Uuid::v7_from_rng(1700000000000, mut rng)
+    let ms: Uuid::TimestampMs = Uuid::TIMESTAMP_LIMIT - 1
+    let u7 = Uuid::v7_from_rng(ms, mut rng)
     let mut ustr: [36]U8 = [for 0..36 -> 0]
-    let un = match Uuid::write_string(u7, mut ustr, offset: 0) {
-        Ok(n) -> n
-        Err(_) -> return 17
-    }
-    if un != 36 {
-        return 18
-    }
-    let u7_back = match Uuid::parse_bytes(ref ustr) {
-        Ok(u) -> u
-        Err(_) -> return 19
-    }
-    if !Uuid::equal(u7_back, u7) {
-        return 20
-    }
-    let ul = Uuid::Ulid::from_rng(1700000000000, mut rng)
+    let un = Uuid::write_string(u7, mut ustr, offset: 0)?
+    Test::assert(un == 36)
+    let u7_back = Uuid::parse_bytes(ref ustr)?
+    Test::assert(Uuid::equal(u7_back, u7))
+    let ul = Uuid::Ulid::from_rng(ms, mut rng)
     let mut lstr: [26]U8 = [for 0..26 -> 0]
-    let ln = match Uuid::Ulid::write_string(ul, mut lstr, offset: 0) {
-        Ok(n) -> n
-        Err(_) -> return 21
-    }
-    if ln != 26 {
-        return 22
-    }
-    let ul_back = match Uuid::Ulid::parse_bytes(ref lstr) {
-        Ok(v) -> v
-        Err(_) -> return 23
-    }
-    if !Uuid::Ulid::equal(ul_back, ul) {
-        return 24
-    }
-    0
+    let ln = Uuid::Ulid::write_string(ul, mut lstr, offset: 0)?
+    Test::assert(ln == 26)
+    let ul_back = Uuid::Ulid::parse_bytes(ref lstr)?
+    Test::assert(Uuid::Ulid::equal(ul_back, ul))
+    Ok()
 }
 
 meta[Test::Case]
 fn codec_nogc_boundary() @no(gc) -> () {
-    if verify_nogc_primitives() != 0 {
-        panic("codec @no(gc) verification failed")
+    if let Err(error) = verify_nogc_primitives() {
+        Test::fail(Codec::message(error))
     }
 }

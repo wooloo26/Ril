@@ -128,6 +128,7 @@ fn fp_nogc_effects_c11_boundary() @no(gc) -> () {
     Test::assert(cnt == exp3)
 }
 
+-- lint: expect(may_diverge) -- this test deliberately calls opaque functions returned by combinators
 meta[Test::Case]
 fn fp_fn_gc_and_order_slice() -> () {
     let double_then_inc = Fn::then(\x: int -> x * 2, \x -> x + 1)
@@ -210,6 +211,7 @@ fn fp_effect_fail_emit_and_validation() -> () {
     Test::assert_eq(Data::sequence_validations(items), Data::Validation::Invalid(["e1", "e2"]))
 }
 
+-- lint: expect(may_diverge) -- these lazy producers include an infinite sequence consumed through take
 meta[Test::Case]
 fn fp_iter_and_linear_gen_unwind() -> () {
     -- Lazy producer pipeline

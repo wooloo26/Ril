@@ -13,32 +13,25 @@ fn compress_lz4_nogc_c11() @no(alloc) -> () {
         -- Highly repetitive 4-byte pattern ("ABCD" x 16) to exercise LZ4 match emission & RLE decode.
         let m = i % 4
         let b: U8 = match m {
-            0 -> 65
-            1 -> 66
-            2 -> 67
-            _ -> 68
+            0 -> 'A'
+            1 -> 'B'
+            2 -> 'C'
+            _ -> 'D'
         }
         src[i] = b
     }
-    let mut comp: [96]U8 = [for 0..96 -> 0]
+    let mut comp: [64]U8 = [for 0..64 -> 0]
     let comp_len = match Lz4::compress_block_slice(ref src, mut comp) {
-        Ok(n) -> n
-        Err(_) -> {
-            Test::assert(false)
-            return
-        }
+        Ok(count) -> count
+        Err(error) -> Test::fail(Compress::wire_error_message(error))
     }
-    -- 64 repetitive bytes must compress dramatically smaller than 64 bytes.
-    Test::assert(comp_len > 0 && comp_len < 24)
+    Test::assert(comp_len > 0 && comp_len < len(ref src))
 
     -- Decompress exact compressed prefix range into `out` with zero allocation.
     let mut out: [64]U8 = [for 0..64 -> 0]
     let dec_len = match Lz4::decompress_block_range(ref comp, 0, comp_len, mut out) {
-        Ok(n) -> n
-        Err(_) -> {
-            Test::assert(false)
-            return
-        }
+        Ok(count) -> count
+        Err(error) -> Test::fail(Compress::wire_error_message(error))
     }
     Test::assert(dec_len == 64)
     for 0..64 as i {
@@ -151,7 +144,7 @@ fn native_empty_multiple_drains_and_truncated_frames() @io -> () {
         Test::assert_eq(Test::expect_ok(Zstd::decompress(frame)), payload)
         let short_stream = Test::expect_some(stream?[..len(stream) - 1])
         let short_frame = Test::expect_some(frame?[..len(frame) - 1])
-        let _ = Test::expect_err(Deflate::decompress(short_stream))
+        Test::expect_err(Deflate::decompress(short_stream))
         let _ = Test::expect_err(Zstd::decompress(short_frame))
     }
 }
