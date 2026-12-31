@@ -4,6 +4,8 @@
 -- size/count limits, rejects CRLF header injection, and rejects conflicting `Transfer-Encoding` +
 -- `Content-Length` combinations to defend against HTTP/1.1 request smuggling.
 
+use std/core::U62_MAX
+use std/sys
 use pkg as Http
 
 -- Resource limits applied while parsing HTTP/1.1 wire messages.
@@ -25,7 +27,7 @@ pub type sum BodyFraming {
 pub meta let CHUNKED_TERMINATOR: bytes = bytes"0\r\n\r\n"
 
 -- Finds the first `\r\n` starting at `from` in `buf`, returning its byte index.
-pub fn find_crlf(buf: bytes, from: U62 = 0) -> ?U62 {
+pub fn find_crlf(buf: bytes, from: U62 = 0) -> ?(U62 |> from..=(Len<buf> - 2)) {
     let n = len(buf)
     if n < 2 || from >= n - 1 {
         return None
@@ -46,7 +48,7 @@ pub fn find_crlf(buf: bytes, from: U62 = 0) -> ?U62 {
 }
 
 -- Finds the first `\r\n\r\n` header-end marker in `buf`, returning the index of the first `\r`.
-pub fn find_header_end(buf: bytes) -> ?U62 {
+pub fn find_header_end(buf: bytes) -> ?(0..=(Len<buf> - 4)) {
     let n = len(buf)
     if n < 4 {
         return None
@@ -69,78 +71,19 @@ pub fn find_header_end(buf: bytes) -> ?U62 {
 -- Parses a non-empty ASCII decimal `U62` integer (rejecting signs, spaces, and overflow).
 pub fn parse_u62_dec(s: str) -> ?U62 {
     let raw = String::encode_utf8(s)
-    let n = len(raw)
-    if n == 0 || n > 18 {
-        return None
-    }
-    var acc: U62 = 0
-    for 0..n as i {
-        let c = raw[i]
-        if !in(c, 48..=57) {
-            return None
-        }
-        if acc > 461168601842738789 {
-            return None
-        }
-        let d: U62 = c - 48
-        acc = acc * 10 + d
-    }
-    Some(acc)
+    Sys::Format::parse_u62(raw, 0, len(raw)) |> Result::to_option()
 }
 
--- Parses a non-empty ASCII hexadecimal `U62` integer (for chunked transfer lengths).
+-- Parses a non-empty ASCII hexadecimal `U62` without a sign or prefix.
 pub fn parse_u62_hex(s: str) -> ?U62 {
     let raw = String::encode_utf8(s)
-    let n = len(raw)
-    if n == 0 || n > 15 {
-        return None
-    }
-    var acc: U62 = 0
-    for 0..n as i {
-        let c = raw[i]
-        let digit: U62 = match {
-            in(c, 48..=57) -> c - 48
-            in(c, 65..=70) -> c - 55
-            in(c, 97..=102) -> c - 87
-            _ -> return None
-        }
-        if acc > 288230376151711743 {
-            return None
-        }
-        acc = (acc << 4) | digit
-    }
-    Some(acc)
+    let Ok(value) = Sys::Format::parse_hex_u64(raw, 0, len(raw)) else { return None }
+    if value <= U62_MAX { Some(value) } else { None }
 }
 
 -- Formats a non-negative `U62` integer as lowercase hexadecimal ASCII.
 pub fn format_hex(value: U62) -> str {
-    if value == 0 {
-        return "0"
-    }
-    let digits = bytes"0123456789abcdef"
-    let mut rev: []U8 = []
-    var v = value
-    loop {
-        if v == 0 {
-            break
-        }
-        let d: U62 = v & 15
-        Array::push(mut rev, digits[d])
-        v >>= 4
-        recur()
-    }
-    let n = len(ref rev)
-    let mut b = Bytes::Builder::with_capacity(n)
-    var i = n
-    loop {
-        if i == 0 {
-            break
-        }
-        i -= 1
-        Bytes::Builder::push_u8(mut b, rev[i])
-        recur()
-    }
-    String::decode_utf8(Bytes::Builder::finish(ref b)) ?? "0"
+    Int::format(value, 16)
 }
 
 pkg fn trim_ows(s: str) -> str {
@@ -182,11 +125,7 @@ fn parse_header_lines(
     let mut out: []Http::Header = []
     let blen = len(buf)
     let limit = if header_end <= blen { header_end } else { blen }
-    var pos = if start <= limit { start } else { limit }
-    loop {
-        if pos >= limit {
-            break
-        }
+    loop start..limit as pos {
         let line_end = match find_crlf(buf, pos) {
             Some(idx) if in(idx, pos..=limit) -> idx
             _ -> limit
@@ -197,7 +136,7 @@ fn parse_header_lines(
         if len(ref out) >= limits._.max_headers {
             return Err(Http::Error::TooManyHeaders(limits._.max_headers))
         }
-        let Some(line) = String::decode_utf8(Bytes::from_slice(buf, pos, line_end - pos)) else {
+        let Some(line) = String::decode_utf8(buf[pos..line_end]) else {
             return Err(Http::Error::InvalidHeader("non-UTF-8 header line"))
         }
         let Some(name, raw_val) = String::split_once(line, ":") else {
@@ -214,10 +153,40 @@ fn parse_header_lines(
         if line_end >= limit || limit - line_end < 2 {
             break
         }
-        pos = line_end + 2
-        recur()
+        recur(line_end + 2)
     }
     Ok(Http::Headers::(out))
+}
+
+type HeadFrame = .{
+    line: str,
+    start: U62,
+    end: U62,
+    consumed: U62,
+}
+
+fn head_frame(buf: bytes, limits: Limits, kind: str) -> !<?HeadFrame, Http::Error> {
+    let Some(end) = find_header_end(buf) else {
+        if len(buf) > limits._.max_header_bytes {
+            return Err(Http::Error::HeaderTooLarge(limits._.max_header_bytes))
+        }
+        return Ok(None)
+    }
+    let consumed = end + 4
+    if consumed > limits._.max_header_bytes {
+        return Err(Http::Error::HeaderTooLarge(limits._.max_header_bytes))
+    }
+    let Some(first) = find_crlf(buf, 0) else {
+        return Err(Http::Error::MalformedMessage("missing {kind} line CRLF"))
+    }
+    -- With no headers the first CRLF also begins the final CRLF pair.
+    if first > end {
+        return Err(Http::Error::MalformedMessage("malformed {kind} line"))
+    }
+    let Some(line) = String::decode_utf8(buf[..first]) else {
+        return Err(Http::Error::MalformedMessage("non-UTF-8 {kind} line"))
+    }
+    Ok(Some(HeadFrame.{ line, start: first + 2, end, consumed }))
 }
 
 -- Incrementally parses an HTTP/1.1 request head from `buf`.
@@ -226,30 +195,8 @@ pub fn parse_request_head(
     buf: bytes,
     limits: Limits = Limits::(.{}),
 ) -> !<?(Http::RequestHead, U62), Http::Error> {
-    let blen = len(buf)
-    let Some(header_end) = find_header_end(buf) else {
-        if blen > limits._.max_header_bytes {
-            return Err(Http::Error::HeaderTooLarge(limits._.max_header_bytes))
-        }
-        return Ok(None)
-    }
-    if header_end > blen || blen - header_end < 4 {
-        return Ok(None)
-    }
-    let consumed = header_end + 4
-    if consumed > limits._.max_header_bytes {
-        return Err(Http::Error::HeaderTooLarge(limits._.max_header_bytes))
-    }
-    let Some(first_end) = find_crlf(buf, 0) else {
-        return Err(Http::Error::MalformedMessage("missing request line CRLF"))
-    }
-    if first_end > header_end || header_end - first_end < 2 {
-        return Err(Http::Error::MalformedMessage("malformed request line"))
-    }
-    let Some(req_line) = String::decode_utf8(Bytes::from_slice(buf, 0, first_end)) else {
-        return Err(Http::Error::MalformedMessage("non-UTF-8 request line"))
-    }
-    let Some(method_tok, rest) = String::split_once(req_line, " ") else {
+    let Some(frame) = head_frame(buf, limits, "request")? else { return Ok(None) }
+    let Some(method_tok, rest) = String::split_once(frame.line, " ") else {
         return Err(Http::Error::MalformedMessage("malformed request line"))
     }
     let Some(target, version) = String::split_once(rest, " ") else {
@@ -262,8 +209,8 @@ pub fn parse_request_head(
         return Err(Http::Error::ProtocolError("unsupported HTTP version '{version}'"))
     }
     let method = Http::method_from_str(method_tok)?
-    let headers = parse_header_lines(buf, first_end + 2, header_end, limits)?
-    Ok(Some(Http::RequestHead::(.{ method, target, version, headers }), consumed))
+    let headers = parse_header_lines(buf, frame.start, frame.end, limits)?
+    Ok(Some(Http::RequestHead::(.{ method, target, version, headers }), frame.consumed))
 }
 
 -- Incrementally parses an HTTP/1.1 response head from `buf`.
@@ -272,30 +219,8 @@ pub fn parse_response_head(
     buf: bytes,
     limits: Limits = Limits::(.{}),
 ) -> !<?(Http::ResponseHead, U62), Http::Error> {
-    let blen = len(buf)
-    let Some(header_end) = find_header_end(buf) else {
-        if blen > limits._.max_header_bytes {
-            return Err(Http::Error::HeaderTooLarge(limits._.max_header_bytes))
-        }
-        return Ok(None)
-    }
-    if header_end > blen || blen - header_end < 4 {
-        return Ok(None)
-    }
-    let consumed = header_end + 4
-    if consumed > limits._.max_header_bytes {
-        return Err(Http::Error::HeaderTooLarge(limits._.max_header_bytes))
-    }
-    let Some(first_end) = find_crlf(buf, 0) else {
-        return Err(Http::Error::MalformedMessage("missing status line CRLF"))
-    }
-    if first_end > header_end || header_end - first_end < 2 {
-        return Err(Http::Error::MalformedMessage("malformed status line"))
-    }
-    let Some(status_line) = String::decode_utf8(Bytes::from_slice(buf, 0, first_end)) else {
-        return Err(Http::Error::MalformedMessage("non-UTF-8 status line"))
-    }
-    let Some(version, rest) = String::split_once(status_line, " ") else {
+    let Some(frame) = head_frame(buf, limits, "status")? else { return Ok(None) }
+    let Some(version, rest) = String::split_once(frame.line, " ") else {
         return Err(Http::Error::MalformedMessage("malformed status line"))
     }
     if version != "HTTP/1.1" && version != "HTTP/1.0" {
@@ -316,8 +241,11 @@ pub fn parse_response_head(
         return Err(Http::Error::InvalidStatus(bad))
     }
     let code: U16 = code_u62
-    let headers = parse_header_lines(buf, first_end + 2, header_end, limits)?
-    Ok(Some(Http::ResponseHead::(.{ status: Http::Status::(code), version, headers }), consumed))
+    let headers = parse_header_lines(buf, frame.start, frame.end, limits)?
+    Ok(Some(
+        Http::ResponseHead::(.{ status: Http::Status::(code), version, headers }),
+        frame.consumed,
+    ))
 }
 
 -- Serializes an HTTP/1.1 request head with strict header-injection validation.
@@ -385,42 +313,42 @@ pub fn encode_response_head(head: Http::ResponseHead) -> !<bytes, Http::Error> {
     Ok(Bytes::Builder::finish(ref b))
 }
 
--- Determines request body framing, rejecting conflicting `Transfer-Encoding` + `Content-Length`.
-pub fn request_framing(head: Http::RequestHead) -> !<BodyFraming, Http::Error> {
-    let tes = Http::header_get_all(head._.headers, "transfer-encoding")
-    let cls = Http::header_get_all(head._.headers, "content-length")
-    if len(tes) > 0 && len(cls) > 0 {
+fn framing(headers: Http::Headers, request: bool) -> !<BodyFraming, Http::Error> {
+    let encodings = Http::header_get_all(headers, "transfer-encoding")
+    let lengths = Http::header_get_all(headers, "content-length")
+    if request && len(encodings) > 0 && len(lengths) > 0 {
         return Err(Http::Error::ProtocolError(
             "conflicting Transfer-Encoding and Content-Length headers"
         ))
     }
-    if len(tes) > 0 {
-        var has_chunked = false
-        for tes as te {
-            if String::contains(Http::ascii_lower(te), "chunked") {
-                has_chunked = true
+    if len(encodings) > 0 {
+        for encodings as encoding {
+            if String::contains(Http::ascii_lower(encoding), "chunked") {
+                return Ok(BodyFraming::Chunked)
             }
-        }
-        if has_chunked {
-            return Ok(BodyFraming::Chunked)
         }
         return Err(Http::Error::ProtocolError("unsupported Transfer-Encoding"))
     }
-    if len(cls) > 0 {
-        let Some(first) = parse_u62_dec(cls[0]) else {
+    let Some(first) = Array::first(lengths) else {
+        return Ok(if request { BodyFraming::Empty } else { BodyFraming::CloseDelimited })
+    }
+    let Some(count) = parse_u62_dec(first) else {
+        return Err(Http::Error::InvalidHeader("invalid Content-Length"))
+    }
+    for 1..len(lengths) as i {
+        let Some(other) = parse_u62_dec(lengths[i]) else {
             return Err(Http::Error::InvalidHeader("invalid Content-Length"))
         }
-        for 1..len(cls) as i {
-            let Some(other) = parse_u62_dec(cls[i]) else {
-                return Err(Http::Error::InvalidHeader("invalid Content-Length"))
-            }
-            if other != first {
-                return Err(Http::Error::ProtocolError("conflicting duplicate Content-Length"))
-            }
+        if other != count {
+            return Err(Http::Error::ProtocolError("conflicting duplicate Content-Length"))
         }
-        return Ok(if first == 0 { BodyFraming::Empty } else { BodyFraming::ContentLength(first) })
     }
-    Ok(BodyFraming::Empty)
+    Ok(if count == 0 { BodyFraming::Empty } else { BodyFraming::ContentLength(count) })
+}
+
+-- Rejects requests with conflicting `Transfer-Encoding` and `Content-Length`.
+pub fn request_framing(head: Http::RequestHead) -> !<BodyFraming, Http::Error> {
+    framing(head._.headers, request: true)
 }
 
 -- Determines response body framing for `head` given the originating request `req_method`.
@@ -429,38 +357,10 @@ pub fn response_framing(
     req_method: Http::Method = Http::Method::Get,
 ) -> !<BodyFraming, Http::Error> {
     let code = head._.status._
-    match req_method {
-        Http::Method::Head -> return Ok(BodyFraming::Empty)
-        _ -> ()
-    }
-    if (in(code, 100..=199)) || code == 204 || code == 304 {
+    if req_method == Http::Method::Head || in(code, 100..=199) || code == 204 || code == 304 {
         return Ok(BodyFraming::Empty)
     }
-    let tes = Http::header_get_all(head._.headers, "transfer-encoding")
-    let cls = Http::header_get_all(head._.headers, "content-length")
-    if len(tes) > 0 {
-        for tes as te {
-            if String::contains(Http::ascii_lower(te), "chunked") {
-                return Ok(BodyFraming::Chunked)
-            }
-        }
-        return Err(Http::Error::ProtocolError("unsupported Transfer-Encoding"))
-    }
-    if len(cls) > 0 {
-        let Some(first) = parse_u62_dec(cls[0]) else {
-            return Err(Http::Error::InvalidHeader("invalid Content-Length"))
-        }
-        for 1..len(cls) as i {
-            let Some(other) = parse_u62_dec(cls[i]) else {
-                return Err(Http::Error::InvalidHeader("invalid Content-Length"))
-            }
-            if other != first {
-                return Err(Http::Error::ProtocolError("conflicting duplicate Content-Length"))
-            }
-        }
-        return Ok(if first == 0 { BodyFraming::Empty } else { BodyFraming::ContentLength(first) })
-    }
-    Ok(BodyFraming::CloseDelimited)
+    framing(head._.headers, request: false)
 }
 
 -- Encodes a non-empty payload slice as a single HTTP/1.1 chunked frame.
@@ -479,157 +379,157 @@ pub fn encode_chunk(data: bytes) -> bytes {
 
 -- Incremental Sans-I/O HTTP/1.1 chunked transfer-encoding decoder.
 pub sub ChunkedDecoder {
+    use std/core::U62_MAX
     use pkg as Http
 
-    -- Mutable state of an incremental chunked decoder.
-    -- `stage`: 0 = chunk size line, 1 = chunk data, 2 = data CRLF, 3 = trailers, 4 = done.
+    type sum Stage {
+        Size
+        Payload(1..=U62_MAX)
+        PayloadEnd
+        Trailers(bool)
+        Done
+    }
+
+    meta let MAX_SIZE_LINE = 1024
+
+    -- Only an incomplete wire token or the bytes after the terminator survive a feed.
     pub type(sub) nom ChunkedDecoder(.{
-        mut buf: []U8,
-        var stage: U8,
-        var remaining: U62,
-        var total_out: U62,
+        var pending: bytes,
+        var stage: Stage,
+        var budget: U62,
         max_bytes: U62,
     })
 
-    -- Creates a fresh incremental chunked decoder bounded by `max_bytes`.
+    -- Limits the total decoded payload across all chunks.
     pub fn create(max_bytes: U62 = 16777216) -> new ChunkedDecoder {
         ChunkedDecoder::(.{
-            mut buf: [],
-            var stage: 0,
-            var remaining: 0,
-            var total_out: 0,
+            var pending: bytes"",
+            var stage: Stage::Size,
+            var budget: max_bytes,
             max_bytes,
         })
     }
 
-    -- Reports whether the final `0\r\n` chunk and trailers have been completely parsed.
+    -- Reports whether the final zero chunk and trailers have been fully parsed.
     pub ref fn is_done(ref dec: ChunkedDecoder) -> bool {
-        dec._.stage == 4
+        dec._.stage == Stage::Done
     }
 
-    -- Returns any unconsumed trailing bytes buffered after the chunked terminator.
+    -- Returns the unconsumed wire suffix, including pipelined data after the terminator.
     pub ref fn remaining_bytes(ref dec: ChunkedDecoder) -> bytes {
-        Bytes::from_slice(ref dec._.buf, 0, len(ref dec._.buf))
+        dec._.pending
+    }
+
+    mut fn begin_chunk(mut dec: ChunkedDecoder, line: bytes) -> !<(), Http::Error> {
+        let Some(text) = String::decode_utf8(line) else {
+            return Err(Http::Error::MalformedMessage("non-UTF-8 chunk size"))
+        }
+        let size = match String::split_once(text, ";") {
+            Some(before, _) -> Super::trim_ows(before)
+            None -> Super::trim_ows(text)
+        }
+        let Some(count) = Super::parse_u62_hex(size) else {
+            return Err(Http::Error::MalformedMessage("invalid chunk size '{size}'"))
+        }
+        if count == 0 {
+            dec._.stage = Stage::Trailers(false)
+        } else {
+            if count > dec._.budget {
+                return Err(Http::Error::BodyTooLarge(dec._.max_bytes))
+            }
+            dec._.budget -= count
+            dec._.stage = Stage::Payload(count)
+        }
+        Ok()
+    }
+
+    -- A trailing CR may be the first byte of the delimiter, outside the size limit.
+    fn size_end(buf: bytes, start: 0..Len<buf>) -> !<?(start..=(Len<buf> - 2)), Http::Error> {
+        let end = Super::find_crlf(buf, start)
+        let n = len(buf)
+        let until = end ?? if buf[n - 1] == '\r' { n - 1 } else { n }
+        if until - start > MAX_SIZE_LINE {
+            return Err(Http::Error::MalformedMessage("chunk size line too long"))
+        }
+        Ok(end)
+    }
+
+    -- Skip trailer lines in place, retaining only a possible split CRLF.
+    mut fn trailers(
+        mut dec: ChunkedDecoder,
+        buf: bytes,
+        start: 0..Len<buf>,
+        continued: bool,
+    ) -> 0..=Len<buf> {
+        let n = len(buf)
+        loop start..n as i, continued as in_line {
+            let Some(end) = Super::find_crlf(buf, i) else {
+                let keep = if buf[n - 1] == '\r' { n - 1 } else { n }
+                dec._.stage = Stage::Trailers(in_line || keep > i)
+                break keep
+            }
+            if end == i && !in_line {
+                dec._.stage = Stage::Done
+                break end + 2
+            }
+            recur(end + 2, false)
+        } else {
+            dec._.stage = Stage::Trailers(false)
+            n
+        }
+    }
+
+    fn join(pending: bytes, data: bytes) -> bytes {
+        if len(pending) == 0 { data } else { Bytes::concat_all([pending, data]) }
     }
 
     -- Feeds raw wire bytes into `dec`, returning `(decoded_plaintext, is_done)`.
     pub mut fn feed(mut dec: ChunkedDecoder, data: bytes) -> !<(bytes, bool), Http::Error> {
-        for data as byte {
-            Array::push(mut dec._.buf, byte)
-        }
+        let buf = join(dec._.pending, data)
         let mut out = Bytes::Builder::create()
-        loop @diverge {
-            if dec._.stage == 4 {
-                return Ok(Bytes::Builder::finish(ref out), true)
-            }
-            let blen = len(ref dec._.buf)
+        let n = len(buf)
+        let consumed = loop 0..n as i {
             match dec._.stage {
-                0 -> {
-                    let raw = Bytes::from_slice(ref dec._.buf, 0, blen)
-                    let Some(crlf) = Super::find_crlf(raw, 0) else {
-                        if blen > 1024 {
-                            return Err(Http::Error::MalformedMessage("chunk size line too long"))
-                        }
-                        break
-                    }
-                    if crlf > blen || blen - crlf < 2 {
-                        break
-                    }
-                    let Some(line) = String::decode_utf8(Bytes::from_slice(raw, 0, crlf)) else {
-                        return Err(Http::Error::MalformedMessage("non-UTF-8 chunk size"))
-                    }
-                    -- Strip optional `;ext=val` chunk extensions.
-                    let hex_part = match String::split_once(line, ";") {
-                        Some(before, _) -> Super::trim_ows(before)
-                        None -> Super::trim_ows(line)
-                    }
-                    let Some(chunk_len) = Super::parse_u62_hex(hex_part) else {
-                        return Err(Http::Error::MalformedMessage("invalid chunk size '{hex_part}'"))
-                    }
-                    let consume = crlf + 2
-                    let tail_len = blen - consume
-                    let tail = Bytes::from_slice(raw, consume, tail_len)
-                    Array::clear(mut dec._.buf)
-                    for tail as byte {
-                        Array::push(mut dec._.buf, byte)
-                    }
-                    if chunk_len == 0 {
-                        dec._.stage = 3
-                    } else {
-                        if chunk_len > dec._.max_bytes ||
-                            dec._.total_out > dec._.max_bytes - chunk_len {
-                            return Err(Http::Error::BodyTooLarge(dec._.max_bytes))
-                        }
-                        dec._.remaining = chunk_len
-                        dec._.stage = 1
-                    }
-                    recur()
+                Stage::Size -> {
+                    let Some(end) = size_end(buf, i)? else { break i }
+                    begin_chunk(mut dec, buf[i..end])?
+                    recur(end + 2)
                 }
-                1 -> {
-                    if blen == 0 {
-                        break
-                    }
-                    let take = if blen < dec._.remaining { blen } else { dec._.remaining }
-                    if take > dec._.max_bytes || dec._.total_out > dec._.max_bytes - take {
-                        return Err(Http::Error::BodyTooLarge(dec._.max_bytes))
-                    }
-                    Bytes::Builder::push_range(mut out, ref dec._.buf, 0, take)
-                    dec._.total_out += take
-                    dec._.remaining -= take
-                    let tail_len = blen - take
-                    let tail = Bytes::from_slice(ref dec._.buf, take, tail_len)
-                    Array::clear(mut dec._.buf)
-                    for tail as byte {
-                        Array::push(mut dec._.buf, byte)
-                    }
-                    if dec._.remaining == 0 {
-                        dec._.stage = 2
-                    }
-                    recur()
+                Stage::Payload(remaining) -> {
+                    let available = n - i
+                    let take = if remaining < available { remaining } else { available }
+                    Bytes::Builder::push_range(mut out, buf, i, take)
+                    dec._.stage =
+                        if take == remaining {
+                            Stage::PayloadEnd
+                        } else {
+                            Stage::Payload(remaining - take)
+                        }
+                    recur(i + take)
                 }
-                2 -> {
-                    if blen < 2 {
-                        break
-                    }
-                    if dec._.buf[0] != 13 || dec._.buf[1] != 10 {
+                Stage::PayloadEnd -> {
+                    if n - i < 2 { break i }
+                    if buf[i] != '\r' || buf[i + 1] != '\n' {
                         return Err(Http::Error::MalformedMessage(
                             "missing CRLF after chunk payload"
                         ))
                     }
-                    let tail_len = blen - 2
-                    let tail = Bytes::from_slice(ref dec._.buf, 2, tail_len)
-                    Array::clear(mut dec._.buf)
-                    for tail as byte {
-                        Array::push(mut dec._.buf, byte)
-                    }
-                    dec._.stage = 0
-                    recur()
+                    dec._.stage = Stage::Size
+                    recur(i + 2)
                 }
-                _ -> {
-                    -- stage == 3: skip trailer lines until empty line `\r\n`.
-                    let raw = Bytes::from_slice(ref dec._.buf, 0, blen)
-                    let Some(crlf) = Super::find_crlf(raw, 0) else {
-                        break
-                    }
-                    if crlf > blen || blen - crlf < 2 {
-                        break
-                    }
-                    let consume = crlf + 2
-                    let tail_len = blen - consume
-                    let tail = Bytes::from_slice(raw, consume, tail_len)
-                    Array::clear(mut dec._.buf)
-                    for tail as byte {
-                        Array::push(mut dec._.buf, byte)
-                    }
-                    if crlf == 0 {
-                        dec._.stage = 4
-                        return Ok(Bytes::Builder::finish(ref out), true)
-                    }
-                    recur()
-                }
+                Stage::Trailers(continued) -> trailers(mut dec, buf, i, continued)
+                Stage::Done -> i
             }
+        } else {
+            n
         }
-        Ok(Bytes::Builder::finish(ref out), dec._.stage == 4)
+        dec._.pending =
+            match {
+                consumed == n -> bytes""
+                consumed == 0 -> buf
+                _ -> buf[consumed..]
+            }
+        Ok(Bytes::Builder::finish(ref out), is_done(ref dec))
     }
 }
 
