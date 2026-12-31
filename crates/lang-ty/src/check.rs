@@ -73,31 +73,41 @@ fn check_impl(
     partial: bool,
     prune_unreachable_stdlib: bool,
 ) -> (TypedProgram, Vec<Diagnostic>) {
-    let reachable_stdlib = prune_unreachable_stdlib.then(|| hir.reachable_stdlib_defs());
     let mut ck = Checker::new(&hir, budget, imported);
-    ck.reachable_stdlib = reachable_stdlib;
-    for (id, def) in hir.definitions() {
-        if def.kind == DefinitionKind::Function && def.stmt.is_some() {
-            ck.declare_function(id);
+    loop {
+        let known = ck.arithmetic_parameters.clone();
+        ck.reachable_stdlib = prune_unreachable_stdlib.then(|| hir.reachable_stdlib_defs());
+        for (id, def) in hir.definitions() {
+            if def.kind == DefinitionKind::Function && def.stmt.is_some() {
+                ck.declare_function(id);
+            }
         }
-    }
-    let mut ordered_files: Vec<_> = hir.files().collect();
-    ordered_files.sort_by_key(|file| (!hir.is_stdlib_file(file.id), &file.path));
-    for file in ordered_files {
-        let scope = hir.module_scope(file.id);
-        let mut env = Env::new(file.id, scope);
-        let ordered_items = ck.order_top_level_items_for_summaries(file.id, &file.ast.items);
-        for item in ordered_items {
-            let infer_mark = ck.pending_infer_checks.len();
-            ck.top_level_statement(&mut env, item);
-            ck.drain_pending_infer_checks(infer_mark);
+        let mut ordered_files: Vec<_> = hir.files().collect();
+        ordered_files.sort_by_key(|file| (!hir.is_stdlib_file(file.id), &file.path));
+        for file in ordered_files {
+            let scope = hir.module_scope(file.id);
+            let mut env = Env::new(file.id, scope);
+            let ordered_items = ck.order_top_level_items_for_summaries(file.id, &file.ast.items);
+            for item in ordered_items {
+                let infer_mark = ck.pending_infer_checks.len();
+                ck.top_level_statement(&mut env, item);
+                ck.drain_pending_infer_checks(infer_mark);
+            }
         }
+        ck.drain_pending_infer_checks(0);
+        for (env, ty, span) in std::mem::take(&mut ck.pending_clone_checks) {
+            ck.check_clone(&env, &ty, span, false);
+        }
+        if !ck.validate_generic_requirements(&known) {
+            break;
+        }
+        // A call can precede its definition, including across files. Only
+        // retry if a newly discovered arithmetic requirement changes an
+        // inferred scalar. Each pass learns at least one new formal.
+        let learned = ck.arithmetic_parameters;
+        ck = Checker::new(&hir, budget, ck.imported.into_owned());
+        ck.arithmetic_parameters = learned;
     }
-    ck.drain_pending_infer_checks(0);
-    for (env, ty, span) in std::mem::take(&mut ck.pending_clone_checks) {
-        ck.check_clone(&env, &ty, span, false);
-    }
-    ck.validate_key_arguments();
     ck.check_resource_privacy();
     let mut diagnostics = std::mem::take(&mut ck.diagnostics);
     // A refined payload can be checked both at construction and on the
@@ -304,6 +314,7 @@ fn check_impl(
         callable_expectations,
         named_call_arguments,
         key_parameters,
+        arithmetic_parameters,
         slice_view_coercions,
         closure_consumed_linear,
         interrupt_fns,
@@ -346,6 +357,7 @@ fn check_impl(
         callable_expectations,
         named_call_arguments,
         key_parameters,
+        arithmetic_parameters,
         slice_view_coercions,
         closure_consumed_linear,
         interrupt_fns,
@@ -383,6 +395,7 @@ pub(super) struct InferState {
     pub(super) effect_infers: Vec<super::EffectRow>,
     pub(super) never_unified: HashSet<u32>,
     pub(super) float_infers: HashSet<u32>,
+    pub(super) arithmetic_infers: HashSet<u32>,
 }
 
 #[derive(Default)]
@@ -807,7 +820,8 @@ pub(super) struct Checker<'a> {
     pub(super) proof_scratch: ProofScratch,
     pub(super) implicit_exits: Vec<ImplicitExits>,
     pub(super) key_parameters: HashSet<DefinitionId>,
-    pub(super) key_arguments: BTreeMap<DefinitionId, Vec<(Span, Ty)>>,
+    pub(super) arithmetic_parameters: HashSet<DefinitionId>,
+    pub(super) generic_argument_sites: BTreeMap<DefinitionId, Vec<(Span, Ty)>>,
     pub(super) pending_clone_checks: Vec<(Env, Ty, Span)>,
     pub(super) pending_infer_checks: Vec<PendingInferCheck>,
     pub(super) reachable_stdlib: Option<HashSet<DefinitionId>>,
@@ -838,7 +852,8 @@ impl<'a> Checker<'a> {
             types: CowMap::new(),
             generic_arguments: CowMap::new(),
             key_parameters: imported.key_parameters.clone(),
-            key_arguments: BTreeMap::new(),
+            arithmetic_parameters: imported.arithmetic_parameters.clone(),
+            generic_argument_sites: BTreeMap::new(),
             bindings: CowMap::new(),
             callables: CowBTreeMap::new(),
             navigation_values: CowMap::new(),
@@ -1186,7 +1201,8 @@ impl<'a> Checker<'a> {
             types: CowMap::borrowed(&program.types),
             generic_arguments: CowMap::borrowed(&program.staging.static_generic_arguments),
             key_parameters: HashSet::new(),
-            key_arguments: BTreeMap::new(),
+            arithmetic_parameters: HashSet::new(),
+            generic_argument_sites: BTreeMap::new(),
             bindings: CowMap::borrowed(&program.bindings),
             callables: CowBTreeMap::borrowed(&program.callables),
             navigation_values: CowMap::borrowed(&program.navigation_values),

@@ -136,6 +136,8 @@ pub struct Generic {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub requires_key: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub arithmetic_result: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_effect: bool,
     pub bounds: Vec<String>,
     pub guards: Vec<String>,
@@ -1574,13 +1576,14 @@ fn single_generic(program: &TypedProgram, ast: &Ast, param: &GenericParam) -> Ge
         .collect();
     guards.sort();
     guards.dedup();
+    let id = program
+        .hir
+        .resolve(param.name.span)
+        .and_then(Resolution::definition);
     Generic {
         name: param.name.value.clone(),
-        requires_key: program
-            .hir
-            .resolve(param.name.span)
-            .and_then(Resolution::definition)
-            .is_some_and(|id| program.key_parameters.contains(&id)),
+        requires_key: id.is_some_and(|id| program.key_parameters.contains(&id)),
+        arithmetic_result: id.is_some_and(|id| program.arithmetic_parameters.contains(&id)),
         is_effect: param.is_effect,
         bounds,
         guards,

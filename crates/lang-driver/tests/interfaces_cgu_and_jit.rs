@@ -924,3 +924,38 @@ pub fn forwarded(xs: []int) -> int { Lib::equal(xs, Lib::copy(xs)) }
     }
     Ok(())
 }
+
+#[test]
+fn generic_arithmetic_constraints_survive_separate_compilation() -> Result<(), String> {
+    let library = lib_package(
+        r#"
+pub fn negate<T: int>(x: T) -> T { -x }
+pub fn forward<T: int>(x: T) -> T { negate(x) }
+pub fn identity<T: int>(x: T) -> T { x }
+"#,
+    );
+    let iface = Driver.interface(&library).map_err(|e| format!("{e:?}"))?;
+    let bytes = iface.encode().map_err(|e| e.to_string())?;
+    let check = |source: &str| {
+        let mut consumer = VirtualPackage::new(Unit::Lib);
+        consumer.entry = "pkg/consumer.ril".into();
+        consumer.insert(
+            "pkg/consumer.ril".into(),
+            format!("use dep/lib\n{source}\n").into_bytes(),
+        );
+        consumer.insert("dep/lib.rili".into(), bytes.clone());
+        Driver.check(&consumer, Stage::Type).result.diagnostics
+    };
+    let good = check(
+        "pub fn ok(x: U8) -> int { let y = Lib::forward(x); y }\npub fn same(x: U8) -> U8 { Lib::identity<U8>(x) }",
+    );
+    assert!(good.is_empty(), "{good:?}");
+    let errors = check("pub fn bad(x: U8) -> U8 { Lib::forward<U8>(x) }");
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0306)),
+        "{errors:?}"
+    );
+    Ok(())
+}

@@ -538,6 +538,8 @@ pub struct AdtTables {
 #[derive(Clone, Default)]
 pub struct ImportedTables {
     pub key_parameters: HashSet<DefinitionId>,
+    /// Generic parameters used as the result type of arithmetic operators.
+    pub arithmetic_parameters: HashSet<DefinitionId>,
     pub must_consume: HashSet<DefinitionId>,
     pub must_consume_params: HashMap<DefinitionId, Vec<usize>>,
     pub type_meta: HashMap<DefinitionId, ImportedTypeMeta>,
@@ -547,6 +549,8 @@ pub struct TypedProgram {
     pub hir: Program,
     /// Generic parameters used as map keys or set elements, including through callees.
     pub key_parameters: HashSet<DefinitionId>,
+    /// Generic parameters used as the result type of arithmetic operators.
+    pub arithmetic_parameters: HashSet<DefinitionId>,
     pub types: HashMap<Span, Ty>,
     pub type_arguments: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
     pub bindings: HashMap<DefinitionId, Ty>,
@@ -663,6 +667,7 @@ impl TypedProgram {
             types: HashMap::new(),
             type_arguments: HashMap::new(),
             key_parameters: HashSet::new(),
+            arithmetic_parameters: HashSet::new(),
             bindings: HashMap::new(),
             callables: BTreeMap::new(),
             navigation_values: HashMap::new(),

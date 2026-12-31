@@ -438,6 +438,16 @@ impl Checker<'_> {
         Ty::Bool
     }
 
+    fn arithmetic_result(&mut self, env: &Env, operand: &Ty) -> Ty {
+        let base = self.normalize(operand).erased_base();
+        if let Ty::Param(id) = base
+            && !env.flags.shadow
+        {
+            self.arithmetic_parameters.insert(id);
+        }
+        base
+    }
+
     pub(super) fn unary(
         &mut self,
         env: &mut Env,
@@ -467,11 +477,11 @@ impl Checker<'_> {
                 // The result has the same scalar representation, but the
                 // operand's interval need not contain its negation. Derive
                 // result bounds from the operation before choosing a width.
-                ty.erased_base()
+                self.arithmetic_result(env, &ty)
             }
             "~" => {
                 self.require_domain(env, &ty, &[Ty::Int], op.span);
-                ty.erased_base()
+                self.arithmetic_result(env, &ty)
             }
             "?" => self.propagate(env, ty, op.span),
             "ref" | "^mut"
@@ -771,6 +781,9 @@ impl Checker<'_> {
                 self.check_sigma_frozen_field_mutation(env, left, ast.expr(left).span);
             }
             let norm_a = self.normalize(&a);
+            if name != "=" {
+                self.arithmetic_result(env, &norm_a);
+            }
             if !env.flags.shadow && Self::ty_contains_refinement(&norm_a) {
                 if name == "=" {
                     self.verify_ty_refinements(
@@ -834,7 +847,7 @@ impl Checker<'_> {
         } else if comparison {
             Ty::Bool
         } else {
-            a.erased_base()
+            self.arithmetic_result(env, &a)
         }
     }
 

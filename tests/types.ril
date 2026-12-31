@@ -1405,3 +1405,41 @@ type Invalid = [Wrap<Wrap<f64>>: int]
 type nom Phantom<T>(int)
 fn make<K, V>(key: K, value: V) -> new [K: V] { [key: value] }
 fn good(p: Phantom<f64>) -> new [Phantom<f64>: f64] { make(p, 2.5) }
+
+-- @case scalar_operation_rejects_arbitrary_refined_instantiation compile-fail E0306
+fn negate<T: int>(x: T) -> T { -x }
+fn bad(x: U8) -> U8 { negate<U8>(x) }
+
+-- @case scalar_operation_rejects_forwarded_refined_instantiation compile-fail E0306
+fn bad(x: U8) -> U8 { via_helper<U8>(x) }
+fn via_helper<T: int>(x: T) -> T { complement(x) }
+fn complement<T: int>(x: T) -> T { ~x }
+
+-- @case binary_operation_rejects_refined_result_type compile-fail E0306
+fn add<T: int>(x: T, y: T) -> T { x + y }
+fn bad(x: U8) -> U8 { add<U8>(x, x) }
+
+-- @case scalar_operation_keeps_value_forwarding_and_base_domain compile-pass
+fn preserve<T: int>(x: T) -> T { x }
+fn negate<T: int>(x: T) -> T { -x }
+fn same(x: U8) -> U8 { preserve<U8>(x) }
+fn good(x: U8) -> int { negate<int>(x) }
+
+-- @case inferred_arithmetic_drops_input_bounds_without_changing_identity compile-pass
+pub fn before_definition(x: U8) -> int { let result = negate(x); result }
+pub fn negate<T: int>(x: T) -> T { -x }
+fn preserve<T: int>(x: T) -> T { x }
+pub fn same(x: U8) -> U8 { let result = preserve(x); result }
+
+-- @case inferred_arithmetic_result_requires_a_new_proof compile-fail E0364
+fn negate<T: int>(x: T) -> T { -x }
+fn bad(x: U8) -> U8 { let y = negate(x); y }
+
+-- @case compound_assignment_does_not_preserve_arbitrary_refinements compile-fail E0306
+type Box<T> = .{ var value: T }
+mut fn double<T: int>(mut box: Box<T>) -> () { box.value += box.value }
+fn bad() -> U8 {
+    let mut box: Box<U8> = .{ var value: 255 }
+    double<U8>(mut box)
+    box.value
+}

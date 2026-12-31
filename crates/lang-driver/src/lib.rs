@@ -1068,21 +1068,23 @@ fn build_imported_tables(
             if !program.file(def.name.span.file).is_interface() {
                 continue;
             }
-            let mut require = |param: &lang_syntax::syntax::GenericParam| {
-                if let Some(id) = program
+            let parameter_id = |param: &lang_syntax::syntax::GenericParam| {
+                program
                     .resolve(param.name.span)
                     .and_then(hir::Resolution::definition)
-                {
-                    tables.key_parameters.insert(id);
-                }
             };
             match &program.ast_for(id).stmt(stmt).value.kind {
                 lang_syntax::syntax::StmtKind::Function(f)
                     if let Some(export) = imports.get(&program.export_name(id)) =>
                 {
                     for (param, generic) in f.generics.iter().zip(&export.generics) {
-                        if generic.requires_key {
-                            require(param);
+                        if let Some(id) = parameter_id(param) {
+                            if generic.requires_key {
+                                tables.key_parameters.insert(id);
+                            }
+                            if generic.arithmetic_result {
+                                tables.arithmetic_parameters.insert(id);
+                            }
                         }
                     }
                 }
@@ -1090,8 +1092,8 @@ fn build_imported_tables(
                     if let Some(meta) = tables.type_meta.get(&id) =>
                 {
                     for &index in &meta.key_parameters {
-                        if let Some(param) = decl.type_params().get(index) {
-                            require(param);
+                        if let Some(id) = decl.type_params().get(index).and_then(parameter_id) {
+                            tables.key_parameters.insert(id);
                         }
                     }
                 }

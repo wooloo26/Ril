@@ -71,6 +71,13 @@ impl Checker<'_> {
                 }
                 self.bind_variable(*var, &target)
             }
+            (Ty::Infer(var), ty) | (ty, Ty::Infer(var))
+                if allow_via_coercion
+                    && self.infer.arithmetic_infers.contains(var)
+                    && matches!(ty, Ty::Refined(..) | Ty::Literal(_)) =>
+            {
+                self.bind_variable(*var, &ty.erased_base())
+            }
             (Ty::Infer(var), _) => self.bind_variable(*var, &expected),
             (_, Ty::Infer(var)) => self.bind_variable(*var, &actual),
             (Ty::Literal(a), Ty::Literal(b)) => a == b,

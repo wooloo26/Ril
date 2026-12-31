@@ -4,7 +4,10 @@ use std::{
 };
 
 use lang_hir::{DefinitionId, DefinitionKind};
-use lang_source::{diag::Code, span::Span};
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
 use lang_syntax::syntax::{self, GenericArg, GenericParam, StmtKind, Type, TypeDefinition};
 
 use crate::{
@@ -14,7 +17,7 @@ use crate::{
 };
 
 impl Checker<'_> {
-    fn record_key_argument(
+    fn record_generic_argument(
         &mut self,
         env: &Env,
         formal: DefinitionId,
@@ -24,18 +27,51 @@ impl Checker<'_> {
         if !env.flags.shadow
             && let GenericValue::Type(ty) = actual
         {
-            self.key_arguments
+            self.generic_argument_sites
                 .entry(formal)
                 .or_default()
                 .push((span, ty.clone()));
         }
     }
 
-    /// In a generic body, using K as a key constrains every instantiation of
-    /// K. Substitution may expose further parameters. Process each formal
-    /// once, after inference, independently of declaration order.
-    pub(crate) fn validate_key_arguments(&mut self) {
-        let mut uses = std::mem::take(&mut self.key_arguments);
+    /// Propagate requirements on abstract types through each forwarding
+    /// layer after inference, independently of declaration order.
+    pub(crate) fn validate_generic_requirements(
+        &mut self,
+        known: &std::collections::HashSet<DefinitionId>,
+    ) -> bool {
+        let mut needs_inference = false;
+        let mut uses = std::mem::take(&mut self.generic_argument_sites);
+        let mut work: Vec<_> = self.arithmetic_parameters.iter().copied().collect();
+        let mut narrowed = std::collections::BTreeSet::new();
+        while let Some(id) = work.pop() {
+            for (span, ty) in uses.get(&id).into_iter().flatten() {
+                match self.finalize(ty) {
+                    Ty::Param(param) if self.arithmetic_parameters.insert(param) => {
+                        work.push(param);
+                    }
+                    Ty::Refined(..) | Ty::Literal(_) => {
+                        if !known.contains(&id)
+                            && let Ty::Infer(var) = ty
+                            && !self.infer.arithmetic_infers.contains(var)
+                        {
+                            needs_inference = true;
+                        }
+                        narrowed.insert(*span);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if needs_inference {
+            return true;
+        }
+        for span in narrowed {
+            self.diagnostics.push(Diagnostic::error(Code::E0306, span,
+                "arithmetic returns the base scalar type and cannot guarantee this type argument's refinement")
+                .with_help("use the base scalar type and prove the required range on the result"));
+        }
+        // Substituting a composite key may expose additional key parameters.
         let mut invalid = std::collections::BTreeSet::new();
         loop {
             let required: Vec<_> = uses
@@ -63,6 +99,7 @@ impl Checker<'_> {
                 "generic key argument does not support stable equality",
             );
         }
+        false
     }
 
     pub(crate) fn type_arguments(
@@ -130,7 +167,7 @@ impl Checker<'_> {
             };
             if !is_symbolic {
                 if let Some(param_id) = self.resolve(param.name.span) {
-                    self.record_key_argument(env, param_id, &value, span);
+                    self.record_generic_argument(env, param_id, &value, span);
                     local.generics_mut().values.insert(param_id, value.clone());
                 }
                 if let GenericValue::Type(actual) = &value {
@@ -1004,7 +1041,7 @@ impl Checker<'_> {
                 continue;
             };
             if let Some(argument) = supplied.get(&definition) {
-                self.record_key_argument(caller, definition, argument, span);
+                self.record_generic_argument(caller, definition, argument, span);
                 self.validate_static_checks(&mut local, param, argument, span);
             }
             if let Some(GenericValue::Type(actual)) = supplied.get(&definition) {
@@ -1069,7 +1106,7 @@ impl Checker<'_> {
                 continue;
             };
             if let Some(argument) = supplied.get(&definition) {
-                self.record_key_argument(caller, definition, argument, span);
+                self.record_generic_argument(caller, definition, argument, span);
                 self.validate_static_checks(&mut local, param, argument, span);
             }
             if let Some(GenericValue::Type(actual)) = supplied.get(&definition) {
@@ -2111,7 +2148,15 @@ impl Checker<'_> {
                         None if param.is_effect => {
                             GenericValue::Effects(crate::EffectRow::infer(self.fresh_effect()))
                         }
-                        None => GenericValue::Type(self.fresh()),
+                        None => {
+                            let ty = self.fresh();
+                            if self.arithmetic_parameters.contains(&id)
+                                && let Ty::Infer(var) = ty
+                            {
+                                self.infer.arithmetic_infers.insert(var);
+                            }
+                            GenericValue::Type(ty)
+                        }
                     };
                     generics.insert(id, argument);
                 }
