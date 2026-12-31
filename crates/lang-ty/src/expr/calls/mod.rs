@@ -850,6 +850,7 @@ impl Checker<'_> {
         // static bindings in formal order before evaluating dependent guards.
         let callee_node = self.ast(env.ctx.file).expr(callee_id);
         let specialization = if (has_meta
+            || self.proof_scratch.generic_inputs.contains_key(&span)
             || (!generics.is_empty() && env.ctx.phase == Phase::Runtime))
             && !env.flags.shadow
         {

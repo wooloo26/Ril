@@ -2450,3 +2450,71 @@ fn bad() -> Meta::JoinOut<(fn() -> int, fn() -> bool)> { (true, 2) }
 type nom Jobs(.{ read: fn() -> int })
 fn bad() -> Meta::JoinOut<Jobs> { .{ read: 42 } }
 -- ^ E0832
+
+-- @case value_generic_arguments_survive_calls_and_function_values run-pass backend=both
+fn slot<n: U32>() -> U32 { n }
+fn label<name: str>() -> str { name }
+fn choose<yes: bool>() -> int { meta if yes { 1 } else { 2 } }
+fn main() -> () {
+    let a = slot<2>
+    let b = slot<{ 2 + 2 }>
+    let c = slot<{ let k = 3; k * 2 }>()
+    let first = choose<true>
+    let second = choose<false>
+    assert(a() == 2 && b() == 4 && c == 6)
+    assert(label<"left">() == "left" && label<"right">() == "right")
+    assert(first() == 1 && second() == 2)
+}
+
+-- @case value_generics_forward_outer_static_and_meta_arguments run-pass backend=both
+fn slot<n: U32>() -> U32 { n }
+fn via_value<m: U32>() -> U32 { slot<m>() }
+fn via_meta(meta m: int) -> U32 {
+    let f = slot<{ m + 1 }>
+    f()
+}
+fn delta<n: int>(meta d: int) -> int { n + d }
+fn through<m: int>(meta x: int) -> int { delta<{ m * 2 }>(x) }
+fn main() -> () {
+    assert(via_value<3>() == 3 && via_value<8>() == 8)
+    assert(via_meta(2) == 3 && via_meta(6) == 7)
+    assert(through<7>(2) == 16 && through<8>(4) == 20)
+}
+
+-- @case mapped_iterations_keep_independent_static_values run-pass backend=both
+fn slot<n: int>() -> int { n }
+fn main() -> () {
+    let (a, b, c) = (per 0..3 as i -> slot<{ i + 1 }>())
+    assert(a == 1 && b == 2 && c == 3)
+}
+
+-- @case bare_static_value_argument_must_fit_its_domain compile-fail E0364
+fn slot<n: U32>() -> U32 { n }
+fn bad() -> int { slot<-1>() }
+-- ^ E0364
+
+-- @case static_value_block_must_fit_its_domain compile-fail E0364
+fn slot<n: U32>() -> U32 { n }
+fn bad() -> int { slot<{ 0 - 1 }>() }
+-- ^ E0364
+
+-- @case function_value_requires_static_arguments compile-fail E0344
+fn slot<n: U32>() -> U32 { n }
+fn bad() -> () { let f = slot; let _ = f() }
+-- ^ E0344
+
+-- @case static_value_has_the_declared_kind compile-fail E0323
+fn slot<flag: bool>() -> bool { flag }
+fn bad() -> bool { slot<10>() }
+-- ^ E0323
+
+-- @case outer_value_parameters_are_checked_per_specialization compile-fail E0364
+fn slot<n: int |> 1..4>() -> int { n }
+fn next<m: int>() -> int { slot<{ m + 1 }>() }
+-- ^ E0364
+fn invalid() -> int { next<3>() }
+
+-- @case runtime_local_cannot_supply_a_static_function_argument compile-fail E0814
+fn slot<n: U32>() -> U32 { n }
+fn bad(input: U32) -> int { slot<{ input }>() }
+-- ^ E0814

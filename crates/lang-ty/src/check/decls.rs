@@ -44,6 +44,15 @@ impl Checker<'_> {
         }
         self.generic_env(&mut env, &function.generics);
         let mut call_val = self.callable(&mut env, &function.signature, true);
+        for parameter in &function.generics {
+            if crate::forms::is_value_generic_param(parameter)
+                && let Some(id) = self.resolve(parameter.name.span)
+            {
+                // Explicit static parameters are bound by specialization.
+                // Implicit array indices remain erased.
+                self.staging.meta_parameters.insert(id);
+            }
+        }
         call_val.is_with = function.is_with;
         let is_eff_op = self.hir.operation_effect(id).is_some();
         // Inherit `@no(...)` contracts monotonically from file-level `@no(...)` headers and

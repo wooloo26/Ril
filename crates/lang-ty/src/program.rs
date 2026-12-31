@@ -2321,6 +2321,18 @@ impl TypedProgram {
         self.staging.static_generic_arguments.contains_key(&span)
     }
 
+    pub fn value_arguments(&self, span: Span) -> impl Iterator<Item = (DefinitionId, &Value)> {
+        self.staging
+            .static_generic_arguments
+            .get(&span)
+            .into_iter()
+            .flatten()
+            .filter_map(|(&id, value)| match value {
+                GenericValue::Data(value) => Some((id, value)),
+                _ => None,
+            })
+    }
+
     pub fn effect_argument(
         &self,
         site: Span,

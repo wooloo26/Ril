@@ -532,9 +532,6 @@ impl Checker<'_> {
                         // A predicate is consumed only by the static evaluator,
                         // never by the runtime constant table.
                         let value = self.evaluate_static(&local, *expr);
-                        if let Ok(v) = &value {
-                            self.check_static_int_domain(&expected, v, arg.span);
-                        }
                         if matches!(expected, Ty::TypeFn { .. }) {
                             match value {
                                 Ok(v @ Value::Closure(_)) => Some(v),
@@ -1742,6 +1739,37 @@ impl Checker<'_> {
         }
         let owner_file = parameter.name.span.file;
         let owner_scope = env.ctx.scope;
+        if let GenericValue::Data(data) = &value
+            && super::is_value_generic_param(parameter)
+            && !matches!(data, Value::Unit)
+            && let Some(expected) = self
+                .resolve(parameter.name.span)
+                .and_then(|id| self.bindings.get(&id))
+                .cloned()
+        {
+            // Literals, constant paths and blocks obey the same scalar
+            // domain. The static evaluator does not coerce values.
+            let actual = Ty::literal_base(data);
+            if !matches!(actual, Ty::Unknown)
+                && !matches!(
+                    expected.base_ty(),
+                    Ty::Unknown | Ty::Param(_) | Ty::TypeFn { .. }
+                )
+                && !self.fits(env, &Ty::Literal(data.clone()), expected.base_ty())
+            {
+                self.error(
+                    Code::E0323,
+                    span,
+                    format!(
+                        "static argument '{}' requires '{}', found '{}'",
+                        parameter.name.value,
+                        expected.display(self.hir),
+                        actual.display(self.hir)
+                    ),
+                );
+            }
+            self.check_static_int_domain(&expected, data, span);
+        }
         let param_guards: Vec<syntax::Path> = self
             .ast(owner_file)
             .generic_param_named_guards(parameter)
@@ -1811,7 +1839,11 @@ impl Checker<'_> {
         let span = application.span;
         local.ctx.phase = Phase::TypeEval;
         let callee = local.clone();
-        let mut bindings = Vec::new();
+        let mut bindings = self
+            .proof_scratch
+            .generic_inputs
+            .remove(&span)
+            .unwrap_or_default();
         let mut aliases = BTreeMap::new();
         for (index, parameter) in parameters
             .iter()
@@ -2248,6 +2280,61 @@ impl Checker<'_> {
         }
     }
 
+    /// A static argument can depend on an enclosing specialization. Its
+    /// expression is checked now and materialized with the other static
+    /// inputs of this application, before entering the callee.
+    fn defer_value_argument(
+        &mut self,
+        env: &Env,
+        param: &GenericParam,
+        id: DefinitionId,
+        expr: syntax::ExprId,
+        site: Span,
+    ) -> bool {
+        let span = self.ast(env.ctx.file).expr(expr).span;
+        if !self.hir.references_within(span).any(|(_, source)| {
+            self.staging.meta_parameters.contains(&source)
+                && !matches!(
+                    env.generics.values.get(&source),
+                    Some(GenericValue::Data(_))
+                )
+        }) {
+            return false;
+        }
+        let mut formal = Env::new(param.name.span.file, self.hir.definition(id).scope);
+        formal.ctx.phase = Phase::TypeEval;
+        formal.generics = env.generics.clone();
+        let expected = self
+            .value_generic_param_type(&mut formal, param)
+            .unwrap_or(Ty::Unknown);
+        let mut checked = self.static_block_env(env, &expected);
+        checked.flags.static_boundary = Some(span);
+        self.expect(&mut checked, expr, &expected);
+        if env.flags.shadow {
+            return true;
+        }
+        let Some(input) = self.stage_static_argument(&checked, expr, true) else {
+            return true;
+        };
+        let guards = self
+            .ast(param.name.span.file)
+            .generic_param_named_guards(param)
+            .into_iter()
+            .cloned()
+            .collect();
+        self.proof_scratch
+            .generic_inputs
+            .entry(site)
+            .or_default()
+            .push(crate::staging::StaticBinding {
+                name: Some(id),
+                input,
+                guards,
+                domain: expected.static_integer_domain(),
+            });
+        true
+    }
+
     pub(crate) fn call_argument_types(
         &mut self,
         env: &mut Env,
@@ -2265,6 +2352,22 @@ impl Checker<'_> {
             }
             for (index, param) in fun.generics.iter().enumerate() {
                 if let Some(id) = self.resolve(param.name.span) {
+                    if super::is_value_generic_param(param) && !param.is_effect {
+                        let Some(arg) = args.get(index) else {
+                            self.error(
+                                Code::E0344,
+                                span,
+                                format!("supply the static value argument '{}'", param.name.value),
+                            );
+                            continue;
+                        };
+                        if let GenericArg::Value(expr) = arg
+                            && env.ctx.phase == Phase::Runtime
+                            && self.defer_value_argument(env, param, id, *expr, span)
+                        {
+                            continue;
+                        }
+                    }
                     let argument = match args.get(index) {
                         Some(arg) => self.generic_argument(env, param, arg, span),
                         None if param.is_effect => {

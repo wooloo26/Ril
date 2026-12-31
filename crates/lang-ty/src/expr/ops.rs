@@ -224,7 +224,12 @@ impl Checker<'_> {
             }
             if !called
                 && let Some(seg) = path.segments.last()
-                && !seg.arguments.is_empty()
+                && (!seg.arguments.is_empty() || env.ctx.phase == Phase::Runtime
+                    && def.kind == DefinitionKind::Function
+                    && def.stmt.is_some_and(|stmt| {
+                        matches!(&self.ast(def.name.span.file).stmt(stmt).value.kind,
+                            StmtKind::Function(fun) if fun.generics.iter().any(crate::forms::is_value_generic_param))
+                    }))
             {
                 let norm = self.normalize(&ty);
                 if let Ty::TypeFn { params, result } = norm {
@@ -305,6 +310,31 @@ impl Checker<'_> {
                     let generic = self.call_argument_types(env, id, &seg.arguments, path.span);
                     self.validate_generic_uses(env, id, &generic, path.span);
                     let specialized = self.substitute_ty(&ty, &generic);
+                    if !env.flags.shadow
+                        && env.ctx.phase == Phase::Runtime
+                        && (self.proof_scratch.generic_inputs.contains_key(&path.span)
+                            || generic
+                                .values()
+                                .any(|arg| matches!(arg, crate::GenericValue::Data(_))))
+                    {
+                        // Taking a function value specializes its generic
+                        // arguments without evaluating ordinary defaults.
+                        let def = self.hir.definition(id);
+                        let mut callee = Env::new(def.name.span.file, def.scope);
+                        callee.generics_mut().values.clone_from(&generic);
+                        self.prepare_meta_parameters(
+                            env,
+                            callee,
+                            def.name.span,
+                            &[],
+                            false,
+                            &crate::staging::Application {
+                                span: path.span,
+                                supplied: &[],
+                                inputs: &Default::default(),
+                            },
+                        );
+                    }
                     // Taking a function value needs the same concrete callee
                     // environment as calling it, including effect instances.
                     if !env.flags.shadow && !generic.is_empty() {

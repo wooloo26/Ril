@@ -1796,7 +1796,11 @@ impl<'a> Builder<'_, 'a> {
             DefinitionKind::Function if self.global.declaration(source).is_some() => {
                 let captures = self.named_tail_captures(source);
                 let environment = self.environment(&captures);
-                let (types, statics) = self.project_callee_env(source, span, BTreeMap::new());
+                let metadata =
+                    self.global
+                        .typed
+                        .static_arguments(span, &self.statics, &self.types)?;
+                let (types, statics) = self.project_callee_env(source, span, metadata);
                 let (alloc_mode, caller_strict_flat) = if self.function.mem_policy.is_strict() {
                     (super::AllocMode::Stack, true)
                 } else {

@@ -173,6 +173,7 @@ pub(super) struct StaticMatchRecur {
 #[derive(Default)]
 pub struct MappedIterationOverlay {
     pub type_arguments: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
+    pub value_arguments: HashMap<Span, BTreeMap<DefinitionId, Value>>,
     pub meta_if_decisions: HashMap<Span, bool>,
     pub meta_match_decisions: HashMap<Span, usize>,
     pub meta_match_bindings: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
@@ -185,6 +186,58 @@ pub struct MappedIterationOverlay {
     pub bound_statics: BTreeMap<DefinitionId, Value>,
     pub static_values: HashMap<Span, Value>,
     pub body_ty: Option<Ty>,
+}
+
+impl MappedIterationOverlay {
+    fn finish(
+        mut checker: Checker<'_>,
+        bound: HashMap<DefinitionId, Value>,
+        body_ty: Option<Ty>,
+    ) -> Self {
+        // An expression in a mapped body can specialize both types and
+        // values differently on every iteration, including function values.
+        let mut type_arguments = HashMap::new();
+        let mut value_arguments = HashMap::new();
+        for (site, arguments) in checker.generic_arguments.take_local() {
+            let mut types = BTreeMap::new();
+            let mut values = BTreeMap::new();
+            for (id, argument) in arguments {
+                match argument {
+                    GenericValue::Type(ty) => {
+                        types.insert(id, checker.finalize(&ty));
+                    }
+                    GenericValue::Data(value) => {
+                        values.insert(id, value);
+                    }
+                    GenericValue::Effects(_) => {}
+                }
+            }
+            type_arguments.insert(site, types);
+            value_arguments.insert(site, values);
+        }
+        let rest_pattern_skipped = checker
+            .rest_pattern_skipped
+            .take_local()
+            .into_iter()
+            .map(|(s, tys)| (s, tys.into_iter().map(|t| checker.finalize(&t)).collect()))
+            .collect();
+        Self {
+            type_arguments,
+            value_arguments,
+            meta_if_decisions: checker.staging.meta_if_decisions,
+            meta_match_decisions: checker.staging.meta_match_decisions,
+            meta_match_bindings: checker.staging.meta_match_bindings,
+            dynamic_tags: checker.staging.concrete_dynamic_tags,
+            dynamic_targets: checker.staging.concrete_dynamic_targets,
+            tuple_payloads: checker.tuple_payloads.into_local(),
+            packed_tuple_payloads: checker.packed_tuple_payloads.into_local(),
+            packed_tuple_patterns: checker.packed_tuple_patterns.into_local(),
+            rest_pattern_skipped,
+            bound_statics: bound.into_iter().collect(),
+            static_values: checker.staging.static_values.into_local(),
+            body_ty,
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -682,41 +735,7 @@ impl TypedProgram {
                 checker.finalize(&raw)
             }
         };
-        let raw_generic_args = checker.generic_arguments.take_local();
-        let type_arguments = raw_generic_args
-            .into_iter()
-            .map(|(s, args)| {
-                let mapped = args
-                    .into_iter()
-                    .filter_map(|(id, gv)| match gv {
-                        GenericValue::Type(t) => Some((id, checker.finalize(&t))),
-                        _ => None,
-                    })
-                    .collect();
-                (s, mapped)
-            })
-            .collect();
-        let rest_pattern_skipped = checker
-            .rest_pattern_skipped
-            .take_local()
-            .into_iter()
-            .map(|(s, tys)| (s, tys.into_iter().map(|t| checker.finalize(&t)).collect()))
-            .collect();
-        MappedIterationOverlay {
-            type_arguments,
-            meta_if_decisions: checker.staging.meta_if_decisions,
-            meta_match_decisions: checker.staging.meta_match_decisions,
-            meta_match_bindings: checker.staging.meta_match_bindings,
-            dynamic_tags: checker.staging.concrete_dynamic_tags,
-            dynamic_targets: checker.staging.concrete_dynamic_targets,
-            tuple_payloads: checker.tuple_payloads.into_local(),
-            packed_tuple_payloads: checker.packed_tuple_payloads.into_local(),
-            packed_tuple_patterns: checker.packed_tuple_patterns.into_local(),
-            rest_pattern_skipped,
-            bound_statics: bound.into_iter().collect(),
-            static_values: checker.staging.static_values.into_local(),
-            body_ty: Some(body_ty),
-        }
+        MappedIterationOverlay::finish(checker, bound, Some(body_ty))
     }
 
     pub fn specialize_match_recur_item(
@@ -765,41 +784,7 @@ impl TypedProgram {
         {
             return Err(err);
         }
-        let raw_generic_args = checker.generic_arguments.take_local();
-        let type_arguments = raw_generic_args
-            .into_iter()
-            .map(|(s, args)| {
-                let mapped = args
-                    .into_iter()
-                    .filter_map(|(id, gv)| match gv {
-                        GenericValue::Type(t) => Some((id, checker.finalize(&t))),
-                        _ => None,
-                    })
-                    .collect();
-                (s, mapped)
-            })
-            .collect();
-        let rest_pattern_skipped = checker
-            .rest_pattern_skipped
-            .take_local()
-            .into_iter()
-            .map(|(s, tys)| (s, tys.into_iter().map(|t| checker.finalize(&t)).collect()))
-            .collect();
-        Ok(MappedIterationOverlay {
-            type_arguments,
-            meta_if_decisions: checker.staging.meta_if_decisions,
-            meta_match_decisions: checker.staging.meta_match_decisions,
-            meta_match_bindings: checker.staging.meta_match_bindings,
-            dynamic_tags: checker.staging.concrete_dynamic_tags,
-            dynamic_targets: checker.staging.concrete_dynamic_targets,
-            tuple_payloads: checker.tuple_payloads.into_local(),
-            packed_tuple_payloads: checker.packed_tuple_payloads.into_local(),
-            packed_tuple_patterns: checker.packed_tuple_patterns.into_local(),
-            rest_pattern_skipped,
-            bound_statics: bound.into_iter().collect(),
-            static_values: checker.staging.static_values.into_local(),
-            body_ty: None,
-        })
+        Ok(MappedIterationOverlay::finish(checker, bound, None))
     }
 
     /// Select an arm when the subject and the guards needed for selection are static.
@@ -1215,6 +1200,10 @@ impl TypedProgram {
                                 if sites.contains_key(&next_owner) {
                                     let mut next =
                                         self.callee_context(plan.callee.ctx.scope, &site_context);
+                                    next.values.extend(
+                                        self.value_arguments(span)
+                                            .map(|(id, value)| (id, value.clone())),
+                                    );
                                     next.values.extend(values);
                                     if let Some(types) = self.type_arguments.get(&span) {
                                         next.types.extend(types.iter().map(|(&id, ty)| {

@@ -2130,3 +2130,19 @@ fn bad() @Task @A -> (int, bool) { Lib::pair(\-> A::read(), \-> B::check()) }",
         ],
     )
 }
+
+#[test]
+fn exported_value_arguments_keep_their_domains_when_imported() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub fn slot<n: U32>() -> U32 { n }
+"#,
+        &[
+            ("fn good() -> int { Lib::slot<{ 40 + 2 }>() }", None),
+            ("fn good() -> int { let f = Lib::slot<2>; f() }", None),
+            ("fn bad() -> int { Lib::slot<-1>() }", Some("E0364")),
+            ("fn bad() -> int { Lib::slot<true>() }", Some("E0323")),
+            ("fn bad() -> int { let f = Lib::slot; f() }", Some("E0344")),
+        ],
+    )
+}

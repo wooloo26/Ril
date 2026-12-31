@@ -370,6 +370,21 @@ impl Builder<'_, '_> {
         } else {
             self.statics.clone()
         };
+        if let Some(arguments) = self
+            .overlays
+            .iter()
+            .rev()
+            .find_map(|o| o.value_arguments.get(&call_span))
+        {
+            statics.extend(arguments.iter().map(|(&id, value)| (id, value.clone())));
+        } else {
+            statics.extend(
+                self.global
+                    .typed
+                    .value_arguments(call_span)
+                    .map(|(id, value)| (id, value.clone())),
+            );
+        }
         statics.extend(extra_statics);
         (types, statics)
     }

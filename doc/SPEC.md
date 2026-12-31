@@ -975,6 +975,7 @@ type fn WrongCheck<n: int> -> type { <str> }
 - **Strict parameter kinds & type-directed `<...>` bridge (`E0306`, `E0323`, `E0814`, `E0340`, `E0344`)**:
   - After parsing, the declared slot determines the required kind. A type slot accepts type syntax or a static block producing a type. Bare type syntax can also supply a declared `type<T>` value slot. A scalar value cannot fill a type slot (`E0306`).
   - Literal values, static paths with optional type arguments, projections and ranges can appear directly. Wrap arithmetic, comparisons, calls, indexing, collections and anonymous functions in a single static block. The same boundary applies to static defaults. Type syntax keeps its own rules for array lengths, ranges, projections and `|>` refinements.
+  - A function's declared static value parameters are supplied when applying the function or taking its value. For `fn slot<n: U32>() -> U32 { n }`, `slot<2>` and `slot<{ 1 + 1 }>` both produce a zero-argument function. Forwarding a static parameter or computing a block over an outer `meta` parameter checks its domain at specialization. An erased array index or a runtime local cannot be used as a concrete static argument.
   - `Meta::Slot` (`Let`, `Var`) and `Meta::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) generic arguments accept both sum constructors and keyword shorthands (`let`/`var`, `mut`/`^mut`/`ref`).
 
 ```ebnf
