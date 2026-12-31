@@ -46,9 +46,9 @@ pub enum Projection {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct Suspension {
-    /// Position in the callback's declared effects. A package-local type or
-    /// definition ID would not survive importing an interface.
-    pub effect: usize,
+    /// Qualified declaration instance. Specialization can add or reorder
+    /// other labels, including those from a callback's open row.
+    pub effect: String,
     pub operation: String,
 }
 
@@ -121,6 +121,8 @@ pub(super) struct Graph {
     bindings: BTreeMap<DefinitionId, Binding>,
     calls: BTreeMap<Span, BTreeMap<Owner, Call>>,
     indirect_calls: BTreeMap<Span, Call>,
+    receivers: BTreeMap<Span, Location>,
+    result_targets: BTreeMap<Owner, DefinitionId>,
     invoked: Vec<Invocation>,
     bodies: BTreeMap<Owner, Vec<Location>>,
     handlers: BTreeMap<Span, Vec<Owner>>,
@@ -314,6 +316,7 @@ impl Graph {
         expr: ExprId,
         args: Vec<Option<ExprId>>,
     ) {
+        self.receivers.insert(span, (ctx.file, expr));
         self.indirect_calls.insert(
             span,
             Call {
@@ -414,6 +417,9 @@ impl Graph {
                     let (behaviors, inputs) = sources.export(program, owner);
                     ReturnedBehavior {
                         projection: projection.clone(),
+                        callee:self.result_targets.get(&owner).filter(|&&id|
+                            *projection==Projection::Call(None) && program.hir.definition(id).visibility==lang_syntax::syntax::Visibility::Public
+                        ).map(|&id|program.hir.export_name(id)),
                         effects: analysis
                             .returned_effects
                             .get(&(span, projection.clone()))

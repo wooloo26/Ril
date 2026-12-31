@@ -1202,3 +1202,38 @@ fn main() -> () {}
             .any(|item| item["phase"] == "cleanup")
     );
 }
+
+#[test]
+fn qualified_types_in_effect_arguments_keep_their_owner_in_reports() {
+    let out = inspect_src(
+        r#"
+type nom Ticket(int)
+eff Stop<T> { fn send(value:T) @ctl -> () }
+fn producer() @Stop<Ticket> -> () { Stop<Ticket>::send(Ticket::(99)) }
+fn main() -> () { with @ctl Stop<Ticket>::send=\_,k -> Ctl::unwind(k); producer() }
+"#,
+        Unit::Bin,
+        &InspectQuery::default(),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let producer = out["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["sym"] == "producer")
+        .unwrap();
+    let name = producer["effect_ops"][0].as_str().unwrap();
+    assert!(
+        name.starts_with("@ctl Stop<") && name.ends_with("::Ticket>::send"),
+        "{name}"
+    );
+    for kind in ["effect_call", "with"] {
+        let site = out["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["kind"] == kind)
+            .unwrap();
+        assert_eq!(site["op"], name);
+    }
+}

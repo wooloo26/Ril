@@ -247,7 +247,7 @@ impl Interface {
                     forbid_behaviors,
                     forbid_effects,
                     forbid_all_effects,
-                    effect_slots: EffectSlots::new(program, callable),
+                    effect_slots: EffectSlots::new(callable),
                     summary: analysis.summaries.get(&id).cloned().unwrap_or_default(),
                     domain: analysis
                         .via

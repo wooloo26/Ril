@@ -116,10 +116,7 @@ impl Operation {
         } else {
             ""
         };
-        let name = self
-            .effect
-            .rsplit_once("::")
-            .map_or(self.effect.as_str(), |(_, name)| name);
+        let name = program.display_effect(&self.effect);
         format!(
             "{prefix}{name}::{}",
             program.hir.definition(self.id).name.value

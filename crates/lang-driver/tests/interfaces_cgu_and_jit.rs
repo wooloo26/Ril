@@ -1606,6 +1606,7 @@ pub fn begin<@E>(f: fn() @Stop @E -> ()) @E -> State<@E> {
     }
     state
 }
+pub fn runner<@E>() -> fn(fn() @Stop @E -> ()) @E -> State<@E> { begin<@E> }
 pub fn finish<@E>(s:State<@E>) @E -> () {
     if let State::Waiting(k) = s { Ctl::unwind(k) }
 }
@@ -1697,6 +1698,26 @@ fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::begin<@Lib::Signal>(armed)) 
             ),
             (
                 "fn test() @no(io,block) -> () { Lib::finish(Lib::forward(Lib::begin<@io>(Lib::later_io))) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(Lib::Signal) -> () { let f=Lib::runner<@Lib::Signal>(); Lib::finish(f(Lib::later)) }",
+                None,
+            ),
+            (
+                "fn test() @no(Lib::Signal) -> () { let f=Lib::runner<@Lib::Signal>(); Lib::finish(f(Lib::armed)) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(io,block) -> () { Lib::finish(Lib::runner<@io>()(Lib::later_io)) }",
+                None,
+            ),
+            (
+                "fn test() @no(io,block) -> () { Lib::finish(Lib::runner<@io>()(Lib::armed_io)) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(io,block) -> () { Lib::finish(Lib::forward(Lib::runner<@io>()(Lib::later_io))) }",
                 Some("E0628"),
             ),
         ],

@@ -17,6 +17,12 @@ struct Step {
 
 impl Graph {
     pub(super) fn initialize(&mut self, collector: &Collector<'_>) {
+        let exports: BTreeMap<_, _> = collector
+            .imports
+            .functions
+            .keys()
+            .map(|&id| (collector.program.hir.export_name(id), id))
+            .collect();
         for (&def, summary) in &collector.imports.behaviors {
             let owner = Owner::Fn(def);
             if let Some(suspension) = &summary.suspension {
@@ -50,6 +56,11 @@ impl Graph {
             if let Some(outputs) = &summary.returned_behavior {
                 let mut value = Value::default();
                 for out in outputs {
+                    if let Some(&callee) =
+                        out.callee.as_ref().and_then(|symbol| exports.get(symbol))
+                    {
+                        self.result_targets.insert(owner, callee);
+                    }
                     let sources = value.0.entry(out.projection.clone()).or_default();
                     sources.import_inputs(owner, &out.inputs);
                     for effect in &out.effects {
@@ -109,8 +120,81 @@ impl Graph {
             };
             signature.is_some_and(|c| carries(collector.program, &c.result))
         });
-        for owner in self.bodies.keys() {
-            self.returns.entry(*owner).or_default();
+        for (&owner, bodies) in &self.bodies {
+            self.returns.entry(owner).or_default();
+            if let [body] = bodies.as_slice()
+                && let Some(target) = Self::returned_function(collector.program, *body)
+            {
+                self.result_targets.insert(owner, target);
+            }
+        }
+        // A call through an immutable function value has a known result
+        // template only when every link in its origin is unambiguous.
+        let mut unresolved = self.receivers.clone();
+        loop {
+            let previous = unresolved.len();
+            unresolved.retain(|&site, receiver| {
+                if let Some(target) = self.receiver_target(collector.program, *receiver)
+                    && let Some(call) = self.indirect_calls.get(&site)
+                {
+                    self.call(site, Owner::Fn(target), call.args.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if unresolved.is_empty() || unresolved.len() == previous {
+                break;
+            }
+        }
+    }
+
+    fn returned_function(program: &TypedProgram, (file, expr): Location) -> Option<DefinitionId> {
+        let ast = &program.hir.file(file).ast;
+        let mut node = ast.expr(expr);
+        while let Expr::Block { statements, .. } = &node.value {
+            let [stmt] = statements.as_slice() else {
+                return None;
+            };
+            let lang_syntax::syntax::StmtKind::Expr(value) = ast.stmt(*stmt).value.kind else {
+                return None;
+            };
+            node = ast.expr(value);
+        }
+        let Expr::Path(path) = &node.value else {
+            return None;
+        };
+        let def = program.hir.resolve(path.span)?.definition()?;
+        let result = &program.callables.get(&def)?.result;
+        (program.hir.operation_effect(def).is_none() && carries(program, result)).then_some(def)
+    }
+
+    fn receiver_target(&self, program: &TypedProgram, mut loc: Location) -> Option<DefinitionId> {
+        let mut seen = BTreeSet::new();
+        loop {
+            let (file, id) = loc;
+            let node = program.hir.file(file).ast.expr(id);
+            if let Some(callees) = self.calls.get(&node.span) {
+                let mut targets = callees
+                    .keys()
+                    .map(|owner| self.result_targets.get(owner).copied());
+                let target = targets.next()??;
+                return targets.all(|known| known == Some(target)).then_some(target);
+            }
+            let Expr::Path(path) = &node.value else {
+                return None;
+            };
+            let def = program.hir.resolve(path.span)?.definition()?;
+            if !seen.insert(def) || self.loop_values.contains_key(&def) {
+                return None;
+            }
+            let Binding::From(values) = self.bindings.get(&def)? else {
+                return None;
+            };
+            let [(source, None)] = values.as_slice() else {
+                return None;
+            };
+            loc = *source;
         }
     }
 

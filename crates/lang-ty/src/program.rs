@@ -2277,6 +2277,18 @@ impl TypedProgram {
             .or_else(|| self.hir.effect_by_label(label))
     }
 
+    /// Shorten the effect owner without splitting qualified type arguments.
+    pub fn display_effect(&self, label: &str) -> String {
+        let Some(id) = self.effect_definition(label) else {
+            return label.to_owned();
+        };
+        let base = self.hir.effect_label(id);
+        let Some(suffix) = label.strip_prefix(&base) else {
+            return label.to_owned();
+        };
+        format!("{}{suffix}", self.hir.definition(id).name.value)
+    }
+
     /// An indirect call can retain its generic declaration while its row
     /// has already been applied. Include every possible template of the
     /// same effect, without conflating distinct concrete instances.

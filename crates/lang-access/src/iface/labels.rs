@@ -2,14 +2,12 @@
 //! package changes those labels and can permute the slots of a single row.
 //! Rebase each row as a unit, before instantiation and callback substitution.
 
-use std::collections::BTreeMap;
-
-use lang_ty::{Callable, Ty, TypedProgram};
+use lang_ty::Callable;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     EffectSubject, EffectUse, Summary,
-    behavior::{BehaviorCondition, BehaviorInput, BehaviorSummary, HandlerUse, Suspension},
+    behavior::{BehaviorCondition, BehaviorInput, BehaviorSummary, HandlerUse},
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -18,15 +16,13 @@ pub(super) struct EffectSlots {
     own: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     installed: Vec<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    callbacks: BTreeMap<usize, Vec<String>>,
 }
 
 impl EffectSlots {
     pub(super) fn is_empty(&self) -> bool {
-        self.own.is_empty() && self.installed.is_empty() && self.callbacks.is_empty()
+        self.own.is_empty() && self.installed.is_empty()
     }
-    pub(super) fn new(program: &TypedProgram, signature: &Callable) -> Self {
+    pub(super) fn new(signature: &Callable) -> Self {
         let labels = |row: &Vec<String>| {
             if row.len() > 1 {
                 row.clone()
@@ -34,23 +30,9 @@ impl EffectSlots {
                 Vec::new()
             }
         };
-        let mut callbacks = BTreeMap::new();
-        for (position, parameter) in signature.parameters.iter().enumerate() {
-            let call = match parameter.ty.base_ty() {
-                Ty::Callable(call) => call.as_ref(),
-                ty => match program.extract_ctl_callable(ty) {
-                    Some(call) => call,
-                    None => continue,
-                },
-            };
-            if call.effects.len() > 1 {
-                callbacks.insert(position, call.effects.clone());
-            }
-        }
         Self {
             own: labels(&signature.effects),
             installed: labels(&signature.with_effects),
-            callbacks,
         }
     }
 }
@@ -97,6 +79,24 @@ impl Mount<'_> {
         *label = output;
     }
 
+    fn handlers(&self, handlers: &mut [HandlerUse]) {
+        for handler in handlers {
+            self.label(&mut handler.operation.effect);
+        }
+    }
+
+    fn dependencies(&self, direct: &mut [BehaviorCondition], inputs: &mut [BehaviorInput]) {
+        for event in direct {
+            self.handlers(&mut event.via_handlers);
+        }
+        for input in inputs {
+            self.handlers(&mut input.via_handlers);
+            for op in input.until.iter_mut().chain(input.handled.iter_mut()) {
+                self.label(&mut op.effect);
+            }
+        }
+    }
+
     fn indices(&self, row: &mut [String]) -> Vec<usize> {
         for label in row.iter_mut() {
             self.label(label);
@@ -117,7 +117,6 @@ impl Mount<'_> {
 struct Positions {
     own: Vec<usize>,
     installed: Vec<usize>,
-    callbacks: BTreeMap<usize, Vec<usize>>,
 }
 
 fn relocate(index: &mut usize, positions: &[usize]) {
@@ -146,30 +145,6 @@ impl Positions {
         summary.effect_uses.sort();
     }
 
-    fn callback(&self, parameter: usize, op: &mut Suspension) {
-        if let Some(order) = self.callbacks.get(&parameter) {
-            relocate(&mut op.effect, order);
-        }
-    }
-
-    fn handlers(&self, handlers: &mut [HandlerUse]) {
-        for handler in handlers {
-            self.callback(handler.parameter, &mut handler.operation);
-        }
-    }
-
-    fn dependencies(&self, direct: &mut [BehaviorCondition], inputs: &mut [BehaviorInput]) {
-        for event in direct {
-            self.handlers(&mut event.via_handlers);
-        }
-        for input in inputs {
-            self.handlers(&mut input.via_handlers);
-            for op in input.until.iter_mut().chain(input.handled.iter_mut()) {
-                self.callback(input.parameter, op);
-            }
-        }
-    }
-
     fn behavior(&self, mount: &Mount<'_>, behavior: &mut BehaviorSummary) {
         for condition in &mut behavior.effect_conditions {
             if let EffectSubject::Effect(index, _) = &mut condition.subject {
@@ -178,28 +153,36 @@ impl Positions {
             if let Some(input) = &mut condition.input
                 && let Some(op) = &mut input.until
             {
-                self.callback(input.parameter, op);
+                mount.label(&mut op.effect);
             }
         }
         for term in &mut behavior.defer_effects {
             self.usage(mount, term);
         }
-        self.dependencies(
+        mount.dependencies(
             &mut behavior.direct_behaviors,
             &mut behavior.behavior_inputs,
         );
         for item in behavior.returned_behavior.iter_mut().flatten() {
-            self.dependencies(&mut item.behaviors, &mut item.inputs);
+            if let Some(target) = &mut item.callee {
+                mount.label(target);
+            }
+            mount.dependencies(&mut item.behaviors, &mut item.inputs);
             for effect in &mut item.effects {
+                if let Some(input) = &mut effect.input
+                    && let Some(op) = &mut input.until
+                {
+                    mount.label(&mut op.effect);
+                }
                 if let Some(label) = &mut effect.effect {
                     mount.label(label);
                 }
             }
         }
         if let Some(info) = &mut behavior.suspension {
-            relocate(&mut info.until.effect, &self.own);
+            mount.label(&mut info.until.effect);
             for phase in std::iter::once(&mut info.prefix).chain(info.cleanup.iter_mut()) {
-                self.dependencies(&mut phase.behaviors, &mut phase.inputs);
+                mount.dependencies(&mut phase.behaviors, &mut phase.inputs);
             }
         }
         if !self.installed.is_empty() {
@@ -238,17 +221,30 @@ impl super::Export {
         let positions = Positions {
             own: mount.indices(&mut self.effect_slots.own),
             installed: mount.indices(&mut self.effect_slots.installed),
-            callbacks: self
-                .effect_slots
-                .callbacks
-                .iter_mut()
-                .map(|(&i, labels)| (i, mount.indices(labels)))
-                .collect(),
         };
         positions.summary(&mount, &mut self.summary);
         self.domain.map_summaries(|s| positions.summary(&mount, s));
         if let Some(behavior) = behavior {
             positions.behavior(&mount, behavior);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Mount;
+
+    #[test]
+    fn remount_only_qualified_identifiers_in_effect_arguments() {
+        let mount = Mount {
+            from: "pkg/",
+            to: "dep/",
+        };
+        let mut label=r#"pkg/lib.ril::Row<pkg/item.ril::Item, @pkg/log.ril::Log, "pkg/x.ril::Box", otherpkg/y.ril::Y>"#.to_owned();
+        mount.label(&mut label);
+        assert_eq!(
+            label,
+            r#"dep/lib.ril::Row<dep/item.ril::Item, @dep/log.ril::Log, "pkg/x.ril::Box", otherpkg/y.ril::Y>"#
+        );
     }
 }

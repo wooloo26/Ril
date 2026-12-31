@@ -352,14 +352,18 @@ impl EffectPlan {
         input: &ActionInput,
         args: &CallArguments,
     ) -> Option<Vec<(ActionTarget, Guard)>> {
-        let calls = self.graph.calls.get(&site)?;
-        let mut candidates = calls
-            .values()
-            .filter(|call| owner.is_none() || declaration(program, call.callee) == owner);
-        let call = candidates.next()?;
-        if candidates.next().is_some() {
-            return None;
-        }
+        let call = if let Some(calls) = self.graph.calls.get(&site) {
+            let mut candidates = calls
+                .values()
+                .filter(|call| owner.is_none() || declaration(program, call.callee) == owner);
+            let call = candidates.next()?;
+            if candidates.next().is_some() {
+                return None;
+            }
+            call
+        } else {
+            self.graph.indirect_calls.get(&site)?
+        };
         let template = Input {
             parameter: input.parameter,
             projection: input.projection.clone(),

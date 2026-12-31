@@ -62,6 +62,10 @@ pub struct ReturnedEffect {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReturnedBehavior {
     pub projection: Projection,
+    /// Exported implementation of a returned function with a further
+    /// callable result. Reuse its result summary at that later call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callee: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<ReturnedEffect>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

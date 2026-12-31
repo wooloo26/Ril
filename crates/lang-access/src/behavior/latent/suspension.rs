@@ -83,12 +83,11 @@ impl Operation {
         program: &TypedProgram,
         signature: &lang_ty::Callable,
     ) -> Option<Suspension> {
-        let effect = signature
-            .effects
-            .iter()
-            .position(|label| label == &self.effect)?;
+        if !signature.effects.contains(&self.effect) {
+            return None;
+        }
         Some(Suspension {
-            effect,
+            effect: self.effect.clone(),
             operation: program.hir.definition(self.id).name.value.clone(),
         })
     }
@@ -298,7 +297,7 @@ impl Graph {
         let Some(effect) = program
             .callables
             .get(&id)
-            .and_then(|c| c.effects.get(summary.until.effect))
+            .and_then(|c| c.effects.iter().find(|e| **e == summary.until.effect))
         else {
             return;
         };
@@ -444,34 +443,57 @@ impl Evaluator<'_> {
         parameter: usize,
         until: &Suspension,
     ) -> Option<Operation> {
-        let Owner::Fn(callee) = call.callee else {
-            return None;
+        let callback =
+            |outer: &lang_ty::Callable| match outer.parameters.get(parameter)?.ty.base_ty() {
+                lang_ty::Ty::Callable(c) => Some(c.clone()),
+                _ => None,
+            };
+        let receiver = self
+            .graph
+            .receivers
+            .get(&call.site)
+            .and_then(|&(file, expr)| {
+                let span = self.program.hir.file(file).ast.expr(expr).span;
+                match self.program.types.get(&span)?.base_ty() {
+                    lang_ty::Ty::Callable(sig) => callback(sig),
+                    _ => None,
+                }
+            });
+        let effect = if let Some(signature) = &receiver {
+            let mut matched = signature
+                .effects
+                .iter()
+                .filter(|label| self.program.effect_may_instantiate_as(&until.effect, label));
+            let first = matched.next()?;
+            if matched.next().is_some() {
+                return None;
+            }
+            first.clone()
+        } else {
+            let Owner::Fn(callee) = call.callee else {
+                return None;
+            };
+            let template = callback(self.program.callables.get(&callee)?)?;
+            let slot = template.effects.iter().position(|e| *e == until.effect)?;
+            match self
+                .program
+                .effects
+                .callback_types
+                .get(&(call.site, callee, parameter))
+                .map(lang_ty::Ty::base_ty)
+            {
+                Some(lang_ty::Ty::Callable(sig)) => sig.effects.get(slot)?.clone(),
+                _ => until.effect.clone(),
+            }
         };
-        let ty = self
-            .program
-            .effects
-            .callback_types
-            .get(&(call.site, callee, parameter))
-            .or_else(|| {
-                self.program
-                    .callables
-                    .get(&callee)?
-                    .parameters
-                    .get(parameter)
-                    .map(|p| &p.ty)
-            })?;
-        let lang_ty::Ty::Callable(signature) = ty.base_ty() else {
-            return None;
-        };
-        let effect = signature.effects.get(until.effect)?;
         let hir = &self.program.hir;
-        let parent = self.program.effect_definition(effect)?;
+        let parent = self.program.effect_definition(&effect)?;
         let definition = hir
             .effect_operations(parent)
             .find(|&id| hir.definition(id).name.value == until.operation)?;
         Some(Operation {
             id: definition,
-            effect: effect.clone(),
+            effect,
         })
     }
 

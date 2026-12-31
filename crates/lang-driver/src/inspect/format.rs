@@ -301,21 +301,9 @@ pub(super) fn build_symbol_fact(
     let mut_params = formal_names(&param_names, &summary.writes);
     let shared_params = formal_names(&param_names, &summary.retained);
 
-    // Resolve the effect declaration before formatting its instance.
-    // A type argument can itself contain several qualified paths.
-    let short_effect = |label: &str| {
-        let Some(id) = typed.effect_definition(label) else {
-            return label.to_owned();
-        };
-        let base = typed.hir.effect_label(id);
-        let Some(suffix) = label.strip_prefix(&base) else {
-            return label.to_owned();
-        };
-        format!("{}{suffix}", typed.hir.definition(id).name.value)
-    };
     let mut effect_ops = BTreeSet::new();
     for eu in &summary.effect_uses {
-        let display = short_effect(&eu.effect);
+        let display = typed.display_effect(&eu.effect);
         if let Some(op) = &eu.operation {
             let short_op = op.rsplit("::").next().unwrap_or(op);
             let ctl = typed.effect_definition(&eu.effect).is_some_and(|effect| {
@@ -332,7 +320,7 @@ pub(super) fn build_symbol_fact(
     }
     for effect in &summary.effects {
         if !summary.effect_uses.iter().any(|e| &e.effect == effect) {
-            effect_ops.insert(format!("@{}", short_effect(effect)));
+            effect_ops.insert(format!("@{}", typed.display_effect(effect)));
         }
     }
     if callable.open_effects {
