@@ -1497,7 +1497,7 @@ fn analyze_with_mode_inner(
                 lang_syntax::syntax::ForbiddenBehavior::Alloc => s.may_alloc,
                 lang_syntax::syntax::ForbiddenBehavior::Ctl => s.may_ctl,
                 lang_syntax::syntax::ForbiddenBehavior::Block => s.may_block,
-                lang_syntax::syntax::ForbiddenBehavior::Panic => s.can_panic(),
+                lang_syntax::syntax::ForbiddenBehavior::Panic => s.may_panic,
                 lang_syntax::syntax::ForbiddenBehavior::Abort => s.may_abort,
                 lang_syntax::syntax::ForbiddenBehavior::Diverge => s.may_diverge,
             });

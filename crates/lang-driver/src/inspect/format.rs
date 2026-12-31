@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use lang_access::{
     Analysis, Input,
-    behavior::{WitnessStep, is_pure, is_total},
+    behavior::{BehaviorSummary, BehaviorWitnesses, WitnessStep, is_pure, is_total},
 };
 use lang_hir::{DefinitionId, DefinitionKind};
 use lang_source::{
@@ -12,7 +12,9 @@ use lang_source::{
 use lang_syntax::syntax::{Mode, StmtKind};
 use lang_ty::{Callable, Ty, TypedProgram};
 
-use super::{FileIndex, InspectDiagnostic, InspectLabel, SymbolFact, WitnessStepJson};
+use super::{
+    BehaviorDetails, FileIndex, InspectDiagnostic, InspectLabel, SymbolFact, WitnessStepJson,
+};
 
 /// Shared helper for `lang-lsp`: renders a named function's signature with parameter names
 /// and return containment annotations when `Analysis` is available.
@@ -100,6 +102,10 @@ pub fn format_expanded_signature(
     for eff in &callable.effects {
         out.push_str(" @");
         out.push_str(eff);
+    }
+    for &var in &callable.effect_vars {
+        out.push_str(" @");
+        out.push_str(&typed.hir.definition(var).name.value);
     }
     if !callable.with_effects.is_empty() || !callable.with_effect_vars.is_empty() {
         out.push_str(" @with(");
@@ -280,12 +286,7 @@ pub(super) fn build_symbol_fact(
             shared_mut: Vec::new(),
             captures: false,
             effect_ops: Vec::new(),
-            may_gc: Vec::new(),
-            may_panic: Vec::new(),
-            panic_inputs: Vec::new(),
-            returned_panic: None,
-            may_abort: Vec::new(),
-            may_diverge: Vec::new(),
+            behavior: BehaviorDetails::default(),
         };
     };
 
@@ -344,23 +345,6 @@ pub(super) fn build_symbol_fact(
 
     let pure = is_pure(callable, &summary);
     let total = is_total(callable, &summary, &behavior);
-    let (may_gc, may_panic, may_abort, may_diverge) =
-        if let Some(w) = analysis.behavior.witnesses.get(&def_id) {
-            (
-                convert_witnesses(index, &w.may_gc),
-                convert_witnesses(index, &w.may_panic),
-                convert_witnesses(index, &w.may_abort),
-                convert_witnesses(index, &w.may_diverge),
-            )
-        } else {
-            (
-                default_witness_if(behavior.may_gc),
-                default_witness_if(behavior.may_panic),
-                default_witness_if(behavior.may_abort),
-                default_witness_if(behavior.may_diverge),
-            )
-        };
-
     SymbolFact {
         sym,
         kind,
@@ -373,12 +357,46 @@ pub(super) fn build_symbol_fact(
         shared_mut: shared_params,
         captures: summary.captures,
         effect_ops: effect_ops.into_iter().collect(),
-        may_gc,
-        may_panic,
-        panic_inputs: behavior.panic_inputs,
-        returned_panic: behavior.returned_panic,
-        may_abort,
-        may_diverge,
+        behavior: behavior_details(index, &behavior, analysis.behavior.witnesses.get(&def_id)),
+    }
+}
+
+pub(super) fn behavior_details(
+    index: &mut FileIndex<'_>,
+    behavior: &BehaviorSummary,
+    witnesses: Option<&BehaviorWitnesses>,
+) -> BehaviorDetails {
+    let mut steps = |flag: bool, chain: Option<&[WitnessStep]>| match chain {
+        Some(w) => convert_witnesses(index, w),
+        None => default_witness_if(flag),
+    };
+    BehaviorDetails {
+        may_gc: steps(behavior.may_gc, witnesses.map(|w| w.may_gc.as_slice())),
+        may_alloc: steps(
+            behavior.may_alloc,
+            witnesses.map(|w| w.may_alloc.as_slice()),
+        ),
+        may_ctl: steps(behavior.may_ctl, witnesses.map(|w| w.may_ctl.as_slice())),
+        may_block: steps(
+            behavior.may_block,
+            witnesses.map(|w| w.may_block.as_slice()),
+        ),
+        may_panic: steps(
+            behavior.may_panic,
+            witnesses.map(|w| w.may_panic.as_slice()),
+        ),
+        may_abort: steps(
+            behavior.may_abort,
+            witnesses.map(|w| w.may_abort.as_slice()),
+        ),
+        may_diverge: steps(
+            behavior.may_diverge,
+            witnesses.map(|w| w.may_diverge.as_slice()),
+        ),
+        direct_behaviors: behavior.direct_behaviors.clone(),
+        effect_conditions: behavior.effect_conditions.clone(),
+        behavior_inputs: behavior.behavior_inputs.clone(),
+        returned_behavior: behavior.returned_behavior.clone(),
     }
 }
 

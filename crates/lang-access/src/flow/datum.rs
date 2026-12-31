@@ -15,6 +15,7 @@ impl Datum {
                 storage_read: None,
                 array_extent: None,
                 snapshot_provider: None,
+                function_instance: None,
                 clone_member: false,
                 detached_snapshot: false,
                 detached_member: false,
@@ -402,6 +403,7 @@ impl Datum {
                 }
                 origin.array_extent = None;
                 origin.snapshot_provider = None;
+                origin.function_instance = None;
                 origin.variant = None;
                 origin.from_variable = false;
                 if origin.draft.is_none() {
@@ -484,6 +486,7 @@ impl Datum {
         for root in &mut roots {
             root.region.selection.push(coordinate.clone());
             root.snapshot_provider = None;
+            root.function_instance = None;
             root.variant = None;
             root.from_variable = false;
         }
@@ -573,6 +576,7 @@ impl Datum {
                     region: region.clone(),
                     array_extent: original.array_extent,
                     snapshot_provider: original.snapshot_provider,
+                    function_instance: original.function_instance,
                     clone_member: member,
                     branches: original.branches.clone(),
                     variant: original.variant.clone(),

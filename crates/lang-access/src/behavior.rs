@@ -4,7 +4,9 @@
 
 mod calls;
 mod latent;
-pub use latent::{PanicInput, Payload, Projection, ReturnedPanic, Suspension};
+pub use latent::{
+    BehaviorCondition, BehaviorInput, HandlerUse, Payload, Projection, ReturnedBehavior, Suspension,
+};
 mod propagate;
 mod walk;
 mod witness;
@@ -65,16 +67,15 @@ pub struct BehaviorSummary {
     pub may_abort: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_diverge: bool,
+    /// Direct contributions, including unconditional events. The may_*
+    /// flags above bound calls made with arbitrary arguments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub defer_invoked: Vec<usize>,
-    /// Arguments invoked before the call returns. Each input contributes its
-    /// own possible panic at the call site.
+    pub direct_behaviors: Vec<BehaviorCondition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub panic_inputs: Vec<PanicInput>,
-    /// Callable contents of the result. Only executing a returned value
-    /// activates these dependencies.
+    pub behavior_inputs: Vec<BehaviorInput>,
+    /// Behavior activated by using the result after the call returns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub returned_panic: Option<Vec<ReturnedPanic>>,
+    pub returned_behavior: Option<Vec<ReturnedBehavior>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defer_effects: Vec<crate::EffectUse>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -84,11 +85,6 @@ pub struct BehaviorSummary {
 }
 
 impl BehaviorSummary {
-    /// Upper bound before the caller supplies concrete arguments.
-    pub fn can_panic(&self) -> bool {
-        self.may_panic || !self.panic_inputs.is_empty()
-    }
-
     pub fn is_empty(&self) -> bool {
         !self.may_gc
             && !self.may_alloc
@@ -98,9 +94,9 @@ impl BehaviorSummary {
             && !self.may_abort
             && !self.may_diverge
             && self.effect_conditions.is_empty()
-            && self.panic_inputs.is_empty()
-            && self.returned_panic.is_none()
-            && self.defer_invoked.is_empty()
+            && self.behavior_inputs.is_empty()
+            && self.direct_behaviors.is_empty()
+            && self.returned_behavior.is_none()
             && self.defer_effects.is_empty()
             && self.returned_fields.is_empty()
             && self.installed_ops.is_empty()
@@ -287,7 +283,7 @@ pub fn is_pure(callable: &Callable, summary: &Summary) -> bool {
 /// Totality predicate: observationally pure + no panic + no process abort + terminating.
 pub fn is_total(callable: &Callable, summary: &Summary, behavior: &BehaviorSummary) -> bool {
     is_pure(callable, summary)
-        && !behavior.can_panic()
+        && !behavior.may_panic
         && !behavior.may_abort
         && !behavior.may_diverge
         && !summary.nonreturning
@@ -302,12 +298,15 @@ enum Owner {
     Before(Span),
     /// Work that requires resuming a packaged continuation.
     Suspended(Span),
+    Cleanup(Span),
+    Handler(Span, DefinitionId),
     Defer(Span),
     PostDefer(Span),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum BKind {
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BehaviorKind {
     Gc,
     GcAlloc,
     Alloc,
@@ -318,7 +317,21 @@ enum BKind {
     Diverge,
 }
 
-impl BKind {
+use BehaviorKind as BKind;
+
+impl BehaviorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Gc | Self::GcAlloc => "gc",
+            Self::Alloc => "alloc",
+            Self::Ctl => "ctl",
+            Self::Block => "block",
+            Self::Panic => "panic",
+            Self::Abort => "abort",
+            Self::Diverge => "diverge",
+        }
+    }
+
     const ALL: [Self; 8] = [
         Self::Gc,
         Self::GcAlloc,
@@ -385,7 +398,6 @@ enum FactoryFieldTarget {
 enum KnownFieldTarget {
     Fn(DefinitionId),
     Closure(Span),
-    Imported(FieldBehavior),
 }
 
 struct WalkCtx {
@@ -426,15 +438,6 @@ type CallSiteHandlers = (
     Vec<HandlerBinding>,
 );
 
-type WrapperCbSite = (
-    Owner,
-    Vec<Owner>,
-    DefinitionId,
-    usize,
-    Span,
-    Option<Vec<String>>,
-);
-
 struct Collector<'a> {
     program: &'a TypedProgram,
     stack_arrays: lang_ty::StackArrays,
@@ -442,15 +445,12 @@ struct Collector<'a> {
     imports: &'a crate::ImportedAccess,
     rules: Vec<horn::Rule<BFact>>,
     origins: Vec<RuleOrigin>,
+    rule_guards: BTreeMap<usize, crate::guard::Guard>,
     call_edges: BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span, bool)>>,
-    defer_invoked: BTreeMap<DefinitionId, BTreeSet<usize>>,
     defer_effects: BTreeMap<DefinitionId, BTreeSet<Operation>>,
     latent: latent::Graph,
     call_site_handlers: Vec<CallSiteHandlers>,
-    param_installed_handlers: BTreeMap<(DefinitionId, usize), Vec<(Operation, Owner)>>,
-    wrapper_cb_sites: Vec<WrapperCbSite>,
     defer_records: Vec<(Span, Option<DefinitionId>, Owner, Owner, bool)>,
-    defer_callback_records: Vec<(Span, Option<DefinitionId>, Owner)>,
     direct_gcs: Vec<DirectBehaviorSite>,
     direct_aborts: Vec<DirectBehaviorSite>,
     direct_diverges: Vec<DirectBehaviorSite>,
@@ -460,7 +460,6 @@ struct Collector<'a> {
     effect_calls: Vec<EffectCallSiteFact>,
     factory_record_fields: BTreeMap<DefinitionId, BTreeMap<String, FactoryFieldTarget>>,
     with_fn_ops: BTreeMap<DefinitionId, Vec<(String, Owner)>>,
-    ctl_handler_k_params: BTreeSet<DefinitionId>,
 }
 
 pub fn analyze(
@@ -505,15 +504,12 @@ pub(crate) fn analyze_with_plan(
         imports,
         rules: Vec::new(),
         origins: Vec::new(),
+        rule_guards: BTreeMap::new(),
         call_edges: BTreeMap::new(),
-        defer_invoked: BTreeMap::new(),
         defer_effects: BTreeMap::new(),
         latent: latent::Graph::default(),
         call_site_handlers: Vec::new(),
-        param_installed_handlers: BTreeMap::new(),
-        wrapper_cb_sites: Vec::new(),
         defer_records: Vec::new(),
-        defer_callback_records: Vec::new(),
         direct_gcs: Vec::new(),
         direct_aborts: Vec::new(),
         direct_diverges: Vec::new(),
@@ -523,7 +519,6 @@ pub(crate) fn analyze_with_plan(
         effect_calls: Vec::new(),
         factory_record_fields: BTreeMap::new(),
         with_fn_ops: BTreeMap::new(),
-        ctl_handler_k_params: BTreeSet::new(),
     };
 
     // 1. Seed imported functions from `.rili` `Interface.behavior`.
@@ -554,7 +549,7 @@ pub(crate) fn analyze_with_plan(
     // 3. Tarjan SCC recursion + `defer_effects` & cross-function `with` handler fixpoint.
     collector.seed_recursion();
     collector.propagate_defer_effects();
-    collector.propagate_callback_panics();
+    collector.propagate_behaviors();
 
     // 4. Solve Horn system via BFS and assemble shortest witness trees.
     let stack_arrays = std::mem::take(&mut collector.stack_arrays);

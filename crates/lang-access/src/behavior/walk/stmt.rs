@@ -187,13 +187,7 @@ impl<'a> Collector<'a> {
                         detail: Some("defer cleanup".into()),
                         follow_premise: Some(0),
                     };
-                    self.link_in_ctx(defer_owner, ctx, BKind::Gc, defer_origin.clone());
-                    self.link_in_ctx(defer_owner, ctx, BKind::Alloc, defer_origin.clone());
-                    self.link_in_ctx(defer_owner, ctx, BKind::Ctl, defer_origin.clone());
-                    self.link_in_ctx(defer_owner, ctx, BKind::Block, defer_origin.clone());
-                    self.link_in_ctx(defer_owner, ctx, BKind::Panic, defer_origin.clone());
-                    self.link_in_ctx(defer_owner, ctx, BKind::Abort, defer_origin.clone());
-                    self.link_in_ctx(defer_owner, ctx, BKind::Diverge, defer_origin);
+                    self.link_all_in_ctx(defer_owner, ctx, defer_origin);
 
                     // DOUBLE_PANIC abort rule:
                     // If already inside an outer defer, any panic in nested defer can abort;
@@ -357,7 +351,6 @@ impl<'a> Collector<'a> {
                 && name.value != "_"
                 && let Some(k_id) = self.resolve_def(name.span)
             {
-                self.ctl_handler_k_params.insert(k_id);
                 self.latent
                     .continuation(k_id, ctx.owner, Owner::Closure(ast.expr(cur).span));
             }
@@ -436,7 +429,16 @@ impl<'a> Collector<'a> {
                     .and_then(|map| map.get(op_short))
                     .copied()
                     .flatten();
-                ctx.handlers.push((handler_key, with_span, field_owner));
+                let owner = field_owner.unwrap_or_else(|| {
+                    self.latent.handler_value(
+                        ctx,
+                        with_span,
+                        op_id,
+                        handler.value,
+                        Some(op_short.clone()),
+                    )
+                });
+                ctx.handlers.push((handler_key, with_span, Some(owner)));
             }
             return;
         }
@@ -514,7 +516,11 @@ impl<'a> Collector<'a> {
                 handler_span,
             });
         }
-        ctx.handlers.push((handler_key, with_span, handler_owner));
+        let owner = handler_owner.unwrap_or_else(|| {
+            self.latent
+                .handler_value(ctx, with_span, handler_key.id, handler.value, None)
+        });
+        ctx.handlers.push((handler_key, with_span, Some(owner)));
     }
 
     fn span_free_of_def(&self, span: Span, target: DefinitionId) -> bool {
@@ -606,9 +612,31 @@ impl<'a> Collector<'a> {
     ) -> Option<BTreeMap<String, Option<Owner>>> {
         let mut cur = expr_id;
         while let Expr::Unary { op, value } = &self.ast(ctx.file).expr(cur).value
-            && matches!(op.value.as_str(), "ref" | "^mut")
+            && matches!(op.value.as_str(), "ref" | "^mut" | "mut")
         {
             cur = *value;
+        }
+        if let Expr::Path(path) = &self.ast(ctx.file).expr(cur).value
+            && let Some(id) = self.resolve_def(path.span)
+            && let Some(fields) = ctx.local_record_fields.get(&id)
+        {
+            // The handler may mutate captured state without replacing an
+            // immutable method. Keep each field's independent identity.
+            return Some(
+                fields
+                    .iter()
+                    .filter(|(name, _)| self.is_non_var_record_field(id, name))
+                    .map(|(name, target)| {
+                        let owner = match target {
+                            crate::behavior::KnownFieldTarget::Fn(id) => Owner::Fn(*id),
+                            crate::behavior::KnownFieldTarget::Closure(span) => {
+                                Owner::Closure(*span)
+                            }
+                        };
+                        (name.clone(), Some(owner))
+                    })
+                    .collect(),
+            );
         }
         let Expr::Record { fields, .. } = &self.ast(ctx.file).expr(cur).value else {
             return None;

@@ -265,6 +265,8 @@ pub(super) struct Origin {
     pub storage_read: Option<StorageRead>,
     pub array_extent: Option<ArrayExtent>,
     pub snapshot_provider: Option<Span>,
+    /// The specialization site is independent of access and storage identity.
+    pub function_instance: Option<Span>,
     // A copied node has fresh authority. Its enclosing member's schema
     // determines access when the node is projected from the copy.
     pub clone_member: bool,

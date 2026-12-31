@@ -1150,13 +1150,13 @@ fn main() -> () { let _ = pure_run() }
     let symbols = out["symbols"].as_array().expect("symbol list");
     let find = |name: &str| symbols.iter().find(|s| s["sym"] == name).expect("symbol");
     let store = find("store");
-    assert!(store.get("panic_inputs").is_none());
+    assert!(store.get("behavior_inputs").is_none());
     assert!(store.get("may_panic").is_none());
-    assert_eq!(store["returned_panic"][0]["inputs"][0]["parameter"], 0);
+    assert_eq!(store["returned_behavior"][0]["inputs"][0]["parameter"], 0);
     let run = find("run");
-    assert_eq!(run["panic_inputs"][0]["parameter"], 0);
+    assert_eq!(run["behavior_inputs"][0]["parameter"], 0);
     assert!(run.get("total").is_none());
     let pure = find("pure_run");
-    assert!(pure.get("panic_inputs").is_none());
+    assert!(pure.get("behavior_inputs").is_none());
     assert!(pure.get("may_panic").is_none());
 }

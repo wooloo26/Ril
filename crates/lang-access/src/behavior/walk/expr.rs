@@ -1163,6 +1163,7 @@ impl<'a> Collector<'a> {
                         if let Some(target_id) = self.resolve_def(path.span)
                             && self.program.hir.definition(target_id).kind
                                 == DefinitionKind::Function
+                            && self.program.hir.operation_effect(target_id).is_none()
                         {
                             map.insert(field.name.value.clone(), FactoryFieldTarget::Fn(target_id));
                         }
@@ -1180,6 +1181,7 @@ impl<'a> Collector<'a> {
                 }
             } else if let Some(target_id) = self.resolve_def(field.name.span)
                 && self.program.hir.definition(target_id).kind == DefinitionKind::Function
+                && self.program.hir.operation_effect(target_id).is_none()
             {
                 map.insert(field.name.value.clone(), FactoryFieldTarget::Fn(target_id));
             }
@@ -1271,17 +1273,8 @@ impl<'a> Collector<'a> {
                 if self.program.hir.definition(fn_id).kind != DefinitionKind::Function {
                     return None;
                 }
-                if let Some(imported) = self.imports.behaviors.get(&fn_id) {
-                    if imported.returned_fields.is_empty() {
-                        return None;
-                    }
-                    return Some(
-                        imported
-                            .returned_fields
-                            .iter()
-                            .map(|(k, v)| (k.clone(), KnownFieldTarget::Imported(v.clone())))
-                            .collect(),
-                    );
+                if self.imports.behaviors.contains_key(&fn_id) {
+                    return None;
                 }
                 let fns = self.factory_record_fields(fn_id);
                 (!fns.is_empty()).then(|| {

@@ -1378,6 +1378,7 @@ fn semantic_tokens_color_panic_abort_and_diverge_functions()
         "    let d = may_overflow(0)\n",
         "    recovered(c + d)\n",
         "}\n",
+        "pub fn recursive_caller() -> int { may_overflow(1) }\n",
     );
 
     let mut input = Vec::new();
@@ -1513,8 +1514,12 @@ fn semantic_tokens_color_panic_abort_and_diverge_functions()
     assert_eq!(find_fn("may_overflow", true) & bit_behavior, bit_abort);
     assert_eq!(find_fn("may_overflow", false) & bit_behavior, bit_abort);
 
-    // Caller inherits all three behaviors.
-    assert_eq!(find_fn("caller", true) & bit_behavior, bit_behavior);
+    // The zero case returns before the recursive edge.
+    assert_eq!(
+        find_fn("caller", true) & bit_behavior,
+        bit_panic | bit_diverge
+    );
+    assert_eq!(find_fn("recursive_caller", true) & bit_behavior, bit_abort);
     Ok(())
 }
 

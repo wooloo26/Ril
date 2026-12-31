@@ -355,8 +355,18 @@ fn unhandled_panic_in_main_warns_requires_reason_and_exempts_recover_and_abort()
         "    if x < 0 { panic(\"neg\") } else { x }\n",
         "}\n",
         "fn main() -> () {\n",
-        "    let _ = boom(1)\n",
+        "    let _ = boom(-1)\n",
         "}\n",
+    );
+    let safe = run_exec(
+        &panicking.replace("boom(-1)", "boom(1)"),
+        &LintConfig::default(),
+    )?;
+    assert!(
+        !safe
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "unhandled_panic_in_main")
     );
     let report = run_exec(panicking, &LintConfig::default())?;
     let hits: Vec<_> = report
@@ -378,7 +388,7 @@ fn unhandled_panic_in_main_warns_requires_reason_and_exempts_recover_and_abort()
         "    if x < 0 { panic(\"neg\") } else { x }\n",
         "}\n",
         "fn main() -> () {\n",
-        "    let _ = Panic::recover(\\-> boom(1))\n",
+        "    let _ = Panic::recover(\\-> boom(-1))\n",
         "}\n",
     );
     let rec_report = run_exec(recovered, &LintConfig::default())?;
@@ -434,7 +444,7 @@ fn unhandled_panic_in_main_warns_requires_reason_and_exempts_recover_and_abort()
         "}\n",
         "-- lint: allow(unhandled_panic_in_main)\n",
         "fn main() -> () {\n",
-        "    check(1)\n",
+        "    check(-1)\n",
         "}\n",
     );
     let bare_report = run_exec(bare, &LintConfig::default())?;
@@ -462,7 +472,7 @@ fn unhandled_panic_in_main_warns_requires_reason_and_exempts_recover_and_abort()
         "}\n",
         "-- lint: allow(unhandled_panic_in_main) -- CLI assertions\n",
         "fn main() -> () {\n",
-        "    check(1)\n",
+        "    check(-1)\n",
         "}\n",
     );
     let just_report = run_exec(justified, &LintConfig::default())?;

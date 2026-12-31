@@ -112,6 +112,18 @@ impl Checker<'_> {
         });
     }
 
+    /// Materialize each exit's expression facts before projecting out
+    /// loop-local variables. Only bounds common to all exits survive the join.
+    fn constrain_loop_result(
+        &self,
+        dctx: crate::env::DbmCtx<'_>,
+        dbm: &mut crate::solver::Dbm,
+        expr: ExprId,
+    ) {
+        self.constrain_expr(dctx, dbm, &LOOP_RES_VAL_ATOM, expr);
+        self.seed_expr_ty_refinements_on_atom(dctx, dbm, &LOOP_RES_VAL_ATOM, expr);
+    }
+
     fn export_loop_result_proofs(
         env: &mut Env,
         expr_id: ExprId,
@@ -816,7 +828,7 @@ impl Checker<'_> {
             } else {
                 let mut d = (*exit_env.flow.refinements.dbm).clone();
                 if self.is_int_expr_in(env.ctx.file, exit_expr) {
-                    self.constrain_expr(exit_env.dbm_ctx(), &mut d, &LOOP_RES_VAL_ATOM, exit_expr);
+                    self.constrain_loop_result(exit_env.dbm_ctx(), &mut d, exit_expr);
                 } else if self.ty_has_len(&result_ty) {
                     self.constrain_len_expr(
                         exit_env.dbm_ctx(),
@@ -1705,7 +1717,7 @@ impl Checker<'_> {
                 if body_ty != Ty::Never && !loop_env.flow.refinements.dbm.unsat {
                     if self.is_int_expr_in(env.ctx.file, body) {
                         let (dctx, dbm) = loop_env.split_dbm();
-                        self.constrain_expr(dctx, dbm, &LOOP_RES_VAL_ATOM, body);
+                        self.constrain_loop_result(dctx, dbm, body);
                     } else if self.ty_has_len(&body_ty) {
                         let (dctx, dbm) = loop_env.split_dbm();
                         self.constrain_len_expr(dctx, dbm, &LOOP_RES_LEN_ATOM, body);
@@ -1714,7 +1726,7 @@ impl Checker<'_> {
                 if exit_ty != Ty::Never && !exit_env.flow.refinements.dbm.unsat {
                     if self.is_int_expr_in(env.ctx.file, exit_expr) {
                         let (dctx, dbm) = exit_env.split_dbm();
-                        self.constrain_expr(dctx, dbm, &LOOP_RES_VAL_ATOM, exit_expr);
+                        self.constrain_loop_result(dctx, dbm, exit_expr);
                     } else if self.ty_has_len(&exit_ty) {
                         let (dctx, dbm) = exit_env.split_dbm();
                         self.constrain_len_expr(dctx, dbm, &LOOP_RES_LEN_ATOM, exit_expr);
@@ -1806,7 +1818,7 @@ impl Checker<'_> {
             } else {
                 let mut d = (*loop_env.flow.refinements.dbm).clone();
                 if self.is_int_expr_in(env.ctx.file, body) {
-                    self.constrain_expr(loop_env.dbm_ctx(), &mut d, &LOOP_RES_VAL_ATOM, body);
+                    self.constrain_loop_result(loop_env.dbm_ctx(), &mut d, body);
                 } else if self.ty_has_len(&body_ty) {
                     self.constrain_len_expr(loop_env.dbm_ctx(), &mut d, &LOOP_RES_LEN_ATOM, body);
                 }

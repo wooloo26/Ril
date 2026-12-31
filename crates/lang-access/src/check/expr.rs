@@ -1111,16 +1111,14 @@ impl Analyzer<'_> {
                 let new =
                     !captures.is_empty() && (ctx.expected == Mode::New || has_writable_capture);
                 let mut value = Datum::source(
-                    if captures.is_empty() && !self.program.has_generic_arguments(span) {
-                        decl
-                    } else {
-                        span
-                    },
+                    if captures.is_empty() { decl } else { span },
                     if new { Access::Mut } else { Access::Immutable },
                     new,
                 );
                 for root in &mut value.roots {
                     root.snapshot_provider = Some(decl);
+                    root.function_instance =
+                        self.program.has_generic_arguments(span).then_some(span);
                 }
                 value.live_callable_state = self.named_value_has_live_state(id, ctx, ledger);
                 if let Some(op) = self.operation(id, span) {

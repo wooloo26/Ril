@@ -10,7 +10,8 @@ use lang_syntax::syntax::{Ast, Expr, ExprId, StmtId, StmtKind};
 use lang_ty::TypedProgram;
 
 use super::{
-    BKind, Binding, Call, Collector, Graph, Location, Owner, Suspension, Value, values::Evaluator,
+    Binding, Call, Collector, Graph, Location, Owner, Projection, Suspension, Value,
+    values::Evaluator,
 };
 
 use crate::check::Operation;
@@ -25,6 +26,14 @@ impl Operation {
         let lang_ty::Ty::Callable(signature) = program.bindings.get(&param)?.base_ty() else {
             return None;
         };
+        self.in_signature(program, signature)
+    }
+
+    pub(super) fn in_signature(
+        &self,
+        program: &TypedProgram,
+        signature: &lang_ty::Callable,
+    ) -> Option<Suspension> {
         let effect = signature
             .effects
             .iter()
@@ -143,7 +152,8 @@ impl Graph {
                 // following expression outside this block still runs now.
                 let suffix = Span::new(cut.site.file, cut.site.end, cut.scope.end);
                 dormant.entry(*owner).or_default().push((suffix, rest));
-                self.suspended.entry(*owner).or_default().insert(rest);
+                self.suspended.entry(*handler).or_default().insert(rest);
+                self.cleanups.entry(*handler).or_default();
             } else if let Some(param) = program
                 .hir
                 .resolve(cut.callee)
@@ -161,7 +171,15 @@ impl Graph {
                 full.owner = rest;
                 resumed.push(full);
                 usage.until = Some(until);
-                self.suspended.entry(*owner).or_default().insert(rest);
+                self.suspended.entry(*handler).or_default().insert(rest);
+                let mut cleanup = usage.clone();
+                cleanup.owner = Owner::Cleanup(cut.site);
+                cleanup.cleanup = true;
+                self.cleanups
+                    .entry(*handler)
+                    .or_default()
+                    .insert(cleanup.owner);
+                resumed.push(cleanup);
             }
         }
         let has_producers = !resumed.is_empty()
@@ -169,7 +187,7 @@ impl Graph {
                 .imports
                 .behaviors
                 .values()
-                .any(|b| b.panic_inputs.iter().any(|p| p.until.is_some()));
+                .any(|b| b.behavior_inputs.iter().any(|p| p.until.is_some()));
         self.invoked.extend(resumed);
         if !dormant.is_empty() {
             let relocate = |owner: &mut Owner, at: Span| {
@@ -182,9 +200,7 @@ impl Graph {
                 }
             };
             for (rule, origin) in collector.rules.iter_mut().zip(&collector.origins) {
-                if rule.conclusion.kind == BKind::Panic
-                    && let Some(at) = origin.at
-                {
+                if let Some(at) = origin.at {
                     relocate(&mut rule.conclusion.owner, at);
                 }
             }
@@ -210,6 +226,8 @@ impl Graph {
             let Expr::Block { statements, .. } = &ast.expr(root).value else {
                 continue;
             };
+            let mut defers = Vec::new();
+            let mut direct = true;
             for &stmt in statements {
                 if matches!(
                     ast.stmt(stmt).value.kind,
@@ -222,8 +240,22 @@ impl Graph {
                     && program.hir.is_ctl_operation(op.id)
                 {
                     sites.insert(owner, site);
-                    self.prefixes.insert((owner, op), Owner::Before(site));
+                    let before = Owner::Before(site);
+                    self.prefixes.insert((owner, op), before);
+                    // A straight-line prefix of defer registrations runs
+                    // its cleanups only on resumption or cancellation.
+                    if direct
+                        && matches!(ast.stmt(stmt).value.kind,StmtKind::Expr(id)
+                        if matches!(&ast.expr(id).value,Expr::Call{args,..} if args.iter().all(|a|matches!(ast.expr(a.value).value, Expr::Literal(_) | Expr::Path(_) | Expr::Unit))))
+                    {
+                        self.cleanups.insert(before, defers.into_iter().collect());
+                    }
                     break;
+                }
+                if matches!(ast.stmt(stmt).value.kind, StmtKind::Defer { .. }) {
+                    defers.push(Owner::Defer(ast.stmt(stmt).span));
+                } else {
+                    direct = false;
                 }
             }
         }
@@ -238,16 +270,26 @@ impl Graph {
                 .then_some(Owner::Before(site))
         };
         let mut rules = Vec::new();
-        for (rule, origin) in collector.rules.iter().zip(&collector.origins) {
-            if rule.conclusion.kind == BKind::Panic
-                && let Some(before) = prefix(rule.conclusion.owner, origin.at)
-            {
+        for (index, (rule, origin)) in collector.rules.iter().zip(&collector.origins).enumerate() {
+            if let Some(before) = prefix(rule.conclusion.owner, origin.at) {
+                if let Some(cleanups) = self.cleanups.get(&before)
+                    && rule.premises.iter().any(|p| cleanups.contains(&p.owner))
+                {
+                    continue;
+                }
                 let mut copy = rule.clone();
                 copy.conclusion.owner = before;
-                rules.push((copy, origin.clone()));
+                rules.push((
+                    copy,
+                    origin.clone(),
+                    collector.rule_guards.get(&index).cloned(),
+                ));
             }
         }
-        for (rule, origin) in rules {
+        for (rule, origin, guard) in rules {
+            if let Some(guard) = guard {
+                collector.rule_guards.insert(collector.rules.len(), guard);
+            }
             collector.push_rule(rule, origin);
         }
         let mut invoked = Vec::new();
@@ -270,6 +312,16 @@ impl Evaluator<'_> {
         parameter: usize,
         until: &Suspension,
     ) -> Option<Value> {
+        let op = self.applied_operation(call, parameter, until)?;
+        self.producer_value((file, arg), op)
+    }
+
+    pub(super) fn applied_operation(
+        &self,
+        call: &Call,
+        parameter: usize,
+        until: &Suspension,
+    ) -> Option<Operation> {
         let Owner::Fn(callee) = call.callee else {
             return None;
         };
@@ -277,7 +329,15 @@ impl Evaluator<'_> {
             .program
             .effects
             .callback_types
-            .get(&(call.site, callee, parameter))?;
+            .get(&(call.site, callee, parameter))
+            .or_else(|| {
+                self.program
+                    .callables
+                    .get(&callee)?
+                    .parameters
+                    .get(parameter)
+                    .map(|p| &p.ty)
+            })?;
         let lang_ty::Ty::Callable(signature) = ty.base_ty() else {
             return None;
         };
@@ -287,11 +347,10 @@ impl Evaluator<'_> {
         let definition = hir
             .effect_operations(parent)
             .find(|&id| hir.definition(id).name.value == until.operation)?;
-        let op = Operation {
+        Some(Operation {
             id: definition,
             effect: effect.clone(),
-        };
-        self.producer_value((file, arg), op)
+        })
     }
 
     fn producer_value(&mut self, (file, arg): Location, op: Operation) -> Option<Value> {
@@ -324,9 +383,18 @@ impl Evaluator<'_> {
             }
             _ => return None,
         };
-        self.graph
-            .prefixes
-            .get(&(owner, op))
-            .map(|&prefix| self.callable(prefix))
+        let prefix = *self.graph.prefixes.get(&(owner, op))?;
+        let mut value = self.callable(prefix);
+        if let Some(cleanups) = self.graph.cleanups.get(&prefix) {
+            let sources = value.0.entry(Projection::Cleanup(None)).or_default();
+            for cleanup in cleanups {
+                if let Some(events) = self.graph.behaviors.get(cleanup) {
+                    sources.merge(events);
+                }
+            }
+        } else {
+            value.bound_cleanup();
+        }
+        Some(value)
     }
 }

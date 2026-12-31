@@ -18,7 +18,6 @@ pub fn from_yield<T, @E>(body: fn() @Gen::Yield<T> @E -> ()) -> Iter<T, @E> {
 
 -- Drives `it`, yielding every produced element into the surrounding `@Gen::Yield<T>` handler.
 pub fn to_yield<T, @E>(it: Iter<T, @E>) @Gen::Yield<T> @E -> () {
-    -- lint: allow(may_diverge) -- driving an arbitrary user iterator producer may not terminate
     it._()
 }
 

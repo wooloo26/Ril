@@ -1,10 +1,17 @@
-//! Panic through stored callables. A callable can be *returned* without being
-//! invoked. Keep those dependencies separate until the consuming call supplies
-//! actual arguments. The ordinary Horn graph still owns direct panic facts and
-//! their witnesses.
+//! An invocation activates the behaviors of a callable. Stored callables
+//! and continuations carry dependencies without executing them. Solve
+//! direct events, input dependencies, and the behavior of returned values
+//! together, with the same execution conditions as effect rows.
 
+mod activation;
+mod solve;
+mod sources;
 mod suspension;
 mod values;
+
+use crate::{check::Operation, guard::Guard};
+pub use sources::{BehaviorCondition, BehaviorInput, ReturnedBehavior};
+use sources::{Input, Origin, Source, Sources, Value};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,7 +37,9 @@ pub enum Payload {
 #[serde(rename_all = "snake_case")]
 pub enum Projection {
     Call(Option<Payload>),
+    Cleanup(Option<Payload>),
     ResumeResult(Option<Payload>, Option<Payload>),
+    CleanupResult(Option<Payload>, Option<Payload>),
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -41,220 +50,32 @@ pub struct Suspension {
     pub operation: String,
 }
 
+/// An operation provided to a callback by its enclosing function. An
+/// implementation that never uses this effect does not run the handler.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-pub struct PanicInput {
+pub struct HandlerUse {
     pub parameter: usize,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub in_defer: bool,
-    pub projection: Projection,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub until: Option<Suspension>,
+    pub operation: Suspension,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ReturnedPanic {
-    pub projection: Projection,
-    pub may_panic: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub defer_panic: bool,
-    pub inputs: Vec<PanicInput>,
+impl Projection {
+    const ALL: [Self; 4] = [
+        Self::Call(None),
+        Self::Cleanup(None),
+        Self::ResumeResult(None, None),
+        Self::CleanupResult(None, None),
+    ];
 }
 
 type Location = (FileId, ExprId);
-type Slot = (Owner, PanicInput);
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct Sources {
-    unknown: bool,
-    owners: BTreeSet<Owner>,
-    inputs: BTreeSet<Slot>,
-    defer_unknown: bool,
-    defer_owners: BTreeSet<Owner>,
-}
-
-impl Sources {
-    fn unknown() -> Self {
-        Self {
-            unknown: true,
-            ..Self::default()
-        }
-    }
-
-    fn merge(&mut self, other: &Self) {
-        self.unknown |= other.unknown;
-        self.owners.extend(&other.owners);
-        self.inputs.extend(other.inputs.iter().cloned());
-        self.defer_unknown |= other.defer_unknown;
-        self.defer_owners.extend(&other.defer_owners);
-    }
-
-    fn in_defer(mut self) -> Self {
-        self.defer_unknown |= self.unknown;
-        self.defer_owners.extend(&self.owners);
-        self.inputs = self
-            .inputs
-            .into_iter()
-            .map(|(owner, mut input)| {
-                input.in_defer = true;
-                (owner, input)
-            })
-            .collect();
-        self
-    }
-
-    fn until(&mut self, stop: &Suspension) {
-        self.inputs = std::mem::take(&mut self.inputs)
-            .into_iter()
-            .map(|(owner, mut input)| {
-                input.until = Some(stop.clone());
-                (owner, input)
-            })
-            .collect();
-    }
-
-    fn exported(&self, owner: Owner) -> Vec<PanicInput> {
-        self.inputs
-            .iter()
-            .filter(|(o, _)| *o == owner)
-            .filter(|(_, slot)| {
-                // A full invocation already covers the prefix.
-                slot.until.is_none()
-                    || !self.inputs.contains(&(
-                        owner,
-                        PanicInput {
-                            until: None,
-                            ..slot.clone()
-                        },
-                    ))
-            })
-            .map(|(_, slot)| slot.clone())
-            .collect()
-    }
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct Value(BTreeMap<Projection, Sources>);
-
-impl Value {
-    fn single(sources: Sources) -> Self {
-        Self(BTreeMap::from([(Projection::Call(None), sources)]))
-    }
-
-    fn unknown() -> Self {
-        Self(BTreeMap::from([
-            (Projection::Call(None), Sources::unknown()),
-            (Projection::ResumeResult(None, None), Sources::unknown()),
-        ]))
-    }
-
-    fn merge(&mut self, other: &Self) {
-        for (key, sources) in &other.0 {
-            self.0.entry(key.clone()).or_default().merge(sources);
-        }
-    }
-
-    fn field(&mut self, key: Payload, value: Self) {
-        for (projection, sources) in value.0 {
-            let dest = match projection {
-                Projection::Call(_) => Projection::Call(Some(key.clone())),
-                Projection::ResumeResult(_, result) => {
-                    Projection::ResumeResult(Some(key.clone()), result)
-                }
-            };
-            self.0.entry(dest).or_default().merge(&sources);
-        }
-    }
-
-    fn flattened(self) -> Self {
-        let mut out = Self::default();
-        for (key, sources) in self.0 {
-            let dest = match key {
-                Projection::Call(_) => Projection::Call(None),
-                Projection::ResumeResult(_, result) => Projection::ResumeResult(None, result),
-            };
-            out.0.entry(dest).or_default().merge(&sources);
-        }
-        out
-    }
-
-    fn all(&self) -> Sources {
-        let mut result = Sources::default();
-        for (projection, sources) in &self.0 {
-            if matches!(projection, Projection::Call(_)) {
-                result.merge(sources);
-            }
-        }
-        result
-    }
-
-    fn project(&self, key: &Payload) -> Self {
-        let mut result = Self::default();
-        for (projection, sources) in &self.0 {
-            let (base, dest) = match projection {
-                Projection::Call(item) => (item, Projection::Call(None)),
-                Projection::ResumeResult(item, result) => {
-                    (item, Projection::ResumeResult(None, result.clone()))
-                }
-            };
-            if let Some(item) = base {
-                if item == key {
-                    result.0.entry(dest).or_default().merge(sources);
-                }
-            } else {
-                let mut selected = sources.clone();
-                selected.inputs = selected
-                    .inputs
-                    .into_iter()
-                    .map(|(owner, mut input)| {
-                        match &mut input.projection {
-                            Projection::Call(slot) => {
-                                slot.get_or_insert_with(|| key.clone());
-                            }
-                            Projection::ResumeResult(slot, result) => {
-                                let target = if matches!(projection, Projection::Call(_)) {
-                                    result
-                                } else {
-                                    slot
-                                };
-                                target.get_or_insert_with(|| key.clone());
-                            }
-                        }
-                        (owner, input)
-                    })
-                    .collect();
-                result.0.entry(dest).or_default().merge(&selected);
-            }
-        }
-        result
-    }
-
-    /// The continuation can return a new callable. Its behavior belongs to
-    /// the returned value, separate from executing the suspended computation.
-    fn resumed(&self) -> Self {
-        let mut out = Self::default();
-        for (key, sources) in &self.0 {
-            if let Projection::ResumeResult(_, item) = key {
-                out.0
-                    .entry(Projection::Call(item.clone()))
-                    .or_default()
-                    .merge(sources);
-                out.0
-                    .entry(Projection::ResumeResult(None, item.clone()))
-                    .or_default()
-                    .merge(sources);
-            }
-        }
-        out
-    }
-
-    fn grow(&mut self, other: &Self) -> bool {
-        if self == other {
-            return false;
-        }
-        let old = self.clone();
-        self.merge(other);
-        *self != old
-    }
+fn parameters(program: &TypedProgram, owner: Owner) -> Option<&lang_ty::execution::Parameters> {
+    let span = match owner {
+        Owner::Fn(id) => program.hir.definition(id).name.span,
+        Owner::Closure(span) => span,
+        _ => return None,
+    };
+    program.proofs.execution.parameters.get(&span)
 }
 
 #[derive(Debug)]
@@ -274,6 +95,11 @@ struct Call {
 #[derive(Clone, Debug)]
 struct Invocation {
     owner: Owner,
+    cleanup: bool,
+    recovering: bool,
+    arena: bool,
+    handlers: Vec<(Operation, Option<Owner>)>,
+    selection: Option<Payload>,
     value: Location,
     span: Span,
     until: Option<Suspension>,
@@ -282,7 +108,7 @@ struct Invocation {
 #[derive(Default)]
 pub(super) struct Graph {
     bindings: BTreeMap<DefinitionId, Binding>,
-    calls: BTreeMap<Span, Call>,
+    calls: BTreeMap<Span, BTreeMap<Owner, Call>>,
     invoked: Vec<Invocation>,
     bodies: BTreeMap<Owner, Vec<Location>>,
     handlers: BTreeMap<Span, Vec<Owner>>,
@@ -291,9 +117,10 @@ pub(super) struct Graph {
     recursive: Vec<(Owner, Span)>,
     loops: Vec<Vec<PatternId>>,
     loop_values: BTreeMap<DefinitionId, Value>,
-    closure_inputs: BTreeMap<Owner, BTreeSet<DefinitionId>>,
     returns: BTreeMap<Owner, Value>,
-    demands: BTreeMap<Owner, Sources>,
+    behaviors: BTreeMap<Owner, Sources>,
+    /// Owners of cleanups active across a suspension.
+    cleanups: BTreeMap<Owner, BTreeSet<Owner>>,
     suspended: BTreeMap<Owner, BTreeSet<Owner>>,
     prefixes: BTreeMap<(Owner, crate::check::Operation), Owner>,
 }
@@ -324,28 +151,6 @@ impl Graph {
 
     pub(super) fn recursive_call(&mut self, owner: Owner, span: Span) {
         self.recursive.push((owner, span));
-    }
-
-    pub(super) fn closure_input(&mut self, owner: Owner, input: DefinitionId) {
-        if matches!(owner, Owner::Closure(_)) {
-            self.closure_inputs.entry(owner).or_default().insert(input);
-        }
-    }
-
-    pub(super) fn lacks_exclusion(
-        &self,
-        program: &TypedProgram,
-        owner: Owner,
-        behavior: ForbiddenBehavior,
-    ) -> bool {
-        if behavior == ForbiddenBehavior::Panic {
-            return self.has_inputs(owner);
-        }
-        behavior != ForbiddenBehavior::Ctl && self.closure_inputs.get(&owner).is_some_and(|inputs| {
-            inputs.iter().any(|input| {
-                !matches!(program.bindings.get(input).map(Ty::base_ty), Some(Ty::Callable(c)) if c.forbids_behavior(behavior))
-            })
-        })
     }
 
     pub(super) fn enter_loop(&mut self, inits: &[lang_syntax::syntax::LoopInit]) {
@@ -451,8 +256,8 @@ impl Graph {
     }
 
     pub(super) fn call(&mut self, span: Span, callee: Owner, args: Vec<Option<ExprId>>) {
-        self.calls.insert(
-            span,
+        self.calls.entry(span).or_default().insert(
+            callee,
             Call {
                 site: span,
                 callee,
@@ -461,83 +266,128 @@ impl Graph {
         );
     }
 
+    pub(super) fn handler_value(
+        &mut self,
+        ctx: &WalkCtx,
+        span: Span,
+        operation: DefinitionId,
+        expr: ExprId,
+        field: Option<String>,
+    ) -> Owner {
+        let owner = Owner::Handler(span, operation);
+        self.invoked.push(Invocation {
+            owner,
+            span,
+            cleanup: false,
+            recovering: false,
+            arena: ctx.arena_depth > 0,
+            handlers: Vec::new(),
+            selection: field.map(Payload::Field),
+            value: (ctx.file, expr),
+            until: None,
+        });
+        owner
+    }
+
     pub(super) fn invoke(&mut self, ctx: &WalkCtx, span: Span, expr: ExprId) {
+        self.invocation(ctx, span, expr, false, false);
+    }
+
+    pub(super) fn invocation(
+        &mut self,
+        ctx: &WalkCtx,
+        span: Span,
+        expr: ExprId,
+        cleanup: bool,
+        recovering: bool,
+    ) {
         for owner in std::iter::once(ctx.owner).chain(ctx.active_post_defers.iter().copied()) {
             self.invoked.push(Invocation {
                 owner,
                 value: (ctx.file, expr),
                 span,
+                cleanup,
+                recovering,
+                arena: ctx.arena_depth > 0,
+                handlers: ctx
+                    .handlers
+                    .iter()
+                    .map(|(op, _, owner)| (op.clone(), *owner))
+                    .collect(),
+                selection: None,
                 until: None,
             });
         }
+    }
+
+    pub(super) fn upper_facts(&self) -> BTreeSet<BFact> {
+        self.behaviors
+            .iter()
+            .flat_map(|(&owner, sources)| {
+                sources
+                    .0
+                    .keys()
+                    .filter(|src| !src.cleanup_only)
+                    .map(move |src| BFact {
+                        owner,
+                        kind: src.kind,
+                    })
+            })
+            .collect()
     }
 
     pub(super) fn proves_value(
         &self,
         program: &TypedProgram,
         value: Location,
-        facts: &BTreeSet<BFact>,
+        behavior: ForbiddenBehavior,
     ) -> bool {
-        let sources = values::Evaluator::new(self, program).value(value).all();
-        !sources.unknown
-            && sources.inputs.is_empty()
-            && !sources.owners.iter().any(|owner| {
-                facts.contains(&BFact {
-                    owner: *owner,
-                    kind: BKind::Panic,
-                })
+        !values::Evaluator::new(self, program)
+            .value(value)
+            .action(false)
+            .0
+            .keys()
+            .any(|s| !s.cleanup_only && s.kind.violates(behavior))
+    }
+
+    pub(super) fn lacks_exclusion(&self, owner: Owner, behavior: ForbiddenBehavior) -> bool {
+        self.behaviors.get(&owner).is_some_and(|s| {
+            s.0.keys().any(|src| {
+                !src.cleanup_only
+                    && matches!(src.origin, Origin::Input(..))
+                    && src.kind.violates(behavior)
             })
+        })
     }
 
-    pub(super) fn inputs(&self, owner: Owner) -> Vec<PanicInput> {
-        self.demands
+    pub(super) fn summary(
+        &self,
+        program: &TypedProgram,
+        owner: Owner,
+    ) -> (Vec<BehaviorCondition>, Vec<BehaviorInput>) {
+        self.behaviors
             .get(&owner)
-            .map(|s| s.exported(owner))
+            .map(|s| s.export(program, owner))
             .unwrap_or_default()
-    }
-
-    pub(super) fn depends_on_capture(&self, owner: Owner) -> bool {
-        self.demands
-            .get(&owner)
-            .is_some_and(|s| s.inputs.iter().any(|(caller, _)| *caller != owner))
-    }
-
-    fn has_inputs(&self, owner: Owner) -> bool {
-        self.demands
-            .get(&owner)
-            .is_some_and(|s| !s.inputs.is_empty())
     }
 
     pub(super) fn returned(
         &self,
+        program: &TypedProgram,
         owner: Owner,
-        facts: &BTreeSet<BFact>,
-    ) -> Option<Vec<ReturnedPanic>> {
+    ) -> Option<Vec<ReturnedBehavior>> {
         Some(
             self.returns
                 .get(&owner)?
                 .0
                 .iter()
-                .map(|(payload, sources)| {
-                    let may_panic = sources.unknown
-                        || sources.owners.iter().any(|&source| {
-                            facts.contains(&BFact {
-                                owner: source,
-                                kind: BKind::Panic,
-                            })
-                        })
-                        || sources.inputs.iter().any(|(o, _)| *o != owner);
-                    ReturnedPanic {
-                        projection: payload.clone(),
-                        may_panic,
-                        defer_panic: sources.defer_unknown
-                            || sources.defer_owners.iter().any(|&source| {
-                                facts.contains(&BFact {
-                                    owner: source,
-                                    kind: BKind::Panic,
-                                })
-                            }),
-                        inputs: sources.exported(owner),
+                .filter(|(_, sources)| !sources.0.is_empty())
+                .map(|(projection, sources)| {
+                    let (behaviors, inputs) = sources.export(program, owner);
+                    ReturnedBehavior {
+                        projection: projection.clone(),
+                        behaviors,
+                        inputs,
                     }
                 })
                 .collect(),
@@ -549,211 +399,8 @@ fn carries(program: &TypedProgram, ty: &Ty) -> bool {
     program.extract_ctl_callable(ty).is_some() || crate::check::carries_callable(program, ty)
 }
 
-impl Graph {
-    fn initialize(&mut self, collector: &Collector<'_>) {
-        for (&def, summary) in &collector.imports.behaviors {
-            let owner = Owner::Fn(def);
-            let inputs = &mut self.demands.entry(owner).or_default().inputs;
-            inputs.extend(summary.panic_inputs.iter().cloned().map(|p| (owner, p)));
-            if let Some(outputs) = &summary.returned_panic {
-                self.returns.insert(
-                    owner,
-                    Value(
-                        outputs
-                            .iter()
-                            .map(|out| {
-                                let inputs =
-                                    out.inputs.iter().cloned().map(|p| (owner, p)).collect();
-                                (
-                                    out.projection.clone(),
-                                    Sources {
-                                        unknown: out.may_panic,
-                                        defer_unknown: out.defer_panic,
-                                        inputs,
-                                        ..Sources::default()
-                                    },
-                                )
-                            })
-                            .collect(),
-                    ),
-                );
-            }
-        }
-        self.bodies.retain(|&owner, _| {
-            let call = match owner {
-                Owner::Fn(id) => collector.program.callables.get(&id),
-                Owner::Closure(span) => match collector.program.types.get(&span) {
-                    Some(Ty::Callable(c)) => Some(c),
-                    _ => None,
-                },
-                _ => None,
-            };
-            call.is_some_and(|c| carries(collector.program, &c.result))
-        });
-        for owner in self.bodies.keys() {
-            self.returns.entry(*owner).or_default();
-        }
-    }
-
-    fn solve(&mut self, collector: &mut Collector<'_>) {
-        self.split_suspensions(collector);
-        self.initialize(collector);
-        let mut edges: Vec<_> = self
-            .recursive
-            .iter()
-            .map(|&(owner, span)| (owner, owner, Some(span)))
-            .collect();
-        for (rule, origin) in collector.rules.iter().zip(&collector.origins) {
-            if let [
-                BFact {
-                    owner: from,
-                    kind: BKind::Panic,
-                },
-            ] = rule.premises.as_slice()
-                && rule.conclusion.kind == BKind::Panic
-            {
-                edges.push((*from, rule.conclusion.owner, origin.at));
-            }
-        }
-        // Both lattices are finite. A return contains a set of origins per
-        // payload, and an invocation consumes a set of formal inputs. A cycle
-        // can only add an origin or a formal already present in the program.
-        let contributions = loop {
-            let mut evaluator = values::Evaluator::new(self, collector.program);
-            let mut outputs = Vec::new();
-            for (&owner, expressions) in &self.bodies {
-                let mut value = Value::default();
-                for &expr in expressions {
-                    value.merge(&evaluator.value(expr));
-                }
-                outputs.push((owner, value));
-            }
-            let loops: Vec<_> = self
-                .loop_values
-                .keys()
-                .map(|&def| (def, evaluator.initializers(def)))
-                .collect();
-            let exits: Vec<_> = self
-                .scopes
-                .iter()
-                .map(|(&owner, &expr)| (owner, evaluator.value(expr)))
-                .collect();
-            let mut contributions = Vec::new();
-            for usage in &self.invoked {
-                let mut sources = evaluator.value(usage.value).all();
-                if let Some(until) = &usage.until {
-                    sources.until(until);
-                }
-                contributions.push((usage.owner, Some(usage.span), sources));
-            }
-            for &(source, target, span) in &edges {
-                let Some(deps) = self.demands.get(&source) else {
-                    continue;
-                };
-                if deps.inputs.is_empty() {
-                    continue;
-                }
-                let sources = if let Some(site) = span
-                    && let Some(call) = self.calls.get(&site)
-                    && call.callee == source
-                {
-                    evaluator.substitute(deps, site.file, call)
-                } else {
-                    deps.clone()
-                };
-                contributions.push((target, span, sources));
-            }
-            let mut changed = false;
-            for (def, value) in loops {
-                changed |= self.loop_values.entry(def).or_default().grow(&value);
-            }
-            for (owner, output) in outputs {
-                changed |= self.returns.entry(owner).or_default().grow(&output);
-            }
-            for (owner, output) in exits {
-                changed |= self.exits.entry(owner).or_default().grow(&output);
-            }
-            for (owner, _, sources) in &contributions {
-                if sources.inputs.is_empty() {
-                    continue;
-                }
-                let inputs = &mut self.demands.entry(*owner).or_default().inputs;
-                let before = inputs.len();
-                inputs.extend(sources.inputs.iter().cloned().map(|(origin, mut slot)| {
-                    slot.in_defer |= matches!(owner, Owner::Defer(_));
-                    (origin, slot)
-                }));
-                changed |= before != inputs.len();
-            }
-            if !changed {
-                break contributions;
-            }
-        };
-        let mut cleanup_sites = BTreeSet::new();
-        for (owner, span, sources) in contributions {
-            let origin = RuleOrigin {
-                at: span,
-                call: None,
-                cause: Some(WitnessCause::IndirectCall),
-                detail: Some("invocation through a stored callable or continuation".to_owned()),
-                follow_premise: None,
-            };
-            // An argument actually invoked during cleanup must satisfy the
-            // implicit panic exclusion even when the caller has no @no clause.
-            if let Some(site) = span
-                && !matches!(owner, Owner::Defer(_))
-                && (sources.defer_unknown || !sources.defer_owners.is_empty())
-            {
-                let cleanup = Owner::Defer(site);
-                if cleanup_sites.insert(site) {
-                    let parent = if let Owner::Fn(id) = owner {
-                        Some(id)
-                    } else {
-                        None
-                    };
-                    collector.defer_records.push((
-                        site,
-                        parent,
-                        cleanup,
-                        Owner::PostDefer(site),
-                        false,
-                    ));
-                }
-                if sources.defer_unknown {
-                    collector.seed(cleanup, BKind::Panic, origin.clone());
-                }
-                for source in sources.defer_owners {
-                    collector.link(
-                        source,
-                        cleanup,
-                        BKind::Panic,
-                        RuleOrigin {
-                            follow_premise: Some(0),
-                            ..origin.clone()
-                        },
-                    );
-                }
-            }
-            if sources.unknown {
-                collector.seed(owner, BKind::Panic, origin.clone());
-            }
-            for source in sources.owners {
-                collector.link(
-                    source,
-                    owner,
-                    BKind::Panic,
-                    RuleOrigin {
-                        follow_premise: Some(0),
-                        ..origin.clone()
-                    },
-                );
-            }
-        }
-    }
-}
-
 impl Collector<'_> {
-    pub(super) fn propagate_callback_panics(&mut self) {
+    pub(super) fn propagate_behaviors(&mut self) {
         let mut graph = std::mem::take(&mut self.latent);
         graph.solve(self);
         self.latent = graph;

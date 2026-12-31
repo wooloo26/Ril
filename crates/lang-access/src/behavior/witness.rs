@@ -82,7 +82,8 @@ impl<'a> Collector<'a> {
     }
 
     pub(super) fn solve_and_extract(mut self, all_fns: Vec<DefinitionId>) -> BehaviorAnalysis {
-        let (facts, derived_by) = horn::solve_with_witnesses(&self.rules);
+        let (direct_facts, derived_by) = horn::solve_with_witnesses(&self.rules);
+        let facts = self.latent.upper_facts();
         let own_rules: Vec<horn::Rule<BFact>> =
             self.rules
                 .iter()
@@ -132,10 +133,6 @@ impl<'a> Collector<'a> {
                             .summaries
                             .get(&target_id)
                             .is_some_and(|s| !s.invoked.is_empty())
-                            || self
-                                .defer_invoked
-                                .get(&target_id)
-                                .is_some_and(|s| !s.is_empty())
                             || self
                                 .defer_effects
                                 .get(&target_id)
@@ -258,6 +255,7 @@ impl<'a> Collector<'a> {
                     }
                 }
             }
+            let (direct_behaviors, behavior_inputs) = self.latent.summary(self.program, owner);
             let summary = BehaviorSummary {
                 effect_conditions: self
                     .analysis
@@ -285,11 +283,10 @@ impl<'a> Collector<'a> {
                     owner,
                     kind: BKind::Block,
                 }),
-                may_panic: self.latent.depends_on_capture(owner)
-                    || facts.contains(&BFact {
-                        owner,
-                        kind: BKind::Panic,
-                    }),
+                may_panic: facts.contains(&BFact {
+                    owner,
+                    kind: BKind::Panic,
+                }),
                 may_abort: facts.contains(&BFact {
                     owner,
                     kind: BKind::Abort,
@@ -298,13 +295,9 @@ impl<'a> Collector<'a> {
                     owner,
                     kind: BKind::Diverge,
                 }),
-                panic_inputs: self.latent.inputs(owner),
-                returned_panic: self.latent.returned(owner, &facts),
-                defer_invoked: self
-                    .defer_invoked
-                    .get(&fn_id)
-                    .map(|s| s.iter().copied().collect())
-                    .unwrap_or_default(),
+                direct_behaviors,
+                behavior_inputs,
+                returned_behavior: self.latent.returned(self.program, owner),
                 defer_effects: self
                     .defer_effects
                     .get(&fn_id)
@@ -353,6 +346,7 @@ impl<'a> Collector<'a> {
                 owner,
                 kind: BKind::GcAlloc,
             });
+            let (direct_behaviors, behavior_inputs) = self.latent.summary(self.program, owner);
             let behavior = BehaviorSummary {
                 effect_conditions: Vec::new(),
                 may_gc: closure_may_gc,
@@ -375,11 +369,10 @@ impl<'a> Collector<'a> {
                     owner,
                     kind: BKind::Block,
                 }),
-                may_panic: self.latent.depends_on_capture(owner)
-                    || facts.contains(&BFact {
-                        owner,
-                        kind: BKind::Panic,
-                    }),
+                may_panic: facts.contains(&BFact {
+                    owner,
+                    kind: BKind::Panic,
+                }),
                 may_abort: facts.contains(&BFact {
                     owner,
                     kind: BKind::Abort,
@@ -388,9 +381,9 @@ impl<'a> Collector<'a> {
                     owner,
                     kind: BKind::Diverge,
                 }),
-                panic_inputs: self.latent.inputs(owner),
-                returned_panic: self.latent.returned(owner, &facts),
-                defer_invoked: Vec::new(),
+                direct_behaviors,
+                behavior_inputs,
+                returned_behavior: self.latent.returned(self.program, owner),
                 defer_effects: Vec::new(),
                 returned_fields: BTreeMap::new(),
                 installed_ops: BTreeMap::new(),
@@ -408,6 +401,7 @@ impl<'a> Collector<'a> {
 
         // Extract hard `E0628` defer-panic sites (implicit `@no(ctl, panic)`) for user-file `defer` statements,
         // and record proved `DeferDoublePanic` direct abort origins.
+        let facts = direct_facts;
         for &(defer_span, enclosing_fn, defer_owner, post_owner, nested_in_defer) in
             &self.defer_records
         {
@@ -451,27 +445,14 @@ impl<'a> Collector<'a> {
                 });
             }
         }
-        for &(call_span, enclosing_fn, cb_owner) in &self.defer_callback_records {
-            if facts.contains(&BFact {
-                owner: cb_owner,
-                kind: BKind::Panic,
-            }) {
-                out.direct_aborts.push(DirectBehaviorSite {
-                    span: call_span,
-                    enclosing_fn,
-                    cause: WitnessCause::DeferDoublePanic,
-                    detail: Some("panicking callback invoked in callee defer".into()),
-                    explicit: false,
-                });
-            }
-        }
-
         // Evaluate `@no(...)` contracts and `no = ["gc"]` package requirements.
         for check in &self.forbid_checks {
             let kind = BKind::from_forbidden(check.behavior);
             match check.target {
                 super::ForbidTarget::Value(file, expr)
-                    if self.latent.proves_value(self.program, (file, expr), &facts) => {}
+                    if self
+                        .latent
+                        .proves_value(self.program, (file, expr), check.behavior) => {}
                 super::ForbidTarget::Value(..) | super::ForbidTarget::OpaqueMissing => {
                     out.forbid_violations.push(super::ForbidViolation {
                         span: check.span,
@@ -483,10 +464,7 @@ impl<'a> Collector<'a> {
                 }
                 super::ForbidTarget::Owner(owner) => {
                     let fact = BFact { owner, kind };
-                    if self
-                        .latent
-                        .lacks_exclusion(self.program, owner, check.behavior)
-                        && !facts.contains(&fact)
+                    if self.latent.lacks_exclusion(owner, check.behavior) && !facts.contains(&fact)
                     {
                         out.forbid_violations.push(super::ForbidViolation {
                             span: check.span,

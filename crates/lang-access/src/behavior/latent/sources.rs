@@ -1,0 +1,403 @@
+//! Behavior sources carried in a value. Selecting an action and selecting a
+//! field are independent: unwinding a continuation never evaluates its body.
+
+use super::*;
+use crate::guard::{Condition, Guard};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BehaviorCondition {
+    pub kind: BKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleanup_only: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via_handlers: Vec<HandlerUse>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Condition,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BehaviorInput {
+    pub kind: BKind,
+    pub parameter: usize,
+    pub projection: Projection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required: Option<BKind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handled: Vec<Suspension>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_defer: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleanup_only: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via_handlers: Vec<HandlerUse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<Suspension>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Condition,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReturnedBehavior {
+    pub projection: Projection,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub behaviors: Vec<BehaviorCondition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<BehaviorInput>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct Input {
+    pub parameter: usize,
+    pub projection: Projection,
+    pub required: Option<BKind>,
+    pub handled: Vec<Suspension>,
+    pub until: Option<Suspension>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Origin {
+    Unknown,
+    Known(BFact),
+    Input(Owner, Input),
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct Source {
+    pub kind: BKind,
+    pub origin: Origin,
+    pub in_defer: bool,
+    /// Recovery is suspended during cleanup, including across wrappers.
+    pub cleanup_only: bool,
+    pub via_handlers: BTreeSet<(Owner, HandlerUse)>,
+}
+
+impl Source {
+    pub(super) fn direct(fact: BFact) -> Self {
+        Self {
+            kind: fact.kind,
+            origin: Origin::Known(fact),
+            in_defer: false,
+            cleanup_only: false,
+            via_handlers: BTreeSet::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct Sources(pub BTreeMap<Source, Guard>);
+
+impl Sources {
+    pub(super) fn insert(&mut self, source: Source, when: Guard) -> bool {
+        if when.impossible() {
+            return false;
+        }
+        match self.0.entry(source) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(when);
+                true
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => entry.get_mut().join(&when),
+        }
+    }
+
+    pub(super) fn possible(origin: Origin, cleanup: bool) -> Self {
+        let mut value = Self::default();
+        for kind in BKind::ALL {
+            if !cleanup || kind.in_cleanup() {
+                value.insert(
+                    Source {
+                        kind,
+                        origin: origin.clone(),
+                        in_defer: false,
+                        cleanup_only: false,
+                        via_handlers: BTreeSet::new(),
+                    },
+                    Guard::default(),
+                );
+            }
+        }
+        value
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) {
+        for (src, when) in &other.0 {
+            self.insert(src.clone(), when.clone());
+        }
+    }
+
+    pub(super) fn guarded(&mut self, guard: &Guard) {
+        if !guard.unconditional() {
+            self.0.retain(|_, when| {
+                *when = when.and(guard);
+                !when.impossible()
+            });
+        }
+    }
+
+    pub(super) fn map_inputs(&mut self, mut change: impl FnMut(&mut Input)) {
+        for (mut source, guard) in std::mem::take(&mut self.0) {
+            if let Origin::Input(_, slot) = &mut source.origin {
+                change(slot);
+            }
+            self.insert(source, guard);
+        }
+    }
+
+    pub(super) fn until(&mut self, stop: &Suspension) {
+        self.map_inputs(|slot| slot.until = Some(stop.clone()));
+    }
+
+    /// Export only stable argument positions. A captured input still unknown
+    /// at this boundary becomes a conservative direct contribution.
+    pub(super) fn export(
+        &self,
+        program: &TypedProgram,
+        owner: Owner,
+    ) -> (Vec<BehaviorCondition>, Vec<BehaviorInput>) {
+        let mut behaviors = BTreeMap::new();
+        let mut inputs = Vec::new();
+        let params = parameters(program, owner);
+        for (source, guard) in &self.0 {
+            let via_handlers = source
+                .via_handlers
+                .iter()
+                .filter(|(o, _)| *o == owner)
+                .map(|(_, h)| h.clone())
+                .collect::<Vec<_>>();
+            if let Origin::Input(origin, input) = &source.origin
+                && *origin == owner
+            {
+                inputs.push(BehaviorInput {
+                    kind: source.kind,
+                    parameter: input.parameter,
+                    projection: input.projection.clone(),
+                    required: input.required,
+                    handled: input.handled.clone(),
+                    until: input.until.clone(),
+                    in_defer: source.in_defer,
+                    cleanup_only: source.cleanup_only,
+                    via_handlers,
+                    when: guard.export(params),
+                });
+            } else {
+                behaviors
+                    .entry((source.kind, source.cleanup_only, via_handlers))
+                    .or_insert_with(Guard::never)
+                    .join(guard);
+            }
+        }
+        (
+            behaviors
+                .into_iter()
+                .map(
+                    |((kind, cleanup_only, via_handlers), guard)| BehaviorCondition {
+                        kind,
+                        cleanup_only,
+                        via_handlers,
+                        when: guard.export(params),
+                    },
+                )
+                .collect(),
+            inputs,
+        )
+    }
+
+    pub(super) fn import_inputs(&mut self, owner: Owner, inputs: &[BehaviorInput]) {
+        for input in inputs {
+            self.insert(
+                Source {
+                    kind: input.kind,
+                    origin: Origin::Input(
+                        owner,
+                        Input {
+                            parameter: input.parameter,
+                            projection: input.projection.clone(),
+                            required: input.required,
+                            handled: input.handled.clone(),
+                            until: input.until.clone(),
+                        },
+                    ),
+                    in_defer: input.in_defer,
+                    cleanup_only: input.cleanup_only,
+                    via_handlers: input
+                        .via_handlers
+                        .iter()
+                        .cloned()
+                        .map(|h| (owner, h))
+                        .collect(),
+                },
+                Guard::import(&input.when),
+            );
+        }
+    }
+}
+
+impl Projection {
+    pub(super) fn is_cleanup(&self) -> bool {
+        matches!(self, Self::Cleanup(_) | Self::CleanupResult(..))
+    }
+
+    pub(super) fn is_result(&self) -> bool {
+        matches!(self, Self::ResumeResult(..) | Self::CleanupResult(..))
+    }
+
+    pub(super) fn base(&self) -> &Option<Payload> {
+        match self {
+            Self::Call(base)
+            | Self::Cleanup(base)
+            | Self::ResumeResult(base, _)
+            | Self::CleanupResult(base, _) => base,
+        }
+    }
+
+    pub(super) fn result(&self) -> &Option<Payload> {
+        match self {
+            Self::Call(_) | Self::Cleanup(_) => &None,
+            Self::ResumeResult(_, output) | Self::CleanupResult(_, output) => output,
+        }
+    }
+
+    pub(super) fn with_base(&self, key: Option<Payload>) -> Self {
+        match self {
+            Self::Call(_) => Self::Call(key),
+            Self::Cleanup(_) => Self::Cleanup(key),
+            Self::ResumeResult(_, res) => Self::ResumeResult(key, res.clone()),
+            Self::CleanupResult(_, res) => Self::CleanupResult(key, res.clone()),
+        }
+    }
+
+    fn select(&mut self, key: &Payload, after: bool) {
+        let selected = match self {
+            Self::Call(base) | Self::Cleanup(base) => base,
+            Self::ResumeResult(base, out) | Self::CleanupResult(base, out) => {
+                if after {
+                    out
+                } else {
+                    base
+                }
+            }
+        };
+        selected.get_or_insert_with(|| key.clone());
+    }
+
+    pub(super) fn successor(&self) -> Self {
+        if self.is_cleanup() {
+            Self::CleanupResult(None, self.base().clone())
+        } else {
+            Self::ResumeResult(None, self.base().clone())
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct Value(pub BTreeMap<Projection, Sources>);
+
+impl Value {
+    pub(super) fn single(sources: Sources) -> Self {
+        Self(BTreeMap::from([(Projection::Call(None), sources)]))
+    }
+
+    pub(super) fn unknown() -> Self {
+        Self(
+            Projection::ALL
+                .into_iter()
+                .map(|key| {
+                    let sources = Sources::possible(Origin::Unknown, key.is_cleanup());
+                    (key, sources)
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) {
+        for (key, sources) in &other.0 {
+            self.0.entry(key.clone()).or_default().merge(sources);
+        }
+    }
+
+    pub(super) fn guarded(mut self, guard: &Guard) -> Self {
+        for sources in self.0.values_mut() {
+            sources.guarded(guard);
+        }
+        self
+    }
+
+    pub(super) fn field(&mut self, key: Payload, value: Self) {
+        for (projection, sources) in value.0 {
+            self.0
+                .entry(projection.with_base(Some(key.clone())))
+                .or_default()
+                .merge(&sources);
+        }
+    }
+
+    pub(super) fn flattened(self) -> Self {
+        let mut out = Self::default();
+        for (key, sources) in self.0 {
+            out.0
+                .entry(key.with_base(None))
+                .or_default()
+                .merge(&sources);
+        }
+        out
+    }
+
+    pub(super) fn action(&self, cleanup: bool) -> Sources {
+        let mut result = Sources::default();
+        for (key, sources) in &self.0 {
+            if !key.is_result() && key.is_cleanup() == cleanup {
+                result.merge(sources);
+            }
+        }
+        result
+    }
+
+    pub(super) fn project(&self, key: &Payload) -> Self {
+        let mut result = Self::default();
+        for (projection, sources) in &self.0 {
+            if projection.base().as_ref().is_some_and(|k| k != key) {
+                continue;
+            }
+            let mut selected = sources.clone();
+            if projection.base().is_none() {
+                selected.map_inputs(|input| {
+                    let after = input.projection.is_result() && !projection.is_result();
+                    input.projection.select(key, after);
+                });
+            }
+            result
+                .0
+                .entry(projection.with_base(None))
+                .or_default()
+                .merge(&selected);
+        }
+        result
+    }
+
+    /// Subsequent steps share a finite approximation to a recursive result.
+    pub(super) fn resumed(&self) -> Self {
+        let mut out = Self::default();
+        for (key, sources) in &self.0 {
+            if key.is_result() {
+                let item = key.result().clone();
+                let dest = if key.is_cleanup() {
+                    Projection::Cleanup(item)
+                } else {
+                    Projection::Call(item)
+                };
+                out.0.entry(dest.successor()).or_default().merge(sources);
+                out.0.entry(dest).or_default().merge(sources);
+            }
+        }
+        out
+    }
+
+    pub(super) fn grow(&mut self, other: &Self) -> bool {
+        if self == other {
+            return false;
+        }
+        let old = self.clone();
+        self.merge(other);
+        *self != old
+    }
+}

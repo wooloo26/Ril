@@ -6,7 +6,7 @@ use lang_syntax::syntax::{Expr, ExprId, GuardArm, Member, StmtKind};
 use lang_ty::{Ty, TypedProgram};
 
 use super::{
-    Binding, Call, Graph, Location, Owner, PanicInput, Payload, Projection, Sources, Value,
+    Binding, Graph, Guard, Input, Location, Origin, Owner, Payload, Projection, Sources, Value,
 };
 
 /// Reads a single iteration of the interprocedural solution. A local binding
@@ -35,15 +35,72 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(super) fn callable(&self, owner: Owner) -> Value {
-        let mut sources = Sources::default();
-        sources.owners.insert(owner);
-        if let Some(deps) = self.graph.demands.get(&owner) {
-            sources.inputs.extend(deps.inputs.iter().cloned());
+        Value::single(
+            self.graph
+                .behaviors
+                .get(&owner)
+                .cloned()
+                .unwrap_or_default(),
+        )
+    }
+
+    fn continuation(&self, owner: Owner, handler: Owner) -> Value {
+        let mut k = self.callable(owner);
+        for &rest in self.graph.suspended.get(&handler).into_iter().flatten() {
+            k.merge(&self.callable(rest));
         }
-        Value::single(sources)
+        if let Some(cleanups) = self.graph.cleanups.get(&handler) {
+            let sources = k.0.entry(Projection::Cleanup(None)).or_default();
+            for cleanup in cleanups {
+                if let Some(behavior) = self.graph.behaviors.get(cleanup) {
+                    sources.merge(behavior);
+                }
+            }
+        } else {
+            k.bound_cleanup();
+        }
+        if let Some(exit) = self.graph.exits.get(&handler) {
+            for (component, effects) in &exit.0 {
+                if !component.is_result() {
+                    k.0.entry(component.successor()).or_default().merge(effects);
+                }
+            }
+        }
+        k
     }
 
     fn binding(&mut self, def: DefinitionId, selection: Option<&Payload>) -> Value {
+        let mut value = self.binding_value(def, selection);
+        // The arrow written inside an effect declaration excludes the
+        // enclosing effect itself. Its value type at each occurrence carries
+        // that label with its actual type arguments.
+        if self.program.hir.operation_effect(def).is_none()
+            && let Some(ty) = self.program.bindings.get(&def)
+        {
+            let variants;
+            let selected = match (ty.base_ty(), selection) {
+                (ty, None) => Some(ty),
+                (Ty::Record(fields, _), Some(Payload::Field(name))) => {
+                    fields.get(name).map(|f| &f.ty)
+                }
+                (Ty::Tuple(items), Some(Payload::Tuple(i))) => items.get(*i).map(|item| &item.ty),
+                (Ty::Adt(adt), Some(Payload::Variant(tag, i))) => {
+                    variants = self.program.sum_variants_ref(adt);
+                    variants
+                        .as_ref()
+                        .and_then(|fields| fields.get(tag))
+                        .and_then(|items| items.get(*i))
+                }
+                _ => None,
+            };
+            if let Some(ty) = selected {
+                value.restrict(self.program, ty, &[]);
+            }
+        }
+        value
+    }
+
+    fn binding_value(&mut self, def: DefinitionId, selection: Option<&Payload>) -> Value {
         if let Some(val) = self.graph.loop_values.get(&def) {
             return match selection {
                 Some(key) => val.project(key),
@@ -51,6 +108,22 @@ impl<'a> Evaluator<'a> {
             };
         }
         let Some(binding) = self.graph.bindings.get(&def) else {
+            // A first-class control operation has no function body to
+            // visit. Handling is decided at invocation, using its instance.
+            if self.program.hir.is_ctl_operation(def) {
+                let mut sources = Sources::default();
+                sources.insert(
+                    super::Source {
+                        kind: super::BKind::Ctl,
+                        origin: Origin::Unknown,
+                        in_defer: false,
+                        cleanup_only: false,
+                        via_handlers: BTreeSet::new(),
+                    },
+                    Guard::default(),
+                );
+                return Value::single(sources);
+            }
             return match self.program.hir.definition(def).kind {
                 DefinitionKind::Function | DefinitionKind::Primitive(_) => {
                     self.callable(Owner::Fn(def))
@@ -60,51 +133,26 @@ impl<'a> Evaluator<'a> {
             };
         };
         match binding {
-            Binding::Continuation(owner, handler) => {
-                let mut k = self.callable(*owner);
-                for &rest in self.graph.suspended.get(owner).into_iter().flatten() {
-                    k.merge(&self.callable(rest));
-                }
-                if let Some(exit) = self.graph.exits.get(handler) {
-                    for (component, effects) in &exit.0 {
-                        if let Projection::Call(item) = component {
-                            k.0.entry(Projection::ResumeResult(None, item.clone()))
-                                .or_default()
-                                .merge(effects);
-                        }
-                    }
-                }
-                k
-            }
+            Binding::Continuation(owner, handler) => self.continuation(*owner, *handler),
             Binding::Parameter(owner, parameter) => {
                 let mut value = Value::default();
-                for (projection, key) in [
-                    (Projection::Call(selection.cloned()), Projection::Call(None)),
-                    (
-                        Projection::ResumeResult(selection.cloned(), None),
-                        Projection::ResumeResult(None, None),
-                    ),
-                ] {
-                    if matches!(projection, Projection::ResumeResult(..))
-                        && matches!(
-                            self.program.bindings.get(&def).map(Ty::base_ty),
-                            Some(Ty::Callable(_))
-                        )
-                    {
+                let ordinary = matches!(
+                    self.program.bindings.get(&def).map(Ty::base_ty),
+                    Some(Ty::Callable(_))
+                );
+                for key in Projection::ALL {
+                    if ordinary && key.is_result() {
                         continue;
                     }
-                    let input = PanicInput {
+                    let input = Input {
                         parameter: *parameter,
-                        in_defer: false,
-                        projection,
+                        projection: key.with_base(selection.cloned()),
+                        required: None,
+                        handled: Vec::new(),
                         until: None,
                     };
-                    value
-                        .0
-                        .entry(key)
-                        .or_default()
-                        .inputs
-                        .insert((*owner, input));
+                    let sources = Sources::possible(Origin::Input(*owner, input), key.is_cleanup());
+                    value.0.insert(key, sources);
                 }
                 value
             }
@@ -134,140 +182,16 @@ impl<'a> Evaluator<'a> {
         out
     }
 
-    fn excludes_panic(&self, ty: &Ty, selection: Option<&Payload>) -> bool {
-        let proved = |ty: &Ty| {
-            let signature = match ty.base_ty() {
-                Ty::Callable(c) => Some(c.as_ref()),
-                _ => self.program.extract_ctl_callable(ty),
-            };
-            signature.is_some_and(|c| c.forbids_behavior(super::ForbiddenBehavior::Panic))
-        };
-        match (ty.base_ty(), selection) {
-            (ty, None) => proved(ty),
-            (Ty::Record(fields, _), Some(Payload::Field(key))) => {
-                fields.get(key).is_some_and(|field| proved(&field.ty))
-            }
-            (Ty::Tuple(items), Some(Payload::Tuple(i))) => {
-                items.get(*i).is_some_and(|item| proved(&item.ty))
-            }
-            (Ty::Adt(adt), Some(Payload::Variant(tag, i))) => {
-                self.program.sum_variants_ref(adt).is_some_and(|variants| {
-                    variants
-                        .get(tag)
-                        .and_then(|items| items.get(*i))
-                        .is_some_and(proved)
-                })
-            }
-            _ => false,
-        }
-    }
-
-    fn argument(&mut self, file: FileId, call: &Call, input: &PanicInput) -> Value {
-        let Some(&Some(arg)) = call.args.get(input.parameter) else {
-            return Value::unknown();
-        };
-        match &input.projection {
-            Projection::Call(payload)
-                if self
-                    .program
-                    .types
-                    .get(&self.program.hir.file(file).ast.expr(arg).span)
-                    .is_some_and(|ty| self.excludes_panic(ty, payload.as_ref())) =>
-            {
-                Value::default()
-            }
-            Projection::Call(None)
-                if let Some(until) = &input.until
-                    && let Some(value) =
-                        self.until_suspension((file, arg), call, input.parameter, until) =>
-            {
-                value
-            }
-            Projection::Call(payload) => self.selected((file, arg), payload.as_ref()),
-            Projection::ResumeResult(payload, result) => {
-                let v = self.selected((file, arg), payload.as_ref()).resumed();
-                if let Some(key) = result {
-                    v.project(key)
-                } else {
-                    v
-                }
-            }
-        }
-    }
-
-    pub(super) fn substitute(&mut self, src: &Sources, file: FileId, call: &Call) -> Sources {
-        let mut out = src.clone();
-        out.inputs.clear();
-        for (owner, input) in &src.inputs {
-            if *owner == call.callee {
-                let actual = self.argument(file, call, input).all();
-                out.merge(&if input.in_defer {
-                    actual.in_defer()
-                } else {
-                    actual
-                });
-            } else {
-                out.inputs.insert((*owner, input.clone()));
-            }
-        }
-        out
-    }
-
-    fn returned(&mut self, result: &Value, file: FileId, call: &Call) -> Value {
-        let mut out = Value::default();
-        for (key, src) in &result.0 {
-            // A forwarded value retains the individual callable fields of
-            // the actual argument, including a step obtained by resumption.
-            if matches!(
-                key,
-                Projection::Call(None) | Projection::ResumeResult(None, None)
-            ) && src.owners.is_empty()
-                && !src.unknown
-            {
-                for (owner, input) in &src.inputs {
-                    if *owner != call.callee {
-                        out.0
-                            .entry(key.clone())
-                            .or_default()
-                            .inputs
-                            .insert((*owner, input.clone()));
-                        continue;
-                    }
-                    let actual = self.argument(file, call, input);
-                    for (part, sources) in actual.0 {
-                        if let Projection::Call(item) = part {
-                            let dest = match key {
-                                Projection::Call(_) => Projection::Call(item),
-                                Projection::ResumeResult(_, _) => {
-                                    Projection::ResumeResult(None, item)
-                                }
-                            };
-                            out.0.entry(dest).or_default().merge(&if input.in_defer {
-                                sources.in_defer()
-                            } else {
-                                sources
-                            });
-                        }
-                    }
-                }
-            } else {
-                out.0
-                    .entry(key.clone())
-                    .or_default()
-                    .merge(&self.substitute(src, file, call));
-            }
-        }
-        out
-    }
-
-    fn selected(&mut self, loc: Location, selection: Option<&Payload>) -> Value {
+    pub(super) fn selected(&mut self, loc: Location, selection: Option<&Payload>) -> Value {
         let (file, expr) = loc;
         let node = self.program.hir.file(file).ast.expr(expr);
         if let Expr::Path(path) = &node.value
             && let Some(id) = self.resolve(path.span)
             && selection.is_some()
         {
-            return self.binding(id, selection);
+            return self
+                .binding(id, selection)
+                .guarded(&Guard::at(self.program, node.span));
         }
         let value = self.value(loc);
         match selection {
@@ -288,25 +212,60 @@ impl<'a> Evaluator<'a> {
         let (file, id) = loc;
         let ast = &self.program.hir.file(file).ast;
         let node = ast.expr(id);
-        if let Some(ty) = self.program.types.get(&node.span) {
-            if matches!(ty.base_ty(), Ty::Callable(c) if c.forbids_behavior(super::ForbiddenBehavior::Panic))
-            {
-                return Value::default();
-            }
-            if !super::carries(self.program, ty) {
-                return Value::default();
-            }
+        let guard = Guard::at(self.program, node.span);
+        let ty = self.program.types.get(&node.span);
+        if guard.impossible()
+            || ty.is_some_and(|ty| {
+                !matches!(ty, Ty::Unknown | Ty::Infer(_)) && !super::carries(self.program, ty)
+            })
+        {
+            return Value::default();
         }
-        if let Some(call) = self.graph.calls.get(&node.span) {
-            let Some(result) = self.graph.returns.get(&call.callee) else {
-                return Value::unknown();
-            };
-            return self.returned(result, file, call);
+        let mut value = self.raw(loc).guarded(&guard);
+        if let Some(ty) = ty {
+            value.restrict(self.program, ty, &[]);
+        }
+        value
+    }
+
+    fn raw(&mut self, (file, id): Location) -> Value {
+        let ast = &self.program.hir.file(file).ast;
+        let node = ast.expr(id);
+        if let Some(calls) = self.graph.calls.get(&node.span) {
+            let mut value = Value::default();
+            for call in calls.values() {
+                if let Some(result) = self.graph.returns.get(&call.callee) {
+                    value.merge(&self.returned(result, call));
+                } else {
+                    value.merge(&Value::unknown());
+                }
+            }
+            return value;
         }
         match &node.value {
             Expr::Path(path) => self
                 .resolve(path.span)
                 .map_or_else(Value::unknown, |def| self.binding(def, None)),
+            Expr::DynamicMember { args: None, .. } => {
+                if let Some(&target) = self
+                    .program
+                    .staging
+                    .concrete_dynamic_targets
+                    .get(&node.span)
+                {
+                    self.binding(target, None)
+                } else {
+                    let candidates = self.program.pending_function_targets(node.span);
+                    if candidates.is_empty() {
+                        return Value::unknown();
+                    }
+                    let mut result = Value::default();
+                    for target in candidates {
+                        result.merge(&self.binding(target, None));
+                    }
+                    result
+                }
+            }
             Expr::Closure { .. } | Expr::Accessor(_) => self.callable(Owner::Closure(node.span)),
             Expr::Block { statements, .. } => {
                 let mut result = statements
@@ -348,6 +307,32 @@ impl<'a> Evaluator<'a> {
                 if let DefinitionKind::Variant(_) = self.program.hir.definition(def).kind {
                     let tag = &self.program.hir.definition(def).name.value;
                     let mut value = Value::default();
+                    if self.program.packed_tuple_payloads.contains(&node.span)
+                        && let [arg] = args.as_slice()
+                    {
+                        let parts = self.value((file, arg.value));
+                        let count =
+                            self.program
+                                .types
+                                .get(&ast.expr(arg.value).span)
+                                .and_then(|t| {
+                                    if let Ty::Tuple(parts) = t.base_ty() {
+                                        Some(parts.len())
+                                    } else {
+                                        None
+                                    }
+                                });
+                        let Some(count) = count else {
+                            return parts.flattened();
+                        };
+                        for i in 0..count {
+                            value.field(
+                                Payload::Variant(tag.clone(), i),
+                                parts.project(&Payload::Tuple(i)),
+                            );
+                        }
+                        return value;
+                    }
                     for (idx, arg) in args.iter().enumerate() {
                         value.field(
                             Payload::Variant(tag.clone(), idx),

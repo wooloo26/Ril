@@ -653,7 +653,8 @@ impl<'p> Analyzer<'p> {
                     Self::known_closure(&closures, root).is_some()
                         || root.storage_read.is_none()
                             && root.region.selection.is_empty()
-                            && aliases.contains_key(&root.region.source)
+                            && aliases
+                                .contains_key(&root.function_instance.unwrap_or(root.region.source))
                 })
             });
         if let Some(target) = &target {
@@ -1114,7 +1115,7 @@ impl<'p> Analyzer<'p> {
                         .state
                         .iter()
                         .all(|clause| clause.kind != StateKind::Environment))
-                .then_some((owner, (id, fun)))
+                .then_some((root.function_instance.unwrap_or(owner), (id, fun)))
             })
             .collect()
     }

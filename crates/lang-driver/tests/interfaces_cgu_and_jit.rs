@@ -1306,3 +1306,115 @@ pub fn use_it<@E>(run: bool, k: Ctl<fn() @E -> ()>) @E -> () {
         ],
     )
 }
+
+#[test]
+fn imported_behavior_guards_cover_all_inputs_and_implicit_kinds() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub eff Pause { fn park() @ctl -> () }
+pub fn activate<@E>(run: bool, f: fn() @E -> ()) @E -> () { if run { f() } }
+pub type(sub) nom Job(fn() -> int)
+pub fn wrap(f: fn() -> int) -> Job { Job::(f) }
+pub fn force(n: U62, j: Job) -> int { if n <= 1 { return 0 }; j._() }
+pub fn run(n: U62) -> int { if n > 1 { panic("now") }; 0 }
+pub fn returned(n: U62) -> fn() -> int { \-> if n <= 1 { 42 } else { panic("later") } }
+pub fn cancel(k: Ctl<fn() -> ()>) -> () { Ctl::unwind(k) }
+pub fn spin(flag:bool) -> () { if flag { spin(flag) } }
+"#,
+        &[
+            (
+                "fn test(f: fn() @Lib::Pause -> ()) @no(alloc, ctl, panic, abort, block, diverge, Lib::Pause) -> () { Lib::activate(false, f) }",
+                None,
+            ),
+            (
+                "fn test(f: fn() @Lib::Pause -> ()) @Lib::Pause @no(ctl) -> () { Lib::activate(true, f) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test(j: Lib::Job, n: 0..=1) @no(alloc, ctl, panic, abort, block, diverge) -> int { Lib::force(n, j) }",
+                None,
+            ),
+            (
+                "fn test(j: Lib::Job) @no(block) -> int { Lib::force(2, j) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test(j: Lib::Job) @no(alloc) -> int { Lib::force(2, j) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test(j: Lib::Job) @no(gc) -> int { Lib::force(2, j) }",
+                Some("E0628"),
+            ),
+            ("fn test() @no(panic) -> int { Lib::run(1) }", None),
+            ("fn test() @no(panic) -> int { Lib::run(2) }", Some("E0628")),
+            (
+                "fn test() @no(panic) -> int { let f = Lib::returned(1); f() }",
+                None,
+            ),
+            (
+                "fn test() @no(panic) -> int { let f = Lib::returned(2); f() }",
+                Some("E0628"),
+            ),
+            (
+                "fn test(k: Ctl<fn() -> ()>) @no(panic, ctl) -> () { Lib::cancel(k) }",
+                None,
+            ),
+            (
+                "fn test(k: Ctl<fn() -> ()>) @no(block) -> () { Lib::cancel(k) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(abort, diverge) -> () { Lib::spin(false) }",
+                None,
+            ),
+            (
+                "fn test() @no(abort) -> () { Lib::spin(true) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(diverge) -> () { Lib::spin(true) }",
+                Some("E0628"),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn imported_handler_behavior_follows_the_callback_and_captures() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub eff Ask { fn get() -> int }
+pub fn installed(f: fn() -> int, body: fn() @Ask -> int) -> int {
+    with Ask::get = \-> f()
+    body()
+}
+pub fn direct(f: fn() -> int) -> int {
+    with Ask::get = f
+    Ask::get()
+}
+"#,
+        &[
+            (
+                r#"fn test() @no(alloc, block, panic) -> int { Lib::installed(\-> 0, \-> Lib::Ask::get()) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> int { Lib::installed(\-> panic("not called"), \-> 0) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> int { Lib::installed(\-> panic("called"), \-> Lib::Ask::get()) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(panic) -> int { Lib::direct(\-> 0) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> int { Lib::direct(\-> panic("called")) }"#,
+                Some("E0628"),
+            ),
+        ],
+    )
+}

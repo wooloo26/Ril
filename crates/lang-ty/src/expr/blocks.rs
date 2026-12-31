@@ -453,6 +453,12 @@ impl Checker<'_> {
             let last = idx + 1 == statements.len();
             let stmt_span = self.ast(env.ctx.file).stmt(item).span;
             inputs.before_statement(self.hir, env, stmt_span);
+            if matches!(
+                self.ast(env.ctx.file).stmt(item).value.kind,
+                StmtKind::With(_) | StmtKind::Defer { .. }
+            ) {
+                self.record_execution(env, stmt_span);
+            }
             if let StmtKind::WithCall { call, binding } =
                 self.ast(env.ctx.file).stmt(item).value.kind
             {
@@ -775,6 +781,12 @@ impl Checker<'_> {
             let last = idx + 1 == statements.len();
             let stmt_span = self.ast(env.ctx.file).stmt(item).span;
             inputs.before_statement(self.hir, env, stmt_span);
+            if matches!(
+                self.ast(env.ctx.file).stmt(item).value.kind,
+                StmtKind::With(_) | StmtKind::Defer { .. }
+            ) {
+                self.record_execution(env, stmt_span);
+            }
             if let StmtKind::WithCall { call, binding } =
                 self.ast(env.ctx.file).stmt(item).value.kind
             {

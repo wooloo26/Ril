@@ -1,0 +1,380 @@
+//! Guarded fixed point. Normalize direct sources to their enclosing owner
+//! after each step. Keep input sources symbolic until a caller supplies a
+//! value. Once stable, materialize the live Horn edges for witnesses.
+
+use super::*;
+use crate::horn;
+use values::Evaluator;
+
+struct Step {
+    owner: Owner,
+    site: Option<Span>,
+    sources: Sources,
+    /// A contribution from an existing Horn edge preserves the original
+    /// diagnostic, including the specialized reason for a direct event.
+    rule: Option<usize>,
+}
+
+impl Graph {
+    fn initialize(&mut self, collector: &Collector<'_>) {
+        for (&def, summary) in &collector.imports.behaviors {
+            let owner = Owner::Fn(def);
+            self.behaviors
+                .entry(owner)
+                .or_default()
+                .import_inputs(owner, &summary.behavior_inputs);
+            for item in summary
+                .direct_behaviors
+                .iter()
+                .filter(|e| e.cleanup_only || !e.via_handlers.is_empty())
+            {
+                let mut source = Source::direct(BFact {
+                    owner,
+                    kind: item.kind,
+                });
+                source.cleanup_only = item.cleanup_only;
+                source.via_handlers = item
+                    .via_handlers
+                    .iter()
+                    .cloned()
+                    .map(|h| (owner, h))
+                    .collect();
+                self.behaviors
+                    .entry(owner)
+                    .or_default()
+                    .insert(source, Guard::import(&item.when));
+            }
+            if let Some(outputs) = &summary.returned_behavior {
+                let mut value = Value::default();
+                for out in outputs {
+                    let sources = value.0.entry(out.projection.clone()).or_default();
+                    sources.import_inputs(owner, &out.inputs);
+                    for fact in &out.behaviors {
+                        sources.insert(
+                            Source {
+                                kind: fact.kind,
+                                origin: Origin::Unknown,
+                                in_defer: false,
+                                cleanup_only: fact.cleanup_only,
+                                via_handlers: fact
+                                    .via_handlers
+                                    .iter()
+                                    .cloned()
+                                    .map(|h| (owner, h))
+                                    .collect(),
+                            },
+                            Guard::import(&fact.when),
+                        );
+                    }
+                }
+                self.returns.insert(owner, value);
+            }
+        }
+        self.bodies.retain(|&owner, _| {
+            let signature = match owner {
+                Owner::Fn(id) => collector.program.callables.get(&id),
+                Owner::Closure(span) => match collector.program.types.get(&span) {
+                    Some(Ty::Callable(c)) => Some(c),
+                    _ => None,
+                },
+                _ => None,
+            };
+            signature.is_some_and(|c| carries(collector.program, &c.result))
+        });
+        for owner in self.bodies.keys() {
+            self.returns.entry(*owner).or_default();
+        }
+    }
+
+    fn recursive_edges(&self, collector: &mut Collector<'_>) {
+        // A recursive invocation can change its arguments, for example
+        // swapping two callbacks, even though the owner is unchanged.
+        for &(owner, site) in &self.recursive {
+            for kind in BKind::ALL {
+                let fact = BFact { owner, kind };
+                collector.push_rule(
+                    horn::Rule {
+                        premises: vec![fact],
+                        conclusion: fact,
+                    },
+                    RuleOrigin {
+                        at: Some(site),
+                        call: None,
+                        cause: None,
+                        detail: None,
+                        follow_premise: Some(0),
+                    },
+                );
+            }
+        }
+    }
+
+    fn rule_step(
+        &self,
+        evaluator: &mut Evaluator<'_>,
+        rule: &horn::Rule<BFact>,
+        site: Option<Span>,
+        condition: &Guard,
+    ) -> Sources {
+        let mut result = Sources::default();
+        if condition.impossible() {
+            return result;
+        }
+        match rule.premises.as_slice() {
+            [] => {
+                result.insert(Source::direct(rule.conclusion), condition.clone());
+            }
+            [input] => {
+                let Some(available) = self.behaviors.get(&input.owner) else {
+                    return result;
+                };
+                let call = site.and_then(|s| self.calls.get(&s)?.get(&input.owner));
+                let uses = evaluator.activate(available, input.kind, call);
+                for (mut contribution, required) in uses.0 {
+                    if contribution.kind != rule.conclusion.kind {
+                        if let Origin::Input(_, slot) = &mut contribution.origin {
+                            slot.required.get_or_insert(contribution.kind);
+                        }
+                        contribution.kind = rule.conclusion.kind;
+                    }
+                    result.insert(contribution, condition.and(&required));
+                }
+            }
+            // A joint trigger (such as a second failure during cleanup)
+            // requires a path satisfying each of its direct premises.
+            facts => {
+                let mut when = condition.clone();
+                for fact in facts {
+                    let Some(required) = self
+                        .behaviors
+                        .get(&fact.owner)
+                        .and_then(|s| s.0.get(&Source::direct(*fact)))
+                    else {
+                        return result;
+                    };
+                    when = when.and(required);
+                }
+                result.insert(Source::direct(rule.conclusion), when);
+            }
+        }
+        result
+    }
+
+    fn merge_step(&mut self, step: &Step) -> bool {
+        if step.sources.0.is_empty() {
+            return false;
+        }
+        let summary = self.behaviors.entry(step.owner).or_default();
+        let mut changed = false;
+        for (src, guard) in &step.sources.0 {
+            let mut normalized = if matches!(src.origin, Origin::Input(..)) {
+                let mut source = src.clone();
+                source.in_defer |= matches!(step.owner, Owner::Defer(_));
+                source
+            } else {
+                Source::direct(BFact {
+                    owner: step.owner,
+                    kind: src.kind,
+                })
+            };
+            normalized.via_handlers.clone_from(&src.via_handlers);
+            normalized.cleanup_only =
+                src.cleanup_only && !src.in_defer && !matches!(step.owner, Owner::Defer(_));
+            changed |= summary.insert(normalized, guard.clone());
+        }
+        changed
+    }
+
+    pub(super) fn solve(&mut self, collector: &mut Collector<'_>) {
+        self.recursive_edges(collector);
+        self.split_suspensions(collector);
+        self.initialize(collector);
+        let program = collector.program;
+        let conditions: Vec<_> = collector
+            .origins
+            .iter()
+            .enumerate()
+            .map(|(idx, origin)| {
+                let guard = origin
+                    .at
+                    .map(|at| Guard::at(program, at))
+                    .unwrap_or_default();
+                if let Some(extra) = collector.rule_guards.get(&idx) {
+                    guard.and(extra)
+                } else {
+                    guard
+                }
+            })
+            .collect();
+        let stable = loop {
+            let mut evaluator = Evaluator::new(self, program);
+            let mut steps = Vec::with_capacity(collector.rules.len() + self.invoked.len());
+            for (index, ((rule, origin), condition)) in collector
+                .rules
+                .iter()
+                .zip(&collector.origins)
+                .zip(&conditions)
+                .enumerate()
+            {
+                let sources = self.rule_step(&mut evaluator, rule, origin.at, condition);
+                if !sources.0.is_empty() {
+                    steps.push(Step {
+                        owner: rule.conclusion.owner,
+                        site: origin.at,
+                        sources,
+                        rule: Some(index),
+                    });
+                }
+            }
+            for usage in &self.invoked {
+                let sources = evaluator.invocation(usage);
+                if !sources.0.is_empty() {
+                    steps.push(Step {
+                        owner: usage.owner,
+                        site: Some(usage.span),
+                        sources,
+                        rule: None,
+                    });
+                }
+            }
+            let mut outputs = Vec::new();
+            for (&owner, expressions) in &self.bodies {
+                let mut value = Value::default();
+                for &expr in expressions {
+                    value.merge(&evaluator.value(expr));
+                }
+                outputs.push((owner, value));
+            }
+            let loops: Vec<_> = self
+                .loop_values
+                .keys()
+                .map(|&def| (def, evaluator.initializers(def)))
+                .collect();
+            let exits: Vec<_> = self
+                .scopes
+                .iter()
+                .map(|(&owner, &expr)| (owner, evaluator.value(expr)))
+                .collect();
+            let mut changed = false;
+            for (def, value) in loops {
+                changed |= self.loop_values.entry(def).or_default().grow(&value);
+            }
+            for (owner, value) in outputs {
+                changed |= self.returns.entry(owner).or_default().grow(&value);
+            }
+            for (owner, value) in exits {
+                changed |= self.exits.entry(owner).or_default().grow(&value);
+            }
+            for step in &steps {
+                changed |= self.merge_step(step);
+            }
+            if !changed {
+                break steps;
+            }
+        };
+        Self::materialize(collector, stable);
+    }
+
+    fn materialize(collector: &mut Collector<'_>, steps: Vec<Step>) {
+        let old = std::mem::take(&mut collector.rules);
+        let origins = std::mem::take(&mut collector.origins);
+        let mut cleanups = BTreeSet::new();
+        let mut opaque_calls = BTreeSet::new();
+        for step in steps {
+            let mut retained = false;
+            for source in step.sources.0.keys() {
+                if source.cleanup_only && !source.in_defer && !matches!(step.owner, Owner::Defer(_))
+                {
+                    continue;
+                }
+                let premise = match source.origin {
+                    Origin::Input(..) => continue,
+                    _ if source.cleanup_only => None,
+                    Origin::Known(fact) => Some(fact),
+                    Origin::Unknown => None,
+                };
+                if source.kind == BKind::Diverge
+                    && matches!(source.origin, Origin::Unknown)
+                    && let Some(span) = step.site
+                    && opaque_calls.insert(span)
+                {
+                    collector
+                        .direct_diverges
+                        .push(crate::behavior::DirectBehaviorSite {
+                            span,
+                            enclosing_fn: match step.owner {
+                                Owner::Fn(id) => Some(id),
+                                Owner::Closure(at) => collector
+                                    .closures_meta
+                                    .iter()
+                                    .find(|c| c.span == at)
+                                    .and_then(|c| c.enclosing),
+                                _ => None,
+                            },
+                            cause: WitnessCause::IndirectCall,
+                            detail: None,
+                            explicit: false,
+                        });
+                }
+                let origin = RuleOrigin {
+                    at: step.site,
+                    call: None,
+                    cause: Some(WitnessCause::IndirectCall),
+                    detail: Some("invocation through a callable or continuation".to_owned()),
+                    follow_premise: premise.map(|_| 0),
+                };
+                if let Some(site) = step.site
+                    && source.in_defer
+                    && source.kind == BKind::Panic
+                    && !matches!(step.owner, Owner::Defer(_))
+                {
+                    let cleanup = Owner::Defer(site);
+                    if cleanups.insert(site) {
+                        let parent = if let Owner::Fn(id) = step.owner {
+                            Some(id)
+                        } else {
+                            None
+                        };
+                        collector.defer_records.push((
+                            site,
+                            parent,
+                            cleanup,
+                            Owner::PostDefer(site),
+                            false,
+                        ));
+                    }
+                    collector.push_rule(
+                        horn::Rule {
+                            premises: premise.into_iter().collect(),
+                            conclusion: BFact {
+                                owner: cleanup,
+                                kind: source.kind,
+                            },
+                        },
+                        origin.clone(),
+                    );
+                }
+                if let Some(index) = step.rule
+                    && let (Some(rule), Some(original)) = (old.get(index), origins.get(index))
+                    && (rule.premises.len() != 1 || rule.premises.first() == premise.as_ref())
+                {
+                    if !retained {
+                        collector.push_rule(rule.clone(), original.clone());
+                        retained = true;
+                    }
+                    continue;
+                }
+                collector.push_rule(
+                    horn::Rule {
+                        premises: premise.into_iter().collect(),
+                        conclusion: BFact {
+                            owner: step.owner,
+                            kind: source.kind,
+                        },
+                    },
+                    origin,
+                );
+            }
+        }
+    }
+}

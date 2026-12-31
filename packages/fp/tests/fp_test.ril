@@ -128,7 +128,6 @@ fn fp_nogc_effects_c11_boundary() @no(gc) -> () {
     Test::assert(cnt == exp3)
 }
 
--- lint: expect(may_diverge) -- this test deliberately calls opaque functions returned by combinators
 meta[Test::Case]
 fn fp_fn_gc_and_order_slice() -> () {
     let double_then_inc = Fn::then(\x: int -> x * 2, \x -> x + 1)
@@ -307,6 +306,16 @@ sub Proven {
         Gen::start<int>(\-> Gen::Yield<int>::send(42)) |> Gen::collect()
     }
 
+    pkg fn prefix(step: Gen::Step<int>, n: 0..=1) -> new []int {
+        Gen::take_collect(step, n)
+    }
+
+    pkg fn empty_pipeline() -> new []int {
+        Iter::from_yield<int>(\-> panic("empty iterator started"))
+            |> Iter::take(0)
+            |> Iter::collect()
+    }
+
     pkg fn first(later: fn() -> ()) -> ?int {
         let step = Gen::start<int>(\-> {
             Gen::Yield<int>::send(42)
@@ -329,6 +338,12 @@ fn fp_pure_producers_callbacks_and_continuations() -> () {
     Test::assert_eq(Proven::zip(), [(1, 10), (2, 11)])
     Test::assert_eq(Proven::generator(), [42])
     Test::assert_eq(Proven::first(\-> panic("closed generator resumed")), Some(42))
+    let paused = Gen::start<int>(\-> {
+        Gen::Yield<int>::send(42)
+        panic("taking one resumed the producer")
+    })
+    Test::assert_eq(Proven::prefix(paused, 1), [42])
+    Test::assert_eq(Proven::empty_pipeline(), [])
     let numbered = Iter::enumerate(Iter::range(2, 5)) |> Iter::collect()
     let expected: [](Nat, int) = [(0, 2), (1, 3), (2, 4)]
     Test::assert_eq(numbered, expected)

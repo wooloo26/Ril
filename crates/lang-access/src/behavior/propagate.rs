@@ -13,88 +13,20 @@ impl<'a> Collector<'a> {
         for (&def_id, imported) in &self.imports.behaviors {
             let name = self.program.hir.export_name(def_id);
             let owner = Owner::Fn(def_id);
-            if imported.may_gc {
+            for contribution in imported
+                .direct_behaviors
+                .iter()
+                .filter(|e| !e.cleanup_only && e.via_handlers.is_empty())
+            {
+                if !contribution.when.is_empty() {
+                    self.rule_guards.insert(
+                        self.rules.len(),
+                        crate::guard::Guard::import(&contribution.when),
+                    );
+                }
                 self.seed(
                     owner,
-                    BKind::Gc,
-                    RuleOrigin {
-                        at: None,
-                        call: Some(name.clone()),
-                        cause: Some(WitnessCause::External),
-                        detail: None,
-                        follow_premise: None,
-                    },
-                );
-            }
-            if imported.may_alloc {
-                self.seed(
-                    owner,
-                    BKind::Alloc,
-                    RuleOrigin {
-                        at: None,
-                        call: Some(name.clone()),
-                        cause: Some(WitnessCause::External),
-                        detail: None,
-                        follow_premise: None,
-                    },
-                );
-            }
-            if imported.may_ctl {
-                self.seed(
-                    owner,
-                    BKind::Ctl,
-                    RuleOrigin {
-                        at: None,
-                        call: Some(name.clone()),
-                        cause: Some(WitnessCause::External),
-                        detail: None,
-                        follow_premise: None,
-                    },
-                );
-            }
-            if imported.may_block {
-                self.seed(
-                    owner,
-                    BKind::Block,
-                    RuleOrigin {
-                        at: None,
-                        call: Some(name.clone()),
-                        cause: Some(WitnessCause::External),
-                        detail: None,
-                        follow_premise: None,
-                    },
-                );
-            }
-            if imported.may_panic {
-                self.seed(
-                    owner,
-                    BKind::Panic,
-                    RuleOrigin {
-                        at: None,
-                        call: Some(name.clone()),
-                        cause: Some(WitnessCause::External),
-                        detail: None,
-                        follow_premise: None,
-                    },
-                );
-            }
-            if imported.may_abort {
-                self.seed(
-                    owner,
-                    BKind::Abort,
-                    RuleOrigin {
-                        at: None,
-                        call: Some(name.clone()),
-                        cause: Some(WitnessCause::External),
-                        detail: None,
-                        follow_premise: None,
-                    },
-                );
-            }
-            if imported.may_diverge {
-                self.seed(
-                    owner,
-                    BKind::Diverge,
+                    contribution.kind,
                     RuleOrigin {
                         at: None,
                         call: Some(name.clone()),
@@ -332,8 +264,18 @@ impl<'a> Collector<'a> {
                             detail: None,
                             follow_premise: Some(0),
                         };
+                        let start = self.rules.len();
                         for kind in BKind::ALL {
                             self.link(*owner, caller, kind, origin.clone());
+                        }
+                        if let Some(when) = self
+                            .analysis
+                            .handled_conditions
+                            .get(&(call_span, key.clone()))
+                        {
+                            for idx in start..self.rules.len() {
+                                self.rule_guards.insert(idx, when.clone());
+                            }
                         }
                     }
                 }
@@ -372,68 +314,6 @@ impl<'a> Collector<'a> {
                             false,
                         ));
                     }
-                }
-            }
-        }
-        // Call-site specialized handler linking for wrapper functions (`host`, etc.)
-        // that install `with` handlers before invoking a callback parameter.
-        let wrapper_sites = std::mem::take(&mut self.wrapper_cb_sites);
-        for (caller_owner, post_defers, callee_id, cb_idx, call_span, cb_heads) in wrapper_sites {
-            let Some(handlers) = self
-                .param_installed_handlers
-                .get(&(callee_id, cb_idx))
-                .cloned()
-            else {
-                continue;
-            };
-            let mut seen_ops = BTreeSet::new();
-            for (op_key, handler_owner) in handlers.into_iter().rev() {
-                if !seen_ops.insert(op_key.clone()) {
-                    continue;
-                }
-                let matches = match &cb_heads {
-                    Some(labels) => {
-                        let applied = self
-                            .program
-                            .callables
-                            .get(&callee_id)
-                            .and_then(|sig| sig.parameters.get(cb_idx))
-                            .and_then(|param| match param.ty.base_ty() {
-                                lang_ty::Ty::Callable(cb) => {
-                                    cb.effects.iter().position(|e| e == &op_key.effect)
-                                }
-                                _ => None,
-                            })
-                            .and_then(|index| {
-                                let ty = self
-                                    .program
-                                    .effects
-                                    .callback_types
-                                    .get(&(call_span, callee_id, cb_idx))?;
-                                let lang_ty::Ty::Callable(cb) = ty.base_ty() else {
-                                    return None;
-                                };
-                                cb.effects.get(index)
-                            });
-                        labels.contains(applied.unwrap_or(&op_key.effect))
-                    }
-                    None => true,
-                };
-                if !matches {
-                    continue;
-                }
-                let origin = RuleOrigin {
-                    at: Some(call_span),
-                    call: Some(op_key.label(self.program)),
-                    cause: None,
-                    detail: None,
-                    follow_premise: Some(0),
-                };
-                for kind in BKind::ALL {
-                    self.link(handler_owner, caller_owner, kind, origin.clone());
-                }
-                for &post in &post_defers {
-                    self.link(handler_owner, post, BKind::Panic, origin.clone());
                 }
             }
         }

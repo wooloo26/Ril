@@ -3,8 +3,8 @@ use lang_source::span::Span;
 use lang_syntax::syntax::{Expr, ExprId, LiteralKind, Member};
 
 use super::{
-    BFact, BKind, Collector, DirectBehaviorSite, EffectCallSiteFact, KnownFieldTarget, Owner,
-    RuleOrigin, WalkCtx, WitnessCause, walk::display_def_name,
+    BFact, BKind, Collector, EffectCallSiteFact, KnownFieldTarget, Owner, RuleOrigin, WalkCtx,
+    WitnessCause, walk::display_def_name,
 };
 use crate::{check::Operation, horn};
 
@@ -362,6 +362,11 @@ impl<'a> Collector<'a> {
                     });
                 }
                 if let Some((_, _, Some(handler_owner))) = bound {
+                    self.latent.call(
+                        call_span,
+                        handler_owner,
+                        self.formal_arguments(call_span, args),
+                    );
                     self.link_all_in_ctx(
                         handler_owner,
                         ctx,
@@ -410,173 +415,23 @@ impl<'a> Collector<'a> {
                             "Panic::recover allocates recovery state on the GC heap",
                         );
                         if let Some(&arg0) = args.first() {
-                            if let Some(cb_owner) = self.callable_owner(ctx, arg0) {
-                                let origin = RuleOrigin {
-                                    at: Some(call_span),
-                                    call: Some("Panic::recover".into()),
-                                    cause: None,
-                                    detail: None,
-                                    follow_premise: Some(0),
-                                };
-                                self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
-                                self.link_in_ctx(cb_owner, ctx, BKind::Alloc, origin.clone());
-                                self.link_in_ctx(cb_owner, ctx, BKind::Ctl, origin.clone());
-                                self.link_in_ctx(cb_owner, ctx, BKind::Block, origin.clone());
-                                self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
-                                self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin.clone());
-                                // Inside `defer`, `enter_cleanup` suspends the outer panic so
-                                // `recover_panic` CANNOT stop DOUBLE_PANIC!
-                                if ctx.in_defer {
-                                    self.link_in_ctx(cb_owner, ctx, BKind::Panic, origin);
-                                }
-                            } else if ctx.in_defer {
-                                let arg_span = self.ast(ctx.file).expr(arg0).span;
-                                let forbids_panic = matches!(
-                                    self.program.types.get(&arg_span),
-                                    Some(lang_ty::Ty::Callable(c))
-                                        if c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic)
-                                );
-                                if !forbids_panic {
-                                    self.seed_in_ctx(
-                                        ctx,
-                                        BKind::Panic,
-                                        RuleOrigin {
-                                            at: Some(call_span),
-                                            call: Some("Panic::recover".into()),
-                                            cause: Some(WitnessCause::IndirectCall),
-                                            detail: Some(
-                                                "dynamic callback inside defer Panic::recover may panic"
-                                                    .into(),
-                                            ),
-                                            follow_premise: None,
-                                        },
-                                    );
-                                }
-                            }
+                            // Recovery suspends the current panic only
+                            // outside cleanup.
+                            self.latent
+                                .invocation(ctx, call_span, arg0, false, !ctx.in_defer);
                         }
                         return;
                     }
-                    Intrinsic::ResumeCtl => {
-                        let Some(&k_arg) = args.first() else {
-                            return;
-                        };
-                        let k_node = self.ast(ctx.file).expr(k_arg);
-                        // A `with ctl` handler closure's own continuation parameter resumes the
-                        // enclosing `with` body, whose behaviors are already walked directly.
-                        if let Expr::Path(p) = &k_node.value
-                            && let Some(k_id) = self.resolve_def(p.span)
-                            && self.ctl_handler_k_params.contains(&k_id)
-                        {
-                            return;
-                        }
-                        let callee_call = self
-                            .program
-                            .types
-                            .get(&k_node.span)
-                            .and_then(|ty| self.program.extract_ctl_callable(ty));
-                        let detail = Some("Ctl::resume".to_owned());
-                        if !callee_call.is_some_and(|c| {
-                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Gc)
-                        }) {
-                            self.seed_in_ctx(
+                    Intrinsic::ResumeCtl | Intrinsic::UnwindCtl => {
+                        if let Some(&k) = args.first() {
+                            self.latent.invocation(
                                 ctx,
-                                BKind::Gc,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: detail.clone(),
-                                    cause: Some(WitnessCause::IndirectCall),
-                                    detail: detail.clone(),
-                                    follow_premise: None,
-                                },
+                                call_span,
+                                k,
+                                intrinsic == Intrinsic::UnwindCtl,
+                                false,
                             );
                         }
-                        if !callee_call.is_some_and(|c| {
-                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Alloc)
-                        }) {
-                            self.seed_in_ctx(
-                                ctx,
-                                BKind::Alloc,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: detail.clone(),
-                                    cause: Some(WitnessCause::IndirectCall),
-                                    detail: detail.clone(),
-                                    follow_premise: None,
-                                },
-                            );
-                        }
-                        let may_ctl = callee_call.is_none_or(|c| {
-                            !c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
-                                && (c.open_effects
-                                    || !c.effect_vars.is_empty()
-                                    || c.effects.iter().any(|e| self.program.effect_has_ctl(e)))
-                        });
-                        if may_ctl {
-                            self.seed_in_ctx(
-                                ctx,
-                                BKind::Ctl,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: detail.clone(),
-                                    cause: Some(WitnessCause::IndirectCall),
-                                    detail: detail.clone(),
-                                    follow_premise: None,
-                                },
-                            );
-                        }
-                        if !callee_call.is_some_and(|c| {
-                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Block)
-                        }) {
-                            self.seed_in_ctx(
-                                ctx,
-                                BKind::Block,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: detail.clone(),
-                                    cause: Some(WitnessCause::IndirectCall),
-                                    detail: detail.clone(),
-                                    follow_premise: None,
-                                },
-                            );
-                        }
-                        if !callee_call.is_some_and(|c| {
-                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic)
-                        }) {
-                            self.latent.invoke(ctx, call_span, k_arg);
-                        }
-                        if !callee_call.is_some_and(|c| {
-                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Abort)
-                        }) {
-                            self.seed_in_ctx(
-                                ctx,
-                                BKind::Abort,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: detail.clone(),
-                                    cause: Some(WitnessCause::IndirectCall),
-                                    detail: detail.clone(),
-                                    follow_premise: None,
-                                },
-                            );
-                        }
-                        if !callee_call.is_some_and(|c| {
-                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Diverge)
-                        }) {
-                            self.seed_in_ctx(
-                                ctx,
-                                BKind::Diverge,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: detail.clone(),
-                                    cause: Some(WitnessCause::IndirectCall),
-                                    detail,
-                                    follow_premise: None,
-                                },
-                            );
-                        }
-                        return;
-                    }
-                    Intrinsic::UnwindCtl => {
                         return;
                     }
                     Intrinsic::AtomicCas => {
@@ -658,81 +513,7 @@ impl<'a> Collector<'a> {
 
             // 1d. Formal parameter callback call (`f(...)`, including captured outer formal params).
             if ctx.parametric_formals.contains(&def_id) {
-                self.latent.closure_input(ctx.owner, def_id);
-                if !matches!(self.program.bindings.get(&def_id).map(lang_ty::Ty::base_ty),
-                    Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic))
-                {
-                    self.latent.invoke(ctx, call_span, callee_expr);
-                }
-                if let Some(&formal_idx) = ctx.formal_indices.get(&def_id)
-                    && let Some(fn_id) = ctx.enclosing_fn
-                {
-                    if ctx.in_defer {
-                        self.defer_invoked
-                            .entry(fn_id)
-                            .or_default()
-                            .insert(formal_idx);
-                    }
-                    if !ctx.handlers.is_empty() {
-                        let entry = self
-                            .param_installed_handlers
-                            .entry((fn_id, formal_idx))
-                            .or_default();
-                        for (k, _, handler_owner) in &ctx.handlers {
-                            if let Some(owner) = *handler_owner {
-                                entry.push((k.clone(), owner));
-                            }
-                        }
-                    }
-                }
-                // Soundness check: if the enclosing function explicitly declares `@no(b)`,
-                // calling a formal callback `f` whose type does NOT carry `@no(b)` violates `@no(b)`!
-                if let Some(enclosing_id) = ctx.enclosing_fn
-                    && let Some(enclosing_call) = self.program.callables.get(&enclosing_id)
-                {
-                    let forbids = enclosing_call.effective_forbid_behaviors();
-                    if !forbids.is_empty() {
-                        let formal_call =
-                            self.program.bindings.get(&def_id).and_then(|ty| match ty {
-                                lang_ty::Ty::Callable(c) => Some(c.as_ref()),
-                                _ => None,
-                            });
-                        let fname = self.program.hir.definition(def_id).name.value.clone();
-                        for b in forbids {
-                            if b == lang_syntax::syntax::ForbiddenBehavior::Panic {
-                                continue;
-                            }
-                            let may_violate = if b == lang_syntax::syntax::ForbiddenBehavior::Ctl {
-                                formal_call.is_none_or(|c| {
-                                    !c.forbids_behavior(b)
-                                        && (c.open_effects
-                                            || !c.effect_vars.is_empty()
-                                            || c.effects
-                                                .iter()
-                                                .any(|e| self.program.effect_has_ctl(e)))
-                                })
-                            } else {
-                                !formal_call.is_some_and(|c| c.forbids_behavior(b))
-                            };
-                            if may_violate {
-                                self.seed_in_ctx(
-                                    ctx,
-                                    BKind::from_forbidden(b),
-                                    RuleOrigin {
-                                        at: Some(call_span),
-                                        call: Some(fname.clone()),
-                                        cause: Some(WitnessCause::IndirectCall),
-                                        detail: Some(format!(
-                                            "callback parameter `{fname}` does not declare `@no({})`",
-                                            b.as_str()
-                                        )),
-                                        follow_premise: None,
-                                    },
-                                );
-                            }
-                        }
-                    }
-                }
+                self.latent.invoke(ctx, call_span, callee_expr);
                 return;
             }
 
@@ -871,241 +652,11 @@ impl<'a> Collector<'a> {
                     );
                     return;
                 }
-                KnownFieldTarget::Imported(fb) if !ctx.in_defer => {
-                    self.latent.invoke(ctx, call_span, callee_expr);
-                    let detail = Some(format!(
-                        "{}.{}",
-                        self.program.hir.definition(base_id).name.value,
-                        field_name.value
-                    ));
-                    if fb.may_gc {
-                        self.seed_in_ctx(
-                            ctx,
-                            BKind::Gc,
-                            RuleOrigin {
-                                at: Some(call_span),
-                                call: detail.clone(),
-                                cause: Some(WitnessCause::External),
-                                detail: detail.clone(),
-                                follow_premise: None,
-                            },
-                        );
-                    }
-                    if fb.may_alloc {
-                        self.seed_in_ctx(
-                            ctx,
-                            BKind::Alloc,
-                            RuleOrigin {
-                                at: Some(call_span),
-                                call: detail.clone(),
-                                cause: Some(WitnessCause::External),
-                                detail: detail.clone(),
-                                follow_premise: None,
-                            },
-                        );
-                    }
-                    if fb.may_ctl {
-                        self.seed_in_ctx(
-                            ctx,
-                            BKind::Ctl,
-                            RuleOrigin {
-                                at: Some(call_span),
-                                call: detail.clone(),
-                                cause: Some(WitnessCause::External),
-                                detail: detail.clone(),
-                                follow_premise: None,
-                            },
-                        );
-                    }
-                    if fb.may_block {
-                        self.seed_in_ctx(
-                            ctx,
-                            BKind::Block,
-                            RuleOrigin {
-                                at: Some(call_span),
-                                call: detail.clone(),
-                                cause: Some(WitnessCause::External),
-                                detail: detail.clone(),
-                                follow_premise: None,
-                            },
-                        );
-                    }
-                    if fb.may_panic {
-                        self.seed_in_ctx(
-                            ctx,
-                            BKind::Panic,
-                            RuleOrigin {
-                                at: Some(call_span),
-                                call: detail.clone(),
-                                cause: Some(WitnessCause::External),
-                                detail: detail.clone(),
-                                follow_premise: None,
-                            },
-                        );
-                    }
-                    if fb.may_abort {
-                        self.seed_in_ctx(
-                            ctx,
-                            BKind::Abort,
-                            RuleOrigin {
-                                at: Some(call_span),
-                                call: detail.clone(),
-                                cause: Some(WitnessCause::External),
-                                detail: detail.clone(),
-                                follow_premise: None,
-                            },
-                        );
-                    }
-                    if fb.may_diverge {
-                        self.seed_in_ctx(
-                            ctx,
-                            BKind::Diverge,
-                            RuleOrigin {
-                                at: Some(call_span),
-                                call: detail.clone(),
-                                cause: Some(WitnessCause::External),
-                                detail: detail.clone(),
-                                follow_premise: None,
-                            },
-                        );
-                        self.direct_diverges.push(DirectBehaviorSite {
-                            span: call_span,
-                            enclosing_fn: ctx.enclosing_fn,
-                            cause: WitnessCause::External,
-                            detail,
-                            explicit: false,
-                        });
-                    }
-                    return;
-                }
-                KnownFieldTarget::Imported(_) => {}
             }
         }
 
-        // Case 3: Opaque dynamic callable (e.g. pulled from an array/record).
-        let detail = self
-            .program
-            .hir
-            .file(ctx.file)
-            .source_text()
-            .get(callee_node.span.start..callee_node.span.end)
-            .map(str::trim)
-            .filter(|s| s.len() <= 32)
-            .map(ToOwned::to_owned);
-        let callee_call = self
-            .program
-            .types
-            .get(&callee_node.span)
-            .and_then(|ty| match ty {
-                lang_ty::Ty::Callable(c) => Some(c.as_ref()),
-                _ => None,
-            });
-        if !callee_call
-            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Gc))
-        {
-            self.seed_in_ctx(
-                ctx,
-                BKind::Gc,
-                RuleOrigin {
-                    at: Some(call_span),
-                    call: None,
-                    cause: Some(WitnessCause::IndirectCall),
-                    detail: detail.clone(),
-                    follow_premise: None,
-                },
-            );
-        }
-        if !callee_call
-            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Alloc))
-        {
-            self.seed_in_ctx(
-                ctx,
-                BKind::Alloc,
-                RuleOrigin {
-                    at: Some(call_span),
-                    call: None,
-                    cause: Some(WitnessCause::IndirectCall),
-                    detail: detail.clone(),
-                    follow_premise: None,
-                },
-            );
-        }
-        let indirect_may_ctl = callee_call.is_none_or(|c| {
-            !c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
-                && (c.open_effects
-                    || !c.effect_vars.is_empty()
-                    || c.effects.iter().any(|e| self.program.effect_has_ctl(e)))
-        });
-        if indirect_may_ctl {
-            self.seed_in_ctx(
-                ctx,
-                BKind::Ctl,
-                RuleOrigin {
-                    at: Some(call_span),
-                    call: None,
-                    cause: Some(WitnessCause::IndirectCall),
-                    detail: detail.clone(),
-                    follow_premise: None,
-                },
-            );
-        }
-        if !callee_call
-            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Block))
-        {
-            self.seed_in_ctx(
-                ctx,
-                BKind::Block,
-                RuleOrigin {
-                    at: Some(call_span),
-                    call: None,
-                    cause: Some(WitnessCause::IndirectCall),
-                    detail: detail.clone(),
-                    follow_premise: None,
-                },
-            );
-        }
-        if !callee_call
-            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic))
-        {
-            self.latent.invoke(ctx, call_span, callee_expr);
-        }
-        if !callee_call
-            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Abort))
-        {
-            self.seed_in_ctx(
-                ctx,
-                BKind::Abort,
-                RuleOrigin {
-                    at: Some(call_span),
-                    call: None,
-                    cause: Some(WitnessCause::IndirectCall),
-                    detail: detail.clone(),
-                    follow_premise: None,
-                },
-            );
-        }
-        if !callee_call
-            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Diverge))
-        {
-            self.seed_in_ctx(
-                ctx,
-                BKind::Diverge,
-                RuleOrigin {
-                    at: Some(call_span),
-                    call: None,
-                    cause: Some(WitnessCause::IndirectCall),
-                    detail: detail.clone(),
-                    follow_premise: None,
-                },
-            );
-            self.direct_diverges.push(DirectBehaviorSite {
-                span: call_span,
-                enclosing_fn: ctx.enclosing_fn,
-                cause: WitnessCause::IndirectCall,
-                detail,
-                explicit: false,
-            });
-        }
+        // Storage and projection select which callable is activated.
+        self.latent.invoke(ctx, call_span, callee_expr);
     }
 
     pub(super) fn walk_tail_jump(
@@ -1156,18 +707,12 @@ impl<'a> Collector<'a> {
             follow_premise: Some(0),
         };
         let ctl_handled = self.callee_ctl_all_handled(ctx, def_id, call_span);
-        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Gc, origin.clone());
-        if ctx.arena_depth == 0 {
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::GcAlloc, origin.clone());
+        for kind in BKind::ALL {
+            if kind == BKind::GcAlloc && ctx.arena_depth > 0 || kind == BKind::Ctl && ctl_handled {
+                continue;
+            }
+            self.link_in_ctx(Owner::Fn(def_id), ctx, kind, origin.clone());
         }
-        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Alloc, origin.clone());
-        if !ctl_handled {
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Ctl, origin.clone());
-        }
-        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Block, origin.clone());
-        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Panic, origin.clone());
-        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Abort, origin.clone());
-        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Diverge, origin.clone());
         // When calling a generic/allocating helper inside `Sys::Arena::{fixed, frame, scoped}` with a
         // non-flat concrete return type (e.g. `Array::repeat("hi", 4)`), do NOT absorb its
         // `GcAlloc` — propagate it as non-replaceable `BKind::Gc`.
@@ -1271,85 +816,16 @@ impl<'a> Collector<'a> {
             }
         }
 
-        // First-class behavioral discharge: outside `defer`, a callee declaring `@no(panic)`
-        // guarantees it discharges any panic from its invoked callbacks (e.g. wrappers around
-        // `Panic::recover`). Inside `defer`, panics cannot be safely caught without double-panic.
-        let callee_discharges_panic = !ctx.in_defer
-            && self.program.callables.get(&def_id).is_some_and(|sig| {
-                sig.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic)
-            });
-
-        // Higher-order parametricity: link callback arguments invoked by callee.
-        if let Some(summary) = self.analysis.summaries.get(&def_id) {
-            for &cb_idx in &summary.invoked {
-                if let Some(&Some(arg_expr)) = args.get(cb_idx) {
-                    self.link_callback_arg(
-                        ctx,
-                        call_span,
-                        arg_expr,
-                        false,
-                        callee_discharges_panic
-                            || (!ctx.in_defer && def.kind == DefinitionKind::Function),
-                    );
-                }
-            }
-        } else if matches!(def.kind, DefinitionKind::Primitive(_))
+        // Primitive callbacks have no body to inspect. Every named
+        // implementation with a body uses its checked input dependencies.
+        if matches!(def.kind, DefinitionKind::Primitive(_))
             && let Some(callee_sig) = self.program.callables.get(&def_id)
         {
-            for (cb_idx, param) in callee_sig.parameters.iter().enumerate() {
+            for (idx, param) in callee_sig.parameters.iter().enumerate() {
                 if matches!(param.ty.base_ty(), lang_ty::Ty::Callable(_))
-                    && let Some(&Some(arg_expr)) = args.get(cb_idx)
-                    && let Some(cb_owner) = self.callable_owner(ctx, arg_expr)
+                    && let Some(&Some(expr)) = args.get(idx)
                 {
-                    let origin = RuleOrigin {
-                        at: Some(call_span),
-                        call: Some(callee_name.clone()),
-                        cause: None,
-                        detail: None,
-                        follow_premise: Some(0),
-                    };
-                    if callee_discharges_panic {
-                        self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
-                        if ctx.arena_depth == 0 {
-                            self.link_in_ctx(cb_owner, ctx, BKind::GcAlloc, origin.clone());
-                        }
-                        self.link_in_ctx(cb_owner, ctx, BKind::Alloc, origin.clone());
-                        self.link_in_ctx(cb_owner, ctx, BKind::Ctl, origin.clone());
-                        self.link_in_ctx(cb_owner, ctx, BKind::Block, origin.clone());
-                        self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
-                        self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin);
-                    } else {
-                        self.link_all_in_ctx(cb_owner, ctx, origin);
-                    }
-                }
-            }
-        }
-        // Record callable arguments for call-site specialized handler linking (covers both ordinary
-        // and `via` wrapper functions such as `Io::host` / `Time::host`).
-        for (cb_idx, &arg_expr) in args.iter().enumerate() {
-            let Some(arg_expr) = arg_expr else { continue };
-            let arg_span = self.ast(ctx.file).expr(arg_expr).span;
-            if let Some(lang_ty::Ty::Callable(c)) = self.program.types.get(&arg_span) {
-                let cb_heads =
-                    if !c.open_effects && c.effect_vars.is_empty() && c.effect_infers.is_empty() {
-                        Some(c.effects.clone())
-                    } else {
-                        None
-                    };
-                self.wrapper_cb_sites.push((
-                    ctx.owner,
-                    ctx.active_post_defers.clone(),
-                    def_id,
-                    cb_idx,
-                    call_span,
-                    cb_heads,
-                ));
-            }
-        }
-        if let Some(imported) = self.imports.behaviors.get(&def_id) {
-            for &cb_idx in &imported.defer_invoked {
-                if let Some(&Some(arg_expr)) = args.get(cb_idx) {
-                    self.link_callback_arg(ctx, call_span, arg_expr, true, false);
+                    self.latent.invoke(ctx, call_span, expr);
                 }
             }
         }
@@ -1399,192 +875,5 @@ impl<'a> Collector<'a> {
                     .any(|(k, _, _)| k.id == op_id && &k.effect == eff)
             })
         })
-    }
-
-    fn link_callback_arg(
-        &mut self,
-        ctx: &WalkCtx,
-        call_span: Span,
-        arg_expr: ExprId,
-        in_callee_defer: bool,
-        skip_panic: bool,
-    ) {
-        if let Some(cb_owner) = self.callable_owner(ctx, arg_expr) {
-            let origin = RuleOrigin {
-                at: Some(call_span),
-                call: None,
-                cause: None,
-                detail: Some("callback argument".into()),
-                follow_premise: Some(0),
-            };
-            if skip_panic {
-                self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
-                if ctx.arena_depth == 0 {
-                    self.link_in_ctx(cb_owner, ctx, BKind::GcAlloc, origin.clone());
-                }
-                self.link_in_ctx(cb_owner, ctx, BKind::Alloc, origin.clone());
-                self.link_in_ctx(cb_owner, ctx, BKind::Ctl, origin.clone());
-                self.link_in_ctx(cb_owner, ctx, BKind::Block, origin.clone());
-                self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
-                self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin);
-            } else {
-                self.link_all_in_ctx(cb_owner, ctx, origin);
-            }
-            if in_callee_defer {
-                self.push_rule(
-                    horn::Rule {
-                        premises: vec![BFact {
-                            owner: cb_owner,
-                            kind: BKind::Panic,
-                        }],
-                        conclusion: BFact {
-                            owner: ctx.owner,
-                            kind: BKind::Abort,
-                        },
-                    },
-                    RuleOrigin {
-                        at: Some(call_span),
-                        call: None,
-                        cause: Some(WitnessCause::DeferDoublePanic),
-                        detail: Some("callback invoked in callee defer".into()),
-                        follow_premise: Some(0),
-                    },
-                );
-                self.defer_callback_records
-                    .push((call_span, ctx.enclosing_fn, cb_owner));
-            }
-            return;
-        }
-        // Check if passing a formal parameter of the caller (parametric, but must still
-        // satisfy any `@no(...)` contracts declared by the enclosing function!).
-        if let Expr::Path(path) = &self.ast(ctx.file).expr(arg_expr).value
-            && let Some(def_id) = self.resolve_def(path.span)
-            && ctx.parametric_formals.contains(&def_id)
-        {
-            self.latent.closure_input(ctx.owner, def_id);
-            if let Some(enclosing_id) = ctx.enclosing_fn
-                && let Some(enclosing_call) = self.program.callables.get(&enclosing_id)
-            {
-                let forbids = enclosing_call.effective_forbid_behaviors();
-                if !forbids.is_empty() {
-                    let formal_call = self.program.bindings.get(&def_id).and_then(|ty| match ty {
-                        lang_ty::Ty::Callable(c) => Some(c.as_ref()),
-                        _ => None,
-                    });
-                    let fname = self.program.hir.definition(def_id).name.value.clone();
-                    for b in forbids {
-                        if skip_panic && b == lang_syntax::syntax::ForbiddenBehavior::Panic {
-                            continue;
-                        }
-                        if !formal_call.is_some_and(|c| c.forbids_behavior(b)) {
-                            self.seed_in_ctx(
-                                ctx,
-                                BKind::from_forbidden(b),
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: Some(fname.clone()),
-                                    cause: Some(WitnessCause::IndirectCall),
-                                    detail: Some(format!(
-                                        "forwarded callback parameter `{fname}` does not declare `@no({})`",
-                                        b.as_str()
-                                    )),
-                                    follow_premise: None,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-            return;
-        }
-        // Projected callbacks retain their declared guarantees when passed
-        // through another function, just as they do on direct invocation.
-        let arg_span = self.ast(ctx.file).expr(arg_expr).span;
-        let signature = self
-            .program
-            .types
-            .get(&arg_span)
-            .and_then(|ty| match ty.base_ty() {
-                lang_ty::Ty::Callable(c) => Some(c.as_ref()),
-                _ => None,
-            });
-        let forbids = |behavior| signature.is_some_and(|c| c.forbids_behavior(behavior));
-        // A projected, dynamically dispatched function has the same upper
-        // bound as a direct indirect call, even through a named forwarder.
-        if let Some(c) = signature {
-            use lang_syntax::syntax::ForbiddenBehavior as Behavior;
-            for behavior in [
-                Behavior::Gc,
-                Behavior::Alloc,
-                Behavior::Block,
-                Behavior::Abort,
-                Behavior::Ctl,
-            ] {
-                if !forbids(behavior)
-                    && (behavior != Behavior::Ctl
-                        || c.open_effects
-                        || !c.effect_vars.is_empty()
-                        || c.effects.iter().any(|e| self.program.effect_has_ctl(e)))
-                {
-                    self.seed_in_ctx(
-                        ctx,
-                        BKind::from_forbidden(behavior),
-                        RuleOrigin {
-                            at: Some(call_span),
-                            call: None,
-                            cause: Some(WitnessCause::IndirectCall),
-                            detail: Some("forwarded callback".into()),
-                            follow_premise: None,
-                        },
-                    );
-                }
-            }
-        }
-        let no_panic = forbids(lang_syntax::syntax::ForbiddenBehavior::Panic);
-        let no_diverge = forbids(lang_syntax::syntax::ForbiddenBehavior::Diverge);
-        // Otherwise opaque dynamic callable passed into HOF.
-        if !skip_panic && !no_panic {
-            self.seed_in_ctx(
-                ctx,
-                BKind::Panic,
-                RuleOrigin {
-                    at: Some(call_span),
-                    call: None,
-                    cause: Some(WitnessCause::IndirectCall),
-                    detail: Some("dynamic callback".into()),
-                    follow_premise: None,
-                },
-            );
-        }
-        if no_diverge {
-            return;
-        }
-        self.seed_in_ctx(
-            ctx,
-            BKind::Diverge,
-            RuleOrigin {
-                at: Some(call_span),
-                call: None,
-                cause: Some(WitnessCause::IndirectCall),
-                detail: Some("dynamic callback".into()),
-                follow_premise: None,
-            },
-        );
-        // A parameter can be in Summary::invoked because the callee
-        // invokes a member of it. Keep that upper bound on the call, but
-        // report the indirect call at the member invocation itself.
-        if !matches!(
-            self.program.types.get(&arg_span).map(lang_ty::Ty::base_ty),
-            Some(lang_ty::Ty::Callable(_))
-        ) {
-            return;
-        }
-        self.direct_diverges.push(DirectBehaviorSite {
-            span: call_span,
-            enclosing_fn: ctx.enclosing_fn,
-            cause: WitnessCause::IndirectCall,
-            detail: Some("dynamic callback".into()),
-            explicit: false,
-        });
     }
 }

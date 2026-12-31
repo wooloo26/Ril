@@ -35,7 +35,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
                 continue;
             };
             let mut tags = Vec::new();
-            if beh.can_panic() {
+            if beh.may_panic {
                 tags.push("@panic");
             }
             if beh.may_abort {
@@ -153,7 +153,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             let Some(beh) = analysis.behavior.summaries.get(&def_id) else {
                 continue;
             };
-            if !beh.can_panic() {
+            if !beh.may_panic {
                 continue;
             }
             let mut builder = ctx
@@ -1173,7 +1173,7 @@ fn callee_has_runtime_action(
         ) {
             let beh = analysis.behavior.summaries.get(&def_id);
             return !behavior::is_pure(callable, summary)
-                || beh.is_some_and(|b| b.can_panic() || b.may_abort);
+                || beh.is_some_and(|b| b.may_panic || b.may_abort);
         }
     }
     if let Some(Ty::Callable(c)) = typed.types.get(&ast.expr(callee_id).span) {
@@ -1367,7 +1367,7 @@ fn is_observationally_pure_expr(
             ) {
                 let beh = analysis.behavior.summaries.get(&def_id);
                 behavior::is_pure(callable, summary)
-                    && beh.is_none_or(|b| !b.can_panic() && !b.may_abort)
+                    && beh.is_none_or(|b| !b.may_panic && !b.may_abort)
             } else {
                 false
             };

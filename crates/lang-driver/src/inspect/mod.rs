@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lang_access::{
     Summary,
-    behavior::{PanicInput, ReturnedPanic, is_pure},
+    behavior::{BehaviorCondition, BehaviorInput, ReturnedBehavior, is_pure},
 };
 use lang_hir::Program;
 use lang_source::span::{FileId, SourceFile, SourceMap, Span};
@@ -17,8 +17,8 @@ use crate::PartialAnalysis;
 mod format;
 mod stdlib;
 use format::{
-    build_symbol_fact, convert_diagnostic, convert_witnesses, diag_matches_file,
-    display_symbol_name, find_enclosing_fn, input_mode_str, symbol_matches_filter,
+    build_symbol_fact, convert_diagnostic, diag_matches_file, display_symbol_name,
+    find_enclosing_fn, input_mode_str, symbol_matches_filter,
 };
 pub use format::{expanded_mut_params, format_expanded_signature, function_param_names};
 pub(crate) use stdlib::classify_function;
@@ -335,18 +335,34 @@ pub struct SymbolFact {
     pub captures: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effect_ops: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(flatten)]
+    pub behavior: BehaviorDetails,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct BehaviorDetails {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub may_gc: Vec<WitnessStepJson>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub may_alloc: Vec<WitnessStepJson>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub may_ctl: Vec<WitnessStepJson>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub may_block: Vec<WitnessStepJson>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub may_panic: Vec<WitnessStepJson>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub panic_inputs: Vec<PanicInput>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub returned_panic: Option<Vec<ReturnedPanic>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub may_abort: Vec<WitnessStepJson>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub may_diverge: Vec<WitnessStepJson>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub direct_behaviors: Vec<BehaviorCondition>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub effect_conditions: Vec<lang_access::EffectCondition>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub behavior_inputs: Vec<BehaviorInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub returned_behavior: Option<Vec<ReturnedBehavior>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -365,18 +381,8 @@ pub enum SiteFact {
         total: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         effect_ops: Vec<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        may_gc: Vec<WitnessStepJson>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        may_panic: Vec<WitnessStepJson>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        panic_inputs: Vec<PanicInput>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        returned_panic: Option<Vec<ReturnedPanic>>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        may_abort: Vec<WitnessStepJson>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        may_diverge: Vec<WitnessStepJson>,
+        #[serde(flatten)]
+        behavior: Box<BehaviorDetails>,
     },
     ViaCall {
         loc: String,
@@ -663,7 +669,7 @@ pub fn build_report_with_mir(
                                     !cap.starts_with("mut ") && !cap.starts_with("^mut ")
                                 });
                             let t = p
-                                && !closure.behavior.can_panic()
+                                && !closure.behavior.may_panic
                                 && !closure.behavior.may_abort
                                 && !closure.behavior.may_diverge;
                             (p, t)
@@ -673,10 +679,6 @@ pub fn build_report_with_mir(
                     let sort_key = index
                         .span_coords(closure.span)
                         .map_or((usize::MAX, 0, 0), |(f, l, c, _, _)| (f, l, c));
-                    let may_gc = convert_witnesses(&mut index, &closure.witnesses.may_gc);
-                    let may_panic = convert_witnesses(&mut index, &closure.witnesses.may_panic);
-                    let may_abort = convert_witnesses(&mut index, &closure.witnesses.may_abort);
-                    let may_diverge = convert_witnesses(&mut index, &closure.witnesses.may_diverge);
                     sites.push((
                         sort_key,
                         SiteFact::Closure {
@@ -687,12 +689,11 @@ pub fn build_report_with_mir(
                             pure,
                             total,
                             effect_ops: closure.effect_ops.clone(),
-                            may_gc,
-                            may_panic,
-                            panic_inputs: closure.behavior.panic_inputs.clone(),
-                            returned_panic: closure.behavior.returned_panic.clone(),
-                            may_abort,
-                            may_diverge,
+                            behavior: Box::new(format::behavior_details(
+                                &mut index,
+                                &closure.behavior,
+                                Some(&closure.witnesses),
+                            )),
                         },
                     ));
                 }

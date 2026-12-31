@@ -6113,17 +6113,17 @@ fn run(s: Step) -> int {
 }
 fn check() @no(panic) -> () { let _ = run(begin()) }
 
--- @case panic_inputs_use_parameter_order_for_named_calls compile-pass
+-- @case behavior_inputs_use_parameter_order_for_named_calls compile-pass
 fn pick(first: fn() -> int, second: fn() -> int) -> int { first() }
 fn later(first: fn() -> int, second: fn() -> int) -> fn() -> int { first }
 fn direct() @no(panic) -> int { pick(second: \-> panic("unused"), first: \-> 42) }
 fn deferred() @no(panic) -> int { later(second: \-> panic("unused"), first: \-> 42)() }
 
--- @case panic_inputs_reject_named_invoked_callback compile-fail E0628
+-- @case behavior_inputs_reject_named_invoked_callback compile-fail E0628
 fn pick(first: fn() -> int, second: fn() -> int) -> int { first() }
 fn bad() @no(panic) -> int { pick(second: \-> 42, first: \-> panic("called")) }
 
--- @case panic_inputs_reject_named_returned_callback compile-fail E0628
+-- @case behavior_inputs_reject_named_returned_callback compile-fail E0628
 fn later(first: fn() -> int, second: fn() -> int) -> fn() -> int { first }
 fn bad() @no(panic) -> int { later(second: \-> 42, first: \-> panic("called"))() }
 
@@ -6968,4 +6968,185 @@ eff Hit { fn run() -> () }
 fn bad() @no(Hit) -> () {
     let g = \n: int -> { if n > 0 { Hit::run() } }
     g(1)
+}
+
+-- @case behavior_guard_same_exclusions_through_generic_and_open_rows compile-pass
+eff Pause { fn park() @ctl -> () }
+fn invoke<@E>(run: bool, f: fn() @E -> ()) @E -> () { if run { f() } }
+fn skip(f: fn() @Pause -> ()) @no(alloc, ctl, panic, abort, block, diverge, Pause) -> () {
+    invoke(false, f)
+}
+fn closed(f: fn() -> ()) @no(ctl) -> () { invoke(true, f) }
+fn promised(f: fn() @no(alloc, block, panic, abort, diverge) -> ())
+    @no(alloc, ctl, block, panic, abort, diverge) -> () {
+    invoke(true, f)
+}
+
+-- @case behavior_guard_stored_input_inactive compile-pass
+type nom Job(fn() -> int)
+fn wrap(f: fn() -> int) -> Job { Job::(f) }
+fn force(n: U62, j: Job) -> int { if n <= 1 { return 0 }; j._() }
+fn idle(job: Job, n: 0..=1) @no(alloc, ctl, block, panic, abort, diverge) -> int { force(n, job) }
+fn guarded(job: Job, n: U62) @no(alloc, ctl, block, panic, abort, diverge) -> int {
+    if n > 1 { return 0 }
+    force(n, job)
+}
+fn pure() -> int { 42 }
+fn known() @no(block, panic, abort, diverge, ctl) -> int { force(2, wrap(pure)) }
+
+-- @case behavior_guard_actual_value_selection compile-pass
+fn delay(n: U62, f: fn() -> int) -> fn() -> int {
+    if n <= 1 { return \-> 42 }
+    f
+}
+fn choose(n: U62, f: fn() -> int) -> fn() -> int {
+    if n <= 1 { \-> 42 } else { f }
+}
+fn under(n: U62) -> fn() -> int { \-> if n <= 1 { 42 } else { panic("active") } }
+fn delayed(f: fn() -> int) @no(block, panic, abort, diverge) -> int { let g = delay(1, f); g() }
+fn selected(f: fn() -> int) @no(block, panic, abort, diverge) -> int { let g = choose(1, f); g() }
+fn captured() @no(panic) -> int { let g = under(1); g() }
+
+-- @case behavior_guard_captured_argument_active compile-fail E0628
+fn under(n: U62) -> fn() -> int { \-> if n <= 1 { 42 } else { panic("active") } }
+fn captured() @no(panic) -> int { let g = under(2); g() }
+
+-- @case behavior_guard_saved_input_activation compile-fail E0628
+fn choose(n: int, f: fn() -> int) -> fn() -> int { if n > 0 { f } else { \-> 42 } }
+fn selected(f: fn() -> int) @no(block) -> int { let g = choose(1, f); g() }
+
+-- @case behavior_guard_uses_source_evaluation_order compile-fail E0628
+fn apply(n: int, sink: int, f: fn() -> ()) -> () { if n > 0 { f() } }
+fn bad() @no(panic) -> () {
+    var n = 1
+    apply(n: n, f: \-> panic("first"), sink: { n = 0; n })
+}
+
+-- @case behavior_guard_recursion_does_not_start compile-pass
+fn spin(run: bool) -> () { if run { spin(run) } }
+fn safe() @no(diverge, abort) -> () { spin(false) }
+
+-- @case behavior_guard_recursion_may_recur compile-fail E0628
+fn spin(run: bool) -> () { if run { spin(run) } }
+fn bad() @no(diverge) -> () { spin(true) }
+
+-- @case behavior_guard_handler_inactive_through_forwarder compile-pass
+eff Read { fn get() -> int }
+fn get(n: int) @Read -> int { if n <= 1 { return 42 }; Read::get() }
+fn hide(n: int) -> int { with Read::get = \-> panic("handler"); get(n) }
+fn safe() @no(panic) -> int { hide(1) }
+
+-- @case behavior_guard_handler_still_active compile-fail E0628
+eff Read { fn get() -> int }
+fn get(n: int) @Read -> int { if n <= 1 { return 42 }; Read::get() }
+fn hide(n: int) -> int { with Read::get = \-> panic("handler"); get(n) }
+fn bad() @no(panic) -> int { hide(2) }
+
+-- @case behavior_guard_opaque_unwind_has_cleanup compile-fail E0628
+fn stop(k: Ctl<fn() -> ()>) @no(block) -> () { Ctl::unwind(k) }
+
+-- @case behavior_guard_opaque_unwind_cannot_resume compile-pass
+fn stop(k: Ctl<fn() -> ()>) @no(ctl, panic) -> () { Ctl::unwind(k) }
+
+-- @case behavior_guard_ordinary_call_charge_argument_evaluation compile-fail E0628
+fn skip(run: bool, n: int) -> int { if run { n } else { 0 } }
+fn bad() @no(panic) -> int { skip(false, panic("before")) }
+
+-- @case behavior_guard_unreachable_allocation compile-pass
+fn render(n: int) -> int {
+    if n <= 1 { return n }
+    let values = Array::repeat("value", 4)
+    len(values)
+}
+fn safe(n: 0..=1) @no(alloc) -> int { render(n) }
+
+-- @case behavior_guard_reachable_allocation compile-fail E0628
+fn render(n: int) -> int {
+    if n <= 1 { return n }
+    let values = Array::repeat("value", 4)
+    len(values)
+}
+fn bad() @no(alloc) -> int { render(2) }
+
+-- @case behavior_guard_handler_captures_formal compile-pass
+eff Ask { fn get() -> int }
+fn installed(f: fn() -> int, body: fn() @Ask -> int) -> int {
+    with Ask::get = \-> f()
+    body()
+}
+fn pure() -> int { 42 }
+fn safe() @no(alloc, panic, block, abort, diverge) -> int { installed(pure, \-> Ask::get()) }
+fn unused() @no(panic) -> int { installed(\-> panic("unused"), pure) }
+
+-- @case behavior_guard_opaque_handler_preserves_input compile-fail E0628
+eff Ask { fn get() -> int }
+fn direct(f: fn() -> int) @no(panic) -> int {
+    with Ask::get = f
+    Ask::get()
+}
+
+-- @case behavior_guard_opaque_record_handler_preserves_input compile-fail E0628
+eff Ask { fn get() -> int }
+fn direct(f: .{ get: fn() -> int }) @no(block) -> int {
+    with Ask = f
+    Ask::get()
+}
+
+-- @case behavior_guard_known_handler_argument compile-pass
+eff Apply { fn eval(n: int) -> int }
+fn act(n: int) -> int { if n > 0 { panic("active") }; 42 }
+fn safe() @no(panic) -> int { with Apply::eval = act; Apply::eval(0) }
+
+-- @case behavior_guard_known_handler_argument_fires compile-fail E0628
+eff Apply { fn eval(n: int) -> int }
+fn act(n: int) -> int { if n > 0 { panic("active") }; 42 }
+fn bad() @no(panic) -> int { with Apply::eval = act; Apply::eval(1) }
+
+-- @case behavior_guard_first_class_control_operation compile-fail E0628
+eff Pause { fn pause() @ctl -> () }
+fn stored() @Pause @no(ctl) -> () { let op = Pause::pause; op() }
+
+-- @case behavior_guard_forwarded_control_operation compile-fail E0628
+eff Pause { fn pause() @ctl -> () }
+fn invoke(f: fn() @Pause -> ()) @Pause -> () { f() }
+fn forwarded() @Pause @no(ctl) -> () { invoke(Pause::pause) }
+
+-- @case behavior_guard_control_operation_locally_handled compile-pass
+eff Pause { fn pause() @ctl -> () }
+fn invoke(f: fn() @Pause -> ()) @Pause -> () { f() }
+fn local() @no(ctl) -> () {
+    with @ctl Pause::pause = \k -> Ctl::resume(k)
+    invoke(Pause::pause)
+}
+fn explicit() @no(ctl) -> () {
+    with @ctl Pause::pause = \k -> Ctl::resume(k)
+    let op = Pause::pause
+    op()
+}
+
+-- @case behavior_guard_mutable_callable_element compile-fail E0628
+fn pure() -> int { 42 }
+fn bad() -> int { panic("later") }
+fn changed() @no(panic) -> int {
+    let mut xs = [pure]
+    Array::push(mut xs, bad)
+    xs[1]()
+}
+
+-- @case behavior_guard_mutable_callable_field compile-fail E0628
+fn pure() -> int { 42 }
+fn bad() -> int { panic("later") }
+fn changed() @no(panic) -> int {
+    let mut r = .{ var f: pure }
+    r.f = bad
+    r.f()
+}
+
+-- @case loop_result_keeps_all_known_exit_bounds compile-pass
+fn depth(start: U62) -> U62 {
+    let n = loop start as hi, 0 as d
+    where 0 <= hi && hi <= start && 0 <= d && d <= start - hi {
+        if hi > 0 { recur(hi - 1, d + 1) } else { d }
+    }
+    n
 }

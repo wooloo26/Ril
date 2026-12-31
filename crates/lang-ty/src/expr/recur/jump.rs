@@ -988,12 +988,7 @@ impl Checker<'_> {
             && !post_dbm.unsat
         {
             if self.is_int_expr_in(env.ctx.file, val_expr) {
-                self.constrain_expr(
-                    post_env.dbm_ctx(),
-                    &mut post_dbm,
-                    &super::LOOP_RES_VAL_ATOM,
-                    val_expr,
-                );
+                self.constrain_loop_result(post_env.dbm_ctx(), &mut post_dbm, val_expr);
             } else if self.ty_has_len(&val_ty) {
                 self.constrain_len_expr(
                     post_env.dbm_ctx(),

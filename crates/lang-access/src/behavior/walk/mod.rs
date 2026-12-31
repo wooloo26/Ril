@@ -94,16 +94,11 @@ impl<'a> Collector<'a> {
         ctx: &WalkCtx,
         origin: RuleOrigin,
     ) {
-        self.link_in_ctx(from, ctx, BKind::Gc, origin.clone());
-        if ctx.arena_depth == 0 {
-            self.link_in_ctx(from, ctx, BKind::GcAlloc, origin.clone());
+        for kind in BKind::ALL {
+            if kind != BKind::GcAlloc || ctx.arena_depth == 0 {
+                self.link_in_ctx(from, ctx, kind, origin.clone());
+            }
         }
-        self.link_in_ctx(from, ctx, BKind::Alloc, origin.clone());
-        self.link_in_ctx(from, ctx, BKind::Ctl, origin.clone());
-        self.link_in_ctx(from, ctx, BKind::Block, origin.clone());
-        self.link_in_ctx(from, ctx, BKind::Panic, origin.clone());
-        self.link_in_ctx(from, ctx, BKind::Abort, origin.clone());
-        self.link_in_ctx(from, ctx, BKind::Diverge, origin);
     }
 
     pub(in crate::behavior) fn seed_gc(
@@ -1264,9 +1259,7 @@ impl<'a> Collector<'a> {
                 super::ForbidTarget::Owner(owner)
             } else if matches!(actual_ty, Some(Ty::Callable(c)) if c.forbids_behavior(behavior)) {
                 continue;
-            } else if behavior == lang_syntax::syntax::ForbiddenBehavior::Panic
-                && let Some(expr) = expr_id
-            {
+            } else if let Some(expr) = expr_id {
                 super::ForbidTarget::Value(expr_span.file, expr)
             } else {
                 super::ForbidTarget::OpaqueMissing
@@ -1294,8 +1287,7 @@ impl<'a> Collector<'a> {
         for behavior in actual.missing_nested_behaviors(expected) {
             // A concrete continuation can justify its own invocation promise.
             // It cannot justify a stronger type for some value it later returns.
-            let target = if behavior == lang_syntax::syntax::ForbiddenBehavior::Panic
-                && let Some(expr) = expr
+            let target = if let Some(expr) = expr
                 && let Some(from) = self.program.extract_ctl_callable(actual)
                 && let Some(to) = self.program.extract_ctl_callable(expected)
                 && to.forbids_behavior(behavior)
