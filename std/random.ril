@@ -1,11 +1,12 @@
 -- Cryptographically secure host entropy and deterministic seeded randomness.
 
 use std/bits
-use std/core::(I32_MAX, U62_MAX)
+use std/core::U62_MAX
 use std/endian
 
--- Failure returned when the host entropy source is unavailable.
+-- The requested output is too large or the entropy source failed.
 pub type sum Error {
+    InvalidLength
     Unsupported
     OsError(I32)
 }
@@ -13,6 +14,7 @@ pub type sum Error {
 -- Returns a human-readable message for `error`.
 pub fn message(error: Error) -> str {
     match error {
+        Error::InvalidLength -> "random byte count exceeds the maximum buffer length"
         Error::Unsupported -> "host entropy source unsupported"
         Error::OsError(_) -> "host entropy OS error"
     }
@@ -26,41 +28,40 @@ pub mut fn fill(mut dst: [n]U8) @io -> !<(), Error> where -> Len<dst> == Len<Pre
     match {
         raw >= 0 -> Ok()
         raw == -9 -> Err(Error::Unsupported)
-        in(raw, (-I32_MAX)..=-100) -> Err(Error::OsError((0 - raw) - 100))
-        raw >= -I32_MAX -> Err(Error::OsError(0 - raw))
-        _ -> Err(Error::OsError(0))
+        raw <= -100 -> Err(Error::OsError(0 - (raw + 100)))
+        _ -> Err(Error::OsError(0 - raw))
     }
 }
 
--- Capability effect providing random bytes.
+-- Entropy sources return exactly the requested number of bytes or a typed error.
 pub eff Entropy {
-    fn next_bytes(count: Nat) -> bytes
+    fn next_bytes(count: Nat) -> !<bytes |> LenEq<count>, Error>
 }
 
 pub use Entropy::next_bytes
 
 -- Generates a random unsigned 64-bit integer from `Random::Entropy`.
-pub fn next_u64() @Entropy -> U64 {
-    let raw = Entropy::next_bytes(8)
-    if len(raw) >= 8 { Endian::read_u64_le(raw, 0) } else { 0 }
+pub fn next_u64() @Entropy -> !<U64, Error> {
+    let raw = Entropy::next_bytes(8)?
+    Ok(Endian::read_u64_le(raw, 0))
 }
 
 -- Generates a uniformly random boolean from `Random::Entropy`.
-pub fn next_bool() @Entropy -> bool {
-    (next_u64() & 1) != 0
+pub fn next_bool() @Entropy -> !<bool, Error> {
+    Ok((next_u64()? & 1) != 0)
 }
 
 -- Generates a uniformly random `f64` in `[0.0, 1.0)` with 53 bits of precision.
-pub fn next_f64() @Entropy -> f64 {
-    Int::to_float<f64>(next_u64() >> 11) * (1.0 / 9007199254740992.0)
+pub fn next_f64() @Entropy -> !<f64, Error> {
+    Ok(Int::to_float<f64>(next_u64()? >> 11) * (1.0 / 9007199254740992.0))
 }
 
-fn next_below_u62(bound: 1..=U62_MAX) @Entropy -> 0..bound {
+fn next_below_u62(bound: 1..=U62_MAX) @Entropy -> !<U62 |> ..bound, Error> {
     let threshold = (U62_MAX - bound + 1) % bound
     loop @diverge {
-        let sample: U62 = next_u64() >> 2
+        let sample: U62 = next_u64()? >> 2
         if sample >= threshold {
-            sample % bound
+            Ok(sample % bound)
         } else {
             recur()
         }
@@ -68,19 +69,19 @@ fn next_below_u62(bound: 1..=U62_MAX) @Entropy -> 0..bound {
 }
 
 -- Generates a uniformly random integer in `[lo, hi)` using unbiased rejection sampling.
-pub fn next_range(lo: int, hi: int) @Entropy @gc -> lo..hi where lo < hi {
+pub fn next_range(lo: int, hi: int) @Entropy @gc -> !<lo..hi, Error> where lo < hi {
     let span = hi - lo
     if span <= U62_MAX {
-        return lo + next_below_u62(span)
+        return Ok(lo + next_below_u62(span)?)
     }
     let word_base = U62_MAX + 1
     let words = count_words()
     let max_val = pow_word_base()
     let limit = max_val - (max_val % span)
     loop @diverge {
-        let sample = draw_wide()
+        let sample = draw_wide()?
         if sample < limit {
-            lo + (sample % span)
+            Ok(lo + (sample % span))
         } else {
             recur()
         }
@@ -102,47 +103,51 @@ where
         }
     }
 
-    fn draw_wide() @Entropy @gc -> Nat {
-        for 0..words, 0 as acc
+    fn draw_wide() @Entropy @gc -> !<Nat, Error> {
+        let value = for 0..words, 0 as acc
         where acc >= 0 {
-            let chunk: U62 = next_u64() >> 2
+            let chunk: U62 = next_u64()? >> 2
             acc * word_base + chunk
         }
+        Ok(value)
     }
 }
 
--- Randomly permutes `xs` in place using the Fisher-Yates algorithm.
-pub mut fn shuffle<T>(mut xs: [via]T) @Entropy -> () where -> Len<xs> == Len<Pre<xs>> {
+-- Randomly permutes xs in place. If the entropy source fails, earlier swaps
+-- remain applied and xs is still a permutation of the input.
+pub mut fn shuffle<T>(mut xs: [via]T) @Entropy -> !<(), Error> where -> Len<xs> == Len<Pre<xs>> {
     let n = len(ref xs)
     if n <= 1 {
-        return
+        return Ok()
     }
     loop n - 1 as i {
         if i > 0 {
-            let j = next_below_u62(i + 1)
+            let j = next_below_u62(i + 1)?
             if j != i {
                 Array::swap(mut xs, i, j)
             }
             recur(i - 1)
         }
     }
+    Ok()
 }
 
--- Bridges `Random::Entropy` to the host CSPRNG.
+fn host_bytes(count: Nat) @io @gc -> !<bytes |> LenEq<count>, Error> {
+    if count > U62_MAX { return Err(Error::InvalidLength) }
+    let mut buf = Array::repeat<U8>(0, count)
+    fill(mut buf)?
+    Ok(Bytes::from_u8(ref buf))
+}
+
+-- Bridges Random::Entropy to the host, preserving every fill error.
 pub with fn host() @io @with(Entropy) -> () {
-    with Entropy::next_bytes = \count -> {
-        let mut buf: []U8 = [for 0..count -> 0]
-        match fill(mut buf) {
-            Ok() -> Bytes::from_u8(ref buf)
-            Err(_) -> panic("host entropy source unavailable")
-        }
-    }
+    with Entropy::next_bytes = host_bytes
 }
 
 -- Flat, zero-GC, forkable, serializable deterministic PRNG (Xoshiro256++ seeded via SplitMix64).
 pub sub Rng {
     use std/bits
-    use std/core::(I64_MIN, U8_MAX, U62_MAX, U64_MAX)
+    use std/core::(U8_MAX, U62_MAX, U64_MAX)
     use std/endian
 
     -- 256-bit flat PRNG state (`Meta::Flat`, `Meta::Portable`, `Sys::Buffer::Element`, zero-GC on C11 & freestanding).
@@ -346,46 +351,7 @@ pub sub Rng {
         lo + next_below_u62(mut rng, span)
     }
 
-    fn i64_to_ordered_u64(x: I64) -> U64 {
-        match {
-            x >= 0 -> {
-                let half: U62 = x >> 1
-                let bit: U62 = x & 1
-                let ux: U64 = (half << 1) | bit
-                Bits::wrapping_add_u64(ux, 0x8000000000000000)
-            }
-            x == I64_MIN -> 0
-            _ -> {
-                let nx = -x
-                let half: U62 = nx >> 1
-                let bit: U62 = nx & 1
-                let unx: U64 = (half << 1) | bit
-                Bits::wrapping_sub_u64(0x8000000000000000, unx)
-            }
-        }
-    }
-
-    fn ordered_u64_to_i64(u: U64) -> I64 {
-        match {
-            u >= 0x8000000000000000 -> {
-                let d = u - 0x8000000000000000
-                let half: U62 = d >> 1
-                let bit: U62 = d & 1
-                let x: I64 = half
-                x + x + bit
-            }
-            u == 0 -> I64_MIN
-            _ -> {
-                let d = 0x8000000000000000 - u
-                let half: U62 = d >> 1
-                let bit: U62 = d & 1
-                let x: I64 = half
-                (0 - x) - x - bit
-            }
-        }
-    }
-
-    mut fn next_below_u64(mut rng: Rng, bound: 1..=U64_MAX) -> 0..bound {
+    mut fn next_below_u64(mut rng: Rng, bound: 1..=U64_MAX) -> U64 |> ..bound {
         let rem = Bits::wrapping_sub_u64(0, bound) % bound
         loop @diverge {
             let sample = next_u64(mut rng)
@@ -398,16 +364,10 @@ pub sub Rng {
     }
 
     -- Generates a uniformly random `I64` in `[lo, hi)` using zero-GC unbiased rejection sampling.
-    pub mut fn next_range_i64(mut rng: Rng, lo: I64, hi: I64) -> lo..hi where lo < hi {
-        let lo_u = i64_to_ordered_u64(lo)
-        let hi_u = i64_to_ordered_u64(hi)
-        let span = Bits::wrapping_sub_u64(hi_u, lo_u)
-        if span == 0 {
-            return lo
-        }
-        let off = next_below_u64(mut rng, span)
-        let res = ordered_u64_to_i64(Bits::wrapping_add_u64(lo_u, off))
-        if in(res, lo..hi) { res } else { lo }
+    pub mut fn next_range_i64(mut rng: Rng, lo: I64, hi: I64) -> I64 |> lo..hi where lo < hi {
+        let span: 1..=U64_MAX = hi - lo
+        let offset = next_below_u64(mut rng, span)
+        lo + offset
     }
 
     -- Fills `dst` with deterministic random bytes from `rng` (`@no(gc)`).
@@ -452,14 +412,17 @@ pub sub Rng {
 
 pub use Rng::Rng
 
+mut fn rng_bytes(mut rng: Rng, count: Nat) @gc -> !<bytes |> LenEq<count>, Error> {
+    if count > U62_MAX { return Err(Error::InvalidLength) }
+    let mut buf = Array::repeat<U8>(0, count)
+    Rng::fill(mut rng, mut buf)
+    Ok(Bytes::from_u8(ref buf))
+}
+
 -- Bridges `Random::Entropy` to a deterministic `Random::Rng` stream.
 pub with fn from_rng(rng: Rng) @with(Entropy) -> () {
     let mut state = Rng::copy(rng)
-    with Entropy::next_bytes = ^mut \count -> {
-        let mut buf: []U8 = [for 0..count -> 0]
-        Rng::fill(mut state, mut buf)
-        Bytes::from_u8(ref buf)
-    }
+    with Entropy::next_bytes = ^mut \count -> rng_bytes(mut state, count)
 }
 
 -- Runs `action` with `Random::Entropy` backed by `rng`, updating `rng` in place.
@@ -467,11 +430,7 @@ pub mut fn with_rng<T>(
     mut rng: Rng,
     action: fn() @Entropy @& -> via T,
 ) -> via(action) T {
-    with Entropy::next_bytes = ^mut \count -> {
-        let mut buf: []U8 = [for 0..count -> 0]
-        Rng::fill(mut rng, mut buf)
-        Bytes::from_u8(ref buf)
-    }
+    with Entropy::next_bytes = ^mut \count -> rng_bytes(mut rng, count)
     action()
 }
 

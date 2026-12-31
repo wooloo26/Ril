@@ -37,6 +37,9 @@ use std/test::(
 )
 use std/time
 
+-- Wall-clock sanity checks and offset lookups share 2023-11-14T22:13:20Z.
+meta let REFERENCE_SECONDS: int = 1700000000
+
 -- Pure helper using stdlib capability effects directly (ZERO `@io`).
 fn render_banner() @Io::Console @Env::Environment @Time::Clock -> str {
     let who = Env::get("TEST_USER") ?? "guest"
@@ -216,14 +219,14 @@ fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> () {
     -- 2. Deterministic `Random::seeded` (zero `@io`, identical across runs).
     let (a1, u1) = {
         with Random::seeded(0xDEADBEEF)
-        let b = Random::next_bytes(16)
-        let u = Random::next_u64()
+        let b = expect_ok(Random::next_bytes(16))
+        let u = expect_ok(Random::next_u64())
         (b, u)
     }
     let (a2, u2) = {
         with Random::seeded(0xDEADBEEF)
-        let b = Random::next_bytes(16)
-        let u = Random::next_u64()
+        let b = expect_ok(Random::next_bytes(16))
+        let u = expect_ok(Random::next_u64())
         (b, u)
     }
     assert_eq(len(a1), 16)
@@ -334,9 +337,9 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     }
     assert_eq(any_nonzero, true)
     with Random::host()
-    let rb = Random::next_bytes(24)
+    let rb = Result::map_error(Random::next_bytes(24), Random::message)?
     assert_eq(len(rb), 24)
-    let _u = Random::next_u64()
+    let _u = Result::map_error(Random::next_u64(), Random::message)?
 
     -- 4. `Fd::write_all` & `Fd::read_exact` (including `UnexpectedEof`).
     let exact_file = Path::join(root, "exact.bin")
@@ -386,20 +389,20 @@ fn duration_random_helpers_and_sys_format_bytes_hex() -> () {
 
     -- Random: next_bool, next_f64, next_range (small & huge), shuffle
     with Random::seeded(0x123456789ABCDEF0)
-    let _b = Random::next_bool()
+    let _b = expect_ok(Random::next_bool())
     for 0..16 {
-        let f = Random::next_f64()
+        let f = expect_ok(Random::next_f64())
         assert_eq(in(f, 0.0..1.0), true)
-        let r = Random::next_range(-10, 10)
+        let r = expect_ok(Random::next_range(-10, 10))
         assert_eq(in(r, (-10)..10), true)
     }
     let big_lo = 1000000000000000000000
     let big_hi = 2000000000000000000000
-    let big_r = Random::next_range(big_lo, big_hi)
+    let big_r = expect_ok(Random::next_range(big_lo, big_hi))
     assert_eq(in(big_r, big_lo..big_hi), true)
 
     let mut deck = [1, 2, 3, 4, 5, 6, 7, 8]
-    Random::shuffle(mut deck)
+    expect_ok(Random::shuffle(mut deck))
     Array::sort(mut deck)
     assert_eq(ref deck, [1, 2, 3, 4, 5, 6, 7, 8])
 
@@ -527,8 +530,8 @@ meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 meta[Case, tag("os")]
 fn host_system_clock_and_env_dirs_and_structured_errors() @io -> () {
     with Os::host()
-    assert_eq(Time::unix_ms() > 1700000000000, true)
-    assert_eq(Time::unix_ns() > 1700000000000000000, true)
+    assert_eq(Time::unix_ms() > REFERENCE_SECONDS * Time::MS_PER_SECOND, true)
+    assert_eq(Time::unix_ns() > REFERENCE_SECONDS * Time::NS_PER_SECOND, true)
     assert_eq(len(Env::temp_dir()) > 0, true)
     let exe = expect_ok(Env::executable_path())
     assert_eq(len(exe) > 0, true)
@@ -602,22 +605,22 @@ fn io_env_time_random_and_test_helpers_coverage() -> () {
     -- Random::seeded determinism across all generators
     let seq1 = {
         with Random::seeded(0xCAFEBABE)
-        let u = Random::next_u64()
-        let b = Random::next_bool()
-        let f = Random::next_f64()
-        let r = Random::next_range(10, 50)
+        let u = expect_ok(Random::next_u64())
+        let b = expect_ok(Random::next_bool())
+        let f = expect_ok(Random::next_f64())
+        let r = expect_ok(Random::next_range(10, 50))
         let mut xs = [1, 2, 3, 4, 5]
-        Random::shuffle(mut xs)
+        expect_ok(Random::shuffle(mut xs))
         (u, b, f, r, xs)
     }
     let seq2 = {
         with Random::seeded(0xCAFEBABE)
-        let u = Random::next_u64()
-        let b = Random::next_bool()
-        let f = Random::next_f64()
-        let r = Random::next_range(10, 50)
+        let u = expect_ok(Random::next_u64())
+        let b = expect_ok(Random::next_bool())
+        let f = expect_ok(Random::next_f64())
+        let r = expect_ok(Random::next_range(10, 50))
         let mut xs = [1, 2, 3, 4, 5]
-        Random::shuffle(mut xs)
+        expect_ok(Random::shuffle(mut xs))
         (u, b, f, r, xs)
     }
     assert_eq(seq1, seq2)
@@ -635,8 +638,8 @@ fn io_env_time_random_and_test_helpers_coverage() -> () {
 
     forall(
         \-> {
-            let n = Random::next_range(0, 24)
-            let mut xs = [for 0..n -> Random::next_range(-100, 100)]
+            let n = expect_ok(Random::next_range(0, 24))
+            let mut xs = [for 0..n -> expect_ok(Random::next_range(-100, 100))]
             Array::sort(mut xs)
             assert(Array::is_sorted(ref xs))
         },
@@ -647,7 +650,7 @@ fn io_env_time_random_and_test_helpers_coverage() -> () {
         \->
             forall(
                 \-> {
-                    if Random::next_range(0, 5) == 3 {
+                    if expect_ok(Random::next_range(0, 5)) == 3 {
                         panic("forced-prop-fail")
                     }
                 },
@@ -660,9 +663,9 @@ fn io_env_time_random_and_test_helpers_coverage() -> () {
     sweep_seeds(
         \s -> {
             with Random::seeded(s)
-            let a = Random::next_u64()
+            let a = expect_ok(Random::next_u64())
             with Random::seeded(s)
-            assert_eq(Random::next_u64(), a)
+            assert_eq(expect_ok(Random::next_u64()), a)
         },
         count: 16,
         start_seed: 10,
@@ -710,7 +713,7 @@ fn random_rng_state_fork_and_bridges() -> () {
         let s = Random::Rng::next_range_i64(mut parent, -50, 50)
         assert(in(s, -50..50))
         let f = Random::Rng::next_f64(mut parent)
-        assert(f >= 0.0 && f < 1.0)
+        assert(in(f, 0.0..1.0))
     }
     let mut deck = [1, 2, 3, 4, 5, 6]
     Random::Rng::shuffle(mut parent, mut deck)
@@ -720,13 +723,13 @@ fn random_rng_state_fork_and_bridges() -> () {
     -- with_rng advances caller rng in place; from_rng takes an isolated snapshot/fork
     let mut live = Random::Rng::from_seed(77)
     let before = Random::Rng::state(ref live)
-    let drawn = Random::with_rng(mut live, \-> Random::next_u64())
+    let drawn = Random::with_rng(mut live, \-> expect_ok(Random::next_u64()))
     let after = Random::Rng::state(ref live)
     assert(before != after)
     let replay = Random::Rng::from_state(before)
     let replay_val = {
         with Random::from_rng(replay)
-        Random::next_u64()
+        expect_ok(Random::next_u64())
     }
     assert_eq(drawn, replay_val)
 }
@@ -737,7 +740,7 @@ fn system_clock_signed_pre1970_fake() -> () {
     with Time::system_clock_fake(-500000000, 1000000, offset_seconds: Some(28800))
     assert_eq(Time::unix_ns(), -500000000)
     assert_eq(Time::unix_ms(), -499)
-    assert_eq(Time::local_offset_seconds(1700000000), Some(28800))
+    assert_eq(Time::local_offset_seconds(REFERENCE_SECONDS), Some(28800))
 }
 
 meta[Case, tag("io")]
@@ -745,8 +748,8 @@ fn system_clock_host_signed_and_local_offset() @io -> () {
     -- Host local offset returns None or a valid offset in -86400..=86400
     with Time::system_clock_host()
     let now_ms = Time::unix_ms()
-    assert(now_ms > 1700000000000)
-    if let Some(off) = Time::local_offset_seconds(1700000000) {
-        assert(in(off, -86400..=86400))
+    assert(now_ms > REFERENCE_SECONDS * Time::MS_PER_SECOND)
+    if let Some(off) = Time::local_offset_seconds(REFERENCE_SECONDS) {
+        assert(in(off, -Time::SECONDS_PER_DAY..=Time::SECONDS_PER_DAY))
     }
 }

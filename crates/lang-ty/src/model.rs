@@ -310,6 +310,7 @@ impl Ty {
                     p.ty = p.ty.erased_base();
                 }
                 erased.result = erased.result.erased_base();
+                erased.proof_formals.clear();
                 Self::Callable(Arc::new(erased))
             }
             Self::TypeFn { params, result } => Self::TypeFn {
@@ -1108,6 +1109,9 @@ pub struct Callable {
     pub open_state: bool,
     pub preconditions: Vec<proofs::ExportProof>,
     pub postconditions: Vec<proofs::ExportProof>,
+    /// Source bindings referenced by preconditions and dependent results. These are
+    /// local to checking the body, never part of the erased call ABI.
+    pub(crate) proof_formals: Vec<Option<DefinitionId>>,
 }
 
 impl Callable {

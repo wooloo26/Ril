@@ -557,7 +557,7 @@ impl Checker<'_> {
     ) -> Option<Atom> {
         let arg = arg_vals.get(pp.param_idx)?;
         match arg {
-            ProofArgVal::Atom(a) if pp.path.is_empty() => {
+            ProofArgVal::LenAtom(a) | ProofArgVal::Atom(a) if pp.path.is_empty() => {
                 dbm.ensure_atom(a.clone());
                 Some(a.clone())
             }

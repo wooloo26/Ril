@@ -5658,3 +5658,83 @@ mut fn invalid(mut dst: []U8, value: U32) -> !<U62, Format::Error> {
     Array::clear(mut dst)
     Ok(len(ref dst) - count)
 }
+
+-- @case handler_enforces_success_payload_length compile-fail E0364
+use std/random
+pub with fn invalid() @with(Random::Entropy) -> () {
+    with Random::Entropy::next_bytes = \n -> Ok(bytes"")
+}
+
+-- @case ignoring_a_parameter_does_not_discharge_its_payload_length compile-fail E0364
+use std/random
+pub with fn invalid() @with(Random::Entropy) -> () {
+    with Random::Entropy::next_bytes = \_ -> Ok(bytes"")
+}
+
+-- @case handler_rejects_bad_length_on_early_return compile-fail E0364
+use std/random
+pub with fn invalid() @with(Random::Entropy) -> () {
+    with Random::Entropy::next_bytes = \n -> {
+        if n == 2 { return Ok(bytes"x") }
+        Err(Random::Error::Unsupported)
+    }
+}
+
+-- @case handler_checks_passed_through_payloads compile-fail E0364
+use std/random
+fn empty() -> !<bytes, Random::Error> { Ok(bytes"") }
+pub with fn invalid() @with(Random::Entropy) -> () {
+    with Random::Entropy::next_bytes = \n -> empty()
+}
+
+-- @case handler_renames_payload_parameters_and_preserves_valid_calls compile-pass
+use std/random
+fn source(size: Nat) @gc -> !<bytes |> LenEq<size>, Random::Error> {
+    if size > Int::U62_MAX { return Err(Random::Error::InvalidLength) }
+    Ok(Bytes::from_u8(Array::repeat<U8>(0, size)))
+}
+pub with fn valid() @with(Random::Entropy) -> () {
+    with Random::Entropy::next_bytes = \n -> {
+        if n == 1 { return Ok(bytes"x") }
+        source(n)
+    }
+}
+
+-- @case callback_checks_optional_payload_even_on_inline_return compile-fail E0364
+fn read(f: fn(count: U32) -> ?(0..=count)) -> ?int { f(3) }
+fn invalid() -> ?int { read(\n -> Some(n + 1)) }
+
+-- @case callback_renames_dependent_option_result compile-pass
+fn read(f: fn(count: U32) -> ?(0..=count)) -> ?int { f(3) }
+fn valid() -> ?int { read(\n -> if n == 0 { None } else { Some(n - 1) }) }
+
+-- @case callback_checks_fallible_length_annotation compile-fail E0364
+fn read(f: fn(count: U32) -> !<bytes |> LenEq<count>, int>) -> !<bytes, int> { f(3) }
+fn invalid() -> !<bytes, int> { read(\n -> Ok(bytes"")) }
+
+-- @case callback_accepts_verified_forwarding_with_distinct_parameters compile-pass
+fn read(f: fn(count: U32) -> !<bytes |> LenEq<count>, int>) -> !<bytes, int> { f(3) }
+fn data(size: U32) -> !<bytes |> LenEq<size>, int> { Ok(Bytes::from_u8(Array::repeat<U8>(0, size))) }
+fn valid() -> !<bytes, int> { read(\n -> data(n)) }
+
+-- @case callback_must_not_substitute_an_unrelated_parameter compile-fail E0364
+fn call(f: fn(cap: U32, other: U32) -> !<0..=cap, int>) -> !<int, int> { f(0, 5) }
+fn invalid() -> !<int, int> { call(\renamed, cap -> Ok(cap)) }
+
+-- @case wildcard_must_not_make_a_nonzero_precondition_unsatisfiable compile-fail E0364
+fn read(f: fn(n: 1..=10) -> !<bytes |> LenEq<n>, int>) -> !<bytes, int> { f(5) }
+fn invalid() -> !<bytes, int> { read(\_ -> Ok(bytes"")) }
+
+-- @case wildcard_keeps_the_declared_parameter_bounds compile-pass
+fn read(f: fn(n: 1..=10) -> !<1..=n, int>) -> !<int, int> { f(5) }
+fn valid() -> !<int, int> { read(\_ -> Ok(1)) }
+
+-- @case callable_accepts_renamed_parameter_in_direct_return_proof compile-pass
+fn read(f: fn(n: U32) -> bytes |> LenEq<n>) -> bytes { f(5) }
+fn valid() -> bytes { read(\size -> Bytes::from_u8(Array::repeat<U8>(0, size))) }
+
+-- @case callable_forwards_result_proof_for_literal_argument compile-pass
+fn read(f: fn(n: U32) -> !<bytes |> LenEq<n>, int>) -> !<bytes |> LenEq<8>, int> { f(8) }
+
+-- @case callable_literal_argument_does_not_prove_another_value compile-fail E0364
+fn read(f: fn(n: U32) -> !<bytes |> LenEq<n>, int>) -> !<bytes |> LenEq<8>, int> { f(9) }

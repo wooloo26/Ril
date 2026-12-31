@@ -1,0 +1,51 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- exercise signed endpoint arithmetic without allocation
+
+use std/core::(I64_MAX, I64_MIN, U62_MAX)
+use std/random
+use std/test
+
+meta[Test::Case]
+fn entropy_errors_are_preserved_by_every_consumer() -> () {
+    let unavailable = Random::Error::OsError(5)
+    with Random::Entropy::next_bytes = \_ -> Err(unavailable)
+    Test::assert_eq(Test::expect_err(Random::next_bytes(8)), unavailable)
+    Test::assert_eq(Test::expect_err(Random::next_u64()), unavailable)
+    Test::assert_eq(Test::expect_err(Random::next_bool()), unavailable)
+    Test::assert_eq(Test::expect_err(Random::next_f64()), unavailable)
+    Test::assert_eq(Test::expect_err(Random::next_range(-3, 9)), unavailable)
+    Test::assert_eq(Test::expect_err(Random::next_range(I64_MIN, I64_MAX)), unavailable)
+    let mut deck = [1, 2, 3]
+    Test::assert_eq(Test::expect_err(Random::shuffle(mut deck)), unavailable)
+    Test::assert_eq(ref deck, [1, 2, 3])
+    let mut single = [1]
+    Test::expect_ok(Random::shuffle(mut single))
+}
+
+meta[Test::Case]
+fn oversized_entropy_requests_fail_before_consuming_the_stream() -> () {
+    with Random::seeded(42)
+    Test::assert_eq(Test::expect_ok(Random::next_bytes(0)), bytes"")
+    Test::assert_eq(
+        Test::expect_err(Random::next_bytes(U62_MAX + 1)),
+        Random::Error::InvalidLength,
+    )
+    let after = Test::expect_ok(Random::next_bytes(16))
+    with Random::seeded(42)
+    Test::assert_eq(Test::expect_ok(Random::next_bytes(16)), after)
+}
+
+meta[Test::Case]
+fn signed_ranges_cross_zero_and_reach_both_machine_edges() @no(alloc) -> () {
+    let mut rng = Random::Rng::from_seed(42)
+    let first = Random::Rng::next_range_i64(mut rng, I64_MIN, I64_MIN + 1)
+    Test::assert(first == I64_MIN)
+    let last = Random::Rng::next_range_i64(mut rng, I64_MAX - 1, I64_MAX)
+    Test::assert(last == I64_MAX - 1)
+    let mut replay = Random::Rng::from_seed(77)
+    let mut wide = Random::Rng::from_seed(77)
+    -- For width U64_MAX the rejection threshold is one.
+    let draw = Random::Rng::next_u64(mut replay)
+    Test::assert(draw != 0 && draw != Int::U64_MAX)
+    let point = Random::Rng::next_range_i64(mut wide, I64_MIN, I64_MAX)
+    Test::assert(point - I64_MIN == draw)
+}

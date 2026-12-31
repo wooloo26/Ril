@@ -1627,6 +1627,26 @@ fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
                 Instruction::ConstI64(v) => {
                     wide_consts.insert(dst, i128::from(*v));
                 }
+                Instruction::U64BinOp { op, left, right }
+                | Instruction::I64BinOp { op, left, right } => {
+                    // A folded wide constant can cross a signed/unsigned
+                    // boundary without boxing only if its exact value fits.
+                    if let (Some(&a), Some(&b)) = (wide_consts.get(left), wide_consts.get(right)) {
+                        let value = match op {
+                            IntBinOp::Add => a.checked_add(b),
+                            IntBinOp::Sub => a.checked_sub(b),
+                            _ => None,
+                        };
+                        if let Some(value) = value
+                            && match inst {
+                                Instruction::U64BinOp { .. } => u64::try_from(value).is_ok(),
+                                _ => i64::try_from(value).is_ok(),
+                            }
+                        {
+                            wide_consts.insert(dst, value);
+                        }
+                    }
+                }
                 Instruction::ConstSmallInt(v) => {
                     small_consts.insert(dst, *v);
                 }

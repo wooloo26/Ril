@@ -1290,8 +1290,20 @@ impl Checker<'_> {
                             .map(|(tv, _)| ReturnAtom::Caller(tv.clone()));
                     }
                     let expr = (*arg_by_formal.get(formal)?)?;
-                    let p = self.project_expr_to_place(env, expr, &pp.path)?;
-                    Some(ReturnAtom::Caller(Atom::Val(p)))
+                    if let Some(p) = self.project_expr_to_place(env, expr, &pp.path) {
+                        return Some(ReturnAtom::Caller(Atom::Val(p)));
+                    }
+                    // Literal arguments have no place. Retain their value in
+                    // a call snapshot, just as for direct return proofs.
+                    if !pp.path.is_empty() {
+                        return None;
+                    }
+                    let value =
+                        i128::try_from(self.eval_const_int_bound(env.ctx.file, expr)?).ok()?;
+                    let dbm = &mut env.flow.refinements.dbm;
+                    let snapshot = dbm.fresh_call_snap();
+                    dbm.add_eq(snapshot.clone(), Atom::Zero, value);
+                    Some(ReturnAtom::Caller(snapshot))
                 }
                 ProofAtom::Len(pp) => {
                     let formal = pp.param_idx.checked_sub(1)?;
@@ -1346,9 +1358,10 @@ impl Checker<'_> {
         let arg_vals: Vec<ProofArgVal> = param_ids
             .iter()
             .map(|opt| {
-                opt.map_or(ProofArgVal::Const(0), |id| {
-                    ProofArgVal::Place(Place::local(id))
-                })
+                opt.map_or_else(
+                    || ProofArgVal::Atom(env.flow.refinements.dbm.fresh_temp()),
+                    |id| ProofArgVal::Place(Place::local(id)),
+                )
             })
             .collect();
         for pre in &expected.preconditions {
@@ -1401,19 +1414,23 @@ impl Checker<'_> {
             return;
         }
         let body_span = self.ast(env.ctx.file).expr(body_expr).span;
+        let mut base = env.flow.refinements.dbm.clone();
         let mut arg_vals = Vec::with_capacity(1 + param_ids.len());
         arg_vals.push(ProofArgVal::Expr(body_expr));
         for opt in param_ids {
-            arg_vals.push(opt.map_or(ProofArgVal::Const(0), |id| {
-                ProofArgVal::Place(Place::local(id))
-            }));
+            arg_vals.push(opt.map_or_else(
+                || ProofArgVal::Atom(base.fresh_temp()),
+                |id| ProofArgVal::Place(Place::local(id)),
+            ));
         }
         for post in &expected.postconditions {
+            // Ok/Some payloads are checked at each return edge, while
+            // branch-local facts and the unwrapped payload are available.
             if post.is_payload {
                 continue;
             }
             let Some(ref pred) = post.pred else { continue };
-            let mut scratch = env.flow.refinements.dbm.clone();
+            let mut scratch = base.clone();
             if let Some(goal) = self.instantiate_proof_pred(env, &mut scratch, pred, &arg_vals)
                 && !scratch.entails(&goal)
             {

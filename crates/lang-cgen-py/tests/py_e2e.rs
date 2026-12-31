@@ -1181,12 +1181,12 @@ fn main() @io -> () {
     match Random::fill(mut rbuf) { Ok() -> (); Err(_) -> panic("random failed") }
     let seeded_ok = {
         with Random::seeded(42)
-        let b1 = Random::next_bytes(8)
+        let Ok(b1) = Random::next_bytes(8) else { panic("entropy failed") }
         len(b1) == 8
     }
     let host_ok = {
         with Random::host()
-        let b2 = Random::next_bytes(12)
+        let Ok(b2) = Random::next_bytes(12) else { panic("entropy failed") }
         len(b2) == 12
     }
     with Io::host()

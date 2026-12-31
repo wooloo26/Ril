@@ -154,6 +154,7 @@ impl Checker<'_> {
         local.fn_ctx_mut().return_scope = Some(self.ast(env.ctx.file).expr(body).span);
         local.fn_ctx_mut().exit_where_proofs.clear();
         local.fn_ctx_mut().active_handler_return_proofs = None;
+        local.fn_ctx_mut().closure_result_bindings.clear();
         local.fn_ctx_mut().remaining_with_effects.clear();
         local.fn_ctx_mut().remaining_with_effect_vars.clear();
         let pending_cb_proofs =
@@ -345,6 +346,16 @@ impl Checker<'_> {
         {
             local.flags.mode_scope = Some(true);
         }
+        // A wildcard is an arbitrary input. Retain the corresponding formal
+        // as a symbolic place for preconditions as well as return proofs.
+        // Substituting zero can contradict e.g. n > 0 and prove any result.
+        if let Some(expected) = expected_call {
+            for (actual, formal) in closure_param_ids.iter_mut().zip(&expected.proof_formals) {
+                if actual.is_none() {
+                    *actual = *formal;
+                }
+            }
+        }
         // Export explicit closure parameter refinements into `closure_preconditions`
         // (and seed expected callable preconditions when closure params are unrefined).
         let mut closure_preconditions = Vec::new();
@@ -382,6 +393,31 @@ impl Checker<'_> {
             self.seed_closure_expected_preconditions(&mut local, exp_call, &closure_param_ids);
             closure_preconditions = exp_call.preconditions.clone();
         }
+        // Rebind dependent return refinements to the closure's own
+        // parameters by position, independent of their source spelling.
+        if let Some(expected) = expected_call
+            && !expected.postconditions.is_empty()
+            && !expected.proof_formals.is_empty()
+        {
+            let bindings: std::collections::HashMap<_, _> = expected
+                .proof_formals
+                .iter()
+                .zip(&closure_param_ids)
+                .filter_map(|(&formal, &actual)| formal.zip(actual))
+                .collect();
+            let subst = bindings
+                .iter()
+                .map(|(&formal, &actual)| {
+                    (
+                        formal,
+                        crate::BoundExpr::Place(crate::solver::Place::local(actual), 0),
+                    )
+                })
+                .collect();
+            local.fn_ctx_mut().expected_return =
+                Some(self.substitute_ty_bounds(&expected.result, &subst));
+            local.fn_ctx_mut().closure_result_bindings = bindings;
+        }
         if let Some(pending) = &pending_handler {
             self.seed_handler_closure_proofs(&mut local, pending, &closure_param_ids);
         }
@@ -400,11 +436,12 @@ impl Checker<'_> {
         } else {
             local.fn_ctx.expected_return.clone()
         };
-        let result_has_refinement =
-            !infer_result
-                && local.fn_ctx.expected_return.as_ref().is_some_and(|t| {
-                    matches!(self.normalize(t), Ty::Refined(_, _) | Ty::Literal(_))
-                });
+        let result_has_refinement = !infer_result
+            && local
+                .fn_ctx
+                .expected_return
+                .as_ref()
+                .is_some_and(|t| Self::ty_contains_refinement(&self.normalize(t)));
         local.flags.checking_fn_tail = result_has_refinement;
         let result = self.expr(&mut local, body, target.as_ref());
         local.flags.checking_fn_tail = false;

@@ -855,6 +855,15 @@ impl Checker<'_> {
             explicit_behaviors,
             state,
             open_state: signature.obligations.open_state,
+            proof_formals: if !preconditions.is_empty() || !postconditions.is_empty() {
+                signature
+                    .params
+                    .iter()
+                    .map(|p| p.name.as_ref().and_then(|n| self.resolve(n.span)))
+                    .collect()
+            } else {
+                vec![]
+            },
             preconditions,
             postconditions,
         };

@@ -196,7 +196,7 @@ fn uuid_and_ulid_roundtrip() -> () {
     Test::assert_eq(len(s4), 36)
     Test::assert_eq(Test::expect_ok(Uuid::parse(s4)), u4)
 
-    let ts: U62 = 1700000000123
+    let ts: Uuid::TimestampMs = 1700000000123
     let u7 = Uuid::v7_from_rng(ts, mut rng)
     Test::assert_eq(Uuid::version(u7), 7)
     Test::assert_eq(Uuid::timestamp_ms(u7), Some(ts))
@@ -230,9 +230,9 @@ fn uuid_and_ulid_roundtrip() -> () {
     -- Effectful v4/v7/Ulid::generate under deterministic fake handlers.
     with Random::seeded(99)
     with Time::system_clock_fake(1700000001000000000, 1000000)
-    let ev7 = Uuid::v7()
+    let ev7 = Test::expect_ok(Uuid::v7())
     Test::assert_eq(Uuid::timestamp_ms(ev7), Some(1700000001000))
-    let eulid = Uuid::Ulid::generate()
+    let eulid = Test::expect_ok(Uuid::Ulid::generate())
     Test::assert_eq(Uuid::Ulid::timestamp_ms(eulid), 1700000001001)
 }
 

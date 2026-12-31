@@ -181,6 +181,13 @@ impl Checker<'_> {
         file: FileId,
         opt: Option<ProofAstArg>,
     ) -> Option<ProofArgVal> {
+        if !env.fn_ctx.closure_result_bindings.is_empty()
+            && let Some(arg) = opt
+            && let Some(mapped) =
+                self.eval_mapped_guard_arg(file, arg, &env.fn_ctx.closure_result_bindings)
+        {
+            return Some(mapped);
+        }
         if file == env.ctx.file {
             Some(ast_arg_to_proof_val(opt))
         } else {

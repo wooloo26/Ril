@@ -234,6 +234,8 @@ pub(crate) enum TfLocal {
 pub(super) enum ProofArgVal {
     Place(Place),
     Atom(Atom),
+    /// Only the length is known. Even an exact length does not identify the value.
+    LenAtom(Atom),
     Expr(ExprId),
     TupleExprs(Vec<ExprId>),
     Const(i128),

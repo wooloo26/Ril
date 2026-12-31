@@ -106,7 +106,11 @@ impl Checker<'_> {
         }
         let ret_proofs = self.return_static_proofs(pending.op_file, &op_fun.signature);
         let exit_where_proofs = self.where_proofs_of(&op_fun.signature, true);
-        if ret_proofs.is_empty() && exit_where_proofs.is_empty() {
+        // Direct handlers use ordinary result verification for Ok/Some,
+        // including branch-local and forwarded payload facts.
+        if (ret_proofs.is_empty() || !pending.is_ctl && ret_proofs.iter().all(|p| p.3))
+            && exit_where_proofs.is_empty()
+        {
             return;
         }
         let proof_ctx = crate::check::CtlResumeProof {

@@ -793,6 +793,41 @@ impl Builder<'_, '_> {
                     }
                     return Ok(self.instruction(Instruction::BoxI64(raw)));
                 }
+                // A signed interval may have an unsigned width, and adding an
+                // unsigned offset can produce a signed point in that interval.
+                // The mathematical result must already be proved representable.
+                // Unsigned arithmetic computes the same low 64 bits without
+                // relying on signed overflow or changing comparison semantics.
+                if matches!(op, IntBinOp::Add | IntBinOp::Sub)
+                    && (fits_u64(left_bounds) || fits_i64(left_bounds))
+                    && (fits_u64(right_bounds) || fits_i64(right_bounds))
+                    && (fits_u64(res_bounds) || fits_i64(res_bounds))
+                {
+                    let mut as_word = |value, bounds, signed| {
+                        if fits_i64(bounds) && (signed || !fits_u64(bounds)) {
+                            let scalar = self.instruction(Instruction::UnboxI64(value));
+                            self.instruction(Instruction::I64ToU64(scalar))
+                        } else {
+                            self.instruction(Instruction::UnboxU64(value))
+                        }
+                    };
+                    let left = as_word(left, left_bounds, left_prefer_i64);
+                    let right = as_word(right, right_bounds, right_prefer_i64);
+                    let bits = self.instruction(Instruction::U64BinOp { op, left, right });
+                    let result = if fits_i64(res_bounds) && (!fits_u64(res_bounds) || prefer_i64) {
+                        let signed = self.instruction(Instruction::U64ToI64(bits));
+                        if fits_smi(res_bounds) {
+                            Instruction::I64ToSmallInt(signed)
+                        } else {
+                            Instruction::BoxI64(signed)
+                        }
+                    } else if fits_smi(res_bounds) {
+                        Instruction::U64ToSmallInt(bits)
+                    } else {
+                        Instruction::BoxU64(bits)
+                    };
+                    return Ok(self.instruction(result));
+                }
             }
         }
         if let Some(op) = IntBinOp::from_token(token)

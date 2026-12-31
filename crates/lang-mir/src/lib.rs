@@ -847,8 +847,8 @@ pub enum Instruction {
     /// The same tagged value, proved to fit a small integer at this use.
     /// Its source may still be boxed on other control-flow paths.
     RefineSmallInt(Register),
-    /// Change the raw signedness at a call whose checked parameter range
-    /// guarantees that the value is representable in both 64-bit types.
+    /// Preserve the low 64 bits when changing the signedness of a raw
+    /// machine word, including operands of range-checked addition/subtraction.
     I64ToU64(Register),
     U64ToI64(Register),
     BoolNot(Register),

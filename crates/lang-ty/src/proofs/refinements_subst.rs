@@ -165,7 +165,7 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn substitute_ty_bounds(
+    pub(crate) fn substitute_ty_bounds(
         &self,
         ty: &Ty,
         subst: &HashMap<DefinitionId, crate::BoundExpr>,

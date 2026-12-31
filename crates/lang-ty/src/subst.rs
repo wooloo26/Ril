@@ -352,6 +352,7 @@ pub(super) fn unknown_callable() -> Callable {
         open_state: false,
         preconditions: Vec::new(),
         postconditions: Vec::new(),
+        proof_formals: Vec::new(),
     }
 }
 

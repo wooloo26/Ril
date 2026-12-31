@@ -209,7 +209,11 @@ impl Checker<'_> {
                             ..
                         } => {
                             let mut arg_vals = Vec::with_capacity(1 + value_args.len());
-                            arg_vals.push(ProofArgVal::Atom(atom.clone()));
+                            arg_vals.push(if self.ty_has_len(base) {
+                                ProofArgVal::LenAtom(atom.clone())
+                            } else {
+                                ProofArgVal::Atom(atom.clone())
+                            });
                             let mut ok = true;
                             for opt in value_args {
                                 if let Some(val) = self.guard_arg_for_env(env, *file, *opt) {

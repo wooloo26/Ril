@@ -541,6 +541,7 @@ impl Checker<'_> {
                 "runtime callable cannot return type values",
             );
         }
+        local.fn_ctx_mut().closure_result_bindings.clear();
         local.fn_ctx_mut().expected_return = Some(call.result.clone());
         local.fn_ctx_mut().inferred_return = None;
         local.fn_ctx_mut().current_mut_params.clear();
@@ -3062,6 +3063,7 @@ impl Checker<'_> {
                         open_state: false,
                         preconditions: k_preconditions,
                         postconditions: Vec::new(),
+                        proof_formals: Vec::new(),
                     })));
                     expected.postconditions.clear();
                     expected.parameters.push(crate::Parameter {

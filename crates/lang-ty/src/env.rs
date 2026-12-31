@@ -133,6 +133,7 @@ pub(super) struct FnCtx {
     pub(super) return_scope: Option<Span>,
     pub(super) exit_where_proofs: Vec<syntax::RefinementPred>,
     pub(super) active_handler_return_proofs: Option<CtlResumeProof>,
+    pub(super) closure_result_bindings: HashMap<DefinitionId, DefinitionId>,
     pub(super) ctl_resume_proofs: HashMap<DefinitionId, CtlResumeProof>,
     pub(super) callback_param_sigs: HashMap<DefinitionId, (FileId, syntax::Signature)>,
     pub(super) draft_params: Vec<(DefinitionId, Ty)>,
