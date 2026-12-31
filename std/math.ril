@@ -4,17 +4,17 @@ use std/core::Implies
 
 -- Postcondition for `sqrt`: finite non-negative input yields finite non-negative output.
 pub type fn SqrtPost<res: Float, x: Float> -> bool {
-    Implies<(Float::Finite<x> && x >= 0.0), (Float::Finite<res> && res >= 0.0)>
+    Implies<{ Float::Finite<x> && x >= 0.0 }, { Float::Finite<res> && res >= 0.0 }>
 }
 
 -- Postcondition for bounded trig functions (`sin`, `cos`) on finite inputs.
 pub type fn UnitTrigPost<res: Float, x: Float> -> bool {
-    Implies<Float::Finite<x>, (-1.0 <= res && res <= 1.0)>
+    Implies<Float::Finite<x>, { -1.0 <= res && res <= 1.0 }>
 }
 
 -- Postcondition for `exp`: non-NaN input yields non-NaN non-negative output.
 pub type fn ExpPost<res: Float, x: Float> -> bool {
-    Implies<Float::NonNaN<x>, (Float::NonNaN<res> && res >= 0.0)>
+    Implies<Float::NonNaN<x>, { Float::NonNaN<res> && res >= 0.0 }>
 }
 
 -- Circle circumference-to-diameter ratio (π).

@@ -129,7 +129,7 @@ pub sub Buffer {
         mid |> WithinLen<buf>,
         body: linear fn(
             mut Buffer<T> |> LenEquals<mid>,
-            mut Buffer<T> |> LenEquals<Len<buf> - mid>,
+            mut Buffer<T> |> LenEquals<{ Len<buf> - mid }>,
         ) @E @no(ctl) &.. -> via R,
     ) @E @no(ctl) -> via(body) R
     where -> Len<buf> == Len<Pre<buf>>

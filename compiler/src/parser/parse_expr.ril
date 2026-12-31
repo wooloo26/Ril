@@ -99,6 +99,63 @@ pkg fn parse_expr() @Parser -> !<ExprId, Diagnostic> {
     parse_expression(1, State::default_expr_ctx())
 }
 
+fn list_expression() @Parser -> !<ExprId, Diagnostic> {
+    checked_expr(1, State::default_expr_ctx(), true)
+}
+
+-- Reparse the complete expression in the same delimiter context, permitting
+-- extra items only where a comma separates expressions. Trials never nest.
+fn checked_expr(min: int, context: ExprContext, list: bool) @Parser -> !<ExprId, Diagnostic> {
+    let start = Parser::pos()
+    let last = Parser::last()
+    let mark = Parser::choice_count()
+    defer Parser::truncate_choices(mark)
+    let parsed = ^nested_expression(min, context)
+    loop @diverge {
+        if Parser::choice_count() <= mark { return Ok(parsed) }
+        let Some(choice) = Parser::pop_choice() else { return Ok(parsed) }
+        if choice.depth != Parser::delimiters_len() ||
+            !(choice.shift || list && !State::at_kind(Kind::Colon)) {
+            recur()
+        }
+        let end = Parser::pos()
+        let cp = State::checkpoint()
+        Parser::set_pos(start)
+        Parser::set_last(last)
+        Parser::set_angle_trial(Some(choice))
+        let complete = comparison_alternative(min, context, list, end)
+        Parser::set_angle_trial(None)
+        State::rollback(cp)
+        if complete {
+            let opening = match State::token_at(choice.opening) {
+                Some(t) -> t._.span
+                None -> last
+            }
+            let closing = match State::token_at(choice.closing) {
+                Some(t) -> t._.span
+                None -> last
+            }
+            let message = if choice.shift {
+                "ambiguous angle brackets and shift, group as 'a < (b >> c)' or '(a<b>) > c'"
+            } else {
+                "ambiguous angle brackets and comparisons, group as '(a<b, c>)(d)' or '(a < b), c > (d)'"
+            }
+            return Err(Diag::error(Code::E0120, Spans::join(opening, closing), message))
+        }
+        recur()
+    }
+}
+
+fn comparison_alternative(min: int, context: ExprContext, list: bool, end: int) @Parser -> bool {
+    loop @diverge {
+        if let Err(_) = nested_expression(min, context) { return false }
+        if Parser::pos() >= end { return Parser::pos() == end }
+        if !list || !State::eat_text(",") { return false }
+        State::skip_lines()
+        recur()
+    }
+}
+
 pkg fn parse_type_static_expr() @Parser -> !<ExprId, Diagnostic> {
     let angle = match Parser::top_delimiter() {
         Some(d) -> d._.close == ">"
@@ -126,6 +183,14 @@ pkg fn parse_static_unary() @Parser -> !<ExprId, Diagnostic> {
 }
 
 pkg fn parse_expression(min: int, context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
+    if min <= 5 && !context._.angle && Parser::angle_trial() == None {
+        checked_expr(min, context, false)
+    } else {
+        nested_expression(min, context)
+    }
+}
+
+fn nested_expression(min: int, context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     let guard = ^State::enter_nested()
     defer State::exit_nested(guard)
     parse_expr_inner(min, context)
@@ -412,7 +477,7 @@ fn parse_argument() @Parser -> !<Argument, Diagnostic> {
         None
     }
     let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
-    Ok(Argument.{ name, mode, mode_span, pipe_span: None, value: ^parse_expr() })
+    Ok(Argument.{ name, mode, mode_span, pipe_span: None, value: ^list_expression() })
 }
 
 fn all_ascii_digits(s: str) -> bool {
@@ -625,7 +690,7 @@ pkg fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
                 ^State::close_delim(")")
                 Expr::MappedTuple(pat, iterable, val)
             } else {
-                let elems = ^State::parse_list(")", parse_expr)
+                let elems = ^State::parse_list(")", list_expression)
                 let n_el = len(elems)
                 match {
                     n_el == 0 -> Expr::Unit
@@ -1110,7 +1175,7 @@ fn parse_collection() @Parser -> !<ExprId, Diagnostic> {
             }
         }
         _ -> {
-            let first = ^parse_expr()
+            let first = ^list_expression()
             if State::eat_text(":") {
                 let val = ^parse_expr()
                 let mut entries: [](ExprId, ExprId) = [(first, val)]
@@ -1128,7 +1193,7 @@ fn parse_collection() @Parser -> !<ExprId, Diagnostic> {
             } else {
                 let mut elems: []ExprId = [first]
                 if State::eat_text(",") {
-                    let more = ^State::parse_list("]", parse_expr)
+                    let more = ^State::parse_list("]", list_expression)
                     Array::extend(mut elems, more)
                 } else {
                     ^State::close_delim("]")

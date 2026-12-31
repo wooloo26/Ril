@@ -50,7 +50,7 @@ pub fn clamp(x: int, lo: int, hi: lo..) -> lo..=hi {
 
 -- Exact integer absolute-value postcondition.
 pub type fn AbsOf<res: int, x: int> -> bool {
-    res >= 0 && Implies<(x >= 0), res == x> && Implies<(x < 0), res == -x>
+    res >= 0 && Implies<{ x >= 0 }, { res == x }> && Implies<{ x < 0 }, { res == -x }>
 }
 
 -- Returns the non-negative absolute value of `x`.

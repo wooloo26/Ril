@@ -209,7 +209,7 @@ pub type I32 = I32_MIN..=I32_MAX
 pub type I64 = I64_MIN..=I64_MAX
 
 -- Non-empty container predicate.
-pub type fn NonEmpty<xs: T, T |> HasLen> -> bool { Len<xs> > 0 }
+pub type fn NonEmpty<xs: T, T |> HasLen> -> bool { (Len<xs>) > 0 }
 
 -- Exact container length predicate.
 pub type fn LenEquals<xs: T, n: int, T |> HasLen> -> bool { Len<xs> == n }

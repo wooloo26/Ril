@@ -3,7 +3,8 @@ use lang_source::diag::Code;
 use crate::{
     lexer::{IdentKind, Kind, Kw, Word},
     syntax::{
-        Expr, ExprId, FieldTail, GenericArg, GenericParam, Mode, Storage, Type, TypeField, TypeId,
+        Expr, ExprId, FieldTail, GenericArg, GenericParam, Member, Mode, Storage, Type, TypeField,
+        TypeId,
     },
 };
 
@@ -387,18 +388,27 @@ impl Parser<'_> {
         }
         // A committed argument can be type or expression syntax. `<...>` is unidirectional
         // type quotation (`Expr::Quote`) and always parses via expression syntax.
-        if !self.at_kind(Kind::Lt) {
-            let cp = self.checkpoint();
-            if (!matches!(self.current().kind, Kind::Ident(IdentKind::Value))
+        if !self.at_kind(Kind::Lt)
+            && (!matches!(self.current().kind, Kind::Ident(IdentKind::Value))
                 || (self.text() == "linear" && self.next_text() == "fn"))
-                && let Ok(ty) = self.ty()
-                && !self.is_likely_value_expr_type(ty)
-            {
-                self.skip_lines();
-                if self.is(",") || self.is("->") || self.at_end(">") {
-                    self.commit(cp);
-                    return Ok(GenericArg::Type(ty));
+        {
+            let cp = self.checkpoint();
+            let pascal = matches!(self.current().kind, Kind::Ident(IdentKind::Pascal));
+            match self.ty() {
+                Ok(ty) if !self.is_likely_value_expr_type(ty) => {
+                    self.skip_lines();
+                    if self.is(",") || self.is("->") || self.at_end(">") {
+                        self.commit(cp);
+                        return Ok(GenericArg::Type(ty));
+                    }
                 }
+                // A PascalCase path has the same nested generic grammar
+                // in either position. Do not retry a failed list as a value.
+                Err(error) if pascal => {
+                    self.rollback(cp);
+                    return Err(error);
+                }
+                _ => {}
             }
             self.rollback(cp);
         }
@@ -423,7 +433,7 @@ impl Parser<'_> {
             )
         } else {
             self.expression(
-                1,
+                crate::parser::expr::RANGE,
                 ExprContext {
                     angle: true,
                     allow_range: true,
@@ -432,7 +442,42 @@ impl Parser<'_> {
                 },
             )?
         };
+        if !self.simple_generic_value(value) {
+            return Err(self.error(
+                Code::E0120,
+                self.ast.expr(value).span,
+                "enclose a generic argument computation in '{ ... }'",
+            ));
+        }
         Ok(GenericArg::Value(value))
+    }
+
+    /// Only syntax determines the boundary. Types (including array lengths,
+    /// ranges and refinements), effect rows and storage have their own grammar.
+    fn simple_generic_value(&self, mut id: ExprId) -> bool {
+        loop {
+            if self.ast.is_grouped(id) {
+                return false;
+            }
+            match &self.ast.expr(id).value {
+                Expr::Literal(_)
+                | Expr::Path(_)
+                | Expr::Quote(_)
+                | Expr::Range { .. }
+                | Expr::Block { .. } => return true,
+                Expr::Member {
+                    base,
+                    safe: false,
+                    member: Member::Name(_) | Member::Index(_),
+                }
+                | Expr::Raw { base, safe: false } => id = *base,
+                Expr::Unary { op, value } if op.value == "-" => {
+                    return !self.ast.is_grouped(*value)
+                        && matches!(self.ast.expr(*value).value, Expr::Literal(_));
+                }
+                _ => return false,
+            }
+        }
     }
 
     /// Parses optional storage/mode modifiers between `->` and `(key):` in mapped records

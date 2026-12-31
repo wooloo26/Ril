@@ -918,12 +918,12 @@ meta let CHECK_F64 = Meta::assert(
     MyNonNaN<1.5> && Float::Finite<1.5> && Float::NonZero<1.5> && !Float::NonZero<0.0> && Float::UnitInterval<0.5>
 )
 meta let CHECK_F32 = Meta::assert(
-    MyNonNaN<Float::to_f32(1.5)>
-        && Float::Finite<Float::to_f32(1.5)>
-        && Float::NonZero<Float::to_f32(1.5)>
-        && !Float::NonZero<Float::to_f32(0.0)>
-        && Float::UnitInterval<Float::to_f32(0.5)>
-        && InlineFloatOk<Float::to_f32(2.0)>
+    MyNonNaN<{ Float::to_f32(1.5) }>
+        && Float::Finite<{ Float::to_f32(1.5) }>
+        && Float::NonZero<{ Float::to_f32(1.5) }>
+        && !Float::NonZero<{ Float::to_f32(0.0) }>
+        && Float::UnitInterval<{ Float::to_f32(0.5) }>
+        && InlineFloatOk<{ Float::to_f32(2.0) }>
 )
 
 fn use_float_predicates(a: f32 |> Float::NonNegative, b: f64 |> Float::NonNegative) -> f64 {

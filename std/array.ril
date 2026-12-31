@@ -33,7 +33,7 @@ pub mut fn split_mut<T, R, @E>(
     mid |> WithinLen<xs>,
     body: linear fn(
         mut []T |> LenEquals<mid>,
-        mut []T |> LenEquals<Len<xs> - mid>,
+        mut []T |> LenEquals<{ Len<xs> - mid }>,
     ) @E @no(ctl) &.. -> via R,
 ) @E @no(ctl) -> via(body) R
 

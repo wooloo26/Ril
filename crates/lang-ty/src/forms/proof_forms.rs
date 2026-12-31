@@ -175,6 +175,14 @@ impl Checker<'_> {
                             syntax::Expr::Block { .. }
                         ) {
                             let mut local = self.static_block_env(env, &expected_arg);
+                            // A concrete value supplied from meta code retains
+                            // dual-phase primitives. Only a static callable
+                            // needs the erased predicate signature here.
+                            if env.ctx.phase == Phase::MetaValue
+                                && !matches!(expected_arg.base_ty(), Ty::TypeFn { .. })
+                            {
+                                local.ctx.phase = Phase::MetaValue;
+                            }
                             self.expect(&mut local, *arg_expr, &expected_arg);
                         } else {
                             self.expect(env, *arg_expr, &expected_arg);

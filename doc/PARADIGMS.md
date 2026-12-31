@@ -80,6 +80,8 @@ An unconditional `defer close(h)` consumes `h` on scope exit. Use `defer? close(
 - `loop [@diverge] [inits] [where ...] { ... } [else { ... }]` drives stateful, single-cursor (`a..b as i`), or auto-guarded dual-endpoint (`a..b as lo..hi`) loops with tight `recur(...)` and `leave [val]`, proving termination automatically unless `loop @diverge`.
 - `return recur target(args...)` guarantees constant-stack tail jumps for self-recursion, `where` siblings, and same-module top-level functions (clearing `@abort` on pure tail-jump cycles).
 - `in(x, target)` is a pure membership predicate (ranges, maps, sets, `meta` type sets, and static `|>` refinements).
+- Generic values use `F<n>` for a name and `F<{ n + 1 }>` for a computation. A static block can also produce a type or pass a predicate such as `All<{\n: int -> n < limit}>`, where `limit` is an enclosing `meta` parameter. Array types like `[n + 1]int` keep their normal syntax.
+- When two complete readings are possible, group the generic function as in `outer((f<T, U>)(x))`, or group the comparison as in `outer((a < b), c > (d))`. Group a shift as `a < (b >> 1)` and a specialized value as `(a<b>) > 1`.
 - Three phases: `fn` (runtime), `meta fn` / `meta let` (compile-time, entered via `meta(expr)` / `meta if` / `meta match` / `meta per`), and erased `type` / `type fn` (zero-cost proofs & type constructors).
 
 ```ril

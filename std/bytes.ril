@@ -10,7 +10,7 @@ pub type fn ImpliesSliceFit<
     needle: B,
     A |> HasLen,
     B |> HasLen,
-> -> bool { Implies<ok, (0 <= offset && offset + Len<needle> <= Len<data>)> }
+> -> bool { Implies<ok, { 0 <= offset && offset + Len<needle> <= Len<data> }> }
 
 -- Lexicographic ordering on `bytes`.
 pub fn compare(a: bytes, b: bytes) -> Ordering {

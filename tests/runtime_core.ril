@@ -4051,3 +4051,32 @@ fn main() -> () {
     assert(chain(Some(None)) == None)
     assert(chain(None) == None)
 }
+
+-- @case generic_angle_grouped_callees_keep_labels_defaults_and_effects run-pass backend=both
+fn select<A, B>(a: A, b: B, enabled: bool = true) -> B { b }
+fn outer<T>(x: T) -> T { x }
+fn forward<A, B>(a: A, b: B) -> B { outer((select<A, B>)(a, b)) }
+fn relay<A, B>(a: A, b: B) -> B { outer((select<A, B>)(b: b, a: a)) }
+eff Clock { fn now() -> int }
+fn apply<A, B, @E>(x: A, f: fn(A) @E -> B) @E -> B { f(x) }
+fn read(n: int) @Clock -> int { n + Clock::now() }
+fn main() -> () {
+    with Clock::now = \-> 2
+    assert(forward("a", 9) == 9)
+    assert(relay(true, "abc") == "abc")
+    assert(outer((apply<int, int, @Clock>)(f: read, x: 40)) == 42)
+}
+
+-- @case generic_angle_comparisons_ignore_horizontal_whitespace run-pass backend=both
+fn compare(a: int, b: int, c: int, d: int) -> bool { a< b && c> -d }
+fn compact(a: int, b: int, c: int, d: int) -> bool { a<b && c>-d }
+fn spaced(a: int, b: int, c: int, d: int) -> bool { a < b && c > -d }
+fn id<T>(x: T) -> T { x }
+fn main() -> () {
+    let f = id <int>
+    assert(f(1) + id <int>(2) == 3)
+    assert(compact(1, 2, 3, 0))
+    assert(compare(1, 2, 3, 0) == spaced(1, 2, 3, 0))
+    assert(!compare(1, 2, 3, -4))
+    assert(!spaced(3, 2, 3, 0))
+}

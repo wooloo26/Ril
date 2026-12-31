@@ -149,7 +149,7 @@ impl Parser<'_> {
                         value,
                     }
                 } else {
-                    let mut elements = self.list(")", Self::expr)?;
+                    let mut elements = self.list(")", Self::list_expression)?;
                     match elements.len() {
                         0 => Expr::Unit,
                         1 => {

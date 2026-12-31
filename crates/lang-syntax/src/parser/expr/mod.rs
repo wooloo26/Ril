@@ -65,6 +65,78 @@ impl Parser<'_> {
         self.expression(1, ExprContext::default())
     }
 
+    fn list_expression(&mut self) -> Result<ExprId> {
+        self.checked_expr(1, ExprContext::default(), true)
+    }
+
+    /// Retry only the expression that owns a possible comma or shift.
+    /// Suppress further trials while replaying and accept an alternative
+    /// only if it consumes the entire original expression in this context.
+    fn checked_expr(&mut self, min: u8, context: ExprContext, list: bool) -> Result<ExprId> {
+        let start = self.pos;
+        let last = self.last;
+        let mark = self.angles.choices.len();
+        let parsed = self.nested(|p| p.expr_inner(min, context));
+        if parsed.is_err() {
+            self.angles.choices.truncate(mark);
+            return parsed;
+        }
+        while self.angles.choices.len() > mark {
+            let Some(choice) = self.angles.choices.pop() else {
+                break;
+            };
+            if choice.depth != self.delimiters.len()
+                || !(choice.shift || list && !self.at_kind(Kind::Colon))
+            {
+                continue;
+            }
+            let end = self.pos;
+            let cp = self.checkpoint();
+            self.pos = start;
+            self.last = last;
+            self.angles.trial = Some(choice);
+            let complete = self.comparison_alternative(min, context, list, end);
+            self.angles.trial = None;
+            self.rollback(cp);
+            if complete {
+                self.angles.choices.truncate(mark);
+                let opening = self.tokens.get(choice.opening).map_or(last, |t| t.span);
+                let closing = self.tokens.get(choice.closing).map_or(last, |t| t.span);
+                return Err(self.error(
+                    Code::E0120,
+                    opening.join(closing),
+                    if choice.shift {
+                        "ambiguous angle brackets and shift, group as 'a < (b >> c)' or '(a<b>) > c'"
+                    } else {
+                        "ambiguous angle brackets and comparisons, group as '(a<b, c>)(d)' or '(a < b), c > (d)'"
+                    },
+                ));
+            }
+        }
+        parsed
+    }
+
+    fn comparison_alternative(
+        &mut self,
+        min: u8,
+        context: ExprContext,
+        list: bool,
+        end: usize,
+    ) -> bool {
+        loop {
+            if self.nested(|p| p.expr_inner(min, context)).is_err() {
+                return false;
+            }
+            if self.pos >= end {
+                return self.pos == end;
+            }
+            if !list || !self.eat(",") {
+                return false;
+            }
+            self.skip_lines();
+        }
+    }
+
     /// Restricted static expression grammar for `(TypeStaticExpr)` and `[TypeStaticExpr]T`.
     /// Forbids top-level `|`, `..`, `..=`, `|>`, `as`, `??`, assignments, blocks, and closures.
     /// Inside `<...>` delimiters, top-level `>`, `>=`, and `>>` stop parsing so angle brackets close cleanly.
@@ -132,7 +204,11 @@ impl Parser<'_> {
         min: u8,
         context: ExprContext,
     ) -> Result<ExprId> {
-        self.nested(|p| p.expr_inner(min, context))
+        if min <= 5 && !context.angle && self.angles.trial.is_none() {
+            self.checked_expr(min, context, false)
+        } else {
+            self.nested(|p| p.expr_inner(min, context))
+        }
     }
 
     fn expr_inner(&mut self, min: u8, context: ExprContext) -> Result<ExprId> {
@@ -198,11 +274,16 @@ impl Parser<'_> {
                 let end_span = self
                     .peek_token(op_count - 1)
                     .map_or(self.current().span, |t| t.span);
-                return Err(self.error(
+                let diagnostic = self.error(
                     Code::E0120,
                     self.current().span.join(end_span),
                     "non-associative operators require parentheses",
-                ));
+                );
+                return Err(if op_str == ">" {
+                    diagnostic.with_help("enclose a generic argument computation in '{ ... }'")
+                } else {
+                    diagnostic
+                });
             }
             previous_nonassoc = (assoc == Assoc::Non).then_some(power);
             let op_span = self.bump_tokens(op_count);
@@ -501,7 +582,7 @@ impl Parser<'_> {
             mode,
             mode_span,
             pipe_span: None,
-            value: self.expr()?,
+            value: self.list_expression()?,
         })
     }
 

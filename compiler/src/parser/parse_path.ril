@@ -5,7 +5,7 @@
 
 use pkg/ast/ids::(ExprId, Mode, TypeId)
 use pkg/ast/nodes
-use pkg/ast/nodes::(Expr, GenericArg, GenericParam, Path, Segment, Storage, TypeNode)
+use pkg/ast/nodes::(Expr, GenericArg, GenericParam, Member, Path, Segment, Storage, TypeNode)
 use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/parse_expr
@@ -35,14 +35,12 @@ pkg fn parse_path(
             } else {
                 ^State::parse_name(None, false)
             }
-            let want_args = State::at_kind(Kind::Lt) &&
+            let args: []GenericArg = if State::at_kind(Kind::Lt) {
                 match angle {
-                    Angle::TypeAngle -> true
-                    Angle::ExprAngle -> State::current()._.tight_left && State::matching_angle()
-                    Angle::NoAngle -> false
+                    Angle::TypeAngle -> ^parse_generic_args()
+                    Angle::ExprAngle -> expression_generics()
+                    Angle::NoAngle -> []
                 }
-            let args: []GenericArg = if want_args {
-                ^parse_generic_args()
             } else {
                 []
             }
@@ -481,6 +479,48 @@ pkg fn parse_type_pattern_path() @Parser -> !<Path, Diagnostic> {
     Ok(Nodes::make_path(segments, State::join_last(start)))
 }
 
+fn expression_generics() @Parser -> []GenericArg {
+    let empty: []GenericArg = []
+    let opening = Parser::pos()
+    let trial = Parser::angle_trial()
+    if let Some(choice) = trial && choice.opening == opening {
+        return empty
+    }
+    if !State::matching_angle() { return empty }
+    let cp = State::checkpoint()
+    defer? State::rollback(cp)
+    let Ok(args) = parse_generic_args() else { return empty }
+    State::commit(cp)
+    let shift = State::at_kind(Kind::Gt)
+    let in_generic = match Parser::top_delimiter() {
+        Some(d) -> d._.close == ">"
+        None -> false
+    }
+    if trial == None && (len(args) > 1 || shift) && !in_generic &&
+        !Array::any(args, type_only_argument) {
+        Parser::push_choice(.{
+            opening,
+            closing: Parser::pos() - 1,
+            depth: Parser::delimiters_len(),
+            shift,
+        })
+    }
+    args
+}
+
+fn type_only_argument(arg: GenericArg) @Parser -> bool {
+    match arg {
+        GenericArg::TypeArg(id) ->
+            if let TypeNode::Named(path) = Parser::ty(id)._.value && let [seg] = path._.segments {
+                Token::prim_parse(seg._.name._.value) != None
+            } else {
+                false
+            }
+        GenericArg::EffectArg(..) | GenericArg::ModeArg(_) -> true
+        _ -> false
+    }
+}
+
 fn parse_generic_args() @Parser -> new !<[]GenericArg, Diagnostic> {
     ^State::open_delim("<", ">", Layout::List)
     State::parse_list(">", parse_generic_arg)
@@ -528,7 +568,7 @@ fn parse_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
     if is_generic_mode_start() {
         return Ok(GenericArg::ModeArg(^parse_storage(false)))
     }
-    if let Some(ty_arg) = try_parse_type_generic_arg() {
+    if let Some(ty_arg) = ^try_parse_type_generic_arg() {
         return Ok(ty_arg)
     }
     let cur_k2 = State::current()._.kind
@@ -546,11 +586,43 @@ fn parse_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
         )
     } else {
         ^ParseExpr::parse_expression(
-            1,
+            7,
             ExprContext::(.{ angle: true, allow_range: true, in_range: true }),
         )
     }
+    if !simple_generic_value(value) {
+        return Err(Diag::error(
+            Code::E0120,
+            Parser::expr(value)._.span,
+            "enclose a generic argument computation in '{{ ... }}'",
+        ))
+    }
     Ok(GenericArg::ValueArg(value))
+}
+
+fn simple_generic_value(id: ExprId) @Parser -> bool {
+    loop @diverge id as current {
+        if Parser::is_grouped(current) { return false }
+        match Parser::expr(current)._.value {
+            | Expr::LiteralExpr(_)
+            | Expr::PathExpr(_)
+            | Expr::Quote(_)
+            | Expr::RangeExpr(..)
+            | Expr::Block(..) -> true
+            Expr::MemberExpr(base, m, false) -> match m {
+                Member::Computed(_) -> false
+                _ -> recur(base)
+            }
+            Expr::Raw(base, false) -> recur(base)
+            Expr::Unary(op, item) if op._.value == "-" ->
+                !Parser::is_grouped(item) &&
+                    match Parser::expr(item)._.value {
+                        Expr::LiteralExpr(_) -> true
+                        _ -> false
+                    }
+            _ -> false
+        }
+    }
 }
 
 fn path_last_is_value_or_const(path: Path) -> bool {
@@ -660,22 +732,25 @@ fn at_generic_arg_delim() @Parser -> bool {
     State::is_text(",") || State::is_text("->") || State::at_end(">")
 }
 
-fn try_parse_type_generic_arg() @Parser -> new ?GenericArg {
-    if State::at_kind(Kind::Lt) {
-        return None
+fn try_parse_type_generic_arg() @Parser -> new !<?GenericArg, Diagnostic> {
+    let kind = State::current()._.kind
+    if kind == Kind::Lt ||
+        (kind == Kind::Ident(IdentKind::Value) &&
+            !(State::text() == "linear" && State::next_text() == "fn")) {
+        return Ok(None)
     }
     let cp = State::checkpoint()
     defer? State::rollback(cp)
-    let cur_k = State::current()._.kind
-    if (cur_k != Kind::Ident(IdentKind::Value) ||
-        (State::text() == "linear" && State::next_text() == "fn")) &&
-        let Ok(ty) = Ty::parse_ty() &&
-        !is_likely_value_expr_type(ty) {
-        State::skip_lines()
-        if at_generic_arg_delim() {
-            State::commit(cp)
-            return Some(GenericArg::TypeArg(ty))
+    match Ty::parse_ty() {
+        Ok(ty) if !is_likely_value_expr_type(ty) -> {
+            State::skip_lines()
+            if at_generic_arg_delim() {
+                State::commit(cp)
+                return Ok(Some(GenericArg::TypeArg(ty)))
+            }
         }
+        Err(err) if kind == Kind::Ident(IdentKind::Pascal) -> return Err(err)
+        _ -> ()
     }
-    None
+    Ok(None)
 }

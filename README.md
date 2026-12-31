@@ -82,6 +82,8 @@ pub fn sum_prefix(xs: []int, n: 0..=Len<xs>) -> int {
 
 `meta fn` computes compile-time values and `type fn` computes erased types and zero-cost predicates in the same Ril syntax. Even integer widths (`U8 = 0..=255`) are plain `type` aliases.
 
+Generic arguments use `Buffer<width>` for a name and `Buffer<{ width * height }>` for a computation. A block can also supply a predicate such as `All<{\n: int -> n > 0}>` or compute a type from a quoted value.
+
 ```ril
 pub type U24 = 0..=0xFFFFFF
 

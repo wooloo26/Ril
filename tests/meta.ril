@@ -270,7 +270,7 @@ type fn Select<T: .{ .. }, keys: []str> -> type {
     <.{ per chosen as f -> f.slot f.access (f.key): T.[f.key] }>
 }
 type Model = .{ id: int, var title: str, mut rows: []int }
-type Patch = Select<Model, ["title", "rows"]>
+type Patch = Select<Model, { ["title", "rows"] }>
 meta(Meta::assert(<Patch> == <.{ var title: str, mut rows: []int }>))
 
 -- @case invalid_mapped_record_field_label compile-fail E0815
@@ -473,8 +473,8 @@ type fn Select<T: .{ .. }, keys: []str> -> type {
 }
 type fn Box<T> -> type { <.{ value: T }> }
 type Model = .{ id: int, var title: str, mut rows: []int }
-type Patch = Model |> Select<["title", "rows"]>
-type PatchKey = Model |> Select<["title", "rows"]> |> Meta::FieldKey
+type Patch = Model |> Select<{ ["title", "rows"] }>
+type PatchKey = Model |> Select<{ ["title", "rows"] }> |> Meta::FieldKey
 type CheckedModel = Model |> Meta::Record
 type BoxedPort = (1..=65535) |> Box
 meta(Meta::assert(<Patch> == <.{ var title: str, mut rows: []int }>))
@@ -487,7 +487,7 @@ fn read_piped<T: .{ .. }>(via item: T, meta key: T |> Meta::FieldKey |> Meta::Ke
     item.[key]
 }
 fn use_read_piped() -> int {
-    let p: Model |> Select<["id"]> = .{ id: 42 }
+    let p: Model |> Select<{ ["id"] }> = .{ id: 42 }
     read_piped(p, "id")
 }
 

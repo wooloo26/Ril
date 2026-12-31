@@ -32,17 +32,17 @@ pub type fn FinitePreserving<res: Float, x: Float> -> bool { Implies<Finite<x>, 
 
 -- Postcondition asserting non-negative result for non-NaN input and preserved finiteness.
 pub type fn AbsPost<res: Float, x: Float> -> bool {
-    Implies<NonNaN<x>, (NonNaN<res> && res >= 0.0)> && Implies<Finite<x>, Finite<res>>
+    Implies<NonNaN<x>, { NonNaN<res> && res >= 0.0 }> && Implies<Finite<x>, Finite<res>>
 }
 
 -- Postcondition asserting finiteness is preserved across two inputs.
 pub type fn MinMaxPost<res: Float, a: Float, b: Float> -> bool {
-    Implies<(Finite<a> && Finite<b>), Finite<res>>
+    Implies<{ Finite<a> && Finite<b> }, Finite<res>>
 }
 
 -- Postcondition asserting clamped result stays in `[lo, hi]` for non-NaN ordered bounds.
 pub type fn ClampPost<res: F, x: F, lo: F, hi: F, F: Float> -> bool {
-    Implies<(NonNaN<x> && NonNaN<lo> && NonNaN<hi> && lo <= hi), (lo <= res && res <= hi)>
+    Implies<{ NonNaN<x> && NonNaN<lo> && NonNaN<hi> && lo <= hi }, { lo <= res && res <= hi }>
 }
 
 -- IEEE-754 quiet `NaN` in `f64`.

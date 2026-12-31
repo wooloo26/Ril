@@ -88,6 +88,7 @@ pub fn parse(file: &SourceFile, tokens: &[Token], kind: FileKind) -> Result<Ast>
         depth: 0,
         recover: false,
         allow_record_field_vis: false,
+        angles: AngleState::default(),
         diagnostics: Vec::new(),
     };
     parser.ast.items = parser.sequence(
@@ -113,6 +114,7 @@ pub fn parse_with_recovery(file: &SourceFile, tokens: &[Token], kind: FileKind) 
         depth: 0,
         recover: true,
         allow_record_field_vis: false,
+        angles: AngleState::default(),
         diagnostics: Vec::new(),
     };
     let context = if kind == FileKind::Snippet {
@@ -194,6 +196,8 @@ pub(super) struct AstCheckpoint {
     delimiters: usize,
     ast: AstLen,
     diagnostics: usize,
+    choices: usize,
+    allow_record_field_vis: bool,
     recover: bool,
 }
 
@@ -210,6 +214,20 @@ struct Delimiter {
     layout: Layout,
 }
 
+#[derive(Clone, Copy)]
+struct AngleChoice {
+    opening: usize,
+    closing: usize,
+    depth: usize,
+    shift: bool,
+}
+
+#[derive(Default)]
+struct AngleState {
+    choices: Vec<AngleChoice>,
+    trial: Option<AngleChoice>,
+}
+
 struct Parser<'a> {
     file: &'a SourceFile,
     tokens: &'a [Token],
@@ -221,6 +239,7 @@ struct Parser<'a> {
     depth: usize,
     recover: bool,
     allow_record_field_vis: bool,
+    angles: AngleState,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -324,6 +343,8 @@ impl<'a> Parser<'a> {
             delimiters: self.delimiters.len(),
             ast: self.ast.snapshot_len(),
             diagnostics: self.diagnostics.len(),
+            choices: self.angles.choices.len(),
+            allow_record_field_vis: self.allow_record_field_vis,
             recover: self.recover,
         };
         self.recover = false;
@@ -340,6 +361,8 @@ impl<'a> Parser<'a> {
         self.delimiters.truncate(cp.delimiters);
         self.ast.truncate(cp.ast);
         self.diagnostics.truncate(cp.diagnostics);
+        self.angles.choices.truncate(cp.choices);
+        self.allow_record_field_vis = cp.allow_record_field_vis;
         self.recover = cp.recover;
     }
 
@@ -425,6 +448,13 @@ impl<'a> Parser<'a> {
     }
 
     fn peek_binary_op(&self) -> Option<(&'static str, usize)> {
+        if self
+            .angles
+            .trial
+            .is_some_and(|choice| choice.shift && choice.closing == self.pos)
+        {
+            return Some((">>", 2));
+        }
         if self.at_glue3(Kind::Lt, Kind::Lt, Kind::Eq) {
             return Some(("<<=", 3));
         }
@@ -800,13 +830,12 @@ impl<'a> Parser<'a> {
             } else {
                 self.name(None, false)?
             };
-            let arguments = if self.at_kind(Kind::Lt)
-                && match angle {
-                    Angle::Type => true,
-                    Angle::Expression => self.current().tight_left && self.matching_angle(),
-                    Angle::None => false,
-                } {
-                self.generic_args()?
+            let arguments = if self.at_kind(Kind::Lt) {
+                match angle {
+                    Angle::Type => self.generic_args()?,
+                    Angle::Expression => self.expression_generics(),
+                    Angle::None => Vec::new(),
+                }
             } else {
                 Vec::new()
             };
@@ -852,11 +881,60 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn expression_generics(&mut self) -> Vec<crate::syntax::GenericArg> {
+        use crate::syntax::{GenericArg, Type};
+        if self
+            .angles
+            .trial
+            .is_some_and(|choice| choice.opening == self.pos)
+            || !self.matching_angle()
+        {
+            return Vec::new();
+        }
+        // An angle scan only identifies a candidate. A boolean expression
+        // such as `a < b && c > -d` does not contain a valid argument list.
+        let opening = self.pos;
+        let cp = self.checkpoint();
+        let Ok(args) = self.generic_args() else {
+            self.rollback(cp);
+            return Vec::new();
+        };
+        self.commit(cp);
+        let shift = self.at_kind(Kind::Gt);
+        if self.angles.trial.is_none()
+            && (args.len() > 1 || shift)
+            && !self.delimiters.last().is_some_and(|d| d.close == ">")
+            && !args.iter().any(|arg| match arg {
+                GenericArg::Type(id) => matches!(&self.ast.ty(*id).value, Type::Named(path)
+                    if matches!(path.segments.as_slice(), [s] if crate::lexer::Prim::parse(&s.name.value).is_some())),
+                GenericArg::Effect(..) | GenericArg::Mode(_) => true,
+                _ => false,
+            })
+        {
+            self.angles.choices.push(AngleChoice {
+                opening,
+                closing: self.pos - 1,
+                depth: self.delimiters.len(),
+                shift,
+            });
+        }
+        args
+    }
+
     fn matching_angle(&self) -> bool {
         let Some(tokens) = self.tokens.get(self.pos..) else {
             return false;
         };
-        let mut depth: usize = 0;
+        // A comparison at the end of a quotation must leave the closing
+        // token(s) of the enclosing type for their owner.
+        let enclosing = self
+            .delimiters
+            .iter()
+            .rev()
+            .take_while(|d| d.close == ">")
+            .count();
+        let mut depth = enclosing;
+        let mut candidate_closed = false;
         let mut groups: Vec<Kind> = Vec::new();
         for (idx, &token) in tokens.iter().enumerate() {
             match token.kind {
@@ -869,11 +947,17 @@ impl<'a> Parser<'a> {
                     }
                 }
                 _ if !groups.is_empty() => {}
-                Kind::Lt if idx == 0 || token.tight_left => depth += 1,
+                Kind::Lt => depth += 1,
                 Kind::Gt if depth > 0 => {
                     depth -= 1;
+                    if depth == enclosing && !candidate_closed {
+                        if !self.valid_after_expr_generic(self.pos + idx + 1) {
+                            return false;
+                        }
+                        candidate_closed = true;
+                    }
                     if depth == 0 {
-                        return self.valid_after_expr_generic(self.pos + idx + 1);
+                        return true;
                     }
                 }
                 Kind::Semi | Kind::Eof => break,
@@ -1059,6 +1143,48 @@ mod tests {
             parse(&src, &tokens, kind).is_err(),
             "expected parse failure on `{text}`"
         );
+    }
+
+    #[test]
+    fn angle_trials_are_local_and_do_not_retain_failed_nodes() {
+        let source = "fn f() -> () { outer(f<T, U>(x: 1)); let r = a<b && c> -d }";
+        let ast = must_parse(source, FileKind::Module);
+        let file = SourceFile::from_bytes(FileId(10), "pkg/reg.ril".into(), source.as_bytes())
+            .expect("source");
+        let lexed = lexer::lex_with_recovery(&file);
+        let recovered = parse_with_recovery(&file, &lexed.tokens, FileKind::Module);
+        assert!(recovered.diagnostics.is_empty());
+        assert_eq!(
+            ast.expressions().count(),
+            recovered.ast.expressions().count()
+        );
+        let bad = "fn f() -> () { outer(f<T, U>(x)) }\nfn g() -> bool { a < (b >> 1) }";
+        let file = SourceFile::from_bytes(FileId(10), "pkg/reg.ril".into(), bad.as_bytes())
+            .expect("source");
+        let lexed = lexer::lex_with_recovery(&file);
+        let output = parse_with_recovery(&file, &lexed.tokens, FileKind::Module);
+        assert_eq!(output.diagnostics.len(), 1);
+        assert!(
+            output
+                .diagnostics
+                .first()
+                .is_some_and(|diag| diag.message.contains("ambiguous angle"))
+        );
+        assert_eq!(output.ast.items.len(), 2);
+    }
+
+    #[test]
+    fn failed_nested_generic_lists_do_not_repeat_the_same_type_parse() {
+        for prefix in ["f<", "F<"] {
+            let input = format!(
+                "fn f() -> () {{ {}n+1{}(v) }}",
+                prefix.repeat(48),
+                ">".repeat(48)
+            );
+            must_fail_parse(&input, FileKind::Module);
+            let open = format!("fn f() -> () {{ {}x }}", prefix.repeat(96));
+            must_fail_parse(&open, FileKind::Module);
+        }
     }
 
     #[test]

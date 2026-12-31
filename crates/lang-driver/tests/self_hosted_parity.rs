@@ -1730,6 +1730,13 @@ fn formatting_preserves_expression_structure_and_control_flow() {
     }
     for text in [
         "fn neg(x: int) -> int { - -x }",
+        "fn cmp(a:int,b:int,c:int,d:int) -> bool { a< b && c> -d }",
+        "fn f() -> int { outer((select<A, B>)(x, y)) }",
+        "fn f() -> bool { outer((a < b), c > (d)) }",
+        "fn f() -> bool { (a<b>) > 1 && a < (b >> 1) }",
+        "type Flag = Flags<{ x > 0 }, { 16 >> 1 }, { <(x > 0)> }>",
+        r"fn f(xs: []int |> All<{ \n: int -> n > 0 }>) -> int { len(xs) }",
+        "type Store<n: Nat, cap: Nat = {n + 1}> = [cap]int",
         "fn masks(a: int, b: int, x: ?int) -> ?int { Some((a ^ -b) ^ ^x) }",
         "fn flag(v: ?bool) -> ?bool { Some(!^v) }",
         "fn pipe() -> () { buf |> mut ^write(1) }",

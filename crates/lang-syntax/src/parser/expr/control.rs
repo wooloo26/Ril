@@ -665,7 +665,7 @@ impl Parser<'_> {
                 }
             }
         } else {
-            let first = self.expr()?;
+            let first = self.list_expression()?;
             if self.eat(":") {
                 let value = self.expr()?;
                 let mut entries = vec![(first, value)];
@@ -682,7 +682,7 @@ impl Parser<'_> {
             } else {
                 let mut elements = vec![first];
                 if self.eat(",") {
-                    elements.extend(self.list("]", Self::expr)?);
+                    elements.extend(self.list("]", Self::list_expression)?);
                 } else {
                     self.close("]")?;
                 }

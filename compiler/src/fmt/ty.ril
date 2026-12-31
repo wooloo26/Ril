@@ -9,6 +9,7 @@ use pkg/ast/ids::(Mode, Name, StateKind, TypeId)
 use pkg/ast/nodes
 use pkg/ast/nodes::(
     ArrayLen,
+    Expr,
     FieldTail,
     GenericArg,
     GenericParam,
@@ -18,6 +19,7 @@ use pkg/ast/nodes::(
     RefinementPred,
     Segment,
     StateClause,
+    StmtKind,
     Storage,
     SumLiteralItem,
     TypeField,
@@ -441,7 +443,23 @@ fn generic_arg_span(arg: GenericArg, fallback: Span) @Fmt -> Span {
 fn print_generic_arg(arg: GenericArg) @Fmt -> DocId {
     match arg {
         GenericArg::TypeArg(t) -> print_type(t)
-        GenericArg::ValueArg(e) -> FmtExpr::print_expr(e)
+        GenericArg::ValueArg(e) -> {
+            let block = Arena::expr(Fmt::ast(), e)
+            if let Expr::Block([only], []) = block._.value &&
+                let stmt = Arena::stmt(Fmt::ast(), only)._.value &&
+                len(stmt.attrs) == 0 &&
+                let StmtKind::ExprStmt(inner) = stmt.kind &&
+                let Expr::Closure(..) = Arena::expr(Fmt::ast(), inner)._.value &&
+                !Fmt::has_comment_in(block._.span._.start, block._.span._.end) {
+                Context::group_concat([
+                    Context::text("{{"),
+                    FmtExpr::print_expr(inner),
+                    Context::text("}}"),
+                ])
+            } else {
+                FmtExpr::print_expr(e)
+            }
+        }
         GenericArg::ModeArg(s) ->
             if !s._.variable && s._.mode == Mode::Plain && s._.mode_path == None && !s._.bind_mode {
                 Context::text("let")

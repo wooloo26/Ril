@@ -987,3 +987,19 @@ fn formats_empty_effect_arguments_and_defaults() -> () {
     ])
     Test::assert_eq(fmt_idempotent(source), source)
 }
+
+meta[Test::Case]
+fn static_arguments_keep_calculations_spaced_and_predicates_compact() -> () {
+    let src = lines([
+        "type Count<n: Nat, cap: Nat = {{n+1}}> = [cap]int",
+        "fn count(xs: []int |> All<{{ \\n: int -> n > 0 }}>) -> int {{ len(xs) }}",
+        "fn comment(xs: []int |> All<{{",
+        "    -- keep the predicate",
+        "    \\n: int -> n > 0",
+        "}}>) -> int {{ len(xs) }}",
+    ])
+    let out = fmt_idempotent(src)
+    Test::assert(String::contains(out, "cap: Nat = {{ n + 1 }}"))
+    Test::assert(String::contains(out, "All<{{\\n: int -> n > 0}}>"))
+    Test::assert(String::contains(out, "-- keep the predicate"))
+}

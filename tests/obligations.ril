@@ -1666,23 +1666,23 @@ mut fn caller(mut m: [str: int]) -> int {
 type fn Flag<ok: bool, c: bool> -> bool { ok == c }
 type fn InSpan<n: int, lo: int, hi: int> -> bool { in(n, lo..=hi) }
 meta fn max_idx() -> int { 10 }
-fn ok_len_sub(xs: []int, i |> InSpan<0, Len<xs> - 1>) -> int {
+fn ok_len_sub(xs: []int, i |> InSpan<0, { Len<xs> - 1 }>) -> int {
     xs[i]
 }
-fn ok_hi_sub(hi |> Positive, x |> InSpan<0, hi - 1>) -> int {
+fn ok_hi_sub(hi |> Positive, x |> InSpan<0, { hi - 1 }>) -> int {
     x + hi
 }
-fn ok_meta_expr(x |> InSpan<0, max_idx() - 1>) -> int {
+fn ok_meta_expr(x |> InSpan<0, { max_idx() - 1 }>) -> int {
     x
 }
-fn ok_paren_cmp(x: int) -> bool |> Flag<(x > 0)> {
+fn ok_paren_cmp(x: int) -> bool |> Flag<{ x > 0 }> {
     x > 0
 }
 
 -- @case angle_proof_arg_forbids_runtime_fn_call_is_e0306 compile-fail E0365
 type fn InSpan<n: int, lo: int, hi: int> -> bool { in(n, lo..=hi) }
 fn runtime_helper(x: int) -> int { x + 1 }
-fn bad(hi: int, x |> InSpan<0, runtime_helper(hi)>) -> int {
+fn bad(hi: int, x |> InSpan<0, { runtime_helper(hi) }>) -> int {
     --                         ^ E0365
     x
 }
@@ -1817,8 +1817,8 @@ fn step<From: ConnState, To: NextState<From>>(c: Conn<From>) -> Conn<To> {
 fn finish(c: Conn<Closed>) -> int { c._ }
 fn close_any(a: AnyConn) -> int {
     match a {
-        AnyConn::Pending(c) -> finish(step<Disconnected, Closed>(c))
-        AnyConn::Live(c) -> finish(step<Connected, Closed>(c))
+        AnyConn::Pending(c) -> finish((step<Disconnected, Closed>)(c))
+        AnyConn::Live(c) -> finish((step<Connected, Closed>)(c))
     }
 }
 fn workflow() -> int {
@@ -1889,7 +1889,7 @@ fn get_int(arr: []int, idx |> InBounds<arr>) -> int { arr[idx] }
 
 mut fn push_twice(mut xs: []int, a: int, b: int) -> ()
 where
-    -> LenEquals<xs, Len<Pre<xs>> + 2>
+    -> LenEquals<xs, { Len<Pre<xs>> + 2 }>
 {
     Array::push(mut xs, a)
     Array::push(mut xs, b)
@@ -2133,7 +2133,7 @@ where
 
 fn sum_bound_index(xs: []int, a |> Nat, b |> Nat) -> int
 where
-    SumLe<a, b, Len<xs> - 1>
+    SumLe<a, b, { Len<xs> - 1 }>
 {
     xs[a + b]
 }
@@ -3361,7 +3361,7 @@ type nom BadMutable(.{ var x: int }) |> (x >= 0)
 
 -- @case byte_unicode_scalar_implies_is_tag_pass compile-pass
 use std/core::(Implies, IsOk, IsSome)
-type fn ImpliesPos<ok: bool, x: int> -> bool { Implies<ok, (x > 0)> }
+type fn ImpliesPos<ok: bool, x: int> -> bool { Implies<ok, { x > 0 }> }
 
 fn check_pos(x: int) -> bool |> ImpliesPos<x> {
     x > 0
@@ -4543,7 +4543,7 @@ ref fn exclusive_ref_param(ref xs: []int) @Log -> int {
 -- Non-widened `recur @diverge` loop mutating `s.n` must preserve `Len(s.xs)` across iterations!
 mut fn fallback_loop_field_mutation_preserves_sibling_len(mut s: State, k: int) @Log -> int
 where
-    (Len<s.xs> > 0)
+    ((Len<s.xs>) > 0)
 {
     loop @diverge 0 as step {
         if step >= k {
@@ -5268,7 +5268,7 @@ pub fn build_range_for(n: Nat) -> new [n]int {
     out
 }
 
-pub fn build_inclusive_for(n: Nat) -> new []int |> LenEquals<n + 1> {
+pub fn build_inclusive_for(n: Nat) -> new []int |> LenEquals<{ n + 1 }> {
     let mut out: []int = []
     per 0..=n as i
     where Len<out> == i {
@@ -7432,7 +7432,7 @@ mut fn bad(mut xs: []int) -> int where Len<xs> == 1 {
 }
 
 -- @case named_postcondition_cannot_verify_invalid_return compile-fail E0364
-mut fn bad(mut xs: []int) -> 0 where Len<xs> > 0 {
+mut fn bad(mut xs: []int) -> 0 where (Len<xs>) > 0 {
     let popped = Array::pop(mut xs)
     10
 }
@@ -7446,7 +7446,7 @@ fn run(f: fn() -> ()) @no(panic) -> () {
 
 -- @case named_postcondition_keeps_effect_reachable compile-fail E0628
 eff Notice { fn post() -> () }
-mut fn consume(mut xs: []int) @no(Notice) -> () where Len<xs> > 0 {
+mut fn consume(mut xs: []int) @no(Notice) -> () where (Len<xs>) > 0 {
     let popped = Array::pop(mut xs)
     match popped { Some(_) -> Notice::post() }
 }

@@ -43,7 +43,16 @@ pub type nom Delimiter(.{
     close: str,
     opening: Span,
     layout: Layout,
+    angles: int,
 })
+
+-- An accepted generic list that might also admit a comparison or shift.
+pub type AngleChoice = .{
+    opening: int,
+    closing: int,
+    depth: Nat,
+    shift: bool,
+}
 
 -- Context flags governing expression parsing.
 pub type nom ExprContext(.{
@@ -68,6 +77,8 @@ pub linear type(sub) nom AstCheckpoint(.{
     delimiters: Nat,
     ast: AstLen,
     diagnostics: Nat,
+    choices: Nat,
+    allow_record_field_vis: bool,
     recover: bool,
 })
 
@@ -89,6 +100,12 @@ pub eff Parser {
     fn last() -> Span
     fn recover() -> bool
     fn depth() -> int
+    fn choice_count() -> Nat
+    fn angle_trial() -> ?AngleChoice
+    fn set_angle_trial(trial: ?AngleChoice) -> ()
+    fn push_choice(choice: AngleChoice) -> ()
+    fn pop_choice() -> ?AngleChoice
+    fn truncate_choices(size: Nat) -> ()
     fn delimiters_len() -> Nat
     fn top_delimiter() -> ?Delimiter
     fn expr(id: ExprId) -> Spanned<Expr>
@@ -123,6 +140,12 @@ pub type ParserHandle = .{
     ref last: fn() &up(ref) -> Span,
     ref recover: fn() &up(ref) -> bool,
     ref depth: fn() &up(ref) -> int,
+    ref choice_count: fn() &up(ref) -> Nat,
+    ref angle_trial: fn() &up(ref) -> ?AngleChoice,
+    ^mut set_angle_trial: fn(trial: ?AngleChoice) &up -> (),
+    ^mut push_choice: fn(choice: AngleChoice) &up -> (),
+    ^mut pop_choice: fn() &up -> ?AngleChoice,
+    ^mut truncate_choices: fn(size: Nat) &up -> (),
     ref delimiters_len: fn() &up(ref) -> Nat,
     ref top_delimiter: fn() &up(ref) -> ?Delimiter,
     ref expr: fn(id: ExprId) &up(ref) -> Spanned<Expr>,
@@ -166,6 +189,8 @@ pub fn new_parser(
         var last: Spans::span(source, 0, 0),
         kind,
         var depth: 0,
+        mut choices: [],
+        var angle_trial: None,
         var recover,
         var allow_record_field_vis: false,
         mut diagnostics: [],
@@ -178,6 +203,12 @@ pub fn new_parser(
         ref last: \-> st.last,
         ref recover: \-> st.recover,
         ref depth: \-> st.depth,
+        ref choice_count: \-> len(ref st.choices),
+        ref angle_trial: \-> st.angle_trial,
+        ^mut set_angle_trial: \trial -> st.angle_trial = trial,
+        ^mut push_choice: \choice -> Array::push(mut st.choices, choice),
+        ^mut pop_choice: \-> Array::pop(mut st.choices),
+        ^mut truncate_choices: \size -> Array::truncate(mut st.choices, size),
         ref delimiters_len: \-> len(ref st.delimiters),
         ref top_delimiter: get_top_delimiter,
         ref expr: \id -> Arena::expr(ref st.ast, id),
@@ -214,6 +245,8 @@ where
         var last: Span,
         kind: FileKind,
         var depth: int,
+        mut choices: []AngleChoice,
+        var angle_trial: ?AngleChoice,
         var recover: bool,
         var allow_record_field_vis: bool,
         mut diagnostics: []Diagnostic,
@@ -239,6 +272,8 @@ where
             delimiters: len(ref st.delimiters),
             ast: Arena::snapshot_len(ref st.ast),
             diagnostics: len(ref st.diagnostics),
+            choices: len(ref st.choices),
+            allow_record_field_vis: st.allow_record_field_vis,
             recover: prev_recover,
         })
     }
@@ -251,12 +286,15 @@ where
     mut fn do_rollback(cp: AstCheckpoint) &up(mut st) -> () {
         let delimiters = cp._.delimiters
         let diagnostics = cp._.diagnostics
+        let choices = cp._.choices
+        st.allow_record_field_vis = cp._.allow_record_field_vis
         let AstCheckpoint::(.{ pos, last, ast, recover, .. }) = cp
         Cursor::set_pos(mut st.cur, pos)
         st.last = last
         Array::truncate(mut st.delimiters, delimiters)
         Arena::truncate(mut st.ast, ast)
         Array::truncate(mut st.diagnostics, diagnostics)
+        Array::truncate(mut st.choices, choices)
         st.recover = recover
     }
 
@@ -564,6 +602,12 @@ pub fn separators() @Parser -> bool {
 
 -- Peeks a binary operator (handling glued multi-token ops `<<=`, `>>=`, `<<`, `>>`, `<=`, `>=`, `??`).
 pub fn peek_binary_op() @Parser -> ?(str, int) {
+    if at_kind(Kind::Gt) &&
+        let Some(trial) = Parser::angle_trial() &&
+        trial.shift &&
+        trial.closing == Parser::pos() {
+        return Some(">>", 2)
+    }
     match {
         at_glue3(Kind::Lt, Kind::Lt, Kind::Eq) -> return Some("<<=", 3)
         at_glue3(Kind::Gt, Kind::Gt, Kind::Eq) -> return Some(">>=", 3)
@@ -651,7 +695,8 @@ pub fn open_delim(
     lay: Layout,
 ) @Parser -> !<Span, Diagnostic> {
     let opening = ^require_text(open_txt)
-    Parser::push_delimiter(Delimiter::(.{ close: close_txt, opening, layout: lay }))
+    let angles = if close_txt == ">" { enclosing_angles() + 1 } else { 0 }
+    Parser::push_delimiter(Delimiter::(.{ close: close_txt, opening, layout: lay, angles }))
     Ok(opening)
 }
 
@@ -659,7 +704,8 @@ pub fn open_result_angle() @Parser -> !<Span, Diagnostic> {
     let Some(opening) = eat_glue(Kind::Bang, Kind::Lt) else {
         return Err(unexpected("expected \"!<\""))
     }
-    Parser::push_delimiter(Delimiter::(.{ close: ">", opening, layout: Layout::List }))
+    let angles = enclosing_angles() + 1
+    Parser::push_delimiter(Delimiter::(.{ close: ">", opening, layout: Layout::List, angles }))
     Ok(opening)
 }
 
@@ -774,12 +820,21 @@ fn valid_after_expr_generic(after_idx: int) @Parser -> bool {
     }
 }
 
+fn enclosing_angles() @Parser -> int {
+    match Parser::top_delimiter() {
+        Some(d) -> d._.angles
+        None -> 0
+    }
+}
+
 -- Scans forward from the current `<` token to determine whether it closes a valid expression generic list.
 pub fn matching_angle() @Parser -> bool {
     let toks = Parser::tokens()
     let start_pos = Parser::pos()
     let total = len(toks)
-    var depth = 0
+    let enclosing = enclosing_angles()
+    var depth = enclosing
+    var candidate_closed = false
     let mut groups: []Kind = []
     per start_pos..total as idx {
         let tok = toks[idx]
@@ -793,14 +848,16 @@ pub fn matching_angle() @Parser -> bool {
                 }
             }
             _ if len(ref groups) > 0 -> ()
-            Kind::Lt if idx == start_pos || tok._.tight_left -> {
+            Kind::Lt -> {
                 depth += 1
             }
             Kind::Gt if depth > 0 -> {
                 depth -= 1
-                if depth == 0 {
-                    return valid_after_expr_generic(idx + 1)
+                if depth == enclosing && !candidate_closed {
+                    if !valid_after_expr_generic(idx + 1) { return false }
+                    candidate_closed = true
                 }
+                if depth == 0 { return true }
             }
             Kind::Semi | Kind::Eof -> return false
             _ -> ()

@@ -263,15 +263,17 @@ fn read_label(raw: str) -> !<str, str> {
   - Calls/constructors `f(x)`, `Ok(42)`, `Circle(f64)`; indexing `xs[i]`, `xs?[i]`; string slice patterns `str[...]`; named records `User.{ id: 1 }`; result types `!<T, E>`.
   - Raw string/byte prefixes `#"`, `bytes"`, `bytes#"`.
   - Effect/state annotations `@io`, `@Clock`, `@..`, `@&`, `@no(`, `@with(`, `&..`, `&up`, `&up(`, `&no(up)`, `&detach`, `&detach(` (`@&` only when `&` is not followed by `..` or a state keyword).
-- **Committed `< ... >`**:
-  - `<` commits as a delimiter in type/pattern/effect positions, at the start of an expression operand (`<TypeExpression>`), and when tightly attached after an identifier (`f<T>(x)`, `State<int>::get()`) with a matching `>` at the same delimiter depth not immediately followed by an operand start, a non-tight delimiter, or glued `=` (`>=`).
-  - Spaced `a < b` (and tight comparisons such as `a<b && c>d` or `a<b && c>=d`) parses as relational `<`. Closing a committed `< ... >` or `!< ... >` consumes one `>` character.
+- **Angle brackets and comparisons**
+  - Type, pattern and effect positions commit to `<...>`. At the start of an operand, `<T>` quotes a type. After a name, the expression parser tries a complete generic argument list. Horizontal space before `<` has no bearing on this decision. A following call or index still requires tight attachment.
+  - `a<b && c> -d` and `a < b && c > -d` are the same conjunction. Closing a generic list or a result type consumes one `>` at a time, so `F<Len<Pre<xs>>>` nests normally.
+  - When the whole expression admits both readings, the parser requires grouping (`E0120`). A comma separates expressions only in a context that allows another item. `let r = f<T, U>(x)`, `outer(f<int, str>(x))` and `outer(f<T, @E>(x))` are unambiguous. In `outer(a<b, c>(d))` the choices are `outer((a<b, c>)(d))` and `outer((a < b), c > (d))`. This decision precedes name resolution.
+  - When `>` can close a generic list or begin a shift, group the intended operation. Both `a < b >> 1` and `a<b> > 1` require `a < (b >> 1)` or `(a<b>) > 1`. The same rule applies to static proofs such as `(Len<xs>) > 0`.
 
 ### Syntactic Diagnostic Conditions
 
 | Code | Triggering condition |
 | :---: | :--- |
-| `E0120` | Unexpected token in the current syntactic production |
+| `E0120` | Unexpected token or two complete readings of an expression containing angle brackets |
 | `E0121` | Unexpected `EOF` while a construct remains incomplete |
 | `E0122` | Unclosed `(`, `[`, `{`, `.{`, or committed `<` / `!<` delimiter |
 | `E0123` | Mismatched closing delimiter (`)`, `]`, `}`) |
@@ -971,8 +973,8 @@ type fn WrongCheck<n: int> -> type { <str> }
   - **Explicit layer-by-layer bounds & subsetting**: Every generic `fn`, `meta fn`, `type nom`, `type sum`, and `type` declaration declares its generic bounds explicitly (there are no signature-implied bounds): instantiating a constrained type or calling a constrained function with a type parameter `T` requires `T`'s declared domain or `|>` guards to satisfy or narrow the target constraint (`E0301` / `E0306`; e.g. `IntTarget ⊆ Target`, `Meta::FlatRecord ⊆ Meta::Flat`, `Mmio::Target ⊆ Meta::Flat`, or chained `T |> A |> B`). Inside `meta if` and compile-time boolean conditions, positive checks (`Meta::is_flat(<T>)`, `Guard<T>`) narrow `T` for the guarded branch.
   - Value checks (`cap: int |> NonZero`, `cap |> Positive |> MinCap<1>`) run after kind checking and substitution, accepting `true`, rejecting `false` (`E0323`), and failing `E0306` on non-`bool` results. `Meta::KeyOf<T>` validates field keys of `T`.
 - **Strict parameter kinds & type-directed `<...>` bridge (`E0306`, `E0323`, `E0814`, `E0340`, `E0344`)**:
-  - Ordinary values and type values cannot supply type parameters (`E0306`); bare type syntax adapts one-way to a declared `type<T>` static value parameter.
-  - Inside `<...>` generic argument lists, ambiguous arguments resolve type-directedly against the callee's parameter kind (type expression vs. value expression, including adapting bare type syntax to `type<T>`).
+  - After parsing, the declared slot determines the required kind. A type slot accepts type syntax or a static block producing a type. Bare type syntax can also supply a declared `type<T>` value slot. A scalar value cannot fill a type slot (`E0306`).
+  - Literal values, static paths with optional type arguments, projections and ranges can appear directly. Wrap arithmetic, comparisons, calls, indexing, collections and anonymous functions in a single static block. The same boundary applies to static defaults. Type syntax keeps its own rules for array lengths, ranges, projections and `|>` refinements.
   - `Meta::Slot` (`Let`, `Var`) and `Meta::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) generic arguments accept both sum constructors and keyword shorthands (`let`/`var`, `mut`/`^mut`/`ref`).
 
 ```ebnf
@@ -980,20 +982,43 @@ GenericParams         ::= "<" GenericParamDecl { "," GenericParamDecl } [ "," ] 
 GenericParamDecl      ::= TypeParamDecl | StaticValueParamDecl | ModeParamDecl | EffectParamDecl
 EffectParamDecl       ::= "@" PascalCase [ "=" EffectArg ]
 EffectArg             ::= "@" | "@" ( SystemEffect | EffectIdentifier ) { "@" ( SystemEffect | EffectIdentifier ) }
-TypeParamDecl         ::= PascalCase [ TypeConstraint ] [ "=" TypeExpression ]
+TypeParamDecl         ::= PascalCase [ TypeConstraint ] [ "=" ( TypeExpression | Block ) ]
 TypeConstraint        ::= [ ":" TypeKind ] { "|>" PipelineConstraint }
 TypeKind              ::= TypeSetKind | TypeReference | "Type" | RecordConstraint
 TypeSetKind           ::= TypePrefix "|" TypePrefix { "|" TypePrefix }
 PipelineConstraint    ::= RefinementPred
-StaticValueParamDecl  ::= ValueName ( ":" TypeExpression { "|>" PipelineConstraint } | "|>" PipelineConstraint { "|>" PipelineConstraint } ) [ "=" Expression ]
+StaticValueParamDecl  ::= ValueName ( ":" TypeExpression { "|>" PipelineConstraint } | "|>" PipelineConstraint { "|>" PipelineConstraint } ) [ "=" GenericValueArg ]
 RecordConstraint      ::= ".{" RecordConstraintField { "," RecordConstraintField } "," RecordTail [ "," ] "}"
                         | ".{" RecordTail [ "," ] "}"
 RecordConstraintField ::= [ RecordFieldMode ] FieldLabel ( ":" TypeExpression | StaticProof { StaticProof } )
 ModeParamDecl         ::= PascalCase ":" ModeKindReference [ "=" ModeLiteral ]
 ModeKindReference     ::= [ "Meta::" ] ( "Slot" | "Access" )
 GenericArgs           ::= "<" [ GenericArg { "," GenericArg } [ "," ] ] ">"
-GenericArg            ::= EffectArg | TypeExpression | Expression | ModeLiteral
+GenericArg            ::= EffectArg | ModeLiteral | TypeExpression | GenericValueArg
+GenericValueArg       ::= Block | TypeQuoteExpr | ValueLiteralType | [ "-" ] FloatLiteral
+                        | TypeReference { "." ( FieldLabel | TupleIndex | Wildcard ) }
+                        | TypeRange
 ModeLiteral           ::= "let" | "var" | "mut" | "^mut" | "ref"
+```
+
+The parenthesized static expression in `ParenTypeOrStaticExpr` cannot serve as a direct generic argument. Use `Flag<{ n > 0 }>` for a value computation. To produce a singleton type, quote it inside the block as in `Box<{ <(n > 0)> }>`. In particular, `{ 42 }` supplies an integer and `{ <42> }` supplies a singleton type.
+
+A static argument block has a local return target and shares the enclosing static evaluation budget. A concrete computation may bind locals, branch, iterate or call static functions. An erased input may participate in a symbolic bound, such as `InSpan<0, { Len<xs> - 1 }>`. It cannot select a different runtime representation. A symbolic predicate must be expressible in the proof language. Failed evaluation cannot establish a proof, including under negation.
+
+The expected `type fn(...) -> ...` signature supplies parameter and result types for a static closure. Its parameters are ordinary static inputs. A `meta` binder on an erased predicate is invalid. The closure may use lexical static values, including an enclosing function's `meta` parameters. Runtime locals and linear resources cannot be captured. A block may return an existing nominal type. A closure cannot confer a fresh nominal identity. Static inputs are matched to formal slots after checking the supplied expressions in source order, so named arguments and defaults supply the same captures as positional arguments. Each specialization checks its selected branches and refinements independently.
+
+```ril
+use std/core::All
+
+type Store<n: Nat, cap: Nat = { n + 1 }> = [cap]int
+type Box<T> = .{ value: T }
+type Payload = Box<{ if true { <bytes> } else { <str> } }>
+
+fn below(meta limit: int, xs: []int |> All<{\n: int -> n < limit}>) -> int {
+    len(xs)
+}
+
+fn checked() -> int { below(xs: [1, 2], limit: 3) }
 ```
 
 A bare `@` occupies a complete generic effect argument or an effect parameter default, as in `Job<int, @>` or `type Job<T, @E = @> = fn() @E -> T`. It closes the row of named effects and `@io`. Implicit behaviors and state have separate contracts. The checker rejects a default of the wrong kind at the declaration (`E0306`). A nonempty row lists one or more effects, as in `Job<int, @Clock @Log>`. On a function arrow, omit an empty row and write `@..` for an open row.
@@ -1948,7 +1973,7 @@ test_returns()
 ```ril
 type Cell = .{ var value: int }
 type Shelf = .{ mut rows: [^mut]Cell }
-type fn HasRows<s: Shelf> -> bool { Len<s.rows> > 0 }
+type fn HasRows<s: Shelf> -> bool { (Len<s.rows>) > 0 }
 
 ^mut fn shared_shelf(^mut cell: Cell) -> new(^mut cell) Shelf |> HasRows {
     Shelf.{ mut rows: [^mut cell] }
@@ -3443,7 +3468,7 @@ type fn Select<T: .{ .. }, keys: []str> -> type {
 }
 
 type Model = .{ id: int, var title: str, mut rows: []int }
-type Patch = Select<Model, ["title", "rows"]> -- .{ var title: str, mut rows: []int }
+type Patch = Select<Model, { ["title", "rows"] }> -- .{ var title: str, mut rows: []int }
 type nom Args(.{ query: str, limit: int = 10 })
 meta(Meta::assert(Meta::has_default(<Args>, "limit") && !Meta::has_default(<Args>, "query")))
 meta(Meta::assert(Meta::default_value(<Args>, "limit") == Some(10) && Meta::default_value(<Args>, "query") == None))
