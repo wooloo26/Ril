@@ -97,3 +97,38 @@ fn toml_reflection_encode_decode_roundtrip() -> () {
     let decoded2 = Test::expect_ok(Toml::decode<AppConfig>(with_note))
     Test::assert_eq(decoded2._.server._.note, Some("prod"))
 }
+
+meta[Test::Case]
+fn toml_deep_arrays_and_dotted_keys_use_explicit_stacks() -> () {
+    let opens = String::repeat("[", 1200)
+    let closes = String::repeat("]", 1200)
+    let nested = "value = {opens}1{closes}\n"
+    Test::assert_eq(Toml::stringify(Test::expect_ok(Toml::parse(nested))), nested)
+    let _ = Test::expect_err(Toml::parse("value = {opens}1"))
+    let path = String::repeat("part.", 512)
+    let deep = Test::expect_ok(Toml::parse("{path}leaf = 1"))
+    Test::assert(String::contains(Toml::stringify(deep), "leaf = 1"))
+    let tables = String::repeat("{{ k = ", 320)
+    let ends = String::repeat(" }}", 320)
+    let _ = Test::expect_ok(Toml::parse("key = {tables}0{ends}"))
+    let _ = Test::expect_err(Toml::parse("key = {tables}0"))
+}
+
+meta[Test::Case]
+fn toml_tables_update_only_the_latest_array_item() -> () {
+    let doc = "[[items]]\nname = 'one'\n[items.child]\nflag = true\n[[items]]\nname = 'two'\nitems_nested = [1, [2, 3], {{ k = 4 }}]\n[items.child]\nflag = false\n"
+    let first = Test::expect_ok(Toml::parse(doc))
+    let text = Toml::stringify(first)
+    Test::assert_eq(Test::expect_ok(Toml::parse(text)), first)
+    let Toml::Value::Table(root) = first else { panic("expected a table") }
+    let Some(Toml::Value::Array(items)) = root?["items"] else { panic("missing items") }
+    Test::assert_eq(len(items), 2)
+    for 0..len(items) as i {
+        let Toml::Value::Table(item) = items[i] else { panic("missing table") }
+        let Some(Toml::Value::Table(child)) = item?["child"] else { panic("missing child") }
+        Test::assert_eq(child?["flag"], Some(Toml::Value::Bool(i == 0)))
+    }
+    let _ = Test::expect_err(Toml::parse("x = {{ a = 1, a.b = 2 }}"))
+    let _ = Test::expect_err(Toml::parse("x = [1, 2}}\n"))
+    let _ = Test::expect_err(Toml::parse("x = {{a = 1 b = 2}}"))
+}

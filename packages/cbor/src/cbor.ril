@@ -7,7 +7,7 @@
 --   bytewise lexicographic map-key sorting, duplicate-key rejection).
 -- - Compile-time `Meta` reflection `encode<T>` / `decode<T>` with native binary `bytes` support.
 
-use std/core::compare
+use std/core::(U62_MAX, compare)
 
 -- Flat `@no(gc, alloc)` streaming wire error for embedded / C11 `Writer` and `Reader`.
 pub type sum WireError {
@@ -643,9 +643,16 @@ mut fn push_head(mut b: Bytes::Builder, major: U8, arg: U64) -> () {
     }
 }
 
--- lint: allow(may_abort) -- recursive CBOR encoding bounded by finite Value tree depth
--- lint: allow(may_diverge) -- structural recursion over finite CBOR Value tree
-mut fn encode_into(mut b: Bytes::Builder, val: Value) -> !<(), Error> {
+-- Nested maps sort by encoded keys. Only a key needs its own output buffer.
+type sum WriteStep {
+    Item(Value)
+    StartKey(Value, Value)
+    FinishKey(Value)
+    FinishMap(U62)
+    EncodedKey(bytes)
+}
+
+mut fn write_item(mut b: Bytes::Builder, mut work: []WriteStep, val: Value) -> () {
     match val {
         Value::Unsigned(u) -> push_head(mut b, MAJOR_UINT, u)
         Value::Negative(n) -> push_head(mut b, MAJOR_NINT, n)
@@ -660,40 +667,15 @@ mut fn encode_into(mut b: Bytes::Builder, val: Value) -> !<(), Error> {
         }
         Value::Array(items) -> {
             push_head(mut b, MAJOR_ARRAY, len(items))
-            for items as elem {
-                encode_into(mut b, elem)?
+            for 0..len(items) as i {
+                Array::push(mut work, WriteStep::Item(items[len(items) - 1 - i]))
             }
         }
         Value::Map(pairs) -> {
-            -- RFC 8949 §4.2.1 Deterministic CBOR: sort pairs by bytewise lexicographic order
-            -- of their deterministically encoded keys, rejecting duplicate encoded keys.
-            let mut encoded_pairs: [](bytes, bytes) = []
-            for pairs as pair {
-                let (k, v) = pair
-                let kb = encode_value(k)?
-                let vb = encode_value(v)?
-                Array::push(mut encoded_pairs, (kb, vb))
-            }
-            Array::sort_by(mut encoded_pairs, \p1, p2 -> {
-                let (k1, _) = p1
-                let (k2, _) = p2
-                compare(k1, k2)
-            })
-            let n = len(ref encoded_pairs)
-            for 0..n as i {
-                if i > 0 {
-                    let (prev_k, _) = encoded_pairs[i - 1]
-                    let (cur_k, _) = encoded_pairs[i]
-                    if prev_k == cur_k {
-                        return Err(Error::DuplicateMapKey)
-                    }
-                }
-            }
-            push_head(mut b, MAJOR_MAP, n)
-            for ref encoded_pairs as pair {
-                let (kb, vb) = pair
-                Bytes::Builder::push(mut b, kb)
-                Bytes::Builder::push(mut b, vb)
+            push_head(mut b, MAJOR_MAP, len(pairs))
+            Array::push(mut work, WriteStep::FinishMap(len(pairs)))
+            for pairs as (key, value) {
+                Array::push(mut work, WriteStep::StartKey(key, value))
             }
         }
         Value::Bool(flag) -> Bytes::Builder::push_u8(mut b, if flag { 0xF5 } else { 0xF4 })
@@ -715,30 +697,87 @@ mut fn encode_into(mut b: Bytes::Builder, val: Value) -> !<(), Error> {
             Bytes::Builder::push_u8(mut b, bits & 0xFF)
         }
     }
+}
+
+mut fn finish_map(mut work: []WriteStep, mut keys: [](bytes, Value), count: U62) -> !<(), Error> {
+    let mut entries: [](bytes, Value) = []
+    for 0..count {
+        let Some(entry) = Array::pop(mut keys) else {
+            return Err(Error::InvalidValue("$", "missing encoded map key"))
+        }
+        Array::push(mut entries, entry)
+    }
+    -- Reverse order here yields ascending byte order on the LIFO work stack.
+    Array::sort_by(mut entries, \a, b -> compare(b.[0], a.[0]))
+    var previous: ?bytes = None
+    for ref entries as (key, value) {
+        if previous == Some(key) {
+            return Err(Error::DuplicateMapKey)
+        }
+        previous = Some(key)
+        Array::push(mut work, WriteStep::Item(value))
+        Array::push(mut work, WriteStep::EncodedKey(key))
+    }
     Ok()
 }
 
--- Encodes a `Cbor::Value` using RFC 8949 §4.2 deterministic encoding.
--- lint: allow(may_abort) -- recursive CBOR encoding bounded by finite Value tree depth
--- lint: allow(may_diverge) -- mutually recursive with encode_into over finite Value tree
+-- Deterministic map ordering and nested containers use an explicit work stack.
 pub fn encode_value(val: Value) -> !<bytes, Error> {
-    let mut b = Bytes::Builder::create()
-    encode_into(mut b, val)?
-    Ok(Bytes::Builder::finish(ref b))
+    let mut work = [WriteStep::Item(val)]
+    let mut outputs: [mut]Bytes::Builder = [Bytes::Builder::create()]
+    let mut keys: [](bytes, Value) = []
+    loop @diverge {
+        let Some(step) = Array::pop(mut work) else { break }
+        write_step(mut work, mut outputs, mut keys, step)?
+        recur()
+    }
+    if len(ref outputs) != 1 {
+        return Err(Error::InvalidValue("$", "invalid output stack"))
+    }
+    Ok(Bytes::Builder::finish(ref outputs[0]))
 }
 
--- lint: allow(may_abort) -- recursive CBOR decoding bounded by finite byte length
--- lint: allow(may_diverge) -- every recursive step consumes at least one byte from `data`
-mut fn decode_from(mut r: Reader, data: bytes) -> !<Value, Error> {
-    let (major, ai, arg) = match read_head(mut r, data) {
-        Ok(h) -> h
-        Err(werr) -> return Err(Error::Wire(werr))
+mut fn write_step(
+    mut work: []WriteStep,
+    mut outputs: [mut]Bytes::Builder,
+    mut keys: [](bytes, Value),
+    step: WriteStep,
+) -> !<(), Error> {
+    let n = len(ref outputs)
+    if n == 0 {
+        return Err(Error::InvalidValue("$", "missing output buffer"))
     }
+    match step {
+        WriteStep::Item(value) -> write_item(mut outputs[n - 1], mut work, value)
+        WriteStep::EncodedKey(key) -> Bytes::Builder::push(mut outputs[n - 1], key)
+        WriteStep::StartKey(key, value) -> {
+            Array::push(mut outputs, Bytes::Builder::create())
+            Array::push(mut work, WriteStep::FinishKey(value))
+            Array::push(mut work, WriteStep::Item(key))
+        }
+        WriteStep::FinishKey(value) -> {
+            let Some(key) = Array::pop(mut outputs) else {
+                return Err(Error::InvalidValue("$", "missing key buffer"))
+            }
+            Array::push(mut keys, (Bytes::Builder::finish(key), value))
+        }
+        WriteStep::FinishMap(count) -> finish_map(mut work, mut keys, count)?
+    }
+    Ok()
+}
+
+mut fn read_scalar(
+    mut r: Reader,
+    data: bytes,
+    major: U8,
+    ai: U8,
+    arg: U64,
+) -> !<Value, Error> {
     match major {
         0 -> Ok(Value::Unsigned(arg))
         1 -> Ok(Value::Negative(arg))
-        2 -> {
-            if arg > 4611686018427387903 {
+        2 | 3 -> {
+            if arg > U62_MAX {
                 return Err(Error::Wire(WireError::Overflow))
             }
             let count: U62 = arg
@@ -748,51 +787,14 @@ mut fn decode_from(mut r: Reader, data: bytes) -> !<Value, Error> {
             }
             let slice = data[start..(start + count)]
             r._.pos = start + count
-            Ok(Value::Bytes(slice))
-        }
-        3 -> {
-            if arg > 4611686018427387903 {
-                return Err(Error::Wire(WireError::Overflow))
+            if major == 2 {
+                return Ok(Value::Bytes(slice))
             }
-            let count: U62 = arg
-            let start = r._.pos
-            if count > len(data) - start {
-                return Err(Error::Wire(WireError::UnexpectedEof))
-            }
-            let slice = data[start..(start + count)]
-            r._.pos = start + count
             let Some(text) = String::decode_utf8(slice) else {
                 return Err(Error::InvalidUtf8)
             }
             Ok(Value::Text(text))
         }
-        4 -> {
-            if arg > 4611686018427387903 {
-                return Err(Error::Wire(WireError::Overflow))
-            }
-            let count: U62 = arg
-            if count > len(data) - r._.pos {
-                return Err(Error::Wire(WireError::UnexpectedEof))
-            }
-            Ok(Value::Array([for 0..count -> decode_from(mut r, data)?]))
-        }
-        5 -> {
-            if arg > 4611686018427387903 {
-                return Err(Error::Wire(WireError::Overflow))
-            }
-            let count: U62 = arg
-            if count * 2 > len(data) - r._.pos {
-                return Err(Error::Wire(WireError::UnexpectedEof))
-            }
-            let mut pairs: [](Value, Value) = []
-            for 0..count {
-                let k = decode_from(mut r, data)?
-                let v = decode_from(mut r, data)?
-                Array::push(mut pairs, (k, v))
-            }
-            Ok(Value::Map(Array::concat([], ref pairs)))
-        }
-        6 -> decode_from(mut r, data)
         7 -> match ai {
             20 -> Ok(Value::Bool(false))
             21 -> Ok(Value::Bool(true))
@@ -809,14 +811,76 @@ mut fn decode_from(mut r: Reader, data: bytes) -> !<Value, Error> {
     }
 }
 
--- Decodes one complete RFC 8949 CBOR value from `data`, rejecting trailing bytes.
+type ReadFrame = .{ start: U62, count: U62, is_map: bool }
+
+fn read_frame(major: U8, arg: U64, start: U62, remaining: U62) -> !<ReadFrame, Error> {
+    if arg > U62_MAX {
+        return Err(Error::Wire(WireError::Overflow))
+    }
+    let is_map = major == MAJOR_MAP
+    let count = if is_map { arg * 2 } else { arg }
+    if count > remaining {
+        return Err(Error::Wire(WireError::UnexpectedEof))
+    }
+    Ok(ReadFrame.{ start, count, is_map })
+}
+
+ref fn build_container(ref values: []Value, frame: ReadFrame) -> !<Value, Error> {
+    let n = len(ref values)
+    if frame.start > n {
+        return Err(Error::Wire(WireError::UnexpectedEof))
+    }
+    if !frame.is_map {
+        let items = values[frame.start..]
+        return Ok(Value::Array(items))
+    }
+    let pairs = {
+        let mut out: [](Value, Value) = []
+        loop frame.start..n as i {
+            if n - i < 2 {
+                return Err(Error::Wire(WireError::UnexpectedEof))
+            }
+            Array::push(mut out, (values[i], values[i + 1]))
+            recur(i + 2)
+        }
+        out
+    }
+    Ok(Value::Map(pairs))
+}
+
+-- Each header consumes at least one byte. Completed children collapse into their parent.
 pub fn decode_value(data: bytes) -> !<Value, Error> {
     let mut r = reader_create()
-    let val = decode_from(mut r, data)?
-    if r._.pos < len(data) {
-        return Err(Error::TrailingBytes(r._.pos))
+    let mut frames: []ReadFrame = []
+    let mut values: []Value = []
+    for 0..len(data) {
+        let (major, ai, arg) = read_head(mut r, data) |> Result::map_error(\e -> Error::Wire(e))?
+        if major == MAJOR_TAG { continue }
+        if major == MAJOR_ARRAY || major == MAJOR_MAP {
+            let frame = read_frame(major, arg, len(ref values), reader_remaining(ref r, data))?
+            Array::push(mut frames, frame)
+        } else {
+            Array::push(mut values, read_scalar(mut r, data, major, ai, arg)?)
+        }
+        for 0..len(ref frames) {
+            let Some(frame) = Array::last(ref frames) else { break }
+            if len(ref values) - frame.start < frame.count { break }
+            let val = build_container(ref values, frame)?
+            Array::truncate(mut values, frame.start)
+            Array::push(mut values, val)
+            let _ = Array::pop(mut frames)
+        }
+        if len(ref frames) == 0 {
+            if r._.pos < len(data) {
+                return Err(Error::TrailingBytes(r._.pos))
+            }
+            let Some(value) = Array::pop(mut values) else {
+                return Err(Error::Wire(WireError::UnexpectedEof))
+            }
+            return Ok(value)
+        }
     }
-    Ok(val)
+    Err(Error::Wire(WireError::UnexpectedEof))
 }
 
 fn kind_name(v: Value) -> str {

@@ -205,3 +205,13 @@ fn json_typed_encode_decode_records_sums_and_patch() -> () {
     assert_eq(Json::get_as<str>(nom_obj, "display-name"), Some("Ada"))
     assert_eq(Json::get(nom_obj, "local_cache"), None)
 }
+
+meta[Case]
+fn json_deep_array_roundtrip_and_truncation() -> () {
+    let prefix = String::repeat("[", 1200)
+    let suffix = String::repeat("]", 1200)
+    let wire = "{prefix}true{suffix}"
+    let value = expect_ok(Json::parse(wire))
+    assert_eq(Json::encode(value), wire)
+    let _ = expect_err(Json::parse("{prefix}true"))
+}

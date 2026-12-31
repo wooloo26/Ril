@@ -461,245 +461,211 @@ mut fn parse_bare_scalar(mut c: Bytes::Cursor) -> !<Value, Error> {
     }
 }
 
--- lint: allow(may_abort) -- recursive value parsing bounded by finite TOML input length
--- lint: allow(may_diverge) -- every recursive step consumes at least one opening delimiter byte
-mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, Error> {
+type Table = [str: Value]
+
+type sum Edit {
+    Put(Value)
+    EnsureTable
+    AppendTable
+}
+
+type sum Parent {
+    Field(Table, str)
+    LastItem(Table, str, []Value |> NonEmpty)
+}
+
+fn with_key(table: Table, key: str, val: Value) -> Table {
+    table |> derive(next) { next[key] = val }
+}
+
+fn apply_edit(table: Table, key: str, edit: Edit) -> !<Table, Error> {
+    let empty: Table = [:]
+    match edit {
+        Edit::Put(value) ->
+            if in(key, table) {
+                Err(Error::DuplicateKey(key))
+            } else {
+                Ok(with_key(table, key, value))
+            }
+        Edit::EnsureTable -> match table?[key] {
+            Some(Value::Table(_)) -> Ok(table)
+            None -> Ok(with_key(table, key, Value::Table(empty)))
+            _ -> Err(Error::DuplicateKey(key))
+        }
+        Edit::AppendTable -> {
+            let items = match table?[key] {
+                None -> []
+                Some(Value::Array(values)) -> values
+                _ -> return Err(Error::DuplicateKey(key))
+            }
+            let next = items |> derive(out) { Array::push(mut out, Value::Table(empty)) }
+            Ok(with_key(table, key, Value::Array(next)))
+        }
+    }
+}
+
+-- Descend along the dotted path and rebuild the affected parents in reverse.
+fn update_path(root: Table, path: []str, edit: Edit, inline: bool = false) -> !<Table, Error> {
+    let n = len(path)
+    if n == 0 { return Ok(root) }
+    let mut parents: []Parent = []
+    let leaf = for 0..(n - 1) as i, root as table {
+        let key = path[i]
+        match table?[key] {
+            Some(Value::Array(items)) -> {
+                if inline || len(items) == 0 { return Err(Error::DuplicateKey(key)) }
+                let Value::Table(item) = items[len(items) - 1] else {
+                    return Err(Error::DuplicateKey(key))
+                }
+                Array::push(mut parents, Parent::LastItem(table, key, items))
+                item
+            }
+            Some(Value::Table(child)) -> {
+                Array::push(mut parents, Parent::Field(table, key))
+                child
+            }
+            None -> {
+                Array::push(mut parents, Parent::Field(table, key))
+                [:]
+            }
+            _ -> return Err(Error::DuplicateKey(key))
+        }
+    }
+    let changed = apply_edit(leaf, path[n - 1], edit)?
+    let count = len(ref parents)
+    let result = for 0..count as i, changed as child {
+        match parents[count - i - 1] {
+            Parent::Field(table, key) -> with_key(table, key, Value::Table(child))
+            Parent::LastItem(table, key, items) -> {
+                let next = items
+                    |> derive(out) {
+                        out[len(ref out) - 1] = Value::Table(child)
+                    }
+                with_key(table, key, Value::Array(next))
+            }
+        }
+    }
+    Ok(result)
+}
+
+type sum Frame {
+    Array(U62)
+    Inline(Table, []str)
+}
+
+type sum Step {
+    WantValue
+    Complete(Value)
+}
+
+mut fn inline_key(mut c: Bytes::Cursor) -> !<[]str, Error> {
+    let path = parse_key_path(mut c)?
+    skip_inline_ws(mut c)
+    if !Bytes::Cursor::consume_byte(mut c, '=') {
+        return Err(Error::Syntax(Bytes::Cursor::position(ref c), "expected '=' in inline table"))
+    }
+    Ok(path)
+}
+
+mut fn start_value(mut c: Bytes::Cursor, mut frames: []Frame, start: U62) -> !<Step, Error> {
     skip_inline_ws(mut c)
     match Bytes::Cursor::peek(ref c) {
-        Some('"') -> Ok(Value::Str(parse_basic_string(mut c)?))
-        Some('\'') -> Ok(Value::Str(parse_literal_string(mut c)?))
-        Some('[') -> parse_array(mut c)
-        Some('{') -> parse_inline_table(mut c)
-        Some(_) -> parse_bare_scalar(mut c)
+        Some('"') -> Ok(Step::Complete(Value::Str(parse_basic_string(mut c)?)))
+        Some('\'') -> Ok(Step::Complete(Value::Str(parse_literal_string(mut c)?)))
+        Some('[') -> {
+            Bytes::Cursor::advance(mut c)
+            skip_ws_and_comments(mut c)
+            if Bytes::Cursor::consume_byte(mut c, ']') {
+                let empty: []Value = []
+                return Ok(Step::Complete(Value::Array(empty)))
+            }
+            Array::push(mut frames, Frame::Array(start))
+            Ok(Step::WantValue)
+        }
+        Some('{') -> {
+            Bytes::Cursor::advance(mut c)
+            skip_inline_ws(mut c)
+            let empty: Table = [:]
+            if Bytes::Cursor::consume_byte(mut c, '}') {
+                return Ok(Step::Complete(Value::Table(empty)))
+            }
+            Array::push(mut frames, Frame::Inline(empty, inline_key(mut c)?))
+            Ok(Step::WantValue)
+        }
+        Some(_) -> Ok(Step::Complete(parse_bare_scalar(mut c)?))
         None -> Err(Error::UnexpectedEof)
     }
 }
 
--- lint: allow(may_abort) -- recursive array parsing bounded by finite TOML input length
--- lint: allow(may_diverge) -- every iteration consumes bytes until closing ']'
-mut fn parse_array(mut c: Bytes::Cursor) -> !<Value, Error> {
-    let start = Bytes::Cursor::position(ref c)
-    if !Bytes::Cursor::consume_byte(mut c, '[') {
-        return Err(Error::Syntax(start, "expected '['"))
+mut fn finish_array_item(
+    mut c: Bytes::Cursor,
+    mut frames: []Frame,
+    mut items: []Value,
+    start: U62,
+    value: Value,
+) -> !<Step, Error> {
+    Array::push(mut items, value)
+    skip_ws_and_comments(mut c)
+    let comma = Bytes::Cursor::consume_byte(mut c, ',')
+    if comma { skip_ws_and_comments(mut c) }
+    if Bytes::Cursor::consume_byte(mut c, ']') {
+        if start > len(ref items) { return Err(Error::UnexpectedEof) }
+        let elements = items[start..]
+        Array::truncate(mut items, start)
+        return Ok(Step::Complete(Value::Array(elements)))
     }
-    let frozen = {
-        let mut items: []Value = []
-        let max_steps = len(c._.data) - Bytes::Cursor::position(ref c) + 2
-        var closed = false
-        for 0..max_steps {
-            skip_ws_and_comments(mut c)
-            if Bytes::Cursor::consume_byte(mut c, ']') {
-                closed = true
-                break
-            }
-            let elem = parse_value(mut c)?
-            Array::push(mut items, elem)
-            skip_ws_and_comments(mut c)
-            if Bytes::Cursor::consume_byte(mut c, ',') {
-                continue
-            }
-            if Bytes::Cursor::consume_byte(mut c, ']') {
-                closed = true
-                break
-            }
-            return Err(Error::Syntax(
-                Bytes::Cursor::position(ref c),
-                "expected ',' or ']' in TOML array",
-            ))
-        }
-        if !closed {
-            return Err(Error::UnexpectedEof)
-        }
-        items
+    if !comma {
+        return Err(Error::Syntax(
+            Bytes::Cursor::position(ref c),
+            "expected ',' or ']' in TOML array",
+        ))
     }
-    Ok(Value::Array(frozen))
+    Array::push(mut frames, Frame::Array(start))
+    Ok(Step::WantValue)
 }
 
-fn map_with_key(table: [str: Value], key: str, val: Value) -> [str: Value] {
-    let frozen = {
-        let mut next_tbl: [str: Value] = [for table as (k, v) -> k: v]
-        next_tbl[key] = val
-        next_tbl
-    }
-    frozen
-}
-
--- lint: allow(may_abort) -- recursive path insertion bounded by finite key path length
--- lint: allow(may_diverge) -- index increases strictly toward len(path)
-fn insert_at_path(
-    table: [str: Value],
+mut fn finish_inline_item(
+    mut c: Bytes::Cursor,
+    mut frames: []Frame,
+    table: Table,
     path: []str,
-    idx: U62,
-    val: Value,
-    allow_array_last: bool,
-) -> !<[str: Value], Error> {
-    if idx >= len(path) {
-        return Ok(table)
+    value: Value,
+) -> !<Step, Error> {
+    let next = update_path(table, path, Edit::Put(value), inline: true)?
+    skip_inline_ws(mut c)
+    let comma = Bytes::Cursor::consume_byte(mut c, ',')
+    if comma { skip_inline_ws(mut c) }
+    if Bytes::Cursor::consume_byte(mut c, '}') {
+        return Ok(Step::Complete(Value::Table(next)))
     }
-    let key = path[idx]
-    let is_last = idx + 1 == len(path)
-    if is_last {
-        if table?[key] != None {
-            return Err(Error::DuplicateKey(key))
-        }
-        return Ok(map_with_key(table, key, val))
-    }
-    match table?[key] {
-        Some(Value::Table(sub_tbl)) -> {
-            let updated = insert_at_path(sub_tbl, path, idx + 1, val, allow_array_last)?
-            Ok(map_with_key(table, key, Value::Table(updated)))
-        }
-        Some(Value::Array(elems)) -> {
-            if !allow_array_last || len(elems) == 0 {
-                return Err(Error::DuplicateKey(key))
-            }
-            let last_idx = len(elems) - 1
-            match elems[last_idx] {
-                Value::Table(last_tbl) -> {
-                    let updated = insert_at_path(last_tbl, path, idx + 1, val, allow_array_last)?
-                    let mut next_elems: []Value = [for elems as e -> e]
-                    next_elems[last_idx] = Value::Table(updated)
-                    Ok(map_with_key(table, key, Value::Array(Array::concat([], ref next_elems))))
-                }
-                _ -> Err(Error::DuplicateKey(key))
-            }
-        }
-        Some(_) -> Err(Error::DuplicateKey(key))
-        None -> {
-            let empty_sub: [str: Value] = [:]
-            let created = insert_at_path(empty_sub, path, idx + 1, val, allow_array_last)?
-            Ok(map_with_key(table, key, Value::Table(created)))
-        }
-    }
-}
-
--- lint: allow(may_abort) -- recursive table header creation bounded by key path length
--- lint: allow(may_diverge) -- index increases strictly toward len(path)
-fn ensure_table_path(table: [str: Value], path: []str, idx: U62) -> !<[str: Value], Error> {
-    if idx >= len(path) {
-        return Ok(table)
-    }
-    let key = path[idx]
-    let is_last = idx + 1 == len(path)
-    match table?[key] {
-        Some(Value::Table(sub_tbl)) ->
-            if is_last {
-                Ok(table)
-            } else {
-                let updated = ensure_table_path(sub_tbl, path, idx + 1)?
-                Ok(map_with_key(table, key, Value::Table(updated)))
-            }
-        Some(Value::Array(elems)) -> {
-            if is_last || len(elems) == 0 {
-                return Err(Error::DuplicateKey(key))
-            }
-            let last_idx = len(elems) - 1
-            match elems[last_idx] {
-                Value::Table(last_tbl) -> {
-                    let updated = ensure_table_path(last_tbl, path, idx + 1)?
-                    let mut next_elems: []Value = [for elems as e -> e]
-                    next_elems[last_idx] = Value::Table(updated)
-                    Ok(map_with_key(table, key, Value::Array(Array::concat([], ref next_elems))))
-                }
-                _ -> Err(Error::DuplicateKey(key))
-            }
-        }
-        Some(_) -> Err(Error::DuplicateKey(key))
-        None -> {
-            let empty_sub: [str: Value] = [:]
-            let created = if is_last {
-                empty_sub
-            } else {
-                ensure_table_path(empty_sub, path, idx + 1)?
-            }
-            Ok(map_with_key(table, key, Value::Table(created)))
-        }
-    }
-}
-
--- lint: allow(may_abort) -- recursive array-of-tables creation bounded by key path length
--- lint: allow(may_diverge) -- index increases strictly toward len(path)
-fn push_array_table_path(table: [str: Value], path: []str, idx: U62) -> !<[str: Value], Error> {
-    if idx >= len(path) {
-        return Ok(table)
-    }
-    let key = path[idx]
-    let is_last = idx + 1 == len(path)
-    if is_last {
-        let empty_item: [str: Value] = [:]
-        match table?[key] {
-            None -> return Ok(map_with_key(table, key, Value::Array([Value::Table(empty_item)])))
-            Some(Value::Array(elems)) -> {
-                let updated = Array::concat(elems, [Value::Table(empty_item)])
-                return Ok(map_with_key(table, key, Value::Array(updated)))
-            }
-            Some(_) -> return Err(Error::DuplicateKey(key))
-        }
-    }
-    match table?[key] {
-        Some(Value::Table(sub_tbl)) -> {
-            let updated = push_array_table_path(sub_tbl, path, idx + 1)?
-            Ok(map_with_key(table, key, Value::Table(updated)))
-        }
-        Some(Value::Array(elems)) -> {
-            if len(elems) == 0 {
-                return Err(Error::DuplicateKey(key))
-            }
-            let last_idx = len(elems) - 1
-            match elems[last_idx] {
-                Value::Table(last_tbl) -> {
-                    let updated = push_array_table_path(last_tbl, path, idx + 1)?
-                    let mut next_elems: []Value = [for elems as e -> e]
-                    next_elems[last_idx] = Value::Table(updated)
-                    Ok(map_with_key(table, key, Value::Array(Array::concat([], ref next_elems))))
-                }
-                _ -> Err(Error::DuplicateKey(key))
-            }
-        }
-        Some(_) -> Err(Error::DuplicateKey(key))
-        None -> {
-            let empty_sub: [str: Value] = [:]
-            let created = push_array_table_path(empty_sub, path, idx + 1)?
-            Ok(map_with_key(table, key, Value::Table(created)))
-        }
-    }
-}
-
--- lint: allow(may_abort) -- recursive inline table parsing bounded by finite TOML input length
--- lint: allow(may_diverge) -- every iteration consumes key-value bytes until '}'
-mut fn parse_inline_table(mut c: Bytes::Cursor) -> !<Value, Error> {
-    let start = Bytes::Cursor::position(ref c)
-    if !Bytes::Cursor::consume_byte(mut c, '{') {
-        return Err(Error::Syntax(start, "expected '{{'"))
-    }
-    var tbl: [str: Value] = [:]
-    let max_steps = len(c._.data) - Bytes::Cursor::position(ref c) + 2
-    for 0..max_steps {
-        skip_inline_ws(mut c)
-        if Bytes::Cursor::consume_byte(mut c, '}') {
-            return Ok(Value::Table(tbl))
-        }
-        let path = parse_key_path(mut c)?
-        skip_inline_ws(mut c)
-        if !Bytes::Cursor::consume_byte(mut c, '=') {
-            return Err(Error::Syntax(
-                Bytes::Cursor::position(ref c),
-                "expected '=' in inline table",
-            ))
-        }
-        let val = parse_value(mut c)?
-        tbl = insert_at_path(tbl, path, 0, val, false)?
-        skip_inline_ws(mut c)
-        if Bytes::Cursor::consume_byte(mut c, ',') {
-            continue
-        }
-        if Bytes::Cursor::consume_byte(mut c, '}') {
-            return Ok(Value::Table(tbl))
-        }
+    if !comma {
         return Err(Error::Syntax(
             Bytes::Cursor::position(ref c),
             "expected ',' or '}}' in inline table",
         ))
+    }
+    Array::push(mut frames, Frame::Inline(next, inline_key(mut c)?))
+    Ok(Step::WantValue)
+}
+
+mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, Error> {
+    let mut frames: []Frame = []
+    let mut items: []Value = []
+    -- Each non-final step consumes a scalar, opening delimiter, comma or closing delimiter.
+    let remaining = Bytes::Cursor::remaining(ref c)
+    for 0..=remaining, Step::WantValue as step {
+        match step {
+            Step::WantValue -> start_value(mut c, mut frames, len(ref items))?
+            Step::Complete(value) -> {
+                let Some(frame) = Array::pop(mut frames) else { return Ok(value) }
+                match frame {
+                    Frame::Array(start) ->
+                        finish_array_item(mut c, mut frames, mut items, start, value)?
+                    Frame::Inline(table, path) ->
+                        finish_inline_item(mut c, mut frames, table, path, value)?
+                }
+            }
+        }
     }
     Err(Error::UnexpectedEof)
 }
@@ -723,7 +689,7 @@ pub fn parse(text: str) -> !<Value, Error> {
                     return Err(Error::Syntax(Bytes::Cursor::position(ref c), "expected ']]'"))
                 }
                 expect_eol_or_eof(mut c)?
-                root = push_array_table_path(root, path, 0)?
+                root = update_path(root, path, Edit::AppendTable)?
                 current_section = path
             }
             Bytes::Cursor::consume_byte(mut c, '[') -> {
@@ -733,7 +699,7 @@ pub fn parse(text: str) -> !<Value, Error> {
                     return Err(Error::Syntax(Bytes::Cursor::position(ref c), "expected ']'"))
                 }
                 expect_eol_or_eof(mut c)?
-                root = ensure_table_path(root, path, 0)?
+                root = update_path(root, path, Edit::EnsureTable)?
                 current_section = path
             }
             _ -> {
@@ -748,7 +714,7 @@ pub fn parse(text: str) -> !<Value, Error> {
                 let val = parse_value(mut c)?
                 expect_eol_or_eof(mut c)?
                 let full_path = Array::concat(current_section, key_path)
-                root = insert_at_path(root, full_path, 0, val, true)?
+                root = update_path(root, full_path, Edit::Put(val))?
             }
         }
     }
@@ -812,44 +778,52 @@ fn sorted_keys(tbl: [str: Value]) -> new []str {
     ks
 }
 
--- lint: allow(may_abort) -- recursive inline formatting bounded by finite TOML value depth
--- lint: allow(may_diverge) -- structural recursion over finite TOML Value tree
-fn format_inline_value(v: Value) -> str {
-    match v {
-        Value::Str(s) -> format_basic_string(s)
-        Value::Int(n) -> "{n}"
-        Value::Float(f) -> format_float(f)
-        Value::Bool(b) -> if b { "true" } else { "false" }
-        Value::Datetime(dt) -> dt
-        Value::Array(items) -> {
-            let mut b = String::Builder::create()
-            String::Builder::push(mut b, "[")
-            for 0..len(items) as i {
-                if i > 0 {
-                    String::Builder::push(mut b, ", ")
-                }
-                String::Builder::push(mut b, format_inline_value(items[i]))
-            }
-            String::Builder::push(mut b, "]")
-            String::Builder::finish(ref b)
+type sum InlinePart {
+    Text(str)
+    Item(Value)
+}
+
+mut fn write_inline(mut out: String::Builder, value: Value) -> () {
+    let mut parts = [InlinePart::Item(value)]
+    loop @diverge {
+        let Some(part) = Array::pop(mut parts) else { break }
+        match part {
+            InlinePart::Text(text) -> String::Builder::push(mut out, text)
+            InlinePart::Item(item) -> start_inline(mut out, mut parts, item)
         }
-        Value::Table(tbl) -> {
-            let ks = sorted_keys(tbl)
-            let mut b = String::Builder::create()
-            String::Builder::push(mut b, "{{ ")
-            for 0..len(ks) as i {
-                if i > 0 {
-                    String::Builder::push(mut b, ", ")
-                }
-                let k = ks[i]
-                if let Some(val) = tbl?[k] {
-                    String::Builder::push(mut b, format_key(k))
-                    String::Builder::push(mut b, " = ")
-                    String::Builder::push(mut b, format_inline_value(val))
+        recur()
+    }
+}
+
+mut fn start_inline(mut out: String::Builder, mut parts: []InlinePart, item: Value) -> () {
+    match item {
+        Value::Str(s) -> String::Builder::push(mut out, format_basic_string(s))
+        Value::Int(n) -> String::Builder::push(mut out, "{n}")
+        Value::Float(f) -> String::Builder::push(mut out, format_float(f))
+        Value::Bool(b) -> String::Builder::push(mut out, if b { "true" } else { "false" })
+        Value::Datetime(dt) -> String::Builder::push(mut out, dt)
+        Value::Array(items) -> {
+            String::Builder::push(mut out, "[")
+            Array::push(mut parts, InlinePart::Text("]"))
+            for 0..len(items) as step {
+                let i = len(items) - 1 - step
+                Array::push(mut parts, InlinePart::Item(items[i]))
+                if i > 0 { Array::push(mut parts, InlinePart::Text(", ")) }
+            }
+        }
+        Value::Table(table) -> {
+            let keys = sorted_keys(table)
+            String::Builder::push(mut out, "{{ ")
+            Array::push(mut parts, InlinePart::Text(" }}"))
+            for 0..len(keys) as step {
+                let i = len(keys) - 1 - step
+                let key = keys[i]
+                if let Some(field) = table?[key] {
+                    Array::push(mut parts, InlinePart::Item(field))
+                    Array::push(mut parts, InlinePart::Text("{format_key(key)} = "))
+                    if i > 0 { Array::push(mut parts, InlinePart::Text(", ")) }
                 }
             }
-            String::Builder::push(mut b, " }}")
-            String::Builder::finish(ref b)
         }
     }
 }
@@ -867,69 +841,56 @@ fn is_table_array(items: []Value) -> bool {
     true
 }
 
--- lint: allow(may_abort) -- recursive TOML array-of-tables emission bounded by finite table depth
--- lint: allow(may_diverge) -- structural recursion over finite TOML Value tree
-mut fn write_table_array_blocks(mut out: String::Builder, full: str, items: []Value) -> () {
-    for items as elem {
-        if let Value::Table(elem_tbl) = elem {
-            String::Builder::push(mut out, "\n[[{full}]]\n")
-            write_table_body(mut out, full, elem_tbl)
-        }
-    }
-}
+type Section = .{ path: str, fields: Table, array: bool }
 
--- lint: allow(may_abort) -- recursive TOML section emission bounded by finite table nesting depth
--- lint: allow(may_diverge) -- structural recursion over finite TOML Value tree
-mut fn write_table_body(mut out: String::Builder, prefix: str, tbl: [str: Value]) -> () {
-    let ks = sorted_keys(tbl)
-    for ks as k {
-        if let Some(v) = tbl?[k] {
-            match v {
-                Value::Table(_) -> ()
-                Value::Array(items) ->
-                    if !is_table_array(items) {
-                        String::Builder::push(mut out, format_key(k))
-                        String::Builder::push(mut out, " = ")
-                        String::Builder::push(mut out, format_inline_value(v))
-                        String::Builder::push(mut out, "\n")
+mut fn write_section(mut out: String::Builder, mut pending: []Section, section: Section) -> () {
+    let prefix = section.path
+    if prefix != "" {
+        let header = if section.array { "[[{prefix}]]" } else { "[{prefix}]" }
+        String::Builder::push(mut out, "\n{header}\n")
+    }
+    let mut children: []Section = []
+    for sorted_keys(section.fields) as key {
+        let Some(value) = section.fields?[key] else { continue }
+        let name = format_key(key)
+        let path = if prefix == "" { name } else { "{prefix}.{name}" }
+        match value {
+            Value::Table(fields) ->
+                Array::push(mut children, Section.{ path, fields, array: false })
+            Value::Array(items) if is_table_array(items) -> {
+                for items as item {
+                    if let Value::Table(fields) = item {
+                        Array::push(mut children, Section.{ path, fields, array: true })
                     }
-                _ -> {
-                    String::Builder::push(mut out, format_key(k))
-                    String::Builder::push(mut out, " = ")
-                    String::Builder::push(mut out, format_inline_value(v))
-                    String::Builder::push(mut out, "\n")
                 }
+            }
+            _ -> {
+                String::Builder::push(mut out, "{name} = ")
+                write_inline(mut out, value)
+                String::Builder::push(mut out, "\n")
             }
         }
     }
-    for ks as k {
-        if let Some(v) = tbl?[k] {
-            let full = if prefix == "" { format_key(k) } else { "{prefix}.{format_key(k)}" }
-            match v {
-                Value::Table(sub_tbl) -> {
-                    String::Builder::push(mut out, "\n[{full}]\n")
-                    write_table_body(mut out, full, sub_tbl)
-                }
-                Value::Array(items) ->
-                    if is_table_array(items) {
-                        write_table_array_blocks(mut out, full, items)
-                    }
-                _ -> ()
-            }
-        }
-    }
+    -- Preserve key and array order when consuming children from the stack.
+    Array::reverse(mut children)
+    Array::extend(mut pending, ref children)
 }
 
--- Serializes a `Toml::Value` (typically `Value::Table`) to canonical TOML 1.0 text.
+-- Serializes a `Toml::Value` using sorted keys and depth-first table sections.
 pub fn stringify(val: Value) -> str {
+    let mut out = String::Builder::create()
     match val {
-        Value::Table(tbl) -> {
-            let mut out = String::Builder::create()
-            write_table_body(mut out, "", tbl)
-            String::Builder::finish(ref out)
+        Value::Table(fields) -> {
+            let mut pending = [Section.{ path: "", fields, array: false }]
+            loop @diverge {
+                let Some(section) = Array::pop(mut pending) else { break }
+                write_section(mut out, mut pending, section)
+                recur()
+            }
         }
-        other -> format_inline_value(other)
+        other -> write_inline(mut out, other)
     }
+    String::Builder::finish(ref out)
 }
 
 fn kind_name(v: Value) -> str {

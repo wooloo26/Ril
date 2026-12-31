@@ -159,3 +159,49 @@ fn cbor_reflection_roundtrip() -> () {
     let decoded = Test::expect_ok(Cbor::decode<SaveFrame>(encoded))
     Test::assert_eq(decoded, frame)
 }
+
+meta[Test::Case]
+fn cbor_deep_nesting_tags_and_truncated_containers() -> () {
+    let mut nested = Bytes::Builder::create()
+    let mut tags = Bytes::Builder::create()
+    for 0..1200 {
+        Bytes::Builder::push_u8(mut nested, 0x81)
+        Bytes::Builder::push_u8(mut tags, 0xC0)
+    }
+    let unfinished = Bytes::Builder::finish(ref nested)
+    Test::assert_eq(
+        Test::expect_err(Cbor::decode_value(unfinished)),
+        Cbor::Error::Wire(Cbor::WireError::UnexpectedEof),
+    )
+    Bytes::Builder::push_u8(mut nested, 0x01)
+    Bytes::Builder::push_u8(mut tags, 0x01)
+    let wire = Bytes::Builder::finish(ref nested)
+    let value = Test::expect_ok(Cbor::decode_value(wire))
+    Test::assert_eq(Test::expect_ok(Cbor::encode_value(value)), wire)
+    Test::assert_eq(
+        Test::expect_ok(Cbor::decode_value(Bytes::Builder::finish(ref tags))),
+        Cbor::Value::Unsigned(1),
+    )
+    Test::assert_eq(
+        Test::expect_err(Cbor::decode_value(bytes"\x80\x00")),
+        Cbor::Error::TrailingBytes(1),
+    )
+    Test::assert_eq(
+        Test::expect_err(Cbor::decode_value(bytes"\xA1\x01")),
+        Cbor::Error::Wire(Cbor::WireError::UnexpectedEof),
+    )
+    Test::assert_eq(
+        Test::expect_err(Cbor::decode_value(bytes"\x9B\x40\x00\x00\x00\x00\x00\x00\x00")),
+        Cbor::Error::Wire(Cbor::WireError::Overflow),
+    )
+}
+
+meta[Test::Case]
+fn cbor_nested_maps_sort_by_encoded_key_bytes() -> () {
+    let wire = bytes"\xA2\xA2\x02\x03\x00\x04\x81\x80\x00\xA0"
+    let canonical = bytes"\xA2\x00\xA0\xA2\x00\x04\x02\x03\x81\x80"
+    let value = Test::expect_ok(Cbor::decode_value(wire))
+    Test::assert_eq(Test::expect_ok(Cbor::encode_value(value)), canonical)
+    let dup = Test::expect_ok(Cbor::decode_value(bytes"\xA2\x81\x01\x02\x81\x01\x03"))
+    Test::assert_eq(Test::expect_err(Cbor::encode_value(dup)), Cbor::Error::DuplicateMapKey)
+}

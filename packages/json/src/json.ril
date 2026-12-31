@@ -450,9 +450,8 @@ where
             if in(val_start, 0..=nv) && in(key_start, 0..=nk) {
                 let count = nv - val_start
                 for 0..count as i {
-                    if let Some(k) = ps.key_stack?[key_start + i] &&
-                        let Some(v) = ps.val_stack?[val_start + i] {
-                        obj[k] = v
+                    if let Some(k) = ps.key_stack?[key_start + i] {
+                        obj[k] = ps.val_stack[val_start + i]
                     }
                 }
                 Array::truncate(mut ps.val_stack, val_start)
