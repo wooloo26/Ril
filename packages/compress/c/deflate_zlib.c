@@ -393,6 +393,11 @@ int32_t ril_deflate_write(uint64_t handle, RilSlice_u8 data) {
     int32_t rc = h->is_encoder
         ? pump_encoder_locked(h, data.ptr, (size_t)data.len, RIL_Z_NO_FLUSH)
         : pump_decoder_locked(h, data.ptr, (size_t)data.len);
+    /* The input and scratch output views are valid only during this call. */
+    h->strm.next_in = NULL;
+    h->strm.avail_in = 0;
+    h->strm.next_out = NULL;
+    h->strm.avail_out = 0;
     pthread_mutex_unlock(&g_z_mu);
     return rc;
 }
@@ -425,6 +430,7 @@ int32_t ril_deflate_drain(uint64_t handle, RilMutSlice_u8 out_buf) {
     pthread_mutex_lock(&g_z_mu);
     RilZStreamHandle *h = find_handle_locked(handle);
     if (h == NULL) {
+        z_set_err("invalid deflate handle");
         pthread_mutex_unlock(&g_z_mu);
         return -1;
     }

@@ -55,6 +55,11 @@ fn sans_io_session_passthrough_handshake_and_alpn() -> () {
     Test::assert_eq(recv._.plaintext_out, bytes"hello sans-io tls")
     Test::assert(!recv._.peer_closed)
 
+    let large = String::encode_utf8(String::repeat("record", 10000))
+    let records = Test::expect_ok(Tls::Session::write_plaintext(ref client, large))
+    let received = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, records))
+    Test::assert_eq(received._.plaintext_out, large)
+
     let alert = Test::expect_ok(Tls::Session::shutdown_notify(ref client))
     let closed = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, alert))
     Test::assert(closed._.peer_closed)
@@ -122,7 +127,7 @@ fn tls_stream_over_simulated_tcp_full_exchange() -> () {
 }
 
 meta[Platform::Targets::(["native"])]
-meta[Test::Case]
+meta[Test::Case, Test::tag("native_ffi")]
 fn native_openssl_sans_io_real_tls_handshake() @io -> () {
     with Process::host()
     let gen = Process::run(Process::Command::(.{
@@ -132,21 +137,13 @@ fn native_openssl_sans_io_real_tls_handshake() @io -> () {
             "d=$(mktemp -d) && openssl req -x509 -newkey rsa:2048 -keyout \"$d/k.pem\" -out \"$d/c.pem\" -days 1 -nodes -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' 2>/dev/null && cat \"$d/c.pem\" && printf '===SPLIT===' && cat \"$d/k.pem\" && rm -rf \"$d\"",
         ],
     }))
-    let Ok(out) = gen else {
-        return
-    }
-    if out._.status != 0 {
-        return
-    }
-    let Some(text) = String::decode_utf8(out._.stdout) else {
-        return
-    }
+    let out = Test::expect_ok(gen)
+    Test::assert_eq(out._.status, 0)
+    let text = Test::expect_some(String::decode_utf8(out._.stdout))
     let parts = String::split(text, "===SPLIT===")
-    if len(parts) != 2 {
-        return
-    }
-    let cert_pem = String::encode_utf8(parts[0])
-    let key_pem = String::encode_utf8(parts[1])
+    Test::assert(len(parts) == 2)
+    let cert_pem = String::encode_utf8(Test::expect_some(parts?[0]))
+    let key_pem = String::encode_utf8(Test::expect_some(parts?[1]))
 
     with Tls::host()
 
@@ -204,6 +201,11 @@ fn native_openssl_sans_io_real_tls_handshake() @io -> () {
     ))
     let dec2 = Test::expect_ok(Tls::Session::feed_ciphertext(ref client, enc2))
     Test::assert_eq(dec2._.plaintext_out, bytes"server reply encrypted")
+
+    let large = String::encode_utf8(String::repeat("record", 10000))
+    let records = Test::expect_ok(Tls::Session::write_plaintext(ref client, large))
+    let received = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, records))
+    Test::assert_eq(received._.plaintext_out, large)
 
     let alert = Test::expect_ok(Tls::Session::shutdown_notify(ref client))
     let fin = Test::expect_ok(Tls::Session::feed_ciphertext(ref server, alert))

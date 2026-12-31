@@ -24,6 +24,7 @@ pub type sum Error {
     ProtocolError(str)
     AlertReceived(U8)
     PeerClosed
+    OutOfMemory
     ..Net::Error
 }
 
@@ -35,6 +36,7 @@ pub fn message(error: Error) -> str {
         Error::InvalidConfig(msg) -> "invalid TLS configuration: {msg}"
         Error::ProtocolError(msg) -> "TLS protocol error: {msg}"
         Error::AlertReceived(code) -> "TLS alert received ({code})"
+        Error::OutOfMemory -> "TLS out of memory"
         Error::PeerClosed -> "TLS peer sent close_notify"
         Net::Error as net_err -> Net::message(net_err)
     }
@@ -728,29 +730,33 @@ fn native_last_error() @io -> str {
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
-fn native_drain_ct(handle: U64) @io -> bytes {
+fn drain_ciphertext(handle: U64) @io -> !<bytes, Error> {
     let Ok(mut tmp) = Sys::Buffer::alloc<U8>(16384, 0) else {
-        return bytes""
+        return Err(Error::OutOfMemory)
     }
     defer Sys::Buffer::free(tmp)
     let mut b = Bytes::Builder::create()
     loop @diverge {
         let n = RilTls::drain_ciphertext(handle, mut tmp)
-        if n <= 0 {
+        if n < 0 {
+            return Err(Error::ProtocolError(native_last_error()))
+        }
+        if n == 0 {
             break
         }
-        let blen = len(ref tmp)
-        let count: U62 = if n > blen { blen } else { n }
-        Bytes::Builder::push_range(mut b, ref tmp, 0, count)
+        if n > len(ref tmp) {
+            return Err(Error::ProtocolError("invalid ciphertext length"))
+        }
+        Bytes::Builder::push_range(mut b, ref tmp, 0, n)
         recur()
     }
-    Bytes::Builder::finish(ref b)
+    Ok(Bytes::Builder::finish(ref b))
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
-fn native_drain_pt(handle: U64) @io -> !<(bytes, bool), Error> {
+fn drain_plaintext(handle: U64) @io -> !<(bytes, bool), Error> {
     let Ok(mut tmp) = Sys::Buffer::alloc<U8>(16384, 0) else {
-        return Err(Error::ProtocolError("out of memory"))
+        return Err(Error::OutOfMemory)
     }
     defer Sys::Buffer::free(tmp)
     let mut b = Bytes::Builder::create()
@@ -759,9 +765,10 @@ fn native_drain_pt(handle: U64) @io -> !<(bytes, bool), Error> {
         let n = RilTls::read_plaintext(handle, mut tmp)
         match {
             n > 0 -> {
-                let blen = len(ref tmp)
-                let count: U62 = if n > blen { blen } else { n }
-                Bytes::Builder::push_range(mut b, ref tmp, 0, count)
+                if n > len(ref tmp) {
+                    return Err(Error::ProtocolError("invalid plaintext length"))
+                }
+                Bytes::Builder::push_range(mut b, ref tmp, 0, n)
                 recur()
             }
             n == -2 -> {
@@ -779,12 +786,32 @@ meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn alloc_copy_bytes(data: bytes) -> !<Sys::Buffer<U8>, Error> {
     let n = len(data)
     let Ok(mut buf) = Sys::Buffer::alloc<U8>(n, 0) else {
-        return Err(Error::ProtocolError("out of memory"))
+        return Err(Error::OutOfMemory)
     }
-    if n > 0 && n <= len(ref buf) {
-        Bytes::copy_slice(mut buf, 0, data, 0, n)
-    }
+    Bytes::copy_slice(mut buf, 0, data, 0, n)
     Ok(buf)
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn native_step(handle: U64) @io -> !<StepResult, Error> {
+    let rc = RilTls::handshake_step(handle)
+    if rc < 0 {
+        return Err(Error::HandshakeFailed(native_last_error()))
+    }
+    let done = rc == 1
+    let (plaintext_out, peer_closed) = if done {
+        drain_plaintext(handle)?
+    } else {
+        (bytes"", false)
+    }
+    let ciphertext_out = drain_ciphertext(handle)?
+    Ok(StepResult::(.{
+        ciphertext_out,
+        plaintext_out,
+        handshake_complete: done,
+        peer_closed,
+        need_more_input: !done,
+    }))
 }
 
 -- Installs the native host TLS engine backed by memory-BIO OpenSSL (`[[ffi.c]]`).
@@ -822,22 +849,7 @@ pub with fn host() @io @with(Engine) -> () {
         Ok(h)
     }
 
-    with Engine::handshake_step = \handle -> {
-        let rc = RilTls::handshake_step(handle)
-        let ct = native_drain_ct(handle)
-        if rc < 0 {
-            return Err(Error::HandshakeFailed(native_last_error()))
-        }
-        let done = rc == 1
-        let (pt, peer_closed) = if done { native_drain_pt(handle)? } else { (bytes"", false) }
-        Ok(StepResult::(.{
-            ciphertext_out: ct,
-            plaintext_out: pt,
-            handshake_complete: done,
-            peer_closed,
-            need_more_input: !done,
-        }))
-    }
+    with Engine::handshake_step = native_step
 
     with Engine::feed_ciphertext = \handle, data -> {
         let in_buf = alloc_copy_bytes(data)?
@@ -846,20 +858,10 @@ pub with fn host() @io @with(Engine) -> () {
         if fed < 0 {
             return Err(Error::ProtocolError(native_last_error()))
         }
-        let rc = RilTls::handshake_step(handle)
-        if rc < 0 {
-            return Err(Error::HandshakeFailed(native_last_error()))
+        if fed != len(data) {
+            return Err(Error::ProtocolError("incomplete ciphertext write"))
         }
-        let done = rc == 1
-        let (pt, peer_closed) = if done { native_drain_pt(handle)? } else { (bytes"", false) }
-        let ct = native_drain_ct(handle)
-        Ok(StepResult::(.{
-            ciphertext_out: ct,
-            plaintext_out: pt,
-            handshake_complete: done,
-            peer_closed,
-            need_more_input: !done,
-        }))
+        native_step(handle)
     }
 
     with Engine::write_plaintext = \handle, data -> {
@@ -872,12 +874,17 @@ pub with fn host() @io @with(Engine) -> () {
         if rc < 0 {
             return Err(Error::ProtocolError(native_last_error()))
         }
-        Ok(native_drain_ct(handle))
+        if rc != len(data) {
+            return Err(Error::ProtocolError("incomplete plaintext write"))
+        }
+        drain_ciphertext(handle)
     }
 
     with Engine::shutdown_notify = \handle -> {
-        RilTls::shutdown_notify(handle)
-        Ok(native_drain_ct(handle))
+        if RilTls::shutdown_notify(handle) < 0 {
+            return Err(Error::ProtocolError(native_last_error()))
+        }
+        drain_ciphertext(handle)
     }
 
     with Engine::is_handshake_complete = \handle -> RilTls::is_handshake_complete(handle) != 0

@@ -366,6 +366,7 @@ int32_t ril_zstd_drain(uint64_t handle, RilMutSlice_u8 out_buf) {
     pthread_mutex_lock(&g_zstd_mu);
     RilZstdHandle *h = find_handle_locked(handle);
     if (h == NULL) {
+        zstd_set_err("invalid zstd handle");
         pthread_mutex_unlock(&g_zstd_mu);
         return -1;
     }

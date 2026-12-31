@@ -3,6 +3,7 @@
 -- Backed by module-scoped `[[ffi.c]]` (`c/deflate_zlib.c`) loading `libz` dynamically.
 -- Importing only `compress/lz4` never compiles or links this module's C bridge.
 
+use std/ffi
 use std/platform
 use std/sys
 use pkg as Compress
@@ -30,8 +31,6 @@ sub Bridge {
 
         fn create_decoder(format: U32) @io -> U64
 
-        ref fn write(handle: U64, ref data: Sys::Buffer<U8>) @io -> I32
-
         fn finish(handle: U64) @io -> I32
 
         mut fn drain(handle: U64, mut out_buf: Sys::Buffer<U8>) @io -> I32
@@ -50,6 +49,12 @@ fn format_code(format: Compress::Format) -> U32 {
     }
 }
 
+-- The synchronous input view uses the GC runtime. The C shim may only read it during this call.
+ffi(c) Input {
+    meta[Ffi::Symbol::("ril_deflate_write")]
+    fn write(handle: U64, data: bytes) @io @no(ctl, panic) -> I32
+}
+
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn native_last_error() @io -> str {
     let Ok(mut buf) = Sys::Buffer::alloc<U8>(256, 0) else {
@@ -66,19 +71,10 @@ fn native_last_error() @io -> str {
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
-fn alloc_copy_bytes(data: bytes) -> !<Sys::Buffer<U8>, Compress::Error> {
-    let n = len(data)
-    let Ok(mut buf) = Sys::Buffer::alloc<U8>(n, 0) else {
-        return Err(Compress::Error::OutOfMemory)
+fn collect_output(handle: U64, status: I32) @io -> !<bytes, Compress::Error> {
+    if status < 0 {
+        return Err(map_rc_error(status))
     }
-    if n > 0 && n <= len(ref buf) {
-        Bytes::copy_slice(mut buf, 0, data, 0, n)
-    }
-    Ok(buf)
-}
-
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
-fn native_drain(handle: U64) @io -> !<bytes, Compress::Error> {
     let Ok(mut tmp) = Sys::Buffer::alloc<U8>(16384, 0) else {
         return Err(Compress::Error::OutOfMemory)
     }
@@ -86,12 +82,16 @@ fn native_drain(handle: U64) @io -> !<bytes, Compress::Error> {
     let mut b = Bytes::Builder::create()
     loop @diverge {
         let n = RilDeflate::drain(handle, mut tmp)
-        if n <= 0 {
+        if n < 0 {
+            return Err(map_rc_error(n))
+        }
+        if n == 0 {
             break
         }
-        let blen = len(ref tmp)
-        let count: U62 = if n > blen { blen } else { n }
-        Bytes::Builder::push_range(mut b, ref tmp, 0, count)
+        if n > len(ref tmp) {
+            return Err(Compress::Error::BufferTooSmall)
+        }
+        Bytes::Builder::push_range(mut b, ref tmp, 0, n)
         recur()
     }
     Ok(Bytes::Builder::finish(ref b))
@@ -127,29 +127,16 @@ pub fn encoder_create(
 -- Feeds `chunk` into `enc` and returns any compressed bytes emitted so far.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub ref fn encoder_write(ref enc: Encoder, chunk: bytes) @io -> !<bytes, Compress::Error> {
-    let in_buf = alloc_copy_bytes(chunk)?
-    defer Sys::Buffer::free(in_buf)
-    let rc = RilDeflate::write(enc._.handle, ref in_buf)
-    if rc < 0 {
-        return Err(map_rc_error(rc))
-    }
-    native_drain(enc._.handle)
+    let handle = enc._.handle
+    collect_output(handle, Input::write(handle, chunk))
 }
 
 -- Flushes, finalizes, and closes `enc`, returning the trailing compressed bytes.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub fn encoder_finish(enc: Encoder) @io -> !<bytes, Compress::Error> {
-    let handle = match enc {
-        Encoder::(.{ handle, .. }) -> handle
-    }
-    defer {
-        let _ = RilDeflate::destroy(handle)
-    }
-    let rc = RilDeflate::finish(handle)
-    if rc < 0 {
-        return Err(map_rc_error(rc))
-    }
-    native_drain(handle)
+    defer encoder_close(enc)
+    let handle = enc._.handle
+    collect_output(handle, RilDeflate::finish(handle))
 }
 
 -- Destroys `enc` without finishing (for error/cancellation cleanup in `defer`).
@@ -175,29 +162,16 @@ pub fn decoder_create(format: Compress::Format = Compress::Format::Zlib)
 -- Feeds compressed `chunk` into `dec` and returns decompressed bytes produced so far.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub ref fn decoder_write(ref dec: Decoder, chunk: bytes) @io -> !<bytes, Compress::Error> {
-    let in_buf = alloc_copy_bytes(chunk)?
-    defer Sys::Buffer::free(in_buf)
-    let rc = RilDeflate::write(dec._.handle, ref in_buf)
-    if rc < 0 {
-        return Err(map_rc_error(rc))
-    }
-    native_drain(dec._.handle)
+    let handle = dec._.handle
+    collect_output(handle, Input::write(handle, chunk))
 }
 
 -- Verifies stream completion, closes `dec`, and returns any trailing decompressed bytes.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub fn decoder_finish(dec: Decoder) @io -> !<bytes, Compress::Error> {
-    let handle = match dec {
-        Decoder::(.{ handle, .. }) -> handle
-    }
-    defer {
-        let _ = RilDeflate::destroy(handle)
-    }
-    let rc = RilDeflate::finish(handle)
-    if rc < 0 {
-        return Err(map_rc_error(rc))
-    }
-    native_drain(handle)
+    defer decoder_close(dec)
+    let handle = dec._.handle
+    collect_output(handle, RilDeflate::finish(handle))
 }
 
 -- Destroys `dec` without verifying stream completion (for `defer` cleanup).

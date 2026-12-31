@@ -587,6 +587,7 @@ int32_t ril_tls_drain_ciphertext(uint64_t handle, RilMutSlice_u8 out_buf) {
     pthread_mutex_lock(&g_tls_mu);
     RilTlsSession *s = find_session_locked(handle);
     if (s == NULL) {
+        set_last_err_str("invalid TLS session");
         pthread_mutex_unlock(&g_tls_mu);
         return -1;
     }
@@ -597,18 +598,32 @@ int32_t ril_tls_drain_ciphertext(uint64_t handle, RilMutSlice_u8 out_buf) {
     }
     size_t want = pending < out_buf.len ? pending : out_buf.len;
     int rc = g_ssl.BIO_read(s->wbio, out_buf.ptr, (int)want);
+    if (rc <= 0) {
+        capture_openssl_err("TLS ciphertext drain failed");
+        pthread_mutex_unlock(&g_tls_mu);
+        return -3;
+    }
     pthread_mutex_unlock(&g_tls_mu);
-    return rc > 0 ? (int32_t)rc : 0;
+    return (int32_t)rc;
 }
 
 int32_t ril_tls_shutdown_notify(uint64_t handle) {
     pthread_mutex_lock(&g_tls_mu);
     RilTlsSession *s = find_session_locked(handle);
     if (s == NULL) {
+        set_last_err_str("invalid TLS session");
         pthread_mutex_unlock(&g_tls_mu);
         return -1;
     }
-    (void)g_ssl.SSL_shutdown(s->ssl);
+    int rc = g_ssl.SSL_shutdown(s->ssl);
+    if (rc < 0) {
+        int err = g_ssl.SSL_get_error(s->ssl, rc);
+        if (err != RIL_SSL_ERROR_WANT_READ && err != RIL_SSL_ERROR_WANT_WRITE) {
+            capture_openssl_err("TLS shutdown failed");
+            pthread_mutex_unlock(&g_tls_mu);
+            return -3;
+        }
+    }
     pthread_mutex_unlock(&g_tls_mu);
     return 0;
 }

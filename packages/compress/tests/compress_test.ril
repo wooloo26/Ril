@@ -116,3 +116,19 @@ fn compress_deflate_zlib_gzip_and_zstd_streaming() @io -> () {
     let zframe = Bytes::Builder::finish(ref zb)
     Test::assert_eq(Test::expect_ok(Zstd::decompress(zframe)), bytes"chunk-1|chunk-2")
 }
+
+meta[Platform::Targets::(["native"])]
+meta[Test::Case, Test::tag("native_ffi")]
+fn native_empty_multiple_drains_and_truncated_frames() @io -> () {
+    let large = String::encode_utf8(String::repeat("streaming", 10000))
+    for [bytes"", large] as payload {
+        let stream = Test::expect_ok(Deflate::compress(payload))
+        Test::assert_eq(Test::expect_ok(Deflate::decompress(stream)), payload)
+        let frame = Test::expect_ok(Zstd::compress(payload))
+        Test::assert_eq(Test::expect_ok(Zstd::decompress(frame)), payload)
+        let short_stream = Test::expect_some(stream?[..len(stream) - 1])
+        let short_frame = Test::expect_some(frame?[..len(frame) - 1])
+        let _ = Test::expect_err(Deflate::decompress(short_stream))
+        let _ = Test::expect_err(Zstd::decompress(short_frame))
+    }
+}
