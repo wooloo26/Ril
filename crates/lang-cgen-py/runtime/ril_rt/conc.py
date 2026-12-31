@@ -311,6 +311,10 @@ def _op_conc_scope_exit(rt: _RilRuntime, scope_id: int) -> Any:
         if info is not None:
             t = info["task"]
             cf: _FiberState | None = info.get("fiber")
+            if t is not None and t.done() and not t.cancelled():
+                # An earlier await may already have selected a sibling's
+                # panic. Observe completed tasks without replacing it.
+                t.exception()
             if t is not None and not t.done():
                 if not info.get("started_async", True) and info.get("frames"):
                     t.cancel()
@@ -463,7 +467,7 @@ def _op_conc_join(rt: _RilRuntime, task_id: int) -> Any:
             msg = str(exc)
             if msg.startswith("[RT_PANIC] "):
                 msg = msg[len("[RT_PANIC] ") :]
-            rt.raise_panic(msg)
+            rt.raise_panic(msg, parent_fiber)
             return _UNIT
 
     wait_fut: asyncio.Future[Any] | None = None
@@ -481,7 +485,7 @@ def _op_conc_join(rt: _RilRuntime, task_id: int) -> Any:
             msg = str(exc)
             if msg.startswith("[RT_PANIC] "):
                 msg = msg[len("[RT_PANIC] ") :]
-            rt.raise_panic(msg)
+            rt.raise_panic(msg, parent_fiber)
             return _UNIT
         finally:
             if sim_ctx is not None:
@@ -579,7 +583,7 @@ def _op_conc_race(rt: _RilRuntime, first_clo: Any, second_clo: Any, out_slot: li
             msg = str(exc)
             if msg.startswith("[RT_PANIC] "):
                 msg = msg[len("[RT_PANIC] ") :]
-            rt.raise_panic(msg)
+            rt.raise_panic(msg, parent_fiber)
             return 0
         winner = t1 if win_idx == 0 else t2
         loser = t2 if win_idx == 0 else t1
@@ -600,7 +604,7 @@ def _op_conc_race(rt: _RilRuntime, first_clo: Any, second_clo: Any, out_slot: li
             msg = str(exc)
             if msg.startswith("[RT_PANIC] "):
                 msg = msg[len("[RT_PANIC] ") :]
-            rt.raise_panic(msg)
+            rt.raise_panic(msg, parent_fiber)
             return win_idx
         return win_idx
 
@@ -687,7 +691,7 @@ def _op_conc_race_any(rt: _RilRuntime, tasks_arr: Any, out_slot: list[Any]) -> A
             msg = str(exc)
             if msg.startswith("[RT_PANIC] "):
                 msg = msg[len("[RT_PANIC] ") :]
-            rt.raise_panic(msg)
+            rt.raise_panic(msg, parent_fiber)
             return 0
         for j in range(len(tasks) - 1, -1, -1):
             if j != win_idx:
@@ -707,7 +711,7 @@ def _op_conc_race_any(rt: _RilRuntime, tasks_arr: Any, out_slot: list[Any]) -> A
             msg = str(exc)
             if msg.startswith("[RT_PANIC] "):
                 msg = msg[len("[RT_PANIC] ") :]
-            rt.raise_panic(msg)
+            rt.raise_panic(msg, parent_fiber)
             return win_idx
         return win_idx
 
@@ -784,7 +788,7 @@ def _conc_wait_chan_send(rt: _RilRuntime, ch: dict[str, Any], val: Any, is_new: 
             msg = str(exc)
             if msg.startswith("[RT_PANIC] "):
                 msg = msg[len("[RT_PANIC] ") :]
-            rt.raise_panic(msg)
+            rt.raise_panic(msg, fiber)
             return 2
 
     return _wait_send()
@@ -837,7 +841,7 @@ def _conc_wait_chan_recv(
             msg = str(exc)
             if msg.startswith("[RT_PANIC] "):
                 msg = msg[len("[RT_PANIC] ") :]
-            rt.raise_panic(msg)
+            rt.raise_panic(msg, fiber)
             return 2
 
     return _wait_recv()
@@ -915,7 +919,7 @@ def _op_conc_notify_wait_since(rt: _RilRuntime, handle: int, since: int) -> Any:
             msg = str(exc)
             if msg.startswith("[RT_PANIC] "):
                 msg = msg[len("[RT_PANIC] ") :]
-            rt.raise_panic(msg)
+            rt.raise_panic(msg, fiber)
             return -1
 
     return _wait_notify()
@@ -1098,7 +1102,7 @@ def _op_conc_blocking(rt: _RilRuntime, work_clo: Any) -> Any:
             msg = str(exc)
             if msg.startswith("[RT_PANIC] "):
                 msg = msg[len("[RT_PANIC] ") :]
-            rt.raise_panic(msg)
+            rt.raise_panic(msg, parent_fiber)
             return _UNIT
 
     return _host_block()

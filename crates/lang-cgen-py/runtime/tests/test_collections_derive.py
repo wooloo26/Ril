@@ -93,3 +93,15 @@ def test_derive_cow_draft_isolation_and_abort() -> None:
     assert _draft_read(rt, d2).items == [88, 2]
     _draft_abort(rt, d2)
     assert arr.items == [1, 2]
+
+
+def test_mapped_record_keys_use_the_current_shape() -> None:
+    rt = _RilRuntime([], [[["a", 0], ["z", 0]], [["z", 0]]])
+    pair = _mk_rec(0, [12, 21])
+    single = _mk_rec(1, [33])
+    key = _mk_str("z")
+    assert _op_load(rt, pair, key) == 21
+    assert _op_load(rt, single, key) == 33
+    _op_store(rt, pair, key, 42)
+    assert _op_load(rt, pair, 1) == 42
+    assert _op_load(rt, pair, _mk_str("a")) == 12

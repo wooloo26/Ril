@@ -241,6 +241,19 @@ def _op_map_entries(rt: _RilRuntime, m: Any) -> _RilArr:
     return _RilArr([_RilTup([pair[0], pair[1]]) for pair in _unwrap_draft(m).entries])
 
 
+def _record_index(rt: _RilRuntime, record: _RilRec, key: Any) -> int | None:
+    if type(key) is int:
+        return key if 0 <= key < len(record.fields) else None
+    shape = record.shape_id
+    if type(key) is _RilStr and 0 <= shape < len(rt.record_shapes):
+        indices = rt.record_indices.get(shape)
+        if indices is None:
+            indices = {field[0]: i for i, field in enumerate(rt.record_shapes[shape])}
+            rt.record_indices[shape] = indices
+        return indices.get(key.v)
+    return None
+
+
 def _op_load(rt: _RilRuntime, target: Any, key: Any) -> Any:
     t = _unwrap_draft(target)
     tt = type(t)
@@ -257,7 +270,10 @@ def _op_load(rt: _RilRuntime, target: Any, key: Any) -> Any:
     if tt is _RilTup:
         return t.items[key]
     if tt is _RilRec:
-        return t.fields[key]
+        index = _record_index(rt, t, key)
+        if index is None:
+            return rt.raise_panic("unknown record field")
+        return t.fields[index]
     if tt is _RilSum:
         return t.payloads[key]
     if tt is _RilBytes:
@@ -317,7 +333,10 @@ def _op_store(rt: _RilRuntime, target: Any, key: Any, val: Any) -> Any:
         rt.raise_panic("array index out of bounds")
         return _UNIT
     if tt is _RilRec:
-        t.fields[key] = val
+        index = _record_index(rt, t, key)
+        if index is None:
+            return rt.raise_panic("unknown record field")
+        t.fields[index] = val
         return _UNIT
     if tt is _RilTup:
         t.items[key] = val

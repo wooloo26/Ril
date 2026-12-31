@@ -105,6 +105,7 @@ class _RilRuntime:
     def __init__(self, tag_names: list[str], record_shapes: list[list[list[Any]]]) -> None:
         self.tag_names: list[str] = tag_names
         self.record_shapes: list[list[list[Any]]] = record_shapes
+        self.record_indices: dict[int, dict[str, int]] = {}
         self._tls: Any = _LocalFiber()
         # @ril-section: PAR_SYNC | CONC
         self._tls = threading.local()
@@ -130,8 +131,10 @@ class _RilRuntime:
         self._tls.fiber = fiber
         return prev if isinstance(prev, _FiberState) else None
 
-    def raise_panic(self, msg: str) -> Any:
-        f = self.fiber
+    def raise_panic(self, msg: str, fiber: _FiberState | None = None) -> Any:
+        # After an await the trampoline has restored the thread-local fiber.
+        # Deliver a suspended operation's failure to the fiber that awaited it.
+        f = self.fiber if fiber is None else fiber
         if f.cleanup_depth > 0:
             raise RilAbortError(f"[RT_ABORT] panic inside defer cleanup: {msg}")
         f.unwind_state = _UNWIND_PANIC

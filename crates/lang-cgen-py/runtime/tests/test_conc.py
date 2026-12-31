@@ -193,3 +193,26 @@ def test_cancelling_parked_host_worker_unwinds_and_removes_waiter() -> None:
                 _op_chan_close_rx(rt, ch)
 
     asyncio.run(run(), debug=True)
+
+
+def test_join_propagates_the_awaited_panic_to_the_parent() -> None:
+    rt = _RilRuntime([], [])
+
+    def child(r: _RilRuntime, delay: int) -> Generator[Any, Any, Any]:
+        yield (_OP_FOREIGN, _op_conc_sleep_ms, [delay], False)
+        r.raise_panic(f"task {delay}")
+        return _UNIT
+
+    def parent(r: _RilRuntime, _env: Any) -> Generator[Any, Any, Any]:
+        prev = _op_conc_sim_enter(r, 1, 0)
+        scope = _op_conc_scope_enter(r)
+        first = _op_conc_spawn(r, scope, _mk_clo(child, 0, 30))
+        _op_conc_spawn(r, scope, _mk_clo(child, 0, 10))
+        unwinding, _ = yield (_OP_FOREIGN, _op_conc_join, [first], False)
+        assert unwinding
+        _, message = r.save_unwind()
+        yield (_OP_FOREIGN, _op_conc_scope_exit, [scope], False)
+        _op_conc_sim_exit(r, prev)
+        return message
+
+    assert asyncio.run(_run_async(rt, parent, _UNIT, [])) == "task 30"
