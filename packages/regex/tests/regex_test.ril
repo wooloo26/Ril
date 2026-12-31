@@ -68,3 +68,33 @@ fn regex_glob_path_filtering() -> () {
     Test::assert(Glob::is_match(g3, "README.md"))
     Test::assert(!Glob::is_match(g3, ".hidden.md"))
 }
+
+meta[Test::Case]
+fn regex_group_depth_limit_and_flat_sequences() -> () {
+    let open = String::repeat("(", Regex::MAX_NESTING_DEPTH)
+    let close = String::repeat(")", Regex::MAX_NESTING_DEPTH)
+    let re = Test::expect_ok(Regex::compile("{open}x{close}"))
+    Test::assert(Regex::is_match(re, "x"))
+    let over = Test::expect_err(Regex::compile("({open}x{close})"))
+    Test::assert_eq(over, Regex::Error::PatternTooLarge)
+    let operators = String::repeat("?", Regex::MAX_NESTING_DEPTH + 1)
+    Test::assert_eq(Test::expect_err(Regex::compile("x{operators}")), Regex::Error::PatternTooLarge)
+    let flat = String::repeat("x", 256)
+    let seq = Test::expect_ok(Regex::compile(flat))
+    Test::assert(Regex::is_match(seq, flat))
+}
+
+meta[Test::Case]
+fn regex_search_keeps_leftmost_longest_offsets_and_empty_matches() -> () {
+    let re = Test::expect_ok(Regex::compile("a|ab+|b"))
+    let matches = Regex::find_all(re, "猫abb子ab")
+    Test::assert_eq(
+        [for matches as hit -> (hit._.start, hit._.end, hit._.text)],
+        [(3, 6, "abb"), (9, 11, "ab")],
+    )
+    let at_end = Test::expect_ok(Regex::compile("$"))
+    let suffixes = Regex::find_all(at_end, "猫a")
+    Test::assert_eq([for suffixes as m -> (m._.start, m._.end)], [(4, 4)])
+    let optional = Test::expect_ok(Regex::compile("x?"))
+    Test::assert_eq(Regex::replace_all(optional, "ab", "."), ".a.b.")
+}

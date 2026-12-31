@@ -29,7 +29,7 @@ pub fn message(error: Error) -> str {
         Error::InvalidQuantifier(msg) -> "invalid quantifier: {msg}"
         Error::InvalidEscape(msg) -> "invalid escape sequence: {msg}"
         Error::InvalidRange(msg) -> "invalid character class range: {msg}"
-        Error::PatternTooLarge -> "compiled regular expression exceeds NFA instruction budget"
+        Error::PatternTooLarge -> "regular expression exceeds nesting or instruction limits"
     }
 }
 
@@ -90,7 +90,8 @@ type nom Parser(.{
 })
 
 meta let MAX_NFA_INSTS: int = 8192
-meta let MAX_NESTING_DEPTH: int = 64
+-- Bounds group parsing and recursive pattern compilation.
+pub meta let MAX_NESTING_DEPTH: int = 64
 
 fn scalar_text(cp: int) -> str {
     String::from_scalar(cp) ?? "?"
@@ -466,7 +467,10 @@ mut fn patch_inst(mut ops: []Inst, idx: int, inst: Inst) -> () {
     }
 }
 
-mut fn compile_ast(mut ops: []Inst, node: Ast) -> !<(), Error> {
+mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) -> !<(), Error> {
+    if depth > MAX_NESTING_DEPTH {
+        return Err(Error::PatternTooLarge)
+    }
     match node {
         Ast::Empty -> Ok()
         Ast::Literal(cp) -> {
@@ -492,7 +496,7 @@ mut fn compile_ast(mut ops: []Inst, node: Ast) -> !<(), Error> {
         Ast::Concat(parts) -> {
             for parts as part {
                 -- lint: allow(may_abort, may_diverge) -- AST depth bounded by MAX_NESTING_DEPTH (64)
-                compile_ast(mut ops, part)?
+                compile_ast(mut ops, part, depth + 1)?
             }
             Ok()
         }
@@ -504,11 +508,11 @@ mut fn compile_ast(mut ops: []Inst, node: Ast) -> !<(), Error> {
             let mut end_jumps: []int = []
             for 0..nb as i {
                 if i + 1 == nb {
-                    compile_ast(mut ops, branches[i])?
+                    compile_ast(mut ops, branches[i], depth + 1)?
                 } else {
                     let split_pc = emit_inst(mut ops, Inst::Split(0, 0))?
                     let branch_start: int = len(ref ops)
-                    compile_ast(mut ops, branches[i])?
+                    compile_ast(mut ops, branches[i], depth + 1)?
                     let jmp_pc = emit_inst(mut ops, Inst::Jump(0))?
                     Array::push(mut end_jumps, jmp_pc)
                     let next_start: int = len(ref ops)
@@ -524,7 +528,7 @@ mut fn compile_ast(mut ops: []Inst, node: Ast) -> !<(), Error> {
         Ast::Star(inner) -> {
             let split_pc = emit_inst(mut ops, Inst::Split(0, 0))?
             let body_start: int = len(ref ops)
-            compile_ast(mut ops, inner)?
+            compile_ast(mut ops, inner, depth + 1)?
             emit_inst(mut ops, Inst::Jump(split_pc))?
             let after: int = len(ref ops)
             patch_inst(mut ops, split_pc, Inst::Split(body_start, after))
@@ -532,7 +536,7 @@ mut fn compile_ast(mut ops: []Inst, node: Ast) -> !<(), Error> {
         }
         Ast::Plus(inner) -> {
             let body_start: int = len(ref ops)
-            compile_ast(mut ops, inner)?
+            compile_ast(mut ops, inner, depth + 1)?
             let split_pc = emit_inst(mut ops, Inst::Split(0, 0))?
             let after: int = len(ref ops)
             patch_inst(mut ops, split_pc, Inst::Split(body_start, after))
@@ -541,7 +545,7 @@ mut fn compile_ast(mut ops: []Inst, node: Ast) -> !<(), Error> {
         Ast::Opt(inner) -> {
             let split_pc = emit_inst(mut ops, Inst::Split(0, 0))?
             let body_start: int = len(ref ops)
-            compile_ast(mut ops, inner)?
+            compile_ast(mut ops, inner, depth + 1)?
             let after: int = len(ref ops)
             patch_inst(mut ops, split_pc, Inst::Split(body_start, after))
             Ok()
@@ -549,15 +553,15 @@ mut fn compile_ast(mut ops: []Inst, node: Ast) -> !<(), Error> {
         Ast::Repeat(inner, min_n, max_opt) -> {
             if min_n > 0 {
                 for 0..min_n {
-                    compile_ast(mut ops, inner)?
+                    compile_ast(mut ops, inner, depth + 1)?
                 }
             }
             match max_opt {
-                None -> compile_ast(mut ops, Ast::Star(inner))
+                None -> compile_ast(mut ops, Ast::Star(inner), depth + 1)
                 Some(max_n) -> {
                     if max_n > min_n {
                         for 0..(max_n - min_n) {
-                            compile_ast(mut ops, Ast::Opt(inner))?
+                            compile_ast(mut ops, Ast::Opt(inner), depth + 1)?
                         }
                     }
                     Ok()
@@ -579,7 +583,7 @@ pub fn compile(src: str) -> !<Regex, Error> {
         return Err(Error::UnexpectedToken(scalar_text(rem)))
     }
     let mut ops: []Inst = []
-    compile_ast(mut ops, ast)?
+    compile_ast(mut ops, ast, 0)?
     emit_inst(mut ops, Inst::Match)?
     let frozen_ops: []Inst = clone(ref ops)
     let frozen_classes: []CharClass = clone(ref p._.classes)
@@ -621,206 +625,116 @@ type nom StateSet(.{
     mut active: []int,
 })
 
-type nom WorkStack(.{
-    mut pcs: []int,
-    mut starts: []int,
-})
-
-mut fn expand_epsilon(
-    inst: Inst,
-    cur_pc: int,
-    cur_st: int,
-    bounds: (int, int),
-    mut work: WorkStack,
-) -> () {
-    let (char_idx, total_chars) = bounds
-    match inst {
-        Inst::Jump(dst) -> {
-            Array::push(mut work._.pcs, dst)
-            Array::push(mut work._.starts, cur_st)
-        }
-        Inst::Split(a, b) -> {
-            Array::push(mut work._.pcs, b)
-            Array::push(mut work._.starts, cur_st)
-            Array::push(mut work._.pcs, a)
-            Array::push(mut work._.starts, cur_st)
-        }
-        Inst::StartAnchor ->
-            if char_idx == 0 {
-                Array::push(mut work._.pcs, cur_pc + 1)
-                Array::push(mut work._.starts, cur_st)
-            }
-        Inst::EndAnchor ->
-            if char_idx == total_chars {
-                Array::push(mut work._.pcs, cur_pc + 1)
-                Array::push(mut work._.starts, cur_st)
-            }
-        _ -> ()
-    }
+fn state_set(n: Nat) -> new StateSet {
+    StateSet::(.{
+        mut seen_gen: [for 0..n -> 0],
+        mut state_start: [for 0..n -> 0],
+        mut active: [],
+    })
 }
 
--- Epsilon-closure insertion with O(1) generation deduplication and leftmost start preservation.
+-- Every epsilon edge in this closure has the same start offset.
 mut fn add_state(
     re: Regex,
     pc: int,
-    start_idx: int,
-    pos_info: (int, int, int),
+    start: int,
+    bounds: (int, int),
     mut set: StateSet,
 ) -> () {
-    let (char_idx, total_chars, gen) = pos_info
-    let nops: int = len(re._.ops)
-    let mut work = WorkStack::(.{ mut pcs: [pc], mut starts: [start_idx] })
-
+    let (pos, end) = bounds
+    let gen = pos + 1
+    let mut work = [pc]
     loop @diverge {
-        let Some(cur_pc) = Array::pop(mut work._.pcs) else { break }
-        let Some(cur_st) = Array::pop(mut work._.starts) else { break }
-        if in(cur_pc, 0..nops) && cur_pc < len(ref set._.seen_gen) &&
-            cur_pc < len(ref set._.state_start) {
-            var expand = true
-            if set._.seen_gen[cur_pc] == gen {
-                if cur_st < set._.state_start[cur_pc] {
-                    set._.state_start[cur_pc] = cur_st
-                } else {
-                    expand = false
-                }
-            } else {
-                set._.seen_gen[cur_pc] = gen
-                set._.state_start[cur_pc] = cur_st
-                Array::push(mut set._.active, cur_pc)
+        let Some(cur) = Array::pop(mut work) else { break }
+        if !in(cur, 0..len(re._.ops)) || cur >= len(ref set._.seen_gen) ||
+            cur >= len(ref set._.state_start) {
+            recur()
+        }
+        if set._.seen_gen[cur] == gen && set._.state_start[cur] <= start { recur() }
+        if set._.seen_gen[cur] != gen {
+            set._.seen_gen[cur] = gen
+            Array::push(mut set._.active, cur)
+        }
+        set._.state_start[cur] = start
+        match re._.ops[cur] {
+            Inst::Jump(dst) -> Array::push(mut work, dst)
+            Inst::Split(a, b) -> {
+                Array::push(mut work, b)
+                Array::push(mut work, a)
             }
-            if expand {
-                expand_epsilon(
-                    re._.ops[cur_pc],
-                    cur_pc,
-                    cur_st,
-                    (char_idx, total_chars),
-                    mut work,
-                )
-            }
+            Inst::StartAnchor if pos == 0 -> Array::push(mut work, cur + 1)
+            Inst::EndAnchor if pos == end -> Array::push(mut work, cur + 1)
+            _ -> ()
         }
         recur()
     }
 }
 
--- Finds the leftmost match starting at or after scalar index `from_char`.
-fn find_from_scalars(
-    re: Regex,
-    scalars: []int,
-    byte_offsets: []int,
-    text: str,
-    from_char: int,
-) -> ?(int, int, Match) {
-    let nops = len(re._.ops)
-    let nchars = len(scalars)
-    if nops == 0 || !in(from_char, 0..=nchars) {
-        return None
+type Span = .{ start: int, end: int }
+
+ref fn accepted(re: Regex, ref set: StateSet, end: int, previous: ?Span) -> ?Span {
+    for set._.active as pc, previous as best {
+        if !in(pc, 0..len(re._.ops)) || pc >= len(ref set._.state_start) { continue best }
+        let Inst::Match = re._.ops[pc] else { continue best }
+        let start = set._.state_start[pc]
+        if let Some(old) = best && old.start < start { continue best }
+        Some(Span.{ start, end })
     }
+}
 
-    let mut cur = StateSet::(.{
-        mut seen_gen: [for 0..nops -> 0],
-        mut state_start: [for 0..nops -> 0],
-        mut active: [],
-    })
-    let mut nxt = StateSet::(.{
-        mut seen_gen: [for 0..nops -> 0],
-        mut state_start: [for 0..nops -> 0],
-        mut active: [],
-    })
+fn matches_scalar(re: Regex, inst: Inst, cp: int) -> bool {
+    match inst {
+        Inst::Literal(expected) -> cp == expected
+        Inst::AnyNotNewline -> cp != '\n'
+        Inst::Class(id) ->
+            if in(id, 0..len(re._.classes)) { match_class(re._.classes[id], cp) } else { false }
+        _ -> false
+    }
+}
 
-    var gen: int = 1
-    var found = false
-    var best_start: int = 0
-    var best_end: int = 0
-
-    for from_char..=nchars as idx {
-        -- Spawn a new unanchored match attempt at `idx` only if no earlier match has won yet.
-        if !found {
-            add_state(re, 0, idx, (idx, nchars, gen), mut cur)
+fn find_span(re: Regex, scalars: []int, from_char: int) -> ?Span {
+    let n = len(scalars)
+    if !in(from_char, 0..=n) { return None }
+    let size = len(re._.ops)
+    let mut sets: [mut]StateSet = [state_set(size), state_set(size)]
+    var best: ?Span = None
+    for from_char..=n as idx {
+        if best == None {
+            add_state(re, 0, idx, (idx, n), mut sets[0])
         }
-
-        -- Inspect active states for `Inst::Match`.
+        best = accepted(re, ref sets[0], idx, best)
+        if idx == n { break }
+        let active = advance(ref sets[0], mut sets[1], idx, scalars[idx], best)
+        if best != None && !active { break }
+        Array::swap(mut sets, 0, 1)
+    }
+    best
+where
+    mut fn advance(
+        ref cur: StateSet,
+        mut next: StateSet,
+        idx: int,
+        cp: int,
+        best: ?Span,
+    ) -> bool {
+        Array::clear(mut next._.active)
         for cur._.active as pc {
-            if pc >= 0 &&
-                pc < len(re._.ops) &&
-                pc < len(ref cur._.state_start) &&
-                let Inst::Match = re._.ops[pc] {
-                let st = cur._.state_start[pc]
-                if !found || st < best_start || (st == best_start && idx > best_end) {
-                    found = true
-                    best_start = st
-                    best_end = idx
-                }
+            if !in(pc, 0..len(re._.ops)) || pc >= len(ref cur._.state_start) { continue }
+            let start = cur._.state_start[pc]
+            if let Some(hit) = best && start > hit.start { continue }
+            if matches_scalar(re, re._.ops[pc], cp) {
+                add_state(re, pc + 1, start, (idx + 1, n), mut next)
             }
         }
-
-        if idx == nchars {
-            break
-        }
-
-        -- Advance matching states across `scalars[idx]`.
-        let cp = scalars[idx]
-        let next_gen = gen + 1
-        Array::clear(mut nxt._.active)
-        var any_promising = false
-
-        for cur._.active as pc {
-            if !in(pc, 0..len(re._.ops)) || pc >= len(ref cur._.state_start) {
-                continue
-            }
-            let st = cur._.state_start[pc]
-            if found && st > best_start {
-                continue
-            }
-            let matched = match re._.ops[pc] {
-                Inst::Literal(expected) -> cp == expected
-                Inst::AnyNotNewline -> cp != 10
-                Inst::Class(cid) ->
-                    if in(cid, 0..len(re._.classes)) {
-                        match_class(re._.classes[cid], cp)
-                    } else {
-                        false
-                    }
-                _ -> false
-            }
-            if matched {
-                any_promising = true
-                add_state(re, pc + 1, st, (idx + 1, nchars, next_gen), mut nxt)
-            }
-        }
-
-        gen = next_gen + 1
-        Array::clear(mut cur._.active)
-        for nxt._.active as pc {
-            if in(pc, 0..len(ref cur._.seen_gen)) && pc < len(ref cur._.state_start) &&
-                pc < len(ref nxt._.state_start) {
-                cur._.seen_gen[pc] = gen
-                cur._.state_start[pc] = nxt._.state_start[pc]
-                Array::push(mut cur._.active, pc)
-            }
-        }
-
-        if found && !any_promising {
-            break
-        }
+        len(ref next._.active) > 0
     }
+}
 
-    if !found {
-        return None
-    }
-    let noff = len(byte_offsets)
-    if !in(best_start, 0..noff) || !in(best_end, best_start..noff) {
-        return None
-    }
-    let start_b = byte_offsets[best_start]
-    let end_b = byte_offsets[best_end]
-    let raw = String::encode_utf8(text)
-    let raw_len = len(raw)
-    let m_text = if in(start_b, 0..=end_b) && end_b <= raw_len {
-        String::decode_utf8(Bytes::from_slice(raw, start_b, end_b - start_b)) ?? ""
-    } else {
-        ""
-    }
-    Some(best_start, best_end, Match::(.{ start: start_b, end: end_b, text: m_text }))
+fn materialize(span: Span, offsets: []int, raw: bytes) -> ?Match {
+    let start = offsets?[span.start]?
+    let end = offsets?[span.end]?
+    let text = String::decode_utf8(raw?[start..end]?)?
+    Some(Match::(.{ start, end, text }))
 }
 
 fn build_scalar_index(text: str) -> ([]int, []int) {
@@ -840,42 +754,32 @@ fn build_scalar_index(text: str) -> ([]int, []int) {
 
 -- Returns `true` if `re` matches anywhere inside `text`.
 pub fn is_match(re: Regex, text: str) -> bool {
-    let (scalars, offsets) = build_scalar_index(text)
-    find_from_scalars(re, scalars, offsets, text, 0) != None
+    find_span(re, String::scalars(text), 0) != None
 }
 
 -- Returns the leftmost match of `re` in `text`, or `None`.
 pub fn find(re: Regex, text: str) -> ?Match {
     let (scalars, offsets) = build_scalar_index(text)
-    match find_from_scalars(re, scalars, offsets, text, 0) {
-        Some(.., m) -> Some(m)
-        None -> None
-    }
+    let span = find_span(re, scalars, 0)?
+    materialize(span, offsets, String::encode_utf8(text))
 }
 
 -- Returns all non-overlapping matches of `re` in `text`.
 pub fn find_all(re: Regex, text: str) -> new []Match {
     let (scalars, offsets) = build_scalar_index(text)
-    let nchars: int = len(scalars)
+    let raw = String::encode_utf8(text)
     let mut out: []Match = []
-    var pos: int = 0
-    loop {
-        if pos > nchars {
-            break
-        }
-        let Some(_, end_c, m) = find_from_scalars(re, scalars, offsets, text, pos) else {
-            break
-        }
+    loop 0..=len(scalars) as pos {
+        let Some(hit) = find_span(re, scalars, pos) else { break }
+        let Some(m) = materialize(hit, offsets, raw) else { break }
         Array::push(mut out, m)
-        if end_c > pos {
-            pos = end_c
-        } else {
-            if pos >= nchars {
-                break
-            }
-            pos += 1
+        if hit.end > hit.start && hit.end > pos {
+            recur(hit.end)
         }
-        recur()
+        if hit.start > pos {
+            recur(hit.start + 1)
+        }
+        recur(pos + 1)
     }
     out
 }
