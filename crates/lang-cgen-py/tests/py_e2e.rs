@@ -1731,3 +1731,39 @@ fn main() @io -> () {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "/api:1.5|true");
 }
+
+#[test]
+fn task_exports_await_the_scheduler_and_leave_synchronous_siblings_alone() {
+    let source = r#"
+use std/parallel
+use std/task
+use std/time
+
+fn simulate() -> (int, int) {
+    Task::simulate(7, 0, \-> {
+        let (a, b) = Task::join((\-> { Time::sleep_ms(30); 9 }, \-> { Time::sleep_ms(10); 4 }))
+        (a + b, Time::now_ms())
+    })
+}
+pub fn run() -> (int, int) { simulate() }
+pub fn ordinary() -> int {
+    let parked = [simulate]
+    let (a, b) = Parallel::join((\-> 1, \-> 2))
+    len(parked) + a + b
+}
+"#;
+    let out = compile_ril_to_py(source, Unit::Lib, "tasks.ril")
+        .unwrap_or_else(|diags| panic!("task exports failed: {diags:#?}"));
+    let pyi = out.pyi.expect("task exports need declarations");
+    assert!(pyi.contains("async def run() -> tuple[int, int]:"), "{pyi}");
+    assert!(pyi.contains("\ndef ordinary() -> int:"), "{pyi}");
+    let harness = r#"
+import asyncio
+import tasks
+total, elapsed = asyncio.run(tasks.run())
+print(tasks.ordinary(), total, elapsed)
+"#;
+    let (code, stdout, stderr) = run_py(harness, &[("tasks.py", &out.py)]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.trim(), "4 13 30");
+}

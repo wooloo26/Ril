@@ -148,6 +148,7 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions<'_>) -> Resu
 
     // Stage C — Low-MIR backend facts & unconditional GC/NoGC contract verification.
     opt::compute_nounwind(lowered);
+    features::mark_task_exports(lowered);
     verify::verify_mem_contracts(lowered)?;
     if cfg!(debug_assertions) {
         verify::verify(lowered)?;

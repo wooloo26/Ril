@@ -48,6 +48,8 @@ Enable `silent_range_fallback` to flag literal substitutions on failed guards an
 
 `ffi(c)` uses `.decl.h` and `.ffi.c`. For shared C sources, `[[ffi.c]]` accepts `module`, `sources`, `include_dirs`, `defines`, `cflags` and `libs`. Active bundles build once for native, C and tests. See [host capabilities and FFI](LIBRARIES.md#host-capabilities-and-ffi).
 
+`Parallel::join` can use OS threads on native and hosted C11. Freestanding C11, JS and Python run the branches sequentially with the same result order. A dynamic array of jobs needs managed storage. Use a statically known group for C11. `Task::join` requires the task runtime and GC. JS and Python library exports that enter the task scheduler are asynchronous even when Ril handles the task effects locally. Await the returned `Promise` in JS or coroutine in Python. Check the generated `.d.ts` or `.pyi` for the calling convention of each export. See the [concurrency examples](PARADIGMS.md#4-systems-nogc-and-concurrency).
+
 Native `--unit lib` and `--unit cdylib` publish `.h` and `.rili` files. Shared exports require stateless, GC-free code. Use `meta[Ffi::Symbol::("name")]` for a custom symbol. Save an interface with `ril check --emit-interface api.rili` and compare with `ril check --verify-compat api.rili`.
 
 ### Native cross-compilation

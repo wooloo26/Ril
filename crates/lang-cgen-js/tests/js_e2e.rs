@@ -1976,3 +1976,43 @@ fn main() @io -> () {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "/api:1.5|true");
 }
+
+#[test]
+fn task_exports_await_the_scheduler_and_leave_synchronous_siblings_alone() {
+    let source = r#"
+use std/parallel
+use std/task
+use std/time
+
+fn simulate() -> (int, int) {
+    Task::simulate(7, 0, \-> {
+        let (a, b) = Task::join((\-> { Time::sleep_ms(30); 9 }, \-> { Time::sleep_ms(10); 4 }))
+        (a + b, Time::now_ms())
+    })
+}
+pub fn run() -> (int, int) { simulate() }
+pub fn ordinary() -> int {
+    let parked = [simulate]
+    let (a, b) = Parallel::join((\-> 1, \-> 2))
+    len(parked) + a + b
+}
+"#;
+    for target in [CompileTarget::JsNode, CompileTarget::JsBrowser] {
+        let out = compile_ril_to_js(source, target, Unit::Lib, "tasks.ril")
+            .unwrap_or_else(|diags| panic!("task exports failed: {diags:#?}"));
+        let dts = out.dts.expect("task exports need declarations");
+        assert!(
+            dts.contains("function run(): Promise<readonly [bigint, bigint]>;"),
+            "{dts}"
+        );
+        assert!(dts.contains("function ordinary(): bigint;"), "{dts}");
+        let harness = r#"
+import { run, ordinary } from "./tasks.mjs";
+const [total, elapsed] = await run();
+console.log(`${ordinary()} ${total} ${elapsed}`);
+"#;
+        let (code, stdout, stderr) = run_js_in_node(harness, &[("tasks.mjs", &out.js)]);
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout.trim(), "4 13 30");
+    }
+}
