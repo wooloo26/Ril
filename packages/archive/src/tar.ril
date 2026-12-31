@@ -4,6 +4,7 @@
 -- - Reads over `@Archive::Source` by seeking past entry payloads when listing headers.
 -- - Enforces header checksum verification and Zip Slip path sanitization (`Archive::validate_entry_path`).
 
+use std/core::(U32_MAX, U62_MAX)
 use pkg as Archive
 
 meta let TAR_BLOCK: U62 = 512
@@ -63,7 +64,6 @@ fn parse_octal_field(block: bytes, offset: U62, max_len: U62) -> !<U62, Archive:
         break
     }
     var acc: U62 = 0
-    let max_div8: U62 = 576460752303423487
     loop {
         if pos >= max_len {
             break
@@ -75,7 +75,7 @@ fn parse_octal_field(block: bytes, offset: U62, max_len: U62) -> !<U62, Archive:
         if !in(b, '0'..='7') {
             return Err(Archive::Error::CorruptArchive("invalid octal digit in tar header"))
         }
-        if acc > max_div8 {
+        if acc > U62_MAX >> 3 {
             return Err(Archive::Error::CorruptArchive("tar octal field overflow"))
         }
         let d: U62 = b - '0'
@@ -86,50 +86,50 @@ fn parse_octal_field(block: bytes, offset: U62, max_len: U62) -> !<U62, Archive:
     Ok(acc)
 }
 
-fn compute_header_checksum(block: bytes) -> int {
-    let n = len(block)
-    var sum: int = 0
-    for 0..n as i {
-        let b: int = if in(i, 148..156) { ' ' } else { block[i] }
-        sum += b
+-- Treat the checksum bytes as spaces both when writing and when verifying.
+ref fn header_checksum(ref block: []U8) -> int where Len<block> == TAR_BLOCK {
+    for 0..TAR_BLOCK as i, 0 as sum {
+        let b = if in(i, 148..156) { ' ' } else { block[i] }
+        sum + b
     }
-    sum
 }
 
-mut fn write_octal(mut hdr: [512]U8, offset: U62, width: U62, value: U62) -> ()
-where -> Len<hdr> == Len<Pre<hdr>> {
-    if width < 2 || offset > 512 || width > 512 - offset {
-        return
+-- The field reserves one byte for NUL. Any remaining high digits are an error.
+mut fn write_octal(
+    mut hdr: [TAR_BLOCK]U8,
+    offset: U62,
+    width: 2..=TAR_BLOCK,
+    value: int,
+) -> !<(), Archive::Error>
+where
+    offset + width <= TAR_BLOCK
+    -> Len<hdr> == Len<Pre<hdr>>
+{
+    if value < 0 {
+        return Err(Archive::Error::UnsupportedFeature("negative ustar octal field"))
     }
     let digits = width - 1
     var v = value
     for 0..digits as i {
         let pos = offset + (digits - 1 - i)
-        let d: U8 = (v & 7) + '0'
-        if pos < 512 {
-            hdr[pos] = d
-        }
+        hdr[pos] = (v & 7) + '0'
         v >>= 3
     }
-    let nul_pos = offset + digits
-    if nul_pos < 512 {
-        hdr[nul_pos] = 0
+    if v != 0 {
+        return Err(Archive::Error::UnsupportedFeature("value exceeds ustar octal field width"))
     }
+    hdr[offset + digits] = 0
+    Ok()
 }
 
-fn pad512_len(size: U62) -> U62 {
-    let rem = size & 511
-    if rem == 0 {
-        size
-    } else {
-        let pad = 512 - rem
-        let max_u62: U62 = 4611686018427387903
-        if size <= max_u62 - pad { size + pad } else { max_u62 }
-    }
+fn padding(size: U62) -> 0..TAR_BLOCK {
+    let used = size % TAR_BLOCK
+    if used == 0 { 0 } else { TAR_BLOCK - used }
 }
 
 -- Encodes `entries` into a POSIX ustar Tar byte archive (all 5 targets).
--- Validates every path via `Archive::validate_entry_path` to prevent Zip Slip.
+-- Validates each entry path and rejects negative or oversized octal fields.
+-- Mode occupies seven octal digits. Size and Unix modification time each occupy eleven.
 pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
     let mut b = Bytes::Builder::create()
     for entries as entry {
@@ -143,27 +143,15 @@ pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
         }
         let dlen = len(entry._.data)
 
-        let zero: U8 = 0
-        let mut hdr: [512]U8 = [for 0..512 -> zero]
+        let mut hdr: [TAR_BLOCK]U8 = [for 0..TAR_BLOCK -> 0]
         for 0..plen as i {
             hdr[i] = path_bytes[i]
         }
-        let mode_u62: U62 = entry._.mode
-        write_octal(mut hdr, 100, 8, mode_u62)
-        write_octal(mut hdr, 108, 8, 0)
-        write_octal(mut hdr, 116, 8, 0)
-        write_octal(mut hdr, 124, 12, dlen)
-        let max_u62: I64 = 4611686018427387903
-        let mtime_u62: U62 = if in(entry._.modified_unix, 0..=max_u62) {
-            entry._.modified_unix
-        } else {
-            0
-        }
-        write_octal(mut hdr, 136, 12, mtime_u62)
-        -- Temporary spaces in checksum field (148..156)
-        for 148..156 as ci {
-            hdr[ci] = ' '
-        }
+        write_octal(mut hdr, 100, 8, entry._.mode)?
+        write_octal(mut hdr, 108, 8, 0)?
+        write_octal(mut hdr, 116, 8, 0)?
+        write_octal(mut hdr, 124, 12, dlen)?
+        write_octal(mut hdr, 136, 12, entry._.modified_unix)?
         -- Typeflag '0' = regular file
         hdr[156] = '0'
         -- ustar magic "ustar\0" at 257..263 and version "00" at 263..265
@@ -172,29 +160,18 @@ pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
             hdr[257 + mi] = magic[mi]
         }
 
-        var cksum: int = 0
-        for 0..512 as hi {
-            let v: int = hdr[hi]
-            cksum += v
-        }
-        let cksum_u62: U62 = if in(cksum, 0..=4611686018427387903) { cksum } else { 0 }
-        write_octal(mut hdr, 148, 7, cksum_u62)
+        let checksum = header_checksum(ref hdr)
+        write_octal(mut hdr, 148, 7, checksum)?
         hdr[155] = ' '
 
-        Bytes::Builder::push(mut b, Bytes::from_slice(ref hdr, 0, 512))
-        if dlen > 0 {
-            Bytes::Builder::push(mut b, entry._.data)
-            let rem = dlen & 511
-            if rem != 0 {
-                let pad = 512 - rem
-                for 0..pad {
-                    Bytes::Builder::push_u8(mut b, 0)
-                }
-            }
+        Bytes::Builder::push(mut b, Bytes::from_slice(ref hdr, 0, TAR_BLOCK))
+        Bytes::Builder::push(mut b, entry._.data)
+        for 0..padding(dlen) {
+            Bytes::Builder::push_u8(mut b, 0)
         }
     }
-    -- Two 512-byte zero blocks terminate the Tar archive.
-    for 0..1024 {
+    -- Two zero blocks terminate the archive.
+    for 0..(2 * TAR_BLOCK) {
         Bytes::Builder::push_u8(mut b, 0)
     }
     Ok(Bytes::Builder::finish(ref b))
@@ -205,7 +182,7 @@ fn parse_tar_header(hdr: bytes) -> !<Archive::EntryMeta, Archive::Error> {
         return Err(Archive::Error::CorruptArchive("short tar header block"))
     }
     let stored_sum: int = parse_octal_field(hdr, 148, 8)?
-    let calc_sum = compute_header_checksum(hdr)
+    let calc_sum = header_checksum(hdr)
     if stored_sum != calc_sum {
         return Err(Archive::Error::ChecksumMismatch("tar header checksum mismatch"))
     }
@@ -218,7 +195,10 @@ fn parse_tar_header(hdr: bytes) -> !<Archive::EntryMeta, Archive::Error> {
     let mtime_u62 = parse_octal_field(hdr, 136, 12)?
     let typeflag = hdr[156]
     let is_dir = typeflag == '5'
-    let mode: U32 = mode_u62 & 0xFFFFFFFF
+    if mode_u62 > U32_MAX {
+        return Err(Archive::Error::CorruptArchive("tar mode exceeds U32"))
+    }
+    let mode: U32 = mode_u62
     let modified_unix: I64 = mtime_u62
     Ok(Archive::EntryMeta::(.{
         path: clean_path,
@@ -244,7 +224,7 @@ pub fn list_entries() @Archive::Source -> new !<[]Archive::EntryMeta, Archive::E
         }
         let entry_meta = parse_tar_header(hdr)?
         Array::push(mut out, entry_meta)
-        let advance = TAR_BLOCK + pad512_len(entry_meta._.size)
+        let advance = TAR_BLOCK + entry_meta._.size + padding(entry_meta._.size)
         if advance > total - offset {
             return Err(Archive::Error::CorruptArchive("tar entry payload exceeds archive size"))
         }
@@ -275,7 +255,7 @@ pub fn read_entry(target_path: str) @Archive::Source -> !<bytes, Archive::Error>
         if entry_meta._.path == clean_target {
             return Archive::Source::read_at(data_off, entry_meta._.size)
         }
-        let advance = TAR_BLOCK + pad512_len(entry_meta._.size)
+        let advance = TAR_BLOCK + entry_meta._.size + padding(entry_meta._.size)
         if advance > total - offset {
             return Err(Archive::Error::CorruptArchive("tar entry payload exceeds archive size"))
         }

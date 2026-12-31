@@ -1,0 +1,45 @@
+use std/test
+use archive
+use archive/tar
+
+-- Each octal field reserves its last byte for NUL.
+meta let MAX_MTIME: int = (1 << (3 * 11)) - 1
+meta let MAX_MODE: int = (1 << (3 * 7)) - 1
+
+meta[Test::Case]
+fn tar_round_trips_all_octal_digits() -> () {
+    let file = Tar::Entry::(.{
+        path: "at-limit",
+        data: bytes"x",
+        modified_unix: MAX_MTIME,
+        mode: MAX_MODE,
+    })
+    let data = Test::expect_ok(Tar::write_tar([file]))
+    with Archive::from_bytes(data)
+    let entries = Test::expect_ok(Tar::list_entries())
+    if len(entries) != 1 { Test::fail("expected a single tar entry") }
+    Test::assert_eq(entries[0]._.modified_unix, MAX_MTIME)
+    Test::assert_eq(entries[0]._.mode, MAX_MODE)
+}
+
+meta[Test::Case]
+fn tar_rejects_negative_time_in_unsigned_field() -> () {
+    rejects(-1, 0)
+}
+
+meta[Test::Case]
+fn tar_rejects_time_that_would_lose_a_digit() -> () {
+    rejects(MAX_MTIME + 1, 0)
+}
+
+meta[Test::Case]
+fn tar_rejects_mode_that_would_lose_a_digit() -> () {
+    rejects(0, MAX_MODE + 1)
+}
+
+fn rejects(time: I64, mode: U32) -> () {
+    let entry = Tar::Entry::(.{ path: "too-wide", data: bytes"", modified_unix: time, mode })
+    let Archive::Error::UnsupportedFeature(_) = Test::expect_err(Tar::write_tar([entry])) else {
+        Test::fail("expected an unrepresentable ustar field")
+    }
+}

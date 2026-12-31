@@ -9,6 +9,7 @@
 --   `compress/deflate` while keeping the module checkable on `--target js/browser`.
 -- - Strict Zip Slip path-traversal protection via `Archive::validate_entry_path`.
 
+use std/core::(U16_MAX, U32_MAX)
 use std/platform
 use codec/crc
 use compress
@@ -293,7 +294,7 @@ mut fn finalize_zip_bytes(
     cd_offset: U32,
 ) -> !<bytes, Archive::Error> {
     let n = len(records)
-    if n > 65535 {
+    if n > U16_MAX {
         return Err(Archive::Error::UnsupportedFeature("zip entry count exceeds 65535"))
     }
     var cd_size: int = 0
@@ -322,11 +323,11 @@ mut fn finalize_zip_bytes(
         cd_size += add_len
     }
 
-    if !in(cd_size, 0..=4294967295) {
+    if !in(cd_size, 0..=U32_MAX) {
         return Err(Archive::Error::UnsupportedFeature("zip central directory exceeds 4GiB"))
     }
     let cd_size_u32: U32 = cd_size
-    let count_u16: U16 = n & 0xFFFF
+    let count_u16: U16 = n
     push_u32_le(mut b, SIG_EOCD)
     push_u16_le(mut b, 0)
     push_u16_le(mut b, 0)
@@ -343,17 +344,16 @@ pub fn write_zip(entries: []Entry) -> !<bytes, Archive::Error> {
     let mut b = Bytes::Builder::create()
     let mut records: []BuiltRecord = []
     var offset: U62 = 0
-    let max_u32: U62 = 4294967295
 
     for entries as entry {
         let clean_path = Archive::validate_entry_path(entry._.path)?
         let name_bytes = String::encode_utf8(clean_path)
         let nlen = len(name_bytes)
-        if nlen > 65535 {
+        if nlen > U16_MAX {
             return Err(Archive::Error::UnsupportedFeature("zip entry filename exceeds 65535 bytes"))
         }
         let dlen = len(entry._.data)
-        if dlen > max_u32 || offset > max_u32 {
+        if dlen > U32_MAX || offset > U32_MAX {
             return Err(Archive::Error::UnsupportedFeature("ZIP64 is not supported"))
         }
         let crc = compute_crc32(entry._.data)
@@ -389,7 +389,7 @@ pub fn write_zip(entries: []Entry) -> !<bytes, Archive::Error> {
         offset += 30 + nlen + dlen
     }
 
-    if offset > max_u32 {
+    if offset > U32_MAX {
         return Err(Archive::Error::UnsupportedFeature("ZIP64 is not supported"))
     }
     let cd_off_u32: U32 = offset
@@ -403,13 +403,12 @@ pub fn write_zip_deflate(entries: []Entry, level: I32 = 6) @io -> !<bytes, Archi
     let mut b = Bytes::Builder::create()
     let mut records: []BuiltRecord = []
     var offset: U62 = 0
-    let max_u32: U62 = 4294967295
 
     for entries as entry {
         let clean_path = Archive::validate_entry_path(entry._.path)?
         let name_bytes = String::encode_utf8(clean_path)
         let nlen = len(name_bytes)
-        if nlen > 65535 {
+        if nlen > U16_MAX {
             return Err(Archive::Error::UnsupportedFeature("zip entry filename exceeds 65535 bytes"))
         }
         let dlen = len(entry._.data)
@@ -422,7 +421,7 @@ pub fn write_zip_deflate(entries: []Entry, level: I32 = 6) @io -> !<bytes, Archi
             }
         }
         let clen = len(payload)
-        if dlen > max_u32 || clen > max_u32 || offset > max_u32 {
+        if dlen > U32_MAX || clen > U32_MAX || offset > U32_MAX {
             return Err(Archive::Error::UnsupportedFeature("ZIP64 is not supported"))
         }
         let nlen_u16: U16 = nlen
@@ -458,7 +457,7 @@ pub fn write_zip_deflate(entries: []Entry, level: I32 = 6) @io -> !<bytes, Archi
         offset += 30 + nlen + clen
     }
 
-    if offset > max_u32 {
+    if offset > U32_MAX {
         return Err(Archive::Error::UnsupportedFeature("ZIP64 is not supported"))
     }
     let cd_off_u32: U32 = offset

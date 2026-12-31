@@ -1,3 +1,4 @@
+use std/core::U62_MAX
 use std/fs
 use std/platform
 use std/test
@@ -100,7 +101,8 @@ fn archive_zip_random_access_via_bytes_and_read_file() -> () {
     let rf = Test::expect_ok(Fs::ReadFile::open("/vault/bundle.zip"))
     defer Fs::ReadFile::close(rf)
     let fmeta = Test::expect_ok(Fs::ReadFile::metadata(ref rf))
-    let fsize: U62 = if in(fmeta._.size, 0..=4611686018427387903) { fmeta._.size } else { 0 }
+    let fsize = fmeta._.size
+    if !in(fsize, 0..=U62_MAX) { Test::fail("archive size exceeds the source cursor range") }
     with Archive::from_read_file(ref rf, fsize)
     let file_listed = Test::expect_ok(Zip::list_entries())
     Test::assert_eq(len(file_listed), 2)
