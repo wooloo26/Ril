@@ -1563,6 +1563,15 @@ impl<'a> Collector<'a> {
                 follow_premise: None,
             },
         );
+        // A parameter can be in Summary::invoked because the callee
+        // invokes a member of it. Keep that upper bound on the call, but
+        // report the indirect call at the member invocation itself.
+        if !matches!(
+            self.program.types.get(&arg_span).map(lang_ty::Ty::base_ty),
+            Some(lang_ty::Ty::Callable(_))
+        ) {
+            return;
+        }
         self.direct_diverges.push(DirectBehaviorSite {
             span: call_span,
             enclosing_fn: ctx.enclosing_fn,

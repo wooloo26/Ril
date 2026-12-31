@@ -211,7 +211,6 @@ fn fp_effect_fail_emit_and_validation() -> () {
     Test::assert_eq(Data::sequence_validations(items), Data::Validation::Invalid(["e1", "e2"]))
 }
 
--- lint: expect(may_diverge) -- these lazy producers include an infinite sequence consumed through take
 meta[Test::Case]
 fn fp_iter_and_linear_gen_unwind() -> () {
     -- Lazy producer pipeline
@@ -266,4 +265,153 @@ fn fp_iter_and_linear_gen_unwind() -> () {
     Test::assert_eq(len(ref closed_log), 2)
     Test::assert_eq(closed_log?[0], Some("started"))
     Test::assert_eq(closed_log?[1], Some("closed"))
+}
+
+eff Source {
+    fn read() -> int
+}
+eff Change {
+    fn delta() -> int
+}
+
+fn deferred_pipeline() -> Iter<int, @Source @Change> {
+    let input = Iter::from_yield<int, @Source>(\-> Gen::Yield<int>::send(Source::read()))
+    Iter::map(input, \x -> x + Change::delta())
+}
+
+-- These consumers must discharge panic through the complete pipeline at compile time.
+sub Proven {
+    use fp/gen
+    use fp/iter
+
+    -- lint: expect(explicit_forbid_implicit_behavior) -- compile-time checks for pure callbacks and continuations
+    @no(panic)
+
+    pkg fn pipeline() -> new []int {
+        Iter::range(1, 5)
+            |> Iter::map(\x -> x * 2)
+            |> Iter::filter(\x -> x > 3)
+            |> Iter::take(2)
+            |> Iter::collect()
+    }
+
+    pkg fn fold() -> int {
+        Iter::range(1, 4) |> Iter::fold(0, \total, x -> total + x)
+    }
+
+    pkg fn zip() -> new [](int, int) {
+        Iter::zip(Iter::range(1, 4), Iter::range(10, 12)) |> Iter::collect()
+    }
+
+    pkg fn generator() -> new []int {
+        Gen::start<int>(\-> Gen::Yield<int>::send(42)) |> Gen::collect()
+    }
+}
+
+meta[Test::Case]
+fn fp_pure_producers_callbacks_and_continuations() -> () {
+    Test::assert_eq(Proven::fold(), 6)
+    Test::assert_eq(Proven::pipeline(), [4, 6])
+    Test::assert_eq(Proven::zip(), [(1, 10), (2, 11)])
+    Test::assert_eq(Proven::generator(), [42])
+    let numbered = Iter::enumerate(Iter::range(2, 5)) |> Iter::collect()
+    let expected: [](Nat, int) = [(0, 2), (1, 3), (2, 4)]
+    Test::assert_eq(numbered, expected)
+}
+
+meta[Test::Case]
+fn fp_effect_rows_are_installed_at_consumption() -> () {
+    let stream = deferred_pipeline()
+    with Source::read = \-> 20
+    with Change::delta = \-> 22
+    Test::assert_eq(Iter::fold(stream, 0, \acc, x -> acc + x), 42)
+    Test::assert_eq(Iter::zip(stream, Iter::range(1, 2)) |> Iter::collect(), [(42, 1)])
+
+    let step = Gen::start<int, @Source>(\-> {
+        Gen::Yield<int>::send(22)
+        Gen::Yield<int>::send(Source::read())
+    })
+    Test::assert_eq(Gen::collect(step), [22, 20])
+}
+
+meta[Test::Case]
+fn fp_take_collect_stops_before_the_next_resume() -> () {
+    per 0..4 as limit {
+        var resumed = 0
+        var cleaned = 0
+        let first = Gen::start<int>(\-> {
+            defer { cleaned += 1 }
+            Gen::Yield<int>::send(1)
+            resumed += 1
+            Gen::Yield<int>::send(2)
+            resumed += 1
+        })
+        let xs = Gen::take_collect(first, limit)
+        let expected = match limit {
+            0 -> []
+            1 -> [1]
+            _ -> [1, 2]
+        }
+        Test::assert_eq(xs, expected)
+        Test::assert_eq(resumed, if limit > 0 { limit - 1 } else { 0 })
+        Test::assert_eq(cleaned, 1)
+    }
+}
+
+eff Cleanup {
+    fn mark() -> ()
+}
+eff Stop {
+    fn stop() @ctl -> ()
+}
+
+fn left_stream() -> Iter<int, @Cleanup> {
+    Iter::from_yield<int, @Cleanup>(\-> {
+        defer Cleanup::mark()
+        Gen::Yield<int>::send(1)
+        Gen::Yield<int>::send(2)
+    })
+}
+
+fn right_stream(interrupt_first: bool) -> Iter<int, @Stop> {
+    Iter::from_yield<int, @Stop>(\-> {
+        if !interrupt_first { Gen::Yield<int>::send(3) }
+        Stop::stop()
+    })
+}
+
+meta[Test::Case]
+fn fp_zip_unwinds_left_if_right_is_cancelled() -> () {
+    per [true, false] as interrupt_first {
+        var cleaned = 0
+        with Cleanup::mark = ^mut \-> { cleaned += 1 }
+        {
+            with @ctl Stop::stop = \k -> Ctl::unwind(k)
+            Iter::zip(left_stream(), right_stream(interrupt_first)) |> Iter::collect()
+            ()
+        }
+        Test::assert_eq(cleaned, 1)
+    }
+}
+
+eff CountPulls {
+    fn pulled() -> ()
+}
+
+meta[Test::Case]
+fn fp_zip_stops_before_an_unneeded_right_pull() -> () {
+    let right = Iter::from_yield<int, @CountPulls>(\-> {
+        per 0..3 as x {
+            CountPulls::pulled()
+            Gen::Yield<int>::send(x)
+        }
+    })
+    var pulls = 0
+    with CountPulls::pulled = ^mut \-> { pulls += 1 }
+    let empty = Iter::zip(Iter::empty<int>(), right) |> Iter::collect()
+    Test::assert_eq(len(empty), 0)
+    Test::assert_eq(pulls, 0)
+    let one = Iter::zip(Iter::range(4, 5), right) |> Iter::collect()
+    Test::assert_eq(one, [(4, 0)])
+    Test::assert_eq(pulls, 1)
 }
