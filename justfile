@@ -213,7 +213,7 @@ test-packages *args: doc-packages
     done
     # Thin roots intentionally leave optional submodules out of their import graph.
     echo "[packages] linting and checking ${#sources[@]} modules for js/browser"
-    just compiler="{{compiler}}" _run-ril lint --deny warnings "${sources[@]}"
+    just compiler="{{compiler}}" _run-ril lint --deny warnings --deny unverified_ffi_contract "${sources[@]}"
     for src in "${sources[@]}"; do
         just compiler="{{compiler}}" _run-ril check --target js/browser "$src"
     done

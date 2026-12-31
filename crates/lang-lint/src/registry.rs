@@ -31,6 +31,7 @@ impl LintDescriptor {
             self.id.as_bytes(),
             b"may_abort"
                 | b"may_diverge"
+                | b"unverified_ffi_contract"
                 | b"unhandled_panic_in_main"
                 | b"explicit_forbid_implicit_behavior"
                 | b"explicit_forbid_alloc_gc"
@@ -182,6 +183,16 @@ pub const IGNORED_OPTION_RESULT: LintDescriptor = LintDescriptor {
     stage: LintStage::Typed,
     summary: "Optional `?T` expression statement discarded without `let _ = ...`",
     fix_safety: Some(FixSafety::Unsafe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const UNVERIFIED_FFI_CONTRACT: LintDescriptor = LintDescriptor {
+    id: "unverified_ffi_contract",
+    category: LintCategory::Correctness,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "Foreign declaration assumes the host cannot abort or diverge",
+    fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: false,
 };
@@ -1484,6 +1495,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &REDUNDANT_WITH_SHADOW,
     &UNUSED_PURE_EXPR,
     &IGNORED_OPTION_RESULT,
+    &UNVERIFIED_FFI_CONTRACT,
     &MAY_ABORT,
     &MAY_DIVERGE,
     &UNUSED_IMPORT,

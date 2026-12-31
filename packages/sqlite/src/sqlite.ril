@@ -12,6 +12,7 @@
 use std/platform
 use std/sys
 use std/task
+use Bridge::RilSqlite
 
 -- Structured SQLite 3 error sum.
 pub type sum Error {
@@ -168,59 +169,56 @@ pub fn from_row<T>(row: Row) -> !<T, Error> {
     }
 }
 
-ffi(c) RilSqlite {
-    ref fn open(ref path: Sys::Buffer<U8>, flags: U32, busy_timeout_ms: I32)
-        @io @no(gc, ctl, panic, abort, diverge) -> U64
+sub Bridge {
+    use std/sys
 
-    fn close(db_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+    @no(Effect::Managed)
 
-    ref fn exec(db_handle: U64, ref sql: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+    pkg ffi(c) RilSqlite {
+        ref fn open(ref path: Sys::Buffer<U8>, flags: U32, busy_timeout_ms: I32) @io -> U64
 
-    fn changes(db_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I64
+        fn close(db_handle: U64) @io -> I32
 
-    fn last_insert_rowid(db_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I64
+        ref fn exec(db_handle: U64, ref sql: Sys::Buffer<U8>) @io -> I32
 
-    ref fn prepare(db_handle: U64, ref sql: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> U64
+        fn changes(db_handle: U64) @io -> I64
 
-    fn finalize(stmt_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn last_insert_rowid(db_handle: U64) @io -> I64
 
-    fn reset(stmt_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        ref fn prepare(db_handle: U64, ref sql: Sys::Buffer<U8>) @io -> U64
 
-    fn bind_null(stmt_handle: U64, idx: I32) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn finalize(stmt_handle: U64) @io -> I32
 
-    fn bind_int64(stmt_handle: U64, idx: I32, val: I64)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn reset(stmt_handle: U64) @io -> I32
 
-    fn bind_double(stmt_handle: U64, idx: I32, val: f64)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn bind_null(stmt_handle: U64, idx: I32) @io -> I32
 
-    ref fn bind_text(stmt_handle: U64, idx: I32, ref data: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn bind_int64(stmt_handle: U64, idx: I32, val: I64) @io -> I32
 
-    ref fn bind_blob(stmt_handle: U64, idx: I32, ref data: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn bind_double(stmt_handle: U64, idx: I32, val: f64) @io -> I32
 
-    fn step(stmt_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        ref fn bind_text(stmt_handle: U64, idx: I32, ref data: Sys::Buffer<U8>) @io -> I32
 
-    fn column_count(stmt_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        ref fn bind_blob(stmt_handle: U64, idx: I32, ref data: Sys::Buffer<U8>) @io -> I32
 
-    fn column_type(stmt_handle: U64, col: I32) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn step(stmt_handle: U64) @io -> I32
 
-    mut fn column_name(stmt_handle: U64, col: I32, mut out: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn column_count(stmt_handle: U64) @io -> I32
 
-    fn column_int64(stmt_handle: U64, col: I32) @io @no(gc, ctl, panic, abort, diverge) -> I64
+        fn column_type(stmt_handle: U64, col: I32) @io -> I32
 
-    fn column_double(stmt_handle: U64, col: I32) @io @no(gc, ctl, panic, abort, diverge) -> f64
+        mut fn column_name(stmt_handle: U64, col: I32, mut out: Sys::Buffer<U8>) @io -> I32
 
-    fn column_bytes_len(stmt_handle: U64, col: I32) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn column_int64(stmt_handle: U64, col: I32) @io -> I64
 
-    mut fn column_copy_bytes(stmt_handle: U64, col: I32, mut out: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn column_double(stmt_handle: U64, col: I32) @io -> f64
 
-    mut fn last_error(mut out: Sys::Buffer<U8>) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn column_bytes_len(stmt_handle: U64, col: I32) @io -> I32
+
+        mut fn column_copy_bytes(stmt_handle: U64, col: I32, mut out: Sys::Buffer<U8>) @io -> I32
+
+        mut fn last_error(mut out: Sys::Buffer<U8>) @io -> I32
+    }
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]

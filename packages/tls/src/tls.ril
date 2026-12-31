@@ -14,6 +14,7 @@ use std/bits
 use std/net
 use std/platform
 use std/sys
+use Bridge::RilTls
 
 -- Structured TLS error sum composing underlying `Net::Error` transport failures.
 pub type sum Error {
@@ -670,44 +671,45 @@ pub with fn passthrough() @with(Engine) -> () {
     }
 }
 
-ffi(c) RilTls {
-    ref fn create_client(
-        ref sni: Sys::Buffer<U8>,
-        ref alpn_wire: Sys::Buffer<U8>,
-        ref ca_pem: Sys::Buffer<U8>,
-        verify_peer: U32,
-    ) @io @no(gc, ctl, panic, abort, diverge) -> U64
+sub Bridge {
+    use std/sys
 
-    ref fn create_server(
-        ref cert_pem: Sys::Buffer<U8>,
-        ref key_pem: Sys::Buffer<U8>,
-        ref alpn_wire: Sys::Buffer<U8>,
-    ) @io @no(gc, ctl, panic, abort, diverge) -> U64
+    @no(Effect::Managed)
 
-    ref fn feed_ciphertext(handle: U64, ref data: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+    pkg ffi(c) RilTls {
+        ref fn create_client(
+            ref sni: Sys::Buffer<U8>,
+            ref alpn_wire: Sys::Buffer<U8>,
+            ref ca_pem: Sys::Buffer<U8>,
+            verify_peer: U32,
+        ) @io -> U64
 
-    fn handshake_step(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        ref fn create_server(
+            ref cert_pem: Sys::Buffer<U8>,
+            ref key_pem: Sys::Buffer<U8>,
+            ref alpn_wire: Sys::Buffer<U8>,
+        ) @io -> U64
 
-    mut fn read_plaintext(handle: U64, mut out_buf: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+        ref fn feed_ciphertext(handle: U64, ref data: Sys::Buffer<U8>) @io -> I32
 
-    ref fn write_plaintext(handle: U64, ref data: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn handshake_step(handle: U64) @io -> I32
 
-    mut fn drain_ciphertext(handle: U64, mut out_buf: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+        mut fn read_plaintext(handle: U64, mut out_buf: Sys::Buffer<U8>) @io -> I32
 
-    fn shutdown_notify(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        ref fn write_plaintext(handle: U64, ref data: Sys::Buffer<U8>) @io -> I32
 
-    fn is_handshake_complete(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        mut fn drain_ciphertext(handle: U64, mut out_buf: Sys::Buffer<U8>) @io -> I32
 
-    mut fn get_alpn(handle: U64, mut out_buf: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn shutdown_notify(handle: U64) @io -> I32
 
-    mut fn last_error(mut out_buf: Sys::Buffer<U8>) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn is_handshake_complete(handle: U64) @io -> I32
 
-    fn destroy(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        mut fn get_alpn(handle: U64, mut out_buf: Sys::Buffer<U8>) @io -> I32
+
+        mut fn last_error(mut out_buf: Sys::Buffer<U8>) @io -> I32
+
+        fn destroy(handle: U64) @io -> I32
+    }
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]

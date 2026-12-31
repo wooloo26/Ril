@@ -5447,3 +5447,54 @@ with fn bad_provide<T>(_v: T) @with(Ask<T>) -> () {
 --      ^ E0624
     with Ask<int>::ask = \-> 1
 }
+
+-- @case managed_sub_covers_nested_foreign_declarations compile-pass
+sub Bridge {
+    @no(Effect::Managed)
+    pub sub Inner {
+        pub ffi(c) Raw {
+            fn release(handle: U64) @io -> I32
+        }
+    }
+}
+fn clean(handle: U64) @io -> () {
+    defer { let _ = Bridge::Inner::Raw::release(handle) }
+}
+
+-- @case managed_sub_checks_foreign_return_validity compile-fail E0912
+sub Bridge {
+    @no(Effect::Managed)
+    ffi(c) Raw {
+        fn invalid() @io -> bool
+    }
+}
+
+-- @case managed_sub_checks_foreign_mut_outputs compile-fail E0912
+sub Bridge {
+    @no(Effect::Managed)
+    ffi(c) Raw {
+        mut fn invalid(mut flags: []bool) @io -> I32
+    }
+}
+
+-- @case managed_sub_does_not_exclude_foreign_abort compile-fail E0628
+sub Bridge {
+    @no(Effect::Managed)
+    pub ffi(c) Raw { fn step() @io -> I32 }
+}
+fn run() @io @no(abort) -> I32 { Bridge::Raw::step() }
+
+-- @case managed_sub_does_not_exclude_foreign_divergence compile-fail E0628
+sub Bridge {
+    @no(Effect::Managed)
+    pub ffi(c) Raw { fn step() @io -> I32 }
+}
+fn run() @io @no(diverge) -> I32 { Bridge::Raw::step() }
+
+-- @case foreign_decl_inherits_target_gate_from_enclosing_sub compile-fail E0911
+use std/platform
+meta[Platform::Targets::(["js/browser"])]
+sub Browser {
+    pub ffi(c) Raw { fn read() @io -> I32 }
+}
+fn bad() @io -> I32 { Browser::Raw::read() }

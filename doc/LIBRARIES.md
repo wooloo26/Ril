@@ -65,6 +65,8 @@ Keep scanners, codecs and wire operations usable without GC. Separate operations
 
 ### Host capabilities and FFI
 
+Group synchronous C declarations with the same contract inside a private `sub`. Put `@no(Effect::Managed)` after the imports when the entire group excludes Ril GC, control suspension and panic. Use `@io` on the individual host operations. Check the [FFI boundary rules](SPEC.md#target-scoped-foreign-declarations) for return values, writable outputs and callbacks. The package checks enable `unverified_ffi_contract` to flag assumptions about host abort and termination.
+
 - Express file, network, clock and randomness dependencies as `eff` capabilities. Keep ambient `@io` at the host boundary. Pair `with fn host()` with deterministic handlers such as `memory`, `simulate`, `capture`, `fake` or `passthrough`.
 - Keep protocol state machines, parsers, codecs and data structures in pure Ril. Keep public types and effects checkable across `native`, `c`, `js/node`, `js/browser` and `py`. Freestanding C11 paths must also work without the GC runtime or OS services.
 - Gate platform bridges with `meta[Platform::Targets::(...)]`. For browser-only branches use `Platform::TARGET == "js/browser"`. `Platform::IS_JS` includes Node.js.

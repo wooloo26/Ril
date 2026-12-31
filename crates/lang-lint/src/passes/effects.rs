@@ -1,4 +1,4 @@
-//! Algebraic-effects lint pass (4 default Warn + 4 opt-in Allow rules).
+//! Algebraic effects and foreign contracts.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -45,8 +45,36 @@ pub fn run(ctx: &mut LintContext<'_>) {
         if ctx.may_fire(&registry::ACCIDENTAL_STACKFUL_CTL) {
             check_accidental_stackful_ctl(ctx, env, &ctl_handlers);
         }
-        for &stmt_id in &ast.items {
-            walk_stmt(ctx, env, stmt_id, false, false, false, &ctl_handlers);
+        walk_namespace(ctx, env, &ast.items, true, false, &ctl_handlers);
+    }
+}
+
+fn walk_namespace(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    items: &[StmtId],
+    is_file: bool,
+    tagged: bool,
+    ctl_handlers: &HashMap<DefinitionId, Vec<ExprId>>,
+) {
+    // A header shared exclusively by foreign declarations has the same
+    // justification as putting the contract on each bodyless function.
+    let mut has_ffi = false;
+    let only_ffi = items.iter().all(|&id| match env.ast.stmt(id).value.kind {
+        StmtKind::ForeignUse { .. } => {
+            has_ffi = true;
+            true
+        }
+        StmtKind::Import(_) | StmtKind::ModuleForbids(_) | StmtKind::EffectAlias { .. } => true,
+        _ => false,
+    }) && has_ffi;
+    for &item in items {
+        if let StmtKind::ModuleForbids(paths) = &env.ast.stmt(item).value.kind {
+            if !only_ffi {
+                check_forbid_paths(ctx, env.typed, env.src, paths, is_file);
+            }
+        } else {
+            walk_stmt(ctx, env, item, false, tagged, ctl_handlers);
         }
     }
 }
@@ -56,7 +84,6 @@ fn walk_stmt(
     env: TypedEnv<'_>,
     stmt_id: StmtId,
     in_effect: bool,
-    in_sub: bool,
     inherited_tag: bool,
     ctl_handlers: &HashMap<DefinitionId, Vec<ExprId>>,
 ) {
@@ -83,7 +110,7 @@ fn walk_stmt(
                 );
             }
             for &h in &fun.helpers {
-                walk_stmt(ctx, env, h, false, in_sub, inherited_tag, ctl_handlers);
+                walk_stmt(ctx, env, h, false, inherited_tag, ctl_handlers);
             }
             if let Some(body) = fun.body {
                 walk_expr_for_nested_decls(ctx, env, body, inherited_tag, ctl_handlers);
@@ -166,22 +193,17 @@ fn walk_stmt(
                 }
             }
             for &op in operations {
-                walk_stmt(ctx, env, op, true, in_sub, inherited_tag, ctl_handlers);
+                walk_stmt(ctx, env, op, true, inherited_tag, ctl_handlers);
             }
         }
         StmtKind::Sub { items, .. } => {
             let sub_tagged =
                 inherited_tag || attrs_have_testing_tag(typed, ast, &spanned.value.attrs);
-            for &item in items {
-                walk_stmt(ctx, env, item, false, true, sub_tagged, ctl_handlers);
-            }
-        }
-        StmtKind::ModuleForbids(paths) => {
-            check_forbid_paths(ctx, typed, src, paths, !in_sub);
+            walk_namespace(ctx, env, items, false, sub_tagged, ctl_handlers);
         }
         StmtKind::ForeignUse { items, .. } => {
             for &item in items {
-                walk_stmt(ctx, env, item, false, in_sub, inherited_tag, ctl_handlers);
+                walk_stmt(ctx, env, item, false, inherited_tag, ctl_handlers);
             }
         }
         _ => {}
@@ -208,7 +230,7 @@ fn walk_expr_for_nested_decls(
             for &s in statements.iter().chain(helpers) {
                 match &ast.stmt(s).value.kind {
                     StmtKind::Function(_) | StmtKind::Effect { .. } | StmtKind::Sub { .. } => {
-                        walk_stmt(ctx, env, s, false, false, inherited_tag, ctl_handlers);
+                        walk_stmt(ctx, env, s, false, inherited_tag, ctl_handlers);
                     }
                     StmtKind::Expr(e) | StmtKind::Defer { body: e, .. } => {
                         walk_expr_for_nested_decls(ctx, env, *e, inherited_tag, ctl_handlers);
@@ -317,6 +339,59 @@ fn expand_forbid_path_behaviors(
                 expand_forbid_path_behaviors(typed, item, visited, out);
             }
             visited.remove(&id);
+        }
+    }
+}
+
+fn check_foreign_contract(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    id: DefinitionId,
+    fun: &Function,
+) {
+    let Some(call) = typed.callables.get(&id) else {
+        return;
+    };
+    let assumed: Vec<_> = [ForbiddenBehavior::Abort, ForbiddenBehavior::Diverge]
+        .into_iter()
+        .filter(|&b| call.forbids_behavior(b))
+        .collect();
+    if assumed.is_empty() {
+        return;
+    }
+
+    let def = typed.hir.definition(id);
+    let ast = &typed.hir.file(def.name.span.file).ast;
+    let mut paths: Vec<_> = fun.signature.obligations.forbids.iter().collect();
+    let mut add_headers = |items: &[StmtId]| {
+        for &item in items {
+            if let StmtKind::ModuleForbids(forbids) = &ast.stmt(item).value.kind {
+                paths.extend(forbids);
+            }
+        }
+    };
+    add_headers(&ast.items);
+    for (_, _, stmt) in typed.hir.enclosing_sub_stmts(def.scope) {
+        if let StmtKind::Sub { items, .. } = &ast.stmt(stmt).value.kind {
+            add_headers(items);
+        }
+    }
+
+    let names = assumed
+        .iter()
+        .map(|b| b.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut report = ctx.report(
+        &registry::UNVERIFIED_FFI_CONTRACT,
+        fun.name.span,
+        format!("foreign function `{}` assumes `@no({names})` without a checkable body", fun.name.value),
+    ).with_help("remove the unverified exclusions or document why the host implementation guarantees them");
+    for path in paths {
+        let mut behaviors = BTreeSet::new();
+        expand_forbid_path_behaviors(typed, path, &mut BTreeSet::new(), &mut behaviors);
+        if assumed.iter().any(|b| behaviors.contains(b)) {
+            report = report.with_label(path.span, "foreign assumption declared here");
         }
     }
 }
@@ -455,6 +530,12 @@ fn check_function_effects(
     }
 
     let is_decl_fn = fn_def.is_some_and(|id| typed.hir.is_decl_fn(id));
+    if is_decl_fn
+        && ctx.may_fire(&registry::UNVERIFIED_FFI_CONTRACT)
+        && let Some(id) = fn_def
+    {
+        check_foreign_contract(ctx, typed, id, fun);
+    }
 
     // 0a'. explicit_forbid_implicit_behavior & explicit_forbid_alloc_gc: require explicit
     // `-- lint: allow(...) -- <reason>` justification on outer named-fn `@no(...)` (exempting

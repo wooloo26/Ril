@@ -6,6 +6,7 @@
 use std/platform
 use std/sys
 use pkg as Compress
+use Bridge::RilZstd
 
 -- Linear streaming Zstd encoder (must be consumed by `encoder_finish` or `encoder_close`).
 pub linear type(sub) nom Encoder(.{
@@ -17,22 +18,26 @@ pub linear type(sub) nom Decoder(.{
     handle: U64,
 })
 
-ffi(c) RilZstd {
-    fn create_encoder(level: I32) @io @no(gc, ctl, panic, abort, diverge) -> U64
+sub Bridge {
+    use std/sys
 
-    fn create_decoder() @io @no(gc, ctl, panic, abort, diverge) -> U64
+    @no(Effect::Managed)
 
-    ref fn write(handle: U64, ref data: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+    pkg ffi(c) RilZstd {
+        fn create_encoder(level: I32) @io -> U64
 
-    fn finish(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn create_decoder() @io -> U64
 
-    mut fn drain(handle: U64, mut out_buf: Sys::Buffer<U8>)
-        @io @no(gc, ctl, panic, abort, diverge) -> I32
+        ref fn write(handle: U64, ref data: Sys::Buffer<U8>) @io -> I32
 
-    mut fn last_error(mut out_buf: Sys::Buffer<U8>) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        fn finish(handle: U64) @io -> I32
 
-    fn destroy(handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+        mut fn drain(handle: U64, mut out_buf: Sys::Buffer<U8>) @io -> I32
+
+        mut fn last_error(mut out_buf: Sys::Buffer<U8>) @io -> I32
+
+        fn destroy(handle: U64) @io -> I32
+    }
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]

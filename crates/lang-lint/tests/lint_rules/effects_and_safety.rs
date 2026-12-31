@@ -899,3 +899,117 @@ fn explicit_alloc_gc_route_a_covers_private_where_and_nested_fns() -> Result<(),
     );
     Ok(())
 }
+
+#[test]
+fn foreign_assumptions_distinguish_checked_boundaries_and_trace_exclusions() -> Result<(), String> {
+    let src = r"
+sub Native {
+    @no(Effect::Managed)
+    pkg ffi(c) Raw {
+        fn valid() @io -> I32
+        fn explicit() @io @no(abort) -> I32
+        fn callback(f: fn() @no(panic, abort, diverge) -> ()) @io -> ()
+    }
+}
+sub Promises {
+    @no(Terminates)
+    eff Terminates = diverge
+    pkg ffi(c) Other {
+        fn inherited() @io -> I32
+        fn combined() @io @no(abort) -> I32
+    }
+}
+ffi(c) Pure { fn all_flags() @no(all) -> U32 }
+";
+    let mut cfg = LintConfig::default();
+    let defaults = run(src, &cfg)?;
+    assert!(
+        defaults.diagnostics.iter().all(|d| !matches!(
+            d.rule.as_str(),
+            "unverified_ffi_contract" | "explicit_forbid_implicit_behavior"
+        )),
+        "{defaults:?}"
+    );
+    cfg.insert_manifest_entry("unverified_ffi_contract", "warn")?;
+    let report = run(src, &cfg)?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "unverified_ffi_contract")
+        .collect();
+    assert_eq!(hits.len(), 4, "{report:?}");
+    assert_eq!(
+        hits.iter()
+            .map(|d| &src[d.primary.start..d.primary.end])
+            .collect::<Vec<_>>(),
+        ["explicit", "inherited", "combined", "all_flags"]
+    );
+    assert!(hits.iter().all(|d| d.fixes.is_empty()));
+    assert_eq!(hits[2].labels.len(), 2);
+    assert!(hits[2].message.contains("abort, diverge"));
+    assert!(
+        hits[2]
+            .labels
+            .iter()
+            .any(|label| &src[label.span.start..label.span.end] == "Terminates")
+    );
+    Ok(())
+}
+
+#[test]
+fn foreign_assumptions_inherit_file_headers_and_require_a_local_reason() -> Result<(), String> {
+    let src = r#"
+@no(diverge)
+sub Bridge {
+    pkg ffi(c) Raw {
+        -- lint: allow(unverified_ffi_contract) -- audited bounded scalar conversion
+        fn checked(x: U8) @no(io) -> U32
+
+        -- lint: allow(unverified_ffi_contract)
+        fn unjustified() @io -> I32
+    }
+}
+"#;
+    let mut cfg = LintConfig::default();
+    cfg.insert_manifest_entry("unverified_ffi_contract", "warn")?;
+    let report = run(src, &cfg)?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "unverified_ffi_contract")
+        .collect();
+    assert_eq!(hits.len(), 1, "{report:?}");
+    assert!(hits[0].message.contains("unjustified"));
+    assert!(
+        hits[0]
+            .labels
+            .iter()
+            .any(|label| &src[label.span.start..label.span.end] == "diverge")
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "malformed_lint_directive")
+    );
+    Ok(())
+}
+
+#[test]
+fn mixed_sub_still_checks_explicit_ril_behavior_annotations() -> Result<(), String> {
+    let src = r"
+sub Bridge {
+    @no(Effect::Managed)
+    ffi(c) Raw { fn step() @io -> I32 }
+    pkg fn run() @io -> I32 { Raw::step() }
+}
+";
+    let report = run(src, &LintConfig::default())?;
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "explicit_forbid_implicit_behavior")
+    );
+    Ok(())
+}

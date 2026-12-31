@@ -99,10 +99,10 @@ fn proof_demo(xs: []int, i: int) -> int {
 
 - `eff` declares direct `fn` ops and one-shot `@ctl` ops; `@io` is the sole built-in system effect.
 - `with Eff::op = expr` / `with { ... }` / `with Io::host()` are block-scoped statements. `@ctl` handlers receive linear `k: Ctl<fn(...) -> R>`, discharged once via `Ctl::resume` or `Ctl::unwind`.
-- Implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) are inferred interprocedurally and restricted with `@no(...)` or aliases (`eff Managed = gc + ctl + panic`).
+- The compiler infers `gc`, `alloc`, `ctl`, `block`, `panic`, `abort` and `diverge` across calls. Use the prelude aliases `Effect::Managed` (`gc + ctl + panic`) and `Effect::Suspend` (`ctl + block`) to restrict behavior.
+- A single `@no(...)` at the start of a file or `sub` after its imports covers runtime functions and foreign declarations in that scope and nested scopes.
 
 ```ril
-eff Managed = gc + ctl + panic
 eff Emit { fn send(v: int) @ctl -> () }
 
 fn collect_two() -> new []int {
@@ -119,7 +119,12 @@ fn collect_two() -> new []int {
     out
 }
 
-fn pure_add(a: U32, b: U32) @no(Managed) -> int { a + b }
+sub Arithmetic {
+    @no(Effect::Managed)
+
+    pub fn add(a: U32, b: U32) -> int { a + b }
+    pub fn twice(a: U32) -> int { add(a, a) }
+}
 ```
 
 ---
@@ -198,7 +203,7 @@ use std/sync
 use std/task
 use std/time
 
-mut fn par_scale(mut xs: [n]int, factor: int) @no(ctl, block) -> () {
+mut fn par_scale(mut xs: [n]int, factor: int) @no(Effect::Suspend) -> () {
     let m = len(ref xs)
     if m <= 16 {
         for 0..m as i { xs[i] *= factor }

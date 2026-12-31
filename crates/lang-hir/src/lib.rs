@@ -1421,12 +1421,12 @@ impl Program {
         id
     }
 
-    /// Returns `(sub_inner_scope, file, sub_stmt)` for every enclosing `sub` of `scope`,
-    /// ordered from outermost to innermost.
     pub fn parent_scope(&self, id: ScopeId) -> Option<ScopeId> {
         self.scope(id).parent
     }
 
+    /// Returns `(sub_inner_scope, file, sub_stmt)` for every enclosing `sub` of `scope`,
+    /// ordered from outermost to innermost.
     pub fn enclosing_sub_stmts(&self, scope: ScopeId) -> Vec<(ScopeId, FileId, StmtId)> {
         let mut chain = Vec::new();
         let mut cur = Some(scope);
@@ -1435,7 +1435,14 @@ impl Program {
             if let Some(stmt_id) = sc.sub_stmt {
                 chain.push((s, sc.file, stmt_id));
             }
-            cur = sc.parent;
+            // An ffi namespace is non-isolated, so it has no Super link. Its
+            // declarations still inherit contracts and target gates from the
+            // scope that owns the namespace.
+            cur = sc.parent.or_else(|| {
+                self.namespace_owner
+                    .get(&s)
+                    .map(|&owner| self.definition(owner).scope)
+            });
         }
         chain.reverse();
         chain
