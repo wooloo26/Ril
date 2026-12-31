@@ -193,6 +193,11 @@ pub(super) fn needs_forwarding_closure(
     def_id: lang_hir::DefinitionId,
     explicit_args: bool,
 ) -> bool {
+    // A foreign declaration is lowered at direct call sites. Its forwarding
+    // closure supplies the Ril callable entry point needed for indirect calls.
+    if typed.hir.is_decl_fn(def_id) {
+        return true;
+    }
     let def = typed.hir.definition(def_id);
     let Some(stmt_id) = def.stmt else {
         return false;

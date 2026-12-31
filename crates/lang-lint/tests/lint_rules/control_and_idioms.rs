@@ -2103,3 +2103,27 @@ pub fn demo() -> (Ordering, U32, Ordering) {
     assert!(hits[0].message.contains("Core::compare<int>"), "{hits:?}");
     Ok(())
 }
+
+#[test]
+fn redundant_closure_keeps_foreign_entry_adapters() -> Result<(), String> {
+    let src = r"
+ffi(c) Raw {
+    fn ping() @io -> I32
+}
+fn local() -> I32 { 1 }
+pub fn forward() @io -> (I32, I32) {
+    let foreign: fn() @io -> I32 = \-> Raw::ping()
+    let ordinary: fn() -> I32 = \-> local()
+    (foreign(), ordinary())
+}
+";
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_closure")
+        .collect();
+    assert_eq!(hits.len(), 1, "{report:?}");
+    assert!(hits[0].message.contains("local"), "{hits:?}");
+    Ok(())
+}
