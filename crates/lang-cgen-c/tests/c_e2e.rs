@@ -3465,6 +3465,7 @@ fn c_target_ring_host_zero_copy_file_io_and_no_gc_rejects_conc_and_shared_cell()
 @no(gc)
 
 use std/async_io
+use std/async_io::(Host, Ring)
 use std/fd
 use std/sys
 
@@ -3489,10 +3490,16 @@ fn run_ring() @io -> I32 {{
                 wbuf[2] = 78
                 wbuf[3] = 71
                 wbuf[4] = 33
-                let op = AsyncIo::submit_write(ref fd, wbuf)
-                defer(op) AsyncIo::cancel(op)
-                AsyncIo::wait(ref op)
-                match AsyncIo::finish(op) {{
+                let op = match Ring<Host>::submit_write(ref fd, wbuf) {{
+                    Ok(pending) -> pending
+                    Err(.{{ buffer, .. }}) -> {{
+                        Sys::Buffer::free(buffer)
+                        return 4
+                    }}
+                }}
+                defer(op) Ring<Host>::cancel(op)
+                Ring<Host>::wait(ref op)
+                match Ring<Host>::finish(op) {{
                     Ok(.{{ count: n, buffer: buf }}) -> {{
                         defer Sys::Buffer::free(buf)
                         if n == 5 {{ 1 }} else {{ 0 }}
@@ -3516,10 +3523,16 @@ fn run_ring() @io -> I32 {{
         Ok(fd) -> {{
             defer Fd::close(fd)
             let Ok(rbuf) = Sys::Buffer::alloc<U8>(5, 0) else {{ Sys::exit_immediate(12) }}
-            let op = AsyncIo::submit_read(ref fd, rbuf)
-            defer(op) AsyncIo::cancel(op)
-            AsyncIo::wait(ref op)
-            match AsyncIo::finish(op) {{
+            let op = match Ring<Host>::submit_read(ref fd, rbuf) {{
+                Ok(pending) -> pending
+                Err(.{{ buffer, .. }}) -> {{
+                    Sys::Buffer::free(buffer)
+                    return 4
+                }}
+            }}
+            defer(op) Ring<Host>::cancel(op)
+            Ring<Host>::wait(ref op)
+            match Ring<Host>::finish(op) {{
                 Ok(.{{ count: n, buffer: buf }}) -> {{
                     defer Sys::Buffer::free(buf)
                     if n == 5 {{

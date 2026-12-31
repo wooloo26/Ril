@@ -249,6 +249,25 @@ fn main() @io -> () {
         "the diagnostic should use the public path at the call: {err:#?}"
     );
 
+    let nested = r#"
+use std/fd
+use std/platform
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn output() @io -> () { invoke()
+where
+    fn invoke() @io -> () { write()
+    where
+        fn write() @io -> () { let _ = Result::to_option(Fd::write_stdout(bytes"hi")) }
+    }
+}
+fn main() -> () { () }
+"#;
+    assert!(compile_ril_to_js(nested, CompileTarget::JsBrowser, Unit::Bin, "gate.ril").is_ok());
+    let active = nested.replace("Platform::NATIVE_SYS_TARGETS", "[\"js/browser\"]");
+    let err = compile_ril_to_js(&active, CompileTarget::JsBrowser, Unit::Bin, "gate.ril")
+        .expect_err("active helpers still require the descriptor capability");
+    assert!(err.iter().any(|d| d.code == Some(Code::E0911)));
+
     let bad_decl = r#"
 ffi(js/node) NodeHost {
     fn host_only() @io -> ()

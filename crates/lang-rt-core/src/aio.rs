@@ -522,8 +522,7 @@ fn submit_op(is_write: bool, fd_val: u64, buf_handle: u64) -> u64 {
             .enumerate()
             .find(|(_, s)| s.kind == OP_FREE)
         else {
-            // Table saturated: free buffer and return sentinel 0.
-            let _ = sys_buf_free(buf_handle);
+            // The caller retains the buffer when no slot is available.
             return tag_small_int(0);
         };
         let generation = slot.generation;
@@ -559,12 +558,12 @@ fn submit_op(is_write: bool, fd_val: u64, buf_handle: u64) -> u64 {
     })
 }
 
-/// Submits an asynchronous read from `fd_val` into `buf_handle` (taking linear ownership).
+/// Submits an asynchronous read from `fd_val` into `buf_handle` (taking ownership only on a nonzero ID).
 pub fn aio_submit_read(fd_val: u64, buf_handle: u64) -> u64 {
     submit_op(false, fd_val, buf_handle)
 }
 
-/// Submits an asynchronous write of `buf_handle` to `fd_val` (taking linear ownership).
+/// Submits an asynchronous write of `buf_handle` to `fd_val` (taking ownership only on a nonzero ID).
 pub fn aio_submit_write(fd_val: u64, buf_handle: u64) -> u64 {
     submit_op(true, fd_val, buf_handle)
 }
@@ -789,4 +788,30 @@ pub fn aio_cancel(op_id: u64) {
     if buf_handle != 0 {
         let _ = sys_buf_free(buf_handle);
     }
+}
+
+#[cfg(all(test, not(all(feature = "no-std", unix))))]
+#[test]
+fn full_table_leaves_the_original_buffer_available_for_retry() {
+    use crate::{sys_buf_alloc, sys_buf_get};
+    let word = tag_small_int;
+    // An invalid descriptor queues an immediate error without starting I/O.
+    let fd = word(-1);
+    let mut pending = [0; MAX_AIO_OPS];
+    for slot in &mut pending {
+        let buf = sys_buf_alloc(word(1), word(0), word(1), word(0));
+        assert_ne!(buf, word(0));
+        *slot = aio_submit_read(fd, buf);
+        assert_ne!(*slot, word(0));
+    }
+    let retry = sys_buf_alloc(word(1), word(42), word(1), word(0));
+    assert_ne!(retry, word(0));
+    assert_eq!(aio_submit_write(fd, retry), word(0));
+    assert_eq!(sys_buf_get(retry, word(0)), word(42));
+    for op in pending {
+        aio_cancel(op);
+    }
+    let op = aio_submit_write(fd, retry);
+    assert_ne!(op, word(0));
+    aio_cancel(op);
 }

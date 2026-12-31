@@ -5,6 +5,7 @@
 -- (`AsyncIo::simulate`, `AsyncIo::host`, `linear AsyncIo::Operation`, static defer auto-disarm).
 
 use std/async_io
+use std/async_io::(Host, Ring, Simulated)
 use std/bits
 use std/fd
 use std/fd::Fd
@@ -401,7 +402,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
     with Time::simulate(0)
 
     AsyncIo::simulate(50, bytes"ring_dma", \-> {
-        -- 1. Normal completion: `AsyncIo::finish(op)` disarms `defer(op) AsyncIo::cancel(op)`.
+        -- 1. Normal completion: `Ring<Simulated>::finish(op)` disarms `defer(op) Ring<Simulated>::cancel(op)`.
         let Ok(fd) = open_path(bytes"/dev/null", Fd::O_RDONLY, 0) else {
             panic("failed to open /dev/null")
         }
@@ -409,10 +410,16 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
         let Ok(buf) = Sys::Buffer::alloc<U8>(16, 0) else {
             panic("alloc buf failed")
         }
-        let op = AsyncIo::submit_read(ref fd, buf)
-        defer(op) AsyncIo::cancel(op)
-        AsyncIo::wait(ref op)
-        match AsyncIo::finish(op) {
+        let op = match Ring<Simulated>::submit_read(ref fd, buf) {
+            Ok(pending) -> pending
+            Err(.{ error, buffer }) -> {
+                Sys::Buffer::free(buffer)
+                Test::fail(Fd::message(error))
+            }
+        }
+        defer(op) Ring<Simulated>::cancel(op)
+        Ring<Simulated>::wait(ref op)
+        match Ring<Simulated>::finish(op) {
             Ok(.{ count: n, buffer: out_buf }) -> {
                 defer Sys::Buffer::free(out_buf)
                 Test::assert_eq(n, 8)
@@ -427,7 +434,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
         Test::assert_eq(Time::now_ms(), 50)
     })
 
-    -- 2. Timeout unwind: `defer(op) AsyncIo::cancel(op)` reclaims & frees `buf`!
+    -- 2. Timeout unwind: `defer(op) Ring<Simulated>::cancel(op)` reclaims & frees `buf`!
     let timed = Time::sleep_budget(10, \-> {
         AsyncIo::simulate(50, bytes"ring_dma", \-> {
             let Ok(fd2) = open_path(bytes"/dev/null", Fd::O_RDONLY, 0) else {
@@ -437,10 +444,16 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
             let Ok(buf2) = Sys::Buffer::alloc<U8>(16, 0) else {
                 panic("alloc buf2 failed")
             }
-            let op2 = AsyncIo::submit_read(ref fd2, buf2)
-            defer(op2) AsyncIo::cancel(op2)
-            AsyncIo::wait(ref op2)
-            match AsyncIo::finish(op2) {
+            let op2 = match Ring<Simulated>::submit_read(ref fd2, buf2) {
+                Ok(pending) -> pending
+                Err(.{ error, buffer }) -> {
+                    Sys::Buffer::free(buffer)
+                    Test::fail(Fd::message(error))
+                }
+            }
+            defer(op2) Ring<Simulated>::cancel(op2)
+            Ring<Simulated>::wait(ref op2)
+            match Ring<Simulated>::finish(op2) {
                 Ok(.{ count: n, buffer: b }) -> {
                     Sys::Buffer::free(b)
                     n
@@ -474,10 +487,16 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
             panic("alloc wbuf failed")
         }
         fill_ascii(mut wbuf, bytes"RING_OK!")
-        let wop = AsyncIo::submit_write(ref wfd, wbuf)
-        defer(wop) AsyncIo::cancel(wop)
-        AsyncIo::wait(ref wop)
-        match AsyncIo::finish(wop) {
+        let wop = match Ring<Host>::submit_write(ref wfd, wbuf) {
+            Ok(pending) -> pending
+            Err(.{ error, buffer }) -> {
+                Sys::Buffer::free(buffer)
+                Test::fail(Fd::message(error))
+            }
+        }
+        defer(wop) Ring<Host>::cancel(wop)
+        Ring<Host>::wait(ref wop)
+        match Ring<Host>::finish(wop) {
             Ok(.{ count: n, buffer: buf }) -> {
                 defer Sys::Buffer::free(buf)
                 Test::assert_eq(n, 8)
@@ -497,10 +516,16 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
         let Ok(rbuf) = Sys::Buffer::alloc<U8>(8, 0) else {
             panic("alloc rbuf failed")
         }
-        let rop = AsyncIo::submit_read(ref rfd, rbuf)
-        defer(rop) AsyncIo::cancel(rop)
-        AsyncIo::wait(ref rop)
-        match AsyncIo::finish(rop) {
+        let rop = match Ring<Host>::submit_read(ref rfd, rbuf) {
+            Ok(pending) -> pending
+            Err(.{ error, buffer }) -> {
+                Sys::Buffer::free(buffer)
+                Test::fail(Fd::message(error))
+            }
+        }
+        defer(rop) Ring<Host>::cancel(rop)
+        Ring<Host>::wait(ref rop)
+        match Ring<Host>::finish(rop) {
             Ok(.{ count: n, buffer: buf }) -> {
                 defer Sys::Buffer::free(buf)
                 Test::assert_eq(n, 8)
@@ -625,10 +650,16 @@ fn test_ring_with_host_cooperative_in_conc() @io -> () {
             panic("alloc wbuf failed")
         }
         fill_ascii(mut wbuf, bytes"COOP!!")
-        let wop = AsyncIo::submit_write(ref wfd, wbuf)
-        defer(wop) AsyncIo::cancel(wop)
-        AsyncIo::wait(ref wop)
-        match AsyncIo::finish(wop) {
+        let wop = match Ring<Host>::submit_write(ref wfd, wbuf) {
+            Ok(pending) -> pending
+            Err(.{ error, buffer }) -> {
+                Sys::Buffer::free(buffer)
+                Test::fail(Fd::message(error))
+            }
+        }
+        defer(wop) Ring<Host>::cancel(wop)
+        Ring<Host>::wait(ref wop)
+        match Ring<Host>::finish(wop) {
             Ok(.{ count: n, buffer: buf }) -> {
                 defer Sys::Buffer::free(buf)
                 Test::assert_eq(n, 6)
@@ -1279,4 +1310,53 @@ fn test_task_spawn_and_join_linear_move_and_prestart_cancel_zero_leak() -> () {
         Test::assert(Array::contains(final_events, 301))
         Test::assert(Array::contains(final_events, 302))
     })
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+meta[Test::Case, Test::tag("io")]
+fn test_ring_with_independent_simulated_completions() @io -> () {
+    with Time::simulate(0)
+    AsyncIo::simulate(payload: bytes"B", action: \-> {
+        let first = AsyncIo::simulate(payload: bytes"AA", action: \-> {
+            let fd = open()
+            defer Fd::close(fd)
+            submit(ref fd)
+        })
+        defer(first) Ring<Simulated>::cancel(first)
+        let fd = open()
+        defer Fd::close(fd)
+        let second = submit(ref fd)
+        defer(second) Ring<Simulated>::cancel(second)
+        check(first, 2, 'A')
+        check(second, 1, 'B')
+    })
+where
+    fn open() @io -> Fd {
+        Test::expect_ok(open_path(bytes"/dev/null", Fd::O_RDONLY, 0))
+    }
+
+    ref fn submit(ref fd: Fd) @Ring<Simulated> -> AsyncIo::Operation<Simulated> {
+        let buf = Test::expect_ok(Sys::Buffer::alloc<U8>(2, 0))
+        match Ring<Simulated>::submit_read(ref fd, buf) {
+            Ok(op) -> op
+            Err(.{ error, buffer }) -> {
+                Sys::Buffer::free(buffer)
+                Test::fail(Fd::message(error))
+            }
+        }
+    }
+
+    fn check(op: AsyncIo::Operation<Simulated>, expected: U62, byte: U8) @Ring<Simulated> -> () {
+        match Ring<Simulated>::finish(op) {
+            Ok(.{ count, buffer }) -> {
+                defer Sys::Buffer::free(buffer)
+                Test::assert_eq(count, expected)
+                Test::assert_eq(buffer?[0], Some(byte))
+            }
+            Err(.{ error, buffer }) -> {
+                Sys::Buffer::free(buffer)
+                Test::fail(Fd::message(error))
+            }
+        }
+    }
 }

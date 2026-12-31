@@ -1,143 +1,140 @@
--- Zero-copy asynchronous I/O rings (`io_uring` / `poll` fallback) and deterministic ring simulation.
+-- Zero-copy asynchronous I/O rings and deterministic simulation.
 
-use std/core::U64_MAX
+use std/core::U62_MAX
 use std/fd
 use std/fd::Fd
 pub use std/fd::Error
 use std/sys
 use std/time
 
--- Must-consume handle owning an in-flight zero-copy async I/O buffer; finish with `finish` or cancel via `defer`.
-meta[Meta::NonPortable]
-pub linear type(sub) nom Operation(U64)
+-- Selects the host operation table.
+pub type nom Host
 
--- Successful async I/O completion returning byte count transferred and the reclaimed buffer.
+-- Selects deterministic in-memory completions.
+pub type nom Simulated
+
+-- The buffer returned on success, with the number of bytes transferred.
 pub type Completion = .{ count: U62, buffer: Sys::Buffer<U8> }
 
--- Failed async I/O completion returning the error and the reclaimed buffer without leaking.
+-- Failed submission or completion. The caller recovers its original buffer.
 pub type Failure = .{ error: Error, buffer: Sys::Buffer<U8> }
 
-ref fn submit_read_raw(ref fd: Fd, buf: Sys::Buffer<U8>) @io -> U64
-ref fn submit_write_raw(ref fd: Fd, buf: Sys::Buffer<U8>) @io -> U64
-fn wait_raw(op_id: U64) @io -> ()
-fn finish_raw(op_id: U64) @io -> (Fd::RawIoResult, Sys::Buffer<U8>)
-fn cancel_raw(op_id: U64) @io -> ()
-
--- Zero-copy asynchronous I/O capability effect.
-pub eff AsyncIo {
-    ref fn submit_read(ref fd: Fd, buf: Sys::Buffer<U8>) -> Operation
-    ref fn submit_write(ref fd: Fd, buf: Sys::Buffer<U8>) -> Operation
-    ref fn wait(ref op: Operation) @ctl -> ()
-    fn finish(op: Operation) -> !<Completion, Failure>
-    fn cancel(op: Operation) -> ()
+-- A simulated request owns its result directly. Host requests own a live
+-- table slot. Matching the backend rules out the other representation.
+type sum State<B> {
+    Submitted(1..=U62_MAX) -> State<Host>
+    Ready(Completion) -> State<Simulated>
 }
 
-pub use AsyncIo::*
+-- Call finish or cancel exactly once, with the submitting backend.
+meta[Meta::NonPortable]
+pub linear type(sub) nom Operation<B>(State<B>)
 
--- Bridges `AsyncIo` to the host kernel asynchronous I/O ring (`io_uring` with `poll` fallback).
-pub with fn host() @io @with(AsyncIo) -> () {
+ref fn submit_read_raw(ref fd: Fd, ref buf: Sys::Buffer<U8>) @io -> U62
+ref fn submit_write_raw(ref fd: Fd, ref buf: Sys::Buffer<U8>) @io -> U62
+fn wait_raw(op_id: U62) @io -> ()
+fn finish_raw(op_id: U62) @io -> (Fd::RawIoResult, Sys::Buffer<U8>)
+fn cancel_raw(op_id: U62) @io -> ()
+
+-- A submission either transfers the buffer to a linear operation or gives it
+-- back in Failure. A full host table reports WouldBlock and can be retried.
+pub eff Ring<B> {
+    ref fn submit_read(ref fd: Fd, buf: Sys::Buffer<U8>) -> !<Operation<B>, Failure>
+    ref fn submit_write(ref fd: Fd, buf: Sys::Buffer<U8>) -> !<Operation<B>, Failure>
+    ref fn wait(ref op: Operation<B>) @ctl -> ()
+    fn finish(op: Operation<B>) -> !<Completion, Failure>
+    fn cancel(op: Operation<B>) -> ()
+}
+
+fn submitted(id: U62, buffer: Sys::Buffer<U8>) -> !<Operation<Host>, Failure> {
+    if id == 0 {
+        return Err(Failure.{ error: Error::WouldBlock, buffer })
+    }
+    -- The host table takes ownership only on success.
+    let Sys::Buffer::(_handle) = buffer
+    Ok(Operation::(State::Submitted(id)))
+}
+
+-- Bridges Ring<Host> to io_uring or the host polling fallback.
+pub with fn host() @io @with(Ring<Host>) -> () {
     with {
-        AsyncIo::submit_read = \ref fd, buf -> Operation::(submit_read_raw(ref fd, buf))
-        AsyncIo::submit_write = \ref fd, buf -> Operation::(submit_write_raw(ref fd, buf))
-        @ctl AsyncIo::wait = \ref op, k -> {
-            wait_raw(op._)
+        Ring<Host>::submit_read = \ref fd, buf -> {
+            let id = submit_read_raw(ref fd, ref buf)
+            submitted(id, buf)
+        }
+        Ring<Host>::submit_write = \ref fd, buf -> {
+            let id = submit_write_raw(ref fd, ref buf)
+            submitted(id, buf)
+        }
+        @ctl Ring<Host>::wait = \ref op, k -> {
+            match ref op._ {
+                State::Submitted(id) -> wait_raw(id)
+            }
             Ctl::resume(k)
         }
-        AsyncIo::finish = \op -> {
-            let Operation::(id) = op
+        Ring<Host>::finish = \op -> {
+            let Operation::(state) = op
+            let id = match state {
+                State::Submitted(token) -> token
+            }
             let (rc, buffer) = finish_raw(id)
-            if rc >= 0 {
-                Ok(Completion.{ count: rc, buffer })
-            } else {
-                Err(Failure.{ error: Fd::decode_error(rc), buffer })
+            match {
+                rc < 0 -> Err(Failure.{ error: Fd::decode_error(rc), buffer })
+                rc > len(ref buffer) -> Err(Failure.{ error: Error::InvalidInput, buffer })
+                _ -> Ok(Completion.{ count: rc, buffer })
             }
         }
-        AsyncIo::cancel = \op -> {
-            let Operation::(id) = op
-            cancel_raw(id)
+        Ring<Host>::cancel = \op -> {
+            let Operation::(state) = op
+            match state {
+                State::Submitted(id) -> cancel_raw(id)
+            }
         }
     }
 }
 
--- Runs `action` against a deterministic virtual I/O ring simulator with scripted `payload` and `latency_ms`.
+-- Runs action with Ring<Simulated> using a scripted read payload and wait latency.
 pub fn simulate<T, @E>(
     latency_ms: U62 = 0,
     payload: bytes = bytes"",
-    action: fn() @AsyncIo @E &.. -> via T,
+    action: fn() @Ring<Simulated> @E &.. -> via T,
 ) @Time::Sleep @E @gc -> via(action) T {
-    let mut next_id = IdGen.{ var cur: 1 }
-    let mut bufs: [U64: I64] = [:]
-    let mut counts: [U64: U62] = [:]
-    defer drain_simulation_buffers(mut bufs)
     with {
-        AsyncIo::submit_read = ^mut \ref _fd, buf -> {
-            let id = alloc_op_id(mut next_id)
-            let mut b = buf
-            let blen = len(ref b)
-            let plen = len(payload)
-            let n = if plen < blen { plen } else { blen }
-            for 0..n as i {
-                b[i] = payload[i]
+        Ring<Simulated>::submit_read = \ref _fd, buf -> {
+            let mut dst = buf
+            let cap = len(ref dst)
+            let count = if len(payload) < cap { len(payload) } else { cap }
+            for 0..count as i {
+                dst[i] = payload[i]
             }
-            let Sys::Buffer::(h) = b
-            bufs[id] = h
-            counts[id] = n
-            Operation::(id)
+            -- End the mutable view before storing the linear buffer in the operation.
+            let Sys::Buffer::(handle) = dst
+            let done = Completion.{ count, buffer: Sys::Buffer::(handle) }
+            Ok(Operation::(State::Ready(done)))
         }
-        AsyncIo::submit_write = ^mut \ref _fd, buf -> {
-            let id = alloc_op_id(mut next_id)
-            let n = len(ref buf)
-            let Sys::Buffer::(h) = buf
-            bufs[id] = h
-            counts[id] = n
-            Operation::(id)
+        Ring<Simulated>::submit_write = \ref _fd, buffer -> {
+            let count = len(ref buffer)
+            Ok(Operation::(State::Ready(Completion.{ count, buffer })))
         }
-        @ctl AsyncIo::wait = \ref _op, k -> {
+        @ctl Ring<Simulated>::wait = \ref _op, k -> {
             defer(k) Ctl::unwind(k)
             if latency_ms > 0 {
                 Time::sleep_ms(latency_ms)
             }
             Ctl::resume(k)
         }
-        AsyncIo::finish = ^mut \op -> {
-            let Operation::(id) = op
-            let count = counts?[id] ?? 0
-            let _ = Map::remove(mut counts, id)
-            match Map::remove(mut bufs, id) {
-                Some(h) -> Ok(Completion.{ count, buffer: Sys::Buffer::(h) })
-                None -> {
-                    match Sys::Buffer::alloc<U8>(0, 0) {
-                        Ok(fallback) -> Err(Failure.{ error: Error::Closed, buffer: fallback })
-                        Err(_) -> panic("async_io simulate zero-length fallback alloc failed")
-                    }
-                }
+        Ring<Simulated>::finish = \op -> {
+            let Operation::(state) = op
+            match state {
+                State::Ready(done) -> Ok(done)
             }
         }
-        AsyncIo::cancel = ^mut \op -> {
-            let Operation::(id) = op
-            let _ = Map::remove(mut counts, id)
-            if let Some(h) = Map::remove(mut bufs, id) {
-                Sys::Buffer::free<U8>(Sys::Buffer::(h))
+        Ring<Simulated>::cancel = \op -> {
+            let Operation::(state) = op
+            match state {
+                State::Ready(.{ buffer, .. }) -> Sys::Buffer::free(buffer)
             }
         }
     }
     action()
-where
-    type IdGen = .{ var cur: U64 }
-
-    mut fn alloc_op_id(mut g: IdGen) -> U64 {
-        let id = g.cur
-        if id < U64_MAX {
-            g.cur = id + 1
-        }
-        id
-    }
-}
-
-mut fn drain_simulation_buffers(mut m: [U64: I64]) @gc -> () {
-    for 0..len(ref m) {
-        if let Some(_, h) = Map::pop_entry(mut m) {
-            Sys::Buffer::free<U8>(Sys::Buffer::(h))
-        }
-    }
 }

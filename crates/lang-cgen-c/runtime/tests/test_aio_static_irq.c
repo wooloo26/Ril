@@ -39,6 +39,32 @@ static void test_aio_pipe_roundtrip_and_cancel(void) {
     ril_core_rt_destroy(&rt);
 }
 
+static void test_aio_full_table_preserves_buffer(void) {
+    RilCoreRuntime rt;
+    ril_core_rt_init(&rt);
+    uint64_t pending[RIL_AIO_CAPACITY];
+    const uint64_t one = ril_tag_int(1);
+    const uint64_t zero = ril_tag_int(0);
+    const uint64_t fd = ril_tag_int(-1);
+    for (size_t i = 0; i < RIL_AIO_CAPACITY; i++) {
+        uint64_t buf = ril_sys_buf_alloc(&rt, one, zero, one, zero);
+        ASSERT_TRUE(buf != zero);
+        pending[i] = ril_aio_submit_read(&rt, fd, buf);
+        ASSERT_TRUE(pending[i] != zero);
+    }
+    uint64_t retry = ril_sys_buf_alloc(&rt, one, ril_tag_int(42), one, zero);
+    ASSERT_TRUE(retry != zero);
+    ASSERT_EQ_U64(ril_aio_submit_write(&rt, fd, retry), zero);
+    ASSERT_EQ_U64(ril_sys_buf_get(&rt, retry, zero), ril_tag_int(42));
+    for (size_t i = 0; i < RIL_AIO_CAPACITY; i++) {
+        (void)ril_aio_cancel(&rt, pending[i]);
+    }
+    uint64_t op = ril_aio_submit_write(&rt, fd, retry);
+    ASSERT_TRUE(op != zero);
+    (void)ril_aio_cancel(&rt, op);
+    ril_core_rt_destroy(&rt);
+}
+
 static void test_static_critical_and_irq_ring(void) {
     RilCoreRuntime rt;
     ril_core_rt_init(&rt);
@@ -77,6 +103,7 @@ static void test_static_critical_and_irq_ring(void) {
 
 int main(void) {
     RUN_TEST(test_aio_pipe_roundtrip_and_cancel);
+    RUN_TEST(test_aio_full_table_preserves_buffer);
     RUN_TEST(test_static_critical_and_irq_ring);
     FINISH_TESTS("test_aio_static_irq");
 }

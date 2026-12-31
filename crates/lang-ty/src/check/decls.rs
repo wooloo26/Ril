@@ -714,6 +714,9 @@ impl Checker<'_> {
         self.collect_export_proofs(local.ctx.file, id, fun);
         if let Some(body) = fun.body {
             let infer_mark = self.pending_infer_checks.len();
+            if env.fn_ctx.enclosing_fn.is_some() && !self.hir.is_stdlib_file(env.ctx.file) {
+                local.fn_ctx_mut().enclosing_target_inactive = self.is_caller_target_inactive(env);
+            }
             local.fn_ctx_mut().current_fn = Some(id);
             local.fn_ctx_mut().enclosing_fn = Some(id);
             local.fn_ctx_mut().inline_sct_safe = true;

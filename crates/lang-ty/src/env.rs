@@ -121,6 +121,8 @@ impl Default for CheckFlags {
 pub(super) struct FnCtx {
     pub(super) current_fn: Option<DefinitionId>,
     pub(super) enclosing_fn: Option<DefinitionId>,
+    /// A target gate on an outer function also applies to its local helpers.
+    pub(super) enclosing_target_inactive: bool,
     pub(super) inline_sct_safe: bool,
     pub(super) param_defs: HashSet<DefinitionId>,
     pub(super) current_mut_params: HashSet<DefinitionId>,

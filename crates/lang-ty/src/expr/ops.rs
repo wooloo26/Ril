@@ -11,7 +11,10 @@ use crate::{
 };
 
 impl Checker<'_> {
-    fn is_caller_target_inactive(&mut self, env: &Env) -> bool {
+    pub(crate) fn is_caller_target_inactive(&mut self, env: &Env) -> bool {
+        if env.fn_ctx.enclosing_target_inactive {
+            return true;
+        }
         for fn_id in [env.fn_ctx.current_fn, env.fn_ctx.enclosing_fn]
             .into_iter()
             .flatten()

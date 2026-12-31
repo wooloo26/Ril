@@ -5216,12 +5216,15 @@ use std/async_io
 use std/fd::Fd
 use std/sys
 
-ref fn bad(ref fd: Fd) @AsyncIo::AsyncIo @io -> () {
+ref fn bad(ref fd: Fd) @AsyncIo::Ring<AsyncIo::Host> @io -> () {
     let Ok(buf) = Sys::Buffer::alloc<U8>(8, 0) else {
         Sys::exit_immediate(12)
     }
-    let op = AsyncIo::submit_read(ref fd, buf)
-    AsyncIo::wait(ref op)
+    let op = match AsyncIo::Ring<AsyncIo::Host>::submit_read(ref fd, buf) {
+        Ok(pending) -> pending
+        Err(.{ buffer, .. }) -> return Sys::Buffer::free(buffer)
+    }
+    AsyncIo::Ring<AsyncIo::Host>::wait(ref op)
 }
 
 -- @case d1_recur_in_diverge_rejected_e0120 compile-fail E0120
@@ -6354,4 +6357,36 @@ fn bad() -> () {
         }
         close(h)
     }
+}
+
+-- @case aio_backend_is_part_of_the_operation_type compile-fail E0301
+use std/async_io::(Host, Operation, Ring, Simulated)
+fn invalid(op: Operation<Simulated>) @Ring<Host> -> () {
+    Ring<Host>::cancel(op)
+}
+
+-- @case aio_failed_submission_still_owns_its_buffer compile-fail E0625
+use std/async_io::(Host, Ring)
+use std/fd::Fd
+use std/sys
+ref fn invalid(ref fd: Fd, buf: Sys::Buffer<U8>) @Ring<Host> -> () {
+    match Ring<Host>::submit_write(ref fd, buf) {
+        Ok(op) -> Ring<Host>::cancel(op)
+        Err(_) -> ()
+    }
+}
+
+-- @case aio_host_submission_and_reclamation_need_no_allocation compile-pass
+use std/async_io
+use std/async_io::(Host, Ring)
+use std/fd::Fd
+use std/sys
+
+ref fn transfer(ref fd: Fd, buffer: Sys::Buffer<U8>) @io @no(alloc)
+    -> !<AsyncIo::Completion, AsyncIo::Failure> {
+    with AsyncIo::host()
+    let op = Ring<Host>::submit_write(ref fd, buffer)?
+    defer(op) Ring<Host>::cancel(op)
+    Ring<Host>::wait(ref op)
+    Ring<Host>::finish(op)
 }

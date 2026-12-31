@@ -32,7 +32,8 @@ typedef struct {
     int64_t result;
 } RilAioOpSlot;
 
-static RilAioOpSlot ril_aio_slots[256];
+enum { RIL_AIO_CAPACITY = 256 };
+static RilAioOpSlot ril_aio_slots[RIL_AIO_CAPACITY];
 
 static inline int64_t ril_aio_norm_errno(int err) {
     switch (err) {
@@ -81,7 +82,7 @@ static inline int64_t ril_aio_norm_errno(int err) {
 
 static inline uint64_t ril_aio_submit_common(uint8_t kind, uint64_t fd_val, uint64_t buf_handle) {
     int32_t fd = (int32_t)ril_untag_int(fd_val);
-    for (size_t i = 0u; i < 256u; i++) {
+    for (size_t i = 0u; i < RIL_AIO_CAPACITY; i++) {
         if (ril_aio_slots[i].kind == 0u) {
             uint32_t g = ril_aio_slots[i].gen ? ril_aio_slots[i].gen : 1u;
             ril_aio_slots[i].kind = kind;
@@ -94,7 +95,7 @@ static inline uint64_t ril_aio_submit_common(uint8_t kind, uint64_t fd_val, uint
             return ril_tag_int((int64_t)raw);
         }
     }
-    (void)ril_sys_buf_free(NULL, buf_handle);
+    /* No free slot. The caller retains the buffer. */
     return ril_tag_int(0);
 }
 
@@ -113,7 +114,7 @@ static inline uint64_t ril_aio_wait(RilCoreRuntime *rt, uint64_t op_id) {
     uint64_t raw = (uint64_t)ril_untag_int(op_id);
     size_t idx = (size_t)(raw & 0xFFFFu);
     uint32_t gen = (uint32_t)(raw >> 16u);
-    if (idx == 0u || idx > 256u) return RIL_TAG_UNIT;
+    if (idx == 0u || idx > RIL_AIO_CAPACITY) return RIL_TAG_UNIT;
     RilAioOpSlot *s = &ril_aio_slots[idx - 1u];
     if (s->kind == 0u || s->gen != gen || s->done) return RIL_TAG_UNIT;
     RilSysBufHeader *b = (RilSysBufHeader *)ril_decode_ptr(s->buf_handle);
@@ -137,7 +138,7 @@ static inline uint64_t ril_aio_finish(RilCoreRuntime *rt, uint64_t op_id, uint64
     uint64_t raw = (uint64_t)ril_untag_int(op_id);
     size_t idx = (size_t)(raw & 0xFFFFu);
     uint32_t gen = (uint32_t)(raw >> 16u);
-    if (idx == 0u || idx > 256u) {
+    if (idx == 0u || idx > RIL_AIO_CAPACITY) {
         if (out_buf) *(uint64_t *)(uintptr_t)out_buf = 0u;
         return ril_tag_int(-11);
     }
@@ -158,7 +159,7 @@ static inline uint64_t ril_aio_cancel(RilCoreRuntime *rt, uint64_t op_id) {
     uint64_t raw = (uint64_t)ril_untag_int(op_id);
     size_t idx = (size_t)(raw & 0xFFFFu);
     uint32_t gen = (uint32_t)(raw >> 16u);
-    if (idx == 0u || idx > 256u) return RIL_TAG_UNIT;
+    if (idx == 0u || idx > RIL_AIO_CAPACITY) return RIL_TAG_UNIT;
     RilAioOpSlot *s = &ril_aio_slots[idx - 1u];
     if (s->kind == 0u || s->gen != gen) return RIL_TAG_UNIT;
     uint64_t bh = s->buf_handle;
