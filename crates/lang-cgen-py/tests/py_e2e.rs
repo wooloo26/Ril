@@ -1698,3 +1698,28 @@ fn main() @io -> () {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "true|102|30|-7|6|true");
 }
+
+#[test]
+fn py_e2e_short_record_f64_fields_not_bitcast() {
+    let source = r#"
+use std/io
+
+type nom Route(.{
+    path: str,
+    weight: f64,
+})
+
+fn main() @io -> () {
+    with Io::output_host()
+    let r = Route::(.{ path: "/api", weight: 1.5 })
+    let s = "{r._.path}:{r._.weight}"
+    let eq = r == Route::(.{ path: "/api", weight: 1.5 })
+    Io::println("{s}|{eq}")
+}
+"#;
+    let out = compile_ril_to_py(source, Unit::Bin, "short_rec_f64_py.ril")
+        .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_py(&out.py, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "/api:1.5|true");
+}

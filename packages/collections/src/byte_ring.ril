@@ -1,0 +1,237 @@
+-- Zero-GC, zero-alloc circular byte ring buffers (`collections/byte_ring`).
+--
+-- Provides:
+-- - `Ring`: flat 16-byte `@no(gc, alloc)` ring state operating over any caller-owned `[N]U8` stack
+--   buffer, dynamic `[]U8`, or heap `Sys::Buffer<U8>` (compiles cleanly to strict C11 `--freestanding`).
+-- - `alloc_buffer` / `free_buffer` / `buf_*`: `@no(gc)` `linear Sys::Buffer<U8>` heap backing helpers.
+-- - `OwnedRing`: single-handle `@gc` circular byte buffer backed by a heap `[]U8`.
+
+use std/sys
+use pkg as Collections
+
+-- Flat 16-byte `@no(gc, alloc)` circular ring cursor operating over a caller-owned byte buffer.
+pub type(sub) nom Ring(.{
+    var head: U62,
+    var count: U62,
+})
+
+-- Creates an empty `Ring` state (zero GC, zero allocation).
+pub fn create() @no(gc, alloc) -> new Ring {
+    Ring::(.{ var head: 0, var count: 0 })
+}
+
+-- Allocates a zero-GC `linear Sys::Buffer<U8>` backing buffer of `cap` bytes (`cap >= 1`).
+pub fn alloc_buffer(cap: U62) @no(gc) -> !<Sys::Buffer<U8>, Collections::Error> {
+    if cap == 0 {
+        return Err(Collections::Error::CapacityExceeded)
+    }
+    let zero: U8 = 0
+    match Sys::Buffer::alloc<U8>(cap, zero) {
+        Ok(buf) -> Ok(buf)
+        Err(_) -> Err(Collections::Error::OutOfMemory)
+    }
+}
+
+-- Frees a `Sys::Buffer<U8>` previously allocated with `alloc_buffer`.
+pub fn free_buffer(buf: Sys::Buffer<U8>) @no(gc) -> () {
+    Sys::Buffer::free(buf)
+}
+
+-- Returns the number of unread bytes currently buffered in `r`.
+pub ref fn size(ref r: Ring) @no(gc, alloc) -> U62 {
+    r._.count
+}
+
+-- Returns the remaining free space in `buf` given ring state `r`.
+pub ref fn free_space(ref r: Ring, ref buf: []U8) @no(gc, alloc) -> U62 {
+    let cap = len(ref buf)
+    if r._.count <= cap { cap - r._.count } else { 0 }
+}
+
+-- Reports whether `r` contains no buffered bytes.
+pub ref fn is_empty(ref r: Ring) @no(gc, alloc) -> bool {
+    r._.count == 0
+}
+
+-- Reports whether `r` has filled `buf`.
+pub ref fn is_full(ref r: Ring, ref buf: []U8) @no(gc, alloc) -> bool {
+    r._.count >= len(ref buf)
+}
+
+-- Resets `r` to empty without zeroing backing storage.
+pub mut fn clear(mut r: Ring) @no(gc, alloc) -> () {
+    r._.head = 0
+    r._.count = 0
+}
+
+-- Appends one byte into `buf` via `r`, returning `false` if full.
+pub mut fn push(mut r: Ring, mut buf: [n]U8, byte: U8) @no(gc, alloc) -> bool
+where -> Len<buf> == Len<Pre<buf>> {
+    let cap = len(ref buf)
+    let c = r._.count
+    if c >= cap || cap == 0 {
+        return false
+    }
+    let h = r._.head % cap
+    let rem_to_end = cap - h
+    let tail = if c < rem_to_end { h + c } else { c - rem_to_end }
+    buf[tail] = byte
+    r._.count = c + 1
+    true
+}
+
+-- Removes and returns the oldest byte from `buf` via `r`, or `None` if empty.
+pub mut fn pop(mut r: Ring, ref buf: []U8) @no(gc, alloc) -> ?U8 {
+    let cap = len(ref buf)
+    let c = r._.count
+    if c == 0 || cap == 0 {
+        return None
+    }
+    let idx = r._.head % cap
+    let b = buf[idx]
+    r._.head = if idx < cap - 1 { idx + 1 } else { 0 }
+    r._.count = c - 1
+    Some(b)
+}
+
+-- Peeks at the oldest byte in `buf` via `r` without removing it.
+pub ref fn peek(ref r: Ring, ref buf: []U8) @no(gc, alloc) -> ?U8 {
+    let cap = len(ref buf)
+    if r._.count == 0 || cap == 0 {
+        return None
+    }
+    Some(buf[r._.head % cap])
+}
+
+-- Writes up to `count` bytes from `src[offset..]` into `(r, buf)`, returning bytes written.
+pub mut fn write_slice(
+    mut r: Ring,
+    mut buf: [n]U8,
+    ref src: []U8,
+    offset: U62,
+    count: U62,
+) @no(gc, alloc) -> U62
+where -> Len<buf> == Len<Pre<buf>> {
+    let src_len = len(ref src)
+    if offset >= src_len {
+        return 0
+    }
+    let avail = src_len - offset
+    let want = if count < avail { count } else { avail }
+    let space = free_space(ref r, ref buf)
+    let take = if want < space { want } else { space }
+    var written: U62 = 0
+    for 0..take as i {
+        if push(mut r, mut buf, src[offset + i]) {
+            written += 1
+        }
+    }
+    written
+}
+
+-- Reads up to `count` bytes from `(r, buf)` into `dst[offset..]`, returning bytes read.
+pub mut fn read_slice(
+    mut r: Ring,
+    ref buf: []U8,
+    mut dst: [n]U8,
+    offset: U62,
+    count: U62,
+) @no(gc, alloc) -> U62
+where -> Len<dst> == Len<Pre<dst>> {
+    let dst_len = len(ref dst)
+    if offset >= dst_len {
+        return 0
+    }
+    let avail = dst_len - offset
+    let want = if count < avail { count } else { avail }
+    let buffered = r._.count
+    let take = if want < buffered { want } else { buffered }
+    var read_n: U62 = 0
+    for 0..take as i {
+        if let Some(b) = pop(mut r, ref buf) {
+            dst[offset + i] = b
+            read_n += 1
+        }
+    }
+    read_n
+}
+
+-- Returns remaining free space in a heap `Sys::Buffer<U8>` backing buffer.
+pub ref fn buf_free_space(ref r: Ring, ref buf: Sys::Buffer<U8>) @no(gc, alloc) -> U62 {
+    let cap = len(ref buf)
+    if r._.count <= cap { cap - r._.count } else { 0 }
+}
+
+-- Appends one byte into a heap `Sys::Buffer<U8>` via `r`, returning `false` if full.
+pub mut fn buf_push(mut r: Ring, mut buf: Sys::Buffer<U8>, byte: U8) @no(gc, alloc) -> bool
+where -> Len<buf> == Len<Pre<buf>> {
+    let cap = len(ref buf)
+    let c = r._.count
+    if c >= cap || cap == 0 {
+        return false
+    }
+    let h = r._.head % cap
+    let rem_to_end = cap - h
+    let tail = if c < rem_to_end { h + c } else { c - rem_to_end }
+    buf[tail] = byte
+    r._.count = c + 1
+    true
+}
+
+-- Removes and returns the oldest byte from a heap `Sys::Buffer<U8>` via `r`.
+pub mut fn buf_pop(mut r: Ring, ref buf: Sys::Buffer<U8>) @no(gc, alloc) -> ?U8 {
+    let cap = len(ref buf)
+    let c = r._.count
+    if c == 0 || cap == 0 {
+        return None
+    }
+    let idx = r._.head % cap
+    let b = buf[idx]
+    r._.head = if idx < cap - 1 { idx + 1 } else { 0 }
+    r._.count = c - 1
+    Some(b)
+}
+
+-- Peeks at the oldest byte in a heap `Sys::Buffer<U8>` via `r`.
+pub ref fn buf_peek(ref r: Ring, ref buf: Sys::Buffer<U8>) @no(gc, alloc) -> ?U8 {
+    let cap = len(ref buf)
+    if r._.count == 0 || cap == 0 {
+        return None
+    }
+    Some(buf[r._.head % cap])
+}
+
+-- Convenience single-handle heap-backed circular byte buffer for `@gc` code.
+pub type(sub) nom OwnedRing(.{
+    mut buf: []U8,
+    mut state: Ring,
+})
+
+-- Creates an `OwnedRing` with `cap` bytes of backing storage (`cap >= 1`).
+pub fn owned_create(cap: U62) -> new !<OwnedRing, Collections::Error> {
+    if cap == 0 {
+        return Err(Collections::Error::CapacityExceeded)
+    }
+    let zero: U8 = 0
+    Ok(OwnedRing::(.{ mut buf: Array::repeat(zero, cap), mut state: create() }))
+}
+
+-- Returns the fixed capacity of `r`.
+pub ref fn owned_capacity(ref r: OwnedRing) -> U62 {
+    len(ref r._.buf)
+}
+
+-- Returns the number of buffered bytes in `r`.
+pub ref fn owned_size(ref r: OwnedRing) -> U62 {
+    size(ref r._.state)
+}
+
+-- Appends one byte to `r`, returning `false` if full.
+pub mut fn owned_push(mut r: OwnedRing, byte: U8) -> bool {
+    push(mut r._.state, mut r._.buf, byte)
+}
+
+-- Pops the oldest byte from `r`.
+pub mut fn owned_pop(mut r: OwnedRing) -> ?U8 {
+    pop(mut r._.state, ref r._.buf)
+}

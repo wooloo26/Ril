@@ -1,0 +1,4 @@
+[package]
+name = "toml"
+version = "0.1.0"
+description = "Official pure-Ril TOML 1.0 parser, serializer, and Meta reflection codec."

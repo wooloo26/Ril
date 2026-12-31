@@ -1,0 +1,4 @@
+[package]
+name = "collections"
+version = "0.1.0"
+description = "Official pure-Ril ordered maps, generational slot maps, bit sets, and zero-GC byte ring buffers."

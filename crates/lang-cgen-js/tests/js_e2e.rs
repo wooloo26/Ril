@@ -1905,3 +1905,33 @@ fn main() @io -> () {
     // fold_sum = (10+1) + 20 + (30+1) + 40 = 102
     assert_eq!(stdout.trim(), "true|102|30|-7|6|true");
 }
+
+#[test]
+fn js_e2e_short_record_f64_fields_not_bitcast() {
+    let source = r#"
+use std/io
+
+type nom Route(.{
+    path: str,
+    weight: f64,
+})
+
+fn main() @io -> () {
+    with Io::output_host()
+    let r = Route::(.{ path: "/api", weight: 1.5 })
+    let s = "{r._.path}:{r._.weight}"
+    let eq = r == Route::(.{ path: "/api", weight: 1.5 })
+    Io::println("{s}|{eq}")
+}
+"#;
+    let out = compile_ril_to_js(
+        source,
+        CompileTarget::JsNode,
+        Unit::Bin,
+        "short_rec_f64.ril",
+    )
+    .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "/api:1.5|true");
+}

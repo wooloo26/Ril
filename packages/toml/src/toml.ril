@@ -1,0 +1,1091 @@
+-- Official pure-Ril TOML 1.0 parser, serializer, and `Meta` reflection codec (`toml`).
+--
+-- Pure Ril across all 5 targets (native, C, JS/Node, JS/Browser, Python). Supports comments,
+-- bare/quoted/dotted keys, `[table]` headers, `[[array.of.tables]]`, inline tables, multi-line
+-- and literal strings, hex/oct/bin/underscore integers, floats, RFC 3339 datetimes, canonical
+-- `stringify`, and type-directed `encode<T>` / `decode<T>`.
+
+use std/core::compare
+
+-- Structured TOML parsing and typed decoding error.
+pub type sum Error {
+    Syntax(U62, str)
+    UnexpectedEof
+    DuplicateKey(str)
+    TypeMismatch(str, str, str)
+    MissingField(str)
+    InvalidValue(str, str)
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::Syntax(pos, detail) -> "TOML syntax error at byte {pos}: {detail}"
+        Error::UnexpectedEof -> "unexpected end of TOML input"
+        Error::DuplicateKey(path) -> "duplicate TOML key '{path}'"
+        Error::TypeMismatch(path, expected, got) -> "{path}: expected {expected}, got {got}"
+        Error::MissingField(path) -> "{path}: missing required field"
+        Error::InvalidValue(path, detail) -> "{path}: {detail}"
+    }
+}
+
+-- Dynamic TOML 1.0 value tree.
+pub type sum Value {
+    Str(str)
+    Int(int)
+    Float(f64)
+    Bool(bool)
+    Datetime(str)
+    Array([]Value)
+    Table([str: Value])
+}
+
+meta let BACKSPACE: str = String::from_scalar(8) ?? ""
+meta let FORM_FEED: str = String::from_scalar(12) ?? ""
+
+fn slice_utf8(data: bytes, start: int, end: int) -> str {
+    String::decode_utf8(data?[start..end] ?? bytes"") ?? ""
+}
+
+fn is_inline_ws(b: U8) -> bool {
+    b == ' ' || b == '\t'
+}
+
+fn is_bare_key_byte(b: U8) -> bool {
+    in(b, 'A'..='Z') || in(b, 'a'..='z') || in(b, '0'..='9') || b == '_' || b == '-'
+}
+
+fn hex_val(b: U8) -> int {
+    match b {
+        '0'..='9' -> b - '0'
+        'A'..='F' -> b - 'A' + 10
+        'a'..='f' -> b - 'a' + 10
+        _ -> -1
+    }
+}
+
+mut fn next_byte(mut c: Bytes::Cursor) -> ?U8 {
+    let b = Bytes::Cursor::peek(ref c)
+    if b != None {
+        Bytes::Cursor::advance(mut c)
+    }
+    b
+}
+
+mut fn skip_inline_ws(mut c: Bytes::Cursor) -> () {
+    Bytes::Cursor::skip_while(mut c, is_inline_ws)
+}
+
+mut fn skip_comment(mut c: Bytes::Cursor) -> () {
+    if Bytes::Cursor::peek(ref c) == Some('#') {
+        Bytes::Cursor::skip_while(mut c, \b -> b != '\n' && b != '\r')
+    }
+}
+
+mut fn skip_ws_and_comments(mut c: Bytes::Cursor) -> () {
+    let data = c._.data
+    let max_steps = len(data) - Bytes::Cursor::position(ref c) + 2
+    for 0..max_steps {
+        skip_inline_ws(mut c)
+        match Bytes::Cursor::peek(ref c) {
+            Some('#') -> skip_comment(mut c)
+            Some('\n') | Some('\r') -> Bytes::Cursor::advance(mut c)
+            _ -> return
+        }
+    }
+}
+
+mut fn expect_eol_or_eof(mut c: Bytes::Cursor) -> !<(), Error> {
+    skip_inline_ws(mut c)
+    skip_comment(mut c)
+    match Bytes::Cursor::peek(ref c) {
+        None -> Ok()
+        Some('\n') -> {
+            Bytes::Cursor::advance(mut c)
+            Ok()
+        }
+        Some('\r') -> {
+            Bytes::Cursor::advance(mut c)
+            Bytes::Cursor::consume_byte(mut c, '\n')
+            Ok()
+        }
+        _ -> Err(Error::Syntax(Bytes::Cursor::position(ref c), "expected newline or end of input"))
+    }
+}
+
+mut fn parse_hex_n(mut c: Bytes::Cursor, digits: U62) -> !<int, Error> {
+    let data = c._.data
+    let pos = Bytes::Cursor::position(ref c)
+    if pos + digits > len(data) {
+        return Err(Error::Syntax(pos, "unterminated unicode escape"))
+    }
+    let val = for 0..digits as k, 0 as acc {
+        let d = hex_val(data[pos + k])
+        if d < 0 {
+            return Err(Error::Syntax(pos + k, "invalid hex digit in unicode escape"))
+        }
+        acc * 16 + d
+    }
+    Bytes::Cursor::set_position(mut c, pos + digits)
+    Ok(val)
+}
+
+mut fn parse_basic_escape(mut c: Bytes::Cursor) -> !<str, Error> {
+    let esc_pos = Bytes::Cursor::position(ref c)
+    let Some(ch) = next_byte(mut c) else {
+        return Err(Error::UnexpectedEof)
+    }
+    match ch {
+        'b' -> Ok(BACKSPACE)
+        't' -> Ok("\t")
+        'n' -> Ok("\n")
+        'f' -> Ok(FORM_FEED)
+        'r' -> Ok("\r")
+        '"' -> Ok("\"")
+        '\\' -> Ok("\\")
+        'u' -> {
+            let cp = parse_hex_n(mut c, 4)?
+            let Some(s) = String::from_scalar(cp) else {
+                return Err(Error::Syntax(esc_pos, "invalid \\u scalar value"))
+            }
+            Ok(s)
+        }
+        'U' -> {
+            let cp = parse_hex_n(mut c, 8)?
+            let Some(s) = String::from_scalar(cp) else {
+                return Err(Error::Syntax(esc_pos, "invalid \\U scalar value"))
+            }
+            Ok(s)
+        }
+        _ -> Err(Error::Syntax(esc_pos, "invalid TOML string escape"))
+    }
+}
+
+mut fn skip_optional_newline(mut c: Bytes::Cursor) -> () {
+    Bytes::Cursor::consume_byte(mut c, '\r')
+    Bytes::Cursor::consume_byte(mut c, '\n')
+    ()
+}
+
+mut fn consume_trailing_quotes(mut c: Bytes::Cursor, mut out: String::Builder) -> () {
+    if Bytes::Cursor::consume_byte(mut c, '"') {
+        String::Builder::push(mut out, "\"")
+        if Bytes::Cursor::consume_byte(mut c, '"') {
+            String::Builder::push(mut out, "\"")
+        }
+    }
+}
+
+mut fn parse_multiline_basic_string(mut c: Bytes::Cursor) -> !<str, Error> {
+    skip_optional_newline(mut c)
+    let mut out = String::Builder::create()
+    let data = c._.data
+    let max_steps = len(data) - Bytes::Cursor::position(ref c) + 2
+    for 0..max_steps {
+        if Bytes::Cursor::consume(mut c, bytes"\"\"\"") {
+            consume_trailing_quotes(mut c, mut out)
+            return Ok(String::Builder::finish(ref out))
+        }
+        let pos = Bytes::Cursor::position(ref c)
+        let Some(ch) = next_byte(mut c) else {
+            return Err(Error::UnexpectedEof)
+        }
+        if ch == '\\' {
+            let peek_after = Bytes::Cursor::position(ref c)
+            skip_inline_ws(mut c)
+            if Bytes::Cursor::peek(ref c) == Some('\n') ||
+                Bytes::Cursor::peek(ref c) == Some('\r') {
+                Bytes::Cursor::skip_while(
+                    mut c,
+                    \b -> b == ' ' || b == '\t' || b == '\n' || b == '\r',
+                )
+            } else {
+                Bytes::Cursor::set_position(mut c, peek_after)
+                String::Builder::push(mut out, parse_basic_escape(mut c)?)
+            }
+        } else {
+            String::Builder::push(mut out, slice_utf8(data, pos, pos + 1))
+        }
+    }
+    Err(Error::UnexpectedEof)
+}
+
+mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, Error> {
+    let start = Bytes::Cursor::position(ref c)
+    if !Bytes::Cursor::consume_byte(mut c, '"') {
+        return Err(Error::Syntax(start, "expected '\"'"))
+    }
+    if Bytes::Cursor::consume(mut c, bytes"\"\"") {
+        return parse_multiline_basic_string(mut c)
+    }
+    let data = c._.data
+    let n = len(data)
+    let mut b = String::Builder::create()
+    let init_pos = Bytes::Cursor::position(ref c)
+    let max_steps = n - init_pos + 1
+    for 0..max_steps, (init_pos, init_pos) as (pos, seg_start) {
+        if !in(pos, 0..n) {
+            return Err(Error::UnexpectedEof)
+        }
+        let ch = data[pos]
+        match {
+            ch == '"' -> {
+                if pos > seg_start {
+                    String::Builder::push(mut b, slice_utf8(data, seg_start, pos))
+                }
+                Bytes::Cursor::set_position(mut c, pos + 1)
+                return Ok(String::Builder::finish(ref b))
+            }
+            ch == '\\' -> {
+                if pos > seg_start {
+                    String::Builder::push(mut b, slice_utf8(data, seg_start, pos))
+                }
+                Bytes::Cursor::set_position(mut c, pos + 1)
+                String::Builder::push(mut b, parse_basic_escape(mut c)?)
+                let next_pos = Bytes::Cursor::position(ref c)
+                (next_pos, next_pos)
+            }
+            ch == '\n' || ch == '\r' -> return Err(Error::Syntax(
+                pos,
+                "unescaped newline in basic string",
+            ))
+            _ -> (pos + 1, seg_start)
+        }
+    }
+    Err(Error::UnexpectedEof)
+}
+
+mut fn parse_multiline_literal_string(mut c: Bytes::Cursor) -> !<str, Error> {
+    skip_optional_newline(mut c)
+    let body_start = Bytes::Cursor::position(ref c)
+    let data = c._.data
+    let n = len(data)
+    let max_steps = n - body_start + 1
+    for 0..max_steps {
+        let pos = Bytes::Cursor::position(ref c)
+        if Bytes::Cursor::consume(mut c, bytes"'''") {
+            var extra: U62 = 0
+            if Bytes::Cursor::consume_byte(mut c, '\'') {
+                extra += 1
+                if Bytes::Cursor::consume_byte(mut c, '\'') {
+                    extra += 1
+                }
+            }
+            return Ok(slice_utf8(data, body_start, pos + extra))
+        }
+        if next_byte(mut c) == None {
+            return Err(Error::UnexpectedEof)
+        }
+    }
+    Err(Error::UnexpectedEof)
+}
+
+mut fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, Error> {
+    let start = Bytes::Cursor::position(ref c)
+    if !Bytes::Cursor::consume_byte(mut c, '\'') {
+        return Err(Error::Syntax(start, "expected single quote"))
+    }
+    if Bytes::Cursor::consume(mut c, bytes"''") {
+        return parse_multiline_literal_string(mut c)
+    }
+    let body_start = Bytes::Cursor::position(ref c)
+    let data = c._.data
+    let n = len(data)
+    let max_steps = n - body_start + 1
+    for 0..max_steps {
+        let pos = Bytes::Cursor::position(ref c)
+        let Some(ch) = next_byte(mut c) else {
+            return Err(Error::UnexpectedEof)
+        }
+        if ch == '\'' {
+            return Ok(slice_utf8(data, body_start, pos))
+        }
+        if ch == '\n' || ch == '\r' {
+            return Err(Error::Syntax(pos, "newline in single-line literal string"))
+        }
+    }
+    Err(Error::UnexpectedEof)
+}
+
+mut fn parse_single_key(mut c: Bytes::Cursor) -> !<str, Error> {
+    skip_inline_ws(mut c)
+    let pos = Bytes::Cursor::position(ref c)
+    match Bytes::Cursor::peek(ref c) {
+        Some('"') -> parse_basic_string(mut c)
+        Some('\'') -> parse_literal_string(mut c)
+        Some(ch) -> {
+            if !is_bare_key_byte(ch) {
+                return Err(Error::Syntax(pos, "expected TOML key"))
+            }
+            Bytes::Cursor::skip_while(mut c, is_bare_key_byte)
+            let raw = Bytes::Cursor::slice_from(ref c, pos)
+            Ok(String::decode_utf8(raw) ?? "")
+        }
+        None -> Err(Error::UnexpectedEof)
+    }
+}
+
+mut fn parse_key_path(mut c: Bytes::Cursor) -> !<[]str, Error> {
+    let frozen = {
+        let mut parts: []str = []
+        Array::push(mut parts, parse_single_key(mut c)?)
+        let max_parts = len(c._.data) - Bytes::Cursor::position(ref c) + 1
+        for 0..max_parts {
+            skip_inline_ws(mut c)
+            if !Bytes::Cursor::consume_byte(mut c, '.') {
+                break
+            }
+            Array::push(mut parts, parse_single_key(mut c)?)
+        }
+        parts
+    }
+    Ok(frozen)
+}
+
+fn strip_underscores(text: str, pos: U62) -> !<str, Error> {
+    let raw = String::encode_utf8(text)
+    let n = len(raw)
+    let mut b = Bytes::Builder::with_capacity(n)
+    var prev_us = false
+    for 0..n as i {
+        let ch = raw[i]
+        if ch == '_' {
+            if i == 0 || i + 1 == n || prev_us {
+                return Err(Error::Syntax(pos, "invalid '_' separator in number"))
+            }
+            prev_us = true
+        } else {
+            prev_us = false
+            Bytes::Builder::push_u8(mut b, ch)
+        }
+    }
+    Ok(String::decode_utf8(Bytes::Builder::finish(ref b)) ?? "")
+}
+
+fn parse_radix_int(text: str, radix: int, pos: U62) -> !<int, Error> {
+    let cleaned = strip_underscores(text, pos)?
+    let raw = String::encode_utf8(cleaned)
+    let n = len(raw)
+    if n == 0 {
+        return Err(Error::Syntax(pos, "empty radix integer"))
+    }
+    var acc = 0
+    for 0..n as i {
+        let d = hex_val(raw[i])
+        if !in(d, 0..radix) {
+            return Err(Error::Syntax(pos, "invalid digit in radix integer"))
+        }
+        acc = acc * radix + d
+    }
+    Ok(acc)
+}
+
+fn looks_like_datetime(text: str) -> bool {
+    let raw = String::encode_utf8(text)
+    let n = len(raw)
+    if n >= 10 && raw[4] == '-' && raw[7] == '-' {
+        return true
+    }
+    if n >= 5 && raw[2] == ':' {
+        return true
+    }
+    false
+}
+
+fn is_scalar_delim(b: U8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == ',' || b == ']' || b == '}' || b == '#'
+}
+
+mut fn parse_bare_scalar(mut c: Bytes::Cursor) -> !<Value, Error> {
+    let start = Bytes::Cursor::position(ref c)
+    Bytes::Cursor::skip_while(mut c, \b -> !is_scalar_delim(b))
+    let text = String::decode_utf8(Bytes::Cursor::slice_from(ref c, start)) ?? ""
+    if len(String::encode_utf8(text)) == 10 && looks_like_datetime(text) {
+        let saved = Bytes::Cursor::position(ref c)
+        if Bytes::Cursor::consume_byte(mut c, ' ') {
+            let t_start = Bytes::Cursor::position(ref c)
+            Bytes::Cursor::skip_while(mut c, \b -> !is_scalar_delim(b))
+            let tail = String::decode_utf8(Bytes::Cursor::slice_from(ref c, t_start)) ?? ""
+            if looks_like_datetime(tail) {
+                return Ok(Value::Datetime("{text} {tail}"))
+            }
+            if saved <= len(c._.data) {
+                Bytes::Cursor::set_position(mut c, saved)
+            }
+        }
+    }
+    if text == "" {
+        return Err(Error::Syntax(start, "expected TOML value"))
+    }
+    if text == "true" {
+        return Ok(Value::Bool(true))
+    }
+    if text == "false" {
+        return Ok(Value::Bool(false))
+    }
+    if text == "inf" || text == "+inf" {
+        return Ok(Value::Float(Float::INFINITY))
+    }
+    if text == "-inf" {
+        return Ok(Value::Float(Float::NEG_INFINITY))
+    }
+    if text == "nan" || text == "+nan" || text == "-nan" {
+        return Ok(Value::Float(Float::NAN))
+    }
+    if looks_like_datetime(text) {
+        return Ok(Value::Datetime(text))
+    }
+    if let Some(hex_body) = String::strip_prefix(text, "0x") {
+        return Ok(Value::Int(parse_radix_int(hex_body, 16, start)?))
+    }
+    if let Some(oct_body) = String::strip_prefix(text, "0o") {
+        return Ok(Value::Int(parse_radix_int(oct_body, 8, start)?))
+    }
+    if let Some(bin_body) = String::strip_prefix(text, "0b") {
+        return Ok(Value::Int(parse_radix_int(bin_body, 2, start)?))
+    }
+    let cleaned = strip_underscores(text, start)?
+    let has_dot = String::contains(cleaned, ".")
+    let has_exp = String::contains(cleaned, "e") || String::contains(cleaned, "E")
+    if has_dot || has_exp {
+        match Float::parse<f64>(cleaned) {
+            Some(f) -> Ok(Value::Float(f))
+            None -> Err(Error::Syntax(start, "invalid TOML float '{text}'"))
+        }
+    } else {
+        let stripped = String::strip_prefix(cleaned, "+") ?? cleaned
+        match Int::parse(stripped) {
+            Some(v) -> Ok(Value::Int(v))
+            None -> Err(Error::Syntax(start, "invalid TOML integer '{text}'"))
+        }
+    }
+}
+
+-- lint: allow(may_abort) -- recursive value parsing bounded by finite TOML input length
+-- lint: allow(may_diverge) -- every recursive step consumes at least one opening delimiter byte
+mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, Error> {
+    skip_inline_ws(mut c)
+    match Bytes::Cursor::peek(ref c) {
+        Some('"') -> Ok(Value::Str(parse_basic_string(mut c)?))
+        Some('\'') -> Ok(Value::Str(parse_literal_string(mut c)?))
+        Some('[') -> parse_array(mut c)
+        Some('{') -> parse_inline_table(mut c)
+        Some(_) -> parse_bare_scalar(mut c)
+        None -> Err(Error::UnexpectedEof)
+    }
+}
+
+-- lint: allow(may_abort) -- recursive array parsing bounded by finite TOML input length
+-- lint: allow(may_diverge) -- every iteration consumes bytes until closing ']'
+mut fn parse_array(mut c: Bytes::Cursor) -> !<Value, Error> {
+    let start = Bytes::Cursor::position(ref c)
+    if !Bytes::Cursor::consume_byte(mut c, '[') {
+        return Err(Error::Syntax(start, "expected '['"))
+    }
+    let frozen = {
+        let mut items: []Value = []
+        let max_steps = len(c._.data) - Bytes::Cursor::position(ref c) + 2
+        var closed = false
+        for 0..max_steps {
+            skip_ws_and_comments(mut c)
+            if Bytes::Cursor::consume_byte(mut c, ']') {
+                closed = true
+                break
+            }
+            let elem = parse_value(mut c)?
+            Array::push(mut items, elem)
+            skip_ws_and_comments(mut c)
+            if Bytes::Cursor::consume_byte(mut c, ',') {
+                continue
+            }
+            if Bytes::Cursor::consume_byte(mut c, ']') {
+                closed = true
+                break
+            }
+            return Err(Error::Syntax(
+                Bytes::Cursor::position(ref c),
+                "expected ',' or ']' in TOML array",
+            ))
+        }
+        if !closed {
+            return Err(Error::UnexpectedEof)
+        }
+        items
+    }
+    Ok(Value::Array(frozen))
+}
+
+fn map_with_key(table: [str: Value], key: str, val: Value) -> [str: Value] {
+    let frozen = {
+        let mut next_tbl: [str: Value] = [for table as (k, v) -> k: v]
+        next_tbl[key] = val
+        next_tbl
+    }
+    frozen
+}
+
+-- lint: allow(may_abort) -- recursive path insertion bounded by finite key path length
+-- lint: allow(may_diverge) -- index increases strictly toward len(path)
+fn insert_at_path(
+    table: [str: Value],
+    path: []str,
+    idx: U62,
+    val: Value,
+    allow_array_last: bool,
+) -> !<[str: Value], Error> {
+    if idx >= len(path) {
+        return Ok(table)
+    }
+    let key = path[idx]
+    let is_last = idx + 1 == len(path)
+    if is_last {
+        if table?[key] != None {
+            return Err(Error::DuplicateKey(key))
+        }
+        return Ok(map_with_key(table, key, val))
+    }
+    match table?[key] {
+        Some(Value::Table(sub_tbl)) -> {
+            let updated = insert_at_path(sub_tbl, path, idx + 1, val, allow_array_last)?
+            Ok(map_with_key(table, key, Value::Table(updated)))
+        }
+        Some(Value::Array(elems)) -> {
+            if !allow_array_last || len(elems) == 0 {
+                return Err(Error::DuplicateKey(key))
+            }
+            let last_idx = len(elems) - 1
+            match elems[last_idx] {
+                Value::Table(last_tbl) -> {
+                    let updated = insert_at_path(last_tbl, path, idx + 1, val, allow_array_last)?
+                    let mut next_elems: []Value = [for elems as e -> e]
+                    next_elems[last_idx] = Value::Table(updated)
+                    Ok(map_with_key(table, key, Value::Array(Array::concat([], ref next_elems))))
+                }
+                _ -> Err(Error::DuplicateKey(key))
+            }
+        }
+        Some(_) -> Err(Error::DuplicateKey(key))
+        None -> {
+            let empty_sub: [str: Value] = [:]
+            let created = insert_at_path(empty_sub, path, idx + 1, val, allow_array_last)?
+            Ok(map_with_key(table, key, Value::Table(created)))
+        }
+    }
+}
+
+-- lint: allow(may_abort) -- recursive table header creation bounded by key path length
+-- lint: allow(may_diverge) -- index increases strictly toward len(path)
+fn ensure_table_path(table: [str: Value], path: []str, idx: U62) -> !<[str: Value], Error> {
+    if idx >= len(path) {
+        return Ok(table)
+    }
+    let key = path[idx]
+    let is_last = idx + 1 == len(path)
+    match table?[key] {
+        Some(Value::Table(sub_tbl)) ->
+            if is_last {
+                Ok(table)
+            } else {
+                let updated = ensure_table_path(sub_tbl, path, idx + 1)?
+                Ok(map_with_key(table, key, Value::Table(updated)))
+            }
+        Some(Value::Array(elems)) -> {
+            if is_last || len(elems) == 0 {
+                return Err(Error::DuplicateKey(key))
+            }
+            let last_idx = len(elems) - 1
+            match elems[last_idx] {
+                Value::Table(last_tbl) -> {
+                    let updated = ensure_table_path(last_tbl, path, idx + 1)?
+                    let mut next_elems: []Value = [for elems as e -> e]
+                    next_elems[last_idx] = Value::Table(updated)
+                    Ok(map_with_key(table, key, Value::Array(Array::concat([], ref next_elems))))
+                }
+                _ -> Err(Error::DuplicateKey(key))
+            }
+        }
+        Some(_) -> Err(Error::DuplicateKey(key))
+        None -> {
+            let empty_sub: [str: Value] = [:]
+            let created = if is_last {
+                empty_sub
+            } else {
+                ensure_table_path(empty_sub, path, idx + 1)?
+            }
+            Ok(map_with_key(table, key, Value::Table(created)))
+        }
+    }
+}
+
+-- lint: allow(may_abort) -- recursive array-of-tables creation bounded by key path length
+-- lint: allow(may_diverge) -- index increases strictly toward len(path)
+fn push_array_table_path(table: [str: Value], path: []str, idx: U62) -> !<[str: Value], Error> {
+    if idx >= len(path) {
+        return Ok(table)
+    }
+    let key = path[idx]
+    let is_last = idx + 1 == len(path)
+    if is_last {
+        let empty_item: [str: Value] = [:]
+        match table?[key] {
+            None -> return Ok(map_with_key(table, key, Value::Array([Value::Table(empty_item)])))
+            Some(Value::Array(elems)) -> {
+                let updated = Array::concat(elems, [Value::Table(empty_item)])
+                return Ok(map_with_key(table, key, Value::Array(updated)))
+            }
+            Some(_) -> return Err(Error::DuplicateKey(key))
+        }
+    }
+    match table?[key] {
+        Some(Value::Table(sub_tbl)) -> {
+            let updated = push_array_table_path(sub_tbl, path, idx + 1)?
+            Ok(map_with_key(table, key, Value::Table(updated)))
+        }
+        Some(Value::Array(elems)) -> {
+            if len(elems) == 0 {
+                return Err(Error::DuplicateKey(key))
+            }
+            let last_idx = len(elems) - 1
+            match elems[last_idx] {
+                Value::Table(last_tbl) -> {
+                    let updated = push_array_table_path(last_tbl, path, idx + 1)?
+                    let mut next_elems: []Value = [for elems as e -> e]
+                    next_elems[last_idx] = Value::Table(updated)
+                    Ok(map_with_key(table, key, Value::Array(Array::concat([], ref next_elems))))
+                }
+                _ -> Err(Error::DuplicateKey(key))
+            }
+        }
+        Some(_) -> Err(Error::DuplicateKey(key))
+        None -> {
+            let empty_sub: [str: Value] = [:]
+            let created = push_array_table_path(empty_sub, path, idx + 1)?
+            Ok(map_with_key(table, key, Value::Table(created)))
+        }
+    }
+}
+
+-- lint: allow(may_abort) -- recursive inline table parsing bounded by finite TOML input length
+-- lint: allow(may_diverge) -- every iteration consumes key-value bytes until '}'
+mut fn parse_inline_table(mut c: Bytes::Cursor) -> !<Value, Error> {
+    let start = Bytes::Cursor::position(ref c)
+    if !Bytes::Cursor::consume_byte(mut c, '{') {
+        return Err(Error::Syntax(start, "expected '{{'"))
+    }
+    var tbl: [str: Value] = [:]
+    let max_steps = len(c._.data) - Bytes::Cursor::position(ref c) + 2
+    for 0..max_steps {
+        skip_inline_ws(mut c)
+        if Bytes::Cursor::consume_byte(mut c, '}') {
+            return Ok(Value::Table(tbl))
+        }
+        let path = parse_key_path(mut c)?
+        skip_inline_ws(mut c)
+        if !Bytes::Cursor::consume_byte(mut c, '=') {
+            return Err(Error::Syntax(
+                Bytes::Cursor::position(ref c),
+                "expected '=' in inline table",
+            ))
+        }
+        let val = parse_value(mut c)?
+        tbl = insert_at_path(tbl, path, 0, val, false)?
+        skip_inline_ws(mut c)
+        if Bytes::Cursor::consume_byte(mut c, ',') {
+            continue
+        }
+        if Bytes::Cursor::consume_byte(mut c, '}') {
+            return Ok(Value::Table(tbl))
+        }
+        return Err(Error::Syntax(
+            Bytes::Cursor::position(ref c),
+            "expected ',' or '}}' in inline table",
+        ))
+    }
+    Err(Error::UnexpectedEof)
+}
+
+-- Parses a UTF-8 TOML 1.0 document into a `Value::Table`.
+pub fn parse(text: str) -> !<Value, Error> {
+    let mut c = Bytes::Cursor::create(String::encode_utf8(text))
+    var root: [str: Value] = [:]
+    var current_section: []str = []
+    let max_steps = len(c._.data) + 2
+    for 0..max_steps {
+        skip_ws_and_comments(mut c)
+        if Bytes::Cursor::is_eof(ref c) {
+            return Ok(Value::Table(root))
+        }
+        match {
+            Bytes::Cursor::consume(mut c, bytes"[[") -> {
+                let path = parse_key_path(mut c)?
+                skip_inline_ws(mut c)
+                if !Bytes::Cursor::consume(mut c, bytes"]]") {
+                    return Err(Error::Syntax(Bytes::Cursor::position(ref c), "expected ']]'"))
+                }
+                expect_eol_or_eof(mut c)?
+                root = push_array_table_path(root, path, 0)?
+                current_section = path
+            }
+            Bytes::Cursor::consume_byte(mut c, '[') -> {
+                let path = parse_key_path(mut c)?
+                skip_inline_ws(mut c)
+                if !Bytes::Cursor::consume_byte(mut c, ']') {
+                    return Err(Error::Syntax(Bytes::Cursor::position(ref c), "expected ']'"))
+                }
+                expect_eol_or_eof(mut c)?
+                root = ensure_table_path(root, path, 0)?
+                current_section = path
+            }
+            _ -> {
+                let key_path = parse_key_path(mut c)?
+                skip_inline_ws(mut c)
+                if !Bytes::Cursor::consume_byte(mut c, '=') {
+                    return Err(Error::Syntax(
+                        Bytes::Cursor::position(ref c),
+                        "expected '=' after key",
+                    ))
+                }
+                let val = parse_value(mut c)?
+                expect_eol_or_eof(mut c)?
+                let full_path = Array::concat(current_section, key_path)
+                root = insert_at_path(root, full_path, 0, val, true)?
+            }
+        }
+    }
+    Ok(Value::Table(root))
+}
+
+fn is_bare_key_str(s: str) -> bool {
+    let raw = String::encode_utf8(s)
+    if len(raw) == 0 {
+        return false
+    }
+    for raw as b {
+        if !is_bare_key_byte(b) {
+            return false
+        }
+    }
+    true
+}
+
+fn format_basic_string(s: str) -> str {
+    let raw = String::encode_utf8(s)
+    let mut b = String::Builder::create()
+    String::Builder::push(mut b, "\"")
+    for 0..len(raw) as i {
+        let ch = raw[i]
+        match ch {
+            '"' -> String::Builder::push(mut b, "\\\"")
+            '\\' -> String::Builder::push(mut b, "\\\\")
+            '\n' -> String::Builder::push(mut b, "\\n")
+            '\r' -> String::Builder::push(mut b, "\\r")
+            '\t' -> String::Builder::push(mut b, "\\t")
+            _ -> String::Builder::push(mut b, slice_utf8(raw, i, i + 1))
+        }
+    }
+    String::Builder::push(mut b, "\"")
+    String::Builder::finish(ref b)
+}
+
+fn format_key(k: str) -> str {
+    if is_bare_key_str(k) { k } else { format_basic_string(k) }
+}
+
+fn format_float(f: f64) -> str {
+    if Float::is_nan(f) {
+        return "nan"
+    }
+    if Float::is_infinite(f) {
+        return if f < 0.0 { "-inf" } else { "inf" }
+    }
+    let s = "{f}"
+    if !String::contains(s, ".") && !String::contains(s, "e") && !String::contains(s, "E") {
+        "{s}.0"
+    } else {
+        s
+    }
+}
+
+fn sorted_keys(tbl: [str: Value]) -> new []str {
+    let mut ks: []str = [for tbl as (k, _) -> k]
+    Array::sort_by(mut ks, compare<str>)
+    ks
+}
+
+-- lint: allow(may_abort) -- recursive inline formatting bounded by finite TOML value depth
+-- lint: allow(may_diverge) -- structural recursion over finite TOML Value tree
+fn format_inline_value(v: Value) -> str {
+    match v {
+        Value::Str(s) -> format_basic_string(s)
+        Value::Int(n) -> "{n}"
+        Value::Float(f) -> format_float(f)
+        Value::Bool(b) -> if b { "true" } else { "false" }
+        Value::Datetime(dt) -> dt
+        Value::Array(items) -> {
+            let mut b = String::Builder::create()
+            String::Builder::push(mut b, "[")
+            for 0..len(items) as i {
+                if i > 0 {
+                    String::Builder::push(mut b, ", ")
+                }
+                String::Builder::push(mut b, format_inline_value(items[i]))
+            }
+            String::Builder::push(mut b, "]")
+            String::Builder::finish(ref b)
+        }
+        Value::Table(tbl) -> {
+            let ks = sorted_keys(tbl)
+            let mut b = String::Builder::create()
+            String::Builder::push(mut b, "{{ ")
+            for 0..len(ks) as i {
+                if i > 0 {
+                    String::Builder::push(mut b, ", ")
+                }
+                let k = ks[i]
+                if let Some(val) = tbl?[k] {
+                    String::Builder::push(mut b, format_key(k))
+                    String::Builder::push(mut b, " = ")
+                    String::Builder::push(mut b, format_inline_value(val))
+                }
+            }
+            String::Builder::push(mut b, " }}")
+            String::Builder::finish(ref b)
+        }
+    }
+}
+
+fn is_table_array(items: []Value) -> bool {
+    if len(items) == 0 {
+        return false
+    }
+    for items as item {
+        match item {
+            Value::Table(_) -> ()
+            _ -> return false
+        }
+    }
+    true
+}
+
+-- lint: allow(may_abort) -- recursive TOML array-of-tables emission bounded by finite table depth
+-- lint: allow(may_diverge) -- structural recursion over finite TOML Value tree
+mut fn write_table_array_blocks(mut out: String::Builder, full: str, items: []Value) -> () {
+    for items as elem {
+        if let Value::Table(elem_tbl) = elem {
+            String::Builder::push(mut out, "\n[[{full}]]\n")
+            write_table_body(mut out, full, elem_tbl)
+        }
+    }
+}
+
+-- lint: allow(may_abort) -- recursive TOML section emission bounded by finite table nesting depth
+-- lint: allow(may_diverge) -- structural recursion over finite TOML Value tree
+mut fn write_table_body(mut out: String::Builder, prefix: str, tbl: [str: Value]) -> () {
+    let ks = sorted_keys(tbl)
+    for ks as k {
+        if let Some(v) = tbl?[k] {
+            match v {
+                Value::Table(_) -> ()
+                Value::Array(items) ->
+                    if !is_table_array(items) {
+                        String::Builder::push(mut out, format_key(k))
+                        String::Builder::push(mut out, " = ")
+                        String::Builder::push(mut out, format_inline_value(v))
+                        String::Builder::push(mut out, "\n")
+                    }
+                _ -> {
+                    String::Builder::push(mut out, format_key(k))
+                    String::Builder::push(mut out, " = ")
+                    String::Builder::push(mut out, format_inline_value(v))
+                    String::Builder::push(mut out, "\n")
+                }
+            }
+        }
+    }
+    for ks as k {
+        if let Some(v) = tbl?[k] {
+            let full = if prefix == "" { format_key(k) } else { "{prefix}.{format_key(k)}" }
+            match v {
+                Value::Table(sub_tbl) -> {
+                    String::Builder::push(mut out, "\n[{full}]\n")
+                    write_table_body(mut out, full, sub_tbl)
+                }
+                Value::Array(items) ->
+                    if is_table_array(items) {
+                        write_table_array_blocks(mut out, full, items)
+                    }
+                _ -> ()
+            }
+        }
+    }
+}
+
+-- Serializes a `Toml::Value` (typically `Value::Table`) to canonical TOML 1.0 text.
+pub fn stringify(val: Value) -> str {
+    match val {
+        Value::Table(tbl) -> {
+            let mut out = String::Builder::create()
+            write_table_body(mut out, "", tbl)
+            String::Builder::finish(ref out)
+        }
+        other -> format_inline_value(other)
+    }
+}
+
+fn kind_name(v: Value) -> str {
+    match v {
+        Value::Str(_) -> "string"
+        Value::Int(_) -> "integer"
+        Value::Float(_) -> "float"
+        Value::Bool(_) -> "boolean"
+        Value::Datetime(_) -> "datetime"
+        Value::Array(_) -> "array"
+        Value::Table(_) -> "table"
+    }
+}
+
+-- Converts a supported Ril value into `Toml::Value` using compile-time `Meta` reflection.
+-- lint: allow(may_abort) -- type-directed recursion bounded by finite runtime value depth
+-- lint: allow(may_diverge) -- type-directed recursion over target schema T
+pub fn to_value<T>(val: T) -> Value {
+    meta match <T> {
+        <bool> -> Value::Bool(val)
+        <int> -> Value::Int(val)
+        <f32> -> Value::Float(Float::to_f64(val))
+        <f64> -> Value::Float(val)
+        <str> -> Value::Str(val)
+        <Value> -> val
+        <[]let E> -> Value::Array([for val as elem -> to_value(elem)])
+        <[str: let V]> -> Value::Table([for val as (k, v) -> k: to_value(v)])
+        <_::(.{ .. })> -> {
+            let frozen = {
+                let mut tbl: [str: Value] = [:]
+                meta for Meta::fields(<T>) as f {
+                    meta match <T._.[f.key]> {
+                        <?let U> -> {
+                            let ov: ?U = val._.[f.key]
+                            if let Some(inner) = ov {
+                                tbl[f.key] = to_value(inner)
+                            }
+                        }
+                        _ -> tbl[f.key] = to_value<T._.[f.key]>(val._.[f.key])
+                    }
+                }
+                tbl
+            }
+            Value::Table(frozen)
+        }
+        <.{ .. }> -> {
+            let frozen = {
+                let mut tbl: [str: Value] = [:]
+                meta for Meta::fields(<T>) as f {
+                    meta match <T.[f.key]> {
+                        <?let U> -> {
+                            let ov: ?U = val.[f.key]
+                            if let Some(inner) = ov {
+                                tbl[f.key] = to_value(inner)
+                            }
+                        }
+                        _ -> tbl[f.key] = to_value<T.[f.key]>(val.[f.key])
+                    }
+                }
+                tbl
+            }
+            Value::Table(frozen)
+        }
+        <_::(let Inner)> -> {
+            let inner: Inner = val._
+            to_value(inner)
+        }
+        _ -> meta Meta::compile_error("Toml::to_value does not support this type")
+    }
+}
+
+-- Serializes any supported Ril record/struct/table to TOML 1.0 text.
+pub fn encode<T>(val: T) -> str {
+    stringify(to_value(val))
+}
+
+fn decode_missing<FieldTy>(path: str) -> !<FieldTy, Error> {
+    meta match <FieldTy> {
+        <?let U> -> {
+            let none_val: ?U = None
+            Ok(none_val)
+        }
+        _ -> Err(Error::MissingField(path))
+    }
+}
+
+-- lint: allow(may_abort) -- type-directed recursion bounded by finite TOML tree depth
+-- lint: allow(may_diverge) -- type-directed recursion over finite Toml::Value and schema T
+fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
+    meta match <T> {
+        <bool> -> match val {
+            Value::Bool(b) -> Ok(b)
+            _ -> Err(Error::TypeMismatch(path, "bool", kind_name(val)))
+        }
+        <int> -> match val {
+            Value::Int(n) -> Ok(n)
+            _ -> Err(Error::TypeMismatch(path, "int", kind_name(val)))
+        }
+        <f32> -> match val {
+            Value::Float(f) -> Ok(Float::to_f32(f))
+            Value::Int(n) -> Ok(Int::to_float<f32>(n))
+            _ -> Err(Error::TypeMismatch(path, "f32", kind_name(val)))
+        }
+        <f64> -> match val {
+            Value::Float(f) -> Ok(f)
+            Value::Int(n) -> Ok(Int::to_float<f64>(n))
+            _ -> Err(Error::TypeMismatch(path, "f64", kind_name(val)))
+        }
+        <str> -> match val {
+            Value::Str(s) -> Ok(s)
+            Value::Datetime(dt) -> Ok(dt)
+            _ -> Err(Error::TypeMismatch(path, "str", kind_name(val)))
+        }
+        <Value> -> Ok(val)
+        <?let U> -> Ok(Some(from_value_at<U>(val, path)?))
+        <[]let E> -> match val {
+            Value::Array(items) ->
+                Ok([for 0..len(items) as i -> from_value_at<E>(items[i], "{path}[{i}]")?])
+            _ -> Err(Error::TypeMismatch(path, "array", kind_name(val)))
+        }
+        <[str: let V]> -> match val {
+            Value::Table(tbl) -> Ok([for tbl as (k, v) -> k: from_value_at<V>(v, "{path}.{k}")?])
+            _ -> Err(Error::TypeMismatch(path, "table", kind_name(val)))
+        }
+        <_::(.{ .. })> -> match val {
+            Value::Table(tbl) -> {
+                let rec = .{ for Meta::fields(<T>) as f -> (f.key): match tbl?[f.key] {
+                    Some(fv) -> from_value_at<T._.[f.key]>(fv, "{path}.{f.key}")?
+                    None -> decode_missing<T._.[f.key]>("{path}.{f.key}")?
+                } }
+                Ok(T::(rec))
+            }
+            _ -> Err(Error::TypeMismatch(path, "table", kind_name(val)))
+        }
+        <.{ .. }> -> match val {
+            Value::Table(tbl) ->
+                Ok(
+                    .{ for Meta::fields(<T>) as f -> (f.key): match tbl?[f.key] {
+                        Some(fv) -> from_value_at<T.[f.key]>(fv, "{path}.{f.key}")?
+                        None -> decode_missing<T.[f.key]>("{path}.{f.key}")?
+                    } }
+                )
+            _ -> Err(Error::TypeMismatch(path, "table", kind_name(val)))
+        }
+        <_::(let Inner)> -> Ok(T::(from_value_at<Inner>(val, path)?))
+        _ -> meta Meta::compile_error("Toml::from_value does not support this type")
+    }
+}
+
+-- Decodes a `Toml::Value` into a strongly typed Ril value `T`.
+pub fn from_value<T>(val: Value) -> !<T, Error> {
+    from_value_at<T>(val, "$")
+}
+
+-- Parses TOML 1.0 text and decodes it directly into type `T` via `Meta` reflection.
+pub fn decode<T>(text: str) -> !<T, Error> {
+    let val = parse(text)?
+    from_value<T>(val)
+}

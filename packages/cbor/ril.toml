@@ -1,0 +1,4 @@
+[package]
+name = "cbor"
+version = "0.1.0"
+description = "Official pure-Ril RFC 8949 Deterministic CBOR streaming codec and Meta reflection serializer."

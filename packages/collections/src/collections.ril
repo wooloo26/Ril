@@ -1,0 +1,25 @@
+-- Official pure-Ril collection primitives (`collections`).
+--
+-- Submodules:
+-- - `collections/btree` — balanced ordered `BTreeMap<K: Orderable, V>` and `BTreeSet<T: Orderable>`
+-- - `collections/slot_map` — generational `Key` + `SlotMap<V>` with disjoint `pair_mut`
+-- - `collections/bit_set` — compact `U32`-word `BitSet` with bitwise set algebra
+-- - `collections/byte_ring` — heap `linear ByteRing` and `@no(gc, alloc)` `FixedByteRing<N>`
+
+-- Structured error returned by collection operations.
+pub type sum Error {
+    OutOfMemory
+    CapacityExceeded
+    DuplicateKey
+    InvalidKey
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::OutOfMemory -> "collection backing buffer allocation failed"
+        Error::CapacityExceeded -> "collection capacity exceeded"
+        Error::DuplicateKey -> "duplicate keys passed where distinct keys are required"
+        Error::InvalidKey -> "key does not refer to a live slot"
+    }
+}

@@ -1,0 +1,161 @@
+use std/test
+use cbor
+
+type nom SaveFrame(.{
+    turn: int,
+    actor: str,
+    seed: int,
+    payload: bytes,
+    flags: []bool,
+    note: ?str,
+})
+
+-- Strict `@no(gc, alloc)` C11 test for streaming `Cbor::Writer` & `Cbor::Reader`.
+meta[Test::Case]
+fn cbor_streaming_nogc_c11() @no(gc) -> () {
+    let mut buf: [64]U8 = [for 0..64 -> 0]
+    let mut w = Cbor::writer_create()
+    match Cbor::write_array_header(mut w, mut buf, 4) {
+        Ok(_) -> ()
+        Err(_) -> Test::assert(false)
+    }
+    let u1000: U64 = 1000
+    match Cbor::write_uint(mut w, mut buf, u1000) {
+        Ok(_) -> ()
+        Err(_) -> Test::assert(false)
+    }
+    let neg500: I32 = -500
+    match Cbor::write_i32(mut w, mut buf, neg500) {
+        Ok(_) -> ()
+        Err(_) -> Test::assert(false)
+    }
+    match Cbor::write_bool(mut w, mut buf, true) {
+        Ok(_) -> ()
+        Err(_) -> Test::assert(false)
+    }
+    let half: f32 = 1.5
+    match Cbor::write_f32(mut w, mut buf, half) {
+        Ok(_) -> ()
+        Err(_) -> Test::assert(false)
+    }
+
+    -- Verify exact RFC 8949 wire bytes:
+    -- 0x84 (array 4), 0x19 0x03 0xe8 (1000), 0x39 0x01 0xf3 (-500), 0xf5 (true), 0xfa 0x3f 0xc0 0x00 0x00 (1.5f32)
+    let exp_len: U62 = 13
+    Test::assert(Cbor::writer_len(ref w) == exp_len)
+    Test::assert(buf[0] == 0x84 && buf[1] == 0x19 && buf[2] == 0x03 && buf[3] == 0xE8)
+    Test::assert(buf[4] == 0x39 && buf[5] == 0x01 && buf[6] == 0xF3 && buf[7] == 0xF5)
+
+    let mut r = Cbor::reader_create()
+    match Cbor::read_head_u62(mut r, ref buf) {
+        Ok(major, _, count) -> {
+            let exp_arr: U62 = 4
+            Test::assert(major == Cbor::MAJOR_ARRAY && count == exp_arr)
+        }
+        Err(_) -> Test::assert(false)
+    }
+    let exp_u1000: U32 = 1000
+    match Cbor::read_u32(mut r, ref buf) {
+        Ok(v) -> Test::assert(v == exp_u1000)
+        Err(_) -> Test::assert(false)
+    }
+    match Cbor::read_i32(mut r, ref buf) {
+        Ok(v) -> Test::assert(v == neg500)
+        Err(_) -> Test::assert(false)
+    }
+    match Cbor::read_bool(mut r, ref buf) {
+        Ok(b) -> Test::assert(b)
+        Err(_) -> Test::assert(false)
+    }
+    match Cbor::read_f32(mut r, ref buf) {
+        Ok(f) -> Test::assert(f == half)
+        Err(_) -> Test::assert(false)
+    }
+    Test::assert(Cbor::reader_pos(ref r) == exp_len)
+}
+
+meta[Test::Case]
+fn cbor_rfc8949_appendix_a_and_deterministic_maps() -> () {
+    -- Official RFC 8949 Appendix A byte-for-byte test vectors
+    Test::assert_eq(Test::expect_ok(Cbor::encode(0)), bytes"\x00")
+    Test::assert_eq(Test::expect_ok(Cbor::encode(23)), bytes"\x17")
+    Test::assert_eq(Test::expect_ok(Cbor::encode(24)), bytes"\x18\x18")
+    Test::assert_eq(Test::expect_ok(Cbor::encode(1000)), bytes"\x19\x03\xE8")
+    Test::assert_eq(Test::expect_ok(Cbor::encode(-1)), bytes"\x20")
+    Test::assert_eq(Test::expect_ok(Cbor::encode(-100)), bytes"\x38\x63")
+    Test::assert_eq(Test::expect_ok(Cbor::encode(-1000)), bytes"\x39\x03\xE7")
+    Test::assert_eq(Test::expect_ok(Cbor::encode(1.1)), bytes"\xFB\x3F\xF1\x99\x99\x99\x99\x99\x9A")
+    Test::assert_eq(Test::expect_ok(Cbor::encode("")), bytes"\x60")
+    Test::assert_eq(Test::expect_ok(Cbor::encode("a")), bytes"\x61\x61")
+    Test::assert_eq(
+        Test::expect_ok(Cbor::encode_value(Cbor::Value::Array([
+            Cbor::Value::Unsigned(1),
+            Cbor::Value::Array([Cbor::Value::Unsigned(2), Cbor::Value::Unsigned(3)]),
+            Cbor::Value::Array([Cbor::Value::Unsigned(4), Cbor::Value::Unsigned(5)]),
+        ]))),
+        bytes"\x83\x01\x82\x02\x03\x82\x04\x05",
+    )
+
+    -- Half-precision f16 decode vector from RFC 8949 Appendix A: 0xf93e00 == 1.5
+    Test::assert_eq(
+        Test::expect_ok(Cbor::decode_value(bytes"\xF9\x3E\x00")),
+        Cbor::Value::Float(1.5),
+    )
+
+    -- RFC 8949 §4.2.1 Deterministic bytewise map-key ordering:
+    -- Keys in unsorted order: "aa" (62 61 61), "z" (61 7a), -1 (20), 100 (18 64), 10 (0a)
+    -- Deterministic bytewise order MUST be: 10 (0a) < 100 (18 64) < -1 (20) < "z" (61 7a) < "aa" (62 61 61)
+    let m1 = Cbor::Value::Map([
+        (Cbor::Value::Text("aa"), Cbor::Value::Unsigned(5)),
+        (Cbor::Value::Text("z"), Cbor::Value::Unsigned(4)),
+        (Cbor::Value::Negative(0), Cbor::Value::Unsigned(3)),
+        (Cbor::Value::Unsigned(100), Cbor::Value::Unsigned(2)),
+        (Cbor::Value::Unsigned(10), Cbor::Value::Unsigned(1)),
+    ])
+    let m2 = Cbor::Value::Map([
+        (Cbor::Value::Unsigned(10), Cbor::Value::Unsigned(1)),
+        (Cbor::Value::Unsigned(100), Cbor::Value::Unsigned(2)),
+        (Cbor::Value::Negative(0), Cbor::Value::Unsigned(3)),
+        (Cbor::Value::Text("z"), Cbor::Value::Unsigned(4)),
+        (Cbor::Value::Text("aa"), Cbor::Value::Unsigned(5)),
+    ])
+    let enc1 = Test::expect_ok(Cbor::encode_value(m1))
+    let enc2 = Test::expect_ok(Cbor::encode_value(m2))
+    Test::assert_eq(enc1, enc2)
+    Test::assert_eq(
+        enc1,
+        bytes"\xA5\x0A\x01\x18\x64\x02\x20\x03\x61z\x04\x62aa\x05",
+    )
+
+    -- Duplicate map keys must be rejected
+    let dup = Cbor::Value::Map([
+        (Cbor::Value::Text("k"), Cbor::Value::Unsigned(1)),
+        (Cbor::Value::Text("k"), Cbor::Value::Unsigned(2)),
+    ])
+    Test::assert_eq(Test::expect_err(Cbor::encode_value(dup)), Cbor::Error::DuplicateMapKey)
+
+    -- Streaming `write_i64` / `read_i64` and `write_f64` / `read_f64` boundary values
+    let mut i64_buf: [32]U8 = [for 0..32 -> 0]
+    let mut iw = Cbor::writer_create()
+    let big_neg: I64 = -5000000000
+    Test::expect_ok(Cbor::write_i64(mut iw, mut i64_buf, big_neg))
+    Test::expect_ok(Cbor::write_f64(mut iw, mut i64_buf, 1.5))
+    let mut ir = Cbor::reader_create()
+    Test::assert_eq(Test::expect_ok(Cbor::read_i64(mut ir, ref i64_buf)), big_neg)
+    Test::assert_eq(Test::expect_ok(Cbor::read_f64(mut ir, ref i64_buf)), 1.5)
+}
+
+meta[Test::Case]
+fn cbor_reflection_roundtrip() -> () {
+    let frame = SaveFrame::(.{
+        turn: 42,
+        actor: "shadowheart",
+        seed: -999999,
+        payload: bytes"\xDE\xAD\xBE\xEF\x00\x01",
+        flags: [true, false, true],
+        note: Some("boss_phase_2"),
+    })
+    let encoded = Test::expect_ok(Cbor::encode(frame))
+    let decoded = Test::expect_ok(Cbor::decode<SaveFrame>(encoded))
+    Test::assert_eq(decoded, frame)
+}

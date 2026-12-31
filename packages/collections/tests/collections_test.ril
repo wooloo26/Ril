@@ -1,0 +1,193 @@
+use std/test
+use collections
+use collections/bit_set
+use collections/btree
+use collections/byte_ring
+use collections/slot_map
+
+type nom Actor(.{
+    hp: int,
+    mp: int,
+})
+
+-- Strict `@no(gc, alloc)` C11 test for stack `Ring` over `[8]U8` and `SlotMap::Key` bit packing.
+meta[Test::Case]
+fn collections_byte_ring_nogc_c11() @no(gc) -> () {
+    let mut storage: [8]U8 = [for 0..8 -> 0]
+    let mut ring = ByteRing::create()
+    let cap8: U62 = 8
+    Test::assert(ByteRing::free_space(ref ring, ref storage) == cap8)
+    Test::assert(ByteRing::is_empty(ref ring))
+
+    -- Push 5 bytes, pop 3, push 6 (wraps around cleanly on stack [8]U8)
+    let src: [6]U8 = [10, 20, 30, 40, 50, 60]
+    let w1 = ByteRing::write_slice(mut ring, mut storage, src, 0, 5)
+    let exp5: U62 = 5
+    Test::assert(w1 == exp5)
+    match ByteRing::peek(ref ring, ref storage) {
+        Some(b) -> Test::assert(b == 10)
+        None -> Test::assert(false)
+    }
+
+    let mut dst: [8]U8 = [for 0..8 -> 0]
+    let r1 = ByteRing::read_slice(mut ring, ref storage, mut dst, 0, 3)
+    let exp3: U62 = 3
+    Test::assert(r1 == exp3)
+    Test::assert(dst[0] == 10 && dst[1] == 20 && dst[2] == 30)
+
+    -- Now 2 bytes buffered (40, 50); 6 free slots left -> write all 6 bytes from src
+    let w2 = ByteRing::write_slice(mut ring, mut storage, src, 0, 6)
+    let exp6: U62 = 6
+    Test::assert(w2 == exp6)
+    Test::assert(ByteRing::is_full(ref ring, ref storage))
+    Test::assert(!ByteRing::push(mut ring, mut storage, 99))
+
+    let r2 = ByteRing::read_slice(mut ring, ref storage, mut dst, 0, 8)
+    Test::assert(r2 == cap8)
+    Test::assert(dst[0] == 40 && dst[1] == 50 && dst[2] == 10 && dst[7] == 60)
+    Test::assert(ByteRing::is_empty(ref ring))
+
+    -- Key bit-packing roundtrip (@no(gc))
+    let k = SlotMap::key_from_u64(SlotMap::key_to_u64(SlotMap::key_from_u64(0x000000070000002A)))
+    let exp_idx: U32 = 42
+    let exp_gen: U32 = 7
+    Test::assert(SlotMap::key_index(k) == exp_idx)
+    Test::assert(SlotMap::key_generation(k) == exp_gen)
+}
+
+meta[Test::Case]
+fn collections_heap_byte_ring() @no(gc) -> () {
+    match ByteRing::alloc_buffer(16) {
+        Ok(mut storage) -> {
+            defer ByteRing::free_buffer(storage)
+            let mut ring = ByteRing::create()
+            let cap16: U62 = 16
+            Test::assert(ByteRing::buf_free_space(ref ring, ref storage) == cap16)
+            Test::assert(ByteRing::buf_push(mut ring, mut storage, 65))
+            Test::assert(ByteRing::buf_push(mut ring, mut storage, 66))
+            match ByteRing::buf_pop(mut ring, ref storage) {
+                Some(b) -> Test::assert(b == 65)
+                None -> Test::assert(false)
+            }
+            match ByteRing::buf_pop(mut ring, ref storage) {
+                Some(b) -> Test::assert(b == 66)
+                None -> Test::assert(false)
+            }
+            Test::assert(ByteRing::is_empty(ref ring))
+        }
+        Err(_) -> Test::assert(false)
+    }
+}
+
+meta[Test::Case]
+fn collections_btree_map_and_set() -> () {
+    let mut m = Btree::map_create<int, str>()
+    Test::assert(Btree::map_is_empty(ref m))
+    Test::assert_eq(Btree::map_insert(mut m, 30, "thirty"), None)
+    Test::assert_eq(Btree::map_insert(mut m, 10, "ten"), None)
+    Test::assert_eq(Btree::map_insert(mut m, 50, "fifty"), None)
+    Test::assert_eq(Btree::map_insert(mut m, 20, "twenty"), None)
+    Test::assert_eq(Btree::map_insert(mut m, 40, "forty"), None)
+    Test::assert_eq(Btree::map_insert(mut m, 20, "TWENTY"), Some("twenty"))
+    Test::assert_eq(Btree::map_len(ref m), 5)
+    Test::assert_eq(Btree::map_min(ref m), Some(10, "ten"))
+    Test::assert_eq(Btree::map_max(ref m), Some(50, "fifty"))
+    Test::assert_eq(Btree::map_keys(ref m), [10, 20, 30, 40, 50])
+    Test::assert_eq(
+        Btree::map_range(ref m, 15, 45),
+        [(20, "TWENTY"), (30, "thirty"), (40, "forty")],
+    )
+    Test::assert_eq(Btree::map_remove(mut m, 30), Some("thirty"))
+    Test::assert_eq(Btree::map_keys(ref m), [10, 20, 40, 50])
+
+    let mut s = Btree::set_create<int>()
+    Test::assert(Btree::set_insert(mut s, 9))
+    Test::assert(Btree::set_insert(mut s, 3))
+    Test::assert(Btree::set_insert(mut s, 6))
+    Test::assert(!Btree::set_insert(mut s, 6))
+    Test::assert_eq(Btree::set_range(ref s, 3, 6), [3, 6])
+    Test::assert(Btree::set_remove(mut s, 6))
+    Test::assert_eq(Btree::set_to_array(ref s), [3, 9])
+}
+
+meta[Test::Case]
+fn collections_slot_map_and_pair_mut() -> () {
+    let mut actors = SlotMap::create<Actor>()
+    let k1 = Test::expect_ok(SlotMap::insert(mut actors, Actor::(.{ hp: 100, mp: 20 })))
+    let k2 = Test::expect_ok(SlotMap::insert(mut actors, Actor::(.{ hp: 80, mp: 50 })))
+
+    -- Duplicate key must be rejected!
+    let dup = SlotMap::update_pair(mut actors, k1, k1, \a, b -> (a, b, 0))
+    Test::assert_eq(Test::expect_err(dup), Collections::Error::DuplicateKey)
+
+    -- Disjoint dual-slot update (both orders) + pair_mut via Array::split_mut
+    let dealt = Test::expect_ok(SlotMap::update_pair(
+        mut actors,
+        k2,
+        k1,
+        \attacker, defender ->
+            (
+                Actor::(.{ hp: attacker._.hp, mp: attacker._.mp - 10 }),
+                Actor::(.{ hp: defender._.hp - 25, mp: defender._.mp }),
+                defender._.hp - 25,
+            ),
+    ))
+    Test::assert_eq(dealt, 75)
+    Test::assert_eq(SlotMap::get(ref actors, k1), Some(Actor::(.{ hp: 75, mp: 20 })))
+    Test::assert_eq(SlotMap::get(ref actors, k2), Some(Actor::(.{ hp: 80, mp: 40 })))
+
+    let swapped_ok = Test::expect_ok(SlotMap::pair_mut(mut actors, k1, k2, \mut a, mut b -> {
+        let va = SlotMap::cell_get(ref a)
+        let vb = SlotMap::cell_get(ref b)
+        SlotMap::cell_set(mut a, vb)
+        SlotMap::cell_set(mut b, va)
+        true
+    }))
+    Test::assert(swapped_ok)
+    Test::assert_eq(SlotMap::get(ref actors, k1), Some(Actor::(.{ hp: 80, mp: 40 })))
+    Test::assert_eq(SlotMap::get(ref actors, k2), Some(Actor::(.{ hp: 75, mp: 20 })))
+
+    -- Stale key protection after remove + re-insert reusing the same slot index
+    let _ = SlotMap::remove(mut actors, k1)
+    Test::assert(!SlotMap::contains_key(ref actors, k1))
+    let k3 = Test::expect_ok(SlotMap::insert(mut actors, Actor::(.{ hp: 10, mp: 0 })))
+    Test::assert_eq(SlotMap::key_index(k3), SlotMap::key_index(k1))
+    Test::assert(SlotMap::key_generation(k3) != SlotMap::key_generation(k1))
+    Test::assert_eq(SlotMap::get(ref actors, k1), None)
+    Test::assert_eq(SlotMap::get(ref actors, k3), Some(Actor::(.{ hp: 10, mp: 0 })))
+}
+
+meta[Test::Case]
+fn collections_bit_set_and_owned_ring() -> () {
+    let mut a = BitSet::with_capacity(128)
+    let mut b = BitSet::create()
+    Test::assert(BitSet::insert(mut a, 1))
+    Test::assert(BitSet::insert(mut a, 33))
+    Test::assert(BitSet::insert(mut a, 99))
+    Test::assert(!BitSet::insert(mut a, 33))
+
+    Test::assert(BitSet::insert(mut b, 33))
+    Test::assert(BitSet::insert(mut b, 64))
+    Test::assert(BitSet::insert(mut b, 99))
+
+    let u = BitSet::union(ref a, ref b)
+    Test::assert_eq(BitSet::to_array(u), [1, 33, 64, 99])
+    let inter = BitSet::intersection(ref a, ref b)
+    Test::assert_eq(BitSet::to_array(inter), [33, 99])
+    let diff = BitSet::difference(ref a, ref b)
+    Test::assert_eq(BitSet::to_array(diff), [1])
+    let sym = BitSet::symmetric_difference(ref a, ref b)
+    Test::assert_eq(BitSet::to_array(sym), [1, 64])
+    Test::assert(BitSet::is_subset(inter, ref a))
+    Test::assert(BitSet::is_subset(inter, ref b))
+    Test::assert(!BitSet::is_subset(ref a, ref b))
+    Test::assert(BitSet::remove(mut a, 33))
+    Test::assert_eq(BitSet::size(ref a), 2)
+
+    let mut owned = Test::expect_ok(ByteRing::owned_create(4))
+    Test::assert_eq(ByteRing::owned_capacity(ref owned), 4)
+    Test::assert(ByteRing::owned_push(mut owned, 7))
+    Test::assert_eq(ByteRing::owned_size(ref owned), 1)
+    Test::assert_eq(ByteRing::owned_pop(mut owned), Some(7))
+    Test::assert_eq(ByteRing::owned_pop(mut owned), None)
+}

@@ -1,0 +1,417 @@
+-- Balanced ordered map (`BTreeMap<K, V>`) and set (`BTreeSet<T>`).
+--
+-- Backed by a height-balanced immutable AVL tree wrapped in a mutable container handle:
+-- O(log n) worst-case insert, lookup, removal, min/max, and canonical sorted range queries,
+-- with O(1) structural snapshot sharing across all 5 Ril targets.
+
+use std/core::compare
+
+type sum Node<K, V> {
+    Empty
+    Branch(
+        .{
+            key: K,
+            value: V,
+            height: U62,
+            left: Node<K, V>,
+            right: Node<K, V>,
+        }
+    )
+}
+
+fn node_height<K, V>(n: Node<K, V>) -> U62 {
+    match n {
+        Node::Empty -> 0
+        Node::Branch(b) -> b.height
+    }
+}
+
+fn make_branch<K, V>(key: K, value: V, left: Node<K, V>, right: Node<K, V>) -> Node<K, V> {
+    let hl = node_height(left)
+    let hr = node_height(right)
+    let m = if hl > hr { hl } else { hr }
+    let h: U62 = if m < 4611686018427387903 { m + 1 } else { m }
+    Node::Branch(.{ key, value, height: h, left, right })
+}
+
+fn balance_factor<K, V>(n: Node<K, V>) -> int {
+    match n {
+        Node::Empty -> 0
+        Node::Branch(b) -> node_height(b.left) - node_height(b.right)
+    }
+}
+
+fn rotate_right<K, V>(n: Node<K, V>) -> Node<K, V> {
+    match n {
+        Node::Branch(y) -> match y.left {
+            Node::Branch(x) ->
+                make_branch(x.key, x.value, x.left, make_branch(y.key, y.value, x.right, y.right))
+            Node::Empty -> n
+        }
+        Node::Empty -> n
+    }
+}
+
+fn rotate_left<K, V>(n: Node<K, V>) -> Node<K, V> {
+    match n {
+        Node::Branch(x) -> match x.right {
+            Node::Branch(y) ->
+                make_branch(y.key, y.value, make_branch(x.key, x.value, x.left, y.left), y.right)
+            Node::Empty -> n
+        }
+        Node::Empty -> n
+    }
+}
+
+fn rebalance<K, V>(key: K, value: V, left: Node<K, V>, right: Node<K, V>) -> Node<K, V> {
+    let node = make_branch(key, value, left, right)
+    let bf = balance_factor(node)
+    match {
+        bf > 1 -> if balance_factor(left) < 0 {
+            rotate_right(make_branch(key, value, rotate_left(left), right))
+        } else {
+            rotate_right(node)
+        }
+        bf < -1 -> if balance_factor(right) > 0 {
+            rotate_left(make_branch(key, value, left, rotate_right(right)))
+        } else {
+            rotate_left(node)
+        }
+        _ -> node
+    }
+}
+
+-- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_diverge) -- structural recursion over finite AVL tree
+fn node_insert<K: Orderable, V>(n: Node<K, V>, key: K, value: V) -> (Node<K, V>, ?V) {
+    match n {
+        Node::Empty -> (make_branch(key, value, Node::Empty, Node::Empty), None)
+        Node::Branch(b) -> match compare(key, b.key) {
+            Ordering::Less -> {
+                let (next_left, prev) = node_insert(b.left, key, value)
+                (rebalance(b.key, b.value, next_left, b.right), prev)
+            }
+            Ordering::Greater -> {
+                let (next_right, prev) = node_insert(b.right, key, value)
+                (rebalance(b.key, b.value, b.left, next_right), prev)
+            }
+            Ordering::Equal -> (make_branch(key, value, b.left, b.right), Some(b.value))
+        }
+    }
+}
+
+fn node_get<K: Orderable, V>(n: Node<K, V>, key: K) -> ?V {
+    loop @diverge n as cur {
+        match cur {
+            Node::Empty -> return None
+            Node::Branch(b) -> match compare(key, b.key) {
+                Ordering::Less -> recur(b.left)
+                Ordering::Greater -> recur(b.right)
+                Ordering::Equal -> return Some(b.value)
+            }
+        }
+    }
+}
+
+fn node_min<K, V>(n: Node<K, V>) -> ?(K, V) {
+    loop @diverge n as cur {
+        match cur {
+            Node::Empty -> return None
+            Node::Branch(b) -> match b.left {
+                Node::Empty -> return Some(b.key, b.value)
+                left -> recur(left)
+            }
+        }
+    }
+}
+
+fn node_max<K, V>(n: Node<K, V>) -> ?(K, V) {
+    loop @diverge n as cur {
+        match cur {
+            Node::Empty -> return None
+            Node::Branch(b) -> match b.right {
+                Node::Empty -> return Some(b.key, b.value)
+                right -> recur(right)
+            }
+        }
+    }
+}
+
+-- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_diverge) -- structural recursion over finite AVL tree
+fn pop_min<K, V>(n: Node<K, V>) -> ?(K, V, Node<K, V>) {
+    match n {
+        Node::Empty -> None
+        Node::Branch(b) -> match b.left {
+            Node::Empty -> Some(b.key, b.value, b.right)
+            left -> match pop_min(left) {
+                Some(mk, mv, next_left) ->
+                    Some(mk, mv, rebalance(b.key, b.value, next_left, b.right))
+                None -> Some(b.key, b.value, b.right)
+            }
+        }
+    }
+}
+
+-- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_diverge) -- structural recursion over finite AVL tree
+fn node_remove<K: Orderable, V>(n: Node<K, V>, key: K) -> (Node<K, V>, ?V) {
+    match n {
+        Node::Empty -> (Node::Empty, None)
+        Node::Branch(b) -> match compare(key, b.key) {
+            Ordering::Less -> {
+                let (next_left, removed) = node_remove(b.left, key)
+                (rebalance(b.key, b.value, next_left, b.right), removed)
+            }
+            Ordering::Greater -> {
+                let (next_right, removed) = node_remove(b.right, key)
+                (rebalance(b.key, b.value, b.left, next_right), removed)
+            }
+            Ordering::Equal -> match (b.left, b.right) {
+                (Node::Empty, right) -> (right, Some(b.value))
+                (left, Node::Empty) -> (left, Some(b.value))
+                (left, right) -> match pop_min(right) {
+                    Some(sk, sv, next_right) -> (rebalance(sk, sv, left, next_right), Some(b.value))
+                    None -> (left, Some(b.value))
+                }
+            }
+        }
+    }
+}
+
+-- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_diverge) -- structural in-order traversal of finite AVL tree
+mut fn collect_entries<K, V>(n: Node<K, V>, mut out: [](K, V)) -> () {
+    match n {
+        Node::Empty -> ()
+        Node::Branch(b) -> {
+            collect_entries(b.left, mut out)
+            Array::push(mut out, (b.key, b.value))
+            collect_entries(b.right, mut out)
+        }
+    }
+}
+
+-- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_diverge) -- structural in-order traversal of finite AVL tree
+mut fn collect_keys<K, V>(n: Node<K, V>, mut out: []K) -> () {
+    match n {
+        Node::Empty -> ()
+        Node::Branch(b) -> {
+            collect_keys(b.left, mut out)
+            Array::push(mut out, b.key)
+            collect_keys(b.right, mut out)
+        }
+    }
+}
+
+-- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_diverge) -- structural in-order traversal of finite AVL tree
+mut fn collect_values<K, V>(n: Node<K, V>, mut out: []V) -> () {
+    match n {
+        Node::Empty -> ()
+        Node::Branch(b) -> {
+            collect_values(b.left, mut out)
+            Array::push(mut out, b.value)
+            collect_values(b.right, mut out)
+        }
+    }
+}
+
+-- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_diverge) -- structural range traversal of finite AVL tree
+mut fn collect_range<K: Orderable, V>(n: Node<K, V>, lo: K, hi: K, mut out: [](K, V)) -> () {
+    match n {
+        Node::Empty -> ()
+        Node::Branch(b) -> {
+            let cmp_lo = compare(b.key, lo)
+            let cmp_hi = compare(b.key, hi)
+            if cmp_lo == Ordering::Greater {
+                collect_range(b.left, lo, hi, mut out)
+            }
+            if cmp_lo != Ordering::Less && cmp_hi != Ordering::Greater {
+                Array::push(mut out, (b.key, b.value))
+            }
+            if cmp_hi == Ordering::Less {
+                collect_range(b.right, lo, hi, mut out)
+            }
+        }
+    }
+}
+
+-- Ordered associative map with O(log n) lookup, insert, remove, and sorted range queries.
+pub type(sub) nom BTreeMap<K, V>(.{
+    var root: Node<K, V>,
+    var count: U62,
+})
+
+-- Creates an empty `BTreeMap`.
+pub fn map_create<K: Orderable, V>() -> new BTreeMap<K, V> {
+    BTreeMap::(.{ var root: Node::Empty, var count: 0 })
+}
+
+-- Returns the number of entries in `m`.
+pub ref fn map_len<K, V>(ref m: BTreeMap<K, V>) -> U62 {
+    m._.count
+}
+
+-- Reports whether `m` contains no entries.
+pub ref fn map_is_empty<K, V>(ref m: BTreeMap<K, V>) -> bool {
+    m._.count == 0
+}
+
+-- Removes all entries from `m`.
+pub mut fn map_clear<K, V>(mut m: BTreeMap<K, V>) -> () {
+    m._.root = Node::Empty
+    m._.count = 0
+}
+
+-- Inserts `(key, value)` into `m`, returning the previous value if `key` already existed.
+pub mut fn map_insert<K: Orderable, V>(mut m: BTreeMap<K, V>, key: K, value: V) -> ?V {
+    let (next_root, prev) = node_insert(m._.root, key, value)
+    m._.root = next_root
+    match prev {
+        None ->
+            if m._.count < 4611686018427387903 {
+                m._.count += 1
+            }
+        Some(_) -> ()
+    }
+    prev
+}
+
+-- Looks up `key` in `m`.
+pub ref fn map_get<K: Orderable, V>(ref m: BTreeMap<K, V>, key: K) -> ?V {
+    node_get(m._.root, key)
+}
+
+-- Reports whether `m` contains `key`.
+pub ref fn map_contains_key<K: Orderable, V>(ref m: BTreeMap<K, V>, key: K) -> bool {
+    -- lint: allow(redundant_bool_branch) -- V is not required to support structural ==
+    match node_get(m._.root, key) {
+        Some(_) -> true
+        None -> false
+    }
+}
+
+-- Removes `key` from `m`, returning its stored value if present.
+pub mut fn map_remove<K: Orderable, V>(mut m: BTreeMap<K, V>, key: K) -> ?V {
+    let (next_root, removed) = node_remove(m._.root, key)
+    m._.root = next_root
+    if let Some(_) = removed && m._.count > 0 {
+        m._.count -= 1
+    }
+    removed
+}
+
+-- Returns the smallest `(key, value)` entry in `m`.
+pub ref fn map_min<K, V>(ref m: BTreeMap<K, V>) -> ?(K, V) {
+    node_min(m._.root)
+}
+
+-- Returns the largest `(key, value)` entry in `m`.
+pub ref fn map_max<K, V>(ref m: BTreeMap<K, V>) -> ?(K, V) {
+    node_max(m._.root)
+}
+
+-- Returns all entries with `lo <= key <= hi` in canonical ascending key order.
+pub ref fn map_range<K: Orderable, V>(ref m: BTreeMap<K, V>, lo: K, hi: K) -> new [](K, V) {
+    let mut out: [](K, V) = []
+    if compare(lo, hi) != Ordering::Greater {
+        collect_range(m._.root, lo, hi, mut out)
+    }
+    out
+}
+
+-- Returns all `(key, value)` entries in canonical ascending key order.
+pub ref fn map_entries<K, V>(ref m: BTreeMap<K, V>) -> new [](K, V) {
+    let mut out: [](K, V) = []
+    collect_entries(m._.root, mut out)
+    out
+}
+
+-- Returns all keys in canonical ascending order.
+pub ref fn map_keys<K, V>(ref m: BTreeMap<K, V>) -> new []K {
+    let mut out: []K = []
+    collect_keys(m._.root, mut out)
+    out
+}
+
+-- Returns all values ordered by ascending key.
+pub ref fn map_values<K, V>(ref m: BTreeMap<K, V>) -> new []V {
+    let mut out: []V = []
+    collect_values(m._.root, mut out)
+    out
+}
+
+-- Ordered set of distinct `T: Orderable` elements with O(log n) operations and range queries.
+pub type(sub) nom BTreeSet<T>(.{
+    mut inner: BTreeMap<T, ()>,
+})
+
+-- Creates an empty `BTreeSet`.
+pub fn set_create<T: Orderable>() -> new BTreeSet<T> {
+    BTreeSet::(.{ mut inner: map_create<T, ()>() })
+}
+
+-- Returns the number of elements in `s`.
+pub ref fn set_len<T>(ref s: BTreeSet<T>) -> U62 {
+    map_len(ref s._.inner)
+}
+
+-- Reports whether `s` is empty.
+pub ref fn set_is_empty<T>(ref s: BTreeSet<T>) -> bool {
+    map_is_empty(ref s._.inner)
+}
+
+-- Removes all elements from `s`.
+pub mut fn set_clear<T>(mut s: BTreeSet<T>) -> () {
+    map_clear(mut s._.inner)
+}
+
+-- Inserts `item` into `s`, returning `true` if `item` was not previously present.
+pub mut fn set_insert<T: Orderable>(mut s: BTreeSet<T>, item: T) -> bool {
+    map_insert(mut s._.inner, item, ()) == None
+}
+
+-- Reports whether `s` contains `item`.
+pub ref fn set_contains<T: Orderable>(ref s: BTreeSet<T>, item: T) -> bool {
+    map_contains_key(ref s._.inner, item)
+}
+
+-- Removes `item` from `s`, returning `true` if it was present.
+pub mut fn set_remove<T: Orderable>(mut s: BTreeSet<T>, item: T) -> bool {
+    map_remove(mut s._.inner, item) != None
+}
+
+-- Returns the smallest element in `s`.
+pub ref fn set_min<T>(ref s: BTreeSet<T>) -> ?T {
+    match map_min(ref s._.inner) {
+        Some(k, _) -> Some(k)
+        None -> None
+    }
+}
+
+-- Returns the largest element in `s`.
+pub ref fn set_max<T>(ref s: BTreeSet<T>) -> ?T {
+    match map_max(ref s._.inner) {
+        Some(k, _) -> Some(k)
+        None -> None
+    }
+}
+
+-- Returns all elements `x` with `lo <= x <= hi` in canonical ascending order.
+pub ref fn set_range<T: Orderable>(ref s: BTreeSet<T>, lo: T, hi: T) -> new []T {
+    let pairs = map_range(ref s._.inner, lo, hi)
+    let mut out: []T = []
+    for pairs as pair {
+        let (k, _) = pair
+        Array::push(mut out, k)
+    }
+    out
+}
+
+-- Returns all elements of `s` in canonical ascending order.
+pub ref fn set_to_array<T>(ref s: BTreeSet<T>) -> new []T {
+    map_keys(ref s._.inner)
+}

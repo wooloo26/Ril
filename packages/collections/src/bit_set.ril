@@ -1,0 +1,219 @@
+-- Compact dynamic `U32`-word bit set (`collections/bit_set`).
+--
+-- Pure Ril across all GC targets with bitwise set algebra (`union`, `intersection`, `difference`,
+-- `symmetric_difference`, `is_subset`) and hardware popcount/ctz bit scanning via `std/bits`.
+
+use std/bits
+
+-- Dynamic dense set of non-negative integer indices backed by 32-bit bitmask words.
+pub type(sub) nom BitSet(.{
+    mut words: []U32,
+    var count: U62,
+})
+
+-- Creates an empty `BitSet`.
+pub fn create() -> new BitSet {
+    BitSet::(.{ mut words: [], var count: 0 })
+}
+
+-- Creates an empty `BitSet` pre-sized to store bit indices up to `bits`.
+pub fn with_capacity(bits: U62) -> new BitSet {
+    let mut words: []U32 = []
+    let needed = (bits + 31) / 32
+    for 0..needed {
+        Array::push(mut words, 0)
+    }
+    BitSet::(.{ mut words, var count: 0 })
+}
+
+-- Returns the number of set bits in `s`.
+pub ref fn size(ref s: BitSet) -> U62 {
+    s._.count
+}
+
+-- Reports whether `s` contains no set bits.
+pub ref fn is_empty(ref s: BitSet) -> bool {
+    s._.count == 0
+}
+
+-- Clears every bit in `s`.
+pub mut fn clear(mut s: BitSet) -> () {
+    Array::clear(mut s._.words)
+    s._.count = 0
+}
+
+-- Inserts `bit` into `s`, returning `true` if `bit` was not previously set.
+pub mut fn insert(mut s: BitSet, bit: U62) -> bool {
+    let word_idx = bit / 32
+    let shift: 0..32 = bit % 32
+    let mask: U32 = 1 << shift
+    let cur_len = len(ref s._.words)
+    if word_idx >= cur_len {
+        let grow = word_idx - cur_len + 1
+        for 0..grow {
+            Array::push(mut s._.words, 0)
+        }
+    }
+    if word_idx < len(ref s._.words) {
+        let old = s._.words[word_idx]
+        if (old & mask) != 0 {
+            return false
+        }
+        s._.words[word_idx] = old | mask
+        if s._.count < 4611686018427387903 {
+            s._.count += 1
+        }
+        return true
+    }
+    false
+}
+
+-- Removes `bit` from `s`, returning `true` if `bit` was previously set.
+pub mut fn remove(mut s: BitSet, bit: U62) -> bool {
+    let word_idx = bit / 32
+    if word_idx >= len(ref s._.words) {
+        return false
+    }
+    let shift: 0..32 = bit % 32
+    let mask: U32 = 1 << shift
+    let old = s._.words[word_idx]
+    if (old & mask) == 0 {
+        return false
+    }
+    s._.words[word_idx] = old & (0xFFFFFFFF ^ mask)
+    if s._.count > 0 {
+        s._.count -= 1
+    }
+    true
+}
+
+-- Reports whether `bit` is set in `s`.
+pub ref fn contains(ref s: BitSet, bit: U62) -> bool {
+    let word_idx = bit / 32
+    if word_idx >= len(ref s._.words) {
+        return false
+    }
+    let shift: 0..32 = bit % 32
+    let mask: U32 = 1 << shift
+    (s._.words[word_idx] & mask) != 0
+}
+
+ref fn word_or_zero(ref s: BitSet, idx: U62) -> U32 {
+    if idx < len(ref s._.words) {
+        s._.words[idx]
+    } else {
+        0
+    }
+}
+
+-- Returns a fresh `BitSet` containing bits present in `a` or `b`.
+pub ref fn union(ref a: BitSet, ref b: BitSet) -> new BitSet {
+    let na = len(ref a._.words)
+    let nb = len(ref b._.words)
+    let n = if na > nb { na } else { nb }
+    let mut words: []U32 = []
+    var total: U62 = 0
+    for 0..n as i {
+        let w: U32 = word_or_zero(ref a, i) | word_or_zero(ref b, i)
+        Array::push(mut words, w)
+        let ones: U62 = Bits::count_ones_u32(w)
+        if total <= 4611686018427387903 - ones {
+            total += ones
+        }
+    }
+    BitSet::(.{ mut words, var count: total })
+}
+
+-- Returns a fresh `BitSet` containing bits present in both `a` and `b`.
+pub ref fn intersection(ref a: BitSet, ref b: BitSet) -> new BitSet {
+    let na = len(ref a._.words)
+    let nb = len(ref b._.words)
+    let n = if na < nb { na } else { nb }
+    let mut words: []U32 = []
+    var total: U62 = 0
+    for 0..n as i {
+        let w: U32 = a._.words[i] & b._.words[i]
+        Array::push(mut words, w)
+        let ones: U62 = Bits::count_ones_u32(w)
+        if total <= 4611686018427387903 - ones {
+            total += ones
+        }
+    }
+    BitSet::(.{ mut words, var count: total })
+}
+
+-- Returns a fresh `BitSet` containing bits present in `a` but not in `b`.
+pub ref fn difference(ref a: BitSet, ref b: BitSet) -> new BitSet {
+    let n = len(ref a._.words)
+    let mut words: []U32 = []
+    var total: U62 = 0
+    for 0..n as i {
+        let wb = word_or_zero(ref b, i)
+        let w: U32 = a._.words[i] & (0xFFFFFFFF ^ wb)
+        Array::push(mut words, w)
+        let ones: U62 = Bits::count_ones_u32(w)
+        if total <= 4611686018427387903 - ones {
+            total += ones
+        }
+    }
+    BitSet::(.{ mut words, var count: total })
+}
+
+-- Returns a fresh `BitSet` containing bits present in exactly one of `a` or `b`.
+pub ref fn symmetric_difference(ref a: BitSet, ref b: BitSet) -> new BitSet {
+    let na = len(ref a._.words)
+    let nb = len(ref b._.words)
+    let n = if na > nb { na } else { nb }
+    let mut words: []U32 = []
+    var total: U62 = 0
+    for 0..n as i {
+        let w: U32 = word_or_zero(ref a, i) ^ word_or_zero(ref b, i)
+        Array::push(mut words, w)
+        let ones: U62 = Bits::count_ones_u32(w)
+        if total <= 4611686018427387903 - ones {
+            total += ones
+        }
+    }
+    BitSet::(.{ mut words, var count: total })
+}
+
+-- Reports whether every bit set in `a` is also set in `b`.
+pub ref fn is_subset(ref a: BitSet, ref b: BitSet) -> bool {
+    let n = len(ref a._.words)
+    for 0..n as i {
+        let wa = a._.words[i]
+        if wa != 0 {
+            let wb = word_or_zero(ref b, i)
+            if (wa & wb) != wa {
+                return false
+            }
+        }
+    }
+    true
+}
+
+-- Returns all set bit indices in ascending order.
+pub ref fn to_array(ref s: BitSet) -> new []U62 {
+    let mut out: []U62 = []
+    let n = len(ref s._.words)
+    for 0..n as i {
+        var w = s._.words[i]
+        let base = i * 32
+        for 0..32 {
+            if w == 0 {
+                break
+            }
+            let tz: 0..=32 = Bits::trailing_zeros_u32(w)
+            if tz < 32 {
+                let bit_pos = base + tz
+                if bit_pos <= 4611686018427387903 {
+                    Array::push(mut out, bit_pos)
+                }
+                let shift: 0..32 = tz
+                let mask: U32 = 1 << shift
+                w &= 0xFFFFFFFF ^ mask
+            }
+        }
+    }
+    out
+}

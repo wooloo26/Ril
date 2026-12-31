@@ -1,0 +1,99 @@
+use std/test
+use toml
+
+type nom Server(.{
+    host: str,
+    port: int,
+    tls: bool,
+    note: ?str,
+})
+
+type nom Route(.{
+    path: str,
+    weight: f64,
+})
+
+type nom AppConfig(.{
+    title: str,
+    tags: []str,
+    server: Server,
+    routes: []Route,
+})
+
+meta[Test::Case]
+fn toml_parse_full_features() -> () {
+    let doc = String::join(
+        [
+            "# Leading comment",
+            "title = \"Ril Archiver\"",
+            "hex_val = 0xDEAD_BEEF",
+            "oct_val = 0o755",
+            "bin_val = 0b1101_0010",
+            "dec_val = 1_000_000",
+            "ratio = 3.25",
+            "created = 2026-12-31T08:30:00Z",
+            "literal = 'C:\\Users\\demo'",
+            "multi = \"\"\"\nline1\nline2\"\"\"",
+            "inline = {{ a = 1, b.c = \"ok\" }}",
+            "",
+            "[database.primary]",
+            "ports = [8001, 8002,]",
+            "enabled = true",
+            "",
+            "[[products]]",
+            "name = \"Hammer\"",
+            "sku = 738594937",
+            "",
+            "[[products]]",
+            "name = \"Nail\"",
+            "sku = 284758393",
+            "",
+        ],
+        "\n",
+    )
+
+    let parsed = Test::expect_ok(Toml::parse(doc))
+    match parsed {
+        Toml::Value::Table(root) -> {
+            Test::assert_eq(root?["title"], Some(Toml::Value::Str("Ril Archiver")))
+            Test::assert_eq(root?["hex_val"], Some(Toml::Value::Int(0xDEADBEEF)))
+            Test::assert_eq(root?["oct_val"], Some(Toml::Value::Int(493)))
+            Test::assert_eq(root?["bin_val"], Some(Toml::Value::Int(210)))
+            Test::assert_eq(root?["dec_val"], Some(Toml::Value::Int(1000000)))
+            Test::assert_eq(root?["ratio"], Some(Toml::Value::Float(3.25)))
+            Test::assert_eq(root?["created"], Some(Toml::Value::Datetime("2026-12-31T08:30:00Z")))
+            Test::assert_eq(root?["literal"], Some(Toml::Value::Str("C:\\Users\\demo")))
+            Test::assert_eq(root?["multi"], Some(Toml::Value::Str("line1\nline2")))
+            match root?["products"] {
+                Some(Toml::Value::Array(items)) -> Test::assert_eq(len(items), 2)
+                _ -> Test::assert(false)
+            }
+        }
+        _ -> Test::assert(false)
+    }
+
+    -- Duplicate key must fail cleanly
+    let dup = Toml::parse("a = 1\na = 2\n")
+    Test::assert_eq(Test::expect_err(dup), Toml::Error::DuplicateKey("a"))
+}
+
+meta[Test::Case]
+fn toml_reflection_encode_decode_roundtrip() -> () {
+    let cfg = AppConfig::(.{
+        title: "Ril Node",
+        tags: ["core", "lan"],
+        server: Server::(.{ host: "127.0.0.1", port: 8080, tls: true, note: None }),
+        routes: [
+            Route::(.{ path: "/api", weight: 1.0 }),
+            Route::(.{ path: "/static", weight: 0.5 }),
+        ],
+    })
+    let encoded = Toml::encode(cfg)
+    let decoded = Test::expect_ok(Toml::decode<AppConfig>(encoded))
+    Test::assert_eq(decoded, cfg)
+
+    -- Decode with optional field present
+    let with_note = "title = \"Demo\"\ntags = []\n\n[server]\nhost = \"0.0.0.0\"\nport = 443\ntls = false\nnote = \"prod\"\n\n[[routes]]\npath = \"/\"\nweight = 2.0\n"
+    let decoded2 = Test::expect_ok(Toml::decode<AppConfig>(with_note))
+    Test::assert_eq(decoded2._.server._.note, Some("prod"))
+}

@@ -1545,7 +1545,20 @@ impl<'a> Builder<'_, 'a> {
             }
             return record;
         }
-        if values.len() <= 4 {
+        // On managed high-level targets (JS/Python), records store native float
+        // values (`number` / `float`) directly rather than raw IEEE-754 `u64`
+        // bit patterns, so `Record1..4`'s `BitcastF64ToU64` packing would store
+        // an integer bit pattern instead of a float. Fall through to
+        // `RecordNew` + `RecordSetF64` whenever a short record has `f64` fields.
+        let is_high_level_target = matches!(
+            self.global.target,
+            lang_source::target::CompileTarget::JsNode
+                | lang_source::target::CompileTarget::JsBrowser
+                | lang_source::target::CompileTarget::Py
+        );
+        if values.len() <= 4
+            && (!is_high_level_target || values.iter().all(|(_, is_f64, _)| !*is_f64))
+        {
             let mut args = Vec::with_capacity(values.len() + 1);
             args.push(shape);
             for (v, is_f64, _) in values {
