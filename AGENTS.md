@@ -2,7 +2,7 @@
 
 ## Project overview
 
-Ril is a statically typed, expression-oriented language with static access modes (`ref`, `mut`, `^mut`, `new`, `via`), a 4-level declaration prefix ladder (`fn` / `ref fn` / `mut fn` / `^mut fn`), mandatory nominal `._` projection (`type nom` / `type(sub) nom`), one-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with` / `with fn`), LIFO `defer`, 3-pillar structured loops (`per` terminating iteration/fold, `loop` + `recur(...)` + `leave`, `return recur` tail jumps), must-consume `linear` types, pure GADT sums, compile-time `meta` / `meta[...]`, erased `type` / `type fn` refinements, `ffi(...)` blocks, and uncolored mixing of GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 proofs (`formal/`).
+Ril is a statically typed, expression-oriented language with static access modes (`ref`, `mut`, `^mut`, `new`, `via`), a 4-level declaration prefix ladder (`fn` / `ref fn` / `mut fn` / `^mut fn`), mandatory nominal `._` projection (`type nom` / `type(sub) nom`), one-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with` / `with fn`), LIFO `defer` and guarded `defer?`, prefix `^` propagation, 3-pillar structured loops (`per` terminating iteration/fold, `loop` + `recur(...)` + `leave`, `return recur` tail jumps), must-consume `linear` types, pure GADT sums, compile-time `meta(expr)` / `meta { ... }` / `meta[...]`, erased `type` / `type fn` refinements, `ffi(...)` blocks, and uncolored mixing of GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 proofs (`formal/`).
 
 ## Repository rules
 
@@ -25,6 +25,9 @@ Ril is a statically typed, expression-oriented language with static access modes
 - `compiler/` (self-hosted frontend), `packages/` (official libraries), `tests/` (`.ril` suites), `examples/`, `formal/` (Lean 4 proofs), `tools/`, `fuzz/`, `benches/`.
 
 ## Ril is not Rust
+
+- **Pipelines and joins** use one input. `x |> mut ^write(chunk)` calls `write(mut x, chunk)` and propagates one failure. `Task::join` and `Parallel::join` take a tuple, record or array of zero-argument functions. Ordinary calls keep tuple arguments intact.
+- **Static arguments** keep simple arguments bare. Delimit a computation such as `Buffer<{ width * height }>` or a predicate such as `All<{\n: int -> n > 0}>` with braces.
 
 - **Access modes, not ownership/lifetimes**: `ref`, `mut`, `^mut`, `new`, `via` are static authority modes (no `*x`, no `'a`); `fn`/`ref fn`/`mut fn`/`^mut fn` declare function access roles; `&up`/`&env`/`&no(up)`/`&detach`/`&..`/`@&` are state clauses; `-> new(...)`/`ref(...)`/`^mut(...)`/`via(...)` express return provenance.
 - **Snapshots, not moves**: `let y = x` shares a deeply immutable snapshot without invalidating `x`. `!Writable` types are deeply immutable without `-> new`; `new` marks unbound newly created `Writable` values and scope-exit promotions.

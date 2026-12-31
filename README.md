@@ -41,24 +41,26 @@ pub fn demo() -> (int, int, str) {
 
 ## Linear cleanup, refinements, and loops
 
-There are no hidden destructors: resources use `linear type nom` / `linear type sum` (`E0625`) paired with LIFO `defer`, and fallible `!<T, E>` results cannot be ignored (`E0720`). Nominal types always project their payload explicitly via `._`. Value rules live in erased `type fn` refinements (`|>`), `xs[i]` requires a static bounds proof (checked `xs?[i]` returns `?T`), and `per` / `loop` verify termination by default.
+Linear resources require explicit consumption (`E0625`). `defer` runs at scope exit in reverse registration order. `defer?` runs while its resource still needs closing, so returning the handle disarms the cleanup. Prefix `^` propagates one `None` or `Err`. Fallible `!<T, E>` results cannot be ignored (`E0720`). Nominal types always project their payload explicitly via `._`. Value rules live in erased `type fn` refinements (`|>`), `xs[i]` requires a static bounds proof (checked `xs?[i]` returns `?T`), and `per` / `loop` verify termination by default.
 
 ```ril
 sub File {
     pub linear type(sub) nom Handle(.{ id: int })
-    pub fn open(id: int) -> Handle { Handle::(.{ id }) }
     pub ref fn read_size(ref h: Handle) -> int { h._.id * 64 }
     pub fn close(h: Handle) -> () { let Handle::(.{ id: _ }) = h }
+
+    pub fn open(id: int) -> !<Handle, str> {
+        let h = Handle::(.{ id })
+        defer? close(h)
+        if id <= 0 { return Err("invalid id") }
+        Ok(h)
+    }
 }
 
 pub fn inspect_file(id: int) -> !<int, str> {
-    if id <= 0 {
-        Err("invalid id")
-    } else {
-        let h = File::open(id)
-        defer File::close(h)
-        Ok(File::read_size(ref h))
-    }
+    let h = ^File::open(id)
+    defer File::close(h)
+    Ok(File::read_size(ref h))
 }
 
 -- Loop invariant proves exact output length `n`; `per` fold proves `xs[i]` in-bounds
@@ -103,6 +105,25 @@ pub fn describe<T>(x: T) -> str {
         <int> -> "int:{x}"
         _ -> String::repr(x)
     }
+}
+```
+
+## Joining independent work
+
+Both joins take one tuple, record or array of functions. The result keeps the same positions, names or length. Choose `Parallel::join` for nonblocking branches with disjoint writes. `Task::join` starts every job in one task scope before waiting for results.
+
+```ril
+use std/parallel
+use std/task
+use std/time
+
+pub fn summarize(n: int) -> (int, bool) {
+    let r = .{ square: \-> n * n, positive: \-> n > 0 } |> Parallel::join
+    (r.square, r.positive)
+}
+
+pub fn simulated_pair() -> (str, int) {
+    Task::simulate(1, 0, \-> Task::join((\-> { Time::sleep_ms(10); "done" }, \-> 42)))
 }
 ```
 
