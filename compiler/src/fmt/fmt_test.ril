@@ -964,3 +964,14 @@ fn single_arg_no_trailing_comma_and_control_flow_hugging() -> () {
     ])
     Test::assert_eq(fmt_idempotent(ob_ret_together), ob_ret_together)
 }
+
+meta[Test::Case]
+fn doc_render_expands_shared_nodes_and_grows_command_stack() -> () {
+    let mut arena = Docs::new_arena()
+    let text = Docs::text(mut arena, "x")
+    let pair = Docs::concat(mut arena, [text, text])
+    let quartet = Docs::concat(mut arena, [pair, pair])
+    let root = Docs::concat(mut arena, [for 0..300 -> quartet])
+    let expected = String::repeat("x", 1200)
+    Test::assert_eq(Docs::render(ref arena, root), "{expected}\n")
+}

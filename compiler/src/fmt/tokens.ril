@@ -11,7 +11,7 @@ use pkg/token::(IdentKind, Kind, Kw, Token)
 pub type(sub) nom TokenIndex(.{
     code_tokens: []Token,
     starts: []int,
-    matching_close: []int,
+    matching_close: [](-1..=U62_MAX),
 }) |> Len<starts> == Len<code_tokens> && Len<matching_close> == Len<code_tokens>
 
 pub type nom AttrGroup(.{
@@ -28,7 +28,7 @@ type BracketEntry = .{
 pub fn build(via tokens: []Token) -> TokenIndex {
     let mut code_tokens = []
     let mut starts = []
-    let mut matching_close = []
+    let mut matching_close: [](-1..=U62_MAX) = []
     for tokens as tok {
         if tok._.kind != Kind::Newline && tok._.kind != Kind::Eof {
             Array::push(mut code_tokens, tok)
@@ -83,8 +83,7 @@ pub fn kind(ti: TokenIndex, idx: int) @no(gc) -> ?Kind {
 
 fn match_close_raw(ti: TokenIndex, idx: int) @no(gc) -> -1..=U62_MAX {
     if in(idx, 0..len(ti._.matching_close)) {
-        let v = ti._.matching_close[idx]
-        if in(v, 0..=U62_MAX) { v } else { -1 }
+        ti._.matching_close[idx]
     } else {
         -1
     }
@@ -280,8 +279,9 @@ pub fn find_bracket_span(
 pub fn has_newline_in_span(source: SourceFile, sp: Span) @no(gc) -> bool {
     let data = source._.data
     let n = len(data)
-    let lo = if in(sp._.start, 0..=n) { sp._.start } else { 0 }
-    let hi = if in(sp._.end, lo..=n) { sp._.end } else { lo }
+    let lo = sp._.start
+    let hi = sp._.end
+    if !in(lo, 0..hi) || hi > n { return false }
     for lo..hi as i {
         if data[i] == '\n' {
             break true

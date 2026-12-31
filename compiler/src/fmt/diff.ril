@@ -2,6 +2,9 @@
 
 use std/sys
 
+-- Bound quadratic comparison work. Larger changes use a delete/insert diff.
+meta let LCS_CELL_BUDGET: int = 250000
+
 type sum DiffOp {
     Equal(str)
     Delete(str)
@@ -22,8 +25,8 @@ mut fn fill_lcs_dp(
     mut dp: Sys::Buffer<U32>,
     ref old_mid: []str,
     ref new_mid: []str,
-    m: 0..=250000,
-    n: 0..=250000,
+    m: 0..=LCS_CELL_BUDGET,
+    n: 0..=LCS_CELL_BUDGET,
 ) @no(gc) -> () {
     let stride = n + 1
     let cap = len(ref dp)
@@ -60,7 +63,7 @@ mut fn fill_lcs_dp(
 mut fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -> () {
     let m = len(ref old_mid)
     let n = len(ref new_mid)
-    if m == 0 || n == 0 || m > 250000 || n > 250000 || m * n > 250000 {
+    if m == 0 || n == 0 || m > LCS_CELL_BUDGET || n > LCS_CELL_BUDGET || m * n > LCS_CELL_BUDGET {
         for ref old_mid as line {
             Array::push(mut ops, DiffOp::Delete(line))
         }
