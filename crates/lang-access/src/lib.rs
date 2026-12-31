@@ -21,7 +21,7 @@ use lang_syntax::syntax::Mode;
 use lang_ty::TypedProgram;
 
 pub use flow::{Access, AllocRegion, Coordinate};
-pub use guard::{Condition, EffectCondition, EffectInput, EffectSubject};
+pub use guard::{Condition, EffectCondition, EffectInput, EffectPhase, EffectSubject};
 pub use modes::{CallbackModeCall, ModeAxis, ModeExpression, ModeStep};
 pub use summary::{
     ArrayExtent, CallbackArgument, CallbackReturn, EffectUse, Input, Instance, Invocation,
@@ -145,8 +145,10 @@ impl HoleAccessInfo {
 
 #[derive(Default)]
 pub struct Analysis {
-    pub(crate) inferred_io: std::collections::BTreeSet<DefinitionId>,
-    pub(crate) effect_conditions: BTreeMap<DefinitionId, Vec<EffectCondition>>,
+    pub(crate) returned_effects:
+        BTreeMap<(lang_source::span::Span, behavior::Projection), Vec<behavior::ReturnedEffect>>,
+    pub(crate) inferred_io: std::collections::BTreeSet<lang_source::span::Span>,
+    pub(crate) effect_conditions: BTreeMap<lang_source::span::Span, Vec<EffectCondition>>,
     pub(crate) handled_conditions:
         BTreeMap<lang_source::span::Span, BTreeMap<check::Operation, guard::Guard>>,
     pub(crate) outward_control: BTreeMap<lang_source::span::Span, guard::Guard>,

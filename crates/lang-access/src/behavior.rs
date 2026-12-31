@@ -4,8 +4,10 @@
 
 mod calls;
 mod latent;
+pub(crate) use latent::effects::{ActionInput, ActionTarget, EffectPlan};
 pub use latent::{
-    BehaviorCondition, BehaviorInput, HandlerUse, Payload, Projection, ReturnedBehavior, Suspension,
+    BehaviorCondition, BehaviorInput, HandlerUse, Payload, Projection, ReturnedBehavior,
+    ReturnedEffect, Suspension, SuspensionSummary,
 };
 mod propagate;
 mod walk;
@@ -78,6 +80,8 @@ pub struct BehaviorSummary {
     /// Behavior activated by using the result after the call returns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub returned_behavior: Option<Vec<ReturnedBehavior>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspension: Option<SuspensionSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defer_effects: Vec<crate::EffectUse>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -100,6 +104,7 @@ impl BehaviorSummary {
             && self.behavior_inputs.is_empty()
             && self.direct_behaviors.is_empty()
             && self.returned_behavior.is_none()
+            && self.suspension.is_none()
             && self.defer_effects.is_empty()
             && self.returned_fields.is_empty()
             && self.installed_ops.is_empty()
@@ -294,6 +299,9 @@ pub fn is_total(callable: &Callable, summary: &Summary, behavior: &BehaviorSumma
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Owner {
+    /// Formal slots belonging to the next invocation of a stored callable,
+    /// distinct from the surrounding function's captured parameters.
+    Invocation,
     Fn(DefinitionId),
     WithOp(DefinitionId, usize, DefinitionId),
     Closure(Span),
@@ -494,17 +502,16 @@ pub fn analyze_with_no_and_pruning(
     analyze_with_plan(program, analysis, imports, no, prune_unreachable_stdlib).0
 }
 
-pub(crate) fn analyze_with_plan(
-    program: &TypedProgram,
-    analysis: &Analysis,
-    imports: &crate::ImportedAccess,
-    no: NoProfile,
-    prune_unreachable_stdlib: bool,
-) -> (BehaviorAnalysis, lang_ty::LoweringPlan) {
-    let summary_hints = build_stack_array_summary_hints(program, analysis);
+fn collect<'a>(
+    program: &'a TypedProgram,
+    analysis: &'a Analysis,
+    imports: &'a crate::ImportedAccess,
+    stack_arrays: lang_ty::StackArrays,
+    reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
+) -> (Collector<'a>, Vec<DefinitionId>) {
     let mut collector = Collector {
         program,
-        stack_arrays: program.compute_stack_arrays_with_summaries(&summary_hints),
+        stack_arrays,
         analysis,
         imports,
         rules: Vec::new(),
@@ -526,36 +533,44 @@ pub(crate) fn analyze_with_plan(
         with_fn_ops: BTreeMap::new(),
     };
 
-    // 1. Seed imported functions from `.rili` `Interface.behavior`.
-    collector.seed_imported_behaviors();
-
-    // 2. Walk every non-embedded file & reachable embedded stdlib body so stdlib combinators have exact facts.
-    let reachable_stdlib = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
     let mut all_fns = Vec::new();
     for file in program.hir.files() {
         let user_file = !program.hir.is_embedded_stdlib_file(file.id);
-        let filter = if user_file {
-            None
-        } else {
-            reachable_stdlib.as_ref()
-        };
+        let filter = if user_file { None } else { reachable_stdlib };
         collector.walk_items(file.id, &file.ast.items, user_file, filter, &mut all_fns);
     }
 
-    // 2b. Package-level `no = [...]` enforcement on entrypoints (Bin) or public exports (Lib).
+    (collector, all_fns)
+}
+
+pub(crate) fn analyze_with_plan(
+    program: &TypedProgram,
+    analysis: &Analysis,
+    imports: &crate::ImportedAccess,
+    no: NoProfile,
+    prune_unreachable_stdlib: bool,
+) -> (BehaviorAnalysis, lang_ty::LoweringPlan) {
+    let summary_hints = build_stack_array_summary_hints(program, analysis);
+    let stack_arrays = program.compute_stack_arrays_with_summaries(&summary_hints);
+    let reachable = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
+    let (mut collector, all_fns) =
+        collect(program, analysis, imports, stack_arrays, reachable.as_ref());
+    collector.seed_imported_behaviors();
+
+    // Package-level `no = [...]` enforcement on entrypoints (Bin) or public exports (Lib).
     if no.gc || no.alloc || no.ctl || no.block || no.panic || no.abort || no.diverge {
         collector.record_package_no_checks(no);
     }
-    // 2c. Interrupt handlers (`meta[Sys::Interrupt::("SYM")]`) must satisfy `@no(Effect::Unbounded)`.
+    // Interrupt handlers (`meta[Sys::Interrupt::("SYM")]`) must satisfy `@no(Effect::Unbounded)`.
     if !program.interrupt_fns.is_empty() {
         collector.record_interrupt_no_checks();
     }
 
-    // 3. Resolve handler and cleanup edges before finding recursive calls.
+    // Resolve handler and cleanup edges before finding recursive calls.
     collector.propagate_defer_effects();
     collector.propagate_behaviors();
 
-    // 4. Solve Horn system via BFS and assemble shortest witness trees.
+    // Solve Horn system via BFS and assemble shortest witness trees.
     let stack_arrays = std::mem::take(&mut collector.stack_arrays);
     let behavior = collector.solve_and_extract(all_fns);
     let plan = build_lowering_plan(program, &behavior, stack_arrays, no);

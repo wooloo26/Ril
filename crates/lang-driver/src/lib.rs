@@ -1209,14 +1209,20 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
                     .module(&logical)
                     .ok_or_else(|| format!("no declarations for {}", logical.display()))?;
                 let prefix = format!("{module}::");
-                imports.extend(interface.functions.iter().filter_map(|(name, export)| {
-                    name.strip_prefix(&prefix)
-                        .map(|local| (format!("{}::{local}", logical.display()), export.clone()))
-                }));
-                behaviors.extend(interface.behavior.iter().filter_map(|(name, beh)| {
-                    name.strip_prefix(&prefix)
-                        .map(|local| (format!("{}::{local}", logical.display()), beh.clone()))
-                }));
+                let mounted = logical.to_string_lossy();
+                for (name, export) in &interface.functions {
+                    let Some(local) = name.strip_prefix(&prefix) else {
+                        continue;
+                    };
+                    let key = format!("{mounted}::{local}");
+                    let mut export = export.clone();
+                    let mut behavior = interface.behavior.get(name).cloned();
+                    export.mount_effects(behavior.as_mut(), module, &mounted);
+                    imports.insert(key.clone(), export);
+                    if let Some(behavior) = behavior {
+                        behaviors.insert(key, behavior);
+                    }
+                }
                 must_consume_types.extend(interface.declarations.iter().filter_map(
                     |(name, decl)| {
                         decl.must_consume

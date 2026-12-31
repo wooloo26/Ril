@@ -9,7 +9,7 @@ use lang_source::{
     diag::{Diagnostic, Severity},
     span::{FileId, Span},
 };
-use lang_syntax::syntax::{Mode, StmtKind};
+use lang_syntax::syntax::{ForbiddenBehavior, Mode, StmtKind};
 use lang_ty::{Callable, Ty, TypedProgram};
 
 use super::{
@@ -301,42 +301,38 @@ pub(super) fn build_symbol_fact(
     let mut_params = formal_names(&param_names, &summary.writes);
     let shared_params = formal_names(&param_names, &summary.retained);
 
+    // Resolve the effect declaration before formatting its instance.
+    // A type argument can itself contain several qualified paths.
+    let short_effect = |label: &str| {
+        let Some(id) = typed.effect_definition(label) else {
+            return label.to_owned();
+        };
+        let base = typed.hir.effect_label(id);
+        let Some(suffix) = label.strip_prefix(&base) else {
+            return label.to_owned();
+        };
+        format!("{}{suffix}", typed.hir.definition(id).name.value)
+    };
     let mut effect_ops = BTreeSet::new();
     for eu in &summary.effect_uses {
-        if eu.effect == "io" {
-            effect_ops.insert("@io".into());
-        } else if let Some(op) = &eu.operation {
+        let display = short_effect(&eu.effect);
+        if let Some(op) = &eu.operation {
             let short_op = op.rsplit("::").next().unwrap_or(op);
-            let short_eff = eu.effect.rsplit("::").next().unwrap_or(&eu.effect);
-            let is_ctl = typed.hir.definitions().any(|(id, d)| {
-                d.name.value == short_op
-                    && typed.hir.operation_effect(id).is_some_and(|eff_id| {
-                        let eff_name = &typed.hir.definition(eff_id).name.value;
-                        eff_name == short_eff || typed.hir.export_name(eff_id) == eu.effect
-                    })
-                    && typed.hir.is_ctl_operation(id)
+            let ctl = typed.effect_definition(&eu.effect).is_some_and(|effect| {
+                typed
+                    .hir
+                    .effect_operations(effect)
+                    .any(|id| typed.hir.export_name(id) == *op && typed.hir.is_ctl_operation(id))
             });
-            if is_ctl {
-                effect_ops.insert(format!("@ctl {short_eff}::{short_op}"));
-            } else {
-                effect_ops.insert(format!("{short_eff}::{short_op}"));
-            }
+            let mode = if ctl { "@ctl " } else { "" };
+            effect_ops.insert(format!("{mode}{display}::{short_op}"));
         } else {
-            let short_eff = eu.effect.rsplit("::").next().unwrap_or(&eu.effect);
-            effect_ops.insert(format!("@{short_eff}"));
+            effect_ops.insert(format!("@{display}"));
         }
     }
-    for eff in &summary.effects {
-        if eff == "io" {
-            effect_ops.insert("@io".into());
-        } else {
-            let short_eff = eff.rsplit("::").next().unwrap_or(eff);
-            if !effect_ops
-                .iter()
-                .any(|e| e.contains(&format!("{short_eff}::")) || e == &format!("@{short_eff}"))
-            {
-                effect_ops.insert(format!("@{short_eff}"));
-            }
+    for effect in &summary.effects {
+        if !summary.effect_uses.iter().any(|e| &e.effect == effect) {
+            effect_ops.insert(format!("@{}", short_effect(effect)));
         }
     }
     if callable.open_effects {
@@ -366,50 +362,65 @@ pub(super) fn behavior_details(
     behavior: &BehaviorSummary,
     witnesses: Option<&BehaviorWitnesses>,
 ) -> BehaviorDetails {
-    let mut steps = |flag: bool, chain: Option<&[WitnessStep]>| match chain {
-        Some(w) => convert_witnesses(index, w),
-        None => default_witness_if(flag),
+    let mut steps = |kind, flag: bool, chain: Option<&[WitnessStep]>| {
+        if let Some(witnesses) = chain.filter(|w| !w.is_empty()) {
+            return convert_witnesses(index, witnesses);
+        }
+        if !flag {
+            return Vec::new();
+        }
+        let input = behavior
+            .behavior_inputs
+            .iter()
+            .find(|input| !input.cleanup_only && input.kinds.iter().any(|k| k.violates(kind)));
+        vec![WitnessStepJson {
+            at: None,
+            call: None,
+            cause: if input.is_some() {
+                Some("indirect_call")
+            } else {
+                chain.is_none().then_some("external")
+            },
+            detail: input.map(|item| format!("depends on argument {}", item.parameter + 1)),
+        }]
     };
     BehaviorDetails {
-        may_gc: steps(behavior.may_gc, witnesses.map(|w| w.may_gc.as_slice())),
+        may_gc: steps(
+            ForbiddenBehavior::Gc,
+            behavior.may_gc,
+            witnesses.map(|w| w.may_gc.as_slice()),
+        ),
         may_alloc: steps(
+            ForbiddenBehavior::Alloc,
             behavior.may_alloc,
             witnesses.map(|w| w.may_alloc.as_slice()),
         ),
-        may_ctl: steps(behavior.may_ctl, witnesses.map(|w| w.may_ctl.as_slice())),
+        may_ctl: steps(
+            ForbiddenBehavior::Ctl,
+            behavior.may_ctl,
+            witnesses.map(|w| w.may_ctl.as_slice()),
+        ),
         may_block: steps(
+            ForbiddenBehavior::Block,
             behavior.may_block,
             witnesses.map(|w| w.may_block.as_slice()),
         ),
         may_panic: steps(
+            ForbiddenBehavior::Panic,
             behavior.may_panic,
             witnesses.map(|w| w.may_panic.as_slice()),
         ),
         may_abort: steps(
+            ForbiddenBehavior::Abort,
             behavior.may_abort,
             witnesses.map(|w| w.may_abort.as_slice()),
         ),
         may_diverge: steps(
+            ForbiddenBehavior::Diverge,
             behavior.may_diverge,
             witnesses.map(|w| w.may_diverge.as_slice()),
         ),
-        direct_behaviors: behavior.direct_behaviors.clone(),
-        effect_conditions: behavior.effect_conditions.clone(),
-        behavior_inputs: behavior.behavior_inputs.clone(),
-        returned_behavior: behavior.returned_behavior.clone(),
-    }
-}
-
-fn default_witness_if(flag: bool) -> Vec<WitnessStepJson> {
-    if flag {
-        vec![WitnessStepJson {
-            at: None,
-            call: None,
-            cause: Some("external"),
-            detail: None,
-        }]
-    } else {
-        Vec::new()
+        conditions: behavior.into(),
     }
 }
 

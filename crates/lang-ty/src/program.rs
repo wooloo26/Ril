@@ -2277,6 +2277,34 @@ impl TypedProgram {
             .or_else(|| self.hir.effect_by_label(label))
     }
 
+    /// An indirect call can retain its generic declaration while its row
+    /// has already been applied. Include every possible template of the
+    /// same effect, without conflating distinct concrete instances.
+    pub fn effect_may_instantiate_as(&self, template: &str, applied: &str) -> bool {
+        if template == applied {
+            return true;
+        }
+        let Some(definition) = self.effect_definition(applied) else {
+            return false;
+        };
+        if self.effect_definition(template) != Some(definition) {
+            // An interface can describe an action of a private generic
+            // implementation whose local parameter names are not imported.
+            return template
+                .strip_prefix(&self.hir.effect_label(definition))
+                .is_some_and(|suffix| suffix.starts_with('<'));
+        }
+        [template, applied].iter().any(|label| {
+            self.effects
+                .effect_instance_variants
+                .get(*label)
+                .into_iter()
+                .flatten()
+                .chain(self.effects.effect_instances.get(*label))
+                .any(effects::Instance::is_parametric)
+        })
+    }
+
     pub fn effect_has_ctl(&self, label: &str) -> bool {
         self.effect_definition(label)
             .is_some_and(|id| self.hir.effect_has_ctl(id))

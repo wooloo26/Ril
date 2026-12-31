@@ -41,15 +41,22 @@ impl<'a> Evaluator<'a> {
             .entry(Projection::Call(None))
             .or_default()
             .insert(super::Source::target(owner), Guard::default());
-        let formals = super::parameters(self.program, owner);
+        let producer = match owner {
+            Owner::Before(site) => self.graph.producers.get(&site).copied().unwrap_or(owner),
+            _ => owner,
+        };
+        let formals = super::parameters(self.program, producer);
         for sources in value.0.values_mut() {
-            sources.map_inputs(|input| {
-                if let Some(args) = &mut input.arguments {
-                    *args = args.as_value(formals);
+            for (mut source, when) in std::mem::take(&mut sources.0) {
+                if let Origin::Input(origin, input) = &mut source.origin {
+                    if *origin == producer {
+                        *origin = Owner::Invocation;
+                    }
+                    if let Some(args) = &mut input.arguments {
+                        *args = args.as_value(formals);
+                    }
                 }
-            });
-            for when in sources.0.values_mut() {
-                *when = when.as_value(formals);
+                sources.insert(source, when.as_value(formals));
             }
         }
         value
@@ -67,6 +74,12 @@ impl<'a> Evaluator<'a> {
 
     fn continuation(&self, owner: Owner, handler: Owner) -> Value {
         let mut k = self.captured(owner);
+        // The resumed body may contain operations even if none of the
+        // implicit behaviors are possible. Cancellation selects a separate
+        // projection below and cannot charge this marker on its own.
+        k.0.entry(Projection::Call(None))
+            .or_default()
+            .insert(super::Source::opaque(), Guard::default());
         for &rest in self.graph.suspended.get(&handler).into_iter().flatten() {
             k.merge(&self.captured(rest));
         }
@@ -98,23 +111,11 @@ impl<'a> Evaluator<'a> {
         if self.program.hir.operation_effect(def).is_none()
             && let Some(ty) = self.program.bindings.get(&def)
         {
-            let variants;
-            let selected = match (ty.base_ty(), selection) {
-                (ty, None) => Some(ty),
-                (Ty::Record(fields, _), Some(Payload::Field(name))) => {
-                    fields.get(name).map(|f| &f.ty)
-                }
-                (Ty::Tuple(items), Some(Payload::Tuple(i))) => items.get(*i).map(|item| &item.ty),
-                (Ty::Adt(adt), Some(Payload::Variant(tag, i))) => {
-                    variants = self.program.sum_variants_ref(adt);
-                    variants
-                        .as_ref()
-                        .and_then(|fields| fields.get(tag))
-                        .and_then(|items| items.get(*i))
-                }
-                _ => None,
-            };
-            if let Some(ty) = selected {
+            let selected = selection.and_then(|key| key.select_type(self.program, ty));
+            if let Some(ty) = selected
+                .as_ref()
+                .or_else(|| selection.is_none().then_some(ty))
+            {
                 value.restrict(self.program, ty, &[]);
             }
         }
@@ -133,6 +134,7 @@ impl<'a> Evaluator<'a> {
             // visit. Handling is decided at invocation, using its instance.
             if self.program.hir.is_ctl_operation(def) {
                 let mut sources = Sources::default();
+                sources.insert(super::Source::opaque(), Guard::default());
                 sources.insert(
                     super::Source {
                         kind: Some(super::BKind::Ctl),

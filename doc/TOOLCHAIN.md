@@ -17,7 +17,7 @@ Run `ril <command> --help` for flags. See the [language specification](SPEC.md),
 
 Use `--workspace` for all members or `-p NAME` for one. Incremental checks cache results in `target/ril-cache`. Use `--no-incremental` to bypass it.
 
-`ril check --no panic,block` checks entry points or exports. `ril inspect` reports `direct_behaviors`, `behavior_inputs`, `returned_behavior` and `effect_conditions`. Positions are zero-based. An empty `kinds` still records that a callback runs. Each `when` lists alternative paths, each containing facts that must hold together. An omitted `when` places no restriction. See [conditional effects and behaviors](SPEC.md#conditional-effects-and-behaviors).
+`ril check --no panic,block` checks entry points or exports. `ril inspect` shows [conditional behaviors](SPEC.md#conditional-effects-and-behaviors). Positions start at zero. An empty `kinds` still records invocation. `when` lists alternative sets of required facts. Omitted `phase` means a full call. Missing `suspension.cleanup` keeps the producer's upper bound. An empty object rules out implicit cleanup behaviors. See `effect_conditions` for named effects.
 
 ## `ril.toml`
 

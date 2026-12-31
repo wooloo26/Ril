@@ -257,7 +257,10 @@ impl<'a> Collector<'a> {
             }
             let (direct_behaviors, behavior_inputs) = self.latent.summary(self.program, owner);
             let summary = BehaviorSummary {
-                may_io: self.analysis.inferred_io.contains(&fn_id)
+                may_io: self
+                    .analysis
+                    .inferred_io
+                    .contains(&self.program.hir.definition(fn_id).name.span)
                     || self
                         .analysis
                         .summaries
@@ -271,7 +274,7 @@ impl<'a> Collector<'a> {
                 effect_conditions: self
                     .analysis
                     .effect_conditions
-                    .get(&fn_id)
+                    .get(&self.program.hir.definition(fn_id).name.span)
                     .cloned()
                     .unwrap_or_default(),
                 may_gc: fn_may_gc,
@@ -308,7 +311,12 @@ impl<'a> Collector<'a> {
                 }),
                 direct_behaviors,
                 behavior_inputs,
-                returned_behavior: self.latent.returned(self.program, owner),
+                returned_behavior: self.latent.returned(self.program, self.analysis, owner),
+                suspension: self
+                    .program
+                    .callables
+                    .get(&fn_id)
+                    .and_then(|c| self.latent.suspension_summary(self.program, owner, c)),
                 defer_effects: self
                     .defer_effects
                     .get(&fn_id)
@@ -358,9 +366,25 @@ impl<'a> Collector<'a> {
                 kind: BKind::GcAlloc,
             });
             let (direct_behaviors, behavior_inputs) = self.latent.summary(self.program, owner);
+            let signature = self
+                .program
+                .types
+                .get(span)
+                .and_then(|t| match t.base_ty() {
+                    lang_ty::Ty::Callable(c) => Some(c.as_ref()),
+                    _ => None,
+                });
             let behavior = BehaviorSummary {
-                may_io:self.program.types.get(span).is_some_and(|ty|matches!(ty.base_ty(),lang_ty::Ty::Callable(c) if c.effects.iter().any(|e|e=="io"))),
-                effect_conditions: Vec::new(),
+                may_io: self.analysis.inferred_io.contains(span)
+                    || signature.is_some_and(|c| c.effects.iter().any(|e| e == "io")),
+                effect_conditions: self
+                    .analysis
+                    .effect_conditions
+                    .get(span)
+                    .cloned()
+                    .unwrap_or_default(),
+                suspension: signature
+                    .and_then(|c| self.latent.suspension_summary(self.program, owner, c)),
                 may_gc: closure_may_gc,
                 may_alloc: closure_may_gc
                     || facts.contains(&BFact {
@@ -395,7 +419,7 @@ impl<'a> Collector<'a> {
                 }),
                 direct_behaviors,
                 behavior_inputs,
-                returned_behavior: self.latent.returned(self.program, owner),
+                returned_behavior: self.latent.returned(self.program, self.analysis, owner),
                 defer_effects: Vec::new(),
                 returned_fields: BTreeMap::new(),
                 installed_ops: BTreeMap::new(),

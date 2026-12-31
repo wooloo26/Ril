@@ -4,14 +4,16 @@
 //! together, with the same execution conditions as effect rows.
 
 mod activation;
+pub(crate) mod effects;
 mod solve;
 mod sources;
 mod suspension;
 mod values;
 
 use crate::{check::Operation, guard::Guard};
-pub use sources::{BehaviorCondition, BehaviorInput, ReturnedBehavior};
+pub use sources::{BehaviorCondition, BehaviorInput, ReturnedBehavior, ReturnedEffect};
 use sources::{Input, Origin, Source, Sources, Value};
+pub use suspension::SuspensionSummary;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -118,9 +120,11 @@ struct Invocation {
 pub(super) struct Graph {
     bindings: BTreeMap<DefinitionId, Binding>,
     calls: BTreeMap<Span, BTreeMap<Owner, Call>>,
+    indirect_calls: BTreeMap<Span, Call>,
     invoked: Vec<Invocation>,
     bodies: BTreeMap<Owner, Vec<Location>>,
     handlers: BTreeMap<Span, Vec<Owner>>,
+    handled_conditions: BTreeMap<Span, BTreeMap<Operation, Guard>>,
     scopes: BTreeMap<Owner, Location>,
     exits: BTreeMap<Owner, Value>,
     recursive: Vec<(Owner, Span)>,
@@ -131,7 +135,9 @@ pub(super) struct Graph {
     /// Owners of cleanups active across a suspension.
     cleanups: BTreeMap<Owner, BTreeSet<Owner>>,
     suspended: BTreeMap<Owner, BTreeSet<Owner>>,
+    dormant: BTreeMap<Span, Vec<Span>>,
     prefixes: BTreeMap<(Owner, crate::check::Operation), Owner>,
+    producers: BTreeMap<Span, Owner>,
 }
 
 impl Graph {
@@ -301,7 +307,21 @@ impl Graph {
         owner
     }
 
-    pub(super) fn invoke(&mut self, ctx: &WalkCtx, span: Span, expr: ExprId) {
+    pub(super) fn invoke(
+        &mut self,
+        ctx: &WalkCtx,
+        span: Span,
+        expr: ExprId,
+        args: Vec<Option<ExprId>>,
+    ) {
+        self.indirect_calls.insert(
+            span,
+            Call {
+                site: span,
+                callee: Owner::Invocation,
+                args,
+            },
+        );
         self.invocation(ctx, span, expr, Action::Call);
     }
 
@@ -380,22 +400,41 @@ impl Graph {
     pub(super) fn returned(
         &self,
         program: &TypedProgram,
+        analysis: &crate::Analysis,
         owner: Owner,
     ) -> Option<Vec<ReturnedBehavior>> {
+        let span = effects::declaration(program, owner)?;
         Some(
             self.returns
                 .get(&owner)?
                 .0
                 .iter()
-                .filter(|(_, sources)| {
-                    sources.0.keys().any(|s| {
-                        s.kind.is_some() || matches!(s.origin,Origin::Input(o,_) if o==owner)
-                    })
-                })
+                .filter(|(_, sources)| !sources.0.is_empty())
                 .map(|(projection, sources)| {
                     let (behaviors, inputs) = sources.export(program, owner);
                     ReturnedBehavior {
                         projection: projection.clone(),
+                        effects: analysis
+                            .returned_effects
+                            .get(&(span, projection.clone()))
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                sources
+                                    .0
+                                    .iter()
+                                    .filter(|(s, _)| {
+                                        s.kind.is_none()
+                                            && !matches!(s.origin, Origin::Input(o, _) if o == owner || o == Owner::Invocation)
+                                    })
+                                    .map(|(_, guard)| ReturnedEffect {
+                                        input: None,
+                                        on_invoke: false,
+                                        effect: None,
+                                        operation: None,
+                                        when: guard.export(parameters(program, owner)),
+                                    })
+                                    .collect()
+                            }),
                         behaviors,
                         inputs,
                     }
@@ -412,6 +451,9 @@ fn carries(program: &TypedProgram, ty: &Ty) -> bool {
 impl Collector<'_> {
     pub(super) fn propagate_behaviors(&mut self) {
         let mut graph = std::mem::take(&mut self.latent);
+        graph
+            .handled_conditions
+            .clone_from(&self.analysis.handled_conditions);
         graph.solve(self);
         self.latent = graph;
     }

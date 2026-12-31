@@ -1160,3 +1160,45 @@ fn main() -> () { let _ = pure_run() }
     assert!(pure.get("behavior_inputs").is_none());
     assert!(pure.get("may_panic").is_none());
 }
+
+#[test]
+fn inspection_reports_conditional_upper_bounds_and_qualified_control_operations() {
+    let out = inspect_src(
+        r#"
+eff Pause<T> { fn stop(x:T) @ctl -> () }
+eff Audit { fn note() -> () }
+fn pending<@E>(f:fn() @E -> ()) @E -> () { f() }
+fn later() @Pause<int> @Audit -> () {
+    defer { Audit::note() }
+    Pause<int>::stop(3)
+}
+fn main() -> () {}
+"#,
+        Unit::Bin,
+        &InspectQuery::default(),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let symbols = out["symbols"].as_array().unwrap();
+    let find = |name: &str| symbols.iter().find(|item| item["sym"] == name).unwrap();
+    let pending = find("pending");
+    assert_eq!(pending["may_io"], true);
+    assert_eq!(pending["may_panic"][0]["cause"], "indirect_call");
+    let later = find("later");
+    assert!(
+        later["effect_ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "@ctl Pause<int>::stop"),
+        "{later}"
+    );
+    assert_eq!(later["suspension"]["until"]["operation"], "stop");
+    assert!(later["suspension"]["cleanup"].is_object());
+    assert!(
+        later["effect_conditions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["phase"] == "cleanup")
+    );
+}

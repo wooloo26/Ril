@@ -356,6 +356,16 @@ pub struct BehaviorDetails {
     pub may_abort: Vec<WitnessStepJson>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub may_diverge: Vec<WitnessStepJson>,
+    #[serde(flatten)]
+    pub conditions: BehaviorConditions,
+}
+
+/// Shared by standard library and package reports. Witnesses describe a
+/// concrete path, while these conditions describe the caller's obligations.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct BehaviorConditions {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub may_io: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub direct_behaviors: Vec<BehaviorCondition>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -364,6 +374,21 @@ pub struct BehaviorDetails {
     pub behavior_inputs: Vec<BehaviorInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub returned_behavior: Option<Vec<ReturnedBehavior>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suspension: Option<lang_access::behavior::SuspensionSummary>,
+}
+
+impl From<&lang_access::behavior::BehaviorSummary> for BehaviorConditions {
+    fn from(behavior: &lang_access::behavior::BehaviorSummary) -> Self {
+        Self {
+            may_io: behavior.may_io,
+            direct_behaviors: behavior.direct_behaviors.clone(),
+            effect_conditions: behavior.effect_conditions.clone(),
+            behavior_inputs: behavior.behavior_inputs.clone(),
+            returned_behavior: behavior.returned_behavior.clone(),
+            suspension: behavior.suspension.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]

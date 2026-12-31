@@ -14,7 +14,56 @@ use super::{
     values::Evaluator,
 };
 
-use crate::check::Operation;
+use super::{BehaviorCondition, BehaviorInput, Origin, Source, Sources};
+use crate::{check::Operation, guard::Guard};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SuspensionSummary {
+    pub until: Suspension,
+    pub prefix: PhaseSummary,
+    /// Absent if cancellation must conservatively use the producer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup: Option<PhaseSummary>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PhaseSummary {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub behaviors: Vec<BehaviorCondition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<BehaviorInput>,
+}
+
+impl PhaseSummary {
+    fn from_sources(program: &TypedProgram, producer: Owner, sources: &Sources) -> Self {
+        let (behaviors, inputs) = sources.export(program, producer);
+        Self { behaviors, inputs }
+    }
+
+    fn sources(&self, owner: Owner) -> Sources {
+        let mut out = Sources::default();
+        out.import_inputs(owner, &self.inputs);
+        for event in &self.behaviors {
+            out.insert(
+                Source {
+                    kind: Some(event.kind),
+                    origin: Origin::Unknown,
+                    in_defer: false,
+                    cleanup_only: event.cleanup_only,
+                    via_handlers: event
+                        .via_handlers
+                        .iter()
+                        .cloned()
+                        .map(|h| (owner, h))
+                        .collect(),
+                },
+                Guard::import(&event.when),
+            );
+        }
+        out
+    }
+}
 
 fn operation(program: &TypedProgram, path: Span) -> Option<Operation> {
     let id = program.hir.resolve(path)?.definition()?;
@@ -152,6 +201,9 @@ impl Graph {
                 // following expression outside this block still runs now.
                 let suffix = Span::new(cut.site.file, cut.site.end, cut.scope.end);
                 dormant.entry(*owner).or_default().push((suffix, rest));
+                if let Some(span) = super::effects::declaration(program, *owner) {
+                    self.dormant.entry(span).or_default().push(suffix);
+                }
                 self.suspended.entry(*handler).or_default().insert(rest);
                 self.cleanups.entry(*handler).or_default();
             } else if let Some(param) = program
@@ -182,12 +234,6 @@ impl Graph {
                 resumed.push(cleanup);
             }
         }
-        let has_producers = !resumed.is_empty()
-            || collector
-                .imports
-                .behaviors
-                .values()
-                .any(|b| b.behavior_inputs.iter().any(|p| p.until.is_some()));
         self.invoked.extend(resumed);
         if !dormant.is_empty() {
             let relocate = |owner: &mut Owner, at: Span| {
@@ -208,8 +254,83 @@ impl Graph {
                 relocate(&mut usage.owner, usage.span);
             }
         }
-        if has_producers {
-            self.producer_prefixes(collector);
+        // Public producers may be consumed by a different compilation unit.
+        self.producer_prefixes(collector);
+    }
+
+    pub(in crate::behavior) fn suspension_summary(
+        &self,
+        program: &TypedProgram,
+        producer: Owner,
+        signature: &lang_ty::Callable,
+    ) -> Option<SuspensionSummary> {
+        let ((_, op), prefix) = self
+            .prefixes
+            .iter()
+            .find(|((owner, _), _)| *owner == producer)?;
+        let until = op.in_signature(program, signature)?;
+        let cleanup = self.cleanups.get(prefix).map(|owners| {
+            let mut all = Sources::default();
+            for owner in owners {
+                if let Some(events) = self.behaviors.get(owner) {
+                    all.merge(events);
+                }
+            }
+            PhaseSummary::from_sources(program, producer, &all)
+        });
+        Some(SuspensionSummary {
+            until,
+            prefix: PhaseSummary::from_sources(
+                program,
+                producer,
+                self.behaviors.get(prefix).unwrap_or(&Sources::default()),
+            ),
+            cleanup,
+        })
+    }
+
+    pub(super) fn import_suspension(
+        &mut self,
+        program: &TypedProgram,
+        id: DefinitionId,
+        summary: &SuspensionSummary,
+    ) {
+        let Some(effect) = program
+            .callables
+            .get(&id)
+            .and_then(|c| c.effects.get(summary.until.effect))
+        else {
+            return;
+        };
+        let Some(parent) = program.effect_definition(effect) else {
+            return;
+        };
+        let Some(op) = program.hir.effect_operations(parent).find(|&op| {
+            program.hir.definition(op).name.value == summary.until.operation
+                && program.hir.is_ctl_operation(op)
+        }) else {
+            return;
+        };
+        let site = program.hir.definition(id).name.span;
+        let producer = Owner::Fn(id);
+        let prefix = Owner::Before(site);
+        self.prefixes.insert(
+            (
+                producer,
+                Operation {
+                    id: op,
+                    effect: effect.clone(),
+                },
+            ),
+            prefix,
+        );
+        self.producers.insert(site, producer);
+        self.behaviors
+            .insert(prefix, summary.prefix.sources(producer));
+        if let Some(cleanup) = &summary.cleanup {
+            let action = Owner::Cleanup(site);
+            self.cleanups.entry(prefix).or_default().insert(action);
+            self.behaviors.insert(action, cleanup.sources(producer));
         }
     }
 
@@ -242,6 +363,7 @@ impl Graph {
                     sites.insert(owner, site);
                     let before = Owner::Before(site);
                     self.prefixes.insert((owner, op), before);
+                    self.producers.insert(site, owner);
                     // A straight-line prefix of defer registrations runs
                     // its cleanups only on resumption or cancellation.
                     if direct
@@ -353,10 +475,33 @@ impl Evaluator<'_> {
         })
     }
 
-    fn producer_value(&mut self, (file, arg): Location, op: Operation) -> Option<Value> {
+    fn producer_value(&mut self, loc: Location, op: Operation) -> Option<Value> {
+        let at = self.program.hir.file(loc.0).ast.expr(loc.1).span;
+        let guard = Guard::at(self.program, at);
+        if guard.impossible() {
+            return Some(Value::default());
+        }
+        self.producer_at(loc, op).map(|v| v.guarded(&guard))
+    }
+
+    fn producer_at(&mut self, (file, arg): Location, op: Operation) -> Option<Value> {
         let hir = &self.program.hir;
         let node = hir.file(file).ast.expr(arg);
         let owner = match &node.value {
+            Expr::If {
+                yes, no: Some(no), ..
+            } => {
+                let mut result = self.producer_value((file, *yes), op.clone())?;
+                result.merge(&self.producer_value((file, *no), op)?);
+                return Some(result);
+            }
+            Expr::Block { statements, .. } if !self.graph.handlers.contains_key(&node.span) => {
+                let StmtKind::Expr(expr) = hir.file(file).ast.stmt(*statements.last()?).value.kind
+                else {
+                    return None;
+                };
+                return self.producer_value((file, expr), op);
+            }
             Expr::Closure { .. } => Owner::Closure(node.span),
             Expr::Path(path) => {
                 let id = hir.resolve(path.span)?.definition()?;
@@ -387,6 +532,11 @@ impl Evaluator<'_> {
         let mut value = self.callable(prefix);
         if let Some(cleanups) = self.graph.cleanups.get(&prefix) {
             let sources = value.0.entry(Projection::Cleanup(None)).or_default();
+            if let Owner::Before(site) = prefix
+                && !cleanups.is_empty()
+            {
+                sources.insert(Source::target(Owner::Cleanup(site)), Guard::default());
+            }
             for cleanup in cleanups {
                 if let Some(events) = self.graph.behaviors.get(cleanup) {
                     sources.merge(events);

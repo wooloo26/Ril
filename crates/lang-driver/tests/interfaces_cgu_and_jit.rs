@@ -1216,6 +1216,7 @@ fn check_imported_cases(source: &str, cases: &[(&str, Option<&str>)]) -> Result<
         .map_err(|e| e.to_string())?;
     for &(body, expected) in cases {
         let entry = format!("use dep/lib\n{body}\nfn main() -> () {{}}\n");
+        let mut original = None;
         for (path, contents) in [
             ("dep/lib.ril", source.as_bytes()),
             ("dep/lib.rili", &wire[..]),
@@ -1223,6 +1224,14 @@ fn check_imported_cases(source: &str, cases: &[(&str, Option<&str>)]) -> Result<
             let mut client = bin_package(&entry);
             client.insert(path.into(), contents.to_vec());
             let errors = Driver.check(&client, Stage::Access).result.diagnostics;
+            let mut codes = errors
+                .iter()
+                .filter_map(|d| d.code.map(|code| code.as_str()))
+                .collect::<Vec<_>>();
+            codes.sort_unstable();
+            if let Some(baseline) = original.replace(codes.clone()) {
+                assert_eq!(codes, baseline, "{path} {body}: {errors:?}");
+            }
             if let Some(code) = expected {
                 assert!(
                     errors
@@ -1573,6 +1582,358 @@ pub fn delay(f: fn() @no(all) -> int) -> fn() @no(all) -> int { f }
             (
                 "fn test() @no(abort) -> int { Lib::apply(test) }",
                 Some("E0628"),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn imported_actions_preserve_suspension_and_cleanup_phases() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+use std/io
+pub eff Stop { fn pause() @ctl -> () }
+pub eff Signal { fn mark() -> () }
+pub type sum State<@E> {
+    Waiting(Ctl<fn() @E -> State<@E>>)
+    End
+}
+pub fn begin<@E>(f: fn() @Stop @E -> ()) @E -> State<@E> {
+    let state:State<@E> = {
+        with @ctl Stop::pause = \k -> State::Waiting(k)
+        f()
+        State::End
+    }
+    state
+}
+pub fn finish<@E>(s:State<@E>) @E -> () {
+    if let State::Waiting(k) = s { Ctl::unwind(k) }
+}
+pub fn forward<@E>(s:State<@E>) @E -> State<@E> {
+    match s {
+        State::Waiting(k) -> Ctl::resume(k)
+        State::End -> State::End
+    }
+}
+pub fn later() @Stop @Signal -> () { Stop::pause(); Signal::mark() }
+pub fn armed() @Stop @Signal -> () { defer { Signal::mark() }; Stop::pause() }
+pub fn before() @Stop @Signal -> () { Signal::mark(); Stop::pause() }
+pub fn held() -> State<@Signal> { begin<@Signal>(armed) }
+pub eff Tail { fn mark() -> () }
+pub fn both() @Stop @Signal @Tail -> () { defer { Signal::mark() }; Stop::pause(); Tail::mark() }
+pub fn held_both() -> State<@Signal @Tail> { begin<@Signal @Tail>(both) }
+pub fn pick(arm:bool) -> State<@Signal> { if arm { begin<@Signal>(armed) } else { State::End } }
+pub fn later_io() @Stop @io -> () { Stop::pause(); with Io::host(); Io::println("late") }
+pub fn armed_io() @Stop @io -> () { defer { with Io::host(); Io::println("cleanup") }; Stop::pause() }
+"#,
+        &[
+            (
+                r#"fn later() @Lib::Stop @Lib::Signal -> () { Lib::Stop::pause(); Lib::Signal::mark() }
+fn test() @no(Lib::Signal) -> Lib::State<@Lib::Signal> { Lib::begin<@Lib::Signal>(later) }"#,
+                None,
+            ),
+            (
+                r#"fn later() @Lib::Stop @Lib::Signal -> () { Lib::Stop::pause(); Lib::Signal::mark() }
+fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::begin<@Lib::Signal>(later)) }"#,
+                None,
+            ),
+            (
+                r#"fn later() @Lib::Stop @Lib::Signal -> () { Lib::Stop::pause(); Lib::Signal::mark() }
+fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::forward(Lib::begin<@Lib::Signal>(later))) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn armed() @Lib::Stop @Lib::Signal -> () { defer { Lib::Signal::mark() }; Lib::Stop::pause() }
+fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::begin<@Lib::Signal>(armed)) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::forward<@Lib::Signal>(Lib::State::End)) }"#,
+                None,
+            ),
+            (
+                r#"fn test(state:Lib::State<@Lib::Signal>) @no(Lib::Signal) -> () { Lib::finish(state) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::held()) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::begin<@Lib::Signal>(Lib::later)) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::begin<@Lib::Signal>(Lib::before)) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::begin<@Lib::Signal>(Lib::armed)) }"#,
+                Some("E0628"),
+            ),
+            (
+                "fn test() @Lib::Signal @no(Lib::Tail) -> () { Lib::finish(Lib::held_both()) }",
+                None,
+            ),
+            (
+                "fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::held_both()) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::pick(false)) }",
+                None,
+            ),
+            (
+                "fn test() @no(Lib::Signal) -> () { Lib::finish(Lib::pick(true)) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(io,block) -> () { Lib::finish(Lib::begin<@io>(Lib::later_io)) }",
+                None,
+            ),
+            (
+                "fn test() @no(io,block) -> () { Lib::finish(Lib::begin<@io>(Lib::armed_io)) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(io,block) -> () { Lib::finish(Lib::forward(Lib::begin<@io>(Lib::later_io))) }",
+                Some("E0628"),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn imported_effect_order_is_independent_of_dependency_mount() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+use std/io
+pub eff Signal { fn mark() -> () }
+pub fn choose(n: U62) @io @Signal -> () {
+    if n == 0 { Signal::mark(); return }
+    with Io::host()
+    Io::println("test")
+}
+pub fn run(f:fn(U62) @Signal @io -> (), n:U62) @Signal @io -> () { f(n) }
+"#,
+        &[
+            (
+                "fn test() @no(Lib::Signal) -> () { Lib::choose(0) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @io @no(Lib::Signal) -> () { Lib::choose(1) }",
+                None,
+            ),
+            (
+                "fn test() @Lib::Signal @no(io) -> () { Lib::choose(0) }",
+                None,
+            ),
+            ("fn test() @no(io) -> () { Lib::choose(1) }", Some("E0628")),
+            (
+                "fn test() @io @no(Lib::Signal) -> () { Lib::run(Lib::choose, 1) }",
+                None,
+            ),
+            (
+                "fn test() @Lib::Signal @no(io) -> () { Lib::run(Lib::choose, 0) }",
+                None,
+            ),
+        ],
+    )
+}
+
+#[test]
+fn imported_parametric_effect_callbacks_use_applied_labels() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub eff Mark<T> { fn put(x:T) -> () }
+pub fn emit<T>(on:bool,x:T) @Mark<T> -> () { if on { Mark<T>::put(x) } }
+pub fn run<@E>(on:bool,f:fn(bool,int) @E -> ()) @E -> () { f(on,1) }
+"#,
+        &[
+            (
+                "fn test() @no(Lib::Mark<int>) -> () { Lib::run(false,Lib::emit<int>) }",
+                None,
+            ),
+            (
+                "fn test() @no(Lib::Mark<int>) -> () { Lib::run(true,Lib::emit<int>) }",
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(panic) -> () { with Lib::Mark<int>::put = \_ -> panic("active"); Lib::run(true,Lib::emit<int>) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(panic) -> () { with Lib::Mark<int>::put = \_ -> panic("inactive"); Lib::run(false,Lib::emit<int>) }"#,
+                None,
+            ),
+        ],
+    )
+}
+
+#[test]
+fn private_returned_actions_preserve_generic_effect_guards() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub eff Emit<T> { fn write(value:T) -> () }
+fn private_emit<Item>(enabled:bool,value:Item) @Emit<Item> -> () {
+    if enabled { Emit<Item>::write(value) }
+}
+pub fn producer<T>() -> fn(bool,T) @Emit<T> -> () { private_emit<T> }
+pub fn apply<@E>(enabled:bool,f:fn(bool,int) @E -> ()) @E -> () { f(enabled,1) }
+"#,
+        &[
+            (
+                "fn test() @no(Lib::Emit<int>) -> () { let f=Lib::producer<int>(); f(true,1) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(Lib::Emit<int>) -> () { let f=Lib::producer<int>(); f(false,1) }",
+                None,
+            ),
+            (
+                "fn test() @no(Lib::Emit<int>) -> () { Lib::apply(true,Lib::producer<int>()) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(Lib::Emit<int>) -> () { Lib::apply(false,Lib::producer<int>()) }",
+                None,
+            ),
+        ],
+    )
+}
+
+#[test]
+fn invocation_of_returned_functions_has_its_own_input_slots() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+fn use_cb(on:bool,g:fn() -> int) -> int { if on { g() } else { 0 } }
+pub fn function() -> fn(bool,fn() -> int) -> int { use_cb }
+pub fn closure() -> fn(bool,fn() -> int) -> int { \b,g -> if b { g() } else { 0 } }
+pub fn capture(f:fn() -> int) -> fn(fn() -> int) -> int { \_ -> f() }
+pub fn make(seed:int) -> fn(int,fn(int) -> int) -> int { \n,g -> if seed>0 { g(n) } else { 42 } }
+"#,
+        &[
+            (
+                r#"fn test() @no(panic) -> int { let f=Lib::function(); f(true,\-> 1) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> int { let f=Lib::closure(); f(true,\-> 1) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> int { let f=Lib::function(); f(false,\-> panic("off")) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> int { let f=Lib::closure(); f(true,\-> panic("on")) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(panic) -> int { let f=Lib::capture(\-> 7); f(\-> panic("not the captured input")) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> int { let f=Lib::capture(\-> panic("captured")); f(\-> 7) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn fail(n:int) -> int { if n>0 {panic("active")}; n }
+fn test() @no(panic) -> int { Lib::make(1)(0,fail) }"#,
+                None,
+            ),
+            (
+                r#"fn fail(n:int) -> int { if n>0 {panic("active")}; n }
+fn test() @no(panic) -> int { Lib::make(0)(1,fail) }"#,
+                None,
+            ),
+            (
+                r#"fn fail(n:int) -> int { if n>0 {panic("active")}; n }
+fn test() @no(panic) -> int { Lib::make(1)(1,fail) }"#,
+                Some("E0628"),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn returned_effect_polymorphic_functions_keep_the_invocation_guard() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub eff Log { fn show() -> () }
+fn go<@R>(use_it:bool, f:fn() @R -> ()) @R -> () { if use_it { f() } }
+pub fn executor<@E>() -> fn(bool,fn() @E -> ()) @E -> () { go<@E> }
+pub fn send() @Log -> () { Log::show() }
+"#,
+        &[
+            (
+                "fn test() @no(Lib::Log) -> () { let f=Lib::executor<@Lib::Log>(); f(true,Lib::send) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(Lib::Log) -> () { let f=Lib::executor<@Lib::Log>(); f(false,Lib::send) }",
+                None,
+            ),
+            (
+                "fn test() @Lib::Log -> () { let f=Lib::executor<@Lib::Log>(); f(true,Lib::send) }",
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> () { with Lib::Log::show = \-> panic("unused"); let f=Lib::executor<@Lib::Log>(); f(false,Lib::send) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> () { with Lib::Log::show = \-> panic("active"); let f=Lib::executor<@Lib::Log>(); f(true,Lib::send) }"#,
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(Lib::Log,panic) -> () { let f=Lib::executor<@Lib::Log>(); f(true,\-> ()) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> () { with Lib::Log::show = \-> panic("unused"); let f=Lib::executor<@Lib::Log>(); f(true,\-> ()) }"#,
+                None,
+            ),
+        ],
+    )
+}
+
+#[test]
+fn captured_row_inputs_are_bound_at_factory_application() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub eff Note { fn mark() -> () }
+pub fn mark() @Note -> () { Note::mark() }
+pub fn off() -> () {}
+pub fn bind<@E>(f:fn() @E -> ()) -> fn(bool) @E -> () {
+    \b -> if b { f() }
+}
+"#,
+        &[
+            (
+                "fn test() @no(Lib::Note) -> () { let f=Lib::bind<@Lib::Note>(Lib::mark); f(false) }",
+                None,
+            ),
+            (
+                "fn test() @no(Lib::Note) -> () { let f=Lib::bind<@Lib::Note>(Lib::off); f(true) }",
+                None,
+            ),
+            (
+                "fn test() @no(Lib::Note) -> () { let f=Lib::bind<@Lib::Note>(Lib::mark); f(true) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test(x:fn() @Lib::Note -> ()) @no(Lib::Note) -> () { let f=Lib::bind<@Lib::Note>(x); f(true) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test(b:bool) @no(Lib::Note) -> () { let f=Lib::bind<@Lib::Note>(Lib::mark); if !b { f(b) } }",
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> () { with Lib::Note::mark=\->panic("inactive"); let f=Lib::bind<@Lib::Note>(Lib::off); f(true) }"#,
+                None,
             ),
         ],
     )

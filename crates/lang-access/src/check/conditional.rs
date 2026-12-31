@@ -3,14 +3,28 @@
 //! unconditional event, even when they contribute the same outward label.
 
 use super::*;
-use crate::guard::{CallArguments, EffectCondition, EffectInput, EffectSubject, Guard};
+use crate::behavior::{ActionInput as Input, ActionTarget, Projection};
+use crate::guard::{
+    CallArguments, EffectCondition, EffectInput, EffectPhase, EffectSubject, Guard,
+};
 
-type Conditions = BTreeMap<Fact, Activation>;
+type Uses = BTreeMap<Fact, Activation>;
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct Input {
-    parameter: usize,
-    arguments: CallArguments,
+#[derive(Default)]
+pub(super) struct Conditions {
+    full: Uses,
+    prefix: Uses,
+    cleanup: Uses,
+}
+
+impl Conditions {
+    fn phase(&self, phase: EffectPhase) -> &Uses {
+        match phase {
+            EffectPhase::Full => &self.full,
+            EffectPhase::Prefix => &self.prefix,
+            EffectPhase::Cleanup => &self.cleanup,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -84,13 +98,23 @@ impl Activation {
         self.0.is_empty()
     }
 
-    fn import(conditions: &[EffectCondition], key: &EffectSubject) -> Option<Self> {
+    fn import(
+        conditions: &[EffectCondition],
+        key: &EffectSubject,
+        phase: EffectPhase,
+    ) -> Option<Self> {
         let mut out = Self::never();
         let mut found = false;
-        for c in conditions.iter().filter(|c| &c.subject == key) {
+        for c in conditions
+            .iter()
+            .filter(|c| &c.subject == key && c.phase == phase)
+        {
             found = true;
             let input = c.input.as_ref().map(|item| Input {
+                captured: None,
                 parameter: item.parameter,
+                projection: item.projection.clone(),
+                until: item.until.clone(),
                 arguments: CallArguments::import(&item.arguments),
             });
             out.add(input, Guard::import(&c.when));
@@ -138,7 +162,7 @@ impl Analyzer<'_> {
 
     pub(super) fn published_guard(&self, owner: Span, key: EffectSubject) -> Option<Activation> {
         let summary = self.imports.behaviors.get(&self.definition(owner)?)?;
-        Activation::import(&summary.effect_conditions, &key)
+        Activation::import(&summary.effect_conditions, &key, EffectPhase::Full)
     }
 
     pub(super) fn condition_range(&mut self, start: usize, site: Span, uses: &Activation) {
@@ -149,11 +173,56 @@ impl Analyzer<'_> {
         }
     }
 
+    /// A residual row may include any requested operation, but still
+    /// requires an actual invocation. Retain that condition on an exported
+    /// function value even when the row is instantiated in another unit.
+    fn row_upper(
+        &self,
+        known: &Conditions,
+        owner: Span,
+        signature: &Callable,
+        phase: EffectPhase,
+    ) -> Guard {
+        let mut active = Guard::never();
+        if !signature.open_effects
+            && signature.effect_vars.is_empty()
+            && signature.effect_infers.is_empty()
+        {
+            return active;
+        }
+        if !signature.effect_infers.is_empty()
+            || self
+                .definition(owner)
+                .is_some_and(|id| self.function_syntax(id).is_none_or(|f| f.body.is_none()))
+            || !self
+                .program
+                .proofs
+                .execution
+                .parameters
+                .contains_key(&owner)
+        {
+            return Guard::default();
+        }
+        for (fact, uses) in known.phase(phase).iter().filter(|(f, _)| f.owner == owner) {
+            if matches!(
+                fact.obligation,
+                Obligation::OpenEffect
+                    | Obligation::DirectOpenEffect
+                    | Obligation::EffectVar(_)
+                    | Obligation::DirectEffectVar(_)
+            ) {
+                active.join(&uses.upper());
+            }
+        }
+        active
+    }
+
     fn source_effect(
         &self,
         known: &Conditions,
         span: Span,
         conclusion: &Fact,
+        phase: EffectPhase,
     ) -> Option<(Span, Guard)> {
         let (label, operation) = conclusion.effect()?;
         let (owner, signature, id) = if let Some(id) = self.definition(span) {
@@ -177,25 +246,12 @@ impl Analyzer<'_> {
             };
             (span, c.as_ref(), None)
         };
-        // A further generic or open instantiation can contribute other
-        // labels. Keep the declared bound until that instance is known.
-        if signature.open_effects
-            || !signature.effect_vars.is_empty()
-            || !signature.effect_infers.is_empty()
-        {
-            return None;
-        }
-        let mut guard = Guard::never();
+        let mut guard = self.row_upper(known, owner, signature, phase);
         if let Some(id) = id
             && let Some(export) = self.imports.functions.get(&id)
         {
             for (index, declared) in signature.effects.iter().enumerate() {
-                if declared != label {
-                    if self.program.effect_covers(declared, label)
-                        || self.program.effect_covers(label, declared)
-                    {
-                        return None;
-                    }
+                if !self.program.effect_may_instantiate_as(declared, label) {
                     continue;
                 }
                 let mut uses = export
@@ -216,7 +272,15 @@ impl Analyzer<'_> {
                         continue;
                     }
                     let key = EffectSubject::Effect(index, op.map(String::from));
-                    guard.join(&self.imported_condition(owner, key).upper());
+                    let active = if phase == EffectPhase::Full {
+                        self.imported_condition(owner, key)
+                    } else {
+                        let info = self.imports.behaviors.get(&id)?;
+                        info.suspension.as_ref()?;
+                        Activation::import(&info.effect_conditions, &key, phase)
+                            .unwrap_or_else(Activation::never)
+                    };
+                    guard.join(&active.upper());
                 }
             }
             return Some((owner, guard));
@@ -226,25 +290,151 @@ impl Analyzer<'_> {
         {
             return None;
         }
-        if signature.effects.iter().any(|e| {
-            e != label
-                && (self.program.effect_covers(e, label) || self.program.effect_covers(label, e))
-        }) {
-            return None;
-        }
         let mut include = |obligation| {
-            if let Some(uses) = known.get(&Fact { owner, obligation }) {
+            if let Some(uses) = known.phase(phase).get(&Fact { owner, obligation }) {
                 guard.join(&uses.upper());
             }
         };
-        include(Obligation::Effect(label.to_owned()));
-        include(Obligation::DirectEffect(label.to_owned()));
-        for op in self.effect_operations(label) {
-            if operation.is_none_or(|id| id == op.id) {
-                include(Obligation::Operation(op));
+        for declared in &signature.effects {
+            if !self.program.effect_may_instantiate_as(declared, label) {
+                continue;
+            }
+            include(Obligation::Effect(declared.clone()));
+            include(Obligation::DirectEffect(declared.clone()));
+            for op in self.effect_operations(declared) {
+                if operation.is_none_or(|id| id == op.id) {
+                    include(Obligation::Operation(op));
+                }
             }
         }
         Some((owner, guard))
+    }
+
+    fn export_returned_effects(&self, analysis: &mut crate::Analysis, known: &Conditions) {
+        self.effect_plan
+            .returned(self.program, |owner, key, target, when| {
+                let results = analysis
+                    .returned_effects
+                    .entry((owner, key.clone()))
+                    .or_default();
+                let emit = |effects: &mut Vec<crate::behavior::ReturnedEffect>,
+                            label,
+                            operation,
+                            active: &Guard| {
+                    let guard = when.and(active);
+                    if !guard.impossible() {
+                        let when =
+                            guard.export(self.program.proofs.execution.parameters.get(&owner));
+                        effects.push(crate::behavior::ReturnedEffect {
+                            effect: label,
+                            input: None,
+                            on_invoke: false,
+                            operation,
+                            when,
+                        });
+                    }
+                };
+                match target {
+                    ActionTarget::Body(body, phase, _) => {
+                        if phase == EffectPhase::Full && self.effect_plan.tracks(body) {
+                            return;
+                        }
+                        let signature = if let Some(id) = self.definition(body) {
+                            self.program.callables.get(&id).map(|c| c.as_ref())
+                        } else if let Ty::Callable(c) = self.ty(body).base_ty() {
+                            Some(c.as_ref())
+                        } else {
+                            None
+                        };
+                        let Some(signature) = signature else {
+                            emit(results, None, None, &Guard::default());
+                            return;
+                        };
+                        let row = self
+                            .row_upper(known, body, signature, phase)
+                            .as_value(self.program.proofs.execution.parameters.get(&body));
+                        emit(results, None, None, &row);
+                        for label in &signature.effects {
+                            let ops = self.effect_operations(label);
+                            let mut add = |obligation, op| {
+                                let fact = Fact {
+                                    owner: body,
+                                    obligation,
+                                };
+                                let active = self
+                                    .source_effect(known, body, &fact, phase)
+                                    .map(|(source, guard)| {
+                                        guard.as_value(
+                                            self.program.proofs.execution.parameters.get(&source),
+                                        )
+                                    })
+                                    .unwrap_or_default();
+                                emit(results, Some(label.clone()), op, &active);
+                            };
+                            if ops.is_empty() {
+                                add(Obligation::Effect(label.clone()), None);
+                            }
+                            for op in ops {
+                                let name = self.program.hir.definition(op.id).name.value.clone();
+                                add(Obligation::Operation(op), Some(name));
+                            }
+                        }
+                    }
+                    ActionTarget::Stored(input, on_invoke) => {
+                        results.push(crate::behavior::ReturnedEffect {
+                            effect: None,
+                            operation: None,
+                            input: Some(input),
+                            on_invoke,
+                            when: when.export(self.program.proofs.execution.parameters.get(&owner)),
+                        });
+                    }
+                    ActionTarget::Effect(label, op) => {
+                        emit(results, Some(label), op, &Guard::default());
+                    }
+                    ActionTarget::Opaque | ActionTarget::Parameter(_) => {
+                        emit(results, None, None, &Guard::default());
+                    }
+                }
+            });
+    }
+
+    fn activate_actions(
+        &self,
+        actions: Vec<(ActionTarget, Guard)>,
+        site: Span,
+        conclusion: &Fact,
+        known: &Conditions,
+    ) -> Activation {
+        let mut result = Activation::never();
+        for (action, mut guard) in actions {
+            let mut input = None;
+            match action {
+                ActionTarget::Parameter(source) => input = Some(source),
+                ActionTarget::Body(span, phase, args) => {
+                    if let Some((body, required)) =
+                        self.source_effect(known, span, conclusion, phase)
+                    {
+                        guard = guard.and(
+                            &required
+                                .as_value(self.program.proofs.execution.parameters.get(&body))
+                                .invoke(&args, site),
+                        );
+                    }
+                }
+                ActionTarget::Effect(effect, op) => {
+                    if let Some((requested, id)) = conclusion.effect()
+                        && (!self.program.effect_may_instantiate_as(&effect, requested)
+                            || matches!((op,id),(Some(name),Some(def)) if name!=self.program.hir.definition(def).name.value))
+                    {
+                        continue;
+                    }
+                }
+                ActionTarget::Opaque | ActionTarget::Stored(..) => {}
+            }
+            result.add(input, guard);
+        }
+        result
     }
 
     fn instantiate_activation(
@@ -264,26 +454,58 @@ impl Analyzer<'_> {
                 continue;
             }
             let mut forwarded = None;
-            if let Some(input) = source
-                && let Some(&Some(actual)) = flow.callbacks.get(&(site, input.parameter))
-            {
+            if let Some(input) = source {
                 let args = input.arguments.apply(self.program, params, site);
-                if let Some(def) = self.definition(actual)
-                    && let Some(&parameter) = flow
+                if let Some(captured) = input.captured {
+                    let mut slot = Input {
+                        arguments: args,
+                        ..input.clone()
+                    };
+                    if let Some(&position) = flow
                         .parameters
                         .get(&conclusion.owner)
-                        .and_then(|params| params.get(&def))
+                        .and_then(|ps| ps.get(&captured))
+                    {
+                        slot.captured = None;
+                        slot.parameter = position;
+                    }
+                    out.add(Some(slot), when);
+                    continue;
+                }
+                if let Some(actions) = self.effect_plan.argument(
+                    self.program,
+                    conclusion.owner,
+                    site,
+                    owner,
+                    input,
+                    &args,
+                ) {
+                    let active = self.activate_actions(actions, site, conclusion, known);
+                    out.join(&Activation::single(None, when).and(&active));
+                    continue;
+                }
+                if input.projection == Projection::Call(None)
+                    && let Some(&Some(actual)) = flow.callbacks.get(&(site, input.parameter))
                 {
-                    forwarded = Some(Input {
-                        parameter,
-                        arguments: args,
-                    });
-                } else if let Some((body, required)) = self.source_effect(known, actual, conclusion)
-                {
-                    let exercised = required
-                        .as_value(flow.parameters.get(&body))
-                        .invoke(&args, site);
-                    when = when.and(&exercised);
+                    if let Some(def) = self.definition(actual)
+                        && let Some(&parameter) = flow
+                            .parameters
+                            .get(&conclusion.owner)
+                            .and_then(|params| params.get(&def))
+                    {
+                        forwarded = Some(Input {
+                            parameter,
+                            arguments: args,
+                            ..input.clone()
+                        });
+                    } else if let Some((body, required)) =
+                        self.source_effect(known, actual, conclusion, EffectPhase::Full)
+                    {
+                        let exercised = required
+                            .as_value(flow.parameters.get(&body))
+                            .invoke(&args, site);
+                        when = when.and(&exercised);
+                    }
                 }
             }
             out.add(forwarded, when);
@@ -298,17 +520,31 @@ impl Analyzer<'_> {
             let input = flow.invoked.get(at).copied().flatten().and_then(|id| {
                 let parameter = *flow.parameters.get(&rule.conclusion.owner)?.get(&id)?;
                 Some(Input {
+                    captured: None,
                     parameter,
+                    projection: Projection::Call(None),
+                    until: None,
                     arguments: CallArguments::at(self.program, *at),
                 })
             });
-            let current = Activation::single(input, Guard::at(self.program, *at));
+            let entry = Guard::at(self.program, *at);
+            let current = if rule.premises.is_empty()
+                && !matches!(rule.conclusion.obligation, Obligation::Invoke(_))
+                && let Some(actions) =
+                    self.effect_plan
+                        .invocation(self.program, rule.conclusion.owner, *at)
+            {
+                self.activate_actions(actions, *at, &rule.conclusion, known)
+                    .and(&Activation::single(None, entry))
+            } else {
+                Activation::single(input, entry)
+            };
             current.and(&self.instantiate_activation(import, None, *at, &rule.conclusion, known))
         } else {
             Activation::default()
         };
         for premise in rule.premises.iter().filter(|fact| fact.guarded()) {
-            let Some(required) = known.get(premise) else {
+            let Some(required) = known.full.get(premise) else {
                 return Activation::never();
             };
             if required.impossible() {
@@ -331,29 +567,83 @@ impl Analyzer<'_> {
         }
         activation
     }
+    fn share_effect_inputs(
+        program: &TypedProgram,
+        plan: &mut crate::behavior::EffectPlan,
+        known: &Uses,
+    ) {
+        let mut updated = false;
+        for (fact, uses) in known {
+            let (label, operation) = match &fact.obligation {
+                Obligation::Effect(e) | Obligation::DirectEffect(e) => (Some(e.as_str()), None),
+                Obligation::Operation(op) => (
+                    Some(op.effect.as_str()),
+                    Some(program.hir.definition(op.id).name.value.as_str()),
+                ),
+                Obligation::OpenEffect
+                | Obligation::DirectOpenEffect
+                | Obligation::EffectVar(_)
+                | Obligation::DirectEffectVar(_) => (None, None),
+                _ => continue,
+            };
+            for (input, when) in &uses.0 {
+                updated |= plan.add_event(fact.owner, label, operation, input.as_ref(), when);
+            }
+        }
+        if updated {
+            plan.propagate_values(program);
+        }
+    }
+
     pub(super) fn solve_effect_conditions(&mut self, analysis: &mut crate::Analysis) -> Conditions {
-        let mut known = BTreeMap::new();
+        let mut known = Conditions::default();
         let selected: Vec<_> = self
             .rules
             .iter()
             .enumerate()
             .filter(|(_, rule)| rule.conclusion.guarded())
             .collect();
+        let suspended: BTreeSet<_> = selected
+            .iter()
+            .filter_map(|&(index, rule)| {
+                let (site, _) = self.effect_origins.get(&index)?;
+                self.effect_plan
+                    .suspended(rule.conclusion.owner, *site)
+                    .then_some(index)
+            })
+            .collect();
         loop {
             let mut changed = false;
             for &(index, rule) in &selected {
+                if suspended.contains(&index) {
+                    continue;
+                }
                 let candidate = self.edge_condition(index, rule, &known);
                 if !candidate.impossible() {
-                    changed |= known
-                        .entry(rule.conclusion.clone())
-                        .or_insert_with(Activation::never)
-                        .join(&candidate);
+                    let add = |map: &mut Uses| {
+                        map.entry(rule.conclusion.clone())
+                            .or_insert_with(Activation::never)
+                            .join(&candidate)
+                    };
+                    changed |= add(&mut known.full);
+                    let (prefix, cleanup) = self.effect_plan.phases(
+                        rule.conclusion.owner,
+                        self.effect_origins.get(&index).map(|v| v.0),
+                    );
+                    if prefix {
+                        changed |= add(&mut known.prefix);
+                    }
+                    if cleanup {
+                        changed |= add(&mut known.cleanup);
+                    }
                 }
             }
             if !changed {
                 break;
             }
+            Self::share_effect_inputs(self.program, &mut self.effect_plan, &known.full);
         }
+        self.export_returned_effects(analysis, &known);
         let mut inactive = BTreeSet::new();
         for &(idx, rule) in &selected {
             let live = self.edge_condition(idx, rule, &known);
@@ -361,9 +651,10 @@ impl Analyzer<'_> {
             // Keep that rule, but publish impossible effect activations.
             if matches!(rule.conclusion.obligation, Obligation::Invoke(_)) {
                 known
+                    .full
                     .entry(rule.conclusion.clone())
                     .or_insert_with(Activation::never);
-            } else if live.impossible() {
+            } else if suspended.contains(&idx) || live.impossible() {
                 inactive.insert(idx);
             }
             let Some(&(site, _)) = self.effect_origins.get(&idx) else {
@@ -396,6 +687,14 @@ impl Analyzer<'_> {
                 residual.join(&live.upper());
             }
         }
+        for (&span, modes) in &self.closure_modes {
+            if let Ty::Callable(signature) = self.ty(span).base_ty() {
+                let guards = self.published_conditions(span, signature, &modes.formals, &known);
+                if !guards.is_empty() {
+                    analysis.effect_conditions.insert(span, guards);
+                }
+            }
+        }
         if !inactive.is_empty() {
             self.rules = std::mem::take(&mut self.rules)
                 .into_iter()
@@ -408,12 +707,27 @@ impl Analyzer<'_> {
 
     pub(super) fn published_conditions(
         &self,
-        fun: &DefinitionCheck,
+        owner: Span,
+        signature: &Callable,
+        formals: &[Option<Span>],
         guards: &Conditions,
     ) -> Vec<EffectCondition> {
-        let signature = &fun.declared;
+        [EffectPhase::Full, EffectPhase::Prefix, EffectPhase::Cleanup]
+            .into_iter()
+            .flat_map(|p| self.publish_phase(owner, signature, formals, guards.phase(p), p))
+            .collect()
+    }
+
+    fn publish_phase(
+        &self,
+        owner: Span,
+        signature: &Callable,
+        formals: &[Option<Span>],
+        guards: &Uses,
+        phase: EffectPhase,
+    ) -> Vec<EffectCondition> {
         let mut published = BTreeMap::new();
-        for (fact, guard) in guards.iter().filter(|(fact, _)| fact.owner == fun.owner) {
+        for (fact, guard) in guards.iter().filter(|(fact, _)| fact.owner == owner) {
             let key = match &fact.obligation {
                 Obligation::Effect(e) | Obligation::DirectEffect(e) => signature
                     .effects
@@ -440,8 +754,7 @@ impl Analyzer<'_> {
                     .iter()
                     .position(|v| v == var)
                     .map(EffectSubject::Row),
-                Obligation::Invoke(param) => fun
-                    .formals
+                Obligation::Invoke(param) => formals
                     .iter()
                     .position(|p| p.as_ref() == Some(param))
                     .map(EffectSubject::Invoke),
@@ -454,11 +767,12 @@ impl Analyzer<'_> {
                     .join(guard);
             }
         }
-        let params = self.program.proofs.execution.parameters.get(&fun.owner);
+        let params = self.program.proofs.execution.parameters.get(&owner);
         let mut conditions = Vec::new();
         for (subject, activation) in published {
             if activation.impossible() {
                 conditions.push(EffectCondition {
+                    phase,
                     subject,
                     input: None,
                     when: Guard::never().export(params),
@@ -466,16 +780,22 @@ impl Analyzer<'_> {
                 continue;
             }
             for (source, guard) in activation.0 {
-                let input = source.map(|use_| EffectInput {
-                    parameter: use_.parameter,
-                    arguments: use_.arguments.export(params),
-                });
+                let input = source
+                    .filter(|i| i.captured.is_none())
+                    .map(|use_| EffectInput {
+                        parameter: use_.parameter,
+                        projection: use_.projection,
+                        until: use_.until,
+                        arguments: use_.arguments.export(params),
+                    });
                 let when = guard.export(params);
-                if input.is_some()
+                if phase != EffectPhase::Full
+                    || input.is_some()
                     || !when.is_empty()
                     || matches!(subject, EffectSubject::DirectRow(_))
                 {
                     conditions.push(EffectCondition {
+                        phase,
                         subject: subject.clone(),
                         input,
                         when,
@@ -491,35 +811,46 @@ impl Analyzer<'_> {
         conditions
     }
 
-    /// An unknown row can contain any effect the source did not exclude.
-    /// Only rows whose use remains reachable participate in this check.
-    pub(super) fn check_abstract_effects(
+    /// Check declarations, including closures that are stored without
+    /// ever being invoked. Only reachable rows can contribute an effect.
+    pub(super) fn check_effect_contracts(
         &mut self,
-        fun: &DefinitionCheck,
+        analysis: &mut crate::Analysis,
         known: &Conditions,
-    ) -> bool {
-        let signature = &fun.declared;
-        let possible = |label: Option<&str>| {
-            let control_only = label.is_some_and(|effect| {
-                let ops = self.effect_operations(effect);
-                !ops.is_empty()
-                    && ops
-                        .iter()
-                        .all(|op| self.program.hir.is_ctl_operation(op.id))
-            });
-            known
-                .iter()
-                .filter(|(fact, _)| {
-                    fact.owner == fun.owner
-                        && matches!(
-                            fact.obligation,
-                            Obligation::EffectVar(_)
-                                | Obligation::DirectEffectVar(_)
-                                | Obligation::OpenEffect
-                                | Obligation::DirectOpenEffect
-                        )
-                })
-                .any(|(fact, uses)| {
+        facts: &BTreeSet<Fact>,
+    ) {
+        let mut events = BTreeMap::<Span, BTreeSet<&str>>::new();
+        let mut rows = BTreeMap::<Span, Vec<(&Fact, &Activation)>>::new();
+        for fact in facts {
+            match &fact.obligation {
+                Obligation::Operation(_) | Obligation::Effect(_) | Obligation::DirectEffect(_) => {
+                    if let Some((label, _)) = fact.effect() {
+                        events.entry(fact.owner).or_default().insert(label);
+                    }
+                }
+                Obligation::EffectVar(_)
+                | Obligation::DirectEffectVar(_)
+                | Obligation::OpenEffect
+                | Obligation::DirectOpenEffect => {
+                    if let Some(active) = known.full.get(fact) {
+                        rows.entry(fact.owner).or_default().push((fact, active));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut errors = Vec::new();
+        let mut check = |owner: Span, signature: &Callable, kind: &str| {
+            let rows = rows.get(&owner).map_or(&[][..], Vec::as_slice);
+            let possible = |label: Option<&str>| {
+                let control_only = label.is_some_and(|effect| {
+                    let ops = self.effect_operations(effect);
+                    !ops.is_empty()
+                        && ops
+                            .iter()
+                            .all(|op| self.program.hir.is_ctl_operation(op.id))
+                });
+                rows.iter().any(|(fact, uses)| {
                     if control_only
                         && matches!(
                             fact.obligation,
@@ -539,10 +870,13 @@ impl Analyzer<'_> {
                                 })
                         };
                         if let Some(input) = input
-                            && let Some(param) = signature.parameters.get(input.parameter)
-                            && let Ty::Callable(call) = param.ty.base_ty()
+                            && let Some(ty) = match input.captured {
+                                Some(def) => self.program.bindings.get(&def),
+                                None => signature.parameters.get(input.parameter).map(|p| &p.ty),
+                            }
+                            && let Some(denied) = input.projection.bound(self.program, ty, excludes)
                         {
-                            return !excludes(call);
+                            return !denied;
                         }
                         if matches!(
                             fact.obligation,
@@ -558,20 +892,44 @@ impl Analyzer<'_> {
                         true
                     })
                 })
+            };
+            if possible(Some("io")) {
+                analysis.inferred_io.insert(owner);
+            }
+            for effect in events.get(&owner).into_iter().flatten() {
+                if signature.forbid_all_effects
+                    || signature.forbid_effects.iter().any(|denied| {
+                        self.program.effect_covers(denied, effect)
+                            || self.program.effect_covers(effect, denied)
+                    })
+                {
+                    errors.push((
+                        owner,
+                        format!("{kind} forbids `@{effect}` via `@no(...)` but exercises it"),
+                    ));
+                }
+            }
+            let denied = signature
+                .forbid_effects
+                .iter()
+                .map(|e| (e.as_str(), Some(e.as_str())))
+                .chain(signature.forbid_all_effects.then_some(("all", None)));
+            for (label, query) in denied {
+                if possible(query) {
+                    errors.push((owner,format!("invoked effect row does not establish `@no({label})` required by the enclosing {kind}")));
+                }
+            }
         };
-        let may_io = possible(Some("io"));
-        let mut errors = Vec::new();
-        if signature.forbid_all_effects && possible(None) {
-            errors.push("all".to_owned());
+        for fun in &self.functions {
+            check(fun.owner, &fun.declared, "function");
         }
-        for label in &signature.forbid_effects {
-            if possible(Some(label)) {
-                errors.push(label.clone());
+        for &span in self.closure_modes.keys() {
+            if let Ty::Callable(call) = self.ty(span).base_ty() {
+                check(span, call, "closure");
             }
         }
-        for label in errors {
-            self.error(Code::E0628,fun.owner,format!("invoked effect row does not establish `@no({label})` required by the enclosing function"));
+        for (span, message) in errors {
+            self.error(Code::E0628, span, message);
         }
-        may_io
     }
 }

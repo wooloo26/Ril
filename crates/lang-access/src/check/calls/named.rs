@@ -970,12 +970,77 @@ impl<'program> Analyzer<'program> {
         }
     }
 
-    pub(super) fn applied_labels<'a>(&'a self, sig: &'a Callable, site: Span) -> &'a [String] {
-        self.program
+    fn alias_receiver(&self, ctx: &Context, site: Span) -> Option<&Callable> {
+        let alias = ctx.alias_instance.filter(|a| a.invocation == site)?;
+        if let Ty::Callable(call) = self.ty(alias.receiver).base_ty() {
+            Some(call)
+        } else {
+            None
+        }
+    }
+
+    /// A returned function may have been specialized more than once.
+    /// Keep declaration slots while matching any remaining type parameters
+    /// against the applied arrow at the invocation.
+    pub(super) fn applied_labels(
+        &self,
+        ctx: &Context,
+        sig: &Callable,
+        site: Span,
+    ) -> Vec<(usize, String)> {
+        let labels = self
+            .program
             .effects
             .instantiated_labels
-            .get(&site)
-            .map_or(&sig.effects, Vec::as_slice)
+            .get(&ctx.application(site))
+            .unwrap_or(&sig.effects);
+        let receiver = self.alias_receiver(ctx, site);
+        let mut resolved = Vec::with_capacity(labels.len());
+        for (index, label) in labels.iter().enumerate() {
+            if let Some(receiver) = receiver
+                && !receiver.effects.contains(label)
+            {
+                let original = resolved.len();
+                resolved.extend(
+                    receiver
+                        .effects
+                        .iter()
+                        .filter(|actual| self.program.effect_may_instantiate_as(label, actual))
+                        .map(|actual| (index, actual.clone())),
+                );
+                if original != resolved.len() {
+                    continue;
+                }
+            }
+            resolved.push((index, label.clone()));
+        }
+        resolved
+    }
+
+    fn applied_row(
+        &self,
+        ctx: &Context,
+        site: Span,
+        parameter: DefinitionId,
+    ) -> Option<lang_ty::EffectRow> {
+        let mut row = self
+            .program
+            .effect_argument(ctx.application(site), parameter)?
+            .clone();
+        if let Some(receiver) = self.alias_receiver(ctx, site)
+            && row.vars.iter().any(|v| !receiver.effect_vars.contains(v))
+        {
+            // The factory's row variable is out of scope. The applied
+            // receiver bounds its possible values, including open rows.
+            row.vars.clear();
+            row.merge(&lang_ty::EffectRow {
+                concrete: receiver.effects.clone(),
+                vars: receiver.effect_vars.clone(),
+                infers: receiver.effect_infers.clone(),
+                open: receiver.open_effects,
+            });
+        }
+        Some(row)
     }
 
     /// Row substitutions are additional obligations even when a concrete
@@ -1000,13 +1065,13 @@ impl<'program> Analyzer<'program> {
         let indirect = matches!(source, RowSource::Signature { indirect: true, .. });
         let direct = direct_only || signature.forbids_behavior(ForbiddenBehavior::Ctl);
         for (index, &var) in signature.effect_vars.iter().enumerate() {
-            let Some(row) = self.program.effect_argument(ctx.application(span), var) else {
+            let Some(row) = self.applied_row(ctx, span, var) else {
                 if indirect {
                     self.use_effect_var(ctx, ledger, var, direct, span);
                 }
                 continue;
             };
-            assigned.merge(row);
+            assigned.merge(&row);
             let projection = |direct_row| match source {
                 RowSource::Local(owner) => Some(Some(Fact {
                     owner,
@@ -1080,8 +1145,9 @@ impl<'program> Analyzer<'program> {
         if let Some(effects) = self.program.effects.effect_applications.get(&span) {
             for effect in effects {
                 if !self
-                    .applied_labels(signature, ctx.application(span))
-                    .contains(effect)
+                    .applied_labels(ctx, signature, span)
+                    .iter()
+                    .any(|(_, applied)| applied == effect)
                     && !assigned.concrete.contains(effect)
                 {
                     let obligation = if direct_only {
@@ -1130,10 +1196,10 @@ impl<'program> Analyzer<'program> {
         direct_only: bool,
         span: Span,
     ) {
-        for (template, applied) in signature.effects.iter().zip(
-            self.applied_labels(signature, ctx.application(span))
-                .to_vec(),
-        ) {
+        for (position, applied) in self.applied_labels(ctx, signature, span) {
+            let Some(template) = signature.effects.get(position) else {
+                continue;
+            };
             if let Some(owner) = owner {
                 self.link_effects(ctx, ledger, owner, template, &applied, span);
             } else if direct_only {

@@ -22,6 +22,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{Analysis, Summary, ViaDomain};
 
+mod labels;
+use labels::EffectSlots;
+
 const BINARY_MAGIC: &[u8; 5] = b"RILI\x00";
 pub const FORMAT_VERSION: u32 = 1;
 
@@ -107,6 +110,8 @@ pub struct Export {
     pub forbid_effects: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forbid_all_effects: bool,
+    #[serde(default, skip_serializing_if = "EffectSlots::is_empty")]
+    effect_slots: EffectSlots,
     pub summary: Summary,
     pub domain: ViaDomain,
     #[serde(skip)]
@@ -242,6 +247,7 @@ impl Interface {
                     forbid_behaviors,
                     forbid_effects,
                     forbid_all_effects,
+                    effect_slots: EffectSlots::new(program, callable),
                     summary: analysis.summaries.get(&id).cloned().unwrap_or_default(),
                     domain: analysis
                         .via

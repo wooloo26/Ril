@@ -525,7 +525,12 @@ impl<'a> Collector<'a> {
 
             // 1d. Formal parameter callback call (`f(...)`, including captured outer formal params).
             if ctx.parametric_formals.contains(&def_id) {
-                self.latent.invoke(ctx, call_span, callee_expr);
+                self.latent.invoke(
+                    ctx,
+                    call_span,
+                    callee_expr,
+                    self.formal_arguments(call_span, args),
+                );
                 return;
             }
 
@@ -643,7 +648,12 @@ impl<'a> Collector<'a> {
                 KnownFieldTarget::Closure(_) if self.latent.tracks_value(base_id) => {
                     // Follow the returned field so captures are substituted
                     // at the factory call before this invocation.
-                    self.latent.invoke(ctx, call_span, callee_expr);
+                    self.latent.invoke(
+                        ctx,
+                        call_span,
+                        callee_expr,
+                        self.formal_arguments(call_span, args),
+                    );
                     return;
                 }
                 KnownFieldTarget::Closure(closure_span) => {
@@ -674,7 +684,12 @@ impl<'a> Collector<'a> {
         }
 
         // Storage and projection select which callable is activated.
-        self.latent.invoke(ctx, call_span, callee_expr);
+        self.latent.invoke(
+            ctx,
+            call_span,
+            callee_expr,
+            self.formal_arguments(call_span, args),
+        );
     }
 
     pub(super) fn walk_tail_jump(

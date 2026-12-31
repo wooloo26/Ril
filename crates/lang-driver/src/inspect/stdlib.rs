@@ -41,6 +41,8 @@ impl StdlibInspectReport {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StdlibFnFact {
+    #[serde(flatten)]
+    pub conditions: super::BehaviorConditions,
     #[serde(skip)]
     pub(crate) name_span: Span,
     pub module: String,
@@ -371,6 +373,12 @@ pub fn build_stdlib_report(
                 });
 
             functions.push(StdlibFnFact {
+                conditions: analysis
+                    .behavior
+                    .summaries
+                    .get(&def_id)
+                    .map(Into::into)
+                    .unwrap_or_default(),
                 name_span: def.name.span,
                 module: mod_key.clone(),
                 sym,

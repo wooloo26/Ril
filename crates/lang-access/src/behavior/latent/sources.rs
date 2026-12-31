@@ -20,6 +20,9 @@ pub struct BehaviorInput {
     /// An empty set still records an invocation. Even a fully constrained
     /// callback can participate in the caller's recursive call graph.
     pub kinds: Vec<BKind>,
+    /// This slot is supplied when the returned callable runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_invoke: bool,
     pub parameter: usize,
     pub projection: Projection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,8 +44,26 @@ pub struct BehaviorInput {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ReturnedEffect {
+    /// When present, only invoking this parameter can exercise the row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<crate::EffectInput>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_invoke: bool,
+    /// A missing label and input denote the upper bound of an opaque action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Condition,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReturnedBehavior {
     pub projection: Projection,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<ReturnedEffect>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub behaviors: Vec<BehaviorCondition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -63,6 +84,7 @@ pub(super) struct Input {
 pub(super) enum Origin {
     Unknown,
     Target(Owner),
+    Effect(String, Option<String>),
     Known(BFact),
     Input(Owner, Input),
 }
@@ -89,6 +111,16 @@ impl Source {
             && self.in_defer == other.in_defer
             && self.cleanup_only == other.cleanup_only
             && self.via_handlers.is_subset(&other.via_handlers)
+    }
+
+    pub(super) fn opaque() -> Self {
+        Self {
+            kind: None,
+            origin: Origin::Unknown,
+            in_defer: false,
+            cleanup_only: false,
+            via_handlers: BTreeSet::new(),
+        }
     }
 
     pub(super) fn target(owner: Owner) -> Self {
@@ -144,12 +176,8 @@ impl Sources {
 
     pub(super) fn possible(origin: Origin, cleanup: bool) -> Self {
         let mut value = Self::default();
-        for kind in BKind::ALL
-            .into_iter()
-            .map(Some)
-            .chain((!cleanup && matches!(origin, Origin::Input(..))).then_some(None))
-        {
-            if !cleanup || kind.is_some_and(BKind::in_cleanup) {
+        for kind in BKind::ALL.into_iter().map(Some).chain([None]) {
+            if !cleanup || kind.is_none_or(BKind::in_cleanup) {
                 value.insert(
                     Source {
                         kind,
@@ -211,11 +239,12 @@ impl Sources {
                 .map(|(_, h)| h.clone())
                 .collect::<Vec<_>>();
             if let Origin::Input(origin, input) = &source.origin
-                && *origin == owner
+                && (*origin == owner || *origin == Owner::Invocation)
             {
                 let kinds = inputs
                     .entry(BehaviorInput {
                         kinds: Vec::new(),
+                        on_invoke: *origin == Owner::Invocation,
                         parameter: input.parameter,
                         projection: input.projection.clone(),
                         arguments: input.arguments.as_ref().map(|args| args.export(params)),
@@ -263,7 +292,11 @@ impl Sources {
             let mut source = Source {
                 kind: None,
                 origin: Origin::Input(
-                    owner,
+                    if input.on_invoke {
+                        Owner::Invocation
+                    } else {
+                        owner
+                    },
                     Input {
                         parameter: input.parameter,
                         projection: input.projection.clone(),
@@ -290,7 +323,7 @@ impl Sources {
                 source.kind = Some(kind);
                 self.insert(source.clone(), when.clone());
             }
-            if !input.projection.is_cleanup() && !input.cleanup_only && input.required.is_none() {
+            if !input.cleanup_only && input.required.is_none() {
                 source.kind = None;
                 source.cleanup_only = false;
                 if let Origin::Input(_, slot) = &mut source.origin {

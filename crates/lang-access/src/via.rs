@@ -483,6 +483,15 @@ impl ViaDomain {
         true
     }
 
+    pub(crate) fn map_summaries(&mut self, map: impl FnMut(&mut Summary)) {
+        if !self.is_empty() {
+            Arc::make_mut(&mut self.0)
+                .summaries
+                .iter_mut()
+                .for_each(map);
+        }
+    }
+
     pub(crate) fn compact(&self) -> Self {
         self.clone()
     }

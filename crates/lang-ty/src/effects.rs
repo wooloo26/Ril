@@ -18,6 +18,30 @@ pub struct Instance {
 }
 
 impl Instance {
+    pub(crate) fn is_parametric(&self) -> bool {
+        self.arguments.iter().any(|arg| {
+            let depends_on_type = |ty: &Ty| {
+                crate::subst::any_ty(ty, &mut |t| {
+                    matches!(
+                        t,
+                        Ty::Param(_) | Ty::Infer(_) | Ty::Unknown | Ty::Projection(..)
+                    )
+                })
+            };
+            match arg {
+                GenericValue::Type(ty) => depends_on_type(ty),
+                GenericValue::Data(Value::Type(ty)) => depends_on_type(ty),
+                GenericValue::Data(_) => false,
+                GenericValue::Effects(row) => {
+                    row.open
+                        || !row.vars.is_empty()
+                        || !row.infers.is_empty()
+                        || !row.concrete.is_empty()
+                }
+            }
+        })
+    }
+
     pub(crate) fn native_label(&self, hir: &Program, types: &BTreeMap<DefinitionId, Ty>) -> String {
         if types.is_empty() {
             return label(hir, self.definition, &self.arguments);

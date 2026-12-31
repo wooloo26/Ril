@@ -659,11 +659,42 @@ pub enum EffectSubject {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectInput {
     pub parameter: usize,
+    pub projection: crate::behavior::Projection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<crate::behavior::Suspension>,
     pub arguments: Arguments<ProofAtom>,
+}
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    Ord,
+    PartialOrd,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectPhase {
+    #[default]
+    Full,
+    Prefix,
+    Cleanup,
+}
+
+impl EffectPhase {
+    fn is_full(&self) -> bool {
+        *self == Self::Full
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectCondition {
+    #[serde(default, skip_serializing_if = "EffectPhase::is_full")]
+    pub phase: EffectPhase,
     pub subject: EffectSubject,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<EffectInput>,

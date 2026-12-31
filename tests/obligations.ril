@@ -7450,3 +7450,108 @@ mut fn consume(mut xs: []int) @no(Notice) -> () where Len<xs> > 0 {
     let popped = Array::pop(mut xs)
     match popped { Some(_) -> Notice::post() }
 }
+
+-- @case direct_suspension_defers_outward_effects compile-pass
+eff Pause { fn stop() @ctl -> () }
+eff Audit { fn note() -> () }
+type sum Step { Suspended(Ctl<fn() @Audit -> Step>); End }
+fn first() @no(Audit) -> Step {
+    with @ctl Pause::stop = \k -> Step::Suspended(k)
+    Pause::stop()
+    Audit::note()
+    Step::End
+}
+fn discard() @no(Audit) -> () {
+    if let Step::Suspended(k) = first() { Ctl::unwind(k) }
+}
+
+-- @case direct_suspension_resumption_keeps_outward_effects compile-fail E0628
+eff Pause { fn stop() @ctl -> () }
+eff Audit { fn note() -> () }
+type sum Step { Suspended(Ctl<fn() @Audit -> Step>); End }
+fn first() @no(Audit) -> Step {
+    with @ctl Pause::stop = \k -> Step::Suspended(k)
+    Pause::stop()
+    Audit::note()
+    Step::End
+}
+fn second() @no(Audit) -> Step {
+    match first() {
+        Step::Suspended(k) -> Ctl::resume(k)
+        Step::End -> Step::End
+    }
+}
+
+-- @case direct_suspension_keeps_code_outside_the_handler compile-fail E0628
+eff Pause { fn stop() @ctl -> () }
+eff Audit { fn note() -> () }
+fn run() @no(Audit) -> () {
+    {
+        with @ctl Pause::stop = \k -> Ctl::unwind(k)
+        Pause::stop()
+    }
+    Audit::note()
+}
+
+-- @case stored_effectful_record_uses_only_selected_callback compile-pass
+eff Mark { fn put(n:int) -> () }
+fn send(n:int) @Mark -> () { if n > 1 { Mark::put(n) } }
+fn quiet(n:int) -> () {}
+fn run<@E>(n:int, actions:.{ active:fn(int) @E -> (), spare:fn(int) @E -> () }) @E -> () {
+    actions.active(n)
+}
+fn safe() @no(Mark) -> () {
+    run<@Mark>(1, .{ active:send, spare:send })
+    run<@Mark>(2, .{ active:quiet, spare:send })
+}
+
+-- @case stored_effectful_record_preserves_unknown_callback compile-fail E0628
+eff Mark { fn put(n:int) -> () }
+fn run<@E>(n:int, actions:.{ active:fn(int) @E -> () }) @E -> () { actions.active(n) }
+fn bad(f:fn(int) @Mark -> ()) @no(Mark) -> () { run<@Mark>(1, .{ active:f }) }
+
+-- @case stored_callable_constraints_follow_the_selected_payload compile-pass
+eff Mark { fn put() -> () }
+type nom Holder<@E>(fn() @E @no(io,block) -> ())
+type sum Choice<@E> { Do(fn() @E @no(io,block) -> ()); Done }
+fn relay<@E>(f:fn() @E -> ()) @E -> () { f() }
+fn wrapped<@E>(h:Holder<@E>) @E @no(io,block) -> () { h._() }
+fn field<@E>(pair:.{a:fn() @E @no(Mark,panic) -> (),b:fn() @E -> ()}) @E @no(Mark,panic) -> () {
+    relay(pair.a)
+}
+fn selected<@E>(kind:Choice<@E>) @E @no(io,block) -> () {
+    if let Choice::Do(f) = kind { f() }
+}
+fn cancel<@E>(k:Ctl<fn() @E @no(io,block) -> ()>) @E @no(io,block) -> () { Ctl::unwind(k) }
+fn resume<@E>(k:Ctl<fn() @E @no(io,block) -> ()>) @E @no(io,block) -> () { Ctl::resume(k) }
+
+-- @case stored_callable_constraints_do_not_leak_to_siblings compile-fail E0628
+fn other<@E>(pair:.{a:fn() @E @no(io) -> (),b:fn() @E -> ()}) @E @no(io) -> () { pair.b() }
+
+-- @case stored_callable_constraints_are_checked_on_construction compile-fail E0534
+eff Mark { fn put() -> () }
+type nom Quiet<@E>(fn() @E @no(Mark) -> ())
+fn wrap<@E>(f:fn() @E -> ()) -> Quiet<@E> { Quiet<@E>::(f) }
+
+-- @case unused_closure_still_checks_named_exclusions compile-fail E0628
+eff Notice { fn ping() -> () }
+fn store() -> () { let _ = \@no(Notice) -> Notice::ping() }
+
+-- @case unused_closure_still_checks_io_exclusions compile-fail E0628
+use std/io
+fn store() -> () { let _ = \@no(io) -> { with Io::host(); Io::println("active") } }
+
+-- @case unused_closure_checks_captured_row_exclusions compile-fail E0628
+eff Notice { fn ping() -> () }
+fn store<@E>(f:fn() @E -> ()) -> () { let _ = \@no(Notice) -> f() }
+
+-- @case unused_closure_checks_open_row_exclusions compile-fail E0628
+fn store(f:fn() @.. -> ()) -> () { let _ = \@no(io) -> f() }
+
+-- @case closure_respects_proved_effect_exclusions compile-pass
+eff Notice { fn ping() -> () }
+fn store<@E>(f:fn() @E @no(Notice) -> ()) -> () {
+    let _ = \@no(Notice) -> f()
+    let _ = \@no(Notice) -> if false { Notice::ping() }
+    let _ = \@no(Notice) -> { with Notice::ping = \-> (); Notice::ping() }
+}

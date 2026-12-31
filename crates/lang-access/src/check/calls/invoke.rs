@@ -18,6 +18,7 @@ struct DowngradeCheckCtx<'a> {
 struct KnownAliasCall<'a> {
     sig: Option<&'a Callable>,
     receiver: &'a Datum,
+    receiver_span: Span,
     aliases: &'a AliasMap<'a>,
     closures: &'a ClosureMap,
     values: &'a [(usize, Mode, Datum)],
@@ -1025,6 +1026,7 @@ impl<'p> Analyzer<'p> {
                 KnownAliasCall {
                     sig,
                     receiver,
+                    receiver_span: callee.span,
                     aliases: &aliases,
                     closures: &closures,
                     values: &values,
@@ -1784,6 +1786,7 @@ impl<'p> Analyzer<'p> {
         let KnownAliasCall {
             sig,
             receiver,
+            receiver_span,
             aliases,
             closures,
             values,
@@ -1803,7 +1806,11 @@ impl<'p> Analyzer<'p> {
                 .map(|signature| signature.as_ref());
             let saved = ctx.alias_instance;
             if self.program.has_generic_arguments(instance) {
-                ctx.alias_instance = Some((span, instance));
+                ctx.alias_instance = Some(crate::check::AliasInstance {
+                    invocation: span,
+                    value: instance,
+                    receiver: receiver_span,
+                });
             }
             let mut result = self.named_call(
                 ctx,

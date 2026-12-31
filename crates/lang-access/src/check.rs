@@ -183,7 +183,7 @@ struct ContextInner {
     owner: Span,
     /// The invocation has its own argument facts. A specialized function
     /// value supplies the generic substitution at its creation site.
-    alias_instance: Option<(Span, Span)>,
+    alias_instance: Option<AliasInstance>,
     file: FileId,
     scope: Span,
     hir_scope: Option<lang_hir::ScopeId>,
@@ -225,13 +225,20 @@ struct ContextInner {
     split_slice_region: Option<AllocRegion>,
 }
 
+#[derive(Clone, Copy)]
+struct AliasInstance {
+    invocation: Span,
+    value: Span,
+    receiver: Span,
+}
+
 type Context = Box<ContextInner>;
 
 impl ContextInner {
     fn application(&self, site: Span) -> Span {
         self.alias_instance
-            .filter(|(at, _)| *at == site)
-            .map_or(site, |(_, origin)| origin)
+            .filter(|alias| alias.invocation == site)
+            .map_or(site, |alias| alias.value)
     }
 
     fn new(owner: Span) -> Context {
@@ -485,6 +492,7 @@ struct Analyzer<'a> {
     generic_linear_calls: Vec<GenericLinearCall>,
     effect_sites: BTreeMap<(Span, String), Span>,
     effect_origins: BTreeMap<usize, (Span, conditional::Activation)>,
+    effect_plan: crate::behavior::EffectPlan,
     hole_contexts: BTreeMap<Span, super::HoleAccessInfo>,
 }
 
@@ -632,6 +640,7 @@ fn collect_scoped<'a>(
         generic_linear_calls: Vec::new(),
         effect_sites: BTreeMap::new(),
         effect_origins: BTreeMap::new(),
+        effect_plan: Default::default(),
         hole_contexts: BTreeMap::new(),
     };
     struct CollectFilter<'s> {
@@ -1016,8 +1025,21 @@ fn analyze_with_mode_inner(
         imported_functions: imports.functions.keys().copied().collect(),
         ..Analysis::default()
     };
+    analysis.tainted_defs = tainted_defs.clone();
+    if analyzer.rules.iter().any(|r| {
+        r.conclusion.guarded() && !matches!(r.conclusion.obligation, Obligation::Invoke(_))
+    }) {
+        analyzer.effect_plan = crate::behavior::EffectPlan::collect(
+            program,
+            &analysis,
+            imports,
+            reachable_stdlib.as_ref(),
+        );
+    }
     let effect_conditions = analyzer.solve_effect_conditions(&mut analysis);
+    analyzer.effect_plan = Default::default();
     let facts = horn::solve(&analyzer.rules);
+    analyzer.check_effect_contracts(&mut analysis, &effect_conditions, &facts);
     let fix_closure = if mode == super::AnalysisMode::Fix {
         Some(analyzer.solve_fix_effect_closure(&facts))
     } else {
@@ -1082,12 +1104,14 @@ fn analyze_with_mode_inner(
     };
     for function in functions {
         let summary = analyzer.finish_function(&facts, &function);
-        if analyzer.check_abstract_effects(&function, &effect_conditions) {
-            analysis.inferred_io.insert(function.id);
-        }
-        let guards = analyzer.published_conditions(&function, &effect_conditions);
+        let guards = analyzer.published_conditions(
+            function.owner,
+            &function.declared,
+            &function.formals,
+            &effect_conditions,
+        );
         if !guards.is_empty() {
-            analysis.effect_conditions.insert(function.id, guards);
+            analysis.effect_conditions.insert(function.owner, guards);
         }
         if let Some((fix_rules, fix_facts, derived_by)) = &fix_closure
             && !program.hir.is_embedded_stdlib_file(function.owner.file)
@@ -1389,7 +1413,6 @@ fn analyze_with_mode_inner(
     analyzer.restrict_mode_domains(&facts, &mut domains, &mut analysis);
     analysis.closure_captures = std::mem::take(&mut analyzer.closure_captures);
     analysis.hole_contexts = std::mem::take(&mut analyzer.hole_contexts);
-    analysis.tainted_defs = tainted_defs.clone();
     let (behavior, lowering_plan) = crate::behavior::analyze_with_plan(
         program,
         &analysis,
@@ -1397,6 +1420,7 @@ fn analyze_with_mode_inner(
         no,
         prune_unreachable_stdlib,
     );
+    analysis.returned_effects.clear();
     analysis.behavior = behavior;
     analysis.lowering_plan = lowering_plan;
     if no.io {
@@ -1449,7 +1473,11 @@ fn analyze_with_mode_inner(
                 .summaries
                 .get(&def_id)
                 .is_some_and(|s| s.effect_uses.iter().any(|u| u.effect == "io"));
-            declared || exercised || analysis.inferred_io.contains(&def_id)
+            declared
+                || exercised
+                || analysis
+                    .inferred_io
+                    .contains(&program.hir.definition(def_id).name.span)
         };
         if !mains.is_empty() {
             for (def_id, span) in mains {

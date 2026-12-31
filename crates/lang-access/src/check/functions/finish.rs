@@ -165,18 +165,6 @@ impl Analyzer<'_> {
                 }
                 self.error_diag(diag);
             }
-            if sig.forbid_all_effects
-                || sig.forbid_effects.iter().any(|forbid| {
-                    self.program.effect_covers(forbid, effect)
-                        || self.program.effect_covers(effect, forbid)
-                })
-            {
-                self.error(
-                    Code::E0628,
-                    name,
-                    format!("function forbids `@{effect}` via `@no(...)` but exercises it"),
-                );
-            }
         }
         if !fun.has_holes
             && let Some(syntax) = self.function_syntax(fun.id)

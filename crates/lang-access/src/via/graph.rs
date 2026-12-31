@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Input, Summary, ViaRow};
 
-#[derive(Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Graph {
     pub(super) summaries: Vec<Summary>,
     // The root is last and every edge points to an earlier node.

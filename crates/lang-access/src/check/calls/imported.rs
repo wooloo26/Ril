@@ -614,8 +614,7 @@ impl<'program> Analyzer<'program> {
             span,
             super::named::RowSource::Imported(owner, summary),
         );
-        for (subject, obligation) in
-            self.imported_effect_obligations(owner, signature, summary, ctx.application(span))
+        for (subject, obligation) in self.imported_effect_obligations(ctx, signature, summary, span)
         {
             let start = self.rules.len();
             self.use_effect(ctx, ledger, obligation, span, None);
@@ -624,24 +623,15 @@ impl<'program> Analyzer<'program> {
         }
     }
 
-    pub(in crate::check) fn imported_effect_obligations(
+    fn imported_effect_obligations(
         &self,
-        owner: Span,
+        ctx: &Context,
         signature: &Callable,
         summary: &Summary,
         span: Span,
     ) -> Vec<(crate::EffectSubject, Obligation)> {
-        let mount = self
-            .program
-            .hir
-            .file(owner.file)
-            .path
-            .iter()
-            .next()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or("pkg");
         let mut obligations = Vec::new();
-        for (index, applied) in self.applied_labels(signature, span).iter().enumerate() {
+        for (index, applied) in self.applied_labels(ctx, signature, span) {
             let mut uses = summary
                 .effect_uses
                 .iter()
@@ -654,22 +644,18 @@ impl<'program> Analyzer<'program> {
                 ));
             }
             for term in uses {
-                if let Some(name) = &term.operation {
-                    let actual = name
-                        .strip_prefix("pkg/")
-                        .map_or_else(|| name.clone(), |relative| format!("{mount}/{relative}"));
-                    if let Some(operation) = self
-                        .effect_operations(applied)
+                if let Some(name) = &term.operation
+                    && let Some(operation) = self
+                        .effect_operations(&applied)
                         .into_iter()
-                        .find(|operation| self.program.hir.export_name(operation.id) == actual)
-                    {
-                        let name = self.program.hir.definition(operation.id).name.value.clone();
-                        obligations.push((
-                            crate::EffectSubject::Effect(index, Some(name)),
-                            Obligation::Operation(operation),
-                        ));
-                        continue;
-                    }
+                        .find(|operation| self.program.hir.export_name(operation.id) == *name)
+                {
+                    let name = self.program.hir.definition(operation.id).name.value.clone();
+                    obligations.push((
+                        crate::EffectSubject::Effect(index, Some(name)),
+                        Obligation::Operation(operation),
+                    ));
+                    continue;
                 }
                 obligations.push((
                     crate::EffectSubject::Effect(index, None),

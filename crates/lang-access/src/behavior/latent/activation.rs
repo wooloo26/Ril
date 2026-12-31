@@ -2,7 +2,7 @@ use super::*;
 use crate::guard::CallArguments;
 
 impl BKind {
-    pub(in crate::behavior) fn violates(self, behavior: ForbiddenBehavior) -> bool {
+    pub fn violates(self, behavior: ForbiddenBehavior) -> bool {
         self == Self::from_forbidden(behavior)
             || matches!(
                 (self, behavior),
@@ -58,6 +58,59 @@ impl BKind {
     }
 }
 
+impl Payload {
+    pub(super) fn select_type(&self, program: &TypedProgram, ty: &Ty) -> Option<Ty> {
+        match (self, ty.base_ty()) {
+            (Self::Field(name), Ty::Record(fields, _)) => Some(fields.get(name)?.ty.clone()),
+            (Self::Tuple(i), Ty::Tuple(items)) => Some(items.get(*i)?.ty.clone()),
+            (Self::Variant(tag, i), Ty::Adt(adt)) => {
+                program.sum_variants_ref(adt)?.get(tag)?.get(*i).cloned()
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Projection {
+    /// Recover the bound on the selected action, never another member of
+    /// the same aggregate. An incomplete projection supplies no evidence.
+    pub(crate) fn bound<T>(
+        &self,
+        program: &TypedProgram,
+        ty: &Ty,
+        check: impl FnOnce(&lang_ty::Callable) -> T,
+    ) -> Option<T> {
+        let mut ty = ty.clone();
+        let mut key = self.base().as_ref();
+        let mut result = self.is_result();
+        let mut seen = BTreeSet::new();
+        loop {
+            if let Some(call) = signature(program, &ty) {
+                if key.is_some() {
+                    return None;
+                }
+                if !result {
+                    return Some(check(call));
+                }
+                result = false;
+                key = self.result().as_ref();
+                ty = call.result.clone();
+                seen.clear();
+                continue;
+            }
+            ty = match ty.base_ty() {
+                Ty::Adt(adt)
+                    if adt.kind == lang_ty::AdtKind::Nominal && seen.insert(adt.definition) =>
+                {
+                    program.nominal_layout_ref(adt)?.into_owned()
+                }
+                Ty::Array(item) => item.ty.clone(),
+                _ => key.take()?.select_type(program, &ty)?,
+            };
+        }
+    }
+}
+
 impl Value {
     /// Only a source signature can bound an opaque input. A concrete
     /// implementation retains its own evidence for coercion checks.
@@ -86,7 +139,7 @@ impl Value {
         let mut actions = self.action(false);
         actions
             .0
-            .retain(|src, _| src.kind.is_some_and(BKind::in_cleanup));
+            .retain(|src, _| src.kind.is_none_or(BKind::in_cleanup));
         self.0.insert(Projection::Cleanup(None), actions);
     }
 }
@@ -174,7 +227,15 @@ impl values::Evaluator<'_> {
                 continue;
             }
             let guard = source.invoke(&guard, &args, usage.span);
-            result.insert(source, guard.and(&entry));
+            if matches!(source.origin, Origin::Input(Owner::Invocation, _))
+                && let Some(call) = self.graph.indirect_calls.get(&usage.span)
+            {
+                self.substitute(&source, &guard, call, |actual, when, _| {
+                    result.insert(actual, when.and(&entry));
+                });
+            } else {
+                result.insert(source, guard.and(&entry));
+            }
         }
         if !usage.handlers.is_empty()
             && let Some(call) = ty.and_then(|ty| signature(self.program, ty))
@@ -211,6 +272,15 @@ impl values::Evaluator<'_> {
             {
                 continue;
             }
+            let exercised = self
+                .graph
+                .handled_conditions
+                .get(&usage.span)
+                .and_then(|ops| ops.get(op));
+            let current = exercised.map_or_else(|| entry.clone(), |g| entry.and(g));
+            if current.impossible() {
+                continue;
+            }
             let position = op.in_signature(self.program, signature);
             if position.is_none()
                 && !signature.open_effects
@@ -239,7 +309,7 @@ impl values::Evaluator<'_> {
                         },
                     ));
                 }
-                result.insert(contribution, active.and(entry));
+                result.insert(contribution, active.and(&current));
             }
         }
     }
@@ -294,7 +364,7 @@ impl values::Evaluator<'_> {
         Some(retained)
     }
 
-    fn argument(&mut self, call: &Call, input: &Input) -> Value {
+    pub(super) fn argument(&mut self, call: &Call, input: &Input) -> Value {
         let Some(&Some(arg)) = call.args.get(input.parameter) else {
             return Value::unknown();
         };
@@ -345,14 +415,7 @@ impl values::Evaluator<'_> {
             return None;
         }
         let args = through.arguments.as_ref()?;
-        let argument = call.args.get(through.parameter).copied().flatten()?;
-        let node = self.program.hir.file(call.site.file).ast.expr(argument);
-        let body = match &node.value {
-            Expr::Path(path) => Owner::Fn(self.program.hir.resolve(path.span)?.definition()?),
-            Expr::Closure { .. } => Owner::Closure(node.span),
-            _ => return None,
-        };
-        if *owner != body {
+        if *owner != Owner::Invocation {
             return None;
         }
         let position = match args.data.get(&inner.parameter)?.origin.as_ref()? {

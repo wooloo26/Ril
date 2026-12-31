@@ -16,9 +16,12 @@ struct Step {
 }
 
 impl Graph {
-    fn initialize(&mut self, collector: &Collector<'_>) {
+    pub(super) fn initialize(&mut self, collector: &Collector<'_>) {
         for (&def, summary) in &collector.imports.behaviors {
             let owner = Owner::Fn(def);
+            if let Some(suspension) = &summary.suspension {
+                self.import_suspension(collector.program, def, suspension);
+            }
             self.behaviors
                 .entry(owner)
                 .or_default()
@@ -49,6 +52,31 @@ impl Graph {
                 for out in outputs {
                     let sources = value.0.entry(out.projection.clone()).or_default();
                     sources.import_inputs(owner, &out.inputs);
+                    for effect in &out.effects {
+                        let mut source = Source::opaque();
+                        if let Some(input) = &effect.input {
+                            source.origin = Origin::Input(
+                                if effect.on_invoke {
+                                    Owner::Invocation
+                                } else {
+                                    owner
+                                },
+                                Input {
+                                    parameter: input.parameter,
+                                    projection: input.projection.clone(),
+                                    arguments: Some(crate::guard::CallArguments::import(
+                                        &input.arguments,
+                                    )),
+                                    required: None,
+                                    handled: Vec::new(),
+                                    until: input.until.clone(),
+                                },
+                            );
+                        } else if let Some(label) = &effect.effect {
+                            source.origin = Origin::Effect(label.clone(), effect.operation.clone());
+                        }
+                        sources.insert(source, Guard::import(&effect.when));
+                    }
                     for fact in &out.behaviors {
                         sources.insert(
                             Source {
@@ -84,6 +112,32 @@ impl Graph {
         for owner in self.bodies.keys() {
             self.returns.entry(*owner).or_default();
         }
+    }
+
+    /// Resolve value identities independently of behavior rules. The access
+    /// solver needs these before it can publish handler and row conditions.
+    pub(super) fn solve_values(&mut self, collector: &mut Collector<'_>) {
+        collector.rules.clear();
+        collector.origins.clear();
+        collector.rule_guards.clear();
+        self.split_suspensions(collector);
+        self.initialize(collector);
+        for sources in self
+            .behaviors
+            .values_mut()
+            .chain(self.returns.values_mut().flat_map(|v| v.0.values_mut()))
+        {
+            sources.0.retain(|source, _| source.kind.is_none());
+        }
+        let invoked = std::mem::take(&mut self.invoked);
+        self.invoked.extend(
+            invoked
+                .iter()
+                .filter(|u| matches!(u.owner, Owner::Suspended(_) | Owner::Cleanup(_)))
+                .cloned(),
+        );
+        self.stabilize(collector, &CallEdges::new());
+        self.invoked = invoked;
     }
 
     fn recursive_edges(&self, collector: &mut Collector<'_>) {
@@ -167,7 +221,13 @@ impl Graph {
         let summary = self.behaviors.entry(step.owner).or_default();
         let mut changed = false;
         for (src, guard) in &step.sources.0 {
-            let mut normalized = if matches!(src.origin, Origin::Input(..)) {
+            // A residual invocation input has already run without a
+            // recoverable argument. It must not bind to a future caller.
+            let mut normalized = if matches!(src.origin, Origin::Input(Owner::Invocation, _)) {
+                let mut source = src.clone();
+                source.origin = Origin::Unknown;
+                source
+            } else if matches!(src.origin, Origin::Input(..)) {
                 let mut source = src.clone();
                 source.in_defer |= matches!(step.owner, Owner::Defer(_));
                 source
@@ -303,34 +363,7 @@ impl Graph {
                     });
                 }
             }
-            let mut outputs = Vec::new();
-            for (&owner, expressions) in &self.bodies {
-                let mut value = Value::default();
-                for &expr in expressions {
-                    value.merge(&evaluator.value(expr));
-                }
-                outputs.push((owner, value));
-            }
-            let loops: Vec<_> = self
-                .loop_values
-                .keys()
-                .map(|&def| (def, evaluator.initializers(def)))
-                .collect();
-            let exits: Vec<_> = self
-                .scopes
-                .iter()
-                .map(|(&owner, &expr)| (owner, evaluator.value(expr)))
-                .collect();
-            let mut changed = false;
-            for (def, value) in loops {
-                changed |= self.loop_values.entry(def).or_default().grow(&value);
-            }
-            for (owner, value) in outputs {
-                changed |= self.returns.entry(owner).or_default().grow(&value);
-            }
-            for (owner, value) in exits {
-                changed |= self.exits.entry(owner).or_default().grow(&value);
-            }
+            let mut changed = self.grow_values(program);
             for step in &steps {
                 changed |= self.merge_step(step);
             }
@@ -338,6 +371,41 @@ impl Graph {
                 break steps;
             }
         }
+    }
+
+    /// One monotone step for stored results, loop-carried values and
+    /// handler exits. Both kinds of obligations use the same substitution.
+    pub(super) fn grow_values(&mut self, program: &TypedProgram) -> bool {
+        let mut evaluator = Evaluator::new(self, program);
+        let mut outputs = Vec::new();
+        for (&owner, expressions) in &self.bodies {
+            let mut value = Value::default();
+            for &expr in expressions {
+                value.merge(&evaluator.value(expr));
+            }
+            outputs.push((owner, value));
+        }
+        let loops: Vec<_> = self
+            .loop_values
+            .keys()
+            .map(|&def| (def, evaluator.initializers(def)))
+            .collect();
+        let exits: Vec<_> = self
+            .scopes
+            .iter()
+            .map(|(&owner, &expr)| (owner, evaluator.value(expr)))
+            .collect();
+        let mut changed = false;
+        for (def, value) in loops {
+            changed |= self.loop_values.entry(def).or_default().grow(&value);
+        }
+        for (owner, value) in outputs {
+            changed |= self.returns.entry(owner).or_default().grow(&value);
+        }
+        for (owner, value) in exits {
+            changed |= self.exits.entry(owner).or_default().grow(&value);
+        }
+        changed
     }
 
     fn materialize(collector: &mut Collector<'_>, steps: Vec<Step>) {
@@ -354,7 +422,7 @@ impl Graph {
                     continue;
                 }
                 let premise = match source.origin {
-                    Origin::Input(..) | Origin::Target(_) => continue,
+                    Origin::Input(..) | Origin::Target(_) | Origin::Effect(..) => continue,
                     _ if source.cleanup_only => None,
                     Origin::Known(fact) => Some(fact),
                     Origin::Unknown => None,
