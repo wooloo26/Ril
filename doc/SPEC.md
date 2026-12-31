@@ -1729,7 +1729,7 @@ FunctionDecl         ::= { MetaAttr } [ Visibility ] [ "with" ] [ FnWriteMode ] 
                          [ SignatureWhereClause ] [ Block ]
 SignatureWhereClause ::= "where" SignatureWhereList
 SignatureWhereList   ::= SignatureWhereItem { Separator SignatureWhereItem } [ Separator ]
-SignatureWhereItem   ::= LocalTypeDecl | FunctionDecl | MetaFnDecl | WherePredicate
+SignatureWhereItem   ::= LocalTypeDecl | MetaFnDecl | WherePredicate
 WherePredicate       ::= [ "->" ] RefinementPred | RecurMeasure
 RecurMeasure         ::= "recur" "(" TypeStaticExpr { "," TypeStaticExpr } [ "," ] ")"
 ParameterList        ::= Parameter { "," Parameter } [ "," ]
@@ -1779,7 +1779,7 @@ where
 -- fn bad_sig_ref(cb: Cb) -> () { cb() where type Cb = fn() -> () }  -- Error [E0705]: signature references block 'where'
 ```
 
-- **`SignatureWhereClause` (`E0702`, `E0120`)**: Braceless `where` list terminated by `{` on bodied functions (`where { ... }` and `pub`/`pkg` fail `E0120`). Admits local declarations (`type`, `fn`, `meta fn`; `eff`/`sub` fail `E0702`; value bindings fail `E0702`), scope-level contract predicates (`RefinementPred` entry preconditions and `-> RefinementPred` exit postconditions, written as `Pred<args>`, static boolean `expr`, or `\v -> expr`), and lexicographic termination measures (`recur(e1, ...)` with tight `(`; forbidden with `->` or on `eff` operations, `E0120`). Bodyless functions and `eff` operations also admit scope-level `where` predicates. Visible across the signature (`PipelineConstraint`, `StaticProof`, types) and body.
+- **`SignatureWhereClause` (`E0702`, `E0120`)**: Braceless `where` list terminated by `{` on bodied functions (`where { ... }` and `pub`/`pkg` fail `E0120`). Admits local `type` and `meta fn` declarations, scope-level contract predicates (`RefinementPred` entry preconditions and `-> RefinementPred` exit postconditions, written as `Pred<args>`, static boolean `expr`, or `\v -> expr`), and lexicographic termination measures (`recur(e1, ...)` with tight `(`; forbidden with `->` or on `eff` operations, `E0120`). Bodyless functions and `eff` operations also admit scope-level `where` predicates. After a predicate list, a runtime function declaration begins a new item even when private. Runtime helpers belong in the block’s trailing `where`. Signature helpers are visible across the signature (`PipelineConstraint`, `StaticProof`, types) and body.
 - **Signature confinement (`E0705`, `E0315`)**: Types and predicates in the signature must come from `SignatureWhereClause` or an enclosing scope (`E0705` on `BlockWhereClause` references). Non-transparent local nominal and sum declarations in `SignatureWhereClause` cannot escape in the signature (`E0315`).
 - **Downward isolation & uniqueness (`E0705`, `E0203`)**: `SignatureWhereClause` cannot reference `BlockWhereClause` (`E0705`); `BlockWhereClause` may reference `SignatureWhereClause`. Duplicate names across both tiers fail `E0203`.
 - **Stateful `where` helpers with `Writable` state records**: Block-level `where` helpers read outer immutable `let` bindings directly without `&up` and list only live captured bindings in `&up(...)` (non-transitively: a helper calling another `where` helper declares only its own live captures, or bundles mutable locals into a single `Writable` state record captured via `&up(mut state)`):

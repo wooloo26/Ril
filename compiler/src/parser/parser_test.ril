@@ -6,8 +6,8 @@ use pkg/ast/ids::(Mode)
 use pkg/ast/nodes::(Expr, StmtKind, TypeDefinition, TypeNode)
 use pkg/diag::(Code)
 use pkg/lexer
-use pkg/parser/cursor::(FileKind)
 use pkg/parser
+use pkg/parser/cursor::(FileKind)
 use pkg/spans::(FileId)
 use pkg/spans
 
@@ -51,6 +51,18 @@ fn infer_file_kind_distinguishes_executable_from_module() -> () {
 }
 
 meta[Test::Case]
+fn bodyless_where_stops_before_private_runtime_functions() -> () {
+    let header = "pub ref fn read(ref xs: []U8, n: U62) -> bytes where n <= Len<xs>"
+    for ["", "ref ", "mut ", "^mut ", "with ", "meta[Test::Case]\nmut "] as prefix {
+        let text = lines([header, "", "-- Next item.", "{prefix}fn next() -> ()", ""])
+        let ast = parse_ok(9, text, FileKind::Module)
+        let items = Arena::items(ast)
+        Test::assert(len(items) == 2)
+        Test::assert_eq(Arena::stmt(ast, items[0])._.span._.end, len(header))
+    }
+}
+
+meta[Test::Case]
 fn parses_core_declarations_types_effects_and_submodules() -> () {
     let text = lines([
         "use std/array",
@@ -81,23 +93,19 @@ fn parses_core_declarations_types_effects_and_submodules() -> () {
     let port_stmt = Arena::stmt(ast, items[1])._.value
     let StmtKind::TypeDeclStmt(port_decl) = port_stmt.kind else {
         Test::fail("expected TypeDeclStmt for Port")
-        return ()
     }
     Test::assert_eq(port_decl.name._.value, "Port")
     let handle_stmt = Arena::stmt(ast, items[2])._.value
     let StmtKind::TypeDeclStmt(handle_decl) = handle_stmt.kind else {
         Test::fail("expected TypeDeclStmt for Handle")
-        return ()
     }
     Test::assert(handle_decl.is_linear)
     let tree_stmt = Arena::stmt(ast, items[3])._.value
     let StmtKind::TypeDeclStmt(tree_decl) = tree_stmt.kind else {
         Test::fail("expected TypeDeclStmt for Tree")
-        return ()
     }
     let TypeDefinition::Sum(variants) = tree_decl.definition else {
         Test::fail("expected Sum for Tree")
-        return ()
     }
     Test::assert_eq(len(variants), 2)
 }
@@ -140,11 +148,9 @@ fn parses_type_functions_refinements_and_sized_arrays() -> () {
     let pair_stmt = Arena::stmt(ast, items[0])._.value
     let StmtKind::TypeDeclStmt(pair_decl) = pair_stmt.kind else {
         Test::fail("expected TypeDeclStmt for Pair")
-        return ()
     }
     let TypeDefinition::TypeFunction(params, _, body_id) = pair_decl.definition else {
         Test::fail("expected TypeFunction for Pair")
-        return ()
     }
     Test::assert_eq(len(params), 1)
     let _ = Arena::expr(ast, body_id)
@@ -233,24 +239,19 @@ fn parses_loop_diverge_modifier() -> () {
     Test::assert(len(items) == 1)
     let StmtKind::Function(fun) = Arena::stmt(ast, items[0])._.value.kind else {
         Test::fail("expected Function")
-        return ()
     }
     let Some(body_id) = fun.body else {
         Test::fail("expected function body")
-        return ()
     }
     let Expr::Block(stmts, _) = Arena::expr(ast, body_id)._.value else {
         Test::fail("expected Block")
-        return ()
     }
     Test::assert(len(stmts) == 1)
     let StmtKind::ExprStmt(loop_id) = Arena::stmt(ast, stmts[0])._.value.kind else {
         Test::fail("expected Expr stmt")
-        return ()
     }
     let Expr::LoopExpr(allow_diverge, ..) = Arena::expr(ast, loop_id)._.value else {
         Test::fail("expected LoopExpr")
-        return ()
     }
     Test::assert(allow_diverge)
 }
@@ -267,24 +268,19 @@ fn parses_snippet_expressions_and_record_types() -> () {
     let st = Arena::stmt(ast, items[0])._.value
     let StmtKind::Binding(let_s) = st.kind else {
         Test::fail("expected Binding")
-        return ()
     }
     let Some(ty_id) = let_s.ty else {
         Test::fail("expected type annotation on let")
-        return ()
     }
     let TypeNode::Record(fields, _) = Arena::ty(ast, ty_id)._.value else {
         Test::fail("expected Record type")
-        return ()
     }
     Test::assert_eq(len(fields), 2)
     let Some(val_id) = let_s.value else {
         Test::fail("expected initializer value on let")
-        return ()
     }
     let Expr::Record(_, expr_fields, _) = Arena::expr(ast, val_id)._.value else {
         Test::fail("expected Record")
-        return ()
     }
     Test::assert_eq(len(expr_fields), 2)
 }
@@ -368,15 +364,12 @@ fn parses_record_callable_fields_and_rejects_method_syntax() -> () {
     Test::assert(len(items) == 1)
     let StmtKind::TypeDeclStmt(td) = Arena::stmt(ast, items[0])._.value.kind else {
         Test::fail("expected TypeDeclStmt")
-        return ()
     }
     let TypeDefinition::Data(ty_id) = td.definition else {
         Test::fail("expected Data type definition")
-        return ()
     }
     let TypeNode::Record(fields, _) = Arena::ty(ast, ty_id)._.value else {
         Test::fail("expected Record type")
-        return ()
     }
     Test::assert(len(fields) == 4)
     Test::assert_eq(fields[0].storage._.mode, Mode::Plain)
@@ -405,7 +398,7 @@ fn parses_record_callable_fields_and_rejects_method_syntax() -> () {
         parse_err_code(44, "type B = fn() &capture -> ()\n", FileKind::Module),
         Code::E0120,
     )
-    let _ = parse_ok(45, "type B = fn() &up(mut) &detach -> ()\n", FileKind::Module)
+    parse_ok(45, "type B = fn() &up(mut) &detach -> ()\n", FileKind::Module)
     let _ = parse_ok(46, "type C = fn() &up(^mut) -> ()\n", FileKind::Module)
 }
 
@@ -642,11 +635,9 @@ fn parses_with_fn_declarations_with_clause_and_with_calls() -> () {
     Test::assert_eq(len(items), 5)
     let Some(host_id) = items?[2] else {
         Test::fail("expected item 2")
-        return ()
     }
     let StmtKind::Function(host_fn) = Arena::stmt(ast, host_id)._.value.kind else {
         Test::fail("expected Function for host")
-        return ()
     }
     Test::assert_eq(host_fn.is_with, true)
     Test::assert_eq(len(host_fn.signature.obligations._.with_effects), 1)

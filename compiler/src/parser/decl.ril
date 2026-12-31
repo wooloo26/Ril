@@ -170,12 +170,23 @@ fn skip_bracket_group(via toks: []Token, start: int) -> int {
     n
 }
 
+fn is_bodyless_boundary_at(idx: int) @Parser -> bool {
+    let toks = Parser::tokens()
+    if !in(idx, 0..len(toks)) {
+        return false
+    }
+    match toks[idx]._.kind {
+        Kind::Keyword(Kw::Pub) | Kind::Keyword(Kw::Pkg) | Kind::RightBrace -> true
+        Kind::Keyword(Kw::With) -> is_fn_decl_start_at(idx + 1)
+        _ -> is_fn_decl_start_at(idx)
+    }
+}
+
 fn is_bodyless_stop_tok() @Parser -> bool {
-    let t = State::text()
-    if t == "pub" || t == "pkg" || t == "}}" {
+    if is_bodyless_boundary_at(Parser::pos()) {
         return true
     }
-    let is_meta_attr = t == "meta" &&
+    let is_meta_attr = State::is_text("meta") &&
         match State::peek_token(1) {
             Some(tok) -> tok._.kind == Kind::LeftBracket && tok._.tight_left
             None -> false
@@ -195,10 +206,7 @@ fn is_bodyless_stop_tok() @Parser -> bool {
             idx
         }
     }
-    end_idx < n &&
-        (toks[end_idx]._.kind == Kind::Keyword(Kw::Pub) ||
-            toks[end_idx]._.kind == Kind::Keyword(Kw::Pkg) ||
-            toks[end_idx]._.kind == Kind::RightBrace)
+    is_bodyless_boundary_at(end_idx)
 }
 
 fn parse_signature_where_proof(operation: bool) @Parser -> !<WhereProof, Diagnostic> {
@@ -251,6 +259,7 @@ fn parse_signature_where(operation: bool) @Parser -> !<([]StmtId, []WhereProof),
         if is_proof {
             Array::push(mut proofs, parse_signature_where_proof(operation)?)
             let before_sep = Parser::pos()
+            let proof_end = State::last_span()
             let had_sep = State::separators()
             let next_is_proof = is_where_proof_start()
             let stops_bodyless = if operation {
@@ -261,6 +270,7 @@ fn parse_signature_where(operation: bool) @Parser -> !<([]StmtId, []WhereProof),
             if stops_bodyless {
                 if had_sep {
                     Parser::set_pos(before_sep)
+                    Parser::set_last(proof_end)
                 }
                 return Ok(helpers, proofs)
             }

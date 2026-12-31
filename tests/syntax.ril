@@ -495,3 +495,12 @@ type Color { Red; Green }
 
 -- @case type_fn_rejects_lambda_alias_syntax_e0120 compile-fail E0120 stage=parse
 type Pred = \n: int -> n > 0
+
+-- @case bodyless_where_followed_by_private_function_declarations compile-pass stage=parse
+pub ref fn from_slice(ref xs: []U8, count: U62) -> bytes
+where count <= Len<xs>
+-- This comment belongs to the next declaration.
+mut fn extend_slice_raw(mut dst: []U8, ref xs: []U8) -> ()
+where -> Len<dst> >= Len<xs>
+ref fn last(ref xs: []U8) -> U8 where Len<xs> > 0
+fn next(n: int) -> int { n }

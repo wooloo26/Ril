@@ -1062,6 +1062,31 @@ mod tests {
     }
 
     #[test]
+    fn bodyless_where_stops_before_a_private_runtime_function() {
+        let header = "pub ref fn read(ref xs: []U8, n: U62) -> bytes where n <= Len<xs>";
+        for prefix in [
+            "",
+            "ref ",
+            "mut ",
+            "^mut ",
+            "with ",
+            "meta[Test::Case]\nmut ",
+        ] {
+            let text = format!("{header}\n\n-- Next item.\n{prefix}fn next() -> ()\n");
+            let ast = must_parse(&text, FileKind::Module);
+            let [first, _] = ast.items.as_slice() else {
+                panic!("expected two declarations for {prefix:?}");
+            };
+            assert_eq!(ast.stmt(*first).span.end, header.len());
+        }
+        let ast = must_parse(
+            "fn f(n: int) -> int where n >= 0\ntype N = int\nmeta fn one() -> int { 1 }\n{ n }",
+            FileKind::Module,
+        );
+        assert_eq!(ast.items.len(), 1);
+    }
+
+    #[test]
     fn infer_file_kind_handles_meta_import_string_braces_and_where_callable() {
         for exec in [
             "use std/meta\nfn main() -> () {}\n",

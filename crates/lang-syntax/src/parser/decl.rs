@@ -765,8 +765,16 @@ impl Parser<'_> {
         }
     }
 
+    fn is_bodyless_boundary_at(&self, pos: usize) -> bool {
+        let kind = self.tokens.get(pos).map(|t| t.kind);
+        // A signature helper may be a `meta fn`, never a runtime function.
+        matches!(kind, Some(Kind::Keyword(Kw::Pub | Kw::Pkg) | Kind::RBrace))
+            || self.is_fn_decl_start_at(pos)
+            || (kind == Some(Kind::Keyword(Kw::With)) && self.is_fn_decl_start_at(pos + 1))
+    }
+
     fn is_top_decl_after_bodyless_where(&self) -> bool {
-        if matches!(self.text(), "pub" | "pkg" | "}") {
+        if self.is_bodyless_boundary_at(self.pos) {
             return true;
         }
         if self.is("meta")
@@ -801,10 +809,7 @@ impl Parser<'_> {
                 }
                 look.skip_newlines();
             }
-            return matches!(
-                look.kind(),
-                Some(Kind::Keyword(Kw::Pub | Kw::Pkg) | Kind::RBrace)
-            );
+            return self.is_bodyless_boundary_at(look.pos());
         }
         false
     }
@@ -857,7 +862,7 @@ impl Parser<'_> {
                 };
                 let span = start.join(self.last);
                 proofs.push(WhereProof { kind, span });
-                let before_sep = self.pos;
+                let before_sep = (self.pos, self.last);
                 let had_sep = self.separators();
                 let next_is_proof = self.is_where_proof_start();
                 let stops_bodyless = if operation {
@@ -868,7 +873,7 @@ impl Parser<'_> {
                 };
                 if stops_bodyless {
                     if had_sep {
-                        self.pos = before_sep;
+                        (self.pos, self.last) = before_sep;
                     }
                     break;
                 }
