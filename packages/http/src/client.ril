@@ -1,0 +1,643 @@
+-- Streaming HTTP/1.1 client (`http/client`).
+--
+-- Two composable layers:
+-- 1. Direct streaming (`send_request`) over `Net::Tcp` + `Tls::Session`, splitting response head
+--    from `StreamBody` so callers can apply independent `Task::timeout` deadlines on connect/TTFT
+--    vs inter-chunk reads and cancel mid-stream (e.g. voice barge-in) with LIFO cleanup.
+-- 2. Decoupled `eff Transport` capability (`send`, `request`, `get`, `post`) with `Client::mock()`
+--    for deterministic unit tests without network or TLS.
+
+use std/bits
+use std/net
+use std/platform
+use tls
+use pkg as Http
+use pkg/wire
+
+pub type sum ConnTls {
+    Plain
+    Secure(Tls::Session)
+}
+
+fn tls_err<T>(err: Tls::Error) -> !<T, Http::Error> {
+    let tmp: !<T, Tls::Error> = Err(err)
+    let v = tmp?
+    Ok(v)
+}
+
+fn close_conn_tls(tls_opt: ConnTls) @Tls::Engine -> () {
+    match tls_opt {
+        ConnTls::Plain -> ()
+        ConnTls::Secure(sess) -> Tls::Session::close(sess)
+    }
+}
+
+ref fn tcp_write_all(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !<(), Http::Error> {
+    let total = len(data)
+    var pos: U62 = 0
+    loop
+    where pos <= total {
+        if pos >= total {
+            break
+        }
+        let rem = total - pos
+        let n = match Net::Tcp::write_slice(ref tcp, data, pos, rem) {
+            Ok(k) -> k
+            Err(e) -> return Http::fail_net(e)
+        }
+        if n == 0 {
+            return Http::fail_net(Net::Error::BrokenPipe)
+        }
+        let step = if n > rem { rem } else { n }
+        pos += step
+        recur()
+    }
+    Ok()
+}
+
+ref fn conn_write_all(
+    ref tcp: Net::TcpStream,
+    ref tls_opt: ConnTls,
+    data: bytes,
+) @Net::Tcp @Tls::Engine -> !<(), Http::Error> {
+    if len(data) == 0 {
+        return Ok()
+    }
+    match ref tls_opt {
+        ConnTls::Plain -> tcp_write_all(ref tcp, data)
+        ConnTls::Secure(ref sess) -> {
+            let ct = match Tls::Session::write_plaintext(ref sess, data) {
+                Ok(c) -> c
+                Err(e) -> return tls_err(e)
+            }
+            if len(ct) > 0 {
+                tcp_write_all(ref tcp, ct)?
+            }
+            Ok()
+        }
+    }
+}
+
+ref fn conn_read_raw(
+    ref tcp: Net::TcpStream,
+    ref tls_opt: ConnTls,
+    max_bytes: Nat,
+) @Net::Tcp @Tls::Engine -> !<(bytes, bool), Http::Error> {
+    let raw = match Net::Tcp::read(ref tcp, max_bytes) {
+        Ok(c) -> c
+        Err(e) -> return Http::fail_net(e)
+    }
+    if len(raw) == 0 {
+        return Ok(bytes"", true)
+    }
+    match ref tls_opt {
+        ConnTls::Plain -> Ok(raw, false)
+        ConnTls::Secure(ref sess) -> {
+            let step = match Tls::Session::feed_ciphertext(ref sess, raw) {
+                Ok(s) -> s
+                Err(e) -> return tls_err(e)
+            }
+            if len(step._.ciphertext_out) > 0 {
+                tcp_write_all(ref tcp, step._.ciphertext_out)?
+            }
+            Ok(step._.plaintext_out, step._.peer_closed)
+        }
+    }
+}
+
+mut fn drive_client_tls_handshake(
+    ref tcp: Net::TcpStream,
+    ref tls_opt: ConnTls,
+    mut pt_buf: []U8,
+) @Net::Tcp @Tls::Engine -> !<(), Http::Error> {
+    match ref tls_opt {
+        ConnTls::Plain -> Ok()
+        ConnTls::Secure(ref sess) ->
+            loop @diverge {
+                let step = match Tls::Session::handshake_step(ref sess) {
+                    Ok(s) -> s
+                    Err(e) -> return tls_err(e)
+                }
+                if len(step._.ciphertext_out) > 0 {
+                    tcp_write_all(ref tcp, step._.ciphertext_out)?
+                }
+                for step._.plaintext_out as byte {
+                    Array::push(mut pt_buf, byte)
+                }
+                if step._.handshake_complete {
+                    return Ok()
+                }
+                let chunk = match Net::Tcp::read(ref tcp, 16384) {
+                    Ok(c) -> c
+                    Err(e) -> return Http::fail_net(e)
+                }
+                if len(chunk) == 0 {
+                    return Http::fail_net(Net::Error::UnexpectedEof)
+                }
+                let fed = match Tls::Session::feed_ciphertext(ref sess, chunk) {
+                    Ok(s) -> s
+                    Err(e) -> return tls_err(e)
+                }
+                if len(fed._.ciphertext_out) > 0 {
+                    tcp_write_all(ref tcp, fed._.ciphertext_out)?
+                }
+                for fed._.plaintext_out as byte {
+                    Array::push(mut pt_buf, byte)
+                }
+                if fed._.handshake_complete {
+                    return Ok()
+                }
+                recur()
+            }
+    }
+}
+
+type nom StreamBodyState(.{
+    framing: Wire::BodyFraming,
+    var remaining: U62,
+    var eof: bool,
+    mut buf: []U8,
+    mut chunked: Wire::ChunkedDecoder,
+})
+
+-- Must-consume streaming response body backed directly by `Net::TcpStream` + optional `Tls::Session`.
+pub sub StreamBody {
+    use pkg as Http
+    use pkg/wire
+    use std/net
+    use tls
+
+    -- Linear streaming response body handle; consume via `read_all` or `close`.
+    pub linear type(sub) nom StreamBody(.{
+        tcp: Net::TcpStream,
+        tls: Super::ConnTls,
+        mut state: Super::StreamBodyState,
+    })
+
+    pkg fn create(
+        tcp: Net::TcpStream,
+        tls: Super::ConnTls,
+        framing: Wire::BodyFraming,
+        initial_bytes: bytes,
+        max_body_bytes: U62,
+    ) -> StreamBody {
+        let mut buf: []U8 = []
+        for initial_bytes as byte {
+            Array::push(mut buf, byte)
+        }
+        let remaining: U62 = match framing {
+            Wire::BodyFraming::ContentLength(n) -> n
+            _ -> 0
+        }
+        let eof = match framing {
+            Wire::BodyFraming::Empty -> true
+            Wire::BodyFraming::ContentLength(n) -> n == 0
+            _ -> false
+        }
+        StreamBody::(.{
+            tcp,
+            tls,
+            mut state: Super::StreamBodyState::(.{
+                framing,
+                var remaining,
+                var eof,
+                mut buf,
+                mut chunked: Wire::ChunkedDecoder::create(max_body_bytes),
+            }),
+        })
+    }
+
+    -- Reads the next non-empty decoded body chunk, returning `bytes""` on clean EOF.
+    pub mut fn read_chunk(mut body: StreamBody, max_bytes: Nat = 16384)
+        @Net::Tcp @Tls::Engine -> !<bytes, Http::Error> {
+        if max_bytes == 0 {
+            return Ok(bytes"")
+        }
+        match mut body {
+            StreamBody::(.{ ref tcp, ref tls, mut state }) ->
+                loop @diverge {
+                    if state._.eof {
+                        return Ok(bytes"")
+                    }
+                    match state._.framing {
+                        Wire::BodyFraming::Empty -> {
+                            state._.eof = true
+                            return Ok(bytes"")
+                        }
+                        Wire::BodyFraming::ContentLength(_) -> {
+                            if state._.remaining == 0 {
+                                state._.eof = true
+                                return Ok(bytes"")
+                            }
+                            let blen = len(ref state._.buf)
+                            if blen > 0 {
+                                let cap = if state._.remaining < max_bytes {
+                                    state._.remaining
+                                } else {
+                                    max_bytes
+                                }
+                                let take = if blen < cap { blen } else { cap }
+                                let out = Bytes::from_slice(ref state._.buf, 0, take)
+                                let rem = blen - take
+                                let tail = Bytes::from_slice(ref state._.buf, take, rem)
+                                Array::clear(mut state._.buf)
+                                for tail as byte {
+                                    Array::push(mut state._.buf, byte)
+                                }
+                                state._.remaining -= take
+                                if state._.remaining == 0 {
+                                    state._.eof = true
+                                }
+                                return Ok(out)
+                            }
+                            let (chunk, peer_closed) = Super::conn_read_raw(
+                                ref tcp,
+                                ref tls,
+                                16384,
+                            )?
+                            for chunk as byte {
+                                Array::push(mut state._.buf, byte)
+                            }
+                            if len(ref state._.buf) == 0 && peer_closed {
+                                return Http::fail_net(Net::Error::UnexpectedEof)
+                            }
+                            recur()
+                        }
+                        Wire::BodyFraming::Chunked -> {
+                            if len(ref state._.buf) > 0 {
+                                let pending = Bytes::from_slice(
+                                    ref state._.buf,
+                                    0,
+                                    len(ref state._.buf),
+                                )
+                                Array::clear(mut state._.buf)
+                                let (decoded, done) = Wire::ChunkedDecoder::feed(
+                                    mut state._.chunked,
+                                    pending,
+                                )?
+                                if done {
+                                    state._.eof = true
+                                }
+                                if len(decoded) > 0 || done {
+                                    return Ok(decoded)
+                                }
+                            }
+                            let (chunk, peer_closed) = Super::conn_read_raw(
+                                ref tcp,
+                                ref tls,
+                                16384,
+                            )?
+                            if len(chunk) == 0 && peer_closed {
+                                return Http::fail_net(Net::Error::UnexpectedEof)
+                            }
+                            let (decoded, done) = Wire::ChunkedDecoder::feed(
+                                mut state._.chunked,
+                                chunk,
+                            )?
+                            if done {
+                                state._.eof = true
+                            }
+                            if len(decoded) > 0 || done {
+                                return Ok(decoded)
+                            }
+                            recur()
+                        }
+                        Wire::BodyFraming::CloseDelimited -> {
+                            let blen = len(ref state._.buf)
+                            if blen > 0 {
+                                let take = if blen < max_bytes { blen } else { max_bytes }
+                                let out = Bytes::from_slice(ref state._.buf, 0, take)
+                                let rem = blen - take
+                                let tail = Bytes::from_slice(ref state._.buf, take, rem)
+                                Array::clear(mut state._.buf)
+                                for tail as byte {
+                                    Array::push(mut state._.buf, byte)
+                                }
+                                return Ok(out)
+                            }
+                            let (chunk, peer_closed) = Super::conn_read_raw(
+                                ref tcp,
+                                ref tls,
+                                16384,
+                            )?
+                            for chunk as byte {
+                                Array::push(mut state._.buf, byte)
+                            }
+                            if peer_closed && len(ref state._.buf) == 0 {
+                                state._.eof = true
+                                return Ok(bytes"")
+                            }
+                            if peer_closed {
+                                state._.eof = true
+                            }
+                            recur()
+                        }
+                    }
+                }
+        }
+    }
+
+    -- Reads the entire remaining response body up to `max_bytes`, closing the connection automatically.
+    pub fn read_all(body: StreamBody, max_bytes: U62 = 16777216)
+        @Net::Tcp @Tls::Engine -> !<bytes, Http::Error> {
+        let mut b = body
+        defer close(b)
+        let mut out = Bytes::Builder::create()
+        var total: U62 = 0
+        loop {
+            let chunk = read_chunk(mut b, 16384)?
+            if len(chunk) == 0 {
+                break
+            }
+            let clen = len(chunk)
+            if clen > max_bytes || total > max_bytes - clen {
+                return Err(Http::Error::BodyTooLarge(max_bytes))
+            }
+            Bytes::Builder::push(mut out, chunk)
+            total += clen
+            recur()
+        }
+        Ok(Bytes::Builder::finish(ref out))
+    }
+
+    -- Closes the underlying connection and consumes `body`.
+    pub fn close(body: StreamBody) @Net::Tcp @Tls::Engine -> () {
+        let StreamBody::(.{ tcp, tls, .. }) = body
+        Super::close_conn_tls(tls)
+        Net::Tcp::close_stream(tcp)
+    }
+}
+
+pub use StreamBody::StreamBody
+
+-- Dials `url` (`http://` or `https://`), sends the request, and returns `(ResponseHead, StreamBody)`.
+-- Splitting head receipt from body streaming allows separate `Task::timeout` deadlines for
+-- connect/TTFT vs per-chunk streaming and immediate cancellation via `defer StreamBody::close`.
+pub fn send_request(
+    url: str,
+    method: Http::Method = Http::Method::Get,
+    headers: Http::Headers = Http::headers_empty(),
+    body: bytes = bytes"",
+    tls_config: ?Tls::Config = None,
+    limits: Wire::Limits = Wire::Limits::(.{}),
+) @Net::Tcp @Tls::Engine -> !<(Http::ResponseHead, StreamBody), Http::Error> {
+    let parsed = Http::parse_url(url)?
+    let use_tls = match parsed._.scheme {
+        "http" -> false
+        "https" -> true
+        other -> return Err(Http::Error::InvalidUrl("expected http or https scheme, got '{other}'"))
+    }
+    let addr = Net::SocketAddress::(.{ host: parsed._.host, port: parsed._.port })
+    let tcp = match Net::Tcp::connect(addr) {
+        Ok(s) -> s
+        Err(e) -> return Http::fail_net(e)
+    }
+    defer(tcp) Net::Tcp::close_stream(tcp)
+
+    let tls_opt = if use_tls {
+        let cfg = tls_config ?? Tls::Config::(.{ server_name: parsed._.host, alpn: ["http/1.1"] })
+        let sess = match Tls::Session::create_client(cfg) {
+            Ok(s) -> s
+            Err(e) -> return tls_err(e)
+        }
+        ConnTls::Secure(sess)
+    } else {
+        ConnTls::Plain
+    }
+    defer(tls_opt) close_conn_tls(tls_opt)
+
+    let mut rx: []U8 = []
+    drive_client_tls_handshake(ref tcp, ref tls_opt, mut rx)?
+
+    let host_hdr = if (use_tls && parsed._.port == 443) || (!use_tls && parsed._.port == 80) {
+        parsed._.host
+    } else {
+        "{parsed._.host}:{parsed._.port}"
+    }
+    var hdrs = if Http::header_has(headers, "host") {
+        headers
+    } else {
+        Http::header_set(headers, "Host", host_hdr)
+    }
+    if len(body) > 0 && !Http::header_has(hdrs, "content-length") &&
+        !Http::header_has(hdrs, "transfer-encoding") {
+        hdrs = Http::header_set(hdrs, "Content-Length", "{len(body)}")
+    }
+    if !Http::header_has(hdrs, "connection") {
+        hdrs = Http::header_set(hdrs, "Connection", "close")
+    }
+    let req_head = Http::RequestHead::(.{
+        method,
+        target: parsed._.path_and_query,
+        version: "HTTP/1.1",
+        headers: hdrs,
+    })
+    let wire_head = Wire::encode_request_head(req_head)?
+    conn_write_all(ref tcp, ref tls_opt, wire_head)?
+    if len(body) > 0 {
+        conn_write_all(ref tcp, ref tls_opt, body)?
+    }
+
+    loop @diverge {
+        let cur = Bytes::from_slice(ref rx, 0, len(ref rx))
+        match Wire::parse_response_head(cur, limits)? {
+            Some(resp_head, consumed) -> {
+                let cur_len = len(cur)
+                let initial = if consumed < cur_len {
+                    Bytes::from_slice(cur, consumed, cur_len - consumed)
+                } else {
+                    bytes""
+                }
+                let framing = Wire::response_framing(resp_head, method)?
+                let stream_body = StreamBody::create(
+                    tcp,
+                    tls_opt,
+                    framing,
+                    initial,
+                    limits._.max_body_bytes,
+                )
+                return Ok(resp_head, stream_body)
+            }
+            None -> {
+                let (chunk, peer_closed) = conn_read_raw(ref tcp, ref tls_opt, 8192)?
+                for chunk as byte {
+                    Array::push(mut rx, byte)
+                }
+                if len(chunk) == 0 && peer_closed {
+                    return Http::fail_net(Net::Error::UnexpectedEof)
+                }
+                recur()
+            }
+        }
+    }
+}
+
+-- Decoupled HTTP transport capability allowing callers to swap real sockets, mocks, or browser fetch.
+pub eff Transport {
+    fn open(
+        url: str,
+        method: Http::Method,
+        headers: Http::Headers,
+        body: bytes,
+    ) @ctl -> !<(Http::ResponseHead, U64), Http::Error>
+    fn read_chunk(handle: U64, max_bytes: Nat) @ctl -> !<bytes, Http::Error>
+    fn close(handle: U64) @no(ctl) -> ()
+}
+
+-- Linear streaming body backed by the decoupled `Http::Client::Transport` capability.
+pub sub BodyStream {
+    use pkg as Http
+
+    -- Must-consume streaming body handle for `Transport`.
+    pub linear type(sub) nom BodyStream(U64)
+
+    pkg fn wrap(handle: U64) -> BodyStream {
+        BodyStream::(handle)
+    }
+
+    -- Reads up to `max_bytes` from `body` (`bytes""` on EOF).
+    pub ref fn read_chunk(ref body: BodyStream, max_bytes: Nat = 16384)
+        @Super::Transport -> !<bytes, Http::Error> {
+        match ref body {
+            BodyStream::(h) -> Super::Transport::read_chunk(h, max_bytes)
+        }
+    }
+
+    -- Reads all remaining chunks up to `max_bytes` and closes `body`.
+    pub fn read_all(body: BodyStream, max_bytes: U62 = 16777216)
+        @Super::Transport -> !<bytes, Http::Error> {
+        defer close(body)
+        let mut out = Bytes::Builder::create()
+        var total: U62 = 0
+        loop {
+            let chunk = read_chunk(ref body, 16384)?
+            if len(chunk) == 0 {
+                break
+            }
+            let clen = len(chunk)
+            if clen > max_bytes || total > max_bytes - clen {
+                return Err(Http::Error::BodyTooLarge(max_bytes))
+            }
+            Bytes::Builder::push(mut out, chunk)
+            total += clen
+            recur()
+        }
+        Ok(Bytes::Builder::finish(ref out))
+    }
+
+    -- Closes and consumes `body`.
+    pub fn close(body: BodyStream) @Super::Transport -> () {
+        let BodyStream::(h) = body
+        Super::Transport::close(h)
+    }
+}
+
+pub use BodyStream::BodyStream
+
+-- Sends a request via `@Transport`, returning `(ResponseHead, BodyStream)` for staged streaming.
+pub fn send(
+    url: str,
+    method: Http::Method = Http::Method::Get,
+    headers: Http::Headers = Http::headers_empty(),
+    body: bytes = bytes"",
+) @Transport -> !<(Http::ResponseHead, BodyStream), Http::Error> {
+    let (head, handle) = Transport::open(url, method, headers, body)?
+    Ok(head, BodyStream::wrap(handle))
+}
+
+-- Sends a request via `@Transport` and buffers the entire response body up to `max_body_bytes`.
+pub fn request(
+    url: str,
+    method: Http::Method = Http::Method::Get,
+    headers: Http::Headers = Http::headers_empty(),
+    body: bytes = bytes"",
+    max_body_bytes: U62 = 16777216,
+) @Transport -> !<Http::Response, Http::Error> {
+    let (head, stream) = send(url, method, headers, body)?
+    let data = BodyStream::read_all(stream, max_body_bytes)?
+    Ok(Http::Response::(.{ head, body: data }))
+}
+
+-- Issues an HTTP GET request via `@Transport`.
+pub fn get(url: str, headers: Http::Headers = Http::headers_empty())
+    @Transport -> !<Http::Response, Http::Error> {
+    request(url, Http::Method::Get, headers)
+}
+
+-- Issues an HTTP POST request via `@Transport`.
+pub fn post(url: str, body: bytes, headers: Http::Headers = Http::headers_empty())
+    @Transport -> !<Http::Response, Http::Error> {
+    request(url, Http::Method::Post, headers, body)
+}
+
+type nom MockStream(.{
+    data: bytes,
+    var pos: U62,
+})
+
+type nom MockStore(.{
+    mut streams: [U64: mut MockStream],
+    var next_id: U64,
+})
+
+mut fn mock_read_from(mut st: MockStream, max_bytes: Nat) -> bytes {
+    let n = len(st._.data)
+    if st._.pos >= n || max_bytes == 0 {
+        return bytes""
+    }
+    let rem = n - st._.pos
+    let take = if max_bytes < rem { max_bytes } else { rem }
+    let out = Bytes::from_slice(st._.data, st._.pos, take)
+    st._.pos += take
+    out
+}
+
+-- Installs a deterministic in-memory `Transport` handler backed by `handler` (zero sockets/TLS).
+pub with fn mock(handler: fn(Http::Request) @& @no(ctl) -> !<Http::Response, Http::Error>)
+    @with(Transport) -> () {
+    let mut store = MockStore::(.{ mut streams: [:], var next_id: 1 })
+    with {
+        @ctl Transport::open = ^mut \url, method, headers, body, k -> {
+            let res = match Http::parse_url(url) {
+                Ok(parsed) -> {
+                    let req = Http::Request::(.{
+                        head: Http::RequestHead::(.{
+                            method,
+                            target: parsed._.path_and_query,
+                            version: "HTTP/1.1",
+                            headers,
+                        }),
+                        body,
+                    })
+                    match handler(req) {
+                        Ok(resp) -> {
+                            let id = store._.next_id
+                            store._.next_id = Bits::wrapping_add_u64(id, 1)
+                            store._.streams[id] = MockStream::(.{ data: resp._.body, var pos: 0 })
+                            Ok(resp._.head, id)
+                        }
+                        Err(err) -> Err(err)
+                    }
+                }
+                Err(err) -> Err(err)
+            }
+            Ctl::resume(k, res)
+        }
+        @ctl Transport::read_chunk = ^mut \handle, max_bytes, k -> {
+            let res: !<bytes, Http::Error> = if !in(handle, ref store._.streams) {
+                Ok(bytes"")
+            } else {
+                Ok(mock_read_from(mut store._.streams[handle], max_bytes))
+            }
+            Ctl::resume(k, res)
+        }
+        Transport::close = ^mut \handle -> {
+            let _ = Map::remove(mut store._.streams, handle)
+        }
+    }
+}
+
+-- Reports whether the active compilation target is the browser environment (`"js/browser"`).
+-- Browser `fetch` adapters MUST check this constant rather than `Platform::IS_JS` (which also
+-- matches Node.js).
+pub meta let IS_BROWSER_TARGET: bool = Platform::TARGET == "js/browser"

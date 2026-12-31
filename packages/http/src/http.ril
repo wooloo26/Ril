@@ -1,0 +1,446 @@
+-- Official Ril HTTP/1.1 core types (`http`).
+--
+-- Thin package root exporting shared value types (`Method`, `Status`, `Header`, `Headers`,
+-- `RequestHead`, `ResponseHead`, `Request`, `Response`, `Url`, `Error`). Submodules
+-- (`http/wire`, `http/mime`, `http/sse`, `http/client`, `http/server`, `http/ws`) are imported
+-- directly on demand.
+
+use std/net
+use tls
+
+-- HTTP request method.
+pub type sum Method {
+    Get
+    Head
+    Post
+    Put
+    Delete
+    Patch
+    Options
+    Connect
+    Trace
+    Custom(str)
+}
+
+-- Returns the canonical wire token for `method`.
+pub fn method_as_str(method: Method) -> str {
+    match method {
+        Method::Get -> "GET"
+        Method::Head -> "HEAD"
+        Method::Post -> "POST"
+        Method::Put -> "PUT"
+        Method::Delete -> "DELETE"
+        Method::Patch -> "PATCH"
+        Method::Options -> "OPTIONS"
+        Method::Connect -> "CONNECT"
+        Method::Trace -> "TRACE"
+        Method::Custom(s) -> s
+    }
+}
+
+-- Parses an HTTP method token (RFC 9110 tchar validation).
+pub fn method_from_str(token: str) -> !<Method, Error> {
+    if !is_valid_token(token) {
+        return Err(Error::InvalidMethod(token))
+    }
+    Ok(match token {
+        "GET" -> Method::Get
+        "HEAD" -> Method::Head
+        "POST" -> Method::Post
+        "PUT" -> Method::Put
+        "DELETE" -> Method::Delete
+        "PATCH" -> Method::Patch
+        "OPTIONS" -> Method::Options
+        "CONNECT" -> Method::Connect
+        "TRACE" -> Method::Trace
+        other -> Method::Custom(other)
+    })
+}
+
+-- HTTP status code (`100..=599`).
+pub type nom Status(U16)
+
+-- Structured HTTP status constructors and classifiers.
+pub sub StatusCodes {
+    pub meta let SWITCHING_PROTOCOLS: Super::Status = Super::Status::(101)
+    pub meta let OK: Super::Status = Super::Status::(200)
+    pub meta let CREATED: Super::Status = Super::Status::(201)
+    pub meta let ACCEPTED: Super::Status = Super::Status::(202)
+    pub meta let NO_CONTENT: Super::Status = Super::Status::(204)
+    pub meta let PARTIAL_CONTENT: Super::Status = Super::Status::(206)
+    pub meta let MOVED_PERMANENTLY: Super::Status = Super::Status::(301)
+    pub meta let FOUND: Super::Status = Super::Status::(302)
+    pub meta let SEE_OTHER: Super::Status = Super::Status::(303)
+    pub meta let NOT_MODIFIED: Super::Status = Super::Status::(304)
+    pub meta let TEMPORARY_REDIRECT: Super::Status = Super::Status::(307)
+    pub meta let PERMANENT_REDIRECT: Super::Status = Super::Status::(308)
+    pub meta let BAD_REQUEST: Super::Status = Super::Status::(400)
+    pub meta let UNAUTHORIZED: Super::Status = Super::Status::(401)
+    pub meta let FORBIDDEN: Super::Status = Super::Status::(403)
+    pub meta let NOT_FOUND: Super::Status = Super::Status::(404)
+    pub meta let METHOD_NOT_ALLOWED: Super::Status = Super::Status::(405)
+    pub meta let CONFLICT: Super::Status = Super::Status::(409)
+    pub meta let PAYLOAD_TOO_LARGE: Super::Status = Super::Status::(413)
+    pub meta let RANGE_NOT_SATISFIABLE: Super::Status = Super::Status::(416)
+    pub meta let TOO_MANY_REQUESTS: Super::Status = Super::Status::(429)
+    pub meta let INTERNAL_SERVER_ERROR: Super::Status = Super::Status::(500)
+    pub meta let BAD_GATEWAY: Super::Status = Super::Status::(502)
+    pub meta let SERVICE_UNAVAILABLE: Super::Status = Super::Status::(503)
+    pub meta let GATEWAY_TIMEOUT: Super::Status = Super::Status::(504)
+}
+
+-- Returns the standard HTTP reason phrase for `status`.
+pub fn reason_phrase(status: Status) -> str {
+    match status._ {
+        100 -> "Continue"
+        101 -> "Switching Protocols"
+        200 -> "OK"
+        201 -> "Created"
+        202 -> "Accepted"
+        204 -> "No Content"
+        206 -> "Partial Content"
+        301 -> "Moved Permanently"
+        302 -> "Found"
+        303 -> "See Other"
+        304 -> "Not Modified"
+        307 -> "Temporary Redirect"
+        308 -> "Permanent Redirect"
+        400 -> "Bad Request"
+        401 -> "Unauthorized"
+        403 -> "Forbidden"
+        404 -> "Not Found"
+        405 -> "Method Not Allowed"
+        409 -> "Conflict"
+        413 -> "Payload Too Large"
+        416 -> "Range Not Satisfiable"
+        429 -> "Too Many Requests"
+        500 -> "Internal Server Error"
+        502 -> "Bad Gateway"
+        503 -> "Service Unavailable"
+        504 -> "Gateway Timeout"
+        _ -> ""
+    }
+}
+
+-- Reports whether `status` is in the 2xx success range.
+pub fn status_is_success(status: Status) -> bool {
+    status._ >= 200 && status._ <= 299
+}
+
+-- Reports whether `status` is in the 1xx informational range.
+pub fn status_is_informational(status: Status) -> bool {
+    status._ >= 100 && status._ <= 199
+}
+
+-- Reports whether `status` is in the 3xx redirect range.
+pub fn status_is_redirect(status: Status) -> bool {
+    status._ >= 300 && status._ <= 399
+}
+
+-- Reports whether `status` is in the 4xx client error range.
+pub fn status_is_client_error(status: Status) -> bool {
+    status._ >= 400 && status._ <= 499
+}
+
+-- Reports whether `status` is in the 5xx server error range.
+pub fn status_is_server_error(status: Status) -> bool {
+    status._ >= 500 && status._ <= 599
+}
+
+-- Single HTTP header entry preserving original name casing and order.
+pub type nom Header(.{ name: str, value: str })
+
+-- Ordered multi-value HTTP header collection with case-insensitive lookup.
+pub type nom Headers([]Header)
+
+-- Structured HTTP error sum composing `Tls::Error` (and transitively `Net::Error`).
+pub type sum Error {
+    InvalidUrl(str)
+    InvalidMethod(str)
+    InvalidHeader(str)
+    InvalidStatus(U16)
+    MalformedMessage(str)
+    HeaderTooLarge(U62)
+    TooManyHeaders(U62)
+    BodyTooLarge(U62)
+    InvalidRange(str)
+    ProtocolError(str)
+    UnsupportedFeature(str)
+    ..Tls::Error
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::InvalidUrl(msg) -> "invalid URL: {msg}"
+        Error::InvalidMethod(m) -> "invalid HTTP method: {m}"
+        Error::InvalidHeader(msg) -> "invalid HTTP header: {msg}"
+        Error::InvalidStatus(code) -> "invalid HTTP status code: {code}"
+        Error::MalformedMessage(msg) -> "malformed HTTP message: {msg}"
+        Error::HeaderTooLarge(n) -> "HTTP headers exceed limit ({n} bytes)"
+        Error::TooManyHeaders(n) -> "too many HTTP headers ({n})"
+        Error::BodyTooLarge(n) -> "HTTP body exceeds limit ({n} bytes)"
+        Error::InvalidRange(msg) -> "invalid HTTP Range header: {msg}"
+        Error::ProtocolError(msg) -> "HTTP protocol error: {msg}"
+        Error::UnsupportedFeature(msg) -> "unsupported HTTP feature: {msg}"
+        Tls::Error as tls_err -> Tls::message(tls_err)
+    }
+}
+
+-- Widens a `Net::Error` into an `Http::Error` result.
+pub fn fail_net<T>(err: Net::Error) -> !<T, Error> {
+    let r_net: !<T, Net::Error> = Err(err)
+    let r_tls: !<T, Tls::Error> = {
+        let v = r_net?
+        Ok(v)
+    }
+    let v = r_tls?
+    Ok(v)
+}
+
+-- ASCII lowercase conversion for HTTP header names and schemes.
+pub fn ascii_lower(s: str) -> str {
+    String::to_ascii_lower(s)
+}
+
+-- Reports whether byte `c` is a valid RFC 9110 `tchar` token character.
+pub fn is_tchar(c: U8) -> bool {
+    (in(c, 48..=57)) || (in(c, 65..=90)) || (in(c, 97..=122)) || c == 33 || c == 35 || c == 36 ||
+        c == 37 ||
+        c == 38 ||
+        c == 39 ||
+        c == 42 ||
+        c == 43 ||
+        c == 45 ||
+        c == 46 ||
+        c == 94 ||
+        c == 95 ||
+        c == 96 ||
+        c == 124 ||
+        c == 126
+}
+
+-- Reports whether `s` is a non-empty RFC 9110 HTTP token.
+pub fn is_valid_token(s: str) -> bool {
+    let raw = String::encode_utf8(s)
+    let n = len(raw)
+    if n == 0 {
+        return false
+    }
+    for 0..n as i {
+        if !is_tchar(raw[i]) {
+            return false
+        }
+    }
+    true
+}
+
+-- Reports whether `s` is safe for an HTTP header field value (forbids CR, LF, and NUL).
+pub fn is_valid_header_value(s: str) -> bool {
+    let raw = String::encode_utf8(s)
+    for raw as c {
+        if c == 0 || c == '\n' || c == '\r' {
+            return false
+        }
+    }
+    true
+}
+
+-- Returns an empty `Headers` collection.
+pub fn headers_empty() -> new Headers {
+    Headers::([])
+}
+
+-- Constructs `Headers` from a list of `(name, value)` pairs.
+pub fn headers_from(pairs: [](str, str)) -> new Headers {
+    Headers::([for pairs as (name, value) -> Header::(.{ name, value })])
+}
+
+-- Returns the first value matching `name` (ASCII case-insensitive), if present.
+pub fn header_get(headers: Headers, name: str) -> ?str {
+    let target = ascii_lower(name)
+    for headers._ as h {
+        if ascii_lower(h._.name) == target {
+            return Some(h._.value)
+        }
+    }
+    None
+}
+
+-- Returns all values matching `name` (ASCII case-insensitive) in wire order.
+pub fn header_get_all(headers: Headers, name: str) -> new []str {
+    let target = ascii_lower(name)
+    let mut out: []str = []
+    for headers._ as h {
+        if ascii_lower(h._.name) == target {
+            Array::push(mut out, h._.value)
+        }
+    }
+    out
+}
+
+-- Reports whether `headers` contains at least one entry matching `name`.
+pub fn header_has(headers: Headers, name: str) -> bool {
+    header_get(headers, name) != None
+}
+
+-- Appends a header entry without replacing existing entries of the same name.
+pub fn header_append(headers: Headers, name: str, value: str) -> new Headers {
+    let mut out: []Header = []
+    Array::extend(mut out, headers._)
+    Array::push(mut out, Header::(.{ name, value }))
+    Headers::(out)
+}
+
+-- Replaces all entries matching `name` with a single `(name, value)` entry.
+pub fn header_set(headers: Headers, name: str, value: str) -> new Headers {
+    let target = ascii_lower(name)
+    let mut out: []Header = []
+    for headers._ as h {
+        if ascii_lower(h._.name) != target {
+            Array::push(mut out, h)
+        }
+    }
+    Array::push(mut out, Header::(.{ name, value }))
+    Headers::(out)
+}
+
+-- Removes all entries matching `name` (ASCII case-insensitive).
+pub fn header_remove(headers: Headers, name: str) -> new Headers {
+    let target = ascii_lower(name)
+    let mut out: []Header = []
+    for headers._ as h {
+        if ascii_lower(h._.name) != target {
+            Array::push(mut out, h)
+        }
+    }
+    Headers::(out)
+}
+
+-- HTTP request head (method, request target, version, and headers).
+pub type nom RequestHead(.{
+    method: Method = Method::Get,
+    target: str = "/",
+    version: str = "HTTP/1.1",
+    headers: Headers = headers_empty(),
+})
+
+-- HTTP response head (status, version, and headers).
+pub type nom ResponseHead(.{
+    status: Status = Status::(200),
+    version: str = "HTTP/1.1",
+    headers: Headers = headers_empty(),
+})
+
+-- Buffered HTTP request with head and full body bytes.
+pub type nom Request(.{
+    head: RequestHead,
+    body: bytes = bytes"",
+})
+
+-- Buffered HTTP response with head and full body bytes.
+pub type nom Response(.{
+    head: ResponseHead,
+    body: bytes = bytes"",
+})
+
+-- Parsed HTTP/WS URL components.
+pub type nom Url(.{
+    scheme: str,
+    host: str,
+    port: U16,
+    path_and_query: str,
+})
+
+-- Parses an unsigned decimal `U16` port number (`1..=65535`).
+fn parse_port(s: str) -> ?U16 {
+    let raw = String::encode_utf8(s)
+    let n = len(raw)
+    if n == 0 || n > 5 {
+        return None
+    }
+    var acc: U62 = 0
+    for 0..n as i {
+        let c = raw[i]
+        if !in(c, 48..=57) {
+            return None
+        }
+        if acc > 6553 {
+            return None
+        }
+        let d: U62 = c - 48
+        acc = acc * 10 + d
+    }
+    if acc == 0 || acc > 65535 {
+        return None
+    }
+    let p: U16 = acc
+    Some(p)
+}
+
+-- Parses an `http://`, `https://`, `ws://`, or `wss://` URL.
+pub fn parse_url(raw: str) -> !<Url, Error> {
+    let Some(raw_scheme, rest) = String::split_once(raw, "://") else {
+        return Err(Error::InvalidUrl("missing '://' scheme separator"))
+    }
+    let scheme = ascii_lower(raw_scheme)
+    let default_port: U16 = match scheme {
+        "http" | "ws" -> 80
+        "https" | "wss" -> 443
+        _ -> return Err(Error::InvalidUrl("unsupported scheme '{scheme}'"))
+    }
+    if len(rest) == 0 {
+        return Err(Error::InvalidUrl("missing host"))
+    }
+    -- Strip fragment if present.
+    let no_frag = match String::split_once(rest, "#") {
+        Some(before, _) -> before
+        None -> rest
+    }
+    let (authority, path_and_query) = match String::split_once(no_frag, "/") {
+        Some(auth, tail) -> (auth, "/{tail}")
+        None -> match String::split_once(no_frag, "?") {
+            Some(auth, query) -> (auth, "/?{query}")
+            None -> (no_frag, "/")
+        }
+    }
+    if len(authority) == 0 {
+        return Err(Error::InvalidUrl("empty authority"))
+    }
+    -- Handle IPv6 bracketed literal `[::1]:8080` vs standard `host:port`.
+    if let Some(after_open) = String::strip_prefix(authority, "[") {
+        let Some(host, tail) = String::split_once(after_open, "]") else {
+            return Err(Error::InvalidUrl("unclosed IPv6 host bracket"))
+        }
+        if len(host) == 0 {
+            return Err(Error::InvalidUrl("empty IPv6 host"))
+        }
+        let port = if len(tail) == 0 {
+            default_port
+        } else {
+            match String::strip_prefix(tail, ":") {
+                Some(p_str) -> {
+                    let Some(p) = parse_port(p_str) else {
+                        return Err(Error::InvalidUrl("invalid port"))
+                    }
+                    p
+                }
+                None -> return Err(Error::InvalidUrl("unexpected characters after IPv6 host"))
+            }
+        }
+        return Ok(Url::(.{ scheme, host, port, path_and_query }))
+    }
+    let (host, port) = match String::split_once(authority, ":") {
+        Some(h, p_str) -> {
+            let Some(p) = parse_port(p_str) else {
+                return Err(Error::InvalidUrl("invalid port '{p_str}'"))
+            }
+            (h, p)
+        }
+        None -> (authority, default_port)
+    }
+    if len(host) == 0 {
+        return Err(Error::InvalidUrl("empty host"))
+    }
+    Ok(Url::(.{ scheme, host, port, path_and_query }))
+}

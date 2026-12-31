@@ -1,0 +1,1149 @@
+-- RFC 6455 WebSocket codec and deadlock-free single-driver full-duplex WS/WSS runtime (`http/ws`).
+--
+-- Architecture:
+-- - Includes a private RFC 3174 SHA-1 helper strictly for `Sec-WebSocket-Accept` computation
+--   (never exported as a general-purpose hash).
+-- - Full-duplex WSS uses ONE dedicated driver fiber that exclusively owns `Tls::Session` and
+--   `Net::TcpWriter`, fed by a split `Net::TcpReader` fiber and user `WsSender` messages through
+--   a cooperative `Task::Notify` + `Sync::SharedCell` queue (`AsyncQueue`). This eliminates TLS
+--   rekey/alert concurrency deadlocks while remaining 100% deterministic under `Task::simulate()`
+--   + `Net::simulate()` + `Tls::passthrough()`.
+
+use std/bits
+use std/net
+use std/sync
+use std/task
+use codec/base64
+use tls
+use pkg as Http
+use pkg/wire
+
+meta let WS_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+-- Private RFC 3174 SHA-1 implementation solely for RFC 6455 `Sec-WebSocket-Accept`.
+fn sha1_digest(data: bytes) -> bytes {
+    let n = len(data)
+    let rem = (n + 9) & 63
+    let pad_zeros = if rem == 0 { 0 } else { 64 - rem }
+    let total = n + 1 + pad_zeros + 8
+    let mut padded = Bytes::Builder::with_capacity(total)
+    Bytes::Builder::push(mut padded, data)
+    Bytes::Builder::push_u8(mut padded, 0x80)
+    for 0..pad_zeros {
+        Bytes::Builder::push_u8(mut padded, 0)
+    }
+    let bit_len: U64 = Bits::wrapping_mul_u64(n, 8)
+    Bytes::Builder::push_u8(mut padded, (bit_len >> 56) & 0xFF)
+    Bytes::Builder::push_u8(mut padded, (bit_len >> 48) & 0xFF)
+    Bytes::Builder::push_u8(mut padded, (bit_len >> 40) & 0xFF)
+    Bytes::Builder::push_u8(mut padded, (bit_len >> 32) & 0xFF)
+    Bytes::Builder::push_u8(mut padded, (bit_len >> 24) & 0xFF)
+    Bytes::Builder::push_u8(mut padded, (bit_len >> 16) & 0xFF)
+    Bytes::Builder::push_u8(mut padded, (bit_len >> 8) & 0xFF)
+    Bytes::Builder::push_u8(mut padded, bit_len & 0xFF)
+    let msg = Bytes::Builder::finish(ref padded)
+
+    var h0: U32 = 0x67452301
+    var h1: U32 = 0xEFCDAB89
+    var h2: U32 = 0x98BADCFE
+    var h3: U32 = 0x10325476
+    var h4: U32 = 0xC3D2E1F0
+
+    let blocks = len(msg) / 64
+    for 0..blocks as blk {
+        let base = blk * 64
+        let mut w: []U32 = []
+        for 0..16 as i {
+            let off = base + i * 4
+            let b0: U32 = msg[off]
+            let b1: U32 = msg[off + 1]
+            let b2: U32 = msg[off + 2]
+            let b3: U32 = msg[off + 3]
+            Array::push(mut w, (b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+        }
+        for 16..80 as i {
+            let x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]
+            Array::push(mut w, Bits::rotate_left_u32(x, 1))
+        }
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        for 0..80 as i {
+            let f: U32 = match {
+                i < 20 -> (b & c) | ((b ^ 0xFFFFFFFF) & d)
+                i < 40 -> b ^ c ^ d
+                i < 60 -> (b & c) | (b & d) | (c & d)
+                _ -> b ^ c ^ d
+            }
+            let k: U32 = match {
+                i < 20 -> 0x5A827999
+                i < 40 -> 0x6ED9EBA1
+                i < 60 -> 0x8F1BBCDC
+                _ -> 0xCA62C1D6
+            }
+            let t0 = Bits::wrapping_add_u32(Bits::rotate_left_u32(a, 5), f)
+            let t1 = Bits::wrapping_add_u32(t0, e)
+            let t2 = Bits::wrapping_add_u32(t1, k)
+            let temp = Bits::wrapping_add_u32(t2, w[i])
+            e = d
+            d = c
+            c = Bits::rotate_left_u32(b, 30)
+            b = a
+            a = temp
+        }
+        h0 = Bits::wrapping_add_u32(h0, a)
+        h1 = Bits::wrapping_add_u32(h1, b)
+        h2 = Bits::wrapping_add_u32(h2, c)
+        h3 = Bits::wrapping_add_u32(h3, d)
+        h4 = Bits::wrapping_add_u32(h4, e)
+    }
+
+    let mut out = Bytes::Builder::with_capacity(20)
+    let words: [5]U32 = [h0, h1, h2, h3, h4]
+    for 0..5 as i {
+        let word = words[i]
+        Bytes::Builder::push_u8(mut out, (word >> 24) & 0xFF)
+        Bytes::Builder::push_u8(mut out, (word >> 16) & 0xFF)
+        Bytes::Builder::push_u8(mut out, (word >> 8) & 0xFF)
+        Bytes::Builder::push_u8(mut out, word & 0xFF)
+    }
+    Bytes::Builder::finish(ref out)
+}
+
+-- Computes the RFC 6455 `Sec-WebSocket-Accept` header value for `client_key`.
+pub fn sec_websocket_accept(client_key: str) -> str {
+    let digest = sha1_digest(String::encode_utf8("{client_key}{WS_GUID}"))
+    Base64::encode(digest)
+}
+
+-- RFC 6455 WebSocket frame opcode.
+pub type sum Opcode {
+    Continuation
+    Text
+    Binary
+    Close
+    Ping
+    Pong
+}
+
+-- Decoded RFC 6455 WebSocket frame.
+pub type nom Frame(.{
+    fin: bool = true,
+    opcode: Opcode,
+    payload: bytes = bytes"",
+})
+
+-- High-level WebSocket message exchanged over `WsSender` / `WsReceiver`.
+pub type sum Message {
+    Text(str)
+    Binary(bytes)
+    Ping(bytes)
+    Pong(bytes)
+    Close(U16, str)
+}
+
+fn opcode_to_u8(op: Opcode) -> U8 {
+    match op {
+        Opcode::Continuation -> 0x0
+        Opcode::Text -> 0x1
+        Opcode::Binary -> 0x2
+        Opcode::Close -> 0x8
+        Opcode::Ping -> 0x9
+        Opcode::Pong -> 0xA
+    }
+}
+
+fn opcode_from_u8(raw: U8) -> !<Opcode, Http::Error> {
+    match raw {
+        0x0 -> Ok(Opcode::Continuation)
+        0x1 -> Ok(Opcode::Text)
+        0x2 -> Ok(Opcode::Binary)
+        0x8 -> Ok(Opcode::Close)
+        0x9 -> Ok(Opcode::Ping)
+        0xA -> Ok(Opcode::Pong)
+        _ -> Err(Http::Error::ProtocolError("invalid WebSocket opcode ({raw})"))
+    }
+}
+
+-- Encodes `frame` into RFC 6455 wire bytes, optionally applying a 4-byte client `mask_key`.
+pub fn encode_frame(frame: Frame, mask_key: ?[4]U8 = None) -> bytes {
+    let payload = frame._.payload
+    let plen = len(payload)
+    let mut b = Bytes::Builder::with_capacity(plen + 14)
+    let b0: U8 = (if frame._.fin { 0x80 } else { 0 }) | opcode_to_u8(frame._.opcode)
+    Bytes::Builder::push_u8(mut b, b0)
+    let mask_bit: U8 = match mask_key {
+        Some(_) -> 0x80
+        None -> 0
+    }
+    match {
+        plen < 126 -> {
+            let len_u8: U8 = plen
+            Bytes::Builder::push_u8(mut b, mask_bit | len_u8)
+        }
+        plen <= 65535 -> {
+            Bytes::Builder::push_u8(mut b, mask_bit | 126)
+            Bytes::Builder::push_u8(mut b, (plen >> 8) & 0xFF)
+            Bytes::Builder::push_u8(mut b, plen & 0xFF)
+        }
+        _ -> {
+            let p64: U64 = plen
+            Bytes::Builder::push_u8(mut b, mask_bit | 127)
+            Bytes::Builder::push_u8(mut b, (p64 >> 56) & 0xFF)
+            Bytes::Builder::push_u8(mut b, (p64 >> 48) & 0xFF)
+            Bytes::Builder::push_u8(mut b, (p64 >> 40) & 0xFF)
+            Bytes::Builder::push_u8(mut b, (p64 >> 32) & 0xFF)
+            Bytes::Builder::push_u8(mut b, (p64 >> 24) & 0xFF)
+            Bytes::Builder::push_u8(mut b, (p64 >> 16) & 0xFF)
+            Bytes::Builder::push_u8(mut b, (p64 >> 8) & 0xFF)
+            Bytes::Builder::push_u8(mut b, p64 & 0xFF)
+        }
+    }
+    match mask_key {
+        Some(mk) ->
+            if len(mk) == 4 {
+                Bytes::Builder::push_u8(mut b, mk[0])
+                Bytes::Builder::push_u8(mut b, mk[1])
+                Bytes::Builder::push_u8(mut b, mk[2])
+                Bytes::Builder::push_u8(mut b, mk[3])
+                for 0..plen as i {
+                    Bytes::Builder::push_u8(mut b, payload[i] ^ mk[i & 3])
+                }
+            } else {
+                Bytes::Builder::push(mut b, payload)
+            }
+        None -> Bytes::Builder::push(mut b, payload)
+    }
+    Bytes::Builder::finish(ref b)
+}
+
+-- Incrementally parses one RFC 6455 frame from `buf`.
+-- Returns `Ok(None)` when more wire bytes are needed, or `Ok(Some((frame, bytes_consumed)))`.
+pub fn parse_frame(
+    buf: bytes,
+    max_payload: U62 = 16777216,
+) -> !<?(Frame, U62), Http::Error> {
+    let n = len(buf)
+    if n < 2 {
+        return Ok(None)
+    }
+    let b0 = buf[0]
+    let b1 = buf[1]
+    let fin = (b0 & 0x80) != 0
+    if (b0 & 0x70) != 0 {
+        return Err(Http::Error::ProtocolError("non-zero reserved WebSocket RSV bits"))
+    }
+    let opcode = opcode_from_u8(b0 & 0x0F)?
+    let masked = (b1 & 0x80) != 0
+    let len7: U62 = b1 & 0x7F
+    var pos: U62 = 2
+    let plen: U62 = match {
+        len7 < 126 -> len7
+        len7 == 126 -> {
+            if n < 4 {
+                return Ok(None)
+            }
+            let hi: U62 = buf[2]
+            let lo: U62 = buf[3]
+            pos = 4
+            (hi << 8) | lo
+        }
+        _ -> {
+            if n < 10 {
+                return Ok(None)
+            }
+            if (buf[2] & 0x80) != 0 {
+                return Err(Http::Error::ProtocolError("WebSocket 64-bit length MSB must be 0"))
+            }
+            let p0: U64 = buf[2]
+            let p1: U64 = buf[3]
+            let p2: U64 = buf[4]
+            let p3: U64 = buf[5]
+            let p4: U64 = buf[6]
+            let p5: U64 = buf[7]
+            let p6: U64 = buf[8]
+            let p7: U64 = buf[9]
+            let p64 = (p0 << 56) | (p1 << 48) | (p2 << 40) | (p3 << 32) | (p4 << 24) | (p5 << 16) |
+                (p6 << 8) |
+                p7
+            if p64 > max_payload {
+                return Err(Http::Error::BodyTooLarge(max_payload))
+            }
+            pos = 10
+            let narrowed: U62 = p64
+            narrowed
+        }
+    }
+    if plen > max_payload {
+        return Err(Http::Error::BodyTooLarge(max_payload))
+    }
+    let mask_bytes: U62 = if masked { 4 } else { 0 }
+    if n < pos + mask_bytes {
+        return Ok(None)
+    }
+    if n - (pos + mask_bytes) < plen {
+        return Ok(None)
+    }
+    let payload = if masked {
+        if pos + 4 > n || plen > n - (pos + 4) {
+            return Ok(None)
+        }
+        let m0 = buf[pos]
+        let m1 = buf[pos + 1]
+        let m2 = buf[pos + 2]
+        let m3 = buf[pos + 3]
+        let mask: [4]U8 = [m0, m1, m2, m3]
+        let start = pos + 4
+        let mut out = Bytes::Builder::with_capacity(plen)
+        for 0..plen as i {
+            Bytes::Builder::push_u8(mut out, buf[start + i] ^ mask[i & 3])
+        }
+        Bytes::Builder::finish(ref out)
+    } else {
+        if pos > n || plen > n - pos {
+            return Ok(None)
+        }
+        Bytes::from_slice(buf, pos, plen)
+    }
+    let consumed = pos + mask_bytes + plen
+    Ok(Some(Frame::(.{ fin, opcode, payload }), consumed))
+}
+
+-- Encodes a high-level `Message` as a single WebSocket `Frame`.
+pub fn message_to_frame(msg: Message) -> Frame {
+    match msg {
+        Message::Text(s) ->
+            Frame::(.{ fin: true, opcode: Opcode::Text, payload: String::encode_utf8(s) })
+        Message::Binary(b) -> Frame::(.{ fin: true, opcode: Opcode::Binary, payload: b })
+        Message::Ping(b) -> Frame::(.{ fin: true, opcode: Opcode::Ping, payload: b })
+        Message::Pong(b) -> Frame::(.{ fin: true, opcode: Opcode::Pong, payload: b })
+        Message::Close(code, reason) -> {
+            let mut b = Bytes::Builder::with_capacity(len(reason) + 2)
+            Bytes::Builder::push_u8(mut b, (code >> 8) & 0xFF)
+            Bytes::Builder::push_u8(mut b, code & 0xFF)
+            Bytes::Builder::push_str(mut b, reason)
+            Frame::(.{ fin: true, opcode: Opcode::Close, payload: Bytes::Builder::finish(ref b) })
+        }
+    }
+}
+
+-- Decodes a complete WebSocket `Frame` into a high-level `Message`.
+pub fn frame_to_message(frame: Frame) -> !<Message, Http::Error> {
+    match frame._.opcode {
+        Opcode::Text -> {
+            let Some(text) = String::decode_utf8(frame._.payload) else {
+                return Err(Http::Error::ProtocolError("invalid UTF-8 in WebSocket text frame"))
+            }
+            Ok(Message::Text(text))
+        }
+        Opcode::Binary -> Ok(Message::Binary(frame._.payload))
+        Opcode::Ping -> Ok(Message::Ping(frame._.payload))
+        Opcode::Pong -> Ok(Message::Pong(frame._.payload))
+        Opcode::Close -> {
+            let p = frame._.payload
+            if len(p) >= 2 {
+                let hi: U16 = p[0]
+                let lo: U16 = p[1]
+                let code = (hi << 8) | lo
+                let reason = String::decode_utf8(Bytes::from_slice(p, 2, len(p) - 2)) ?? ""
+                Ok(Message::Close(code, reason))
+            } else {
+                Ok(Message::Close(1005, ""))
+            }
+        }
+        Opcode::Continuation -> Err(Http::Error::ProtocolError("unexpected continuation frame"))
+    }
+}
+
+-- Builds the HTTP/1.1 client WebSocket Upgrade request head.
+pub fn build_client_upgrade_head(
+    host: str,
+    target: str,
+    client_key: str,
+    extra_headers: Http::Headers = Http::headers_empty(),
+) -> Http::RequestHead {
+    var hdrs = Http::header_set(extra_headers, "Host", host)
+    hdrs = Http::header_set(hdrs, "Upgrade", "websocket")
+    hdrs = Http::header_set(hdrs, "Connection", "Upgrade")
+    hdrs = Http::header_set(hdrs, "Sec-WebSocket-Key", client_key)
+    hdrs = Http::header_set(hdrs, "Sec-WebSocket-Version", "13")
+    Http::RequestHead::(.{ method: Http::Method::Get, target, version: "HTTP/1.1", headers: hdrs })
+}
+
+-- Verifies a server `101 Switching Protocols` response head against `client_key`.
+pub fn verify_server_upgrade_head(head: Http::ResponseHead, client_key: str) -> !<(), Http::Error> {
+    if head._.status._ != 101 {
+        return Err(Http::Error::ProtocolError(
+            "expected HTTP 101 Switching Protocols, got {head._.status._}"
+        ))
+    }
+    let expected = sec_websocket_accept(client_key)
+    let got = Http::header_get(head._.headers, "sec-websocket-accept") ?? ""
+    if got != expected {
+        return Err(Http::Error::ProtocolError("Sec-WebSocket-Accept mismatch"))
+    }
+    Ok()
+}
+
+-- Builds the server `101 Switching Protocols` response head for a valid client Upgrade request.
+pub fn build_server_upgrade_head(req_head: Http::RequestHead)
+    -> !<Http::ResponseHead, Http::Error> {
+    let Some(key) = Http::header_get(req_head._.headers, "sec-websocket-key") else {
+        return Err(Http::Error::ProtocolError("missing Sec-WebSocket-Key"))
+    }
+    let accept = sec_websocket_accept(key)
+    let hdrs = Http::headers_from([
+        ("Upgrade", "websocket"),
+        ("Connection", "Upgrade"),
+        ("Sec-WebSocket-Accept", accept),
+    ])
+    Ok(Http::ResponseHead::(.{
+        status: Http::StatusCodes::SWITCHING_PROTOCOLS,
+        version: "HTTP/1.1",
+        headers: hdrs,
+    }))
+}
+
+-- Cooperative non-blocking FIFO queue (`Sync::SharedCell` + `Task::Notify`) safe under `Task::simulate()`.
+type nom QueueState<T>(.{
+    items: []T,
+    closed: bool,
+})
+
+type sum PopStep<T> {
+    Item(T)
+    Empty
+    Closed
+}
+
+type nom AsyncQueue<T>(.{
+    cell: Sync::SharedCell<QueueState<T>>,
+    notify: Task::Notify,
+})
+
+fn queue_create<T |> Meta::Portable>() -> AsyncQueue<T> {
+    AsyncQueue::(.{
+        cell: Sync::SharedCell::create(QueueState::(.{ items: [], closed: false })),
+        notify: Task::Notify::create(),
+    })
+}
+
+fn queue_push<T |> Meta::Portable>(q: AsyncQueue<T>, item: T) @Sync &detach(item) -> bool {
+    let pushed = Sync::SharedCell::update(
+        q._.cell,
+        \st ->
+            if st._.closed {
+                (st, false)
+            } else {
+                (QueueState::(.{ items: Array::concat(st._.items, [item]), closed: false }), true)
+            },
+    )
+    if pushed {
+        Task::Notify::notify_all(q._.notify)
+    }
+    pushed
+}
+
+fn queue_close<T |> Meta::Portable>(q: AsyncQueue<T>) @Sync -> () {
+    Sync::SharedCell::update(
+        q._.cell,
+        \st -> (QueueState::(.{ items: st._.items, closed: true }), ()),
+    )
+    Task::Notify::notify_all(q._.notify)
+}
+
+fn queue_pop<T |> Meta::Portable>(q: AsyncQueue<T>) @Task @Sync -> ?T {
+    loop @diverge {
+        let epoch = Task::Notify::epoch(q._.notify)
+        let step = Sync::SharedCell::update(
+            q._.cell,
+            \st ->
+                match {
+                    len(st._.items) > 0 -> {
+                        let first = st._.items[0]
+                        let rest = st._.items[1..]
+                        (QueueState::(.{ items: rest, closed: st._.closed }), PopStep::Item(first))
+                    }
+                    st._.closed -> (st, PopStep::Closed)
+                    _ -> (st, PopStep::Empty)
+                },
+        )
+        match step {
+            PopStep::Item(v) -> return Some(v)
+            PopStep::Closed -> return None
+            PopStep::Empty -> {
+                let next = Task::Notify::wait_since(q._.notify, epoch)
+                if next < 0 {
+                    return None
+                }
+                recur()
+            }
+        }
+    }
+}
+
+type sum DriverEvent {
+    NetBytes(bytes)
+    NetEof
+    NetErr(Http::Error)
+    SendMsg(Message)
+    CloseSession(U16, str)
+}
+
+type sum RxItem {
+    Msg(Message)
+    Failed(Http::Error)
+}
+
+-- Portable, freely shareable sender half of a full-duplex WebSocket connection.
+pub type(sub) nom WsSender(.{
+    driver_q: AsyncQueue<DriverEvent>,
+})
+
+-- Portable receiver half of a full-duplex WebSocket connection.
+pub type(sub) nom WsReceiver(.{
+    rx_q: AsyncQueue<RxItem>,
+})
+
+-- Enqueues `msg` for transmission by the single WebSocket driver fiber.
+pub fn send(tx: WsSender, msg: Message) @Sync -> !<(), Http::Error> {
+    if queue_push(tx._.driver_q, DriverEvent::SendMsg(msg)) {
+        Ok()
+    } else {
+        Http::fail_net(Net::Error::Closed)
+    }
+}
+
+-- Enqueues a UTF-8 text message for transmission.
+pub fn send_text(tx: WsSender, text: str) @Sync -> !<(), Http::Error> {
+    send(tx, Message::Text(text))
+}
+
+-- Enqueues a binary message for transmission.
+pub fn send_binary(tx: WsSender, data: bytes) @Sync -> !<(), Http::Error> {
+    send(tx, Message::Binary(data))
+}
+
+-- Requests a clean WebSocket close handshake (`code`, `reason`) and shuts down the driver.
+pub fn close(tx: WsSender, code: U16 = 1000, reason: str = "") @Sync -> () {
+    let _ = queue_push(tx._.driver_q, DriverEvent::CloseSession(code, reason))
+}
+
+-- Suspends until the next WebSocket `Message` arrives, or returns `Ok(None)` on clean EOF.
+pub fn receive(rx: WsReceiver) @Task @Sync -> !<?Message, Http::Error> {
+    match queue_pop(rx._.rx_q) {
+        Some(RxItem::Msg(msg)) -> Ok(Some(msg))
+        Some(RxItem::Failed(err)) -> Err(err)
+        None -> Ok(None)
+    }
+}
+
+ref fn write_half_all(ref writer: Net::TcpWriter, data: bytes) @Net::Tcp -> !<(), Http::Error> {
+    let total = len(data)
+    var pos: U62 = 0
+    loop
+    where pos <= total {
+        if pos >= total {
+            break
+        }
+        let rem = total - pos
+        let n = match Net::Tcp::write_half_slice(ref writer, data, pos, rem) {
+            Ok(k) -> k
+            Err(e) -> return Http::fail_net(e)
+        }
+        if n == 0 {
+            return Http::fail_net(Net::Error::BrokenPipe)
+        }
+        let step = if n > rem { rem } else { n }
+        pos += step
+        recur()
+    }
+    Ok()
+}
+
+fn tls_error_to_http<T>(err: Tls::Error) -> !<T, Http::Error> {
+    let tmp: !<T, Tls::Error> = Err(err)
+    let v = tmp?
+    Ok(v)
+}
+
+-- Linear optional TLS session owned exclusively by the single WS/WSS driver fiber.
+type sum DriverTls {
+    Plain
+    Secure(Tls::Session)
+}
+
+fn close_driver_tls(tls_opt: DriverTls) @Tls::Engine -> () {
+    match tls_opt {
+        DriverTls::Plain -> ()
+        DriverTls::Secure(sess) -> Tls::Session::close(sess)
+    }
+}
+
+ref fn driver_send_wire(
+    ref tls_opt: DriverTls,
+    ref tcp_w: Net::TcpWriter,
+    wire: bytes,
+) @Net::Tcp @Tls::Engine -> !<(), Http::Error> {
+    match ref tls_opt {
+        DriverTls::Plain -> write_half_all(ref tcp_w, wire)
+        DriverTls::Secure(ref sess) -> match Tls::Session::write_plaintext(ref sess, wire) {
+            Ok(ct) -> if len(ct) > 0 { write_half_all(ref tcp_w, ct) } else { Ok() }
+            Err(e) -> tls_error_to_http<()>(e)
+        }
+    }
+}
+
+ref fn driver_feed_net(
+    ref tls_opt: DriverTls,
+    ref tcp_w: Net::TcpWriter,
+    raw: bytes,
+) @Net::Tcp @Tls::Engine -> !<(bytes, bool), Http::Error> {
+    match ref tls_opt {
+        DriverTls::Plain -> Ok(raw, false)
+        DriverTls::Secure(ref sess) -> match Tls::Session::feed_ciphertext(ref sess, raw) {
+            Ok(step) -> {
+                if len(step._.ciphertext_out) > 0 {
+                    write_half_all(ref tcp_w, step._.ciphertext_out)?
+                }
+                Ok(step._.plaintext_out, step._.peer_closed)
+            }
+            Err(e) -> tls_error_to_http<(bytes, bool)>(e)
+        }
+    }
+}
+
+ref fn driver_shutdown_tls(ref tls_opt: DriverTls, ref tcp_w: Net::TcpWriter)
+    @Net::Tcp @Tls::Engine -> () {
+    match ref tls_opt {
+        DriverTls::Plain -> ()
+        DriverTls::Secure(ref sess) -> match Tls::Session::shutdown_notify(ref sess) {
+            Ok(alert) if len(alert) > 0 -> Result::ignore(write_half_all(ref tcp_w, alert))
+            _ -> ()
+        }
+    }
+}
+
+-- Runs the single-driver full-duplex WebSocket session over `tcp` (and optional `tls_opt`),
+-- invoking `action(tx, rx)` concurrently inside a structured `Task::scope()`.
+fn run_driver_session<T, @E>(
+    tcp: Net::TcpStream,
+    tls_opt: DriverTls,
+    initial_plaintext: bytes,
+    is_client: bool,
+    max_payload: U62,
+    action: fn(WsSender, WsReceiver) @Task @Sync @E &.. -> T,
+) @Task @Sync @Net::Tcp @Tls::Engine @E -> T {
+    let (tcp_r, tcp_w) = Net::Tcp::split(tcp)
+    defer(tcp_r) Net::Tcp::close_reader(tcp_r)
+    defer(tcp_w) Net::Tcp::close_writer(tcp_w)
+    defer(tls_opt) close_driver_tls(tls_opt)
+
+    let driver_q: AsyncQueue<DriverEvent> = queue_create()
+    let rx_q: AsyncQueue<RxItem> = queue_create()
+
+    with Task::scope() as mut scope
+
+    -- 1. Reader fiber: reads raw TCP bytes (ciphertext for WSS, wire frames for WS) into `driver_q`.
+    let reader_q = driver_q
+    let _reader_h = Task::spawn(mut scope, \-> {
+        defer Net::Tcp::close_reader(tcp_r)
+        loop @diverge {
+            match Net::Tcp::read_half(ref tcp_r, 16384) {
+                Ok(chunk) -> {
+                    if len(chunk) == 0 {
+                        queue_push(reader_q, DriverEvent::NetEof)
+                        break
+                    }
+                    if !queue_push(reader_q, DriverEvent::NetBytes(chunk)) {
+                        break
+                    }
+                    recur()
+                }
+                Err(e) -> {
+                    let err_res: !<(), Http::Error> = Http::fail_net(e)
+                    match err_res {
+                        Err(he) -> {
+                            let _ = queue_push(reader_q, DriverEvent::NetErr(he))
+                        }
+                        Ok() -> ()
+                    }
+                    break
+                }
+            }
+        }
+    })
+
+    -- 2. Single Driver fiber: exclusively owns `tls_opt` + `tcp_w`, multiplexing inbound/outbound.
+    let drv_q = driver_q
+    let out_q = rx_q
+    let _driver_h = Task::spawn(mut scope, \-> {
+        defer Net::Tcp::close_writer(tcp_w)
+        defer close_driver_tls(tls_opt)
+        defer queue_close(out_q)
+        defer queue_close(drv_q)
+
+        let mut rx_buf: []U8 = []
+        for initial_plaintext as byte {
+            Array::push(mut rx_buf, byte)
+        }
+        var mask_counter: U32 = 0x13572468
+
+        -- Drain any frames already present in `initial_plaintext`.
+        loop @diverge {
+            let cur = Bytes::from_slice(ref rx_buf, 0, len(ref rx_buf))
+            match parse_frame(cur, max_payload) {
+                Ok(Some(frame, consumed)) -> {
+                    let cur_len = len(cur)
+                    let tail = if consumed < cur_len {
+                        Bytes::from_slice(cur, consumed, cur_len - consumed)
+                    } else {
+                        bytes""
+                    }
+                    Array::clear(mut rx_buf)
+                    for tail as byte {
+                        Array::push(mut rx_buf, byte)
+                    }
+                    match frame_to_message(frame) {
+                        Ok(msg) -> {
+                            let _ = queue_push(out_q, RxItem::Msg(msg))
+                        }
+                        Err(err) -> {
+                            queue_push(out_q, RxItem::Failed(err))
+                            return
+                        }
+                    }
+                    recur()
+                }
+                Ok(None) -> break
+                Err(err) -> {
+                    queue_push(out_q, RxItem::Failed(err))
+                    return
+                }
+            }
+        }
+
+        loop @diverge {
+            let Some(ev) = queue_pop(drv_q) else {
+                break
+            }
+            match ev {
+                DriverEvent::NetBytes(raw) -> {
+                    let (plain, peer_closed) = match driver_feed_net(ref tls_opt, ref tcp_w, raw) {
+                        Ok(pair) -> pair
+                        Err(he) -> {
+                            queue_push(out_q, RxItem::Failed(he))
+                            break
+                        }
+                    }
+                    if peer_closed && len(plain) == 0 {
+                        break
+                    }
+                    for plain as byte {
+                        Array::push(mut rx_buf, byte)
+                    }
+                    var should_stop = false
+                    loop @diverge {
+                        let cur = Bytes::from_slice(ref rx_buf, 0, len(ref rx_buf))
+                        match parse_frame(cur, max_payload) {
+                            Ok(Some(frame, consumed)) -> {
+                                let cur_len = len(cur)
+                                let tail = if consumed < cur_len {
+                                    Bytes::from_slice(cur, consumed, cur_len - consumed)
+                                } else {
+                                    bytes""
+                                }
+                                Array::clear(mut rx_buf)
+                                for tail as byte {
+                                    Array::push(mut rx_buf, byte)
+                                }
+                                match frame_to_message(frame) {
+                                    Ok(Message::Ping(payload)) -> {
+                                        let mk: ?[4]U8 = if is_client {
+                                            mask_counter =
+                                                Bits::wrapping_add_u32(mask_counter, 0x9E3779B9)
+                                            Some([
+                                                (mask_counter >> 24) & 0xFF,
+                                                (mask_counter >> 16) & 0xFF,
+                                                (mask_counter >> 8) & 0xFF,
+                                                mask_counter & 0xFF,
+                                            ])
+                                        } else {
+                                            None
+                                        }
+                                        let pong = encode_frame(
+                                            Frame::(.{ fin: true, opcode: Opcode::Pong, payload }),
+                                            mk,
+                                        )
+                                        Result::ignore(driver_send_wire(
+                                            ref tls_opt,
+                                            ref tcp_w,
+                                            pong,
+                                        ))
+                                        let _ = queue_push(
+                                            out_q,
+                                            RxItem::Msg(Message::Ping(payload)),
+                                        )
+                                    }
+                                    Ok(Message::Close(code, reason)) -> {
+                                        queue_push(
+                                            out_q,
+                                            RxItem::Msg(Message::Close(code, reason)),
+                                        )
+                                        should_stop = true
+                                        break
+                                    }
+                                    Ok(msg) -> {
+                                        let _ = queue_push(out_q, RxItem::Msg(msg))
+                                    }
+                                    Err(err) -> {
+                                        queue_push(out_q, RxItem::Failed(err))
+                                        should_stop = true
+                                        break
+                                    }
+                                }
+                                recur()
+                            }
+                            Ok(None) -> break
+                            Err(err) -> {
+                                queue_push(out_q, RxItem::Failed(err))
+                                should_stop = true
+                                break
+                            }
+                        }
+                    }
+                    if should_stop {
+                        break
+                    }
+                    recur()
+                }
+                DriverEvent::NetEof -> break
+                DriverEvent::NetErr(err) -> {
+                    queue_push(out_q, RxItem::Failed(err))
+                    break
+                }
+                DriverEvent::SendMsg(msg) -> {
+                    let mk: ?[4]U8 = if is_client {
+                        mask_counter = Bits::wrapping_add_u32(mask_counter, 0x9E3779B9)
+                        Some([
+                            (mask_counter >> 24) & 0xFF,
+                            (mask_counter >> 16) & 0xFF,
+                            (mask_counter >> 8) & 0xFF,
+                            mask_counter & 0xFF,
+                        ])
+                    } else {
+                        None
+                    }
+                    let wire = encode_frame(message_to_frame(msg), mk)
+                    match driver_send_wire(ref tls_opt, ref tcp_w, wire) {
+                        Ok() -> recur()
+                        Err(err) -> {
+                            queue_push(out_q, RxItem::Failed(err))
+                            break
+                        }
+                    }
+                }
+                DriverEvent::CloseSession(code, reason) -> {
+                    let mk: ?[4]U8 = if is_client {
+                        mask_counter = Bits::wrapping_add_u32(mask_counter, 0x9E3779B9)
+                        Some([
+                            (mask_counter >> 24) & 0xFF,
+                            (mask_counter >> 16) & 0xFF,
+                            (mask_counter >> 8) & 0xFF,
+                            mask_counter & 0xFF,
+                        ])
+                    } else {
+                        None
+                    }
+                    let wire = encode_frame(message_to_frame(Message::Close(code, reason)), mk)
+                    Result::ignore(driver_send_wire(ref tls_opt, ref tcp_w, wire))
+                    driver_shutdown_tls(ref tls_opt, ref tcp_w)
+                    break
+                }
+            }
+        }
+    })
+
+    let tx = WsSender::(.{ driver_q })
+    let rx = WsReceiver::(.{ rx_q })
+    let result = action(tx, rx)
+    queue_close(driver_q)
+    queue_close(rx_q)
+    result
+}
+
+ref fn tcp_write_all_stream(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !<(), Http::Error> {
+    let total = len(data)
+    var pos: U62 = 0
+    loop
+    where pos <= total {
+        if pos >= total {
+            break
+        }
+        let rem = total - pos
+        let n = match Net::Tcp::write_slice(ref tcp, data, pos, rem) {
+            Ok(k) -> k
+            Err(e) -> return Http::fail_net(e)
+        }
+        if n == 0 {
+            return Http::fail_net(Net::Error::BrokenPipe)
+        }
+        let step = if n > rem { rem } else { n }
+        pos += step
+        recur()
+    }
+    Ok()
+}
+
+mut fn drive_tls_handshake_on_tcp(
+    ref tcp: Net::TcpStream,
+    ref sess: Tls::Session,
+    mut pt_buf: []U8,
+) @Net::Tcp @Tls::Engine -> !<(), Http::Error> {
+    loop @diverge {
+        let step = match Tls::Session::handshake_step(ref sess) {
+            Ok(s) -> s
+            Err(e) -> return tls_error_to_http(e)
+        }
+        if len(step._.ciphertext_out) > 0 {
+            tcp_write_all_stream(ref tcp, step._.ciphertext_out)?
+        }
+        for 0..len(step._.plaintext_out) as i {
+            Array::push(mut pt_buf, step._.plaintext_out[i])
+        }
+        if step._.handshake_complete {
+            return Ok()
+        }
+        let chunk = match Net::Tcp::read(ref tcp, 16384) {
+            Ok(c) -> c
+            Err(e) -> return Http::fail_net(e)
+        }
+        if len(chunk) == 0 {
+            return Http::fail_net(Net::Error::UnexpectedEof)
+        }
+        let fed = match Tls::Session::feed_ciphertext(ref sess, chunk) {
+            Ok(s) -> s
+            Err(e) -> return tls_error_to_http(e)
+        }
+        if len(fed._.ciphertext_out) > 0 {
+            tcp_write_all_stream(ref tcp, fed._.ciphertext_out)?
+        }
+        for 0..len(fed._.plaintext_out) as i {
+            Array::push(mut pt_buf, fed._.plaintext_out[i])
+        }
+        if fed._.handshake_complete {
+            return Ok()
+        }
+        recur()
+    }
+}
+
+mut fn handshake_driver_tls(
+    ref tcp: Net::TcpStream,
+    ref tls_opt: DriverTls,
+    mut pt_buf: []U8,
+) @Net::Tcp @Tls::Engine -> !<(), Http::Error> {
+    match ref tls_opt {
+        DriverTls::Plain -> Ok()
+        DriverTls::Secure(ref sess) -> drive_tls_handshake_on_tcp(ref tcp, ref sess, mut pt_buf)
+    }
+}
+
+ref fn stream_write_driver_tls(
+    ref tcp: Net::TcpStream,
+    ref tls_opt: DriverTls,
+    wire: bytes,
+) @Net::Tcp @Tls::Engine -> !<(), Http::Error> {
+    match ref tls_opt {
+        DriverTls::Plain -> tcp_write_all_stream(ref tcp, wire)
+        DriverTls::Secure(ref sess) -> {
+            let ct = match Tls::Session::write_plaintext(ref sess, wire) {
+                Ok(c) -> c
+                Err(e) -> return tls_error_to_http(e)
+            }
+            if len(ct) > 0 {
+                tcp_write_all_stream(ref tcp, ct)?
+            }
+            Ok()
+        }
+    }
+}
+
+ref fn stream_feed_driver_tls(
+    ref tcp: Net::TcpStream,
+    ref tls_opt: DriverTls,
+    raw: bytes,
+) @Net::Tcp @Tls::Engine -> !<bytes, Http::Error> {
+    match ref tls_opt {
+        DriverTls::Plain -> Ok(raw)
+        DriverTls::Secure(ref sess) -> {
+            let step = match Tls::Session::feed_ciphertext(ref sess, raw) {
+                Ok(s) -> s
+                Err(e) -> return tls_error_to_http(e)
+            }
+            if len(step._.ciphertext_out) > 0 {
+                tcp_write_all_stream(ref tcp, step._.ciphertext_out)?
+            }
+            Ok(step._.plaintext_out)
+        }
+    }
+}
+
+-- Connects to a `ws://` or `wss://` endpoint, performs the TLS (for `wss://`) and RFC 6455
+-- Upgrade handshakes, then runs `action(tx, rx)` over a deadlock-free single-driver full-duplex
+-- session inside a structured concurrency scope.
+pub fn connect<T, @E>(
+    url: str,
+    action: fn(WsSender, WsReceiver) @Task @Sync @E &.. -> T,
+    client_key: str = "dGhlIHNhbXBsZSBub25jZQ==",
+    headers: Http::Headers = Http::headers_empty(),
+    tls_config: ?Tls::Config = None,
+    max_payload: U62 = 16777216,
+) @Task @Sync @Net::Tcp @Tls::Engine @E -> !<T, Http::Error> {
+    let parsed = Http::parse_url(url)?
+    let use_tls = match parsed._.scheme {
+        "ws" -> false
+        "wss" -> true
+        other -> return Err(Http::Error::InvalidUrl("expected ws or wss scheme, got '{other}'"))
+    }
+    let addr = Net::SocketAddress::(.{ host: parsed._.host, port: parsed._.port })
+    let tcp = match Net::Tcp::connect(addr) {
+        Ok(s) -> s
+        Err(e) -> return Http::fail_net(e)
+    }
+    defer(tcp) Net::Tcp::close_stream(tcp)
+
+    let tls_opt = if use_tls {
+        let cfg = tls_config ?? Tls::Config::(.{ server_name: parsed._.host, alpn: ["http/1.1"] })
+        let sess = match Tls::Session::create_client(cfg) {
+            Ok(s) -> s
+            Err(e) -> return tls_error_to_http(e)
+        }
+        DriverTls::Secure(sess)
+    } else {
+        DriverTls::Plain
+    }
+    defer(tls_opt) close_driver_tls(tls_opt)
+
+    let mut pt_buf: []U8 = []
+    handshake_driver_tls(ref tcp, ref tls_opt, mut pt_buf)?
+
+    let host_hdr = if (use_tls && parsed._.port == 443) || (!use_tls && parsed._.port == 80) {
+        parsed._.host
+    } else {
+        "{parsed._.host}:{parsed._.port}"
+    }
+    let req_head = build_client_upgrade_head(host_hdr, parsed._.path_and_query, client_key, headers)
+    let req_wire = Wire::encode_request_head(req_head)?
+    stream_write_driver_tls(ref tcp, ref tls_opt, req_wire)?
+
+    var leftover = bytes""
+    loop @diverge {
+        let cur = Bytes::from_slice(ref pt_buf, 0, len(ref pt_buf))
+        match Wire::parse_response_head(cur)? {
+            Some(resp_head, consumed) -> {
+                verify_server_upgrade_head(resp_head, client_key)?
+                let cur_len = len(cur)
+                leftover =
+                    if consumed < cur_len {
+                        Bytes::from_slice(cur, consumed, cur_len - consumed)
+                    } else {
+                        bytes""
+                    }
+                break
+            }
+            None -> {
+                let raw = match Net::Tcp::read(ref tcp, 8192) {
+                    Ok(c) -> c
+                    Err(e) -> return Http::fail_net(e)
+                }
+                if len(raw) == 0 {
+                    return Http::fail_net(Net::Error::UnexpectedEof)
+                }
+                let plain = stream_feed_driver_tls(ref tcp, ref tls_opt, raw)?
+                for plain as byte {
+                    Array::push(mut pt_buf, byte)
+                }
+                recur()
+            }
+        }
+    }
+
+    Ok(run_driver_session(tcp, tls_opt, leftover, true, max_payload, action))
+}
+
+-- Accepts a server-side `ws://` or `wss://` WebSocket connection over `tcp`, performing the
+-- optional TLS handshake (`tls_config: Some(...)`) and RFC 6455 Upgrade handshake, then running
+-- `action(req_head, tx, rx)` inside a deadlock-free single-driver full-duplex session.
+pub fn accept<T, @E>(
+    tcp: Net::TcpStream,
+    action: fn(Http::RequestHead, WsSender, WsReceiver) @Task @Sync @E &.. -> T,
+    tls_config: ?Tls::ServerConfig = None,
+    max_payload: U62 = 16777216,
+) @Task @Sync @Net::Tcp @Tls::Engine @E -> !<T, Http::Error> {
+    defer(tcp) Net::Tcp::close_stream(tcp)
+
+    let tls_opt = match tls_config {
+        Some(cfg) -> {
+            let sess = match Tls::Session::create_server(cfg) {
+                Ok(s) -> s
+                Err(e) -> return tls_error_to_http(e)
+            }
+            DriverTls::Secure(sess)
+        }
+        None -> DriverTls::Plain
+    }
+    defer(tls_opt) close_driver_tls(tls_opt)
+
+    let mut pt_buf: []U8 = []
+    handshake_driver_tls(ref tcp, ref tls_opt, mut pt_buf)?
+
+    var req_head_opt: ?Http::RequestHead = None
+    var leftover = bytes""
+    loop @diverge {
+        let cur = Bytes::from_slice(ref pt_buf, 0, len(ref pt_buf))
+        match Wire::parse_request_head(cur)? {
+            Some(req_head, consumed) -> {
+                let resp_head = build_server_upgrade_head(req_head)?
+                let resp_wire = Wire::encode_response_head(resp_head)?
+                stream_write_driver_tls(ref tcp, ref tls_opt, resp_wire)?
+                req_head_opt = Some(req_head)
+                let cur_len = len(cur)
+                leftover =
+                    if consumed < cur_len {
+                        Bytes::from_slice(cur, consumed, cur_len - consumed)
+                    } else {
+                        bytes""
+                    }
+                break
+            }
+            None -> {
+                let raw = match Net::Tcp::read(ref tcp, 8192) {
+                    Ok(c) -> c
+                    Err(e) -> return Http::fail_net(e)
+                }
+                if len(raw) == 0 {
+                    return Http::fail_net(Net::Error::UnexpectedEof)
+                }
+                let plain = stream_feed_driver_tls(ref tcp, ref tls_opt, raw)?
+                for plain as byte {
+                    Array::push(mut pt_buf, byte)
+                }
+                recur()
+            }
+        }
+    }
+    let Some(req_head) = req_head_opt else {
+        return Err(Http::Error::ProtocolError("missing WebSocket upgrade request"))
+    }
+    Ok(run_driver_session(
+        tcp,
+        tls_opt,
+        leftover,
+        false,
+        max_payload,
+        \tx, rx -> action(req_head, tx, rx),
+    ))
+}

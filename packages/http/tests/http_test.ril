@@ -1,0 +1,496 @@
+use std/net
+use std/task
+use std/test
+use std/time
+use http
+use http/client
+use http/mime
+use http/server
+use http/sse
+use http/wire
+use http/ws
+use tls
+
+meta[Test::Case]
+fn http_core_url_headers_and_wire_codec() -> () {
+    let u1 = Test::expect_ok(Http::parse_url("https://api.example.com/v1/chat?stream=1#top"))
+    Test::assert_eq(u1._.scheme, "https")
+    Test::assert_eq(u1._.host, "api.example.com")
+    Test::assert_eq(u1._.port, 443)
+    Test::assert_eq(u1._.path_and_query, "/v1/chat?stream=1")
+
+    let u2 = Test::expect_ok(Http::parse_url("http://[::1]:8080/files"))
+    Test::assert_eq(u2._.host, "::1")
+    Test::assert_eq(u2._.port, 8080)
+    Test::assert_eq(u2._.path_and_query, "/files")
+
+    let u3 = Test::expect_ok(Http::parse_url("wss://rt.example.local:9443/ws?id=7"))
+    Test::assert_eq(u3._.scheme, "wss")
+    Test::assert_eq(u3._.port, 9443)
+
+    -- Case-insensitive multi-value headers
+    var hdrs = Http::headers_empty()
+    hdrs = Http::header_append(hdrs, "Set-Cookie", "a=1")
+    hdrs = Http::header_append(hdrs, "set-cookie", "b=2")
+    hdrs = Http::header_set(hdrs, "X-Trace", "ok")
+    Test::assert_eq(Http::header_get_all(hdrs, "SET-COOKIE"), ["a=1", "b=2"])
+    Test::assert_eq(Http::header_get(hdrs, "x-trace"), Some("ok"))
+
+    -- Header injection rejection (CRLF in header value)
+    let bad_head = Http::RequestHead::(.{
+        method: Http::Method::Get,
+        target: "/",
+        headers: Http::headers_from([("X-Bad", "ok\r\nInjected: 1")]),
+    })
+    Test::expect_err(Wire::encode_request_head(bad_head))
+
+    -- Smuggling defense: conflicting Transfer-Encoding + Content-Length rejected
+    let raw_smuggle = bytes"POST /upload HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n"
+    let Some(sm_head, _) = Test::expect_ok(Wire::parse_request_head(raw_smuggle)) else {
+        panic("expected parsed request head")
+    }
+    Test::expect_err(Wire::request_framing(sm_head))
+
+    -- Incremental ChunkedDecoder 1 byte at a time (with chunk extension & trailer)
+    let wire_chunked = bytes"5;ext=1\r\nHello\r\n7\r\n, world\r\n0\r\nX-Trailer: done\r\n\r\nEXTRA"
+    let mut dec = Wire::ChunkedDecoder::create()
+    let mut out = Bytes::Builder::create()
+    var finished = false
+    for 0..len(wire_chunked) as i {
+        let (part, done) = Test::expect_ok(Wire::ChunkedDecoder::feed(
+            mut dec,
+            Bytes::from_slice(wire_chunked, i, 1),
+        ))
+        if len(part) > 0 {
+            Bytes::Builder::push(mut out, part)
+        }
+        if done {
+            finished = true
+        }
+    }
+    Test::assert(finished)
+    Test::assert_eq(Bytes::Builder::finish(ref out), bytes"Hello, world")
+    Test::assert_eq(Wire::ChunkedDecoder::remaining_bytes(ref dec), bytes"EXTRA")
+}
+
+meta[Test::Case]
+fn http_mime_and_multipart_roundtrip() -> () {
+    Test::assert_eq(Mime::from_path("/archive/docs/readme.MD"), "text/markdown; charset=utf-8")
+    Test::assert_eq(Mime::from_path("photo.webp"), "image/webp")
+    Test::assert_eq(Mime::from_path("noext"), "application/octet-stream")
+    Test::assert(Mime::is_text("application/json; charset=utf-8"))
+    Test::assert(!Mime::is_text("image/png"))
+
+    let ct = "multipart/form-data; boundary=\"ril-bound-42\""
+    Test::assert_eq(Mime::parse_boundary(ct), Some("ril-bound-42"))
+
+    let parts = [
+        Mime::Part::(.{
+            head: Mime::PartHead::(.{ name: "title" }),
+            body: bytes"quarterly archive",
+        }),
+        Mime::Part::(.{
+            head: Mime::PartHead::(.{
+                name: "file",
+                filename: Some("note.txt"),
+                content_type: Some("text/plain"),
+            }),
+            body: bytes"line1\r\nline2",
+        }),
+    ]
+    let encoded = Test::expect_ok(Mime::encode_multipart("ril-bound-42", parts))
+    let decoded = Test::expect_ok(Mime::parse_multipart(encoded, "ril-bound-42"))
+    let [p0, p1] = decoded else {
+        panic("expected 2 multipart parts")
+    }
+    Test::assert_eq(p0._.head._.name, "title")
+    Test::assert_eq(p0._.body, bytes"quarterly archive")
+    Test::assert_eq(p1._.head._.filename, Some("note.txt"))
+    Test::assert_eq(p1._.head._.content_type, Some("text/plain"))
+    Test::assert_eq(p1._.body, bytes"line1\r\nline2")
+}
+
+meta[Test::Case]
+fn http_sse_streaming_parser_and_formatter() -> () {
+    let raw = bytes": heartbeat\r\nevent: token\r\nid: 42\r\nretry: 1500\r\ndata: hello\r\ndata: world\r\n\r\ndata:second\n\n"
+    let mut p = Sse::Parser::create()
+    var events: []Sse::Event = []
+    for 0..len(raw) as i {
+        let batch = Sse::Parser::feed(mut p, Bytes::from_slice(raw, i, 1))
+        if len(batch) > 0 {
+            events = Array::concat(events, batch)
+        }
+    }
+    let [ev0, ev1] = events else {
+        panic("expected 2 SSE events")
+    }
+    Test::assert_eq(ev0._.event, Some("token"))
+    Test::assert_eq(ev0._.id, Some("42"))
+    Test::assert_eq(ev0._.retry_ms, Some(1500))
+    Test::assert_eq(ev0._.data, "hello\nworld")
+    Test::assert_eq(ev1._.event, None)
+    Test::assert_eq(ev1._.id, Some("42"))
+    Test::assert_eq(ev1._.data, "second")
+
+    -- Roundtrip through format_event
+    let formatted = Sse::format_event(ev0)
+    let mut p2 = Sse::Parser::create()
+    let evs2 = Sse::Parser::feed(mut p2, formatted)
+    let [r0] = evs2 else {
+        panic("expected 1 roundtripped SSE event")
+    }
+    Test::assert_eq(r0._.data, "hello\nworld")
+}
+
+meta[Test::Case]
+fn http_client_mock_transport_staged_streaming() -> () {
+    with Client::mock(\req -> {
+        let reply = "echo:{req._.head._.target}:"
+        let mut b = Bytes::Builder::create()
+        Bytes::Builder::push_str(mut b, reply)
+        Bytes::Builder::push(mut b, req._.body)
+        Ok(Http::Response::(.{
+            head: Http::ResponseHead::(.{
+                status: Http::StatusCodes::CREATED,
+                headers: Http::headers_from([("X-Mock", "1")]),
+            }),
+            body: Bytes::Builder::finish(ref b),
+        }))
+    })
+
+    let (head, body) = Test::expect_ok(Client::send(
+        "https://mock.local/items?k=1",
+        method: Http::Method::Post,
+        body: bytes"payload",
+    ))
+    defer Client::BodyStream::close(body)
+    Test::assert_eq(head._.status._, 201)
+    Test::assert_eq(Http::header_get(head._.headers, "x-mock"), Some("1"))
+    let c1 = Test::expect_ok(Client::BodyStream::read_chunk(ref body, 5))
+    let c2 = Test::expect_ok(Client::BodyStream::read_chunk(ref body, 100))
+    let c3 = Test::expect_ok(Client::BodyStream::read_chunk(ref body, 100))
+    Test::assert_eq(c1, bytes"echo:")
+    Test::assert_eq(c2, bytes"/items?k=1:payload")
+    Test::assert_eq(c3, bytes"")
+}
+
+meta[Test::Case]
+fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
+    Task::simulate(
+        seed: 7,
+        action: \->
+            Net::simulate(action: \-> {
+                with Tls::passthrough()
+
+                let addr = Net::SocketAddress::(.{ host: "127.0.0.1", port: 8080 })
+                let listener = Test::expect_ok(Net::Tcp::listen(addr))
+                let doc_bytes = bytes"0123456789"
+                let doc_etag = "\"v1\""
+
+                let (srv_res, cli_res) = Task::join(
+                    \-> {
+                        defer Net::Tcp::close_listener(listener)
+                        -- Handle 4 sequential client connections: Range 206, Range 416, ETag 304, SSE stream.
+                        for 0..4 {
+                            let (conn, _) = match Net::Tcp::accept(ref listener) {
+                                Ok(pair) -> pair
+                                Err(e) -> return Http::fail_net<()>(e)
+                            }
+                            Server::serve_connection(
+                                conn,
+                                \req, ref tcp, mut w ->
+                                    match req._.head._.target {
+                                        "/file" ->
+                                            Server::ResponseWriter::send_range_bytes(
+                                                mut w,
+                                                ref tcp,
+                                                req._.head._.headers,
+                                                "application/octet-stream",
+                                                doc_bytes,
+                                                etag: Some(doc_etag),
+                                            )
+                                        "/events" -> {
+                                            Server::ResponseWriter::start_sse(mut w, ref tcp)?
+                                            Server::ResponseWriter::write_sse_event(
+                                                mut w,
+                                                ref tcp,
+                                                Sse::Event::(.{ event: Some("tok"), data: "A" }),
+                                            )?
+                                            Server::ResponseWriter::write_sse_event(
+                                                mut w,
+                                                ref tcp,
+                                                Sse::Event::(.{ event: Some("tok"), data: "B" }),
+                                            )
+                                        }
+                                        _ ->
+                                            Server::ResponseWriter::send_text(
+                                                mut w,
+                                                ref tcp,
+                                                Http::StatusCodes::NOT_FOUND,
+                                                "missing",
+                                            )
+                                    },
+                            )?
+                        }
+                        Ok()
+                    },
+                    \-> {
+                        -- 1. Partial Range 206
+                        let (h1, b1) = Client::send_request(
+                            "http://127.0.0.1:8080/file",
+                            headers: Http::headers_from([("Range", "bytes=2-5")]),
+                        )?
+                        let d1 = Client::StreamBody::read_all(b1)?
+                        Test::assert_eq(h1._.status._, 206)
+                        Test::assert_eq(
+                            Http::header_get(h1._.headers, "content-range"),
+                            Some("bytes 2-5/10"),
+                        )
+                        Test::assert_eq(d1, bytes"2345")
+
+                        -- 2. Unsatisfiable Range 416
+                        let (h2, b2) = Client::send_request(
+                            "http://127.0.0.1:8080/file",
+                            headers: Http::headers_from([("Range", "bytes=50-60")]),
+                        )?
+                        let d2 = Client::StreamBody::read_all(b2)?
+                        Test::assert_eq(h2._.status._, 416)
+                        Test::assert_eq(
+                            Http::header_get(h2._.headers, "content-range"),
+                            Some("bytes */10"),
+                        )
+                        Test::assert_eq(d2, bytes"")
+
+                        -- 3. Conditional ETag 304 Not Modified
+                        let (h3, b3) = Client::send_request(
+                            "http://127.0.0.1:8080/file",
+                            headers: Http::headers_from([("If-None-Match", "W/\"v1\"")]),
+                        )?
+                        let d3 = Client::StreamBody::read_all(b3)?
+                        Test::assert_eq(h3._.status._, 304)
+                        Test::assert_eq(d3, bytes"")
+
+                        -- 4. Streaming chunked SSE consumed incrementally via StreamBody + Sse::Parser
+                        let (h4, mut b4) = Client::send_request("http://127.0.0.1:8080/events")?
+                        defer Client::StreamBody::close(b4)
+                        Test::assert_eq(h4._.status._, 200)
+                        let mut parser = Sse::Parser::create()
+                        let mut tokens: []str = []
+                        loop @diverge {
+                            let chunk = Client::StreamBody::read_chunk(mut b4, 16)?
+                            if len(chunk) == 0 {
+                                break
+                            }
+                            let evs = Sse::Parser::feed(mut parser, chunk)
+                            for evs as ev {
+                                Array::push(mut tokens, ev._.data)
+                            }
+                            recur()
+                        }
+                        Test::assert_eq(ref tokens, ["A", "B"])
+                        Ok()
+                    },
+                )
+                Test::expect_ok(srv_res)
+                Test::expect_ok(cli_res)
+            }),
+    )
+}
+
+meta[Test::Case]
+fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
+    -- Official RFC 6455 section 1.3 WebSocket accept key vector
+    Test::assert_eq(
+        Ws::sec_websocket_accept("dGhlIHNhbXBsZSBub25jZQ=="),
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+    )
+
+    -- Frame encode/parse with masking and 16-bit extended length (> 125 bytes)
+    let mut big = Bytes::Builder::with_capacity(300)
+    for 0..300 as i {
+        Bytes::Builder::push_u8(mut big, i & 0xFF)
+    }
+    let big_bytes = Bytes::Builder::finish(ref big)
+    let mask: [4]U8 = [0x37, 0xFA, 0x21, 0x3D]
+    let wire = Ws::encode_frame(
+        Ws::Frame::(.{ fin: true, opcode: Ws::Opcode::Binary, payload: big_bytes }),
+        Some(mask),
+    )
+    let Some(parsed, consumed) = Test::expect_ok(Ws::parse_frame(wire)) else {
+        panic("expected parsed WS frame")
+    }
+    Test::assert_eq(consumed, len(wire))
+    Test::assert_eq(parsed._.payload, big_bytes)
+
+    -- Full-duplex WSS over deterministic Task::simulate() + Net::simulate() + Tls::passthrough()
+    Task::simulate(
+        seed: 99,
+        action: \->
+            Net::simulate(action: \-> {
+                with Tls::passthrough()
+
+                let addr = Net::SocketAddress::(.{ host: "127.0.0.1", port: 9443 })
+                let listener = Test::expect_ok(Net::Tcp::listen(addr))
+
+                let (srv_res, cli_res) = Task::join(
+                    \-> {
+                        defer Net::Tcp::close_listener(listener)
+                        let (conn, _) = match Net::Tcp::accept(ref listener) {
+                            Ok(pair) -> pair
+                            Err(e) -> return Http::fail_net<[]str>(e)
+                        }
+                        Ws::accept(
+                            conn,
+                            \req_head, tx, rx -> {
+                                Test::assert_eq(req_head._.target, "/realtime")
+                                -- Concurrent server push while reading client frames (true full-duplex!)
+                                Result::ignore(Ws::send_text(tx, "server-hello"))
+                                var seen: []str = []
+                                loop @diverge {
+                                    match Ws::receive(rx) {
+                                        Ok(Some(Ws::Message::Text(t))) -> {
+                                            seen = Array::concat(seen, [t])
+                                            Result::ignore(Ws::send_text(tx, "ack:{t}"))
+                                            recur()
+                                        }
+                                        Ok(Some(Ws::Message::Binary(b))) -> {
+                                            Result::ignore(Ws::send_binary(tx, b))
+                                            recur()
+                                        }
+                                        Ok(Some(Ws::Message::Ping(_))) -> recur()
+                                        Ok(Some(Ws::Message::Close(..))) | Ok(None) -> break
+                                        _ -> break
+                                    }
+                                }
+                                seen
+                            },
+                            tls_config: Some(Tls::ServerConfig::(.{
+                                cert_pem: bytes"",
+                                key_pem: bytes"",
+                                alpn: ["http/1.1"],
+                            })),
+                        )
+                    },
+                    \->
+                        Ws::connect(
+                            "wss://127.0.0.1:9443/realtime",
+                            \tx, rx -> {
+                                Result::ignore(Ws::send_text(tx, "msg1"))
+                                Result::ignore(Ws::send(tx, Ws::Message::Ping(bytes"hb")))
+                                Result::ignore(Ws::send_binary(tx, bytes"\xDE\xAD\xBE\xEF"))
+                                Result::ignore(Ws::send_text(tx, "msg2"))
+
+                                var got_texts: []str = []
+                                var got_pong = false
+                                var got_bin = bytes""
+                                loop @diverge {
+                                    if len(got_texts) == 3 && got_pong && len(got_bin) == 4 {
+                                        break
+                                    }
+                                    match Ws::receive(rx) {
+                                        Ok(Some(Ws::Message::Text(t))) -> {
+                                            got_texts = Array::concat(got_texts, [t])
+                                            recur()
+                                        }
+                                        Ok(Some(Ws::Message::Pong(p))) -> {
+                                            if p == bytes"hb" {
+                                                got_pong = true
+                                            }
+                                            recur()
+                                        }
+                                        Ok(Some(Ws::Message::Binary(b))) -> {
+                                            got_bin = b
+                                            recur()
+                                        }
+                                        _ -> break
+                                    }
+                                }
+                                Ws::close(tx, 1000, "bye")
+                                (got_texts, got_pong, got_bin)
+                            },
+                        ),
+                )
+                let srv_seen = Test::expect_ok(srv_res)
+                Test::assert_eq(srv_seen, ["msg1", "msg2"])
+                let (cli_texts, cli_pong, cli_bin) = Test::expect_ok(cli_res)
+                Test::assert_eq(len(cli_texts), 3)
+                Test::assert(cli_pong)
+                Test::assert_eq(cli_bin, bytes"\xDE\xAD\xBE\xEF")
+            }),
+    )
+}
+
+meta[Test::Case]
+fn http_https_staged_client_with_timeout_over_simulated_net() -> () {
+    Task::simulate(
+        seed: 123,
+        action: \->
+            Net::simulate(action: \-> {
+                with Tls::passthrough()
+
+                let addr = Net::SocketAddress::(.{ host: "127.0.0.1", port: 8444 })
+                let listener = Test::expect_ok(Net::Tcp::listen(addr))
+
+                let (srv_res, cli_res) = Task::join(
+                    \-> {
+                        defer Net::Tcp::close_listener(listener)
+                        let (conn, _) = match Net::Tcp::accept(ref listener) {
+                            Ok(pair) -> pair
+                            Err(e) -> return Http::fail_net<()>(e)
+                        }
+                        let tls_res = Tls::Stream::accept(
+                            conn,
+                            Tls::ServerConfig::(.{
+                                cert_pem: bytes"",
+                                key_pem: bytes"",
+                                alpn: ["http/1.1"],
+                            }),
+                        )
+                        let mut stream = match tls_res {
+                            Ok(s) -> s
+                            Err(e) -> {
+                                let tmp: !<bool, Tls::Error> = Err(e)
+                                let _ = tmp?
+                                return Ok()
+                            }
+                        }
+                        defer Tls::Stream::close(stream)
+                        match Tls::Stream::read(mut stream, 4096) {
+                            Ok(_) | Err(_) -> ()
+                        }
+                        let resp_head = Wire::encode_response_head(Http::ResponseHead::(.{
+                            status: Http::StatusCodes::OK,
+                            headers: Http::headers_from([("Content-Length", "9")]),
+                        }))?
+                        Result::ignore(Tls::Stream::write_all(ref stream, resp_head))
+                        Result::ignore(Tls::Stream::write_all(ref stream, bytes"https-ok!"))
+                        Result::ignore(Tls::Stream::shutdown(ref stream))
+                        Ok()
+                    },
+                    \-> {
+                        let timed = Task::timeout(
+                            ms: 5000,
+                            action: \->
+                                match Client::send_request("https://127.0.0.1:8444/secure") {
+                                    Ok(head, body) -> match Client::StreamBody::read_all(body) {
+                                        Ok(data) -> Ok(head._.status._, data)
+                                        Err(err) -> Err(err)
+                                    }
+                                    Err(err) -> Err(err)
+                                },
+                        )
+                        match timed {
+                            Time::Timeout::Completed(Ok(status, body)) -> Ok(status, body)
+                            Time::Timeout::Completed(Err(err)) -> Err(err)
+                            Time::Timeout::TimedOut ->
+                                Err(Http::Error::ProtocolError("unexpected timeout"))
+                        }
+                    },
+                )
+                Test::expect_ok(srv_res)
+                let (status, body) = Test::expect_ok(cli_res)
+                Test::assert_eq(status, 200)
+                Test::assert_eq(body, bytes"https-ok!")
+            }),
+    )
+}

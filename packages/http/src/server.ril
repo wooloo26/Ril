@@ -1,0 +1,652 @@
+-- Streaming HTTP/1.1 server primitives (`http/server`).
+--
+-- Provides a streaming `ResponseWriter` with TCP backpressure, RFC 9110 `Range` (`206`/`416`)
+-- and `ETag` (`304`) helpers, SSE streaming helpers, and `serve_connection` / `serve` loops that
+-- gracefully swallow peer disconnects (`BrokenPipe` / `ConnectionReset`). Deliberately excludes
+-- routers, middleware frameworks, template engines, and auth/session layers.
+
+use std/net
+use std/task
+use pkg as Http
+use pkg/sse
+use pkg/wire
+
+-- Inclusive byte range (`start..=end`) resolved against a known resource length.
+pub type nom ByteRange(.{
+    start: U62,
+    end: U62,
+})
+
+-- Outcome of evaluating an HTTP `Range` header against a known resource length.
+pub type sum RangeResult {
+    Satisfiable(ByteRange)
+    Unsatisfiable
+}
+
+-- Evaluates an RFC 9110 single byte-range `Range: bytes=...` header against `total_len`.
+-- Returns `None` when the header is absent or uses an unsupported unit; `Some(Unsatisfiable)`
+-- signals `416 Range Not Satisfiable`.
+pub fn parse_range(header: str, total_len: U62) -> ?RangeResult {
+    let Some(spec) = String::strip_prefix(header, "bytes=") else {
+        return None
+    }
+    -- Multiple ranges (`a-b, c-d`) fall back to full representation when comma-separated.
+    if String::contains(spec, ",") {
+        return None
+    }
+    let Some(left, right) = String::split_once(spec, "-") else {
+        return None
+    }
+    if total_len == 0 {
+        return Some(RangeResult::Unsatisfiable)
+    }
+    let last_idx = total_len - 1
+    if len(left) == 0 {
+        -- Suffix range `bytes=-N` (last N bytes).
+        let Some(suffix) = Wire::parse_u62_dec(right) else {
+            return None
+        }
+        if suffix == 0 {
+            return Some(RangeResult::Unsatisfiable)
+        }
+        let start = if suffix >= total_len { 0 } else { total_len - suffix }
+        return Some(RangeResult::Satisfiable(ByteRange::(.{ start, end: last_idx })))
+    }
+    let Some(start) = Wire::parse_u62_dec(left) else {
+        return None
+    }
+    if start >= total_len {
+        return Some(RangeResult::Unsatisfiable)
+    }
+    if len(right) == 0 {
+        return Some(RangeResult::Satisfiable(ByteRange::(.{ start, end: last_idx })))
+    }
+    let Some(raw_end) = Wire::parse_u62_dec(right) else {
+        return None
+    }
+    if raw_end < start {
+        return Some(RangeResult::Unsatisfiable)
+    }
+    let end = if raw_end > last_idx { last_idx } else { raw_end }
+    Some(RangeResult::Satisfiable(ByteRange::(.{ start, end })))
+}
+
+-- Formats a `Content-Range` header value for a satisfiable `206 Partial Content` response.
+pub fn format_content_range(range: ByteRange, total_len: U62) -> str {
+    "bytes {range._.start}-{range._.end}/{total_len}"
+}
+
+-- Formats a `Content-Range` header value for a `416 Range Not Satisfiable` response.
+pub fn format_unsatisfiable_content_range(total_len: U62) -> str {
+    "bytes */{total_len}"
+}
+
+fn strip_weak_etag(tag: str) -> str {
+    let raw = String::encode_utf8(tag)
+    let n = len(raw)
+    var a: U62 = 0
+    loop
+    where a <= n {
+        if a >= n || (raw[a] != 32 && raw[a] != 9) {
+            break
+        }
+        a += 1
+        recur()
+    }
+    var b = n
+    loop
+    where a <= b && b <= n {
+        if b <= a || (raw[b - 1] != 32 && raw[b - 1] != 9) {
+            break
+        }
+        b -= 1
+        recur()
+    }
+    let t = String::decode_utf8(Bytes::from_slice(raw, a, b - a)) ?? ""
+    String::strip_prefix(t, "W/") ?? t
+}
+
+-- Reports whether `if_none_match` matches `etag` using RFC 9110 weak comparison (`*`, lists, `W/`).
+pub fn etag_matches(if_none_match: str, etag: str) -> bool {
+    let target = strip_weak_etag(etag)
+    if len(target) == 0 {
+        return false
+    }
+    let items = String::split(if_none_match, ",")
+    for items as item {
+        let cand = strip_weak_etag(item)
+        if cand == "*" || cand == target {
+            return true
+        }
+    }
+    false
+}
+
+-- Reports whether `err` represents a normal peer disconnect during server I/O.
+pub fn is_peer_disconnect(err: Http::Error) -> bool {
+    match err {
+        | Net::Error::BrokenPipe
+        | Net::Error::ConnectionReset
+        | Net::Error::UnexpectedEof
+        | Net::Error::Closed -> true
+        _ -> false
+    }
+}
+
+ref fn tcp_write_all(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !<(), Http::Error> {
+    let total = len(data)
+    var pos: U62 = 0
+    loop
+    where pos <= total {
+        if pos >= total {
+            break
+        }
+        let rem = total - pos
+        let n = match Net::Tcp::write_slice(ref tcp, data, pos, rem) {
+            Ok(k) -> k
+            Err(e) -> return Http::fail_net(e)
+        }
+        if n == 0 {
+            return Http::fail_net(Net::Error::BrokenPipe)
+        }
+        let step = if n > rem { rem } else { n }
+        pos += step
+        recur()
+    }
+    Ok()
+}
+
+type nom WriterState(.{
+    var head_sent: bool,
+    var finished: bool,
+    var chunked: bool,
+    var close_after: bool,
+    is_head_request: bool,
+})
+
+-- Streaming HTTP/1.1 response writer with automatic chunked or fixed-length framing and TCP backpressure.
+pub sub ResponseWriter {
+    use pkg as Http
+    use pkg/sse
+    use pkg/wire
+    use std/net
+
+    -- Linear streaming response writer borrowing a live connection's `Net::TcpStream`.
+    pub type(sub) nom ResponseWriter(.{
+        ref_state: (),
+        mut state: Super::WriterState,
+    })
+
+    -- Creates internal writer state for one HTTP exchange.
+    pkg fn create(close_after: bool, is_head_request: bool) -> new ResponseWriter {
+        ResponseWriter::(.{
+            ref_state: (),
+            mut state: Super::WriterState::(.{
+                var head_sent: false,
+                var finished: false,
+                var chunked: false,
+                var close_after,
+                is_head_request,
+            }),
+        })
+    }
+
+    -- Reports whether response headers have already been written.
+    pub ref fn is_head_sent(ref w: ResponseWriter) -> bool {
+        w._.state._.head_sent
+    }
+
+    -- Reports whether the response has been finalized.
+    pub ref fn is_finished(ref w: ResponseWriter) -> bool {
+        w._.state._.finished
+    }
+
+    -- Reports whether the server should close the TCP connection after this exchange.
+    pub ref fn should_close(ref w: ResponseWriter) -> bool {
+        w._.state._.close_after
+    }
+
+    -- Marks the connection to close after the current response completes.
+    pub mut fn set_close(mut w: ResponseWriter) -> () {
+        w._.state._.close_after = true
+    }
+
+    -- Writes the HTTP status line and headers to `tcp`.
+    -- Pass `content_length: Some(n)` for fixed-length responses, or `None` for streaming chunked output.
+    pub mut fn write_head(
+        mut w: ResponseWriter,
+        ref tcp: Net::TcpStream,
+        status: Http::Status,
+        headers: Http::Headers = Http::headers_empty(),
+        content_length: ?U62 = None,
+    ) @Net::Tcp -> !<(), Http::Error> {
+        if w._.state._.head_sent {
+            return Err(Http::Error::ProtocolError("HTTP response head already sent"))
+        }
+        var hdrs = headers
+        let code = status._
+        let bodyless = (in(code, 100..=199)) || code == 204 || code == 304
+        if !bodyless {
+            match content_length {
+                Some(n) -> {
+                    hdrs = Http::header_set(hdrs, "Content-Length", "{n}")
+                    w._.state._.chunked = false
+                }
+                None ->
+                    match {
+                        !Http::header_has(hdrs, "content-length") &&
+                            !Http::header_has(hdrs, "transfer-encoding") -> {
+                            hdrs = Http::header_set(hdrs, "Transfer-Encoding", "chunked")
+                            w._.state._.chunked = true
+                        }
+                        Http::header_has(hdrs, "transfer-encoding") -> w._.state._.chunked = true
+                        _ -> ()
+                    }
+            }
+        }
+        if w._.state._.close_after && !Http::header_has(hdrs, "connection") {
+            hdrs = Http::header_set(hdrs, "Connection", "close")
+        }
+        let wire = Wire::encode_response_head(Http::ResponseHead::(.{
+            status,
+            version: "HTTP/1.1",
+            headers: hdrs,
+        }))?
+        Super::tcp_write_all(ref tcp, wire)?
+        w._.state._.head_sent = true
+        if bodyless || w._.state._.is_head_request {
+            w._.state._.finished = true
+        }
+        Ok()
+    }
+
+    -- Streams a body chunk to `tcp`, automatically applying chunked framing when enabled.
+    pub mut fn write_chunk(
+        mut w: ResponseWriter,
+        ref tcp: Net::TcpStream,
+        data: bytes,
+    ) @Net::Tcp -> !<(), Http::Error> {
+        if w._.state._.finished {
+            return Ok()
+        }
+        if !w._.state._.head_sent {
+            write_head(mut w, ref tcp, Http::StatusCodes::OK)?
+        }
+        if w._.state._.is_head_request || len(data) == 0 {
+            return Ok()
+        }
+        if w._.state._.chunked {
+            Super::tcp_write_all(ref tcp, Wire::encode_chunk(data))
+        } else {
+            Super::tcp_write_all(ref tcp, data)
+        }
+    }
+
+    -- Writes the final chunked terminator (if chunked) and marks the response complete.
+    pub mut fn finish(mut w: ResponseWriter, ref tcp: Net::TcpStream)
+        @Net::Tcp -> !<(), Http::Error> {
+        if w._.state._.finished {
+            return Ok()
+        }
+        if !w._.state._.head_sent {
+            write_head(mut w, ref tcp, Http::StatusCodes::OK, content_length: Some(0))?
+            w._.state._.finished = true
+            return Ok()
+        }
+        if w._.state._.chunked && !w._.state._.is_head_request {
+            Super::tcp_write_all(ref tcp, Wire::CHUNKED_TERMINATOR)?
+        }
+        w._.state._.finished = true
+        Ok()
+    }
+
+    -- Sends a complete fixed-length binary response in one call.
+    pub mut fn send_bytes(
+        mut w: ResponseWriter,
+        ref tcp: Net::TcpStream,
+        status: Http::Status,
+        content_type: str,
+        body: bytes,
+        headers: Http::Headers = Http::headers_empty(),
+    ) @Net::Tcp -> !<(), Http::Error> {
+        let hdrs = Http::header_set(headers, "Content-Type", content_type)
+        write_head(mut w, ref tcp, status, headers: hdrs, content_length: Some(len(body)))?
+        if len(body) > 0 && !w._.state._.is_head_request {
+            Super::tcp_write_all(ref tcp, body)?
+        }
+        w._.state._.finished = true
+        Ok()
+    }
+
+    -- Sends a complete UTF-8 text response.
+    pub mut fn send_text(
+        mut w: ResponseWriter,
+        ref tcp: Net::TcpStream,
+        status: Http::Status,
+        body: str,
+        headers: Http::Headers = Http::headers_empty(),
+    ) @Net::Tcp -> !<(), Http::Error> {
+        send_bytes(
+            mut w,
+            ref tcp,
+            status,
+            "text/plain; charset=utf-8",
+            String::encode_utf8(body),
+            headers,
+        )
+    }
+
+    -- Serves `full_body` with built-in RFC 9110 `ETag` (`304`) and `Range` (`206` / `416`) support.
+    pub mut fn send_range_bytes(
+        mut w: ResponseWriter,
+        ref tcp: Net::TcpStream,
+        req_headers: Http::Headers,
+        content_type: str,
+        full_body: bytes,
+        etag: ?str = None,
+        headers: Http::Headers = Http::headers_empty(),
+    ) @Net::Tcp -> !<(), Http::Error> {
+        var hdrs = Http::header_set(headers, "Accept-Ranges", "bytes")
+        match etag {
+            Some(tag) -> {
+                hdrs = Http::header_set(hdrs, "ETag", tag)
+                match Http::header_get(req_headers, "if-none-match") {
+                    Some(inm) if Super::etag_matches(inm, tag) -> {
+                        write_head(mut w, ref tcp, Http::StatusCodes::NOT_MODIFIED, headers: hdrs)?
+                        return Ok()
+                    }
+                    _ -> ()
+                }
+            }
+            None -> ()
+        }
+        let total = len(full_body)
+        match Http::header_get(req_headers, "range") {
+            Some(range_hdr) -> match Super::parse_range(range_hdr, total) {
+                Some(Super::RangeResult::Satisfiable(r)) -> {
+                    let start = r._.start
+                    let end = r._.end
+                    if in(end, start..total) {
+                        let slice_len = end - start + 1
+                        let slice = Bytes::from_slice(full_body, start, slice_len)
+                        hdrs =
+                            Http::header_set(
+                                hdrs,
+                                "Content-Range",
+                                Super::format_content_range(r, total),
+                            )
+                        send_bytes(
+                            mut w,
+                            ref tcp,
+                            Http::StatusCodes::PARTIAL_CONTENT,
+                            content_type,
+                            slice,
+                            hdrs,
+                        )
+                    } else {
+                        send_bytes(
+                            mut w,
+                            ref tcp,
+                            Http::StatusCodes::OK,
+                            content_type,
+                            full_body,
+                            hdrs,
+                        )
+                    }
+                }
+                Some(Super::RangeResult::Unsatisfiable) -> {
+                    hdrs =
+                        Http::header_set(
+                            hdrs,
+                            "Content-Range",
+                            Super::format_unsatisfiable_content_range(total),
+                        )
+                    write_head(
+                        mut w,
+                        ref tcp,
+                        Http::StatusCodes::RANGE_NOT_SATISFIABLE,
+                        headers: hdrs,
+                        content_length: Some(0),
+                    )?
+                    w._.state._.finished = true
+                    Ok()
+                }
+                None ->
+                    send_bytes(
+                        mut w,
+                        ref tcp,
+                        Http::StatusCodes::OK,
+                        content_type,
+                        full_body,
+                        hdrs,
+                    )
+            }
+            None -> send_bytes(mut w, ref tcp, Http::StatusCodes::OK, content_type, full_body, hdrs)
+        }
+    }
+
+    -- Writes the standard `text/event-stream` response headers for streaming SSE output.
+    pub mut fn start_sse(
+        mut w: ResponseWriter,
+        ref tcp: Net::TcpStream,
+        headers: Http::Headers = Http::headers_empty(),
+    ) @Net::Tcp -> !<(), Http::Error> {
+        var hdrs = Http::header_set(headers, "Content-Type", "text/event-stream")
+        hdrs = Http::header_set(hdrs, "Cache-Control", "no-cache")
+        write_head(mut w, ref tcp, Http::StatusCodes::OK, headers: hdrs, content_length: None)
+    }
+
+    -- Streams a single formatted SSE event chunk to `tcp`.
+    pub mut fn write_sse_event(
+        mut w: ResponseWriter,
+        ref tcp: Net::TcpStream,
+        ev: Sse::Event,
+    ) @Net::Tcp -> !<(), Http::Error> {
+        write_chunk(mut w, ref tcp, Sse::format_event(ev))
+    }
+}
+
+pub use ResponseWriter::ResponseWriter
+
+mut fn read_request_from_buf(
+    ref tcp: Net::TcpStream,
+    mut buf: []U8,
+    limits: Wire::Limits,
+) @Net::Tcp -> !<?Http::Request, Http::Error> {
+    -- 1. Read until complete request head is buffered.
+    var head_opt: ?Http::RequestHead = None
+    loop @diverge {
+        let cur = Bytes::from_slice(ref buf, 0, len(ref buf))
+        match Wire::parse_request_head(cur, limits)? {
+            Some(head, consumed) -> {
+                let cur_len = len(cur)
+                let tail = if consumed < cur_len {
+                    Bytes::from_slice(cur, consumed, cur_len - consumed)
+                } else {
+                    bytes""
+                }
+                Array::clear(mut buf)
+                for tail as byte {
+                    Array::push(mut buf, byte)
+                }
+                head_opt = Some(head)
+                break
+            }
+            None -> {
+                let chunk = match Net::Tcp::read(ref tcp, 8192) {
+                    Ok(c) -> c
+                    Err(e) -> return Http::fail_net(e)
+                }
+                if len(chunk) == 0 {
+                    if len(ref buf) == 0 {
+                        return Ok(None)
+                    }
+                    return Http::fail_net(Net::Error::UnexpectedEof)
+                }
+                for 0..len(chunk) as i {
+                    Array::push(mut buf, chunk[i])
+                }
+                recur()
+            }
+        }
+    }
+    let Some(head) = head_opt else {
+        return Ok(None)
+    }
+    -- 2. Read request body according to validated framing.
+    let framing = Wire::request_framing(head)?
+    let body = match framing {
+        Wire::BodyFraming::Empty -> bytes""
+        Wire::BodyFraming::ContentLength(need) -> {
+            if need > limits._.max_body_bytes {
+                return Err(Http::Error::BodyTooLarge(limits._.max_body_bytes))
+            }
+            loop @diverge {
+                if len(ref buf) >= need {
+                    break
+                }
+                let chunk = match Net::Tcp::read(ref tcp, 16384) {
+                    Ok(c) -> c
+                    Err(e) -> return Http::fail_net(e)
+                }
+                if len(chunk) == 0 {
+                    return Http::fail_net(Net::Error::UnexpectedEof)
+                }
+                for 0..len(chunk) as i {
+                    Array::push(mut buf, chunk[i])
+                }
+                recur()
+            }
+            let out = Bytes::from_slice(ref buf, 0, need)
+            let rem = len(ref buf) - need
+            let tail = Bytes::from_slice(ref buf, need, rem)
+            Array::clear(mut buf)
+            for 0..rem as i {
+                Array::push(mut buf, tail[i])
+            }
+            out
+        }
+        Wire::BodyFraming::Chunked -> {
+            let mut dec = Wire::ChunkedDecoder::create(limits._.max_body_bytes)
+            let mut out = Bytes::Builder::create()
+            let initial = Bytes::from_slice(ref buf, 0, len(ref buf))
+            Array::clear(mut buf)
+            let (p0, done0) = Wire::ChunkedDecoder::feed(mut dec, initial)?
+            if len(p0) > 0 {
+                Bytes::Builder::push(mut out, p0)
+            }
+            var done = done0
+            loop @diverge {
+                if done {
+                    break
+                }
+                let chunk = match Net::Tcp::read(ref tcp, 16384) {
+                    Ok(c) -> c
+                    Err(e) -> return Http::fail_net(e)
+                }
+                if len(chunk) == 0 {
+                    return Http::fail_net(Net::Error::UnexpectedEof)
+                }
+                let (part, is_done) = Wire::ChunkedDecoder::feed(mut dec, chunk)?
+                if len(part) > 0 {
+                    Bytes::Builder::push(mut out, part)
+                }
+                done = is_done
+                recur()
+            }
+            let leftover = Wire::ChunkedDecoder::remaining_bytes(ref dec)
+            for 0..len(leftover) as i {
+                Array::push(mut buf, leftover[i])
+            }
+            Bytes::Builder::finish(ref out)
+        }
+        Wire::BodyFraming::CloseDelimited -> bytes""
+    }
+    Ok(Some(Http::Request::(.{ head, body })))
+}
+
+-- Serves one or more HTTP/1.1 requests over `stream` (supporting keep-alive and graceful
+-- peer disconnect handling), closing `stream` automatically on exit.
+pub fn serve_connection<@E>(
+    stream: Net::TcpStream,
+    handler: fn(Http::Request, ref Net::TcpStream, mut ResponseWriter)
+        @Net::Tcp @E &.. -> !<(), Http::Error>,
+    limits: Wire::Limits = Wire::Limits::(.{}),
+) @Net::Tcp @E -> !<(), Http::Error> {
+    defer Net::Tcp::close_stream(stream)
+    let mut buf: []U8 = []
+    loop @diverge {
+        let req_opt = match read_request_from_buf(ref stream, mut buf, limits) {
+            Ok(opt) -> opt
+            Err(err) -> {
+                if is_peer_disconnect(err) {
+                    return Ok()
+                }
+                return Err(err)
+            }
+        }
+        let Some(req) = req_opt else {
+            return Ok()
+        }
+        let conn_hdr = Http::header_get(req._.head._.headers, "connection") ?? ""
+        let conn_low = Http::ascii_lower(conn_hdr)
+        let close_after = (req._.head._.version == "HTTP/1.0" &&
+            !String::contains(conn_low, "keep-alive")) ||
+            String::contains(conn_low, "close")
+        let is_head = req._.head._.method == Http::Method::Head
+        let mut writer = ResponseWriter::create(close_after, is_head)
+        match handler(req, ref stream, mut writer) {
+            Ok() -> ()
+            Err(err) -> {
+                if is_peer_disconnect(err) {
+                    return Ok()
+                }
+                return Err(err)
+            }
+        }
+        match ResponseWriter::finish(mut writer, ref stream) {
+            Ok() -> ()
+            Err(err) -> {
+                if is_peer_disconnect(err) {
+                    return Ok()
+                }
+                return Err(err)
+            }
+        }
+        if ResponseWriter::should_close(ref writer) {
+            return Ok()
+        }
+        recur()
+    }
+}
+
+-- Accepts up to `max_connections` (or unlimited when `None`) TCP connections from `listener`
+-- and serves each concurrently inside a structured `Task::scope()`.
+pub ref fn serve<@E>(
+    ref listener: Net::TcpListener,
+    handler: fn(Http::Request, ref Net::TcpStream, mut ResponseWriter)
+        @Net::Tcp @E &no(up) -> !<(), Http::Error>,
+    limits: Wire::Limits = Wire::Limits::(.{}),
+    max_connections: ?U62 = None,
+) @Task @Net::Tcp @E -> !<(), Http::Error> {
+    with Task::scope() as mut scope
+    var served: U62 = 0
+    loop @diverge {
+        match max_connections {
+            Some(cap) if served >= cap -> break
+            _ -> ()
+        }
+        let (conn, _) = match Net::Tcp::accept(ref listener) {
+            Ok(pair) -> pair
+            Err(err) -> return Http::fail_net(err)
+        }
+        if served < 4611686018427387903 {
+            served += 1
+        }
+        Task::spawn(mut scope, \-> {
+            Result::ignore(serve_connection(conn, handler, limits))
+        })
+        recur()
+    }
+    Ok()
+}

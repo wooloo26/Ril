@@ -1,0 +1,345 @@
+-- MIME type registry and RFC 7578 `multipart/form-data` streaming codec (`http/mime`).
+--
+-- Pure-Ril across all 5 targets.
+
+use pkg as Http
+use pkg/wire
+
+-- Resolves a common file extension (with or without leading `.`) to its canonical MIME type.
+pub fn from_extension(ext: str) -> str {
+    let stripped = String::strip_prefix(ext, ".") ?? ext
+    let clean = Http::ascii_lower(stripped)
+    match clean {
+        "html" | "htm" -> "text/html; charset=utf-8"
+        "css" -> "text/css; charset=utf-8"
+        "js" | "mjs" -> "text/javascript; charset=utf-8"
+        "json" -> "application/json; charset=utf-8"
+        "xml" -> "application/xml; charset=utf-8"
+        "txt" | "log" -> "text/plain; charset=utf-8"
+        "md" | "markdown" -> "text/markdown; charset=utf-8"
+        "csv" -> "text/csv; charset=utf-8"
+        "toml" -> "application/toml"
+        "yaml" | "yml" -> "application/yaml"
+        "svg" -> "image/svg+xml"
+        "png" -> "image/png"
+        "jpg" | "jpeg" -> "image/jpeg"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "avif" -> "image/avif"
+        "ico" -> "image/x-icon"
+        "pdf" -> "application/pdf"
+        "zip" -> "application/zip"
+        "tar" -> "application/x-tar"
+        "gz" -> "application/gzip"
+        "zst" -> "application/zstd"
+        "wasm" -> "application/wasm"
+        "cbor" -> "application/cbor"
+        "mp3" -> "audio/mpeg"
+        "wav" -> "audio/wav"
+        "ogg" | "opus" -> "audio/ogg"
+        "mp4" -> "video/mp4"
+        "webm" -> "video/webm"
+        "woff" -> "font/woff"
+        "woff2" -> "font/woff2"
+        "ttf" -> "font/ttf"
+        "otf" -> "font/otf"
+        "ril" -> "text/plain; charset=utf-8"
+        _ -> "application/octet-stream"
+    }
+}
+
+-- Infers a MIME type from a file path or filename using its trailing extension.
+pub fn from_path(path: str) -> str {
+    let raw = String::encode_utf8(path)
+    var i = len(raw)
+    loop {
+        if i == 0 {
+            break
+        }
+        i -= 1
+        let c = raw[i]
+        if c == 47 || c == 92 {
+            break
+        }
+        if c == 46 {
+            let ext = String::decode_utf8(Bytes::from_slice(raw, i + 1, len(raw) - (i + 1))) ?? ""
+            return from_extension(ext)
+        }
+        recur()
+    }
+    "application/octet-stream"
+}
+
+-- Reports whether `mime` represents a textual content type.
+pub fn is_text(mime: str) -> bool {
+    let low = Http::ascii_lower(mime)
+    String::starts_with(low, "text/") || String::starts_with(low, "application/json") ||
+        String::starts_with(low, "application/xml") ||
+        String::starts_with(low, "application/toml") ||
+        String::starts_with(low, "application/yaml") ||
+        String::starts_with(low, "image/svg+xml")
+}
+
+-- Parsed metadata of a single `multipart/form-data` part.
+pub type nom PartHead(.{
+    name: str,
+    filename: ?str = None,
+    content_type: ?str = None,
+    headers: Http::Headers = Http::headers_empty(),
+})
+
+-- Complete `multipart/form-data` part with metadata and payload bytes.
+pub type nom Part(.{
+    head: PartHead,
+    body: bytes,
+})
+
+fn trim_ws(s: str) -> str {
+    let raw = String::encode_utf8(s)
+    let n = len(raw)
+    var a: U62 = 0
+    loop
+    where a <= n {
+        if a >= n || (raw[a] != 32 && raw[a] != 9) {
+            break
+        }
+        a += 1
+        recur()
+    }
+    var b = n
+    loop
+    where a <= b && b <= n {
+        if b <= a || (raw[b - 1] != 32 && raw[b - 1] != 9) {
+            break
+        }
+        b -= 1
+        recur()
+    }
+    String::decode_utf8(Bytes::from_slice(raw, a, b - a)) ?? ""
+}
+
+fn unquote_param(v: str) -> str {
+    let t = trim_ws(v)
+    match String::strip_prefix(t, "\"") {
+        Some(rest) -> String::strip_suffix(rest, "\"") ?? t
+        None -> t
+    }
+}
+
+-- Extracts the `boundary=...` parameter from a `Content-Type: multipart/...` header value.
+pub fn parse_boundary(content_type: str) -> ?str {
+    let parts = String::split(content_type, ";")
+    for 1..len(parts) as i {
+        let seg = trim_ws(parts[i])
+        let Some(raw_k, raw_v) = String::split_once(seg, "=") else {
+            continue
+        }
+        let key = Http::ascii_lower(trim_ws(raw_k))
+        if key == "boundary" {
+            let val = unquote_param(raw_v)
+            if len(val) > 0 && len(val) <= 70 && Http::is_valid_header_value(val) {
+                return Some(val)
+            }
+            return None
+        }
+    }
+    None
+}
+
+fn parse_content_disposition(value: str) -> (str, ?str) {
+    let segs = String::split(value, ";")
+    var name = ""
+    var filename: ?str = None
+    for 1..len(segs) as i {
+        let seg = trim_ws(segs[i])
+        let Some(raw_k, raw_v) = String::split_once(seg, "=") else {
+            continue
+        }
+        let key = Http::ascii_lower(trim_ws(raw_k))
+        let val = unquote_param(raw_v)
+        match key {
+            "name" -> name = val
+            "filename" -> filename = Some(val)
+            _ -> ()
+        }
+    }
+    (name, filename)
+}
+
+fn find_bytes(haystack: bytes, needle: bytes, from: U62) -> ?U62 {
+    let hlen = len(haystack)
+    let nlen = len(needle)
+    if nlen == 0 {
+        return Some(from)
+    }
+    if nlen > hlen || from > hlen - nlen {
+        return None
+    }
+    let last = hlen - nlen
+    var i = from
+    loop
+    where i <= last {
+        var matched = true
+        for 0..nlen as j {
+            if haystack[i + j] != needle[j] {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            return Some(i)
+        }
+        if i >= last {
+            break
+        }
+        i += 1
+        recur()
+    }
+    None
+}
+
+fn parse_part_headers(raw_head: bytes) -> !<PartHead, Http::Error> {
+    let Some(text) = String::decode_utf8(raw_head) else {
+        return Err(Http::Error::InvalidHeader("non-UTF-8 multipart header"))
+    }
+    let lines = String::split(text, "\r\n")
+    var headers = Http::headers_empty()
+    for lines as line {
+        if len(line) == 0 {
+            continue
+        }
+        let Some(raw_n, raw_v) = String::split_once(line, ":") else {
+            return Err(Http::Error::InvalidHeader("malformed multipart header line"))
+        }
+        let name = trim_ws(raw_n)
+        let value = trim_ws(raw_v)
+        headers = Http::header_append(headers, name, value)
+    }
+    let (name, filename) = match Http::header_get(headers, "content-disposition") {
+        Some(cd) -> parse_content_disposition(cd)
+        None -> ("", None)
+    }
+    let content_type = Http::header_get(headers, "content-type")
+    Ok(PartHead::(.{ name, filename, content_type, headers }))
+}
+
+-- Parses all parts from a `multipart/form-data` payload delimited by `boundary`.
+pub fn parse_multipart(
+    body: bytes,
+    boundary: str,
+    max_parts: U62 = 256,
+) -> new !<[]Part, Http::Error> {
+    if len(boundary) == 0 || !Http::is_valid_header_value(boundary) {
+        return Err(Http::Error::MalformedMessage("invalid multipart boundary"))
+    }
+    let first_delim = String::encode_utf8("--{boundary}")
+    let next_delim = String::encode_utf8("\r\n--{boundary}")
+    let blen = len(body)
+    let fd_len = len(first_delim)
+    let nd_len = len(next_delim)
+    let Some(start0) = find_bytes(body, first_delim, 0) else {
+        return Err(Http::Error::MalformedMessage("missing opening multipart boundary"))
+    }
+    if start0 > blen || blen - start0 < fd_len {
+        return Err(Http::Error::MalformedMessage("truncated multipart boundary"))
+    }
+    var pos: U62 = start0 + fd_len
+    let mut parts: []Part = []
+    loop {
+        if pos > blen || blen - pos < 2 {
+            return Err(Http::Error::MalformedMessage("truncated multipart stream"))
+        }
+        if body[pos] == 45 && body[pos + 1] == 45 {
+            break
+        }
+        if body[pos] != 13 || body[pos + 1] != 10 {
+            return Err(Http::Error::MalformedMessage("expected CRLF after multipart boundary"))
+        }
+        pos += 2
+        if len(ref parts) >= max_parts {
+            return Err(Http::Error::ProtocolError("multipart part count exceeds limit"))
+        }
+        if pos > blen {
+            return Err(Http::Error::MalformedMessage("truncated multipart part"))
+        }
+        let rem_len = blen - pos
+        let Some(rel_sep) = Wire::find_header_end(Bytes::from_slice(body, pos, rem_len)) else {
+            return Err(Http::Error::MalformedMessage("unterminated multipart part headers"))
+        }
+        if rel_sep > rem_len || rem_len - rel_sep < 4 {
+            return Err(Http::Error::MalformedMessage("unterminated multipart part headers"))
+        }
+        let head = parse_part_headers(Bytes::from_slice(body, pos, rel_sep))?
+        let data_start = pos + rel_sep + 4
+        let Some(delim_pos) = find_bytes(body, next_delim, data_start) else {
+            return Err(Http::Error::MalformedMessage("missing closing multipart boundary"))
+        }
+        if !in(delim_pos, data_start..=blen) || blen - delim_pos < nd_len {
+            return Err(Http::Error::MalformedMessage("malformed closing multipart boundary"))
+        }
+        let payload = Bytes::from_slice(body, data_start, delim_pos - data_start)
+        Array::push(mut parts, Part::(.{ head, body: payload }))
+        pos = delim_pos + nd_len
+        recur()
+    }
+    Ok(parts)
+}
+
+-- Encodes the wire header prefix for a single streaming multipart part.
+pub fn encode_part_header(boundary: str, head: PartHead) -> !<bytes, Http::Error> {
+    if len(boundary) == 0 || !Http::is_valid_header_value(boundary) {
+        return Err(Http::Error::MalformedMessage("invalid multipart boundary"))
+    }
+    if !Http::is_valid_header_value(head._.name) {
+        return Err(Http::Error::InvalidHeader("invalid multipart field name"))
+    }
+    let mut b = Bytes::Builder::with_capacity(128)
+    Bytes::Builder::push(mut b, bytes"--")
+    Bytes::Builder::push_str(mut b, boundary)
+    Bytes::Builder::push(mut b, bytes"\r\nContent-Disposition: form-data; name=\"")
+    Bytes::Builder::push_str(mut b, head._.name)
+    Bytes::Builder::push_u8(mut b, 34)
+    match head._.filename {
+        Some(fname) -> {
+            if !Http::is_valid_header_value(fname) {
+                return Err(Http::Error::InvalidHeader("invalid multipart filename"))
+            }
+            Bytes::Builder::push(mut b, bytes"; filename=\"")
+            Bytes::Builder::push_str(mut b, fname)
+            Bytes::Builder::push_u8(mut b, 34)
+        }
+        None -> ()
+    }
+    Bytes::Builder::push(mut b, bytes"\r\n")
+    match head._.content_type {
+        Some(ct) -> {
+            if !Http::is_valid_header_value(ct) {
+                return Err(Http::Error::InvalidHeader("invalid multipart content-type"))
+            }
+            Bytes::Builder::push(mut b, bytes"Content-Type: ")
+            Bytes::Builder::push_str(mut b, ct)
+            Bytes::Builder::push(mut b, bytes"\r\n")
+        }
+        None -> ()
+    }
+    Bytes::Builder::push(mut b, bytes"\r\n")
+    Ok(Bytes::Builder::finish(ref b))
+}
+
+-- Encodes the closing boundary bytes for a streaming multipart stream.
+pub fn encode_closing_boundary(boundary: str) -> bytes {
+    String::encode_utf8("--{boundary}--\r\n")
+}
+
+-- Encodes `parts` into a complete `multipart/form-data` body delimited by `boundary`.
+pub fn encode_multipart(boundary: str, parts: []Part) -> !<bytes, Http::Error> {
+    let mut b = Bytes::Builder::create()
+    for parts as part {
+        let hdr = encode_part_header(boundary, part._.head)?
+        Bytes::Builder::push(mut b, hdr)
+        Bytes::Builder::push(mut b, part._.body)
+        Bytes::Builder::push(mut b, bytes"\r\n")
+    }
+    Bytes::Builder::push(mut b, encode_closing_boundary(boundary))
+    Ok(Bytes::Builder::finish(ref b))
+}

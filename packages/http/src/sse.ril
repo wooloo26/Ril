@@ -1,0 +1,212 @@
+-- Incremental Server-Sent Events (WHATWG SSE) parser and formatter (`http/sse`).
+--
+-- Pure-Ril across all 5 targets; suitable for streaming AI/LLM token responses and live server
+-- push feeds.
+
+use pkg/wire
+
+-- Single decoded or outbound Server-Sent Event.
+pub type nom Event(.{
+    event: ?str = None,
+    data: str = "",
+    id: ?str = None,
+    retry_ms: ?U62 = None,
+})
+
+-- Formats `ev` into canonical SSE wire bytes terminated by `\n\n`.
+pub fn format_event(ev: Event) -> bytes {
+    let mut b = Bytes::Builder::with_capacity(64)
+    match ev._.event {
+        Some(name) -> {
+            Bytes::Builder::push(mut b, bytes"event: ")
+            Bytes::Builder::push_str(mut b, name)
+            Bytes::Builder::push_u8(mut b, 10)
+        }
+        None -> ()
+    }
+    match ev._.id {
+        Some(id) -> {
+            Bytes::Builder::push(mut b, bytes"id: ")
+            Bytes::Builder::push_str(mut b, id)
+            Bytes::Builder::push_u8(mut b, 10)
+        }
+        None -> ()
+    }
+    match ev._.retry_ms {
+        Some(ms) -> {
+            Bytes::Builder::push(mut b, bytes"retry: ")
+            Bytes::Builder::push_str(mut b, "{ms}")
+            Bytes::Builder::push_u8(mut b, 10)
+        }
+        None -> ()
+    }
+    let lines = String::split(ev._.data, "\n")
+    for lines as line {
+        Bytes::Builder::push(mut b, bytes"data: ")
+        Bytes::Builder::push_str(mut b, line)
+        Bytes::Builder::push_u8(mut b, 10)
+    }
+    Bytes::Builder::push_u8(mut b, 10)
+    Bytes::Builder::finish(ref b)
+}
+
+-- Formats an SSE heartbeat comment line (`: <comment>\n\n`).
+pub fn format_comment(comment: str) -> bytes {
+    let mut b = Bytes::Builder::with_capacity(len(comment) + 4)
+    Bytes::Builder::push(mut b, bytes": ")
+    Bytes::Builder::push_str(mut b, comment)
+    Bytes::Builder::push(mut b, bytes"\n\n")
+    Bytes::Builder::finish(ref b)
+}
+
+-- Incremental streaming WHATWG SSE parser supporting arbitrary chunk boundaries, LF/CRLF/CR,
+-- comments, multi-line `data:`, `event:`, `id:`, and `retry:`.
+pub sub Parser {
+    use pkg/wire
+
+    -- Mutable streaming SSE parser state.
+    pub type(sub) nom Parser(.{
+        mut line_buf: []U8,
+        var skip_next_lf: bool,
+        var has_data: bool,
+        mut data_lines: []str,
+        var cur_event: ?str,
+        var last_id: ?str,
+        var cur_retry: ?U62,
+    })
+
+    -- Creates a fresh incremental SSE parser.
+    pub fn create() -> new Parser {
+        Parser::(.{
+            mut line_buf: [],
+            var skip_next_lf: false,
+            var has_data: false,
+            mut data_lines: [],
+            var cur_event: None,
+            var last_id: None,
+            var cur_retry: None,
+        })
+    }
+
+    -- Returns the most recent `id:` observed across events (`Last-Event-ID`).
+    pub ref fn last_event_id(ref p: Parser) -> ?str {
+        p._.last_id
+    }
+
+    mut fn dispatch(mut p: Parser, mut out: []Super::Event) -> () {
+        if p._.has_data {
+            let mut joined = Bytes::Builder::create()
+            let n = len(ref p._.data_lines)
+            for 0..n as i {
+                if i > 0 {
+                    Bytes::Builder::push_u8(mut joined, 10)
+                }
+                Bytes::Builder::push_str(mut joined, p._.data_lines[i])
+            }
+            let data = String::decode_utf8(Bytes::Builder::finish(ref joined)) ?? ""
+            Array::push(
+                mut out,
+                Super::Event::(.{
+                    event: p._.cur_event,
+                    data,
+                    id: p._.last_id,
+                    retry_ms: p._.cur_retry,
+                }),
+            )
+        }
+        p._.has_data = false
+        Array::clear(mut p._.data_lines)
+        p._.cur_event = None
+        p._.cur_retry = None
+    }
+
+    mut fn process_line(mut p: Parser, line: str, mut out: []Super::Event) -> () {
+        if len(line) == 0 {
+            dispatch(mut p, mut out)
+            return
+        }
+        if String::starts_with(line, ":") {
+            return
+        }
+        let (field, raw_val) = match String::split_once(line, ":") {
+            Some(f, v) -> (f, v)
+            None -> (line, "")
+        }
+        -- Strip at most one leading ASCII space per WHATWG SSE spec.
+        let value = String::strip_prefix(raw_val, " ") ?? raw_val
+        match field {
+            "data" -> {
+                p._.has_data = true
+                Array::push(mut p._.data_lines, value)
+            }
+            "event" -> p._.cur_event = Some(value)
+            "id" -> {
+                let raw = String::encode_utf8(value)
+                var has_nul = false
+                for 0..len(raw) as i {
+                    if raw[i] == 0 {
+                        has_nul = true
+                        break
+                    }
+                }
+                if !has_nul {
+                    p._.last_id = Some(value)
+                }
+            }
+            "retry" -> match Wire::parse_u62_dec(value) {
+                Some(ms) -> p._.cur_retry = Some(ms)
+                None -> ()
+            }
+            _ -> ()
+        }
+    }
+
+    -- Feeds arbitrary bytes into `p`, returning every complete `Event` dispatched by this chunk.
+    pub mut fn feed(mut p: Parser, chunk: bytes) -> new []Super::Event {
+        let mut out: []Super::Event = []
+        let n = len(chunk)
+        for 0..n as i {
+            let b = chunk[i]
+            if p._.skip_next_lf {
+                p._.skip_next_lf = false
+                if b == 10 {
+                    continue
+                }
+            }
+            if b == 10 || b == 13 {
+                if b == 13 {
+                    p._.skip_next_lf = true
+                }
+                let line = String::decode_utf8(Bytes::from_slice(
+                    ref p._.line_buf,
+                    0,
+                    len(ref p._.line_buf),
+                ))
+                    ?? ""
+                Array::clear(mut p._.line_buf)
+                process_line(mut p, line, mut out)
+            } else {
+                Array::push(mut p._.line_buf, b)
+            }
+        }
+        out
+    }
+
+    -- Flushes any pending line at EOF (per spec, an unterminated event without trailing blank line is dropped).
+    pub mut fn finish(mut p: Parser) -> new []Super::Event {
+        let mut out: []Super::Event = []
+        if len(ref p._.line_buf) > 0 {
+            let line = String::decode_utf8(Bytes::from_slice(
+                ref p._.line_buf,
+                0,
+                len(ref p._.line_buf),
+            ))
+                ?? ""
+            Array::clear(mut p._.line_buf)
+            process_line(mut p, line, mut out)
+        }
+        out
+    }
+}
+
+pub use Parser::Parser
