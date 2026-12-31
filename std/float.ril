@@ -198,54 +198,44 @@ pub fn to_int_exact<F: Float>(x: F) @gc -> ?int {
     }
 }
 
-meta let LEADING_ZEROS: []str = [
-    "",
-    "0",
-    "00",
-    "000",
-    "0000",
-    "00000",
-    "000000",
-    "0000000",
-    "00000000",
-    "000000000",
-    "0000000000",
-    "00000000000",
-    "000000000000",
-]
+meta let FRACTION_BITS = 52
+meta let EXPONENT_BIAS = 1023
+meta let HIDDEN_BIT = 1 << FRACTION_BITS
 
-fn pad_leading_zeros(text: str, width: 0..=12) @gc -> str {
-    let missing = width - len(text)
-    if in(missing, 1..=12) {
-        "{LEADING_ZEROS[missing]}{text}"
+-- Decode binary64 exactly as a significand times a power of two.
+-- Round the scaled magnitude once, with halfway cases away from zero.
+fn rounded_magnitude(bits: U64, scale: 1..) @gc -> int {
+    let biased = (bits & MAG_MASK_F64) >> FRACTION_BITS
+    let fraction = bits & (HIDDEN_BIT - 1)
+    let significand = if biased == 0 { fraction } else { HIDDEN_BIT | fraction }
+    let exponent = (if biased == 0 { 1 } else { biased }) - EXPONENT_BIAS - FRACTION_BITS
+    let scaled = significand * scale
+    if exponent >= 0 {
+        scaled << exponent
     } else {
-        text
+        let shift = -exponent
+        (scaled + (1 << (shift - 1))) >> shift
     }
 }
 
 -- Formats finite `value` with exactly `decimals` digits after the decimal point.
+-- Rounds to the nearest decimal, breaking ties away from zero. Rounded zero has no sign.
 pub fn format_fixed<F: Float>(value: F |> Finite, decimals: 0..=12) @gc -> str {
     let v64: f64 = meta match <F> {
         <f32> -> to_f64(value)
         <f64> -> value
     }
-    let scale = Int::pow(10, decimals)
-    if scale <= 0 {
-        return "0"
+    let scale = for 0..decimals, 1 as power {
+        power * 10
     }
-    let scaled_f = round(v64 * Int::to_float<f64>(scale))
-    let scaled = to_int_truncating(scaled_f) ?? 0
-    let neg = scaled < 0
-    let abs_scaled = Int::abs(scaled)
-    let whole = abs_scaled / scale
+    let bits = to_bits_u64(v64)
+    let magnitude = rounded_magnitude(bits, scale)
+    let sign = if (bits & SIGN_MASK_F64) != 0 && magnitude != 0 { "-" } else { "" }
+    let whole = magnitude / scale
     if decimals == 0 {
-        return if neg { "-{whole}" } else { "{whole}" }
+        return "{sign}{whole}"
     }
-    let frac = abs_scaled % scale
-    let frac_str = pad_leading_zeros("{frac}", decimals)
-    if neg {
-        "-{whole}.{frac_str}"
-    } else {
-        "{whole}.{frac_str}"
-    }
+    let frac = magnitude % scale
+    let digits = String::pad_start("{frac}", decimals, "0")
+    "{sign}{whole}.{digits}"
 }

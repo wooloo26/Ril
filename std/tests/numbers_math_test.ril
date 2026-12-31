@@ -164,6 +164,30 @@ fn float_constants_bits_total_order_conversions_parse_and_format() -> () {
 }
 
 meta[Test::Case]
+fn format_fixed_finite_extremes() -> () {
+    -- Binary64 power of two whose scaled value would overflow to infinity.
+    let x = Float::from_bits_u64(0x7FE0000000000000)
+    if !Float::is_finite(x) { Test::fail("expected a finite power of two") }
+    let whole = Int::pow(2, 1023)
+    Test::assert_eq(Float::format_fixed(x, 2), "{whole}.00")
+}
+
+meta[Test::Case]
+fn format_fixed_rounds_the_exact_binary_value_once() -> () {
+    Test::assert_eq(Float::format_fixed(0.125, 2), "0.13")
+    Test::assert_eq(Float::format_fixed(-0.125, 2), "-0.13")
+    -- The binary64 value of 2.675 is just below the decimal halfway point.
+    Test::assert_eq(Float::format_fixed(2.675, 2), "2.67")
+    Test::assert_eq(Float::format_fixed(-0.0, 2), "0.00")
+    Test::assert_eq(Float::format_fixed(-0.001, 2), "0.00")
+    Test::assert_eq(Float::format_fixed(-0.5, 0), "-1")
+    Test::assert_eq(Float::format_fixed<f32>(2.625, 2), "2.63")
+    let tiny = Float::from_bits_u64(1)
+    if !Float::is_finite(tiny) { Test::fail("expected a finite subnormal") }
+    Test::assert_eq(Float::format_fixed(tiny, 12), "0.000000000000")
+}
+
+meta[Test::Case]
 fn math_transcendentals_for_f64_and_f32() -> () {
     -- Constants
     Test::assert_approx_eq(Math::TAU, 2.0 * Math::PI, 1.0e-12)
