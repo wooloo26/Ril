@@ -7660,3 +7660,55 @@ use std/core::Not
 fn check(x |> Not<{\n: int -> Meta::compile_error("failed predicate")}>) -> int { x }
 fn invalid() -> int { check(0) }
 -- ^ E0365
+
+-- @case zero_postcondition_discharges_the_linear_array compile-pass
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+mut fn empty(mut xs: []Ticket) -> int
+where
+    Len<xs> == 1
+    -> Len<xs> == 0
+{ take(Array::remove(mut xs, 0)) }
+fn run() -> () {
+    let mut xs: []Ticket = [Ticket::(1)]
+    let _ = empty(mut xs)
+}
+
+-- @case refill_restores_the_linear_obligation compile-fail E0625
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+mut fn empty(mut xs: []Ticket) -> int
+where
+    Len<xs> == 1
+    -> Len<xs> == 0
+{ take(Array::remove(mut xs, 0)) }
+fn run() -> () {
+    let mut xs: []Ticket = [Ticket::(1)]
+    let _ = xs |> mut empty
+    Array::push(mut xs, Ticket::(2))
+    -- ^ E0625
+}
+
+-- @case refill_can_be_drained_again compile-pass
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+mut fn empty(mut xs: []Ticket) -> int
+where
+    Len<xs> == 1
+    -> Len<xs> == 0
+{ take(Array::remove(mut xs, 0)) }
+fn run() -> () {
+    let mut xs: []Ticket = [Ticket::(1)]
+    let _ = empty(mut xs)
+    Array::push(mut xs, Ticket::(2))
+    let _ = take(Array::remove(mut xs, 0))
+}
+
+-- @case partially_drained_linear_array_has_an_obligation compile-fail E0625
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn run() -> int {
+    let mut xs: []Ticket = [Ticket::(1), Ticket::(2)]
+    -- ^ E0625
+    take(Array::remove(mut xs, 0))
+}

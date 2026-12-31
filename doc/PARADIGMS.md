@@ -214,9 +214,11 @@ Ordinary GC code and `@no(gc)` / `@no(alloc)` code share one language without fu
 | **Integer bounds (`int`)** | Arbitrary-precision `BigInt` fallback | Static 64-bit fit proof (`I64`/`U64`) or `Bits` (`E0628`) | Same 64-bit proof (narrow C registers on 32-bit `--freestanding`) |
 | **Closures & composites** | Any closure or cyclic graph | Non-escaping closures, escaping pure/read-only closures, flat composites ≤ 512 B | Stack/value-only |
 | **Effects & `@ctl`** | Direct `eff fn`, stackful `@ctl` (`Task` fibers) | Direct `eff fn`, abort-only `@ctl -> never`, tail-resumptive `@ctl` (`AsyncIo::host`) | Same as `@no(gc)` |
-| **Concurrency** | `Sync::SharedCell`, `Mutex`, `Channel`, `Task`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sync::Mutex`, `Channel`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sys::Atomic::{scoped, static_cell}`, `Sys::Mmio`, `Sys::Static`, `AsyncIo` |
+| **Concurrency** | `Sync::SharedCell`, `Mutex`, `Channel`, `Task`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sync::Mutex`, `Channel`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sys::Atomic::{scoped, static_cell}`, `Sys::Mmio`, `Sys::Static`, `Parallel::join`, `AsyncIo` |
 
-Pass a single structure to `Task::join`. Use `Task::join((f, g, h))` for positions, `.{ user: f, count: g } |> Task::join` for names, or `jobs |> Task::join` for an array. All jobs start before the first wait. Records use field-name order for scheduling. The initializers themselves still run in source order.
+Pass one structure of zero-argument functions to either join. Use `Parallel::join((f, g, h))` for positions, `.{ user: f, count: g } |> Task::join` for names, or `jobs |> Parallel::join` for an array. Each branch keeps one result slot, even if it returns a tuple. Initializers run once in source order. Records use field-name order for scheduling and observing failures.
+
+Choose `Parallel::join` for nonblocking work with disjoint writes. All siblings finish before a panic propagates. Choose `Task::join` for work that can suspend. All jobs start in one scope before the first wait, and observing a panic cancels unfinished siblings. Both return `Err` in its original slot for the caller to inspect.
 
 ```ril
 use std/parallel
@@ -224,16 +226,21 @@ use std/sync
 use std/task
 use std/time
 
+fn joined_values() -> (int, bool, str) {
+    let ((n, ok), label, increment) = (\-> (40, true), \-> "Ril", \-> 2) |> Parallel::join
+    (n + increment, ok, label)
+}
+
 mut fn par_scale(mut xs: [n]int, factor: int) @no(Effect::Suspend) -> () {
     let m = len(ref xs)
     if m <= 16 {
         per 0..m as i { xs[i] *= factor }
     } else {
         Array::split_mut(mut xs, m / 2, \mut left, mut right -> {
-            let _ = Parallel::join(
+            let _ = Parallel::join((
                 \-> par_scale(mut left, factor),
                 \-> par_scale(mut right, factor),
-            )
+            ))
             ()
         })
     }

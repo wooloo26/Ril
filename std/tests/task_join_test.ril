@@ -248,3 +248,73 @@ fn named_jobs_and_dynamic_arrays_keep_their_positions() -> () {
         Test::assert_eq(pair.0, [1, 2])
     })
 }
+
+fn close_ticket(log: Log, ticket: Ticket) @Sync -> () {
+    push(log, take(ticket))
+}
+
+meta[Test::Case, Test::tag("io")]
+fn one_shot_jobs_arm_cleanup_before_sibling_failure_is_observed() @io -> () {
+    with Sync::host()
+    let log = Sync::SharedCell::create(Events.{ var events: [] })
+    let result: !<(int, int, int), Panic::Report> = Panic::recover(\-> {
+        Task::simulate(7, 0, \-> {
+            let first = Ticket::(1)
+            let last = Ticket::(3)
+            Task::join((
+                \-> {
+                    defer? close_ticket(log, first)
+                    panic("first")
+                },
+                \-> 2,
+                \-> {
+                    defer? close_ticket(log, last)
+                    Time::sleep_ms(100)
+                    3
+                },
+            ))
+        })
+    })
+    match result {
+        Err(report) -> Test::assert_eq(Panic::message(report), "first")
+        Ok(_) -> panic("expected a panic")
+    }
+    Test::assert_eq(Sync::SharedCell::load(log).events, [1, 3])
+}
+
+type Counter = .{ var n: int }
+fn make() -> new Counter {
+    Counter.{ var n: 1 }
+}
+
+meta[Test::Case]
+fn fresh_results_remain_independent_in_a_named_group() -> () {
+    Task::simulate(7, 0, \-> {
+        let mut results: .{ mut a: Counter, mut z: Counter } = Task::join(.{ z: make, a: make })
+        results.a.n += 1
+        results.z.n += 2
+        Test::assert_eq((results.a.n, results.z.n), (2, 3))
+    })
+}
+
+fn issue_ticket_jobs() -> new []linear fn() @no(ctl, panic) &detach -> Ticket {
+    let a = Ticket::(2)
+    let b = Ticket::(3)
+    [\@no(ctl, panic) -> a, \@no(ctl, panic) -> b]
+}
+
+fn drain_digits(new xs: []Ticket) -> int {
+    loop 0 as total {
+        match Array::pop(mut xs) {
+            Some(t) -> recur(total * 10 + take(t))
+            None -> total
+        }
+    }
+}
+
+meta[Test::Case]
+fn dynamic_one_shot_jobs_return_linear_outputs_in_order() -> () {
+    -- Removing from the end reads the two results in reverse.
+    let digits = Task::simulate(1, 0, \-> drain_digits(Task::join(issue_ticket_jobs())))
+    Test::assert_eq(digits, 32)
+}

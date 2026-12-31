@@ -1,0 +1,232 @@
+-- The structured API is also exercised by the serial JS and Python targets.
+use std/parallel
+use std/parallel::join as together
+use std/sync
+use std/test
+
+type Action = fn() @no(ctl, block) &detach -> int
+
+fn run(jobs: []Action) -> new []int |> SameLen<jobs> {
+    jobs |> together
+}
+
+meta[Test::Case]
+fn nested_results_keep_their_boundaries() -> () {
+    let ((n, b), text, value) = (\-> (3, true), \-> "seven", \-> 7.5) |> together
+    Test::assert_eq((n, b, text, value), (3, true, "seven", 7.5))
+    let jobs = .{ z: \-> 41, a: \-> "answer", m: \-> true, y: \-> 1 }
+    let r = Parallel::join(jobs)
+    Test::assert_eq((r.a, r.m, r.z + r.y), ("answer", true, 42))
+}
+
+meta[Test::Case]
+fn empty_and_single_structures_are_total() -> () {
+    let jobs: []Action = []
+    let empty = Parallel::join(())
+    let record = Parallel::join(.{})
+    let array = Parallel::join(jobs)
+    let r = .{ only: \-> 42 } |> Parallel::join
+    let a = Parallel::join([\-> "one"])
+    Test::assert_eq((empty, record, len(array), r.only, a[0]), ((), .{}, 0, 42, "one"))
+}
+
+meta[Test::Case]
+fn ordered_arrays_preserve_length_at_static_and_dynamic_sizes() -> () {
+    let a = Parallel::join([\-> 2, \-> 3, \-> 5, \-> 7, \-> 11])
+    Test::assert_eq(a[4], 11)
+    let jobs = [\-> 2, \-> 3, \-> 5, \-> 7, \-> 11]
+    Test::assert_eq(jobs |> Parallel::join, a)
+    per [0, 1, 2, 3, 4, 5, 16, 33, 129] as count {
+        let work: []Action = [per 0..count as i -> \@no(ctl, block) -> i]
+        Test::assert(run(work) == [per 0..count as i -> i])
+    }
+}
+
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int {
+    let Ticket::(n) = t
+    n
+}
+type Once = linear fn() @no(ctl, block) &detach -> int
+fn tickets() -> new []Once {
+    let a = Ticket::(3)
+    let b = Ticket::(5)
+    let c = Ticket::(8)
+    [\@no(ctl, block) -> take(a), \@no(ctl, block) -> take(b), \@no(ctl, block) -> take(c)]
+}
+
+meta[Test::Case]
+fn one_shot_jobs_transfer_their_captures_once() -> () {
+    let a = Ticket::(1)
+    let b = Ticket::(2)
+    let c = Ticket::(3)
+    let (one, two, three) = Parallel::join((\-> take(a), \-> take(b), \-> take(c)))
+    Test::assert_eq((one, two, three), (1, 2, 3))
+    Test::assert_eq(Parallel::join(tickets()), [3, 5, 8])
+}
+
+meta[Test::Case]
+fn linear_results_are_claimed_separately() -> () {
+    let (a, n, b) = Parallel::join((\-> Ticket::(1), \-> 2, \-> Ticket::(3)))
+    Test::assert_eq((take(a), n, take(b)), (1, 2, 3))
+}
+
+fn load(n: int) -> !<int, str> {
+    if n == 0 { Err("zero") } else { Ok(n) }
+}
+
+meta[Test::Case]
+fn errors_are_values_and_every_slot_is_checked() -> () {
+    let (one, two, three) = Parallel::join((\-> load(1), \-> load(0), \-> load(3)))
+    Test::assert_eq(Test::expect_ok(one), 1)
+    Test::assert_eq(Test::expect_err(two), "zero")
+    Test::assert_eq(Test::expect_ok(three), 3)
+}
+
+type Events = .{ var events: []int }
+type Log = Sync::SharedCell<Events>
+
+fn push(log: Log, item: int) @Sync -> () {
+    Sync::SharedCell::update(log, \old -> {
+        let next = derive(old, d) { Array::push(mut d.events, item) }
+        (next, ())
+    })
+}
+
+fn job(log: Log, digit: int) @Sync -> fn() @Sync @no(ctl, block) &detach -> int {
+    push(log, digit)
+    \@no(ctl, block) -> {
+        push(log, digit + 10)
+        digit
+    }
+}
+
+meta[Test::Case, Test::tag("io")]
+fn record_factories_run_once_in_source_order_before_dispatch() @io -> () {
+    with Sync::host()
+    let log = Sync::SharedCell::create(Events.{ var events: [] })
+    let result = Parallel::join(.{ z: job(log, 1), a: job(log, 2), m: job(log, 3) })
+    Test::assert_eq((result.z, result.a, result.m), (1, 2, 3))
+    let xs = Sync::SharedCell::load(log).events
+    Test::assert_eq(len(xs), 6)
+    Test::assert_eq((xs?[0], xs?[1], xs?[2]), (Some(1), Some(2), Some(3)))
+}
+
+fn fail(msg: str) -> int {
+    panic(msg)
+}
+
+meta[Test::Case, Test::tag("io")]
+fn first_panic_by_field_name_waits_for_all_siblings() @io -> () {
+    with Sync::host()
+    let log = Sync::SharedCell::create(Events.{ var events: [] })
+    let result = Panic::recover(
+        \->
+            Parallel::join(.{
+                z: \-> fail("z"),
+                b: \-> push(log, 1),
+                a: \-> fail("a"),
+                y: \-> push(log, 2),
+                k: \-> push(log, 3),
+            })
+    )
+    match result {
+        Err(report) -> Test::assert_eq(Panic::message(report), "a")
+        Ok(_) -> panic("expected a panic")
+    }
+    Test::assert_eq(len(Sync::SharedCell::load(log).events), 3)
+    match Panic::recover(\-> {
+        let stored = .{ z: \-> fail("z"), b: \-> 2, a: \-> fail("a") }
+        stored |> Parallel::join
+    }) {
+        Err(report) -> Test::assert_eq(Panic::message(report), "a")
+        Ok(_) -> panic("expected a panic")
+    }
+}
+
+meta[Test::Case]
+fn dynamic_array_panic_uses_index_order() -> () {
+    let jobs: []Action = [\-> 0, \-> fail("left"), \-> 2, \-> fail("right")]
+    match Panic::recover(\-> run(jobs)) {
+        Err(report) -> Test::assert_eq(Panic::message(report), "left")
+        Ok(_) -> panic("expected a panic")
+    }
+}
+
+fn close_ticket(log: Log, ticket: Ticket) @Sync -> () {
+    push(log, take(ticket))
+}
+
+meta[Test::Case, Test::tag("io")]
+fn sibling_panic_still_starts_every_owned_job_and_runs_its_cleanup() @io -> () {
+    with Sync::host()
+    let log = Sync::SharedCell::create(Events.{ var events: [] })
+    let result = Panic::recover(\-> {
+        let first = Ticket::(1)
+        let last = Ticket::(3)
+        Parallel::join((
+            \-> {
+                defer? close_ticket(log, first)
+                fail("first")
+            },
+            \-> 2,
+            \-> {
+                defer? close_ticket(log, last)
+                3
+            },
+        ))
+    })
+    match result {
+        Err(report) -> Test::assert_eq(Panic::message(report), "first")
+        Ok(_) -> panic("expected a panic")
+    }
+    let events = Sync::SharedCell::load(log).events
+    Test::assert_eq(len(events), 2)
+    Test::assert(events == [1, 3] || events == [3, 1])
+}
+
+type Counter = .{ var n: int }
+fn make() -> new Counter {
+    Counter.{ var n: 1 }
+}
+
+meta[Test::Case]
+fn two_invocations_of_one_function_return_distinct_fresh_values() -> () {
+    let mut values: (mut Counter, mut Counter) = Parallel::join((make, make))
+    values.0.n += 1
+    values.1.n += 2
+    Test::assert_eq((values.0.n, values.1.n), (2, 3))
+}
+
+fn answer() -> int {
+    42
+}
+
+meta[Test::Case]
+fn shorthand_and_explicit_fields_share_the_same_capture_rules() -> () {
+    let mut counter = Counter.{ var n: 4 }
+    let results = Parallel::join(.{ answer, bump: \-> { counter.n += 1 } })
+    Test::assert_eq((counter.n, results.answer), (5, 42))
+}
+
+fn issue_ticket_jobs() -> new []linear fn() @no(ctl, block, panic) &detach -> Ticket {
+    let a = Ticket::(2)
+    let b = Ticket::(3)
+    [\@no(ctl, block, panic) -> a, \@no(ctl, block, panic) -> b]
+}
+
+fn drain_digits(new xs: []Ticket) -> int {
+    loop 0 as total {
+        match Array::pop(mut xs) {
+            Some(t) -> recur(total * 10 + take(t))
+            None -> total
+        }
+    }
+}
+
+meta[Test::Case]
+fn dynamic_one_shot_jobs_return_linear_outputs_in_order() -> () {
+    -- Removing from the end reads the two results in reverse.
+    let digits = drain_digits(Parallel::join(issue_ticket_jobs()))
+    Test::assert_eq(digits, 32)
+}

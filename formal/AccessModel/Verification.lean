@@ -4,6 +4,7 @@ import AccessModel.Graph.Authority
 import AccessModel.Reference.Provenance.Identity
 import AccessModel.Effects.Boundary
 import AccessModel.Effects.Ctl
+import AccessModel.Effects.Join
 import AccessModel.Access.Handoff
 import AccessModel.Access.Scoped
 import AccessModel.Visibility
@@ -429,6 +430,24 @@ structure CtlGuarantees : Prop where
     CoreCtl.consumeLinear st targetId false = some next →
       ∀ e ∈ next.entries, e.id = targetId → CoreCtl.runsConditional e = false
 
+structure JoinGuarantees : Prop where
+  allPairs : ∀ (α : Type) (rel : α → α → Prop) (tree : StructuredJoin.Fork α),
+    StructuredJoin.compatible rel tree ↔ (StructuredJoin.slots tree).Pairwise rel
+  activatedEffects : ∀ tree, (StructuredJoin.activated tree).effects =
+    (StructuredJoin.slots tree).flatMap SummaryOf.effects
+  slotOrder : ∀ (ε α : Type) (tree : StructuredJoin.Fork (Except ε α)),
+    StructuredJoin.collect tree = StructuredJoin.ordered (StructuredJoin.slots tree)
+  transferOnce : ∀ claims before after,
+    StructuredJoin.transfer claims before = some after →
+      claims.Nodup ∧ (∀ id ∈ claims, StructuredJoin.live before id) ∧
+        ∀ id, StructuredJoin.live after id → id ∉ claims ∧ StructuredJoin.live before id
+  earlyExit : ∀ (world : ResultInspection.World) root sibling,
+    world.constructors.find? (·.path.isEmpty) = some root →
+    (root.tag = "Err" ∨ root.tag = "None") →
+    sibling ∈ world.pending →
+    sibling ∉ world.constructors.filterMap ResultInspection.Constructor.obligation →
+    ResultInspection.canPropagate world = false
+
 structure StackEscapeGuarantees : Prop where
   joinMasksAny : StackEscape.MemDomain.stack.join .any = .any ∧ StackEscape.MemDomain.any.join .stack = .any
   joinMasksNonScalar : ∀ (d : StackEscape.MemDomain), d ≠ .stack → d ≠ .scalar →
@@ -591,6 +610,7 @@ structure Guarantees : Prop where
   callableMatch : CallableMatchGuarantees
   effects : EffectGuarantees
   ctl : CtlGuarantees
+  joins : JoinGuarantees
   draft : DraftGuarantees
   scopedClose : ScopedGuarantees
   visibility : VisibilityGuarantees
@@ -676,6 +696,11 @@ theorem verified : Guarantees where
     fun _ _ _ _ h => CoreCtl.return_after_defer_consume_rejected h,
     fun _ _ h => CoreCtl.conditional_target_exact h,
     fun _ _ _ h => CoreCtl.transfer_disarms_cleanup h⟩
+  joins := ⟨fun _ => StructuredJoin.all_pairs,
+    StructuredJoin.effects_exact,
+    fun _ _ => StructuredJoin.collect_ordered,
+    fun _ _ _ h => StructuredJoin.transfer_once h,
+    StructuredJoin.pending_sibling_blocks_propagation⟩
   draft := ⟨fun _ _ _ _ => Draft.prepared_root_sound, fun _ _ _ => Draft.checked_path_recipe_prefixes,
     fun _ _ _ _ _ => Draft.publication_ends_privilege,
     fun _ _ _ _ _ _ _ _ _ _ => Draft.conforming_outside_cannot_escape⟩

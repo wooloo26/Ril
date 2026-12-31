@@ -9,11 +9,33 @@ use std/core
 use std/core::(I32_MAX, I32_MIN, I64_MAX, I64_MIN, U32_MAX, U62_MAX, U64_MAX)
 use std/endian
 use std/fd
+use std/parallel
 use std/platform
 use std/random
 use std/sync
 use std/sys
 use std/test
+
+type Point = .{ x: U32, y: U32 }
+
+meta[Test::Case]
+fn parallel_split_preserves_disjoint_record_views() @alloc @no(gc) -> () {
+    let Ok(mut pts) = Sys::Buffer::alloc<Point>(4, Point.{ x: 1, y: 2 }) else {
+        panic("buffer allocation failed")
+    }
+    defer Sys::Buffer::free(pts)
+    Sys::Buffer::split_mut(mut pts, 2, \mut left, mut right -> {
+        Parallel::join((
+            \-> { left[0] = Point.{ x: 10, y: 20 } },
+            \-> true,
+            \-> { right[1] = Point.{ x: 30, y: 40 } },
+        ))
+        ()
+    })
+    if pts[0].x != 10 || pts[1].x != 1 || pts[2].y != 2 || pts[3].y != 40 {
+        panic("view escaped its half")
+    }
+}
 
 fn nogc_arena_and_buffer_kernel() @alloc @no(gc) -> bool {
     let Ok(mut arena) = Sys::Arena::create(4096) else {

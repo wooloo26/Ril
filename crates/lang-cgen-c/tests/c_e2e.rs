@@ -3178,10 +3178,10 @@ mut fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic) ->
     } else {
         let mid = m / 2
         Array::split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Parallel::join(
+            let _ = Parallel::join((
                 \-> par_scale(mut left, factor),
                 \-> par_scale(mut right, factor),
-            )
+            ))
             ()
         })
     }
@@ -3197,10 +3197,10 @@ mut fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic
     } else {
         let mid = m / 2
         Array::split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Parallel::join(
+            let _ = Parallel::join((
                 \-> par_scale_seq(mut left, factor),
                 \-> par_scale_seq(mut right, factor),
-            )
+            ))
             ()
         })
     }
@@ -3258,10 +3258,10 @@ fn main() @io @no(gc) -> () {
     with Sync::host()
 
     let atomic_total = Sys::Atomic::scoped<U64, U64>(0, \ref a -> {
-        let _ = Parallel::join(
-            \-> Parallel::join(\-> bump_atomic(ref a, 4000), \-> bump_atomic(ref a, 4000)),
-            \-> Parallel::join(\-> bump_atomic(ref a, 4000), \-> bump_atomic(ref a, 4000)),
-        )
+        let _ = Parallel::join((
+            \-> Parallel::join((\-> bump_atomic(ref a, 4000), \-> bump_atomic(ref a, 4000))),
+            \-> Parallel::join((\-> bump_atomic(ref a, 4000), \-> bump_atomic(ref a, 4000))),
+        ))
         match Sys::Atomic::compare_exchange(ref a, 16000, 16007) {
             Ok(_) -> Sys::Atomic::load(ref a)
             Err(_) -> 0
@@ -3269,10 +3269,10 @@ fn main() @io @no(gc) -> () {
     })
 
     let mutex_total = match Sync::Mutex::scoped<Counter, U32>(Counter.{ var total: 0, var hits: 0 }, \ref m -> {
-        let _ = Parallel::join(
+        let _ = Parallel::join((
             \-> bump_mutex(ref m, 2000),
             \-> bump_mutex(ref m, 2000),
-        )
+        ))
         let snap = Sync::Mutex::get(ref m)
         if snap.hits == 4000 { snap.total } else { 0 }
     }) {
@@ -3308,6 +3308,17 @@ fn main() @io @no(gc) -> () {
     par_scale_seq(mut sbuf, 3)
     let sbuf_sum = sum_seq(ref sbuf)
 
+    let five = Sys::Atomic::scoped<U64, U64>(0, \ref a -> {
+        let _ = Parallel::join((
+            \-> bump_atomic(ref a, 1),
+            \-> bump_atomic(ref a, 2),
+            \-> bump_atomic(ref a, 4),
+            \-> bump_atomic(ref a, 8),
+            \-> bump_atomic(ref a, 16),
+        ))
+        Sys::Atomic::load(ref a)
+    })
+    write_u64_line(five)
     write_u64_line(arr_sum)
     write_u64_line(atomic_total)
     write_u64_line(mutex_total)
@@ -3339,7 +3350,7 @@ fn main() @io @no(gc) -> () {
         String::from_utf8_lossy(&out.stderr)
     );
     // sum(3*(1..=128)) = 3 * 128 * 129 / 2 = 24768
-    assert_eq!(out.stdout, b"24768\n16007\n8000\n110\n24768\n");
+    assert_eq!(out.stdout, b"31\n24768\n16007\n8000\n110\n24768\n");
 
     // 2. Freestanding C11 (-ffreestanding -DRIL_FREESTANDING):
     //    `Atomic::scoped`, `Array::split_mut`, and sequential `Parallel::join` MUST compile cleanly!
@@ -3352,14 +3363,15 @@ use std/sys
 pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, ctl, block, panic, abort, diverge) -> U64 {
     let mut arr: [16]U32 = [per 0..16 as i -> i]
     Array::split_mut(mut arr, 8, \mut left, mut right -> {
-        let _ = Parallel::join(
+        let _ = Parallel::join((
             \-> { if len(ref left) > 0 { left[0] = 10 }; () },
             \-> { if len(ref right) > 0 { right[0] = 20 }; () },
-        )
+        ))
         ()
     })
     Sys::Atomic::scoped<U64, U64>(seed, \ref a -> {
-        let _ = Sys::Atomic::fetch_add(ref a, 5)
+        let slots: [3]U64 = Parallel::join([\-> 1, \-> 2, \-> 5])
+        let _ = Sys::Atomic::fetch_add(ref a, slots[2])
         Sys::Atomic::fence(order: Sys::Atomic::Order::SeqCst)
         Sys::Atomic::load(ref a)
     })
@@ -3405,6 +3417,25 @@ pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, ctl, block, panic, 
         cc_out.status.success(),
         "freestanding par/atomic compile failed:\n{}",
         String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    let dynamic = r#"
+@no(gc)
+use std/parallel
+pub fn run(jobs: []fn() @no(ctl, block) &detach -> int) -> new []int {
+    Parallel::join(jobs)
+}
+"#;
+    let mut dynamic_pkg = VirtualPackage::new(Unit::Lib);
+    dynamic_pkg.target = CompileTarget::C;
+    dynamic_pkg.no = NoProfile::NOGC;
+    dynamic_pkg.insert(dynamic_pkg.entry.clone(), dynamic.as_bytes().to_vec());
+    let Err(diags) = Compiler::default().compile_c(&dynamic_pkg, &fs_opts) else {
+        return Err("dynamic joins need managed storage".into());
+    };
+    assert!(
+        diags.iter().any(|d| d.code == Some(Code::E0628)),
+        "{diags:#?}"
     );
 
     // 3. Freestanding C11 MUST statically reject `Mutex` and `Channel`.

@@ -19,7 +19,7 @@ pub const MAX_STACK_ARRAY_LEN: usize = 8192;
 /// (`Instruction::StackArrayInit` — zero GC, zero `malloc`, zero `free`).
 #[derive(Clone, Debug, Default)]
 pub struct StackArrays {
-    /// Maps each qualifying `Expr::Array` / `Expr::ArrayComp` span to its compile-time element count.
+    /// Maps a qualifying literal, comprehension or static join to its element count.
     pub init_len: HashMap<Span, usize>,
 }
 
@@ -321,6 +321,13 @@ impl TypedProgram {
         let node = ast.expr(expr_id);
         let const_len = match &node.value {
             Expr::Array(items) => items.len(),
+            Expr::Call { .. } | Expr::Pipeline { .. }
+                if let Some(join) = self.effects.joins.get(&node.span)
+                    && join.worker.is_none()
+                    && join.shape == crate::JoinShape::Array =>
+            {
+                join.origins.as_ref()?.len()
+            }
             Expr::ArrayComp { source, .. } => {
                 let Expr::Range {
                     start: Some(lo_e),
@@ -580,6 +587,20 @@ impl TypedProgram {
         hints: &StackArraySummaryHints,
     ) -> bool {
         let node = ast.expr(expr_id);
+        if let Some(join) = self.effects.joins.get(&node.span)
+            && join.worker.is_none()
+            && let Some(items) = &join.literal
+        {
+            // Inline fork environments cannot outlive the join, but a
+            // branch may still return or retain an array it captures.
+            return items.iter().all(|item| {
+                let expr = match &ast.expr(item.value).value {
+                    Expr::Closure { body, .. } => *body,
+                    _ => item.value,
+                };
+                self.expr_stays_local(ast, expr, aliases, true, hints)
+            });
+        }
         match &node.value {
             Expr::Path(path) => {
                 if let Some(def_id) = self.hir.resolve(path.span).and_then(Resolution::definition)
@@ -632,7 +653,10 @@ impl TypedProgram {
                     if !self.call_arg_safe_for_stack_array(
                         ast,
                         *callee,
-                        arg_index,
+                        self.named_call_arguments
+                            .get(&node.span)
+                            .and_then(|args| args.iter().position(|&e| e == Some(arg.value)))
+                            .unwrap_or(arg_index),
                         arg.name.as_ref().map(|n| n.value.as_str()),
                         arg.mode,
                         arg.value,
@@ -663,7 +687,10 @@ impl TypedProgram {
                         if !self.call_arg_safe_for_stack_array(
                             ast,
                             *callee,
-                            idx + 1,
+                            self.named_call_arguments
+                                .get(&node.span)
+                                .and_then(|args| args.iter().position(|&e| e == Some(arg.value)))
+                                .unwrap_or(idx + 1),
                             arg.name.as_ref().map(|n| n.value.as_str()),
                             arg.mode,
                             arg.value,

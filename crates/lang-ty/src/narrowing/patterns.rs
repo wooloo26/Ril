@@ -28,14 +28,21 @@ impl Checker<'_> {
         let ast = self.ast(env.ctx.file);
         if !is_var
             && !env.flags.shadow
-            && matches!(
-                ast.expr(expr).value,
-                Expr::Array(_) | Expr::Tuple(_) | Expr::Record { .. }
-            )
             && let Pattern::Binding(_, name) = &ast.pattern(pattern).value
             && let Some(id) = self.resolve(name.span)
         {
-            self.proof_scratch.structural_literals.insert(id, expr);
+            if matches!(
+                ast.expr(expr).value,
+                Expr::Array(_) | Expr::Tuple(_) | Expr::Record { .. }
+            ) {
+                self.proof_scratch.structural_literals.insert(id, expr);
+            } else if matches!(
+                self.bindings.get(&id).map(Ty::base_ty),
+                Some(Ty::Callable(_))
+            ) && self.detachable_initializer(env, expr)
+            {
+                self.proof_scratch.detachable_bindings.insert(id);
+            }
         }
         self.seed_pattern_proofs(env, pattern, expr);
     }

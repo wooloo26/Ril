@@ -4,6 +4,8 @@ import AuditSupport
 
 #check AccessModel.CoreVerification.verified
 #print axioms AccessModel.CoreVerification.verified
+#print axioms AccessModel.StructuredJoin.collect_ordered
+#print axioms AccessModel.StructuredJoin.transfer_once
 #print axioms AccessModel.Provenance.verified_program
 #print axioms AccessModel.Provenance.verified_machine
 #print axioms AccessModel.Provenance.machine_progress

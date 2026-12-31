@@ -563,6 +563,7 @@ pub(super) struct CheckerProofTables<'a> {
     pub(super) zero_jump_loops: HashSet<Span>,
     pub(super) recur_varying_outer: HashMap<Span, HashSet<Span>>,
     pub(super) drained_containers: HashMap<Span, Vec<Span>>,
+    pub(super) drained_after_call: HashMap<Span, Vec<Span>>,
     pub(super) proved_terminating_fns: HashSet<DefinitionId>,
     pub(super) proved_type_acyclic_fns: HashSet<DefinitionId>,
     pub(super) exported_param_proofs: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
@@ -605,6 +606,7 @@ impl<'a> CheckerProofTables<'a> {
             zero_jump_loops: self.zero_jump_loops,
             recur_varying_outer: self.recur_varying_outer,
             drained_containers: self.drained_containers,
+            drained_after_call: self.drained_after_call,
             proved_terminating_fns: self.proved_terminating_fns,
             proved_type_acyclic_fns: self.proved_type_acyclic_fns,
             exported_param_proofs: self.exported_param_proofs,
@@ -754,6 +756,7 @@ pub(super) struct DeferredContainer {
 pub(super) struct ProofScratch {
     pub(super) generic_inputs: HashMap<Span, Vec<super::staging::StaticBinding>>,
     pub(super) structural_literals: HashMap<DefinitionId, lang_syntax::syntax::ExprId>,
+    pub(super) detachable_bindings: HashSet<DefinitionId>,
     pub(super) recur_sct: HashMap<Span, RecurTerminationTrack>,
     pub(super) loop_breaks: HashMap<Span, super::sct::LoopBreakTrack>,
     pub(super) fn_sct_params: HashMap<DefinitionId, Vec<super::sct::FnSctParam>>,

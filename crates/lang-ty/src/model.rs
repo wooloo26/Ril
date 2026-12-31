@@ -1168,6 +1168,19 @@ pub struct Callable {
 }
 
 impl Callable {
+    /// Match names to declarations, consuming the next unused parameter
+    /// for each positional argument. Loops need this before type checking
+    /// the first iteration has populated the call-site tables.
+    pub(crate) fn argument_index(&self, name: Option<&str>, used: &[bool]) -> Option<usize> {
+        match name {
+            Some(name) => self
+                .parameters
+                .iter()
+                .position(|p| p.label.as_deref() == Some(name)),
+            None => used.iter().position(|supplied| !supplied),
+        }
+    }
+
     pub(crate) fn has_via_inputs(&self) -> bool {
         self.parameters
             .iter()

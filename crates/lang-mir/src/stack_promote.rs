@@ -429,7 +429,8 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                             init: Vec::new(),
                         }
                     }
-                    crate::StackCompositeKind::Tuple => AllocKind::Tuple {
+                    crate::StackCompositeKind::Tuple
+                    | crate::StackCompositeKind::ScopedEnvironment(_) => AllocKind::Tuple {
                         len: *len,
                         init: Vec::new(),
                     },

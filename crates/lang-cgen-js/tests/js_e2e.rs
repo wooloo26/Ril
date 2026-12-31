@@ -802,7 +802,7 @@ mut fn par_double(mut xs: [n]int) @no(ctl, block) -> () {
     } else {
         let mid = m / 2
         Array::split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Parallel::join(\-> par_double(mut left), \-> par_double(mut right))
+            let _ = Parallel::join((\-> par_double(mut left), \-> par_double(mut right)))
             ()
         })
     }
@@ -817,10 +817,10 @@ fn main() @io -> () {
 
     let cell = Sync::SharedCell::create(0)
     let res = Panic::recover(\-> {
-        let _ = Parallel::join<int, int>(
+        let _ = Parallel::join((
             \-> { panic("left_boom"); 0 },
             \-> { Sync::SharedCell::store(cell, 7); 1 },
-        )
+        ))
         0
     })
     let ok_p = match res {
@@ -830,10 +830,10 @@ fn main() @io -> () {
     let sibling_ran = if ok_p { Sync::SharedCell::load(cell) } else { 0 }
 
     let mval = match Sync::Mutex::scoped(Counter.{ var total: 10 }, \ref m -> {
-        let _ = Parallel::join(
+        let _ = Parallel::join((
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 5 }),
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 7 }),
-        )
+        ))
         Sync::Mutex::get(ref m).total
     }) {
         Ok(v) -> v
@@ -890,10 +890,10 @@ mut fn scale_seq(mut xs: [k]U32, factor |> U32) -> () {
     } else {
         let mid = n / 2
         Array::split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Parallel::join(
+            let _ = Parallel::join((
                 \-> scale_seq(mut left, factor),
                 \-> scale_seq(mut right, factor),
-            )
+            ))
             ()
         })
     }

@@ -1166,7 +1166,7 @@ impl<'p> Analyzer<'p> {
             }
         ];
         let mut values: Vec<CallArgument> = Vec::new();
-        let mut waiting = Datum::default();
+        let mut waiting = None;
         let mut value_spans = Vec::new();
         let mut arg_fresh = Vec::new();
         let mut arg_was_shared = Vec::new();
@@ -1325,12 +1325,11 @@ impl<'p> Analyzer<'p> {
                 && !matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared)
                 && !(meta.primitive && matches!(meta.name, "len" | "repr"))
             {
-                self.consume_linear(ctx, ledger, &mut value);
                 if position + 1 < args.len() && self.program.effects.joins.contains_key(&call_span)
                 {
-                    // Capture transfers out of the source binding now. A
-                    // later factory may still leave before the group starts.
-                    ledger.record_linear(&mut waiting, node.span, false);
+                    self.transfer_member(ctx, ledger, &mut value, node.span, &mut waiting);
+                } else {
+                    self.consume_linear(ctx, ledger, &mut value);
                 }
             }
             if !meta.is_constructor {
@@ -1371,9 +1370,7 @@ impl<'p> Analyzer<'p> {
             arg_fresh.push(was_fresh);
             arg_was_shared.push(was_shared);
         }
-        if ctx.reachable && !ledger.no_continuation {
-            ledger.consume_datum_linear(&waiting);
-        }
+        Self::finish_members(ctx, ledger, waiting);
         EvaluatedCallArgs {
             values,
             value_spans,

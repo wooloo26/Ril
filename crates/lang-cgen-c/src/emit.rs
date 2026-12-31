@@ -1593,7 +1593,8 @@ fn emit_instruction(
             let hdr_word = usize::from(has_nested);
             let (kind_c, write_len) = match kind {
                 lang_mir::StackCompositeKind::Record => ("RIL_KIND_RECORD", true),
-                lang_mir::StackCompositeKind::Tuple => ("RIL_KIND_TUPLE", true),
+                lang_mir::StackCompositeKind::Tuple
+                | lang_mir::StackCompositeKind::ScopedEnvironment(_) => ("RIL_KIND_TUPLE", true),
                 lang_mir::StackCompositeKind::Tag => match len {
                     1 => ("RIL_KIND_TAG1", false),
                     2 => ("RIL_KIND_TAG2", false),

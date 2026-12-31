@@ -1,0 +1,94 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- verify static branches and their outputs use only caller storage
+@no(alloc)
+use std/parallel
+use std/test
+
+type Data = .{ value: U32, tag: bool }
+fn pack(n: U32) -> Data {
+    .{ value: n, tag: true }
+}
+
+meta[Test::Case]
+fn odd_tree_keeps_flat_record_and_float_destinations() -> () {
+    let (l, m, r) = Parallel::join((\-> pack(1), \-> pack(2), \-> pack(3)))
+    if l.value != 1 || m.value != 2 || r.value != 3 || !r.tag { panic("misplaced record") }
+    let s = Parallel::join(.{ only: \-> pack(42) })
+    if s.only.value != 42 { panic("single branch") }
+    let data = .{ z: \-> 4.5, a: \-> 1.25, q: \-> 2.0 } |> Parallel::join
+    if data.z + data.a != 5.75 || data.q != 2.0 { panic("misplaced float") }
+}
+
+meta[Test::Case]
+fn scalar_array_results_can_stay_on_the_stack() -> () {
+    let xs: [5]U32 = Parallel::join([\-> 2, \-> 3, \-> 5, \-> 7, \-> 11])
+    let ys: [3]f64 = Parallel::join([\-> 1.0, \-> 2.5, \-> 4.25])
+    if xs[4] != 11 || ys[0] != 1.0 || ys[1] != 2.5 || ys[2] != 4.25 { panic("bad element") }
+}
+
+mut fn write(mut xs: [width]U32, n: U32) -> () {
+    per 0..len(ref xs) as i {
+        xs[i] = n
+    }
+}
+
+meta[Test::Case]
+fn disjoint_writes_preserve_lengths_and_stack_storage() -> () {
+    let mut a: [2]U32 = [0, 0]
+    let mut b: [2]U32 = [0, 0]
+    let mut c: [2]U32 = [0, 0]
+    Parallel::join((\-> write(mut a, 1), \-> { b[1] = 2 }, \-> write(mut c, 3)))
+    if a[1] != 1 || b[1] != 2 || c[1] != 3 { panic("lost write") }
+}
+
+fn number() -> U32 {
+    2
+}
+fn record_value() -> Data {
+    pack(3)
+}
+fn fraction() -> f64 {
+    4.5
+}
+
+meta[Test::Case]
+fn named_functions_use_their_own_stack_return_layouts() -> () {
+    let (a, b, c) = Parallel::join((number, record_value, fraction))
+    let xs = Parallel::join([number, number, number])
+    if a != 2 || b.value != 3 || c != 4.5 || xs[1] != 2 { panic("bad result") }
+}
+
+fn slot<n: U32>() -> U32 {
+    n
+}
+
+meta[Test::Case]
+fn specialized_function_values_keep_distinct_arguments() -> () {
+    let (a, b, c) = Parallel::join((slot<2>, slot<{ 2 + 2 }>, slot<6>))
+    if a != 2 || b != 4 || c != 6 { panic("wrong specialization") }
+}
+
+type Job = fn() @no(alloc, ctl, block) &detach -> Data
+
+fn with_value(n: U32) -> Job {
+    \@no(alloc, ctl, block) -> .{ value: n, tag: false }
+}
+
+fn second_record() -> Data {
+    .{ value: 7, tag: false }
+}
+
+fn run_stored(jobs: (Job, Job)) -> () {
+    let (a, b) = Parallel::join(jobs)
+    if a.value != 3 || b.value != 7 || !a.tag || b.tag { panic("stored callback") }
+}
+
+meta[Test::Case]
+fn stored_flat_results_and_captures_keep_their_slots() -> () {
+    run_stored((record_value, second_record))
+    let f: Job = record_value
+    let (a, b, c) = Parallel::join((with_value(2), f, with_value(5)))
+    if a.value != 2 || b.value != 3 || c.value != 5 { panic("lost capture") }
+    let g: fn() @no(alloc, ctl, block) &detach -> f64 = fraction
+    let (x, y, z) = Parallel::join((g, fraction, g))
+    if x + y + z != 13.5 { panic("stored float") }
+}

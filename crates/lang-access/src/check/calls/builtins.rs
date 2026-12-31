@@ -347,18 +347,27 @@ impl Analyzer<'_> {
                     span,
                 );
             }
-            Some(Intrinsic::TaskJoin) => {
+            Some(Intrinsic::TaskJoin | Intrinsic::ParJoin) => {
                 let Some(plan) = self.program.effects.joins.get(&span) else {
                     return self.snapshot_value(span);
                 };
                 if plan.shape == lang_ty::JoinShape::Unit {
                     return Datum::default();
                 }
-                let writable = self.program.is_writable(self.ty(span)) == Some(true);
-                let mut result = if writable {
-                    Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc)
+                // A destination schema can select writable slots only for
+                // fresh results. Keep their origins until `retarget` checks
+                // the individual adjustments, including mixed snapshots.
+                let writable = self.program.is_writable(self.ty(span)) == Some(true)
+                    || self.program.receptions.contains_key(&span);
+                let region = if intrinsic == Some(Intrinsic::ParJoin) {
+                    ctx.active_region
                 } else {
-                    Datum::immutable_alloc(span, AllocRegion::StaticOrGc)
+                    AllocRegion::StaticOrGc
+                };
+                let mut result = if writable {
+                    Datum::source_in(span, Access::Mut, true, region)
+                } else {
+                    Datum::immutable_alloc(span, region)
                 };
                 for (index, (_, _, callback)) in args.iter().enumerate() {
                     // Each slot is a distinct call, even when several
@@ -397,34 +406,6 @@ impl Analyzer<'_> {
                     result.array_len = plan.origins.as_ref().map(Vec::len);
                 }
                 return result;
-            }
-            Some(Intrinsic::ParJoin) => {
-                let left_payload = self.extract_callback_return(
-                    ctx,
-                    sig,
-                    args,
-                    syntax,
-                    0,
-                    AllocRegion::StaticOrGc,
-                    span,
-                );
-                let right_payload = self.extract_callback_return(
-                    ctx,
-                    sig,
-                    args,
-                    syntax,
-                    1,
-                    AllocRegion::StaticOrGc,
-                    span,
-                );
-                let mut tuple = Datum::source_in(span, Access::Mut, true, ctx.active_region);
-                tuple
-                    .members
-                    .insert(Coordinate::Index("0".into()), left_payload);
-                tuple
-                    .members
-                    .insert(Coordinate::Index("1".into()), right_payload);
-                return tuple;
             }
             Some(
                 intr @ (Intrinsic::MutexCreate

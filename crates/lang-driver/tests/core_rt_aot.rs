@@ -3082,10 +3082,10 @@ mut fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic) ->
     } else {
         let mid = m / 2
         Array::split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Parallel::join(
+            let _ = Parallel::join((
                 \-> par_scale(mut left, factor),
                 \-> par_scale(mut right, factor),
-            )
+            ))
             ()
         })
     }
@@ -3101,10 +3101,10 @@ mut fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, ctl, block, panic
     } else {
         let mid = m / 2
         Array::split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Parallel::join(
+            let _ = Parallel::join((
                 \-> par_scale_seq(mut left, factor),
                 \-> par_scale_seq(mut right, factor),
-            )
+            ))
             ()
         })
     }
@@ -3164,10 +3164,10 @@ fn main() @io @no(gc) -> () {
     with Sync::host()
 
     let atomic_total = Sys::Atomic::scoped<U64, U64>(0, \ref a -> {
-        let _ = Parallel::join(
-            \-> Parallel::join(\-> bump_atomic(ref a, 5000), \-> bump_atomic(ref a, 5000)),
-            \-> Parallel::join(\-> bump_atomic(ref a, 5000), \-> bump_atomic(ref a, 5000)),
-        )
+        let _ = Parallel::join((
+            \-> Parallel::join((\-> bump_atomic(ref a, 5000), \-> bump_atomic(ref a, 5000))),
+            \-> Parallel::join((\-> bump_atomic(ref a, 5000), \-> bump_atomic(ref a, 5000))),
+        ))
         let cas1 = match Sys::Atomic::compare_exchange(ref a, 20000, 20042) {
             Ok(p) -> p == 20000
             Err(_) -> false
@@ -3181,10 +3181,10 @@ fn main() @io @no(gc) -> () {
     })
 
     let mutex_res = Sync::Mutex::scoped<Counter, U64>(Counter.{ var total: 0, var hits: 0 }, \ref m -> {
-        let _ = Parallel::join(
-            \-> Parallel::join(\-> bump_mutex(ref m, 1000), \-> bump_mutex(ref m, 1000)),
-            \-> Parallel::join(\-> bump_mutex(ref m, 1000), \-> bump_mutex(ref m, 1000)),
-        )
+        let _ = Parallel::join((
+            \-> Parallel::join((\-> bump_mutex(ref m, 1000), \-> bump_mutex(ref m, 1000))),
+            \-> Parallel::join((\-> bump_mutex(ref m, 1000), \-> bump_mutex(ref m, 1000))),
+        ))
         let tried = match Sync::Mutex::try_lock(ref m, \mut c -> {
             c.hits = Bits::wrapping_add_u32(c.hits, 1)
             c.hits
@@ -3260,6 +3260,17 @@ fn main() @io @no(gc) -> () {
     }
     par_scale_seq(mut sbuf, 3)
     let sbuf_sum = sum_seq(ref sbuf)
+    let five = Sys::Atomic::scoped<U64, U64>(0, \ref a -> {
+        let (p, q, r, s, t) = Parallel::join((
+            \-> bump_atomic(ref a, 1),
+            \-> bump_atomic(ref a, 2),
+            \-> bump_atomic(ref a, 4),
+            \-> bump_atomic(ref a, 8),
+            \-> bump_atomic(ref a, 16),
+        ))
+        if p == 1 && q == 2 && r == 4 && s == 8 && t == 16 { Sys::Atomic::load(ref a) } else { 0 }
+    })
+    write_u64_line(five)
     write_u64_line(arr_sum)
     write_u64_line(atomic_total)
     write_u64_line(mutex_total)
@@ -3292,7 +3303,7 @@ fn main() @io @no(gc) -> () {
     // sum(3*(1..=128)) = 3 * 128 * 129 / 2 = 24768
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "65792\n20042\n12000\n101\n99\n1\n24768\n"
+        "31\n65792\n20042\n12000\n101\n99\n1\n24768\n"
     );
 
     // 2. Native GC JIT: Parallel::join panic waits for sibling to finish + Channel::send_new/recv_new isolation.
@@ -3316,10 +3327,10 @@ fn main() @io -> () {
     with Sync::host()
     let cell = Sync::SharedCell::create(0)
     let res = Panic::recover(\-> {
-        let _ = Parallel::join<int, int>(
+        let _ = Parallel::join((
             \-> { panic("left_boom"); 0 },
             \-> spin_inc(cell, 5000),
-        )
+        ))
         0
     })
     let panicked = match res {
@@ -3381,7 +3392,7 @@ use std/parallel
 type Cell = .{ var v: int }
 fn main() -> () {
     let mut c = Cell.{ var v: 0 }
-    let _ = Parallel::join(\-> { c.v = 10 }, \-> { c.v = 20 })
+    let _ = Parallel::join((\-> { c.v = 10 }, \-> { c.v = 20 }))
     ()
 }
 "#,
@@ -3397,7 +3408,7 @@ fn main() -> () {
     match Sys::Arena::create(1024) {
         Ok(r) -> {
             defer Sys::Arena::free(r)
-            let _ = Parallel::join(\-> Sys::Arena::used(ref r), \-> 1)
+            let _ = Parallel::join((\-> Sys::Arena::used(ref r), \-> 1))
             ()
         }
         Err(_) -> ()
@@ -3413,7 +3424,7 @@ fn main() -> () {
 use std/parallel
 type Cell = .{ var v: int }
 ^mut fn f(^mut c: Cell) -> () {
-    let _ = Parallel::join(\-> { c.v = 1 }, \-> 2)
+    let _ = Parallel::join((\-> { c.v = 1 }, \-> 2))
     ()
 }
 fn main() -> () { () }
@@ -3430,14 +3441,14 @@ use std/sys
 fn main() @no(gc) -> () {
     let mut backing: [512]U8 = [per 0..512 as _ -> 0]
     match Sys::Arena::fixed(mut backing, \ref _ -> {
-        let _ = Parallel::join(
+        let _ = Parallel::join((
             \-> {
                 let mut a: []U32 = Array::with_capacity(4)
                 Array::push(mut a, 1)
                 len(ref a)
             },
             \-> 1,
-        )
+        ))
         ()
     }) {
         Ok(_) -> ()
@@ -3458,10 +3469,10 @@ fn main() @io -> () {
     match Sync::Channel::create<int>(2) {
         Ok((tx, rx)) -> {
             defer Sync::Channel::close_receiver(rx)
-            let _ = Parallel::join(
+            let _ = Parallel::join((
                 \-> match Sync::Channel::try_send(tx, 1) { Ok(()) -> (); Err(_) -> () },
                 \-> match Sync::Channel::receive(ref rx) { Ok(_) -> (); Err(_) -> () },
-            )
+            ))
             ()
         }
         Err(_) -> ()

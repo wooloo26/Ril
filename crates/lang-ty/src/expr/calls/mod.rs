@@ -708,8 +708,12 @@ impl Checker<'_> {
         }
 
         let bound = if let Some(id) = def_id
-            && self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::TaskJoin)
+            && self
+                .hir
+                .intrinsic(id)
+                .is_some_and(lang_hir::Intrinsic::is_structured_join)
         {
+            let before = self.diagnostics.len();
             let (bound, output) = self.check_structured_join(
                 env,
                 id,
@@ -719,6 +723,11 @@ impl Checker<'_> {
                 expected,
                 span,
             );
+            if output == Ty::Unknown && self.diagnostics.len() > before {
+                // A malformed structure already has a slot-specific error.
+                // In particular there is no remaining Jobs parameter to infer.
+                return output;
+            }
             result = output;
             bound
         } else {
@@ -1114,6 +1123,35 @@ impl Checker<'_> {
                 self.infer_call_via_member_mode(env, &call, &bound.arg_by_formal)
         {
             result = Self::instantiate_via_member_modes(&result, actual_mode);
+        }
+
+        // A proved postcondition may discharge a whole linear container.
+        // Keep this separate from facts at branch entry, which can share
+        // the call's span (e.g. a match arm consisting of a single call).
+        if !env.flags.shadow && !env.flow.refinements.dbm.unsat {
+            for arg in call_args.iter().filter(|arg| arg.mode == Mode::Mut) {
+                let Some(place) = self.resolve_place(env, arg.value) else {
+                    continue;
+                };
+                if place.path.is_empty()
+                    && let Some(ty) = self.bindings.get(&place.root).cloned()
+                    && matches!(ty.base_ty(), Ty::Array(_))
+                    && self.is_must_consume_ty(env, &ty)
+                    && env
+                        .flow
+                        .refinements
+                        .dbm
+                        .exact(&crate::solver::Atom::Len(place.clone()))
+                        == Some(0)
+                {
+                    let decl = self.hir.definition(place.root).name.span;
+                    self.proofs
+                        .drained_after_call
+                        .entry(span)
+                        .or_default()
+                        .push(decl);
+                }
+            }
         }
 
         // 4. Effects, direct-only effect bounds, and built-in callee constraints.

@@ -325,6 +325,16 @@ impl<'a> Lowering<'a> {
                 self.named_index.entry(id).or_default().push(function);
                 function
             }
+            Work::ParFork(fork) => {
+                let function = FunctionId(self.queued.len());
+                if let Some(&id) = self.fork_index.get(fork) {
+                    return id;
+                }
+                self.fork_index.insert(*fork, function);
+                self.queued.push(work);
+                self.work_mono_chains.push(caller_chain.to_vec());
+                function
+            }
             Work::Closure { expr, .. } | Work::ParThunk { expr, .. } => {
                 let key = *expr;
                 if let Some(bucket) = self.closure_index.get(&key)
@@ -653,8 +663,32 @@ impl<'a> Lowering<'a> {
                     statics,
                 )
             }
+            Work::ParFork(fork) => {
+                explicit_alloc_mode = Some(fork.mode);
+                par_thunk_sret = Some(0);
+                let name = format!(
+                    "{}:par_fork@{}[{},{}]({},{})",
+                    self.typed.hir.file(fork.span.file).path.display(),
+                    fork.span.start,
+                    fork.start,
+                    fork.len,
+                    fork.left.0,
+                    fork.right.0
+                );
+                (
+                    "par_fork",
+                    fork.span,
+                    name,
+                    NativeBody::ParFork(fork),
+                    &[][..],
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                )
+            }
             Work::ParThunk {
                 expr,
+                stored_slot,
                 captures,
                 types,
                 statics,
@@ -665,8 +699,10 @@ impl<'a> Lowering<'a> {
                 explicit_alloc_mode = Some(alloc_mode);
                 par_thunk_sret = Some(sret_bytes);
                 let node = self.tir.expr(expr);
-                let body = match &node.kind {
-                    TirExpr::Closure { body, .. } => NativeBody::Expression(*body),
+                let body = match (&node.kind, stored_slot) {
+                    (_, Some(_)) => NativeBody::ParStored,
+                    (TirExpr::Closure { body, .. }, _) => NativeBody::Expression(*body),
+                    (TirExpr::Path { def: Some(_), .. }, _) => NativeBody::ParCall(expr),
                     _ => return Err(Diagnostic::unsupported("invalid Parallel::join thunk body")),
                 };
                 let tag = if alloc_mode == AllocMode::Stack {
@@ -678,9 +714,10 @@ impl<'a> Lowering<'a> {
                     tag,
                     node.span,
                     format!(
-                        "{}:{tag}@{}",
+                        "{}:{tag}@{}[{:?}]",
                         self.typed.hir.file(node.span.file).path.display(),
-                        node.span.start
+                        node.span.start,
+                        stored_slot
                     ),
                     body,
                     &[][..],
@@ -1184,6 +1221,14 @@ impl<'a> Lowering<'a> {
             }
             let result = match body {
                 NativeBody::Expression(body) => builder.expr_at(body, true)?,
+                NativeBody::ParFork(fork) => builder.lower_fork(fork),
+                NativeBody::ParCall(callee) => builder.call(callee, &[], fn_span)?,
+                NativeBody::ParStored => {
+                    let env = builder.instruction(Instruction::Environment);
+                    let key = builder.integer("0");
+                    let closure = builder.runtime(RuntimeOp::Load, vec![env, key]);
+                    builder.invoke_closure(closure, Vec::new())
+                }
                 NativeBody::Statements(statements) => {
                     builder.lower_statements(&statements, true)?
                 }

@@ -3771,6 +3771,16 @@ impl Checker<'_> {
                             span,
                             "Ctl::resume and Ctl::unwind cannot be used as first-class callables; call directly or wrap in a closure",
                         );
+                    } else if !callee
+                        && self
+                            .hir
+                            .intrinsic(id)
+                            .is_some_and(lang_hir::Intrinsic::is_structured_join)
+                    {
+                        self.error(
+                            Code::E0534, span,
+                            "a structured join needs a direct call or pipeline to check its branches",
+                        );
                     } else if !callee && self.is_meta_fn(id) {
                         self.error(
                             Code::E0810,

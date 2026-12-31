@@ -499,6 +499,10 @@ impl Intrinsic {
             _ => TargetCapability::All,
         }
     }
+    pub const fn is_structured_join(self) -> bool {
+        matches!(self, Self::TaskJoin | Self::ParJoin)
+    }
+
     /// Ordinary bodyless stdlib intrinsics whose `.ril` signatures in `std/*.ril`
     /// are typechecked directly via `declare_function()`.
     pub const fn uses_declared_signature(self) -> bool {
@@ -970,7 +974,10 @@ impl Program {
         }
         while let Some(def_id) = queue.pop_front() {
             let def = self.definition(def_id);
-            if self.intrinsic(def_id) == Some(Intrinsic::TaskJoin) {
+            if self
+                .intrinsic(def_id)
+                .is_some_and(Intrinsic::is_structured_join)
+            {
                 for input in JoinInput::ALL {
                     if let Some(worker) = self.join_worker(def_id, input)
                         && reachable.insert(worker)
@@ -1002,6 +1009,8 @@ impl Program {
             (Intrinsic::TaskJoin, JoinInput::Array) => "collect_tasks",
             (Intrinsic::TaskJoin, JoinInput::LinearArray) => "consume_tasks",
             (Intrinsic::TaskJoin, JoinInput::Fields) => "collect_fields",
+            (Intrinsic::ParJoin, JoinInput::Array) => "collect_jobs",
+            (Intrinsic::ParJoin, JoinInput::LinearArray) => "consume_jobs",
             _ => return None,
         };
         let entry = self.scope(self.definition(id).scope).names.get(name)?;

@@ -521,7 +521,7 @@ impl Checker<'_> {
             }
             for field in fields {
                 let mode = self.member_mode(env, &field.storage);
-                let ty = self.field_expr(env, field, None);
+                let ty = self.expr(env, field.expression, None);
                 out.insert(field.name.value.clone(), Member { mode, ty });
             }
             Ty::Record(out, out_open)
@@ -598,14 +598,14 @@ impl Checker<'_> {
                     self.error(Code::E0336, field.name.span, "unexpected record field");
                 }
                 let mode = self.member_mode(env, &field.storage);
-                let ty = self.field_expr(env, field, None);
+                let ty = self.expr(env, field.expression, None);
                 if open {
                     required.insert(field.name.value.clone(), Member { mode, ty });
                 }
                 provided.insert(field.name.value.clone());
                 continue;
             }
-            let ty = self.field_expr(env, field, found.as_ref().map(|m| &m.ty));
+            let ty = self.expr(env, field.expression, found.as_ref().map(|m| &m.ty));
             if let Some(val_expr) = field.explicit_value() {
                 if let Some(p) = self.resolve_place(env, val_expr) {
                     val_bounds.insert(
@@ -892,18 +892,6 @@ impl Checker<'_> {
                 "incompatible field mode".to_owned()
             };
             self.error(Code::E0357, span, msg);
-        }
-    }
-
-    fn field_expr(&mut self, env: &mut Env, field: &ValueField, expected: Option<&Ty>) -> Ty {
-        if let Some(expr) = field.explicit_value() {
-            self.expr(env, expr, expected)
-        } else if let Some(id) = self.resolve(field.name.span) {
-            let ty = self.def_type(env, id, field.name.span, expected, false);
-            self.note_callable_expectation(env, field.name.span, &ty, expected);
-            ty
-        } else {
-            Ty::Unknown
         }
     }
 

@@ -35,10 +35,10 @@ meta[Test::Case]
 fn test_par_join_multicore_gc_tlab_alloc_and_merge() -> () {
     -- Allocate heavy GC records, strings, and arrays concurrently across OS threads
     -- (exceeding per-core 64 KiB TLABs) and verify every object survives merge intact.
-    let ((a, b), (c, d)) = Parallel::join(
-        \-> Parallel::join(\-> alloc_gc_batch(0, 600), \-> alloc_gc_batch(1000, 600)),
-        \-> Parallel::join(\-> alloc_gc_batch(2000, 600), \-> alloc_gc_batch(3000, 600)),
-    )
+    let ((a, b), (c, d)) = Parallel::join((
+        \-> Parallel::join((\-> alloc_gc_batch(0, 600), \-> alloc_gc_batch(1000, 600))),
+        \-> Parallel::join((\-> alloc_gc_batch(2000, 600), \-> alloc_gc_batch(3000, 600))),
+    ))
     Test::assert_eq(len(a), 600)
     Test::assert_eq(len(b), 600)
     Test::assert_eq(len(c), 600)
@@ -60,11 +60,25 @@ fn test_par_join_multicore_gc_tlab_alloc_and_merge() -> () {
     Test::assert_eq(last_d.tag, "item_3599")
 }
 
+meta[Test::Case]
+fn test_flat_four_way_gc_join_keeps_every_leaf_alive() -> () {
+    let (a, b, c, d) = Parallel::join((
+        \-> alloc_gc_batch(0, 600),
+        \-> alloc_gc_batch(1000, 600),
+        \-> alloc_gc_batch(2000, 600),
+        \-> alloc_gc_batch(3000, 600),
+    ))
+    Test::assert_eq(a?[0].tag, Some("item_0"))
+    Test::assert_eq(b?[599].tag, Some("item_1599"))
+    Test::assert_eq(c?[412].tag, Some("item_2412"))
+    Test::assert_eq(d?[599].tag, Some("item_3599"))
+}
+
 meta[Test::Case, Test::tag("io")]
 fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
     with Sync::host()
     let cell = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
-    Parallel::join(
+    Parallel::join((
         \-> {
             per 0..200 {
                 let _ = Sync::SharedCell::update(cell, \snap -> {
@@ -85,7 +99,7 @@ fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
                 })
             }
         },
-    )
+    ))
     Test::assert_eq(Sync::SharedCell::load(cell).count, 400)
 
     -- Panic inside `SharedCell::update` leaves the cell completely unchanged (rollback).
@@ -401,7 +415,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
     with Time::simulate(0)
 
     AsyncIo::simulate(50, bytes"ring_dma", \-> {
-        -- 1. Normal completion: `Ring<Simulated>::finish(op)` disarms `defer(op) Ring<Simulated>::cancel(op)`.
+        -- Finishing the operation disarms `defer? Ring<Simulated>::cancel(op)`.
         let Ok(fd) = open_path(bytes"/dev/null", Fd::O_RDONLY, 0) else {
             panic("failed to open /dev/null")
         }
@@ -431,7 +445,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
         Test::assert_eq(Time::now_ms(), 50)
     })
 
-    -- 2. Timeout unwind: `defer(op) Ring<Simulated>::cancel(op)` reclaims & frees `buf`!
+    -- On timeout, `defer? Ring<Simulated>::cancel(op)` reclaims the buffer.
     let timed = Time::sleep_budget(10, \-> {
         AsyncIo::simulate(50, bytes"ring_dma", \-> {
             let Ok(fd2) = open_path(bytes"/dev/null", Fd::O_RDONLY, 0) else {
@@ -586,7 +600,7 @@ mut fn inc_u32_seq(mut xs: [k]U32) -> () {
     } else {
         let mid = n / 2
         Array::split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Parallel::join(\-> inc_u32_seq(mut left), \-> inc_u32_seq(mut right))
+            let _ = Parallel::join((\-> inc_u32_seq(mut left), \-> inc_u32_seq(mut right)))
         })
     }
 }
@@ -610,7 +624,7 @@ fn par_tree_sum(depth: 0..=9) -> int where recur(depth) {
     if depth == 0 {
         1
     } else {
-        let (a, b) = Parallel::join(\-> par_tree_sum(depth - 1), \-> par_tree_sum(depth - 1))
+        let (a, b) = Parallel::join((\-> par_tree_sum(depth - 1), \-> par_tree_sum(depth - 1)))
         a + b
     }
 }
@@ -1192,7 +1206,7 @@ fn test_task_notify_sync_mutex_and_parallel_join_panic() @io -> () {
     -- 3. Parallel::available_parallelism and Parallel::join panic propagation
     Test::assert(Parallel::available_parallelism() >= 1)
     let par_panic: !<(int, int), Panic::Report> = Panic::recover(\-> {
-        Parallel::join(\-> 1, \-> panic("parallel_boom"))
+        Parallel::join((\-> 1, \-> panic("parallel_boom")))
     })
     match par_panic {
         Ok(_) -> panic("expected Parallel::join panic propagation")
@@ -1252,8 +1266,8 @@ fn test_task_spawn_and_join_linear_move_and_prestart_cancel_zero_leak() -> () {
     Task::simulate(2026, 0, \-> {
         let log = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
 
-        -- 1. Move linear handle into `Task::spawn` and immediately exit scope WITHOUT yielding:
-        --    outer `defer(h)` is disarmed and the child fiber's armed `defer` MUST run (zero leak).
+        -- Transfer disarms the parent's `defer?`. Even when the scope exits
+        -- without yielding, the child must run its own cleanup exactly once.
         {
             let h1 = TrackedLinearHandle::(101)
             defer? release_tracked_handle(h1, log)

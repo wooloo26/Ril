@@ -17,6 +17,38 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// Until the last initializer succeeds, a one-shot callback already
+    /// owns its captures but no complete container can be handed off.
+    /// An early return must still see this obligation.
+    pub(super) fn transfer_member(
+        &mut self,
+        ctx: &Context,
+        ledger: &mut Ledger,
+        value: &mut Datum,
+        span: Span,
+        pending: &mut Option<Datum>,
+    ) {
+        if !self.program.is_must_consume(self.ty(span)) {
+            return;
+        }
+        self.consume_linear(ctx, ledger, value);
+        if ctx.reachable
+            && !ledger.no_continuation
+            && matches!(self.ty(span).base_ty(), Ty::Callable(cb) if cb.is_linear)
+        {
+            ledger.record_linear(pending.get_or_insert_with(Datum::default), span, false);
+        }
+    }
+
+    pub(super) fn finish_members(ctx: &Context, ledger: &mut Ledger, pending: Option<Datum>) {
+        if ctx.reachable
+            && !ledger.no_continuation
+            && let Some(pending) = pending
+        {
+            ledger.consume_datum_linear(&pending);
+        }
+    }
+
     pub(super) fn consume_linear(&mut self, ctx: &Context, ledger: &mut Ledger, value: &mut Datum) {
         if !ctx.reachable {
             return;

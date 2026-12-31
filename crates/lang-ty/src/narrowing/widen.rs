@@ -6,7 +6,7 @@ use lang_syntax::syntax::{self, Expr, ExprId, Mode, Pattern, StmtKind};
 use crate::{
     check::{Checker, Env, RecurRangeSlot, RecurSlot},
     env::DbmCtx,
-    narrowing::invalidate::{LoopMutations, OpenMutation},
+    narrowing::invalidate::{LoopMutations, MutationArg, OpenMutation},
     solver::{Atom, Dbm, Place},
 };
 
@@ -869,8 +869,7 @@ impl Checker<'_> {
                 Some(())
             }
             Expr::Call { callee, args } => {
-                let arg_pairs: Vec<(Mode, ExprId)> =
-                    args.iter().map(|a| (a.mode, a.value)).collect();
+                let arg_pairs = self.mutation_args(ast.expr(expr).span, *callee, None, args);
                 self.widen_step_call(wctx, cur, *callee, &arg_pairs, st)
             }
             Expr::Pipeline {
@@ -880,12 +879,21 @@ impl Checker<'_> {
                 ..
             } => match &ast.expr(*target).value {
                 Expr::Call { callee, args } => {
-                    let mut arg_pairs = Vec::with_capacity(1 + args.len());
-                    arg_pairs.push((*mode, *value));
-                    arg_pairs.extend(args.iter().map(|a| (a.mode, a.value)));
+                    let arg_pairs = self.mutation_args(
+                        ast.expr(expr).span,
+                        *callee,
+                        Some((*mode, *value)),
+                        args,
+                    );
                     self.widen_step_call(wctx, cur, *callee, &arg_pairs, st)
                 }
-                _ => self.widen_step_call(wctx, cur, *target, &[(*mode, *value)], st),
+                _ => self.widen_step_call(
+                    wctx,
+                    cur,
+                    *target,
+                    &self.mutation_args(ast.expr(expr).span, *target, Some((*mode, *value)), &[]),
+                    st,
+                ),
             },
             Expr::RecurJump { args } => self.widen_step_recur_jump(wctx, cur, args, st),
             Expr::Transfer { kind, value } => {
@@ -1026,13 +1034,13 @@ impl Checker<'_> {
         wctx: &WidenCtx<'_>,
         cur: &mut Dbm,
         callee: ExprId,
-        args: &[(Mode, ExprId)],
+        args: &[MutationArg],
         st: &mut WidenStepState,
     ) -> Option<()> {
         // Step callee and all argument subexpressions first (in evaluation order).
         self.widen_step_expr(wctx, cur, callee, st)?;
-        for &(_, arg_e) in args {
-            self.widen_step_expr(wctx, cur, arg_e, st)?;
+        for arg in args {
+            self.widen_step_expr(wctx, cur, arg.value, st)?;
         }
         if cur.unsat {
             return Some(());
@@ -1053,11 +1061,13 @@ impl Checker<'_> {
                 && !sig.has_live_up()
                 && !sig.has_open_effect_or_state_param()
                 && !sig.has_shared_param()
-                && !args.iter().any(|(m, _)| *m == Mode::Shared);
+                && args
+                    .iter()
+                    .all(|arg| arg.mode != Mode::Shared && arg.formal.is_some());
             let mut_args: Vec<(usize, ExprId)> = args
                 .iter()
-                .enumerate()
-                .filter_map(|(i, &(m, e))| (m == Mode::Mut).then_some((i, e)))
+                .filter(|arg| arg.mode == Mode::Mut)
+                .filter_map(|arg| Some((arg.formal?, arg.value)))
                 .collect();
             if is_pure_local_call
                 && !mut_args.is_empty()
@@ -1191,12 +1201,7 @@ impl Checker<'_> {
         }
         // General call: invalidate mutated args and, if open/shared, all non-confined live atoms.
         let mut muts = LoopMutations::default();
-        self.collect_call_mutations_detailed_in(
-            wctx.dctx.file,
-            callee,
-            args.iter().copied(),
-            &mut muts,
-        );
+        self.collect_call_mutations_detailed_in(wctx.dctx.file, callee, args, &mut muts);
         self.widen_invalidate_roots(cur, &muts, wctx);
         Some(())
     }

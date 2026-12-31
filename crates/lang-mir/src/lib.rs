@@ -722,6 +722,9 @@ pub enum StackCompositeKind {
     Record,
     Tuple,
     Tag,
+    /// Tuple passed only to the indicated synchronous fork thunk. Its
+    /// captured callable slots participate in closure flow analysis.
+    ScopedEnvironment(FunctionId),
 }
 
 #[derive(Debug, Serialize, Deserialize)]

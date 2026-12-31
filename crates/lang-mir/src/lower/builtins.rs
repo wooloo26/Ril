@@ -264,9 +264,9 @@ impl Builder<'_, '_> {
             ));
         }
         if intrinsic == Some(Intrinsic::ParJoin)
-            && let [left_arg, right_arg] = args
+            && let [jobs] = args
         {
-            return self.lower_par_join(left_arg.value, right_arg.value, span);
+            return self.lower_par_join(jobs.value, span);
         }
         if intrinsic == Some(Intrinsic::MutexScoped)
             && let [init_arg, body_arg] = args
@@ -1965,7 +1965,7 @@ impl Builder<'_, '_> {
         Ok(self.unit())
     }
 
-    fn tir_expr_flat_sret_bytes(&self, expr_id: TirExprId) -> Option<u64> {
+    pub(super) fn tir_expr_flat_sret_bytes(&self, expr_id: TirExprId) -> Option<u64> {
         const SMALL_INT_MIN: i128 = -(1i128 << 62);
         const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
         let node = self.tir().expr(expr_id);
@@ -2029,152 +2029,14 @@ impl Builder<'_, '_> {
                     .checked_add(child_sum)?;
                 (total <= lang_ty::MAX_FLAT_SRET_BYTES).then_some(total)
             }
-            TirExpr::Call { callee, args } => {
-                if let TirExpr::Path {
-                    def: Some(def_id), ..
-                } = &self.tir().expr(*callee).kind
-                    && self.global.typed.hir.intrinsic(*def_id) == Some(Intrinsic::ParJoin)
-                    && let [l, r] = args.as_slice()
-                {
-                    let lb = self.tir_expr_flat_sret_bytes(l.value)?;
-                    let rb = self.tir_expr_flat_sret_bytes(r.value)?;
-                    let child_sum = lb.checked_add(rb)?;
-                    let hdr = if child_sum > 0 { 32u64 } else { 24u64 };
-                    let total = hdr.checked_add(16)?.checked_add(child_sum)?;
-                    return (total <= lang_ty::MAX_FLAT_SRET_BYTES).then_some(total);
-                }
-                None
+            TirExpr::Call { args, .. }
+                if self.global.typed.effects.joins.contains_key(&node.span)
+                    && let [jobs] = args.as_slice() =>
+            {
+                self.tir_expr_flat_sret_bytes(jobs.value)
             }
             _ => None,
         }
-    }
-
-    fn lower_par_join(
-        &mut self,
-        left_expr: TirExprId,
-        right_expr: TirExprId,
-        span: Span,
-    ) -> Result<Register> {
-        let (left_ty, right_ty) = self
-            .global
-            .typed
-            .types
-            .get(&span)
-            .map(|ty| match self.concrete(ty).base_ty() {
-                Ty::Tuple(items) => match items.as_slice() {
-                    [a, b, ..] => (a.ty.clone(), b.ty.clone()),
-                    _ => (Ty::Unknown, Ty::Unknown),
-                },
-                _ => (Ty::Unknown, Ty::Unknown),
-            })
-            .unwrap_or((Ty::Unknown, Ty::Unknown));
-        let thunk_alloc = if self.alloc_mode == super::AllocMode::Arena {
-            super::AllocMode::Stack
-        } else {
-            self.alloc_mode
-        };
-        let mut prepare_side = |expr_id: TirExprId,
-                                side_ty: &Ty|
-         -> Result<(Register, Register, Register, bool, u32)> {
-            let node = self.tir().expr(expr_id);
-            let side_span = node.span;
-            let is_inline = matches!(&node.kind, TirExpr::Closure { params, .. } if params.iter().all(|p| p.is_meta));
-            if is_inline {
-                let sret_bytes = if thunk_alloc == super::AllocMode::Stack
-                    && self.global.supports_stack_flat()
-                {
-                    self.global
-                        .typed
-                        .flat_sret_bytes(&self.concrete(side_ty))
-                        .or_else(|| self.tir_expr_flat_sret_bytes(expr_id))
-                        .and_then(|b| u32::try_from(b).ok())
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                let captures = self.collect_captures_in_spans(std::iter::once(side_span));
-                let env = self.scoped_stack_environment(&captures);
-                if let Some(consumed) = self
-                    .global
-                    .typed
-                    .closure_consumed_linear
-                    .get(&side_span)
-                    .cloned()
-                {
-                    for def_id in consumed {
-                        self.disarm_linear_defer(def_id);
-                    }
-                }
-                let fn_id = self.global.queue_inherited(
-                    super::Work::ParThunk {
-                        expr: expr_id,
-                        captures,
-                        types: self.types.clone(),
-                        statics: self.statics.clone(),
-                        alloc_mode: thunk_alloc,
-                        sret_bytes,
-                    },
-                    &self.mono_chain,
-                );
-                let fn_addr = self.instruction(Instruction::FunctionAddress(fn_id));
-                let out_buf = self.instruction(Instruction::StackSretBuf(8 + sret_bytes));
-                Ok((fn_addr, env, out_buf, true, sret_bytes))
-            } else {
-                let closure = self.expr(expr_id)?;
-                let zero = self.instruction(Instruction::RawU64(0));
-                let fn_addr = self.runtime(RuntimeOp::ClosureAddress, vec![closure, zero]);
-                let env = self.runtime(RuntimeOp::ClosureEnvironment, vec![closure]);
-                let out_buf = self.instruction(Instruction::StackSretBuf(8));
-                Ok((fn_addr, env, out_buf, false, 0))
-            }
-        };
-        let (l_fn, l_env, l_buf, l_thunk, l_sret) = prepare_side(left_expr, &left_ty)?;
-        let (r_fn, r_env, r_buf, r_thunk, r_sret) = prepare_side(right_expr, &right_ty)?;
-        self.disarm_consumed_expr(left_expr);
-        self.disarm_consumed_expr(right_expr);
-        let mut flags = 0u64;
-        if l_sret > 0 {
-            flags |= 1;
-        }
-        if r_sret > 0 {
-            flags |= 2;
-        }
-        if l_thunk {
-            flags |= 4;
-        }
-        if r_thunk {
-            flags |= 8;
-        }
-        let flags_reg = self.instruction(Instruction::RawU64(flags));
-        self.runtime(
-            RuntimeOp::ParJoin,
-            vec![l_fn, l_env, l_buf, r_fn, r_env, r_buf, flags_reg],
-        );
-        let mut l_val = self.runtime(RuntimeOp::OutBufRead, vec![l_buf]);
-        let mut r_val = self.runtime(RuntimeOp::OutBufRead, vec![r_buf]);
-        if self.alloc_mode == super::AllocMode::Gc && self.arena_depth == 0 {
-            if l_sret > 0 {
-                l_val = self.runtime(RuntimeOp::PromoteToGc, vec![l_val]);
-            }
-            if r_sret > 0 {
-                r_val = self.runtime(RuntimeOp::PromoteToGc, vec![r_val]);
-            }
-        }
-        let pair_tys = self
-            .global
-            .typed
-            .types
-            .get(&span)
-            .map(|ty| self.concrete(ty))
-            .and_then(|t| match t.base_ty() {
-                Ty::Tuple(elems) => match elems.as_slice() {
-                    [l, r] => Some([Some(l.ty.clone()), Some(r.ty.clone())]),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .unwrap_or([None, None]);
-        Ok(self.build_tuple_in_typed(vec![l_val, r_val], &pair_tys, self.arena_depth > 0))
     }
 
     fn lower_mutex_create(&mut self, init_expr: TirExprId, span: Span) -> Result<Register> {

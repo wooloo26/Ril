@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use lang_hir::{DefinitionId, Intrinsic};
 use lang_source::{diag::Code, span::Span};
-use lang_syntax::syntax::{Expr, ExprId, Mode, StmtId, StmtKind};
+use lang_syntax::syntax::{Argument, Expr, ExprId, Mode, StmtId, StmtKind};
 
 use crate::{
     NarrowDrop, NarrowDropCause, Ty,
@@ -11,6 +11,15 @@ use crate::{
 };
 
 use super::{CowDbm, Fact, Refinements};
+
+/// Preserve evaluation order while applying the length contract of the
+/// actual formal. A named argument need not occupy its declaration slot.
+#[derive(Clone, Copy)]
+pub(super) struct MutationArg {
+    pub(super) mode: Mode,
+    pub(super) value: ExprId,
+    pub(super) formal: Option<usize>,
+}
 
 /// Classification of open/effectful mutations encountered while scanning an expression or loop body.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -93,24 +102,82 @@ impl Checker<'_> {
             CowDbm::from(self.loop_fallback_dbm(env, &env.flow.refinements.dbm, body));
     }
 
+    pub(super) fn mutation_args(
+        &self,
+        span: Span,
+        callee: ExprId,
+        head: Option<(Mode, ExprId)>,
+        args: &[Argument],
+    ) -> Vec<MutationArg> {
+        let named = args.iter().any(|arg| arg.name.is_some());
+        let mapping = self.named_call_arguments.get(&span);
+        let signature = if named
+            && mapping.is_none()
+            && let Expr::Path(path) = &self.ast(span.file).expr(callee).value
+        {
+            self.resolve(path.span)
+                .and_then(|id| self.callables.get(&id))
+        } else {
+            None
+        };
+        let mut used = vec![false; signature.map_or(0, |sig| sig.parameters.len())];
+        head.into_iter()
+            .map(|(mode, value)| (mode, value, None))
+            .chain(
+                args.iter()
+                    .map(|a| (a.mode, a.value, a.name.as_ref().map(|n| n.value.as_str()))),
+            )
+            .enumerate()
+            .map(|(index, (mode, value, name))| {
+                let formal = if !named {
+                    Some(index)
+                } else if let Some(slots) = mapping {
+                    slots.iter().position(|&arg| arg == Some(value))
+                } else {
+                    let slot = signature.and_then(|sig| sig.argument_index(name, &used));
+                    if let Some(supplied) = slot.and_then(|i| used.get_mut(i)) {
+                        *supplied = true;
+                    }
+                    slot
+                };
+                MutationArg {
+                    mode,
+                    value,
+                    formal,
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn collect_call_mutations_detailed_in(
         &self,
         file: lang_source::span::FileId,
         callee: ExprId,
-        args: impl Iterator<Item = (Mode, ExprId)>,
+        args: &[MutationArg],
         out: &mut LoopMutations,
     ) {
         let ast = self.ast(file);
-        let args: Vec<(Mode, ExprId)> = args.collect();
         let callee_id = match &ast.expr(callee).value {
             Expr::Path(path) => self.resolve(path.span),
             _ => None,
         };
+        if callee_id.and_then(|id| self.hir.intrinsic(id)) == Some(Intrinsic::ParJoin)
+            && let [jobs] = args
+        {
+            self.collect_loop_mutations_detailed_in(file, jobs.value, out);
+            self.parallel_mutations(file, jobs.value, out);
+            return;
+        }
         let callee_sig = callee_id.and_then(|id| self.callables.get(&id));
         let mut any_shared_arg = false;
-        for (arg_idx, &(mode, value)) in args.iter().enumerate() {
+        for &MutationArg {
+            mode,
+            value,
+            formal,
+        } in args
+        {
             let param_preserves_len = mode == Mode::Mut
-                && callee_sig.is_some_and(|sig| {
+                && callee_sig.zip(formal).is_some_and(|(sig, arg_idx)| {
                     sig.parameters
                         .get(arg_idx)
                         .is_some_and(|p| Self::is_exact_array_len_refinement(&p.ty))
@@ -207,7 +274,7 @@ impl Checker<'_> {
         };
         out.open_mut.merge(call_open_kind);
         self.collect_loop_mutations_detailed_in(file, callee, out);
-        for &(_, value) in &args {
+        for &MutationArg { value, .. } in args {
             self.collect_loop_mutations_detailed_in(file, value, out);
         }
     }
@@ -351,7 +418,9 @@ impl Checker<'_> {
                         self.checker.collect_call_mutations_detailed_in(
                             self.file,
                             *callee,
-                            args.iter().map(|a| (a.mode, a.value)),
+                            &self
+                                .checker
+                                .mutation_args(ast.expr(id).span, *callee, None, args),
                             self.out,
                         );
                     }
@@ -362,17 +431,26 @@ impl Checker<'_> {
                         ..
                     } => match &ast.expr(*target).value {
                         Expr::Call { callee, args } => {
-                            let extra = std::iter::once((*mode, *value))
-                                .chain(args.iter().map(|a| (a.mode, a.value)));
+                            let extra = self.checker.mutation_args(
+                                ast.expr(id).span,
+                                *callee,
+                                Some((*mode, *value)),
+                                args,
+                            );
                             self.checker.collect_call_mutations_detailed_in(
-                                self.file, *callee, extra, self.out,
+                                self.file, *callee, &extra, self.out,
                             );
                         }
                         _ => {
                             self.checker.collect_call_mutations_detailed_in(
                                 self.file,
                                 *target,
-                                std::iter::once((*mode, *value)),
+                                &self.checker.mutation_args(
+                                    ast.expr(id).span,
+                                    *target,
+                                    Some((*mode, *value)),
+                                    &[],
+                                ),
                                 self.out,
                             );
                         }

@@ -856,6 +856,10 @@ impl Analyzer<'_> {
             value.requires_new = false;
             value.trivially_fresh = false;
         } else if self.program.is_writable(expr_ty) == Some(false)
+            // A join constructs a fresh outer container. Its member modes
+            // are chosen at reception after validating each branch origin.
+            && !(value.requires_new && self.program.receptions.contains_key(&span)
+                && self.program.effects.joins.contains_key(&span))
             && !self.program.is_must_consume(expr_ty)
             && value.token_region.is_none()
             && !(matches!(expr_ty.erased_base(), Ty::Callable(_))
@@ -928,14 +932,16 @@ impl Analyzer<'_> {
 
     pub(super) fn consume_dbm_drained_containers(&self, ledger: &mut Ledger, branch_span: Span) {
         if let Some(decls) = self.program.proofs.drained_containers.get(&branch_span) {
-            for &decl in decls {
-                if let Some(slot) = ledger.slots.get(&decl).cloned() {
-                    for occ in slot.value.all_linear() {
-                        if occ.is_collection {
-                            ledger.linear_consumed.insert(occ);
-                        }
-                    }
-                }
+            Self::discharge_containers(ledger, decls);
+        }
+    }
+
+    pub(super) fn discharge_containers(ledger: &mut Ledger, decls: &[Span]) {
+        for decl in decls {
+            if let Some(occurrences) = ledger.slots.get(decl).map(|slot| slot.value.all_linear()) {
+                ledger
+                    .linear_consumed
+                    .extend(occurrences.into_iter().filter(|occ| occ.is_collection));
             }
         }
     }
@@ -1417,6 +1423,7 @@ impl Analyzer<'_> {
             Datum::immutable_alloc(span, ctx.active_region)
         };
         let mut explicit_names = std::collections::HashSet::new();
+        let mut pending = None;
         for field in fields {
             explicit_names.insert(field.name.value.as_str());
             let coordinate = Coordinate::Field(field.name.value.clone());
@@ -1430,9 +1437,7 @@ impl Analyzer<'_> {
                 self.record_via_callable_coercion(ctx, field.name.span, &val);
                 val
             };
-            if self.program.is_must_consume(self.ty(field_span)) {
-                self.consume_linear(ctx, ledger, &mut value);
-            }
+            self.transfer_member(ctx, ledger, &mut value, field_span, &mut pending);
             let access = self.member_schema(span, &coordinate).0;
             let mut value = self.receive_record_field(ctx, ledger, value, access, field_span);
             if !writable
@@ -1485,6 +1490,7 @@ impl Analyzer<'_> {
                 }
             }
         }
+        Self::finish_members(ctx, ledger, pending);
         record
     }
 
@@ -1511,13 +1517,12 @@ impl Analyzer<'_> {
                 sequence.array_len = Some(items.len());
             }
         }
+        let mut pending = None;
         for (i, &item) in items.iter().enumerate() {
             let coordinate = Coordinate::Index(i.to_string());
             let item_span = ast.expr(item).span;
             let mut value = self.expr(ctx, ledger, item);
-            if self.program.is_must_consume(self.ty(item_span)) {
-                self.consume_linear(ctx, ledger, &mut value);
-            }
+            self.transfer_member(ctx, ledger, &mut value, item_span, &mut pending);
             let access = self.member_schema(span, &coordinate).0;
             let mut value = self.receive_member(ctx, ledger, value, access, item_span);
             if !writable
@@ -1529,6 +1534,7 @@ impl Analyzer<'_> {
             }
             sequence.members.insert(coordinate, value);
         }
+        Self::finish_members(ctx, ledger, pending);
         sequence
     }
 

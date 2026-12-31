@@ -215,6 +215,9 @@ impl<'program> Analyzer<'program> {
         id: Option<DefinitionId>,
     ) -> Datum {
         let mut result = self.call_value(ctx, ledger, callee, args, span, id);
+        if let Some(drained) = self.program.proofs.drained_after_call.get(&span) {
+            Self::discharge_containers(ledger, drained);
+        }
         if !id.is_some_and(|id| data_constructor(self.program.hir.definition(id))) {
             // The signature specifies the possible tags at a call boundary.
             result.forget_variants();

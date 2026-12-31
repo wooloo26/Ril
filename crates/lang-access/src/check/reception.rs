@@ -914,6 +914,7 @@ impl Analyzer<'_> {
                     Datum::immutable_alloc(span, ctx.active_region)
                 };
                 let mut evaluated = Vec::with_capacity(fields.len());
+                let mut pending = None;
                 let mut promoted_origins: Vec<(usize, Vec<Origin>)> = Vec::new();
                 let mut explicit_names = std::collections::HashSet::new();
                 for (idx, field) in fields.iter().enumerate() {
@@ -953,10 +954,7 @@ impl Analyzer<'_> {
                             promoted_origins.push((idx, new_origins));
                         }
                     }
-                    let field_is_linear = self.program.is_must_consume(self.ty(field_span));
-                    if field_is_linear {
-                        self.consume_linear(ctx, ledger, &mut value);
-                    }
+                    self.transfer_member(ctx, ledger, &mut value, field_span, &mut pending);
                     let value = self.receive_record_field(ctx, ledger, value, access, field_span);
                     evaluated.push((coordinate, value, field_span));
                 }
@@ -1013,6 +1011,7 @@ impl Analyzer<'_> {
                     }
                     record.members.insert(coordinate, value);
                 }
+                Self::finish_members(ctx, ledger, pending);
                 self.finish_exit_composite(ctx, ledger, span, &mut record);
                 record
             }
@@ -1032,6 +1031,7 @@ impl Analyzer<'_> {
                     }
                 }
                 let mut evaluated = Vec::with_capacity(items.len());
+                let mut pending = None;
                 let mut promoted_origins: Vec<(usize, Vec<Origin>)> = Vec::new();
                 for (i, &item) in items.iter().enumerate() {
                     let coordinate = Coordinate::Index(i.to_string());
@@ -1059,9 +1059,7 @@ impl Analyzer<'_> {
                             promoted_origins.push((i, new_origins));
                         }
                     }
-                    if self.program.is_must_consume(self.ty(item_span)) {
-                        self.consume_linear(ctx, ledger, &mut value);
-                    }
+                    self.transfer_member(ctx, ledger, &mut value, item_span, &mut pending);
                     let value = self.receive_member(ctx, ledger, value, access, item_span);
                     evaluated.push((coordinate, value, item_span));
                 }
@@ -1076,6 +1074,7 @@ impl Analyzer<'_> {
                     }
                     sequence.members.insert(coordinate, value);
                 }
+                Self::finish_members(ctx, ledger, pending);
                 self.finish_exit_composite(ctx, ledger, span, &mut sequence);
                 sequence
             }
@@ -2108,7 +2107,12 @@ impl Analyzer<'_> {
         ledger: &mut Ledger,
         target_depth: usize,
     ) {
+        // An unwind has no normal successor in the interrupted body.
+        // The cleanup itself has a fresh entry, including every argument
+        // of a deferred call and the captures those arguments transfer.
+        let interrupted = std::mem::take(&mut ledger.no_continuation);
         self.run_defers_with_escaping(ctx, ledger, target_depth, &[]);
+        ledger.no_continuation |= interrupted;
     }
 
     pub(super) fn run_defers_with_escaping(

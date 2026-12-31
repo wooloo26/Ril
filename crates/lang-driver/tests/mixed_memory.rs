@@ -461,10 +461,10 @@ fn make_pair(id |> U32, scale: f64) @no(gc) -> Pair {
 
 fn par_in_arena(base |> U32) @no(gc) -> !<Pair, Sys::AllocError> {
     Sys::Arena::scoped(32768, \ref _ -> {
-        let (l, r) = Parallel::join(
+        let (l, r) = Parallel::join((
             \-> make_pair(base, 2.0),
             \-> make_pair(if base < 100000 { base + 1 } else { base }, 3.0),
-        )
+        ))
         let sum_id = if l.id < 100000 && r.id < 100000 { l.id + r.id } else { 0 }
         .{ id: sum_id, score: l.score + r.score }
     })
@@ -473,11 +473,18 @@ fn par_in_arena(base |> U32) @no(gc) -> !<Pair, Sys::AllocError> {
 fn main() @io -> () {
     let mut out: [](Pair, Pair) = []
     per 0..16 as i {
+        let more = Parallel::join(.{
+            z: \-> make_pair(i, 1.25),
+            x: \-> make_pair(i + 20, 1.75),
+            y: \-> make_pair(i + 30, 2.25),
+        })
+        assert(more.z.id == i && more.x.id == i + 20 && more.y.id == i + 30)
+        assert(more.y.score == Int::to_float<f64>(i + 30) * 2.25 + 0.5)
         -- GC caller running Parallel::join directly on @no(gc) flat-returning callees.
-        let (a, b) = Parallel::join(
+        let (a, b) = Parallel::join((
             \-> make_pair(i, 1.5),
             \-> make_pair(i + 10, 2.5),
-        )
+        ))
         Array::push(mut out, (a, b))
         -- Mixed arena Parallel::join returning evacuated flat composite.
         match par_in_arena(i) {
@@ -634,4 +641,41 @@ fn main() @io -> () {
 }
 "#;
     compile_and_run_gc_stress("root_layout_mixed", source, "root-layout-mixed-ok\n")
+}
+
+#[test]
+fn stored_callbacks_cross_both_memory_boundaries_in_a_single_program() -> Result<(), String> {
+    let source = r#"
+use std/io
+use std/parallel
+use std/test::assert
+
+type Point = .{ x: U32, y: U32 }
+type Job = fn() @no(alloc, ctl, block) &detach -> Point
+fn left() @no(alloc, ctl, block) -> Point { .{ x: 1, y: 2 } }
+fn right() @no(alloc, ctl, block) -> Point { .{ x: 3, y: 4 } }
+fn choose(flag: bool) @no(alloc) -> Job { if flag { left } else { right } }
+fn pair(jobs: (Job, Job)) @no(alloc) -> U32 {
+    let (a, b) = Parallel::join(jobs)
+    if a.x != 1 { panic("bad first slot") }
+    b.y
+}
+fn named(jobs: .{ a: Job, z: Job }) @no(alloc) -> U32 { Parallel::join(jobs).z.x }
+fn dynamic(jobs: []Job) -> new []Point |> SameLen<jobs> { Parallel::join(jobs) }
+
+fn main() @io -> () {
+    let n: U32 = 9
+    assert(pair((left, right)) == 4)
+    assert(pair((left, \-> .{ x: 2, y: n })) == 9)
+    assert(named(.{ z: right, a: left }) == 3)
+    let (a, b, c) = Parallel::join((choose(true), left, choose(false)))
+    assert(a.x == 1 && b.y == 2 && c.x == 3)
+    let work: []Job = [left, right, \@no(alloc, ctl, block) -> .{ x: n, y: 7 }]
+    let xs = dynamic(work)
+    assert(xs[1].x == 3 && xs[2].x == 9 && work[2]().y == 7)
+    with Io::output_host()
+    Io::println("stored-ok")
+}
+"#;
+    compile_and_run_gc_stress("stored_callbacks_mixed", source, "stored-ok\n")
 }

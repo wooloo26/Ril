@@ -621,7 +621,8 @@ pub fn cgu_fingerprint(
                     } => {
                         let k = match kind {
                             lang_mir::StackCompositeKind::Record => 0u8,
-                            lang_mir::StackCompositeKind::Tuple => 1u8,
+                            lang_mir::StackCompositeKind::Tuple
+                            | lang_mir::StackCompositeKind::ScopedEnvironment(_) => 1u8,
                             lang_mir::StackCompositeKind::Tag => 2u8,
                         };
                         h.update([28, k]);

@@ -180,6 +180,8 @@ pub struct ProofTables {
     pub zero_jump_loops: HashSet<Span>,
     pub recur_varying_outer: HashMap<Span, HashSet<Span>>,
     pub drained_containers: HashMap<Span, Vec<Span>>,
+    /// Whole mutable linear containers proved empty upon returning from a call.
+    pub drained_after_call: HashMap<Span, Vec<Span>>,
     pub proved_terminating_fns: HashSet<DefinitionId>,
     pub proved_type_acyclic_fns: HashSet<DefinitionId>,
     pub exported_param_proofs: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,

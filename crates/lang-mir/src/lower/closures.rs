@@ -45,28 +45,24 @@ impl Builder<'_, '_> {
     }
 
     /// Builds a strictly-scoped stack-resident environment tuple (`FLAG_UNMANAGED`) for
-    /// synchronous fork-join thunks (`Par::join`) on native/C11 targets so stack-resident
+    /// synchronous fork-join thunks (`Parallel::join`) on native/C11 targets so stack-resident
     /// captures such as `Array::split_mut` views never enter a GC-heap tuple even in `@gc` code.
-    pub(super) fn scoped_stack_environment(&mut self, captures: &[DefinitionId]) -> Register {
-        if captures.is_empty() {
+    pub(super) fn scoped_stack_values(
+        &mut self,
+        target: FunctionId,
+        values: Vec<Register>,
+    ) -> Register {
+        if values.is_empty() {
             return self.unit();
         }
-        let values: Vec<Register> = captures
-            .iter()
-            .filter_map(|id| self.locals.get(id).copied())
-            .collect();
-        if self.global.supports_stack_flat() && !values.is_empty() && values.len() <= 64 {
-            let mut ptr_mask = 0u64;
-            for (i, &item) in values.iter().enumerate() {
-                if self.reg_may_be_nested_ptr(item) {
-                    ptr_mask |= 1u64 << i;
-                }
-            }
+        if self.global.supports_stack_flat() {
+            // This environment is never copied by value or returned via
+            // sret. It needs no deep-copy mask, even for >64 captures.
             let tuple = self.instruction(Instruction::StackCompositeInit {
-                kind: crate::StackCompositeKind::Tuple,
+                kind: crate::StackCompositeKind::ScopedEnvironment(target),
                 len: values.len(),
                 aux: 0,
-                ptr_mask,
+                ptr_mask: 0,
             });
             for (idx, item) in values.into_iter().enumerate() {
                 let key = self.integer(&idx.to_string());
@@ -173,13 +169,29 @@ impl Builder<'_, '_> {
             TirExpr::Accessor(_) => 1,
             _ => 0,
         };
+        let explicit_no_gc = |ty: &lang_ty::Ty| {
+            matches!(ty.base_ty(), lang_ty::Ty::Callable(cb)
+            if cb.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Gc))
+        };
+        let strict = self.global.supports_stack_flat()
+            && (node.ty.as_ref().is_some_and(explicit_no_gc)
+                || self
+                    .global
+                    .typed
+                    .callable_expectations
+                    .get(&span)
+                    .is_some_and(explicit_no_gc));
         let work = Work::Closure {
             expr: id,
             captures: capture,
             types: self.types.clone(),
             statics,
             tail_resume_k,
-            alloc_mode: self.alloc_mode,
+            alloc_mode: if strict {
+                super::AllocMode::Stack
+            } else {
+                self.alloc_mode
+            },
         };
         let function = self.global.queue_inherited(work, &self.mono_chain);
         Ok(self.box_closure(function, arity, environment))

@@ -47,13 +47,8 @@ impl Checker<'_> {
         // Pass 0: bind every call argument to its formal parameter index in source order.
         let mut bound_pairs: Vec<(&Argument, Option<usize>)> = Vec::with_capacity(args.len());
         for arg in args {
-            let location = if let Some(name) = &arg.name {
-                call.parameters
-                    .iter()
-                    .position(|p| p.label.as_deref() == Some(&name.value))
-            } else {
-                used.iter().position(|used| !used)
-            };
+            let location =
+                call.argument_index(arg.name.as_ref().map(|name| name.value.as_str()), &used);
             let arg_span = ast.expr(arg.value).span;
             let Some(index) = location else {
                 self.error(
@@ -1265,6 +1260,12 @@ impl Checker<'_> {
         {
             let mut excluded_roots = std::collections::HashSet::new();
             let mut preserved_len_places = std::collections::HashSet::new();
+            if !env.flags.shadow
+                && callee_def_id
+                    .is_some_and(|id| self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ParJoin))
+            {
+                self.preserve_join_lengths(env, span, &mut preserved_len_places);
+            }
             let mut any_shared_arg = false;
             for argument in args {
                 let arg_span = ast.expr(argument.value).span;
@@ -1613,11 +1614,20 @@ impl Checker<'_> {
                 .value
                 .kind
         {
-            let caller_forbids_ctl = env
+            // A closure can forward the enclosing declaration's constrained
+            // row. Only that row inherits the declaration's exclusion.
+            let enclosing = env
                 .fn_ctx
                 .current_fn
+                .or(env.fn_ctx.enclosing_fn)
                 .and_then(|cid| self.callables.get(&cid))
-                .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl));
+                .cloned();
+            let direct_row = |var: &DefinitionId| {
+                enclosing.as_ref().is_some_and(|c| {
+                    c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+                        && c.effect_vars.contains(var)
+                })
+            };
             let eff_checks: Vec<_> = fun
                 .generics
                 .iter()
@@ -1639,7 +1649,7 @@ impl Checker<'_> {
                     let norm = self.normalize_effect_row(row);
                     let has_ctl = norm.open
                         || norm.concrete.iter().any(|e| self.effect_label_has_ctl(e))
-                        || (!caller_forbids_ctl && !norm.vars.is_empty());
+                        || norm.vars.iter().any(|id| !direct_row(id));
                     if has_ctl {
                         self.error(
                             Code::E0616,

@@ -2146,3 +2146,53 @@ pub fn slot<n: U32>() -> U32 { n }
         ],
     )
 }
+
+#[test]
+fn structured_parallel_calls_keep_projections_and_effect_rows_across_imports() -> Result<(), String>
+{
+    check_imported_cases(
+        r#"
+use std/parallel
+pub fn run(jobs: .{ a: fn() @no(ctl, block) &detach -> int, z: fn() @no(ctl, block) &detach -> int }) -> int {
+    let values = Parallel::join(jobs)
+    values.a + values.z
+}
+pub fn batch(jobs: []fn() @no(ctl, block) &detach -> int) -> new []int |> SameLen<jobs> {
+    Parallel::join(jobs)
+}
+pub fn pair<@E, @F>(f: fn() @E @no(ctl, block) &detach -> int, g: fn() @F @no(ctl, block) &detach -> bool) @E @F @no(ctl, block) -> (int, bool) {
+    Parallel::join((f, g))
+}
+"#,
+        &[
+            (
+                r"fn ok() @no(panic) -> int { Lib::run(.{ z: \-> 3, a: \-> 4 }) }",
+                None,
+            ),
+            (
+                r#"fn bad() @no(panic) -> int { Lib::run(.{ z: \-> panic("danger"), a: \-> 4 }) }"#,
+                Some("E0628"),
+            ),
+            (
+                r"fn ok(jobs: [3]fn() @no(ctl, block) &detach -> int) -> int { Lib::batch(jobs)[2] }",
+                None,
+            ),
+            (
+                r"fn bad(jobs: [3]fn() @no(ctl, block) &detach -> int) -> int { Lib::batch(jobs)[3] }",
+                Some("E0362"),
+            ),
+            (
+                r"eff A { fn read() -> int }
+eff B { fn check() -> bool }
+fn ok() @A @B -> (int, bool) { Lib::pair(\-> A::read(), \-> B::check()) }",
+                None,
+            ),
+            (
+                r"eff A { fn read() -> int }
+eff B { fn check() -> bool }
+fn bad() @A -> (int, bool) { Lib::pair(\-> A::read(), \-> B::check()) }",
+                Some("E0612"),
+            ),
+        ],
+    )
+}

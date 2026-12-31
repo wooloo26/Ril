@@ -137,7 +137,7 @@ fn collect_local_aggregates(
                             );
                         }
                     }
-                    StackCompositeKind::Tuple => {
+                    StackCompositeKind::Tuple | StackCompositeKind::ScopedEnvironment(_) => {
                         map.insert(dst, AggShape::Tuple { len: *len });
                     }
                     StackCompositeKind::Tag => {}
@@ -1582,7 +1582,9 @@ fn promote_one_scalar_composite(
                     });
                 }
             }
-            StackCompositeKind::Tuple | StackCompositeKind::Tag => {
+            StackCompositeKind::Tuple
+            | StackCompositeKind::ScopedEnvironment(_)
+            | StackCompositeKind::Tag => {
                 let idx_r = alloc_reg(func, MirTy::SmallInt);
                 if let Some(blk) = func.blocks.get_mut(cur_bid.0) {
                     blk.instructions

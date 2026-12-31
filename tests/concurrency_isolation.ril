@@ -680,3 +680,465 @@ fn bad() @Task @no(panic) -> int { run((\-> 1, \-> panic("bad"))) }
 use std/task
 fn run() @Task @no(gc) -> () { let _ = Task::join((\-> 1, \-> 2, \-> 3)) }
 -- ^ E0628
+
+-- @case parallel_join_takes_one_argument compile-fail E0314 stage=type
+use std/parallel
+fn bad() -> () { let _ = Parallel::join(\-> 1, \-> 2) }
+-- ^ E0314
+-- @forbid E0344
+
+-- @case parallel_join_labels_are_not_a_record compile-fail E0314 stage=type
+use std/parallel
+fn bad() -> () { let _ = Parallel::join(read: \-> 1, count: \-> 2) }
+-- ^ E0314
+-- @forbid E0344
+
+-- @case parallel_join_single_grouped_function_is_not_a_tuple compile-fail E0301 stage=type
+use std/parallel
+fn bad() -> () { let _ = Parallel::join((\-> 1)) }
+-- ^ E0301
+-- @forbid E0344
+
+-- @case parallel_join_does_not_change_function_arity compile-fail E0314 stage=type
+fn add(a: int, b: int) -> int { a + b }
+fn bad() -> int { add((1, 2)) }
+-- ^ E0314
+
+-- @case parallel_join_unknown_empty_array_needs_a_type compile-fail E0344 stage=type
+use std/parallel
+fn bad() -> () { let _ = Parallel::join([]) }
+-- ^ E0344
+
+-- @case parallel_join_static_empty_jobs_do_not_invoke_an_effect compile-pass
+use std/parallel
+eff Mark { fn read() -> int }
+fn run() -> new []int {
+    let jobs: []fn() @Mark @no(ctl, block) &detach -> int = []
+    jobs |> Parallel::join
+}
+
+-- @case parallel_join_reports_the_wrong_field compile-fail E0301 stage=type
+use std/parallel
+fn bad() -> () {
+    let _ = Parallel::join(.{ a: \-> 1, b: \-> 2, wrong: 3 })
+    -- ^ E0301
+}
+-- @forbid E0344
+
+-- @case parallel_join_defaulted_parameters_still_need_an_adapter compile-fail E0314 stage=type
+use std/parallel
+fn need(x: int = 3) -> int { x }
+fn bad() -> () { let _ = Parallel::join((\-> 1, \-> 2, need)) }
+-- ^ E0314
+-- @forbid E0344
+
+-- @case parallel_join_checks_all_output_bounds compile-fail E0364 stage=type
+use std/parallel
+fn bad() -> () {
+    let values: [3]U32 = Parallel::join([\-> 1, \-> 2, \-> -1])
+    -- ^ E0364
+}
+
+-- @case parallel_join_unions_effect_instances compile-pass
+use std/parallel
+eff Hit<T> { fn send(v: T) -> () }
+fn launch() @Hit<int> @Hit<str> -> () {
+    let _ = Parallel::join((\-> Hit<int>::send(0), \-> true, \-> Hit<str>::send("x")))
+}
+
+-- @case parallel_join_requires_every_effect compile-fail E0612
+use std/parallel
+eff Hit<T> { fn send(v: T) -> () }
+fn launch() @Hit<int> -> () {
+-- ^ E0612
+    let _ = Parallel::join((\-> Hit<int>::send(0), \-> true, \-> Hit<str>::send("x")))
+}
+
+-- @case parallel_join_rejects_ctl_in_third_branch compile-fail E0616 stage=type
+use std/parallel
+eff Clock { fn now() @ctl -> int }
+fn bad() @Clock -> () {
+    let _ = Parallel::join((\-> 1, \-> 3, \-> Clock::now()))
+    -- ^ E0616
+}
+
+-- @case parallel_join_rejects_block_in_fourth_branch compile-fail E0534
+use std/parallel
+use std/sync
+ref fn bad(ref recv: Sync::Channel::Receiver<int>) @Sync -> () {
+    let _ = Parallel::join((\-> 1, \-> 2, \-> true, \-> Result::to_option(Sync::Channel::receive(ref recv))))
+    -- ^ E0534
+}
+
+-- @case parallel_join_checks_blocking_in_shorthand_fields compile-fail E0534
+use std/parallel
+use std/sync
+fn blocked() @Sync -> () {
+    let Ok(tx, rx) = Sync::Channel::create<int>(1) else { panic("allocation") }
+    defer Sync::Channel::close_receiver(rx)
+    defer Sync::Channel::close_sender(tx)
+    let _ = Result::to_option(Sync::Channel::receive(ref rx))
+}
+fn bad() @Sync -> () {
+    let _ = Parallel::join(.{ blocked })
+    -- ^ E0534
+}
+
+-- @case parallel_join_requires_block_exclusion_on_opaque_callbacks compile-fail E0534
+use std/parallel
+fn bad(jobs: []fn() &detach -> int) -> new []int { Parallel::join(jobs) }
+-- ^ E0534
+
+-- @case parallel_join_projects_stored_callback_panics compile-fail E0628
+use std/parallel
+fn run(jobs: (fn() @no(ctl, block) &detach -> int, fn() @no(ctl, block) &detach -> int)) -> int {
+    let (a, b) = Parallel::join(jobs)
+    a + b
+}
+fn bad() @no(panic) -> int { run((\-> 1, \-> panic("bad"))) }
+-- ^ E0628
+
+-- @case parallel_join_rejects_stateful_outer_handler compile-fail E0523
+use std/parallel
+eff Put { fn send(n: int) -> () }
+fn run() -> int {
+    var n = 0
+    with Put::send = \v -> n += v
+    let _ = Parallel::join((\-> 1, \-> true, \-> Put::send(1)))
+    -- ^ E0523
+    n
+}
+
+-- @case parallel_join_rejects_shared_writable_captures compile-fail E0534
+use std/parallel
+^mut fn bad(^mut cell: .{ var n: int }) -> () {
+    let _ = Parallel::join((\-> true, \-> 1, \-> { cell.n += 1 }))
+    -- ^ E0534
+}
+
+-- @case parallel_join_rejects_overlapping_mutable_captures compile-fail E0523
+use std/parallel
+fn bad() -> () {
+    let mut cell = .{ var n: 0 }
+    let _ = Parallel::join((\-> { cell.n = 1 }, \-> true, \-> { cell.n = 3 }))
+    -- ^ E0523
+}
+
+-- @case parallel_join_checks_read_write_conflicts_in_record compile-fail E0523
+use std/parallel
+fn bad() -> () {
+    let mut cell = .{ var n: 0 }
+    let _ = Parallel::join(.{ z: \-> { cell.n = 1 }, a: \-> 1, m: \-> cell.n })
+    -- ^ E0523
+}
+
+-- @case parallel_join_retains_exact_lengths_through_reordered_calls compile-pass
+use std/parallel
+mut fn change(mut fixed: [width]U32, mut variable: []U32) -> () {
+    Array::reverse(mut fixed)
+    Array::clear(mut variable)
+}
+fn run() -> U32 {
+    let mut a: []U32 = [4, 5]
+    let mut b: [2]U32 = [4, 5]
+    let _ = Parallel::join((\-> change(variable: mut a, fixed: mut b), \-> 2))
+    b[1]
+}
+
+-- @case parallel_join_forgets_resized_length_through_reordered_calls compile-fail E0362 stage=type
+use std/parallel
+mut fn change(mut fixed: [width]U32, mut variable: []U32) -> () {
+    Array::reverse(mut fixed)
+    Array::clear(mut variable)
+}
+fn run() -> U32 {
+    let mut a: []U32 = [4, 5]
+    let mut b: [2]U32 = [4, 5]
+    let _ = Parallel::join((\-> change(variable: mut a, fixed: mut b), \-> 2))
+    a[1]
+    -- ^ E0362
+}
+
+-- @case parallel_join_forgets_written_elements compile-fail E0364 stage=type
+use std/parallel
+fn run() -> () {
+    let mut a: [2]U32 = [4, 5]
+    if a[1] == 5 {
+        let _ = Parallel::join((\-> { a[1] = 4 }, \-> 2))
+        let x: 5..=5 = a[1]
+        -- ^ E0364
+    }
+}
+
+-- @case parallel_join_rejects_uninspected_sibling_on_early_return compile-fail E0720
+use std/parallel
+fn load(n: int) -> !<int, str> { Ok(n) }
+fn run() -> !<int, str> {
+    let (a, b) = Parallel::join((\-> load(1), \-> load(2)))
+    -- ^ E0720
+    Ok(^a + ^b)
+}
+
+-- @case parallel_join_linear_results_require_safe_completion compile-fail E0534
+use std/parallel
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn run() -> int {
+    let (t, _, _) = Parallel::join((\-> Ticket::(1), \-> 1, \-> panic("boom")))
+    -- ^ E0534
+    take(t)
+}
+
+-- @case parallel_join_factory_cannot_panic_past_consumed_job compile-fail E0534
+use std/parallel
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn make(fail: bool) -> fn() @no(ctl, block) &detach -> int {
+    if fail { panic("failed") }
+    \@no(ctl, block) -> 1
+}
+fn run(fail: bool) -> int {
+    let t = Ticket::(1)
+    let (a, b) = Parallel::join((\-> take(t), make(fail)))
+    -- ^ E0534
+    a + b
+}
+
+-- @case parallel_join_repeated_linear_capture compile-fail E0549
+use std/parallel
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn bad() -> int {
+    let t = Ticket::(1)
+    let (a, b, c) = Parallel::join((\-> take(t), \-> 2, \-> take(t)))
+    -- ^ E0549
+    a + b + c
+}
+
+-- @case parallel_join_one_shot_jobs_require_a_fresh_array compile-fail E0548
+use std/parallel
+fn run(jobs: []linear fn() @no(ctl, block) &detach -> int) -> new []int { Parallel::join(jobs) }
+-- ^ E0548
+
+-- @case parallel_join_array_of_linear_results_must_be_consumed compile-fail E0625
+use std/parallel
+linear type nom Ticket(int)
+fn get() -> Ticket { Ticket::(1) }
+fn bad() -> () {
+    let xs = Parallel::join([get, get])
+    -- ^ E0625
+}
+
+-- @case parallel_join_array_jobs_preserve_length compile-pass
+use std/parallel
+fn run(jobs: []fn() @no(ctl, block) &detach -> int) -> new []int |> SameLen<jobs> {
+    Parallel::join(jobs)
+}
+
+-- @case parallel_join_dynamic_jobs_need_managed_storage compile-fail E0628
+use std/parallel
+fn run(xs: []fn() @no(ctl, block) &detach -> int) @no(gc) -> new []int { xs |> Parallel::join }
+-- ^ E0628
+
+-- @case parallel_join_may_receive_a_fresh_member_beside_a_snapshot compile-pass
+use std/parallel
+type Counter = .{ var n: int }
+fn make(n: int) -> new Counter { Counter.{ var n } }
+fn run(counter: Counter) -> int {
+    let mut res: (mut Counter, Counter) = Parallel::join((\-> make(1), \-> counter))
+    res.0.n += 1
+    res.0.n + res.1.n
+}
+
+-- @case parallel_join_cannot_promote_a_snapshot_result compile-fail E0522
+use std/parallel
+type Counter = .{ var n: int }
+fn make(n: int) -> new Counter { Counter.{ var n } }
+fn run(counter: Counter) -> int {
+    let mut res: (mut Counter, int) = Parallel::join((\-> counter, \-> 1))
+    -- ^ E0522
+    res.0.n += 1
+    res.0.n + res.1
+}
+
+-- @case task_join_can_receive_a_fresh_result compile-pass
+use std/task
+type Counter = .{ var n: int }
+fn make(n: int) -> new Counter { Counter.{ var n } }
+fn run() @Task -> int {
+    let mut res: (mut Counter, int) = Task::join((\-> make(1), \-> 1))
+    res.0.n += 1
+    res.0.n + res.1
+}
+
+-- @case task_join_cannot_promote_a_snapshot_result compile-fail E0522
+use std/task
+type Counter = .{ var n: int }
+fn make(n: int) -> new Counter { Counter.{ var n } }
+fn run(counter: Counter) @Task -> int {
+    let mut res: (mut Counter, int) = Task::join((\-> counter, \-> 1))
+    -- ^ E0522
+    res.0.n += 1
+    res.0.n + res.1
+}
+
+-- @case parallel_join_conflicting_buffer_views compile-fail E0523
+use std/parallel
+use std/sys
+fn bad() @alloc -> () {
+    let Ok(mut buf) = Sys::Buffer::alloc<U32>(4, 0) else { return () }
+    defer Sys::Buffer::free(buf)
+    Sys::Buffer::split_mut(mut buf, 2, \mut left, mut right -> {
+        let _ = Parallel::join((\-> { left[0] = 1 }, \-> { right[0] = 2 }, \-> left[0]))
+        -- ^ E0523
+    })
+}
+
+-- @case parallel_join_stored_shorthand_checks_the_named_function compile-fail E0534
+use std/parallel
+use std/sync
+fn blocked() @Sync -> () {
+    let Ok(tx, rx) = Sync::Channel::create<int>(1) else { panic("allocation") }
+    defer Sync::Channel::close_receiver(rx)
+    defer Sync::Channel::close_sender(tx)
+    let _ = Result::to_option(Sync::Channel::receive(ref rx))
+}
+fn bad() @Sync -> () {
+    let jobs = .{ blocked }
+    -- ^ E0534
+    let _ = Parallel::join(jobs)
+}
+
+-- @case parallel_join_checks_nested_resize_before_reusing_length compile-fail E0362 stage=type
+use std/parallel
+fn bad() -> int {
+    let mut xs: []int = [1, 2]
+    let _ = Parallel::join((\-> {
+        let _ = Parallel::join((\-> Array::clear(mut xs), \-> 2))
+    }, \-> 3))
+    xs[0]
+    -- ^ E0362
+}
+
+-- @case parallel_join_checks_resizing_branches_on_loop_backedges compile-fail E0362 stage=type
+use std/parallel
+fn bad() -> () {
+    let mut xs: []int = [1, 2]
+    per 0..2 {
+        let _ = xs[1]
+        -- ^ E0362
+        let _ = Parallel::join((\-> Array::clear(mut xs), \-> 1))
+    }
+}
+
+-- @case parallel_join_loses_index_proof_during_factory_evaluation compile-fail E0362 stage=type
+use std/parallel
+fn bad() -> () {
+    let mut xs: []int = [1, 2]
+    let _ = Parallel::join((\-> xs[1], { Array::clear(mut xs); \-> 1 }))
+    -- ^ E0362
+}
+
+-- @case parallel_join_rejects_nonportable_output_at_its_slot compile-fail E0534 stage=type
+use std/parallel
+meta[Meta::NonPortable]
+type nom Local(int)
+fn bad() -> () {
+    let _ = Parallel::join((\-> 42, \-> true, \-> Local::(4)))
+    -- ^ E0534
+}
+
+-- @case parallel_join_distinct_results_require_distinct_inspections compile-fail E0720
+use std/parallel
+fn checked(n: int) -> !<int, str> { Ok(n) }
+fn bad() -> () {
+    let values = Parallel::join([\-> checked(1), \-> checked(2)])
+    -- ^ E0720
+    let _ = Result::to_option(values[0])
+}
+
+-- @case parallel_join_immutable_callback_bindings_compile compile-pass
+use std/parallel
+fn count() -> int { 4 }
+fn run(n: int) -> int {
+    let one = count
+    let two = \-> n + 2
+    let jobs = .{ one, two }
+    let r = Parallel::join(jobs)
+    r.one + r.two
+}
+
+-- @case parallel_join_grouped_specialization_keeps_slot_contracts compile-pass
+use std/parallel
+type Job = fn() @no(ctl, block) &detach -> int
+type Jobs = (Job, Job)
+fn run() -> (int, int) { (Parallel::join<Jobs, @>)((\-> 1, \-> 2)) }
+
+-- @case parallel_join_needs_the_actual_jobs_at_the_call_site compile-fail E0534 stage=type
+use std/parallel
+fn bad() -> () { let _ = Parallel::join }
+-- ^ E0534
+
+-- @case task_join_needs_the_actual_jobs_at_the_call_site compile-fail E0534 stage=type
+use std/task
+fn bad() -> () { let _ = Task::join }
+-- ^ E0534
+
+-- @case named_calls_keep_a_mutable_fixed_width_before_a_named_argument compile-pass
+mut fn write(mut xs: [width]U32, value: U32) -> () {
+    per 0..len(ref xs) as i { xs[i] = value }
+}
+fn twice() -> U32 {
+    let mut xs: [2]U32 = [0, 0]
+    per 0..2 as n {
+        write(mut xs, value: n)
+    }
+    xs[1]
+}
+
+-- @case named_calls_match_the_declared_width_before_loop_checking compile-pass
+mut fn change(mut fixed: [width]U32, mut variable: []U32) -> () {
+    Array::reverse(mut fixed)
+    Array::clear(mut variable)
+}
+fn run() -> U32 {
+    let mut a: []U32 = [4, 5]
+    let mut b: [2]U32 = [4, 5]
+    per 0..2 {
+        change(variable: mut a, fixed: mut b)
+    }
+    b[1]
+}
+
+-- @case stored_one_shot_jobs_guard_later_factory_failure_in_source_order compile-fail E0534
+use std/parallel
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn build(b: bool) -> fn() @no(ctl, block) &detach -> int {
+    if b { panic("factory") }
+    \@no(ctl, block) -> 2
+}
+fn bad(b: bool) -> int {
+    let t = Ticket::(1)
+    let z = \-> take(t)
+    let jobs = .{ z, a: build(b) }
+    -- ^ E0534
+    let r = Parallel::join(jobs)
+    r.a + r.z
+}
+
+-- @case stored_one_shot_jobs_cannot_be_abandoned_by_a_later_factory compile-fail E0625
+use std/task
+linear type nom Ticket(int)
+fn take(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn create(b: bool) -> !<fn() &detach -> int, str> {
+    if b { return Err("factory") }
+    Ok(\-> 2)
+}
+fn bad(b: bool) @Task -> !<int, str> {
+    let t = Ticket::(1)
+    let jobs = (\-> take(t), ^create(b))
+    -- ^ E0625
+    let (x,y) = Task::join(jobs)
+    Ok(x+y)
+}

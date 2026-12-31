@@ -373,7 +373,7 @@ impl<'a> Collector<'a> {
                 let def_id = self.resolve_def(path.span)?;
                 let arg_ids: Vec<ExprId> = args.iter().map(|a| a.value).collect();
                 if self.program.hir.intrinsic(def_id) == Some(Intrinsic::ParJoin) {
-                    self.par_join_flat_sret_bytes(file, &arg_ids)
+                    self.par_join_flat_sret_bytes(file, node.span)
                 } else if matches!(
                     self.program.hir.definition(def_id).kind,
                     DefinitionKind::Variant(_)
@@ -428,22 +428,20 @@ impl<'a> Collector<'a> {
     pub(in crate::behavior) fn par_join_flat_sret_bytes(
         &self,
         file: FileId,
-        args: &[ExprId],
+        span: Span,
     ) -> Option<u64> {
-        let [left, right] = args else {
-            return None;
-        };
+        let plan = self.program.effects.joins.get(&span)?;
         let ast = self.ast(file);
-        let side = |branch: ExprId| match &ast.expr(branch).value {
-            Expr::Closure { body, .. } => self.boxed_f64_or_bytes(file, *body),
-            _ => None,
-        };
-        let lb = side(*left)?;
-        let rb = side(*right)?;
-        let child_sum = lb.checked_add(rb)?;
-        let hdr = if child_sum > 0 { 32u64 } else { 24u64 };
-        let total = hdr.checked_add(16)?.checked_add(child_sum)?;
-        (total <= lang_ty::MAX_FLAT_SRET_BYTES).then_some(total)
+        let bodies = plan
+            .literal
+            .as_ref()?
+            .iter()
+            .map(|arg| match &ast.expr(arg.value).value {
+                Expr::Closure { body, .. } => Some(*body),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        self.seq_exprs_flat_sret_bytes(file, &bodies)
     }
 
     pub(in crate::behavior) fn variant_args_flat_sret_bytes(

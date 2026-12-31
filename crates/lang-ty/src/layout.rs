@@ -429,8 +429,18 @@ impl TypedProgram {
     /// `Record`/`Tuple`/`Nominal`/`Sum` graphs; `None` for non-flat types, unbounded `int`,
     /// recursive ADTs, unresolved type params, or composites exceeding `MAX_FLAT_SRET_BYTES`).
     pub fn flat_sret_bytes(&self, ty: &Ty) -> Option<u64> {
+        self.flat_return_bytes(ty, true)
+    }
+
+    /// Parallel thunks return a tagged word even for an f64. Its box must
+    /// survive the worker stack frame just like a nested tuple member.
+    pub fn branch_sret_bytes(&self, ty: &Ty) -> Option<u64> {
+        self.flat_return_bytes(ty, false)
+    }
+
+    fn flat_return_bytes(&self, ty: &Ty, unboxed_f64: bool) -> Option<u64> {
         let mut active = Vec::new();
-        let bytes = self.flat_sret_bytes_inner(ty, true, false, &mut active)?;
+        let bytes = self.flat_sret_bytes_inner(ty, unboxed_f64, false, &mut active)?;
         (bytes <= Self::MAX_FLAT_SRET_BYTES).then_some(bytes)
     }
 

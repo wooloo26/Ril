@@ -46,7 +46,9 @@ pub fn run(ctx: &mut LintContext<'_>) {
     for (id, def) in hir.definitions() {
         if hir.is_stdlib_file(def.name.span.file)
             && ctx.is_target_file(def.name.span.file)
-            && hir.intrinsic(id) == Some(lang_hir::Intrinsic::TaskJoin)
+            && hir
+                .intrinsic(id)
+                .is_some_and(lang_hir::Intrinsic::is_structured_join)
         {
             for input in lang_hir::JoinInput::ALL {
                 referenced_defs.extend(hir.join_worker(id, input));

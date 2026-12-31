@@ -1,6 +1,6 @@
 //! Flow-sensitive closure defunctionalization and unified `pending_sret_bytes` upgrade pass.
 //!
-//! For closures (and read-only flat records holding closures) created inside `@no(gc)` /
+//! For closures (and read-only flat tuples or records holding them) created inside `@no(gc)` /
 //! `--no gc` / `--target c` functions whose reaching closure-site sets at every call site
 //! are finite, closed, and non-cyclic:
 //! 1. Zero-capture creation sites (`env == Handle(0)`) are lowered into immediate unit tags
@@ -37,11 +37,12 @@ struct ClosureSite {
 }
 
 #[derive(Clone, Debug)]
-struct RecordSite {
+struct AggregateSite {
     creator_fn: FunctionId,
     dst_reg: Register,
     len: usize,
     ptr_mask: u64,
+    managed: bool,
 }
 
 #[derive(Clone, Default)]
@@ -183,8 +184,39 @@ const fn round_up_8(n: u32) -> u32 {
     (n + 7) & !7
 }
 
-fn collect_sites(program: &Program) -> (Vec<ClosureSite>, Vec<RecordSite>) {
+/// Managed callers can pass an immutable group to a strict function. Its
+/// compact constructors carry the slots in the instruction itself.
+fn managed_fields(inst: &Instruction) -> Option<&[Register]> {
+    let Instruction::RuntimeCall { op, arguments } = inst else {
+        return None;
+    };
+    match op {
+        RuntimeOp::Tuple1 | RuntimeOp::Tuple2 | RuntimeOp::Tuple3 | RuntimeOp::Tuple4 => {
+            Some(arguments)
+        }
+        RuntimeOp::Record1 | RuntimeOp::Record2 | RuntimeOp::Record3 | RuntimeOp::Record4 => {
+            arguments.get(1..)
+        }
+        RuntimeOp::TupleNew | RuntimeOp::RecordNew => Some(&[]),
+        _ => None,
+    }
+}
+
+fn collect_sites(program: &Program) -> (Vec<ClosureSite>, Vec<AggregateSite>) {
     let mut sites = Vec::new();
+    let mixed = !program.no.is_nogc()
+        && program.functions.iter().any(|func| {
+            func.mem_policy.is_strict()
+                && func.blocks.iter().any(|b| {
+                    matches!(
+                        b.terminator,
+                        Some(Terminator::Invoke {
+                            target: Target::Indirect { .. },
+                            ..
+                        })
+                    )
+                })
+        });
     let mut rec_sites = Vec::new();
     for (fidx, func) in program.functions.iter().enumerate() {
         let mut fn_addrs: HashMap<Register, FunctionId> = HashMap::new();
@@ -204,16 +236,26 @@ fn collect_sites(program: &Program) -> (Vec<ClosureSite>, Vec<RecordSite>) {
                         unit_regs.insert(*reg);
                     }
                     Instruction::StackCompositeInit {
-                        kind: StackCompositeKind::Record,
+                        kind: StackCompositeKind::Record | StackCompositeKind::Tuple,
                         len,
                         ptr_mask,
                         ..
                     } if *len <= 64 => {
-                        rec_sites.push(RecordSite {
+                        rec_sites.push(AggregateSite {
                             creator_fn: FunctionId(fidx),
                             dst_reg: *reg,
                             len: *len,
                             ptr_mask: *ptr_mask,
+                            managed: false,
+                        });
+                    }
+                    inst if mixed && let Some(fields) = managed_fields(inst) => {
+                        rec_sites.push(AggregateSite {
+                            creator_fn: FunctionId(fidx),
+                            dst_reg: *reg,
+                            len: fields.len(),
+                            ptr_mask: 0,
+                            managed: true,
                         });
                     }
                     _ => {}
@@ -346,7 +388,7 @@ fn find_indirect_sites(func: &Function) -> (Vec<IndirectSite>, Vec<StandaloneAdd
 fn compute_exact_bytes(
     program: &Program,
     sites: &[ClosureSite],
-    rec_sites: &[RecordSite],
+    rec_sites: &[AggregateSite],
     defunc_sites: &BTreeSet<usize>,
     defunc_recs: &BTreeSet<usize>,
     reg_flow: &[Vec<RegFlow>],
@@ -363,6 +405,9 @@ fn compute_exact_bytes(
     let mut rec_bytes: Vec<u32> = rec_sites
         .iter()
         .map(|r| {
+            if r.managed {
+                return 0;
+            }
             let hdr = if r.ptr_mask != 0 { 32u32 } else { 24u32 };
             round_up_8(hdr.saturating_add((r.len as u32).saturating_mul(8)))
         })
@@ -603,7 +648,12 @@ fn compute_exact_bytes(
             if !defunc_sites.contains(&sidx) {
                 continue;
             }
-            let exact = if !site.env_is_ptr {
+            let exact = if !site.env_is_ptr
+                || program
+                    .functions
+                    .get(site.creator_fn.0)
+                    .is_some_and(|func| !func.mem_policy.is_strict())
+            {
                 0
             } else {
                 let env_b = reg_exact
@@ -651,7 +701,7 @@ fn compute_exact_bytes(
 /// records containing them) into immediate unit tags / stack tagged unions + static `IsTagId`
 /// dispatch chains.
 pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<FunctionId> {
-    let (sites, rec_sites) = collect_sites(program);
+    let (sites, mut rec_sites) = collect_sites(program);
     if sites.is_empty() {
         return BTreeSet::new();
     }
@@ -663,16 +713,48 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         .map(normal_reachable_blocks)
         .collect();
 
-    let mut env_tuple_sites: HashMap<(FunctionId, Register), Vec<usize>> = HashMap::new();
+    // A scoped environment is passed directly to its thunk by the runtime.
+    // Unlike a closure it has no creation site or heap representation, but
+    // its slots carry ordinary callable values through the same flow graph.
+    #[derive(Clone, Copy, Eq, PartialEq, Hash)]
+    enum Environment {
+        Closure(usize),
+        Fork(FunctionId),
+    }
+    let mut env_tuple_sites: HashMap<(FunctionId, Register), Vec<Environment>> = HashMap::new();
+    let mut env_targets: HashMap<FunctionId, Vec<Environment>> = HashMap::new();
     for (sidx, site) in sites.iter().enumerate() {
+        let env = Environment::Closure(sidx);
+        env_targets.entry(site.target_fn).or_default().push(env);
         if site.env_is_ptr {
             env_tuple_sites
                 .entry((site.creator_fn, site.env_reg))
                 .or_default()
-                .push(sidx);
+                .push(env);
+        }
+    }
+    for (creator, function) in program.functions.iter().enumerate() {
+        for block in &function.blocks {
+            for (reg, inst) in &block.instructions {
+                if let Instruction::StackCompositeInit {
+                    kind: StackCompositeKind::ScopedEnvironment(target),
+                    ..
+                } = inst
+                {
+                    let env = Environment::Fork(*target);
+                    env_tuple_sites
+                        .entry((FunctionId(creator), *reg))
+                        .or_default()
+                        .push(env);
+                    env_targets.entry(*target).or_insert_with(|| vec![env]);
+                }
+            }
         }
     }
 
+    // Ordinary closure environments also have a tuple layout. Their
+    // slots already have their own flow through the environment edges.
+    rec_sites.retain(|site| !env_tuple_sites.contains_key(&(site.creator_fn, site.dst_reg)));
     let mut rec_by_def: HashMap<(usize, Register), usize> = HashMap::new();
     for (ridx, rsite) in rec_sites.iter().enumerate() {
         rec_by_def.insert((rsite.creator_fn.0, rsite.dst_reg), ridx);
@@ -738,23 +820,38 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         })
         .collect();
 
-    // Pre-scan RecordSet writes inside each creator_fn to ensure each record slot is
-    // initialized at most once with a constant index (read-only constructor discipline).
+    let slot_index = |fidx: usize, op: RuntimeOp, key: &Register| match op {
+        RuntimeOp::Store | RuntimeOp::Load => const_ints.get(fidx)?.get(key).copied(),
+        RuntimeOp::RecordSet | RuntimeOp::RecordGet => {
+            usize::try_from(*const_u64s.get(fidx)?.get(key)?).ok()
+        }
+        _ => None,
+    };
+
+    // Only follow aggregate fields initialized at most once at a constant
+    // position in the creating function. Aliased writes disqualify a site.
     let mut rec_init_slot_counts: HashMap<(usize, usize), usize> = HashMap::new();
+    for (index, site) in rec_sites
+        .iter()
+        .enumerate()
+        .filter(|(_, site)| site.managed)
+    {
+        for slot in 0..site.len {
+            rec_init_slot_counts.insert((index, slot), 1);
+        }
+    }
     let mut bad_recs: BTreeSet<usize> = BTreeSet::new();
     for (fidx, func) in program.functions.iter().enumerate() {
         for block in &func.blocks {
             if let Some(Terminator::Invoke {
-                target: Target::Runtime(RuntimeOp::RecordSet),
+                target: Target::Runtime(op @ (RuntimeOp::RecordSet | RuntimeOp::Store)),
                 arguments,
                 ..
             }) = &block.terminator
                 && let [obj, idx_reg, _] = arguments.as_slice()
                 && let Some(&ridx) = rec_by_def.get(&(fidx, *obj))
             {
-                if let Some(&slot_u64) = const_u64s.get(fidx).and_then(|m| m.get(idx_reg))
-                    && let Ok(slot) = usize::try_from(slot_u64)
-                {
+                if let Some(slot) = slot_index(fidx, *op, idx_reg) {
                     let c = rec_init_slot_counts.entry((ridx, slot)).or_insert(0);
                     *c += 1;
                     if *c > 1 {
@@ -776,7 +873,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         .map(|f| vec![RegFlow::default(); f.registers])
         .collect();
     let mut ret_flow: Vec<RegFlow> = vec![RegFlow::default(); fn_count];
-    let mut env_slot_flow: HashMap<(usize, usize), RegFlow> = HashMap::new();
+    let mut env_slot_flow: HashMap<(Environment, usize), RegFlow> = HashMap::new();
     let mut rec_slot_flow: HashMap<(usize, usize), RegFlow> = HashMap::new();
 
     let mut site_by_def: HashMap<(usize, Register), usize> = HashMap::new();
@@ -844,6 +941,17 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
             };
             for block in &func.blocks {
                 for (dst, inst) in &block.instructions {
+                    if let Some(fields) = managed_fields(inst)
+                        && let Some(&ridx) = rec_by_def.get(&(fidx, *dst))
+                    {
+                        for (slot, &item) in fields.iter().enumerate() {
+                            let value = clone_flow(&reg_flow, fidx, item);
+                            changed |= rec_slot_flow
+                                .entry((ridx, slot))
+                                .or_default()
+                                .merge_from(&value);
+                        }
+                    }
                     if let Instruction::RuntimeCall {
                         op: RuntimeOp::SretCopy,
                         arguments,
@@ -970,97 +1078,69 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                                     changed = true;
                                 }
                             }
-                            Target::Runtime(RuntimeOp::Store) => {
+                            Target::Runtime(op @ (RuntimeOp::Store | RuntimeOp::RecordSet)) => {
                                 if let [obj, idx_reg, val_reg] = arguments.as_slice()
-                                    && let Some(sids) =
+                                    && let Some(slot) = slot_index(fidx, *op, idx_reg)
+                                {
+                                    let value = clone_flow(&reg_flow, fidx, *val_reg);
+                                    if let Some(targets) =
                                         env_tuple_sites.get(&(FunctionId(fidx), *obj))
-                                    && let Some(&slot) =
-                                        const_ints.get(fidx).and_then(|m| m.get(idx_reg))
-                                {
-                                    let vf = clone_flow(&reg_flow, fidx, *val_reg);
-                                    for &sidx in sids {
-                                        let entry = env_slot_flow.entry((sidx, slot)).or_default();
-                                        if entry.merge_from(&vf) {
-                                            changed = true;
+                                    {
+                                        for &target in targets {
+                                            changed |= env_slot_flow
+                                                .entry((target, slot))
+                                                .or_default()
+                                                .merge_from(&value);
                                         }
+                                    } else if let Some(&ridx) = rec_by_def.get(&(fidx, *obj)) {
+                                        changed |= rec_slot_flow
+                                            .entry((ridx, slot))
+                                            .or_default()
+                                            .merge_from(&value);
                                     }
                                 }
-                                if let Some(rp) = res_param
-                                    && mark_reg_unknown(&mut reg_flow, fidx, rp)
-                                {
-                                    changed = true;
+                                if let Some(rp) = res_param {
+                                    changed |= mark_reg_unknown(&mut reg_flow, fidx, rp);
                                 }
                             }
-                            Target::Runtime(RuntimeOp::Load) => {
+                            Target::Runtime(op @ (RuntimeOp::Load | RuntimeOp::RecordGet)) => {
                                 if let Some(rp) = res_param {
                                     if let [obj, idx_reg] = arguments.as_slice()
-                                        && env_inst_regs.get(fidx).is_some_and(|s| s.contains(obj))
-                                        && let Some(&slot) =
-                                            const_ints.get(fidx).and_then(|m| m.get(idx_reg))
+                                        && let Some(slot) = slot_index(fidx, *op, idx_reg)
                                     {
-                                        let mut any_site = false;
-                                        for (sidx, site) in sites.iter().enumerate() {
-                                            if site.target_fn.0 == fidx {
-                                                any_site = true;
-                                                if let Some(sf) = env_slot_flow.get(&(sidx, slot))
-                                                    && merge_reg_flow(&mut reg_flow, fidx, rp, sf)
+                                        if env_inst_regs.get(fidx).is_some_and(|s| s.contains(obj))
+                                            && let Some(targets) =
+                                                env_targets.get(&FunctionId(fidx))
+                                        {
+                                            for &target in targets {
+                                                if let Some(sf) = env_slot_flow.get(&(target, slot))
                                                 {
-                                                    changed = true;
+                                                    changed |=
+                                                        merge_reg_flow(&mut reg_flow, fidx, rp, sf);
+                                                }
+                                            }
+                                        } else {
+                                            let obj_flow = clone_flow(&reg_flow, fidx, *obj);
+                                            if obj_flow.unknown || !obj_flow.sites.is_empty() {
+                                                changed |=
+                                                    mark_reg_unknown(&mut reg_flow, fidx, rp);
+                                            }
+                                            // An empty flow is bottom until the caller has
+                                            // supplied this parameter in the fixed point.
+                                            for ridx in obj_flow.rec_sites {
+                                                if let Some(sf) = rec_slot_flow.get(&(ridx, slot)) {
+                                                    changed |=
+                                                        merge_reg_flow(&mut reg_flow, fidx, rp, sf);
+                                                } else if !rec_init_slot_counts
+                                                    .contains_key(&(ridx, slot))
+                                                {
+                                                    changed |=
+                                                        mark_reg_unknown(&mut reg_flow, fidx, rp);
                                                 }
                                             }
                                         }
-                                        if !any_site && mark_reg_unknown(&mut reg_flow, fidx, rp) {
-                                            changed = true;
-                                        }
-                                    } else if mark_reg_unknown(&mut reg_flow, fidx, rp) {
-                                        changed = true;
-                                    }
-                                }
-                            }
-                            Target::Runtime(RuntimeOp::RecordSet) => {
-                                if let [obj, idx_reg, val_reg] = arguments.as_slice()
-                                    && let Some(&ridx) = rec_by_def.get(&(fidx, *obj))
-                                    && let Some(&slot_u64) =
-                                        const_u64s.get(fidx).and_then(|m| m.get(idx_reg))
-                                    && let Ok(slot) = usize::try_from(slot_u64)
-                                {
-                                    let vf = clone_flow(&reg_flow, fidx, *val_reg);
-                                    let entry = rec_slot_flow.entry((ridx, slot)).or_default();
-                                    if entry.merge_from(&vf) {
-                                        changed = true;
-                                    }
-                                }
-                                if let Some(rp) = res_param
-                                    && mark_reg_unknown(&mut reg_flow, fidx, rp)
-                                {
-                                    changed = true;
-                                }
-                            }
-                            Target::Runtime(RuntimeOp::RecordGet) => {
-                                if let Some(rp) = res_param {
-                                    if let [obj, idx_reg] = arguments.as_slice()
-                                        && let Some(obj_flow) =
-                                            flow_of(&reg_flow, fidx, *obj).cloned()
-                                        && !obj_flow.unknown
-                                        && !obj_flow.rec_sites.is_empty()
-                                        && let Some(&slot_u64) =
-                                            const_u64s.get(fidx).and_then(|m| m.get(idx_reg))
-                                        && let Ok(slot) = usize::try_from(slot_u64)
-                                    {
-                                        for &ridx in &obj_flow.rec_sites {
-                                            if let Some(sf) = rec_slot_flow.get(&(ridx, slot)) {
-                                                if merge_reg_flow(&mut reg_flow, fidx, rp, sf) {
-                                                    changed = true;
-                                                }
-                                            } else if !rec_init_slot_counts
-                                                .contains_key(&(ridx, slot))
-                                                && mark_reg_unknown(&mut reg_flow, fidx, rp)
-                                            {
-                                                changed = true;
-                                            }
-                                        }
-                                    } else if mark_reg_unknown(&mut reg_flow, fidx, rp) {
-                                        changed = true;
+                                    } else {
+                                        changed |= mark_reg_unknown(&mut reg_flow, fidx, rp);
                                     }
                                 }
                             }
@@ -1080,6 +1160,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
     }
 
     let mut bad_sites: BTreeSet<usize> = BTreeSet::new();
+    let mut strict_uses = BTreeSet::new();
     let mut adj: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); sites.len()];
 
     let link_set = |set: &BTreeSet<usize>, adj: &mut [BTreeSet<usize>]| {
@@ -1127,7 +1208,10 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         }
 
         for block in &func.blocks {
-            for (_, inst) in &block.instructions {
+            for (dst, inst) in &block.instructions {
+                if rec_by_def.contains_key(&(fidx, *dst)) && managed_fields(inst).is_some() {
+                    continue;
+                }
                 if matches!(
                     inst,
                     Instruction::RuntimeCall {
@@ -1165,6 +1249,9 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                                     if cf.unknown {
                                         bad_sites.extend(&cf.sites);
                                     }
+                                    if func.mem_policy.is_strict() {
+                                        strict_uses.extend(cf.sites.iter().copied());
+                                    }
                                     for &sidx in &cf.sites {
                                         if sites
                                             .get(sidx)
@@ -1198,42 +1285,26 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                                 bad_sites.extend(&cf.sites);
                             }
                         }
-                        Target::Runtime(RuntimeOp::Store) => {
-                            if let [obj, idx_reg, val_reg] = arguments.as_slice() {
-                                mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *obj);
-                                mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *idx_reg);
-                                let is_env_store = env_tuple_sites
-                                    .contains_key(&(FunctionId(fidx), *obj))
-                                    && const_ints
-                                        .get(fidx)
-                                        .is_some_and(|m| m.contains_key(idx_reg));
-                                if !is_env_store {
-                                    mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *val_reg);
-                                }
-                            }
-                        }
-                        Target::Runtime(RuntimeOp::RecordSet) => {
+                        Target::Runtime(op @ (RuntimeOp::Store | RuntimeOp::RecordSet)) => {
                             if let [obj, idx_reg, val_reg] = arguments.as_slice() {
                                 mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *idx_reg);
-                                let is_ctor_set = rec_by_def
-                                    .get(&(fidx, *obj))
-                                    .is_some_and(|ridx| !bad_recs.contains(ridx))
-                                    && const_u64s
-                                        .get(fidx)
-                                        .is_some_and(|m| m.contains_key(idx_reg));
-                                if !is_ctor_set {
+                                let constructor = slot_index(fidx, *op, idx_reg).is_some()
+                                    && (env_tuple_sites.contains_key(&(FunctionId(fidx), *obj))
+                                        || rec_by_def
+                                            .get(&(fidx, *obj))
+                                            .is_some_and(|ridx| !bad_recs.contains(ridx)));
+                                if !constructor {
                                     mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *obj);
                                     mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *val_reg);
                                 }
                             }
                         }
-                        Target::Runtime(RuntimeOp::RecordGet) => {
+                        Target::Runtime(op @ (RuntimeOp::Load | RuntimeOp::RecordGet)) => {
                             if let [obj, idx_reg] = arguments.as_slice() {
                                 mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *idx_reg);
-                                let ok_get = const_u64s
-                                    .get(fidx)
-                                    .is_some_and(|m| m.contains_key(idx_reg))
-                                    && flow_of(&reg_flow, fidx, *obj).is_some_and(|rf| !rf.unknown);
+                                let ok_get = slot_index(fidx, *op, idx_reg).is_some()
+                                    && flow_of(&reg_flow, fidx, *obj)
+                                        .is_some_and(|rf| !rf.unknown && rf.sites.is_empty());
                                 if !ok_get {
                                     mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *obj);
                                 }
@@ -1265,11 +1336,13 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         }
     }
 
-    // Reject capture / record-field cycles across combined ClosureSite + RecordSite graph.
+    // Reject capture / record-field cycles across combined ClosureSite + AggregateSite graph.
     let total_nodes = sites.len() + rec_sites.len();
     let mut graph_edges: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); total_nodes];
-    for (&(sidx, _slot), rf) in &env_slot_flow {
-        if let Some(edges) = graph_edges.get_mut(sidx) {
+    for (&(env, _slot), rf) in &env_slot_flow {
+        if let Environment::Closure(sidx) = env
+            && let Some(edges) = graph_edges.get_mut(sidx)
+        {
             edges.extend(&rf.sites);
             for &r in &rf.rec_sites {
                 edges.insert(sites.len() + r);
@@ -1357,11 +1430,18 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         }
         let any_bad = comp.iter().any(|s| bad_sites.contains(s));
         let wants_nogc = program.no.is_nogc()
+            || comp.iter().any(|s| strict_uses.contains(s))
             || comp.iter().any(|&s| {
-                sites
-                    .get(s)
-                    .and_then(|site| program.functions.get(site.creator_fn.0))
-                    .is_some_and(|f| f.mem_policy.is_strict())
+                sites.get(s).is_some_and(|site| {
+                    program
+                        .functions
+                        .get(site.creator_fn.0)
+                        .is_some_and(|f| f.mem_policy.is_strict())
+                        || program
+                            .functions
+                            .get(site.target_fn.0)
+                            .is_some_and(|f| f.mem_policy.is_strict())
+                })
             });
         if !any_bad && wants_nogc {
             defunc_sites.extend(comp);
@@ -1738,6 +1818,26 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                 }
                 continue;
             }
+            if !func.mem_policy.is_strict() {
+                // A managed factory keeps a traced environment on the heap.
+                // A strict consumer only reads its tag and payload.
+                let tag = alloc_reg(func, MirTy::RawU64);
+                if let Some(block) = func.blocks.get_mut(bid.0)
+                    && let Some(slot) = block.instructions.get_mut(site.inst_idx)
+                {
+                    *slot = (
+                        site.dst_reg,
+                        Instruction::RuntimeCall {
+                            op: RuntimeOp::Tag1,
+                            arguments: vec![tag, site.env_reg],
+                        },
+                    );
+                    block
+                        .instructions
+                        .insert(site.inst_idx, (tag, Instruction::RawU64(u64::from(tag_id))));
+                }
+                continue;
+            }
             let fail_block =
                 *fail_block_cache.get_or_insert_with(|| find_or_create_fail_block(func));
             let zero_reg = alloc_reg(func, MirTy::SmallInt);
@@ -1815,10 +1915,139 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
     dirty
 }
 
+/// An opaque managed closure has a fixed calling convention. Route its
+/// indirect entry through a managed caller so normal direct-call lowering
+/// can supply the strict body's stack buffer and promote the result. The
+/// strict body itself must never allocate a managed object or return a
+/// dangling pointer. Closed calls were already resolved above.
+fn managed_callback_entry(target: FunctionId, body: &Function) -> Function {
+    let params: Vec<_> = (0..body.arity).map(Register).collect();
+    let env = Register(body.arity);
+    let value = Register(body.arity + 1);
+    let unit = Register(body.arity + 2);
+    let mut reg_types = vec![MirTy::Any; body.arity + 2];
+    reg_types.push(MirTy::Unit);
+    let source_loc = body.source_loc;
+    Function {
+        name: format!("{}:managed_callback", body.name),
+        symbol: format!("{}_managed_callback", body.symbol),
+        source_loc,
+        arity: body.arity,
+        param_abi: vec![crate::ScalarAbi::Value; body.arity],
+        wide_int_params: Vec::new(),
+        ret_abi: crate::ScalarAbi::Value,
+        registers: reg_types.len(),
+        reg_types,
+        reg_domains: Vec::new(),
+        stack_slots: Vec::new(),
+        inline_always: false,
+        nounwind: false,
+        sret_bytes: 0,
+        pending_sret_bytes: 0,
+        mem_policy: crate::MemPolicy::Managed,
+        draft_root_shapes: Vec::new(),
+        blocks: vec![
+            Block {
+                params: params.clone(),
+                instructions: vec![(env, Instruction::Environment)],
+                terminator: Some(Terminator::Invoke {
+                    target: Target::FunctionWithEnv {
+                        function: target,
+                        environment: env,
+                    },
+                    arguments: params,
+                    normal: BlockId(1),
+                    unwind: BlockId(2),
+                    cleanup: false,
+                    keep_result: true,
+                }),
+                source_loc,
+            },
+            Block {
+                params: vec![value],
+                instructions: Vec::new(),
+                terminator: Some(Terminator::Return(value)),
+                source_loc,
+            },
+            Block {
+                params: Vec::new(),
+                instructions: vec![(unit, Instruction::Handle(0))],
+                terminator: Some(Terminator::Return(unit)),
+                source_loc,
+            },
+        ],
+    }
+}
+
+fn adapt_escaping_callbacks(program: &mut Program) {
+    if program.no.is_nogc()
+        || program.target.is_c()
+        || program.target.is_js()
+        || program.target.is_py()
+    {
+        return;
+    }
+    let mut adapters = BTreeMap::new();
+    let mut wrappers = Vec::new();
+    let base = program.functions.len();
+    let strict: BTreeSet<_> = program
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(_, body)| {
+            body.mem_policy.is_strict()
+                && body.sret_bytes == 0
+                && (body.pending_sret_bytes > 0 || body.reg_types.contains(&MirTy::F64))
+        })
+        .map(|(i, _)| FunctionId(i))
+        .collect();
+    for func in &mut program.functions {
+        if func.mem_policy.is_strict() {
+            continue;
+        }
+        let addresses: BTreeSet<_> = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter_map(|(_, inst)| match inst {
+                Instruction::RuntimeCall {
+                    op: RuntimeOp::Closure,
+                    arguments,
+                } => arguments.first().copied(),
+                _ => None,
+            })
+            .collect();
+        if addresses.is_empty() {
+            continue;
+        }
+        for block in &mut func.blocks {
+            for (reg, inst) in &mut block.instructions {
+                if let Instruction::FunctionAddress(fid) = inst
+                    && addresses.contains(reg)
+                    && strict.contains(fid)
+                {
+                    *fid = *adapters.entry(*fid).or_insert_with(|| {
+                        wrappers.push(*fid);
+                        FunctionId(base + wrappers.len() - 1)
+                    });
+                }
+            }
+        }
+    }
+    for target in wrappers {
+        let body = program
+            .functions
+            .get(target.0)
+            .unwrap_or_else(|| lang_source::ice!("missing strict callback body"));
+        program.functions.push(managed_callback_entry(target, body));
+    }
+}
+
 /// Upgrades every function with `sret_bytes == 0 && pending_sret_bytes > 0` whose call sites
 /// are all direct (`Target::Function` / `Target::FunctionWithEnv`) to pass a hidden caller
 /// `StackSretBuf` parameter and copy return values via `RuntimeOp::SretCopy`.
 pub(crate) fn apply_pending_sret(program: &mut Program) -> BTreeSet<FunctionId> {
+    adapt_escaping_callbacks(program);
     let mut addr_taken: BTreeSet<FunctionId> = BTreeSet::new();
     for func in &program.functions {
         for bid in func.rpo() {

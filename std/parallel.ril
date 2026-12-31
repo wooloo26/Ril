@@ -1,10 +1,114 @@
 -- Structured fork-join data parallelism across GC and zero-GC targets.
 
--- Executes `left` and `right` in parallel, waiting for both to finish before returning or unwinding panics.
-pub fn join<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
-    left: linear fn() @E1 @no(Effect::Suspend) &up(mut) &detach -> via A,
-    right: linear fn() @E2 @no(Effect::Suspend) &up(mut) &detach -> via B,
-) @E1 @E2 @no(Effect::Suspend) -> (A, B)
+-- Runs every zero-argument branch in a tuple, record or array, preserving its slot.
+-- Branch expressions are evaluated once in source order. Records are scheduled
+-- in field-name order. All branches finish before the first panic is raised.
+-- Each branch requires @no(ctl, block), portable results and disjoint writes.
+pub fn join<Jobs, @E>(jobs: Jobs) @E @no(Effect::Suspend) -> Jobs |> Meta::JoinOut
 
 -- Returns the number of hardware threads available for parallel execution (`>= 1`).
 pub fn available_parallelism() @io @no(Effect::Suspend) -> Positive
+
+-- Dynamic ranges use disjoint immutable subtrees. The final traversal writes
+-- every slot to a single, exactly reserved output array in index order.
+type Branch<T, @E> = fn() @E @no(Effect::Suspend) &detach -> T
+type sum Batch<T> {
+    Item(T)
+    Pair(Batch<T>, Batch<T>)
+}
+
+-- Each recursive interval is nonempty and strictly shorter. Halving
+-- bounds the call depth by the number of bits in the input length.
+-- lint: allow(may_abort) -- every recursive call halves the width of a finite array interval
+fn build_batch<T |> Meta::Portable, @E>(
+    jobs: []Branch<T, @E>,
+    lo |> InBounds<jobs>,
+    width: Positive,
+) @E @no(Effect::Suspend) -> Batch<T>
+where
+    width <= Len<jobs> - lo
+    recur(width)
+{
+    if width == 1 { return Batch::Item(jobs[lo]()) }
+    let half: 1..width = width / 2
+    let rest: 1..width = width - half
+    let mid: (lo + 1)..Len<jobs> = lo + half
+    let (left, right) = join((
+        \@no(Effect::Suspend) -> build_batch(jobs, lo, half),
+        \@no(Effect::Suspend) -> build_batch(jobs, mid, rest),
+    ))
+    Batch::Pair(left, right)
+}
+
+-- lint: allow(may_abort, may_diverge) -- each call visits a strict subtree of the balanced input range
+mut fn collect_batch<T>(mut out: []T, tree: Batch<T>) @gc -> () {
+    match tree {
+        Batch::Item(item) -> Array::push(mut out, item)
+        Batch::Pair(left, right) -> {
+            collect_batch(mut out, left)
+            collect_batch(mut out, right)
+        }
+    }
+}
+
+fn collect_jobs<T |> Meta::Portable, @E>(jobs: []Branch<T, @E>)
+    @E @gc @no(Effect::Suspend) -> new []T {
+    let mut out = Array::with_capacity<T>(len(jobs))
+    if len(jobs) > 0 { collect_batch(mut out, build_batch(jobs, 0, len(jobs))) }
+    out
+}
+
+type BranchOnce<T, @E> = linear fn() @E @no(Effect::Suspend) &detach -> T
+linear type sum Work<T, @E> {
+    Job(BranchOnce<T, @E>)
+    Split(Work<T, @E>, Work<T, @E>)
+}
+-- Build an owned, balanced work tree by removing the last element of
+-- the reversed input once per leaf. The stop index is its verified
+-- remaining length. Each half has positive, strictly smaller width.
+-- lint: allow(may_abort) -- halving bounds recursion by the bit length of the array size
+mut fn take_work<T, @E>(mut jobs: []BranchOnce<T, @E>, width: Positive, stop: Nat)
+    @gc -> Work<T, @E>
+where
+    width + stop == Len<jobs>
+    -> Len<jobs> == stop
+    recur(width)
+{
+    if width == 1 {
+        let last = len(ref jobs) - 1
+        return Work::Job(Array::remove(mut jobs, last))
+    }
+    let half: 1..width = width / 2
+    let rest: 1..width = width - half
+    let pivot = stop + rest
+    let left = take_work(mut jobs, half, pivot)
+    let right = take_work(mut jobs, rest, stop)
+    Work::Split(left, right)
+}
+
+-- lint: allow(may_abort, may_diverge) -- both calls consume disjoint strict subtrees of take_work
+fn run_work<T |> Meta::Portable, @E>(tree: Work<T, @E>) @E @no(Effect::Suspend) -> Batch<T> {
+    match tree {
+        Work::Job(action) -> Batch::Item(action())
+        Work::Split(a, b) -> {
+            let (x, y) = join((
+                \@no(Effect::Suspend) -> run_work(a),
+                \@no(Effect::Suspend) -> run_work(b),
+            ))
+            Batch::Pair(x, y)
+        }
+    }
+}
+
+-- lint: allow(may_diverge) -- termination of the leaf actions depends on the supplied callbacks
+fn consume_jobs<T |> Meta::Portable, @E>(new jobs: []BranchOnce<T, @E>)
+    @E @gc @no(Effect::Suspend) -> new []T {
+    let count = len(ref jobs)
+    let mut out = Array::with_capacity<T>(count)
+    if count > 0 {
+        Array::reverse(mut jobs)
+        let work = take_work(mut jobs, count, 0)
+        collect_batch(mut out, run_work(work))
+    }
+    out
+}

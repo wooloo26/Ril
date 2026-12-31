@@ -496,6 +496,13 @@ impl<'a> Collector<'a> {
                 }
             }
             Expr::Record { fields, spread, .. } => {
+                self.check_job_initializers(
+                    ctx,
+                    fields
+                        .iter()
+                        .map(|field| field.expression)
+                        .chain(spread.iter().copied()),
+                );
                 for field in fields {
                     if let Some(v) = field.explicit_value() {
                         self.walk_expr(ctx, v, all_fns);
@@ -539,6 +546,7 @@ impl<'a> Collector<'a> {
                 }
             }
             Expr::Array(items) => {
+                self.check_job_initializers(ctx, items.iter().copied());
                 let elem_expected =
                     self.program
                         .types
@@ -580,6 +588,7 @@ impl<'a> Collector<'a> {
                 }
             }
             Expr::Tuple(items) => {
+                self.check_job_initializers(ctx, items.iter().copied());
                 for &item in items {
                     self.walk_expr(ctx, item, all_fns);
                 }

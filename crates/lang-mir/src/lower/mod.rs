@@ -8,6 +8,7 @@ mod expr;
 mod ffi_schema;
 mod loops;
 mod ops;
+mod parallel;
 mod pattern;
 mod slice;
 mod work;
@@ -41,7 +42,10 @@ type Result<T> = std::result::Result<T, Diagnostic>;
 type Locals = BTreeMap<DefinitionId, Register>;
 
 enum NativeBody<'a> {
+    ParFork(parallel::Fork),
     Expression(TirExprId),
+    ParCall(TirExprId),
+    ParStored,
     Statements(Vec<TirStmtId>),
     CtlArmAdapter {
         op_arity: usize,
@@ -233,21 +237,23 @@ pub(super) fn lower_tests_with_no(
     let mut lowering = Lowering::new(typed, no, lowering_plan);
     lowering.target = target;
     let is_nogc = no.is_nogc() || target == lang_source::target::CompileTarget::C;
-    let alloc_mode = if is_nogc {
-        AllocMode::Stack
-    } else {
-        AllocMode::Gc
-    };
     let mut test_fns = Vec::with_capacity(tests.len());
     for &def_id in tests {
+        // Each test has its own declared memory contract, even when
+        // the shared test dispatcher is managed.
+        let strict = is_nogc || lowering.fn_is_nogc(def_id, AllocMode::Gc);
         let fn_id = lowering.queue(Work::Named {
             id: def_id,
             types: BTreeMap::new(),
             captures: Vec::new(),
             statics: BTreeMap::new(),
-            alloc_mode,
-            for_addr_taken: !is_nogc,
-            caller_strict_flat: is_nogc,
+            alloc_mode: if strict {
+                AllocMode::Stack
+            } else {
+                AllocMode::Gc
+            },
+            for_addr_taken: !strict,
+            caller_strict_flat: strict,
         });
         test_fns.push(fn_id);
     }
@@ -299,6 +305,7 @@ struct Lowering<'a> {
     float_intr_index: HashMap<(DefinitionId, bool), FunctionId>,
     effect_op_index: HashMap<(DefinitionId, String), FunctionId>,
     closure_index: HashMap<TirExprId, Vec<FunctionId>>,
+    fork_index: HashMap<parallel::Fork, FunctionId>,
     defer_index: HashMap<TirExprId, Vec<FunctionId>>,
     stmt_thunk_index: HashMap<Span, Vec<FunctionId>>,
     tail_scc_index: HashMap<DefinitionId, Vec<FunctionId>>,
@@ -356,6 +363,7 @@ impl<'a> Lowering<'a> {
             float_intr_index: HashMap::new(),
             effect_op_index: HashMap::new(),
             closure_index: HashMap::new(),
+            fork_index: HashMap::new(),
             defer_index: HashMap::new(),
             stmt_thunk_index: HashMap::new(),
             tail_scc_index: HashMap::new(),
@@ -863,6 +871,7 @@ pub(super) enum AllocMode {
 
 #[derive(Clone, PartialEq)]
 enum Work {
+    ParFork(parallel::Fork),
     Constructor(DefinitionId, usize),
     TagConstructor(String, usize, Span),
     Primitive(DefinitionId, RuntimeOp, usize),
@@ -891,6 +900,7 @@ enum Work {
     },
     ParThunk {
         expr: TirExprId,
+        stored_slot: Option<usize>,
         captures: Vec<DefinitionId>,
         types: BTreeMap<DefinitionId, Ty>,
         statics: BTreeMap<DefinitionId, Value>,
@@ -1287,7 +1297,9 @@ impl<'a> Builder<'_, 'a> {
             Instruction::StackArrayInit { .. } => MirTy::Array,
             Instruction::StackCompositeInit { kind, .. } => match kind {
                 crate::StackCompositeKind::Tag => MirTy::Sum,
-                crate::StackCompositeKind::Record | crate::StackCompositeKind::Tuple => MirTy::Obj,
+                crate::StackCompositeKind::Record
+                | crate::StackCompositeKind::Tuple
+                | crate::StackCompositeKind::ScopedEnvironment(_) => MirTy::Obj,
             },
             Instruction::StackSretBuf(_) => MirTy::RawU64,
             Instruction::RuntimeCall { op, .. } => match op {

@@ -1654,7 +1654,7 @@ fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn ok() -> int {
     let t1 = Ticket::(10)
     let t2 = Ticket::(32)
-    let (a, b) = Parallel::join(\-> redeem(t1), \-> redeem(t2))
+    let (a, b) = Parallel::join((\-> redeem(t1), \-> redeem(t2)))
     a + b
 }
 
@@ -1664,7 +1664,7 @@ linear type(sub) nom Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn bad() -> (int, int) {
     let t = Ticket::(10)
-    Parallel::join(\-> redeem(t), \-> redeem(t))
+    Parallel::join((\-> redeem(t), \-> redeem(t)))
     --                       ^ E0549
 }
 

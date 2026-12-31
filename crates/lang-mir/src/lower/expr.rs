@@ -1801,11 +1801,16 @@ impl<'a> Builder<'_, 'a> {
                         .typed
                         .static_arguments(span, &self.statics, &self.types)?;
                 let (types, statics) = self.project_callee_env(source, span, metadata);
-                let (alloc_mode, caller_strict_flat) = if self.function.mem_policy.is_strict() {
-                    (super::AllocMode::Stack, true)
-                } else {
-                    (super::AllocMode::Gc, false)
-                };
+                // A managed caller can supply this function to a strict
+                // callback parameter. Lower the declared contract even
+                // when the function is taken by value.
+                let caller_strict_flat = self.function.mem_policy.is_strict();
+                let alloc_mode =
+                    if caller_strict_flat || self.global.fn_is_nogc(source, self.alloc_mode) {
+                        super::AllocMode::Stack
+                    } else {
+                        super::AllocMode::Gc
+                    };
                 let id = self.global.queue_named_checked(
                     Work::Named {
                         id: source,

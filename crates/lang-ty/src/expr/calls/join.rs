@@ -1,7 +1,10 @@
 //! Shape-directed checking for the structured concurrency combinators.
 //! The container is a single source argument. Only the scheduling boundary
 //! looks through a literal, so an inline callback retains its capture modes.
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use lang_hir::DefinitionId;
 use lang_source::{diag::Code, span::Span};
@@ -11,6 +14,8 @@ use super::BoundCallArgs;
 use crate::{
     Callable, EffectRow, GenericValue, JoinCall, JoinShape, Member, Parameter, StateClause, Ty,
     check::{Checker, Env, Phase, unknown_callable},
+    narrowing::invalidate::{LoopMutations, OpenMutation},
+    solver::{Atom, Place},
 };
 
 fn literal_shape(expr: &Expr) -> Option<(JoinShape, Vec<ExprId>)> {
@@ -49,21 +54,151 @@ struct Inputs {
     slots: Vec<Ty>,
 }
 
-impl Checker<'_> {
-    fn branch_contract(call: &Callable, result: Ty) -> Callable {
+#[derive(Clone, Copy)]
+struct JoinContract<'a> {
+    call: &'a Callable,
+    parallel: bool,
+}
+
+impl JoinContract<'_> {
+    fn branch(self, result: Ty) -> Callable {
+        let Self { call, parallel } = self;
+        let mut state = vec![StateClause::Detach];
+        if parallel {
+            state.insert(0, StateClause::UpMut);
+        }
         Callable {
             is_linear: true,
             result,
             effects: call.effects.clone(),
-            state: vec![StateClause::Detach],
+            result_mode: if parallel { Mode::Via } else { Mode::Plain },
+            forbid_behaviors: call.forbid_behaviors.clone(),
+            state,
             ..unknown_callable()
+        }
+    }
+}
+
+impl Checker<'_> {
+    /// An immutable local can carry the evidence established by its
+    /// initializer. Never use this for a callback parameter or a factory
+    /// with unknown captures.
+    fn is_job_binding(&self, file: lang_source::span::FileId, expr: ExprId) -> bool {
+        self.resolve_local_in(file, expr)
+            .is_some_and(|id| self.proof_scratch.detachable_bindings.contains(&id))
+    }
+
+    pub(crate) fn detachable_initializer(&mut self, env: &Env, expr: ExprId) -> bool {
+        let node = self.ast(env.ctx.file).expr(expr);
+        if !matches!(node.value, Expr::Closure { .. }) {
+            return self.direct_job(&node.value);
+        }
+        let span = node.span;
+        self.hir.references_within(span).all(|(_, id)| {
+            let def = self.hir.definition(id);
+            let decl = def.name.span;
+            if decl.file == span.file && decl.start >= span.start && decl.end <= span.end {
+                return true;
+            }
+            match def.kind {
+                lang_hir::DefinitionKind::Local => {
+                    !self.locals.live.contains(&id)
+                        && self.bindings.get(&id).cloned().is_some_and(|ty| {
+                            self.is_thread_local_ty(env, &ty, &mut Vec::new()) == Some(false)
+                        })
+                }
+                lang_hir::DefinitionKind::Function => self.is_zero_capture_fn(id),
+                _ => true,
+            }
+        })
+    }
+
+    fn direct_job(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Closure { .. } => true,
+            Expr::Path(path) => self.resolve(path.span).is_some_and(|id| {
+                self.proof_scratch.detachable_bindings.contains(&id)
+                    || self.hir.definition(id).kind == lang_hir::DefinitionKind::Function
+                        && self.is_zero_capture_fn(id)
+            }),
+            _ => false,
+        }
+    }
+
+    /// Ordinary mutation scans stop at closure creation. A fork activates
+    /// the closures here, including forks nested in a loop or another fork.
+    pub(crate) fn parallel_mutations(
+        &self,
+        file: lang_source::span::FileId,
+        input: ExprId,
+        out: &mut LoopMutations,
+    ) {
+        let ast = self.ast(file);
+        let node = ast.expr(input);
+        if let Some((_, items)) = literal_shape(&node.value)
+            && items
+                .iter()
+                .all(|&job| self.direct_job(&ast.expr(job).value))
+        {
+            for job in items {
+                if let Expr::Closure { body, .. } = ast.expr(job).value {
+                    self.collect_loop_mutations_detailed_in(file, body, out);
+                }
+            }
+        } else {
+            // A producer or stored callback can hide its capture list.
+            out.open_mut.merge(OpenMutation::AnyLive);
+            out.resized_places.extend(
+                self.hir
+                    .references_within(node.span)
+                    .map(|(_, id)| Place::local(id)),
+            );
+        }
+    }
+
+    fn exclusive_join_array(&self, env: &Env, id: DefinitionId) -> bool {
+        (self.locals.exclusive_mut_locals.contains(&id)
+            || env.fn_ctx.current_mut_params.contains(&id))
+            && !self.locals.shared_live.contains(&id)
+            && !self.locals.shared_escaped_locals.contains(&id)
+            && self
+                .bindings
+                .get(&id)
+                .is_some_and(|ty| matches!(ty.base_ty(), Ty::Array(_)))
+    }
+
+    /// An inline fork joins all branches before returning to the caller.
+    /// Preserve only the outer length of an exclusive array, never its old
+    /// elements. Factories and stored closures have a separate evaluation
+    /// phase and may hide additional mutations.
+    pub(super) fn preserve_join_lengths(
+        &self,
+        env: &Env,
+        span: Span,
+        preserved: &mut HashSet<Place>,
+    ) {
+        let Some(join) = self.effects.joins.get(&span) else {
+            return;
+        };
+        let mut writes = LoopMutations::default();
+        self.parallel_mutations(env.ctx.file, join.input, &mut writes);
+        if writes.open_mut != OpenMutation::None {
+            return;
+        }
+        for (_, id) in self.hir.references_within(span) {
+            let place = Place::local(id);
+            if self.exclusive_join_array(env, id)
+                && !writes.atom_invalidated(&Atom::Len(place.clone()))
+            {
+                preserved.insert(place);
+            }
         }
     }
 
     fn join_inputs(
         &mut self,
         env: &mut Env,
-        call: &Callable,
+        policy: JoinContract<'_>,
         input: ExprId,
         expected: Option<&Ty>,
         explicit: Option<&Ty>,
@@ -74,17 +209,65 @@ impl Checker<'_> {
         if let Some((shape, items)) = literal_shape(&node.value)
             && (shape != JoinShape::Array || !items.is_empty())
         {
+            // Without factories there is no code between construction and
+            // activation. The access checker rejects competing captures.
+            let immediate = policy.parallel
+                && items
+                    .iter()
+                    .all(|&expr| self.direct_job(&ast.expr(expr).value));
             let mut slots = Vec::with_capacity(items.len());
             let mut arguments = Vec::with_capacity(items.len());
             for (idx, &item) in items.iter().enumerate() {
-                let hint = member_hint(&shape, idx, expected);
+                let declared =
+                    member_hint(&shape, idx, explicit).and_then(|ty| match ty.base_ty() {
+                        Ty::Callable(cb) => Some(cb),
+                        _ => None,
+                    });
+                let hint =
+                    member_hint(&shape, idx, expected).or_else(|| declared.map(|cb| &cb.result));
                 let result = hint.cloned().unwrap_or_else(|| self.fresh());
-                let mut contract = Self::branch_contract(call, result);
+                let mut contract = policy.branch(result);
                 contract.effect_infers.push(self.fresh_effect());
+                // A literal checked against an explicit Jobs argument must
+                // retain that callable's result mode. The scheduling contract
+                // is still checked separately for every callback.
+                let context = if let Some(cb) = declared {
+                    let mut actual = (**cb).clone();
+                    actual.result.clone_from(&contract.result);
+                    actual
+                } else {
+                    contract.clone()
+                };
+                let old_sct = self.proof_scratch.pending_closure_sct_safe;
+                self.proof_scratch.pending_closure_sct_safe =
+                    policy.parallel && matches!(ast.expr(item).value, Expr::Closure { .. });
+                let prev_roots =
+                    std::mem::take(&mut self.proof_scratch.pending_closure_preserve_len_roots);
+                if immediate {
+                    self.proof_scratch.pending_closure_preserve_len_roots = self
+                        .hir
+                        .references_within(ast.expr(item).span)
+                        .filter_map(|(_, id)| self.exclusive_join_array(env, id).then_some(id))
+                        .collect();
+                }
+                let actual = self.expr(env, item, Some(&Ty::Callable(Arc::new(context))));
+                self.proof_scratch.pending_closure_preserve_len_roots = prev_roots;
+                self.proof_scratch.pending_closure_sct_safe = old_sct;
+                let mut actual = self.normalize(&actual);
+                if self.is_job_binding(env.ctx.file, item) {
+                    contract.state.retain(|s| *s != StateClause::Detach);
+                }
                 let contract = Ty::Callable(Arc::new(contract));
-                let actual = self.expr(env, item, Some(&contract));
-                let actual = self.normalize(&actual);
-                self.require(env, ast.expr(item).span, &actual, &contract);
+                if matches!(actual.base_ty(), Ty::Callable(cb) if cb.parameters.is_empty() && !cb.is_with)
+                    && self.require(env, ast.expr(item).span, &actual, &contract)
+                    && let Some(expected @ (Ty::Refined(..) | Ty::Literal(_))) = hint
+                    && matches!(ast.expr(item).value, Expr::Closure { .. })
+                    && let Ty::Callable(cb) = &mut actual
+                {
+                    // The closure checker proved the contextual return bound
+                    // on every exit. Keep it for invariant array elements.
+                    Arc::make_mut(cb).result = expected.clone();
+                }
                 slots.push(actual);
                 arguments.push(Argument {
                     value: item,
@@ -234,17 +417,7 @@ impl Checker<'_> {
         index: usize,
     ) -> bool {
         let ast = self.ast(env.ctx.file);
-        let function = |span| {
-            self.resolve(span).is_some_and(|id| {
-                self.hir.definition(id).kind == lang_hir::DefinitionKind::Function
-                    && self.is_zero_capture_fn(id)
-            })
-        };
-        let known = |&expr: &ExprId| match &ast.expr(expr).value {
-            Expr::Closure { .. } => true,
-            Expr::Path(path) => function(path.span),
-            _ => false,
-        };
+        let known = |&expr: &ExprId| self.direct_job(&ast.expr(expr).value);
         origins.is_some_and(|sources| {
             if *shape == JoinShape::Array {
                 sources.iter().all(known)
@@ -258,7 +431,7 @@ impl Checker<'_> {
         &mut self,
         env: &Env,
         input: ExprId,
-        call: &Callable,
+        policy: JoinContract<'_>,
         inputs: &Inputs,
         origins: Option<&[ExprId]>,
     ) -> Option<(Callable, EffectRow)> {
@@ -273,7 +446,7 @@ impl Checker<'_> {
         let literal = literal.as_deref();
         let empty = origins.is_some_and(<[_]>::is_empty);
         let mut row = EffectRow::default();
-        let mut branches = call.clone();
+        let mut branches = policy.call.clone();
         branches.parameters.clear();
         let mut valid = true;
         for (idx, ty) in slots.iter().enumerate() {
@@ -306,7 +479,7 @@ impl Checker<'_> {
             };
             if !callback.parameters.is_empty() || callback.is_with {
                 self.error(
-                    Code::E0301,
+                    Code::E0314,
                     site,
                     format!("join {} requires a zero-argument function", describe()),
                 );
@@ -331,11 +504,21 @@ impl Checker<'_> {
             if !empty {
                 row.merge(&branch_effects);
             }
-            let mut contract = Self::branch_contract(call, callback.result.clone());
+            let mut contract = policy.branch(callback.result.clone());
             if literal.is_none() && !empty {
                 let mut stored = contract.clone();
                 stored.effect_infers.push(self.fresh_effect());
                 let checked_origin = self.known_job_origin(env, shape, origins, idx);
+                if policy.parallel
+                    && origins.is_none()
+                    && !callback.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Block)
+                {
+                    self.error(
+                        Code::E0534,
+                        site,
+                        format!("join {} must exclude blocking", describe()),
+                    );
+                }
                 if checked_origin && !callback.is_detach() {
                     // The capture graph is available at this call site. Keep
                     // the full detachment requirement in the access contract.
@@ -464,7 +647,9 @@ impl Checker<'_> {
             Some(GenericValue::Type(ty)) if !matches!(ty, Ty::Infer(_)) => Some(ty),
             _ => None,
         };
-        let Some(inputs) = self.join_inputs(env, call, arg.value, expected, explicit) else {
+        let parallel = self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ParJoin);
+        let policy = JoinContract { call, parallel };
+        let Some(inputs) = self.join_inputs(env, policy, arg.value, expected, explicit) else {
             return (bound, Ty::Unknown);
         };
         if let Some(ty) = explicit {
@@ -472,7 +657,7 @@ impl Checker<'_> {
         }
         let origins = self.job_origins(env, arg.value, &inputs.shape, inputs.literal.as_deref());
         let Some((mut branches, row)) =
-            self.join_callbacks(env, arg.value, call, &inputs, origins.as_deref())
+            self.join_callbacks(env, arg.value, policy, &inputs, origins.as_deref())
         else {
             return (bound, Ty::Unknown);
         };
@@ -518,7 +703,13 @@ impl Checker<'_> {
                 }
             }
         }
-        let worker = self.specialize_join_worker(id, &inputs, &result, generics);
+        let worker = if parallel
+            && (inputs.literal.is_some() || inputs.shape != JoinShape::Array || origins.is_some())
+        {
+            None
+        } else {
+            self.specialize_join_worker(id, &inputs, &result, generics)
+        };
         if !env.flags.shadow {
             self.record_argument(env, span, 0, arg.value, Mode::Plain);
             self.effects.joins.insert(

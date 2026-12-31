@@ -284,7 +284,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             lang_mir::StackCompositeKind::Record => {
                                 (lang_abi::heap::KIND_RECORD, 24 + len * 8, true)
                             }
-                            lang_mir::StackCompositeKind::Tuple => {
+                            lang_mir::StackCompositeKind::Tuple
+                            | lang_mir::StackCompositeKind::ScopedEnvironment(_) => {
                                 (lang_abi::heap::KIND_TUPLE, 24 + len * 8, true)
                             }
                             lang_mir::StackCompositeKind::Tag => match len {
