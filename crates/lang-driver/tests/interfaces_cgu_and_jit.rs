@@ -882,3 +882,45 @@ pub fn forwarded<T>(x: T) -> int { put(x, 42) }
     }
     Ok(())
 }
+
+#[test]
+fn nested_length_proofs_survive_separate_compilation() -> Result<(), String> {
+    let library = lib_package(
+        r#"
+pub fn copy(xs: []int) -> new []int |> LenEq<Len<xs>> { xs[..] }
+pub fn equal(xs: []int, ys: []int |> LenEq<Len<xs>>) -> int { len(ys) }
+"#,
+    );
+    let iface = Driver.interface(&library).map_err(|e| format!("{e:?}"))?;
+    let bytes = iface.encode().map_err(|e| e.to_string())?;
+    let check = |source: &str| {
+        let mut consumer = VirtualPackage::new(Unit::Lib);
+        consumer.entry = "pkg/consumer.ril".into();
+        consumer.insert(
+            "pkg/consumer.ril".into(),
+            format!("use dep/lib\n{source}\n").into_bytes(),
+        );
+        consumer.insert("dep/lib.rili".into(), bytes.clone());
+        Driver.check(&consumer, Stage::Type).result.diagnostics
+    };
+    let good = check(
+        r#"
+pub fn duplicate(xs: []int) -> new []int |> SameLen<xs> { Lib::copy(xs) }
+pub fn forwarded(xs: []int) -> int { Lib::equal(xs, Lib::copy(xs)) }
+"#,
+    );
+    assert!(good.is_empty(), "{good:?}");
+    for source in [
+        "pub fn unequal() -> int { Lib::equal([1], []) }",
+        "pub fn wrong(xs: []int) -> new []int |> LenEq<0> { Lib::copy(xs) }",
+    ] {
+        let errors = check(source);
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.code == Some(lang_source::diag::Code::E0364)),
+            "{source} produced {errors:?}"
+        );
+    }
+    Ok(())
+}

@@ -15,6 +15,63 @@ use crate::{
 use super::{CallerArgRef, ProofArgVal, ast_arg_to_proof_val};
 
 impl Checker<'_> {
+    /// A PascalCase application in angle brackets has type syntax. Resolve
+    /// the declaration before interpreting a nested value such as Len<xs>.
+    pub(crate) fn proof_value_argument(
+        &self,
+        file: FileId,
+        arg: &syntax::GenericArg,
+    ) -> Option<ProofAstArg> {
+        match arg {
+            syntax::GenericArg::Value(expr) => Some(ProofAstArg::Expr(*expr)),
+            syntax::GenericArg::Type(ty) => {
+                match &self.ast(file).ty(*ty).value {
+                    Type::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } => {
+                        return Some(ProofAstArg::Range {
+                            lo: *start,
+                            hi: *end,
+                            inclusive: *inclusive,
+                        });
+                    }
+                    Type::Named(path)
+                        if self
+                            .resolve(path.span)
+                            .and_then(|id| self.hir.intrinsic(id))
+                            == Some(Intrinsic::ProofLen) =>
+                    {
+                        let [syntax::GenericArg::Value(expr)] =
+                            path.segments.last()?.arguments.as_slice()
+                        else {
+                            return None;
+                        };
+                        return Some(ProofAstArg::Len(*expr));
+                    }
+                    _ => {}
+                }
+                if let Some((id, path)) = self.value_type_fn_in_type_arg(file, *ty)
+                    && let Some(crate::BoundExpr::Const(value)) = self.lower_value_tf_int_to_bound(
+                        &Env::new(file, self.hir.module_scope(file)),
+                        id,
+                        &path.segments.last()?.arguments,
+                    )
+                {
+                    return Some(ProofAstArg::Int(value));
+                }
+                self.constant_in_type_arg(file, *ty)
+                    .map(|(id, _)| ProofAstArg::ConstDef(id))
+                    .or_else(|| {
+                        self.unapplied_type_fn_in_type_arg(file, *ty)
+                            .map(|(id, _)| ProofAstArg::TypeFnRef(id))
+                    })
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn extract_static_proof_angle_args(
         &self,
         file: FileId,
@@ -52,32 +109,9 @@ impl Checker<'_> {
                 }
                 continue;
             }
-            match angle_args.get(idx) {
-                Some(syntax::GenericArg::Value(expr)) => {
-                    *slot = Some(ProofAstArg::Expr(*expr));
-                }
-                Some(syntax::GenericArg::Type(ty_id)) => {
-                    if let Type::Range {
-                        start,
-                        end,
-                        inclusive,
-                    } = self.ast(file).ty(*ty_id).value
-                    {
-                        *slot = Some(ProofAstArg::Range {
-                            lo: start,
-                            hi: end,
-                            inclusive,
-                        });
-                    } else if let Some((cid, _)) = self.constant_in_type_arg(file, *ty_id) {
-                        *slot = Some(ProofAstArg::ConstDef(cid));
-                    } else if let Some((sub_id, _)) =
-                        self.unapplied_type_fn_in_type_arg(file, *ty_id)
-                    {
-                        *slot = Some(ProofAstArg::TypeFnRef(sub_id));
-                    }
-                }
-                _ => {}
-            }
+            *slot = angle_args
+                .get(idx)
+                .and_then(|arg| self.proof_value_argument(file, arg));
         }
         Some(bound)
     }
@@ -118,13 +152,9 @@ impl Checker<'_> {
                 .last()
                 .map(|s| s.arguments.as_slice())
                 .unwrap_or(&[]);
-            let arg0 = match angle_args.first() {
-                Some(syntax::GenericArg::Value(expr)) => Some(ProofAstArg::Expr(*expr)),
-                Some(syntax::GenericArg::Type(ty_id)) => self
-                    .constant_in_type_arg(file, *ty_id)
-                    .map(|(cid, _)| ProofAstArg::ConstDef(cid)),
-                _ => None,
-            };
+            let arg0 = angle_args
+                .first()
+                .and_then(|arg| self.proof_value_argument(file, arg));
             return Some((tf_id, vec![arg0]));
         }
         let (TypeDefinition::Function(tf_params, _, _)
@@ -153,32 +183,9 @@ impl Checker<'_> {
                 }
                 continue;
             }
-            match angle_args.get(idx) {
-                Some(syntax::GenericArg::Value(expr)) => {
-                    *slot = Some(ProofAstArg::Expr(*expr));
-                }
-                Some(syntax::GenericArg::Type(ty_id)) => {
-                    if let Type::Range {
-                        start,
-                        end,
-                        inclusive,
-                    } = self.ast(file).ty(*ty_id).value
-                    {
-                        *slot = Some(ProofAstArg::Range {
-                            lo: start,
-                            hi: end,
-                            inclusive,
-                        });
-                    } else if let Some((cid, _)) = self.constant_in_type_arg(file, *ty_id) {
-                        *slot = Some(ProofAstArg::ConstDef(cid));
-                    } else if let Some((sub_id, _)) =
-                        self.unapplied_type_fn_in_type_arg(file, *ty_id)
-                    {
-                        *slot = Some(ProofAstArg::TypeFnRef(sub_id));
-                    }
-                }
-                _ => {}
-            }
+            *slot = angle_args
+                .get(idx)
+                .and_then(|arg| self.proof_value_argument(file, arg));
         }
         Some((tf_id, bound))
     }
@@ -519,6 +526,38 @@ impl Checker<'_> {
         self.eval_guard_arg(def_file, guard_arg, GuardArgMap::Local(formal_to_local))
     }
 
+    fn mapped_length_argument(
+        &self,
+        def_file: FileId,
+        inner_expr: ExprId,
+        mapping: GuardArgMap<'_>,
+    ) -> Option<ProofArgVal> {
+        let inner = self.eval_guard_arg(def_file, ProofAstArg::Expr(inner_expr), mapping)?;
+        match (inner, mapping) {
+            (ProofArgVal::Expr(caller_expr), GuardArgMap::Caller { env, .. }) => {
+                let mut scratch = env.flow.refinements.dbm.clone();
+                let a = scratch.fresh_temp();
+                self.constrain_len_expr(env.dbm_ctx(), &mut scratch, &a, caller_expr);
+                if let Some(c) = scratch.exact(&a) {
+                    Some(ProofArgVal::Const(c))
+                } else {
+                    self.resolve_place(env, caller_expr)
+                        .map(|p| ProofArgVal::Atom(Atom::Len(p)))
+                }
+            }
+            (ProofArgVal::Place(p), GuardArgMap::Caller { env, .. }) => {
+                let len_atom = Atom::Len(p);
+                if let Some(c) = env.flow.refinements.dbm.exact(&len_atom) {
+                    Some(ProofArgVal::Const(c))
+                } else {
+                    Some(ProofArgVal::Atom(len_atom))
+                }
+            }
+            (ProofArgVal::Place(p), GuardArgMap::Local(_)) => Some(ProofArgVal::Atom(Atom::Len(p))),
+            _ => None,
+        }
+    }
+
     fn eval_guard_arg(
         &self,
         def_file: FileId,
@@ -526,6 +565,8 @@ impl Checker<'_> {
         mapping: GuardArgMap<'_>,
     ) -> Option<ProofArgVal> {
         let guard_arg = match guard_arg {
+            ProofAstArg::Int(value) => return Some(ProofArgVal::Const(value)),
+            ProofAstArg::Len(expr) => return self.mapped_length_argument(def_file, expr, mapping),
             ProofAstArg::ConstDef(id) => {
                 return self
                     .static_constant_value(id)
@@ -610,33 +651,7 @@ impl Checker<'_> {
                     self.erased_type_fn_call(def_file, guard_arg)
                     && let [inner_expr] = val_args.as_slice()
                 {
-                    let inner =
-                        self.eval_guard_arg(def_file, ProofAstArg::Expr(*inner_expr), mapping)?;
-                    return match (inner, mapping) {
-                        (ProofArgVal::Expr(caller_expr), GuardArgMap::Caller { env, .. }) => {
-                            let mut scratch = env.flow.refinements.dbm.clone();
-                            let a = scratch.fresh_temp();
-                            self.constrain_len_expr(env.dbm_ctx(), &mut scratch, &a, caller_expr);
-                            if let Some(c) = scratch.exact(&a) {
-                                Some(ProofArgVal::Const(c))
-                            } else {
-                                self.resolve_place(env, caller_expr)
-                                    .map(|p| ProofArgVal::Atom(Atom::Len(p)))
-                            }
-                        }
-                        (ProofArgVal::Place(p), GuardArgMap::Caller { env, .. }) => {
-                            let len_atom = Atom::Len(p);
-                            if let Some(c) = env.flow.refinements.dbm.exact(&len_atom) {
-                                Some(ProofArgVal::Const(c))
-                            } else {
-                                Some(ProofArgVal::Atom(len_atom))
-                            }
-                        }
-                        (ProofArgVal::Place(p), GuardArgMap::Local(_)) => {
-                            Some(ProofArgVal::Atom(Atom::Len(p)))
-                        }
-                        _ => None,
-                    };
+                    return self.mapped_length_argument(def_file, *inner_expr, mapping);
                 }
                 let id = self.resolve(path.span)?;
                 match mapping {

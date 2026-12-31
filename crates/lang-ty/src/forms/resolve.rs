@@ -2290,7 +2290,7 @@ impl Checker<'_> {
         crate::FloatBound::Expr(env.ctx.file, expr)
     }
 
-    fn lower_value_tf_int_to_bound(
+    pub(crate) fn lower_value_tf_int_to_bound(
         &self,
         env: &Env,
         tf_id: DefinitionId,
@@ -2499,29 +2499,7 @@ impl Checker<'_> {
     ) -> BoolSingletonPred {
         let value_args = angle_args
             .iter()
-            .map(|a| match a {
-                syntax::GenericArg::Value(e) => Some(crate::ProofAstArg::Expr(*e)),
-                syntax::GenericArg::Type(ty_id) => {
-                    if let syntax::Type::Range {
-                        start,
-                        end,
-                        inclusive,
-                    } = self.ast(env.ctx.file).ty(*ty_id).value
-                    {
-                        Some(crate::ProofAstArg::Range {
-                            lo: start,
-                            hi: end,
-                            inclusive,
-                        })
-                    } else if let Some((cid, _)) = self.constant_in_type_arg(env.ctx.file, *ty_id) {
-                        Some(crate::ProofAstArg::ConstDef(cid))
-                    } else {
-                        self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id)
-                            .map(|(id, _)| crate::ProofAstArg::TypeFnRef(id))
-                    }
-                }
-                _ => None,
-            })
+            .map(|arg| self.proof_value_argument(env.ctx.file, arg))
             .collect();
         BoolSingletonPred::Named { tf_id, value_args }
     }

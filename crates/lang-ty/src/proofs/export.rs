@@ -1209,7 +1209,7 @@ impl Checker<'_> {
         }
         let arg_vals: Vec<ProofArgVal> = arg_by_formal
             .iter()
-            .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
+            .map(|opt| opt.map_or(ProofArgVal::Unbound, ProofArgVal::Expr))
             .collect();
         for pre in &call.preconditions {
             let Some(ref pred) = pre.pred else { continue };
@@ -1825,6 +1825,14 @@ impl Checker<'_> {
                 crate::Value::F64(f) => Some(TfLocal::Const(crate::solver::KeyConst::F64(*f))),
                 _ => None,
             }),
+            ProofAstArg::Int(value) => Some(TfLocal::Lin(super::LinExpr::Const(value))),
+            ProofAstArg::Len(expr) => {
+                let p = self.lower_tf_place(file, expr, locals)?;
+                Some(TfLocal::Lin(super::LinExpr::Pos {
+                    atom: ProofAtom::Len(p),
+                    offset: 0,
+                }))
+            }
             ProofAstArg::TypeFnRef(id) => Some(TfLocal::TypeFnRef(id)),
             ProofAstArg::Type(tfile, ty_id) => {
                 let mut tenv = Env::new(tfile, self.hir.module_scope(tfile));

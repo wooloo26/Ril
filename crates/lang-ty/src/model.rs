@@ -89,6 +89,8 @@ pub enum ValueUnionMember {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProofAstArg {
+    Int(i128),
+    Len(lang_syntax::syntax::ExprId),
     Expr(lang_syntax::syntax::ExprId),
     ConstDef(DefinitionId),
     TypeFnRef(DefinitionId),

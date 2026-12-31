@@ -193,7 +193,7 @@ impl Checker<'_> {
         } else {
             match opt {
                 Some(arg) => self.eval_mapped_guard_arg(file, arg, &HashMap::new()),
-                None => Some(ProofArgVal::Const(0)),
+                None => Some(ProofArgVal::Unbound),
             }
         }
     }

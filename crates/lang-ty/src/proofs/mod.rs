@@ -234,6 +234,9 @@ pub(crate) enum TfLocal {
 /// An argument supplied to a static proof during instantiation.
 #[derive(Clone)]
 pub(super) enum ProofArgVal {
+    /// An omitted or unused slot carries no evidence about its value.
+    Unbound,
+    Len(ExprId),
     Place(Place),
     Atom(Atom),
     /// Only the length is known. Even an exact length does not identify the value.
@@ -257,6 +260,8 @@ pub(super) enum ProofArgVal {
 pub(super) fn ast_arg_to_proof_val(opt: Option<ProofAstArg>) -> ProofArgVal {
     match opt {
         Some(ProofAstArg::Expr(e)) => ProofArgVal::Expr(e),
+        Some(ProofAstArg::Int(value)) => ProofArgVal::Const(value),
+        Some(ProofAstArg::Len(e)) => ProofArgVal::Len(e),
         Some(ProofAstArg::ConstDef(id)) => ProofArgVal::Place(crate::solver::Place::local(id)),
         Some(ProofAstArg::TypeFnRef(id)) => ProofArgVal::TypeFnRef(id),
         Some(ProofAstArg::Type(file, ty_id)) => ProofArgVal::AstType(file, ty_id),
@@ -266,7 +271,7 @@ pub(super) fn ast_arg_to_proof_val(opt: Option<ProofAstArg>) -> ProofArgVal {
             inclusive,
             is_float: false,
         },
-        None => ProofArgVal::Const(0),
+        None => ProofArgVal::Unbound,
     }
 }
 

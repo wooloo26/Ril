@@ -64,7 +64,7 @@ impl Checker<'_> {
                             break;
                         }
                     } else {
-                        arg_vals.push(ProofArgVal::Const(0));
+                        arg_vals.push(ProofArgVal::Unbound);
                     }
                 }
                 if ok
@@ -92,7 +92,7 @@ impl Checker<'_> {
                         break;
                     }
                 } else {
-                    arg_vals.push(ProofArgVal::Const(0));
+                    arg_vals.push(ProofArgVal::Unbound);
                 }
             }
             if ok
@@ -188,7 +188,7 @@ impl Checker<'_> {
                         break;
                     }
                 } else {
-                    arg_vals.push(ProofArgVal::Const(0));
+                    arg_vals.push(ProofArgVal::Unbound);
                 }
             }
             if !ok {
@@ -226,7 +226,7 @@ impl Checker<'_> {
                         break;
                     }
                 } else {
-                    arg_vals.push(ProofArgVal::Const(0));
+                    arg_vals.push(ProofArgVal::Unbound);
                 }
             }
             if !ok {

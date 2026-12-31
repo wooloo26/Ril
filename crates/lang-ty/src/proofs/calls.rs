@@ -105,7 +105,7 @@ impl Checker<'_> {
                         && !lowered.pred.mentions_param0()
                     {
                         let mut arg_vals = Vec::with_capacity(1 + value_args.len());
-                        arg_vals.push(ProofArgVal::Const(0));
+                        arg_vals.push(ProofArgVal::Unbound);
                         let mut ok = true;
                         for opt in value_args {
                             if let Some(v) = self.guard_arg_for_env(&exit_env, file, opt) {
@@ -314,7 +314,7 @@ impl Checker<'_> {
                 let mut extra_ok = true;
                 for opt in extra {
                     let Some(guard_arg_expr) = opt else {
-                        arg_vals.push(ProofArgVal::Const(0));
+                        arg_vals.push(ProofArgVal::Unbound);
                         continue;
                     };
                     if let ProofAstArg::Type(tfile, ty_id) = guard_arg_expr {
@@ -374,7 +374,7 @@ impl Checker<'_> {
             let mut args_ok = true;
             for opt in args {
                 let Some(guard_arg_expr) = opt else {
-                    arg_vals.push(ProofArgVal::Const(0));
+                    arg_vals.push(ProofArgVal::Unbound);
                     continue;
                 };
                 if let ProofAstArg::Type(tfile, ty_id) = guard_arg_expr {
@@ -1370,7 +1370,7 @@ impl Checker<'_> {
                         break;
                     }
                 } else {
-                    arg_vals.push(ProofArgVal::Const(0));
+                    arg_vals.push(ProofArgVal::Unbound);
                 }
             }
             if ok {

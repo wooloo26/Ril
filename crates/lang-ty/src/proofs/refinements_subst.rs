@@ -578,7 +578,7 @@ impl Checker<'_> {
                                                 break;
                                             }
                                         } else {
-                                            arg_vals.push(ProofArgVal::Const(0));
+                                            arg_vals.push(ProofArgVal::Unbound);
                                         }
                                     }
                                     if ok {
@@ -639,6 +639,11 @@ impl Checker<'_> {
                             });
                             for opt in value_args {
                                 match opt {
+                                    Some(crate::ProofAstArg::Int(value)) => {
+                                        tf_args.push(super::TfLocal::Lin(super::LinExpr::Const(
+                                            *value,
+                                        )));
+                                    }
                                     Some(crate::ProofAstArg::ConstDef(cid)) => {
                                         let resolved = self.static_constant_value(*cid).and_then(
                                             |v| match v {
@@ -812,22 +817,31 @@ impl Checker<'_> {
                                             is_float,
                                         });
                                     }
-                                    Some(crate::ProofAstArg::Expr(e)) => {
+                                    Some(
+                                        crate::ProofAstArg::Expr(e) | crate::ProofAstArg::Len(e),
+                                    ) => {
                                         let resolved = self.resolve_callee_guard_arg_for_return(
                                             env,
                                             *file,
                                             *e,
                                             formal_to_caller,
                                         );
-                                        let slot = 1 + extra_resolved.len();
+                                        let place = crate::solver::ProofPlace {
+                                            param_idx: 1 + extra_resolved.len(),
+                                            path: Vec::new(),
+                                            is_entry: false,
+                                        };
                                         extra_resolved.push(resolved);
-                                        tf_args.push(super::TfLocal::Place(
-                                            crate::solver::ProofPlace {
-                                                param_idx: slot,
-                                                path: Vec::new(),
-                                                is_entry: false,
+                                        tf_args.push(
+                                            if matches!(opt, Some(crate::ProofAstArg::Len(_))) {
+                                                super::TfLocal::Lin(super::LinExpr::Pos {
+                                                    atom: crate::solver::ProofAtom::Len(place),
+                                                    offset: 0,
+                                                })
+                                            } else {
+                                                super::TfLocal::Place(place)
                                             },
-                                        ));
+                                        );
                                     }
                                     None => {
                                         let slot = 1 + extra_resolved.len();

@@ -409,6 +409,13 @@ impl Checker<'_> {
     ) -> Option<Atom> {
         let arg = arg_vals.get(pp.param_idx)?;
         match arg {
+            ProofArgVal::Len(e) if pp.path.is_empty() => {
+                let length = ProofPlace {
+                    param_idx: 0,
+                    ..pp.clone()
+                };
+                self.resolve_proof_len_atom(env, dbm, &length, &[ProofArgVal::Expr(*e)])
+            }
             ProofArgVal::Const(0) if pp.path.is_empty() => Some(Atom::Zero),
             ProofArgVal::Const(c) if pp.path.is_empty() => {
                 let t = dbm.fresh_temp();

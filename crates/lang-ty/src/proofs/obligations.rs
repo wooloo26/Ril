@@ -143,7 +143,9 @@ impl Checker<'_> {
                     KeyConst::F32(bits) => Value::F32(*bits),
                     KeyConst::F64(bits) => Value::F64(*bits),
                 }),
-                ProofArgVal::LenAtom(_) => return None,
+                ProofArgVal::Unbound | ProofArgVal::Len(_) | ProofArgVal::LenAtom(_) => {
+                    return None;
+                }
                 ProofArgVal::Atom(a) => {
                     let c = dbm.exact(a)?;
                     out.push(Value::Int(c.into()));

@@ -687,6 +687,7 @@ impl Checker<'_> {
         }
         xargs.iter().zip(yargs).all(|(xa, ya)| match (xa, ya) {
             (None, None) => true,
+            (Some(crate::ProofAstArg::Int(x)), Some(crate::ProofAstArg::Int(y))) => x == y,
             (Some(crate::ProofAstArg::ConstDef(xi)), Some(crate::ProofAstArg::ConstDef(yi))) => {
                 xi == yi
             }
@@ -709,7 +710,8 @@ impl Checker<'_> {
                     }
                 }
             }
-            (Some(crate::ProofAstArg::Expr(xe)), Some(crate::ProofAstArg::Expr(ye))) => {
+            (Some(crate::ProofAstArg::Len(xe)), Some(crate::ProofAstArg::Len(ye)))
+            | (Some(crate::ProofAstArg::Expr(xe)), Some(crate::ProofAstArg::Expr(ye))) => {
                 self.ast_exprs_equiv(xf, *xe, yf, *ye)
             }
             (

@@ -6167,3 +6167,38 @@ mut fn put<K, V>(mut m: [K: V], k: K, v: V, other: K) -> ()
 where -> in(other, m) {
     m[k] = v
 }
+
+-- @case nested_length_argument_tracks_container_through_calls compile-pass
+use std/core::HasLen
+type fn Exact<xs: T, n: int, T |> HasLen> -> bool { Len<xs> == n }
+fn alias(xs: []int) -> new []int |> Exact<Len<xs>> { xs[..] }
+fn size(xs: []int) -> new []int |> LenEq<Len<xs>> { xs[..] }
+fn forwarded(xs: []int) -> new []int |> SameLen<xs> { size(xs) }
+fn exact_empty() -> new []int |> LenEq<0> { [] }
+fn copy_bytes(xs: bytes) -> bytes |> LenEq<Len<xs>> { xs[..] }
+fn take(xs: []int, ys: []int |> LenEq<Len<xs>>) -> U62 { len(ys) }
+fn good(xs: []int) -> U62 { take(xs, alias(xs)) }
+fn from_caller(xs: []int, ys: []int |> LenEq<Len<xs>>) -> new []int |> SameLen<xs> { ys[..] }
+fn check_where(xs: []int, ys: []int) -> int where LenEq<ys, Len<xs>> { len(ys) }
+fn checked(xs: []int) -> int { check_where(xs, xs) }
+
+-- @case nested_length_argument_does_not_equal_zero compile-fail E0364
+fn bad(xs: []int) -> new []int |> LenEq<Len<xs>> { [] }
+
+-- @case nested_length_argument_rejects_empty_bytes compile-fail E0364
+fn bad(xs: bytes) -> bytes |> LenEq<Len<xs>> { bytes"" }
+
+-- @case nested_length_argument_checks_call_site compile-fail E0364
+fn equal(xs: []int, ys: []int |> LenEq<Len<xs>>) -> int { len(ys) }
+fn bad() -> int { equal([1], []) }
+
+-- @case nested_length_argument_does_not_shorten_input compile-fail E0364
+fn bad(xs: []int, ys: []int |> LenEq<Len<xs>>) -> 0..=0 { len(ys) }
+
+-- @case nested_integer_argument_keeps_its_value compile-pass
+type fn More<n: int> -> int { n + 1 }
+fn good() -> new []int |> LenEq<More<1>> { [3, 4] }
+
+-- @case nested_integer_argument_is_not_an_implicit_zero compile-fail E0364
+type fn More<n: int> -> int { n + 1 }
+fn bad() -> new []int |> LenEq<More<1>> { [] }

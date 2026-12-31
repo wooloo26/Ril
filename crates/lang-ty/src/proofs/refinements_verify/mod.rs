@@ -561,7 +561,7 @@ impl Checker<'_> {
                                 && !lowered.pred.mentions_param0()
                             {
                                 let mut arg_vals = Vec::with_capacity(1 + value_args.len());
-                                arg_vals.push(ProofArgVal::Const(0));
+                                arg_vals.push(ProofArgVal::Unbound);
                                 let mut ok = true;
                                 for opt in value_args {
                                     if let Some(v) = self.guard_arg_for_env(env, *file, *opt) {
@@ -606,7 +606,7 @@ impl Checker<'_> {
                                 let goal_true = lowered.pred.subst_param0_bool(true);
                                 let goal_false = lowered.pred.subst_param0_bool(false);
                                 let mut arg_vals = Vec::with_capacity(1 + value_args.len());
-                                arg_vals.push(ProofArgVal::Const(0));
+                                arg_vals.push(ProofArgVal::Unbound);
                                 let mut ok = true;
                                 for opt in value_args {
                                     if let Some(v) = self.guard_arg_for_env(env, *file, *opt) {
