@@ -125,3 +125,93 @@ def test_async_fiber_isolation() -> None:
         assert await task_a == 15
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("arm_kind", [1, 3])
+def test_ctl_unwind_installs_captured_handlers_only_for_cleanup(arm_kind: int) -> None:
+    rt = _RilRuntime([], [])
+    seen: list[str] = []
+
+    def record(_r: _RilRuntime, name: str) -> Generator[Any, Any, Any]:
+        yield from ()
+        seen.append(name)
+        return _UNIT
+
+    def abort(_r: _RilRuntime, _env: Any, _arg: Any, k: Any) -> Generator[Any, Any, Any]:
+        if arm_kind == 1:
+            yield (_OP_ABORT_CTL, k, False)
+        yield (_OP_CALL_FN_HANDLER, 7, [], False)
+        return 88
+
+    def body(_r: _RilRuntime, _env: Any) -> Generator[Any, Any, Any]:
+        unwinding, _ = yield (_OP_PERFORM_CTL, 42, [], False, False)
+        assert unwinding
+        yield (_OP_CALL_FN_HANDLER, 7, [], True)
+        return _UNIT
+
+    def main(r: _RilRuntime, _env: Any) -> Generator[Any, Any, Any]:
+        _op_handler_push_fn(r, 7, _mk_clo(record, 0, "outer"))
+        result = yield (
+            _OP_WITH_CTL,
+            _mk_arr([42, arm_kind, _mk_clo(abort, 2, _UNIT), 7, 0, _mk_clo(record, 0, "inner")]),
+            _mk_clo(body, 0, _UNIT),
+            False,
+        )
+        _op_handler_pop(r)
+        assert not r.fiber.handler_stack
+        return result[1]
+
+    assert _run_sync(rt, main, _UNIT, []) == 88
+    assert seen == ["inner", "outer"]
+
+
+def test_nested_prompt_keeps_its_frame_and_handler_depth_after_resume() -> None:
+    rt = _RilRuntime([], [])
+    events: list[str] = []
+
+    def record(_r: _RilRuntime, _env: Any) -> Generator[Any, Any, Any]:
+        yield from ()
+        events.append("arm")
+        return _UNIT
+
+    def resume(r: _RilRuntime, _env: Any, _arg: Any, k: Any) -> Generator[Any, Any, Any]:
+        _op_handler_push_fn(r, 7, _mk_clo(record, 0, _UNIT))
+        result = yield (_OP_RESUME_CTL, k, 41, False)
+        yield (_OP_CALL_FN_HANDLER, 7, [], False)
+        _op_handler_pop(r)
+        return result[1]
+
+    def stop(_r: _RilRuntime, _env: Any, arg: Any, k: Any) -> Generator[Any, Any, Any]:
+        yield (_OP_ABORT_CTL, k, False)
+        return arg + 1
+
+    def inner(_r: _RilRuntime, _env: Any) -> Generator[Any, Any, Any]:
+        _, value = yield (_OP_PERFORM_CTL, 1, [], False, False)
+        unwinding, _ = yield (_OP_PERFORM_CTL, 2, [value], True, False)
+        assert unwinding
+        events.append("inner")
+        return _UNIT
+
+    def outer(_r: _RilRuntime, _env: Any) -> Generator[Any, Any, Any]:
+        unwinding, result = yield (
+            _OP_WITH_CTL,
+            _mk_arr([2, 1, _mk_clo(stop, 2, _UNIT)]),
+            _mk_clo(inner, 0, _UNIT),
+            False,
+        )
+        assert not unwinding
+        events.append("outer")
+        return result
+
+    def main(r: _RilRuntime, _env: Any) -> Generator[Any, Any, Any]:
+        _, result = yield (
+            _OP_WITH_CTL,
+            _mk_arr([1, 1, _mk_clo(resume, 2, _UNIT)]),
+            _mk_clo(outer, 0, _UNIT),
+            False,
+        )
+        assert not r.fiber.handler_stack
+        return result
+
+    assert _run_sync(rt, main, _UNIT, []) == 42
+    assert events == ["inner", "outer", "arm"]

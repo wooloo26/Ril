@@ -358,6 +358,45 @@ class _Frame:
         self.ctl_marker = ctl_marker
 
 
+# @ril-section: CTL
+def _install_capture(
+    fiber: _FiberState, frames: list[_Frame], handlers: list[Any], frame_base: int
+) -> None:
+    """Rebase both stacks while keeping nested prompts at their own depths."""
+    if frames and handlers and handlers[0][0] == "ctl":
+        frame_delta = frame_base - handlers[0][2]
+        handler_delta = len(fiber.handler_stack) - frames[0].ctl_marker
+
+        def rebase(entries: list[Any]) -> None:
+            for idx, entry in enumerate(entries):
+                if entry[0] == "ctl":
+                    entries[idx] = ("ctl", entry[1], entry[2] + frame_delta)
+
+        rebase(handlers)
+        for frame in frames:
+            if frame.ctl_marker >= 0:
+                frame.ctl_marker += handler_delta
+            if frame.saved_handlers is not None:
+                rebase(frame.saved_handlers)
+    fiber.handler_stack.extend(handlers)
+
+
+def _unwind_capture(rt: _RilRuntime, frames: list[_Frame], handlers: list[Any]) -> None:
+    """Run deferred calls in their original handler scopes before returning to the arm."""
+    fiber = rt.fiber
+    outer = fiber.handler_stack
+    saved = rt.save_unwind()
+    fiber.handler_stack = outer.copy()
+    try:
+        _install_capture(fiber, frames, handlers, 0)
+        fiber.unwind_state = _UNWIND_ABORT
+        _step_trampoline(rt, frames, (True, _UNIT), False)
+    finally:
+        fiber.handler_stack = outer
+        rt.restore_unwind(saved)
+
+
+# @ril-end-section
 def _step_trampoline(
     rt: _RilRuntime, frames: list[_Frame], pending_send: Any, allow_async: bool
 ) -> tuple[bool, Any]:
@@ -450,14 +489,7 @@ def _step_trampoline(
                 captured_handlers = fiber.handler_stack[h_idx:]
                 del fiber.handler_stack[h_idx:]
                 if arm_kind == 3:
-                    # Direct abort arm: unwind captured frames LIFO then run handler
-                    saved_st = (fiber.unwind_state, fiber.panic_msg)
-                    fiber.unwind_state = _UNWIND_PANIC
-                    fiber.panic_msg = "__ril_ctl_unwind__"
-                    for uf in captured_frames:
-                        uf.ctl_marker = -1
-                    _step_trampoline(rt, list(captured_frames), (True, _UNIT), False)
-                    fiber.unwind_state, fiber.panic_msg = saved_st
+                    _unwind_capture(rt, captured_frames, captured_handlers)
                     gen = h_clo.fn(rt, h_clo.env, packed_args, _UNIT)
                     frames.append(_Frame(gen, cleanup=cleanup))
                 else:
@@ -472,13 +504,7 @@ def _step_trampoline(
                 send_val = (True, _UNIT)
                 continue
             k.used = True
-            # Re-install captured handlers and frames on top of current stack
-            new_base = len(frames)
-            for h in k.handlers:
-                if h[0] == "ctl":
-                    fiber.handler_stack.append(("ctl", h[1], new_base))
-                else:
-                    fiber.handler_stack.append(h)
+            _install_capture(fiber, k.frames, k.handlers, len(frames))
             frames.extend(k.frames)
             send_val = (False, val)
         elif op == _OP_ABORT_CTL:
@@ -488,16 +514,7 @@ def _step_trampoline(
                 send_val = (True, _UNIT)
                 continue
             k.used = True
-            # Unwind captured frames in LIFO order by delivering unwind signal to trigger `defer`
-            saved_st = (fiber.unwind_state, fiber.panic_msg)
-            fiber.unwind_state = _UNWIND_PANIC
-            fiber.panic_msg = "__ril_ctl_unwind__"
-            unwind_frames = list(k.frames)
-            for uf in unwind_frames:
-                uf.ctl_marker = -1
-            # Run captured frames under unwind signal so every armed defer executes LIFO
-            _step_trampoline(rt, unwind_frames, (True, _UNIT), False)
-            fiber.unwind_state, fiber.panic_msg = saved_st
+            _unwind_capture(rt, k.frames, k.handlers)
             send_val = (False, _UNIT)
         # @ril-end-section
         elif op == _OP_FOREIGN:
@@ -552,8 +569,6 @@ async def _unwind_fiber_frames(
     if rt._conc_hooks is not None:
         rt._conc_hooks.mark_runnable(fiber)
     unwind_frames = list(frames)
-    for uf in unwind_frames:
-        uf.ctl_marker = -1
     prev = rt.set_fiber(fiber)
     try:
         if cleanup:
