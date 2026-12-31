@@ -713,6 +713,53 @@ fn main() @io -> () {
 }
 
 #[test]
+fn wide_handler_shares_one_environment_across_operations() -> Result<(), String> {
+    // The self-hosted parser has more than 32 operations, most of which
+    // read or update one cursor. Their number does not determine the ABI.
+    let mut declarations = String::new();
+    let mut handlers = String::new();
+    let mut calls = Vec::new();
+    for i in 0..36 {
+        declarations.push_str(&format!("    fn cell_{i}() -> int\n"));
+        handlers.push_str(&format!("        Sheet::cell_{i} = \\-> seed + {i}\n"));
+        calls.push(format!("Sheet::cell_{i}()"));
+    }
+    let source = format!(
+        r#"
+use std/io
+eff Sheet {{
+{declarations}
+}}
+fn read_all() @Sheet -> int {{ {} }}
+fn dispatch(seed: int) -> int {{
+    with {{
+{handlers}
+    }}
+    read_all()
+}}
+fn main() @io -> () {{
+    with Io::host()
+    let a = dispatch(1)
+    let b = dispatch(2)
+    Io::println("{{a}} {{b}}")
+}}
+"#,
+        calls.join(" + ")
+    );
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    let mir = Driver.lower(&pkg).map_err(|ds| format!("{ds:?}"))?;
+    let read = mir
+        .functions
+        .iter()
+        .find(|f| f.name.ends_with("read_all[effspec]"))
+        .ok_or_else(|| "expected a direct specialization for the shared capture".to_owned())?;
+    assert_eq!(read.arity, 1, "all operations share the same seed");
+    assert!(!reachable_runtime_calls(read).contains(&"lrt_call_fn_handler0"));
+    run_aot(&source, "666 702\n")
+}
+
+#[test]
 fn h1_ctl_unused_arm_pruning_demotes_stackful_and_isolates_callers() -> Result<(), String> {
     let source = r#"
 use std/io

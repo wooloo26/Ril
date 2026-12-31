@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::{Function, FunctionId, Instruction, Program, Register, RuntimeOp, Target, Terminator};
 
 pub(super) const MAX_SPECS_PER_FN: usize = 32;
-pub(super) const MAX_HANDLED_OPS: usize = 32;
+// Wide operation sets are cheap to pass when the handlers share an
+// environment. Keep a separate bound on sets that also need many slots.
+pub(super) const MAX_OPS_WITH_LARGE_ENV: usize = 32;
 pub(super) const MAX_DIRECT_ENV_PARAMS: usize = 8;
 pub(super) const MIN_ADDED_BLOCKS_BUDGET: usize = 8192;
 

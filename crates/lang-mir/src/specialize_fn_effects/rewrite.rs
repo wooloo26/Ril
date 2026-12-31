@@ -6,7 +6,7 @@ use crate::{
 };
 
 use super::{
-    EffectSummary, MAX_DIRECT_ENV_PARAMS, MAX_HANDLED_OPS, MAX_SPECS_PER_FN,
+    EffectSummary, MAX_DIRECT_ENV_PARAMS, MAX_OPS_WITH_LARGE_ENV, MAX_SPECS_PER_FN,
     MIN_ADDED_BLOCKS_BUDGET,
     analysis::{
         EnvDedupKey, HandlerEnv, KnownValues, LocalHandler, active_handlers_at,
@@ -56,7 +56,10 @@ fn build_spec_key(
     callee: FunctionId,
     relevant: Vec<(u64, LocalHandler)>,
     known: &KnownValues,
-) -> (SpecKey, Vec<Register>) {
+) -> Option<(SpecKey, Vec<Register>)> {
+    if relevant.is_empty() {
+        return None;
+    }
     let mut dedup_slots: HashMap<EnvDedupKey, usize> = HashMap::new();
     let mut slot_regs: Vec<Register> = Vec::new();
     let mut alloc_slot = |r: Register| -> usize {
@@ -79,12 +82,17 @@ fn build_spec_key(
         let extra_slots: Vec<usize> = h.extra_args.into_iter().map(&mut alloc_slot).collect();
         key_ops.push((op_id, h.fn_id, h.arity, slot, extra_slots, h.is_tail_ctl));
     }
+    // Count actual evidence parameters after deduplicating captures.
+    // The self-hosted parser, for example, needs one for all its operations.
+    if key_ops.len() > MAX_OPS_WITH_LARGE_ENV && slot_regs.len() > MAX_DIRECT_ENV_PARAMS {
+        return None;
+    }
     let spec_key = SpecKey {
         callee,
         ops: key_ops,
         num_env_slots: slot_regs.len(),
     };
-    (spec_key, slot_regs)
+    Some((spec_key, slot_regs))
 }
 
 pub(super) struct SpecContext<'a> {
@@ -94,8 +102,8 @@ pub(super) struct SpecContext<'a> {
     memo: HashMap<SpecKey, FunctionId>,
     specs_per_fn: HashMap<FunctionId, usize>,
     used_symbols: HashSet<String>,
-    added_blocks: usize,
-    max_added_blocks: usize,
+    used_budget: usize,
+    budget: usize,
     pub(super) worklist: VecDeque<(FunctionId, BTreeMap<u64, LocalHandler>)>,
     /// Cached `record_shapes` index for evidence records of a given slot count.
     ev_shapes: HashMap<usize, u32>,
@@ -108,7 +116,7 @@ impl<'a> SpecContext<'a> {
             program.no.is_nogc() || program.functions.iter().any(|f| f.mem_policy.is_strict());
         let orig_blocks: usize = program.functions.iter().map(|f| f.blocks.len()).sum();
         let used_symbols = program.functions.iter().map(|f| f.symbol.clone()).collect();
-        let max_added_blocks = if is_nogc {
+        let budget = if is_nogc {
             (orig_blocks * 8).max(32_768)
         } else {
             (orig_blocks * 2).max(MIN_ADDED_BLOCKS_BUDGET)
@@ -120,8 +128,8 @@ impl<'a> SpecContext<'a> {
             memo: HashMap::new(),
             specs_per_fn: HashMap::new(),
             used_symbols,
-            added_blocks: 0,
-            max_added_blocks,
+            used_budget: 0,
+            budget,
             worklist: VecDeque::new(),
             ev_shapes: HashMap::new(),
             dirty: BTreeSet::new(),
@@ -236,10 +244,10 @@ impl<'a> SpecContext<'a> {
                         .filter(|(outer_op, _)| callee_ops.contains(outer_op))
                         .map(|(&outer_op, h)| (outer_op, h.clone()))
                         .collect();
-                    if relevant.is_empty() || relevant.len() > MAX_HANDLED_OPS {
+                    let Some((spec_key, slot_regs)) = build_spec_key(h_fn, relevant, &known) else {
                         continue;
-                    }
-                    let covers_all = relevant.len() == callee_ops.len();
+                    };
+                    let covers_all = spec_key.ops.len() == callee_ops.len();
                     let fully_local_pure = covers_all
                         && self
                             .summary
@@ -247,7 +255,6 @@ impl<'a> SpecContext<'a> {
                             .get(h_fn.0)
                             .copied()
                             .unwrap_or(false);
-                    let (spec_key, slot_regs) = build_spec_key(h_fn, relevant, &known);
                     if !slot_regs.is_empty()
                         && (!fully_local_pure
                             || (!self.is_nogc && slot_regs.len() > MAX_DIRECT_ENV_PARAMS))
@@ -385,10 +392,10 @@ impl<'a> SpecContext<'a> {
                         .filter(|(op_id, _)| callee_ops.contains(op_id))
                         .map(|(&op_id, h)| (op_id, h.clone()))
                         .collect();
-                    if relevant.is_empty() || relevant.len() > MAX_HANDLED_OPS {
+                    let Some((spec_key, slot_regs)) = build_spec_key(*callee_id, relevant, &known)
+                    else {
                         continue;
-                    }
-                    let (spec_key, slot_regs) = build_spec_key(*callee_id, relevant, &known);
+                    };
                     callee_rewrites.push(CalleeSpecRewrite {
                         call_block: bid,
                         spec_key,
@@ -549,7 +556,10 @@ impl<'a> SpecContext<'a> {
         } else {
             0
         };
-        if self.added_blocks + orig.blocks.len() + extra_blocks > self.max_added_blocks {
+        // Charge at least one unit per operation in a cached key. A tiny
+        // forwarding body can carry a much larger transitive handler set.
+        let cost = orig.blocks.len().max(key.ops.len()) + extra_blocks;
+        if self.used_budget + cost > self.budget {
             return None;
         }
 
@@ -567,7 +577,7 @@ impl<'a> SpecContext<'a> {
         let entry_frame = wire_spec_entry_evidence(&mut spec, key, self.is_nogc);
 
         let spec_id = FunctionId(program.functions.len());
-        self.added_blocks += spec.blocks.len();
+        self.used_budget += cost;
         *self.specs_per_fn.entry(key.callee).or_insert(0) += 1;
         self.memo.insert(key.clone(), spec_id);
         program.functions.push(spec);
