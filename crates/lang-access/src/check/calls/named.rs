@@ -946,18 +946,64 @@ impl<'program> Analyzer<'program> {
         }
     }
 
-    pub(super) fn applied_effect<'p>(
-        &'p self,
-        declaration: usize,
-        template: &'p str,
-        span: Span,
-    ) -> &'p str {
+    pub(super) fn applied_labels<'a>(&'a self, sig: &'a Callable, site: Span) -> &'a [String] {
         self.program
             .effects
-            .effect_applications
-            .get(&span)
-            .and_then(|effects| effects.get(declaration))
-            .map_or(template, String::as_str)
+            .instantiated_labels
+            .get(&site)
+            .map_or(&sig.effects, Vec::as_slice)
+    }
+
+    /// Row substitutions are additional obligations even when a concrete
+    /// declaration with the same effect covers only some of its operations.
+    pub(super) fn charge_row_arguments(
+        &mut self,
+        ctx: &Context,
+        ledger: &Ledger,
+        signature: &Callable,
+        span: Span,
+        indirect: bool,
+        direct_only: bool,
+    ) {
+        let mut row = lang_ty::EffectRow::default();
+        for &var in &signature.effect_vars {
+            if let Some(arg) = self.program.effect_argument(span, var) {
+                row.merge(arg);
+            } else if indirect {
+                row.vars.push(var);
+            }
+        }
+        if let Some(effects) = self.program.effects.effect_applications.get(&span) {
+            let declared = self.applied_labels(signature, span);
+            for effect in effects {
+                if !declared.contains(effect) && !row.concrete.contains(effect) {
+                    row.concrete.push(effect.clone());
+                }
+            }
+        }
+        if let Some(vars) = self.program.effects.effect_var_applications.get(&span) {
+            for &var in vars {
+                if !row.vars.contains(&var) {
+                    row.vars.push(var);
+                }
+            }
+        }
+        for label in row.concrete {
+            let obligation = if direct_only {
+                Obligation::DirectEffect(label)
+            } else {
+                Obligation::Effect(label)
+            };
+            self.use_effect(ctx, ledger, obligation, span, None);
+        }
+        let direct =
+            direct_only || signature.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
+        for var in row.vars {
+            self.use_effect_var(ctx, ledger, var, direct, span);
+        }
+        if row.open || (indirect && signature.open_effects) {
+            self.use_open_effect(ctx, ledger, direct, span);
+        }
     }
 
     pub(super) fn charge_call_effects(
@@ -983,85 +1029,20 @@ impl<'program> Analyzer<'program> {
         direct_only: bool,
         span: Span,
     ) {
-        let charge_concrete = |this: &mut Self, eff: &str| {
-            if direct_only {
-                this.use_effect(
-                    ctx,
-                    ledger,
-                    Obligation::DirectEffect(eff.into()),
-                    span,
-                    None,
-                );
-            } else {
-                this.effect(ctx, ledger, eff, span);
-            }
-        };
-        if let Some(applied_list) = self.program.effects.effect_applications.get(&span).cloned() {
-            if let Some(owner) = owner {
-                let mut entries: Vec<(String, bool)> =
-                    applied_list.into_iter().map(|eff| (eff, false)).collect();
-                for template in &signature.effects {
-                    let tmpl_def = self.program.effect_definition(template);
-                    let pos = entries
-                        .iter()
-                        .position(|(a, used)| !*used && a == template)
-                        .or_else(|| {
-                            tmpl_def.and_then(|td| {
-                                entries.iter().position(|(a, used)| {
-                                    !*used && self.program.effect_definition(a) == Some(td)
-                                })
-                            })
-                        });
-                    let applied = if let Some((eff, used)) = pos.and_then(|i| entries.get_mut(i)) {
-                        *used = true;
-                        eff.clone()
-                    } else {
-                        template.clone()
-                    };
-                    self.link_effects(ctx, ledger, owner, template, &applied, span);
-                }
-                if !signature.effect_vars.is_empty() {
-                    for (eff, used) in &entries {
-                        if !*used {
-                            charge_concrete(self, eff);
-                        }
-                    }
-                }
-            } else {
-                for eff in &applied_list {
-                    charge_concrete(self, eff);
-                }
-            }
-        } else {
-            for (index, template) in signature.effects.iter().enumerate() {
-                let applied = self.applied_effect(index, template, span).to_owned();
-                if let Some(owner) = owner {
-                    self.link_effects(ctx, ledger, owner, template, &applied, span);
-                } else {
-                    charge_concrete(self, &applied);
-                }
-            }
-        }
-        let sig_direct =
-            direct_only || signature.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
-        if let Some(applied_vars) = self
-            .program
+        for (template, applied) in signature
             .effects
-            .effect_var_applications
-            .get(&span)
-            .cloned()
+            .iter()
+            .zip(self.applied_labels(signature, span).to_vec())
         {
-            for var in applied_vars {
-                self.use_effect_var(ctx, ledger, var, sig_direct, span);
-            }
-        } else if indirect {
-            for &var in &signature.effect_vars {
-                self.use_effect_var(ctx, ledger, var, sig_direct, span);
-            }
-            if signature.open_effects {
-                self.use_open_effect(ctx, ledger, sig_direct, span);
+            if let Some(owner) = owner {
+                self.link_effects(ctx, ledger, owner, template, &applied, span);
+            } else if direct_only {
+                self.use_effect(ctx, ledger, Obligation::DirectEffect(applied), span, None);
+            } else {
+                self.effect(ctx, ledger, &applied, span);
             }
         }
+        self.charge_row_arguments(ctx, ledger, signature, span, indirect, direct_only);
     }
 
     pub(in crate::check) fn link_invocation(&mut self, ctx: &Context, target: &Datum) {

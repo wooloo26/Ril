@@ -229,6 +229,8 @@ pub struct EffectTables {
     pub effect_handler_labels: HashMap<Span, Vec<String>>,
     pub effect_clause_expansions: HashMap<Span, (Vec<String>, Vec<DefinitionId>)>,
     pub effect_applications: HashMap<Span, Vec<String>>,
+    /// Declared labels in signature order, before union with row arguments.
+    pub instantiated_labels: HashMap<Span, Vec<String>>,
     /// Formal callback types with explicit effect labels specialized at the
     /// call site. Preserve their declared order and keep row variables separate.
     pub callback_types: HashMap<(Span, DefinitionId, usize), Ty>,
@@ -2244,6 +2246,22 @@ impl TypedProgram {
             })
             .collect();
         Some(layout.specialize(&arguments))
+    }
+
+    pub fn effect_argument(
+        &self,
+        site: Span,
+        parameter: DefinitionId,
+    ) -> Option<&crate::EffectRow> {
+        let GenericValue::Effects(row) = self
+            .staging
+            .static_generic_arguments
+            .get(&site)?
+            .get(&parameter)?
+        else {
+            return None;
+        };
+        Some(row)
     }
 
     pub fn effect_definition(&self, label: &str) -> Option<DefinitionId> {

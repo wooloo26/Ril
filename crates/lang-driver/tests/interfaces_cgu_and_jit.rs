@@ -1019,3 +1019,59 @@ fn main() @no(panic) -> () {{ {body} }}
     }
     Ok(())
 }
+
+#[test]
+fn imported_effect_row_arguments_require_the_same_handlers_as_source() -> Result<(), String> {
+    let source = r#"
+pub fn run<@E>(f: fn() @E -> int) @E -> int { f() }
+pub fn resume<@E>(k: Ctl<fn() @E -> ()>) @E -> () { Ctl::resume(k) }
+"#;
+    let wire = Driver
+        .interface(&lib_package(source))
+        .map_err(|e| format!("{e:?}"))?
+        .encode()
+        .map_err(|e| e.to_string())?;
+    for (body, expected) in [
+        (
+            r#"fn main() -> () { let _ = Lib::run<@Input>(\-> Input::read()) }"#,
+            Some("E0612"),
+        ),
+        (
+            r#"fn main() -> () { with Input::read = \-> 42; let _ = Lib::run<@Input>(\-> Input::read()) }"#,
+            None,
+        ),
+        (
+            r#"fn main() @no(io) -> () { let _ = Lib::run<@io>(\-> { with Io::host(); Io::println("hello"); 1 }) }"#,
+            Some("E0628"),
+        ),
+        (
+            "fn relay<@E>(f: fn() @E -> int) -> int { Lib::run<@E>(f) }\nfn main() -> () {}",
+            Some("E0612"),
+        ),
+        (
+            "fn go(k: Ctl<fn() @io -> ()>) @no(io) -> () { Lib::resume<@io>(k) }\nfn main() -> () {}",
+            Some("E0628"),
+        ),
+    ] {
+        let entry = format!("use dep/lib\nuse std/io\neff Input {{ fn read() -> int }}\n{body}\n");
+        for (path, contents) in [
+            ("dep/lib.ril", source.as_bytes()),
+            ("dep/lib.rili", &wire[..]),
+        ] {
+            let mut client = bin_package(&entry);
+            client.insert(path.into(), contents.to_vec());
+            let errors = Driver.check(&client, Stage::Access).result.diagnostics;
+            if let Some(code) = expected {
+                assert!(
+                    errors
+                        .iter()
+                        .any(|d| d.code.is_some_and(|c| c.as_str() == code)),
+                    "{path} {body}: {errors:?}"
+                );
+            } else {
+                assert!(errors.is_empty(), "{path} {body}: {errors:?}");
+            }
+        }
+    }
+    Ok(())
+}

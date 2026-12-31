@@ -6620,3 +6620,22 @@ fn main() -> () {
     assert(count(ref forward(ref buf)) == 3)
     assert(count(forward(bytes"abc")) == 3)
 }
+
+-- @case forwarded_field_preserves_block_obligation compile-fail E0628
+use std/io
+fn call(f: fn() @io -> ()) @io -> () { f() }
+fn invoke(r: .{ f: fn() @io -> () }) @io @no(block) -> () { call(r.f) }
+fn print_value() @io -> () { with Io::host(); Io::println("ran") }
+fn main() @io @no(block) -> () { invoke(.{ f: print_value }) }
+
+-- @case forwarded_field_preserves_alloc_obligation compile-fail E0628
+fn call(f: fn() -> int) -> int { f() }
+fn invoke(r: .{ f: fn() -> int }) @no(alloc) -> int { call(r.f) }
+
+-- @case forwarded_field_preserves_abort_obligation compile-fail E0628
+fn call(f: fn() -> int) -> int { f() }
+fn invoke(r: .{ f: fn() @no(diverge) -> int }) @no(abort) -> int { call(r.f) }
+
+-- @case forwarded_field_preserves_declared_guarantees compile-pass
+fn call(f: fn() -> int) -> int { f() }
+fn invoke(r: .{ f: fn() @no(alloc, block, abort) -> int }) @no(alloc, block, abort) -> int { call(r.f) }

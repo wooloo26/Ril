@@ -1547,6 +1547,14 @@ impl Checker<'_> {
             (row.concrete, row.vars)
         };
         if !env.flags.shadow {
+            if !generics.is_empty() && !call.effects.is_empty() {
+                let labels = call
+                    .effects
+                    .iter()
+                    .map(|label| self.substitute_effect_label(label, generics))
+                    .collect();
+                self.effects.instantiated_labels.insert(span, labels);
+            }
             env.flow.effects.effects_seen.extend(effects);
             env.flow.effects.effect_vars_seen.extend(effect_vars);
             if call.is_unrestricted_open() {

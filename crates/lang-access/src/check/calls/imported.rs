@@ -595,6 +595,7 @@ impl<'program> Analyzer<'program> {
         summary: &Summary,
         span: Span,
     ) {
+        self.charge_row_arguments(ctx, ledger, signature, span, false, false);
         for obligation in self.imported_effect_obligations(owner, signature, summary, span) {
             self.use_effect(ctx, ledger, obligation, span, None);
         }
@@ -617,8 +618,7 @@ impl<'program> Analyzer<'program> {
             .and_then(std::ffi::OsStr::to_str)
             .unwrap_or("pkg");
         let mut obligations = Vec::new();
-        for (index, template) in signature.effects.iter().enumerate() {
-            let applied = self.applied_effect(index, template, span).to_owned();
+        for (index, applied) in self.applied_labels(signature, span).iter().enumerate() {
             let mut uses = summary
                 .effect_uses
                 .iter()
@@ -633,7 +633,7 @@ impl<'program> Analyzer<'program> {
                         .strip_prefix("pkg/")
                         .map_or_else(|| name.clone(), |relative| format!("{mount}/{relative}"));
                     if let Some(operation) = self
-                        .effect_operations(&applied)
+                        .effect_operations(applied)
                         .into_iter()
                         .find(|operation| self.program.hir.export_name(operation.id) == actual)
                     {

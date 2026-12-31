@@ -1530,10 +1530,46 @@ impl<'a> Collector<'a> {
         // Projected callbacks retain their declared guarantees when passed
         // through another function, just as they do on direct invocation.
         let arg_span = self.ast(ctx.file).expr(arg_expr).span;
-        let forbids = |behavior| {
-            matches!(self.program.types.get(&arg_span).map(lang_ty::Ty::base_ty),
-            Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(behavior))
-        };
+        let signature = self
+            .program
+            .types
+            .get(&arg_span)
+            .and_then(|ty| match ty.base_ty() {
+                lang_ty::Ty::Callable(c) => Some(c.as_ref()),
+                _ => None,
+            });
+        let forbids = |behavior| signature.is_some_and(|c| c.forbids_behavior(behavior));
+        // A projected, dynamically dispatched function has the same upper
+        // bound as a direct indirect call, even through a named forwarder.
+        if let Some(c) = signature {
+            use lang_syntax::syntax::ForbiddenBehavior as Behavior;
+            for behavior in [
+                Behavior::Gc,
+                Behavior::Alloc,
+                Behavior::Block,
+                Behavior::Abort,
+                Behavior::Ctl,
+            ] {
+                if !forbids(behavior)
+                    && (behavior != Behavior::Ctl
+                        || c.open_effects
+                        || !c.effect_vars.is_empty()
+                        || c.effects.iter().any(|e| self.program.effect_has_ctl(e)))
+                {
+                    self.seed_in_ctx(
+                        ctx,
+                        BKind::from_forbidden(behavior),
+                        RuleOrigin {
+                            at: Some(call_span),
+                            call: None,
+                            cause: Some(WitnessCause::IndirectCall),
+                            detail: Some("forwarded callback".into()),
+                            follow_premise: None,
+                        },
+                    );
+                }
+            }
+        }
         let no_panic = forbids(lang_syntax::syntax::ForbiddenBehavior::Panic);
         let no_diverge = forbids(lang_syntax::syntax::ForbiddenBehavior::Diverge);
         // Otherwise opaque dynamic callable passed into HOF.
