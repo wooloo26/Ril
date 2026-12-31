@@ -23,29 +23,17 @@ pub fn then_ord(first: Ordering, second: Ordering) -> Ordering {
 
 -- Reports whether `ord` is `Ordering::Less`.
 pub fn is_less(ord: Ordering) -> bool {
-    -- lint: allow(redundant_bool_branch) -- match lowers to tag test cleanly on strict C11
-    match ord {
-        Ordering::Less -> true
-        _ -> false
-    }
+    ord == Ordering::Less
 }
 
 -- Reports whether `ord` is `Ordering::Equal`.
 pub fn is_equal(ord: Ordering) -> bool {
-    -- lint: allow(redundant_bool_branch) -- match lowers to tag test cleanly on strict C11
-    match ord {
-        Ordering::Equal -> true
-        _ -> false
-    }
+    ord == Ordering::Equal
 }
 
 -- Reports whether `ord` is `Ordering::Greater`.
 pub fn is_greater(ord: Ordering) -> bool {
-    -- lint: allow(redundant_bool_branch) -- match lowers to tag test cleanly on strict C11
-    match ord {
-        Ordering::Greater -> true
-        _ -> false
-    }
+    ord == Ordering::Greater
 }
 
 -- Compares `a` and `b` in ascending order by projected key `key(x)`.

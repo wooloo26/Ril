@@ -16,9 +16,9 @@ use crate::{LintContext, passes::util::TypedEnv, registry};
 use super::{
     WalkFlags,
     util::{
-        colon_type_removal_span, extract_accessor_chain, fn_is_meta_or_has_proofs,
-        format_condition_for_chain, is_bool_lit, is_pure_non_panicking_cond, is_pure_syntactic,
-        is_simple_place, is_zero_int, may_contain_f64, single_block_expr, unwrap_refined_ty,
+        colon_type_removal_span, extract_accessor_chain, format_condition_for_chain, is_bool_lit,
+        is_pure_non_panicking_cond, is_pure_syntactic, is_simple_place, is_zero_int,
+        may_contain_f64, needs_forwarding_closure, single_block_expr, unwrap_refined_ty,
     },
 };
 
@@ -941,7 +941,15 @@ pub(in crate::passes::typed) fn walk_expr(
                     .parameters
                     .iter()
                     .all(|sp| sp.mode == Mode::Plain && !sp.is_meta && !sp.optional)
-                && !fn_is_meta_or_has_proofs(typed, def_id)
+                && sig.preconditions.is_empty()
+                && !needs_forwarding_closure(
+                    typed,
+                    def_id,
+                    callee_p
+                        .segments
+                        .last()
+                        .is_some_and(|s| !s.arguments.is_empty()),
+                )
             {
                 let callee_txt = src
                     .get(callee_p.span.start..callee_p.span.end)

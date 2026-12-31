@@ -13,6 +13,135 @@ use crate::{
 };
 
 impl Checker<'_> {
+    pub(crate) fn constrain_division(dbm: &mut Dbm, target: &Atom, a: Atom, b: Atom) {
+        if dbm.is_nonneg(&a) && dbm.is_pos(&b) {
+            dbm.add_le(Atom::Zero, target.clone(), 0);
+            dbm.add_le(target.clone(), a.clone(), 0);
+            if dbm.is_pos(&a) && dbm.lb(&b).is_some_and(|k| k >= 2) {
+                // a >= 1, b >= 2 => a / b <= a - 1
+                dbm.add_le(target.clone(), a.clone(), -1);
+            }
+            if dbm.entails_le(&b, &a, 0) {
+                // a >= b > 0 => a / b >= 1
+                dbm.add_le(Atom::Zero, target.clone(), -1);
+            }
+        }
+        // Exact constant-divisor truncating division toward zero in LIA.
+        if let Some(d) = dbm.exact(&b)
+            && d != 0
+            && let Some(abs_d) = d.checked_abs()
+            && abs_d <= (1i128 << 120)
+        {
+            let dm1 = abs_d - 1;
+            if d == 1 {
+                dbm.add_eq(target.clone(), a, 0);
+            } else if d == -1 {
+                dbm.add_lin_le(&[(target.clone(), 1), (a.clone(), 1)], 0);
+                dbm.add_lin_le(&[(target.clone(), -1), (a, -1)], 0);
+            } else {
+                let a_nonneg = dbm.is_nonneg(&a);
+                let a_nonpos = dbm.ub(&a).is_some_and(|u| u <= 0);
+                if a_nonneg {
+                    if d > 0 {
+                        dbm.add_le(Atom::Zero, target.clone(), 0);
+                        if (abs_d as u128).is_power_of_two() {
+                            let shift = (abs_d as u128).trailing_zeros();
+                            let t = dbm.tnum_of(&a).shr(shift);
+                            dbm.add_tnum(target.clone(), t);
+                        }
+                    } else {
+                        dbm.add_le(target.clone(), Atom::Zero, 0);
+                    }
+                    // `d * target <= a <= d * target + (|d| - 1)`
+                    dbm.add_lin_le(&[(target.clone(), d), (a.clone(), -1)], 0);
+                    if let Some(neg_d) = d.checked_neg() {
+                        dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), neg_d)], dm1);
+                    }
+                } else if a_nonpos {
+                    if d > 0 {
+                        dbm.add_le(target.clone(), Atom::Zero, 0);
+                    } else {
+                        dbm.add_le(Atom::Zero, target.clone(), 0);
+                    }
+                    // `d * target - (|d| - 1) <= a <= d * target`
+                    dbm.add_lin_le(&[(target.clone(), d), (a.clone(), -1)], dm1);
+                    if let Some(neg_d) = d.checked_neg() {
+                        dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), neg_d)], 0);
+                    }
+                } else {
+                    // Unknown sign 3-way envelope: `d * target - (|d| - 1) <= a <= d * target + (|d| - 1)`
+                    dbm.add_lin_le(&[(target.clone(), d), (a.clone(), -1)], dm1);
+                    if let Some(neg_d) = d.checked_neg() {
+                        dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), neg_d)], dm1);
+                    }
+                }
+                if let Some(la) = dbm.lb(&a) {
+                    if d > 0 {
+                        if let Some(q_lo) = la.checked_div(d)
+                            && let Some(neg) = q_lo.checked_neg()
+                        {
+                            dbm.add_le(Atom::Zero, target.clone(), neg);
+                        }
+                    } else if let Some(q_hi) = la.checked_div(d) {
+                        dbm.add_le(target.clone(), Atom::Zero, q_hi);
+                    }
+                }
+                if let Some(ua) = dbm.ub(&a) {
+                    if d > 0 {
+                        if let Some(q_hi) = ua.checked_div(d) {
+                            dbm.add_le(target.clone(), Atom::Zero, q_hi);
+                        }
+                    } else if let Some(q_lo) = ua.checked_div(d)
+                        && let Some(neg) = q_lo.checked_neg()
+                    {
+                        dbm.add_le(Atom::Zero, target.clone(), neg);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn constrain_right_shift(dbm: &mut Dbm, target: &Atom, a: Atom, b: Atom) {
+        if dbm.is_nonneg(&a) && dbm.is_nonneg(&b) {
+            dbm.add_le(Atom::Zero, target.clone(), 0);
+            dbm.add_le(target.clone(), a.clone(), 0);
+            if dbm.is_pos(&a) && dbm.is_pos(&b) {
+                dbm.add_le(target.clone(), a.clone(), -1);
+            }
+            if let (Some(ua), Some(lb)) = (dbm.ub(&a), dbm.lb(&b))
+                && ua >= 0
+                && lb >= 0
+            {
+                let shifted = if lb >= 127 { 0 } else { ua >> (lb as u32) };
+                dbm.add_le(target.clone(), Atom::Zero, shifted);
+            }
+        }
+        if let Some(s) = dbm.exact(&b)
+            && (0..=120).contains(&s)
+        {
+            let p = 1i128 << (s as u32);
+            let pm1 = p - 1;
+            if s == 0 {
+                dbm.add_eq(target.clone(), a, 0);
+            } else {
+                dbm.add_lin_le(&[(target.clone(), p), (a.clone(), -1)], 0);
+                dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), -p)], pm1);
+                let tres = dbm.tnum_of(&a).shr(s as u32);
+                if !tres.is_top() {
+                    dbm.add_tnum(target.clone(), tres);
+                }
+                if let Some(la) = dbm.lb(&a)
+                    && let Some(neg) = la.div_euclid(p).checked_neg()
+                {
+                    dbm.add_le(Atom::Zero, target.clone(), neg);
+                }
+                if let Some(ua) = dbm.ub(&a) {
+                    dbm.add_le(target.clone(), Atom::Zero, ua.div_euclid(p));
+                }
+            }
+        }
+    }
+
     pub(crate) fn constrain_expr(
         &self,
         dctx: DbmCtx<'_>,
@@ -475,91 +604,7 @@ impl Checker<'_> {
                         .resolve_place_in(dctx.file, *right)
                         .map(Atom::Val)
                         .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, *right));
-                    if dbm.is_nonneg(&a) && dbm.is_pos(&b) {
-                        dbm.add_le(Atom::Zero, target.clone(), 0);
-                        dbm.add_le(target.clone(), a.clone(), 0);
-                        if dbm.is_pos(&a) && dbm.lb(&b).is_some_and(|k| k >= 2) {
-                            // a >= 1, b >= 2 => a / b <= a - 1
-                            dbm.add_le(target.clone(), a.clone(), -1);
-                        }
-                        if dbm.entails_le(&b, &a, 0) {
-                            // a >= b > 0 => a / b >= 1
-                            dbm.add_le(Atom::Zero, target.clone(), -1);
-                        }
-                    }
-                    // Exact constant-divisor truncating division toward zero in LIA.
-                    if let Some(d) = dbm.exact(&b)
-                        && d != 0
-                        && let Some(abs_d) = d.checked_abs()
-                        && abs_d <= (1i128 << 120)
-                    {
-                        let dm1 = abs_d - 1;
-                        if d == 1 {
-                            dbm.add_eq(target.clone(), a, 0);
-                        } else if d == -1 {
-                            dbm.add_lin_le(&[(target.clone(), 1), (a.clone(), 1)], 0);
-                            dbm.add_lin_le(&[(target.clone(), -1), (a, -1)], 0);
-                        } else {
-                            let a_nonneg = dbm.is_nonneg(&a);
-                            let a_nonpos = dbm.ub(&a).is_some_and(|u| u <= 0);
-                            if a_nonneg {
-                                if d > 0 {
-                                    dbm.add_le(Atom::Zero, target.clone(), 0);
-                                    if (abs_d as u128).is_power_of_two() {
-                                        let shift = (abs_d as u128).trailing_zeros();
-                                        let t = dbm.tnum_of(&a).shr(shift);
-                                        dbm.add_tnum(target.clone(), t);
-                                    }
-                                } else {
-                                    dbm.add_le(target.clone(), Atom::Zero, 0);
-                                }
-                                // `d * target <= a <= d * target + (|d| - 1)`
-                                dbm.add_lin_le(&[(target.clone(), d), (a.clone(), -1)], 0);
-                                if let Some(neg_d) = d.checked_neg() {
-                                    dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), neg_d)], dm1);
-                                }
-                            } else if a_nonpos {
-                                if d > 0 {
-                                    dbm.add_le(target.clone(), Atom::Zero, 0);
-                                } else {
-                                    dbm.add_le(Atom::Zero, target.clone(), 0);
-                                }
-                                // `d * target - (|d| - 1) <= a <= d * target`
-                                dbm.add_lin_le(&[(target.clone(), d), (a.clone(), -1)], dm1);
-                                if let Some(neg_d) = d.checked_neg() {
-                                    dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), neg_d)], 0);
-                                }
-                            } else {
-                                // Unknown sign 3-way envelope: `d * target - (|d| - 1) <= a <= d * target + (|d| - 1)`
-                                dbm.add_lin_le(&[(target.clone(), d), (a.clone(), -1)], dm1);
-                                if let Some(neg_d) = d.checked_neg() {
-                                    dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), neg_d)], dm1);
-                                }
-                            }
-                            if let Some(la) = dbm.lb(&a) {
-                                if d > 0 {
-                                    if let Some(q_lo) = la.checked_div(d)
-                                        && let Some(neg) = q_lo.checked_neg()
-                                    {
-                                        dbm.add_le(Atom::Zero, target.clone(), neg);
-                                    }
-                                } else if let Some(q_hi) = la.checked_div(d) {
-                                    dbm.add_le(target.clone(), Atom::Zero, q_hi);
-                                }
-                            }
-                            if let Some(ua) = dbm.ub(&a) {
-                                if d > 0 {
-                                    if let Some(q_hi) = ua.checked_div(d) {
-                                        dbm.add_le(target.clone(), Atom::Zero, q_hi);
-                                    }
-                                } else if let Some(q_lo) = ua.checked_div(d)
-                                    && let Some(neg) = q_lo.checked_neg()
-                                {
-                                    dbm.add_le(Atom::Zero, target.clone(), neg);
-                                }
-                            }
-                        }
-                    }
+                    Self::constrain_division(dbm, target, a, b);
                 }
                 "%" => {
                     // Truncating remainder `a % b` (sign matches `a`, `|a % b| < |b|`).
@@ -764,44 +809,7 @@ impl Checker<'_> {
                         .resolve_place_in(dctx.file, *right)
                         .map(Atom::Val)
                         .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, *right));
-                    if dbm.is_nonneg(&a) && dbm.is_nonneg(&b) {
-                        dbm.add_le(Atom::Zero, target.clone(), 0);
-                        dbm.add_le(target.clone(), a.clone(), 0);
-                        if dbm.is_pos(&a) && dbm.is_pos(&b) {
-                            dbm.add_le(target.clone(), a.clone(), -1);
-                        }
-                        if let (Some(ua), Some(lb)) = (dbm.ub(&a), dbm.lb(&b))
-                            && ua >= 0
-                            && lb >= 0
-                        {
-                            let shifted = if lb >= 127 { 0 } else { ua >> (lb as u32) };
-                            dbm.add_le(target.clone(), Atom::Zero, shifted);
-                        }
-                    }
-                    if let Some(s) = dbm.exact(&b)
-                        && (0..=120).contains(&s)
-                    {
-                        let p = 1i128 << (s as u32);
-                        let pm1 = p - 1;
-                        if s == 0 {
-                            dbm.add_eq(target.clone(), a, 0);
-                        } else {
-                            dbm.add_lin_le(&[(target.clone(), p), (a.clone(), -1)], 0);
-                            dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), -p)], pm1);
-                            let tres = dbm.tnum_of(&a).shr(s as u32);
-                            if !tres.is_top() {
-                                dbm.add_tnum(target.clone(), tres);
-                            }
-                            if let Some(la) = dbm.lb(&a)
-                                && let Some(neg) = la.div_euclid(p).checked_neg()
-                            {
-                                dbm.add_le(Atom::Zero, target.clone(), neg);
-                            }
-                            if let Some(ua) = dbm.ub(&a) {
-                                dbm.add_le(target.clone(), Atom::Zero, ua.div_euclid(p));
-                            }
-                        }
-                    }
+                    Self::constrain_right_shift(dbm, target, a, b);
                 }
                 "??" => {
                     // `left ?? right`: join `Some(payload)` branch with `None -> right` branch

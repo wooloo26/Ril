@@ -402,14 +402,13 @@ pub sub Time {
         if ns == 0 {
             return base
         }
-        let mut digits: [9]U8 = ['0', '0', '0', '0', '0', '0', '0', '0', '0']
+        let mut digits: [9]U8 = [for 0..9 -> '0']
         var rem: U32 = ns
         for 0..9 as k {
             let idx: 0..=8 = 8 - k
             let d: 0..=9 = rem % 10
             digits[idx] = '0' + d
-            let next_rem: U32 = rem / 10
-            rem = next_rem
+            rem /= 10
         }
         var trim: 1..=9 = 9
         for 0..8 as k {
@@ -458,8 +457,7 @@ pub sub Time {
                     if ns <= 999999999 - add {
                         ns += add
                     }
-                    let next_scale: 0..=100000000 = scale / 10
-                    scale = next_scale
+                    scale /= 10
                 }
             }
         }

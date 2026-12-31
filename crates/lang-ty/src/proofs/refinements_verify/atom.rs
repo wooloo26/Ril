@@ -453,13 +453,18 @@ impl Checker<'_> {
                     }
                 }
             }
-            "&=" | "|=" | "^=" | ">>=" => {
+            "/=" if expected_ty.erased_base() == Ty::Int => {
+                Self::constrain_division(&mut scratch, &new_atom, old_atom, r_atom);
+            }
+            ">>=" => {
+                Self::constrain_right_shift(&mut scratch, &new_atom, old_atom, r_atom);
+            }
+            "&=" | "|=" | "^=" => {
                 if let (Some(lv), Some(rv)) = (scratch.exact(&old_atom), scratch.exact(&r_atom)) {
                     let res = match op {
                         "&=" => Some(lv & rv),
                         "|=" => Some(lv | rv),
                         "^=" => Some(lv ^ rv),
-                        ">>=" if (0..=127).contains(&rv) => Some(lv >> (rv as u32)),
                         _ => None,
                     };
                     if let Some(v) = res {
@@ -507,26 +512,16 @@ impl Checker<'_> {
                                 scratch.add_le(new_atom.clone(), Atom::Zero, mask);
                             }
                         }
-                        ">>=" => {
-                            if let (Some(ll), Some(lh), Some(rl)) = (l_lo, l_hi, r_lo)
-                                && ll >= 0
-                                && rl >= 0
-                            {
-                                scratch.add_le(Atom::Zero, new_atom.clone(), 0);
-                                scratch.add_le(new_atom.clone(), Atom::Zero, lh);
-                            }
-                        }
                         _ => {}
                     }
                 }
             }
             _ => {
-                // Other compound assignments (*=, /=, %=): `new_atom` is unconstrained
+                // Other compound assignments (*=, %=): `new_atom` is unconstrained
                 // unless constant-folded, safely rejecting unproved updates.
                 if let (Some(lv), Some(rv)) = (scratch.exact(&old_atom), scratch.exact(&r_atom)) {
                     let res = match op {
                         "*=" => lv.checked_mul(rv),
-                        "/=" if rv != 0 => lv.checked_div(rv),
                         "%=" if rv != 0 => lv.checked_rem(rv),
                         _ => None,
                     };

@@ -68,6 +68,28 @@ impl<'a> Builder<'_, 'a> {
                 && matches!(*slot, MirTy::Any | MirTy::Int)
             {
                 *slot = MirTy::SmallInt;
+            } else if self.global.target.is_c()
+                && self.function.reg_types.get(value.0) == Some(&MirTy::Any)
+                && let Some(ty) = &node.ty
+            {
+                // Unit constructors and every case of a payload-free sum use
+                // the same immediate representation as Instruction::Handle.
+                let immediate = match self.concrete(ty).base_ty() {
+                    Ty::Bool => Some(MirTy::Bool),
+                    Ty::Unit => Some(MirTy::Unit),
+                    Ty::Adt(adt)
+                        if adt.kind == lang_ty::AdtKind::Sum
+                            && self.global.typed.is_pure_tag_sum_adt(adt) =>
+                    {
+                        Some(MirTy::Unit)
+                    }
+                    _ => None,
+                };
+                if let Some(ty) = immediate
+                    && let Some(slot) = self.function.reg_types.get_mut(value.0)
+                {
+                    *slot = ty;
+                }
             }
         }
         Ok(value)

@@ -5498,3 +5498,62 @@ sub Browser {
     pub ffi(c) Raw { fn read() @io -> I32 }
 }
 fn bad() @io -> I32 { Browser::Raw::read() }
+
+-- @case compound_quotient_keeps_bounds_and_strict_progress compile-pass
+fn decimal_digits(n: U32) -> U32 {
+    var rem: U32 = n
+    loop {
+        if rem == 0 { break }
+        rem /= 10
+        recur()
+    }
+    rem
+}
+fn hex_shift(n: U62) -> U62 {
+    var v: U62 = n
+    loop {
+        if v == 0 { break }
+        v >>= 4
+        recur()
+    }
+    v
+}
+fn narrow(n: U32) -> 0..=429496729 {
+    var x: U32 = n
+    x /= 10
+    x
+}
+
+-- @case compound_division_cannot_assume_positive_result compile-fail E0364
+fn bad(n: 1..10) -> int {
+    var x: 1..10 = n
+    x /= 10
+    x
+}
+
+-- @case compound_shift_cannot_assume_positive_result compile-fail E0364
+fn bad(n: 1..10) -> int {
+    var x: 1..10 = n
+    x >>= 4
+    x
+}
+
+-- @case compound_division_by_one_has_no_termination_proof compile-fail E0709
+fn bad(n: U32) -> () {
+    var x: U32 = n
+    loop {
+        if x == 0 { break }
+        x /= 1
+        recur()
+    }
+}
+
+-- @case compound_shift_by_zero_has_no_termination_proof compile-fail E0709
+fn bad(n: U32) -> () {
+    var x: U32 = n
+    loop {
+        if x == 0 { break }
+        x >>= 0
+        recur()
+    }
+}

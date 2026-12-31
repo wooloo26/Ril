@@ -126,8 +126,7 @@ pub fn format_hex(value: U62) -> str {
         }
         let d: U62 = v & 15
         Array::push(mut rev, digits[d])
-        let rest: U62 = v >> 4
-        v = rest
+        v >>= 4
         recur()
     }
     let n = len(ref rev)

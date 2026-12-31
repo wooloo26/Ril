@@ -2048,3 +2048,58 @@ fn stage3_simplify_type_fn_prelude_combinators_for_loops_and_meta_args() -> Resu
     );
     Ok(())
 }
+
+#[test]
+fn single_arm_match_preserves_the_scrutinee_mode() -> Result<(), String> {
+    let src = r"
+pub fn each<T>(via x: ?T, f: fn(via T) @& -> ()) -> () {
+    match via x { Some(v) -> f(v); None -> () }
+}
+pub ref fn visit<T>(ref x: ?T, f: fn(ref T) @& -> ()) -> () {
+    match ref x { Some(v) -> f(ref v); None -> () }
+}
+pub fn inspect(x: ?int, f: fn(int) -> ()) -> () {
+    match x { Some(v) -> f(v); None -> () }
+}
+";
+    let report = run(src, &LintConfig::default())?;
+    let messages: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "single_arm_match")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(messages.len(), 3, "{report:?}");
+    for (message, expected) in
+        messages
+            .iter()
+            .zip(["if let via Some", "if let ref Some", "if let Some"])
+    {
+        assert!(message.contains(expected), "{message}");
+    }
+    Ok(())
+}
+
+#[test]
+fn redundant_closure_retains_inferred_generic_arguments_and_refined_preconditions()
+-> Result<(), String> {
+    let src = r"
+use std/bits
+use std/core
+pub fn demo() -> (Ordering, U32, Ordering) {
+    let by_value: fn(int, int) -> Ordering = \x, y -> Core::compare(x, y)
+    let add: fn(U32, U32) -> U32 = \a, b -> Bits::wrapping_add_u32(a, b)
+    let concrete: fn(int, int) -> Ordering = \x, y -> Core::compare<int>(x, y)
+    (by_value(1, 2), add(1, 2), concrete(1, 2))
+}
+";
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_closure")
+        .collect();
+    assert_eq!(hits.len(), 1, "{report:?}");
+    assert!(hits[0].message.contains("Core::compare<int>"), "{hits:?}");
+    Ok(())
+}

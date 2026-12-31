@@ -4795,3 +4795,57 @@ fn main() @io -> () {
     );
     Ok(())
 }
+
+#[test]
+fn c_target_compares_immediate_tags_and_preserves_compound_bounds() -> Result<(), String> {
+    let source = r#"
+use std/sys
+
+type sum State { Ready; Done }
+
+sub Check {
+    use Super::State
+
+    @no(Effect::Managed)
+
+    pub fn matches(a: State, b: State) -> bool {
+        a == b && a != State::Done
+    }
+
+    pub fn reduce(n: U32, bits: U62) -> bool {
+        var rem: U32 = n
+        var shifted: U62 = bits
+        rem /= 10
+        shifted >>= 4
+        rem == 123 && shifted == 16
+    }
+}
+
+fn main() @io -> () {
+    if !Check::matches(State::Ready, State::Ready) ||
+        Check::matches(State::Ready, State::Done) ||
+        Check::matches(State::Done, State::Done) ||
+        !Check::reduce(1234, 256) {
+        Sys::exit_immediate(1)
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let options = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "immediate_tags".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &options)
+        .map_err(|diags| format!("C emit failed: {diags:?}"))?;
+    let output = strict_compile_and_run(dir.path(), &[&artifacts.c_path], "immediate_tags")?;
+    assert!(output.status.success(), "{output:?}");
+    Ok(())
+}

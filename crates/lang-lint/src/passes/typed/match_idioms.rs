@@ -231,10 +231,13 @@ pub(super) fn check_match_idioms(
             && is_unit_expr(ast, a1_body)
             && ctx.may_fire(&registry::SINGLE_ARM_MATCH)
         {
+            let mode = match_mode
+                .as_str()
+                .map_or_else(String::new, |m| format!("{m} "));
             ctx.report(
                 &registry::SINGLE_ARM_MATCH,
                 match_span,
-                "single-action `match` on `?T` can be written with `if let Some(...) = ...`",
+                format!("single-action `match` on `?T` can be written with `if let {mode}Some(...) = ...`"),
             );
         }
 

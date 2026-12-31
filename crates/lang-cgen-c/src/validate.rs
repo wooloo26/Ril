@@ -73,7 +73,14 @@ fn validate_function(
                     let rhs_ok = func.reg_types.get(right.0) == Some(&MirTy::SmallInt);
                     let dst_ok = is_cmp || func.reg_types.get(dst.0) == Some(&MirTy::SmallInt);
                     let ok = if is_eq {
-                        lhs_ok || rhs_ok
+                        // Equality compares encoded words. A known immediate
+                        // can never equal a boxed integer or a tag with a payload.
+                        [left, right].iter().any(|reg| {
+                            matches!(
+                                func.reg_types.get(reg.0),
+                                Some(MirTy::SmallInt | MirTy::Unit | MirTy::Bool)
+                            )
+                        })
                     } else {
                         lhs_ok && rhs_ok && dst_ok
                     };

@@ -12,6 +12,14 @@ use fp/order
 -- Strict `@no(gc)` boundary test verified on C11 (`--backend c`) as well as JIT/AOT/JS/Py.
 meta[Test::Case]
 fn fp_nogc_c11_boundary() @no(gc) -> () {
+    let less = Core::compare<U32>(10, 20)
+    let greater = Order::reverse(less)
+    Test::assert(Order::is_less(less))
+    Test::assert(Order::is_greater(greater))
+    Test::assert(Order::is_equal(Core::compare<U32>(20, 20)))
+    Test::assert(less != greater)
+    Test::assert(less == Order::reverse(greater))
+
     -- fp/fn zero-GC combinators
     let x0: U32 = 5
     let v1: U32 = Fn::pipe3<U32, U32, U32, U32>(

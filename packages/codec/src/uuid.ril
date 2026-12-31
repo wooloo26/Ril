@@ -114,7 +114,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     if offset > len(ref dst) || 36 > len(ref dst) - offset {
         return Err(Codec::Error::BufferTooSmall)
     }
-    let mut raw: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut raw: [16]U8 = [for 0..16 -> 0]
     write_bytes(uuid, mut raw, offset: 0)?
     dst[offset + 8] = '-'
     dst[offset + 13] = '-'
@@ -149,7 +149,7 @@ pub ref fn parse_bytes(ref src: []U8) -> !<Uuid, Codec::Error> {
         n == 32 -> false
         _ -> return Err(Codec::Error::InvalidLength)
     }
-    let mut raw: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut raw: [16]U8 = [for 0..16 -> 0]
     for 0..16 as i {
         let dashes: 0..=4 = if hyphenated {
             match {

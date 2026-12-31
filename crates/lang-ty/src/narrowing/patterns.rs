@@ -1711,6 +1711,19 @@ impl Checker<'_> {
                         dbm.on_array_store_foralls(&root, None, None);
                     }
                 }
+                "/=" | ">>=" if self.is_int_expr_in(dctx.file, left) => {
+                    let rhs = self
+                        .resolve_place_in(dctx.file, right)
+                        .map(Atom::Val)
+                        .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, right));
+                    dbm.assign_via_temp(target.clone(), |d, t| {
+                        if op == "/=" {
+                            Self::constrain_division(d, t, target.clone(), rhs);
+                        } else {
+                            Self::constrain_right_shift(d, t, target.clone(), rhs);
+                        }
+                    });
+                }
                 "+=" | "-=" => {
                     let sign_add = op == "+=";
                     let r_atom = self

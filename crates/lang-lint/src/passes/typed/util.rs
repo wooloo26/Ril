@@ -188,9 +188,10 @@ pub(super) fn extract_accessor_chain(
     }
 }
 
-pub(super) fn fn_is_meta_or_has_proofs(
+pub(super) fn needs_forwarding_closure(
     typed: &TypedProgram,
     def_id: lang_hir::DefinitionId,
+    explicit_args: bool,
 ) -> bool {
     let def = typed.hir.definition(def_id);
     let Some(stmt_id) = def.stmt else {
@@ -199,7 +200,9 @@ pub(super) fn fn_is_meta_or_has_proofs(
     let ast = &typed.hir.file(def.name.span.file).ast;
     match &ast.stmt(stmt_id).value.kind {
         StmtKind::Function(fun) => {
+            // Bare generic names lose the instantiation supplied by the call.
             fun.is_meta
+                || (!fun.generics.is_empty() && !explicit_args)
                 || fun.signature.is_ctl
                 || !fun.signature.where_proofs.is_empty()
                 || fun.signature.params.iter().any(|p| {
