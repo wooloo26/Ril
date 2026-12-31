@@ -203,21 +203,23 @@ pub fn combine3<A, B, C, R, E, @Eff>(
 }
 
 -- Sequences an array of `Validation<T, E>` into either `Valid([]T)` or `Invalid(all_errors)`.
+-- Preserves the order of every error list. `Invalid([])` still rejects the input.
 pub ref fn sequence_validations<T, E>(ref xs: []Validation<T, E>) -> new Validation<[]T, E> {
     let mut vals: []T = []
     let mut errs: []E = []
+    var failed = false
     per ref xs as item {
         match item {
-            Validation::Valid(v) ->
-                if len(ref errs) == 0 {
-                    Array::push(mut vals, v)
-                }
-            Validation::Invalid(es) -> Array::extend(mut errs, es)
+            Validation::Valid(v) -> if !failed { Array::push(mut vals, v) }
+            Validation::Invalid(es) -> {
+                failed = true
+                Array::extend(mut errs, es)
+            }
         }
     }
-    if len(ref errs) > 0 {
-        Validation::Invalid(Array::concat([], ref errs))
+    if failed {
+        Validation::Invalid(errs)
     } else {
-        Validation::Valid(Array::concat([], ref vals))
+        Validation::Valid(vals)
     }
 }
