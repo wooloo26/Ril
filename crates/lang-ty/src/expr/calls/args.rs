@@ -473,6 +473,11 @@ impl Checker<'_> {
         {
             self.error(Code::E0314, span, "required argument is missing");
         }
+        if let Some(owner) = def_id
+            && used.iter().any(|supplied| !*supplied)
+        {
+            self.record_default_arguments(env, span, owner, &used);
+        }
         if !env.flags.shadow && args.iter().any(|arg| arg.name.is_some()) {
             self.named_call_arguments
                 .insert(span, arg_by_formal.clone());

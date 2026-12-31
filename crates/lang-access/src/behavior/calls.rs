@@ -2,6 +2,7 @@ use lang_hir::{DefinitionId, DefinitionKind, Intrinsic};
 use lang_source::span::Span;
 use lang_syntax::syntax::{Expr, ExprId, LiteralKind, Member};
 
+use super::latent::Action;
 use super::{
     BFact, BKind, Collector, EffectCallSiteFact, KnownFieldTarget, Owner, RuleOrigin, WalkCtx,
     WitnessCause, walk::display_def_name,
@@ -417,8 +418,16 @@ impl<'a> Collector<'a> {
                         if let Some(&arg0) = args.first() {
                             // Recovery suspends the current panic only
                             // outside cleanup.
-                            self.latent
-                                .invocation(ctx, call_span, arg0, false, !ctx.in_defer);
+                            self.latent.invocation(
+                                ctx,
+                                call_span,
+                                arg0,
+                                if ctx.in_defer {
+                                    Action::Indirect
+                                } else {
+                                    Action::Recover
+                                },
+                            );
                         }
                         return;
                     }
@@ -428,8 +437,11 @@ impl<'a> Collector<'a> {
                                 ctx,
                                 call_span,
                                 k,
-                                intrinsic == Intrinsic::UnwindCtl,
-                                false,
+                                if intrinsic == Intrinsic::UnwindCtl {
+                                    Action::Unwind
+                                } else {
+                                    Action::Call
+                                },
                             );
                         }
                         return;
@@ -626,6 +638,12 @@ impl<'a> Collector<'a> {
             match target {
                 KnownFieldTarget::Fn(target_id) => {
                     self.link_named_function_call(ctx, call_span, target_id, args, false);
+                    return;
+                }
+                KnownFieldTarget::Closure(_) if self.latent.tracks_value(base_id) => {
+                    // Follow the returned field so captures are substituted
+                    // at the factory call before this invocation.
+                    self.latent.invoke(ctx, call_span, callee_expr);
                     return;
                 }
                 KnownFieldTarget::Closure(closure_span) => {
@@ -825,7 +843,8 @@ impl<'a> Collector<'a> {
                 if matches!(param.ty.base_ty(), lang_ty::Ty::Callable(_))
                     && let Some(&Some(expr)) = args.get(idx)
                 {
-                    self.latent.invoke(ctx, call_span, expr);
+                    self.latent
+                        .invocation(ctx, call_span, expr, Action::Indirect);
                 }
             }
         }

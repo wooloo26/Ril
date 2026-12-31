@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use lang_source::span::Span;
 use lang_ty::{
     TypedProgram,
-    execution::{Argument, Parameters, Predicate, Quantity},
+    execution::{Argument, Arguments, Parameters, Predicate, Quantity},
     solver::{Atom, Dbm, ProofAtom, ProofPlace, ProofPred},
 };
 
@@ -22,7 +22,7 @@ pub(crate) struct Guard(Option<Arc<Alternatives>>);
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct Alternatives {
     paths: Vec<Vec<Predicate>>,
-    shifts: BTreeSet<Span>,
+    substitutions: BTreeSet<Span>,
 }
 
 impl Alternatives {
@@ -79,7 +79,7 @@ impl Guard {
         }
         Alternatives {
             paths: vec![facts.clone()],
-            shifts: BTreeSet::new(),
+            substitutions: BTreeSet::new(),
         }
         .finish()
     }
@@ -108,7 +108,7 @@ impl Guard {
         }
         let mut result = Alternatives {
             paths: Vec::new(),
-            shifts: a.shifts.union(&b.shifts).copied().collect(),
+            substitutions: a.substitutions.union(&b.substitutions).copied().collect(),
         };
         for left in &a.paths {
             for right in &b.paths {
@@ -130,7 +130,7 @@ impl Guard {
             return false;
         };
         let mut result = a.as_ref().clone();
-        result.shifts.extend(&b.shifts);
+        result.substitutions.extend(&b.substitutions);
         for tests in &b.paths {
             result.add(tests.clone());
         }
@@ -153,26 +153,7 @@ impl Guard {
         for path in &guard.paths {
             let clause: Vec<_> = path
                 .iter()
-                .filter_map(|pred| {
-                    pred.map_atoms(&mut |atom| {
-                        let (p, len) = match atom {
-                            Atom::Val(p) => (p, false),
-                            Atom::Len(p) => (p, true),
-                            Atom::Proof(p) => return Some(p.clone()),
-                            _ => return None,
-                        };
-                        let place = ProofPlace {
-                            param_idx: *formals?.get(&p.root)?,
-                            path: p.path.clone(),
-                            is_entry: true,
-                        };
-                        Some(if len {
-                            ProofAtom::Len(place)
-                        } else {
-                            ProofAtom::Val(place)
-                        })
-                    })
-                })
+                .filter_map(|pred| pred.map_atoms(&mut |atom| export_atom(atom, formals)))
                 .collect();
             if clause.is_empty() {
                 return Vec::new();
@@ -208,39 +189,70 @@ impl Guard {
         formals: Option<&Parameters>,
         site: Span,
     ) -> Self {
+        self.substitute(
+            Actuals {
+                formals,
+                arguments: program.proofs.execution.arguments.get(&site),
+                entry: true,
+            },
+            site,
+        )
+    }
+
+    /// A stored callable has two sets of parameters. An entry place
+    /// references the enclosing call, and a current place references the
+    /// invocation of the result. Neither set may bind the other one's slots.
+    pub(crate) fn as_value(&self, formals: Option<&Parameters>) -> Self {
         let Some(guard) = &self.0 else {
             return self.clone();
         };
-        let actuals = Actuals {
-            program,
-            formals,
+        let mut out = Alternatives {
+            paths: Vec::new(),
+            substitutions: guard.substitutions.clone(),
+        };
+        for path in &guard.paths {
+            out.add(
+                path.iter()
+                    .filter_map(|pred| pred.map_atoms(&mut |atom| Some(value_atom(atom, formals))))
+                    .collect(),
+            );
+        }
+        out.finish()
+    }
+
+    pub(crate) fn invoke(&self, args: &CallArguments, site: Span) -> Self {
+        self.substitute(
+            Actuals {
+                formals: None,
+                arguments: Some(&args.data),
+                entry: false,
+            },
             site,
+        )
+    }
+
+    fn substitute(&self, actuals: Actuals<'_>, site: Span) -> Self {
+        let Some(guard) = &self.0 else {
+            return self.clone();
         };
         let mut result = Alternatives {
             paths: Vec::new(),
-            shifts: guard.shifts.clone(),
+            substitutions: guard.substitutions.clone(),
         };
         for clause in &guard.paths {
             let tests = clause
                 .iter()
                 .filter_map(|pred| {
                     let substitution = actuals.predicate(pred)?;
-                    let shifted = match (pred, &substitution) {
-                        (
-                            Predicate::DiffLe { bound: a, .. },
-                            Predicate::DiffLe { bound: b, .. },
-                        )
-                        | (
-                            Predicate::DiffNe { offset: a, .. },
-                            Predicate::DiffNe { offset: b, .. },
-                        ) => a != b,
-                        _ => false,
-                    };
-                    if shifted {
-                        if guard.shifts.contains(&site) {
+                    // A recursive call can both shift offsets and grow
+                    // field paths. Widen any changing term on a repeated edge.
+                    if pred != &substitution
+                        && !matches!(substitution, Predicate::True | Predicate::False)
+                    {
+                        if guard.substitutions.contains(&site) {
                             return None;
                         }
-                        result.shifts.insert(site);
+                        result.substitutions.insert(site);
                     }
                     Some(substitution)
                 })
@@ -251,40 +263,85 @@ impl Guard {
     }
 }
 
+fn export_atom(atom: &Atom, formals: Option<&Parameters>) -> Option<ProofAtom> {
+    let (p, len) = match atom {
+        Atom::Val(p) => (p, false),
+        Atom::Len(p) => (p, true),
+        Atom::Proof(p) => return Some(p.clone()),
+        _ => return None,
+    };
+    let place = ProofPlace {
+        param_idx: *formals?.get(&p.root)?,
+        path: p.path.clone(),
+        is_entry: true,
+    };
+    Some(if len {
+        ProofAtom::Len(place)
+    } else {
+        ProofAtom::Val(place)
+    })
+}
+
+fn value_atom(atom: &Atom, formals: Option<&Parameters>) -> Atom {
+    match export_atom(atom, formals) {
+        Some(ProofAtom::Val(mut p)) => {
+            p.is_entry = false;
+            Atom::Proof(ProofAtom::Val(p))
+        }
+        Some(ProofAtom::Len(mut p)) => {
+            p.is_entry = false;
+            Atom::Proof(ProofAtom::Len(p))
+        }
+        _ => atom.clone(),
+    }
+}
+
 struct Actuals<'a> {
-    program: &'a TypedProgram,
+    entry: bool,
     formals: Option<&'a Parameters>,
-    site: Span,
+    arguments: Option<&'a Arguments>,
 }
 
 enum Source<'a> {
-    Capture,
+    Capture(Atom),
     Actual(&'a Argument, bool),
 }
 
 impl Actuals<'_> {
     fn source(&self, atom: &Atom) -> Option<Source<'_>> {
-        let (index, len) = match atom {
-            Atom::Proof(ProofAtom::Val(p) | ProofAtom::Len(p)) if p.path.is_empty() => {
-                (p.param_idx, matches!(atom, Atom::Proof(ProofAtom::Len(_))))
+        let (index, path, len) = match atom {
+            Atom::Proof(ProofAtom::Val(p) | ProofAtom::Len(p)) if self.entry != p.is_entry => {
+                return Some(Source::Capture(atom.clone()));
             }
+            Atom::Proof(ProofAtom::Val(p) | ProofAtom::Len(p)) => (
+                p.param_idx,
+                &p.path,
+                matches!(atom, Atom::Proof(ProofAtom::Len(_))),
+            ),
             Atom::Val(p) | Atom::Len(p) => {
                 let Some(&index) = self.formals.and_then(|m| m.get(&p.root)) else {
-                    return Some(Source::Capture);
+                    return Some(Source::Capture(atom.clone()));
                 };
-                if !p.path.is_empty() {
-                    return None;
-                }
-                (index, matches!(atom, Atom::Len(_)))
+                (index, &p.path, matches!(atom, Atom::Len(_)))
             }
             _ => return None,
         };
-        let arg = self
-            .program
-            .proofs
-            .execution
-            .arguments
-            .get(&(self.site, index))?;
+        let mut arg = self.arguments?.get(&index)?;
+        for (idx, key) in path.iter().enumerate() {
+            if let Some((_, field)) = arg.fields.iter().find(|(field, _)| field == key) {
+                arg = field;
+            } else if let Some(Atom::Val(origin)) = &arg.origin {
+                let mut p = origin.clone();
+                p.path.extend_from_slice(path.get(idx..)?);
+                return Some(Source::Capture(if len {
+                    Atom::Len(p)
+                } else {
+                    Atom::Val(p)
+                }));
+            } else {
+                return None;
+            }
+        }
         Some(Source::Actual(arg, len))
     }
 
@@ -297,8 +354,8 @@ impl Actuals<'_> {
             });
         };
         Some(match self.source(atom)? {
-            Source::Capture => Quantity {
-                relative: Some((atom.clone(), 0)),
+            Source::Capture(atom) => Quantity {
+                relative: Some((atom, 0)),
                 ..Quantity::default()
             },
             Source::Actual(a, true) => a.length.clone(),
@@ -342,13 +399,22 @@ impl Actuals<'_> {
                 ))
             }
             Predicate::Bool { atom, negated } => match self.source(atom)? {
-                Source::Capture => Some(pred.clone()),
+                Source::Capture(atom) => Some(Predicate::Bool {
+                    atom,
+                    negated: *negated,
+                }),
                 Source::Actual(a, false) => {
                     if let Some(value) = a.truth {
                         Some(truth(value != *negated))
+                    } else if let Some(test) = &a.test {
+                        if *negated {
+                            test.try_negate()
+                        } else {
+                            Some(test.clone())
+                        }
                     } else {
                         Some(Predicate::Bool {
-                            atom: Atom::Val(a.origin.clone()?),
+                            atom: a.origin.clone()?,
                             negated: *negated,
                         })
                     }
@@ -360,13 +426,17 @@ impl Actuals<'_> {
                 tag,
                 negated,
             } => match self.source(target)? {
-                Source::Capture => Some(pred.clone()),
+                Source::Capture(target) => Some(Predicate::IsTag {
+                    target,
+                    tag: *tag,
+                    negated: *negated,
+                }),
                 Source::Actual(a, false) => {
                     if let Some(value) = a.tag {
                         Some(truth((value == *tag) != *negated))
                     } else {
                         Some(Predicate::IsTag {
-                            target: Atom::Val(a.origin.clone()?),
+                            target: a.origin.clone()?,
                             tag: *tag,
                             negated: *negated,
                         })
@@ -377,6 +447,179 @@ impl Actuals<'_> {
             Predicate::False | Predicate::True => Some(pred.clone()),
             _ => None,
         }
+    }
+}
+
+/// The argument list supplied *to* an input callback. Its stable
+/// variables are re-expressed at each forwarding boundary. Forget a
+/// changing argument on recursion, retaining invariant arguments.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct CallArguments {
+    pub(crate) data: Arc<Arguments>,
+    changes: BTreeSet<Span>,
+}
+
+impl CallArguments {
+    pub(crate) fn at(program: &TypedProgram, site: Span) -> Self {
+        let data = program
+            .proofs
+            .execution
+            .arguments
+            .get(&site)
+            .into_iter()
+            .flatten()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(&index, v)| (index, v.clone()))
+            .collect();
+        Self {
+            data: Arc::new(data),
+            changes: BTreeSet::new(),
+        }
+    }
+
+    pub(crate) fn export(&self, params: Option<&Parameters>) -> Arguments<ProofAtom> {
+        self.data
+            .iter()
+            .filter_map(|(&i, a)| {
+                let value = a.map_atoms(&mut |atom| export_atom(atom, params));
+                (!value.is_empty()).then_some((i, value))
+            })
+            .collect()
+    }
+
+    pub(crate) fn import(args: &Arguments<ProofAtom>) -> Self {
+        let data = args
+            .iter()
+            .map(|(&i, a)| (i, a.map_atoms(&mut |atom| Some(Atom::Proof(atom.clone())))))
+            .collect();
+        Self {
+            data: Arc::new(data),
+            changes: BTreeSet::new(),
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        program: &TypedProgram,
+        formals: Option<&Parameters>,
+        site: Span,
+    ) -> Self {
+        self.substitute(
+            Actuals {
+                formals,
+                arguments: program.proofs.execution.arguments.get(&site),
+                entry: true,
+            },
+            site,
+        )
+    }
+
+    pub(crate) fn as_value(&self, formals: Option<&Parameters>) -> Self {
+        if self.data.is_empty() {
+            return self.clone();
+        }
+        let data = self
+            .data
+            .iter()
+            .map(|(&i, arg)| (i, arg.map_atoms(&mut |a| Some(value_atom(a, formals)))))
+            .collect();
+        Self {
+            data: Arc::new(data),
+            changes: self.changes.clone(),
+        }
+    }
+
+    pub(crate) fn invoke(&self, args: &Self, site: Span) -> Self {
+        self.substitute(
+            Actuals {
+                formals: None,
+                arguments: Some(&args.data),
+                entry: false,
+            },
+            site,
+        )
+    }
+
+    fn substitute(&self, actuals: Actuals<'_>, site: Span) -> Self {
+        if self.data.is_empty() {
+            return self.clone();
+        }
+        let mut changes = self.changes.clone();
+        let data = self
+            .data
+            .iter()
+            .filter_map(|(&i, arg)| {
+                let forwarded = actuals.forward(arg);
+                if *arg != forwarded {
+                    if self.changes.contains(&site) {
+                        return None;
+                    }
+                    changes.insert(site);
+                }
+                (!forwarded.is_empty()).then_some((i, forwarded))
+            })
+            .collect();
+        Self {
+            data: Arc::new(data),
+            changes,
+        }
+    }
+}
+
+impl Actuals<'_> {
+    fn forward(&self, arg: &Argument) -> Argument {
+        let mut next = Argument {
+            value: self.forward_quantity(&arg.value),
+            length: self.forward_quantity(&arg.length),
+            tag: arg.tag,
+            truth: arg.truth,
+            origin: None,
+            test: arg.test.as_ref().and_then(|test| self.predicate(test)),
+            fields: arg
+                .fields
+                .iter()
+                .map(|(key, v)| (*key, self.forward(v)))
+                .collect(),
+        };
+        match arg.origin.as_ref().and_then(|a| self.source(a)) {
+            Some(Source::Capture(atom)) => next.origin = Some(atom),
+            Some(Source::Actual(value, false)) => {
+                next.origin.clone_from(&value.origin);
+                next.tag = next.tag.or(value.tag);
+                next.truth = next.truth.or(value.truth);
+                if next.test.is_none() {
+                    next.test.clone_from(&value.test);
+                }
+                if next.fields.is_empty() {
+                    next.fields.clone_from(&value.fields);
+                }
+            }
+            _ => {}
+        }
+        next
+    }
+
+    fn forward_quantity(&self, quantity: &Quantity) -> Quantity {
+        let Some((atom, offset)) = &quantity.relative else {
+            return quantity.clone();
+        };
+        let mut next = Quantity {
+            lower: quantity.lower,
+            upper: quantity.upper,
+            relative: None,
+        };
+        if let Some(actual) = self.quantity(Some(atom)) {
+            next.relative = actual
+                .relative
+                .and_then(|(a, c)| Some((a, c.checked_add(*offset)?)));
+            if let Some(v) = actual.lower.and_then(|n| n.checked_add(*offset)) {
+                next.lower = Some(next.lower.map_or(v, |l| l.max(v)));
+            }
+            if let Some(v) = actual.upper.and_then(|n| n.checked_add(*offset)) {
+                next.upper = Some(next.upper.map_or(v, |h| h.min(v)));
+            }
+        }
+        next
     }
 }
 

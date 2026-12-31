@@ -92,11 +92,20 @@ struct Call {
     args: Vec<Option<ExprId>>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Action {
+    /// The call site supplies the actual arguments of this callable.
+    Call,
+    /// An intrinsic provides its own arguments when invoking a callback.
+    Indirect,
+    Recover,
+    Unwind,
+}
+
 #[derive(Clone, Debug)]
 struct Invocation {
     owner: Owner,
-    cleanup: bool,
-    recovering: bool,
+    action: Action,
     arena: bool,
     handlers: Vec<(Operation, Option<Owner>)>,
     selection: Option<Payload>,
@@ -266,6 +275,10 @@ impl Graph {
         );
     }
 
+    pub(super) fn tracks_value(&self, id: DefinitionId) -> bool {
+        matches!(self.bindings.get(&id), Some(Binding::From(_)))
+    }
+
     pub(super) fn handler_value(
         &mut self,
         ctx: &WalkCtx,
@@ -278,8 +291,7 @@ impl Graph {
         self.invoked.push(Invocation {
             owner,
             span,
-            cleanup: false,
-            recovering: false,
+            action: Action::Indirect,
             arena: ctx.arena_depth > 0,
             handlers: Vec::new(),
             selection: field.map(Payload::Field),
@@ -290,24 +302,16 @@ impl Graph {
     }
 
     pub(super) fn invoke(&mut self, ctx: &WalkCtx, span: Span, expr: ExprId) {
-        self.invocation(ctx, span, expr, false, false);
+        self.invocation(ctx, span, expr, Action::Call);
     }
 
-    pub(super) fn invocation(
-        &mut self,
-        ctx: &WalkCtx,
-        span: Span,
-        expr: ExprId,
-        cleanup: bool,
-        recovering: bool,
-    ) {
+    pub(super) fn invocation(&mut self, ctx: &WalkCtx, span: Span, expr: ExprId, action: Action) {
         for owner in std::iter::once(ctx.owner).chain(ctx.active_post_defers.iter().copied()) {
             self.invoked.push(Invocation {
                 owner,
                 value: (ctx.file, expr),
                 span,
-                cleanup,
-                recovering,
+                action,
                 arena: ctx.arena_depth > 0,
                 handlers: ctx
                     .handlers

@@ -152,6 +152,14 @@ impl<R: RootId> Dbm<R> {
         }
     }
 
+    pub fn observed_atoms(&self) -> impl Iterator<Item = &Atom<R>> {
+        self.atoms
+            .iter()
+            .chain(self.bool_facts.keys())
+            .chain(self.tag_eq.keys())
+            .chain(self.tag_ne.iter().map(|(a, _)| a))
+    }
+
     pub fn atom_count(&self) -> usize {
         self.atoms.len()
     }

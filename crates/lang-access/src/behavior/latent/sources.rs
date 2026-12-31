@@ -20,6 +20,8 @@ pub struct BehaviorInput {
     pub kind: BKind,
     pub parameter: usize,
     pub projection: Projection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<lang_ty::execution::Arguments<lang_ty::solver::ProofAtom>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required: Option<BKind>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -49,6 +51,7 @@ pub struct ReturnedBehavior {
 pub(super) struct Input {
     pub parameter: usize,
     pub projection: Projection,
+    pub arguments: Option<crate::guard::CallArguments>,
     pub required: Option<BKind>,
     pub handled: Vec<Suspension>,
     pub until: Option<Suspension>,
@@ -171,6 +174,7 @@ impl Sources {
                     kind: source.kind,
                     parameter: input.parameter,
                     projection: input.projection.clone(),
+                    arguments: input.arguments.as_ref().map(|args| args.export(params)),
                     required: input.required,
                     handled: input.handled.clone(),
                     until: input.until.clone(),
@@ -212,6 +216,10 @@ impl Sources {
                         Input {
                             parameter: input.parameter,
                             projection: input.projection.clone(),
+                            arguments: input
+                                .arguments
+                                .as_ref()
+                                .map(crate::guard::CallArguments::import),
                             required: input.required,
                             handled: input.handled.clone(),
                             until: input.until.clone(),

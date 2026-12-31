@@ -1,4 +1,5 @@
 use super::*;
+use crate::guard::CallArguments;
 
 impl BKind {
     pub(in crate::behavior) fn violates(self, behavior: ForbiddenBehavior) -> bool {
@@ -93,6 +94,19 @@ fn signature<'a>(program: &'a TypedProgram, ty: &'a Ty) -> Option<&'a lang_ty::C
     }
 }
 
+impl Source {
+    fn invoke(&mut self, guard: &Guard, args: &CallArguments, span: Span) -> Guard {
+        if let Origin::Input(_, slot) = &mut self.origin {
+            slot.arguments = Some(
+                slot.arguments
+                    .as_ref()
+                    .map_or_else(|| args.clone(), |nested| nested.invoke(args, span)),
+            );
+        }
+        guard.invoke(args, span)
+    }
+}
+
 impl values::Evaluator<'_> {
     fn applied_handlers(&self, call: &Call, input: &Input) -> Vec<Operation> {
         input
@@ -121,7 +135,7 @@ impl values::Evaluator<'_> {
                 .collect::<Vec<_>>();
             value.restrict(self.program, ty, &ops);
         }
-        let mut sources = value.action(usage.cleanup);
+        let mut sources = value.action(usage.action == Action::Unwind);
         if let Some(until) = &usage.until {
             sources.until(until);
         }
@@ -139,26 +153,23 @@ impl values::Evaluator<'_> {
                 input.handled.dedup();
             });
         }
+        let args = if usage.action == Action::Call {
+            CallArguments::at(self.program, usage.span)
+        } else {
+            CallArguments::default()
+        };
         let mut result = Sources::default();
         for (mut source, guard) in sources.0 {
-            if usage.recovering && source.kind == BKind::Panic {
+            if usage.action == Action::Recover && source.kind == BKind::Panic {
                 source.cleanup_only = true;
             }
             if matches!(usage.owner, Owner::PostDefer(_)) && source.kind != BKind::Panic
                 || usage.arena && source.kind == BKind::GcAlloc
-                || usage.cleanup && !source.kind.in_cleanup()
+                || usage.action == Action::Unwind && !source.kind.in_cleanup()
             {
                 continue;
             }
-            let guard = if let Origin::Known(fact) = source.origin {
-                guard.apply(
-                    self.program,
-                    parameters(self.program, fact.owner),
-                    usage.span,
-                )
-            } else {
-                guard
-            };
+            let guard = source.invoke(&guard, &args, usage.span);
             result.insert(source, guard.and(&entry));
         }
         if !usage.handlers.is_empty()
@@ -191,7 +202,9 @@ impl values::Evaluator<'_> {
         let parameter = self.parameter_at(usage.value);
         let mut seen = BTreeSet::new();
         for (op, target) in usage.handlers.iter().rev() {
-            if !seen.insert(op) || usage.cleanup && self.program.hir.is_ctl_operation(op.id) {
+            if !seen.insert(op)
+                || usage.action == Action::Unwind && self.program.hir.is_ctl_operation(op.id)
+            {
                 continue;
             }
             let position = op.in_signature(self.program, signature);
@@ -336,11 +349,27 @@ impl values::Evaluator<'_> {
             Origin::Input(owner, input) if *owner == call.callee => input,
             _ => {
                 let mut actual = source.clone();
+                if let Origin::Input(_, slot) = &mut actual.origin
+                    && let Some(args) = &mut slot.arguments
+                {
+                    *args = args.apply(
+                        self.program,
+                        parameters(self.program, call.callee),
+                        call.site,
+                    );
+                }
                 actual.via_handlers = via_handlers;
                 emit(actual, when, None);
                 return;
             }
         };
+        let args = input.arguments.as_ref().map(|args| {
+            args.apply(
+                self.program,
+                parameters(self.program, call.callee),
+                call.site,
+            )
+        });
         let needed = input.required.unwrap_or(source.kind);
         let arg = self.argument(call, input);
         for (part, actual) in arg.0 {
@@ -357,6 +386,14 @@ impl values::Evaluator<'_> {
                     }
                     item.kind = source.kind;
                 }
+                // The callee may forward a callback one more time or
+                // invoke a known body now. Never substitute the wrapper's
+                // arguments as if they belonged to the callback itself.
+                let guard = if let Some(args) = &args {
+                    item.invoke(&guard, args, call.site)
+                } else {
+                    guard
+                };
                 item.via_handlers.extend(via_handlers.iter().cloned());
                 item.in_defer |= source.in_defer;
                 item.cleanup_only |= source.cleanup_only;

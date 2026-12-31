@@ -174,7 +174,7 @@ impl Graph {
                 self.suspended.entry(*handler).or_default().insert(rest);
                 let mut cleanup = usage.clone();
                 cleanup.owner = Owner::Cleanup(cut.site);
-                cleanup.cleanup = true;
+                cleanup.action = super::Action::Unwind;
                 self.cleanups
                     .entry(*handler)
                     .or_default()

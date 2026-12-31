@@ -35,6 +35,22 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(super) fn callable(&self, owner: Owner) -> Value {
+        let mut value = self.captured(owner);
+        let formals = super::parameters(self.program, owner);
+        for sources in value.0.values_mut() {
+            sources.map_inputs(|input| {
+                if let Some(args) = &mut input.arguments {
+                    *args = args.as_value(formals);
+                }
+            });
+            for when in sources.0.values_mut() {
+                *when = when.as_value(formals);
+            }
+        }
+        value
+    }
+
+    fn captured(&self, owner: Owner) -> Value {
         Value::single(
             self.graph
                 .behaviors
@@ -45,9 +61,9 @@ impl<'a> Evaluator<'a> {
     }
 
     fn continuation(&self, owner: Owner, handler: Owner) -> Value {
-        let mut k = self.callable(owner);
+        let mut k = self.captured(owner);
         for &rest in self.graph.suspended.get(&handler).into_iter().flatten() {
-            k.merge(&self.callable(rest));
+            k.merge(&self.captured(rest));
         }
         if let Some(cleanups) = self.graph.cleanups.get(&handler) {
             let sources = k.0.entry(Projection::Cleanup(None)).or_default();
@@ -148,6 +164,7 @@ impl<'a> Evaluator<'a> {
                         parameter: *parameter,
                         projection: key.with_base(selection.cloned()),
                         required: None,
+                        arguments: None,
                         handled: Vec::new(),
                         until: None,
                     };

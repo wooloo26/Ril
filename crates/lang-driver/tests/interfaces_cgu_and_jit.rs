@@ -1418,3 +1418,63 @@ pub fn direct(f: fn() -> int) -> int {
         ],
     )
 }
+
+#[test]
+fn imported_callback_arguments_use_caller_snapshots() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub fn action(n: int) -> int { if n > 1 { panic("active") }; n }
+pub fn invoke(n: int, f: fn(int) -> int) -> int { f(n + 1) }
+pub fn delay(n: int, f: fn(int) -> int) -> fn() -> int { \-> f(n) }
+pub fn guard(r: .{ limit: int }) -> int { if r.limit > 1 { panic("active") }; 0 }
+pub fn ready(n:int) -> fn(int) -> int { \k -> if k>n { panic("active") } else { k } }
+pub fn wrap(n:int) -> .{ run: fn() -> int } { .{ run: \-> if n>1 { panic("active") } else { 0 } } }
+"#,
+        &[
+            (
+                "fn test() @no(panic) -> int { let f = Lib::ready(1); f(1) }",
+                None,
+            ),
+            (
+                "fn test() @no(panic) -> int { let f = Lib::ready(1); f(2) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(panic) -> int { let r = Lib::wrap(1); r.run() }",
+                None,
+            ),
+            (
+                "fn test() @no(panic) -> int { let r = Lib::wrap(2); r.run() }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(panic) -> int { Lib::invoke(0, Lib::action) }",
+                None,
+            ),
+            (
+                "fn test() @no(panic) -> int { Lib::invoke(1, Lib::action) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test(n: int) @no(panic) -> int { Lib::invoke(n, Lib::action) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(panic) -> int { let f = Lib::delay(1, Lib::action); f() }",
+                None,
+            ),
+            (
+                "fn test() @no(panic) -> int { let f = Lib::delay(2, Lib::action); f() }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(panic) -> int { Lib::guard(.{ limit: 1 }) }",
+                None,
+            ),
+            (
+                "fn test() @no(panic) -> int { Lib::guard(.{ limit: 2 }) }",
+                Some("E0628"),
+            ),
+        ],
+    )
+}

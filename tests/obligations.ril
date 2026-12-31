@@ -7150,3 +7150,53 @@ fn depth(start: U62) -> U62 {
     }
     n
 }
+
+-- @case callback_arguments_control_activation compile-pass
+fn action(n: int) -> () { if n > 0 { panic("active") } }
+fn invoke(n: int, f: fn(int) -> ()) -> () { f(n) }
+fn forward(n: int, f: fn(int) -> ()) -> () { invoke(n, f) }
+fn direct() @no(panic) -> () { invoke(0, action) }
+fn indirect() @no(panic) -> () { forward(-1, action) }
+
+-- @case callback_arguments_both_calls_are_checked compile-fail E0628
+fn action(n: int) -> () { if n > 0 { panic("active") } }
+fn both(f: fn(int) -> ()) -> () { f(0); f(1) }
+fn bad() @no(panic) -> () { both(action) }
+
+-- @case callback_arguments_synchronize_with_captures compile-pass
+fn action(n: int) -> int { if n > 0 { panic("later") }; n }
+fn delay(n: int, f: fn(int) -> int) -> fn() -> int { \-> f(n) }
+fn safe() @no(panic) -> int { let f = delay(0, action); f() }
+
+-- @case callback_arguments_captured_value_active compile-fail E0628
+fn action(n: int) -> int { if n > 0 { panic("later") }; n }
+fn delay(n: int, f: fn(int) -> int) -> fn() -> int { \-> f(n) }
+fn bad() @no(panic) -> int { let f = delay(1, action); f() }
+
+-- @case execution_facts_constants_fields_aliases_and_comparisons compile-pass
+eff Hit { fn run() -> () }
+fn notify(enabled: bool) @Hit -> () { if enabled { Hit::run() } }
+fn positive(n: int) @Hit -> () { notify(n > 0) }
+fn optional(n: int = 0) @Hit -> () { positive(n) }
+fn pair(n: int, m: int) @Hit -> () { if n > m { Hit::run() } }
+fn field(r: .{ limit: int }) @Hit -> () { if r.limit > 0 { Hit::run() } }
+fn test(n: int) @no(Hit) -> () {
+    optional()
+    positive(0)
+    let next = n + 1
+    pair(n, next)
+    field(.{ limit: 0 })
+}
+
+-- @case execution_facts_comparison_active compile-fail E0628
+fn notify(enabled: bool) -> () { if enabled { panic("positive") } }
+fn positive(n: int) -> () { notify(n > 0) }
+fn bad() @no(panic) -> () { positive(1) }
+
+-- @case execution_facts_default_active compile-fail E0628
+fn optional(n: int = 1) -> () { if n > 0 { panic("active") } }
+fn bad() @no(panic) -> () { optional() }
+
+-- @case execution_facts_field_active compile-fail E0628
+fn field(r: .{ limit: int }) -> () { if r.limit > 0 { panic("active") } }
+fn bad() @no(panic) -> () { field(.{ limit: 1 }) }
