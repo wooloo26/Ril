@@ -1013,3 +1013,73 @@ sub Bridge {
     );
     Ok(())
 }
+
+#[test]
+fn explicit_panic_follows_the_primitive_into_helpers_and_handlers() -> Result<(), String> {
+    let src = r#"
+use std/core::(panic as stop)
+use std/test
+pub eff Read { fn get() -> int }
+pub with fn broken() @with(Read) -> () {
+    with Read::get = \-> stop("unavailable")
+}
+pub fn public(x: int) -> U8 {
+    if in(x, 0..=255) { x } else { panic("narrowing") }
+}
+pub fn wrapped() -> int { nested()
+where
+    fn nested() -> int { panic("invalid") }
+}
+pub fn fallible() -> !<int, str> { panic("not an error") }
+pub fn ordinary() -> int { 1 }
+pub meta fn compile_only() -> int { panic("static") }
+meta[Test::Case]
+fn in_test() -> () { panic("deliberate assertion") }
+"#;
+    let mut cfg = LintConfig::default();
+    assert!(
+        run(src, &cfg)?
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "explicit_panic")
+    );
+    cfg.insert_manifest_entry("explicit_panic", "deny")?;
+    let report = run(src, &cfg)?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "explicit_panic")
+        .collect();
+    assert_eq!(
+        hits.iter()
+            .map(|d| &src[d.primary.start..d.primary.end])
+            .collect::<Vec<_>>(),
+        ["stop", "panic", "panic", "panic"],
+        "{report:?}"
+    );
+    assert!(
+        hits.iter()
+            .all(|d| d.fixes.is_empty() && d.level == LintLevel::Deny)
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_panic_requires_justification_and_ignores_unrelated_names() -> Result<(), String> {
+    let src = r#"
+sub Domain { pub fn panic() -> int { 42 } }
+pub fn unrelated() -> int { Domain::panic() }
+-- lint: allow(explicit_panic)
+pub fn hidden() -> int { panic("hidden") }
+-- lint: expect(explicit_panic) -- the API under test deliberately raises a panic
+pub fn deliberate() -> int { panic("deliberate") }
+"#;
+    let mut cfg = LintConfig::default();
+    cfg.insert_manifest_entry("explicit_panic", "deny")?;
+    let report = run(src, &cfg)?;
+    let count = |rule| report.diagnostics.iter().filter(|d| d.rule == rule).count();
+    assert_eq!(count("malformed_lint_directive"), 1, "{report:?}");
+    assert_eq!(count("explicit_panic"), 1, "{report:?}");
+    assert_eq!(count("unfulfilled_expect"), 0, "{report:?}");
+    Ok(())
+}

@@ -32,6 +32,7 @@ impl LintDescriptor {
             b"may_abort"
                 | b"may_diverge"
                 | b"unverified_ffi_contract"
+                | b"explicit_panic"
                 | b"silent_range_fallback"
                 | b"unnamed_large_bound"
                 | b"unhandled_panic_in_main"
@@ -539,6 +540,16 @@ pub const REDUNDANT_CHECKED_ACCESS: LintDescriptor = LintDescriptor {
     stage: LintStage::Typed,
     summary: "Checked `?[i]`/`?[k]` (or `?[i]?`) where Ril's DBM prover already proves bounds/membership",
     fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const EXPLICIT_PANIC: LintDescriptor = LintDescriptor {
+    id: "explicit_panic",
+    category: LintCategory::Correctness,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "Runtime reference to the panic primitive outside tests",
+    fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: false,
 };
@@ -1549,6 +1560,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &REDUNDANT_CLOSURE,
     &NEEDLESS_NOMINAL_ROUNDTRIP,
     &REDUNDANT_CHECKED_ACCESS,
+    &EXPLICIT_PANIC,
     &PANIC_IN_FALLIBLE_FN,
     &IMPORT_ORDER,
     &DUPLICATE_IMPORT_MODULE,

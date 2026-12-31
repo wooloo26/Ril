@@ -26,6 +26,7 @@ pub(super) struct WalkFlags<'a> {
     in_option_fn: bool,
     at_top_level: bool,
     in_meta_context: bool,
+    check_explicit_panic: bool,
     pub(super) file_path: &'a str,
     suppress_checked_index_span: Option<Span>,
     pub(super) byte_iter_def: Option<lang_hir::DefinitionId>,
@@ -48,6 +49,7 @@ impl<'a> WalkFlags<'a> {
             in_option_fn: false,
             at_top_level: false,
             in_meta_context: false,
+            check_explicit_panic: self.check_explicit_panic,
             file_path: self.file_path,
             suppress_checked_index_span: None,
             byte_iter_def: None,
@@ -140,6 +142,11 @@ pub fn run(ctx: &mut LintContext<'_>) {
             in_option_fn: false,
             at_top_level: true,
             in_meta_context: false,
+            check_explicit_panic: ctx.may_fire(&registry::EXPLICIT_PANIC)
+                && !typed.hir.is_testing_stdlib_file(file_id)
+                && !file_path.ends_with("_test.ril")
+                && !file_path.starts_with("tests/")
+                && !file_path.contains("/tests/"),
             file_path: &file_path,
             suppress_checked_index_span: None,
             byte_iter_def: None,
@@ -192,7 +199,9 @@ pub(super) fn walk_stmt(
                     exprs::walk_pattern(ctx, env, pat);
                 }
             }
-            let helper_flags = clean_flags.reset_fn();
+            let mut helper_flags = clean_flags.reset_fn();
+            helper_flags.check_explicit_panic &=
+                !fun.is_meta && !typed.hir.stmt_has_test_attr(file_id, &spanned.value);
             for &h in &fun.helpers {
                 walk_stmt(ctx, env, h, helper_flags);
             }
@@ -205,6 +214,7 @@ pub(super) fn walk_stmt(
                     in_option_fn: fn_option,
                     at_top_level: false,
                     in_meta_context: fun.is_meta,
+                    check_explicit_panic: helper_flags.check_explicit_panic,
                     file_path: flags.file_path,
                     suppress_checked_index_span: None,
                     byte_iter_def: None,

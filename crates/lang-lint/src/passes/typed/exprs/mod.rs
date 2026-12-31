@@ -41,6 +41,19 @@ pub(in crate::passes::typed) fn walk_expr(
     }
     let clean_flags = flags.clear_suppress();
 
+    // Resolve the primitive, including aliases and first-class references.
+    // This check also visits handlers whose body runs only when the effect
+    // is performed, outside the enclosing function's direct effect row.
+    if flags.check_explicit_panic
+        && !flags.in_meta_context
+        && let Expr::Path(path) | Expr::TailJump { target: path, .. } = &spanned.value
+        && let Some(id) = typed.hir.resolve(path.span).and_then(|r| r.definition())
+        && typed.hir.intrinsic(id) == Some(Intrinsic::Panic)
+    {
+        ctx.report(&registry::EXPLICIT_PANIC, path.span, "explicit use of the `panic` primitive")
+            .with_help("prove an invariant with a refined type or `where` clause, or return a Result for a failure the caller can handle");
+    }
+
     match &spanned.value {
         Expr::Block {
             statements,
