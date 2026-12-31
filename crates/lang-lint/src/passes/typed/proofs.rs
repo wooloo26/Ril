@@ -181,16 +181,19 @@ fn render_piped_type_call(
         return None;
     }
     let first_node = ast.ty(*first_ty);
+    // A refinement is already a pipeline. Keep the constructor around its
+    // argument instead of rewriting Box<int |> NonZero> as (int |> NonZero) |> Box.
+    if matches!(first_node.value, Type::Refined(..)) {
+        return None;
+    }
     let lhs_rendered = if let Some(chained) =
         render_piped_type_call(typed, ast, src, &first_node.value, first_node.span, false)
     {
         chained
     } else {
         let first_txt = src.get(first_node.span.start..first_node.span.end)?.trim();
-        let needs_lhs_parens = matches!(
-            first_node.value,
-            Type::Callable(_) | Type::TypeSet(_) | Type::Refined(..)
-        ) && !(first_txt.starts_with('(') && first_txt.ends_with(')'));
+        let needs_lhs_parens = matches!(first_node.value, Type::Callable(_) | Type::TypeSet(_))
+            && !(first_txt.starts_with('(') && first_txt.ends_with(')'));
         if needs_lhs_parens {
             format!("({first_txt})")
         } else {

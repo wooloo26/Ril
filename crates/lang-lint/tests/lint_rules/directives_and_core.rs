@@ -991,3 +991,49 @@ fn module_type_import_fix_preserves_exports_and_standalone_imports() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn trailing_pipeline_fix_preserves_callback_scope() -> Result<(), String> {
+    let mut cfg = LintConfig::default();
+    cfg.rules
+        .insert("unnecessary_closure_braces".to_owned(), LintLevel::Warn);
+    let src = r"
+fn touch<T>(x: T) -> T { x }
+pub fn inner(xs: []int) -> []int {
+    xs |> Array::map \x -> x + 1 |> touch
+}
+pub fn outer(xs: []int) -> []int {
+    xs |> Array::map \x -> { x + 1 } |> touch
+}
+pub fn regular(xs: []int) -> []int {
+    Array::map(xs, \x -> x + 1 |> touch)
+}
+";
+    let report = run(src, &cfg)?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "trailing_closure_pipeline")
+        .collect();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains(r"Array::map \x -> { x + 1 |> touch }"),
+        "{fixed}"
+    );
+    assert!(!run(&fixed, &cfg)?.diagnostics.iter().any(|d| matches!(
+        d.rule.as_str(),
+        "trailing_closure_pipeline" | "unnecessary_closure_braces"
+    )));
+    Ok(())
+}
+
+#[test]
+fn type_pipeline_keeps_refined_inputs_grouped_by_the_constructor() -> Result<(), String> {
+    let src = "pub type fn Box<T> -> type { <.{ value: T }> }\npub type Checked = Box<int |> NonZero>\npub type Plain = Box<int>\n";
+    let report = run(src, &LintConfig::default())?;
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(fixed.contains("Box<int |> NonZero>"), "{fixed}");
+    assert!(fixed.contains("type Plain = int |> Box"), "{fixed}");
+    Ok(())
+}

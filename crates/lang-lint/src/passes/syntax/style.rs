@@ -839,6 +839,59 @@ fn walk_pattern(
     }
 }
 
+fn is_bare_pipeline(ast: &Ast, id: ExprId) -> bool {
+    !ast.is_grouped(id)
+        && matches!(
+            ast.expr(id).value,
+            Expr::Pipeline { .. }
+                | Expr::In {
+                    pipe_span: Some(_),
+                    ..
+                }
+                | Expr::Derive {
+                    pipe_span: Some(_),
+                    ..
+                }
+        )
+}
+
+// An unbraced trailing closure extends to the end of the expression. Preserve
+// that scope in the fix, even when the next line looks like an outer step.
+fn check_trailing_pipeline(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, id: ExprId) {
+    let SyntaxEnv {
+        ast, src, file_id, ..
+    } = env;
+    let Expr::Closure { body, .. } = ast.expr(id).value else {
+        return;
+    };
+    if !ctx.may_fire(&registry::TRAILING_CLOSURE_PIPELINE)
+        || ast.is_grouped(id)
+        || !is_bare_pipeline(ast, body)
+    {
+        return;
+    }
+    let span = ast.expr(body).span;
+    let Some(text) = src.get(span.start..span.end) else {
+        return;
+    };
+    ctx.report(
+        &registry::TRAILING_CLOSURE_PIPELINE,
+        span,
+        "the pipeline runs inside the trailing closure",
+    )
+    .with_help("use braces around the whole body, or end the block before the first outer step")
+    .with_fix(Fix {
+        id: format!("trailing_closure_pipeline:{}:{}", file_id.0, span.start),
+        title: "Keep the pipeline inside the closure".to_owned(),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(span, format!("{{ {text} }}"))],
+        delta: None,
+    });
+}
+
 fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nesting: usize) {
     let SyntaxEnv {
         file_id,
@@ -1240,6 +1293,22 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             }
         }
         Expr::Call { callee, args } => {
+            if let Some(last) = args.last()
+                && matches!(ast.expr(last.value).value, Expr::Closure { .. })
+            {
+                let start = ast.expr(last.value).span.start;
+                // Parenthesized arguments start after '(', ',' or a label,
+                // whereas a trailing closure follows the callee or its ')'.
+                let end = ast.expr(*callee).span.end;
+                let i = tokens.partition_point(|t| t.span.start < start);
+                if let Some(previous) = tokens
+                    .get(..i)
+                    .and_then(|prefix| prefix.iter().rev().find(|t| t.kind != Kind::Newline))
+                    && (previous.span.end == end || previous.kind == Kind::RParen)
+                {
+                    check_trailing_pipeline(ctx, env, last.value);
+                }
+            }
             // `redundant_trailing_parens`: `f() \x -> ...` → `f \x -> ...`
             if args.len() == 1
                 && let Some(only) = args.first()
@@ -1334,6 +1403,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 let followed_by_pipe_or_q = matches!(next_tok, Some("|>" | "?"));
                 let body_src = src.get(body_span.start..body_span.end).unwrap_or("");
                 if !followed_by_pipe_or_q
+                    && !is_bare_pipeline(ast, inner_expr)
                     && !body_src.contains('\n')
                     && !body_src.contains("--")
                     && let Some(inner_src) =
@@ -1375,6 +1445,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
         }
         Expr::Pipeline { value, target, .. } => {
             walk_expr(ctx, env, *value, nesting);
+            check_trailing_pipeline(ctx, env, *target);
             walk_expr(ctx, env, *target, nesting);
         }
         Expr::Member { base, .. } => {

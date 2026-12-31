@@ -705,6 +705,16 @@ pub const NON_CANONICAL_FALLIBLE_TYPE: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const TRAILING_CLOSURE_PIPELINE: LintDescriptor = LintDescriptor {
+    id: "trailing_closure_pipeline",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Show the scope of a pipeline inside a trailing closure with braces",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
 pub const UNNECESSARY_CLOSURE_BRACES: LintDescriptor = LintDescriptor {
     id: "unnecessary_closure_braces",
     category: LintCategory::Style,
@@ -1597,6 +1607,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &MISSING_DOC_COMMENT,
     &NON_CANONICAL_FALLIBLE_TYPE,
     &UNNECESSARY_CLOSURE_BRACES,
+    &TRAILING_CLOSURE_PIPELINE,
     &EXPLICIT_ALLOC_GC,
     &REDUNDANT_META,
     &EXPLICIT_FORBID_IMPLICIT_BEHAVIOR,

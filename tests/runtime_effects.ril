@@ -1336,3 +1336,22 @@ fn main() -> () {
         assert(log == [1, 2])
     }
 }
+
+-- @case trailing_pipeline_preserves_callback_scope run-pass
+eff Count { fn tick() -> () }
+fn touch<T>(x: T) @Count -> T {
+    Count::tick()
+    x
+}
+fn count(f: fn() @Count -> []int) -> int {
+    var ticks = 0
+    with Count::tick = \-> { ticks += 1 }
+    f()
+    ticks
+}
+fn main() -> () {
+    let bare = count(\-> [1, 2] |> Array::map \x -> x + 1 |> touch)
+    let inner = count(\-> [1, 2] |> Array::map \x -> { x + 1 |> touch })
+    let outer = count(\-> [1, 2] |> Array::map \x -> { x + 1 } |> touch)
+    assert((bare, inner, outer) == (2, 2, 1))
+}

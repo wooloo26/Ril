@@ -13,25 +13,6 @@ pub fn apply<A, B, @E>(x: A, f: fn(A) @E &.. -> B) @E -> B {
     f(x)
 }
 
--- Pipes `x` sequentially through `f` then `g` without allocating an intermediate closure.
-pub fn pipe2<A, B, C, @E1, @E2>(
-    x: A,
-    f: fn(A) @E1 &.. -> B,
-    g: fn(B) @E2 &.. -> C,
-) @E1 @E2 -> C {
-    g(f(x))
-}
-
--- Pipes `x` sequentially through `f`, `g`, then `h` without allocating intermediate closures.
-pub fn pipe3<A, B, C, D, @E1, @E2, @E3>(
-    x: A,
-    f: fn(A) @E1 &.. -> B,
-    g: fn(B) @E2 &.. -> C,
-    h: fn(C) @E3 &.. -> D,
-) @E1 @E2 @E3 -> D {
-    h(g(f(x)))
-}
-
 -- Observes `x` via `side` and returns `x` unchanged.
 pub fn tap<T, @E>(x: T, side: fn(T) @E &.. -> ()) @E -> T {
     side(x)

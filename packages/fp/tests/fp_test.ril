@@ -22,12 +22,10 @@ fn fp_nogc_c11_boundary() @no(gc) -> () {
 
     -- fp/fn zero-GC combinators
     let x0: U32 = 5
-    let v1: U32 = Fn::pipe3<U32, U32, U32, U32>(
-        x0,
-        \x -> Bits::wrapping_add_u32(x, 3),
-        \x -> Bits::wrapping_mul_u32(x, 2),
-        \x -> Bits::wrapping_sub_u32(x, 1),
-    )
+    let v1: U32 = x0
+        |> Bits::wrapping_add_u32(3)
+        |> Bits::wrapping_mul_u32(2)
+        |> Bits::wrapping_sub_u32(1)
     let exp15: U32 = 15
     Test::assert(v1 == exp15)
     let one: U32 = 1
@@ -83,14 +81,8 @@ fn fp_nogc_direct_combinators() @no(gc) -> () {
     let sum: U32 = 7
     let diff: U32 = 3
     Test::assert(Fn::apply(a, Fn::identity<U32>) == a)
-    Test::assert(
-        Fn::pipe2<U32, U32, U32>(
-            a,
-            \x -> Bits::wrapping_add_u32(x, 1),
-            \x -> Bits::wrapping_mul_u32(x, 2),
-        ) ==
-            6
-    )
+    let doubled = a |> Bits::wrapping_add_u32(1) |> Bits::wrapping_mul_u32(2)
+    Test::assert(doubled == 6)
     Test::assert(Fn::tap(a, \n -> Test::assert(n < b)) == a)
     let mut xs: [2]U32 = [b, a]
     Test::assert(!Order::is_sorted_by(ref xs, Core::compare<U32>))
