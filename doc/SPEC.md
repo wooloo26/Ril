@@ -1396,6 +1396,7 @@ let _: bool = compute_tree() == 23
 
 - **Hoisted `BlockWhereClause` (`E0702`)**: Local `fn`, `meta fn`, `type`, and `eff` declarations belong in the block's trailing `where` clause (`E0702` if placed in `StatementSequence`); value bindings (`let`, `var`), `sub`, or statements inside `BlockWhereClause` fail `E0702`.
 - **Initialization Order (`E0207`)**: All `BlockWhereClause` items form one mutually recursive scope hoisted across the block. Value bindings (`let`, `var`) enter scope strictly after their initializer completes; calling a `where` helper before an outer local it captures is initialized fails `E0207`.
+- A block-level `where` helper can use facts about immutable captures established before the first statement that references it, directly or through another helper. A later guard cannot justify an earlier call. Live captures retain their declared invariants across calls.
 - **Local Type Confinement (`E0315`)**: Local nominal and sum types declared in `SignatureWhereClause` or `BlockWhereClause` cannot escape in the enclosing signature or outer mutable storage (transparent `type` aliases in `SignatureWhereClause` expand cleanly; parameterized nominal and sum types are constructed directly via `type fn ... -> [linear] type[(sub|pkg)] nom | sum`).
 - **Local Effects & Visibility (`E0612`, `E0702`, `E0120`)**: Block-local `eff` effects must be handled inside their declaring block (`E0612`), and visibility modifiers (`pub`, `pkg`) are prohibited (`E0702` / `E0120`).
 

@@ -422,8 +422,9 @@ impl Checker<'_> {
             );
         }
         let mut local = env.clone();
-        // Nested `where` helpers are checked after the enclosing block body and may be called
-        // before or after mutations / early exits; wipe outer live facts, call proofs, and unsat.
+        // Helpers can run after a write to any captured live binding.
+        // Reopen the flow first, since forgetting skips an unsatisfiable DBM.
+        local.flow.refinements.dbm.unsat = false;
         if !self.locals.live.is_empty() {
             local
                 .flow
@@ -459,7 +460,6 @@ impl Checker<'_> {
             });
             local.flow.refinements.call_proofs.clear();
         }
-        local.flow.refinements.dbm.unsat = false;
         for (_, path) in fun
             .signature
             .obligations

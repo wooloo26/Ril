@@ -5584,3 +5584,54 @@ ref fn remaining(ref file: Fd, data: bytes, requested: U62) @io @no(gc) -> !<U62
     let written = Fd::write(ref file, data, 0, requested)?
     Ok(requested - written)
 }
+
+-- @case where_helper_does_not_reuse_live_field_before_recur compile-fail E0364
+fn invalid() -> 0..=0 {
+    let mut st = .{ var count: 0 }
+    loop @diverge {
+        if st.count >= 1 { return read() }
+        st.count = 1
+        recur()
+    }
+where
+    ref fn read() &up(ref st) -> 0..=0 { st.count }
+}
+
+-- @case where_helper_does_not_inherit_fallthrough_facts compile-fail E0364
+fn invalid(x: U32) -> U8 {
+    if x > 255 { return read() }
+    0
+where
+    fn read() -> U8 { x }
+}
+
+-- @case indirect_where_helper_does_not_inherit_later_guard compile-fail E0364
+fn invalid(x: U32) -> U8 {
+    let f = invoke
+    if x > 255 { return f() }
+    read()
+where
+    fn invoke() -> U8 { read() }
+    fn read() -> U8 { x }
+}
+
+-- @case where_helper_keeps_dominating_immutable_facts compile-pass
+fn guarded(xs: []U8) -> U8 {
+    let n = len(xs)
+    if n == 0 { return 0 }
+    read()
+where
+    fn read() -> U8 { xs[n - 1] }
+}
+
+-- @case where_helper_keeps_dominating_facts_after_ctl_handler compile-pass
+fn guarded(xs: []U8) -> U8 {
+    let n = len(xs)
+    if n == 0 { return 0 }
+    with @ctl Ask::get = \k -> Ctl::resume(k, 0)
+    let _ = Ask::get()
+    read()
+where
+    eff Ask { fn get() @ctl -> int }
+    fn read() -> U8 { xs[n - 1] }
+}

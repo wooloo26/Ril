@@ -108,3 +108,31 @@ pub fn c(x: int) -> int { if in(x, 1..=99) { x } else { 0 } }
     assert_eq!(count("unfulfilled_expect"), 0, "{report:?}");
     Ok(())
 }
+
+#[test]
+fn a_helper_guard_on_live_state_is_not_a_safe_constant_fold() -> Result<(), String> {
+    let src = r"
+pub fn run() -> int {
+    let mut st = .{ var n: 0 }
+    loop @diverge {
+        if st.n > 0 { return read() }
+        st.n = 1
+        recur()
+    }
+where
+    ref fn read() &up(ref st) -> int {
+        if st.n == 0 { return 0 }
+        1
+    }
+}
+";
+    let report = run(src, &LintConfig::default())?;
+    assert!(
+        report.diagnostics.iter().all(|d| !matches!(
+            d.rule.as_str(),
+            "redundant_bounds_check" | "unreachable_code"
+        )),
+        "{report:?}"
+    );
+    Ok(())
+}

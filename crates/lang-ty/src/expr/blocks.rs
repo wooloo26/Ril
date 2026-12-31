@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use lang_hir::DefinitionId;
 use lang_source::{
@@ -13,7 +13,35 @@ use crate::{
     Ty,
     check::{Checker, Env},
     expr::ExprCheckCtx,
+    narrowing::Refinements,
 };
+
+/// A hoisted helper can run on a path that exits before the end of the
+/// block. Retain only facts available before its first possible use. The
+/// same prefix also dominates helpers reached indirectly through its body.
+#[derive(Default)]
+struct HelperInputs {
+    unseen: HashMap<DefinitionId, Span>,
+    facts: HashMap<DefinitionId, Refinements>,
+    pending: Vec<Span>,
+}
+
+impl HelperInputs {
+    fn before_statement(&mut self, hir: &lang_hir::Program, env: &Env, span: Span) {
+        if self.unseen.is_empty() || env.flow.refinements.dbm.unsat {
+            return;
+        }
+        self.pending.push(span);
+        while let Some(scope) = self.pending.pop() {
+            for (_, target) in hir.references_within(scope) {
+                if let Some(body) = self.unseen.remove(&target) {
+                    self.facts.insert(target, env.flow.refinements.clone());
+                    self.pending.push(body);
+                }
+            }
+        }
+    }
+}
 
 impl Checker<'_> {
     /// Returns the syntactic tail expression of a block only when no statement in the block
@@ -405,14 +433,14 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn check_ctl_block_tail(
+    fn check_ctl_block_tail(
         &mut self,
         env: &mut Env,
         statements: &[syntax::StmtId],
         expected: Option<&Ty>,
-        check_tail: bool,
-        tail_checked_inside: &mut bool,
+        mut tail_check: Option<&mut bool>,
         ctl_arm_results: &mut Vec<Ty>,
+        inputs: &mut HelperInputs,
     ) -> Ty {
         let mut result = Ty::Unit;
         let mut direct_handlers: Vec<syntax::Handler> = Vec::new();
@@ -424,6 +452,7 @@ impl Checker<'_> {
         for (idx, &item) in statements.iter().enumerate() {
             let last = idx + 1 == statements.len();
             let stmt_span = self.ast(env.ctx.file).stmt(item).span;
+            inputs.before_statement(self.hir, env, stmt_span);
             if let StmtKind::WithCall { call, binding } =
                 self.ast(env.ctx.file).stmt(item).value.kind
             {
@@ -500,9 +529,9 @@ impl Checker<'_> {
                     env,
                     rest,
                     expected,
-                    check_tail,
-                    tail_checked_inside,
+                    tail_check.as_deref_mut(),
                     ctl_arm_results,
+                    inputs,
                 );
                 env.frame.recur_frame = saved_recur;
                 if result != Ty::Never {
@@ -547,9 +576,9 @@ impl Checker<'_> {
             let right = if last
                 && let StmtKind::Expr(expr) = self.ast(env.ctx.file).stmt(item).value.kind
             {
-                if check_tail {
+                if let Some(checked) = tail_check.as_deref_mut() {
                     env.flags.checking_fn_tail = true;
-                    *tail_checked_inside = true;
+                    *checked = true;
                 }
                 self.expr(env, expr, expected)
             } else {
@@ -710,14 +739,18 @@ impl Checker<'_> {
         } = *ctx;
         let saved_defers = env.frame.active_defers.len();
         let saved_generics = env.generics.clone();
+        let mut inputs = HelperInputs::default();
         for &helper in helpers {
-            if !matches!(
-                &self.ast(env.ctx.file).stmt(helper).value.kind,
-                StmtKind::Function(_)
-            ) {
+            let stmt = self.ast(env.ctx.file).stmt(helper);
+            if let StmtKind::Function(fun) = &stmt.value.kind {
+                if let Some(id) = self.resolve(fun.name.span) {
+                    inputs.unseen.insert(id, stmt.span);
+                }
+            } else {
                 self.statement(env, helper, false);
             }
         }
+        let entry = (!inputs.unseen.is_empty()).then(|| env.flow.refinements.clone());
         let has_ctl_stmt = with_fn_ctx.is_none()
             && statements.iter().any(|&item| {
                 matches!(
@@ -741,6 +774,7 @@ impl Checker<'_> {
         for (idx, &item) in statements.iter().enumerate() {
             let last = idx + 1 == statements.len();
             let stmt_span = self.ast(env.ctx.file).stmt(item).span;
+            inputs.before_statement(self.hir, env, stmt_span);
             if let StmtKind::WithCall { call, binding } =
                 self.ast(env.ctx.file).stmt(item).value.kind
             {
@@ -876,9 +910,9 @@ impl Checker<'_> {
                     env,
                     rest,
                     ctl_answer.as_ref().or(expected),
-                    check_tail,
-                    tail_checked_inside,
+                    check_tail.then_some(&mut *tail_checked_inside),
                     &mut ctl_arm_results,
+                    &mut inputs,
                 );
                 env.frame.recur_frame = saved_recur;
                 if result != Ty::Never {
@@ -1068,9 +1102,16 @@ impl Checker<'_> {
         for arm_res in ctl_arm_results {
             result = self.join(env, span, result, arm_res);
         }
-        for &helper in helpers {
-            if let StmtKind::Function(fun) = &self.ast(env.ctx.file).stmt(helper).value.kind {
-                self.function(env, fun);
+        if let Some(entry) = entry {
+            let mut helper_env = env.clone();
+            for &helper in helpers {
+                if let StmtKind::Function(fun) = &self.ast(env.ctx.file).stmt(helper).value.kind {
+                    helper_env.flow.refinements = self
+                        .resolve(fun.name.span)
+                        .and_then(|id| inputs.facts.remove(&id))
+                        .unwrap_or_else(|| entry.clone());
+                    self.function(&helper_env, fun);
+                }
             }
         }
         if self.exposes_type(&result, |id| {
