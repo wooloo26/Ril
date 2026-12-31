@@ -4995,21 +4995,21 @@ fn maybe_init(fail: bool) -> !<(), str> {
 
 fn open_and_init(id: int, fail: bool) @Trace -> !<Handle, str> {
     let h = Handle::(id)
-    defer(h) close_handle(h)
+    defer? close_handle(h)
     ^maybe_init(fail)
     Ok(h)
 }
 
 fn run_with_finish(id: int, fail: bool) @Trace -> !<int, str> {
     let h = Handle::(id)
-    defer(h) close_handle(h)
+    defer? close_handle(h)
     ^maybe_init(fail)
     Ok(finish_handle(h))
 }
 
 fn run_with_match_and_multi_stmt(id: int, fail: bool) @Trace -> !<int, str> {
     let h = Handle::(id)
-    defer(h) {
+    defer? {
         Trace::emit(99)
         close_handle(h)
     }
@@ -5049,7 +5049,7 @@ fn main() -> () {
         Err(_) -> ()
     }
     assert(log == [7, 9, 30, 4])
-    -- Multi-stmt defer(h) disarms on by-value match destructuring and runs on ^:
+    -- Multi-stmt defer? disarms on by-value match destructuring and runs on ^:
     match run_with_match_and_multi_stmt(5, false) {
         Ok(v) -> assert(v == 5)
         Err(_) -> assert(false)
@@ -5067,7 +5067,7 @@ linear type(sub) nom Handle(int)
 fn close_handle(h: Handle) -> () { let Handle::(_) = h }
 fn bad(cond: bool) -> () {
     let h = Handle::(1)
-    defer(h) close_handle(h)
+    defer? close_handle(h)
     if cond {
         close_handle(h)
     }
@@ -6386,7 +6386,7 @@ ref fn transfer(ref fd: Fd, buffer: Sys::Buffer<U8>) @io @no(alloc)
     -> !<AsyncIo::Completion, AsyncIo::Failure> {
     with AsyncIo::host()
     let op = ^Ring<Host>::submit_write(ref fd, buffer)
-    defer(op) Ring<Host>::cancel(op)
+    defer? Ring<Host>::cancel(op)
     Ring<Host>::wait(ref op)
     Ring<Host>::finish(op)
 }
@@ -6451,4 +6451,172 @@ mut fn put<K, V>(mut table: [K: via V], key: K, via value: V) -> () { table[key]
 mut fn bad(mut source: Cell, mut table: [str: ref Cell]) -> () {
     source.count += 1
     put(mut table, "view", ref source)
+}
+
+-- @case conditional_cleanup_pipeline_borrow_and_handoff run-pass backend=both
+linear type nom Ticket(int)
+eff Trace { fn write(n: int) -> () }
+fn close(t: Ticket) @Trace -> () {
+    let Ticket::(n) = t
+    Trace::write(n)
+}
+ref fn clean(ref tag: Ticket, t: Ticket) @Trace -> () {
+    Trace::write(tag._)
+    close(t)
+}
+fn checked(stop: bool) -> !<int, str> {
+    if stop { Err("setup") } else { Ok(20) }
+}
+fn finish(t: Ticket, n: int) @Trace -> !<int, str> {
+    let Ticket::(v) = t
+    Trace::write(v + n)
+    Err("finish")
+}
+fn run(stop: bool) @Trace -> !<int, str> {
+    let first = Ticket::(1)
+    defer? first |> close
+    let next = Ticket::(2)
+    defer? clean(ref first, next)
+    finish(next, ^checked(stop))
+}
+fn main() -> () {
+    let mut log: []int = []
+    with Trace::write = \n -> Array::push(mut log, n)
+    assert(run(true) == Err("setup"))
+    assert(log == [1, 2, 1])
+    assert(run(false) == Err("finish"))
+    assert(log == [1, 2, 1, 22, 1])
+}
+
+-- @case conditional_cleanup_skips_entire_block_on_transfer run-pass backend=both
+linear type nom Ticket(int)
+mut fn close(t: Ticket, mut log: []int) -> () {
+    let Ticket::(v) = t
+    Array::push(mut log, v)
+}
+mut fn acquire(keep: bool, mut log: []int) -> ?Ticket {
+    let h = Ticket::(42)
+    defer? {
+        Array::push(mut log, 0)
+        let local = Ticket::(1)
+        close(local, mut log)
+        if keep { close(h, mut log) } else { close(h, mut log) }
+    }
+    if keep { Some(h) } else { None }
+}
+fn main() -> () {
+    let mut log: []int = []
+    match acquire(false, mut log) {
+        Some(x) -> close(x, mut log)
+        None -> ()
+    }
+    assert(log == [0, 1, 42])
+    let Some(x) = acquire(true, mut log) else { panic("missing ticket") }
+    assert(len(ref log) == 3)
+    close(x, mut log)
+    assert(log == [0, 1, 42, 42])
+}
+
+-- @case conditional_cleanup_requires_same_owner_on_each_path compile-fail E0625
+linear type nom Item(int)
+fn close(h: Item) -> () { let Item::(_) = h }
+fn bad(flag: bool) -> () {
+    let h = Item::(1)
+    defer? { if flag { close(h) } }
+}
+
+-- @case conditional_cleanup_rejects_an_extra_consumption_on_one_path compile-fail E0625
+linear type nom Item(int)
+fn close(h: Item) -> () { let Item::(_) = h }
+fn bad(flag: bool) -> () {
+    let a = Item::(1)
+    let b = Item::(2)
+    defer? { close(a); if flag { close(b) } }
+    close(a)
+    close(b)
+}
+
+-- @case conditional_cleanup_cannot_guard_only_an_inner_binding compile-fail E0625
+linear type nom Item(int)
+fn close(h: Item) -> () { let Item::(_) = h }
+fn bad() -> () {
+    let token = Item::(1)
+    defer? {
+        let token = Item::(2)
+        close(token)
+    }
+    close(token)
+}
+
+-- @case conditional_cleanup_handles_single_composite_owner compile-pass
+linear type nom Item(int)
+fn close(h: Item) -> () { let Item::(_) = h }
+fn good() -> () {
+    let pair = (Item::(1), Item::(2))
+    defer? {
+        let (a, b) = pair
+        close(a)
+        close(b)
+    }
+}
+
+-- @case conditional_cleanup_per_returning_match_arm run-pass backend=both
+linear type nom Ticket(int)
+mut fn close(t: Ticket, mut log: []int) -> () {
+    let Ticket::(v) = t
+    Array::push(mut log, v)
+}
+mut fn conditional(keep: bool, mut log: []int) -> ?Ticket {
+    let h = Ticket::(7)
+    defer? close(h, mut log)
+    return match keep {
+        true -> Some(h)
+        false -> None
+    }
+}
+mut fn guarded(keep: bool, mut log: []int) -> ?Ticket {
+    let h = Ticket::(9)
+    defer? close(h, mut log)
+    match {
+        keep -> Some(h)
+        _ -> None
+    }
+}
+mut fn nested(mut log: []int) -> () {
+    let h = Ticket::(3)
+    defer? close(h, mut log)
+    {
+        defer Array::push(mut log, 4)
+        close(h, mut log)
+    }
+    Array::push(mut log, 5)
+}
+fn main() -> () {
+    let mut log: []int = []
+    nested(mut log)
+    assert(log == [3, 4, 5])
+    let Some(a) = conditional(true, mut log) else { panic("missing") }
+    let Some(b) = guarded(true, mut log) else { panic("missing") }
+    assert(len(ref log) == 3)
+    close(a, mut log)
+    close(b, mut log)
+    match conditional(false, mut log) {
+        Some(x) -> close(x, mut log)
+        None -> ()
+    }
+    match guarded(false, mut log) {
+        Some(x) -> close(x, mut log)
+        None -> ()
+    }
+    assert(log == [3, 4, 5, 7, 9, 7, 9])
+}
+
+-- @case conditional_cleanup_inconsistent_join_with_payload compile-fail E0625
+linear type nom Item(int)
+fn close(h: Item) -> () { let Item::(_) = h }
+fn bad(flag: bool) -> ?Item {
+    let h = Item::(1)
+    defer? close(h)
+    let pending = if flag { Some(h) } else { None }
+    pending
 }

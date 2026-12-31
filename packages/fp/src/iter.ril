@@ -24,7 +24,7 @@ pub fn to_yield<T, @E>(it: Iter<T, @E>) @Gen::Yield<T> @E -> () {
 -- Drives `it`, forwarding every produced element into `@Eff::Emit<T>`.
 pub fn to_emit<T, @E>(it: Iter<T, @E>) @Eff::Emit<T> @E -> () {
     with @ctl Gen::Yield<T>::send = \item, k -> {
-        defer(k) Ctl::unwind(k)
+        defer? Ctl::unwind(k)
         Eff::Emit<T>::send(item)
         Ctl::resume(k)
     }
@@ -75,7 +75,7 @@ pub fn unfold<S, T, @E>(init: S, f: fn(S) @E -> ?(T, S)) -> Iter<T, @E> {
 pub fn map<A, B, @P, @F>(it: Iter<A, @P>, f: fn(A) @F -> B) -> Iter<B, @P @F> {
     Iter::(\-> {
         with @ctl Gen::Yield<A>::send = \a, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             Gen::Yield<B>::send(f(a))
             Ctl::resume(k)
         }
@@ -87,7 +87,7 @@ pub fn map<A, B, @P, @F>(it: Iter<A, @P>, f: fn(A) @F -> B) -> Iter<B, @P @F> {
 pub fn filter<T, @P, @F>(it: Iter<T, @P>, pred: fn(T) @F -> bool) -> Iter<T, @P @F> {
     Iter::(\-> {
         with @ctl Gen::Yield<T>::send = \item, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             if pred(item) {
                 Gen::Yield<T>::send(item)
             }
@@ -101,7 +101,7 @@ pub fn filter<T, @P, @F>(it: Iter<T, @P>, pred: fn(T) @F -> bool) -> Iter<T, @P 
 pub fn filter_map<A, B, @P, @F>(it: Iter<A, @P>, f: fn(A) @F -> ?B) -> Iter<B, @P @F> {
     Iter::(\-> {
         with @ctl Gen::Yield<A>::send = \a, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             if let Some(b) = f(a) {
                 Gen::Yield<B>::send(b)
             }
@@ -115,7 +115,7 @@ fn take_drive<T, @E>(it: Iter<T, @E>, n: Nat) @Gen::Yield<T> @E -> () {
     if n > 0 {
         var remaining = n
         with @ctl Gen::Yield<T>::send = ^mut \item, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             Gen::Yield<T>::send(item)
             if remaining > 1 {
                 remaining -= 1
@@ -136,7 +136,7 @@ pub fn take<T, @E>(it: Iter<T, @E>, n: Nat) -> Iter<T, @E> {
 fn skip_drive<T, @E>(it: Iter<T, @E>, n: Nat) @Gen::Yield<T> @E -> () {
     var remaining = n
     with @ctl Gen::Yield<T>::send = ^mut \item, k -> {
-        defer(k) Ctl::unwind(k)
+        defer? Ctl::unwind(k)
         if remaining > 0 {
             remaining -= 1
         } else {
@@ -155,7 +155,7 @@ pub fn skip<T, @E>(it: Iter<T, @E>, n: Nat) -> Iter<T, @E> {
 fn enumerate_drive<T, @E>(it: Iter<T, @E>) @Gen::Yield<(Nat, T)> @E -> () {
     var index: Nat = 0
     with @ctl Gen::Yield<T>::send = ^mut \item, k -> {
-        defer(k) Ctl::unwind(k)
+        defer? Ctl::unwind(k)
         Gen::Yield<(Nat, T)>::send((index, item))
         index += 1
         Ctl::resume(k)
@@ -181,15 +181,15 @@ pub fn chain<T, @A, @B>(first: Iter<T, @A>, second: Iter<T, @B>) -> Iter<T, @A @
 pub fn zip<A, B, @P, @Q>(a: Iter<A, @P>, b: Iter<B, @Q>) -> Iter<(A, B), @P @Q> {
     Iter::(\-> {
         let Gen::Step::Yielded(first, left) = Gen::start<A, @P>(\-> to_yield(a)) else { return }
-        defer(left) Gen::close(left)
+        defer? Gen::close(left)
         let second = Gen::start<B, @Q>(\-> to_yield(b))
         loop @diverge first as x, left as left_rest, second as step {
-            defer(left_rest) Gen::close(left_rest)
+            defer? Gen::close(left_rest)
             let Gen::Step::Yielded(y, right_rest) = step else { return }
-            defer(right_rest) Gen::close(right_rest)
+            defer? Gen::close(right_rest)
             Gen::Yield<(A, B)>::send((x, y))
             let Gen::Step::Yielded(next_x, next_left) = Gen::next(left_rest) else { return }
-            defer(next_left) Gen::close(next_left)
+            defer? Gen::close(next_left)
             let next_step = Gen::next(right_rest)
             recur(next_x, next_left, next_step)
         }
@@ -200,7 +200,7 @@ pub fn zip<A, B, @P, @Q>(a: Iter<A, @P>, b: Iter<B, @Q>) -> Iter<(A, B), @P @Q> 
 pub fn fold<T, Acc, @P, @F>(it: Iter<T, @P>, init: Acc, f: fn(Acc, T) @F &.. -> Acc) @P @F -> Acc {
     var acc = init
     with @ctl Gen::Yield<T>::send = ^mut \item, k -> {
-        defer(k) Ctl::unwind(k)
+        defer? Ctl::unwind(k)
         acc = f(acc, item)
         Ctl::resume(k)
     }
@@ -223,7 +223,7 @@ pub fn collect<T, @E>(it: Iter<T, @E>) @E -> new []T {
 pub fn find<T, @P, @F>(it: Iter<T, @P>, pred: fn(T) @F &.. -> bool) @P @F -> ?T {
     let out: ?T = {
         with @ctl Gen::Yield<T>::send = \item, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             if pred(item) {
                 Ctl::unwind(k)
                 Some(item)
@@ -246,7 +246,7 @@ pub fn any<T, @P, @F>(it: Iter<T, @P>, pred: fn(T) @F &.. -> bool) @P @F -> bool
 pub fn all<T, @P, @F>(it: Iter<T, @P>, pred: fn(T) @F &.. -> bool) @P @F -> bool {
     let out: bool = {
         with @ctl Gen::Yield<T>::send = \item, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             if !pred(item) {
                 Ctl::unwind(k)
                 false

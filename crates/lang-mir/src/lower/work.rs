@@ -1152,7 +1152,7 @@ impl<'a> Lowering<'a> {
                             builder.bind_param_def(def, value);
                         }
                     }
-                    let result = builder.expr(member_body)?;
+                    let result = builder.expr_at(member_body, true)?;
                     if builder.current.is_some() {
                         builder.return_value(result)?;
                     }
@@ -1183,8 +1183,10 @@ impl<'a> Lowering<'a> {
                 }
             }
             let result = match body {
-                NativeBody::Expression(body) => builder.expr(body)?,
-                NativeBody::Statements(statements) => builder.lower_statements(&statements)?,
+                NativeBody::Expression(body) => builder.expr_at(body, true)?,
+                NativeBody::Statements(statements) => {
+                    builder.lower_statements(&statements, true)?
+                }
                 NativeBody::CtlArmAdapter {
                     op_arity,
                     abort_k_first,
@@ -1527,7 +1529,7 @@ impl<'a> Lowering<'a> {
                     builder.bind_param_def(def, value);
                 }
             }
-            let result = builder.expr(member_body)?;
+            let result = builder.expr_at(member_body, true)?;
             if builder.current.is_some() {
                 builder.return_value(result)?;
             }

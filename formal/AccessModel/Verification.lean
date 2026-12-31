@@ -422,6 +422,12 @@ structure CtlGuarantees : Prop where
   returnAfterDeferRejected : ∀ (st armed : CoreCtl.LinearState) targetId deferScope,
     CoreCtl.armDefer st targetId deferScope = some armed →
       CoreCtl.canReturnAfterDefer armed targetId = false
+  conditionalTargetExact : ∀ (paths : List (List Nat)) owner,
+    CoreCtl.conditionalTarget paths = some owner →
+      paths ≠ [] ∧ ∀ path ∈ paths, path = [owner]
+  transferDisarmsCleanup : ∀ (st next : CoreCtl.LinearState) targetId,
+    CoreCtl.consumeLinear st targetId false = some next →
+      ∀ e ∈ next.entries, e.id = targetId → CoreCtl.runsConditional e = false
 
 structure StackEscapeGuarantees : Prop where
   joinMasksAny : StackEscape.MemDomain.stack.join .any = .any ∧ StackEscape.MemDomain.any.join .stack = .any
@@ -667,7 +673,9 @@ theorem verified : Guarantees where
     fun _ _ => CoreCtl.ctl_forbids_scoped_borrow,
     fun _ => CoreCtl.user_linear_forbids_shared_borrow,
     fun _ _ _ => CoreCtl.non_consuming_defer_cannot_arm,
-    fun _ _ _ _ h => CoreCtl.return_after_defer_consume_rejected h⟩
+    fun _ _ _ _ h => CoreCtl.return_after_defer_consume_rejected h,
+    fun _ _ h => CoreCtl.conditional_target_exact h,
+    fun _ _ _ h => CoreCtl.transfer_disarms_cleanup h⟩
   draft := ⟨fun _ _ _ _ => Draft.prepared_root_sound, fun _ _ _ => Draft.checked_path_recipe_prefixes,
     fun _ _ _ _ _ => Draft.publication_ends_privilege,
     fun _ _ _ _ _ _ _ _ _ _ => Draft.conforming_outside_cannot_escape⟩

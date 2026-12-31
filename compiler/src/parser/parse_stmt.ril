@@ -528,36 +528,13 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
 
 fn parse_defer_stmt() @Parser -> new !<StmtKind, Diagnostic> {
     State::bump_span()
-    let guard = if State::tight_text("(") {
-        let lparen = ^State::open_delim("(", ")", Layout::List)
-        State::skip_lines()
-        if State::is_text(")") {
-            return Err(Diag::error(
-                Code::E0120,
-                lparen,
-                "'defer(...)' requires a linear binding name",
-            ))
-        }
-        let name = ^State::parse_name(Some(Word::Value), false)
-        State::skip_lines()
-        if State::is_text(",") {
-            return Err(Diag::error(
-                Code::E0120,
-                State::cur_span(),
-                "'defer(...)' guards a single linear binding; write separate 'defer(a)' and 'defer(b)' statements",
-            ))
-        }
-        ^State::close_delim(")")
-        Some(name)
-    } else {
-        None
-    }
+    let guarded = State::tight_kind(Kind::Question) && State::eat_kind(Kind::Question)
     let body = if State::is_text("{{") {
         ^Control::parse_block()
     } else {
         ^ParseExpr::parse_expr()
     }
-    Ok(StmtKind::Defer(guard, body))
+    Ok(StmtKind::Defer(guarded, body))
 }
 
 fn parse_with_group() @Parser -> new !<[]Handler, Diagnostic> {

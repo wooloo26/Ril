@@ -72,6 +72,8 @@ fn increment(n: int) -> !<int, str> {
 }
 ```
 
+An unconditional `defer close(h)` consumes `h` on scope exit. Use `defer? close(h)` or `defer? h |> close` if another path can return or consume the resource. The compiler identifies the resource from the cleanup and disarms the entire action on transfer. Both forms participate in the same LIFO cleanup order.
+
 ### Structured loops (`per`, `loop`, `recur`, `leave`, `onward`), phases, and proofs
 
 - `per [ref | via] source [as pat] [, init as acc] [where ...] { ... } [else { ... }]` always terminates over ranges, arrays, `bytes`, maps, and sets (`[per ... -> elem]` / `[per ... -> k: v]` for comprehensions; `meta per` for compile-time unrolling). 0-state `per` steps via `onward` / fallthrough and exits via `leave [val]` + optional `else`; 1-state `per` folds via `onward next` / tail expression and returns the final state.

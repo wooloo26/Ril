@@ -522,29 +522,7 @@ impl Checker<'_> {
         let body_span = self.ast(env.ctx.file).expr(body).span;
         let is_outer_span =
             |s: Span| !(s.file == span.file && s.start >= span.start && s.end <= span.end);
-        let mut outer_must_consume: HashSet<lang_hir::DefinitionId> = HashSet::new();
-        for (_, id) in self.hir.references_within(body_span) {
-            let def = self.hir.definition(id);
-            if def.kind == lang_hir::DefinitionKind::Local
-                && is_outer_span(def.name.span)
-                && let Some(ty) = self.bindings.get(&id).cloned()
-                && self.is_must_consume_ty(&local, &ty)
-            {
-                outer_must_consume.insert(id);
-            }
-        }
-        let mut consumed_linear: HashSet<lang_hir::DefinitionId> = HashSet::new();
-        let mut borrowed_linear: HashSet<lang_hir::DefinitionId> = HashSet::new();
-        if !outer_must_consume.is_empty() {
-            self.collect_closure_linear_uses(
-                &local,
-                body,
-                &outer_must_consume,
-                false,
-                &mut consumed_linear,
-                &mut borrowed_linear,
-            );
-        }
+        let (consumed_linear, borrowed_linear) = self.linear_captures(&local, span, body);
         let borrowed_linear_only: HashSet<lang_hir::DefinitionId> = borrowed_linear
             .difference(&consumed_linear)
             .copied()
@@ -756,6 +734,46 @@ impl Checker<'_> {
             postconditions: closure_postconditions,
             ..unknown_callable()
         }))
+    }
+
+    /// Collect outer linear roots by use, excluding local temporaries and
+    /// distinguishing by-value use from observing the same resource.
+    pub(crate) fn linear_captures(
+        &mut self,
+        env: &Env,
+        span: Span,
+        body: ExprId,
+    ) -> (
+        HashSet<lang_hir::DefinitionId>,
+        HashSet<lang_hir::DefinitionId>,
+    ) {
+        let body_span = self.ast(env.ctx.file).expr(body).span;
+        let is_outer_span =
+            |s: Span| !(s.file == span.file && s.start >= span.start && s.end <= span.end);
+        let mut outer_must_consume: HashSet<lang_hir::DefinitionId> = HashSet::new();
+        for (_, id) in self.hir.references_within(body_span) {
+            let def = self.hir.definition(id);
+            if def.kind == lang_hir::DefinitionKind::Local
+                && is_outer_span(def.name.span)
+                && let Some(ty) = self.bindings.get(&id).cloned()
+                && self.is_must_consume_ty(env, &ty)
+            {
+                outer_must_consume.insert(id);
+            }
+        }
+        let mut consumed_linear: HashSet<lang_hir::DefinitionId> = HashSet::new();
+        let mut borrowed_linear: HashSet<lang_hir::DefinitionId> = HashSet::new();
+        if !outer_must_consume.is_empty() {
+            self.collect_closure_linear_uses(
+                env,
+                body,
+                &outer_must_consume,
+                false,
+                &mut consumed_linear,
+                &mut borrowed_linear,
+            );
+        }
+        (consumed_linear, borrowed_linear)
     }
 
     fn collect_closure_linear_uses(

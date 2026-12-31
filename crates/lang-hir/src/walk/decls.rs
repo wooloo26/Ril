@@ -184,10 +184,7 @@ impl Walk<'_> {
                 }
                 self.bind_pattern(binding.pattern, false);
             }
-            StmtKind::Defer { guard, body } => {
-                if let Some(name) = guard {
-                    self.resolve_name(name);
-                }
+            StmtKind::Defer { body, .. } => {
                 let prev_funcs = std::mem::take(&mut self.funcs);
                 let prev_recurs = std::mem::take(&mut self.recurs);
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);

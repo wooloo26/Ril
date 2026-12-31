@@ -658,9 +658,9 @@ fn run_driver_session<T, @E>(
 ) @Task @Sync @Net::Tcp @Tls::Engine @E -> T {
     let is_client = config.is_client
     let (tcp_r, tcp_w) = Net::Tcp::split(tcp)
-    defer(tcp_r) Net::Tcp::close_reader(tcp_r)
-    defer(tcp_w) Net::Tcp::close_writer(tcp_w)
-    defer(tls_opt) close_driver_tls(tls_opt)
+    defer? Net::Tcp::close_reader(tcp_r)
+    defer? Net::Tcp::close_writer(tcp_w)
+    defer? close_driver_tls(tls_opt)
 
     let driver_q: AsyncQueue<DriverEvent> = queue_create()
     let rx_q: AsyncQueue<RxItem> = queue_create()
@@ -953,7 +953,7 @@ pub fn connect<T, @E>(
         Ok(s) -> s
         Err(e) -> return Http::fail_net(e)
     }
-    defer(tcp) Net::Tcp::close_stream(tcp)
+    defer? Net::Tcp::close_stream(tcp)
 
     let tls_opt = if use_tls {
         let cfg = tls_config ?? Tls::Config::(.{ server_name: parsed._.host, alpn: ["http/1.1"] })
@@ -965,7 +965,7 @@ pub fn connect<T, @E>(
     } else {
         DriverTls::Plain
     }
-    defer(tls_opt) close_driver_tls(tls_opt)
+    defer? close_driver_tls(tls_opt)
 
     let mut pt_buf: []U8 = []
     ^handshake_driver_tls(ref tcp, ref tls_opt, mut pt_buf)
@@ -1023,7 +1023,7 @@ pub fn accept<T, @E>(
     tls_config: ?Tls::ServerConfig = None,
     max_payload: U62 = 16777216,
 ) @Task @Sync @Net::Tcp @Tls::Engine @E -> !<T, Http::Error> {
-    defer(tcp) Net::Tcp::close_stream(tcp)
+    defer? Net::Tcp::close_stream(tcp)
 
     let tls_opt = match tls_config {
         Some(cfg) -> {
@@ -1035,7 +1035,7 @@ pub fn accept<T, @E>(
         }
         None -> DriverTls::Plain
     }
-    defer(tls_opt) close_driver_tls(tls_opt)
+    defer? close_driver_tls(tls_opt)
 
     let mut pt_buf: []U8 = []
     ^handshake_driver_tls(ref tcp, ref tls_opt, mut pt_buf)

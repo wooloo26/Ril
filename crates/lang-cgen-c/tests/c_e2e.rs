@@ -2664,7 +2664,7 @@ fn maybe_init(fail: bool) -> !<(), U8> {
 
 fn open_buf(fill |> U8, fail: bool) @io -> !<Sys::Buffer<U8>, U8> {
     let Ok(mut b) = Sys::Buffer::alloc<U8>(4, fill) else { Sys::exit_immediate(12) }
-    defer(b) Sys::Buffer::free(b)
+    defer? Sys::Buffer::free(b)
     ^maybe_init(fail)
     b[0] = fill
     Ok(b)
@@ -3497,7 +3497,7 @@ fn run_ring() @io -> I32 {{
                         return 4
                     }}
                 }}
-                defer(op) Ring<Host>::cancel(op)
+                defer? Ring<Host>::cancel(op)
                 Ring<Host>::wait(ref op)
                 match Ring<Host>::finish(op) {{
                     Ok(.{{ count: n, buffer: buf }}) -> {{
@@ -3530,7 +3530,7 @@ fn run_ring() @io -> I32 {{
                     return 4
                 }}
             }}
-            defer(op) Ring<Host>::cancel(op)
+            defer? Ring<Host>::cancel(op)
             Ring<Host>::wait(ref op)
             match Ring<Host>::finish(op) {{
                 Ok(.{{ count: n, buffer: buf }}) -> {{

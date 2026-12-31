@@ -643,7 +643,7 @@ pub enum StmtKind {
     Import(Import),
     Binding(Box<Binding>),
     Defer {
-        guard: Option<Name>,
+        guarded: bool,
         body: ExprId,
     },
     With(Vec<Handler>),

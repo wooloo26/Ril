@@ -62,7 +62,16 @@ def examples : List (String × Bool) :=
       (armDeferIfConsumes userLinearState 2 1 false).isNone &&
       (armDeferIfConsumes userLinearState 2 1 true).isSome &&
       canCrossUnhandledCtl armedUserLinear &&
-      !canReturnAfterDefer armedUserLinear 2)]
+      !canReturnAfterDefer armedUserLinear 2),
+   ("conditional cleanup infers exactly one outer binding on every path",
+      conditionalTarget [[2], [2]] == some 2 &&
+      (conditionalTarget [[2], []]).isNone &&
+      (conditionalTarget [[2], [2, 3]]).isNone &&
+      (conditionalTarget [[2], [3]]).isNone),
+   ("transferring an armed entry suppresses the whole cleanup",
+      armedUserLinear.entries.any runsConditional &&
+      ((consumeLinear armedUserLinear 2 false).any fun next =>
+        !(next.entries.any runsConditional)))]
 
 theorem examples_all_pass : examples.all Prod.snd = true := by decide +kernel
 

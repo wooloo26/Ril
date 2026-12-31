@@ -230,4 +230,47 @@ theorem return_after_defer_consume_rejected
       rfl
     · simp at h
 
+/-- Each normal cleanup path lists the outer bindings it consumes, after
+grouping their linear components by binding. Locals and reads do not count. -/
+def conditionalTarget (paths : List (List Nat)) : Option Nat :=
+  match paths with
+  | [owner] :: rest =>
+    if rest.all (· == [owner]) then some owner else none
+  | _ => none
+
+theorem conditional_target_exact {paths : List (List Nat)} {owner : Nat}
+    (h : conditionalTarget paths = some owner) :
+    paths ≠ [] ∧ ∀ path ∈ paths, path = [owner] := by
+  unfold conditionalTarget at h
+  split at h
+  · rename_i key rest
+    split at h
+    · rename_i same
+      cases h
+      simp only [List.all_eq_true, beq_iff_eq] at same
+      exact ⟨List.cons_ne_nil _ _, fun path mem =>
+        (List.mem_cons.mp mem).elim id (same path)⟩
+    · contradiction
+  · contradiction
+
+/-- A guarded action is executed only for a live entry at this exit. -/
+def runsConditional (e : LinearEntry) : Bool :=
+  e.armedDefer.isSome && !e.consumed
+
+theorem transfer_disarms_cleanup {st next : LinearState} {targetId : Nat}
+    (h : consumeLinear st targetId false = some next) :
+    ∀ e ∈ next.entries, e.id = targetId → runsConditional e = false := by
+  unfold consumeLinear at h
+  simp only [Bool.false_eq_true, ↓reduceIte] at h
+  split at h
+  · contradiction
+  · split at h
+    · contradiction
+    · cases h
+      intro e mem he
+      obtain ⟨previous, _, rfl⟩ := List.mem_map.mp mem
+      by_cases owner : previous.id = targetId
+      · simp [runsConditional, owner]
+      · simp [owner] at he
+
 end AccessModel.CoreCtl

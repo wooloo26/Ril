@@ -294,7 +294,7 @@ pub sub Stream {
                 var alpn: None,
             }),
         })
-        defer(stream) close(stream)
+        defer? close(stream)
         ^drive_handshake(mut stream)
         Ok(stream)
     }

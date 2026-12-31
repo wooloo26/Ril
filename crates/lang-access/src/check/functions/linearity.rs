@@ -563,9 +563,12 @@ impl GenericLinearityWalker<'_> {
                                 self.mark_drop(self.analyzer.ty(self.ast.expr(*expr).span));
                             }
                         }
-                        StmtKind::Defer { guard, body: expr } => {
-                            if let Some(t_name) = guard
-                                && let Some(t_def) = self.analyzer.definition(t_name.span)
+                        StmtKind::Defer { body: expr, .. } => {
+                            if let Some(&t_def) = self
+                                .analyzer
+                                .program
+                                .defer_targets
+                                .get(&self.ast.stmt(stmt_id).span)
                             {
                                 if block_guarded.insert(t_def) {
                                     *self.guarded_counts.entry(t_def).or_insert(0) += 1;

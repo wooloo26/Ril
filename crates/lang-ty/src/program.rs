@@ -578,6 +578,9 @@ pub struct TypedProgram {
     pub named_call_arguments: HashMap<Span, Vec<Option<lang_syntax::syntax::ExprId>>>,
     pub slice_view_coercions: HashMap<Span, SliceViewKind>,
     pub closure_consumed_linear: HashMap<Span, Vec<DefinitionId>>,
+    /// The unique by-value capture of a conditional cleanup. The access
+    /// pass separately proves complete consumption on every normal exit.
+    pub defer_targets: HashMap<Span, DefinitionId>,
     pub interrupt_fns: BTreeMap<DefinitionId, String>,
     pub static_init_constants: HashSet<DefinitionId>,
     pub var_bindings: HashSet<DefinitionId>,
@@ -691,6 +694,7 @@ impl TypedProgram {
             named_call_arguments: HashMap::new(),
             slice_view_coercions: HashMap::new(),
             closure_consumed_linear: HashMap::new(),
+            defer_targets: HashMap::new(),
             interrupt_fns: BTreeMap::new(),
             static_init_constants: HashSet::new(),
             var_bindings: HashSet::new(),

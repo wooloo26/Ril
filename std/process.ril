@@ -310,7 +310,7 @@ pub fn signal_host<T, @E>(action: fn() @Signal @E &.. -> via T) @Task @io @E @gc
     let tok = signal_host_enter_raw()
     defer signal_host_exit_raw(tok)
     with @ctl Signal::wait = \sig, k -> {
-        defer(k) Ctl::unwind(k)
+        defer? Ctl::unwind(k)
         signal_host_wait_raw(signal_code(sig))
         Ctl::resume(k)
     }
@@ -363,7 +363,7 @@ pub fn signal_simulate<T, @E>(
         }
     })
     with @ctl Signal::wait = \sig, k -> {
-        defer(k) Ctl::unwind(k)
+        defer? Ctl::unwind(k)
         let (cur_counts, start_ver) = Task::Watch::latest(rx)
         if get_count(cur_counts, sig) > get_count(ref consumed, sig) {
             bump_count(mut consumed, sig)

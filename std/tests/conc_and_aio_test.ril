@@ -416,7 +416,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
                 Test::fail(Fd::message(error))
             }
         }
-        defer(op) Ring<Simulated>::cancel(op)
+        defer? Ring<Simulated>::cancel(op)
         Ring<Simulated>::wait(ref op)
         match Ring<Simulated>::finish(op) {
             Ok(.{ count: n, buffer: out_buf }) -> {
@@ -448,7 +448,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
                     Test::fail(Fd::message(error))
                 }
             }
-            defer(op2) Ring<Simulated>::cancel(op2)
+            defer? Ring<Simulated>::cancel(op2)
             Ring<Simulated>::wait(ref op2)
             match Ring<Simulated>::finish(op2) {
                 Ok(.{ count: n, buffer: b }) -> {
@@ -491,7 +491,7 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
                 Test::fail(Fd::message(error))
             }
         }
-        defer(wop) Ring<Host>::cancel(wop)
+        defer? Ring<Host>::cancel(wop)
         Ring<Host>::wait(ref wop)
         match Ring<Host>::finish(wop) {
             Ok(.{ count: n, buffer: buf }) -> {
@@ -520,7 +520,7 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
                 Test::fail(Fd::message(error))
             }
         }
-        defer(rop) Ring<Host>::cancel(rop)
+        defer? Ring<Host>::cancel(rop)
         Ring<Host>::wait(ref rop)
         match Ring<Host>::finish(rop) {
             Ok(.{ count: n, buffer: buf }) -> {
@@ -652,7 +652,7 @@ fn test_ring_with_host_cooperative_in_conc() @io -> () {
                 Test::fail(Fd::message(error))
             }
         }
-        defer(wop) Ring<Host>::cancel(wop)
+        defer? Ring<Host>::cancel(wop)
         Ring<Host>::wait(ref wop)
         match Ring<Host>::finish(wop) {
             Ok(.{ count: n, buffer: buf }) -> {
@@ -860,12 +860,12 @@ fn test_piped_child_wait_fd_poll_many_and_host_signal() @io -> () {
             Err(e) -> panic("spawn_piped failed: {Process::message(e)}")
         }
         let .{ child, stdin: opt_in, stdout: opt_out, stderr: opt_err } = piped
-        defer(child) Process::Child::cleanup(child)
+        defer? Process::Child::cleanup(child)
         if let Some(efd) = opt_err {
             Fd::close(efd)
         }
         let Some(in_fd) = opt_in else { panic("missing stdin pipe") }
-        defer(in_fd) Fd::close(in_fd)
+        defer? Fd::close(in_fd)
         let Some(out_fd) = opt_out else { panic("missing stdout pipe") }
         defer Fd::close(out_fd)
 
@@ -1256,7 +1256,7 @@ fn test_task_spawn_and_join_linear_move_and_prestart_cancel_zero_leak() -> () {
         --    outer `defer(h)` is disarmed and the child fiber's armed `defer` MUST run (zero leak).
         {
             let h1 = TrackedLinearHandle::(101)
-            defer(h1) release_tracked_handle(h1, log)
+            defer? release_tracked_handle(h1, log)
             with Task::scope() as mut s
             let _child = Task::spawn(mut s, \-> {
                 defer release_tracked_handle(h1, log)
@@ -1271,7 +1271,7 @@ fn test_task_spawn_and_join_linear_move_and_prestart_cancel_zero_leak() -> () {
             let Ok(buf) = Sys::Buffer::alloc<U8>(32, 7) else {
                 panic("alloc buf failed")
             }
-            defer(buf) Sys::Buffer::free(buf)
+            defer? Sys::Buffer::free(buf)
             with Task::scope() as mut s
             let _child = Task::spawn(mut s, \-> {
                 defer {
@@ -1317,11 +1317,11 @@ fn test_ring_with_independent_simulated_completions() @io -> () {
             defer Fd::close(fd)
             submit(ref fd)
         })
-        defer(first) Ring<Simulated>::cancel(first)
+        defer? Ring<Simulated>::cancel(first)
         let fd = open()
         defer Fd::close(fd)
         let second = submit(ref fd)
-        defer(second) Ring<Simulated>::cancel(second)
+        defer? Ring<Simulated>::cancel(second)
         check(first, 2, 'A')
         check(second, 1, 'B')
     })

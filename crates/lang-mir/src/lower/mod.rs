@@ -929,6 +929,9 @@ pub(super) type TailNode = (DefinitionId, BTreeMap<DefinitionId, Ty>);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) enum ScopeAction {
+    // Preserve lexical scope indices when an outer guard is discharged
+    // from inside a nested block, loop, or exception handler.
+    Disarmed,
     PopHandler(Option<BlockId>),
     LeaveFnHandler,
     AbortDraft(Register),
@@ -1908,8 +1911,8 @@ impl<'a> Builder<'_, 'a> {
         }
         let mut next = end;
         for action in &scopes {
-            let block = self.block(0);
             let (target, arguments, cleanup) = match action.clone() {
+                ScopeAction::Disarmed => continue,
                 ScopeAction::PopHandler(_) => {
                     (Target::Runtime(RuntimeOp::HandlerPop), Vec::new(), false)
                 }
@@ -1954,6 +1957,7 @@ impl<'a> Builder<'_, 'a> {
                     ..
                 } => (Target::Function(function), capture_args, true),
             };
+            let block = self.block(0);
             self.term_at(
                 block,
                 Terminator::Invoke {
@@ -1975,6 +1979,7 @@ impl<'a> Builder<'_, 'a> {
         while self.scopes.len() > depth {
             if let Some(action) = self.scopes.pop() {
                 match action {
+                    ScopeAction::Disarmed => continue,
                     ScopeAction::PopHandler(_) => {
                         self.runtime(RuntimeOp::HandlerPop, Vec::new());
                     }
@@ -2018,15 +2023,12 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn disarm_linear_defer(&mut self, def_id: DefinitionId) {
-        self.scopes.retain(|action| {
-            !matches!(
-                action,
-                ScopeAction::Defer {
-                    disarm_target: Some(id),
-                    ..
-                } if *id == def_id
-            )
-        });
+        for action in &mut self.scopes {
+            if matches!(action, ScopeAction::Defer { disarm_target: Some(id), .. } if *id == def_id)
+            {
+                *action = ScopeAction::Disarmed;
+            }
+        }
     }
 
     pub(super) fn disarm_consumed_expr(&mut self, expr_id: TirExprId) {
@@ -2065,25 +2067,20 @@ impl<'a> Builder<'_, 'a> {
             self.scopes = pre_branch;
             return;
         }
-        self.scopes = pre_branch
-            .into_iter()
-            .filter(|action| match action {
+        self.scopes = pre_branch;
+        for (slot, action) in self.scopes.iter_mut().enumerate() {
+            if matches!(
+                action,
                 ScopeAction::Defer {
-                    disarm_target: Some(id),
+                    disarm_target: Some(_),
                     ..
-                } => reaching.iter().any(|branch| {
-                    branch.iter().any(|b| {
-                        matches!(
-                            b,
-                            ScopeAction::Defer {
-                                disarm_target: Some(bid),
-                                ..
-                            } if bid == id
-                        )
-                    })
-                }),
-                _ => true,
-            })
-            .collect();
+                }
+            ) && reaching
+                .iter()
+                .all(|branch| matches!(branch.get(slot), Some(ScopeAction::Disarmed)))
+            {
+                *action = ScopeAction::Disarmed;
+            }
+        }
     }
 }

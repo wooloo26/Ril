@@ -384,15 +384,10 @@ impl<'a> TirLowerer<'a> {
                     }
                 }
             }
-            StmtKind::Defer { guard, body } => {
-                let disarm_target = guard
-                    .as_ref()
-                    .and_then(|g| self.typed.hir.resolve(g.span).and_then(|r| r.definition()));
-                TirStmt::Defer {
-                    expr: self.lower_expr(file, *body),
-                    disarm_target,
-                }
-            }
+            StmtKind::Defer { body, .. } => TirStmt::Defer {
+                expr: self.lower_expr(file, *body),
+                disarm_target: self.typed.defer_targets.get(&span).copied(),
+            },
             StmtKind::With(handlers) => TirStmt::With(
                 handlers
                     .iter()

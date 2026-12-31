@@ -385,7 +385,7 @@ fn prepare_handle(db_h: U64, sql: str) @io -> !<Stmt, Error> {
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn prepare_bound(db_h: U64, sql: str, params: []Value) @io -> !<Stmt, Error> {
     let stmt = ^prepare_handle(db_h, sql)
-    defer(stmt) finalize(stmt)
+    defer? finalize(stmt)
     ^bind_all(ref stmt, params)
     Ok(stmt)
 }
@@ -436,7 +436,7 @@ pub fn open(path: str, options: OpenOptions = OpenOptions::(.{})) @io -> !<Db, E
         return Err(Error::OpenFailed(msg))
     }
     let db = Db::(.{ handle: h })
-    defer(db) close(db)
+    defer? close(db)
     if options._.foreign_keys {
         ^exec(ref db, "PRAGMA foreign_keys = ON;")
     }

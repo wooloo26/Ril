@@ -695,15 +695,9 @@ mut fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             hash_opt_expr(ast, mut h, b.fallback)
             mix_bool(mut h, b.is_meta)
         }
-        StmtKind::Defer(guard, e) -> {
+        StmtKind::Defer(guarded, e) -> {
             mix(mut h, 8)
-            match guard {
-                Some(g) -> {
-                    mix_bool(mut h, true)
-                    mix_name(mut h, g)
-                }
-                None -> mix_bool(mut h, false)
-            }
+            mix_bool(mut h, guarded)
             hash_expr(ast, mut h, e)
         }
         StmtKind::With(hds) -> {

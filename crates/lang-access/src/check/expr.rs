@@ -149,131 +149,39 @@ impl Analyzer<'_> {
                     self.discard(ledger, &value);
                 }
             }
-            StmtKind::Defer { guard, body } => {
-                let mut guard_decl: Option<Span> = None;
-                let mut auto_disarm: Vec<LinearOccurrence> = Vec::new();
-                let mut arm_ledger: Option<Ledger> = None;
-                let pending: Vec<_> = ledger.pending_linear().cloned().collect();
+            StmtKind::Defer { guarded, body } => {
+                let mut guard_decl = None;
+                let mut auto_disarm = Vec::new();
+                let mut arm_ledger = None;
                 if ctx.reachable && !ctx.probing_defer {
-                    if let Some(guard_name) = guard {
-                        if let Some(target_def) = self.definition(guard_name.span) {
-                            let def = self.program.hir.definition(target_def);
-                            let decl = def.name.span;
-                            if def.kind != DefinitionKind::Local {
-                                self.error(
-                                    Code::E0625,
-                                    guard_name.span,
-                                    "defer guard must name a local linear binding",
-                                );
-                            } else if let Some(slot) = ledger.slots.get(&decl) {
-                                let guard_occs: Vec<_> =
-                                    slot.value.all_linear().into_iter().collect();
-                                if slot.variable {
-                                    self.error(
-                                        Code::E0625,
-                                        guard_name.span,
-                                        "defer guard cannot name a reassignable 'var' binding",
-                                    );
-                                } else if guard_occs.is_empty() {
-                                    self.error(
-                                        Code::E0625,
-                                        guard_name.span,
-                                        "defer guard must name a live must-consume linear binding",
-                                    );
-                                } else if guard_occs
-                                    .iter()
-                                    .any(|occ| ledger.linear_consumed.contains(occ))
-                                {
-                                    self.error(
-                                        Code::E0549,
-                                        guard_name.span,
-                                        format!(
-                                            "linear binding '{}' is already consumed",
-                                            guard_name.value
-                                        ),
-                                    );
-                                } else if guard_occs
-                                    .iter()
-                                    .any(|occ| ledger.linear_armed.contains_key(occ))
-                                {
-                                    self.error(
-                                        Code::E0625,
-                                        guard_name.span,
-                                        format!(
-                                            "linear binding '{}' is already guarded by an active defer",
-                                            guard_name.value
-                                        ),
-                                    );
-                                } else {
-                                    let cp = self.checkpoint();
-                                    let mut probe_ctx = ctx.clone();
-                                    probe_ctx.probing_defer = true;
-                                    probe_ctx.scope = node.span;
-                                    probe_ctx.no_ctl = Some(node.span);
-                                    probe_ctx.defers.clear();
-                                    probe_ctx.reachable = true;
-                                    let mut probe = ledger.clone();
-                                    let _ = self.expr(&mut probe_ctx, &mut probe, *body);
-                                    self.rollback(cp);
-                                    let consumes_guard = guard_occs
-                                        .iter()
-                                        .all(|occ| probe.linear_consumed.contains(occ));
-                                    let consumes_other = pending.iter().any(|occ| {
-                                        !guard_occs.contains(occ)
-                                            && probe.linear_consumed.contains(occ)
-                                    });
-                                    if !consumes_guard {
-                                        self.error(
-                                            Code::E0625,
-                                            node.span,
-                                            format!(
-                                                "guarded 'defer({})' body must consume '{}' on every normal exit path",
-                                                guard_name.value, guard_name.value
-                                            ),
-                                        );
-                                    } else if consumes_other {
-                                        self.error(
-                                            Code::E0625,
-                                            node.span,
-                                            format!(
-                                                "guarded 'defer({})' body cannot consume other outer linear bindings",
-                                                guard_name.value
-                                            ),
-                                        );
-                                    } else {
-                                        for occ in &guard_occs {
-                                            ledger.linear_armed.insert(occ.clone(), node.span);
-                                            ledger
-                                                .linear_auto_disarm
-                                                .insert(occ.clone(), node.span);
-                                        }
-                                        guard_decl = Some(decl);
-                                        auto_disarm = guard_occs;
-                                        arm_ledger = Some(ledger.clone());
-                                    }
-                                }
-                            } else {
-                                self.error(
-                                    Code::E0625,
-                                    guard_name.span,
-                                    "defer guard must name a live must-consume linear binding",
-                                );
-                            }
-                        }
-                    } else if !pending.is_empty() {
+                    let pending: Vec<_> = ledger.pending_linear().cloned().collect();
+                    if *guarded || !pending.is_empty() {
                         let cp = self.checkpoint();
                         let mut probe_ctx = ctx.clone();
                         probe_ctx.probing_defer = true;
                         probe_ctx.scope = node.span;
                         probe_ctx.no_ctl = Some(node.span);
                         probe_ctx.defers.clear();
-                        probe_ctx.reachable = true;
                         let mut probe = ledger.clone();
                         let _ = self.expr(&mut probe_ctx, &mut probe, *body);
                         self.rollback(cp);
-                        for occ in pending {
-                            if probe.linear_consumed.contains(&occ) {
-                                ledger.linear_armed.insert(occ, node.span);
+                        if *guarded {
+                            if let Some((decl, occurrences)) =
+                                self.conditional_cleanup(node.span, ledger, &probe)
+                            {
+                                for occ in &occurrences {
+                                    ledger.linear_armed.insert(occ.clone(), node.span);
+                                    ledger.linear_auto_disarm.insert(occ.clone(), node.span);
+                                }
+                                guard_decl = Some(decl);
+                                auto_disarm = occurrences;
+                                arm_ledger = Some(ledger.clone());
+                            }
+                        } else {
+                            for occ in pending {
+                                if probe.linear_consumed.contains(&occ) {
+                                    ledger.linear_armed.insert(occ, node.span);
+                                }
                             }
                         }
                     }
@@ -306,6 +214,74 @@ impl Analyzer<'_> {
             | StmtKind::Error => {}
         }
         Datum::default()
+    }
+
+    fn conditional_cleanup(
+        &mut self,
+        span: Span,
+        ledger: &Ledger,
+        probe: &Ledger,
+    ) -> Option<(Span, Vec<LinearOccurrence>)> {
+        let Some(&target) = self.program.defer_targets.get(&span) else {
+            self.error(
+                Code::E0625,
+                span,
+                "defer? must consume exactly one outer linear binding",
+            );
+            return None;
+        };
+        let name = &self.program.hir.definition(target).name;
+        let Some(slot) = ledger.slots.get(&name.span) else {
+            self.error(Code::E0625, span, "defer? requires a live linear binding");
+            return None;
+        };
+        let occurrences = slot.value.all_linear();
+        if slot.variable || occurrences.is_empty() {
+            self.error(
+                Code::E0625,
+                span,
+                "defer? requires a non-reassignable linear binding",
+            );
+        } else if occurrences
+            .iter()
+            .any(|o| ledger.linear_consumed.contains(o))
+        {
+            self.error(
+                Code::E0549,
+                span,
+                format!("'{}' is already consumed", name.value),
+            );
+        } else if occurrences
+            .iter()
+            .any(|o| ledger.linear_armed.contains_key(o))
+        {
+            self.error(
+                Code::E0625,
+                span,
+                format!("'{}' already has an active cleanup", name.value),
+            );
+        } else if !occurrences
+            .iter()
+            .all(|o| probe.linear_consumed.contains(o))
+        {
+            self.error(
+                Code::E0625,
+                span,
+                format!("defer? must consume '{}' on every normal exit", name.value),
+            );
+        } else if ledger
+            .pending_linear()
+            .any(|o| !occurrences.contains(o) && probe.linear_consumed.contains(o))
+        {
+            self.error(
+                Code::E0625,
+                span,
+                "defer? cannot consume another outer linear binding",
+            );
+        } else {
+            return Some((name.span, occurrences.into_iter().collect()));
+        }
+        None
     }
 
     fn record_hole_access(&mut self, ctx: &Context, ledger: &Ledger, span: Span) {
@@ -776,13 +752,13 @@ impl Analyzer<'_> {
                                 prior_holds: 0,
                                 prior_defers: 0,
                                 exiting_function: true,
-                                tail_return: false,
+                                tail_return: true,
                                 in_tail_branch: false,
                             },
                         )
                     })
                     .unwrap_or_default();
-                if ctx.reachable {
+                if ctx.reachable && !ledger.no_continuation {
                     self.record_via_callable_coercion(ctx, span, &value);
                     self.run_defers_with_escaping(ctx, ledger, 0, &[&value]);
                     self.check_live(

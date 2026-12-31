@@ -117,7 +117,7 @@ pub fn simulate<T, @E>(
             Ok(ready(buffer, count))
         }
         @ctl Ring<Simulated>::wait = \ref _op, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             if latency_ms > 0 {
                 Time::sleep_ms(latency_ms)
             }

@@ -2,6 +2,13 @@ use super::*;
 
 impl<'a> Builder<'_, 'a> {
     pub(super) fn expr(&mut self, id: TirExprId) -> Result<Register> {
+        self.expr_at(id, false)
+    }
+
+    // Like the access pass, finish each returning branch with the set of
+    // cleanups live on that path. A join would lose which arm handed off a
+    // linear result. Only propagate tail position through transparent nodes.
+    pub(super) fn expr_at(&mut self, id: TirExprId, tail: bool) -> Result<Register> {
         let node = self.tir().expr(id);
         let depth = node.narrowing_depth;
         let is_never = node
@@ -9,7 +16,17 @@ impl<'a> Builder<'_, 'a> {
             .as_ref()
             .is_some_and(|ty| self.concrete(ty) == Ty::Never);
         let first_new_reg = self.function.registers;
-        let mut value = self.expr_impl(id)?;
+        let return_here = tail
+            && self.scopes.iter().any(|action| {
+                matches!(
+                    action,
+                    ScopeAction::Defer {
+                        disarm_target: Some(_),
+                        ..
+                    }
+                )
+            });
+        let mut value = self.expr_impl(id, tail && depth == 0)?;
         if is_never {
             self.terminate(Terminator::Unreachable);
             return Ok(value);
@@ -64,10 +81,14 @@ impl<'a> Builder<'_, 'a> {
                 }
             }
         }
+        if return_here && self.current.is_some() {
+            self.disarm_consumed_expr(id);
+            self.return_value(value)?;
+        }
         Ok(value)
     }
 
-    pub(super) fn expr_impl(&mut self, id: TirExprId) -> Result<Register> {
+    fn expr_impl(&mut self, id: TirExprId, tail: bool) -> Result<Register> {
         if self.current.is_none() {
             return Ok(self.register());
         }
@@ -132,7 +153,7 @@ impl<'a> Builder<'_, 'a> {
                     Err(self.unsupported(span, "namespace as a value"))
                 }
             }
-            TirExpr::Block { stmts, .. } => self.lower_statements(stmts),
+            TirExpr::Block { stmts, .. } => self.lower_statements(stmts, tail),
             TirExpr::Derive {
                 base,
                 draft_def,
@@ -201,7 +222,7 @@ impl<'a> Builder<'_, 'a> {
                     Ok(self.unit())
                 }
             }
-            TirExpr::Transparent(inner) => self.expr(*inner),
+            TirExpr::Transparent(inner) => self.expr_at(*inner, tail),
             TirExpr::Unary {
                 op: TirUnaryOp::Neg,
                 value: val_id,
@@ -329,7 +350,7 @@ impl<'a> Builder<'_, 'a> {
                 yes,
                 no,
                 ..
-            } => self.conditional(*is_meta, cond, *yes, *no, span),
+            } => self.conditional(*is_meta, cond, *yes, *no, span, tail),
             TirExpr::Per {
                 source,
                 pattern,
@@ -376,11 +397,14 @@ impl<'a> Builder<'_, 'a> {
                 mode,
                 value,
                 arms,
-            } => self.match_expr(*is_meta, *mode, *value, arms, span),
-            TirExpr::GuardMatch { is_meta, arms } => self.guard_match(*is_meta, arms, span),
+            } => self.match_expr(*is_meta, *mode, *value, arms, span, tail),
+            TirExpr::GuardMatch { is_meta, arms } => self.guard_match(*is_meta, arms, span, tail),
             TirExpr::Return(value) => {
                 let reg = if let Some(val_expr) = value {
-                    let reg = self.expr(*val_expr)?;
+                    let reg = self.expr_at(*val_expr, true)?;
+                    if self.current.is_none() {
+                        return Ok(reg);
+                    }
                     self.disarm_consumed_expr(*val_expr);
                     reg
                 } else {
@@ -933,7 +957,11 @@ impl<'a> Builder<'_, 'a> {
         }
     }
 
-    pub(super) fn lower_statements(&mut self, statements: &[TirStmtId]) -> Result<Register> {
+    pub(super) fn lower_statements(
+        &mut self,
+        statements: &[TirStmtId],
+        tail: bool,
+    ) -> Result<Register> {
         let scope_depth = self.scopes.len();
         let names: Vec<_> = self.locals.keys().copied().collect();
         let mut result = self.unit();
@@ -949,7 +977,14 @@ impl<'a> Builder<'_, 'a> {
                 result = self.lower_with_ctl(handlers, rest, stmt_node.span)?;
                 break;
             }
-            result = self.statement(stmt_id)?;
+            result = if tail
+                && index + 1 == statements.len()
+                && let TirStmt::Expr(expr) = stmt_node.kind
+            {
+                self.expr_at(expr, true)?
+            } else {
+                self.statement(stmt_id)?
+            };
         }
         if self.current.is_some()
             && let Some(&last_stmt) = statements.last()

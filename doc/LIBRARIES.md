@@ -24,7 +24,7 @@ A package named `p` starts at `src/p.ril`. Omit `[package].entry` for libraries.
 ## Public APIs
 
 - Name modules with `snake_case` nouns, types with `PascalCase` and operations with precise verbs. Keep familiar abbreviations (`len`, `id`, `ms`, `utf8`) and spell out uncommon ones. Put units in names where ambiguous. Import a module once when it exposes a matching type, as in `use std/fd` with `fd: Fd` and `Fd::raw(ref fd)`.
-- Put data first for `|>`. Use `ref` for live reads, `mut` for writes and `via` to preserve the caller's mode. Use `linear` for resources and guard fallible setup with `defer(handle) cleanup(handle)`.
+- Put data first for `|>`. Use `ref` for live reads, `mut` for writes and `via` to preserve the caller's mode. Use `linear` for resources and guard fallible setup with `defer? cleanup(handle)`.
 - Use `?T` for absence and `!<T, Error>` for failure. Give errors named variants and a `message` function. Document partial writes, EOF, rounding, saturation and resource consumption in leading `--` comments.
 - Use ordinary sums for dynamic data, `meta` for known schemas and [GADTs](SPEC.md#type-indexed-sums-pure-gadt) when a request determines its result type.
 

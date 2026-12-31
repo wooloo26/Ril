@@ -340,7 +340,7 @@ fn read_buf_host_impl(
     count: U62,
 ) @io @gc -> !<(U62, Sys::Buffer<U8>), (Error, Sys::Buffer<U8>)> {
     let mut b = buf
-    defer(b) Sys::Buffer::free(b)
+    defer? Sys::Buffer::free(b)
     let cap = len(ref b)
     if offset > cap {
         return Err(Error::InvalidInput, b)
@@ -895,7 +895,7 @@ pub fn simulate<T, @E>(
 
     with {
         @ctl Dns::resolve = \hostname, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             delay()
             let res = match config._.dns?[hostname] {
                 Some(ips) -> Ok(clone(ips))
@@ -905,13 +905,13 @@ pub fn simulate<T, @E>(
         }
         Tcp::listen = ^mut \address, _options -> simulate_tcp_listen(mut s, address)
         @ctl Tcp::connect = ^mut \address, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             delay()
             let res = simulate_tcp_connect(mut s, address)
             Ctl::resume(k, res)
         }
         @ctl Tcp::accept = ^mut \ref listener, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let lid = listener._
             delay()
             let res = loop @diverge {
@@ -933,28 +933,28 @@ pub fn simulate<T, @E>(
             Ctl::resume(k, res)
         }
         @ctl Tcp::write = ^mut \ref stream, data, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let sid = stream._
             delay()
             let res = sim_tcp_write_bytes(mut s, sid, data)
             Ctl::resume(k, res)
         }
         @ctl Tcp::write_slice = ^mut \ref stream, data, offset, count, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let sid = stream._
             delay()
             let res = sim_tcp_write_slice(mut s, sid, data, offset, count)
             Ctl::resume(k, res)
         }
         @ctl Tcp::read = ^mut \ref stream, max_bytes, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let sid = stream._
             delay()
             let res = await_tcp_read(sid, max_bytes)
             Ctl::resume(k, res)
         }
         @ctl Tcp::read_buffer = ^mut \ref stream, buf, offset, count, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let res = sim_tcp_read_buffer_impl(stream._, buf, offset, count)
             Ctl::resume(k, res)
         }
@@ -976,26 +976,26 @@ pub fn simulate<T, @E>(
             }
         }
         @ctl Tcp::read_half = ^mut \ref reader, max_bytes, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let sid = reader._
             delay()
             let res = await_tcp_read(sid, max_bytes)
             Ctl::resume(k, res)
         }
         @ctl Tcp::read_half_buffer = ^mut \ref reader, buf, offset, count, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let res = sim_tcp_read_buffer_impl(reader._, buf, offset, count)
             Ctl::resume(k, res)
         }
         @ctl Tcp::write_half = ^mut \ref writer, data, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let sid = writer._
             delay()
             let res = sim_tcp_write_bytes(mut s, sid, data)
             Ctl::resume(k, res)
         }
         @ctl Tcp::write_half_slice = ^mut \ref writer, data, offset, count, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let sid = writer._
             delay()
             let res = sim_tcp_write_slice(mut s, sid, data, offset, count)
@@ -1090,7 +1090,7 @@ pub fn simulate<T, @E>(
         }
         Udp::bind = ^mut \address -> simulate_udp_bind(mut s, address)
         @ctl Udp::send_to = ^mut \ref sock, data, address, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let sid = sock._
             delay()
             s.udp_sent_count += 1
@@ -1124,7 +1124,7 @@ pub fn simulate<T, @E>(
             Ctl::resume(k, res)
         }
         @ctl Udp::receive_from = ^mut \ref sock, max_bytes, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let sid = sock._
             delay()
             let res = match s.udp_queues?[sid] {
@@ -1158,13 +1158,13 @@ pub fn simulate<T, @E>(
         }
         Unix::listen = ^mut \path -> simulate_unix_listen(mut s, path)
         @ctl Unix::connect = ^mut \path, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             delay()
             let res = simulate_unix_connect(mut s, path)
             Ctl::resume(k, res)
         }
         @ctl Unix::accept = ^mut \ref listener, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let lid = listener._
             delay()
             let res = match s.unix_accept_queues?[lid] {
@@ -1182,7 +1182,7 @@ pub fn simulate<T, @E>(
             Ctl::resume(k, res)
         }
         @ctl Unix::write = ^mut \ref stream, data, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let sid = stream._
             delay()
             let res = match s.unix_peers?[sid] {
@@ -1200,7 +1200,7 @@ pub fn simulate<T, @E>(
             Ctl::resume(k, res)
         }
         @ctl Unix::read = ^mut \ref stream, max_bytes, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             let sid = stream._
             delay()
             let res = match s.unix_rx?[sid] {
@@ -1253,7 +1253,7 @@ where
         count: U62,
     ) @Time::Sleep @gc -> !<(U62, Sys::Buffer<U8>), (Error, Sys::Buffer<U8>)> {
         let mut b = buf
-        defer(b) Sys::Buffer::free(b)
+        defer? Sys::Buffer::free(b)
         delay()
         let cap = len(ref b)
         if offset > cap {

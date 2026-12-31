@@ -1334,9 +1334,11 @@ fn collect_effect_tiers(
             {
                 ("ctl_tail_resumptive", None)
             } else {
-                let reasons = typed
-                    .hir
-                    .find_accidental_stackful_ctl_resumes(site.file_id, site.value);
+                let reasons = typed.hir.find_accidental_stackful_ctl_resumes(
+                    site.file_id,
+                    site.value,
+                    &typed.defer_targets,
+                );
                 let reason = reasons
                     .first()
                     .map(|(_, r)| r.as_str())

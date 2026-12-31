@@ -1171,9 +1171,10 @@ fn check_accidental_stackful_ctl(
             continue;
         }
         let op_name = &typed.hir.definition(op_id).name.value;
-        for (resume_span, reason) in typed
-            .hir
-            .find_accidental_stackful_ctl_resumes(file_id, arm_expr)
+        for (resume_span, reason) in
+            typed
+                .hir
+                .find_accidental_stackful_ctl_resumes(file_id, arm_expr, &typed.defer_targets)
         {
             let detail = match reason {
                 lang_hir::StackfulCtlReason::NonTailResume => {

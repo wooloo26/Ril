@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use lang_source::{
     diag::{Code, Diagnostic},
@@ -24,6 +24,11 @@ impl StackfulCtlReason {
             Self::InnerWithHandler => "inner_with_handler",
         }
     }
+}
+
+struct ResumeScan<'a> {
+    defer_targets: &'a HashMap<Span, DefinitionId>,
+    reasons: Vec<(Span, StackfulCtlReason)>,
 }
 
 impl Program {
@@ -77,13 +82,14 @@ impl Program {
     /// handler closure that prevent tail-resumptive lowering (non-tail position, preceding
     /// unguarded `defer`, or preceding inner `with`).
     ///
-    /// Guarded `defer(k) ...` statements are explicitly exempt because they are auto-disarmed
+    /// Conditional cleanups of `k` are explicitly exempt because they are auto-disarmed
     /// before `Ctl::resume(k)` executes. Handlers that store `k` in a queue/scheduler without
     /// directly invoking `Ctl::resume(k)` return an empty vector.
     pub fn find_accidental_stackful_ctl_resumes(
         &self,
         file: FileId,
         expr_id: ExprId,
+        defer_targets: &HashMap<Span, DefinitionId>,
     ) -> Vec<(Span, StackfulCtlReason)> {
         if self.tail_resumptive_ctl_k(file, expr_id).is_some() {
             return Vec::new();
@@ -91,9 +97,12 @@ impl Program {
         let Some((k_id, body)) = self.ctl_handler_k_param(file, expr_id) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        let mut out = ResumeScan {
+            defer_targets,
+            reasons: Vec::new(),
+        };
         self.scan_stackful_resumes(file, body, k_id, true, false, false, &mut out);
-        out
+        out.reasons
     }
 
     fn is_direct_resume_of_k(&self, file: FileId, expr_id: ExprId, k_id: DefinitionId) -> bool {
@@ -148,17 +157,20 @@ impl Program {
         in_tail: bool,
         has_unguarded_defer: bool,
         has_inner_with: bool,
-        out: &mut Vec<(Span, StackfulCtlReason)>,
+        out: &mut ResumeScan<'_>,
     ) {
         let ast = &self.file(file).ast;
         let node = ast.expr(expr_id);
         if self.is_direct_resume_of_k(file, expr_id, k_id) {
             if !in_tail {
-                out.push((node.span, StackfulCtlReason::NonTailResume));
+                out.reasons
+                    .push((node.span, StackfulCtlReason::NonTailResume));
             } else if has_unguarded_defer {
-                out.push((node.span, StackfulCtlReason::PostResumeDefer));
+                out.reasons
+                    .push((node.span, StackfulCtlReason::PostResumeDefer));
             } else if has_inner_with {
-                out.push((node.span, StackfulCtlReason::InnerWithHandler));
+                out.reasons
+                    .push((node.span, StackfulCtlReason::InnerWithHandler));
             }
             return;
         }
@@ -196,10 +208,9 @@ impl Program {
                 if let Some((&last, init)) = statements.split_last() {
                     for &stmt_id in init {
                         match &ast.stmt(stmt_id).value.kind {
-                            StmtKind::Defer { guard, body } => {
-                                let guards_k = guard.as_ref().is_some_and(|g| {
-                                    self.resolve(g.span) == Some(Resolution::Definition(k_id))
-                                });
+                            StmtKind::Defer { body, .. } => {
+                                let guards_k =
+                                    out.defer_targets.get(&ast.stmt(stmt_id).span) == Some(&k_id);
                                 self.scan_stackful_resumes(
                                     file, *body, k_id, false, blk_defer, blk_with, out,
                                 );

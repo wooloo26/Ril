@@ -517,7 +517,7 @@ fn http_response_framing_at_peer_eof() -> () {
                     \-> {
                         let url = "http://127.0.0.1:8081/"
                         let (_, mut body) = Test::expect_ok(Client::send_request(url))
-                        defer(body) Client::StreamBody::close(body)
+                        defer? Client::StreamBody::close(body)
                         Test::assert_eq(
                             Test::expect_ok(Client::StreamBody::read_chunk(mut body, 2)),
                             bytes"fi",

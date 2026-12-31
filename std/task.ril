@@ -247,12 +247,12 @@ fn run_runtime_effects<T, @E>(action: fn() @Task @Time::Timer @E &.. -> via T)
         Time::MonotonicClock::now_ms = \-> clock_ms_raw()
         Time::MonotonicClock::now_ns = \-> clock_ns_raw()
         @ctl Time::Sleep::sleep_ms = \ms, k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             sleep_ms_raw(ms)
             Ctl::resume(k)
         }
         @ctl Task::yield_now = \k -> {
-            defer(k) Ctl::unwind(k)
+            defer? Ctl::unwind(k)
             yield_raw()
             Ctl::resume(k)
         }

@@ -3402,7 +3402,7 @@ mut fn walk_linear(t: Token, steps: int, mut log: []int) @no(abort) -> int {
     step_a(t, steps)
 where
     mut fn step_a(tok: Token, n: int) &up(mut log) @no(abort) -> int {
-        defer(tok) { let _ = consume_token(tok, mut log) }
+        defer? { let _ = consume_token(tok, mut log) }
         defer { Array::push(mut log, n) }
         if n <= 0 {
             consume_token(tok, mut log)
@@ -3412,7 +3412,7 @@ where
     }
 
     mut fn step_b(tok: Token, n: int) &up(mut log) @no(abort) -> int {
-        defer(tok) { let _ = consume_token(tok, mut log) }
+        defer? { let _ = consume_token(tok, mut log) }
         defer { Array::push(mut log, -n) }
         if n <= 0 {
             consume_token(tok, mut log)
@@ -3981,7 +3981,7 @@ mut fn close(t: Token, mut log: []int) -> () {
 
 mut fn by_loop(mut log: []int) -> () {
     let first = Token::(7)
-    defer(first) close(first, mut log)
+    defer? close(first, mut log)
     loop first as current, 2 as remaining {
         if remaining <= 0 {
             close(current, mut log)
@@ -3993,7 +3993,7 @@ mut fn by_loop(mut log: []int) -> () {
 
 mut fn by_fold(mut log: []int, n: U62) -> () {
     let first = Token::(9)
-    defer(first) close(first, mut log)
+    defer? close(first, mut log)
     let last = per 0..n as i, first as current {
         if i == 0 { onward current }
         if i > 2 { leave current }

@@ -370,15 +370,14 @@ fn bad() -> int {
     }
 }
 
--- @case defer_empty_guard_rejected_e0120 compile-fail E0120 stage=parse
+-- @case defer_requires_expression_e0120 compile-fail E0120 stage=parse
 fn bad() -> () {
-    defer() ()
-    --   ^ E0120
+    defer?
 }
 
--- @case defer_multi_guard_rejected_e0120 compile-fail E0120 stage=parse
+-- @case defer_body_requires_separator_e0120 compile-fail E0120 stage=parse
 fn bad() -> () {
-    defer(a, b) ()
+    defer? close(a) close(b)
     --     ^ E0120
 }
 
@@ -567,3 +566,14 @@ fn invalid() -> int { meta foo(42) }
 
 -- @case meta_spaced_attribute_in_value_position compile-fail E0120 stage=parse
 fn invalid() -> []int { meta [1, 2] }
+
+-- @case conditional_cleanup_forms compile-pass stage=parse
+fn cleanup() -> () {
+    defer? close(h)
+    defer? b |> close
+    defer? { release(c) }
+    defer ordinary()
+}
+
+-- @case conditional_cleanup_marker_cannot_detach compile-fail E0120 stage=parse
+fn bad() -> () { defer ? close(h) }

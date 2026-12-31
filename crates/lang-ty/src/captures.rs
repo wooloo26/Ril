@@ -328,10 +328,7 @@ impl<'ast> AstVisitor<'ast> for CaptureWalker<'_> {
 
     fn visit_stmt(&mut self, ast: &'ast Ast, id: StmtId) {
         match &ast.stmt(id).value.kind {
-            StmtKind::Defer { guard, body } => {
-                if let Some(g) = guard {
-                    self.record_span_ref(g.span);
-                }
+            StmtKind::Defer { body, .. } => {
                 let defer_span = ast.stmt(id).span;
                 self.walk_in_scope(
                     None,

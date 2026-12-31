@@ -455,7 +455,7 @@ fn parse_bracket_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
     }
     if State::at_kind(Kind::Ident(IdentKind::Pascal)) {
         let cp = State::checkpoint()
-        defer(cp) State::rollback(cp)
+        defer? State::rollback(cp)
         if let Ok(path) = ParsePath::parse_path(Angle::TypeAngle, false) {
             State::skip_lines()
             if State::is_text("]") {

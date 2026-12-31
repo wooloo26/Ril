@@ -2407,7 +2407,22 @@ impl Checker<'_> {
                     self.check_decl_fn_item(env, &target_name, decl_item);
                 }
             }
-            StmtKind::Defer { body, .. } => self.check_defer_stmt(env, *body),
+            StmtKind::Defer { body, guarded } => {
+                self.check_defer_stmt(env, *body);
+                if *guarded && !env.flags.shadow {
+                    // Use the union of potential consuming uses here. A branch
+                    // that consumes another outer resource cannot be skipped
+                    // just because the main resource was handed off.
+                    let (consumed, _) = self.linear_captures(env, node.span, *body);
+                    if consumed.len() == 1
+                        && let Some(&target) = consumed.iter().next()
+                    {
+                        self.defer_targets.insert(node.span, target);
+                    } else {
+                        self.defer_targets.remove(&node.span);
+                    }
+                }
+            }
             StmtKind::With(handlers) => {
                 let answer = env.fn_ctx.expected_return.clone();
                 for handler in handlers {

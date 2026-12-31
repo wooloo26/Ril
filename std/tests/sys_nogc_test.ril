@@ -468,3 +468,31 @@ where
         if in(value, I32_MIN..=I32_MAX) { Some(value) } else { None }
     }
 }
+
+linear type nom CloseToken(U32)
+type CloseCount = .{ var count: U32 }
+
+mut fn record_close(mut log: CloseCount, resource: CloseToken) @no(gc) -> () {
+    let CloseToken::(_) = resource
+    log.count = Bits::wrapping_add_u32(log.count, 1)
+}
+
+mut fn hand_off(mut log: CloseCount, keep: bool) @no(gc) -> ?CloseToken {
+    let resource = CloseToken::(42)
+    defer? record_close(mut log, resource)
+    if keep { Some(resource) } else { None }
+}
+
+meta[Test::Case]
+fn conditional_cleanup_returns_each_resource_once() @no(gc) -> () {
+    let mut log = CloseCount.{ var count: 0 }
+    match hand_off(mut log, false) {
+        None -> ()
+        Some(extra) -> record_close(mut log, extra)
+    }
+    Test::assert(log.count == 1)
+    let Some(value) = hand_off(mut log, true) else { panic("missing resource") }
+    Test::assert(log.count == 1)
+    record_close(mut log, value)
+    Test::assert(log.count == 2)
+}

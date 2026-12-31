@@ -23,6 +23,7 @@ impl Builder<'_, '_> {
         yes: TirExprId,
         no: Option<TirExprId>,
         span: Span,
+        tail: bool,
     ) -> Result<Register> {
         let single_expr = match cond {
             [TirCondItem::Expr(e)] => Some(*e),
@@ -50,11 +51,11 @@ impl Builder<'_, '_> {
                             self.bind(*pattern, evaluated)?;
                         }
                     }
-                    let res = self.expr(yes);
+                    let res = self.expr_at(yes, tail);
                     self.locals.retain(|name, _| prior.contains_key(name));
                     res
                 } else if let Some(no) = no {
-                    self.expr(no)
+                    self.expr_at(no, tail)
                 } else {
                     Ok(self.unit())
                 };
@@ -71,9 +72,9 @@ impl Builder<'_, '_> {
                 .get(&self.tir().expr(test).span)
         {
             return if proved {
-                self.expr(yes)
+                self.expr_at(yes, tail)
             } else if let Some(no) = no {
-                self.expr(no)
+                self.expr_at(no, tail)
             } else {
                 Ok(self.unit())
             };
@@ -86,7 +87,7 @@ impl Builder<'_, '_> {
         let join = self.block(1 + names.len());
         self.lower_condition_chain(cond, &names, yes_block, no_block)?;
         let result = if self.current.is_some() {
-            self.expr(yes)?
+            self.expr_at(yes, tail)?
         } else {
             self.register()
         };
@@ -103,7 +104,7 @@ impl Builder<'_, '_> {
         self.scopes.clone_from(&scopes);
         self.current = Some(no_block);
         let result = if let Some(no) = no {
-            self.expr(no)?
+            self.expr_at(no, tail)?
         } else if self
             .global
             .typed
@@ -228,6 +229,7 @@ impl Builder<'_, '_> {
         value: TirExprId,
         arms: &[TirMatchArm],
         span: Span,
+        tail: bool,
     ) -> Result<Register> {
         if is_meta {
             let chosen = self
@@ -252,7 +254,7 @@ impl Builder<'_, '_> {
                 let val_node = self.tir().expr(value);
                 let is_type_value = matches!(val_node.ty, Some(Ty::TypeValue(_)));
                 let result = if is_type_value {
-                    self.expr(*body)
+                    self.expr_at(*body, tail)
                 } else {
                     let evaluated = if let Some(val) = folded_value {
                         self.constant(&val, val_node.span)?
@@ -269,7 +271,7 @@ impl Builder<'_, '_> {
                             }
                         }
                     }
-                    let res = self.expr(*body);
+                    let res = self.expr_at(*body, tail);
                     self.locals.retain(|name, _| prior.contains_key(name));
                     res
                 };
@@ -299,6 +301,7 @@ impl Builder<'_, '_> {
             end,
             &mut active,
             &mut reaching_scopes,
+            tail,
         )?;
         let message = self.string("non-exhaustive match reached");
         self.runtime(RuntimeOp::Panic, vec![message]);
@@ -326,6 +329,7 @@ impl Builder<'_, '_> {
         end: BlockId,
         active: &mut bool,
         reaching_scopes: &mut Vec<Vec<ScopeAction>>,
+        tail: bool,
     ) -> Result<()> {
         for arm in arms {
             match arm {
@@ -359,7 +363,7 @@ impl Builder<'_, '_> {
                         self.lower_condition_chain(guard, names, passed, failure)?;
                     }
                     if self.current.is_some() {
-                        let result = self.expr(*body)?;
+                        let result = self.expr_at(*body, tail)?;
                         *active |= self.current.is_some();
                         if self.current.is_some() {
                             reaching_scopes.push(self.scopes.clone());
@@ -399,6 +403,7 @@ impl Builder<'_, '_> {
                         end,
                         active,
                         reaching_scopes,
+                        tail,
                     )?;
                 }
                 TirMatchArm::MetaRecur { span, arms: inner } => {
@@ -425,6 +430,7 @@ impl Builder<'_, '_> {
                             end,
                             active,
                             reaching_scopes,
+                            tail,
                         );
                         self.overlays.pop();
                         self.statics = old_statics;
@@ -441,6 +447,7 @@ impl Builder<'_, '_> {
         is_meta: bool,
         arms: &[TirGuardArm],
         span: Span,
+        tail: bool,
     ) -> Result<Register> {
         let outer_keys: Vec<_> = self.locals.keys().copied().collect();
         if is_meta
@@ -448,7 +455,7 @@ impl Builder<'_, '_> {
             && let Some(arm) = arms.get(chosen)
         {
             let result = match arm {
-                TirGuardArm::Wildcard(body) => self.expr(*body)?,
+                TirGuardArm::Wildcard(body) => self.expr_at(*body, tail)?,
                 TirGuardArm::Cond { cond, body, .. } => {
                     for item in cond {
                         if let TirCondItem::Let { pattern, value, .. } = item {
@@ -456,7 +463,7 @@ impl Builder<'_, '_> {
                             self.bind(*pattern, val)?;
                         }
                     }
-                    self.expr(*body)?
+                    self.expr_at(*body, tail)?
                 }
             };
             self.locals.retain(|k, _| outer_keys.contains(k));
@@ -471,7 +478,7 @@ impl Builder<'_, '_> {
         for arm in arms {
             match arm {
                 TirGuardArm::Wildcard(body) => {
-                    let result = self.expr(*body)?;
+                    let result = self.expr_at(*body, tail)?;
                     active |= self.current.is_some();
                     if self.current.is_some() {
                         reaching_scopes.push(self.scopes.clone());
@@ -486,7 +493,7 @@ impl Builder<'_, '_> {
                     let failure = self.block(names.len());
                     self.lower_condition_chain(cond, &names, success, failure)?;
                     if self.current.is_some() {
-                        let result = self.expr(*body)?;
+                        let result = self.expr_at(*body, tail)?;
                         active |= self.current.is_some();
                         if self.current.is_some() {
                             reaching_scopes.push(self.scopes.clone());

@@ -340,7 +340,7 @@ pub fn send_request(
         Ok(s) -> s
         Err(e) -> return Http::fail_net(e)
     }
-    defer(tcp) Net::Tcp::close_stream(tcp)
+    defer? Net::Tcp::close_stream(tcp)
 
     let tls_opt = if use_tls {
         let cfg = tls_config ?? Tls::Config::(.{ server_name: parsed._.host, alpn: ["http/1.1"] })
@@ -352,7 +352,7 @@ pub fn send_request(
     } else {
         ConnTls::Plain
     }
-    defer(tls_opt) close_conn_tls(tls_opt)
+    defer? close_conn_tls(tls_opt)
 
     let mut rx: []U8 = []
     ^drive_client_tls_handshake(ref tcp, ref tls_opt, mut rx)

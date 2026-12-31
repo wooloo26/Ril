@@ -588,7 +588,7 @@ fn test_net_sim_split_full_duplex_reunite_shutdown_eof_and_read_buffer() -> () {
                 Ok(c) -> c
                 Err(e) -> panic(Net::message(e))
             }
-            defer(cli1) Net::Tcp::close_stream(cli1)
+            defer? Net::Tcp::close_stream(cli1)
             let cli_peer = match Net::Tcp::stream_peer_address(ref cli1) {
                 Ok(a) -> a
                 Err(e) -> panic(Net::message(e))
@@ -612,7 +612,7 @@ fn test_net_sim_split_full_duplex_reunite_shutdown_eof_and_read_buffer() -> () {
                 Ok(c) -> c
                 Err(e) -> panic(Net::message(e))
             }
-            defer(cli2) Net::Tcp::close_stream(cli2)
+            defer? Net::Tcp::close_stream(cli2)
             let (srv2, _) = match Net::Tcp::accept(ref dummy_l) {
                 Ok(p) -> p
                 Err(e) -> panic(Net::message(e))
@@ -647,8 +647,8 @@ fn test_net_sim_split_full_duplex_reunite_shutdown_eof_and_read_buffer() -> () {
 
             -- 3. Full-duplex split moved across two `Task::spawn` fibers via `linear fn`.
             let (reader, writer) = Net::Tcp::split(cli1_reunited)
-            defer(reader) Net::Tcp::close_reader(reader)
-            defer(writer) Net::Tcp::close_writer(writer)
+            defer? Net::Tcp::close_reader(reader)
+            defer? Net::Tcp::close_writer(writer)
             let writer_task = Task::spawn(mut s, \-> {
                 defer Net::Tcp::close_writer(writer)
                 match Net::Tcp::write_half_slice(ref writer, bytes"xxFULL_DUPLEXyy", 2, 11) {
@@ -811,8 +811,8 @@ fn test_net_host_split_full_duplex_reunite_shutdown_keepalive_and_read_buffer() 
             }
         }
         let (reader, writer) = Net::Tcp::split(cli_again)
-        defer(reader) Net::Tcp::close_reader(reader)
-        defer(writer) Net::Tcp::close_writer(writer)
+        defer? Net::Tcp::close_reader(reader)
+        defer? Net::Tcp::close_writer(writer)
         let writer_task = Task::spawn(mut s, \-> {
             defer Net::Tcp::close_writer(writer)
             match Net::Tcp::write_half_slice(ref writer, bytes"--SPLIT_OK--", 2, 8) {
@@ -911,7 +911,7 @@ fn simulated_port_reservations_include_live_clients_and_release_on_close() -> ()
         let listener = Test::expect_ok(Net::Tcp::listen(server))
         defer Net::Tcp::close_listener(listener)
         let client = Test::expect_ok(Net::Tcp::connect(server))
-        defer(client) Net::Tcp::close_stream(client)
+        defer? Net::Tcp::close_stream(client)
         let local = Test::expect_ok(Net::Tcp::stream_local_address(ref client))
         Test::assert(local._.port != 0 && local._.port != server._.port)
         match Net::Tcp::listen(local) {
