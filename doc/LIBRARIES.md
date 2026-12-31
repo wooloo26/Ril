@@ -47,6 +47,7 @@ Spell out words such as `capacity`, `position`, `options`, `message`, `leading_z
 ### Signatures and errors
 
 - Give each function one job. Put the data first for `|>` and prefer defaulted parameters over families of `*_with_options` or `*_radix` functions. Use `len` for collection lengths. Pair snapshot combinators with in-place operations such as `modify` and `upsert_mut` for writable entries.
+- Use a [type-indexed sum](SPEC.md#type-indexed-sums-pure-gadt) when a request passed as a value determines the result type of a generic operation. Use ordinary sums for values whose tag is discovered while parsing input, and `meta` for a schema known at compile time.
 - Use `?T` for one unambiguous absence and `!<T, Error>` for structured failure. Preserve errors instead of collapsing them to `None` or `""`. Public package APIs must not expose `!<T, str>`.
 - End error type names with `Error`. Define `pub type sum Error { ... }` and `pub fn message(error: Error) -> str` in the package or submodule that owns the failures. Compose shared variants with `..Lower::Error`.
 - Represent manual resources with `linear` types and explicit consumers such as `free`, `close`, `unmap` or `cancel`. Supply a `defer`-safe `cleanup` when needed. For fallible setup, `defer(handle) cleanup(handle)` runs on early exit and disarms when the handle is consumed or returned.
@@ -62,10 +63,13 @@ Keep scanners, codecs and wire operations usable without GC. Separate operations
 
 - In `std/`, [the lint configuration](../std/ril.toml) requires `@gc` when a function's own body may allocate on the GC heap and `@alloc` for manual heap allocation alone. Reserve explicit `@no(gc)` and `@no(alloc)` for justified boundaries such as arena scopes.
 - In official packages, let the compiler infer ordinary allocation behavior. Check zero-GC modules with `ril check --no gc`. For mixed modules, exercise individual paths in `@no(gc)` tests. Use `@no(alloc)` when the contract excludes both GC and manual heap allocation.
+- For a group of allocation-free operations, put `@no(alloc)` after the imports in a private `sub` and re-export the public operations by name. The [LZ4 block codec](../packages/compress/src/lz4.ril) uses this pattern to separate slice operations from allocating helpers.
 
 ### Host capabilities and FFI
 
 Group synchronous C declarations with the same contract inside a private `sub`. Put `@no(Effect::Managed)` after the imports when the entire group excludes Ril GC, control suspension and panic. Use `@io` on the individual host operations. Check the [FFI boundary rules](SPEC.md#target-scoped-foreign-declarations) for return values, writable outputs and callbacks. The package checks enable `unverified_ffi_contract` to flag assumptions about host abort and termination.
+
+Keep a GC-dependent conversion outside that group. For example, [Deflate](../packages/compress/src/deflate.ril) passes immutable `bytes` to C with `@no(ctl, panic)` and keeps the buffer-based operations under `@no(Effect::Managed)`. Both contracts allow the host to allocate, block, abort or fail to return. A `defer` can run only if control returns to Ril or Ril unwinds the scope.
 
 - Express file, network, clock and randomness dependencies as `eff` capabilities. Keep ambient `@io` at the host boundary. Pair `with fn host()` with deterministic handlers such as `memory`, `simulate`, `capture`, `fake` or `passthrough`.
 - Keep protocol state machines, parsers, codecs and data structures in pure Ril. Keep public types and effects checkable across `native`, `c`, `js/node`, `js/browser` and `py`. Freestanding C11 paths must also work without the GC runtime or OS services.
@@ -77,6 +81,8 @@ Group synchronous C declarations with the same contract inside a private `sub`. 
 Run `ril doc std` for an overview, `ril doc std/bytes` for a full API or `ril doc std/bytes --no gc` to filter by allocation behavior. For a local package, `ril doc packages/fp` lists the root and its submodules. Use `--expand` to follow public re-exports from `pkg`, `std` and local submodules. Use `ril doc packages/fp/src/iter.ril --symbol take` for one operation.
 
 Use `ril doc packages/compress/src/lz4.ril --no alloc` to find the slice operations, or `ril doc packages/fp --no gc` to include optional modules. A `poly` result depends on the concrete type, callback or handler. Verify the intended call in a function with the required contract. For an internal C binding, `ril doc packages/sqlite --include-private --symbol step` shows the inherited `@no(Effect::Managed)`.
+
+The `--no` filter uses static behavior summaries. Compile the caller on its intended backend as well. A full-width integer inside a tuple or `Result` may still require boxing on C11. The [CBOR tests](../packages/cbor/tests/cbor_test.ril) exercise `read_head_parts` and `head_argument` together under `@no(alloc)` all the way up to `U64_MAX`.
 
 Every official package must pass `ril fmt --check`, `ril check --with-lint`, `ril test` and `ril doc packages/<name>`. Check optional modules individually because a root check follows imports.
 
