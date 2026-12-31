@@ -6390,3 +6390,27 @@ ref fn transfer(ref fd: Fd, buffer: Sys::Buffer<U8>) @io @no(alloc)
     Ring<Host>::wait(ref op)
     Ring<Host>::finish(op)
 }
+
+-- @case linear_fold_result_must_be_consumed compile-fail E0625
+linear type nom Token(int)
+fn bad(first: Token) -> () {
+    let lost = per 0..2, first as current { current }
+}
+
+-- @case linear_fold_result_cannot_be_consumed_twice compile-fail E0549
+linear type nom Token(int)
+fn close(token: Token) -> () { let Token::(_) = token }
+fn bad(first: Token) -> () {
+    let last = per 0..2, first as current { current }
+    close(last)
+    close(last)
+}
+
+-- @case linear_fold_cannot_reuse_incoming_value compile-fail E0549
+linear type nom Token(int)
+fn close(token: Token) -> () { let Token::(_) = token }
+fn bad(first: Token) -> () {
+    let last = per 0..2, first as current { current }
+    close(last)
+    close(first)
+}

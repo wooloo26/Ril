@@ -100,6 +100,7 @@ impl Builder<'_, '_> {
                 fold_sret_buf = Some((buf, b));
             }
             init_regs.push(val);
+            self.disarm_consumed_expr(st.value);
         }
 
         let before = self.locals.clone();
@@ -621,6 +622,19 @@ impl Builder<'_, '_> {
             }
         }
 
+        // Transfer guarded linear inputs only after every initializer has
+        // completed. A later initializer may still exit through the guards.
+        for init in inits.iter().filter(|init| init.iter_source.is_none()) {
+            if let TirExpr::Tuple(items) = &self.tir().expr(init.value).kind {
+                let items = items.clone();
+                // Tuple state may have been lowered directly into separate registers.
+                for item in items {
+                    self.disarm_consumed_expr(item);
+                }
+            } else {
+                self.disarm_consumed_expr(init.value);
+            }
+        }
         let before = self.locals.clone();
         let names: Vec<_> = before.keys().copied().collect();
         let state_count = init_regs.len();

@@ -3970,3 +3970,43 @@ fn main() -> () {
     assert(hit == Some(4))
     assert([per for as x -> x * 2] == [2, 4, 6, 8])
 }
+
+-- @case guarded_linear_loop_and_fold_transfer_only_once run-pass backend=both
+linear type nom Token(int)
+
+mut fn close(t: Token, mut log: []int) -> () {
+    let Token::(n) = t
+    Array::push(mut log, n)
+}
+
+mut fn by_loop(mut log: []int) -> () {
+    let first = Token::(7)
+    defer(first) close(first, mut log)
+    loop first as current, 2 as remaining {
+        if remaining <= 0 {
+            close(current, mut log)
+            return
+        }
+        recur(current, remaining - 1)
+    }
+}
+
+mut fn by_fold(mut log: []int, n: U62) -> () {
+    let first = Token::(9)
+    defer(first) close(first, mut log)
+    let last = per 0..n as i, first as current {
+        if i == 0 { onward current }
+        if i > 2 { leave current }
+        current
+    }
+    close(last, mut log)
+}
+
+fn main() -> () {
+    let mut log: []int = []
+    by_loop(mut log)
+    by_fold(mut log, 0)
+    by_fold(mut log, 2)
+    by_fold(mut log, 4)
+    assert(log == [7, 9, 9, 9])
+}

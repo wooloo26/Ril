@@ -1077,7 +1077,19 @@ impl Analyzer<'_> {
         let has_range_cursor = slot_infos.iter().any(|s| s.is_range);
         let has_iters = !iter_inits.is_empty();
         let is_per_fold = has_iters && !state_inits.is_empty();
-        let auto_step_for = has_iters;
+        // The source and initial accumulator are evaluated once. The fold
+        // pattern, like the body, introduces a fresh binding on each pass.
+        let repeated = if !has_iters {
+            span
+        } else if let Some(state) = state_inits.first() {
+            Span::new(
+                span.file,
+                ast.pattern(state.pattern).span.start,
+                body_span.end,
+            )
+        } else {
+            body_span
+        };
         let has_auto_exit = has_range_cursor || has_iters;
         let scope = ctx.scope;
         let program = self.program;
@@ -1188,7 +1200,7 @@ impl Analyzer<'_> {
                 .remove(&span)
                 .unwrap_or_default();
             let traversal_invalid = self.recur_traversal_invalid.remove(&span);
-            if auto_step_for {
+            if has_iters {
                 if local.reachable && !inside.no_continuation {
                     if is_per_fold {
                         let mut fold_val = exit_val;
@@ -1242,7 +1254,7 @@ impl Analyzer<'_> {
                     }
                     backedge.loop_backedge_with_datums(
                         span,
-                        if auto_step_for { body_span } else { span },
+                        repeated,
                         &entry,
                         local_data,
                         true,
