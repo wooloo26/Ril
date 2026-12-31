@@ -2,7 +2,7 @@
 //!
 //! Operates directly on parsed ASTs + leading `--` comments (~5ms across the entire
 //! embedded standard library, zero typechecking) unless `--no <profile>` filtering is
-//! requested, in which case it lazily queries `Compiler::inspect_stdlib`.
+//! requested. Filtered queries use the compiler’s behavior analysis.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,7 +12,7 @@ use std::{
 };
 
 use lang_source::{
-    span::{FileId, SourceFile},
+    span::{FileId, SourceFile, Span},
     target::NoProfile,
 };
 use lang_syntax::{
@@ -67,13 +67,43 @@ pub struct DocItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gc_class: Option<&'static str>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inherited_no: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
-struct StdlibFnMeta {
+struct FunctionMeta {
     gc_class: &'static str,
     effects: Vec<String>,
+}
+
+type AllowedFunctions = BTreeMap<Span, FunctionMeta>;
+
+fn classify_stdlib(
+    compiler: &Compiler,
+    module: Option<&str>,
+    profile: NoProfile,
+) -> Result<AllowedFunctions, String> {
+    let inspected = compiler.inspect_stdlib(module, profile, &[])?;
+    Ok(inspected
+        .functions
+        .into_iter()
+        .map(|f| {
+            // Documentation parses each file under its canonical import path.
+            let file = FileId::from_path(Path::new(&f.module));
+            (
+                Span {
+                    file,
+                    ..f.name_span
+                },
+                FunctionMeta {
+                    gc_class: f.gc_class,
+                    effects: f.effects,
+                },
+            )
+        })
+        .collect())
 }
 
 impl DocReport {
@@ -179,6 +209,9 @@ impl DocReport {
                         }
                     }
                 }
+                if !item.inherited_no.is_empty() {
+                    meta_tags.push(format!("@no({})", item.inherited_no.join(", ")));
+                }
                 if let Some(gc) = item.gc_class {
                     meta_tags.push(gc.to_owned());
                 }
@@ -218,21 +251,12 @@ pub fn build_stdlib_doc(
         None => all_specs,
     };
 
-    let mut allowed_by_no: Option<BTreeMap<String, StdlibFnMeta>> = None;
-    if !query.no_filter.is_empty() {
-        let inspected = compiler.inspect_stdlib(module, query.no_filter, &query.symbols)?;
-        let mut map = BTreeMap::new();
-        for f in inspected.functions {
-            map.insert(
-                f.sym,
-                StdlibFnMeta {
-                    gc_class: f.gc_class,
-                    effects: f.effects,
-                },
-            );
-        }
-        allowed_by_no = Some(map);
-    }
+    let allowed_by_no = if query.no_filter.is_empty() {
+        None
+    } else {
+        let filter_module = if query.expand { None } else { module };
+        Some(classify_stdlib(compiler, filter_module, query.no_filter)?)
+    };
 
     let mut ast_cache = DocAstCache::default();
     let mut modules = Vec::new();
@@ -266,7 +290,11 @@ pub fn build_stdlib_doc(
     })
 }
 
-pub fn build_path_doc(path: &Path, query: &DocQuery) -> Result<DocReport, String> {
+pub fn build_path_doc(
+    compiler: &Compiler,
+    path: &Path,
+    query: &DocQuery,
+) -> Result<DocReport, String> {
     // The file collector returns canonical paths. Match against the same form even
     // for relative CLI arguments and packages reached through a symlink.
     let target = path
@@ -297,7 +325,7 @@ pub fn build_path_doc(path: &Path, query: &DocQuery) -> Result<DocReport, String
     // Index sibling modules for re-exports even when only a single file was requested.
     let expanded_src = package
         .as_ref()
-        .filter(|_| query.expand)
+        .filter(|_| query.expand || !query.no_filter.is_empty())
         .map(|(_, src)| src);
     let scan_root = expanded_src.unwrap_or(&root);
     let files = if single_file && expanded_src.is_none() {
@@ -340,11 +368,25 @@ pub fn build_path_doc(path: &Path, query: &DocQuery) -> Result<DocReport, String
     }
 
     selected.sort();
+    let allowed = if query.no_filter.is_empty() {
+        None
+    } else {
+        Some(cache.classify_local(compiler, &selected, query.no_filter)?)
+    };
     let mut modules = Vec::new();
     for (module, namespace, key) in selected {
         let parsed = cache.load(&key)?;
-        let doc_mod = extract_file_doc(&module, &namespace, &parsed, query, None, &mut cache);
-        if (query.search.is_some() || !query.symbols.is_empty()) && doc_mod.items.is_empty() {
+        let doc_mod = extract_file_doc(
+            &module,
+            &namespace,
+            &parsed,
+            query,
+            allowed.as_ref(),
+            &mut cache,
+        );
+        if (query.search.is_some() || !query.symbols.is_empty() || allowed.is_some())
+            && doc_mod.items.is_empty()
+        {
             continue;
         }
         modules.push(doc_mod);
@@ -366,6 +408,89 @@ struct DocAstCache {
 }
 
 impl DocAstCache {
+    fn classify_local(
+        &self,
+        compiler: &Compiler,
+        selected: &[(String, String, String)],
+        profile: NoProfile,
+    ) -> Result<AllowedFunctions, String> {
+        // A thin root need not import any of the optional modules. Analyze
+        // each unvisited entry and index the declarations by their source spans
+        // so aliases and identically named functions in other files stay distinct.
+        let ids: BTreeMap<_, _> = self
+            .files
+            .iter()
+            .map(|(key, file)| (file.as_path(), FileId::from_path(Path::new(key))))
+            .collect();
+        let mut visited = BTreeSet::new();
+        let mut needs_stdlib = false;
+        let mut allowed = BTreeMap::new();
+        for (_, _, key) in selected {
+            let file = self
+                .files
+                .get(key)
+                .ok_or_else(|| format!("unknown module {key}"))?;
+            if visited.contains(file) {
+                continue;
+            }
+            let (pkg, paths) = crate::load_package_with_paths(file, crate::infer_unit(file))?;
+            let (typed, analysis) = compiler.analyze_cached(&pkg).map_err(|diags| {
+                let errors = diags
+                    .iter()
+                    .map(|d| d.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!("{}: {errors}", file.display())
+            })?;
+            let mut file_ids = BTreeMap::new();
+            for source in typed.hir.files() {
+                if let Some(path) = paths.get(&source.path)
+                    && let Some(&id) = ids.get(path.as_path())
+                    && visited.insert(path.clone())
+                {
+                    file_ids.insert(source.id, id);
+                    needs_stdlib |= reexports_stdlib(&source.ast, &source.ast.items);
+                }
+            }
+            for (def_id, def) in typed.hir.definitions() {
+                let Some(&file) = file_ids.get(&def.name.span.file) else {
+                    continue;
+                };
+                if !matches!(
+                    def.kind,
+                    lang_hir::DefinitionKind::Function | lang_hir::DefinitionKind::Primitive(_)
+                ) || def.stmt.is_some_and(|id| {
+                    matches!(
+                        &typed.hir.file(def.name.span.file).ast.stmt(id).value.kind,
+                        StmtKind::Function(fun) if fun.is_meta
+                    )
+                }) {
+                    continue;
+                }
+                if let Some(fact) =
+                    crate::inspect::classify_function(&typed, &analysis, def_id, profile)
+                {
+                    allowed.insert(
+                        Span {
+                            file,
+                            ..def.name.span
+                        },
+                        FunctionMeta {
+                            gc_class: fact.gc_class,
+                            effects: fact.effects,
+                        },
+                    );
+                }
+            }
+        }
+        // An importing package only checks the portions of std needed by its
+        // bodies. Re-exports need the full summaries, even when never called.
+        if needs_stdlib {
+            allowed.extend(classify_stdlib(compiler, None, profile)?);
+        }
+        Ok(allowed)
+    }
+
     fn parse(&mut self, key: &str, bytes: &[u8]) -> Result<ParsedModule, String> {
         let source =
             SourceFile::from_bytes(FileId::from_path(Path::new(key)), PathBuf::from(key), bytes)
@@ -378,6 +503,7 @@ impl DocAstCache {
     }
 
     fn load(&mut self, key: &str) -> Result<ParsedModule, String> {
+        let key = key.split_once("::").map_or(key, |(file, _)| file);
         if let Some(module) = self.parsed.get(key) {
             return Ok(module.clone());
         }
@@ -394,21 +520,65 @@ impl DocAstCache {
         self.parse(key, &bytes)
     }
 
-    fn import_key(&self, imp: &Import) -> Option<String> {
-        if let Some(stem) = stdlib_import_stem(imp) {
-            return Some(format!("std/{stem}"));
+    fn import_key(&self, current: &str, imp: &Import) -> Option<String> {
+        let mut key = if let Some(stem) = stdlib_import_stem(imp) {
+            format!("std/{stem}")
+        } else if let Some(file) = &imp.file {
+            if file.first()?.value != "pkg" {
+                return None;
+            }
+            let path = file
+                .iter()
+                .map(|p| p.value.as_str())
+                .collect::<Vec<_>>()
+                .join("/");
+            self.files.contains_key(&path).then_some(path)?
+        } else {
+            current.to_owned()
+        };
+        for part in &imp.modules {
+            if part.value == "Super" {
+                key.truncate(key.rfind("::")?);
+            } else {
+                key.push_str("::");
+                key.push_str(&part.value);
+            }
         }
-        let file = imp.file.as_ref()?;
-        if file.first()?.value != "pkg" || !imp.modules.is_empty() {
-            return None;
+        // Leave unrelated imports (e.g. constructors of a local sum) intact.
+        if imp.file.is_none() {
+            let file = key.split_once("::").map_or(key.as_str(), |(file, _)| file);
+            let (src, ast) = self.parsed.get(file)?.as_ref();
+            doc_scope(ast, src.text(), &key)?;
         }
-        let key = file
-            .iter()
-            .map(|p| p.value.as_str())
-            .collect::<Vec<_>>()
-            .join("/");
-        self.files.contains_key(&key).then_some(key)
+        Some(key)
     }
+}
+
+/// Resolve a file or nested sub without walking into its unexported siblings.
+fn doc_scope<'a>(ast: &'a Ast, text: &str, key: &str) -> Option<(&'a [StmtId], Vec<String>)> {
+    let mut items = ast.items.as_slice();
+    let mut inherited = Vec::new();
+    for (depth, part) in key.split("::").enumerate() {
+        if depth != 0 {
+            items = items
+                .iter()
+                .find_map(|&id| match &ast.stmt(id).value.kind {
+                    StmtKind::Sub { name, items } if name.value == part => Some(items.as_slice()),
+                    _ => None,
+                })?;
+        }
+        for &id in items {
+            if let StmtKind::ModuleForbids(paths) = &ast.stmt(id).value.kind {
+                for path in paths {
+                    let name = slice_trimmed(text, path.span.start, path.span.end);
+                    if !inherited.contains(&name) {
+                        inherited.push(name);
+                    }
+                }
+            }
+        }
+    }
+    Some((items, inherited))
 }
 
 fn compact_signature(sig: &str) -> String {
@@ -521,6 +691,19 @@ fn render_prelude_overview_block() -> Option<String> {
     Some(out)
 }
 
+fn reexports_stdlib(ast: &Ast, items: &[StmtId]) -> bool {
+    items.iter().any(|&id| {
+        let stmt = &ast.stmt(id).value;
+        match &stmt.kind {
+            StmtKind::Import(imp) => {
+                stmt.visibility == Visibility::Public && stdlib_import_stem(imp).is_some()
+            }
+            StmtKind::Sub { items, .. } => reexports_stdlib(ast, items),
+            _ => false,
+        }
+    })
+}
+
 fn stdlib_import_stem(imp: &Import) -> Option<&str> {
     let file = imp.file.as_ref()?;
     if file.len() == 2 && file.first()?.value == "std" {
@@ -535,7 +718,7 @@ fn extract_file_doc(
     namespace: &str,
     parsed: &(SourceFile, Ast),
     query: &DocQuery,
-    allowed_by_no: Option<&BTreeMap<String, StdlibFnMeta>>,
+    allowed_by_no: Option<&AllowedFunctions>,
     ast_cache: &mut DocAstCache,
 ) -> DocModule {
     let (source, ast) = parsed;
@@ -547,6 +730,7 @@ fn extract_file_doc(
         ast,
         text,
         &ast.items,
+        &source.path().to_string_lossy(),
         namespace,
         false,
         query,
@@ -568,14 +752,16 @@ fn collect_stmt_docs(
     ast: &Ast,
     text: &str,
     stmts: &[StmtId],
+    key: &str,
     prefix: &str,
     in_effect: bool,
     query: &DocQuery,
-    allowed_by_no: Option<&BTreeMap<String, StdlibFnMeta>>,
+    allowed_by_no: Option<&AllowedFunctions>,
     ast_cache: &mut DocAstCache,
     seen_qualified: &mut BTreeSet<String>,
     out: &mut Vec<DocItem>,
 ) {
+    let inherited_no = doc_scope(ast, text, key).map_or_else(Vec::new, |(_, no)| no);
     for &stmt_id in stmts {
         let node = ast.stmt(stmt_id);
         let stmt = &node.value;
@@ -606,7 +792,7 @@ fn collect_stmt_docs(
                     .body
                     .map_or(node.span.end, |body| ast.expr(body).span.start);
                 let signature = slice_trimmed(text, node.span.start, sig_end);
-                let fn_meta = allowed_by_no.and_then(|map| map.get(&qualified));
+                let fn_meta = allowed_by_no.and_then(|map| map.get(&fun.name.span));
                 if allowed_by_no.is_some() && fn_meta.is_none() {
                     continue;
                 }
@@ -618,6 +804,7 @@ fn collect_stmt_docs(
                     signature,
                     doc,
                     gc_class: fn_meta.map(|m| m.gc_class),
+                    inherited_no: inherited_no.clone(),
                     effects: fn_meta.map_or_else(Vec::new, |m| m.effects.clone()),
                 };
                 if matches_query(&item, query) && seen_qualified.insert(qualified) {
@@ -650,6 +837,7 @@ fn collect_stmt_docs(
                     signature,
                     doc,
                     gc_class: None,
+                    inherited_no: Vec::new(),
                     effects: Vec::new(),
                 };
                 if matches_query(&item, query) && seen_qualified.insert(qualified) {
@@ -674,6 +862,7 @@ fn collect_stmt_docs(
                         signature,
                         doc,
                         gc_class: None,
+                        inherited_no: Vec::new(),
                         effects: Vec::new(),
                     };
                     if matches_query(&item, query) && seen_qualified.insert(qualified.clone()) {
@@ -684,6 +873,7 @@ fn collect_stmt_docs(
                     ast,
                     text,
                     operations,
+                    key,
                     &qualified,
                     true,
                     query,
@@ -707,6 +897,7 @@ fn collect_stmt_docs(
                     signature,
                     doc,
                     gc_class: None,
+                    inherited_no: Vec::new(),
                     effects: Vec::new(),
                 };
                 if matches_query(&item, query) && seen_qualified.insert(qualified) {
@@ -719,6 +910,7 @@ fn collect_stmt_docs(
                     ast,
                     text,
                     items,
+                    &format!("{key}::{}", name.value),
                     &sub_prefix,
                     false,
                     query,
@@ -734,6 +926,7 @@ fn collect_stmt_docs(
                     ast,
                     text,
                     items,
+                    key,
                     &sub_prefix,
                     false,
                     query,
@@ -758,6 +951,7 @@ fn collect_stmt_docs(
                         signature,
                         doc,
                         gc_class: None,
+                        inherited_no: Vec::new(),
                         effects: Vec::new(),
                     };
                     if matches_query(&item, query) && seen_qualified.insert(qualified) {
@@ -766,8 +960,8 @@ fn collect_stmt_docs(
                 }
             }
             StmtKind::Import(imp) if stmt.visibility == Visibility::Public => {
-                if query.expand
-                    && let Some(key) = ast_cache.import_key(imp)
+                if (query.expand || allowed_by_no.is_some())
+                    && let Some(key) = ast_cache.import_key(key, imp)
                 {
                     let mut visited = BTreeSet::new();
                     expand_import(
@@ -797,6 +991,7 @@ fn collect_stmt_docs(
                     signature,
                     doc,
                     gc_class: None,
+                    inherited_no: Vec::new(),
                     effects: Vec::new(),
                 };
                 if matches_query(&item, query) && seen_qualified.insert(qualified) {
@@ -814,7 +1009,7 @@ fn expand_import(
     imp: &Import,
     prefix: &str,
     query: &DocQuery,
-    allowed_by_no: Option<&BTreeMap<String, StdlibFnMeta>>,
+    allowed_by_no: Option<&AllowedFunctions>,
     ast_cache: &mut DocAstCache,
     visited: &mut BTreeSet<(String, String)>,
     depth: usize,
@@ -878,6 +1073,7 @@ fn expand_import(
                 signature,
                 doc: Some(detail),
                 gc_class: None,
+                inherited_no: Vec::new(),
                 effects: Vec::new(),
             };
             if matches_query(&item, query) && seen_qualified.insert(dedup_key) {
@@ -908,14 +1104,18 @@ fn expand_import(
             let Ok(parsed) = ast_cache.load(key) else {
                 return;
             };
+            let (src, ast) = parsed.as_ref();
+            let Some((items, _)) = doc_scope(ast, src.text(), key) else {
+                return;
+            };
             if !ast_cache.expanding.insert(key.to_owned()) {
                 return;
             }
-            let (src, ast) = parsed.as_ref();
             collect_stmt_docs(
                 ast,
                 src.text(),
-                &ast.items,
+                items,
+                key,
                 prefix,
                 false,
                 query,
@@ -936,7 +1136,7 @@ fn expand_symbol(
     exposed_name: &str,
     prefix: &str,
     query: &DocQuery,
-    allowed_by_no: Option<&BTreeMap<String, StdlibFnMeta>>,
+    allowed_by_no: Option<&AllowedFunctions>,
     ast_cache: &mut DocAstCache,
     visited: &mut BTreeSet<(String, String)>,
     depth: usize,
@@ -951,8 +1151,10 @@ fn expand_symbol(
     };
     let (src, ast) = parsed.as_ref();
     let text = src.text();
-    let origin_ns = to_pascal(key.rsplit('/').next().unwrap_or(key));
-    for &stmt_id in &ast.items {
+    let Some((items, inherited_no)) = doc_scope(ast, text, key) else {
+        return;
+    };
+    for &stmt_id in items {
         let node = ast.stmt(stmt_id);
         let stmt = &node.value;
         if stmt.visibility != Visibility::Public {
@@ -968,10 +1170,8 @@ fn expand_symbol(
                 } else {
                     "fn"
                 };
-                let origin_q = format!("{origin_ns}::{}", fun.name.value);
                 let qualified = format!("{prefix}::{exposed_name}");
-                let fn_meta = allowed_by_no
-                    .and_then(|map| map.get(&origin_q).or_else(|| map.get(&qualified)));
+                let fn_meta = allowed_by_no.and_then(|map| map.get(&fun.name.span));
                 if allowed_by_no.is_some() && fn_meta.is_none() {
                     return;
                 }
@@ -987,6 +1187,7 @@ fn expand_symbol(
                     signature,
                     doc,
                     gc_class: fn_meta.map(|m| m.gc_class),
+                    inherited_no: inherited_no.clone(),
                     effects: fn_meta.map_or_else(Vec::new, |m| m.effects.clone()),
                 };
                 if matches_query(&item, query) && seen_qualified.insert(qualified) {
@@ -1020,6 +1221,7 @@ fn expand_symbol(
                     signature,
                     doc,
                     gc_class: None,
+                    inherited_no: Vec::new(),
                     effects: Vec::new(),
                 };
                 if matches_query(&item, query) && seen_qualified.insert(qualified) {
@@ -1045,6 +1247,7 @@ fn expand_symbol(
                         signature,
                         doc,
                         gc_class: None,
+                        inherited_no: Vec::new(),
                         effects: Vec::new(),
                     };
                     if matches_query(&item, query) && seen_qualified.insert(qualified.clone()) {
@@ -1055,6 +1258,7 @@ fn expand_symbol(
                     ast,
                     text,
                     operations,
+                    key,
                     &qualified,
                     true,
                     query,
@@ -1079,6 +1283,7 @@ fn expand_symbol(
                     signature,
                     doc,
                     gc_class: None,
+                    inherited_no: Vec::new(),
                     effects: Vec::new(),
                 };
                 if matches_query(&item, query) && seen_qualified.insert(qualified) {
@@ -1097,6 +1302,7 @@ fn expand_symbol(
                         signature: format!("pub sub {}", name.value),
                         doc,
                         gc_class: None,
+                        inherited_no: Vec::new(),
                         effects: Vec::new(),
                     };
                     if matches_query(&item, query) && seen_qualified.insert(sub_prefix.clone()) {
@@ -1107,6 +1313,7 @@ fn expand_symbol(
                     ast,
                     text,
                     items,
+                    &format!("{key}::{}", name.value),
                     &sub_prefix,
                     false,
                     query,
@@ -1134,6 +1341,7 @@ fn expand_symbol(
                         signature,
                         doc,
                         gc_class: None,
+                        inherited_no: Vec::new(),
                         effects: Vec::new(),
                     };
                     if matches_query(&item, query) && seen_qualified.insert(qualified) {
@@ -1143,7 +1351,7 @@ fn expand_symbol(
                 }
             }
             StmtKind::Import(inner_imp) => {
-                if let Some(next_key) = ast_cache.import_key(inner_imp)
+                if let Some(next_key) = ast_cache.import_key(key, inner_imp)
                     && let ImportTarget::Items(entries) = &inner_imp.target
                 {
                     for (orig, alias) in entries {
@@ -1173,7 +1381,7 @@ fn expand_symbol(
         }
     }
     // Pass 2: sum variant constructors (e.g. `Some`, `None`, `Ok`, `Err`) when no top-level declaration matched.
-    for &stmt_id in &ast.items {
+    for &stmt_id in items {
         let node = ast.stmt(stmt_id);
         let stmt = &node.value;
         if stmt.visibility != Visibility::Public {
@@ -1221,6 +1429,7 @@ fn expand_symbol(
                         signature,
                         doc: extract_doc_comment(text, name.span.start, false),
                         gc_class: None,
+                        inherited_no: Vec::new(),
                         effects: Vec::new(),
                     };
                     if matches_query(&item, query) && seen_qualified.insert(qualified) {
@@ -1261,7 +1470,11 @@ fn matches_query(item: &DocItem, query: &DocQuery) -> bool {
             .doc
             .as_deref()
             .is_some_and(|d| d.to_ascii_lowercase().contains(&q));
-        if !in_name && !in_sig && !in_doc {
+        let in_header = !item.inherited_no.is_empty()
+            && format!("@no({})", item.inherited_no.join(", "))
+                .to_ascii_lowercase()
+                .contains(&q);
+        if !in_name && !in_sig && !in_doc && !in_header {
             return false;
         }
     }

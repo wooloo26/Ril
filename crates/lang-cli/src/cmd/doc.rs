@@ -25,8 +25,11 @@ pub(crate) struct DocArgs {
     /// Filter to exact or suffix-matching symbols (repeatable, e.g. `--symbol Array::map`).
     #[arg(long = "symbol", value_name = "NAME")]
     pub(crate) symbols: Vec<String>,
-    /// Filter standard library functions compatible with `@no(...)` (e.g. `--no gc`).
-    #[arg(long = "no", value_name = "gc,alloc,io,panic,abort,diverge,all")]
+    /// Filter functions compatible with `@no(...)` (e.g. `--no gc`).
+    #[arg(
+        long = "no",
+        value_name = "gc,alloc,io,ctl,block,panic,abort,diverge,all"
+    )]
     pub(crate) no: Vec<String>,
     /// Include private and package-visible declarations.
     #[arg(long)]
@@ -76,19 +79,17 @@ pub(crate) fn run(args: DocArgs) -> Result<ExitCode, String> {
         None
     };
 
+    let root = if stdlib_target.is_some() {
+        Path::new(".")
+    } else {
+        &args.target
+    };
+    let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, root);
+    let compiler = compiler_for(false, OptLevel::None, cache_dir);
     let report = if let Some(module) = stdlib_target {
-        let cache_dir =
-            resolve_incremental_dir(args.incremental, args.no_incremental, Path::new("."));
-        let compiler = compiler_for(false, OptLevel::None, cache_dir);
         lang_driver::doc::build_stdlib_doc(&compiler, module.as_deref(), &query)?
     } else {
-        if !query.no_filter.is_empty() {
-            return Err(
-                "`--no` filtering in `ril doc` is supported on `std` and `std/<module>` targets"
-                    .into(),
-            );
-        }
-        lang_driver::doc::build_path_doc(&args.target, &query)?
+        lang_driver::doc::build_path_doc(&compiler, &args.target, &query)?
     };
 
     let is_overview = raw_target == "std"

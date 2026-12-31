@@ -18,6 +18,7 @@ use format::{
     display_symbol_name, find_enclosing_fn, input_mode_str, symbol_matches_filter,
 };
 pub use format::{expanded_mut_params, format_expanded_signature, function_param_names};
+pub(crate) use stdlib::classify_function;
 pub use stdlib::{StdlibFnFact, StdlibInspectReport, build_stdlib_report};
 pub const SCHEMA_VERSION: u32 = 1;
 

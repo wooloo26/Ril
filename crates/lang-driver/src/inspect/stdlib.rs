@@ -8,7 +8,10 @@ use std::collections::BTreeSet;
 
 use lang_access::Analysis;
 use lang_hir::{DefinitionId, DefinitionKind};
-use lang_source::{span::FileId, target::NoProfile};
+use lang_source::{
+    span::{FileId, Span},
+    target::NoProfile,
+};
 use lang_syntax::syntax::{ForbiddenBehavior, StmtKind, Visibility};
 use lang_ty::{Callable, Ty, TypedProgram};
 use serde::Serialize;
@@ -38,6 +41,8 @@ impl StdlibInspectReport {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StdlibFnFact {
+    #[serde(skip)]
+    pub(crate) name_span: Span,
     pub module: String,
     pub sym: String,
     pub sig: String,
@@ -179,6 +184,92 @@ fn stdlib_qualified_name(typed: &TypedProgram, mod_pascal: &str, def_id: Definit
     parts.join("::")
 }
 
+pub(crate) struct FunctionBehavior {
+    pub gc_class: &'static str,
+    pub effects: Vec<String>,
+    may_gc: bool,
+    may_alloc: bool,
+    may_panic: bool,
+    may_abort: bool,
+    may_diverge: bool,
+    gc_witness: Option<String>,
+    alloc_witness: Option<String>,
+}
+
+/// Apply the same per-function profile to inspection and local package docs.
+pub(crate) fn classify_function(
+    typed: &TypedProgram,
+    analysis: &Analysis,
+    def_id: DefinitionId,
+    no_filter: NoProfile,
+) -> Option<FunctionBehavior> {
+    let callable = typed.callables.get(&def_id)?;
+    let (gc_class, may_gc, may_alloc, gc_witness, alloc_witness) =
+        classify_memory(typed, analysis, def_id, callable);
+    let beh = analysis.behavior.summaries.get(&def_id);
+    let may_panic =
+        !callable.forbids_behavior(ForbiddenBehavior::Panic) && beh.is_some_and(|b| b.may_panic);
+    let may_abort =
+        !callable.forbids_behavior(ForbiddenBehavior::Abort) && beh.is_some_and(|b| b.may_abort);
+    let may_diverge = !callable.forbids_behavior(ForbiddenBehavior::Diverge)
+        && beh.is_some_and(|b| b.may_diverge);
+    let has_io = callable.effects.iter().any(|e| e == "io")
+        || analysis
+            .summaries
+            .get(&def_id)
+            .is_some_and(|s| s.effect_uses.iter().any(|u| u.effect == "io"));
+
+    if no_filter.gc && gc_class == "gc" {
+        return None;
+    }
+    if no_filter.alloc && matches!(gc_class, "gc" | "alloc") {
+        return None;
+    }
+    if no_filter.io && has_io {
+        return None;
+    }
+    if no_filter.ctl
+        && !callable.forbids_behavior(ForbiddenBehavior::Ctl)
+        && (typed.hir.is_ctl_operation(def_id) || beh.is_some_and(|b| b.may_ctl))
+    {
+        return None;
+    }
+    if no_filter.block
+        && !callable.forbids_behavior(ForbiddenBehavior::Block)
+        && beh.is_some_and(|b| b.may_block)
+    {
+        return None;
+    }
+    if no_filter.panic && may_panic {
+        return None;
+    }
+    if no_filter.abort && may_abort {
+        return None;
+    }
+    if no_filter.diverge && may_diverge {
+        return None;
+    }
+
+    let mut effects = callable.effects.clone();
+    if let Some(eff_id) = typed.hir.operation_effect(def_id) {
+        effects.push(typed.hir.definition(eff_id).name.value.clone());
+    }
+    effects.sort();
+    effects.dedup();
+
+    Some(FunctionBehavior {
+        gc_class,
+        effects,
+        may_gc,
+        may_alloc,
+        may_panic,
+        may_abort,
+        may_diverge,
+        gc_witness,
+        alloc_witness,
+    })
+}
+
 pub fn build_stdlib_report(
     typed: &TypedProgram,
     analysis: &Analysis,
@@ -252,40 +343,20 @@ pub fn build_stdlib_report(
             {
                 continue;
             }
-            let (gc_class, may_gc, may_alloc, gc_witness, alloc_witness) =
-                classify_memory(typed, analysis, def_id, callable);
-            let beh = analysis.behavior.summaries.get(&def_id);
-            let may_panic = !callable.forbids_behavior(ForbiddenBehavior::Panic)
-                && beh.is_some_and(|b| b.may_panic);
-            let may_abort = !callable.forbids_behavior(ForbiddenBehavior::Abort)
-                && beh.is_some_and(|b| b.may_abort);
-            let may_diverge = !callable.forbids_behavior(ForbiddenBehavior::Diverge)
-                && beh.is_some_and(|b| b.may_diverge);
-            let has_io = callable.effects.iter().any(|e| e == "io")
-                || analysis
-                    .summaries
-                    .get(&def_id)
-                    .is_some_and(|s| s.effect_uses.iter().any(|u| u.effect == "io"));
-
-            if no_filter.gc && gc_class == "gc" {
+            let Some(FunctionBehavior {
+                gc_class,
+                effects,
+                may_gc,
+                may_alloc,
+                may_panic,
+                may_abort,
+                may_diverge,
+                gc_witness,
+                alloc_witness,
+            }) = classify_function(typed, analysis, def_id, no_filter)
+            else {
                 continue;
-            }
-            if no_filter.alloc && matches!(gc_class, "gc" | "alloc") {
-                continue;
-            }
-            if no_filter.io && has_io {
-                continue;
-            }
-            if no_filter.panic && may_panic {
-                continue;
-            }
-            if no_filter.abort && may_abort {
-                continue;
-            }
-            if no_filter.diverge && may_diverge {
-                continue;
-            }
-
+            };
             let mut explicit_no: Vec<&'static str> = callable
                 .effective_forbid_behaviors()
                 .into_iter()
@@ -293,13 +364,6 @@ pub fn build_stdlib_report(
                 .collect();
             explicit_no.sort_unstable();
             explicit_no.dedup();
-
-            let mut effects = callable.effects.clone();
-            if let Some(eff_id) = typed.hir.operation_effect(def_id) {
-                effects.push(typed.hir.definition(eff_id).name.value.clone());
-            }
-            effects.sort();
-            effects.dedup();
 
             let sig =
                 format_expanded_signature(typed, Some(analysis), def_id).unwrap_or_else(|| {
@@ -309,6 +373,7 @@ pub fn build_stdlib_report(
                 });
 
             functions.push(StdlibFnFact {
+                name_span: def.name.span,
                 module: mod_key.clone(),
                 sym,
                 sig,

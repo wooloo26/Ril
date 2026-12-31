@@ -1472,6 +1472,125 @@ fn cli_doc_uses_package_import_paths_and_expands_local_reexports() {
 }
 
 #[test]
+fn cli_doc_filters_each_declaration_and_tracks_sub_contracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        dir.path().join("ril.toml"),
+        "[package]\nname = \"protocol\"\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("protocol.ril"),
+        "pub use pkg/wire::(answer, step)\npub use std/array::repeat\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("wire.ril"),
+        r#"
+use Bridge::Raw
+pub use Pure::answer
+sub Pure {
+    @no(alloc)
+    pub fn answer() -> int { 42 }
+    pub fn unlisted() -> int { 22 }
+}
+sub Bridge {
+    @no(Effect::Managed)
+    pkg ffi(c) Raw {
+        fn count(n: U32) @io -> U32
+    }
+}
+pub fn step(n: U32) @io -> U32 { Raw::count(n) }
+"#,
+    )
+    .unwrap();
+    // This module is deliberately unreachable from the package root.
+    fs::write(
+        src.join("optional.ril"),
+        r#"
+pub fn answer() -> new []int { [1] }
+pub eff Pause { fn wait() @ctl -> () }
+pub fn park() @Pause -> () { Pause::wait() }
+pub fn alternate() -> bool { false }
+"#,
+    )
+    .unwrap();
+    let doc = |args: &[&str]| -> Vec<serde_json::Value> {
+        let result = Command::new(ril_bin())
+            .current_dir(dir.path())
+            .arg("doc")
+            .args(args)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        report["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["items"].as_array().unwrap().iter().cloned())
+            .collect()
+    };
+    let expanded = doc(&["src/protocol.ril", "--expand"]);
+    assert_eq!(expanded.len(), 3);
+    assert_eq!(expanded[0]["qualified"], "Protocol::answer");
+    assert_eq!(expanded[0]["inherited_no"], serde_json::json!(["alloc"]));
+    assert_eq!(expanded[2]["name"], "repeat");
+
+    let items = doc(&[".", "--no", "gc,ctl"]);
+    let paths = items
+        .iter()
+        .map(|i| i["qualified"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            "Protocol::answer",
+            "Protocol::step",
+            "Optional::alternate",
+            "Wire::answer",
+            "Wire::step"
+        ]
+    );
+    assert_eq!(items[0]["gc_class"], "no_alloc");
+    assert_eq!(items[1]["gc_class"], "alloc");
+
+    let bridge = doc(&[
+        "src/wire.ril",
+        "--no",
+        "gc,ctl,panic",
+        "--include-private",
+        "--symbol",
+        "count",
+    ]);
+    assert_eq!(bridge.len(), 1);
+    assert_eq!(
+        bridge[0]["inherited_no"],
+        serde_json::json!(["Effect::Managed"])
+    );
+    for excluded in ["alloc", "block", "io", "abort", "diverge"] {
+        let items = doc(&[
+            "src/wire.ril",
+            "--no",
+            excluded,
+            "--include-private",
+            "--symbol",
+            "count",
+            "--symbol",
+            "step",
+        ]);
+        assert!(items.is_empty(), "{excluded}: {items:?}");
+    }
+}
+
+#[test]
 fn cli_doc_expand_signatures_auto_fix_hints_and_e0120_help() {
     let dir = tempfile::tempdir().unwrap();
 

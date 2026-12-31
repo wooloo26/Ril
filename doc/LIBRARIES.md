@@ -74,7 +74,9 @@ Group synchronous C declarations with the same contract inside a private `sub`. 
 
 ## Verification
 
-Run `ril doc std` for an overview, `ril doc std/bytes` for a full API or `ril doc std/bytes --no gc` to filter by allocation behavior. For a local package, `ril doc packages/fp` lists the root and its submodules. Use `--expand` to follow public re-exports from `pkg` and `std`, or `ril doc packages/fp/src/iter.ril --symbol take` for one operation.
+Run `ril doc std` for an overview, `ril doc std/bytes` for a full API or `ril doc std/bytes --no gc` to filter by allocation behavior. For a local package, `ril doc packages/fp` lists the root and its submodules. Use `--expand` to follow public re-exports from `pkg`, `std` and local submodules. Use `ril doc packages/fp/src/iter.ril --symbol take` for one operation.
+
+Use `ril doc packages/compress/src/lz4.ril --no alloc` to find the slice operations, or `ril doc packages/fp --no gc` to include optional modules. A `poly` result depends on the concrete type, callback or handler. Verify the intended call in a function with the required contract. For an internal C binding, `ril doc packages/sqlite --include-private --symbol step` shows the inherited `@no(Effect::Managed)`.
 
 Every official package must pass `ril fmt --check`, `ril check --with-lint`, `ril test` and `ril doc packages/<name>`. Check optional modules individually because a root check follows imports.
 
