@@ -9,6 +9,7 @@
 --   guarantees connection liveness and `SQLITE_OPEN_FULLMUTEX` ensures thread safety.
 -- - Native C bridge (`[[ffi.c]]` `c/sqlite_shim.c`) loads `libsqlite3` dynamically via `dlopen`.
 
+use std/core::I32_MAX
 use std/platform
 use std/sys
 use std/task
@@ -22,6 +23,7 @@ pub type sum Error {
     Constraint(str)
     TypeMismatch(str, str, str)
     MissingColumn(str)
+    InvalidUtf8(I32)
     NativeLibraryUnavailable(str)
     OutOfMemory
 }
@@ -37,6 +39,7 @@ pub fn message(error: Error) -> str {
             "SQLite column '{col}' type mismatch: expected {expected}, found {found}"
         Error::MissingColumn(col) -> "SQLite row missing column '{col}'"
         Error::NativeLibraryUnavailable(msg) -> "SQLite native library unavailable: {msg}"
+        Error::InvalidUtf8(index) -> "SQLite column {index} contains invalid UTF-8"
         Error::OutOfMemory -> "SQLite out of memory"
     }
 }
@@ -213,9 +216,8 @@ sub Bridge {
 
         fn column_double(stmt_handle: U64, col: I32) @io -> f64
 
-        fn column_bytes_len(stmt_handle: U64, col: I32) @io -> I32
-
-        mut fn column_copy_bytes(stmt_handle: U64, col: I32, mut out: Sys::Buffer<U8>) @io -> I32
+        mut fn column_copy_bytes(stmt_handle: U64, col: I32, text: bool, mut out: Sys::Buffer<U8>)
+            @io -> I32
 
         mut fn last_error(mut out: Sys::Buffer<U8>) @io -> I32
     }
@@ -242,19 +244,17 @@ fn alloc_copy(data: bytes) -> !<Sys::Buffer<U8>, Error> {
     let Ok(mut buf) = Sys::Buffer::alloc<U8>(n, 0) else {
         return Err(Error::OutOfMemory)
     }
-    if n > 0 && n <= len(ref buf) {
-        Bytes::copy_slice(mut buf, 0, data, 0, n)
-    }
+    Bytes::copy_slice(mut buf, 0, data, 0, n)
     Ok(buf)
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn map_sql_rc(rc: I32) @io -> Error {
-    let msg = native_last_error()
     match rc {
-        5 -> Error::Busy(msg)
-        19 -> Error::Constraint(msg)
-        _ -> Error::SqlError(rc, msg)
+        5 -> Error::Busy(native_last_error())
+        7 | -7 -> Error::OutOfMemory
+        19 -> Error::Constraint(native_last_error())
+        _ -> Error::SqlError(rc, native_last_error())
     }
 }
 
@@ -293,85 +293,108 @@ fn bind_one_handle(stmt_h: U64, idx: I32, val: Value) @io -> !<(), Error> {
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
-fn read_col_name_handle(stmt_h: U64, col: I32) @io -> str {
-    let Ok(mut buf) = Sys::Buffer::alloc<U8>(256, 0) else {
-        return ""
-    }
-    defer Sys::Buffer::free(buf)
-    let n = RilSqlite::column_name(stmt_h, col, mut buf)
-    if n <= 0 {
-        return ""
-    }
-    let blen = len(ref buf)
-    let count: U62 = if n > blen { blen } else { n }
-    String::decode_utf8(Bytes::from_slice(ref buf, 0, count)) ?? ""
-}
+sub Column {
+    use std/sys
+    use Super::(Error, RilSqlite, Row, Value, map_sql_rc)
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
-fn read_col_bytes_handle(stmt_h: U64, col: I32) @io -> !<bytes, Error> {
-    let n = RilSqlite::column_bytes_len(stmt_h, col)
-    if n <= 0 {
-        return Ok(bytes"")
+    type sum Part {
+        Name
+        Text
+        Blob
     }
-    let sz: U62 = n
-    let Ok(mut buf) = Sys::Buffer::alloc<U8>(sz, 0) else {
-        return Err(Error::OutOfMemory)
-    }
-    defer Sys::Buffer::free(buf)
-    let copied = RilSqlite::column_copy_bytes(stmt_h, col, mut buf)
-    if copied <= 0 {
-        return Ok(bytes"")
-    }
-    let blen = len(ref buf)
-    let count: U62 = if copied > blen { blen } else { copied }
-    Ok(Bytes::from_slice(ref buf, 0, count))
-}
 
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
-fn read_row_handle(stmt_h: U64) @io -> !<Row, Error> {
-    let ncols = RilSqlite::column_count(stmt_h)
-    let count: U62 = if ncols > 0 { ncols } else { 0 }
-    let mut cols: []str = []
-    let mut vals: [str: Value] = [:]
-    for 0..count as i {
-        let col_i32: I32 = i & 0x7FFFFFFF
-        let name = read_col_name_handle(stmt_h, col_i32)
-        Array::push(mut cols, name)
-        let ctype = RilSqlite::column_type(stmt_h, col_i32)
-        let v = match ctype {
-            1 -> Value::Int(RilSqlite::column_int64(stmt_h, col_i32))
-            2 -> Value::Float(RilSqlite::column_double(stmt_h, col_i32))
-            3 -> {
-                let raw = read_col_bytes_handle(stmt_h, col_i32)?
-                Value::Text(String::decode_utf8(raw) ?? "")
-            }
-            4 -> Value::Blob(read_col_bytes_handle(stmt_h, col_i32)?)
-            _ -> Value::Null
+    mut fn read(
+        stmt: U64,
+        col: I32,
+        part: Part,
+        mut buf: Sys::Buffer<U8>,
+    ) @io -> !<bytes, Error> {
+        let n = copy_part(mut buf)
+        if n < 0 {
+            return Err(map_sql_rc(n))
         }
-        vals[name] = v
+        if n > len(ref buf) {
+            if !Sys::Buffer::resize(mut buf, n, 0) {
+                return Err(Error::OutOfMemory)
+            }
+            let copied = copy_part(mut buf)
+            if copied < 0 {
+                return Err(map_sql_rc(copied))
+            }
+            if copied != n {
+                return Err(Error::SqlError(-1, "column changed during read"))
+            }
+        }
+        if n > len(ref buf) {
+            return Err(Error::SqlError(-1, "short column buffer"))
+        }
+        Ok(Bytes::from_slice(ref buf, 0, n))
+    where
+        mut fn copy_part(mut out: Sys::Buffer<U8>) @io -> I32 {
+            match part {
+                Part::Name -> RilSqlite::column_name(stmt, col, mut out)
+                Part::Text -> RilSqlite::column_copy_bytes(stmt, col, true, mut out)
+                Part::Blob -> RilSqlite::column_copy_bytes(stmt, col, false, mut out)
+            }
+        }
     }
-    let frozen_cols: []str = clone(ref cols)
-    let frozen_vals: [str: Value] = [for vals as (k, v) -> k: v]
-    Ok(Row::(.{ columns: frozen_cols, values: frozen_vals }))
+
+    fn decode_text(data: bytes, col: I32) -> !<str, Error> {
+        String::decode_utf8(data) |> Option::to_result(Error::InvalidUtf8(col))
+    }
+
+    pkg fn read_row(stmt_h: U64) @io -> !<Row, Error> {
+        let ncols = RilSqlite::column_count(stmt_h)
+        if ncols < 0 {
+            return Err(map_sql_rc(ncols))
+        }
+        let Ok(mut buf) = Sys::Buffer::alloc<U8>(256, 0) else {
+            return Err(Error::OutOfMemory)
+        }
+        defer Sys::Buffer::free(buf)
+        let mut columns: []str = []
+        let mut values: [str: Value] = [:]
+        for 0..ncols as col {
+            let name = decode_text(read(stmt_h, col, Part::Name, mut buf)?, col)?
+            let value = match RilSqlite::column_type(stmt_h, col) {
+                1 -> Value::Int(RilSqlite::column_int64(stmt_h, col))
+                2 -> Value::Float(RilSqlite::column_double(stmt_h, col))
+                3 -> Value::Text(decode_text(read(stmt_h, col, Part::Text, mut buf)?, col)?)
+                4 -> Value::Blob(read(stmt_h, col, Part::Blob, mut buf)?)
+                5 -> Value::Null
+                rc -> return Err(map_sql_rc(rc))
+            }
+            Array::push(mut columns, name)
+            values[name] = value
+        }
+        Ok(Row::(.{ columns, values }))
+    }
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn prepare_handle(db_h: U64, sql: str) @io -> !<Stmt, Error> {
+    let sql_buf = alloc_copy(String::encode_utf8(sql))?
+    defer Sys::Buffer::free(sql_buf)
+    let handle = RilSqlite::prepare(db_h, ref sql_buf)
+    if handle == 0 {
+        return Err(map_sql_rc(1))
+    }
+    Ok(Stmt::(.{ handle }))
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn prepare_bound(db_h: U64, sql: str, params: []Value) @io -> !<Stmt, Error> {
+    let stmt = prepare_handle(db_h, sql)?
+    defer(stmt) finalize(stmt)
+    bind_all(ref stmt, params)?
+    Ok(stmt)
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn execute_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<I64, Error> {
-    let sql_buf = alloc_copy(String::encode_utf8(sql))?
-    defer Sys::Buffer::free(sql_buf)
-    let stmt_h = RilSqlite::prepare(db_h, ref sql_buf)
-    if stmt_h == 0 {
-        return Err(map_sql_rc(1))
-    }
-    defer {
-        let _ = RilSqlite::finalize(stmt_h)
-    }
-    let n = len(params)
-    for 0..n as i {
-        let bind_idx: I32 = (i + 1) & 0x7FFFFFFF
-        bind_one_handle(stmt_h, bind_idx, params[i])?
-    }
-    let rc = RilSqlite::step(stmt_h)
+    let stmt = prepare_bound(db_h, sql, params)?
+    defer finalize(stmt)
+    let rc = RilSqlite::step(stmt._.handle)
     if rc != 100 && rc != 101 {
         return Err(map_sql_rc(rc))
     }
@@ -380,35 +403,18 @@ fn execute_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<I64, Error>
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn query_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<[]Row, Error> {
-    let sql_buf = alloc_copy(String::encode_utf8(sql))?
-    defer Sys::Buffer::free(sql_buf)
-    let stmt_h = RilSqlite::prepare(db_h, ref sql_buf)
-    if stmt_h == 0 {
-        return Err(map_sql_rc(1))
-    }
-    defer {
-        let _ = RilSqlite::finalize(stmt_h)
-    }
-    let n = len(params)
-    for 0..n as i {
-        let bind_idx: I32 = (i + 1) & 0x7FFFFFFF
-        bind_one_handle(stmt_h, bind_idx, params[i])?
-    }
-    let mut rows: []Row = []
-    loop @diverge {
-        let rc = RilSqlite::step(stmt_h)
-        match rc {
-            100 -> {
-                let row = read_row_handle(stmt_h)?
-                Array::push(mut rows, row)
-                recur()
-            }
-            101 -> break
-            _ -> return Err(map_sql_rc(rc))
+    let stmt = prepare_bound(db_h, sql, params)?
+    defer finalize(stmt)
+    let rows = {
+        let mut out: []Row = []
+        loop @diverge {
+            let Some(row) = step_row(ref stmt)? else { break }
+            Array::push(mut out, row)
+            recur()
         }
+        out
     }
-    let frozen: []Row = clone(ref rows)
-    Ok(frozen)
+    Ok(rows)
 }
 
 -- Opens a SQLite 3 database file at `path` (or `":memory:"`) with `options`.
@@ -476,13 +482,7 @@ pub ref fn last_insert_rowid(ref db: Db) @io -> I64 {
 -- Prepares a reusable linear `Stmt` for `sql`; release with `Sqlite::finalize`.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub ref fn prepare(ref db: Db, sql: str) @io -> !<Stmt, Error> {
-    let sql_buf = alloc_copy(String::encode_utf8(sql))?
-    defer Sys::Buffer::free(sql_buf)
-    let h = RilSqlite::prepare(db._.handle, ref sql_buf)
-    if h == 0 {
-        return Err(map_sql_rc(1))
-    }
-    Ok(Stmt::(.{ handle: h }))
+    prepare_handle(db._.handle, sql)
 }
 
 -- Finalizes and consumes `stmt`.
@@ -507,10 +507,11 @@ pub ref fn reset(ref stmt: Stmt) @io -> !<(), Error> {
 -- Binds 1-based positional parameters `params` onto `stmt`.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub ref fn bind_all(ref stmt: Stmt, params: []Value) @io -> !<(), Error> {
-    let n = len(params)
-    for 0..n as i {
-        let bind_idx: I32 = (i + 1) & 0x7FFFFFFF
-        bind_one_handle(stmt._.handle, bind_idx, params[i])?
+    if len(params) > I32_MAX {
+        return Err(Error::SqlError(25, "too many bind parameters"))
+    }
+    for 0..len(params) as i {
+        bind_one_handle(stmt._.handle, i + 1, params[i])?
     }
     Ok()
 }
@@ -520,7 +521,7 @@ meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub ref fn step_row(ref stmt: Stmt) @io -> !<?Row, Error> {
     let rc = RilSqlite::step(stmt._.handle)
     match rc {
-        100 -> Ok(Some(read_row_handle(stmt._.handle)?))
+        100 -> Ok(Some(Column::read_row(stmt._.handle)?))
         101 -> Ok(None)
         _ -> Err(map_sql_rc(rc))
     }
@@ -549,10 +550,7 @@ pub ref fn transaction<T, @E>(
     exec(ref db, "BEGIN IMMEDIATE;")?
     var committed = false
     defer if !committed {
-        match exec(ref db, "ROLLBACK;") {
-            Ok(_) -> ()
-            Err(_) -> ()
-        }
+        Result::ignore(exec(ref db, "ROLLBACK;"))
     }
     let result = action()?
     exec(ref db, "COMMIT;")?

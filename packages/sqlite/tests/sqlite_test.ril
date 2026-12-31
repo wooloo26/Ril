@@ -172,3 +172,65 @@ fn sqlite_wal_fts5_json1_and_task_blocking() @io -> () {
         Test::assert_eq(bh0._.values?["title"], Some(Sqlite::Value::Text("AsyncNote")))
     })
 }
+
+meta[Platform::Targets::(["native"])]
+meta[Test::Case, Test::tag("native_ffi")]
+fn sqlite_preserves_long_names_and_empty_values() @io -> () {
+    let db = Test::expect_ok(Sqlite::open_memory())
+    defer Sqlite::close(db)
+    let name = String::repeat("列", 86)
+    let other = "{name}2"
+    let data = String::repeat("abc", 1024)
+    let rows = Test::expect_ok(Sqlite::query(
+        ref db,
+        "SELECT 1 AS \"{name}\", 2 AS \"{other}\", '' AS \"\", ? AS body, ? AS empty_blob, NULL AS absent",
+        [Sqlite::Value::Text(data), Sqlite::Value::Blob(bytes"")],
+    ))
+    let row = Test::expect_some(rows?[0])
+    Test::assert_eq(row._.columns, [name, other, "", "body", "empty_blob", "absent"])
+    Test::assert_eq(row._.values?[name], Some(Sqlite::Value::Int(1)))
+    Test::assert_eq(row._.values?[other], Some(Sqlite::Value::Int(2)))
+    Test::assert_eq(row._.values?[""], Some(Sqlite::Value::Text("")))
+    Test::assert_eq(row._.values?["body"], Some(Sqlite::Value::Text(data)))
+    Test::assert_eq(row._.values?["empty_blob"], Some(Sqlite::Value::Blob(bytes"")))
+    Test::assert_eq(row._.values?["absent"], Some(Sqlite::Value::Null))
+}
+
+meta[Platform::Targets::(["native"])]
+meta[Test::Case, Test::tag("native_ffi")]
+fn sqlite_distinguishes_invalid_text_and_releases_failed_statements() @io -> () {
+    let db = Test::expect_ok(Sqlite::open_memory())
+    defer Sqlite::close(db)
+    let invalid = Test::expect_err(Sqlite::query(ref db, "SELECT 1, CAST(X'FF' AS TEXT)"))
+    Test::assert_eq(invalid, Sqlite::Error::InvalidUtf8(1))
+    Test::expect_ok(Sqlite::exec(ref db, "CREATE TABLE temp_data (value TEXT)"))
+    let _ = Test::expect_err(Sqlite::execute(
+        ref db,
+        "INSERT INTO temp_data VALUES (?)",
+        [Sqlite::Value::Text("first"), Sqlite::Value::Text("extra")],
+    ))
+    let rows = Test::expect_ok(Sqlite::query(ref db, "SELECT * FROM temp_data"))
+    Test::assert_eq(len(rows), 0)
+    Test::expect_ok(Sqlite::exec(ref db, "DROP TABLE temp_data"))
+}
+
+meta[Platform::Targets::(["native"])]
+meta[Test::Case, Test::tag("native_ffi")]
+fn sqlite_text_is_utf8_independent_of_database_encoding() @io -> () {
+    let db = Test::expect_ok(Sqlite::open_memory())
+    defer Sqlite::close(db)
+    Test::expect_ok(Sqlite::exec(
+        ref db,
+        "PRAGMA encoding='UTF-16le'; CREATE TABLE words (word TEXT, raw BLOB);",
+    ))
+    let _ = Test::expect_ok(Sqlite::execute(
+        ref db,
+        "INSERT INTO words VALUES (?, ?)",
+        [Sqlite::Value::Text("猫"), Sqlite::Value::Blob(bytes"\x00\xff")],
+    ))
+    let stmt = Test::expect_ok(Sqlite::prepare(ref db, "SELECT word, raw FROM words"))
+    defer Sqlite::finalize(stmt)
+    let row = Test::expect_some(Test::expect_ok(Sqlite::step_row(ref stmt)))
+    Test::assert_eq(row._.values?["word"], Some(Sqlite::Value::Text("猫")))
+    Test::assert_eq(row._.values?["raw"], Some(Sqlite::Value::Blob(bytes"\x00\xff")))
+}

@@ -13,6 +13,7 @@
 #include <string.h>
 
 #define RIL_SQLITE_OK 0
+#define RIL_SQLITE_NOMEM 7
 #define RIL_SQLITE_OPEN_FULLMUTEX 0x00010000
 #define RIL_SQLITE_TRANSIENT ((void (*)(void *))(-1))
 
@@ -468,7 +469,7 @@ int32_t ril_sqlite_column_count(uint64_t stmt_handle) {
     sqlite3 *db = NULL;
     sqlite3_stmt *st = NULL;
     if (!lookup_stmt(stmt_handle, &db, &st)) {
-        return 0;
+        return -1;
     }
     return (int32_t)g_api.sqlite3_column_count(st);
 }
@@ -477,9 +478,28 @@ int32_t ril_sqlite_column_type(uint64_t stmt_handle, int32_t col) {
     sqlite3 *db = NULL;
     sqlite3_stmt *st = NULL;
     if (!lookup_stmt(stmt_handle, &db, &st)) {
-        return 5;
+        return -1;
     }
     return (int32_t)g_api.sqlite3_column_type(st, (int)col);
+}
+
+/* Report the full length. Leave a short buffer untouched for a resize and retry. */
+static int32_t copy_column(RilMutSlice_u8 out, const void *src, size_t n) {
+    if (n > INT32_MAX) {
+        sql_set_err("column exceeds the ABI size limit");
+        return -1;
+    }
+    if (n > 0u && src == NULL) {
+        return -RIL_SQLITE_NOMEM;
+    }
+    if (n > 0u && n <= out.len) {
+        if (out.ptr == NULL) {
+            sql_set_err("missing column buffer");
+            return -1;
+        }
+        memcpy(out.ptr, src, n);
+    }
+    return (int32_t)n;
 }
 
 int32_t ril_sqlite_column_name(uint64_t stmt_handle, int32_t col, RilMutSlice_u8 out) {
@@ -490,14 +510,9 @@ int32_t ril_sqlite_column_name(uint64_t stmt_handle, int32_t col, RilMutSlice_u8
     }
     const char *name = g_api.sqlite3_column_name(st, (int)col);
     if (name == NULL) {
-        return 0;
+        return -RIL_SQLITE_NOMEM;
     }
-    size_t n = strlen(name);
-    if (out.ptr != NULL && out.len > 0u) {
-        size_t copy = n < (size_t)out.len ? n : (size_t)out.len;
-        memcpy(out.ptr, name, copy);
-    }
-    return (int32_t)n;
+    return copy_column(out, name, strlen(name));
 }
 
 int64_t ril_sqlite_column_int64(uint64_t stmt_handle, int32_t col) {
@@ -518,32 +533,21 @@ double ril_sqlite_column_double(uint64_t stmt_handle, int32_t col) {
     return g_api.sqlite3_column_double(st, (int)col);
 }
 
-int32_t ril_sqlite_column_bytes_len(uint64_t stmt_handle, int32_t col) {
-    sqlite3 *db = NULL;
-    sqlite3_stmt *st = NULL;
-    if (!lookup_stmt(stmt_handle, &db, &st)) {
-        return 0;
-    }
-    return (int32_t)g_api.sqlite3_column_bytes(st, (int)col);
-}
-
-int32_t ril_sqlite_column_copy_bytes(uint64_t stmt_handle, int32_t col, RilMutSlice_u8 out) {
+int32_t ril_sqlite_column_copy_bytes(uint64_t stmt_handle, int32_t col, bool text, RilMutSlice_u8 out) {
     sqlite3 *db = NULL;
     sqlite3_stmt *st = NULL;
     if (!lookup_stmt(stmt_handle, &db, &st)) {
         return -1;
     }
-    int len = g_api.sqlite3_column_bytes(st, (int)col);
-    if (len <= 0) {
-        return 0;
+    /* Request UTF-8 before measuring text, even on a UTF-16 database.
+     * SQLite may return NULL for a zero-length blob. */
+    const void *src = text ? g_api.sqlite3_column_text(st, (int)col)
+                           : g_api.sqlite3_column_blob(st, (int)col);
+    if (text && src == NULL) {
+        return -RIL_SQLITE_NOMEM;
     }
-    const void *src = g_api.sqlite3_column_blob(st, (int)col);
-    if (src == NULL || out.ptr == NULL || out.len == 0u) {
-        return 0;
-    }
-    size_t take = (size_t)len < (size_t)out.len ? (size_t)len : (size_t)out.len;
-    memcpy(out.ptr, src, take);
-    return (int32_t)take;
+    int n = g_api.sqlite3_column_bytes(st, (int)col);
+    return copy_column(out, src, (size_t)n);
 }
 
 int32_t ril_sqlite_last_error(RilMutSlice_u8 out) {
