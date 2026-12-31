@@ -112,3 +112,84 @@ def test_conc_sim_scope_race_chan_watch_and_blocking() -> None:
         assert await _run_async(rt, async_main, _UNIT, []) == 42
 
     asyncio.run(run())
+
+
+def test_host_channel_and_notifications_between_workers_and_loop() -> None:
+    rt = _RilRuntime([], [])
+
+    async def run() -> None:
+        ch = _op_chan_new(rt, 1, 0)
+        n = _op_conc_notify_new(rt)
+        first = _op_conc_notify_wait_since(rt, n, 0)
+
+        def worker(r: _RilRuntime, _env: Any) -> Generator[Any, Any, Any]:
+            for item in [11, 22]:
+                reply = yield (_OP_FOREIGN, _op_chan_send, [ch, item, 0], False)
+                assert reply == (False, 0)
+            _op_conc_notify_notify_all(r, n)
+            # The main loop acknowledges draining both items before we receive.
+            reply = yield (_OP_FOREIGN, _op_conc_notify_wait_since, [n, 1], False)
+            assert reply == (False, 2)
+            out: list[Any] = [None]
+            reply = yield (_OP_FOREIGN, _op_chan_recv, [ch, out, 0], False)
+            assert reply == (False, 0)
+            _op_chan_close_tx(r, ch)
+            return out[0]
+
+        async with asyncio.timeout(3):
+            task = asyncio.create_task(_op_conc_blocking(rt, _mk_clo(worker, 0, _UNIT)))
+            try:
+                buf: list[Any] = [None]
+                assert await _op_chan_recv(rt, ch, buf, 0) == 0
+                assert buf[0] == 11
+                assert await first == 1
+                assert _op_chan_recv(rt, ch, buf, 0) == 0
+                assert buf[0] == 22
+                _op_conc_notify_notify_all(rt, n)
+                assert _op_chan_send(rt, ch, 33, 0) == 0
+                assert await task == 33
+                assert _op_chan_recv(rt, ch, buf, 0) == 2
+            finally:
+                _op_chan_close_rx(rt, ch)
+                _op_conc_notify_close(rt, n)
+
+    asyncio.run(run(), debug=True)
+
+
+def test_cancelling_parked_host_worker_unwinds_and_removes_waiter() -> None:
+    from ril_rt.par_sync import _par_sync_state
+
+    rt = _RilRuntime([], [])
+
+    async def run() -> None:
+        ch = _op_chan_new(rt, 1, 0)
+        assert _op_chan_send(rt, ch, 11, 0) == 0
+        events: list[str] = []
+
+        def worker(r: _RilRuntime, _env: Any) -> Generator[Any, Any, Any]:
+            unwind, _ = yield (_OP_FOREIGN, _op_chan_send, [ch, 22, 0], False)
+            assert unwind
+            # Generated defer cleanup is permitted to close the channel.
+            yield (_OP_FOREIGN, _op_chan_close_tx, [ch], True)
+            events.append("cleanup")
+            return _UNIT
+
+        async with asyncio.timeout(3):
+            task = asyncio.create_task(_op_conc_blocking(rt, _mk_clo(worker, 0, _UNIT)))
+            state = _par_sync_state(rt).channels[ch]
+            try:
+                while not state["send_waiters"]:
+                    await asyncio.sleep(0)
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                assert task.cancelled()
+                assert events == ["cleanup"]
+                assert not state["send_waiters"]
+                out: list[Any] = [None]
+                assert _op_chan_recv(rt, ch, out, 0) == 0
+                assert out[0] == 11
+                assert _op_chan_recv(rt, ch, out, 0) == 2
+            finally:
+                _op_chan_close_rx(rt, ch)
+
+    asyncio.run(run(), debug=True)

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import inspect as _py_inspect
 import signal as _signal
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .host_time import _op_time_now_ns, _op_time_sleep_ms
 from .values import (
     _UNIT,
+    _UNWIND_ABORT,
     _UNWIND_PANIC,
     RilAbortError,
     _clone,
@@ -19,6 +22,7 @@ from .values import (
 from .vm import (
     _FiberState,
     _Frame,
+    _host_loop_op,
     _register_ops,
     _register_rt_init,
     _resume_async_from_step,
@@ -839,6 +843,7 @@ def _conc_wait_chan_recv(
     return _wait_recv()
 
 
+@_host_loop_op
 def _op_conc_notify_new(rt: _RilRuntime) -> int:
     nid = _conc_state(rt).next_id
     _conc_state(rt).next_id += 1
@@ -846,6 +851,7 @@ def _op_conc_notify_new(rt: _RilRuntime) -> int:
     return nid
 
 
+@_host_loop_op
 def _op_conc_notify_epoch(rt: _RilRuntime, handle: int) -> int:
     n = _conc_state(rt).notifies.get(int(handle))
     if n is None or n["closed"]:
@@ -853,6 +859,7 @@ def _op_conc_notify_epoch(rt: _RilRuntime, handle: int) -> int:
     return int(n["epoch"])
 
 
+@_host_loop_op
 def _op_conc_notify_notify_all(rt: _RilRuntime, handle: int) -> Any:
     n = _conc_state(rt).notifies.get(int(handle))
     if n is not None and not n["closed"]:
@@ -861,6 +868,7 @@ def _op_conc_notify_notify_all(rt: _RilRuntime, handle: int) -> Any:
     return _UNIT
 
 
+@_host_loop_op
 def _op_conc_notify_wait_since(rt: _RilRuntime, handle: int, since: int) -> Any:
     n = _conc_state(rt).notifies.get(int(handle))
     if n is None or n["closed"]:
@@ -913,6 +921,7 @@ def _op_conc_notify_wait_since(rt: _RilRuntime, handle: int, since: int) -> Any:
     return _wait_notify()
 
 
+@_host_loop_op
 def _op_conc_notify_close(rt: _RilRuntime, handle: int) -> Any:
     n = _conc_state(rt).notifies.pop(int(handle), None)
     if n is not None:
@@ -1029,10 +1038,41 @@ def _op_conc_blocking(rt: _RilRuntime, work_clo: Any) -> Any:
         return _sim_block()
 
     async def _host_block() -> Any:
-        def _worker() -> Any:
-            f = _FiberState()
-            f.handler_stack.extend(inherited)
+        f = _FiberState()
+        f.handler_stack.extend(inherited)
+        pending: asyncio.Task[Any] | None = None
+        cancelled = False
+
+        async def _invoke(op: Callable[[], Any]) -> Any:
+            # Run both the readiness check and waiter registration on the loop.
+            # Only the worker may synchronously wait for the resulting future.
+            nonlocal pending
             prev = rt.set_fiber(f)
+            try:
+                result = op()
+            finally:
+                rt.set_fiber(prev)
+            if not _py_inspect.isawaitable(result):
+                return result
+            pending = asyncio.current_task()
+            if cancelled and pending is not None:
+                pending.cancel()
+            try:
+                return await result
+            except asyncio.CancelledError:
+                # Return an unwind signal through the synchronous trampoline so
+                # deferred resource cleanup can still run on the worker.
+                f.unwind_state = _UNWIND_ABORT
+                return _UNIT
+            finally:
+                pending = None
+
+        def _dispatch(op: Callable[[], Any]) -> Any:
+            return asyncio.run_coroutine_threadsafe(_invoke(op), loop).result()
+
+        def _worker() -> Any:
+            prev = rt.set_fiber(f)
+            rt._tls.host_dispatch = _dispatch
             try:
                 frames = [_Frame(clo.fn(rt, clo.env))]
                 _, val = _step_trampoline(rt, frames, None, False)
@@ -1040,10 +1080,20 @@ def _op_conc_blocking(rt: _RilRuntime, work_clo: Any) -> Any:
                     raise RilAbortError(f"[RT_PANIC] {f.panic_msg or 'panic'}")
                 return val
             finally:
+                del rt._tls.host_dispatch
                 rt.set_fiber(prev)
 
+        worker = asyncio.create_task(asyncio.to_thread(_worker))
         try:
-            return await asyncio.to_thread(_worker)
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancelled = True
+            if pending is not None:
+                pending.cancel()
+                await worker
+            else:
+                worker.cancel()
+            raise
         except RilAbortError as exc:
             msg = str(exc)
             if msg.startswith("[RT_PANIC] "):

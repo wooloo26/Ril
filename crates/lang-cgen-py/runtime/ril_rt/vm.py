@@ -15,7 +15,7 @@ import threading
 
 # @ril-end-section
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Any, Concatenate, Protocol
 
 from .values import (
     _OP_ABORT_CTL,
@@ -178,6 +178,22 @@ def _register_ops(**fns: Callable[..., Any]) -> None:
         setattr(_Ops, name, staticmethod(fn))
 
 
+# @ril-section: PAR_SYNC | CONC
+def _host_loop_op[**P, T](
+    op: Callable[Concatenate[_RilRuntime, P], T],
+) -> Callable[Concatenate[_RilRuntime, P], T]:
+    """Keep a channel or notification operation and its waiter queue on the host loop."""
+
+    def invoke(rt: _RilRuntime, /, *args: P.args, **kwargs: P.kwargs) -> T:
+        dispatch: Callable[[Callable[[], T]], T] | None = getattr(rt._tls, "host_dispatch", None)
+        if dispatch is None:
+            return op(rt, *args, **kwargs)
+        return dispatch(lambda: op(rt, *args, **kwargs))
+
+    return invoke
+
+
+# @ril-end-section
 def _running_loop() -> Any:
     # @ril-section: ASYNC
     try:

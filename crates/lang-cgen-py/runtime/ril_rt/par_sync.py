@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .values import _UNIT, _clone
-from .vm import _register_ops
+from .vm import _host_loop_op, _register_ops
 
 if TYPE_CHECKING:
     from .vm import _RilRuntime
@@ -79,6 +79,7 @@ def _op_mutex_free(rt: _RilRuntime, handle: int) -> Any:
     return _UNIT
 
 
+@_host_loop_op
 def _op_chan_new(rt: _RilRuntime, cap: int, _elem_bytes: int) -> int:
     c = int(cap)
     if c <= 0:
@@ -96,6 +97,7 @@ def _op_chan_new(rt: _RilRuntime, cap: int, _elem_bytes: int) -> int:
     return hid
 
 
+@_host_loop_op
 def _op_chan_send(rt: _RilRuntime, handle: int, val: Any, mode_flags: int) -> Any:
     ch = _par_sync_state(rt).channels.get(int(handle))
     if ch is None or ch["rx_closed"] or ch["tx_closed"]:
@@ -116,6 +118,7 @@ def _op_chan_send(rt: _RilRuntime, handle: int, val: Any, mode_flags: int) -> An
     return 2
 
 
+@_host_loop_op
 def _op_chan_recv(rt: _RilRuntime, handle: int, out_buf: list[Any], mode_flags: int) -> Any:
     ch = _par_sync_state(rt).channels.get(int(handle))
     if ch is None:
@@ -141,6 +144,7 @@ def _op_chan_recv(rt: _RilRuntime, handle: int, out_buf: list[Any], mode_flags: 
     return 2
 
 
+@_host_loop_op
 def _op_chan_close_tx(rt: _RilRuntime, handle: int) -> Any:
     cid = int(handle)
     ch = _par_sync_state(rt).channels.get(cid)
@@ -155,6 +159,7 @@ def _op_chan_close_tx(rt: _RilRuntime, handle: int) -> Any:
     return _UNIT
 
 
+@_host_loop_op
 def _op_chan_close_rx(rt: _RilRuntime, handle: int) -> Any:
     cid = int(handle)
     ch = _par_sync_state(rt).channels.pop(cid, None)
