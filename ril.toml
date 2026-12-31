@@ -3,3 +3,8 @@
 
 [targets]
 paths = ["std", "packages", "examples", "tools", "compiler", "benches"]
+
+# Review range changes at the point of use in this repository.
+[lint]
+silent_range_fallback = "deny"
+unnamed_large_bound = "deny"

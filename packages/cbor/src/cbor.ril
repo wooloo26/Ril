@@ -9,7 +9,7 @@
 --   bytewise lexicographic map-key sorting, duplicate-key rejection).
 -- - Compile-time `Meta` reflection `encode<T>` / `decode<T>` with native binary `bytes` support.
 
-use std/core::(I64_MAX, U62_MAX, compare)
+use std/core::(I64_MAX, U62_MAX, U64_MAX, compare)
 
 -- Flat `@no(alloc)` streaming wire error for embedded / C11 `Writer` and `Reader`.
 pub type sum WireError {
@@ -101,7 +101,7 @@ pub use Wire::(
 )
 
 sub Wire {
-    use std/core::U62_MAX
+    use std/core::(I32_MAX, U32_MAX, U62_MAX)
     use std/endian
     use Super::(
         Head,
@@ -386,36 +386,19 @@ sub Wire {
         if major != MAJOR_UINT {
             return Err(WireError::InvalidAdditionalInfo(major))
         }
-        let max_u32: U62 = 4294967295
-        if arg > max_u32 {
+        if arg > U32_MAX {
             return Err(WireError::Overflow)
         }
-        let out: U32 = arg
-        Ok(out)
+        Ok(arg)
     }
 
     -- Reads a signed 32-bit CBOR integer (unboxed `SmallInt`, zero-boxing on strict C11).
     pub mut fn read_i32(mut r: Reader, ref src: []U8) -> !<I32, WireError> {
         let (major, _, arg) = read_head_u62(mut r, ref src)?
-        let max_pos: U62 = 2147483647
-        let max_neg: U62 = 2147483647
         match {
-            major == MAJOR_UINT -> {
-                if arg > max_pos {
-                    return Err(WireError::Overflow)
-                }
-                let out: I32 = arg
-                Ok(out)
-            }
-            major == MAJOR_NINT -> {
-                if arg > max_neg {
-                    return Err(WireError::Overflow)
-                }
-                let mag: U32 = arg
-                let neg_one: I32 = -1
-                let m_i32: I32 = mag
-                Ok(neg_one - m_i32)
-            }
+            major == MAJOR_UINT && arg <= I32_MAX -> Ok(arg)
+            major == MAJOR_NINT && arg <= I32_MAX -> Ok(-1 - arg)
+            major == MAJOR_UINT || major == MAJOR_NINT -> Err(WireError::Overflow)
             _ -> Err(WireError::InvalidAdditionalInfo(major))
         }
     }
@@ -800,14 +783,14 @@ pub fn to_value<T>(val: T) -> !<Value, Error> {
         <bool> -> Ok(Value::Bool(val))
         <int> ->
             if val >= 0 {
-                if val > 18446744073709551615 {
+                if val > U64_MAX {
                     return Err(Error::Wire(WireError::Overflow))
                 }
                 let u: U64 = val
                 Ok(Value::Unsigned(u))
             } else {
                 let neg = -1 - val
-                if neg > 18446744073709551615 {
+                if neg > U64_MAX {
                     return Err(Error::Wire(WireError::Overflow))
                 }
                 let u: U64 = neg

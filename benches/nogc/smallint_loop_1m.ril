@@ -5,17 +5,21 @@
 @no(gc, panic, abort, diverge)
 use std/sys
 
+meta let ITERATIONS: int = 1000000
+-- Each eight-step period contributes four zeroes and four fours.
+meta let EXPECTED_SUM: int = (ITERATIONS / 8) * 4 * 4
+
 fn main() @io -> () {
-    let total = for 0..1000000 as i, 0 as acc {
+    let total = for 0..ITERATIONS as i, 0 as acc
+    where 0 <= acc && acc <= EXPECTED_SUM {
         let step = (i & 7) - (i & 3)
         let next = acc + step
-        if in(next, 0..=4000000) {
-            next
-        } else {
-            break acc
+        if !in(next, 0..=EXPECTED_SUM) {
+            Sys::exit_immediate(1)
         }
+        next
     }
-    if !(total > 0) {
+    if total != EXPECTED_SUM {
         Sys::exit_immediate(1)
     }
 }

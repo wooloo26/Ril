@@ -19,7 +19,7 @@ pub use Block::(
 
 sub Block {
     use std/bits
-    use std/core::U62_MAX
+    use std/core::(U16_MAX, U32_MAX, U62_MAX)
     use pkg as Compress
 
     @no(alloc)
@@ -27,7 +27,7 @@ sub Block {
     meta let LZ4_MIN_MATCH: U62 = 4
     meta let LZ4_LAST_LITERALS: U62 = 5
     meta let LZ4_MFLIMIT: U62 = 12
-    meta let LZ4_MAX_DISTANCE: U62 = 65535
+    meta let LZ4_MAX_DISTANCE: U62 = U16_MAX
 
     -- Returns the worst-case LZ4 block compressed byte length for an input of `src_len` bytes.
     pub fn max_compressed_bound(src_len: U62) -> U62 {
@@ -134,8 +134,8 @@ sub Block {
             let b3 = src[pos + 3]
             let h = lz4_hash4(b0, b1, b2, b3)
             let entry: U62 = table[h]
-            let max_u32_minus1: U62 = 4294967294
-            if pos <= max_u32_minus1 {
+            -- Zero denotes an empty slot, so the stored position is one-based.
+            if pos < U32_MAX {
                 let store_v: U32 = pos + 1
                 table[h] = store_v
             }

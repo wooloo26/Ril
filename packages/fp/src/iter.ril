@@ -158,7 +158,7 @@ fn enumerate_drive<T>(it: Iter<T>) @Gen::Yield<(U62, T)> -> () {
     with @ctl Gen::Yield<T>::send = ^mut \item, k -> {
         defer(k) Ctl::unwind(k)
         Gen::Yield<(U62, T)>::send((idx, item))
-        if idx < 4611686018427387903 {
+        if idx < Int::U62_MAX {
             idx += 1
         }
         Ctl::resume(k)
@@ -166,7 +166,7 @@ fn enumerate_drive<T>(it: Iter<T>) @Gen::Yield<(U62, T)> -> () {
     to_yield(it)
 }
 
--- Lazily pairs each element with its 0-based index.
+-- Lazily pairs each element with its 0-based index, saturating at `U62_MAX`.
 pub fn enumerate<T>(it: Iter<T>) -> Iter<(U62, T)> {
     Iter::(\-> enumerate_drive(it))
 }
@@ -271,11 +271,11 @@ pub fn all<T, @E>(it: Iter<T>, pred: fn(T) @E &.. -> bool) @E -> bool {
     out
 }
 
--- Counts the number of elements produced by `it`.
+-- Counts the number of elements produced by `it`, saturating at `U62_MAX`.
 pub fn count<T>(it: Iter<T>) -> U62 {
     var n: U62 = 0
     with @ctl Gen::Yield<T>::send = ^mut \_, k -> {
-        if n < 4611686018427387903 {
+        if n < Int::U62_MAX {
             n += 1
         }
         Ctl::resume(k)

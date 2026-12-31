@@ -12,14 +12,14 @@ type sum Node<K, V> {
         .{
             key: K,
             value: V,
-            height: U62,
+            height: Nat,
             left: Node<K, V>,
             right: Node<K, V>,
         }
     )
 }
 
-fn node_height<K, V>(n: Node<K, V>) -> U62 {
+fn node_height<K, V>(n: Node<K, V>) -> Nat {
     match n {
         Node::Empty -> 0
         Node::Branch(b) -> b.height
@@ -30,7 +30,7 @@ fn make_branch<K, V>(key: K, value: V, left: Node<K, V>, right: Node<K, V>) -> N
     let hl = node_height(left)
     let hr = node_height(right)
     let m = if hl > hr { hl } else { hr }
-    let h: U62 = if m < 4611686018427387903 { m + 1 } else { m }
+    let h = m + 1
     Node::Branch(.{ key, value, height: h, left, right })
 }
 
@@ -266,17 +266,15 @@ pub mut fn map_clear<K, V>(mut m: BTreeMap<K, V>) -> () {
     m._.count = 0
 }
 
--- Inserts `(key, value)` into `m`, returning the previous value if `key` already existed.
+-- Inserts a key and returns its previous value, if any.
+-- Adding a new key beyond the maximum collection length panics before changing the map.
 pub mut fn map_insert<K: Orderable, V>(mut m: BTreeMap<K, V>, key: K, value: V) -> ?V {
     let (next_root, prev) = node_insert(m._.root, key, value)
-    m._.root = next_root
-    match prev {
-        None ->
-            if m._.count < 4611686018427387903 {
-                m._.count += 1
-            }
-        Some(_) -> ()
+    if let None = prev {
+        if m._.count == Int::U62_MAX { panic("BTreeMap exceeds the maximum collection length") }
+        m._.count += 1
     }
+    m._.root = next_root
     prev
 }
 

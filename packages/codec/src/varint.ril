@@ -1,6 +1,6 @@
 -- Zero-GC unsigned LEB128 (`U64`) and signed ZigZag (`I64`) variable-length integer coding.
 
-use std/core::I64_MAX
+use std/core::(I32_MAX, I64_MAX)
 use pkg as Codec
 
 -- Maximum encoded byte length for a 64-bit LEB128 varint.
@@ -135,17 +135,17 @@ pub ref fn decode_u64_parts(ref src: []U8, offset: U62 = 0) -> !<(U32, U32, U62)
 -- Maps signed `I32` onto unsigned `U32` via ZigZag (`@no(gc)` C11 unboxed).
 pub fn zigzag_encode_i32(v: I32) -> U32 {
     if v >= 0 {
-        let u: 0..=2147483647 = v
+        let u: 0..=I32_MAX = v
         u << 1
     } else {
-        let mag: 0..=2147483647 = 0 - (v + 1)
+        let mag: 0..=I32_MAX = 0 - (v + 1)
         (mag << 1) | 1
     }
 }
 
 -- Inverts `zigzag_encode_i32`, recovering the original `I32` (`@no(gc)` C11 unboxed).
 pub fn zigzag_decode_i32(v: U32) -> I32 {
-    let half: 0..=2147483647 = v >> 1
+    let half: 0..=I32_MAX = v >> 1
     if (v & 1) == 0 {
         half
     } else {
@@ -193,18 +193,11 @@ pub ref fn decode_u32(ref src: []U8, offset: U62 = 0) -> !<(U32, U62), Codec::Er
             if b > 0x0F {
                 return Err(Codec::Error::Overflow)
             }
-            let top4: 0..=15 = b
-            acc = (acc & 0x0FFFFFFF) + top4 * 268435456
+            acc |= b << 28
             return Ok(acc, 5)
         }
         let low7: 0..=127 = b & 0x7F
-        let part: 0..=268435455 = match i {
-            0 -> low7
-            1 -> low7 * 128
-            2 -> low7 * 16384
-            _ -> low7 * 2097152
-        }
-        acc |= part
+        acc |= low7 << (7 * i)
         if (b & 0x80) == 0 {
             return Ok(acc, i + 1)
         }

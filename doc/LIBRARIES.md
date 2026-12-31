@@ -32,7 +32,7 @@ A package named `p` starts at `src/p.ril`. Omit `[package].entry` for libraries.
 
 Validate external input once. Carry the fact in a sealed field, a refined return type or a `where` clause. Use `InBounds` for indices, `WithinLen` for cursors, `Len` for sizes and `Int::U62_MAX` for the machine limit.
 
-Derive bounds from those facts. Explain protocol or resource limits at the definition. Never shrink the input domain, clamp a value or substitute zero merely to satisfy a proof. Test the boundary and the first value outside it.
+Derive bounds from those facts. Explain protocol or resource limits at the definition. Never shrink the input domain, clamp a value or substitute zero merely to satisfy a proof. Test the boundary and the first value outside it. Review [both range lints](TOOLCHAIN.md#reviewing-integer-bounds).
 
 `*_into` names the destination. Check allocation separately. Follow [std lint policy](../std/ril.toml) for `@gc` and `@alloc`. Packages normally infer them. `@no(gc)` permits manual allocation. `@no(alloc)` excludes both. Put shared exclusions after the imports in a `sub`.
 

@@ -24,14 +24,15 @@ fn build_payload(count: int) -> str {
 
 fn main() -> () {
     let payload = build_payload(60)
-    let total_len = for 0..20, 0 as acc {
+    let iterations = 20
+    let total_len = for 0..iterations, 0 as acc {
         let Ok(parsed) = Json::parse(payload) else {
             panic("benchmark failed")
         }
         let out = Json::encode(parsed)
         acc + len(out)
     }
-    if !(total_len > 100000) {
+    if total_len != iterations * len(payload) {
         panic("benchmark check failed")
     }
 }

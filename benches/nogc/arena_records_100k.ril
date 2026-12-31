@@ -4,24 +4,25 @@
 -- Exercises O(1) bump allocation of flat records and bulk scope-exit rewind with zero GC overhead.
 
 @no(gc, panic, abort, diverge)
-use std/bits
 use std/sys
 
 type Pt = .{ x: U32, y: U32 }
 
-mut fn run_batch(mut arena: Sys::Arena) -> !<U32, Sys::AllocError> {
+meta let POINTS: int = 1000
+meta let BATCHES: int = 100
+-- Sum x + y = 4k + 1 over the points from k = 0 through POINTS - 1.
+meta let BATCH_SUM: int = POINTS * (2 * POINTS - 1)
+meta let TOTAL: int = BATCHES * BATCH_SUM
+
+mut fn run_batch(mut arena: Sys::Arena) @io -> !<U32, Sys::AllocError> {
     Sys::Arena::frame(mut arena, \ref _ -> {
-        let pts: []Pt = [for 0..1000 as k -> .{ x: k, y: k * 3 + 1 }]
-        for 0..1000 as i, 0 as acc
-        where 0 <= acc && acc <= 10000000 {
+        let pts: []Pt = [for 0..POINTS as k -> .{ x: k, y: k * 3 + 1 }]
+        for 0..POINTS as i, 0 as acc
+        where 0 <= acc && acc <= BATCH_SUM {
             let p = pts[i]
-            let sum = (p.x + p.y) & 0xFFFF
-            let next = acc + sum
-            if next <= 10000000 {
-                next
-            } else {
-                break acc
-            }
+            let next = acc + p.x + p.y
+            if next > BATCH_SUM { Sys::exit_immediate(1) }
+            next
         }
     })
 }
@@ -32,12 +33,14 @@ fn main() @io -> () {
     }
     defer Sys::Arena::free(arena)
 
-    let total = for 0..100, 0 as acc
-    where 0 <= acc && acc <= 0xFFFFFFFF {
-        let batch = Result::to_option(run_batch(mut arena)) ?? 0
-        Bits::wrapping_add_u32(acc, batch)
+    let total = for 0..BATCHES, 0 as acc
+    where 0 <= acc && acc <= TOTAL {
+        let Ok(batch) = run_batch(mut arena) else { Sys::exit_immediate(12) }
+        let next = acc + batch
+        if next > TOTAL { Sys::exit_immediate(1) }
+        next
     }
-    if total != 199900000 || Sys::Arena::used(ref arena) != 0 {
+    if total != TOTAL || Sys::Arena::used(ref arena) != 0 {
         Sys::exit_immediate(1)
     }
 }

@@ -4,8 +4,10 @@
 -- `symmetric_difference`, `is_subset`) and hardware popcount/ctz bit scanning via `std/bits`.
 
 use std/bits
+use std/core::U62_MAX
 
 -- Dynamic dense set of non-negative integer indices backed by 32-bit bitmask words.
+-- Operations producing more than `U62_MAX` elements panic before publishing the result.
 pub type(sub) nom BitSet(.{
     mut words: []U32,
     var count: U62,
@@ -42,6 +44,12 @@ pub mut fn clear(mut s: BitSet) -> () {
     s._.count = 0
 }
 
+fn add_count(total: U62, ones: 0..=32) -> U62 {
+    let next = total + ones
+    if next > U62_MAX { panic("BitSet exceeds the maximum collection length") }
+    next
+}
+
 -- Inserts `bit` into `s`, returning `true` if `bit` was not previously set.
 pub mut fn insert(mut s: BitSet, bit: U62) -> bool {
     let word_idx = bit / 32
@@ -59,10 +67,8 @@ pub mut fn insert(mut s: BitSet, bit: U62) -> bool {
         if (old & mask) != 0 {
             return false
         }
+        s._.count = add_count(s._.count, 1)
         s._.words[word_idx] = old | mask
-        if s._.count < 4611686018427387903 {
-            s._.count += 1
-        }
         return true
     }
     false
@@ -116,10 +122,7 @@ pub ref fn union(ref a: BitSet, ref b: BitSet) -> new BitSet {
     for 0..n as i {
         let w: U32 = word_or_zero(ref a, i) | word_or_zero(ref b, i)
         Array::push(mut words, w)
-        let ones: U62 = Bits::count_ones_u32(w)
-        if total <= 4611686018427387903 - ones {
-            total += ones
-        }
+        total = add_count(total, Bits::count_ones_u32(w))
     }
     BitSet::(.{ mut words, var count: total })
 }
@@ -134,10 +137,7 @@ pub ref fn intersection(ref a: BitSet, ref b: BitSet) -> new BitSet {
     for 0..n as i {
         let w: U32 = a._.words[i] & b._.words[i]
         Array::push(mut words, w)
-        let ones: U62 = Bits::count_ones_u32(w)
-        if total <= 4611686018427387903 - ones {
-            total += ones
-        }
+        total = add_count(total, Bits::count_ones_u32(w))
     }
     BitSet::(.{ mut words, var count: total })
 }
@@ -151,10 +151,7 @@ pub ref fn difference(ref a: BitSet, ref b: BitSet) -> new BitSet {
         let wb = word_or_zero(ref b, i)
         let w: U32 = a._.words[i] & (0xFFFFFFFF ^ wb)
         Array::push(mut words, w)
-        let ones: U62 = Bits::count_ones_u32(w)
-        if total <= 4611686018427387903 - ones {
-            total += ones
-        }
+        total = add_count(total, Bits::count_ones_u32(w))
     }
     BitSet::(.{ mut words, var count: total })
 }
@@ -169,10 +166,7 @@ pub ref fn symmetric_difference(ref a: BitSet, ref b: BitSet) -> new BitSet {
     for 0..n as i {
         let w: U32 = word_or_zero(ref a, i) ^ word_or_zero(ref b, i)
         Array::push(mut words, w)
-        let ones: U62 = Bits::count_ones_u32(w)
-        if total <= 4611686018427387903 - ones {
-            total += ones
-        }
+        total = add_count(total, Bits::count_ones_u32(w))
     }
     BitSet::(.{ mut words, var count: total })
 }
@@ -206,9 +200,8 @@ pub ref fn to_array(ref s: BitSet) -> new []U62 {
             let tz: 0..=32 = Bits::trailing_zeros_u32(w)
             if tz < 32 {
                 let bit_pos = base + tz
-                if bit_pos <= 4611686018427387903 {
-                    Array::push(mut out, bit_pos)
-                }
+                if bit_pos > U62_MAX { panic("BitSet contains an invalid bit index") }
+                Array::push(mut out, bit_pos)
                 let shift: 0..32 = tz
                 let mask: U32 = 1 << shift
                 w &= 0xFFFFFFFF ^ mask

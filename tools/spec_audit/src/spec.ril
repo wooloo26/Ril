@@ -96,7 +96,7 @@ fn count_leading_ticks(data: bytes) @no(gc) -> U62 {
 fn bracket_delta(bs: bytes, init: U62) @no(gc) -> U62 {
     for bs as b, init as d {
         match b {
-            '[' -> if d < 1000000 { d + 1 } else { d }
+            '[' -> if d < Int::U62_MAX { d + 1 } else { d }
             ']' -> if d > 0 { d - 1 } else { 0 }
             _ -> d
         }

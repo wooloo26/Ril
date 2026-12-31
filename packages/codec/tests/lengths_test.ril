@@ -1,0 +1,41 @@
+use std/core::U62_MAX
+use std/test
+use codec
+use codec/base64
+use codec/varint
+
+meta[Test::Case]
+fn base64_capacity_is_the_exact_encoded_length() @no(alloc) -> () {
+    let src: [2]U8 = ['f', 'o']
+    let mut dst: [3]U8 = [0, 0, 0]
+    let short = Base64::encode_into(src, mut dst)
+    Test::assert(short == Err(Codec::Error::BufferTooSmall))
+    Test::assert(dst[0] == 0 && dst[1] == 0 && dst[2] == 0)
+    let Ok(n) = Base64::encode_into(src, mut dst, padded: false) else { panic("unpadded encode") }
+    Test::assert(n == 3)
+    let mut plain: [2]U8 = [0, 0]
+    let Ok(written) = Base64::decode_into(ref dst, mut plain, padded: false) else {
+        panic("unpadded decode")
+    }
+    Test::assert(written == 2 && plain[0] == 'f' && plain[1] == 'o')
+}
+
+meta[Test::Case]
+fn base64_machine_endpoint_needs_no_large_allocation() @no(alloc) -> () {
+    let groups = U62_MAX / 4
+    let whole = groups * 3
+    Test::assert(Base64::encoded_len(whole) == 4 * groups)
+    Test::assert(Base64::encoded_len(whole + 1) > U62_MAX)
+    Test::assert(Base64::encoded_len(whole + 2, padded: false) == U62_MAX)
+    Test::assert(Base64::encoded_len(whole + 3, padded: false) > U62_MAX)
+}
+
+meta[Test::Case]
+fn leb128_u32_limits_final_group_to_four_bits() @no(alloc) -> () {
+    let input: [5]U8 = [0xff, 0xff, 0xff, 0xff, 0x0f]
+    let invalid: [5]U8 = [0x80, 0x80, 0x80, 0x80, 0x10]
+    let Ok(n, count) = Varint::decode_u32(input) else { panic("valid five-byte varint") }
+    Test::assert(n == Int::U32_MAX && count == 5)
+    let Err(e) = Varint::decode_u32(invalid) else { panic("oversized varint") }
+    Test::assert(e == Codec::Error::Overflow)
+}

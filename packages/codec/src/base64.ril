@@ -50,7 +50,7 @@ fn decode_byte(b: U8, alphabet: Alphabet) -> I32 {
 -- Returns the exact Base64 encoded byte length for `input_len` raw bytes.
 pub fn encoded_len(input_len: U62, padded: bool = true) -> U64 {
     let full: U64 = input_len / 3
-    let rem = input_len - full * 3
+    let rem = input_len % 3
     if padded {
         let groups = if rem == 0 { full } else { full + 1 }
         groups * 4
@@ -66,7 +66,7 @@ pub fn encoded_len(input_len: U62, padded: bool = true) -> U64 {
 -- Returns an upper bound on decoded byte length for `input_len` Base64 bytes.
 pub fn max_decoded_len(input_len: U62) -> U62 {
     let full = input_len / 4
-    let rem = input_len - full * 4
+    let rem = input_len % 4
     let extra: 0..=2 = match {
         rem == 3 -> 2
         rem == 2 -> 1
@@ -81,22 +81,13 @@ pub mut fn encode_into(
     mut dst: [n]U8,
     alphabet: Alphabet = Alphabet::Standard,
     padded: bool = true,
-) -> !<U62, Codec::Error>
+) -> !<U62 |> WithinLen<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)
     let full = src_len / 3
-    let rem = src_len - full * 3
-    if full > 1152921504606846974 {
-        return Err(Codec::Error::BufferTooSmall)
-    }
-    let tail_len: 0..=4 = match {
-        rem == 0 -> 0
-        padded -> 4
-        rem == 1 -> 2
-        _ -> 3
-    }
-    let need: U62 = full * 4 + tail_len
+    let rem = src_len % 3
+    let need = encoded_len(src_len, padded: padded)
     if need > dst_len {
         return Err(Codec::Error::BufferTooSmall)
     }
@@ -159,7 +150,7 @@ pub mut fn decode_into(
     mut dst: [n]U8,
     alphabet: Alphabet = Alphabet::Standard,
     padded: bool = true,
-) -> !<U62, Codec::Error>
+) -> !<U62 |> WithinLen<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let raw_len = len(ref src)
     let dst_len = len(ref dst)
@@ -185,7 +176,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     }
     let eff_len = raw_len - pad_count
     let full = eff_len / 4
-    let rem = eff_len - full * 4
+    let rem = eff_len % 4
     let extra: 0..=2 = match {
         rem == 3 -> 2
         rem == 2 -> 1
@@ -250,25 +241,21 @@ where -> Len<dst> == Len<Pre<dst>> {
     Ok(out_len)
 }
 
--- Encodes `data` into a Base64 string.
+-- Encodes `data` into a Base64 string. Panics if the output cannot fit a Ril string.
+-- Use `encoded_len` and `encode_into` for fallible, caller-owned storage.
 pub fn encode(
     data: bytes,
     alphabet: Alphabet = Alphabet::Standard,
     padded: bool = true,
 ) -> str {
-    let need64 = encoded_len(len(data), padded: padded)
-    if need64 == 0 || need64 > U62_MAX {
-        return ""
-    }
-    let need: U62 = need64
+    let need = encoded_len(len(data), padded: padded)
+    if need > U62_MAX { panic("Base64 output exceeds the maximum string length") }
     let mut buf: []U8 = Array::repeat<U8>(0, need)
-    let written = Result::to_option(encode_into(data, mut buf, alphabet: alphabet, padded: padded))
-        ?? 0
-    if written <= len(ref buf) {
-        String::decode_utf8(Bytes::from_slice(ref buf, 0, written)) ?? ""
-    } else {
-        ""
+    let Ok(written) = encode_into(data, mut buf, alphabet: alphabet, padded: padded) else {
+        panic("Base64 encoder exceeded its computed length")
     }
+    if written != need { panic("Base64 encoder wrote fewer bytes than expected") }
+    String::decode_utf8(Bytes::from_u8(ref buf)) ?? panic("Base64 encoder produced invalid UTF-8")
 }
 
 -- Decodes a Base64 string into raw bytes.
@@ -284,11 +271,7 @@ pub fn decode(
     }
     let mut buf: []U8 = Array::repeat<U8>(0, cap)
     let written = decode_into(raw, mut buf, alphabet: alphabet, padded: padded)?
-    if written <= len(ref buf) {
-        Ok(Bytes::from_slice(ref buf, 0, written))
-    } else {
-        Err(Codec::Error::BufferTooSmall)
-    }
+    Ok(Bytes::from_slice(ref buf, 0, written))
 }
 
 -- Encodes `data` as unpadded Base64URL (RFC 4648 section 5).

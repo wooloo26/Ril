@@ -141,12 +141,12 @@ pub fn fold_emit<T, Acc, R, @E>(
     (res, acc)
 }
 
--- Counts how many items `action` emits without allocating a collection (`@no(gc)`).
+-- Counts how many items `action` emits, saturating at `U62_MAX` without allocating a collection (`@no(gc)`).
 pub fn count_emit<T, R, @E>(action: fn() @Emit<T> @E &.. -> R) @E -> (R, U62) {
     let zero: U62 = 0
     fold_emit<T, U62, R>(
         zero,
-        \n, _ -> if n < 4611686018427387903 { n + 1 } else { n },
+        \n, _ -> if n < Int::U62_MAX { n + 1 } else { n },
         action,
     )
 }
