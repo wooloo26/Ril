@@ -23,7 +23,26 @@ impl Checker<'_> {
         arg: &syntax::GenericArg,
     ) -> Option<ProofAstArg> {
         match arg {
-            syntax::GenericArg::Value(expr) => Some(ProofAstArg::Expr(*expr)),
+            syntax::GenericArg::Value(expr) => {
+                let ast = self.ast(file);
+                let mut arg = *expr;
+                if let Some(Value::Int(n)) = self.staging.static_values.get(&ast.expr(arg).span)
+                    && let Some(value) = n.to_i128()
+                {
+                    return Some(ProofAstArg::Int(value));
+                }
+                if let Expr::Block {
+                    statements,
+                    helpers,
+                } = &ast.expr(arg).value
+                    && helpers.is_empty()
+                    && let [only] = statements.as_slice()
+                    && let StmtKind::Expr(inner) = ast.stmt(*only).value.kind
+                {
+                    arg = inner;
+                }
+                Some(ProofAstArg::Expr(arg))
+            }
             syntax::GenericArg::Type(ty) => {
                 match &self.ast(file).ty(*ty).value {
                     Type::Range {
@@ -506,6 +525,7 @@ impl Checker<'_> {
         def_file: FileId,
         guard_arg: ProofAstArg,
         formal_to_caller: &HashMap<DefinitionId, ExprId>,
+        bindings: &HashMap<DefinitionId, crate::GenericValue>,
     ) -> Option<ProofArgVal> {
         self.eval_guard_arg(
             def_file,
@@ -513,6 +533,7 @@ impl Checker<'_> {
             GuardArgMap::Caller {
                 env,
                 map: formal_to_caller,
+                bindings,
             },
         )
     }
@@ -610,7 +631,20 @@ impl Checker<'_> {
             return value_to_proof_arg_val(val);
         }
         match &ast.expr(guard_arg).value {
-            Expr::Closure { .. } => Some(ProofArgVal::Closure(def_file, guard_arg)),
+            Expr::Closure { .. } | Expr::Block { .. } => {
+                let mut captures = Vec::new();
+                for id in self.static_free_values(def_file, guard_arg) {
+                    let actual = match mapping {
+                        GuardArgMap::Caller { map, bindings, .. } => static_binding(bindings, id)
+                            .or_else(|| map.get(&id).copied().map(ProofArgVal::Expr)),
+                        GuardArgMap::Local(map) => map
+                            .get(&id)
+                            .map(|&actual| ProofArgVal::Place(Place::local(actual))),
+                    };
+                    captures.push((id, actual.unwrap_or(ProofArgVal::Unbound)));
+                }
+                Some(ProofArgVal::Scoped(def_file, guard_arg, captures))
+            }
             Expr::Range {
                 start,
                 end,
@@ -655,7 +689,10 @@ impl Checker<'_> {
                 }
                 let id = self.resolve(path.span)?;
                 match mapping {
-                    GuardArgMap::Caller { map, .. } => {
+                    GuardArgMap::Caller { map, bindings, .. } => {
+                        if let Some(value) = static_binding(bindings, id) {
+                            return Some(value);
+                        }
                         if let Some(&caller_expr) = map.get(&id) {
                             return Some(ProofArgVal::Expr(caller_expr));
                         }
@@ -907,6 +944,7 @@ enum GuardArgMap<'a> {
     Caller {
         env: &'a Env,
         map: &'a HashMap<DefinitionId, ExprId>,
+        bindings: &'a HashMap<DefinitionId, crate::GenericValue>,
     },
     Local(&'a HashMap<DefinitionId, DefinitionId>),
 }
@@ -922,4 +960,14 @@ fn value_to_proof_arg_val(val: &Value) -> Option<ProofArgVal> {
         Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
         _ => None,
     }
+}
+
+pub(super) fn static_binding(
+    bindings: &HashMap<DefinitionId, crate::GenericValue>,
+    id: DefinitionId,
+) -> Option<ProofArgVal> {
+    let crate::GenericValue::Data(value) = bindings.get(&id)? else {
+        return None;
+    };
+    value_to_proof_arg_val(value)
 }

@@ -213,6 +213,13 @@ pub(super) struct CallReturnProof {
 
 pub(super) use lang_solver::LinExpr;
 
+pub(crate) struct PredicateClosure {
+    file: FileId,
+    expr: ExprId,
+    locals: std::collections::HashMap<DefinitionId, TfLocal>,
+    type_bindings: std::collections::HashMap<DefinitionId, Ty>,
+}
+
 #[derive(Clone)]
 pub(crate) enum TfLocal {
     Place(ProofPlace),
@@ -227,7 +234,7 @@ pub(crate) enum TfLocal {
         is_float: bool,
     },
     TypeFnRef(DefinitionId),
-    Closure(FileId, ExprId),
+    Closure(std::sync::Arc<PredicateClosure>),
     Type(Ty),
 }
 
@@ -252,7 +259,9 @@ pub(super) enum ProofArgVal {
         is_float: bool,
     },
     TypeFnRef(DefinitionId),
-    Closure(FileId, ExprId),
+    /// A static expression in a callee, with references mapped back to
+    /// expressions or places in the caller. Never serialized as an AST id.
+    Scoped(FileId, ExprId, Vec<(DefinitionId, ProofArgVal)>),
     AstType(FileId, lang_syntax::syntax::TypeId),
     ResolvedType(Ty),
 }

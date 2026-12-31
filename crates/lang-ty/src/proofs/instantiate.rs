@@ -100,20 +100,89 @@ impl Checker<'_> {
                 lo,
                 hi,
                 pred,
-            } => ProofPred::Forall {
-                container: self
-                    .resolve_proof_membership_atom(env, dbm, container, arg_vals)
-                    .unwrap_or_else(|| dbm.fresh_temp()),
-                lo: match lo {
-                    ProofAtom::Const(KeyConst::Int(0)) => Atom::Zero,
-                    other => self.resolve_cached_proof_atom(env, dbm, other, arg_vals, cache)?,
-                },
-                hi: match hi {
-                    ProofAtom::Const(KeyConst::Int(0)) => Atom::Zero,
-                    other => self.resolve_cached_proof_atom(env, dbm, other, arg_vals, cache)?,
-                },
-                pred: Box::new(self.instantiate_proof_pred_rec(env, dbm, pred, arg_vals, cache)?),
-            },
+            } => {
+                let predicate = self.instantiate_proof_pred_rec(env, dbm, pred, arg_vals, cache)?;
+                // An array literal has no addressable place. Check its elements
+                // individually rather than losing the obligation on a fresh atom.
+                if let ProofAtom::Val(place) = container
+                    && place.path.is_empty()
+                    && !place.is_entry
+                    && matches!(lo, ProofAtom::Const(KeyConst::Int(0)))
+                    && matches!(hi, ProofAtom::Len(p) if p == place)
+                    && let Some(ProofArgVal::Expr(input)) = arg_vals.get(place.param_idx)
+                {
+                    let input = self.ast(env.ctx.file).expr(*input);
+                    let source = match &input.value {
+                        Expr::Path(path)
+                            if let Some(id) = self.resolve(path.span)
+                                && !self.locals.live.contains(&id)
+                                && self.hir.definition(id).name.span.file == env.ctx.file
+                                && let Some(&expr) = self.proof_scratch.array_literals.get(&id) =>
+                        {
+                            &self.ast(env.ctx.file).expr(expr).value
+                        }
+                        other => other,
+                    };
+                    if let Expr::Array(items) = source {
+                        let mut obligations = Vec::with_capacity(items.len());
+                        for &item in items {
+                            // The expression has already run. A later element
+                            // or argument may have changed a live binding. Only
+                            // use the bounds recorded at the original read.
+                            let value = dbm.fresh_temp();
+                            let item_span = self.ast(env.ctx.file).expr(item).span;
+                            if self
+                                .hir
+                                .references_within(item_span)
+                                .any(|(_, id)| self.locals.live.contains(&id))
+                            {
+                                self.seed_expr_ty_refinements_on_atom(
+                                    env.dbm_ctx(),
+                                    dbm,
+                                    &value,
+                                    item,
+                                );
+                            } else {
+                                self.constrain_expr(env.dbm_ctx(), dbm, &value, item);
+                            }
+                            obligations.push(Dbm::substitute_quant_pred(&predicate, &value, None)?);
+                        }
+                        return Some(ProofPred::and(obligations));
+                    }
+                    // An arbitrary element of a refined array may already
+                    // entail the predicate. Its bounds belong to this check only.
+                    if let Some(ty) = self.types.get(&input.span)
+                        && let crate::Ty::Array(elem) = ty.base_ty()
+                        && matches!(elem.ty, crate::Ty::Refined(..) | crate::Ty::Literal(_))
+                    {
+                        let mut local = dbm.clone();
+                        let value = local.fresh_temp();
+                        self.constrain_atom_from_ty(env.dbm_ctx(), &mut local, &value, &elem.ty);
+                        let instance = Dbm::substitute_quant_pred(&predicate, &value, None)?;
+                        if local.entails_mut(&instance) {
+                            return Some(ProofPred::True);
+                        }
+                    }
+                }
+                ProofPred::Forall {
+                    container: self
+                        .resolve_proof_membership_atom(env, dbm, container, arg_vals)
+                        .unwrap_or_else(|| dbm.fresh_temp()),
+                    lo: match lo {
+                        ProofAtom::Const(KeyConst::Int(0)) => Atom::Zero,
+                        other => {
+                            self.resolve_cached_proof_atom(env, dbm, other, arg_vals, cache)?
+                        }
+                    },
+                    hi: match hi {
+                        ProofAtom::Const(KeyConst::Int(0)) => Atom::Zero,
+                        other => {
+                            self.resolve_cached_proof_atom(env, dbm, other, arg_vals, cache)?
+                        }
+                    },
+                    pred: Box::new(predicate),
+                }
+            }
             ProofPred::Bool { atom, negated } => {
                 let p = self.resolve_proof_bool_pred(env, dbm, atom, arg_vals)?;
                 if *negated { p.negate() } else { p }

@@ -931,7 +931,8 @@ impl Checker<'_> {
                         }
                         syntax::GenericArg::Value(expr) => {
                             self.diagnostics.truncate(diags_before);
-                            let v = self.evaluate(&mut arg_env, slots_ref, *expr, fuel)?;
+                            let v =
+                                self.eval_static_argument(&mut arg_env, slots_ref, *expr, fuel)?;
                             Some(v)
                         }
                         syntax::GenericArg::Effect(..) => None,

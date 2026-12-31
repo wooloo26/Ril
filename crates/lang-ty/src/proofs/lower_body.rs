@@ -76,6 +76,10 @@ impl Checker<'_> {
                     reason: "proof type function block must end with a boolean expression",
                 })
             }
+            Expr::Transfer {
+                kind: syntax::Transfer::Return,
+                value: Some(value),
+            } => self.lower_tf_body_with_types(file, *value, locals, type_bindings, stack),
             Expr::If {
                 condition,
                 yes,
@@ -231,35 +235,8 @@ impl Checker<'_> {
                     reason: "match expression is outside the decidable symbolic proof fragment",
                 })
             }
-            Expr::Call { callee, .. } => {
-                // `compile_error` / `compile_error_code` / `panic` / any `-> never` fn -> `False`.
-                if let Expr::Path(path) = &self.ast(file).expr(*callee).value
-                    && let Some(id) = self.resolve(path.span)
-                {
-                    let is_never_fn = matches!(
-                        self.hir.intrinsic(id),
-                        Some(Intrinsic::CompileError | Intrinsic::Panic)
-                    ) || self.hir.definition(id).stmt.is_some_and(|stmt| {
-                        let def_file = self.hir.definition(id).name.span.file;
-                        matches!(
-                            &self.ast(def_file).stmt(stmt).value.kind,
-                            StmtKind::Function(fun)
-                                if fun.signature.result.is_some_and(|res| {
-                                    let (rf, rt) = self.hir.resolve_alias_ty(def_file, res);
-                                    matches!(
-                                        &self.ast(rf).ty(rt).value,
-                                        Type::Named(p)
-                                            if matches!(p.segments.as_slice(), [s] if s.name.value == "never")
-                                    )
-                                })
-                        )
-                    });
-                    if is_never_fn {
-                        return Ok(ProofPred::False);
-                    }
-                }
-                self.lower_tf_bool_with_types(file, expr, locals, type_bindings, stack)
-            }
+            // Failure is outside the symbolic fragment. Substituting
+            // false would turn a static error under Not into a valid proof.
             _ => self.lower_tf_bool_with_types(file, expr, locals, type_bindings, stack),
         }
     }
@@ -355,6 +332,53 @@ impl Checker<'_> {
         }
     }
 
+    /// Bind only names defined outside this argument. A closure's own
+    /// binders and the locals of its block must not enter callers' proofs.
+    pub(crate) fn static_free_values(
+        &self,
+        file: FileId,
+        expr: ExprId,
+    ) -> std::collections::BTreeSet<DefinitionId> {
+        let span = self.ast(file).expr(expr).span;
+        self.hir
+            .references_within(span)
+            .filter_map(|(_, id)| {
+                let def = self.hir.definition(id);
+                let name = def.name.span;
+                (def.kind == lang_hir::DefinitionKind::Local
+                    && (name.file != span.file || name.start < span.start || name.end > span.end))
+                    .then_some(id)
+            })
+            .collect()
+    }
+
+    pub(super) fn capture_predicate(
+        &self,
+        file: FileId,
+        expr: ExprId,
+        locals: &HashMap<DefinitionId, TfLocal>,
+        type_bindings: &HashMap<DefinitionId, Ty>,
+    ) -> super::PredicateClosure {
+        let mut captured = super::PredicateClosure {
+            file,
+            expr,
+            locals: HashMap::new(),
+            type_bindings: HashMap::new(),
+        };
+        for (_, id) in self.hir.references_within(self.ast(file).expr(expr).span) {
+            if let Some(value) = locals.get(&id) {
+                captured.locals.entry(id).or_insert_with(|| value.clone());
+            }
+            if let Some(ty) = type_bindings.get(&id) {
+                captured
+                    .type_bindings
+                    .entry(id)
+                    .or_insert_with(|| ty.clone());
+            }
+        }
+        captured
+    }
+
     pub(super) fn lower_tf_arg_with_types(
         &mut self,
         file: FileId,
@@ -414,7 +438,57 @@ impl Checker<'_> {
                 });
             }
             Expr::Closure { .. } => {
-                return Ok(TfLocal::Closure(file, expr));
+                return Ok(TfLocal::Closure(std::sync::Arc::new(
+                    self.capture_predicate(file, expr, locals, type_bindings),
+                )));
+            }
+            Expr::Block { statements, .. } => {
+                let mut inner = locals.clone();
+                let Some((&end, prelude)) = statements.split_last() else {
+                    return Ok(TfLocal::Const(KeyConst::Unit));
+                };
+                for &stmt in prelude {
+                    let node = self.ast(file).stmt(stmt);
+                    let span = node.span;
+                    let StmtKind::Binding(b) = &node.value.kind else {
+                        return Err(LowerError {
+                            span,
+                            reason: "symbolic block requires immutable bindings",
+                        });
+                    };
+                    let Some(rhs) = b
+                        .value
+                        .filter(|_| !b.storage.variable && b.fallback.is_none())
+                    else {
+                        return Err(LowerError {
+                            span,
+                            reason: "symbolic block requires immutable bindings",
+                        });
+                    };
+                    let pat = self.ast(file).pattern(b.pattern).value.clone();
+                    let mut ctx = TfLowerCtx {
+                        file,
+                        locals: &mut inner,
+                        type_bindings,
+                        stack,
+                    };
+                    self.bind_tf_pattern(&mut ctx, &pat, rhs, span)?;
+                }
+                let node = self.ast(file).stmt(end);
+                let StmtKind::Expr(mut tail) = node.value.kind else {
+                    return Err(LowerError {
+                        span: node.span,
+                        reason: "expected a static block result",
+                    });
+                };
+                if let Expr::Transfer {
+                    kind: syntax::Transfer::Return,
+                    value: Some(result),
+                } = self.ast(file).expr(tail).value
+                {
+                    tail = result;
+                }
+                return self.lower_tf_arg_with_types(file, tail, &inner, type_bindings, stack);
             }
             Expr::Path(path) if path.segments.last().is_some_and(|s| s.arguments.is_empty()) => {
                 if let Some(id) = self.resolve(path.span) {
@@ -971,33 +1045,50 @@ impl Checker<'_> {
 
     pub(super) fn lower_tf_closure_call(
         &mut self,
-        cfile: FileId,
-        cexpr: ExprId,
+        closure: &super::PredicateClosure,
         call_args: &[TfLocal],
-        type_bindings: &HashMap<DefinitionId, Ty>,
         stack: &mut HashSet<DefinitionId>,
         span: Span,
     ) -> Result<ProofPred<ProofAtom>, LowerError> {
-        let Expr::Closure { params, body, .. } = self.ast(cfile).expr(cexpr).value.clone() else {
+        let cfile = closure.file;
+        let type_bindings = &closure.type_bindings;
+        let Expr::Closure { params, body, .. } = self.ast(cfile).expr(closure.expr).value.clone()
+        else {
             return Err(LowerError {
                 span,
                 reason: "expected static predicate closure",
             });
         };
-        let mut closure_locals = HashMap::new();
+        if call_args.len() != params.len() {
+            return Err(LowerError {
+                span,
+                reason: "static predicate argument count mismatch",
+            });
+        }
+        let mut closure_locals = closure.locals.clone();
         for (param, arg) in params.iter().zip(call_args.iter()) {
             if let Some(pname) = &param.name
                 && let Some(id) = self.resolve(pname.span)
             {
                 let param_base = param.ty.map(|ty_id| {
                     let mut tenv = Env::new(cfile, self.hir.module_scope(cfile));
+                    tenv.generics_mut().values.extend(
+                        type_bindings
+                            .iter()
+                            .map(|(&id, t)| (id, GenericValue::Type(t.clone()))),
+                    );
                     tenv.ctx.phase = Phase::TypeEval;
                     tenv.flags.shadow = true;
                     let ty = self.type_expr(&mut tenv, ty_id);
                     self.normalize(&ty).erased_base()
                 });
+                let param_base = param_base.or_else(|| {
+                    self.bindings
+                        .get(&id)
+                        .map(|ty| self.normalize(ty).erased_base())
+                });
                 let is_bool = param_base == Some(Ty::Bool);
-                let is_f64 = param_base == Some(Ty::F64);
+                let is_f64 = matches!(param_base, Some(Ty::F32 | Ty::F64));
                 let bound = match arg {
                     TfLocal::Place(p) if is_bool => TfLocal::Pred(ProofPred::Bool {
                         atom: ProofAtom::Val(p.clone()),

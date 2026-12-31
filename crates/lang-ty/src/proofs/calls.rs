@@ -328,6 +328,7 @@ impl Checker<'_> {
                         def_file,
                         guard_arg_expr,
                         &formal_to_caller,
+                        generics,
                     ) {
                         Some(val) => arg_vals.push(val),
                         None => {
@@ -383,7 +384,13 @@ impl Checker<'_> {
                     ));
                     continue;
                 }
-                match self.eval_callee_guard_arg(env, def_file, guard_arg_expr, &formal_to_caller) {
+                match self.eval_callee_guard_arg(
+                    env,
+                    def_file,
+                    guard_arg_expr,
+                    &formal_to_caller,
+                    generics,
+                ) {
                     Some(val) => arg_vals.push(val),
                     None => {
                         args_ok = false;
@@ -1362,7 +1369,7 @@ impl Checker<'_> {
                     ));
                 } else if let Some(e) = opt {
                     if let Some(val) =
-                        self.eval_callee_guard_arg(env, def_file, e, &formal_to_caller)
+                        self.eval_callee_guard_arg(env, def_file, e, &formal_to_caller, generics)
                     {
                         arg_vals.push(val);
                     } else {

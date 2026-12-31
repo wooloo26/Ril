@@ -449,9 +449,36 @@ impl Checker<'_> {
         {
             let evaluated = match arg {
                 GenericArg::Value(expr) => {
-                    let mut meta_env = env.clone();
-                    meta_env.ctx.phase = Phase::MetaValue;
-                    self.eval_root(&meta_env, *expr, true)
+                    let arg = self.ast(env.ctx.file).expr(*expr);
+                    if matches!(arg.value, syntax::Expr::Block { .. }) {
+                        let mut formal_env = Env::new(
+                            param.name.span.file,
+                            self.hir.module_scope(param.name.span.file),
+                        );
+                        formal_env.ctx.phase = Phase::TypeEval;
+                        formal_env.generics = env.generics.clone();
+                        let expected = self
+                            .value_generic_param_type(&mut formal_env, param)
+                            .unwrap_or(Ty::Unknown);
+                        let mut local = self.static_block_env(env, &expected);
+                        local.flags.static_boundary = Some(arg.span);
+                        self.expect(&mut local, *expr, &expected);
+                        // A predicate is consumed only by the static evaluator,
+                        // never by the runtime constant table.
+                        let value = self.evaluate_static(&local, *expr);
+                        if matches!(expected, Ty::TypeFn { .. }) {
+                            match value {
+                                Ok(v @ Value::Closure(_)) => Some(v),
+                                other => self.finish_eval_unrecorded(arg.span, other, true),
+                            }
+                        } else {
+                            self.finish_eval_unrecorded(arg.span, value, true)
+                        }
+                    } else {
+                        let mut meta_env = env.clone();
+                        meta_env.ctx.phase = Phase::MetaValue;
+                        self.eval_root(&meta_env, *expr, true)
+                    }
                 }
                 GenericArg::Type(ty) => {
                     let expects_type_value = param.bound.first().is_some_and(|&bound| {
@@ -1662,21 +1689,18 @@ impl Checker<'_> {
         }
     }
 
-    pub(crate) fn specialize_meta_call(
+    pub(crate) fn prepare_meta_call(
         &mut self,
         caller: &Env,
         target: DefinitionId,
         generics: &HashMap<DefinitionId, GenericValue>,
         application: &crate::staging::Application<'_>,
-        result: &Ty,
-    ) -> Ty {
+    ) -> Option<crate::staging::MetaSpecialization> {
         let def = self.hir.definition(target);
-        let Some(stmt) = def.stmt else {
-            return result.clone();
-        };
+        let stmt = def.stmt?;
         let StmtKind::Function(function) = &self.ast(def.name.span.file).stmt(stmt).value.kind
         else {
-            return result.clone();
+            return None;
         };
         let mut local = Env::new(def.name.span.file, def.scope);
         local.generics_mut().values = generics
@@ -1689,19 +1713,17 @@ impl Checker<'_> {
                 (id, arg)
             })
             .collect();
-        self.specialize_meta_parameters(
+        Some(self.prepare_meta_parameters(
             caller,
             local,
             def.name.span,
             &function.signature.params,
             function.is_meta,
             application,
-            result,
-        )
+        ))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn specialize_meta_parameters(
+    pub(crate) fn prepare_meta_parameters(
         &mut self,
         caller: &Env,
         mut local: Env,
@@ -1709,8 +1731,7 @@ impl Checker<'_> {
         parameters: &[syntax::Parameter],
         is_meta_fn: bool,
         application: &crate::staging::Application<'_>,
-        result: &Ty,
-    ) -> Ty {
+    ) -> crate::staging::MetaSpecialization {
         use crate::staging::{MetaCall, StaticBinding, StaticInput};
         let span = application.span;
         local.ctx.phase = Phase::TypeEval;
@@ -1794,6 +1815,22 @@ impl Checker<'_> {
                 },
             );
         }
+        crate::staging::MetaSpecialization {
+            env: local,
+            aliases,
+        }
+    }
+
+    pub(crate) fn specialize_meta_result(
+        &mut self,
+        context: crate::staging::MetaSpecialization,
+        result: &Ty,
+        span: Span,
+    ) -> Ty {
+        let crate::staging::MetaSpecialization {
+            env: mut local,
+            aliases,
+        } = context;
         let result = self.specialize_projections(&mut local, &self.normalize(result), span);
         crate::check::transform(&result, &mut |ty| match ty {
             Ty::Projection(base, key) => aliases

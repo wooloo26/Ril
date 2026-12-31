@@ -2226,3 +2226,59 @@ fn main() -> () {
 
 -- @case meta_projection_before_delimiter_must_be_static compile-fail E0814
 fn bad(i: 0..2) -> int { meta([20, 22][i]) }
+
+-- @case static_blocks_preserve_their_result_kind_and_return_locally run-pass backend=both
+type Box<T> = .{ value: T }
+type Buf<n: Nat, cap: Nat = { n + 1 }> = [cap]int
+type Picked = Box<{
+    let binary = false
+    if binary { return <bytes> }
+    <str>
+}>
+type Four = Buf<{ per 1..3 as n, 0 as sum { sum + n } }>
+type fn Double<n: int> -> int { n * 2 }
+type fn Offset<n: int> -> int {
+    Double<{
+        if n > 2 { return 5 }
+        10
+    }> + 1
+}
+meta(Meta::assert(Offset<3> == 11 && Offset<1> == 21))
+fn main() -> () {
+    let p: Picked = .{ value: "ril" }
+    let v: Box<{ <42> }> = .{ value: 42 }
+    let xs: Four = [1, 2, 3, 4]
+    assert(p.value == "ril" && v.value == 42 && xs[3] == 4)
+}
+
+-- @case static_blocks_evaluate_named_and_anonymous_predicates compile-pass
+type fn Check<n: int, p: type fn(int) -> bool> -> bool { p<n> }
+type fn Member<n: int, p: type fn(int) -> bool> -> bool { in(n, p) }
+type fn Below<n: int, limit: int> -> bool { Check<n, {\m: int -> m < limit}> }
+meta(Meta::assert(Check<4, Positive>))
+meta(Meta::assert(Check<4, {return \n: int -> n > 0}>))
+meta(Meta::assert(Below<4, 5> && !Below<4, 4>))
+meta(Meta::assert(!Member<8, {\n -> n < 8}>))
+meta(Meta::assert(Check<4, {\n: int -> { if n > 0 { return true }; false }}>))
+
+-- @case static_blocks_distinguish_type_from_scalar compile-fail E0301
+type Buf<n: Nat> = [n]int
+type Bad = Buf<{ <1> }>
+-- ^ E0301
+fn need(x: Bad) -> () {}
+
+-- @case static_blocks_require_type_result_for_type_slot compile-fail E0306
+type Box<T> = .{ value: T }
+fn need(x: Box<{ 42 }>) -> () {}
+-- ^ E0306
+
+-- @case static_blocks_cannot_call_runtime_helpers compile-fail E0810
+type Buf<n: Nat> = [n]int
+fn helper() -> int { 2 }
+fn need(x: Buf<{ helper() }>) -> () {}
+-- ^ E0810
+
+-- @case static_blocks_do_not_reset_the_evaluation_budget compile-fail E0811 budget=40
+type fn Next<n: int> -> int { Next<{ n + 1 }> }
+-- ^ E0811
+meta(Meta::assert(Next<1> == 0))

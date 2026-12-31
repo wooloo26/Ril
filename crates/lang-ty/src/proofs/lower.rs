@@ -125,7 +125,15 @@ impl Checker<'_> {
         tf_id: DefinitionId,
         arg_vals: &[ProofArgVal],
     ) -> Result<Option<ProofPred<Atom>>, LowerError> {
-        if !self.tf_needs_call_specialization(tf_id) {
+        let scoped = arg_vals.iter().skip(1).any(|arg| match arg {
+            ProofArgVal::Scoped(..) => true,
+            ProofArgVal::Expr(expr) => matches!(
+                self.ast(env.ctx.file).expr(*expr).value,
+                Expr::Block { .. } | Expr::Closure { .. }
+            ),
+            _ => false,
+        });
+        if !scoped && !self.tf_needs_call_specialization(tf_id) {
             let lowered = self.lower_type_fn(tf_id)?;
             return Ok(self.instantiate_proof_pred(env, dbm, &lowered.pred, arg_vals));
         }
@@ -152,13 +160,34 @@ impl Checker<'_> {
                     let resolved = self.type_expr(&mut tenv, *ty_id);
                     tf_args.push(TfLocal::Type(self.normalize(&resolved)));
                 }
-                ProofArgVal::Closure(cfile, cexpr) => {
-                    tf_args.push(TfLocal::Closure(*cfile, *cexpr));
+                ProofArgVal::Scoped(file, expr, captures) => {
+                    tf_args.push(self.lower_scoped_proof_arg(
+                        env,
+                        *file,
+                        *expr,
+                        captures,
+                        &mut extended,
+                    )?);
                 }
                 ProofArgVal::Expr(e)
-                    if matches!(self.ast(env.ctx.file).expr(*e).value, Expr::Closure { .. }) =>
+                    if idx != 0
+                        && matches!(
+                            self.ast(env.ctx.file).expr(*e).value,
+                            Expr::Closure { .. } | Expr::Block { .. }
+                        ) =>
                 {
-                    tf_args.push(TfLocal::Closure(env.ctx.file, *e));
+                    let captures: Vec<_> = self
+                        .static_free_values(env.ctx.file, *e)
+                        .into_iter()
+                        .map(|id| (id, ProofArgVal::Place(crate::solver::Place::local(id))))
+                        .collect();
+                    tf_args.push(self.lower_scoped_proof_arg(
+                        env,
+                        env.ctx.file,
+                        *e,
+                        &captures,
+                        &mut extended,
+                    )?);
                 }
                 ProofArgVal::Range {
                     lo,
@@ -281,6 +310,51 @@ impl Checker<'_> {
         Ok(self.instantiate_proof_pred(env, dbm, &pred, &extended))
     }
 
+    fn lower_scoped_proof_arg(
+        &mut self,
+        env: &Env,
+        file: FileId,
+        expr: ExprId,
+        captures: &[(DefinitionId, ProofArgVal)],
+        slots: &mut Vec<ProofArgVal>,
+    ) -> Result<TfLocal, LowerError> {
+        let mut locals = HashMap::new();
+        for (id, arg) in captures {
+            let place = ProofPlace {
+                param_idx: slots.len(),
+                path: Vec::new(),
+                is_entry: false,
+            };
+            let value = match self
+                .bindings
+                .get(id)
+                .map(|t| self.normalize(t).erased_base())
+            {
+                Some(Ty::Bool) => TfLocal::Pred(ProofPred::Bool {
+                    atom: ProofAtom::Val(place),
+                    negated: false,
+                }),
+                Some(Ty::F32 | Ty::F64) => TfLocal::FloatPlace(place),
+                _ => TfLocal::Place(place),
+            };
+            slots.push(arg.clone());
+            locals.insert(*id, value);
+        }
+        let types = env
+            .generics
+            .values
+            .iter()
+            .filter_map(|(&id, value)| {
+                if let crate::GenericValue::Type(ty) = value {
+                    Some((id, ty.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.lower_tf_arg_with_types(file, expr, &locals, &types, &mut HashSet::new())
+    }
+
     pub(crate) fn lower_type_fn_with_tf_args(
         &mut self,
         tf_id: DefinitionId,
@@ -321,6 +395,12 @@ impl Checker<'_> {
             };
             let quant_val = ProofAtom::Val(quant_place.clone());
             let raw_pred = match tf_args.get(1) {
+                Some(TfLocal::Closure(closure)) => self.lower_tf_closure_call(
+                    closure,
+                    &[TfLocal::Place(quant_place.clone())],
+                    stack,
+                    span,
+                )?,
                 Some(TfLocal::TypeFnRef(pred_tf_id)) => self.lower_type_fn_with_tf_args(
                     *pred_tf_id,
                     &[TfLocal::Place(quant_place.clone())],
@@ -413,11 +493,18 @@ impl Checker<'_> {
                 .map_atoms(&mut |a| {
                     if a == &quant_val {
                         Some(ProofAtom::QuantElem)
+                    } else if matches!(a, ProofAtom::Val(p) | ProofAtom::Len(p) if p.param_idx == quant_place.param_idx) {
+                        // The solver's quantified atom represents the element
+                        // itself. A projection must not escape as a fake slot.
+                        None
                     } else {
                         Some(a.clone())
                     }
                 })
-                .unwrap_or(ProofPred::True);
+                .ok_or(LowerError {
+                    span,
+                    reason: "predicate cannot be applied to a symbolic element",
+                })?;
             return Ok(ProofPred::Forall {
                 container: ProofAtom::Val(xs_place.clone()),
                 lo: ProofAtom::Const(KeyConst::Int(0)),
@@ -535,8 +622,8 @@ impl Checker<'_> {
                                 params: vec![Ty::Unknown],
                                 result: Box::new(Ty::Bool),
                             }),
-                        TfLocal::Closure(cfile, cexpr) => {
-                            let cspan = self.ast(*cfile).expr(*cexpr).span;
+                        TfLocal::Closure(closure) => {
+                            let cspan = self.ast(closure.file).expr(closure.expr).span;
                             self.types.get(&cspan).map(|t| self.normalize(t)).unwrap_or(
                                 Ty::TypeFn {
                                     params: vec![Ty::Unknown],

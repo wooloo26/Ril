@@ -571,6 +571,7 @@ impl Checker<'_> {
                                                 *file,
                                                 *e,
                                                 formal_to_caller,
+                                                generics,
                                             ) {
                                                 arg_vals.push(v);
                                             } else {
@@ -687,9 +688,53 @@ impl Checker<'_> {
                                         if matches!(
                                             self.ast(*file).expr(*e).value,
                                             lang_syntax::syntax::Expr::Closure { .. }
+                                                | lang_syntax::syntax::Expr::Block { .. }
                                         ) =>
                                     {
-                                        tf_args.push(super::TfLocal::Closure(*file, *e));
+                                        let mut locals = HashMap::new();
+                                        for id in self.static_free_values(*file, *e) {
+                                            let resolved =
+                                                match super::guards::static_binding(generics, id) {
+                                                    Some(super::ProofArgVal::Const(n)) => {
+                                                        Some(CallerArgRef::Const(n))
+                                                    }
+                                                    Some(super::ProofArgVal::KeyConst(k)) => {
+                                                        Some(CallerArgRef::KeyConst(k))
+                                                    }
+                                                    _ => formal_to_caller.get(&id).and_then(
+                                                        |&actual| {
+                                                            self.resolve_place(env, actual)
+                                                                .map(CallerArgRef::Place)
+                                                                .or_else(|| {
+                                                                    self.const_int(env, actual)
+                                                                        .map(CallerArgRef::Const)
+                                                                })
+                                                        },
+                                                    ),
+                                                };
+                                            let slot = 1 + extra_resolved.len();
+                                            extra_resolved.push(resolved);
+                                            locals.insert(
+                                                id,
+                                                super::TfLocal::Place(crate::solver::ProofPlace {
+                                                    param_idx: slot,
+                                                    path: Vec::new(),
+                                                    is_entry: false,
+                                                }),
+                                            );
+                                        }
+                                        if let Ok(value) = self.lower_tf_arg_with_types(
+                                            *file,
+                                            *e,
+                                            &locals,
+                                            &HashMap::new(),
+                                            &mut std::collections::HashSet::new(),
+                                        ) {
+                                            tf_args.push(value);
+                                        } else {
+                                            tf_args.clear();
+                                            break;
+                                        }
                                     }
                                     Some(crate::ProofAstArg::Range {
                                         lo: start,
@@ -856,15 +901,18 @@ impl Checker<'_> {
                                     }
                                 }
                             }
-                            if let Ok(lowered_pred) = self.lower_type_fn_with_tf_args(
-                                *tf_id,
-                                &tf_args,
-                                &mut std::collections::HashSet::new(),
-                            ) && let Some(pred) = super::instantiate_return_proof_pred(
-                                &mut env.flow.refinements.dbm,
-                                &lowered_pred,
-                                &extra_resolved,
-                            ) {
+                            if !tf_args.is_empty()
+                                && let Ok(lowered_pred) = self.lower_type_fn_with_tf_args(
+                                    *tf_id,
+                                    &tf_args,
+                                    &mut std::collections::HashSet::new(),
+                                )
+                                && let Some(pred) = super::instantiate_return_proof_pred(
+                                    &mut env.flow.refinements.dbm,
+                                    &lowered_pred,
+                                    &extra_resolved,
+                                )
+                            {
                                 use super::ReturnPredExt;
                                 if !pred.mentions_subject() {
                                     if !is_payload

@@ -2004,3 +2004,42 @@ pub mut fn copy_first(mut dst: [n]U8, ref src: [n]U8) -> () {
         ],
     )
 }
+
+#[test]
+fn static_blocks_capture_values_by_formal_across_interfaces() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+use std/core::All
+pub fn below(xs: []int |> All<{\n: int -> n < limit}>, meta limit: int = 8) -> int {
+    len(xs)
+}
+pub type fn InSpan<n: int, lo: int, hi: int> -> bool { lo <= n && n < hi }
+pub fn before_last(xs: []int, i |> InSpan<0, { Len<xs> - 1 }>) -> int { xs[i + 1] }
+"#,
+        &[
+            (
+                "fn valid() -> int { Lib::below([7]) + Lib::below(limit: 10, xs: [9]) }",
+                None,
+            ),
+            ("fn empty() -> int { Lib::below([], 0) }", None),
+            ("fn range(xs: [](0..8)) -> int { Lib::below(xs) }", None),
+            (
+                "use std/core::All\nfn relay(meta cap: int, xs: []int |> All<{\\n: int -> n < cap}>) -> int { Lib::below(xs, cap) }",
+                None,
+            ),
+            ("fn on_edge() -> int { Lib::below([8]) }", Some("E0364")),
+            (
+                "fn wrong() -> int { Lib::below(limit: 3, xs: [2, 3]) }",
+                Some("E0364"),
+            ),
+            (
+                "fn valid_index() -> int { Lib::before_last([10,20], 0) }",
+                None,
+            ),
+            (
+                "fn last() -> int { Lib::before_last([10,20], 1) }",
+                Some("E0364"),
+            ),
+        ],
+    )
+}

@@ -114,6 +114,16 @@ impl Checker<'_> {
         } else {
             None
         };
+        if env.ctx.phase == Phase::TypeEval
+            && expected_tf.is_some()
+            && let Some(param) = params.iter().find(|p| p.is_meta)
+        {
+            self.error(
+                Code::E0810,
+                param.name.as_ref().map_or(span, |n| n.span),
+                "an erased predicate parameter must accept symbolic inputs",
+            );
+        }
         let mut local = env.clone();
         local.flow.effects.clear();
         local.fn_ctx_mut().current_mut_params.clear();
@@ -244,6 +254,7 @@ impl Checker<'_> {
                                     p.def_file,
                                     *a,
                                     &p.formal_to_caller,
+                                    &env.generics.values,
                                 ) {
                                     arg_vals.push(v);
                                 } else {
@@ -289,6 +300,7 @@ impl Checker<'_> {
                                     p.def_file,
                                     *a,
                                     &p.formal_to_caller,
+                                    &env.generics.values,
                                 ) {
                                     arg_vals.push(v);
                                 } else {

@@ -30,6 +30,18 @@ pub(crate) enum StyleAArgMode {
 }
 
 impl Checker<'_> {
+    /// Static blocks have their own result and control-flow boundary. An
+    /// enclosing ordinary function or meta expression cannot supply either.
+    pub(super) fn static_block_env(&self, env: &Env, result: &Ty) -> Env {
+        let mut local = env.clone();
+        local.ctx.phase = Phase::TypeEval;
+        local.fn_ctx_mut().expected_return = Some(result.clone());
+        local.fn_ctx_mut().current_fn = None;
+        local.frame.recur_frame = None;
+        local.clear_effects_seen();
+        local
+    }
+
     pub(crate) fn init_style_a_tf_env(
         &mut self,
         env: &mut Env,
@@ -112,10 +124,42 @@ impl Checker<'_> {
                 match mode {
                     StyleAArgMode::StaticProof { .. } => {
                         let arg_span = self.ast(env.ctx.file).expr(*arg_expr).span;
-                        let mut arg_env = env.clone();
-                        arg_env.ctx.phase = Phase::TypeEval;
+                        let mut arg_env = self.static_block_env(env, &expected_arg);
                         arg_env.flags.shadow = true;
-                        arg_env.clear_effects_seen();
+                        let is_block = matches!(
+                            self.ast(env.ctx.file).expr(*arg_expr).value,
+                            syntax::Expr::Block { .. }
+                        );
+                        if is_block {
+                            // Only an actual static function can capture names.
+                            // Other proof arguments may refer to symbolic places.
+                            let free = self.static_free_values(env.ctx.file, *arg_expr);
+                            if matches!(expected_arg.base_ty(), Ty::TypeFn { .. }) {
+                                for id in free {
+                                    if !self.staging.meta_parameters.contains(&id)
+                                        && !env.generics.values.contains_key(&id)
+                                    {
+                                        self.error(
+                                            Code::E0814,
+                                            arg_span,
+                                            "an erased predicate cannot capture a runtime local",
+                                        );
+                                    }
+                                }
+                            } else if free.is_empty()
+                                && !self.hir.references_within(arg_span).any(|(_, id)| {
+                                    self.hir.definition(id).kind
+                                        == lang_hir::DefinitionKind::Generic
+                                })
+                            {
+                                let mut concrete = arg_env.clone();
+                                concrete.flags.shadow = false;
+                                let outcome = self.evaluate_static(&concrete, *arg_expr);
+                                if !matches!(outcome, Err(crate::eval::Signal::Dependent(_))) {
+                                    self.finish_eval(arg_span, outcome, true);
+                                }
+                            }
+                        }
                         let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
                         if arg_env.has_effects_seen() {
                             self.error(
@@ -126,11 +170,18 @@ impl Checker<'_> {
                         }
                     }
                     StyleAArgMode::InlineExpr => {
-                        let _ = self.expect(env, *arg_expr, &expected_arg);
+                        if matches!(
+                            self.ast(env.ctx.file).expr(*arg_expr).value,
+                            syntax::Expr::Block { .. }
+                        ) {
+                            let mut local = self.static_block_env(env, &expected_arg);
+                            self.expect(&mut local, *arg_expr, &expected_arg);
+                        } else {
+                            self.expect(env, *arg_expr, &expected_arg);
+                        }
                     }
                     StyleAArgMode::DeduceOnly => {
-                        let mut arg_env = env.clone();
-                        arg_env.ctx.phase = Phase::TypeEval;
+                        let mut arg_env = self.static_block_env(env, &expected_arg);
                         arg_env.flags.shadow = true;
                         let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
                     }
@@ -258,137 +309,75 @@ impl Checker<'_> {
             }
         }
     }
+
+    /// Check calls even in nested statements, patterns and loop bodies.
+    /// The regular type/effect checker handles expression forms. Whether a
+    /// symbolic expression is decidable is a separate lowering decision.
     fn validate_static_proof_arg_expr(
         &mut self,
         file: lang_source::span::FileId,
         expr: syntax::ExprId,
-    ) -> bool {
-        let node = self.ast(file).expr(expr);
-        match &node.value {
-            syntax::Expr::Literal(_) | syntax::Expr::Unit => true,
-            syntax::Expr::Path(path) => {
-                if let Some(seg) = path.segments.last() {
-                    let mut ok = true;
-                    for arg in &seg.arguments {
-                        if let GenericArg::Value(arg_expr) = arg
-                            && !self.validate_static_proof_arg_expr(file, *arg_expr)
-                        {
-                            ok = false;
-                        }
-                    }
-                    ok
-                } else {
-                    true
-                }
-            }
-            syntax::Expr::Unary { op, value } if matches!(op.value.as_str(), "-" | "!" | "~") => {
-                self.validate_static_proof_arg_expr(file, *value)
-            }
-            syntax::Expr::Binary { left, op, right }
+    ) {
+        use lang_syntax::visit::{AstVisitor, walk_expr, walk_stmt};
+        struct Validate<'a, 'hir>(&'a mut Checker<'hir>);
+        impl<'ast> AstVisitor<'ast> for Validate<'_, '_> {
+            fn visit_stmt(&mut self, ast: &'ast syntax::Ast, id: syntax::StmtId) {
+                let stmt = ast.stmt(id);
                 if matches!(
-                    op.value.as_str(),
-                    "+" | "-"
-                        | "*"
-                        | "/"
-                        | "%"
-                        | "&"
-                        | "|"
-                        | "^"
-                        | "<<"
-                        | ">>"
-                        | "=="
-                        | "!="
-                        | "<"
-                        | "<="
-                        | ">"
-                        | ">="
-                        | "&&"
-                        | "||"
-                ) =>
-            {
-                let lhs_ok = self.validate_static_proof_arg_expr(file, *left);
-                let rhs_ok = self.validate_static_proof_arg_expr(file, *right);
-                lhs_ok && rhs_ok
-            }
-            syntax::Expr::Member {
-                base,
-                member: syntax::Member::Name(_) | syntax::Member::Index(_),
-                safe: false,
-            }
-            | syntax::Expr::Raw { base, safe: false } => {
-                self.validate_static_proof_arg_expr(file, *base)
-            }
-            syntax::Expr::Range { start, end, .. } => {
-                if start.is_none() && end.is_none() {
-                    self.error(
-                        Code::E0365,
-                        node.span,
-                        "bare '..' is not a valid range in static proof",
-                    );
-                    return false;
+                    stmt.value.kind,
+                    StmtKind::Defer { .. } | StmtKind::With(_) | StmtKind::WithCall { .. }
+                ) {
+                    self.0
+                        .error(Code::E0365, stmt.span, "a static proof must be pure");
+                    return;
                 }
-                let mut ok = true;
-                if let Some(lo) = start
-                    && !self.validate_static_proof_arg_expr(file, *lo)
-                {
-                    ok = false;
-                }
-                if let Some(hi) = end
-                    && !self.validate_static_proof_arg_expr(file, *hi)
-                {
-                    ok = false;
-                }
-                ok
+                walk_stmt(self, ast, id);
             }
-            syntax::Expr::Call { callee, args, .. } => {
-                let callee_expr = self.ast(file).expr(*callee);
-                let callee_ok = if let syntax::Expr::Path(path) = &callee_expr.value
-                    && let Some(id) = self.resolve(path.span)
-                {
-                    let def = self.hir.definition(id);
-                    match def.kind {
-                        lang_hir::DefinitionKind::Primitive(phase) => {
-                            matches!(phase, lang_hir::PrimitivePhase::Static)
+
+            fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: syntax::ExprId) {
+                let node = ast.expr(id);
+                match &node.value {
+                    syntax::Expr::Range {
+                        start: None,
+                        end: None,
+                        ..
+                    } => {
+                        self.0.error(
+                            Code::E0365,
+                            node.span,
+                            "bare '..' is not a valid range in static proof",
+                        );
+                    }
+                    syntax::Expr::Call { callee, .. } => {
+                        let callee = ast.expr(*callee);
+                        if let syntax::Expr::Path(path) = &callee.value
+                            && let Some(id) = self.0.resolve(path.span)
+                            && !match self.0.hir.definition(id).kind {
+                                lang_hir::DefinitionKind::Primitive(phase) => {
+                                    matches!(phase, lang_hir::PrimitivePhase::Static)
+                                }
+                                lang_hir::DefinitionKind::Function => self.0.is_meta_fn(id),
+                                lang_hir::DefinitionKind::Local
+                                | lang_hir::DefinitionKind::Generic
+                                | lang_hir::DefinitionKind::Variant(_) => true,
+                                _ => false,
+                            }
+                        {
+                            self.0.error(
+                                Code::E0365,
+                                callee.span,
+                                "only meta fn may be called in static proof arguments",
+                            );
                         }
-                        lang_hir::DefinitionKind::Function => self.is_meta_fn(id),
-                        _ => false,
                     }
-                } else {
-                    false
-                };
-                if !callee_ok {
-                    self.error(
-                        Code::E0365,
-                        callee_expr.span,
-                        "only meta fn may be called in static proof arguments",
-                    );
-                    return false;
+                    _ => {}
                 }
-                let args: Vec<_> = args.iter().map(|a| a.value).collect();
-                let mut ok = true;
-                for arg_expr in args {
-                    if !self.validate_static_proof_arg_expr(file, arg_expr) {
-                        ok = false;
-                    }
-                }
-                ok
-            }
-            syntax::Expr::Closure { body, .. } => {
-                let body = *body;
-                self.validate_static_proof_arg_expr(file, body)
-            }
-            syntax::Expr::Quote(_) => true,
-            _ => {
-                self.error(
-                    Code::E0365,
-                    node.span,
-                    "static proof arguments in `<...>` must be pure expressions (literals, paths, projections, arithmetic, type functions, or meta fn calls)",
-                );
-                false
+                walk_expr(self, ast, id);
             }
         }
+        let ast = self.ast(file);
+        Validate(self).visit_expr(ast, expr);
     }
-
     pub(crate) fn infer_range_proof_elem_ty(
         &mut self,
         env: &Env,

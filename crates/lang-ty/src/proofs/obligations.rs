@@ -156,7 +156,7 @@ impl Checker<'_> {
                 }
                 ProofArgVal::TypeFnRef(id) => out.push(Value::TypeFnRef(*id)),
                 ProofArgVal::ResolvedType(ty) => out.push(Value::Type(Box::new(ty.clone()))),
-                ProofArgVal::AstType(..) | ProofArgVal::Closure(..) => return None,
+                ProofArgVal::AstType(..) | ProofArgVal::Scoped(..) => return None,
                 ProofArgVal::Range {
                     lo, hi, inclusive, ..
                 } => {

@@ -829,8 +829,47 @@ impl Checker<'_> {
             }
         }
 
+        // All supplied arguments have been checked in source order. Complete
+        // static bindings in formal order before evaluating dependent guards.
+        let callee_node = self.ast(env.ctx.file).expr(callee_id);
+        let specialization = if (has_meta
+            || (!generics.is_empty() && env.ctx.phase == Phase::Runtime))
+            && !env.flags.shadow
+        {
+            let application = crate::staging::Application {
+                span,
+                supplied: &bound.used,
+                inputs: &bound.metadata,
+            };
+            if let Some(id) = def_id {
+                self.prepare_meta_call(env, id, &generics, &application)
+            } else if let Expr::Closure { params, .. } = &callee_node.value {
+                Some(self.prepare_meta_parameters(
+                    env,
+                    env.clone(),
+                    callee_node.span,
+                    params,
+                    false,
+                    &application,
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let proof_bindings = specialization
+            .as_ref()
+            .map_or(&generics, |context| &context.env.generics.values);
         // 1. Check static parameter proofs on pre-call DBM (mapped by formal index!).
-        self.check_call_preconditions(env, &call, &generics, def_id, &bound.arg_by_formal, span);
+        self.check_call_preconditions(
+            env,
+            &call,
+            proof_bindings,
+            def_id,
+            &bound.arg_by_formal,
+            span,
+        );
 
         // 1a. For any assertion-like callee (`where -> param0`), record when `arg0` is
         // already statically proved true in the pre-call DBM so `@no(panic)` analysis
@@ -954,7 +993,7 @@ impl Checker<'_> {
                 if let Some(subst_ret) = self.seed_call_return_proofs(
                     env,
                     id,
-                    &generics,
+                    proof_bindings,
                     &bound.arg_by_formal,
                     call_expr,
                 ) {
@@ -1051,30 +1090,8 @@ impl Checker<'_> {
         if !env.flags.shadow && !generics.is_empty() {
             self.generic_arguments.insert(span, generics.clone());
         }
-        let callee_node = self.ast(env.ctx.file).expr(callee_id);
-        let result = if (has_meta || (!generics.is_empty() && env.ctx.phase == Phase::Runtime))
-            && !env.flags.shadow
-        {
-            let application = crate::staging::Application {
-                span,
-                supplied: &bound.used,
-                inputs: &bound.metadata,
-            };
-            if let Some(id) = def_id {
-                self.specialize_meta_call(env, id, &generics, &application, &result)
-            } else if let Expr::Closure { params, .. } = &callee_node.value {
-                self.specialize_meta_parameters(
-                    env,
-                    env.clone(),
-                    callee_node.span,
-                    params,
-                    false,
-                    &application,
-                    &result,
-                )
-            } else {
-                result
-            }
+        let result = if let Some(context) = specialization {
+            self.specialize_meta_result(context, &result, span)
         } else {
             result
         };

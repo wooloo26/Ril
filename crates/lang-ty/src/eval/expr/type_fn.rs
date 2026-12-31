@@ -131,6 +131,9 @@ impl Checker<'_> {
             Value::TypeFnRef(target_id) => {
                 self.eval_value_type_fn_with_values(env, *target_id, args, span, fuel)
             }
+            Value::Closure(callable) => {
+                self.eval_static_callable(env, (**callable).clone(), args.to_vec(), span, fuel)
+            }
             _ => Err(nonstatic(span)),
         }
     }
@@ -236,7 +239,7 @@ impl Checker<'_> {
             let val = if let Some(v) = values.get(idx) {
                 v.clone()
             } else if let Some(syntax::GenericArg::Value(def_expr)) = &param.default {
-                self.evaluate(&mut local, &mut Frame::default(), *def_expr, fuel)?
+                self.eval_static_argument(&mut local, &mut Frame::default(), *def_expr, fuel)?
             } else {
                 return Err(nonstatic(span));
             };
@@ -325,7 +328,7 @@ impl Checker<'_> {
             let inclusive = *inclusive;
             let val = match angle_args.first() {
                 Some(syntax::GenericArg::Value(arg_expr)) => {
-                    self.evaluate(env, slots, *arg_expr, fuel)?
+                    self.eval_static_argument(env, slots, *arg_expr, fuel)?
                 }
                 Some(syntax::GenericArg::Type(ty_id))
                     if let Some((cid, cspan)) = self.constant_in_type_arg(env.ctx.file, *ty_id) =>
@@ -375,7 +378,7 @@ impl Checker<'_> {
             for arg in &angle_args {
                 match arg {
                     syntax::GenericArg::Value(arg_expr) => {
-                        vals.push(self.evaluate(env, slots, *arg_expr, fuel)?);
+                        vals.push(self.eval_static_argument(env, slots, *arg_expr, fuel)?);
                     }
                     syntax::GenericArg::Type(ty_id)
                         if let Some((cid, cspan)) =
@@ -437,7 +440,7 @@ impl Checker<'_> {
             }
             for (idx, param) in value_params.iter().enumerate() {
                 let val = if let Some(syntax::GenericArg::Value(arg_expr)) = angle_args.get(idx) {
-                    self.evaluate(env, slots, *arg_expr, fuel)?
+                    self.eval_static_argument(env, slots, *arg_expr, fuel)?
                 } else if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx)
                     && let Some((cid, cspan)) = self.constant_in_type_arg(env.ctx.file, *ty_id)
                 {
@@ -463,7 +466,7 @@ impl Checker<'_> {
                 {
                     Value::Type(Box::new(self.type_expr(env, *ty_id)))
                 } else if let Some(syntax::GenericArg::Value(def_expr)) = &param.default {
-                    self.evaluate(&mut local, &mut Frame::default(), *def_expr, fuel)?
+                    self.eval_static_argument(&mut local, &mut Frame::default(), *def_expr, fuel)?
                 } else {
                     return Err(nonstatic(path.span));
                 };

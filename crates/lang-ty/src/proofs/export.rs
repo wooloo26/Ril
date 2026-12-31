@@ -1861,8 +1861,19 @@ impl Checker<'_> {
                 })
             }
             ProofAstArg::Expr(expr) => {
-                if matches!(self.ast(file).expr(expr).value, Expr::Closure { .. }) {
-                    return Some(TfLocal::Closure(file, expr));
+                if matches!(
+                    self.ast(file).expr(expr).value,
+                    Expr::Closure { .. } | Expr::Block { .. }
+                ) {
+                    return self
+                        .lower_tf_arg_with_types(
+                            file,
+                            expr,
+                            locals,
+                            &HashMap::new(),
+                            &mut std::collections::HashSet::new(),
+                        )
+                        .ok();
                 }
                 if let Expr::Range {
                     start,

@@ -267,6 +267,26 @@ impl Walk<'_> {
     pub(super) fn argument(&mut self, argument: &GenericArg) {
         match argument {
             GenericArg::Type(ty) => self.ty(*ty),
+            GenericArg::Value(expr)
+                if matches!(
+                    self.ast.expr(*expr).value,
+                    lang_syntax::syntax::Expr::Block { .. }
+                ) =>
+            {
+                // A computed argument has its own return boundary. Its free
+                // names still resolve in the surrounding lexical environment.
+                let recurs = std::mem::take(&mut self.recurs);
+                let prev_fn = self.current_fn.take();
+                let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                self.in_tail_jump_barrier += 1;
+                self.funcs += 1;
+                self.expr(*expr);
+                self.funcs -= 1;
+                self.in_tail_jump_barrier -= 1;
+                self.fn_top_block = prev_top;
+                self.current_fn = prev_fn;
+                self.recurs = recurs;
+            }
             GenericArg::Value(expr) => self.expr(*expr),
             GenericArg::Mode(mode) => self.storage(mode),
             GenericArg::Effect(paths, _) => {

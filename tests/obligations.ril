@@ -7570,3 +7570,93 @@ fn bad() @no(panic) -> int { run(.{ first: \-> 1, second: \-> panic("second") })
 fn twice(f: fn(int) -> int) -> int { let _ = f(-1); f(0) }
 fn positive(n: int) -> int { if n > 0 { panic("positive") }; 0 }
 fn safe() @no(panic) -> int { twice(positive) }
+
+-- @case static_block_predicates_keep_symbolic_inputs_and_lexical_bindings run-pass backend=both
+use std/core::(All, And)
+type fn Member<n: int, p: type fn(int) -> bool> -> bool { in(n, p) }
+fn half(x |> Member<{\n: int -> n > 0}>) -> int { 10 / x }
+fn both(x |> And<Positive, {\n: int -> n < 10}>) -> int { 20 / x }
+fn count(xs: []int |> All<{\n: int -> n < cap}>, meta cap: int = 8) -> int { len(xs) }
+fn relay(meta limit: int, xs: []int |> All<{\n: int -> n < limit}>) -> int {
+    count(cap: limit, xs: xs)
+}
+fn small(x |> Member<{
+    let threshold = 0
+    \n: int -> n > threshold
+}>) -> int { 30 / x }
+fn main() -> () {
+    let xs = [1, 2, 7]
+    assert(count(xs) == 3)
+    assert(count([9], 10) == 1 && count([], 0) == 0)
+    assert(relay(xs: [2, 3], limit: 4) == 2)
+    assert(half(2) + both(5) + small(6) == 14)
+}
+
+-- @case static_block_supports_symbolic_let_and_concrete_loop compile-pass
+type fn Before<n: int, end: int> -> bool { 0 <= n && n < end }
+fn read(xs: []int, index |> Before<{ let end = Len<xs>; end - 1 }>) -> int { xs[index + 1] }
+fn check(x |> Before<{ per 1..3 as n, 0 as sum { sum + n } }>) -> int { x }
+fn valid() -> int { check(2) }
+
+-- @case static_block_bound_used_inside_array_iteration compile-pass
+use std/core::All
+fn keep(meta limit: int, xs: []int |> All<{\n: int -> n < limit}>) -> []int |> All<{\n: int -> n < limit}> { xs }
+fn valid() -> int {
+    let xs = keep(3, [1, 2])
+    per xs as x, 0 as acc { acc + 10 / (3 - x) }
+}
+
+-- @case static_block_rejects_wrong_bound_in_relay compile-fail E0364
+use std/core::All
+fn check(meta limit: int, xs: []int |> All<{\n: int -> n < limit}>) -> int { len(xs) }
+fn relay(meta high: int, xs: []int |> All<{\n: int -> n <= high}>) -> int {
+    check(high, xs)
+    -- ^ E0364
+}
+
+-- @case static_block_dependent_defaults_do_not_leak_between_calls compile-fail E0364
+use std/core::All
+fn count(xs: []int |> All<{\n: int -> n < cap}>, meta low: int, meta cap: int = low + 1) -> int { len(xs) }
+fn valid() -> int { count([2], 2) + count([9], 9) }
+fn invalid() -> int { count([4], 3) }
+-- ^ E0364
+
+-- @case static_block_predicate_rejects_changed_element compile-fail E0364
+use std/core::All
+fn count(xs: []int |> All<{\n: int -> n < 3}>, y: int) -> int { len(xs) + y }
+fn invalid() -> int {
+    var n = 3
+    count([n], { n = 2; n })
+    -- ^ E0364
+}
+
+-- @case static_block_predicate_rejects_runtime_capture compile-fail E0814
+use std/core::All
+fn bad(limit: int, xs: []int |> All<{\n: int -> n < limit}>) -> int { len(xs) }
+-- ^ E0814
+
+-- @case static_block_predicate_rejects_meta_binder compile-fail E0810
+use std/core::All
+fn bad(xs: []int |> All<{\meta n: int -> n > 0}>) -> int { len(xs) }
+-- ^ E0810
+
+-- @case static_block_predicate_rejects_multiple_inputs compile-fail E0301
+use std/core::All
+fn bad(xs: []int |> All<{\n: int, m: int -> n < m}>) -> int { len(xs) }
+-- ^ E0301
+
+-- @case static_block_predicate_rejects_missing_input compile-fail E0301
+use std/core::All
+fn bad(xs: []int |> All<{\-> true}>) -> int { len(xs) }
+-- ^ E0301
+
+-- @case static_block_predicate_requires_boolean compile-fail E0301
+use std/core::All
+fn bad(xs: []int |> All<{\n: int -> n + 1}>) -> int { len(xs) }
+-- ^ E0301
+
+-- @case static_failure_cannot_prove_a_negation compile-fail E0365
+use std/core::Not
+fn check(x |> Not<{\n: int -> Meta::compile_error("failed predicate")}>) -> int { x }
+fn invalid() -> int { check(0) }
+-- ^ E0365

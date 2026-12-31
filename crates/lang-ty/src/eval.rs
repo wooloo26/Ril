@@ -163,6 +163,31 @@ fn integer(value: usize) -> Value {
 }
 
 impl Checker<'_> {
+    /// A static argument can return locally but cannot update its caller's
+    /// frame. Nested evaluation shares the caller's remaining step budget.
+    fn eval_static_argument(
+        &mut self,
+        env: &mut Env,
+        slots: &mut Frame,
+        expr: ExprId,
+        fuel: &mut Budget,
+    ) -> Eval {
+        let node = self.ast(env.ctx.file).expr(expr);
+        if !matches!(node.value, lang_syntax::syntax::Expr::Block { .. }) {
+            return self.evaluate(env, slots, expr, fuel);
+        }
+        let mut local = Frame::default();
+        for (_, id) in self.hir.references_within(node.span) {
+            if let Some(value) = slots.locals.get(&id) {
+                local.locals.entry(id).or_insert_with(|| value.clone());
+            }
+        }
+        match self.evaluate(&mut env.clone(), &mut local, expr, fuel) {
+            Err(Signal::Return(v)) => Ok(v),
+            result => result,
+        }
+    }
+
     pub(super) fn eval_root(&mut self, env: &Env, expr: ExprId, required: bool) -> Option<Value> {
         let span = self.ast(env.ctx.file).expr(expr).span;
         self.eval_root_at(env, expr, required, span)

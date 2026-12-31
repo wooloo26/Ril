@@ -100,7 +100,7 @@ impl Checker<'_> {
                                 return self
                                     .lower_type_fn_with_tf_args(pred_tf_id, &call_args, stack);
                             }
-                            Some(TfLocal::Closure(cfile, cexpr)) => {
+                            Some(TfLocal::Closure(closure)) => {
                                 let mut call_args = Vec::with_capacity(seg.arguments.len());
                                 for arg in &seg.arguments {
                                     if let Some(val) = self.lower_tf_generic_arg(
@@ -113,14 +113,8 @@ impl Checker<'_> {
                                         call_args.push(val);
                                     }
                                 }
-                                return self.lower_tf_closure_call(
-                                    cfile,
-                                    cexpr,
-                                    &call_args,
-                                    type_bindings,
-                                    stack,
-                                    span,
-                                );
+                                return self
+                                    .lower_tf_closure_call(&closure, &call_args, stack, span);
                             }
                             _ => {}
                         }
@@ -623,7 +617,7 @@ impl Checker<'_> {
                                 return self
                                     .lower_type_fn_with_tf_args(pred_tf_id, &call_args, stack);
                             }
-                            Some(TfLocal::Closure(cfile, cexpr)) => {
+                            Some(TfLocal::Closure(closure)) => {
                                 let mut call_args = Vec::with_capacity(1);
                                 if let Some(val) = self.lower_tf_generic_arg(
                                     file,
@@ -634,14 +628,8 @@ impl Checker<'_> {
                                 )? {
                                     call_args.push(val);
                                 }
-                                return self.lower_tf_closure_call(
-                                    cfile,
-                                    cexpr,
-                                    &call_args,
-                                    type_bindings,
-                                    stack,
-                                    span,
-                                );
+                                return self
+                                    .lower_tf_closure_call(&closure, &call_args, stack, span);
                             }
                             _ => {}
                         }
@@ -670,14 +658,9 @@ impl Checker<'_> {
                         )? {
                             call_args.push(val);
                         }
-                        return self.lower_tf_closure_call(
-                            file,
-                            *target_expr,
-                            &call_args,
-                            type_bindings,
-                            stack,
-                            span,
-                        );
+                        let closure =
+                            self.capture_predicate(file, *target_expr, locals, type_bindings);
+                        return self.lower_tf_closure_call(&closure, &call_args, stack, span);
                     }
                     if let Some(c_place) = self.lower_tf_place(file, *target_expr, locals)
                         && let Some(k_atom) = self.lower_tf_key_atom(file, *value, locals)

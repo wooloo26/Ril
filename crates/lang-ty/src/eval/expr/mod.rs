@@ -1350,7 +1350,7 @@ impl Checker<'_> {
             for arg in &seg.arguments {
                 match arg {
                     syntax::GenericArg::Value(arg_expr) => {
-                        arg_vals.push(self.evaluate(env, slots, *arg_expr, fuel)?);
+                        arg_vals.push(self.eval_static_argument(env, slots, *arg_expr, fuel)?);
                     }
                     syntax::GenericArg::Type(ty_id)
                         if let Some((cid, cspan)) =

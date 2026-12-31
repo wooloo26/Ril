@@ -26,6 +26,13 @@ pub(super) struct Application<'a> {
     pub inputs: &'a BTreeMap<usize, StaticInput>,
 }
 
+/// One environment for checking a call's input proofs and computing its output.
+/// This includes defaults, which have no corresponding expression in the caller.
+pub(super) struct MetaSpecialization {
+    pub env: Env,
+    pub aliases: BTreeMap<DefinitionId, DefinitionId>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum StaticGate {
     Condition { span: Span, expected: bool },
