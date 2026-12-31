@@ -6,8 +6,7 @@ use crate::{
 };
 
 use super::{
-    EffectSummary, MAX_DIRECT_ENV_PARAMS, MAX_OPS_WITH_LARGE_ENV, MAX_SPECS_PER_FN,
-    MIN_ADDED_BLOCKS_BUDGET,
+    EffectSummary, MAX_DIRECT_ENV_PARAMS, MAX_SPECS_PER_FN, MIN_ADDED_BLOCKS_BUDGET,
     analysis::{
         EnvDedupKey, HandlerEnv, KnownValues, LocalHandler, active_handlers_at,
         analyze_stack_states,
@@ -81,11 +80,6 @@ fn build_spec_key(
         };
         let extra_slots: Vec<usize> = h.extra_args.into_iter().map(&mut alloc_slot).collect();
         key_ops.push((op_id, h.fn_id, h.arity, slot, extra_slots, h.is_tail_ctl));
-    }
-    // Count actual evidence parameters after deduplicating captures.
-    // The self-hosted parser, for example, needs one for all its operations.
-    if key_ops.len() > MAX_OPS_WITH_LARGE_ENV && slot_regs.len() > MAX_DIRECT_ENV_PARAMS {
-        return None;
     }
     let spec_key = SpecKey {
         callee,
@@ -546,8 +540,7 @@ impl<'a> SpecContext<'a> {
             return Some(existing);
         }
         let existing_count = self.specs_per_fn.get(&key.callee).copied().unwrap_or(0);
-        let max_specs = if self.is_nogc { 32 } else { MAX_SPECS_PER_FN };
-        if existing_count >= max_specs {
+        if existing_count >= MAX_SPECS_PER_FN {
             return None;
         }
         let orig = program.functions.get(key.callee.0)?;
@@ -556,9 +549,10 @@ impl<'a> SpecContext<'a> {
         } else {
             0
         };
-        // Charge at least one unit per operation in a cached key. A tiny
-        // forwarding body can carry a much larger transitive handler set.
-        let cost = orig.blocks.len().max(key.ops.len()) + extra_blocks;
+        // Account for the transitive operation set and the actual captured
+        // arguments after deduplication. A hard width cutoff leaves a managed
+        // handler frame in otherwise allocation-free code.
+        let cost = orig.blocks.len().max(key.ops.len()).max(key.num_env_slots) + extra_blocks;
         if self.used_budget + cost > self.budget {
             return None;
         }

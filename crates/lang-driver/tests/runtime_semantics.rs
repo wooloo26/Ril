@@ -713,50 +713,73 @@ fn main() @io -> () {
 }
 
 #[test]
-fn wide_handler_shares_one_environment_across_operations() -> Result<(), String> {
-    // The self-hosted parser has more than 32 operations, most of which
-    // read or update one cursor. Their number does not determine the ABI.
-    let mut declarations = String::new();
-    let mut handlers = String::new();
-    let mut calls = Vec::new();
-    for i in 0..36 {
-        declarations.push_str(&format!("    fn cell_{i}() -> int\n"));
-        handlers.push_str(&format!("        Sheet::cell_{i} = \\-> seed + {i}\n"));
-        calls.push(format!("Sheet::cell_{i}()"));
-    }
-    let source = format!(
-        r#"
-use std/io
+fn wide_handlers_preserve_shared_and_independent_captures() -> Result<(), String> {
+    use lang_source::target::{CompileTarget, NoProfile};
+
+    // The self-hosted parser shares one state across more than 32 operations.
+    // Distinct captures must work too, even when a GC frame is unavailable.
+    for shared in [true, false] {
+        let mut declarations = String::new();
+        let mut locals = String::new();
+        let mut handlers = String::new();
+        let mut calls = String::new();
+        for i in 0..36 {
+            declarations.push_str(&format!("    fn cell_{i}() -> U32\n"));
+            let value = format!("Bits::wrapping_add_u32(seed, {i})");
+            let body = if shared {
+                value
+            } else {
+                locals.push_str(&format!("    let p{i} = {value}\n"));
+                format!("p{i}")
+            };
+            handlers.push_str(&format!("        Sheet::cell_{i} = \\-> {body}\n"));
+            calls.push_str(&format!(
+                "    sum = Bits::wrapping_add_u32(sum, Sheet::cell_{i}())\n"
+            ));
+        }
+        let source = format!(
+            r#"
+use std/bits
 eff Sheet {{
 {declarations}
 }}
-fn read_all() @Sheet -> int {{ {} }}
-fn dispatch(seed: int) -> int {{
+fn read_all() @Sheet -> U32 {{
+    var sum: U32 = 0
+{calls}
+    sum
+}}
+fn dispatch(seed: U32) -> U32 {{
+{locals}
     with {{
 {handlers}
     }}
     read_all()
 }}
-fn main() @io -> () {{
-    with Io::host()
-    let a = dispatch(1)
-    let b = dispatch(2)
-    Io::println("{{a}} {{b}}")
+fn main() -> () {{
+    if dispatch(1) != 666 || dispatch(2) != 702 {{ panic("wrong handler environment") }}
 }}
-"#,
-        calls.join(" + ")
-    );
-    let mut pkg = VirtualPackage::new(Unit::Bin);
-    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
-    let mir = Driver.lower(&pkg).map_err(|ds| format!("{ds:?}"))?;
-    let read = mir
-        .functions
-        .iter()
-        .find(|f| f.name.ends_with("read_all[effspec]"))
-        .ok_or_else(|| "expected a direct specialization for the shared capture".to_owned())?;
-    assert_eq!(read.arity, 1, "all operations share the same seed");
-    assert!(!reachable_runtime_calls(read).contains(&"lrt_call_fn_handler0"));
-    run_aot(&source, "666 702\n")
+"#
+        );
+        let mut pkg = VirtualPackage::new(Unit::Bin);
+        pkg.no = NoProfile::NOGC;
+        pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+        for target in [CompileTarget::Native, CompileTarget::C] {
+            pkg.target = target;
+            let mir = Driver
+                .lower(&pkg)
+                .map_err(|ds| format!("{target:?}: {ds:?}"))?;
+            let read = mir
+                .functions
+                .iter()
+                .find(|f| f.name.ends_with("read_all[effspec]"))
+                .ok_or_else(|| "expected a direct specialization of the sheet".to_owned())?;
+            assert_eq!(read.arity, if shared { 1 } else { 36 });
+            assert!(!reachable_runtime_calls(read).contains(&"lrt_call_fn_handler0"));
+        }
+        // The managed ABI can pack distinct captures into one record.
+        run_aot(&source, "")?;
+    }
+    Ok(())
 }
 
 #[test]
