@@ -745,15 +745,7 @@ pub(in crate::passes::typed) fn walk_expr(
             arms,
         } => {
             if !*is_meta {
-                super::match_idioms::check_match_idioms(
-                    ctx,
-                    env,
-                    span,
-                    *mode,
-                    *value,
-                    arms,
-                    clean_flags,
-                );
+                super::match_idioms::check_match_idioms(ctx, env, span, *mode, *value, arms, flags);
                 if ctx.may_fire(&registry::PREFER_CHAR_LITERAL) {
                     ranges::check_prefer_char_literal_match(
                         ctx,
@@ -1225,7 +1217,7 @@ pub(in crate::passes::typed) fn walk_expr(
                 }
             }
 
-            walk_expr(ctx, env, *callee, clean_flags);
+            walk_expr(ctx, env, *callee, clean_flags.as_postfix_base());
             for a in args {
                 walk_expr(ctx, env, a.value, clean_flags);
             }
@@ -1268,7 +1260,7 @@ pub(in crate::passes::typed) fn walk_expr(
                     .with_fix(fix);
                 }
             }
-            walk_expr(ctx, env, *base, clean_flags);
+            walk_expr(ctx, env, *base, clean_flags.as_postfix_base());
         }
         Expr::Wrap { path, args } => {
             // `needless_nominal_roundtrip`: `T::(w._)` where `typeof(w) == T`
@@ -1379,7 +1371,7 @@ pub(in crate::passes::typed) fn walk_expr(
                     }
                 }
             }
-            walk_expr(ctx, env, *base, clean_flags);
+            walk_expr(ctx, env, *base, clean_flags.as_postfix_base());
             walk_expr(ctx, env, *index, clean_flags);
         }
         Expr::Unary { op, value } => {
@@ -1476,8 +1468,10 @@ pub(in crate::passes::typed) fn walk_expr(
             };
             walk_expr(ctx, env, *value, meta_flags);
         }
-        Expr::Member { base: value, .. }
-        | Expr::Transfer {
+        Expr::Member { base, .. } => {
+            walk_expr(ctx, env, *base, clean_flags.as_postfix_base());
+        }
+        Expr::Transfer {
             value: Some(value), ..
         } => {
             walk_expr(ctx, env, *value, clean_flags);

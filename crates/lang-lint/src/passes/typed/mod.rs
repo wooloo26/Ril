@@ -29,6 +29,7 @@ pub(super) struct WalkFlags<'a> {
     check_explicit_panic: bool,
     pub(super) file_path: &'a str,
     suppress_checked_index_span: Option<Span>,
+    postfix_base: bool,
     pub(super) byte_iter_def: Option<lang_hir::DefinitionId>,
 }
 
@@ -36,7 +37,15 @@ impl<'a> WalkFlags<'a> {
     fn clear_suppress(self) -> Self {
         Self {
             suppress_checked_index_span: None,
+            postfix_base: false,
             in_recur_body_direct: false,
+            ..self
+        }
+    }
+
+    fn as_postfix_base(self) -> Self {
+        Self {
+            postfix_base: true,
             ..self
         }
     }
@@ -52,6 +61,7 @@ impl<'a> WalkFlags<'a> {
             check_explicit_panic: self.check_explicit_panic,
             file_path: self.file_path,
             suppress_checked_index_span: None,
+            postfix_base: false,
             byte_iter_def: None,
         }
     }
@@ -149,6 +159,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
                 && !file_path.contains("/tests/"),
             file_path: &file_path,
             suppress_checked_index_span: None,
+            postfix_base: false,
             byte_iter_def: None,
         };
         for &stmt_id in &ast.items {
@@ -217,6 +228,7 @@ pub(super) fn walk_stmt(
                     check_explicit_panic: helper_flags.check_explicit_panic,
                     file_path: flags.file_path,
                     suppress_checked_index_span: None,
+                    postfix_base: false,
                     byte_iter_def: None,
                 };
                 exprs::walk_expr(ctx, env, body, body_flags);

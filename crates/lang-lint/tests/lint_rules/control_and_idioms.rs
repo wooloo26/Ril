@@ -2127,3 +2127,61 @@ pub fn forward() @io -> (I32, I32) {
     assert!(hits[0].message.contains("local"), "{hits:?}");
     Ok(())
 }
+
+#[test]
+fn propagation_hints_group_the_operand_and_the_surrounding_postfix_chain() -> Result<(), String> {
+    let src = r"
+pub type Point = .{ x: int }
+fn get(p: ?Point) -> ?Point { p }
+pub fn projected(p: ?Point) -> ?int {
+    let n = match get(p) { Some(v) -> v; None -> return None }.x
+    Some(n)
+}
+pub fn indexed(xs: ?[1]int) -> ?int {
+    let n = match xs { Some(v) -> v; None -> return None }[0]
+    Some(n)
+}
+pub fn called(f: ?fn() -> int) -> ?int {
+    let n = match f { Some(v) -> v; None -> return None }()
+    Some(n)
+}
+pub fn chained(p: ?Point) -> ?int {
+    let n = match p |> get { Some(v) -> v; None -> return None }.x
+    Some(n)
+}
+pub fn direct(p: ?Point) -> ?Point {
+    let a = match p { Some(v) -> v; None -> return None }
+    let b = match get(Some(a)) { Some(v) -> v; None -> return None }
+    Some(b)
+}
+pub fn borrowed(p: ?Point) -> ?int {
+    let item = match ref p { Some(v) -> v; None -> return None }
+    Some(item.x)
+}
+";
+    let report = run(src, &LintConfig::default())?;
+    let hints: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "manual_propagation")
+        .flat_map(|d| &d.help)
+        .collect();
+    let expected = [
+        "(^get(p))",
+        "(^xs)",
+        "(^f)",
+        "(^(p |> get))",
+        "^p",
+        "^get(Some(a))",
+    ];
+    assert_eq!(hints.len(), expected.len(), "{hints:?}");
+    for replacement in expected {
+        assert!(
+            hints
+                .iter()
+                .any(|h| h.contains(&format!("`{replacement}`"))),
+            "{hints:?}"
+        );
+    }
+    Ok(())
+}

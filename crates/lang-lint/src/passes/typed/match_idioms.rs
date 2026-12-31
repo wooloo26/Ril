@@ -861,7 +861,8 @@ pub(super) fn check_match_idioms(
 
     // `manual_propagation`: `Result` (`Ok(v)/Ok(())/Ok(_)` + `Err(e) -> return Err(e)`)
     // and `Option` (`Some(v) -> v` + `None -> return None`, only in `?T`-returning fns).
-    if ctx.may_fire(&registry::MANUAL_PROPAGATION)
+    if match_mode == Mode::Plain
+        && ctx.may_fire(&registry::MANUAL_PROPAGATION)
         && let Some(kind) =
             classify_manual_propagation(typed, ast, scrutinee, arms, flags.in_option_fn)
     {
@@ -873,8 +874,28 @@ pub(super) fn check_match_idioms(
                 "trivial `Option` propagation `match` can use prefix `^`"
             }
         };
+        // `^` consumes the whole postfix chain. Keep any projection, call
+        // or index on the matched payload outside the suggested operand.
+        let mut replacement = if ast.is_grouped(scrutinee)
+            || matches!(
+                ast.expr(scrutinee).value,
+                Expr::Path(_)
+                    | Expr::Call { .. }
+                    | Expr::Member { .. }
+                    | Expr::Raw { .. }
+                    | Expr::Index { .. }
+                    | Expr::Unary { .. }
+                    | Expr::Meta(_)
+            ) {
+            format!("^{scr_txt}")
+        } else {
+            format!("^({scr_txt})")
+        };
+        if flags.postfix_base {
+            replacement = format!("({replacement})");
+        }
         ctx.report(&registry::MANUAL_PROPAGATION, match_span, msg)
-            .with_help(format!("consider replacing with `^({scr_txt})`"));
+            .with_help(format!("consider replacing with `{replacement}`"));
     }
 
     // `match v { UnitCtor -> true; _ -> false }` → `v == UnitCtor` (and flipped → `v != UnitCtor`)
