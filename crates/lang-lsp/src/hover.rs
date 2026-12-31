@@ -256,10 +256,13 @@ pub(crate) fn render_definition_hover(
                 let names = lang_driver::inspect::function_param_names(typed, id);
                 let mut inputs = std::collections::BTreeMap::new();
                 for input in &behavior.behavior_inputs {
+                    if input.kinds.is_empty() || input.cleanup_only {
+                        continue;
+                    }
                     inputs
                         .entry(input.parameter)
                         .or_insert_with(std::collections::BTreeSet::new)
-                        .insert(input.kind.as_str());
+                        .extend(input.kinds.iter().map(|kind| kind.as_str()));
                 }
                 for (position, kinds) in inputs {
                     let param = names.get(position).and_then(Option::as_ref).map_or_else(

@@ -441,6 +441,8 @@ type CallSiteHandlers = (
     Vec<HandlerBinding>,
 );
 
+type CallEdges = BTreeMap<(Owner, Owner, Span), crate::guard::Guard>;
+
 struct Collector<'a> {
     program: &'a TypedProgram,
     stack_arrays: lang_ty::StackArrays,
@@ -449,7 +451,7 @@ struct Collector<'a> {
     rules: Vec<horn::Rule<BFact>>,
     origins: Vec<RuleOrigin>,
     rule_guards: BTreeMap<usize, crate::guard::Guard>,
-    call_edges: BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span, bool)>>,
+    tail_calls: BTreeSet<Span>,
     defer_effects: BTreeMap<DefinitionId, BTreeSet<Operation>>,
     latent: latent::Graph,
     call_site_handlers: Vec<CallSiteHandlers>,
@@ -508,7 +510,7 @@ pub(crate) fn analyze_with_plan(
         rules: Vec::new(),
         origins: Vec::new(),
         rule_guards: BTreeMap::new(),
-        call_edges: BTreeMap::new(),
+        tail_calls: BTreeSet::new(),
         defer_effects: BTreeMap::new(),
         latent: latent::Graph::default(),
         call_site_handlers: Vec::new(),
@@ -549,8 +551,7 @@ pub(crate) fn analyze_with_plan(
         collector.record_interrupt_no_checks();
     }
 
-    // 3. Tarjan SCC recursion + `defer_effects` & cross-function `with` handler fixpoint.
-    collector.seed_recursion();
+    // 3. Resolve handler and cleanup edges before finding recursive calls.
     collector.propagate_defer_effects();
     collector.propagate_behaviors();
 

@@ -332,9 +332,11 @@ impl Graph {
                     .0
                     .keys()
                     .filter(|src| !src.cleanup_only)
-                    .map(move |src| BFact {
-                        owner,
-                        kind: src.kind,
+                    .filter_map(move |src| {
+                        Some(BFact {
+                            owner,
+                            kind: src.kind?,
+                        })
                     })
             })
             .collect()
@@ -351,7 +353,7 @@ impl Graph {
             .action(false)
             .0
             .keys()
-            .any(|s| !s.cleanup_only && s.kind.violates(behavior))
+            .any(|s| !s.cleanup_only && s.kind.is_some_and(|k| k.violates(behavior)))
     }
 
     pub(super) fn lacks_exclusion(&self, owner: Owner, behavior: ForbiddenBehavior) -> bool {
@@ -359,7 +361,7 @@ impl Graph {
             s.0.keys().any(|src| {
                 !src.cleanup_only
                     && matches!(src.origin, Origin::Input(..))
-                    && src.kind.violates(behavior)
+                    && src.kind.is_some_and(|k| k.violates(behavior))
             })
         })
     }
@@ -385,7 +387,11 @@ impl Graph {
                 .get(&owner)?
                 .0
                 .iter()
-                .filter(|(_, sources)| !sources.0.is_empty())
+                .filter(|(_, sources)| {
+                    sources.0.keys().any(|s| {
+                        s.kind.is_some() || matches!(s.origin,Origin::Input(o,_) if o==owner)
+                    })
+                })
                 .map(|(projection, sources)| {
                     let (behaviors, inputs) = sources.export(program, owner);
                     ReturnedBehavior {

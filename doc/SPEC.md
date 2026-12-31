@@ -190,7 +190,7 @@ fn safe(n: 0..=1, action: fn() -> int) @no(panic, block) -> int {
 }
 ```
 
-The guard on `action()` is `n >= 2`. The checker uses entry values, lengths, variant tags, branch facts and loop invariants. It joins alternatives and weakens changing facts on recursion. It evaluates arguments in source order and substitutes them by formal position. Later writes can invalidate facts about live references. Evaluating arguments and conditions may itself perform effects or behaviors.
+The guard on `action()` is `n >= 2`. The checker uses entry values, lengths, variant tags, branch facts and loop invariants. It joins alternatives and weakens changing facts on recursion. Recursive calls through callbacks count even when the callback type excludes every implicit behavior. A declaration cannot prove its own safety by passing itself to a constrained parameter. It evaluates arguments in source order and substitutes them by formal position. Later writes can invalidate facts about live references. Evaluating arguments and conditions may itself perform effects or behaviors.
 
 Storing a callable defers its invocation. Returned values carry their captured dependencies through field selection and compiled interfaces. When an unconditional operation suspends under a handler that only packages or unwinds the continuation, the current invocation includes the prefix through argument evaluation. Resuming runs the continuation. Unwinding runs registered cleanup and can perform the direct operations in the residual effect row. If the operation, instance or suspension is uncertain, analysis keeps the possible contributions.
 

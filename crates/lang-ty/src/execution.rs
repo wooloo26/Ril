@@ -135,6 +135,9 @@ pub struct ExecutionFacts {
     /// Each argument is recorded at its evaluation point in declaration order.
     pub arguments: HashMap<Span, Arguments>,
     pub parameters: HashMap<Span, Parameters>,
+    /// Calls in these closures already participate in the enclosing
+    /// function's size-change termination proof.
+    pub inline_sct_owners: HashMap<Span, DefinitionId>,
     /// The formal being invoked and the source of each callable argument.
     /// A missing or ambiguous source cannot justify an exclusion.
     pub invoked: HashMap<Span, Option<DefinitionId>>,

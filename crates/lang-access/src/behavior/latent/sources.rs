@@ -15,9 +15,11 @@ pub struct BehaviorCondition {
     pub when: Condition,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct BehaviorInput {
-    pub kind: BKind,
+    /// An empty set still records an invocation. Even a fully constrained
+    /// callback can participate in the caller's recursive call graph.
+    pub kinds: Vec<BKind>,
     pub parameter: usize,
     pub projection: Projection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,13 +62,16 @@ pub(super) struct Input {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Origin {
     Unknown,
+    Target(Owner),
     Known(BFact),
     Input(Owner, Input),
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Source {
-    pub kind: BKind,
+    /// None tracks invocation itself. Its presence never implies any
+    /// behavior until the call graph establishes a recursive cycle.
+    pub kind: Option<BKind>,
     pub origin: Origin,
     pub in_defer: bool,
     /// Recovery is suspended during cleanup, including across wrappers.
@@ -86,9 +91,19 @@ impl Source {
             && self.via_handlers.is_subset(&other.via_handlers)
     }
 
+    pub(super) fn target(owner: Owner) -> Self {
+        Self {
+            kind: None,
+            origin: Origin::Target(owner),
+            in_defer: false,
+            cleanup_only: false,
+            via_handlers: BTreeSet::new(),
+        }
+    }
+
     pub(super) fn direct(fact: BFact) -> Self {
         Self {
-            kind: fact.kind,
+            kind: Some(fact.kind),
             origin: Origin::Known(fact),
             in_defer: false,
             cleanup_only: false,
@@ -129,8 +144,12 @@ impl Sources {
 
     pub(super) fn possible(origin: Origin, cleanup: bool) -> Self {
         let mut value = Self::default();
-        for kind in BKind::ALL {
-            if !cleanup || kind.in_cleanup() {
+        for kind in BKind::ALL
+            .into_iter()
+            .map(Some)
+            .chain((!cleanup && matches!(origin, Origin::Input(..))).then_some(None))
+        {
+            if !cleanup || kind.is_some_and(BKind::in_cleanup) {
                 value.insert(
                     Source {
                         kind,
@@ -182,7 +201,7 @@ impl Sources {
         owner: Owner,
     ) -> (Vec<BehaviorCondition>, Vec<BehaviorInput>) {
         let mut behaviors = BTreeMap::new();
-        let mut inputs = Vec::new();
+        let mut inputs = BTreeMap::<BehaviorInput, BTreeSet<BKind>>::new();
         let params = parameters(program, owner);
         for (source, guard) in &self.0 {
             let via_handlers = source
@@ -194,22 +213,25 @@ impl Sources {
             if let Origin::Input(origin, input) = &source.origin
                 && *origin == owner
             {
-                inputs.push(BehaviorInput {
-                    kind: source.kind,
-                    parameter: input.parameter,
-                    projection: input.projection.clone(),
-                    arguments: input.arguments.as_ref().map(|args| args.export(params)),
-                    required: input.required,
-                    handled: input.handled.clone(),
-                    until: input.until.clone(),
-                    in_defer: source.in_defer,
-                    cleanup_only: source.cleanup_only,
-                    via_handlers,
-                    when: guard.export(params),
-                });
-            } else {
+                let kinds = inputs
+                    .entry(BehaviorInput {
+                        kinds: Vec::new(),
+                        parameter: input.parameter,
+                        projection: input.projection.clone(),
+                        arguments: input.arguments.as_ref().map(|args| args.export(params)),
+                        required: input.required,
+                        handled: input.handled.clone(),
+                        until: input.until.clone(),
+                        in_defer: source.in_defer,
+                        cleanup_only: source.cleanup_only,
+                        via_handlers,
+                        when: guard.export(params),
+                    })
+                    .or_default();
+                kinds.extend(source.kind);
+            } else if let Some(kind) = source.kind {
                 behaviors
-                    .entry((source.kind, source.cleanup_only, via_handlers))
+                    .entry((kind, source.cleanup_only, via_handlers))
                     .or_insert_with(Guard::never)
                     .join(guard);
             }
@@ -226,40 +248,56 @@ impl Sources {
                     },
                 )
                 .collect(),
-            inputs,
+            inputs
+                .into_iter()
+                .map(|(mut input, kinds)| {
+                    input.kinds = kinds.into_iter().collect();
+                    input
+                })
+                .collect(),
         )
     }
 
     pub(super) fn import_inputs(&mut self, owner: Owner, inputs: &[BehaviorInput]) {
         for input in inputs {
-            self.insert(
-                Source {
-                    kind: input.kind,
-                    origin: Origin::Input(
-                        owner,
-                        Input {
-                            parameter: input.parameter,
-                            projection: input.projection.clone(),
-                            arguments: input
-                                .arguments
-                                .as_ref()
-                                .map(crate::guard::CallArguments::import),
-                            required: input.required,
-                            handled: input.handled.clone(),
-                            until: input.until.clone(),
-                        },
-                    ),
-                    in_defer: input.in_defer,
-                    cleanup_only: input.cleanup_only,
-                    via_handlers: input
-                        .via_handlers
-                        .iter()
-                        .cloned()
-                        .map(|h| (owner, h))
-                        .collect(),
-                },
-                Guard::import(&input.when),
-            );
+            let mut source = Source {
+                kind: None,
+                origin: Origin::Input(
+                    owner,
+                    Input {
+                        parameter: input.parameter,
+                        projection: input.projection.clone(),
+                        arguments: input
+                            .arguments
+                            .as_ref()
+                            .map(crate::guard::CallArguments::import),
+                        required: input.required,
+                        handled: input.handled.clone(),
+                        until: input.until.clone(),
+                    },
+                ),
+                in_defer: input.in_defer,
+                cleanup_only: input.cleanup_only,
+                via_handlers: input
+                    .via_handlers
+                    .iter()
+                    .cloned()
+                    .map(|h| (owner, h))
+                    .collect(),
+            };
+            let when = Guard::import(&input.when);
+            for &kind in &input.kinds {
+                source.kind = Some(kind);
+                self.insert(source.clone(), when.clone());
+            }
+            if !input.projection.is_cleanup() && !input.cleanup_only && input.required.is_none() {
+                source.kind = None;
+                source.cleanup_only = false;
+                if let Origin::Input(_, slot) = &mut source.origin {
+                    slot.required = None;
+                }
+                self.insert(source, when);
+            }
         }
     }
 }

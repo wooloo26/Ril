@@ -500,6 +500,13 @@ impl Analyzer<'_> {
     ) -> bool {
         let signature = &fun.declared;
         let possible = |label: Option<&str>| {
+            let control_only = label.is_some_and(|effect| {
+                let ops = self.effect_operations(effect);
+                !ops.is_empty()
+                    && ops
+                        .iter()
+                        .all(|op| self.program.hir.is_ctl_operation(op.id))
+            });
             known
                 .iter()
                 .filter(|(fact, _)| {
@@ -513,6 +520,14 @@ impl Analyzer<'_> {
                         )
                 })
                 .any(|(fact, uses)| {
+                    if control_only
+                        && matches!(
+                            fact.obligation,
+                            Obligation::DirectEffectVar(_) | Obligation::DirectOpenEffect
+                        )
+                    {
+                        return false;
+                    }
                     uses.0.keys().any(|input| {
                         let excludes = |c: &Callable| {
                             c.forbid_all_effects

@@ -3,7 +3,7 @@
 //! value. Once stable, materialize the live Horn edges for witnesses.
 
 use super::*;
-use crate::horn;
+use crate::{behavior::CallEdges, horn};
 use values::Evaluator;
 
 struct Step {
@@ -52,7 +52,7 @@ impl Graph {
                     for fact in &out.behaviors {
                         sources.insert(
                             Source {
-                                kind: fact.kind,
+                                kind: Some(fact.kind),
                                 origin: Origin::Unknown,
                                 in_defer: false,
                                 cleanup_only: fact.cleanup_only,
@@ -129,13 +129,13 @@ impl Graph {
                     return result;
                 };
                 let call = site.and_then(|s| self.calls.get(&s)?.get(&input.owner));
-                let uses = evaluator.activate(available, input.kind, call);
+                let uses = evaluator.activate(available, Some(input.kind), call);
                 for (mut contribution, required) in uses.0 {
-                    if contribution.kind != rule.conclusion.kind {
+                    if contribution.kind != Some(rule.conclusion.kind) {
                         if let Origin::Input(_, slot) = &mut contribution.origin {
-                            slot.required.get_or_insert(contribution.kind);
+                            slot.required.get_or_insert(input.kind);
                         }
-                        contribution.kind = rule.conclusion.kind;
+                        contribution.kind = Some(rule.conclusion.kind);
                     }
                     result.insert(contribution, condition.and(&required));
                 }
@@ -172,9 +172,10 @@ impl Graph {
                 source.in_defer |= matches!(step.owner, Owner::Defer(_));
                 source
             } else {
+                let Some(kind) = src.kind else { continue };
                 Source::direct(BFact {
                     owner: step.owner,
-                    kind: src.kind,
+                    kind,
                 })
             };
             normalized.via_handlers.clone_from(&src.via_handlers);
@@ -189,6 +190,55 @@ impl Graph {
         self.recursive_edges(collector);
         self.split_suspensions(collector);
         self.initialize(collector);
+        let edges = Self::direct_calls(collector);
+        let mut stable = self.stabilize(collector, &edges);
+        let mut calls = edges.clone();
+        for step in &stable {
+            let Some(site) = step.site else { continue };
+            for (source, when) in &step.sources.0 {
+                if let Origin::Target(callee) = source.origin {
+                    calls
+                        .entry((step.owner, callee, site))
+                        .or_insert_with(Guard::never)
+                        .join(when);
+                }
+            }
+        }
+        // Reachability of the callable is independent of its behavior.
+        // Seed cycles after discovering the targets, then propagate the
+        // additional events through the same fixed point.
+        if collector.seed_recursion(&calls, &edges) {
+            stable = self.stabilize(collector, &edges);
+        }
+        Self::materialize(collector, stable);
+    }
+
+    fn direct_calls(collector: &Collector<'_>) -> CallEdges {
+        let mut edges = CallEdges::new();
+        for (idx, (rule, origin)) in collector.rules.iter().zip(&collector.origins).enumerate() {
+            let ([from], Some(site)) = (rule.premises.as_slice(), origin.at) else {
+                continue;
+            };
+            if matches!(rule.conclusion.owner, Owner::PostDefer(_))
+                || from.kind != rule.conclusion.kind
+            {
+                continue;
+            }
+            let mut guard = Guard::at(collector.program, site);
+            if let Some(extra) = collector.rule_guards.get(&idx) {
+                guard = guard.and(extra);
+            }
+            if !guard.impossible() {
+                edges
+                    .entry((rule.conclusion.owner, from.owner, site))
+                    .or_insert_with(Guard::never)
+                    .join(&guard);
+            }
+        }
+        edges
+    }
+
+    fn stabilize(&mut self, collector: &Collector<'_>, edges: &CallEdges) -> Vec<Step> {
         let program = collector.program;
         let conditions: Vec<_> = collector
             .origins
@@ -206,7 +256,7 @@ impl Graph {
                 }
             })
             .collect();
-        let stable = loop {
+        loop {
             let mut evaluator = Evaluator::new(self, program);
             let mut steps = Vec::with_capacity(collector.rules.len() + self.invoked.len());
             for (index, ((rule, origin), condition)) in collector
@@ -223,6 +273,22 @@ impl Graph {
                         site: origin.at,
                         sources,
                         rule: Some(index),
+                    });
+                }
+            }
+            for (&(owner, from, site), condition) in edges {
+                let Some(available) = self.behaviors.get(&from) else {
+                    continue;
+                };
+                let call = self.calls.get(&site).and_then(|m| m.get(&from));
+                let mut sources = evaluator.activate(available, None, call);
+                if !sources.0.is_empty() {
+                    sources.guarded(condition);
+                    steps.push(Step {
+                        owner,
+                        site: Some(site),
+                        sources,
+                        rule: None,
                     });
                 }
             }
@@ -271,8 +337,7 @@ impl Graph {
             if !changed {
                 break steps;
             }
-        };
-        Self::materialize(collector, stable);
+        }
     }
 
     fn materialize(collector: &mut Collector<'_>, steps: Vec<Step>) {
@@ -283,17 +348,18 @@ impl Graph {
         for step in steps {
             let mut retained = false;
             for source in step.sources.0.keys() {
+                let Some(kind) = source.kind else { continue };
                 if source.cleanup_only && !source.in_defer && !matches!(step.owner, Owner::Defer(_))
                 {
                     continue;
                 }
                 let premise = match source.origin {
-                    Origin::Input(..) => continue,
+                    Origin::Input(..) | Origin::Target(_) => continue,
                     _ if source.cleanup_only => None,
                     Origin::Known(fact) => Some(fact),
                     Origin::Unknown => None,
                 };
-                if source.kind == BKind::Diverge
+                if kind == BKind::Diverge
                     && matches!(source.origin, Origin::Unknown)
                     && let Some(span) = step.site
                     && opaque_calls.insert(span)
@@ -329,7 +395,7 @@ impl Graph {
                 };
                 if let Some(site) = step.site
                     && source.in_defer
-                    && source.kind == BKind::Panic
+                    && kind == BKind::Panic
                     && !matches!(step.owner, Owner::Defer(_))
                 {
                     let cleanup = Owner::Defer(site);
@@ -352,7 +418,7 @@ impl Graph {
                             premises: premise.into_iter().collect(),
                             conclusion: BFact {
                                 owner: cleanup,
-                                kind: source.kind,
+                                kind,
                             },
                         },
                         origin.clone(),
@@ -373,7 +439,7 @@ impl Graph {
                         premises: premise.into_iter().collect(),
                         conclusion: BFact {
                             owner: step.owner,
-                            kind: source.kind,
+                            kind,
                         },
                     },
                     origin,

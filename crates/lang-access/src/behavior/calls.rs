@@ -703,13 +703,8 @@ impl<'a> Collector<'a> {
         is_tail_jump: bool,
     ) {
         let def = self.program.hir.definition(def_id);
-        if let Some(caller_fn) = ctx.enclosing_fn
-            && !self.imports.behaviors.contains_key(&def_id)
-        {
-            self.call_edges
-                .entry(caller_fn)
-                .or_default()
-                .insert((def_id, call_span, is_tail_jump));
+        if is_tail_jump {
+            self.tail_calls.insert(call_span);
         }
         let callee_name = display_def_name(&self.program.hir, def_id);
         let is_assert = self

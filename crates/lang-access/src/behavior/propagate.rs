@@ -76,55 +76,93 @@ impl<'a> Collector<'a> {
         }
     }
 
-    pub(super) fn seed_recursion(&mut self) {
-        let (diverging, aborting) = find_recursive_functions(&self.call_edges);
-        for (fn_id, call_span) in diverging {
-            let name = display_def_name(&self.program.hir, fn_id);
-            if !self.program.proofs.proved_terminating_fns.contains(&fn_id) {
+    /// Every edge in a cycle is a separate possible trigger. A proof
+    /// about one branch must not discharge a different recursive call.
+    pub(super) fn seed_recursion(
+        &mut self,
+        edges: &super::CallEdges,
+        direct: &super::CallEdges,
+    ) -> bool {
+        let components = recursive_components(edges);
+        let mut reported = BTreeSet::new();
+        let start = self.rules.len();
+        for (&(owner, callee, site), when) in edges {
+            if when.impossible()
+                || components.get(&owner) != components.get(&callee)
+                || !matches!(callee, Owner::Fn(_) | Owner::Closure(_))
+            {
+                continue;
+            }
+            let enclosing = match owner {
+                Owner::Fn(id) => Some(id),
+                Owner::Closure(span) => self
+                    .closures_meta
+                    .iter()
+                    .find(|c| c.span == span)
+                    .and_then(|c| c.enclosing),
+                _ => None,
+            };
+            let proved = if direct.contains_key(&(owner, callee, site)) {
+                match owner {
+                    Owner::Fn(id) => Some(id),
+                    Owner::Closure(span) => self
+                        .program
+                        .proofs
+                        .execution
+                        .inline_sct_owners
+                        .get(&span)
+                        .copied(),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let name = enclosing.map_or_else(
+                || "closure".to_owned(),
+                |id| display_def_name(&self.program.hir, id),
+            );
+            let terminates =
+                proved.is_some_and(|id| self.program.proofs.proved_terminating_fns.contains(&id));
+            let stack_safe = (self.tail_calls.contains(&site)
+                && direct.contains_key(&(owner, callee, site)))
+                || proved
+                    .is_some_and(|id| self.program.proofs.proved_type_acyclic_fns.contains(&id));
+            for (kind, cause, safe) in [
+                (BKind::Diverge, WitnessCause::Recursion, terminates),
+                (BKind::Abort, WitnessCause::StackOverflow, stack_safe),
+            ] {
+                if safe {
+                    continue;
+                }
+                self.rule_guards.insert(self.rules.len(), when.clone());
                 self.seed(
-                    Owner::Fn(fn_id),
-                    BKind::Diverge,
+                    owner,
+                    kind,
                     RuleOrigin {
-                        at: Some(call_span),
+                        at: Some(site),
                         call: Some(name.clone()),
-                        cause: Some(WitnessCause::Recursion),
-                        detail: None,
+                        cause: Some(cause),
+                        detail: Some("recursive call cycle".into()),
                         follow_premise: None,
                     },
                 );
-                self.direct_diverges.push(DirectBehaviorSite {
-                    span: call_span,
-                    enclosing_fn: Some(fn_id),
-                    cause: WitnessCause::Recursion,
-                    detail: Some(format!("recursive call cycle in `{name}`")),
-                    explicit: false,
-                });
+                if reported.insert((owner, kind)) {
+                    let origin = DirectBehaviorSite {
+                        span: site,
+                        enclosing_fn: enclosing,
+                        cause,
+                        detail: Some(format!("recursive call cycle in `{name}`")),
+                        explicit: false,
+                    };
+                    if kind == BKind::Abort {
+                        self.direct_aborts.push(origin);
+                    } else {
+                        self.direct_diverges.push(origin);
+                    }
+                }
             }
         }
-        for (fn_id, call_span) in aborting {
-            if self.program.proofs.proved_type_acyclic_fns.contains(&fn_id) {
-                continue;
-            }
-            let name = display_def_name(&self.program.hir, fn_id);
-            self.seed(
-                Owner::Fn(fn_id),
-                BKind::Abort,
-                RuleOrigin {
-                    at: Some(call_span),
-                    call: Some(name.clone()),
-                    cause: Some(WitnessCause::StackOverflow),
-                    detail: Some("recursive call cycle".into()),
-                    follow_premise: None,
-                },
-            );
-            self.direct_aborts.push(DirectBehaviorSite {
-                span: call_span,
-                enclosing_fn: Some(fn_id),
-                cause: WitnessCause::StackOverflow,
-                detail: Some(format!("recursive call cycle in `{name}`")),
-                explicit: false,
-            });
-        }
+        self.rules.len() != start
     }
 
     pub(super) fn applied_labels(&self, callee: DefinitionId, site: Span) -> &[String] {
@@ -329,23 +367,25 @@ impl<'a> Collector<'a> {
     }
 }
 
-type RecursiveSeedSets = (Vec<(DefinitionId, Span)>, Vec<(DefinitionId, Span)>);
-
-fn find_recursive_functions(
-    edges: &BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span, bool)>>,
-) -> RecursiveSeedSets {
+fn recursive_components(calls: &super::CallEdges) -> BTreeMap<Owner, usize> {
+    let mut edges = BTreeMap::<Owner, BTreeSet<Owner>>::new();
+    for (&(caller, callee, _), guard) in calls {
+        if !guard.impossible() {
+            edges.entry(caller).or_default().insert(callee);
+        }
+    }
     struct Tarjan<'a> {
-        edges: &'a BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span, bool)>>,
+        edges: &'a BTreeMap<Owner, BTreeSet<Owner>>,
         index: usize,
-        indices: BTreeMap<DefinitionId, usize>,
-        lowlink: BTreeMap<DefinitionId, usize>,
-        stack: Vec<DefinitionId>,
-        on_stack: BTreeSet<DefinitionId>,
-        sccs: Vec<Vec<DefinitionId>>,
+        indices: BTreeMap<Owner, usize>,
+        lowlink: BTreeMap<Owner, usize>,
+        stack: Vec<Owner>,
+        on_stack: BTreeSet<Owner>,
+        sccs: Vec<Vec<Owner>>,
     }
 
     impl Tarjan<'_> {
-        fn visit(&mut self, v: DefinitionId) {
+        fn visit(&mut self, v: Owner) {
             let idx = self.index;
             self.index += 1;
             self.indices.insert(v, idx);
@@ -354,7 +394,7 @@ fn find_recursive_functions(
             self.on_stack.insert(v);
 
             if let Some(neighbors) = self.edges.get(&v) {
-                let targets: Vec<DefinitionId> = neighbors.iter().map(|(w, _, _)| *w).collect();
+                let targets: Vec<Owner> = neighbors.iter().copied().collect();
                 for w in targets {
                     if !self.indices.contains_key(&w) {
                         self.visit(w);
@@ -386,14 +426,14 @@ fn find_recursive_functions(
         }
     }
 
-    let mut nodes: BTreeSet<DefinitionId> = edges.keys().copied().collect();
+    let mut nodes: BTreeSet<Owner> = edges.keys().copied().collect();
     for targets in edges.values() {
-        for &(t, _, _) in targets {
+        for &t in targets {
             nodes.insert(t);
         }
     }
     let mut tarjan = Tarjan {
-        edges,
+        edges: &edges,
         index: 0,
         indices: BTreeMap::new(),
         lowlink: BTreeMap::new(),
@@ -407,36 +447,10 @@ fn find_recursive_functions(
         }
     }
 
-    let mut diverging = Vec::new();
-    let mut aborting = Vec::new();
-    for comp in tarjan.sccs {
-        let member_set: BTreeSet<DefinitionId> = comp.iter().copied().collect();
-        if comp.len() > 1 {
-            for fn_id in comp {
-                if let Some(ns) = edges.get(&fn_id) {
-                    if let Some((_, span, _)) = ns.iter().find(|(t, _, _)| member_set.contains(t)) {
-                        diverging.push((fn_id, *span));
-                    }
-                    if let Some((_, span, _)) = ns
-                        .iter()
-                        .find(|(t, _, is_tail)| !is_tail && member_set.contains(t))
-                    {
-                        aborting.push((fn_id, *span));
-                    }
-                }
-            }
-        } else if let Some(&fn_id) = comp.first()
-            && let Some(ns) = edges.get(&fn_id)
-        {
-            if let Some((_, span, _)) = ns.iter().find(|(t, _, _)| *t == fn_id) {
-                diverging.push((fn_id, *span));
-            }
-            if let Some((_, span, _)) = ns.iter().find(|(t, _, is_tail)| !is_tail && *t == fn_id) {
-                aborting.push((fn_id, *span));
-            }
-        }
-    }
-    diverging.sort_by_key(|(id, _)| *id);
-    aborting.sort_by_key(|(id, _)| *id);
-    (diverging, aborting)
+    tarjan
+        .sccs
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, component)| component.into_iter().map(move |owner| (owner, index)))
+        .collect()
 }

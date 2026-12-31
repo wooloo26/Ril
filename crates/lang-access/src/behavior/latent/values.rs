@@ -36,6 +36,11 @@ impl<'a> Evaluator<'a> {
 
     pub(super) fn callable(&self, owner: Owner) -> Value {
         let mut value = self.captured(owner);
+        value
+            .0
+            .entry(Projection::Call(None))
+            .or_default()
+            .insert(super::Source::target(owner), Guard::default());
         let formals = super::parameters(self.program, owner);
         for sources in value.0.values_mut() {
             sources.map_inputs(|input| {
@@ -130,7 +135,7 @@ impl<'a> Evaluator<'a> {
                 let mut sources = Sources::default();
                 sources.insert(
                     super::Source {
-                        kind: super::BKind::Ctl,
+                        kind: Some(super::BKind::Ctl),
                         origin: Origin::Unknown,
                         in_defer: false,
                         cleanup_only: false,

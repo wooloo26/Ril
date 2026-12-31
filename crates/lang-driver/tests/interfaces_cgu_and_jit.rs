@@ -1530,3 +1530,50 @@ pub fn direct(n: int, f: fn(int) @Hit -> int) @Hit -> int { f(n) }
         ],
     )
 }
+
+#[test]
+fn imported_invocations_retain_callback_arguments_and_recursive_edges() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub fn relay(f: fn(fn() -> int) -> int, g: fn() -> int) -> int { f(g) }
+pub fn apply(g: fn() -> int) -> int { g() }
+pub fn maybe(on: bool, f: fn() -> int) -> int { if on { f() } else { 42 } }
+pub fn strict(on: bool, f: fn() @no(all) -> int) -> int { if on { f() } else { 0 } }
+pub fn delay(f: fn() @no(all) -> int) -> fn() @no(all) -> int { f }
+"#,
+        &[
+            (
+                "fn test() @no(all) -> int { Lib::strict(false, test) }",
+                None,
+            ),
+            (
+                "fn test() @no(all) -> int { Lib::strict(true, test) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(diverge) -> int { let f=Lib::delay(test); f() }",
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(panic, abort, diverge) -> int { Lib::relay(Lib::apply, \-> 42) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> int { Lib::relay(Lib::apply, \-> panic("active")) }"#,
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(abort, diverge) -> int { Lib::maybe(false, test) }",
+                None,
+            ),
+            (
+                "fn test() @no(diverge) -> int { Lib::maybe(true, test) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(abort) -> int { Lib::apply(test) }",
+                Some("E0628"),
+            ),
+        ],
+    )
+}

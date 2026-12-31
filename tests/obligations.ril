@@ -7329,3 +7329,74 @@ fn optional(n: int) -> int {
     opened(\-> run(n))
 }
 fn skipped() @no(panic) -> int { optional(0) }
+
+-- @case recursion_conditions_include_all_back_edges compile-fail E0628
+fn spin(a: bool, b: bool) -> () {
+    if a { spin(a, b) }
+    if b { spin(a, b) }
+}
+fn second() @no(diverge) -> () { spin(false, true) }
+
+-- @case recursion_conditions_include_all_non_tail_edges compile-fail E0628
+fn spin(a: bool, b: bool) -> () {
+    if a { spin(a, b) }
+    if b { spin(a, b) }
+}
+fn second() @no(abort) -> () { spin(false, true) }
+
+-- @case recursion_conditions_all_edges_disabled compile-pass
+fn spin(a: bool, b: bool) -> () {
+    if a { spin(a, b) }
+    if b { spin(a, b) }
+}
+fn idle() @no(abort, diverge) -> () { spin(false, false) }
+
+-- @case recursion_conditions_callback_self_call compile-fail E0628
+fn call(f: fn() -> ()) -> () { f() }
+fn recursive() @no(diverge) -> () { call(recursive) }
+
+-- @case recursion_conditions_stored_callback_self_call compile-fail E0628
+type nom Task(fn() -> ())
+fn call(task: Task) -> () { task._() }
+fn recursive() @no(abort) -> () { call(Task::(recursive)) }
+
+-- @case recursion_conditions_skip_inactive_callback compile-pass
+fn call(enabled: bool, f: fn() -> ()) -> () { if enabled { f() } }
+fn safe() @no(abort, diverge) -> () { call(false, safe) }
+
+-- @case recursion_conditions_detect_live_callback compile-fail E0628
+fn call(enabled: bool, f: fn() -> ()) -> () { if enabled { f() } }
+fn bad() @no(diverge) -> () { call(true, bad) }
+
+-- @case recursion_conditions_traverse_active_closure compile-fail E0628
+fn call(f: fn() -> ()) -> () { f() }
+fn bad() @no(abort) -> () { call(\-> bad()) }
+
+-- @case recursion_conditions_do_not_execute_returned_closure compile-pass
+fn later() @no(abort, diverge) -> fn() -> () { \-> { let _ = later() } }
+
+-- @case higher_order_callback_receives_the_actual_forwarded_value compile-pass
+fn relay(f: fn(fn() -> int) -> int, g: fn() -> int) -> int { f(g) }
+fn apply(g: fn() -> int) -> int { g() }
+fn safe() @no(panic, abort, block, diverge) -> int { relay(apply, \-> 42) }
+
+-- @case higher_order_callback_keeps_unsafe_forwarded_value compile-fail E0628
+fn relay(f: fn(fn() -> int) -> int, g: fn() -> int) -> int { f(g) }
+fn apply(g: fn() -> int) -> int { g() }
+fn bad() @no(panic) -> int { relay(apply, \-> panic("nested")) }
+
+-- @case higher_order_callback_cannot_substitute_an_unrelated_capture compile-fail E0628
+fn relay(f: fn(fn() -> int) -> int, g: fn() -> int) -> int { f(g) }
+fn bad(captured: fn() -> int) @no(panic) -> int { relay(\_ -> captured(), \-> 42) }
+
+-- @case cleanup_effect_variable_excludes_control_only_labels compile-pass
+eff Pause { fn wait() @ctl -> () }
+fn cleanup<@E>(k: Ctl<fn() @E -> ()>) @E @no(Pause) -> () { Ctl::unwind(k) }
+
+-- @case cleanup_effect_variable_preserves_mixed_labels compile-fail E0628
+eff Mixed { fn mark() -> (); fn wait() @ctl -> () }
+fn cleanup<@E>(k: Ctl<fn() @E -> ()>) @E @no(Mixed) -> () { Ctl::unwind(k) }
+
+-- @case resume_effect_variable_keeps_control_only_labels compile-fail E0628
+eff Pause { fn wait() @ctl -> () }
+fn resume<@E>(k: Ctl<fn() @E -> ()>) @E @no(Pause) -> () { Ctl::resume(k) }

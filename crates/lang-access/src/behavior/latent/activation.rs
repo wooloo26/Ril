@@ -68,8 +68,10 @@ impl Value {
         for (part, sources) in &mut self.0 {
             if !part.is_result() && part.base().is_none() {
                 sources.0.retain(|source, _| {
-                    matches!(source.origin, Origin::Known(_)) && source.kind != BKind::Ctl
-                        || source.kind.admitted(program, call, handled)
+                    matches!(source.origin, Origin::Known(_)) && source.kind != Some(BKind::Ctl)
+                        || source
+                            .kind
+                            .is_none_or(|kind| kind.admitted(program, call, handled))
                 });
             }
         }
@@ -82,7 +84,9 @@ impl Value {
             return;
         }
         let mut actions = self.action(false);
-        actions.0.retain(|src, _| src.kind.in_cleanup());
+        actions
+            .0
+            .retain(|src, _| src.kind.is_some_and(BKind::in_cleanup));
         self.0.insert(Projection::Cleanup(None), actions);
     }
 }
@@ -160,12 +164,12 @@ impl values::Evaluator<'_> {
         };
         let mut result = Sources::default();
         for (mut source, guard) in sources.0 {
-            if usage.action == Action::Recover && source.kind == BKind::Panic {
+            if usage.action == Action::Recover && source.kind == Some(BKind::Panic) {
                 source.cleanup_only = true;
             }
-            if matches!(usage.owner, Owner::PostDefer(_)) && source.kind != BKind::Panic
-                || usage.arena && source.kind == BKind::GcAlloc
-                || usage.action == Action::Unwind && !source.kind.in_cleanup()
+            if matches!(usage.owner, Owner::PostDefer(_)) && source.kind != Some(BKind::Panic)
+                || usage.arena && source.kind == Some(BKind::GcAlloc)
+                || usage.action == Action::Unwind && source.kind.is_some_and(|k| !k.in_cleanup())
             {
                 continue;
             }
@@ -220,8 +224,8 @@ impl values::Evaluator<'_> {
                 continue;
             };
             for (src, active) in &behavior.0 {
-                if matches!(usage.owner, Owner::PostDefer(_)) && src.kind != BKind::Panic
-                    || usage.arena && src.kind == BKind::GcAlloc
+                if matches!(usage.owner, Owner::PostDefer(_)) && src.kind != Some(BKind::Panic)
+                    || usage.arena && src.kind == Some(BKind::GcAlloc)
                 {
                     continue;
                 }
@@ -325,6 +329,47 @@ impl values::Evaluator<'_> {
         value
     }
 
+    /// For f(g), an input of the actual f can refer to a second formal
+    /// of this wrapper. Follow only an exact value identity. A captured
+    /// parameter of another owner must never bind to this argument list.
+    fn forwarded(&self, call: &Call, through: &Input, source: &Source) -> Option<Input> {
+        use lang_ty::solver::{Atom, ProofAtom};
+        let Origin::Input(owner, inner) = &source.origin else {
+            return None;
+        };
+        if through.projection != Projection::Call(None)
+            || through.until.is_some()
+            || inner.until.is_some()
+            || !inner.handled.is_empty()
+        {
+            return None;
+        }
+        let args = through.arguments.as_ref()?;
+        let argument = call.args.get(through.parameter).copied().flatten()?;
+        let node = self.program.hir.file(call.site.file).ast.expr(argument);
+        let body = match &node.value {
+            Expr::Path(path) => Owner::Fn(self.program.hir.resolve(path.span)?.definition()?),
+            Expr::Closure { .. } => Owner::Closure(node.span),
+            _ => return None,
+        };
+        if *owner != body {
+            return None;
+        }
+        let position = match args.data.get(&inner.parameter)?.origin.as_ref()? {
+            Atom::Val(p) if p.path.is_empty() => {
+                *parameters(self.program, call.callee)?.get(&p.root)?
+            }
+            Atom::Proof(ProofAtom::Val(p)) if p.is_entry && p.path.is_empty() => p.param_idx,
+            _ => return None,
+        };
+        let mut forwarded = inner.clone();
+        forwarded.parameter = position;
+        if let Some(nested) = &inner.arguments {
+            forwarded.arguments = Some(nested.invoke(args, call.site));
+        }
+        Some(forwarded)
+    }
+
     /// Substitute one dependency. If the input represents the entire
     /// argument, preserve the individual fields of the value supplied here.
     fn substitute(
@@ -345,7 +390,7 @@ impl values::Evaluator<'_> {
         let Some(via_handlers) = self.handler_requirements(source, call) else {
             return;
         };
-        let input = match &source.origin {
+        let initial = match &source.origin {
             Origin::Input(owner, input) if *owner == call.callee => input,
             _ => {
                 let mut actual = source.clone();
@@ -363,46 +408,75 @@ impl values::Evaluator<'_> {
                 return;
             }
         };
-        let args = input.arguments.as_ref().map(|args| {
-            args.apply(
-                self.program,
-                parameters(self.program, call.callee),
-                call.site,
-            )
-        });
-        let needed = input.required.unwrap_or(source.kind);
-        let arg = self.argument(call, input);
-        for (part, actual) in arg.0 {
-            if part.is_result() || part.is_cleanup() != input.projection.is_cleanup() {
-                continue;
-            }
-            for (mut item, guard) in actual.0 {
-                if item.kind != needed {
+        let mut pending = vec![(
+            initial.clone(),
+            source.clone(),
+            when,
+            via_handlers,
+            BTreeSet::new(),
+        )];
+        while let Some((input, source, when, handlers, mut path)) = pending.pop() {
+            path.insert(input.parameter);
+            let args = input.arguments.as_ref().map(|args| {
+                args.apply(
+                    self.program,
+                    parameters(self.program, call.callee),
+                    call.site,
+                )
+            });
+            let needed = input.required.or(source.kind);
+            let arg = self.argument(call, &input);
+            for (part, actual) in arg.0 {
+                if part.is_result() || part.is_cleanup() != input.projection.is_cleanup() {
                     continue;
                 }
-                if item.kind != source.kind {
-                    if let Origin::Input(_, slot) = &mut item.origin {
-                        slot.required.get_or_insert(item.kind);
+                for (mut item, guard) in actual.0 {
+                    if item.kind != needed {
+                        continue;
                     }
-                    item.kind = source.kind;
+                    if item.kind != source.kind {
+                        if let Origin::Input(_, slot) = &mut item.origin
+                            && let Some(kind) = item.kind
+                        {
+                            slot.required.get_or_insert(kind);
+                        }
+                        item.kind = source.kind;
+                    }
+                    // The callee may forward a callback one more time or
+                    // invoke a known body now. Never substitute the wrapper's
+                    // arguments as if they belonged to the callback itself.
+                    let forwarded = self.forwarded(call, &input, &item);
+                    let guard = if let Some(args) = &args {
+                        item.invoke(&guard, args, call.site)
+                    } else {
+                        guard
+                    };
+                    item.via_handlers.extend(handlers.iter().cloned());
+                    item.in_defer |= source.in_defer;
+                    item.cleanup_only |= source.cleanup_only;
+                    let active = when.and(&guard);
+                    if active.impossible() {
+                        continue;
+                    }
+                    if let Some(next) = forwarded
+                        && !path.contains(&next.parameter)
+                    {
+                        let handlers = std::mem::take(&mut item.via_handlers);
+                        pending.push((next, item, active, handlers, path.clone()));
+                    } else {
+                        emit(item, active, part.base().clone());
+                    }
                 }
-                // The callee may forward a callback one more time or
-                // invoke a known body now. Never substitute the wrapper's
-                // arguments as if they belonged to the callback itself.
-                let guard = if let Some(args) = &args {
-                    item.invoke(&guard, args, call.site)
-                } else {
-                    guard
-                };
-                item.via_handlers.extend(via_handlers.iter().cloned());
-                item.in_defer |= source.in_defer;
-                item.cleanup_only |= source.cleanup_only;
-                emit(item, when.and(&guard), part.base().clone());
             }
         }
     }
 
-    pub(super) fn activate(&mut self, src: &Sources, kind: BKind, call: Option<&Call>) -> Sources {
+    pub(super) fn activate(
+        &mut self,
+        src: &Sources,
+        kind: Option<BKind>,
+        call: Option<&Call>,
+    ) -> Sources {
         let mut result = Sources::default();
         for (source, when) in &src.0 {
             if source.kind != kind {

@@ -170,6 +170,11 @@ impl Checker<'_> {
                 .filter_map(|(index, p)| Some((self.resolve(p.name.as_ref()?.span)?, index)))
                 .collect();
             self.proofs.execution.parameters.insert(span, formals);
+            if local.fn_ctx.inline_sct_safe
+                && let Some(owner) = local.fn_ctx.enclosing_fn
+            {
+                self.proofs.execution.inline_sct_owners.insert(span, owner);
+            }
         }
         let mut closure_param_ids: Vec<Option<lang_hir::DefinitionId>> = Vec::new();
         let mut closure_has_explicit_refinement = false;
