@@ -62,38 +62,12 @@ fn native_last_error() @io -> str {
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn collect_output(handle: U64, status: I32) @io -> !<bytes, Compress::Error> {
-    if status < 0 {
-        return Err(map_rc_error(status))
-    }
-    let Ok(mut tmp) = Sys::Buffer::alloc<U8>(16384, 0) else {
-        return Err(Compress::Error::OutOfMemory)
-    }
-    defer Sys::Buffer::free(tmp)
-    let mut b = Bytes::Builder::create()
-    loop @diverge {
-        let n = RilZstd::drain(handle, mut tmp)
-        if n < 0 {
-            return Err(map_rc_error(n))
-        }
-        if n == 0 {
-            break
-        }
-        if n > len(ref tmp) {
-            return Err(Compress::Error::BufferTooSmall)
-        }
-        Bytes::Builder::push_range(mut b, ref tmp, 0, n)
-        recur()
-    }
-    Ok(Bytes::Builder::finish(ref b))
-}
-
-meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
-fn map_rc_error(rc: I32) @io -> Compress::Error {
-    match rc {
-        -2 -> Compress::Error::StreamFinished
-        -4 -> Compress::Error::OutOfMemory
-        _ -> Compress::Error::CorruptData(native_last_error())
-    }
+    Compress::Output::collect(
+        handle,
+        status,
+        \h, mut dst -> RilZstd::drain(h, mut dst),
+        native_last_error,
+    )
 }
 
 -- Creates a streaming Zstd `Encoder` (`level` in `-7..=22`, default `3`).

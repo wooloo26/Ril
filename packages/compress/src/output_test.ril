@@ -1,0 +1,35 @@
+use std/sys
+use std/test
+use pkg as Compress
+
+-- The handle selects a simulated host response for both native codecs.
+mut fn drain(handle: U64, mut dst: Sys::Buffer<U8>) -> I32 {
+    if len(ref dst) > 0 {
+        dst[0] = 0
+    }
+    match handle {
+        0 -> 0
+        1 -> -2
+        2 -> -4
+        3 -> 16385
+        _ -> -1
+    }
+}
+
+fn last_error() -> str {
+    "drain failed"
+}
+
+meta[Test::Case]
+fn output_errors_never_look_like_end_of_stream() -> () {
+    Test::assert_eq(Test::expect_ok(collect(0)), bytes"")
+    Test::assert_eq(Test::expect_err(collect(0, -4)), Compress::Error::OutOfMemory)
+    Test::assert_eq(Test::expect_err(collect(1)), Compress::Error::StreamFinished)
+    Test::assert_eq(Test::expect_err(collect(2)), Compress::Error::OutOfMemory)
+    Test::assert_eq(Test::expect_err(collect(3)), Compress::Error::BufferTooSmall)
+    Test::assert_eq(Test::expect_err(collect(4)), Compress::Error::CorruptData("drain failed"))
+where
+    fn collect(handle: U64, status: I32 = 0) -> !<bytes, Compress::Error> {
+        Compress::Output::collect(handle, status, drain, last_error)
+    }
+}

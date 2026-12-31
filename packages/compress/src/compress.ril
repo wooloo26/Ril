@@ -55,3 +55,48 @@ pub fn message(error: Error) -> str {
         Error::OutOfMemory -> "compression out of memory"
     }
 }
+
+-- Common contract for native streaming codecs. The codec modules own their C linkage.
+pkg sub Output {
+    use std/sys
+    use Super::Error
+
+    pkg fn collect<@E>(
+        handle: U64,
+        status: I32,
+        drain: fn(U64, mut Sys::Buffer<U8>) @E @no(Effect::Managed) -> I32,
+        last_error: fn() @E -> str,
+    ) @E -> !<bytes, Error> {
+        if status < 0 {
+            return Err(failure(status, last_error))
+        }
+        let Ok(mut tmp) = Sys::Buffer::alloc<U8>(16384, 0) else {
+            return Err(Error::OutOfMemory)
+        }
+        defer Sys::Buffer::free(tmp)
+        let mut b = Bytes::Builder::create()
+        loop @diverge {
+            let n = drain(handle, mut tmp)
+            if n < 0 {
+                return Err(failure(n, last_error))
+            }
+            if n == 0 {
+                break
+            }
+            if n > len(ref tmp) {
+                return Err(Error::BufferTooSmall)
+            }
+            Bytes::Builder::push_range(mut b, ref tmp, 0, n)
+            recur()
+        }
+        Ok(Bytes::Builder::finish(ref b))
+    }
+
+    fn failure<@E>(rc: I32, last_error: fn() @E -> str) @E -> Error {
+        match rc {
+            -2 -> Error::StreamFinished
+            -4 -> Error::OutOfMemory
+            _ -> Error::CorruptData(last_error())
+        }
+    }
+}
