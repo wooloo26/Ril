@@ -352,6 +352,13 @@ pub(in crate::passes::typed) fn walk_expr(
             no,
         } => {
             if !*is_meta
+                && let Some(other) = no
+                && let Some(guard) = condition.as_single_expr()
+                && ctx.may_fire(&registry::SILENT_RANGE_FALLBACK)
+            {
+                super::bounds::check_fallback(ctx, env, guard, *yes, *other);
+            }
+            if !*is_meta
                 && let Some(cond_expr) = condition.as_single_expr()
                 && let Some(&always) = typed
                     .proofs

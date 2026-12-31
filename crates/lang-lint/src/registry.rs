@@ -25,13 +25,15 @@ pub struct LintDescriptor {
 }
 
 impl LintDescriptor {
-    /// Rules whose `-- lint: allow(...)` suppression MUST include an explanatory `-- <reason>` comment.
-    pub const fn requires_allow_reason(&self) -> bool {
+    /// Both `allow` and `expect` require a trailing explanation for these rules.
+    pub const fn requires_suppression_reason(&self) -> bool {
         matches!(
             self.id.as_bytes(),
             b"may_abort"
                 | b"may_diverge"
                 | b"unverified_ffi_contract"
+                | b"silent_range_fallback"
+                | b"unnamed_large_bound"
                 | b"unhandled_panic_in_main"
                 | b"explicit_forbid_implicit_behavior"
                 | b"explicit_forbid_alloc_gc"
@@ -192,6 +194,26 @@ pub const UNVERIFIED_FFI_CONTRACT: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Allow,
     stage: LintStage::Typed,
     summary: "Foreign declaration assumes the host cannot abort or diverge",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const SILENT_RANGE_FALLBACK: LintDescriptor = LintDescriptor {
+    id: "silent_range_fallback",
+    category: LintCategory::Correctness,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "A range check silently substitutes an integer literal for the checked value",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const UNNAMED_LARGE_BOUND: LintDescriptor = LintDescriptor {
+    id: "unnamed_large_bound",
+    category: LintCategory::Style,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "A range or comparison uses an unnamed decimal bound larger in magnitude than U16_MAX",
     fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: false,
@@ -1496,6 +1518,8 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &UNUSED_PURE_EXPR,
     &IGNORED_OPTION_RESULT,
     &UNVERIFIED_FFI_CONTRACT,
+    &SILENT_RANGE_FALLBACK,
+    &UNNAMED_LARGE_BOUND,
     &MAY_ABORT,
     &MAY_DIVERGE,
     &UNUSED_IMPORT,

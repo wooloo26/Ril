@@ -41,7 +41,7 @@ pub struct ParsedDirective {
     pub span: Span,
     pub action: DirectiveAction,
     pub targets: Vec<DirectiveTarget>,
-    /// Optional non-empty explanation comment after `--` (mandatory for `may_abort` / `may_diverge`).
+    /// Non-empty explanation after `--`, required for selected rules.
     pub reason: Option<String>,
     /// Covered byte range in the file (whole file for `--! lint:`, attached `Stmt` span or line span).
     pub scope: (usize, usize),
@@ -201,10 +201,11 @@ impl FileDirectives {
                 } else if let Ok(cat) = LintCategory::from_str(item) {
                     targets.push(DirectiveTarget::Category(cat));
                 } else if let Some(rule) = registry::find_rule(item) {
-                    if action == DirectiveAction::Allow
-                        && rule.requires_allow_reason()
-                        && reason.is_none()
-                    {
+                    if rule.requires_suppression_reason() && reason.is_none() {
+                        let action_name = match action {
+                            DirectiveAction::Allow => "allow",
+                            DirectiveAction::Expect => "expect",
+                        };
                         out.issues.push(DirectiveIssue {
                             rule: &registry::MALFORMED_LINT_DIRECTIVE,
                             span: triv.span,
@@ -212,7 +213,7 @@ impl FileDirectives {
                                 "suppressing `{item}` requires an explanatory `-- <reason>` comment"
                             ),
                             help: Some(format!(
-                                "explain why `{item}` is acceptable, e.g. `-- lint: allow({item}) -- <reason>`"
+                                "explain why `{item}` is acceptable, e.g. `-- lint: {action_name}({item}) -- <reason>`"
                             )),
                         });
                         continue;
@@ -299,10 +300,7 @@ impl FileDirectives {
         let mut suppressed = false;
         for dir in &mut self.directives {
             if span.start >= dir.scope.0 && span.start <= dir.scope.1 {
-                if dir.action == DirectiveAction::Allow
-                    && rule.requires_allow_reason()
-                    && dir.reason.is_none()
-                {
+                if rule.requires_suppression_reason() && dir.reason.is_none() {
                     continue;
                 }
                 let mut matched_any = false;

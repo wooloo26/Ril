@@ -14,6 +14,7 @@ Ril is a statically typed, expression-oriented language with static access modes
 
 - **API lookup**: Run `ril doc std` (all stdlib modules), `ril doc std/<mod>`, `ril doc std --search <q>`, or `ril doc std/<mod> --no gc` instead of reading `std/*.ril` files directly.
 - **Fast edit-check loop**: Run `ril check --with-lint <target>` (batched multi-stage errors + lints + fix hints in one command) and `ril fix <target>` (auto-fixes call modes, `fn` prefixes, imports, and safe lints, and prints remaining errors).
+- **Range proofs** — Preserve the documented input domain. Derive bounds from lengths, widths or validated types. For a failed proof, isolate the missing fact and test the boundary. Never insert an arbitrary cap or silent fallback to make a check pass. See [library bounds](doc/LIBRARIES.md#bounds-and-allocation).
 - **Verification gates**: `just ci-fast` (fast inner loop), `just doc-check`, `just spec-audit`, `just verify-lang` (examples, doctests, `SPEC.md`/`PARADIGMS.md`/`README.md` sync), `just test-suites`, `just runtime-checks`, and `just formal-verify` (when changing access/Horn semantics).
 
 ## Repository structure

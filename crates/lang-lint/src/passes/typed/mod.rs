@@ -1,3 +1,4 @@
+mod bounds;
 mod control_flow;
 mod exprs;
 mod match_idioms;
@@ -146,6 +147,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
         for &stmt_id in &ast.items {
             walk_stmt(ctx, env, stmt_id, root_flags);
         }
+        bounds::check_large_bounds(ctx, env);
         proofs::check_prefer_type_pipelines(ctx, env);
         proofs::check_nested_angle_generic_args(ctx, env);
         proofs::check_type_level_proof_lints(ctx, env);

@@ -1,3 +1,4 @@
+mod bounds;
 mod complexity_and_pedantic;
 mod control_and_idioms;
 mod directives_and_core;

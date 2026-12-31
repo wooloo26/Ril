@@ -1582,7 +1582,7 @@ pub(super) fn check_redundant_type_fn_generic(
 }
 
 #[derive(Clone, Debug)]
-enum ConstIntBound {
+pub(super) enum ConstIntBound {
     Lit(i128),
     Const(String),
 }
@@ -1618,7 +1618,7 @@ fn parse_int_literal_i128(text: &str) -> Option<i128> {
     }
 }
 
-fn extract_const_int_bound(
+pub(super) fn extract_const_int_bound(
     typed: &TypedProgram,
     ast: &Ast,
     src: &str,

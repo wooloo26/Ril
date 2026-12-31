@@ -45,6 +45,12 @@ A package manifest configures compilation metadata, dependencies, static assets,
 - **`[target.c]` / `[target."js/node"]` / `[target."js/browser"]` / `[target.py]`**: target-specific output directories and options.
 - **`[[ffi.c]]`**: declarative transitive C source bundles (`module` optional submodule filter, `sources`, `include_dirs`, `defines`, allowlisted `cflags`, `libs`) compiled on demand only when the owning package/submodule has active `ffi(c)` declarations, deduplicated across diamond dependencies, cached in `target/ril-cache/ffi-c/`, and linked automatically across `native`, `c`, and `ril test`. See the [library rules for host capabilities and FFI](LIBRARIES.md#host-capabilities-and-ffi).
 
+### Reviewing integer bounds
+
+Two opt-in `[lint]` rules help review range proofs. `silent_range_fallback` flags simple guards that keep a checked integer on one branch and substitute a literal on the other. `unnamed_large_bound` flags decimal magnitudes above `U16_MAX` in type bounds, membership tests and ordering comparisons. This threshold prioritizes review. It imposes no limit on integer values.
+
+Both rules leave the fix to the author. An inline `allow` or `expect` for either rule requires a trailing `-- reason`, as do other rules requiring justified suppression. See [library bounds](LIBRARIES.md#bounds-and-allocation).
+
 ---
 
 ## Compilation targets and `no` defaults
