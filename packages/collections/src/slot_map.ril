@@ -1,10 +1,10 @@
 -- Generational handle pool (`collections/slot_map`).
 --
 -- Provides compact, serializable `(index, generation)` `Key` handles with O(1) insert/lookup/remove,
--- ABA stale-handle protection, and disjoint dual-slot access (`pair_mut` and `update_pair`) backed
--- by `Array::split_mut` — decoupled completely from any ECS or game framework.
+-- ABA stale-handle protection, and disjoint dual-slot access (`pair_mut` and `update_pair`) for
+-- independently validated live keys.
 
-use std/core::(U32_MAX, U62_MAX)
+use std/core::U32_MAX
 use pkg as Collections
 
 -- Compact generational slot handle (`index: U32`, `generation: U32`).
@@ -37,13 +37,16 @@ pub fn key_from_u64(raw: U64) -> Key {
     Key::(.{ index, generation })
 }
 
+-- A U32 slot index ranges from zero through U32_MAX, inclusive.
+pub meta let SLOT_CAPACITY = U32_MAX + 1
+
 -- Generational slot pool storing values of type `V` in cache-friendly SoA arrays.
 pub type(sub) nom SlotMap<V>(.{
     mut generations: []U32,
     mut values: []?V,
     mut free_list: []U32,
-    var count: U62,
-})
+    var count: 0..=SLOT_CAPACITY,
+}) |> Len<values> == Len<generations> && Len<values> <= SLOT_CAPACITY
 
 -- Creates an empty `SlotMap`.
 pub fn create<V>() -> new SlotMap<V> {
@@ -51,7 +54,7 @@ pub fn create<V>() -> new SlotMap<V> {
 }
 
 -- Returns the number of live entries in `m`.
-pub ref fn size<V>(ref m: SlotMap<V>) -> U62 {
+pub ref fn size<V>(ref m: SlotMap<V>) -> 0..=SLOT_CAPACITY {
     m._.count
 }
 
@@ -60,37 +63,40 @@ pub ref fn is_empty<V>(ref m: SlotMap<V>) -> bool {
     m._.count == 0
 }
 
+mut fn append<V>(mut generations: []U32, mut values: []?V, gen: U32, value: V) -> ()
+where
+    -> Len<generations> == Len<Pre<generations>> + 1
+    -> Len<values> == Len<Pre<values>> + 1
+{
+    Array::push(mut generations, gen)
+    Array::push(mut values, Some(value))
+}
+
 -- Inserts `value` into `m` and returns its unique generational `Key`.
 pub mut fn insert<V>(mut m: SlotMap<V>, value: V) -> !<Key, Collections::Error> {
-    if let Some(idx) = Array::pop(mut m._.free_list) {
-        let idx_u62: U62 = idx
-        if idx_u62 < len(ref m._.generations) && idx_u62 < len(ref m._.values) {
-            let gen = m._.generations[idx_u62]
-            m._.values[idx_u62] = Some(value)
-            if m._.count < U62_MAX {
-                m._.count += 1
-            }
-            return Ok(Key::(.{ index: idx, generation: gen }))
-        }
+    if m._.count == SLOT_CAPACITY {
+        return Err(Collections::Error::CapacityExceeded)
+    }
+    if let Some(idx) = Array::pop(mut m._.free_list) && idx < len(ref m._.values) {
+        let gen = m._.generations[idx]
+        m._.values[idx] = Some(value)
+        m._.count += 1
+        return Ok(Key::(.{ index: idx, generation: gen }))
     }
     let next_idx = len(ref m._.values)
     if next_idx > U32_MAX {
         return Err(Collections::Error::CapacityExceeded)
     }
-    let idx_u32: U32 = next_idx
     let gen: U32 = 1
-    Array::push(mut m._.generations, gen)
-    Array::push(mut m._.values, Some(value))
-    if m._.count < U62_MAX {
-        m._.count += 1
-    }
-    Ok(Key::(.{ index: idx_u32, generation: gen }))
+    append(mut m._.generations, mut m._.values, gen, value)
+    m._.count += 1
+    Ok(Key::(.{ index: next_idx, generation: gen }))
 }
 
 -- Reports whether `key` currently refers to a live entry in `m`.
 pub ref fn contains_key<V>(ref m: SlotMap<V>, key: Key) -> bool {
     let idx: U62 = key._.index
-    if idx >= len(ref m._.generations) || idx >= len(ref m._.values) {
+    if idx >= len(ref m._.values) {
         return false
     }
     match m._.values[idx] {
@@ -102,7 +108,7 @@ pub ref fn contains_key<V>(ref m: SlotMap<V>, key: Key) -> bool {
 -- Returns the value stored at `key`, or `None` if `key` is stale or out of range.
 pub ref fn get<V>(ref m: SlotMap<V>, key: Key) -> ?V {
     let idx: U62 = key._.index
-    if idx >= len(ref m._.generations) || idx >= len(ref m._.values) {
+    if idx >= len(ref m._.values) {
         return None
     }
     if m._.generations[idx] != key._.generation {
@@ -113,46 +119,54 @@ pub ref fn get<V>(ref m: SlotMap<V>, key: Key) -> ?V {
 
 -- Replaces the value at `key` in place, returning the previous value or `None` if stale.
 pub mut fn replace<V>(mut m: SlotMap<V>, key: Key, next: V) -> ?V {
-    let prev = get(ref m, key)?
     let idx = key._.index
-    if idx < len(ref m._.values) {
-        m._.values[idx] = Some(next)
-        Some(prev)
-    } else {
-        None
+    if idx >= len(ref m._.values) || m._.generations[idx] != key._.generation {
+        return None
     }
+    let prev = m._.values[idx]?
+    m._.values[idx] = Some(next)
+    Some(prev)
 }
 
 -- A live slot is returned to the free list at most once. Retire it at the
 -- generation limit to prevent a serialized key from ever naming a replacement.
-mut fn release<V>(mut m: SlotMap<V>, idx: U32) -> () {
-    if idx < len(ref m._.generations) &&
-        idx < len(ref m._.values) &&
-        let Some(_) = m._.values[idx] {
-        m._.values[idx] = None
-        let gen = m._.generations[idx]
-        if gen < U32_MAX {
-            m._.generations[idx] = gen + 1
-            Array::push(mut m._.free_list, idx)
-        }
+mut fn release<V>(
+    mut generations: [n]U32,
+    mut values: [n]?V,
+    mut free_list: []U32,
+    idx: U32 |> InBounds<values>,
+) -> ()
+where
+    -> Len<generations> == Len<Pre<generations>>
+    -> Len<values> == Len<Pre<values>>
+{
+    values[idx] = None
+    let gen = generations[idx]
+    if gen < U32_MAX {
+        generations[idx] = gen + 1
+        Array::push(mut free_list, idx)
     }
 }
 
 -- Removes the entry at `key`, retiring its slot if the generation counter is exhausted.
 pub mut fn remove<V>(mut m: SlotMap<V>, key: Key) -> ?V {
-    let prev = get(ref m, key)?
-    release(mut m, key._.index)
-    if m._.count > 0 {
-        m._.count -= 1
+    let idx = key._.index
+    if m._.count == 0 || idx >= len(ref m._.values) || m._.generations[idx] != key._.generation {
+        return None
     }
+    let prev = m._.values[idx]?
+    m._.count -= 1
+    release(mut m._.generations, mut m._.values, mut m._.free_list, idx)
     Some(prev)
 }
 
 -- Clears all live entries while advancing generations so all existing keys become invalid.
 pub mut fn clear<V>(mut m: SlotMap<V>) -> () {
-    for 0..len(ref m._.values) as i {
-        if i <= U32_MAX {
-            release(mut m, i)
+    let n = len(ref m._.values)
+    for 0..n as i
+    where len(ref m._.values) == n && len(ref m._.generations) == n {
+        if let Some(_) = m._.values[i] {
+            release(mut m._.generations, mut m._.values, mut m._.free_list, i)
         }
     }
     m._.count = 0
@@ -166,18 +180,32 @@ pub mut fn update_pair<V, R, @E>(
     k2: Key,
     body: fn(V, V) @E &.. -> (V, V, R),
 ) @E -> !<R, Collections::Error> {
-    if k1._.index == k2._.index {
-        return Err(Collections::Error::DuplicateKey)
+    update(mut m._.values, ref m._.generations, k1, k2, body)
+}
+
+mut fn update<V, R, @E>(
+    mut values: [n]?V,
+    ref generations: [n]U32,
+    k1: Key,
+    k2: Key,
+    body: fn(V, V) @E &.. -> (V, V, R),
+) @E -> !<R, Collections::Error>
+where
+    -> Len<values> == Len<Pre<values>>
+    -> Len<values> == Len<generations>
+{
+    let i1 = k1._.index
+    let i2 = k2._.index
+    if i1 == i2 { return Err(Collections::Error::DuplicateKey) }
+    if i1 >= len(ref values) || i2 >= len(ref values) || generations[i1] != k1._.generation ||
+        generations[i2] != k2._.generation {
+        return Err(Collections::Error::InvalidKey)
     }
-    let i1: U62 = k1._.index
-    let i2: U62 = k2._.index
-    let v1 = get(ref m, k1) |> Option::to_result(Collections::Error::InvalidKey)?
-    let v2 = get(ref m, k2) |> Option::to_result(Collections::Error::InvalidKey)?
+    let Some(v1) = values[i1] else { return Err(Collections::Error::InvalidKey) }
+    let Some(v2) = values[i2] else { return Err(Collections::Error::InvalidKey) }
     let (next1, next2, res) = body(v1, v2)
-    if i1 < len(ref m._.values) && i2 < len(ref m._.values) {
-        m._.values[i1] = Some(next1)
-        m._.values[i2] = Some(next2)
-    }
+    values[i1] = Some(next1)
+    values[i2] = Some(next2)
     Ok(res)
 }
 
@@ -196,69 +224,29 @@ pub mut fn cell_set<V>(mut cell: SlotCell<V>, value: V) -> () {
     cell._.value = value
 }
 
--- Disjoint dual-slot mutable access via `Array::split_mut` for any element type `V`.
+-- Runs `body` on two distinct slot cells, then commits both updated values.
 -- Rejects duplicate keys with `Error::DuplicateKey` and stale/missing keys with `Error::InvalidKey`.
--- lint: allow(missing_open_effect_on_callback) -- Array::split_mut closure requires direct @no(ctl) callback
+-- lint: allow(missing_open_effect_on_callback) -- the temporary cells must remain local to the callback
 pub mut fn pair_mut<V, R>(
     mut m: SlotMap<V>,
     k1: Key,
     k2: Key,
     body: fn(mut SlotCell<V>, mut SlotCell<V>) @no(ctl) &.. -> R,
 ) @no(ctl) -> !<R, Collections::Error> {
-    if k1._.index == k2._.index {
-        return Err(Collections::Error::DuplicateKey)
-    }
-    let i1: U62 = k1._.index
-    let i2: U62 = k2._.index
-    let ng = len(ref m._.generations)
-    let nv = len(ref m._.values)
-    if i1 >= ng || i2 >= ng || i1 >= nv || i2 >= nv {
-        return Err(Collections::Error::InvalidKey)
-    }
-    if m._.generations[i1] != k1._.generation || m._.generations[i2] != k2._.generation {
-        return Err(Collections::Error::InvalidKey)
-    }
-    let lo = if i1 < i2 { i1 } else { i2 }
-    let hi = if i1 < i2 { i2 } else { i1 }
-    let mid = lo + 1
-    let swapped = i1 > i2
-    Array::split_mut(mut m._.values, mid, \mut left, mut right -> {
-        if hi < mid {
-            return Err(Collections::Error::InvalidKey)
-        }
-        let right_idx = hi - mid
-        if lo >= len(ref left) || right_idx >= len(ref right) {
-            return Err(Collections::Error::InvalidKey)
-        }
-        let Some(v_lo) = left[lo] else {
-            return Err(Collections::Error::InvalidKey)
-        }
-        let Some(v_hi) = right[right_idx] else {
-            return Err(Collections::Error::InvalidKey)
-        }
-        let mut cell_lo = SlotCell::(.{ var value: v_lo })
-        let mut cell_hi = SlotCell::(.{ var value: v_hi })
-        let res = if swapped {
-            body(mut cell_hi, mut cell_lo)
-        } else {
-            body(mut cell_lo, mut cell_hi)
-        }
-        left[lo] = Some(cell_lo._.value)
-        right[right_idx] = Some(cell_hi._.value)
-        Ok(res)
+    update_pair(mut m, k1, k2, \v1, v2 -> {
+        let mut first = SlotCell::(.{ var value: v1 })
+        let mut second = SlotCell::(.{ var value: v2 })
+        let res = body(mut first, mut second)
+        (first._.value, second._.value, res)
     })
 }
 
 -- Returns all live keys in slot-index order.
 pub ref fn keys<V>(ref m: SlotMap<V>) -> new []Key {
     let mut out: []Key = []
-    let ng = len(ref m._.generations)
-    let nv = len(ref m._.values)
-    let n = if ng < nv { ng } else { nv }
-    for 0..n as i {
-        if let Some(_) = m._.values[i] && i <= U32_MAX {
-            let idx_u32: U32 = i
-            Array::push(mut out, Key::(.{ index: idx_u32, generation: m._.generations[i] }))
+    for 0..len(ref m._.values) as i {
+        if let Some(_) = m._.values[i] {
+            Array::push(mut out, Key::(.{ index: i, generation: m._.generations[i] }))
         }
     }
     out
@@ -267,13 +255,9 @@ pub ref fn keys<V>(ref m: SlotMap<V>) -> new []Key {
 -- Returns all live `(Key, V)` pairs in slot-index order.
 pub ref fn entries<V>(ref m: SlotMap<V>) -> new [](Key, V) {
     let mut out: [](Key, V) = []
-    let ng = len(ref m._.generations)
-    let nv = len(ref m._.values)
-    let n = if ng < nv { ng } else { nv }
-    for 0..n as i {
-        if let Some(v) = m._.values[i] && i <= U32_MAX {
-            let idx_u32: U32 = i
-            let k = Key::(.{ index: idx_u32, generation: m._.generations[i] })
+    for 0..len(ref m._.values) as i {
+        if let Some(v) = m._.values[i] {
+            let k = Key::(.{ index: i, generation: m._.generations[i] })
             Array::push(mut out, (k, v))
         }
     }

@@ -10,6 +10,7 @@
 --   + `Net::simulate()` + `Tls::passthrough()`.
 
 use std/bits
+use std/endian
 use std/net
 use std/sync
 use std/task
@@ -341,15 +342,18 @@ pub fn frame_to_message(frame: Frame) -> !<Message, Http::Error> {
         Opcode::Pong -> Ok(Message::Pong(frame._.payload))
         Opcode::Close -> {
             let p = frame._.payload
-            if len(p) >= 2 {
-                let hi: U16 = p[0]
-                let lo: U16 = p[1]
-                let code = (hi << 8) | lo
-                let reason = String::decode_utf8(Bytes::from_slice(p, 2, len(p) - 2)) ?? ""
-                Ok(Message::Close(code, reason))
-            } else {
-                Ok(Message::Close(1005, ""))
+            if len(p) == 0 {
+                -- 1005 represents an absent status in a received close message.
+                return Ok(Message::Close(1005, ""))
             }
+            if len(p) < 2 {
+                return Err(Http::Error::ProtocolError("truncated WebSocket close status"))
+            }
+            let code = Endian::read_u16_be(p, 0)
+            let Some(reason) = String::decode_utf8(p[2..]) else {
+                return Err(Http::Error::ProtocolError("invalid UTF-8 in WebSocket close reason"))
+            }
+            Ok(Message::Close(code, reason))
         }
         Opcode::Continuation -> Err(Http::Error::ProtocolError("unexpected continuation frame"))
     }
@@ -378,7 +382,9 @@ pub fn verify_server_upgrade_head(head: Http::ResponseHead, client_key: str) -> 
         ))
     }
     let expected = sec_websocket_accept(client_key)?
-    let got = Http::header_get(head._.headers, "sec-websocket-accept") ?? ""
+    let Some(got) = Http::header_get(head._.headers, "sec-websocket-accept") else {
+        return Err(Http::Error::ProtocolError("missing Sec-WebSocket-Accept"))
+    }
     if got != expected {
         return Err(Http::Error::ProtocolError("Sec-WebSocket-Accept mismatch"))
     }

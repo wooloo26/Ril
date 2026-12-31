@@ -87,14 +87,13 @@ pub fn format_hex(value: U62) -> str {
 }
 
 pkg fn trim_ows(s: str) -> str {
-    let raw = String::encode_utf8(s)
-    let n = len(raw)
+    let n = len(s)
     var start: U62 = 0
     loop {
         if start >= n {
             break
         }
-        let c = raw[start]
+        let c = String::scalar_at(s, start)
         if c != ' ' && c != '\t' {
             break
         }
@@ -106,14 +105,14 @@ pkg fn trim_ows(s: str) -> str {
         if end <= start {
             break
         }
-        let c = raw[end - 1]
+        let c = String::scalar_at(s, end - 1)
         if c != ' ' && c != '\t' {
             break
         }
         end -= 1
         recur()
     }
-    String::decode_utf8(Bytes::from_slice(raw, start, end - start)) ?? ""
+    s[start..end]
 }
 
 fn parse_header_lines(

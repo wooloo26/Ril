@@ -61,3 +61,36 @@ fn variable_length_codecs_agree_with_their_sizing_functions() -> () {
         }
     }
 }
+
+meta[Test::Case]
+fn base64_short_tail_buffers_are_unchanged() @no(alloc) -> () {
+    let plain: [5]U8 = ['f', 'o', 'o', 'b', 'a']
+    let mut encoded: [7]U8 = ['!', '!', '!', '!', '!', '!', '!']
+    Test::assert(Base64::encode_into(plain, mut encoded) == Err(Codec::Error::BufferTooSmall))
+    Test::assert(Array::all(ref encoded, \b -> b == '!'))
+    let mut unpadded: [6]U8 = ['!', '!', '!', '!', '!', '!']
+    Test::assert(
+        Base64::encode_into(plain, mut unpadded, padded: false) == Err(Codec::Error::BufferTooSmall)
+    )
+    Test::assert(Array::all(ref unpadded, \b -> b == '!'))
+    let wire: [8]U8 = ['Z', 'm', '9', 'v', 'Y', 'm', 'E', '=']
+    let mut decoded: [4]U8 = ['!', '!', '!', '!']
+    Test::assert(Base64::decode_into(wire, mut decoded) == Err(Codec::Error::BufferTooSmall))
+    Test::assert(Array::all(ref decoded, \b -> b == '!'))
+}
+
+meta[Test::Case]
+fn base64_alphabets_and_tail_widths_round_trip() -> () {
+    let all = Bytes::from_u8([for 0..256 as b -> b])
+    for 0..=len(all) as n {
+        let raw = Bytes::from_slice(all, 0, n)
+        let standard = Test::expect_ok(Base64::encode(raw))
+        let url = Test::expect_ok(Base64::encode_url(raw))
+        Test::assert_eq(len(standard), Base64::encoded_len(n))
+        Test::assert_eq(len(url), Base64::encoded_len(n, padded: false))
+        Test::assert_eq(Test::expect_ok(Base64::decode(standard)), raw)
+        Test::assert_eq(Test::expect_ok(Base64::decode_url(url)), raw)
+    }
+    Test::assert_eq(Test::expect_err(Base64::decode("-_8=")), Codec::Error::InvalidInput)
+    Test::assert_eq(Test::expect_err(Base64::decode_url("+/8")), Codec::Error::InvalidInput)
+}

@@ -114,12 +114,10 @@ meta[Test::Case]
 fn http_sse_streaming_parser_and_formatter() -> () {
     let raw = bytes": heartbeat\r\nevent: token\r\nid: 42\r\nretry: 1500\r\ndata: hello\r\ndata: world\r\n\r\ndata:second\n\n"
     let mut p = Sse::Parser::create()
-    var events: []Sse::Event = []
+    let mut events: []Sse::Event = []
     for 0..len(raw) as i {
-        let batch = Sse::Parser::feed(mut p, Bytes::from_slice(raw, i, 1))
-        if len(batch) > 0 {
-            events = Array::concat(events, batch)
-        }
+        let batch = Test::expect_ok(Sse::Parser::feed(mut p, Bytes::from_slice(raw, i, 1)))
+        Array::extend(mut events, batch)
     }
     let [ev0, ev1] = events else {
         panic("expected 2 SSE events")
@@ -135,7 +133,7 @@ fn http_sse_streaming_parser_and_formatter() -> () {
     -- Roundtrip through format_event
     let formatted = Sse::format_event(ev0)
     let mut p2 = Sse::Parser::create()
-    let evs2 = Sse::Parser::feed(mut p2, formatted)
+    let evs2 = Test::expect_ok(Sse::Parser::feed(mut p2, formatted))
     let [r0] = evs2 else {
         panic("expected 1 roundtripped SSE event")
     }
@@ -287,12 +285,13 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                             if len(chunk) == 0 {
                                 break
                             }
-                            let evs = Sse::Parser::feed(mut parser, chunk)
+                            let evs = Sse::Parser::feed(mut parser, chunk)?
                             for evs as ev {
                                 Array::push(mut tokens, ev._.data)
                             }
                             recur()
                         }
+                        Sse::Parser::finish(mut parser)?
                         Test::assert_eq(ref tokens, ["A", "B"])
                         Ok()
                     },
@@ -351,11 +350,11 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
                                 Test::assert_eq(req_head._.target, "/realtime")
                                 -- Concurrent server push while reading client frames (true full-duplex!)
                                 Result::ignore(Ws::send_text(tx, "server-hello"))
-                                var seen: []str = []
+                                let mut seen: []str = []
                                 loop @diverge {
                                     match Ws::receive(rx) {
                                         Ok(Some(Ws::Message::Text(t))) -> {
-                                            seen = Array::concat(seen, [t])
+                                            Array::push(mut seen, t)
                                             Result::ignore(Ws::send_text(tx, "ack:{t}"))
                                             recur()
                                         }
@@ -364,7 +363,6 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
                                             recur()
                                         }
                                         Ok(Some(Ws::Message::Ping(_))) -> recur()
-                                        Ok(Some(Ws::Message::Close(..))) | Ok(None) -> break
                                         _ -> break
                                     }
                                 }
@@ -386,16 +384,16 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
                                 Result::ignore(Ws::send_binary(tx, bytes"\xDE\xAD\xBE\xEF"))
                                 Result::ignore(Ws::send_text(tx, "msg2"))
 
-                                var got_texts: []str = []
+                                let mut got_texts: []str = []
                                 var got_pong = false
                                 var got_bin = bytes""
                                 loop @diverge {
-                                    if len(got_texts) == 3 && got_pong && len(got_bin) == 4 {
+                                    if len(ref got_texts) == 3 && got_pong && len(got_bin) == 4 {
                                         break
                                     }
                                     match Ws::receive(rx) {
                                         Ok(Some(Ws::Message::Text(t))) -> {
-                                            got_texts = Array::concat(got_texts, [t])
+                                            Array::push(mut got_texts, t)
                                             recur()
                                         }
                                         Ok(Some(Ws::Message::Pong(p))) -> {
@@ -444,26 +442,16 @@ fn http_https_staged_client_with_timeout_over_simulated_net() -> () {
                             Ok(pair) -> pair
                             Err(e) -> return Http::fail_net<()>(e)
                         }
-                        let tls_res = Tls::Stream::accept(
+                        let mut stream = Tls::Stream::accept(
                             conn,
                             Tls::ServerConfig::(.{
                                 cert_pem: bytes"",
                                 key_pem: bytes"",
                                 alpn: ["http/1.1"],
                             }),
-                        )
-                        let mut stream = match tls_res {
-                            Ok(s) -> s
-                            Err(e) -> {
-                                let tmp: !<bool, Tls::Error> = Err(e)
-                                let _ = tmp?
-                                return Ok()
-                            }
-                        }
+                        )?
                         defer Tls::Stream::close(stream)
-                        match Tls::Stream::read(mut stream, 4096) {
-                            Ok(_) | Err(_) -> ()
-                        }
+                        Tls::Stream::read(mut stream, 4096)?
                         let resp_head = Wire::encode_response_head(Http::ResponseHead::(.{
                             status: Http::StatusCodes::OK,
                             headers: Http::headers_from([("Content-Length", "9")]),
@@ -510,7 +498,7 @@ fn http_response_framing_at_peer_eof() -> () {
                 with Tls::passthrough()
                 let addr = Net::SocketAddress::(.{ host: "127.0.0.1", port: 8081 })
                 let listener = Test::expect_ok(Net::Tcp::listen(addr))
-                let ((), ()) = Task::join(
+                let _ = Task::join(
                     \-> {
                         defer Net::Tcp::close_listener(listener)
                         -- Coalesce each head with its payload, then close immediately.
@@ -521,7 +509,7 @@ fn http_response_framing_at_peer_eof() -> () {
                         ] as response {
                             let (conn, _) = Test::expect_ok(Net::Tcp::accept(ref listener))
                             defer Net::Tcp::close_stream(conn)
-                            let _ = Test::expect_ok(Net::Tcp::read(ref conn, 4096))
+                            Test::expect_ok(Net::Tcp::read(ref conn, 4096))
                             let sent = Test::expect_ok(Net::Tcp::write(ref conn, response))
                             Test::assert_eq(sent, len(response))
                         }
@@ -584,13 +572,13 @@ fn chunked_enforces_limits_across_feeds() -> () {
     Test::assert_eq(empty, bytes"")
 
     let mut malformed = Wire::ChunkedDecoder::create()
-    let _ = Test::expect_ok(Wire::ChunkedDecoder::feed(mut malformed, bytes"1\r\nx\r"))
-    let _ = Test::expect_err(Wire::ChunkedDecoder::feed(mut malformed, bytes"x"))
+    Test::expect_ok(Wire::ChunkedDecoder::feed(mut malformed, bytes"1\r\nx\r"))
+    Test::expect_err(Wire::ChunkedDecoder::feed(mut malformed, bytes"x"))
 
     let extension = String::repeat("x", 1022)
     let valid = String::encode_utf8("1;{extension}\r")
     let mut max_line = Wire::ChunkedDecoder::create()
-    let _ = Test::expect_ok(Wire::ChunkedDecoder::feed(mut max_line, valid))
+    Test::expect_ok(Wire::ChunkedDecoder::feed(mut max_line, valid))
     let (data, complete) = Test::expect_ok(Wire::ChunkedDecoder::feed(
         mut max_line,
         bytes"\na\r\n0\r\n\r\n",
@@ -641,4 +629,48 @@ fn wire_unsigned_numbers_cover_u62_without_signs_or_truncation() -> () {
     }
     let crlf: ?U62 = Wire::find_crlf(bytes"abc\r\n")
     Test::assert_eq(crlf, Some(3))
+}
+
+meta[Test::Case]
+fn http_sse_distinguishes_utf8_errors_from_blank_lines() -> () {
+    let mut parser = Sse::Parser::create()
+    let first = Test::expect_ok(Sse::Parser::feed(mut parser, bytes"data: \xE2\x82"))
+    Test::assert_eq(len(first), 0)
+    let events = Test::expect_ok(Sse::Parser::feed(mut parser, bytes"\xAC\r\n\r\n"))
+    Test::assert_eq(events, [Sse::Event::(.{ data: "€" })])
+    let empty = Test::expect_ok(Sse::Parser::feed(mut parser, bytes"data:\n\n"))
+    Test::assert_eq(empty, [Sse::Event::(.{ data: "" })])
+    let malformed = Http::Error::MalformedMessage("invalid UTF-8 in SSE line")
+    Test::assert_eq(
+        Test::expect_err(Sse::Parser::feed(mut parser, bytes"data: pending\n\xFF\n")),
+        malformed,
+    )
+    Test::assert_eq(len(Test::expect_ok(Sse::Parser::feed(mut parser, bytes"\n"))), 0)
+    Test::expect_ok(Sse::Parser::feed(mut parser, bytes"data: \xE2\x82"))
+    Test::assert_eq(Test::expect_err(Sse::Parser::finish(mut parser)), malformed)
+    Test::expect_ok(Sse::Parser::feed(mut parser, bytes"data: incomplete\n"))
+    Test::assert_eq(len(Test::expect_ok(Sse::Parser::finish(mut parser))), 0)
+    Test::assert_eq(len(Test::expect_ok(Sse::Parser::feed(mut parser, bytes"\n"))), 0)
+}
+
+meta[Test::Case]
+fn http_ws_close_distinguishes_absent_status_from_malformed_payload() -> () {
+    Test::assert_eq(Test::expect_ok(close(bytes"")), Ws::Message::Close(1005, ""))
+    Test::assert_eq(Test::expect_ok(close(bytes"\x03\xE8")), Ws::Message::Close(1000, ""))
+    Test::assert_eq(
+        Test::expect_ok(close(bytes"\x03\xE8\xE2\x82\xAC")),
+        Ws::Message::Close(1000, "€"),
+    )
+    Test::assert_eq(
+        Test::expect_err(close(bytes"\x03")),
+        Http::Error::ProtocolError("truncated WebSocket close status"),
+    )
+    Test::assert_eq(
+        Test::expect_err(close(bytes"\x03\xE8\xFF")),
+        Http::Error::ProtocolError("invalid UTF-8 in WebSocket close reason"),
+    )
+where
+    fn close(payload: bytes) -> !<Ws::Message, Http::Error> {
+        Ws::frame_to_message(Ws::Frame::(.{ opcode: Ws::Opcode::Close, payload }))
+    }
 }

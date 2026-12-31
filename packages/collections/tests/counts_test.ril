@@ -1,6 +1,8 @@
 use std/test
+use collections
 use collections/bit_set
 use collections/btree
+use collections/slot_map
 
 meta[Test::Case]
 fn bit_indices_and_counts_survive_growth_and_set_operations() -> () {
@@ -66,4 +68,43 @@ fn tree_sizes_survive_rotations_replacements_and_deletions() -> () {
     Test::assert_eq(Btree::map_get(saved, 42), Some(42))
     Test::assert(Btree::map_is_empty(ref m))
     Test::assert(Btree::set_is_empty(ref s))
+}
+
+meta[Test::Case]
+fn slot_count_and_both_writes_match_the_live_keys() -> () {
+    let mut m = SlotMap::create<int>()
+    let a = Test::expect_ok(SlotMap::insert(mut m, 11))
+    let b = Test::expect_ok(SlotMap::insert(mut m, 22))
+    let c = Test::expect_ok(SlotMap::insert(mut m, 33))
+    Test::assert_eq(SlotMap::remove(mut m, b), Some(22))
+    Test::assert_none(SlotMap::remove(mut m, b))
+    let d = Test::expect_ok(SlotMap::insert(mut m, 44))
+    Test::assert_eq(SlotMap::key_index(d), SlotMap::key_index(b))
+    Test::assert_eq(SlotMap::size(ref m), 3)
+    let invalid = SlotMap::key_from_u64(Int::U64_MAX)
+    var calls = 0
+    for [b, invalid] as stale {
+        let err = SlotMap::update_pair(mut m, a, stale, \x, y -> {
+            calls += 1
+            (y, x, ())
+        })
+        Test::assert_eq(Test::expect_err(err), Collections::Error::InvalidKey)
+    }
+    let duplicate = SlotMap::pair_mut(mut m, d, d, \mut x, mut y -> {
+        calls += 1
+        let saved = SlotMap::cell_get(ref x)
+        SlotMap::cell_set(mut x, SlotMap::cell_get(ref y))
+        SlotMap::cell_set(mut y, saved)
+    })
+    Test::assert_eq(Test::expect_err(duplicate), Collections::Error::DuplicateKey)
+    Test::assert_eq(calls, 0)
+    let total = Test::expect_ok(SlotMap::update_pair(mut m, c, a, \x, y -> (x + 1, y - 1, x + y)))
+    Test::assert_eq(total, 44)
+    Test::assert_eq(SlotMap::get(ref m, c), Some(34))
+    Test::assert_eq(SlotMap::get(ref m, a), Some(10))
+    Test::assert_eq(SlotMap::keys(ref m), [a, d, c])
+    Test::assert_eq(SlotMap::entries(ref m), [(a, 10), (d, 44), (c, 34)])
+    SlotMap::clear(mut m)
+    Test::assert_eq(SlotMap::size(ref m), 0)
+    Test::assert_eq(len(SlotMap::keys(ref m)), 0)
 }

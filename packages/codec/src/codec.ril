@@ -17,7 +17,7 @@ pub fn message(error: Error) -> str {
         Error::InvalidLength -> "invalid encoded length"
         Error::InvalidPadding -> "invalid padding"
         Error::BufferTooSmall -> "destination buffer too small"
-        Error::Overflow -> "encoded integer overflow"
+        Error::Overflow -> "encoded length or integer overflow"
         Error::UnexpectedEof -> "unexpected end of encoded input"
     }
 }

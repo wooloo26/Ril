@@ -49,24 +49,10 @@ pub fn from_extension(ext: str) -> str {
 
 -- Infers a MIME type from a file path or filename using its trailing extension.
 pub fn from_path(path: str) -> str {
-    let raw = String::encode_utf8(path)
-    var i = len(raw)
-    loop {
-        if i == 0 {
-            break
-        }
-        i -= 1
-        let c = raw[i]
-        if c == 47 || c == 92 {
-            break
-        }
-        if c == 46 {
-            let ext = String::decode_utf8(Bytes::from_slice(raw, i + 1, len(raw) - (i + 1))) ?? ""
-            return from_extension(ext)
-        }
-        recur()
+    match String::last_split_once(path, ".") {
+        Some(_, ext) -> from_extension(ext)
+        None -> "application/octet-stream"
     }
-    "application/octet-stream"
 }
 
 -- Reports whether `mime` represents a textual content type.

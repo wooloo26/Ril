@@ -1,4 +1,4 @@
--- Incremental Server-Sent Events (WHATWG SSE) parser and formatter (`http/sse`).
+-- Incremental Server-Sent Events parser with strict UTF-8 validation and formatter (`http/sse`).
 --
 -- Pure-Ril across all 5 targets; suitable for streaming AI/LLM token responses and live server
 -- push feeds.
@@ -53,13 +53,13 @@ pub fn format_comment(comment: str) -> bytes {
 -- Incremental streaming WHATWG SSE parser supporting arbitrary chunk boundaries, LF/CRLF/CR,
 -- comments, multi-line `data:`, `event:`, `id:`, and `retry:`.
 pub sub Parser {
+    use pkg as Http
     use pkg/wire
 
     -- Mutable streaming SSE parser state.
     pub type(sub) nom Parser(.{
         mut line_buf: []U8,
         var skip_next_lf: bool,
-        var has_data: bool,
         mut data_lines: []str,
         var cur_event: ?str,
         var last_id: ?str,
@@ -71,7 +71,6 @@ pub sub Parser {
         Parser::(.{
             mut line_buf: [],
             var skip_next_lf: false,
-            var has_data: false,
             mut data_lines: [],
             var cur_event: None,
             var last_id: None,
@@ -84,17 +83,25 @@ pub sub Parser {
         p._.last_id
     }
 
+    mut fn reset_event(mut p: Parser) -> () {
+        Array::clear(mut p._.data_lines)
+        p._.cur_event = None
+        p._.cur_retry = None
+    }
+
+    mut fn take_line(mut p: Parser) -> !<str, Http::Error> {
+        let raw = Bytes::from_u8(ref p._.line_buf)
+        Array::clear(mut p._.line_buf)
+        let Some(line) = String::decode_utf8(raw) else {
+            reset_event(mut p)
+            return Err(Http::Error::MalformedMessage("invalid UTF-8 in SSE line"))
+        }
+        Ok(line)
+    }
+
     mut fn dispatch(mut p: Parser, mut out: []Super::Event) -> () {
-        if p._.has_data {
-            let mut joined = Bytes::Builder::create()
-            let n = len(ref p._.data_lines)
-            for 0..n as i {
-                if i > 0 {
-                    Bytes::Builder::push_u8(mut joined, 10)
-                }
-                Bytes::Builder::push_str(mut joined, p._.data_lines[i])
-            }
-            let data = String::decode_utf8(Bytes::Builder::finish(ref joined)) ?? ""
+        if len(ref p._.data_lines) > 0 {
+            let data = String::join(ref p._.data_lines, "\n")
             Array::push(
                 mut out,
                 Super::Event::(.{
@@ -105,10 +112,7 @@ pub sub Parser {
                 }),
             )
         }
-        p._.has_data = false
-        Array::clear(mut p._.data_lines)
-        p._.cur_event = None
-        p._.cur_retry = None
+        reset_event(mut p)
     }
 
     mut fn process_line(mut p: Parser, line: str, mut out: []Super::Event) -> () {
@@ -126,10 +130,7 @@ pub sub Parser {
         -- Strip at most one leading ASCII space per WHATWG SSE spec.
         let value = String::strip_prefix(raw_val, " ") ?? raw_val
         match field {
-            "data" -> {
-                p._.has_data = true
-                Array::push(mut p._.data_lines, value)
-            }
+            "data" -> Array::push(mut p._.data_lines, value)
             "event" -> p._.cur_event = Some(value)
             "id" -> {
                 let raw = String::encode_utf8(value)
@@ -153,7 +154,8 @@ pub sub Parser {
     }
 
     -- Feeds arbitrary bytes into `p`, returning every complete `Event` dispatched by this chunk.
-    pub mut fn feed(mut p: Parser, chunk: bytes) -> new []Super::Event {
+    -- A malformed line fails the batch and clears the unfinished event.
+    pub mut fn feed(mut p: Parser, chunk: bytes) -> new !<[]Super::Event, Http::Error> {
         let mut out: []Super::Event = []
         let n = len(chunk)
         for 0..n as i {
@@ -168,35 +170,25 @@ pub sub Parser {
                 if b == 13 {
                     p._.skip_next_lf = true
                 }
-                let line = String::decode_utf8(Bytes::from_slice(
-                    ref p._.line_buf,
-                    0,
-                    len(ref p._.line_buf),
-                ))
-                    ?? ""
-                Array::clear(mut p._.line_buf)
+                let line = take_line(mut p)?
                 process_line(mut p, line, mut out)
             } else {
                 Array::push(mut p._.line_buf, b)
             }
         }
-        out
+        Ok(out)
     }
 
-    -- Flushes any pending line at EOF (per spec, an unterminated event without trailing blank line is dropped).
-    pub mut fn finish(mut p: Parser) -> new []Super::Event {
+    -- Validates the last line at EOF and discards any event without a terminating blank line.
+    pub mut fn finish(mut p: Parser) -> new !<[]Super::Event, Http::Error> {
         let mut out: []Super::Event = []
         if len(ref p._.line_buf) > 0 {
-            let line = String::decode_utf8(Bytes::from_slice(
-                ref p._.line_buf,
-                0,
-                len(ref p._.line_buf),
-            ))
-                ?? ""
-            Array::clear(mut p._.line_buf)
+            let line = take_line(mut p)?
             process_line(mut p, line, mut out)
         }
-        out
+        reset_event(mut p)
+        p._.skip_next_lf = false
+        Ok(out)
     }
 }
 
