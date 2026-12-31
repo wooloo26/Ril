@@ -1455,3 +1455,15 @@ fn explicit(x: Wrong<@>) -> int { x() }
 -- @case effect_parameter_can_default_to_earlier_row compile-pass
 type Chain<@A, @B = @A> = fn() @A @B -> int
 fn read(f: Chain<@>) -> int { f() }
+
+-- @case integer_parameter_rejects_generic_arguments compile-fail E0340
+fn value(a: int) -> int {
+    a<int>
+    -- ^ E0340
+}
+
+-- @case monomorphic_callback_rejects_generic_arguments compile-fail E0340
+fn call(f: fn(int) -> int) -> int {
+    f<int>(1)
+    -- ^ E0340
+}

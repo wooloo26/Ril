@@ -78,13 +78,13 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
         }
         Expr::Pipeline(..) -> print_pipeline_chain(id)
         Expr::MemberExpr(base, member, safe) -> {
-            let b = print_expr(base)
+            let b = print_member_base(base)
             let o = Context::text(if safe { "?." } else { "." })
             let m = print_member(member)
             Context::concat([b, o, m])
         }
         Expr::Raw(base, safe) -> {
-            let b = print_expr(base)
+            let b = print_member_base(base)
             let suffix = Context::text(if safe { "?._" } else { "._" })
             Context::concat([b, suffix])
         }
@@ -306,6 +306,22 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
     Context::wrap_parens(doc, pdepth)
 }
 
+-- Joining a propagation marker to a field would turn it into safe navigation.
+fn print_member_base(id: ExprId) @Fmt -> DocId {
+    let node = Arena::expr(Fmt::ast(), id)
+    let propagated = match node._.value {
+        Expr::Unary(op, _) -> op._.value == "?"
+        Expr::Pipeline(.., flag) -> flag
+        _ -> false
+    }
+    let doc = print_expr(id)
+    if propagated && Tokens::paren_depth(Fmt::tokens(), node._.span, false) == 0 {
+        Context::wrap_parens(doc, 1)
+    } else {
+        doc
+    }
+}
+
 pkg fn print_member(member: Member) @Fmt -> DocId {
     match member {
         Member::Name(n) | Member::Index(n) -> Context::text(n._.value)
@@ -402,6 +418,14 @@ fn print_unary(op: Name, value: ExprId) @Fmt -> DocId {
         _ -> {
             let o = Context::text(op._.value)
             let v = print_expr(value)
+            -- A second minus sign must not start a line comment.
+            let operand = Arena::expr(Fmt::ast(), value)
+            if op._.value == "-" &&
+                let Expr::Unary(inner, _) = operand._.value &&
+                inner._.value == "-" &&
+                Tokens::paren_depth(Fmt::tokens(), operand._.span, false) == 0 {
+                return Context::concat([o, Context::wrap_parens(v, 1)])
+            }
             Context::concat([o, v])
         }
     }

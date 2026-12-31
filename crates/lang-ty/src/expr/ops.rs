@@ -206,6 +206,22 @@ impl Checker<'_> {
                 }
             }
             let ty = substitute(&ty, &env.generics.values);
+            if matches!(
+                def.kind,
+                DefinitionKind::Local | DefinitionKind::Constant | DefinitionKind::Generic
+            ) && path
+                .segments
+                .last()
+                .is_some_and(|seg| !seg.arguments.is_empty())
+                && !matches!(self.normalize(&ty), Ty::TypeFn { .. } | Ty::Unknown)
+            {
+                self.error(
+                    Code::E0340,
+                    path.span,
+                    "this value does not take generic arguments",
+                );
+                return Ty::Unknown;
+            }
             if !called
                 && let Some(seg) = path.segments.last()
                 && !seg.arguments.is_empty()

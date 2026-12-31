@@ -39,6 +39,7 @@ fn kind_arg(kind: FileKind) -> &'static str {
 
 /// Canonical dual-lane 32-bit FNV-1a structural AST hasher matching `compiler/src/ast/hash.ril`.
 struct AstHasher {
+    compare_layout: bool,
     h1: u64,
     h2: u64,
 }
@@ -49,6 +50,7 @@ impl AstHasher {
     const fn new() -> Self {
         Self {
             h1: 2_166_136_261,
+            compare_layout: true,
             h2: 3_326_293_297,
         }
     }
@@ -76,8 +78,10 @@ impl AstHasher {
     }
 
     fn mix_span(&mut self, sp: Span) {
-        self.mix(sp.start);
-        self.mix(sp.end);
+        if self.compare_layout {
+            self.mix(sp.start);
+            self.mix(sp.end);
+        }
     }
 
     fn mix_name(&mut self, name: &Name) {
@@ -967,7 +971,15 @@ impl AstHasher {
     fn hash_expr(&mut self, ast: &Ast, id: ExprId) {
         let node = ast.expr(id);
         self.mix_span(node.span);
-        self.mix_bool(ast.is_grouped(id));
+        // Formatting may insert parentheses, but never change a safe-navigation boundary.
+        if self.compare_layout {
+            self.mix_bool(ast.is_grouped(id));
+        } else if matches!(
+            node.value,
+            Expr::Member { .. } | Expr::Index { .. } | Expr::Raw { .. }
+        ) {
+            self.mix(ast.navigation_chain(id).map_or(0, |(_, steps)| steps.len()));
+        }
         match &node.value {
             Expr::Path(p) => {
                 self.mix(1);
@@ -1704,4 +1716,44 @@ fn rust_and_self_hosted_frontends_match_across_repo_and_syntax_suites() {
         mismatches.len(),
         mismatches.join("\n")
     );
+}
+
+#[test]
+fn formatting_preserves_expression_structure_and_control_flow() {
+    fn parse_and_hash(src: &SourceFile) -> String {
+        let tokens = lexer::lex(src).expect("lex");
+        let ast = parser::parse(src, &tokens, FileKind::Module).expect("parse");
+        let mut hasher = AstHasher::new();
+        hasher.compare_layout = false;
+        hasher.hash_stmts(&ast, &ast.items);
+        hasher.finish()
+    }
+    for text in [
+        "fn neg(x: int) -> int { - -x }",
+        "fn nav(c: ?Config) -> ?int { Some(c?.port ?? 80) }",
+        "fn prop(c: ?Config) -> ?int { Some(c? .port ?? 80) }",
+        "fn nominal(c: ?Config) -> ?int { Some(c? ._.port ?? 80) }",
+        "fn label(s: str) -> !<str, str> { Ok(s |> parse?\n    .name) }",
+        "fn tuple(x: ?Pair) -> int { (x?.pair).1 }",
+        r"fn run(xs: []int) -> []int { xs |> Array::map \x -> { x + 1 } |> touch }",
+        r"fn run(xs: []int) -> []int { xs |> Array::map \x -> x + 1 |> touch }",
+    ] {
+        let source = |s: &str| {
+            SourceFile::from_bytes(FileId(1), "pkg/f.ril".into(), s.as_bytes()).expect("source")
+        };
+        let original = source(text);
+        let formatted = lang_driver::fmt_tool::format_source_worker(&original, FileKind::Module)
+            .expect("format");
+        let output = source(&formatted);
+        assert_eq!(
+            parse_and_hash(&original),
+            parse_and_hash(&output),
+            "{text} -> {formatted}"
+        );
+        assert_eq!(
+            formatted,
+            lang_driver::fmt_tool::format_source_worker(&output, FileKind::Module)
+                .expect("reformat")
+        );
+    }
 }
