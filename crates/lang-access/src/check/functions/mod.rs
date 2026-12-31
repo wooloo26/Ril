@@ -663,6 +663,52 @@ impl Analyzer<'_> {
                         root.alloc_region = AllocRegion::CallerAlloc;
                     }
                 }
+                let idx0 = Coordinate::Index("0".into());
+                let sum_variants = match callable.result.base_ty() {
+                    Ty::Adt(adt) if adt.kind == lang_ty::AdtKind::Sum => {
+                        self.program.sum_variants_instantiated(adt)
+                    }
+                    _ => None,
+                };
+                if let Some(variants) = sum_variants {
+                    let any_fresh_payload = ctx
+                        .return_values
+                        .iter()
+                        .any(|d| d.members.get(&idx0).is_some_and(|m| m.requires_new));
+                    let all_payloads_fresh_or_non_writable = ctx.return_values.iter().all(|d| {
+                        let Some(m) = d.members.get(&idx0) else {
+                            return true;
+                        };
+                        if m.requires_new
+                            || m.trivially_fresh
+                            || (m.roots.is_empty() && m.members.is_empty())
+                        {
+                            return true;
+                        }
+                        d.known_variant().is_some_and(|vname| {
+                            variants.iter().any(|(name, payload)| {
+                                name == vname
+                                    && payload.first().is_none_or(|ty| {
+                                        self.program.is_writable(ty) == Some(false)
+                                    })
+                            })
+                        })
+                    });
+                    if any_fresh_payload && all_payloads_fresh_or_non_writable {
+                        let reg = if returns_caller_alloc {
+                            AllocRegion::CallerAlloc
+                        } else {
+                            AllocRegion::StaticOrGc
+                        };
+                        compact = Datum::source_in(ctx.owner, root_access, true, reg);
+                        let mut payload = Datum::opaque_new(ctx.owner);
+                        for root in &mut payload.roots {
+                            root.mode = Access::Mut;
+                            root.alloc_region = reg;
+                        }
+                        compact.members.insert(idx0, payload);
+                    }
+                }
                 ctx.return_values = vec![compact];
             }
         }

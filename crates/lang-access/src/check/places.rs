@@ -545,7 +545,9 @@ impl<'a> Analyzer<'a> {
         projected_ty: &Ty,
         span: Span,
     ) -> Datum {
-        if self.program.is_writable(projected_ty) != Some(false) {
+        if self.program.is_writable(projected_ty) != Some(false)
+            || self.program.is_must_consume(projected_ty)
+        {
             return projected;
         }
         let is_draft_or_confined = base.origins().any(|origin| origin.draft.is_some())

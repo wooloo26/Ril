@@ -1008,12 +1008,11 @@ impl Checker<'_> {
                     );
                     return Vec::new();
                 }
-                match self
-                    .representation(env, adt)
-                    .map(|r| self.normalize(&r).erased_base())
-                {
-                    Some(Ty::Tuple(items)) => items.into_iter().map(|m| m.ty).collect(),
-                    Some(inner) => vec![inner],
+                match self.representation(env, adt).map(|r| self.normalize(&r)) {
+                    Some(inner) => match inner.base_ty() {
+                        Ty::Tuple(items) => items.iter().map(|m| m.ty.clone()).collect(),
+                        _ => vec![inner],
+                    },
                     None => Vec::new(),
                 }
             }

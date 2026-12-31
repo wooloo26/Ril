@@ -1,0 +1,820 @@
+-- Pure-Ril `@no(gc)` FIPS 180-4 SHA-512 streaming and one-shot hash.
+
+use std/bits
+use std/endian
+use pkg as Crypto
+use pkg/flat
+
+-- SHA-512 digest length in bytes (`64`).
+pub meta let DIGEST_LEN: U62 = 64
+
+-- SHA-512 internal block size in bytes (`128`).
+pub meta let BLOCK_LEN: U62 = 128
+
+fn round_k(i: 0..80) -> U64 {
+    match i {
+        0 -> 0x428a2f98d728ae22
+        1 -> 0x7137449123ef65cd
+        2 -> 0xb5c0fbcfec4d3b2f
+        3 -> 0xe9b5dba58189dbbc
+        4 -> 0x3956c25bf348b538
+        5 -> 0x59f111f1b605d019
+        6 -> 0x923f82a4af194f9b
+        7 -> 0xab1c5ed5da6d8118
+        8 -> 0xd807aa98a3030242
+        9 -> 0x12835b0145706fbe
+        10 -> 0x243185be4ee4b28c
+        11 -> 0x550c7dc3d5ffb4e2
+        12 -> 0x72be5d74f27b896f
+        13 -> 0x80deb1fe3b1696b1
+        14 -> 0x9bdc06a725c71235
+        15 -> 0xc19bf174cf692694
+        16 -> 0xe49b69c19ef14ad2
+        17 -> 0xefbe4786384f25e3
+        18 -> 0x0fc19dc68b8cd5b5
+        19 -> 0x240ca1cc77ac9c65
+        20 -> 0x2de92c6f592b0275
+        21 -> 0x4a7484aa6ea6e483
+        22 -> 0x5cb0a9dcbd41fbd4
+        23 -> 0x76f988da831153b5
+        24 -> 0x983e5152ee66dfab
+        25 -> 0xa831c66d2db43210
+        26 -> 0xb00327c898fb213f
+        27 -> 0xbf597fc7beef0ee4
+        28 -> 0xc6e00bf33da88fc2
+        29 -> 0xd5a79147930aa725
+        30 -> 0x06ca6351e003826f
+        31 -> 0x142929670a0e6e70
+        32 -> 0x27b70a8546d22ffc
+        33 -> 0x2e1b21385c26c926
+        34 -> 0x4d2c6dfc5ac42aed
+        35 -> 0x53380d139d95b3df
+        36 -> 0x650a73548baf63de
+        37 -> 0x766a0abb3c77b2a8
+        38 -> 0x81c2c92e47edaee6
+        39 -> 0x92722c851482353b
+        40 -> 0xa2bfe8a14cf10364
+        41 -> 0xa81a664bbc423001
+        42 -> 0xc24b8b70d0f89791
+        43 -> 0xc76c51a30654be30
+        44 -> 0xd192e819d6ef5218
+        45 -> 0xd69906245565a910
+        46 -> 0xf40e35855771202a
+        47 -> 0x106aa07032bbd1b8
+        48 -> 0x19a4c116b8d2d0c8
+        49 -> 0x1e376c085141ab53
+        50 -> 0x2748774cdf8eeb99
+        51 -> 0x34b0bcb5e19b48a8
+        52 -> 0x391c0cb3c5c95a63
+        53 -> 0x4ed8aa4ae3418acb
+        54 -> 0x5b9cca4f7763e373
+        55 -> 0x682e6ff3d6b2b8a3
+        56 -> 0x748f82ee5defb2fc
+        57 -> 0x78a5636f43172f60
+        58 -> 0x84c87814a1f0ab72
+        59 -> 0x8cc702081a6439ec
+        60 -> 0x90befffa23631e28
+        61 -> 0xa4506cebde82bde9
+        62 -> 0xbef9a3f7b2c67915
+        63 -> 0xc67178f2e372532b
+        64 -> 0xca273eceea26619c
+        65 -> 0xd186b8c721c0c207
+        66 -> 0xeada7dd6cde0eb1e
+        67 -> 0xf57d4f7fee6ed178
+        68 -> 0x06f067aa72176fba
+        69 -> 0x0a637dc5a2c898a6
+        70 -> 0x113f9804bef90dae
+        71 -> 0x1b710b35131c471b
+        72 -> 0x28db77f523047d84
+        73 -> 0x32caab7b40c72493
+        74 -> 0x3c9ebe0a15c9bebc
+        75 -> 0x431d67c49c100d4c
+        76 -> 0x4cc5d4becb3e42b6
+        77 -> 0x597f299cfc657e2a
+        78 -> 0x5fcb6fab3ad6faec
+        _ -> 0x6c44198c4a475817
+    }
+}
+
+fn pack_u64(lo: U32, hi: U32) -> U64 {
+    (hi << 32) | lo
+}
+
+pkg mut fn compress_block_arr(mut h_lo: [8]U32, mut h_hi: [8]U32, ref block: []U8, offset: U62)
+    -> () {
+    if offset > len(ref block) || 128 > len(ref block) - offset {
+        return
+    }
+    let mut w: [16]U64 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for 0..16 as i {
+        w[i] = Endian::read_u64_be(ref block, offset + i * 8)
+    }
+    var a = pack_u64(h_lo[0], h_hi[0])
+    var b = pack_u64(h_lo[1], h_hi[1])
+    var c = pack_u64(h_lo[2], h_hi[2])
+    var d = pack_u64(h_lo[3], h_hi[3])
+    var e = pack_u64(h_lo[4], h_hi[4])
+    var f = pack_u64(h_lo[5], h_hi[5])
+    var g = pack_u64(h_lo[6], h_hi[6])
+    var hh = pack_u64(h_lo[7], h_hi[7])
+    for 0..80 as t {
+        let wt: U64 = if t < 16 {
+            w[t]
+        } else {
+            let idx: 0..16 = t & 15
+            let w15 = w[(t - 15) & 15]
+            let w2 = w[(t - 2) & 15]
+            let s0: U64 = Bits::rotate_right_u64(w15, 1) ^ Bits::rotate_right_u64(w15, 8) ^
+                (w15 >> 7)
+            let s1: U64 = Bits::rotate_right_u64(w2, 19) ^ Bits::rotate_right_u64(w2, 61) ^
+                (w2 >> 6)
+            let next = Bits::wrapping_add_u64(
+                Bits::wrapping_add_u64(w[idx], s0),
+                Bits::wrapping_add_u64(w[(t - 7) & 15], s1),
+            )
+            w[idx] = next
+            next
+        }
+        let big_s1: U64 = Bits::rotate_right_u64(e, 14) ^ Bits::rotate_right_u64(e, 18) ^
+            Bits::rotate_right_u64(e, 41)
+        let ch: U64 = (e & f) ^ ((e ^ 0xFFFFFFFFFFFFFFFF) & g)
+        let temp1 = Bits::wrapping_add_u64(
+            Bits::wrapping_add_u64(Bits::wrapping_add_u64(hh, big_s1), ch),
+            Bits::wrapping_add_u64(round_k(t), wt),
+        )
+        let big_s0: U64 = Bits::rotate_right_u64(a, 28) ^ Bits::rotate_right_u64(a, 34) ^
+            Bits::rotate_right_u64(a, 39)
+        let maj: U64 = (a & b) ^ (a & c) ^ (b & c)
+        let temp2 = Bits::wrapping_add_u64(big_s0, maj)
+        hh = g
+        g = f
+        f = e
+        e = Bits::wrapping_add_u64(d, temp1)
+        d = c
+        c = b
+        b = a
+        a = Bits::wrapping_add_u64(temp1, temp2)
+    }
+    let r0 = Bits::wrapping_add_u64(pack_u64(h_lo[0], h_hi[0]), a)
+    let r1 = Bits::wrapping_add_u64(pack_u64(h_lo[1], h_hi[1]), b)
+    let r2 = Bits::wrapping_add_u64(pack_u64(h_lo[2], h_hi[2]), c)
+    let r3 = Bits::wrapping_add_u64(pack_u64(h_lo[3], h_hi[3]), d)
+    let r4 = Bits::wrapping_add_u64(pack_u64(h_lo[4], h_hi[4]), e)
+    let r5 = Bits::wrapping_add_u64(pack_u64(h_lo[5], h_hi[5]), f)
+    let r6 = Bits::wrapping_add_u64(pack_u64(h_lo[6], h_hi[6]), g)
+    let r7 = Bits::wrapping_add_u64(pack_u64(h_lo[7], h_hi[7]), hh)
+    h_lo[0] = r0 & 0xFFFFFFFF
+    h_hi[0] = (r0 >> 32) & 0xFFFFFFFF
+    h_lo[1] = r1 & 0xFFFFFFFF
+    h_hi[1] = (r1 >> 32) & 0xFFFFFFFF
+    h_lo[2] = r2 & 0xFFFFFFFF
+    h_hi[2] = (r2 >> 32) & 0xFFFFFFFF
+    h_lo[3] = r3 & 0xFFFFFFFF
+    h_hi[3] = (r3 >> 32) & 0xFFFFFFFF
+    h_lo[4] = r4 & 0xFFFFFFFF
+    h_hi[4] = (r4 >> 32) & 0xFFFFFFFF
+    h_lo[5] = r5 & 0xFFFFFFFF
+    h_hi[5] = (r5 >> 32) & 0xFFFFFFFF
+    h_lo[6] = r6 & 0xFFFFFFFF
+    h_hi[6] = (r6 >> 32) & 0xFFFFFFFF
+    h_lo[7] = r7 & 0xFFFFFFFF
+    h_hi[7] = (r7 >> 32) & 0xFFFFFFFF
+}
+
+-- Streaming zero-GC SHA-512 hasher state and operations.
+pub sub Sha512 {
+    use std/bits
+    use std/endian
+    use pkg as Crypto
+    use pkg/flat
+
+    -- Flat zero-GC SHA-512 streaming state (`328` bytes, C11 stack-allocated).
+    pub type(sub) nom Sha512(.{
+        var lo0: U32,
+        var lo1: U32,
+        var lo2: U32,
+        var lo3: U32,
+        var lo4: U32,
+        var lo5: U32,
+        var lo6: U32,
+        var lo7: U32,
+        var hi0: U32,
+        var hi1: U32,
+        var hi2: U32,
+        var hi3: U32,
+        var hi4: U32,
+        var hi5: U32,
+        var hi6: U32,
+        var hi7: U32,
+        var s0: Flat::U56,
+        var s1: Flat::U56,
+        var s2: Flat::U56,
+        var s3: Flat::U56,
+        var s4: Flat::U56,
+        var s5: Flat::U56,
+        var s6: Flat::U56,
+        var s7: Flat::U56,
+        var s8: Flat::U56,
+        var s9: Flat::U56,
+        var s10: Flat::U56,
+        var s11: Flat::U56,
+        var s12: Flat::U56,
+        var s13: Flat::U56,
+        var s14: Flat::U56,
+        var s15: Flat::U56,
+        var s16: Flat::U56,
+        var s17: Flat::U56,
+        var s18: Flat::U56,
+        var block_len: 0..=128,
+        var total_lo: U32,
+        var total_hi: U32,
+    })
+
+    ref fn get_slot(ref st: Sha512, si: 0..19) -> Flat::U56 {
+        match si {
+            0 -> st._.s0
+            1 -> st._.s1
+            2 -> st._.s2
+            3 -> st._.s3
+            4 -> st._.s4
+            5 -> st._.s5
+            6 -> st._.s6
+            7 -> st._.s7
+            8 -> st._.s8
+            9 -> st._.s9
+            10 -> st._.s10
+            11 -> st._.s11
+            12 -> st._.s12
+            13 -> st._.s13
+            14 -> st._.s14
+            15 -> st._.s15
+            16 -> st._.s16
+            17 -> st._.s17
+            _ -> st._.s18
+        }
+    }
+
+    mut fn set_slot(mut st: Sha512, si: 0..19, v: Flat::U56) -> () {
+        match si {
+            0 -> st._.s0 = v
+            1 -> st._.s1 = v
+            2 -> st._.s2 = v
+            3 -> st._.s3 = v
+            4 -> st._.s4 = v
+            5 -> st._.s5 = v
+            6 -> st._.s6 = v
+            7 -> st._.s7 = v
+            8 -> st._.s8 = v
+            9 -> st._.s9 = v
+            10 -> st._.s10 = v
+            11 -> st._.s11 = v
+            12 -> st._.s12 = v
+            13 -> st._.s13 = v
+            14 -> st._.s14 = v
+            15 -> st._.s15 = v
+            16 -> st._.s16 = v
+            17 -> st._.s17 = v
+            _ -> st._.s18 = v
+        }
+    }
+
+    ref fn get_b_u8(ref st: Sha512, idx: 0..128) -> U8 {
+        let si: 0..19 = idx / 7
+        Flat::u56_get_byte(get_slot(ref st, si), idx % 7)
+    }
+
+    mut fn set_b_u8(mut st: Sha512, idx: 0..128, val: U8) -> () {
+        let si: 0..19 = idx / 7
+        let old = get_slot(ref st, si)
+        set_slot(mut st, si, Flat::u56_set_byte(old, idx % 7, val))
+    }
+
+    mut fn compress_state(mut st: Sha512, ref block: []U8, offset: U62) -> () {
+        let mut h_lo: [8]U32 = [
+            st._.lo0,
+            st._.lo1,
+            st._.lo2,
+            st._.lo3,
+            st._.lo4,
+            st._.lo5,
+            st._.lo6,
+            st._.lo7,
+        ]
+        let mut h_hi: [8]U32 = [
+            st._.hi0,
+            st._.hi1,
+            st._.hi2,
+            st._.hi3,
+            st._.hi4,
+            st._.hi5,
+            st._.hi6,
+            st._.hi7,
+        ]
+        Super::compress_block_arr(mut h_lo, mut h_hi, ref block, offset)
+        st._.lo0 = h_lo[0]
+        st._.lo1 = h_lo[1]
+        st._.lo2 = h_lo[2]
+        st._.lo3 = h_lo[3]
+        st._.lo4 = h_lo[4]
+        st._.lo5 = h_lo[5]
+        st._.lo6 = h_lo[6]
+        st._.lo7 = h_lo[7]
+        st._.hi0 = h_hi[0]
+        st._.hi1 = h_hi[1]
+        st._.hi2 = h_hi[2]
+        st._.hi3 = h_hi[3]
+        st._.hi4 = h_hi[4]
+        st._.hi5 = h_hi[5]
+        st._.hi6 = h_hi[6]
+        st._.hi7 = h_hi[7]
+    }
+
+    pkg fn create_from_state(
+        lo0: U32,
+        lo1: U32,
+        lo2: U32,
+        lo3: U32,
+        lo4: U32,
+        lo5: U32,
+        lo6: U32,
+        lo7: U32,
+        hi0: U32,
+        hi1: U32,
+        hi2: U32,
+        hi3: U32,
+        hi4: U32,
+        hi5: U32,
+        hi6: U32,
+        hi7: U32,
+        total_lo: U32,
+        total_hi: U32,
+    ) -> new Sha512 {
+        Sha512::(.{
+            var lo0,
+            var lo1,
+            var lo2,
+            var lo3,
+            var lo4,
+            var lo5,
+            var lo6,
+            var lo7,
+            var hi0,
+            var hi1,
+            var hi2,
+            var hi3,
+            var hi4,
+            var hi5,
+            var hi6,
+            var hi7,
+            var s0: 0,
+            var s1: 0,
+            var s2: 0,
+            var s3: 0,
+            var s4: 0,
+            var s5: 0,
+            var s6: 0,
+            var s7: 0,
+            var s8: 0,
+            var s9: 0,
+            var s10: 0,
+            var s11: 0,
+            var s12: 0,
+            var s13: 0,
+            var s14: 0,
+            var s15: 0,
+            var s16: 0,
+            var s17: 0,
+            var s18: 0,
+            var block_len: 0,
+            var total_lo,
+            var total_hi,
+        })
+    }
+
+    -- Creates a fresh SHA-512 hasher (`@no(gc)`).
+    pub fn create() -> new Sha512 {
+        create_from_state(
+            0xf3bcc908,
+            0x84caa73b,
+            0xfe94f82b,
+            0x5f1d36f1,
+            0xade682d1,
+            0x2b3e6c1f,
+            0xfb41bd6b,
+            0x137e2179,
+            0x6a09e667,
+            0xbb67ae85,
+            0x3c6ef372,
+            0xa54ff53a,
+            0x510e527f,
+            0x9b05688c,
+            0x1f83d9ab,
+            0x5be0cd19,
+            0,
+            0,
+        )
+    }
+
+    -- Feeds `data` into `state` (`@no(gc)`).
+    pub mut fn update(mut state: Sha512, ref data: []U8) -> () {
+        let n = len(ref data)
+        if n == 0 {
+            return
+        }
+        let n_lo: U32 = n & 0xFFFFFFFF
+        let n_hi: U32 = (n >> 32) & 0xFFFFFFFF
+        let next_lo = Bits::wrapping_add_u32(state._.total_lo, n_lo)
+        let carry: U32 = if next_lo < state._.total_lo { 1 } else { 0 }
+        state._.total_lo = next_lo
+        state._.total_hi =
+            Bits::wrapping_add_u32(Bits::wrapping_add_u32(state._.total_hi, n_hi), carry)
+
+        var pos: U62 = 0
+        if state._.block_len > 0 {
+            let need: 0..=128 = 128 - state._.block_len
+            let take = if n < need { n } else { need }
+            let base = state._.block_len
+            for 0..take as i {
+                if base + i < 128 && i < n {
+                    set_b_u8(mut state, base + i, data[i])
+                }
+            }
+            let next_bl = base + take
+            if next_bl <= 128 {
+                state._.block_len = next_bl
+            }
+            pos = take
+            if state._.block_len == 128 {
+                let mut tmp: [128]U8 = [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ]
+                for 0..128 as i {
+                    tmp[i] = get_b_u8(ref state, i)
+                }
+                compress_state(mut state, ref tmp, 0)
+                state._.block_len = 0
+            }
+        }
+        let rem_after = n - pos
+        let full_blocks = rem_after / 128
+        for 0..full_blocks {
+            if pos + 128 <= n {
+                compress_state(mut state, ref data, pos)
+                pos += 128
+            }
+        }
+        let tail = n - pos
+        if tail > 0 && tail < 128 {
+            for 0..tail as i {
+                set_b_u8(mut state, i, data[pos + i])
+            }
+            state._.block_len = tail
+        }
+    }
+
+    -- Writes the 64-byte digest of `state` into `dst[offset..offset + 64]` without mutating `state` (`@no(gc)`).
+    pub mut fn finish_into(
+        ref state: Sha512,
+        mut dst: [n]U8,
+        offset: U62 = 0,
+    ) -> !<U62, Crypto::Error>
+    where -> Len<dst> == Len<Pre<dst>> {
+        if offset > len(ref dst) || 64 > len(ref dst) - offset {
+            return Err(Crypto::Error::BufferTooSmall)
+        }
+        let mut h_lo: [8]U32 = [
+            state._.lo0,
+            state._.lo1,
+            state._.lo2,
+            state._.lo3,
+            state._.lo4,
+            state._.lo5,
+            state._.lo6,
+            state._.lo7,
+        ]
+        let mut h_hi: [8]U32 = [
+            state._.hi0,
+            state._.hi1,
+            state._.hi2,
+            state._.hi3,
+            state._.hi4,
+            state._.hi5,
+            state._.hi6,
+            state._.hi7,
+        ]
+        let mut pad: [128]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        let bl = state._.block_len
+        for 0..bl as i {
+            pad[i] = get_b_u8(ref state, i)
+        }
+        if bl < 128 {
+            pad[bl] = 0x80
+        }
+        if bl >= 112 {
+            Super::compress_block_arr(mut h_lo, mut h_hi, ref pad, 0)
+            for 0..128 as i {
+                pad[i] = 0
+            }
+        }
+        let hi_bits_lo: U32 = state._.total_hi >> 29
+        let bit_lo: U32 = Bits::rotate_left_u32(state._.total_lo & 0x1FFFFFFF, 3)
+        let bit_hi: U32 = Bits::rotate_left_u32(state._.total_hi & 0x1FFFFFFF, 3) |
+            (state._.total_lo >> 29)
+        Endian::write_u32_be(mut pad, 112, 0)
+        Endian::write_u32_be(mut pad, 116, hi_bits_lo)
+        Endian::write_u32_be(mut pad, 120, bit_hi)
+        Endian::write_u32_be(mut pad, 124, bit_lo)
+        Super::compress_block_arr(mut h_lo, mut h_hi, ref pad, 0)
+        for 0..8 as i {
+            Endian::write_u32_be(mut dst, offset + i * 8, h_hi[i])
+            Endian::write_u32_be(mut dst, offset + i * 8 + 4, h_lo[i])
+        }
+        Ok(64)
+    }
+
+    -- Finalizes `state` and returns the 64-byte digest as immutable `bytes`.
+    pub ref fn finish(ref state: Sha512) -> bytes {
+        let mut out: []U8 = Array::repeat<U8>(0, 64)
+        match finish_into(ref state, mut out, offset: 0) {
+            Ok(_) -> Bytes::from_slice(ref out, 0, 64)
+            Err(_) -> bytes""
+        }
+    }
+}
+
+pub use Sha512::Sha512
+
+-- Computes one-shot SHA-512 of `data` into `dst[offset..offset + 64]` (`@no(gc)`).
+pub mut fn digest_into(
+    ref data: []U8,
+    mut dst: [n]U8,
+    offset: U62 = 0,
+) -> !<U62, Crypto::Error>
+where -> Len<dst> == Len<Pre<dst>> {
+    let mut h = Sha512::create()
+    Sha512::update(mut h, ref data)
+    Sha512::finish_into(ref h, mut dst, offset: offset)
+}
+
+-- Computes one-shot SHA-512 of `data`, returning a 64-byte `bytes` digest.
+pub fn digest(data: bytes) -> bytes {
+    let mut h = Sha512::create()
+    Sha512::update(mut h, data)
+    Sha512::finish(ref h)
+}

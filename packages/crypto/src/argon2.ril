@@ -1,0 +1,1491 @@
+-- Pure-Ril `@no(gc)` RFC 9106 Argon2id (v0x13) password hashing backed by manual `Sys::Buffer<U64>` memory.
+
+use std/bits
+use std/endian
+use std/sys
+use pkg as Crypto
+use pkg/flat
+
+-- Argon2id algorithm version (`0x13` = `19`).
+pub meta let VERSION: U32 = 19
+
+-- Argon2id tuning parameters (`memory_kib >= 8 * parallelism`, `iterations >= 1`, `parallelism >= 1`, `output_len >= 4`).
+pub type nom Params(.{
+    memory_kib: U32,
+    iterations: U32,
+    parallelism: U32,
+    output_len: U32,
+})
+
+-- OWASP interactive default parameters (`19 MiB`, `2` iterations, `1` lane, `32`-byte output).
+pub meta let INTERACTIVE_PARAMS: Params = Params::(.{
+    memory_kib: 19456,
+    iterations: 2,
+    parallelism: 1,
+    output_len: 32,
+})
+
+-- Low-memory parameters suitable for constrained environments and unit tests (`64 KiB`, `2` iterations, `1` lane, `32`-byte output).
+pub meta let LOW_MEMORY_PARAMS: Params = Params::(.{
+    memory_kib: 64,
+    iterations: 2,
+    parallelism: 1,
+    output_len: 32,
+})
+
+-- Private zero-GC BLAKE2b (1..=64 byte digest) required by RFC 9106 Argon2.
+fn blake2b_iv(i: 0..8) -> U64 {
+    match i {
+        0 -> 0x6a09e667f3bcc908
+        1 -> 0xbb67ae8584caa73b
+        2 -> 0x3c6ef372fe94f82b
+        3 -> 0xa54ff53a5f1d36f1
+        4 -> 0x510e527fade682d1
+        5 -> 0x9b05688c2b3e6c1f
+        6 -> 0x1f83d9abfb41bd6b
+        _ -> 0x5be0cd19137e2179
+    }
+}
+
+fn blake2b_sigma(r: 0..12, i: 0..16) -> 0..16 {
+    let row: 0..10 = r % 10
+    match row {
+        0 -> match i {
+            0 -> 0
+            1 -> 1
+            2 -> 2
+            3 -> 3
+            4 -> 4
+            5 -> 5
+            6 -> 6
+            7 -> 7
+            8 -> 8
+            9 -> 9
+            10 -> 10
+            11 -> 11
+            12 -> 12
+            13 -> 13
+            14 -> 14
+            _ -> 15
+        }
+        1 -> match i {
+            0 -> 14
+            1 -> 10
+            2 -> 4
+            3 -> 8
+            4 -> 9
+            5 -> 15
+            6 -> 13
+            7 -> 6
+            8 -> 1
+            9 -> 12
+            10 -> 0
+            11 -> 2
+            12 -> 11
+            13 -> 7
+            14 -> 5
+            _ -> 3
+        }
+        2 -> match i {
+            0 -> 11
+            1 -> 8
+            2 -> 12
+            3 -> 0
+            4 -> 5
+            5 -> 2
+            6 -> 15
+            7 -> 13
+            8 -> 10
+            9 -> 14
+            10 -> 3
+            11 -> 6
+            12 -> 7
+            13 -> 1
+            14 -> 9
+            _ -> 4
+        }
+        3 -> match i {
+            0 -> 7
+            1 -> 9
+            2 -> 3
+            3 -> 1
+            4 -> 13
+            5 -> 12
+            6 -> 11
+            7 -> 14
+            8 -> 2
+            9 -> 6
+            10 -> 5
+            11 -> 10
+            12 -> 4
+            13 -> 0
+            14 -> 15
+            _ -> 8
+        }
+        4 -> match i {
+            0 -> 9
+            1 -> 0
+            2 -> 5
+            3 -> 7
+            4 -> 2
+            5 -> 4
+            6 -> 10
+            7 -> 15
+            8 -> 14
+            9 -> 1
+            10 -> 11
+            11 -> 12
+            12 -> 6
+            13 -> 8
+            14 -> 3
+            _ -> 13
+        }
+        5 -> match i {
+            0 -> 2
+            1 -> 12
+            2 -> 6
+            3 -> 10
+            4 -> 0
+            5 -> 11
+            6 -> 8
+            7 -> 3
+            8 -> 4
+            9 -> 13
+            10 -> 7
+            11 -> 5
+            12 -> 15
+            13 -> 14
+            14 -> 1
+            _ -> 9
+        }
+        6 -> match i {
+            0 -> 12
+            1 -> 5
+            2 -> 1
+            3 -> 15
+            4 -> 14
+            5 -> 13
+            6 -> 4
+            7 -> 10
+            8 -> 0
+            9 -> 7
+            10 -> 6
+            11 -> 3
+            12 -> 9
+            13 -> 2
+            14 -> 8
+            _ -> 11
+        }
+        7 -> match i {
+            0 -> 13
+            1 -> 11
+            2 -> 7
+            3 -> 14
+            4 -> 12
+            5 -> 1
+            6 -> 3
+            7 -> 9
+            8 -> 5
+            9 -> 0
+            10 -> 15
+            11 -> 4
+            12 -> 8
+            13 -> 6
+            14 -> 2
+            _ -> 10
+        }
+        8 -> match i {
+            0 -> 6
+            1 -> 15
+            2 -> 14
+            3 -> 9
+            4 -> 11
+            5 -> 3
+            6 -> 0
+            7 -> 8
+            8 -> 12
+            9 -> 2
+            10 -> 13
+            11 -> 7
+            12 -> 1
+            13 -> 4
+            14 -> 10
+            _ -> 5
+        }
+        _ -> match i {
+            0 -> 10
+            1 -> 2
+            2 -> 8
+            3 -> 4
+            4 -> 7
+            5 -> 6
+            6 -> 1
+            7 -> 5
+            8 -> 15
+            9 -> 11
+            10 -> 9
+            11 -> 14
+            12 -> 3
+            13 -> 12
+            14 -> 13
+            _ -> 0
+        }
+    }
+}
+
+mut fn blake2b_g(mut v: [16]U64, a: 0..16, b: 0..16, c: 0..16, d: 0..16, x: U64, y: U64) -> () {
+    v[a] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[a], v[b]), x)
+    v[d] = Bits::rotate_right_u64(v[d] ^ v[a], 32)
+    v[c] = Bits::wrapping_add_u64(v[c], v[d])
+    v[b] = Bits::rotate_right_u64(v[b] ^ v[c], 24)
+    v[a] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[a], v[b]), y)
+    v[d] = Bits::rotate_right_u64(v[d] ^ v[a], 16)
+    v[c] = Bits::wrapping_add_u64(v[c], v[d])
+    v[b] = Bits::rotate_right_u64(v[b] ^ v[c], 63)
+}
+
+mut fn blake2b_compress(
+    mut h_lo: [8]U32,
+    mut h_hi: [8]U32,
+    ref block: []U8,
+    offset: U62,
+    t_lo: U64,
+    is_last: bool,
+) -> () {
+    if offset > len(ref block) || 128 > len(ref block) - offset {
+        return
+    }
+    let mut m: [16]U64 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for 0..16 as i {
+        m[i] = Endian::read_u64_le(ref block, offset + i * 8)
+    }
+    let mut h: [8]U64 = [0, 0, 0, 0, 0, 0, 0, 0]
+    for 0..8 as i {
+        let hi64: U64 = h_hi[i]
+        let lo64: U64 = h_lo[i]
+        h[i] = (hi64 << 32) | lo64
+    }
+    let mut v: [16]U64 = [
+        h[0],
+        h[1],
+        h[2],
+        h[3],
+        h[4],
+        h[5],
+        h[6],
+        h[7],
+        blake2b_iv(0),
+        blake2b_iv(1),
+        blake2b_iv(2),
+        blake2b_iv(3),
+        blake2b_iv(4) ^ t_lo,
+        blake2b_iv(5),
+        if is_last { blake2b_iv(6) ^ 0xFFFFFFFFFFFFFFFF } else { blake2b_iv(6) },
+        blake2b_iv(7),
+    ]
+    for 0..12 as r {
+        blake2b_g(mut v, 0, 4, 8, 12, m[blake2b_sigma(r, 0)], m[blake2b_sigma(r, 1)])
+        blake2b_g(mut v, 1, 5, 9, 13, m[blake2b_sigma(r, 2)], m[blake2b_sigma(r, 3)])
+        blake2b_g(mut v, 2, 6, 10, 14, m[blake2b_sigma(r, 4)], m[blake2b_sigma(r, 5)])
+        blake2b_g(mut v, 3, 7, 11, 15, m[blake2b_sigma(r, 6)], m[blake2b_sigma(r, 7)])
+        blake2b_g(mut v, 0, 5, 10, 15, m[blake2b_sigma(r, 8)], m[blake2b_sigma(r, 9)])
+        blake2b_g(mut v, 1, 6, 11, 12, m[blake2b_sigma(r, 10)], m[blake2b_sigma(r, 11)])
+        blake2b_g(mut v, 2, 7, 8, 13, m[blake2b_sigma(r, 12)], m[blake2b_sigma(r, 13)])
+        blake2b_g(mut v, 3, 4, 9, 14, m[blake2b_sigma(r, 14)], m[blake2b_sigma(r, 15)])
+    }
+    for 0..8 as i {
+        let nh = h[i] ^ v[i] ^ v[i + 8]
+        h_lo[i] = nh & 0xFFFFFFFF
+        h_hi[i] = (nh >> 32) & 0xFFFFFFFF
+    }
+}
+
+type nom Blake2b(.{
+    var lo0: U32,
+    var lo1: U32,
+    var lo2: U32,
+    var lo3: U32,
+    var lo4: U32,
+    var lo5: U32,
+    var lo6: U32,
+    var lo7: U32,
+    var hi0: U32,
+    var hi1: U32,
+    var hi2: U32,
+    var hi3: U32,
+    var hi4: U32,
+    var hi5: U32,
+    var hi6: U32,
+    var hi7: U32,
+    var s0: Flat::U56,
+    var s1: Flat::U56,
+    var s2: Flat::U56,
+    var s3: Flat::U56,
+    var s4: Flat::U56,
+    var s5: Flat::U56,
+    var s6: Flat::U56,
+    var s7: Flat::U56,
+    var s8: Flat::U56,
+    var s9: Flat::U56,
+    var s10: Flat::U56,
+    var s11: Flat::U56,
+    var s12: Flat::U56,
+    var s13: Flat::U56,
+    var s14: Flat::U56,
+    var s15: Flat::U56,
+    var s16: Flat::U56,
+    var s17: Flat::U56,
+    var s18: Flat::U56,
+    var buf_len: 0..=128,
+    var total_lo: U32,
+    var total_hi: U32,
+    out_len: 1..=64,
+})
+
+ref fn b2_get_slot(ref st: Blake2b, si: 0..19) -> Flat::U56 {
+    match si {
+        0 -> st._.s0
+        1 -> st._.s1
+        2 -> st._.s2
+        3 -> st._.s3
+        4 -> st._.s4
+        5 -> st._.s5
+        6 -> st._.s6
+        7 -> st._.s7
+        8 -> st._.s8
+        9 -> st._.s9
+        10 -> st._.s10
+        11 -> st._.s11
+        12 -> st._.s12
+        13 -> st._.s13
+        14 -> st._.s14
+        15 -> st._.s15
+        16 -> st._.s16
+        17 -> st._.s17
+        _ -> st._.s18
+    }
+}
+
+mut fn b2_set_slot(mut st: Blake2b, si: 0..19, v: Flat::U56) -> () {
+    match si {
+        0 -> st._.s0 = v
+        1 -> st._.s1 = v
+        2 -> st._.s2 = v
+        3 -> st._.s3 = v
+        4 -> st._.s4 = v
+        5 -> st._.s5 = v
+        6 -> st._.s6 = v
+        7 -> st._.s7 = v
+        8 -> st._.s8 = v
+        9 -> st._.s9 = v
+        10 -> st._.s10 = v
+        11 -> st._.s11 = v
+        12 -> st._.s12 = v
+        13 -> st._.s13 = v
+        14 -> st._.s14 = v
+        15 -> st._.s15 = v
+        16 -> st._.s16 = v
+        17 -> st._.s17 = v
+        _ -> st._.s18 = v
+    }
+}
+
+ref fn b2_get_u8(ref st: Blake2b, idx: 0..128) -> U8 {
+    let si: 0..19 = idx / 7
+    Flat::u56_get_byte(b2_get_slot(ref st, si), idx % 7)
+}
+
+mut fn b2_set_u8(mut st: Blake2b, idx: 0..128, val: U8) -> () {
+    let si: 0..19 = idx / 7
+    let old = b2_get_slot(ref st, si)
+    b2_set_slot(mut st, si, Flat::u56_set_byte(old, idx % 7, val))
+}
+
+mut fn blake2b_compress_state(
+    mut st: Blake2b,
+    ref block: []U8,
+    offset: U62,
+    t_lo: U64,
+    is_last: bool,
+) -> () {
+    let mut lo_a: [8]U32 = [
+        st._.lo0,
+        st._.lo1,
+        st._.lo2,
+        st._.lo3,
+        st._.lo4,
+        st._.lo5,
+        st._.lo6,
+        st._.lo7,
+    ]
+    let mut hi_a: [8]U32 = [
+        st._.hi0,
+        st._.hi1,
+        st._.hi2,
+        st._.hi3,
+        st._.hi4,
+        st._.hi5,
+        st._.hi6,
+        st._.hi7,
+    ]
+    blake2b_compress(mut lo_a, mut hi_a, ref block, offset, t_lo, is_last)
+    st._.lo0 = lo_a[0]
+    st._.lo1 = lo_a[1]
+    st._.lo2 = lo_a[2]
+    st._.lo3 = lo_a[3]
+    st._.lo4 = lo_a[4]
+    st._.lo5 = lo_a[5]
+    st._.lo6 = lo_a[6]
+    st._.lo7 = lo_a[7]
+    st._.hi0 = hi_a[0]
+    st._.hi1 = hi_a[1]
+    st._.hi2 = hi_a[2]
+    st._.hi3 = hi_a[3]
+    st._.hi4 = hi_a[4]
+    st._.hi5 = hi_a[5]
+    st._.hi6 = hi_a[6]
+    st._.hi7 = hi_a[7]
+}
+
+fn blake2b_create(out_len: 1..=64) -> new Blake2b {
+    let mut lo_a: [8]U32 = [0, 0, 0, 0, 0, 0, 0, 0]
+    let mut hi_a: [8]U32 = [0, 0, 0, 0, 0, 0, 0, 0]
+    for 0..8 as i {
+        let iv = blake2b_iv(i)
+        let w = if i == 0 { iv ^ (0x01010000 | out_len) } else { iv }
+        lo_a[i] = w & 0xFFFFFFFF
+        hi_a[i] = (w >> 32) & 0xFFFFFFFF
+    }
+    Blake2b::(.{
+        var lo0: lo_a[0],
+        var lo1: lo_a[1],
+        var lo2: lo_a[2],
+        var lo3: lo_a[3],
+        var lo4: lo_a[4],
+        var lo5: lo_a[5],
+        var lo6: lo_a[6],
+        var lo7: lo_a[7],
+        var hi0: hi_a[0],
+        var hi1: hi_a[1],
+        var hi2: hi_a[2],
+        var hi3: hi_a[3],
+        var hi4: hi_a[4],
+        var hi5: hi_a[5],
+        var hi6: hi_a[6],
+        var hi7: hi_a[7],
+        var s0: 0,
+        var s1: 0,
+        var s2: 0,
+        var s3: 0,
+        var s4: 0,
+        var s5: 0,
+        var s6: 0,
+        var s7: 0,
+        var s8: 0,
+        var s9: 0,
+        var s10: 0,
+        var s11: 0,
+        var s12: 0,
+        var s13: 0,
+        var s14: 0,
+        var s15: 0,
+        var s16: 0,
+        var s17: 0,
+        var s18: 0,
+        var buf_len: 0,
+        var total_lo: 0,
+        var total_hi: 0,
+        out_len,
+    })
+}
+
+mut fn blake2b_add_total(mut st: Blake2b, delta: U32) -> U64 {
+    let next_lo = Bits::wrapping_add_u32(st._.total_lo, delta)
+    if next_lo < st._.total_lo {
+        st._.total_hi = Bits::wrapping_add_u32(st._.total_hi, 1)
+    }
+    st._.total_lo = next_lo
+    let hi64: U64 = st._.total_hi
+    let lo64: U64 = st._.total_lo
+    (hi64 << 32) | lo64
+}
+
+mut fn blake2b_update(mut st: Blake2b, ref data: []U8) -> () {
+    let n = len(ref data)
+    for 0..n as i {
+        if st._.buf_len == 128 {
+            let t = blake2b_add_total(mut st, 128)
+            let mut tmp: [128]U8 = [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]
+            for 0..128 as bi {
+                tmp[bi] = b2_get_u8(ref st, bi)
+            }
+            blake2b_compress_state(mut st, ref tmp, 0, t, false)
+            st._.buf_len = 0
+        }
+        let bl = st._.buf_len
+        {
+            b2_set_u8(mut st, bl, data[i])
+            st._.buf_len = bl + 1
+        }
+    }
+}
+
+mut fn blake2b_update_u32_le(mut st: Blake2b, v: U32) -> () {
+    let mut tmp: [4]U8 = [0, 0, 0, 0]
+    Endian::write_u32_le(mut tmp, 0, v)
+    blake2b_update(mut st, ref tmp)
+}
+
+mut fn blake2b_finish_into(mut st: Blake2b, mut dst: [n]U8, offset: U62) -> ()
+where -> Len<dst> == Len<Pre<dst>> {
+    let bl = st._.buf_len
+    let t = blake2b_add_total(mut st, bl)
+    let mut tmp: [128]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    for 0..bl as i {
+        tmp[i] = b2_get_u8(ref st, i)
+    }
+    blake2b_compress_state(mut st, ref tmp, 0, t, true)
+    let mut full: [64]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    let lo_out: [8]U32 = [
+        st._.lo0,
+        st._.lo1,
+        st._.lo2,
+        st._.lo3,
+        st._.lo4,
+        st._.lo5,
+        st._.lo6,
+        st._.lo7,
+    ]
+    let hi_out: [8]U32 = [
+        st._.hi0,
+        st._.hi1,
+        st._.hi2,
+        st._.hi3,
+        st._.hi4,
+        st._.hi5,
+        st._.hi6,
+        st._.hi7,
+    ]
+    for 0..8 as i {
+        Endian::write_u32_le(mut full, i * 8, lo_out[i])
+        Endian::write_u32_le(mut full, i * 8 + 4, hi_out[i])
+    }
+    let out_n = st._.out_len
+    let dst_len = len(ref dst)
+    for 0..out_n as i {
+        if i < 64 && offset < dst_len && i < dst_len - offset {
+            dst[offset + i] = full[i]
+        }
+    }
+}
+
+-- RFC 9106 variable-length hash `H'(out_len, seed)` into `dst[0..out_len]`.
+mut fn h_prime_into(ref seed: []U8, out_len: U32, mut dst: [n]U8) -> ()
+where -> Len<dst> == Len<Pre<dst>> {
+    if out_len == 0 {
+        return
+    }
+    if out_len <= 64 {
+        let len_clamped: 1..=64 = out_len
+        let mut h = blake2b_create(len_clamped)
+        blake2b_update_u32_le(mut h, out_len)
+        blake2b_update(mut h, ref seed)
+        blake2b_finish_into(mut h, mut dst, 0)
+        return
+    }
+    let mut v: [64]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    let mut h0 = blake2b_create(64)
+    blake2b_update_u32_le(mut h0, out_len)
+    blake2b_update(mut h0, ref seed)
+    blake2b_finish_into(mut h0, mut v, 0)
+    let dst_len = len(ref dst)
+    for 0..32 as i {
+        if i < dst_len {
+            dst[i] = v[i]
+        }
+    }
+    var pos: U32 = 32
+    var rem: U32 = out_len - 32
+    loop
+    where pos + rem == out_len {
+        if rem <= 64 {
+            let tail_len: 1..=64 = rem
+            let mut ht = blake2b_create(tail_len)
+            blake2b_update(mut ht, ref v)
+            if pos <= dst_len {
+                blake2b_finish_into(mut ht, mut dst, pos)
+            }
+            break
+        }
+        let mut hn = blake2b_create(64)
+        blake2b_update(mut hn, ref v)
+        blake2b_finish_into(mut hn, mut v, 0)
+        for 0..32 as i {
+            if pos + i < dst_len {
+                dst[pos + i] = v[i]
+            }
+        }
+        pos += 32
+        rem -= 32
+        recur()
+    }
+}
+
+-- Argon2 GB mixing function (`a + b + 2 * lo32(a) * lo32(b)` with BLAKE2b rotations).
+fn mul_lo32_x2(a: U64, b: U64) -> U64 {
+    let al: U64 = a & 0xFFFFFFFF
+    let bl: U64 = b & 0xFFFFFFFF
+    let prod = Bits::wrapping_mul_u64(al, bl)
+    Bits::wrapping_add_u64(prod, prod)
+}
+
+mut fn argon2_gb(mut v: [16]U64, a: 0..16, b: 0..16, c: 0..16, d: 0..16) -> () {
+    v[a] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[a], v[b]), mul_lo32_x2(v[a], v[b]))
+    v[d] = Bits::rotate_right_u64(v[d] ^ v[a], 32)
+    v[c] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[c], v[d]), mul_lo32_x2(v[c], v[d]))
+    v[b] = Bits::rotate_right_u64(v[b] ^ v[c], 24)
+    v[a] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[a], v[b]), mul_lo32_x2(v[a], v[b]))
+    v[d] = Bits::rotate_right_u64(v[d] ^ v[a], 16)
+    v[c] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[c], v[d]), mul_lo32_x2(v[c], v[d]))
+    v[b] = Bits::rotate_right_u64(v[b] ^ v[c], 63)
+}
+
+mut fn permute_p16(mut v: [16]U64) -> () {
+    argon2_gb(mut v, 0, 4, 8, 12)
+    argon2_gb(mut v, 1, 5, 9, 13)
+    argon2_gb(mut v, 2, 6, 10, 14)
+    argon2_gb(mut v, 3, 7, 11, 15)
+    argon2_gb(mut v, 0, 5, 10, 15)
+    argon2_gb(mut v, 1, 6, 11, 12)
+    argon2_gb(mut v, 2, 7, 8, 13)
+    argon2_gb(mut v, 3, 4, 9, 14)
+}
+
+-- Argon2 compression `G(X, Y)` operating on 128-word blocks in a flat `Sys::Buffer<U64>`.
+-- `work_base` must point to 256 scratch `U64` words (128 for `R`, 128 for `Z`).
+mut fn argon2_compress_in_buf(
+    mut mem: Sys::Buffer<U64>,
+    x_base: U62,
+    y_base: U62,
+    dst_base: U62,
+    work_r: U62,
+    work_z: U62,
+    xor_dst: bool,
+) -> () {
+    let mlen = len(ref mem)
+    if x_base > mlen || 128 > mlen - x_base || y_base > mlen || 128 > mlen - y_base ||
+        dst_base > mlen ||
+        128 > mlen - dst_base ||
+        work_r > mlen ||
+        128 > mlen - work_r ||
+        work_z > mlen ||
+        128 > mlen - work_z {
+        return
+    }
+    for 0..128 as i {
+        let r = mem[x_base + i] ^ mem[y_base + i]
+        mem[work_r + i] = r
+        mem[work_z + i] = r
+    }
+    let mut tmp: [16]U64 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    -- Row-wise P over 8 rows of 16 words.
+    for 0..8 as row {
+        let rbase = work_z + row * 16
+        for 0..16 as k {
+            tmp[k] = mem[rbase + k]
+        }
+        permute_p16(mut tmp)
+        for 0..16 as k {
+            mem[rbase + k] = tmp[k]
+        }
+    }
+    -- Column-wise P over 8 pairs of columns (`2*col`, `2*col + 1`) across all 8 rows.
+    for 0..8 as col {
+        for 0..8 as row {
+            let idx = work_z + row * 16 + col * 2
+            tmp[row * 2] = mem[idx]
+            tmp[row * 2 + 1] = mem[idx + 1]
+        }
+        permute_p16(mut tmp)
+        for 0..8 as row {
+            let idx = work_z + row * 16 + col * 2
+            mem[idx] = tmp[row * 2]
+            mem[idx + 1] = tmp[row * 2 + 1]
+        }
+    }
+    for 0..128 as i {
+        let val = mem[work_z + i] ^ mem[work_r + i]
+        if xor_dst {
+            mem[dst_base + i] = mem[dst_base + i] ^ val
+        } else {
+            mem[dst_base + i] = val
+        }
+    }
+}
+
+-- Generates one 128-word Argon2i pseudo-random address block at `addr_base`.
+mut fn next_argon2i_addresses(
+    mut mem: Sys::Buffer<U64>,
+    zero_base: U62,
+    input_base: U62,
+    addr_base: U62,
+    work_r: U62,
+    work_z: U62,
+    pass: U32,
+    lane: U32,
+    slice: U32,
+    m_prime: U32,
+    passes: U32,
+    counter: U32,
+) -> () {
+    let mlen = len(ref mem)
+    if input_base > mlen || 128 > mlen - input_base || addr_base > mlen || 128 > mlen - addr_base {
+        return
+    }
+    for 0..128 as i {
+        mem[input_base + i] = 0
+    }
+    mem[input_base] = pass
+    mem[input_base + 1] = lane
+    mem[input_base + 2] = slice
+    mem[input_base + 3] = m_prime
+    mem[input_base + 4] = passes
+    mem[input_base + 5] = 2 -- Argon2id = 2
+    mem[input_base + 6] = counter
+    argon2_compress_in_buf(mut mem, zero_base, input_base, addr_base, work_r, work_z, false)
+    argon2_compress_in_buf(mut mem, zero_base, addr_base, addr_base, work_r, work_z, false)
+}
+
+-- Computes RFC 9106 Argon2id (with optional secret key and associated data) into `out[0..params._.output_len]` (`@no(gc)`).
+pub mut fn hash_with_ad_into(
+    ref password: []U8,
+    ref salt: []U8,
+    ref secret: []U8,
+    ref associated_data: []U8,
+    params: Params,
+    mut out: [n]U8,
+) -> !<U62, Crypto::Error>
+where -> Len<out> == Len<Pre<out>> {
+    let p = params._.parallelism
+    let t_cost = params._.iterations
+    let m_cost = params._.memory_kib
+    let tag_len = params._.output_len
+    if p == 0 || t_cost == 0 || tag_len < 4 || p > 1024 {
+        return Err(Crypto::Error::InvalidParameter)
+    }
+    if m_cost < 8 * p {
+        return Err(Crypto::Error::InvalidParameter)
+    }
+    if len(ref salt) < 8 {
+        return Err(Crypto::Error::InvalidParameter)
+    }
+    if tag_len > len(ref out) {
+        return Err(Crypto::Error::BufferTooSmall)
+    }
+    let sync_points: U32 = 4
+    let segment_len: U32 = m_cost / (sync_points * p)
+    let lane_len: U32 = segment_len * sync_points
+    let m_prime_u62: U62 = lane_len * p
+    if m_prime_u62 > 0xFFFFFFFF {
+        return Err(Crypto::Error::InvalidParameter)
+    }
+    let m_prime: U32 = m_prime_u62
+    -- Allocate `m_prime` blocks + 5 scratch blocks (`zero`, `input`, `addr`, `work_r`, `work_z`).
+    let total_blocks: U62 = m_prime_u62 + 5
+    if total_blocks > 36028797018963967 {
+        return Err(Crypto::Error::OutOfMemory)
+    }
+    let total_words: U62 = total_blocks * 128
+    let Ok(mut mem) = Sys::Buffer::alloc<U64>(total_words, 0) else {
+        return Err(Crypto::Error::OutOfMemory)
+    }
+    defer {
+        Sys::Buffer::fill(mut mem, 0)
+        Sys::Buffer::free(mem)
+    }
+    let zero_base: U62 = m_prime_u62 * 128
+    let input_base: U62 = (m_prime_u62 + 1) * 128
+    let addr_base: U62 = (m_prime_u62 + 2) * 128
+    let work_r: U62 = (m_prime_u62 + 3) * 128
+    let work_z: U62 = (m_prime_u62 + 4) * 128
+
+    -- Compute 64-byte initial hash H0.
+    let mut h0_st = blake2b_create(64)
+    blake2b_update_u32_le(mut h0_st, p)
+    blake2b_update_u32_le(mut h0_st, tag_len)
+    blake2b_update_u32_le(mut h0_st, m_cost)
+    blake2b_update_u32_le(mut h0_st, t_cost)
+    blake2b_update_u32_le(mut h0_st, VERSION)
+    blake2b_update_u32_le(mut h0_st, 2) -- Argon2id = 2
+    blake2b_update_u32_le(mut h0_st, len(ref password) & 0xFFFFFFFF)
+    blake2b_update(mut h0_st, ref password)
+    blake2b_update_u32_le(mut h0_st, len(ref salt) & 0xFFFFFFFF)
+    blake2b_update(mut h0_st, ref salt)
+    blake2b_update_u32_le(mut h0_st, len(ref secret) & 0xFFFFFFFF)
+    blake2b_update(mut h0_st, ref secret)
+    blake2b_update_u32_le(mut h0_st, len(ref associated_data) & 0xFFFFFFFF)
+    blake2b_update(mut h0_st, ref associated_data)
+    let mut h0_seed: [72]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    blake2b_finish_into(mut h0_st, mut h0_seed, 0)
+
+    -- Scratch 1024-byte buffer in zero-GC manual memory for H'(1024, ...).
+    let Ok(mut blk_bytes) = Sys::Buffer::alloc<U8>(1024, 0) else {
+        return Err(Crypto::Error::OutOfMemory)
+    }
+    defer {
+        Sys::Buffer::fill(mut blk_bytes, 0)
+        Sys::Buffer::free(blk_bytes)
+    }
+
+    -- Fill first two blocks of every lane: B[lane][0] and B[lane][1].
+    for 0..p as lane {
+        let lane_u62: U62 = lane
+        for 0..2 as blk_idx {
+            Endian::write_u32_le(mut h0_seed, 64, blk_idx)
+            Endian::write_u32_le(mut h0_seed, 68, lane)
+            h_prime_into(ref h0_seed, 1024, mut blk_bytes)
+            let base: U62 = (lane_u62 * lane_len + blk_idx) * 128
+            for 0..128 as w {
+                if base < len(ref mem) && w < len(ref mem) - base &&
+                    w * 8 + 8 <= len(ref blk_bytes) {
+                    mem[base + w] = Endian::read_u64_le(ref blk_bytes, w * 8)
+                }
+            }
+        }
+    }
+    Crypto::zeroize(mut h0_seed)
+
+    -- Execute `t_cost` passes across 4 slices and `p` lanes.
+    for 0..t_cost as pass {
+        for 0..4 as slice {
+            let data_independent = pass == 0 && slice < 2
+            for 0..p as lane {
+                let lane_u62: U62 = lane
+                let start_idx: U32 = if pass == 0 && slice == 0 { 2 } else { 0 }
+                var addr_counter: U32 = 0
+                if data_independent {
+                    addr_counter = 1
+                    next_argon2i_addresses(
+                        mut mem,
+                        zero_base,
+                        input_base,
+                        addr_base,
+                        work_r,
+                        work_z,
+                        pass,
+                        lane,
+                        slice,
+                        m_prime,
+                        t_cost,
+                        addr_counter,
+                    )
+                }
+                for start_idx..segment_len as idx {
+                    let cur_col: U32 = slice * segment_len + idx
+                    let prev_col: U32 = if cur_col == 0 { lane_len - 1 } else { cur_col - 1 }
+                    let prev_base: U62 = (lane_u62 * lane_len + prev_col) * 128
+                    let cur_base: U62 = (lane_u62 * lane_len + cur_col) * 128
+
+                    let pseudo_rand: U64 = if data_independent {
+                        let a_idx: 0..128 = idx % 128
+                        if a_idx == 0 && idx > 0 {
+                            addr_counter += 1
+                            next_argon2i_addresses(
+                                mut mem,
+                                zero_base,
+                                input_base,
+                                addr_base,
+                                work_r,
+                                work_z,
+                                pass,
+                                lane,
+                                slice,
+                                m_prime,
+                                t_cost,
+                                addr_counter,
+                            )
+                        }
+                        if addr_base < len(ref mem) && a_idx < len(ref mem) - addr_base {
+                            mem[addr_base + a_idx]
+                        } else {
+                            0
+                        }
+                    } else {
+                        if prev_base < len(ref mem) { mem[prev_base] } else { 0 }
+                    }
+
+                    let j1: U64 = pseudo_rand & 0xFFFFFFFF
+                    let j2: U32 = (pseudo_rand >> 32) & 0xFFFFFFFF
+                    let ref_lane: U32 = if pass == 0 && slice == 0 { lane } else { j2 % p }
+                    let same_lane = ref_lane == lane
+
+                    let ref_area: U32 = if pass == 0 {
+                        match {
+                            slice == 0 -> if idx > 0 { idx - 1 } else { 0 }
+                            same_lane -> slice * segment_len + idx - 1
+                            idx == 0 -> slice * segment_len - 1
+                            _ -> slice * segment_len
+                        }
+                    } else {
+                        match {
+                            same_lane -> lane_len - segment_len + idx - 1
+                            idx == 0 -> lane_len - segment_len - 1
+                            _ -> lane_len - segment_len
+                        }
+                    }
+
+                    let x_prod: U64 = Bits::wrapping_mul_u64(j1, j1) >> 32
+                    let area64: U64 = ref_area
+                    let y_prod: U64 = Bits::wrapping_mul_u64(area64, x_prod) >> 32
+                    let rel_pos: U32 = if ref_area > 0 && y_prod < area64 {
+                        (area64 - 1 - y_prod) & 0xFFFFFFFF
+                    } else {
+                        0
+                    }
+
+                    let start_pos: U32 = if pass == 0 || slice == 3 {
+                        0
+                    } else {
+                        (slice + 1) * segment_len
+                    }
+                    let ref_col: U32 = (start_pos + rel_pos) % lane_len
+                    let ref_lane_u62: U62 = ref_lane
+                    let ref_base: U62 = (ref_lane_u62 * lane_len + ref_col) * 128
+
+                    argon2_compress_in_buf(
+                        mut mem,
+                        prev_base,
+                        ref_base,
+                        cur_base,
+                        work_r,
+                        work_z,
+                        pass > 0,
+                    )
+                }
+            }
+        }
+    }
+
+    -- Finalize: XOR the last column of all lanes into `work_r`, serialize LE, and run `H'(tag_len, C)`.
+    let last_col: U62 = lane_len - 1
+    for 0..128 as w {
+        var acc: U64 = 0
+        for 0..p as lane {
+            let lane_u62: U62 = lane
+            let idx = (lane_u62 * lane_len + last_col) * 128 + w
+            if idx < len(ref mem) {
+                acc ^= mem[idx]
+            }
+        }
+        Endian::write_u64_le(mut blk_bytes, w * 8, acc)
+    }
+    h_prime_into(ref blk_bytes, tag_len, mut out)
+    Ok(tag_len)
+}
+
+-- Computes RFC 9106 Argon2id hash of `password` and `salt` into `out` (`@no(gc)`).
+pub mut fn hash_into(
+    ref password: []U8,
+    ref salt: []U8,
+    params: Params,
+    mut out: [n]U8,
+) -> !<U62, Crypto::Error>
+where -> Len<out> == Len<Pre<out>> {
+    let empty: [0]U8 = []
+    hash_with_ad_into(ref password, ref salt, empty, empty, params, mut out)
+}
+
+-- Computes RFC 9106 Argon2id hash of `password` and `salt`, returning `params._.output_len` bytes.
+pub fn hash(password: bytes, salt: bytes, params: Params = INTERACTIVE_PARAMS)
+    -> !<bytes, Crypto::Error> {
+    let out_len: U62 = params._.output_len
+    if out_len < 4 {
+        return Err(Crypto::Error::InvalidParameter)
+    }
+    let mut out: []U8 = Array::repeat<U8>(0, out_len)
+    hash_into(password, salt, params, mut out)?
+    Ok(Bytes::from_slice(ref out, 0, out_len))
+}
+
+-- Verifies `password` against `expected_hash` in constant time (`@no(gc)`).
+pub ref fn verify(
+    ref password: []U8,
+    ref salt: []U8,
+    ref expected_hash: []U8,
+    params: Params,
+) -> !<bool, Crypto::Error> {
+    let out_len: U62 = params._.output_len
+    if len(ref expected_hash) != out_len {
+        return Ok(false)
+    }
+    let Ok(mut computed) = Sys::Buffer::alloc<U8>(out_len, 0) else {
+        return Err(Crypto::Error::OutOfMemory)
+    }
+    defer {
+        Sys::Buffer::fill(mut computed, 0)
+        Sys::Buffer::free(computed)
+    }
+    hash_into(ref password, ref salt, params, mut computed)?
+    Ok(Crypto::constant_time_eq(ref computed, ref expected_hash))
+}

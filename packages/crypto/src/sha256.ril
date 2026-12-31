@@ -1,0 +1,579 @@
+-- Pure-Ril `@no(gc)` FIPS 180-4 SHA-256 streaming and one-shot hash.
+
+use std/bits
+use std/endian
+use pkg as Crypto
+use pkg/flat
+
+-- SHA-256 digest length in bytes (`32`).
+pub meta let DIGEST_LEN: U62 = 32
+
+-- SHA-256 internal block size in bytes (`64`).
+pub meta let BLOCK_LEN: U62 = 64
+
+fn round_k(i: 0..64) -> U32 {
+    match i {
+        0 -> 0x428a2f98
+        1 -> 0x71374491
+        2 -> 0xb5c0fbcf
+        3 -> 0xe9b5dba5
+        4 -> 0x3956c25b
+        5 -> 0x59f111f1
+        6 -> 0x923f82a4
+        7 -> 0xab1c5ed5
+        8 -> 0xd807aa98
+        9 -> 0x12835b01
+        10 -> 0x243185be
+        11 -> 0x550c7dc3
+        12 -> 0x72be5d74
+        13 -> 0x80deb1fe
+        14 -> 0x9bdc06a7
+        15 -> 0xc19bf174
+        16 -> 0xe49b69c1
+        17 -> 0xefbe4786
+        18 -> 0x0fc19dc6
+        19 -> 0x240ca1cc
+        20 -> 0x2de92c6f
+        21 -> 0x4a7484aa
+        22 -> 0x5cb0a9dc
+        23 -> 0x76f988da
+        24 -> 0x983e5152
+        25 -> 0xa831c66d
+        26 -> 0xb00327c8
+        27 -> 0xbf597fc7
+        28 -> 0xc6e00bf3
+        29 -> 0xd5a79147
+        30 -> 0x06ca6351
+        31 -> 0x14292967
+        32 -> 0x27b70a85
+        33 -> 0x2e1b2138
+        34 -> 0x4d2c6dfc
+        35 -> 0x53380d13
+        36 -> 0x650a7354
+        37 -> 0x766a0abb
+        38 -> 0x81c2c92e
+        39 -> 0x92722c85
+        40 -> 0xa2bfe8a1
+        41 -> 0xa81a664b
+        42 -> 0xc24b8b70
+        43 -> 0xc76c51a3
+        44 -> 0xd192e819
+        45 -> 0xd6990624
+        46 -> 0xf40e3585
+        47 -> 0x106aa070
+        48 -> 0x19a4c116
+        49 -> 0x1e376c08
+        50 -> 0x2748774c
+        51 -> 0x34b0bcb5
+        52 -> 0x391c0cb3
+        53 -> 0x4ed8aa4a
+        54 -> 0x5b9cca4f
+        55 -> 0x682e6ff3
+        56 -> 0x748f82ee
+        57 -> 0x78a5636f
+        58 -> 0x84c87814
+        59 -> 0x8cc70208
+        60 -> 0x90befffa
+        61 -> 0xa4506ceb
+        62 -> 0xbef9a3f7
+        _ -> 0xc67178f2
+    }
+}
+
+pkg mut fn compress_block_arr(mut h: [8]U32, ref block: []U8, offset: U62) -> () {
+    if offset > len(ref block) || 64 > len(ref block) - offset {
+        return
+    }
+    let mut w: [16]U32 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for 0..16 as i {
+        w[i] = Endian::read_u32_be(ref block, offset + i * 4)
+    }
+    var a = h[0]
+    var b = h[1]
+    var c = h[2]
+    var d = h[3]
+    var e = h[4]
+    var f = h[5]
+    var g = h[6]
+    var hh = h[7]
+    for 0..64 as t {
+        let wt: U32 = if t < 16 {
+            w[t]
+        } else {
+            let idx: 0..16 = t & 15
+            let w15 = w[(t - 15) & 15]
+            let w2 = w[(t - 2) & 15]
+            let s0: U32 = Bits::rotate_right_u32(w15, 7) ^ Bits::rotate_right_u32(w15, 18) ^
+                (w15 >> 3)
+            let s1: U32 = Bits::rotate_right_u32(w2, 17) ^ Bits::rotate_right_u32(w2, 19) ^
+                (w2 >> 10)
+            let next = Bits::wrapping_add_u32(
+                Bits::wrapping_add_u32(w[idx], s0),
+                Bits::wrapping_add_u32(w[(t - 7) & 15], s1),
+            )
+            w[idx] = next
+            next
+        }
+        let big_s1: U32 = Bits::rotate_right_u32(e, 6) ^ Bits::rotate_right_u32(e, 11) ^
+            Bits::rotate_right_u32(e, 25)
+        let ch: U32 = (e & f) ^ ((e ^ 0xFFFFFFFF) & g)
+        let temp1 = Bits::wrapping_add_u32(
+            Bits::wrapping_add_u32(Bits::wrapping_add_u32(hh, big_s1), ch),
+            Bits::wrapping_add_u32(round_k(t), wt),
+        )
+        let big_s0: U32 = Bits::rotate_right_u32(a, 2) ^ Bits::rotate_right_u32(a, 13) ^
+            Bits::rotate_right_u32(a, 22)
+        let maj: U32 = (a & b) ^ (a & c) ^ (b & c)
+        let temp2 = Bits::wrapping_add_u32(big_s0, maj)
+        hh = g
+        g = f
+        f = e
+        e = Bits::wrapping_add_u32(d, temp1)
+        d = c
+        c = b
+        b = a
+        a = Bits::wrapping_add_u32(temp1, temp2)
+    }
+    h[0] = Bits::wrapping_add_u32(h[0], a)
+    h[1] = Bits::wrapping_add_u32(h[1], b)
+    h[2] = Bits::wrapping_add_u32(h[2], c)
+    h[3] = Bits::wrapping_add_u32(h[3], d)
+    h[4] = Bits::wrapping_add_u32(h[4], e)
+    h[5] = Bits::wrapping_add_u32(h[5], f)
+    h[6] = Bits::wrapping_add_u32(h[6], g)
+    h[7] = Bits::wrapping_add_u32(h[7], hh)
+}
+
+-- Streaming zero-GC SHA-256 hasher state and operations.
+pub sub Sha256 {
+    use std/bits
+    use std/endian
+    use pkg as Crypto
+    use pkg/flat
+
+    -- Flat zero-GC SHA-256 streaming state (`240` bytes, C11 stack-allocated).
+    pub type(sub) nom Sha256(.{
+        var h0: U32,
+        var h1: U32,
+        var h2: U32,
+        var h3: U32,
+        var h4: U32,
+        var h5: U32,
+        var h6: U32,
+        var h7: U32,
+        var b0: U32,
+        var b1: U32,
+        var b2: U32,
+        var b3: U32,
+        var b4: U32,
+        var b5: U32,
+        var b6: U32,
+        var b7: U32,
+        var b8: U32,
+        var b9: U32,
+        var b10: U32,
+        var b11: U32,
+        var b12: U32,
+        var b13: U32,
+        var b14: U32,
+        var b15: U32,
+        var block_len: 0..=64,
+        var total_lo: U32,
+        var total_hi: U32,
+    })
+
+    ref fn get_b_u32(ref st: Sha256, idx: 0..16) -> U32 {
+        match idx {
+            0 -> st._.b0
+            1 -> st._.b1
+            2 -> st._.b2
+            3 -> st._.b3
+            4 -> st._.b4
+            5 -> st._.b5
+            6 -> st._.b6
+            7 -> st._.b7
+            8 -> st._.b8
+            9 -> st._.b9
+            10 -> st._.b10
+            11 -> st._.b11
+            12 -> st._.b12
+            13 -> st._.b13
+            14 -> st._.b14
+            _ -> st._.b15
+        }
+    }
+
+    mut fn set_b_u32(mut st: Sha256, idx: 0..16, v: U32) -> () {
+        match idx {
+            0 -> st._.b0 = v
+            1 -> st._.b1 = v
+            2 -> st._.b2 = v
+            3 -> st._.b3 = v
+            4 -> st._.b4 = v
+            5 -> st._.b5 = v
+            6 -> st._.b6 = v
+            7 -> st._.b7 = v
+            8 -> st._.b8 = v
+            9 -> st._.b9 = v
+            10 -> st._.b10 = v
+            11 -> st._.b11 = v
+            12 -> st._.b12 = v
+            13 -> st._.b13 = v
+            14 -> st._.b14 = v
+            _ -> st._.b15 = v
+        }
+    }
+
+    ref fn get_b_u8(ref st: Sha256, idx: 0..64) -> U8 {
+        let wi: 0..16 = idx / 4
+        Flat::u32_get_byte(get_b_u32(ref st, wi), idx % 4)
+    }
+
+    mut fn set_b_u8(mut st: Sha256, idx: 0..64, val: U8) -> () {
+        let wi: 0..16 = idx / 4
+        let old = get_b_u32(ref st, wi)
+        set_b_u32(mut st, wi, Flat::u32_set_byte(old, idx % 4, val))
+    }
+
+    mut fn compress_state(mut st: Sha256, ref block: []U8, offset: U62) -> () {
+        let mut h: [8]U32 = [
+            st._.h0,
+            st._.h1,
+            st._.h2,
+            st._.h3,
+            st._.h4,
+            st._.h5,
+            st._.h6,
+            st._.h7,
+        ]
+        Super::compress_block_arr(mut h, ref block, offset)
+        st._.h0 = h[0]
+        st._.h1 = h[1]
+        st._.h2 = h[2]
+        st._.h3 = h[3]
+        st._.h4 = h[4]
+        st._.h5 = h[5]
+        st._.h6 = h[6]
+        st._.h7 = h[7]
+    }
+
+    pkg fn create_from_state(
+        h0: U32,
+        h1: U32,
+        h2: U32,
+        h3: U32,
+        h4: U32,
+        h5: U32,
+        h6: U32,
+        h7: U32,
+        total_lo: U32,
+        total_hi: U32,
+    ) -> new Sha256 {
+        Sha256::(.{
+            var h0,
+            var h1,
+            var h2,
+            var h3,
+            var h4,
+            var h5,
+            var h6,
+            var h7,
+            var b0: 0,
+            var b1: 0,
+            var b2: 0,
+            var b3: 0,
+            var b4: 0,
+            var b5: 0,
+            var b6: 0,
+            var b7: 0,
+            var b8: 0,
+            var b9: 0,
+            var b10: 0,
+            var b11: 0,
+            var b12: 0,
+            var b13: 0,
+            var b14: 0,
+            var b15: 0,
+            var block_len: 0,
+            var total_lo,
+            var total_hi,
+        })
+    }
+
+    -- Creates a fresh SHA-256 hasher (`@no(gc)`).
+    pub fn create() -> new Sha256 {
+        create_from_state(
+            0x6a09e667,
+            0xbb67ae85,
+            0x3c6ef372,
+            0xa54ff53a,
+            0x510e527f,
+            0x9b05688c,
+            0x1f83d9ab,
+            0x5be0cd19,
+            0,
+            0,
+        )
+    }
+
+    -- Feeds `data` into `state` (`@no(gc)`).
+    pub mut fn update(mut state: Sha256, ref data: []U8) -> () {
+        let n = len(ref data)
+        if n == 0 {
+            return
+        }
+        let n_lo: U32 = n & 0xFFFFFFFF
+        let n_hi: U32 = (n >> 32) & 0xFFFFFFFF
+        let next_lo = Bits::wrapping_add_u32(state._.total_lo, n_lo)
+        let carry: U32 = if next_lo < state._.total_lo { 1 } else { 0 }
+        state._.total_lo = next_lo
+        state._.total_hi =
+            Bits::wrapping_add_u32(Bits::wrapping_add_u32(state._.total_hi, n_hi), carry)
+
+        var pos: U62 = 0
+        if state._.block_len > 0 {
+            let need: 0..=64 = 64 - state._.block_len
+            let take = if n < need { n } else { need }
+            let base = state._.block_len
+            for 0..take as i {
+                if base + i < 64 && i < n {
+                    set_b_u8(mut state, base + i, data[i])
+                }
+            }
+            let next_bl = base + take
+            if next_bl <= 64 {
+                state._.block_len = next_bl
+            }
+            pos = take
+            if state._.block_len == 64 {
+                let mut tmp: [64]U8 = [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ]
+                for 0..16 as i {
+                    Endian::write_u32_le(mut tmp, i * 4, get_b_u32(ref state, i))
+                }
+                compress_state(mut state, ref tmp, 0)
+                state._.block_len = 0
+            }
+        }
+        let rem_after = n - pos
+        let full_blocks = rem_after / 64
+        for 0..full_blocks {
+            if pos + 64 <= n {
+                compress_state(mut state, ref data, pos)
+                pos += 64
+            }
+        }
+        let tail = n - pos
+        if tail > 0 && tail < 64 {
+            for 0..tail as i {
+                set_b_u8(mut state, i, data[pos + i])
+            }
+            state._.block_len = tail
+        }
+    }
+
+    -- Writes the 32-byte digest of `state` into `dst[offset..offset + 32]` without mutating `state` (`@no(gc)`).
+    pub mut fn finish_into(
+        ref state: Sha256,
+        mut dst: [n]U8,
+        offset: U62 = 0,
+    ) -> !<U62, Crypto::Error>
+    where -> Len<dst> == Len<Pre<dst>> {
+        if offset > len(ref dst) || 32 > len(ref dst) - offset {
+            return Err(Crypto::Error::BufferTooSmall)
+        }
+        let mut h: [8]U32 = [
+            state._.h0,
+            state._.h1,
+            state._.h2,
+            state._.h3,
+            state._.h4,
+            state._.h5,
+            state._.h6,
+            state._.h7,
+        ]
+        let mut pad: [64]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        let bl = state._.block_len
+        for 0..bl as i {
+            pad[i] = get_b_u8(ref state, i)
+        }
+        if bl < 64 {
+            pad[bl] = 0x80
+        }
+        if bl >= 56 {
+            Super::compress_block_arr(mut h, ref pad, 0)
+            for 0..64 as i {
+                pad[i] = 0
+            }
+        }
+        let bit_lo: U32 = Bits::rotate_left_u32(state._.total_lo & 0x1FFFFFFF, 3)
+        let bit_hi: U32 = Bits::rotate_left_u32(state._.total_hi & 0x1FFFFFFF, 3) |
+            (state._.total_lo >> 29)
+        Endian::write_u32_be(mut pad, 56, bit_hi)
+        Endian::write_u32_be(mut pad, 60, bit_lo)
+        Super::compress_block_arr(mut h, ref pad, 0)
+        for 0..8 as i {
+            Endian::write_u32_be(mut dst, offset + i * 4, h[i])
+        }
+        Ok(32)
+    }
+
+    -- Finalizes `state` and returns the 32-byte digest as immutable `bytes`.
+    pub ref fn finish(ref state: Sha256) -> bytes {
+        let mut out: []U8 = Array::repeat<U8>(0, 32)
+        match finish_into(ref state, mut out, offset: 0) {
+            Ok(_) -> Bytes::from_slice(ref out, 0, 32)
+            Err(_) -> bytes""
+        }
+    }
+}
+
+pub use Sha256::Sha256
+
+-- Computes one-shot SHA-256 of `data` into `dst[offset..offset + 32]` (`@no(gc)`).
+pub mut fn digest_into(
+    ref data: []U8,
+    mut dst: [n]U8,
+    offset: U62 = 0,
+) -> !<U62, Crypto::Error>
+where -> Len<dst> == Len<Pre<dst>> {
+    let mut h = Sha256::create()
+    Sha256::update(mut h, ref data)
+    Sha256::finish_into(ref h, mut dst, offset: offset)
+}
+
+-- Computes one-shot SHA-256 of `data`, returning a 32-byte `bytes` digest.
+pub fn digest(data: bytes) -> bytes {
+    let mut h = Sha256::create()
+    Sha256::update(mut h, data)
+    Sha256::finish(ref h)
+}

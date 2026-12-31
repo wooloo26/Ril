@@ -1,0 +1,965 @@
+-- Pure-Ril BLAKE3 cryptographic hash (streaming Merkle tree, keyed MAC, KDF, XOF, and `@no(gc)` one-shot core).
+
+use std/bits
+use std/endian
+use std/sys
+use pkg as Crypto
+use pkg/flat
+
+-- Default BLAKE3 digest length in bytes (`32`).
+pub meta let OUT_LEN: U62 = 32
+
+-- Required key length for `keyed_hash` (`32`).
+pub meta let KEY_LEN: U62 = 32
+
+meta let FLAG_CHUNK_START: U32 = 1
+meta let FLAG_CHUNK_END: U32 = 2
+meta let FLAG_PARENT: U32 = 4
+meta let FLAG_ROOT: U32 = 8
+meta let FLAG_KEYED_HASH: U32 = 16
+meta let FLAG_DERIVE_KEY_CONTEXT: U32 = 32
+meta let FLAG_DERIVE_KEY_MATERIAL: U32 = 64
+
+fn iv_imm() -> Flat::ImmWords8 {
+    Flat::imm8_from(
+        0x6A09E667,
+        0xBB67AE85,
+        0x3C6EF372,
+        0xA54FF53A,
+        0x510E527F,
+        0x9B05688C,
+        0x1F83D9AB,
+        0x5BE0CD19,
+    )
+}
+
+mut fn g(mut st: [16]U32, a: 0..16, b: 0..16, c: 0..16, d: 0..16, mx: U32, my: U32) -> () {
+    st[a] = Bits::wrapping_add_u32(Bits::wrapping_add_u32(st[a], st[b]), mx)
+    st[d] = Bits::rotate_right_u32(st[d] ^ st[a], 16)
+    st[c] = Bits::wrapping_add_u32(st[c], st[d])
+    st[b] = Bits::rotate_right_u32(st[b] ^ st[c], 12)
+    st[a] = Bits::wrapping_add_u32(Bits::wrapping_add_u32(st[a], st[b]), my)
+    st[d] = Bits::rotate_right_u32(st[d] ^ st[a], 8)
+    st[c] = Bits::wrapping_add_u32(st[c], st[d])
+    st[b] = Bits::rotate_right_u32(st[b] ^ st[c], 7)
+}
+
+mut fn round(mut st: [16]U32, ref m: [16]U32) -> () {
+    g(mut st, 0, 4, 8, 12, m[0], m[1])
+    g(mut st, 1, 5, 9, 13, m[2], m[3])
+    g(mut st, 2, 6, 10, 14, m[4], m[5])
+    g(mut st, 3, 7, 11, 15, m[6], m[7])
+    g(mut st, 0, 5, 10, 15, m[8], m[9])
+    g(mut st, 1, 6, 11, 12, m[10], m[11])
+    g(mut st, 2, 7, 8, 13, m[12], m[13])
+    g(mut st, 3, 4, 9, 14, m[14], m[15])
+}
+
+mut fn permute(mut m: [16]U32) -> () {
+    let p0 = m[2]
+    let p1 = m[6]
+    let p2 = m[3]
+    let p3 = m[10]
+    let p4 = m[7]
+    let p5 = m[0]
+    let p6 = m[4]
+    let p7 = m[13]
+    let p8 = m[1]
+    let p9 = m[11]
+    let p10 = m[12]
+    let p11 = m[5]
+    let p12 = m[9]
+    let p13 = m[14]
+    let p14 = m[15]
+    let p15 = m[8]
+    m[0] = p0
+    m[1] = p1
+    m[2] = p2
+    m[3] = p3
+    m[4] = p4
+    m[5] = p5
+    m[6] = p6
+    m[7] = p7
+    m[8] = p8
+    m[9] = p9
+    m[10] = p10
+    m[11] = p11
+    m[12] = p12
+    m[13] = p13
+    m[14] = p14
+    m[15] = p15
+}
+
+mut fn compress_words(
+    cv: Flat::ImmWords8,
+    block_words: Flat::ImmWords16,
+    counter_lo: U32,
+    counter_hi: U32,
+    block_len: U32,
+    flags: U32,
+    mut out: [16]U32,
+) -> () {
+    let iv = iv_imm()
+    let mut st: [16]U32 = [
+        cv._.w0,
+        cv._.w1,
+        cv._.w2,
+        cv._.w3,
+        cv._.w4,
+        cv._.w5,
+        cv._.w6,
+        cv._.w7,
+        iv._.w0,
+        iv._.w1,
+        iv._.w2,
+        iv._.w3,
+        counter_lo,
+        counter_hi,
+        block_len,
+        flags,
+    ]
+    let mut m: [16]U32 = [
+        block_words._.lo._.w0,
+        block_words._.lo._.w1,
+        block_words._.lo._.w2,
+        block_words._.lo._.w3,
+        block_words._.lo._.w4,
+        block_words._.lo._.w5,
+        block_words._.lo._.w6,
+        block_words._.lo._.w7,
+        block_words._.hi._.w0,
+        block_words._.hi._.w1,
+        block_words._.hi._.w2,
+        block_words._.hi._.w3,
+        block_words._.hi._.w4,
+        block_words._.hi._.w5,
+        block_words._.hi._.w6,
+        block_words._.hi._.w7,
+    ]
+    round(mut st, ref m)
+    permute(mut m)
+    round(mut st, ref m)
+    permute(mut m)
+    round(mut st, ref m)
+    permute(mut m)
+    round(mut st, ref m)
+    permute(mut m)
+    round(mut st, ref m)
+    permute(mut m)
+    round(mut st, ref m)
+    permute(mut m)
+    round(mut st, ref m)
+    for 0..8 as i {
+        out[i] = st[i] ^ st[i + 8]
+        out[i + 8] = st[i + 8] ^ Flat::imm8_get(cv, i)
+    }
+}
+
+type nom OutputNode(.{
+    input_cv: Flat::ImmWords8,
+    block_words: Flat::ImmWords16,
+    counter_lo: U32,
+    counter_hi: U32,
+    block_len: U32,
+    flags: U32,
+})
+
+fn output_chaining_value(node: OutputNode) -> Flat::ImmWords8 {
+    let mut full: [16]U32 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    compress_words(
+        node._.input_cv,
+        node._.block_words,
+        node._.counter_lo,
+        node._.counter_hi,
+        node._.block_len,
+        node._.flags,
+        mut full,
+    )
+    Flat::imm8_from(full[0], full[1], full[2], full[3], full[4], full[5], full[6], full[7])
+}
+
+mut fn output_root_bytes(node: OutputNode, mut dst: [n]U8, offset: U62, out_len: U62) -> ()
+where -> Len<dst> == Len<Pre<dst>> {
+    let dst_len = len(ref dst)
+    if offset > dst_len || out_len > dst_len - offset {
+        return
+    }
+    let mut full: [16]U32 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut blk_bytes: [64]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    var written: U62 = 0
+    var ctr_lo: U32 = 0
+    var ctr_hi: U32 = 0
+    let blocks = (out_len + 63) / 64
+    for 0..blocks
+    where written <= out_len {
+        compress_words(
+            node._.input_cv,
+            node._.block_words,
+            ctr_lo,
+            ctr_hi,
+            node._.block_len,
+            node._.flags | FLAG_ROOT,
+            mut full,
+        )
+        for 0..16 as w {
+            Endian::write_u32_le(mut blk_bytes, w * 4, full[w])
+        }
+        let rem = out_len - written
+        let take = if rem < 64 { rem } else { 64 }
+        for 0..take as i {
+            dst[offset + written + i] = blk_bytes[i]
+        }
+        written += take
+        let next_lo = Bits::wrapping_add_u32(ctr_lo, 1)
+        if next_lo == 0 {
+            ctr_hi = Bits::wrapping_add_u32(ctr_hi, 1)
+        }
+        ctr_lo = next_lo
+    }
+}
+
+fn parent_output(
+    left_cv: Flat::ImmWords8,
+    right_cv: Flat::ImmWords8,
+    key: Flat::ImmWords8,
+    flags: U32,
+) -> OutputNode {
+    OutputNode::(.{
+        input_cv: key,
+        block_words: Flat::ImmWords16::(.{ lo: left_cv, hi: right_cv }),
+        counter_lo: 0,
+        counter_hi: 0,
+        block_len: 64,
+        flags: flags | FLAG_PARENT,
+    })
+}
+
+type nom ChunkState(.{
+    var cv0: U32,
+    var cv1: U32,
+    var cv2: U32,
+    var cv3: U32,
+    var cv4: U32,
+    var cv5: U32,
+    var cv6: U32,
+    var cv7: U32,
+    var b0: U32,
+    var b1: U32,
+    var b2: U32,
+    var b3: U32,
+    var b4: U32,
+    var b5: U32,
+    var b6: U32,
+    var b7: U32,
+    var b8: U32,
+    var b9: U32,
+    var b10: U32,
+    var b11: U32,
+    var b12: U32,
+    var b13: U32,
+    var b14: U32,
+    var b15: U32,
+    var chunk_lo: U32,
+    var chunk_hi: U32,
+    var block_len: 0..=64,
+    var blocks_compressed: 0..=16,
+    flags: U32,
+})
+
+ref fn chunk_get_b_u32(ref cs: ChunkState, idx: 0..16) -> U32 {
+    match idx {
+        0 -> cs._.b0
+        1 -> cs._.b1
+        2 -> cs._.b2
+        3 -> cs._.b3
+        4 -> cs._.b4
+        5 -> cs._.b5
+        6 -> cs._.b6
+        7 -> cs._.b7
+        8 -> cs._.b8
+        9 -> cs._.b9
+        10 -> cs._.b10
+        11 -> cs._.b11
+        12 -> cs._.b12
+        13 -> cs._.b13
+        14 -> cs._.b14
+        _ -> cs._.b15
+    }
+}
+
+mut fn chunk_set_b_u32(mut cs: ChunkState, idx: 0..16, v: U32) -> () {
+    match idx {
+        0 -> cs._.b0 = v
+        1 -> cs._.b1 = v
+        2 -> cs._.b2 = v
+        3 -> cs._.b3 = v
+        4 -> cs._.b4 = v
+        5 -> cs._.b5 = v
+        6 -> cs._.b6 = v
+        7 -> cs._.b7 = v
+        8 -> cs._.b8 = v
+        9 -> cs._.b9 = v
+        10 -> cs._.b10 = v
+        11 -> cs._.b11 = v
+        12 -> cs._.b12 = v
+        13 -> cs._.b13 = v
+        14 -> cs._.b14 = v
+        _ -> cs._.b15 = v
+    }
+}
+
+ref fn chunk_get_b_u8(ref cs: ChunkState, idx: 0..64) -> U8 {
+    let wi: 0..16 = idx / 4
+    Flat::u32_get_byte(chunk_get_b_u32(ref cs, wi), idx % 4)
+}
+
+mut fn chunk_set_b_u8(mut cs: ChunkState, idx: 0..64, val: U8) -> () {
+    let wi: 0..16 = idx / 4
+    let old = chunk_get_b_u32(ref cs, wi)
+    chunk_set_b_u32(mut cs, wi, Flat::u32_set_byte(old, idx % 4, val))
+}
+
+ref fn chunk_cv_snapshot(ref cs: ChunkState) -> Flat::ImmWords8 {
+    Flat::imm8_from(
+        cs._.cv0,
+        cs._.cv1,
+        cs._.cv2,
+        cs._.cv3,
+        cs._.cv4,
+        cs._.cv5,
+        cs._.cv6,
+        cs._.cv7,
+    )
+}
+
+ref fn chunk_block_snapshot_padded(ref cs: ChunkState, block_len: 0..=64) -> Flat::ImmWords16 {
+    let mut buf: [64]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    for 0..block_len as i {
+        buf[i] = chunk_get_b_u8(ref cs, i)
+    }
+    let lo = Flat::imm8_from(
+        Endian::read_u32_le(ref buf, 0),
+        Endian::read_u32_le(ref buf, 4),
+        Endian::read_u32_le(ref buf, 8),
+        Endian::read_u32_le(ref buf, 12),
+        Endian::read_u32_le(ref buf, 16),
+        Endian::read_u32_le(ref buf, 20),
+        Endian::read_u32_le(ref buf, 24),
+        Endian::read_u32_le(ref buf, 28),
+    )
+    let hi = Flat::imm8_from(
+        Endian::read_u32_le(ref buf, 32),
+        Endian::read_u32_le(ref buf, 36),
+        Endian::read_u32_le(ref buf, 40),
+        Endian::read_u32_le(ref buf, 44),
+        Endian::read_u32_le(ref buf, 48),
+        Endian::read_u32_le(ref buf, 52),
+        Endian::read_u32_le(ref buf, 56),
+        Endian::read_u32_le(ref buf, 60),
+    )
+    Flat::ImmWords16::(.{ lo, hi })
+}
+
+fn chunk_create(key: Flat::ImmWords8, chunk_lo: U32, chunk_hi: U32, flags: U32) -> new ChunkState {
+    ChunkState::(.{
+        var cv0: key._.w0,
+        var cv1: key._.w1,
+        var cv2: key._.w2,
+        var cv3: key._.w3,
+        var cv4: key._.w4,
+        var cv5: key._.w5,
+        var cv6: key._.w6,
+        var cv7: key._.w7,
+        var b0: 0,
+        var b1: 0,
+        var b2: 0,
+        var b3: 0,
+        var b4: 0,
+        var b5: 0,
+        var b6: 0,
+        var b7: 0,
+        var b8: 0,
+        var b9: 0,
+        var b10: 0,
+        var b11: 0,
+        var b12: 0,
+        var b13: 0,
+        var b14: 0,
+        var b15: 0,
+        var chunk_lo,
+        var chunk_hi,
+        var block_len: 0,
+        var blocks_compressed: 0,
+        flags,
+    })
+}
+
+ref fn chunk_len(ref cs: ChunkState) -> 0..=1024 {
+    let total = cs._.blocks_compressed * 64 + cs._.block_len
+    if total <= 1024 { total } else { 1024 }
+}
+
+ref fn chunk_start_flag(ref cs: ChunkState) -> U32 {
+    if cs._.blocks_compressed == 0 { FLAG_CHUNK_START } else { 0 }
+}
+
+mut fn chunk_update(mut cs: ChunkState, ref src: []U8, start: U62, count: U62) -> () {
+    let src_len = len(ref src)
+    if start > src_len || count > src_len - start {
+        return
+    }
+    var pos: U62 = 0
+    let mut out16: [16]U32 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    loop @diverge {
+        if pos >= count {
+            break ()
+        }
+        if cs._.block_len == 64 {
+            let bw = chunk_block_snapshot_padded(ref cs, 64)
+            let cv_snap = chunk_cv_snapshot(ref cs)
+            let fl = cs._.flags | chunk_start_flag(ref cs)
+            compress_words(cv_snap, bw, cs._.chunk_lo, cs._.chunk_hi, 64, fl, mut out16)
+            cs._.cv0 = out16[0]
+            cs._.cv1 = out16[1]
+            cs._.cv2 = out16[2]
+            cs._.cv3 = out16[3]
+            cs._.cv4 = out16[4]
+            cs._.cv5 = out16[5]
+            cs._.cv6 = out16[6]
+            cs._.cv7 = out16[7]
+            if cs._.blocks_compressed < 16 {
+                cs._.blocks_compressed += 1
+            }
+            for 0..16 as i {
+                chunk_set_b_u32(mut cs, i, 0)
+            }
+            cs._.block_len = 0
+        }
+        let want: 0..=64 = 64 - cs._.block_len
+        let rem = count - pos
+        let take = if rem < want { rem } else { want }
+        let bl = cs._.block_len
+        for 0..take as i {
+            if bl + i < 64 && start + pos + i < src_len {
+                chunk_set_b_u8(mut cs, bl + i, src[start + pos + i])
+            }
+        }
+        let next_bl = bl + take
+        if next_bl <= 64 {
+            cs._.block_len = next_bl
+        }
+        pos += take
+        recur()
+    }
+}
+
+ref fn chunk_output(ref cs: ChunkState) -> OutputNode {
+    let bw = chunk_block_snapshot_padded(ref cs, cs._.block_len)
+    let cv_snap = chunk_cv_snapshot(ref cs)
+    let fl = cs._.flags | chunk_start_flag(ref cs) | FLAG_CHUNK_END
+    OutputNode::(.{
+        input_cv: cv_snap,
+        block_words: bw,
+        counter_lo: cs._.chunk_lo,
+        counter_hi: cs._.chunk_hi,
+        block_len: cs._.block_len,
+        flags: fl,
+    })
+}
+
+ref fn key_from_bytes32(ref key: []U8) -> !<Flat::ImmWords8, Crypto::Error> {
+    if len(ref key) != 32 {
+        return Err(Crypto::Error::InvalidKeyLength)
+    }
+    Ok(Flat::imm8_from(
+        Endian::read_u32_le(ref key, 0),
+        Endian::read_u32_le(ref key, 4),
+        Endian::read_u32_le(ref key, 8),
+        Endian::read_u32_le(ref key, 12),
+        Endian::read_u32_le(ref key, 16),
+        Endian::read_u32_le(ref key, 20),
+        Endian::read_u32_le(ref key, 24),
+        Endian::read_u32_le(ref key, 28),
+    ))
+}
+
+mut fn compress_oneshot_with_key(
+    key: Flat::ImmWords8,
+    flags: U32,
+    ref data: []U8,
+    mut dst: [n]U8,
+    offset: U62,
+    out_len: U62,
+) -> !<U62, Crypto::Error>
+where -> Len<dst> == Len<Pre<dst>> {
+    let dst_len = len(ref dst)
+    if offset > dst_len || out_len > dst_len - offset {
+        return Err(Crypto::Error::BufferTooSmall)
+    }
+    let data_len = len(ref data)
+    if data_len <= 1024 {
+        let mut cs = chunk_create(key, 0, 0, flags)
+        chunk_update(mut cs, ref data, 0, data_len)
+        let root = chunk_output(ref cs)
+        output_root_bytes(root, mut dst, offset, out_len)
+        return Ok(out_len)
+    }
+    let Ok(mut stack) = Sys::Buffer::alloc<U32>(432, 0) else {
+        return Err(Crypto::Error::OutOfMemory)
+    }
+    defer Sys::Buffer::free(stack)
+    var stack_len: 0..=54 = 0
+    var pos: U62 = 0
+    var chunk_lo: U32 = 0
+    var chunk_hi: U32 = 0
+    let full_chunks = (data_len - 1) / 1024
+    for 0..full_chunks
+    where pos <= data_len {
+        if pos + 1024 <= data_len {
+            let mut cs = chunk_create(key, chunk_lo, chunk_hi, flags)
+            chunk_update(mut cs, ref data, pos, 1024)
+            var cur_cv = output_chaining_value(chunk_output(ref cs))
+            pos += 1024
+            let next_lo = Bits::wrapping_add_u32(chunk_lo, 1)
+            if next_lo == 0 {
+                chunk_hi = Bits::wrapping_add_u32(chunk_hi, 1)
+            }
+            chunk_lo = next_lo
+            var total_lo = chunk_lo
+            var total_hi = chunk_hi
+            loop {
+                if (total_lo & 1) != 0 || stack_len == 0 {
+                    break ()
+                }
+                stack_len -= 1
+                let base = stack_len * 8
+                let l_copy = if base + 7 < len(ref stack) {
+                    Flat::imm8_from(
+                        stack[base],
+                        stack[base + 1],
+                        stack[base + 2],
+                        stack[base + 3],
+                        stack[base + 4],
+                        stack[base + 5],
+                        stack[base + 6],
+                        stack[base + 7],
+                    )
+                } else {
+                    iv_imm()
+                }
+                cur_cv = output_chaining_value(parent_output(l_copy, cur_cv, key, flags))
+                total_lo = (total_lo >> 1) | ((total_hi & 1) << 31)
+                total_hi >>= 1
+                recur()
+            }
+            if stack_len < 54 {
+                let base = stack_len * 8
+                for 0..8 as i {
+                    stack[base + i] = Flat::imm8_get(cur_cv, i)
+                }
+                stack_len += 1
+            }
+        }
+    }
+    let mut last_cs = chunk_create(key, chunk_lo, chunk_hi, flags)
+    chunk_update(mut last_cs, ref data, pos, data_len - pos)
+    var out_node = chunk_output(ref last_cs)
+    loop @diverge {
+        if stack_len == 0 {
+            break ()
+        }
+        stack_len -= 1
+        let base = stack_len * 8
+        let l_copy = if base + 7 < len(ref stack) {
+            Flat::imm8_from(
+                stack[base],
+                stack[base + 1],
+                stack[base + 2],
+                stack[base + 3],
+                stack[base + 4],
+                stack[base + 5],
+                stack[base + 6],
+                stack[base + 7],
+            )
+        } else {
+            iv_imm()
+        }
+        let r_copy = output_chaining_value(out_node)
+        out_node = parent_output(l_copy, r_copy, key, flags)
+        recur()
+    }
+    output_root_bytes(out_node, mut dst, offset, out_len)
+    Ok(out_len)
+}
+
+-- Streaming BLAKE3 hasher supporting arbitrary-length inputs, keyed MAC, KDF, and XOF output.
+pub sub Hasher {
+    use std/bits
+    use pkg as Crypto
+    use pkg/flat
+
+    -- Streaming BLAKE3 Merkle tree hasher state.
+    pub type(sub) nom Hasher(.{
+        var mut chunk: Super::ChunkState,
+        key: Flat::ImmWords8,
+        mut cv_stack: []U32,
+        flags: U32,
+    })
+
+    fn create_internal(key: Flat::ImmWords8, flags: U32) -> new Hasher {
+        Hasher::(.{
+            var mut chunk: Super::chunk_create(key, 0, 0, flags),
+            key,
+            mut cv_stack: [],
+            flags,
+        })
+    }
+
+    -- Creates a default BLAKE3 streaming hasher.
+    pub fn create() -> new Hasher {
+        create_internal(Super::iv_imm(), 0)
+    }
+
+    -- Creates a keyed BLAKE3 MAC hasher from a 32-byte `key`.
+    pub ref fn create_keyed(ref key: []U8) -> new !<Hasher, Crypto::Error> {
+        let kw = Super::key_from_bytes32(ref key)?
+        Ok(create_internal(kw, Super::FLAG_KEYED_HASH))
+    }
+
+    -- Creates a BLAKE3 key-derivation hasher bound to domain separation `context`.
+    pub fn create_derive_key(context: str) -> new Hasher {
+        let mut ctx_h = create_internal(Super::iv_imm(), Super::FLAG_DERIVE_KEY_CONTEXT)
+        update(mut ctx_h, String::encode_utf8(context))
+        let mut ctx_key_bytes: [32]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        match finalize_into(ref ctx_h, mut ctx_key_bytes, offset: 0, out_len: 32) {
+            Ok(_) -> ()
+            Err(_) -> ()
+        }
+        let kw = Result::to_option(Super::key_from_bytes32(ref ctx_key_bytes)) ?? Super::iv_imm()
+        create_internal(kw, Super::FLAG_DERIVE_KEY_MATERIAL)
+    }
+
+    mut fn add_chunk_cv(mut h: Hasher, new_cv: Flat::ImmWords8, total_lo: U32, total_hi: U32)
+        -> () {
+        var cur = new_cv
+        var t_lo = total_lo
+        var t_hi = total_hi
+        loop @diverge {
+            if (t_lo & 1) != 0 || len(ref h._.cv_stack) < 8 {
+                break ()
+            }
+            let base = len(ref h._.cv_stack) - 8
+            let l_copy = Flat::imm8_from(
+                h._.cv_stack[base],
+                h._.cv_stack[base + 1],
+                h._.cv_stack[base + 2],
+                h._.cv_stack[base + 3],
+                h._.cv_stack[base + 4],
+                h._.cv_stack[base + 5],
+                h._.cv_stack[base + 6],
+                h._.cv_stack[base + 7],
+            )
+            for 0..8 {
+                let _ = Array::pop(mut h._.cv_stack)
+            }
+            cur =
+                Super::output_chaining_value(Super::parent_output(l_copy, cur, h._.key, h._.flags))
+            t_lo = (t_lo >> 1) | ((t_hi & 1) << 31)
+            t_hi >>= 1
+            recur()
+        }
+        for 0..8 as i {
+            Array::push(mut h._.cv_stack, Flat::imm8_get(cur, i))
+        }
+    }
+
+    -- Feeds `data` into `h`.
+    pub mut fn update(mut h: Hasher, ref data: []U8) -> () {
+        let n = len(ref data)
+        var pos: U62 = 0
+        loop @diverge {
+            if pos >= n {
+                break ()
+            }
+            if Super::chunk_len(ref h._.chunk) == 1024 {
+                let cv_snap = Super::output_chaining_value(Super::chunk_output(ref h._.chunk))
+                let next_lo = Bits::wrapping_add_u32(h._.chunk._.chunk_lo, 1)
+                let next_hi = if next_lo == 0 {
+                    Bits::wrapping_add_u32(h._.chunk._.chunk_hi, 1)
+                } else {
+                    h._.chunk._.chunk_hi
+                }
+                add_chunk_cv(mut h, cv_snap, next_lo, next_hi)
+                h._.chunk = Super::chunk_create(h._.key, next_lo, next_hi, h._.flags)
+            }
+            let want: 0..=1024 = 1024 - Super::chunk_len(ref h._.chunk)
+            let rem = n - pos
+            let take = if rem < want { rem } else { want }
+            Super::chunk_update(mut h._.chunk, ref data, pos, take)
+            pos += take
+            recur()
+        }
+    }
+
+    -- Writes `out_len` bytes of XOF output from `h` into `dst[offset..offset + out_len]` without mutating `h`.
+    pub mut fn finalize_into(
+        ref h: Hasher,
+        mut dst: [n]U8,
+        offset: U62 = 0,
+        out_len: U62 = 32,
+    ) -> !<U62, Crypto::Error>
+    where -> Len<dst> == Len<Pre<dst>> {
+        if offset > len(ref dst) || out_len > len(ref dst) - offset {
+            return Err(Crypto::Error::BufferTooSmall)
+        }
+        var out_node = Super::chunk_output(ref h._.chunk)
+        let stack_entries = len(ref h._.cv_stack) / 8
+        for 0..stack_entries as step {
+            let entry_idx = stack_entries - 1 - step
+            let base = entry_idx * 8
+            if base + 8 <= len(ref h._.cv_stack) {
+                let l_copy = Flat::imm8_from(
+                    h._.cv_stack[base],
+                    h._.cv_stack[base + 1],
+                    h._.cv_stack[base + 2],
+                    h._.cv_stack[base + 3],
+                    h._.cv_stack[base + 4],
+                    h._.cv_stack[base + 5],
+                    h._.cv_stack[base + 6],
+                    h._.cv_stack[base + 7],
+                )
+                let r_copy = Super::output_chaining_value(out_node)
+                out_node = Super::parent_output(l_copy, r_copy, h._.key, h._.flags)
+            }
+        }
+        Super::output_root_bytes(out_node, mut dst, offset, out_len)
+        Ok(out_len)
+    }
+
+    -- Finalizes `h` into a 32-byte `bytes` digest.
+    pub ref fn finalize(ref h: Hasher) -> bytes {
+        finalize_xof(ref h, 32)
+    }
+
+    -- Finalizes `h` into an extendable-output `bytes` value of length `out_len`.
+    pub ref fn finalize_xof(ref h: Hasher, out_len: U62) -> bytes {
+        if out_len == 0 {
+            return bytes""
+        }
+        let mut buf: []U8 = Array::repeat<U8>(0, out_len)
+        match finalize_into(ref h, mut buf, offset: 0, out_len: out_len) {
+            Ok(_) -> Bytes::from_slice(ref buf, 0, out_len)
+            Err(_) -> bytes""
+        }
+    }
+}
+
+pub use Hasher::Hasher
+
+-- Computes one-shot BLAKE3 hash (or XOF of `out_len` bytes) into `dst[offset..offset + out_len]` (`@no(gc)`).
+pub mut fn hash_into(
+    ref data: []U8,
+    mut dst: [n]U8,
+    offset: U62 = 0,
+    out_len: U62 = 32,
+) -> !<U62, Crypto::Error>
+where -> Len<dst> == Len<Pre<dst>> {
+    compress_oneshot_with_key(iv_imm(), 0, ref data, mut dst, offset, out_len)
+}
+
+-- Computes one-shot keyed BLAKE3 MAC with 32-byte `key` into `dst[offset..offset + out_len]` (`@no(gc)`).
+pub mut fn keyed_hash_into(
+    ref key: []U8,
+    ref data: []U8,
+    mut dst: [n]U8,
+    offset: U62 = 0,
+    out_len: U62 = 32,
+) -> !<U62, Crypto::Error>
+where -> Len<dst> == Len<Pre<dst>> {
+    let kw = key_from_bytes32(ref key)?
+    compress_oneshot_with_key(kw, FLAG_KEYED_HASH, ref data, mut dst, offset, out_len)
+}
+
+-- Computes one-shot BLAKE3 32-byte digest of `data`.
+pub fn hash(data: bytes) -> bytes {
+    let mut h = Hasher::create()
+    Hasher::update(mut h, data)
+    Hasher::finalize(ref h)
+}
+
+-- Computes one-shot keyed BLAKE3 32-byte MAC of `data` with 32-byte `key`.
+pub fn keyed_hash(key: bytes, data: bytes) -> !<bytes, Crypto::Error> {
+    let mut h = Hasher::create_keyed(key)?
+    Hasher::update(mut h, data)
+    Ok(Hasher::finalize(ref h))
+}
+
+-- Derives a 32-byte subkey from `context` and `key_material` using BLAKE3 KDF mode.
+pub fn derive_key(context: str, key_material: bytes) -> bytes {
+    let mut h = Hasher::create_derive_key(context)
+    Hasher::update(mut h, key_material)
+    Hasher::finalize(ref h)
+}

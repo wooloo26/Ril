@@ -1,0 +1,2005 @@
+-- Pure-Ril `@no(gc)` RFC 2104 HMAC-SHA256 and HMAC-SHA512 streaming and one-shot message authentication.
+
+use pkg as Crypto
+use pkg/sha256 as Sha256Mod
+use pkg/sha512 as Sha512Mod
+
+-- Streaming zero-GC HMAC-SHA256 state and operations.
+pub sub HmacSha256 {
+    use std/bits
+    use std/endian
+    use pkg as Crypto
+    use pkg/flat
+    use pkg/sha256 as Sha256Mod
+
+    -- Flat zero-GC HMAC-SHA256 state (`304` bytes, C11 stack-allocated, pre-hashed outer pad).
+    pub type(sub) nom HmacSha256(.{
+        var h0: U32,
+        var h1: U32,
+        var h2: U32,
+        var h3: U32,
+        var h4: U32,
+        var h5: U32,
+        var h6: U32,
+        var h7: U32,
+        var b0: U32,
+        var b1: U32,
+        var b2: U32,
+        var b3: U32,
+        var b4: U32,
+        var b5: U32,
+        var b6: U32,
+        var b7: U32,
+        var b8: U32,
+        var b9: U32,
+        var b10: U32,
+        var b11: U32,
+        var b12: U32,
+        var b13: U32,
+        var b14: U32,
+        var b15: U32,
+        var block_len: 0..=64,
+        var total_lo: U32,
+        var total_hi: U32,
+        oh0: U32,
+        oh1: U32,
+        oh2: U32,
+        oh3: U32,
+        oh4: U32,
+        oh5: U32,
+        oh6: U32,
+        oh7: U32,
+    })
+
+    ref fn get_b_u32(ref st: HmacSha256, idx: 0..16) -> U32 {
+        match idx {
+            0 -> st._.b0
+            1 -> st._.b1
+            2 -> st._.b2
+            3 -> st._.b3
+            4 -> st._.b4
+            5 -> st._.b5
+            6 -> st._.b6
+            7 -> st._.b7
+            8 -> st._.b8
+            9 -> st._.b9
+            10 -> st._.b10
+            11 -> st._.b11
+            12 -> st._.b12
+            13 -> st._.b13
+            14 -> st._.b14
+            _ -> st._.b15
+        }
+    }
+
+    mut fn set_b_u32(mut st: HmacSha256, idx: 0..16, v: U32) -> () {
+        match idx {
+            0 -> st._.b0 = v
+            1 -> st._.b1 = v
+            2 -> st._.b2 = v
+            3 -> st._.b3 = v
+            4 -> st._.b4 = v
+            5 -> st._.b5 = v
+            6 -> st._.b6 = v
+            7 -> st._.b7 = v
+            8 -> st._.b8 = v
+            9 -> st._.b9 = v
+            10 -> st._.b10 = v
+            11 -> st._.b11 = v
+            12 -> st._.b12 = v
+            13 -> st._.b13 = v
+            14 -> st._.b14 = v
+            _ -> st._.b15 = v
+        }
+    }
+
+    ref fn get_b_u8(ref st: HmacSha256, idx: 0..64) -> U8 {
+        let wi: 0..16 = idx / 4
+        Flat::u32_get_byte(get_b_u32(ref st, wi), idx % 4)
+    }
+
+    mut fn set_b_u8(mut st: HmacSha256, idx: 0..64, val: U8) -> () {
+        let wi: 0..16 = idx / 4
+        let old = get_b_u32(ref st, wi)
+        set_b_u32(mut st, wi, Flat::u32_set_byte(old, idx % 4, val))
+    }
+
+    mut fn compress_inner(mut st: HmacSha256, ref block: []U8, offset: U62) -> () {
+        let mut h: [8]U32 = [
+            st._.h0,
+            st._.h1,
+            st._.h2,
+            st._.h3,
+            st._.h4,
+            st._.h5,
+            st._.h6,
+            st._.h7,
+        ]
+        Sha256Mod::compress_block_arr(mut h, ref block, offset)
+        st._.h0 = h[0]
+        st._.h1 = h[1]
+        st._.h2 = h[2]
+        st._.h3 = h[3]
+        st._.h4 = h[4]
+        st._.h5 = h[5]
+        st._.h6 = h[6]
+        st._.h7 = h[7]
+    }
+
+    -- Creates a fresh HMAC-SHA256 state keyed with `key` (`@no(gc)`).
+    pub ref fn create(ref key: []U8) -> new HmacSha256 {
+        let mut key_block: [64]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        let klen = len(ref key)
+        if klen > 64 {
+            match Sha256Mod::digest_into(ref key, mut key_block, offset: 0) {
+                Ok(_) -> ()
+                Err(_) -> ()
+            }
+        } else {
+            for 0..klen as i {
+                key_block[i] = key[i]
+            }
+        }
+        let mut ipad: [64]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        let mut opad: [64]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        for 0..64 as i {
+            ipad[i] = key_block[i] ^ 0x36
+            opad[i] = key_block[i] ^ 0x5c
+        }
+        let mut ih: [8]U32 = [
+            0x6a09e667,
+            0xbb67ae85,
+            0x3c6ef372,
+            0xa54ff53a,
+            0x510e527f,
+            0x9b05688c,
+            0x1f83d9ab,
+            0x5be0cd19,
+        ]
+        let mut oh: [8]U32 = [
+            0x6a09e667,
+            0xbb67ae85,
+            0x3c6ef372,
+            0xa54ff53a,
+            0x510e527f,
+            0x9b05688c,
+            0x1f83d9ab,
+            0x5be0cd19,
+        ]
+        Sha256Mod::compress_block_arr(mut ih, ref ipad, 0)
+        Sha256Mod::compress_block_arr(mut oh, ref opad, 0)
+        Crypto::zeroize(mut key_block)
+        Crypto::zeroize(mut ipad)
+        Crypto::zeroize(mut opad)
+        HmacSha256::(.{
+            var h0: ih[0],
+            var h1: ih[1],
+            var h2: ih[2],
+            var h3: ih[3],
+            var h4: ih[4],
+            var h5: ih[5],
+            var h6: ih[6],
+            var h7: ih[7],
+            var b0: 0,
+            var b1: 0,
+            var b2: 0,
+            var b3: 0,
+            var b4: 0,
+            var b5: 0,
+            var b6: 0,
+            var b7: 0,
+            var b8: 0,
+            var b9: 0,
+            var b10: 0,
+            var b11: 0,
+            var b12: 0,
+            var b13: 0,
+            var b14: 0,
+            var b15: 0,
+            var block_len: 0,
+            var total_lo: 64,
+            var total_hi: 0,
+            oh0: oh[0],
+            oh1: oh[1],
+            oh2: oh[2],
+            oh3: oh[3],
+            oh4: oh[4],
+            oh5: oh[5],
+            oh6: oh[6],
+            oh7: oh[7],
+        })
+    }
+
+    -- Feeds message bytes `data` into `mac` (`@no(gc)`).
+    pub mut fn update(mut mac: HmacSha256, ref data: []U8) -> () {
+        let n = len(ref data)
+        if n == 0 {
+            return
+        }
+        let n_lo: U32 = n & 0xFFFFFFFF
+        let n_hi: U32 = (n >> 32) & 0xFFFFFFFF
+        let next_lo = Bits::wrapping_add_u32(mac._.total_lo, n_lo)
+        let carry: U32 = if next_lo < mac._.total_lo { 1 } else { 0 }
+        mac._.total_lo = next_lo
+        mac._.total_hi = Bits::wrapping_add_u32(Bits::wrapping_add_u32(mac._.total_hi, n_hi), carry)
+
+        var pos: U62 = 0
+        if mac._.block_len > 0 {
+            let need: 0..=64 = 64 - mac._.block_len
+            let take = if n < need { n } else { need }
+            let base = mac._.block_len
+            for 0..take as i {
+                if base + i < 64 && i < n {
+                    set_b_u8(mut mac, base + i, data[i])
+                }
+            }
+            let next_bl = base + take
+            if next_bl <= 64 {
+                mac._.block_len = next_bl
+            }
+            pos = take
+            if mac._.block_len == 64 {
+                let mut tmp: [64]U8 = [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ]
+                for 0..16 as i {
+                    Endian::write_u32_le(mut tmp, i * 4, get_b_u32(ref mac, i))
+                }
+                compress_inner(mut mac, ref tmp, 0)
+                mac._.block_len = 0
+            }
+        }
+        let rem_after = n - pos
+        let full_blocks = rem_after / 64
+        for 0..full_blocks {
+            if pos + 64 <= n {
+                compress_inner(mut mac, ref data, pos)
+                pos += 64
+            }
+        }
+        let tail = n - pos
+        if tail > 0 && tail < 64 {
+            for 0..tail as i {
+                set_b_u8(mut mac, i, data[pos + i])
+            }
+            mac._.block_len = tail
+        }
+    }
+
+    -- Writes the 32-byte HMAC-SHA256 tag into `dst[offset..offset + 32]` without mutating `mac` (`@no(gc)`).
+    pub mut fn finish_into(
+        ref mac: HmacSha256,
+        mut dst: [n]U8,
+        offset: U62 = 0,
+    ) -> !<U62, Crypto::Error>
+    where -> Len<dst> == Len<Pre<dst>> {
+        if offset > len(ref dst) || 32 > len(ref dst) - offset {
+            return Err(Crypto::Error::BufferTooSmall)
+        }
+        let mut h: [8]U32 = [
+            mac._.h0,
+            mac._.h1,
+            mac._.h2,
+            mac._.h3,
+            mac._.h4,
+            mac._.h5,
+            mac._.h6,
+            mac._.h7,
+        ]
+        let mut pad: [64]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        let bl = mac._.block_len
+        for 0..bl as i {
+            pad[i] = get_b_u8(ref mac, i)
+        }
+        if bl < 64 {
+            pad[bl] = 0x80
+        }
+        if bl >= 56 {
+            Sha256Mod::compress_block_arr(mut h, ref pad, 0)
+            for 0..64 as i {
+                pad[i] = 0
+            }
+        }
+        let bit_lo: U32 = Bits::rotate_left_u32(mac._.total_lo & 0x1FFFFFFF, 3)
+        let bit_hi: U32 = Bits::rotate_left_u32(mac._.total_hi & 0x1FFFFFFF, 3) |
+            (mac._.total_lo >> 29)
+        Endian::write_u32_be(mut pad, 56, bit_hi)
+        Endian::write_u32_be(mut pad, 60, bit_lo)
+        Sha256Mod::compress_block_arr(mut h, ref pad, 0)
+
+        let mut inner_hash: [32]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        for 0..8 as i {
+            Endian::write_u32_be(mut inner_hash, i * 4, h[i])
+        }
+        let mut outer = Sha256Mod::Sha256::create_from_state(
+            mac._.oh0,
+            mac._.oh1,
+            mac._.oh2,
+            mac._.oh3,
+            mac._.oh4,
+            mac._.oh5,
+            mac._.oh6,
+            mac._.oh7,
+            64,
+            0,
+        )
+        Sha256Mod::Sha256::update(mut outer, ref inner_hash)
+        Sha256Mod::Sha256::finish_into(ref outer, mut dst, offset: offset)
+    }
+
+    -- Verifies `expected_tag` against `mac` in constant time (`@no(gc)`).
+    pub ref fn verify(ref mac: HmacSha256, ref expected_tag: []U8) -> bool {
+        if len(ref expected_tag) != 32 {
+            return false
+        }
+        let mut computed: [32]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        match finish_into(ref mac, mut computed, offset: 0) {
+            Ok(_) -> Crypto::constant_time_eq(ref computed, ref expected_tag)
+            Err(_) -> false
+        }
+    }
+
+    -- Finalizes `mac` into a 32-byte `bytes` value.
+    pub ref fn finish(ref mac: HmacSha256) -> bytes {
+        let mut out: []U8 = Array::repeat<U8>(0, 32)
+        match finish_into(ref mac, mut out, offset: 0) {
+            Ok(_) -> Bytes::from_slice(ref out, 0, 32)
+            Err(_) -> bytes""
+        }
+    }
+}
+
+pub use HmacSha256::HmacSha256
+
+-- Computes one-shot HMAC-SHA256 into `dst[offset..offset + 32]` (`@no(gc)`).
+pub mut fn sha256_into(
+    ref key: []U8,
+    ref data: []U8,
+    mut dst: [n]U8,
+    offset: U62 = 0,
+) -> !<U62, Crypto::Error>
+where -> Len<dst> == Len<Pre<dst>> {
+    let mut m = HmacSha256::create(ref key)
+    HmacSha256::update(mut m, ref data)
+    HmacSha256::finish_into(ref m, mut dst, offset: offset)
+}
+
+-- Computes one-shot HMAC-SHA256, returning 32 `bytes`.
+pub fn sha256(key: bytes, data: bytes) -> bytes {
+    let mut m = HmacSha256::create(key)
+    HmacSha256::update(mut m, data)
+    HmacSha256::finish(ref m)
+}
+
+-- Streaming zero-GC HMAC-SHA512 state and operations.
+pub sub HmacSha512 {
+    use std/bits
+    use std/endian
+    use pkg as Crypto
+    use pkg/flat
+    use pkg/sha512 as Sha512Mod
+
+    -- Flat zero-GC HMAC-SHA512 state (`456` bytes, C11 stack-allocated, pre-hashed outer pad).
+    pub type(sub) nom HmacSha512(.{
+        var lo0: U32,
+        var lo1: U32,
+        var lo2: U32,
+        var lo3: U32,
+        var lo4: U32,
+        var lo5: U32,
+        var lo6: U32,
+        var lo7: U32,
+        var hi0: U32,
+        var hi1: U32,
+        var hi2: U32,
+        var hi3: U32,
+        var hi4: U32,
+        var hi5: U32,
+        var hi6: U32,
+        var hi7: U32,
+        var s0: Flat::U56,
+        var s1: Flat::U56,
+        var s2: Flat::U56,
+        var s3: Flat::U56,
+        var s4: Flat::U56,
+        var s5: Flat::U56,
+        var s6: Flat::U56,
+        var s7: Flat::U56,
+        var s8: Flat::U56,
+        var s9: Flat::U56,
+        var s10: Flat::U56,
+        var s11: Flat::U56,
+        var s12: Flat::U56,
+        var s13: Flat::U56,
+        var s14: Flat::U56,
+        var s15: Flat::U56,
+        var s16: Flat::U56,
+        var s17: Flat::U56,
+        var s18: Flat::U56,
+        var block_len: 0..=128,
+        var total_lo: U32,
+        var total_hi: U32,
+        olo0: U32,
+        olo1: U32,
+        olo2: U32,
+        olo3: U32,
+        olo4: U32,
+        olo5: U32,
+        olo6: U32,
+        olo7: U32,
+        ohi0: U32,
+        ohi1: U32,
+        ohi2: U32,
+        ohi3: U32,
+        ohi4: U32,
+        ohi5: U32,
+        ohi6: U32,
+        ohi7: U32,
+    })
+
+    ref fn get_slot(ref st: HmacSha512, si: 0..19) -> Flat::U56 {
+        match si {
+            0 -> st._.s0
+            1 -> st._.s1
+            2 -> st._.s2
+            3 -> st._.s3
+            4 -> st._.s4
+            5 -> st._.s5
+            6 -> st._.s6
+            7 -> st._.s7
+            8 -> st._.s8
+            9 -> st._.s9
+            10 -> st._.s10
+            11 -> st._.s11
+            12 -> st._.s12
+            13 -> st._.s13
+            14 -> st._.s14
+            15 -> st._.s15
+            16 -> st._.s16
+            17 -> st._.s17
+            _ -> st._.s18
+        }
+    }
+
+    mut fn set_slot(mut st: HmacSha512, si: 0..19, v: Flat::U56) -> () {
+        match si {
+            0 -> st._.s0 = v
+            1 -> st._.s1 = v
+            2 -> st._.s2 = v
+            3 -> st._.s3 = v
+            4 -> st._.s4 = v
+            5 -> st._.s5 = v
+            6 -> st._.s6 = v
+            7 -> st._.s7 = v
+            8 -> st._.s8 = v
+            9 -> st._.s9 = v
+            10 -> st._.s10 = v
+            11 -> st._.s11 = v
+            12 -> st._.s12 = v
+            13 -> st._.s13 = v
+            14 -> st._.s14 = v
+            15 -> st._.s15 = v
+            16 -> st._.s16 = v
+            17 -> st._.s17 = v
+            _ -> st._.s18 = v
+        }
+    }
+
+    ref fn get_b_u8(ref st: HmacSha512, idx: 0..128) -> U8 {
+        let si: 0..19 = idx / 7
+        Flat::u56_get_byte(get_slot(ref st, si), idx % 7)
+    }
+
+    mut fn set_b_u8(mut st: HmacSha512, idx: 0..128, val: U8) -> () {
+        let si: 0..19 = idx / 7
+        let old = get_slot(ref st, si)
+        set_slot(mut st, si, Flat::u56_set_byte(old, idx % 7, val))
+    }
+
+    mut fn compress_inner(mut st: HmacSha512, ref block: []U8, offset: U62) -> () {
+        let mut h_lo: [8]U32 = [
+            st._.lo0,
+            st._.lo1,
+            st._.lo2,
+            st._.lo3,
+            st._.lo4,
+            st._.lo5,
+            st._.lo6,
+            st._.lo7,
+        ]
+        let mut h_hi: [8]U32 = [
+            st._.hi0,
+            st._.hi1,
+            st._.hi2,
+            st._.hi3,
+            st._.hi4,
+            st._.hi5,
+            st._.hi6,
+            st._.hi7,
+        ]
+        Sha512Mod::compress_block_arr(mut h_lo, mut h_hi, ref block, offset)
+        st._.lo0 = h_lo[0]
+        st._.lo1 = h_lo[1]
+        st._.lo2 = h_lo[2]
+        st._.lo3 = h_lo[3]
+        st._.lo4 = h_lo[4]
+        st._.lo5 = h_lo[5]
+        st._.lo6 = h_lo[6]
+        st._.lo7 = h_lo[7]
+        st._.hi0 = h_hi[0]
+        st._.hi1 = h_hi[1]
+        st._.hi2 = h_hi[2]
+        st._.hi3 = h_hi[3]
+        st._.hi4 = h_hi[4]
+        st._.hi5 = h_hi[5]
+        st._.hi6 = h_hi[6]
+        st._.hi7 = h_hi[7]
+    }
+
+    -- Creates a fresh HMAC-SHA512 state keyed with `key` (`@no(gc)`).
+    pub ref fn create(ref key: []U8) -> new HmacSha512 {
+        let mut key_block: [128]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        let klen = len(ref key)
+        if klen > 128 {
+            match Sha512Mod::digest_into(ref key, mut key_block, offset: 0) {
+                Ok(_) -> ()
+                Err(_) -> ()
+            }
+        } else {
+            for 0..klen as i {
+                key_block[i] = key[i]
+            }
+        }
+        let mut ipad: [128]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        let mut opad: [128]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        for 0..128 as i {
+            ipad[i] = key_block[i] ^ 0x36
+            opad[i] = key_block[i] ^ 0x5c
+        }
+        let mut ilo: [8]U32 = [
+            0xf3bcc908,
+            0x84caa73b,
+            0xfe94f82b,
+            0x5f1d36f1,
+            0xade682d1,
+            0x2b3e6c1f,
+            0xfb41bd6b,
+            0x137e2179,
+        ]
+        let mut ihi: [8]U32 = [
+            0x6a09e667,
+            0xbb67ae85,
+            0x3c6ef372,
+            0xa54ff53a,
+            0x510e527f,
+            0x9b05688c,
+            0x1f83d9ab,
+            0x5be0cd19,
+        ]
+        let mut olo: [8]U32 = [
+            0xf3bcc908,
+            0x84caa73b,
+            0xfe94f82b,
+            0x5f1d36f1,
+            0xade682d1,
+            0x2b3e6c1f,
+            0xfb41bd6b,
+            0x137e2179,
+        ]
+        let mut ohi: [8]U32 = [
+            0x6a09e667,
+            0xbb67ae85,
+            0x3c6ef372,
+            0xa54ff53a,
+            0x510e527f,
+            0x9b05688c,
+            0x1f83d9ab,
+            0x5be0cd19,
+        ]
+        Sha512Mod::compress_block_arr(mut ilo, mut ihi, ref ipad, 0)
+        Sha512Mod::compress_block_arr(mut olo, mut ohi, ref opad, 0)
+        Crypto::zeroize(mut key_block)
+        Crypto::zeroize(mut ipad)
+        Crypto::zeroize(mut opad)
+        HmacSha512::(.{
+            var lo0: ilo[0],
+            var lo1: ilo[1],
+            var lo2: ilo[2],
+            var lo3: ilo[3],
+            var lo4: ilo[4],
+            var lo5: ilo[5],
+            var lo6: ilo[6],
+            var lo7: ilo[7],
+            var hi0: ihi[0],
+            var hi1: ihi[1],
+            var hi2: ihi[2],
+            var hi3: ihi[3],
+            var hi4: ihi[4],
+            var hi5: ihi[5],
+            var hi6: ihi[6],
+            var hi7: ihi[7],
+            var s0: 0,
+            var s1: 0,
+            var s2: 0,
+            var s3: 0,
+            var s4: 0,
+            var s5: 0,
+            var s6: 0,
+            var s7: 0,
+            var s8: 0,
+            var s9: 0,
+            var s10: 0,
+            var s11: 0,
+            var s12: 0,
+            var s13: 0,
+            var s14: 0,
+            var s15: 0,
+            var s16: 0,
+            var s17: 0,
+            var s18: 0,
+            var block_len: 0,
+            var total_lo: 128,
+            var total_hi: 0,
+            olo0: olo[0],
+            olo1: olo[1],
+            olo2: olo[2],
+            olo3: olo[3],
+            olo4: olo[4],
+            olo5: olo[5],
+            olo6: olo[6],
+            olo7: olo[7],
+            ohi0: ohi[0],
+            ohi1: ohi[1],
+            ohi2: ohi[2],
+            ohi3: ohi[3],
+            ohi4: ohi[4],
+            ohi5: ohi[5],
+            ohi6: ohi[6],
+            ohi7: ohi[7],
+        })
+    }
+
+    -- Feeds message bytes `data` into `mac` (`@no(gc)`).
+    pub mut fn update(mut mac: HmacSha512, ref data: []U8) -> () {
+        let n = len(ref data)
+        if n == 0 {
+            return
+        }
+        let n_lo: U32 = n & 0xFFFFFFFF
+        let n_hi: U32 = (n >> 32) & 0xFFFFFFFF
+        let next_lo = Bits::wrapping_add_u32(mac._.total_lo, n_lo)
+        let carry: U32 = if next_lo < mac._.total_lo { 1 } else { 0 }
+        mac._.total_lo = next_lo
+        mac._.total_hi = Bits::wrapping_add_u32(Bits::wrapping_add_u32(mac._.total_hi, n_hi), carry)
+
+        var pos: U62 = 0
+        if mac._.block_len > 0 {
+            let need: 0..=128 = 128 - mac._.block_len
+            let take = if n < need { n } else { need }
+            let base = mac._.block_len
+            for 0..take as i {
+                if base + i < 128 && i < n {
+                    set_b_u8(mut mac, base + i, data[i])
+                }
+            }
+            let next_bl = base + take
+            if next_bl <= 128 {
+                mac._.block_len = next_bl
+            }
+            pos = take
+            if mac._.block_len == 128 {
+                let mut tmp: [128]U8 = [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                ]
+                for 0..128 as i {
+                    tmp[i] = get_b_u8(ref mac, i)
+                }
+                compress_inner(mut mac, ref tmp, 0)
+                mac._.block_len = 0
+            }
+        }
+        let rem_after = n - pos
+        let full_blocks = rem_after / 128
+        for 0..full_blocks {
+            if pos + 128 <= n {
+                compress_inner(mut mac, ref data, pos)
+                pos += 128
+            }
+        }
+        let tail = n - pos
+        if tail > 0 && tail < 128 {
+            for 0..tail as i {
+                set_b_u8(mut mac, i, data[pos + i])
+            }
+            mac._.block_len = tail
+        }
+    }
+
+    -- Writes the 64-byte HMAC-SHA512 tag into `dst[offset..offset + 64]` without mutating `mac` (`@no(gc)`).
+    pub mut fn finish_into(
+        ref mac: HmacSha512,
+        mut dst: [n]U8,
+        offset: U62 = 0,
+    ) -> !<U62, Crypto::Error>
+    where -> Len<dst> == Len<Pre<dst>> {
+        if offset > len(ref dst) || 64 > len(ref dst) - offset {
+            return Err(Crypto::Error::BufferTooSmall)
+        }
+        let mut h_lo: [8]U32 = [
+            mac._.lo0,
+            mac._.lo1,
+            mac._.lo2,
+            mac._.lo3,
+            mac._.lo4,
+            mac._.lo5,
+            mac._.lo6,
+            mac._.lo7,
+        ]
+        let mut h_hi: [8]U32 = [
+            mac._.hi0,
+            mac._.hi1,
+            mac._.hi2,
+            mac._.hi3,
+            mac._.hi4,
+            mac._.hi5,
+            mac._.hi6,
+            mac._.hi7,
+        ]
+        let mut pad: [128]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        let bl = mac._.block_len
+        for 0..bl as i {
+            pad[i] = get_b_u8(ref mac, i)
+        }
+        if bl < 128 {
+            pad[bl] = 0x80
+        }
+        if bl >= 112 {
+            Sha512Mod::compress_block_arr(mut h_lo, mut h_hi, ref pad, 0)
+            for 0..128 as i {
+                pad[i] = 0
+            }
+        }
+        let hi_bits_lo: U32 = mac._.total_hi >> 29
+        let bit_lo: U32 = Bits::rotate_left_u32(mac._.total_lo & 0x1FFFFFFF, 3)
+        let bit_hi: U32 = Bits::rotate_left_u32(mac._.total_hi & 0x1FFFFFFF, 3) |
+            (mac._.total_lo >> 29)
+        Endian::write_u32_be(mut pad, 112, 0)
+        Endian::write_u32_be(mut pad, 116, hi_bits_lo)
+        Endian::write_u32_be(mut pad, 120, bit_hi)
+        Endian::write_u32_be(mut pad, 124, bit_lo)
+        Sha512Mod::compress_block_arr(mut h_lo, mut h_hi, ref pad, 0)
+
+        let mut inner_hash: [64]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        for 0..8 as i {
+            Endian::write_u32_be(mut inner_hash, i * 8, h_hi[i])
+            Endian::write_u32_be(mut inner_hash, i * 8 + 4, h_lo[i])
+        }
+        let mut outer = Sha512Mod::Sha512::create_from_state(
+            mac._.olo0,
+            mac._.olo1,
+            mac._.olo2,
+            mac._.olo3,
+            mac._.olo4,
+            mac._.olo5,
+            mac._.olo6,
+            mac._.olo7,
+            mac._.ohi0,
+            mac._.ohi1,
+            mac._.ohi2,
+            mac._.ohi3,
+            mac._.ohi4,
+            mac._.ohi5,
+            mac._.ohi6,
+            mac._.ohi7,
+            128,
+            0,
+        )
+        Sha512Mod::Sha512::update(mut outer, ref inner_hash)
+        Sha512Mod::Sha512::finish_into(ref outer, mut dst, offset: offset)
+    }
+
+    -- Verifies `expected_tag` against `mac` in constant time (`@no(gc)`).
+    pub ref fn verify(ref mac: HmacSha512, ref expected_tag: []U8) -> bool {
+        if len(ref expected_tag) != 64 {
+            return false
+        }
+        let mut computed: [64]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        match finish_into(ref mac, mut computed, offset: 0) {
+            Ok(_) -> Crypto::constant_time_eq(ref computed, ref expected_tag)
+            Err(_) -> false
+        }
+    }
+
+    -- Finalizes `mac` into a 64-byte `bytes` value.
+    pub ref fn finish(ref mac: HmacSha512) -> bytes {
+        let mut out: []U8 = Array::repeat<U8>(0, 64)
+        match finish_into(ref mac, mut out, offset: 0) {
+            Ok(_) -> Bytes::from_slice(ref out, 0, 64)
+            Err(_) -> bytes""
+        }
+    }
+}
+
+pub use HmacSha512::HmacSha512
+
+-- Computes one-shot HMAC-SHA512 into `dst[offset..offset + 64]` (`@no(gc)`).
+pub mut fn sha512_into(
+    ref key: []U8,
+    ref data: []U8,
+    mut dst: [n]U8,
+    offset: U62 = 0,
+) -> !<U62, Crypto::Error>
+where -> Len<dst> == Len<Pre<dst>> {
+    let mut m = HmacSha512::create(ref key)
+    HmacSha512::update(mut m, ref data)
+    HmacSha512::finish_into(ref m, mut dst, offset: offset)
+}
+
+-- Computes one-shot HMAC-SHA512, returning 64 `bytes`.
+pub fn sha512(key: bytes, data: bytes) -> bytes {
+    let mut m = HmacSha512::create(key)
+    HmacSha512::update(mut m, data)
+    HmacSha512::finish(ref m)
+}

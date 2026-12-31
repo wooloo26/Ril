@@ -1,0 +1,837 @@
+-- Pure-Ril `@no(gc)` RFC 8439 ChaCha20, constant-time Poly1305 (Donna 5x26-bit), and AEAD ChaCha20-Poly1305.
+
+use std/bits
+use std/endian
+use pkg as Crypto
+
+-- AEAD key length in bytes (`32`).
+pub meta let KEY_LEN: U62 = 32
+
+-- AEAD nonce length in bytes (`12`).
+pub meta let NONCE_LEN: U62 = 12
+
+-- AEAD authentication tag length in bytes (`16`).
+pub meta let TAG_LEN: U62 = 16
+
+mut fn qround(mut st: [16]U32, a: 0..16, b: 0..16, c: 0..16, d: 0..16) -> () {
+    st[a] = Bits::wrapping_add_u32(st[a], st[b])
+    st[d] = Bits::rotate_left_u32(st[d] ^ st[a], 16)
+    st[c] = Bits::wrapping_add_u32(st[c], st[d])
+    st[b] = Bits::rotate_left_u32(st[b] ^ st[c], 12)
+    st[a] = Bits::wrapping_add_u32(st[a], st[b])
+    st[d] = Bits::rotate_left_u32(st[d] ^ st[a], 8)
+    st[c] = Bits::wrapping_add_u32(st[c], st[d])
+    st[b] = Bits::rotate_left_u32(st[b] ^ st[c], 7)
+}
+
+-- Computes one 64-byte ChaCha20 keystream block for 32-byte `key`, `counter`, and 12-byte `nonce` (`@no(gc)`).
+pub mut fn chacha20_block(
+    ref key: []U8,
+    counter: U32,
+    ref nonce: []U8,
+    mut out: [n]U8,
+    offset: U62 = 0,
+) -> !<U62, Crypto::Error>
+where -> Len<out> == Len<Pre<out>> {
+    if len(ref key) != 32 {
+        return Err(Crypto::Error::InvalidKeyLength)
+    }
+    if len(ref nonce) != 12 {
+        return Err(Crypto::Error::InvalidNonceLength)
+    }
+    if offset > len(ref out) || 64 > len(ref out) - offset {
+        return Err(Crypto::Error::BufferTooSmall)
+    }
+    let init: [16]U32 = [
+        0x61707865,
+        0x3320646e,
+        0x79622d32,
+        0x6b206574,
+        Endian::read_u32_le(ref key, 0),
+        Endian::read_u32_le(ref key, 4),
+        Endian::read_u32_le(ref key, 8),
+        Endian::read_u32_le(ref key, 12),
+        Endian::read_u32_le(ref key, 16),
+        Endian::read_u32_le(ref key, 20),
+        Endian::read_u32_le(ref key, 24),
+        Endian::read_u32_le(ref key, 28),
+        counter,
+        Endian::read_u32_le(ref nonce, 0),
+        Endian::read_u32_le(ref nonce, 4),
+        Endian::read_u32_le(ref nonce, 8),
+    ]
+    let mut st: [16]U32 = [
+        init[0],
+        init[1],
+        init[2],
+        init[3],
+        init[4],
+        init[5],
+        init[6],
+        init[7],
+        init[8],
+        init[9],
+        init[10],
+        init[11],
+        init[12],
+        init[13],
+        init[14],
+        init[15],
+    ]
+    for 0..10 {
+        qround(mut st, 0, 4, 8, 12)
+        qround(mut st, 1, 5, 9, 13)
+        qround(mut st, 2, 6, 10, 14)
+        qround(mut st, 3, 7, 11, 15)
+        qround(mut st, 0, 5, 10, 15)
+        qround(mut st, 1, 6, 11, 12)
+        qround(mut st, 2, 7, 8, 13)
+        qround(mut st, 3, 4, 9, 14)
+    }
+    for 0..16 as i {
+        let word = Bits::wrapping_add_u32(st[i], init[i])
+        Endian::write_u32_le(mut out, offset + i * 4, word)
+    }
+    Ok(64)
+}
+
+-- XORs `src` with the ChaCha20 keystream starting at `initial_counter` into `dst` (`@no(gc)`).
+pub mut fn chacha20_xor_into(
+    ref key: []U8,
+    initial_counter: U32,
+    ref nonce: []U8,
+    ref src: []U8,
+    mut dst: [n]U8,
+) -> !<U62, Crypto::Error>
+where -> Len<dst> == Len<Pre<dst>> {
+    if len(ref key) != 32 {
+        return Err(Crypto::Error::InvalidKeyLength)
+    }
+    if len(ref nonce) != 12 {
+        return Err(Crypto::Error::InvalidNonceLength)
+    }
+    let src_len = len(ref src)
+    let dst_len = len(ref dst)
+    if src_len > dst_len {
+        return Err(Crypto::Error::BufferTooSmall)
+    }
+    let mut block: [64]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    var pos: U62 = 0
+    var ctr = initial_counter
+    let blocks = (src_len + 63) / 64
+    for 0..blocks
+    where pos <= src_len {
+        chacha20_block(ref key, ctr, ref nonce, mut block, offset: 0)?
+        let rem = src_len - pos
+        let take = if rem < 64 { rem } else { 64 }
+        for 0..take as i {
+            dst[pos + i] = src[pos + i] ^ block[i]
+        }
+        pos += take
+        ctr = Bits::wrapping_add_u32(ctr, 1)
+    }
+    Crypto::zeroize(mut block)
+    Ok(src_len)
+}
+
+-- Constant-time zero-GC RFC 8439 Poly1305 one-time authenticator (5x26-bit radix).
+pub sub Poly1305 {
+    use std/endian
+    use pkg as Crypto
+
+    -- Flat zero-GC Poly1305 streaming state (`<= 96` bytes, C11 stack-allocated).
+    pub type(sub) nom Poly1305(.{
+        r0: U32,
+        r1: U32,
+        r2: U32,
+        r3: U32,
+        r4: U32,
+        pad0: U32,
+        pad1: U32,
+        pad2: U32,
+        pad3: U32,
+        var h0: U32,
+        var h1: U32,
+        var h2: U32,
+        var h3: U32,
+        var h4: U32,
+        var b0: U32,
+        var b1: U32,
+        var b2: U32,
+        var b3: U32,
+        var buf_len: 0..=16,
+    })
+
+    mut fn set_buf_byte(mut st: Poly1305, idx: 0..16, val: U8) -> () {
+        let wi: 0..4 = idx / 4
+        let old: U32 = match wi {
+            0 -> st._.b0
+            1 -> st._.b1
+            2 -> st._.b2
+            _ -> st._.b3
+        }
+        let v32: U32 = val
+        let next: U32 = match idx % 4 {
+            0 -> (old & 0xFFFFFF00) | v32
+            1 -> (old & 0xFFFF00FF) | (v32 << 8)
+            2 -> (old & 0xFF00FFFF) | (v32 << 16)
+            _ -> (old & 0x00FFFFFF) | (v32 << 24)
+        }
+        match wi {
+            0 -> st._.b0 = next
+            1 -> st._.b1 = next
+            2 -> st._.b2 = next
+            _ -> st._.b3 = next
+        }
+    }
+
+    -- Creates a Poly1305 authenticator from a 32-byte one-time `key` (`@no(gc)`).
+    pub ref fn create(ref key: []U8) -> new !<Poly1305, Crypto::Error> {
+        if len(ref key) != 32 {
+            return Err(Crypto::Error::InvalidKeyLength)
+        }
+        let r0: U32 = Endian::read_u32_le(ref key, 0) & 0x03ffffff
+        let r1: U32 = (Endian::read_u32_le(ref key, 3) >> 2) & 0x03ffff03
+        let r2: U32 = (Endian::read_u32_le(ref key, 6) >> 4) & 0x03ffc0ff
+        let r3: U32 = (Endian::read_u32_le(ref key, 9) >> 6) & 0x03f03fff
+        let r4: U32 = (Endian::read_u32_le(ref key, 12) >> 8) & 0x000fffff
+        let pad0 = Endian::read_u32_le(ref key, 16)
+        let pad1 = Endian::read_u32_le(ref key, 20)
+        let pad2 = Endian::read_u32_le(ref key, 24)
+        let pad3 = Endian::read_u32_le(ref key, 28)
+        Ok(Poly1305::(.{
+            r0,
+            r1,
+            r2,
+            r3,
+            r4,
+            pad0,
+            pad1,
+            pad2,
+            pad3,
+            var h0: 0,
+            var h1: 0,
+            var h2: 0,
+            var h3: 0,
+            var h4: 0,
+            var b0: 0,
+            var b1: 0,
+            var b2: 0,
+            var b3: 0,
+            var buf_len: 0,
+        }))
+    }
+
+    mut fn process_block(mut st: Poly1305, ref blk: []U8, offset: U62, hibit: U32) -> () {
+        if offset > len(ref blk) || 16 > len(ref blk) - offset {
+            return
+        }
+        let r0: 0..=67108863 = st._.r0 & 0x03ffffff
+        let r1: 0..=67108863 = st._.r1 & 0x03ffffff
+        let r2: 0..=67108863 = st._.r2 & 0x03ffffff
+        let r3: 0..=67108863 = st._.r3 & 0x03ffffff
+        let r4: 0..=1048575 = st._.r4 & 0x000fffff
+        let s1: 0..=335544315 = r1 * 5
+        let s2: 0..=335544315 = r2 * 5
+        let s3: 0..=335544315 = r3 * 5
+        let s4: 0..=5242875 = r4 * 5
+
+        let b0: 0..=67108863 = Endian::read_u32_le(ref blk, offset) & 0x03ffffff
+        let b1: 0..=67108863 = (Endian::read_u32_le(ref blk, offset + 3) >> 2) & 0x03ffffff
+        let b2: 0..=67108863 = (Endian::read_u32_le(ref blk, offset + 6) >> 4) & 0x03ffffff
+        let b3: 0..=67108863 = (Endian::read_u32_le(ref blk, offset + 9) >> 6) & 0x03ffffff
+        let b4: 0..=33554431 = ((Endian::read_u32_le(ref blk, offset + 12) >> 8) & 0x00ffffff) |
+            (hibit & 0x01000000)
+
+        let h0: 0..=134217727 = (st._.h0 & 0x03ffffff) + b0
+        let h1: 0..=134217727 = (st._.h1 & 0x03ffffff) + b1
+        let h2: 0..=134217727 = (st._.h2 & 0x03ffffff) + b2
+        let h3: 0..=134217727 = (st._.h3 & 0x03ffffff) + b3
+        let h4: 0..=134217727 = (st._.h4 & 0x03ffffff) + b4
+
+        let d0: U62 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+        let d1_0: U62 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+        let d2_0: U62 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+        let d3_0: U62 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+        let d4_0: U62 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+
+        let c0: 0..=68719476735 = d0 >> 26
+        let nh0_a: 0..=67108863 = d0 & 0x03ffffff
+        let d1 = d1_0 + c0
+        let c1: 0..=68719476735 = d1 >> 26
+        let nh1_a: 0..=67108863 = d1 & 0x03ffffff
+        let d2 = d2_0 + c1
+        let c2: 0..=68719476735 = d2 >> 26
+        let nh2: 0..=67108863 = d2 & 0x03ffffff
+        let d3 = d3_0 + c2
+        let c3: 0..=68719476735 = d3 >> 26
+        let nh3: 0..=67108863 = d3 & 0x03ffffff
+        let d4 = d4_0 + c3
+        let c4: 0..=68719476735 = d4 >> 26
+        let nh4: 0..=67108863 = d4 & 0x03ffffff
+
+        let h0_b = nh0_a + c4 * 5
+        let c5 = h0_b >> 26
+        let nh0: 0..=67108863 = h0_b & 0x03ffffff
+        let nh1: U32 = (nh1_a + c5) & 0xFFFFFFFF
+
+        st._.h0 = nh0
+        st._.h1 = nh1
+        st._.h2 = nh2
+        st._.h3 = nh3
+        st._.h4 = nh4
+    }
+
+    mut fn process_buffered(mut st: Poly1305, hibit: U32) -> () {
+        let mut blk: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        Endian::write_u32_le(mut blk, 0, st._.b0)
+        Endian::write_u32_le(mut blk, 4, st._.b1)
+        Endian::write_u32_le(mut blk, 8, st._.b2)
+        Endian::write_u32_le(mut blk, 12, st._.b3)
+        process_block(mut st, ref blk, 0, hibit)
+    }
+
+    -- Feeds `data` into `st` (`@no(gc)`).
+    pub mut fn update(mut st: Poly1305, ref data: []U8) -> () {
+        let n = len(ref data)
+        if n == 0 {
+            return
+        }
+        var pos: U62 = 0
+        if st._.buf_len > 0 {
+            let want: 0..=16 = 16 - st._.buf_len
+            let take = if n < want { n } else { want }
+            let base = st._.buf_len
+            for 0..take as i {
+                if base + i < 16 && i < n {
+                    set_buf_byte(mut st, base + i, data[i])
+                }
+            }
+            let next_bl = base + take
+            if next_bl <= 16 {
+                st._.buf_len = next_bl
+            }
+            pos = take
+            if st._.buf_len == 16 {
+                process_buffered(mut st, 0x01000000)
+                st._.buf_len = 0
+            }
+        }
+        let full = (n - pos) / 16
+        for 0..full {
+            if pos + 16 <= n {
+                process_block(mut st, ref data, pos, 0x01000000)
+                pos += 16
+            }
+        }
+        let tail = n - pos
+        if tail > 0 && tail < 16 {
+            for 0..tail as i {
+                set_buf_byte(mut st, i, data[pos + i])
+            }
+            st._.buf_len = tail
+        }
+    }
+
+    -- Finalizes `st` and writes the 16-byte authentication tag into `dst[offset..offset + 16]` (`@no(gc)`).
+    pub mut fn finish_into(
+        mut st: Poly1305,
+        mut dst: [n]U8,
+        offset: U62 = 0,
+    ) -> !<U62, Crypto::Error>
+    where -> Len<dst> == Len<Pre<dst>> {
+        if offset > len(ref dst) || 16 > len(ref dst) - offset {
+            return Err(Crypto::Error::BufferTooSmall)
+        }
+        if st._.buf_len > 0 {
+            let bl = st._.buf_len
+            if bl < 16 {
+                set_buf_byte(mut st, bl, 1)
+                for (bl + 1)..16 as i {
+                    set_buf_byte(mut st, i, 0)
+                }
+            }
+            process_buffered(mut st, 0)
+            st._.buf_len = 0
+        }
+        -- Final carry chain.
+        let c1: U62 = st._.h1 >> 26
+        let h1a: 0..=67108863 = st._.h1 & 0x03ffffff
+        let h2a: U62 = st._.h2 + c1
+        let c2: U62 = h2a >> 26
+        let h2: 0..=67108863 = h2a & 0x03ffffff
+        let h3a: U62 = st._.h3 + c2
+        let c3: U62 = h3a >> 26
+        let h3: 0..=67108863 = h3a & 0x03ffffff
+        let h4a: U62 = st._.h4 + c3
+        let c4: U62 = h4a >> 26
+        let h4: 0..=67108863 = h4a & 0x03ffffff
+        let h0a: U62 = st._.h0 + c4 * 5
+        let c0: U62 = h0a >> 26
+        let h0: 0..=67108863 = h0a & 0x03ffffff
+        let h1: U62 = h1a + c0
+
+        -- Compute g = h + 5 - 2^130; select g iff h >= 2^130 - 5 (constant time).
+        var g0: U62 = h0 + 5
+        var c: U62 = g0 >> 26
+        g0 &= 0x03ffffff
+        var g1: U62 = h1 + c
+        c = g1 >> 26
+        g1 &= 0x03ffffff
+        var g2: U62 = h2 + c
+        c = g2 >> 26
+        g2 &= 0x03ffffff
+        var g3: U62 = h3 + c
+        c = g3 >> 26
+        g3 &= 0x03ffffff
+        let g4_raw: U62 = h4 + c
+        let use_g: 0..=1 = (g4_raw >> 26) & 1
+        let g4: U62 = g4_raw & 0x03ffffff
+        let mask_g: U32 = if use_g == 1 { 0xFFFFFFFF } else { 0 }
+        let mask_h: U32 = mask_g ^ 0xFFFFFFFF
+        let fh0: U32 = ((h0 & 0x03ffffff) & mask_h) | ((g0 & 0x03ffffff) & mask_g)
+        let fh1: U32 = ((h1 & 0x03ffffff) & mask_h) | ((g1 & 0x03ffffff) & mask_g)
+        let fh2: U32 = ((h2 & 0x03ffffff) & mask_h) | ((g2 & 0x03ffffff) & mask_g)
+        let fh3: U32 = ((h3 & 0x03ffffff) & mask_h) | ((g3 & 0x03ffffff) & mask_g)
+        let fh4: U32 = ((h4 & 0x03ffffff) & mask_h) | ((g4 & 0x03ffffff) & mask_g)
+
+        -- Reassemble 4x32-bit limbs and add pad mod 2^128.
+        let w0: U62 = (fh0 | ((fh1 & 0x3F) << 26)) & 0xFFFFFFFF
+        let w1: U62 = ((fh1 >> 6) | ((fh2 & 0xFFF) << 20)) & 0xFFFFFFFF
+        let w2: U62 = ((fh2 >> 12) | ((fh3 & 0x3FFFF) << 14)) & 0xFFFFFFFF
+        let w3: U62 = ((fh3 >> 18) | ((fh4 & 0xFFFFFF) << 8)) & 0xFFFFFFFF
+
+        let t0: U62 = w0 + st._.pad0
+        let t1: U62 = w1 + st._.pad1 + (t0 >> 32)
+        let t2: U62 = w2 + st._.pad2 + (t1 >> 32)
+        let t3: U62 = w3 + st._.pad3 + (t2 >> 32)
+
+        Endian::write_u32_le(mut dst, offset, t0 & 0xFFFFFFFF)
+        Endian::write_u32_le(mut dst, offset + 4, t1 & 0xFFFFFFFF)
+        Endian::write_u32_le(mut dst, offset + 8, t2 & 0xFFFFFFFF)
+        Endian::write_u32_le(mut dst, offset + 12, t3 & 0xFFFFFFFF)
+        Ok(16)
+    }
+}
+
+pub use Poly1305::Poly1305
+
+mut fn poly1305_pad16(mut st: Poly1305, byte_len: U62) -> () {
+    let rem = byte_len % 16
+    if rem != 0 {
+        let zeros: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let pad_len: 1..=15 = 16 - rem
+        let mut slice_buf: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        for 0..pad_len as i {
+            slice_buf[i] = zeros[i]
+        }
+        -- Feed exact `pad_len` zero bytes via tiny per-byte loop without slice allocation.
+        let z1: [1]U8 = [0]
+        for 0..pad_len {
+            Poly1305::update(mut st, z1)
+        }
+    }
+}
+
+mut fn compute_aead_tag_len(
+    ref key: []U8,
+    ref nonce: []U8,
+    ref aad: []U8,
+    ref ciphertext: []U8,
+    ct_len: U62,
+    mut tag_out: [n]U8,
+) -> !<U62, Crypto::Error>
+where -> Len<tag_out> == Len<Pre<tag_out>> {
+    let mut otk_block: [64]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    chacha20_block(ref key, 0, ref nonce, mut otk_block, offset: 0)?
+    let mut otk: [32]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    for 0..32 as i {
+        otk[i] = otk_block[i]
+    }
+    Crypto::zeroize(mut otk_block)
+    let Ok(mut poly) = Poly1305::create(ref otk) else {
+        Crypto::zeroize(mut otk)
+        return Err(Crypto::Error::InvalidKeyLength)
+    }
+    Crypto::zeroize(mut otk)
+
+    Poly1305::update(mut poly, ref aad)
+    poly1305_pad16(mut poly, len(ref aad))
+    if ct_len == len(ref ciphertext) {
+        Poly1305::update(mut poly, ref ciphertext)
+    } else {
+        let mut chunk: [64]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        var pos: U62 = 0
+        let steps = (ct_len + 63) / 64
+        for 0..steps
+        where pos <= ct_len && len(ref tag_out) == n {
+            let rem = ct_len - pos
+            let take = if rem < 64 { rem } else { 64 }
+            if take == 64 {
+                for 0..64 as i {
+                    if pos + i < len(ref ciphertext) {
+                        chunk[i] = ciphertext[pos + i]
+                    }
+                }
+                Poly1305::update(mut poly, ref chunk)
+            } else {
+                let mut one: [1]U8 = [0]
+                for 0..take as i {
+                    if pos + i < len(ref ciphertext) {
+                        one[0] = ciphertext[pos + i]
+                        Poly1305::update(mut poly, ref one)
+                    }
+                }
+            }
+            pos += take
+        }
+    }
+    poly1305_pad16(mut poly, ct_len)
+
+    let mut lens: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let aad_len = len(ref aad)
+    Endian::write_u32_le(mut lens, 0, aad_len & 0xFFFFFFFF)
+    Endian::write_u32_le(mut lens, 4, (aad_len >> 32) & 0xFFFFFFFF)
+    Endian::write_u32_le(mut lens, 8, ct_len & 0xFFFFFFFF)
+    Endian::write_u32_le(mut lens, 12, (ct_len >> 32) & 0xFFFFFFFF)
+    Poly1305::update(mut poly, ref lens)
+    if len(ref tag_out) < 16 {
+        return Err(Crypto::Error::BufferTooSmall)
+    }
+    let mut tag16: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    Poly1305::finish_into(mut poly, mut tag16, offset: 0)?
+    for 0..16 as i {
+        tag_out[i] = tag16[i]
+    }
+    Crypto::zeroize(mut tag16)
+    Ok(16)
+}
+
+-- Encrypts `plaintext` with RFC 8439 ChaCha20-Poly1305 into `ciphertext_out` and writes the 16-byte tag into `tag_out` (`@no(gc)`).
+pub mut fn seal_into(
+    ref key: []U8,
+    ref nonce: []U8,
+    ref aad: []U8,
+    ref plaintext: []U8,
+    mut ciphertext_out: [m]U8,
+    mut tag_out: [k]U8,
+) -> !<U62, Crypto::Error>
+where -> Len<ciphertext_out> == Len<Pre<ciphertext_out>> && Len<tag_out> == Len<Pre<tag_out>> {
+    if len(ref key) != 32 {
+        return Err(Crypto::Error::InvalidKeyLength)
+    }
+    if len(ref nonce) != 12 {
+        return Err(Crypto::Error::InvalidNonceLength)
+    }
+    if len(ref tag_out) < 16 {
+        return Err(Crypto::Error::BufferTooSmall)
+    }
+    let pt_len = len(ref plaintext)
+    if pt_len > len(ref ciphertext_out) {
+        return Err(Crypto::Error::BufferTooSmall)
+    }
+    chacha20_xor_into(ref key, 1, ref nonce, ref plaintext, mut ciphertext_out)?
+    compute_aead_tag_len(
+        ref key,
+        ref nonce,
+        ref aad,
+        ref ciphertext_out,
+        pt_len,
+        mut tag_out,
+    )?
+    Ok(pt_len)
+}
+
+-- Verifies `tag` in constant time and decrypts `ciphertext` into `plaintext_out` (`@no(gc)`).
+pub mut fn open_into(
+    ref key: []U8,
+    ref nonce: []U8,
+    ref aad: []U8,
+    ref ciphertext: []U8,
+    ref tag: []U8,
+    mut plaintext_out: [n]U8,
+) -> !<U62, Crypto::Error>
+where -> Len<plaintext_out> == Len<Pre<plaintext_out>> {
+    if len(ref key) != 32 {
+        return Err(Crypto::Error::InvalidKeyLength)
+    }
+    if len(ref nonce) != 12 {
+        return Err(Crypto::Error::InvalidNonceLength)
+    }
+    if len(ref tag) != 16 {
+        return Err(Crypto::Error::InvalidTagLength)
+    }
+    let ct_len = len(ref ciphertext)
+    if ct_len > len(ref plaintext_out) {
+        return Err(Crypto::Error::BufferTooSmall)
+    }
+    let mut expected_tag: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    compute_aead_tag_len(
+        ref key,
+        ref nonce,
+        ref aad,
+        ref ciphertext,
+        ct_len,
+        mut expected_tag,
+    )?
+    if !Crypto::constant_time_eq(ref expected_tag, ref tag) {
+        Crypto::zeroize(mut expected_tag)
+        return Err(Crypto::Error::AuthenticationFailed)
+    }
+    Crypto::zeroize(mut expected_tag)
+    chacha20_xor_into(ref key, 1, ref nonce, ref ciphertext, mut plaintext_out)
+}
+
+-- Encrypts `plaintext` with RFC 8439 ChaCha20-Poly1305, returning `ciphertext || tag`.
+pub fn seal(key: bytes, nonce: bytes, aad: bytes, plaintext: bytes) -> !<bytes, Crypto::Error> {
+    let pt_len = len(plaintext)
+    let mut ct: []U8 = Array::repeat<U8>(0, pt_len)
+    let mut tag: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    seal_into(key, nonce, aad, plaintext, mut ct, mut tag)?
+    let mut b = Bytes::Builder::with_capacity(pt_len + 16)
+    Bytes::Builder::push_slice(mut b, ref ct)
+    Bytes::Builder::push_slice(mut b, ref tag)
+    Ok(Bytes::Builder::finish(ref b))
+}
+
+-- Authenticates and decrypts `sealed` (`ciphertext || tag`) with RFC 8439 ChaCha20-Poly1305.
+pub fn open(key: bytes, nonce: bytes, aad: bytes, sealed: bytes) -> !<bytes, Crypto::Error> {
+    let total = len(sealed)
+    if total < 16 {
+        return Err(Crypto::Error::AuthenticationFailed)
+    }
+    let ct_len = total - 16
+    let ct = Bytes::from_slice(sealed, 0, ct_len)
+    let tag = Bytes::from_slice(sealed, ct_len, 16)
+    let mut pt: []U8 = Array::repeat<U8>(0, ct_len)
+    open_into(key, nonce, aad, ct, tag, mut pt)?
+    Ok(Bytes::from_slice(ref pt, 0, ct_len))
+}

@@ -1,0 +1,127 @@
+-- Pure-Ril cryptographic primitives: error taxonomy, constant-time equality, zeroization, and linear `SecretBytes` (`crypto/sha256`, `crypto/sha512`, `crypto/blake3`, `crypto/hmac`, `crypto/hkdf`, `crypto/chacha20_poly1305`, `crypto/argon2`).
+
+use std/sys
+
+-- Structured zero-GC error shared across `crypto/*` submodules.
+pub type sum Error {
+    InvalidKeyLength
+    InvalidNonceLength
+    InvalidTagLength
+    InvalidParameter
+    AuthenticationFailed
+    BufferTooSmall
+    OutOfMemory
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::InvalidKeyLength -> "invalid cryptographic key length"
+        Error::InvalidNonceLength -> "invalid cryptographic nonce length"
+        Error::InvalidTagLength -> "invalid authentication tag length"
+        Error::InvalidParameter -> "invalid cryptographic parameter"
+        Error::AuthenticationFailed -> "message authentication failed"
+        Error::BufferTooSmall -> "destination buffer too small"
+        Error::OutOfMemory -> "unable to allocate cryptographic working memory"
+    }
+}
+
+-- Compares two byte slices in constant time with respect to their contents (returns `false` immediately on length mismatch, `@no(gc)`).
+pub ref fn constant_time_eq(ref a: []U8, ref b: []U8) -> bool {
+    let n = len(ref a)
+    if n != len(ref b) {
+        return false
+    }
+    var diff: U8 = 0
+    for 0..n as i {
+        diff |= a[i] ^ b[i]
+    }
+    diff == 0
+}
+
+-- Overwrites every byte of `buf` with `0` (`@no(gc)`).
+pub mut fn zeroize(mut buf: [n]U8) -> () where -> Len<buf> == Len<Pre<buf>> {
+    for 0..len(ref buf) as i {
+        buf[i] = 0
+    }
+}
+
+-- Overwrites every `U32` word of `buf` with `0` (`@no(gc)`).
+pub mut fn zeroize_u32(mut buf: [n]U32) -> () where -> Len<buf> == Len<Pre<buf>> {
+    for 0..len(ref buf) as i {
+        buf[i] = 0
+    }
+}
+
+-- Must-consume secret byte container backed by manual zero-GC memory (`Sys::Buffer<U8>`) that zeroes its contents on `destroy`.
+pub sub SecretBytes {
+    use std/sys
+
+    -- Linear secret byte buffer; consume with `SecretBytes::destroy` (typically via `defer`).
+    pub linear type(sub) nom SecretBytes(Sys::Buffer<U8>)
+
+    -- Allocates a new `SecretBytes` copied from `src` (`@no(gc)`).
+    pub ref fn create(ref src: []U8) -> !<SecretBytes, Super::Error> {
+        let n = len(ref src)
+        let Ok(mut buf) = Sys::Buffer::alloc<U8>(n, 0) else {
+            return Err(Super::Error::OutOfMemory)
+        }
+        for 0..n as i {
+            buf[i] = src[i]
+        }
+        Ok(SecretBytes::(buf))
+    }
+
+    -- Allocates a new zero-initialized `SecretBytes` of `n` bytes (`@no(gc)`).
+    pub fn zeroed(n: U62) -> !<SecretBytes, Super::Error> {
+        let Ok(buf) = Sys::Buffer::alloc<U8>(n, 0) else {
+            return Err(Super::Error::OutOfMemory)
+        }
+        Ok(SecretBytes::(buf))
+    }
+
+    -- Returns the byte length of `secret` (`@no(gc)`).
+    pub ref fn byte_len(ref secret: SecretBytes) -> U62 {
+        match ref secret {
+            SecretBytes::(buf) -> len(ref buf)
+        }
+    }
+
+    -- Copies `secret` bytes into `dst`, returning the number of bytes copied (`@no(gc)`).
+    pub mut fn copy_out(
+        ref secret: SecretBytes,
+        mut dst: [n]U8,
+    ) -> !<U62, Super::Error>
+    where -> Len<dst> == Len<Pre<dst>> {
+        match ref secret {
+            SecretBytes::(buf) -> {
+                let sz = len(ref buf)
+                if sz > len(ref dst) {
+                    return Err(Super::Error::BufferTooSmall)
+                }
+                for 0..sz as i {
+                    dst[i] = buf[i]
+                }
+                Ok(sz)
+            }
+        }
+    }
+
+    -- Compares two `SecretBytes` values in constant time (`@no(gc)`).
+    pub ref fn equal(ref a: SecretBytes, ref b: SecretBytes) -> bool {
+        match ref a {
+            SecretBytes::(abuf) -> match ref b {
+                SecretBytes::(bbuf) -> Super::constant_time_eq(ref abuf, ref bbuf)
+            }
+        }
+    }
+
+    -- Zeroizes every byte of `secret` and frees its backing buffer (`@no(gc)`).
+    pub fn destroy(secret: SecretBytes) -> () {
+        let mut buf = secret._
+        Sys::Buffer::fill(mut buf, 0)
+        Sys::Buffer::free(buf)
+    }
+}
+
+pub use SecretBytes::SecretBytes

@@ -1,0 +1,220 @@
+-- Pure-Ril `@no(gc)` RFC 5869 HKDF-SHA256 key extraction and expansion.
+
+use pkg as Crypto
+use pkg/hmac as HmacMod
+
+-- Maximum HKDF-SHA256 expanded output length (`255 * 32 = 8160` bytes).
+pub meta let MAX_OUTPUT_LEN: U62 = 8160
+
+-- RFC 5869 `HKDF-Extract(salt, ikm)` writing a 32-byte pseudorandom key into `prk_out[0..32]` (`@no(gc)`).
+pub mut fn extract_into(
+    ref salt: []U8,
+    ref ikm: []U8,
+    mut prk_out: [n]U8,
+) -> !<U62, Crypto::Error>
+where -> Len<prk_out> == Len<Pre<prk_out>> {
+    if len(ref prk_out) < 32 {
+        return Err(Crypto::Error::BufferTooSmall)
+    }
+    if len(ref salt) == 0 {
+        let zeros: [32]U8 = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        HmacMod::sha256_into(zeros, ref ikm, mut prk_out, offset: 0)
+    } else {
+        HmacMod::sha256_into(ref salt, ref ikm, mut prk_out, offset: 0)
+    }
+}
+
+-- RFC 5869 `HKDF-Expand(prk, info, out_len)` writing `out_len` bytes into `okm_out[0..out_len]` (`@no(gc)`).
+pub mut fn expand_into(
+    ref prk: []U8,
+    ref info: []U8,
+    out_len: U62,
+    mut okm_out: [n]U8,
+) -> !<U62, Crypto::Error>
+where -> Len<okm_out> == Len<Pre<okm_out>> {
+    if len(ref prk) < 32 {
+        return Err(Crypto::Error::InvalidKeyLength)
+    }
+    if out_len > MAX_OUTPUT_LEN {
+        return Err(Crypto::Error::InvalidParameter)
+    }
+    let out_clamped: 0..=8160 = out_len
+    let dst_len = len(ref okm_out)
+    if out_clamped > dst_len {
+        return Err(Crypto::Error::BufferTooSmall)
+    }
+    if out_clamped == 0 {
+        return Ok(0)
+    }
+    let blocks: 1..=255 = (out_clamped + 31) / 32
+    let mut t_prev: [32]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    let mut ctr_byte: [1]U8 = [0]
+    var written: 0..=8160 = 0
+    for 0..blocks as b0
+    where written <= out_clamped {
+        let b_idx: 1..=255 = b0 + 1
+        let mut m = HmacMod::HmacSha256::create(ref prk)
+        if b0 > 0 {
+            HmacMod::HmacSha256::update(mut m, ref t_prev)
+        }
+        HmacMod::HmacSha256::update(mut m, ref info)
+        ctr_byte[0] = b_idx
+        HmacMod::HmacSha256::update(mut m, ref ctr_byte)
+        HmacMod::HmacSha256::finish_into(ref m, mut t_prev, offset: 0)?
+        let rem: 0..=8160 = out_clamped - written
+        let take: 0..=32 = if rem < 32 { rem } else { 32 }
+        for 0..take as i {
+            let idx: 0..=8192 = written + i
+            okm_out[idx] = t_prev[i]
+        }
+        written += take
+    }
+    Crypto::zeroize(mut t_prev)
+    Ok(out_clamped)
+}
+
+-- Combined `HKDF-Extract` + `HKDF-Expand` writing `out_len` derived key bytes into `okm_out` (`@no(gc)`).
+pub mut fn derive_key_into(
+    ref salt: []U8,
+    ref ikm: []U8,
+    ref info: []U8,
+    out_len: U62,
+    mut okm_out: [n]U8,
+) -> !<U62, Crypto::Error>
+where -> Len<okm_out> == Len<Pre<okm_out>> {
+    let mut prk: [32]U8 = [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    extract_into(ref salt, ref ikm, mut prk)?
+    let res = expand_into(ref prk, ref info, out_len, mut okm_out)
+    Crypto::zeroize(mut prk)
+    res
+}
+
+-- RFC 5869 `HKDF-Extract(salt, ikm)` returning a 32-byte PRK.
+pub fn extract(salt: bytes, ikm: bytes) -> bytes {
+    let mut prk: []U8 = Array::repeat<U8>(0, 32)
+    match extract_into(salt, ikm, mut prk) {
+        Ok(_) -> Bytes::from_slice(ref prk, 0, 32)
+        Err(_) -> bytes""
+    }
+}
+
+-- RFC 5869 `HKDF-Expand(prk, info, out_len)` returning `out_len` derived bytes.
+pub fn expand(prk: bytes, info: bytes, out_len: U62) -> !<bytes, Crypto::Error> {
+    if out_len > MAX_OUTPUT_LEN {
+        return Err(Crypto::Error::InvalidParameter)
+    }
+    if out_len == 0 {
+        if len(prk) < 32 {
+            return Err(Crypto::Error::InvalidKeyLength)
+        }
+        return Ok(bytes"")
+    }
+    let mut out: []U8 = Array::repeat<U8>(0, out_len)
+    expand_into(prk, info, out_len, mut out)?
+    Ok(Bytes::from_slice(ref out, 0, out_len))
+}
+
+-- Combined HKDF-SHA256 extract-and-expand returning `out_len` derived bytes.
+pub fn derive_key(salt: bytes, ikm: bytes, info: bytes, out_len: U62) -> !<bytes, Crypto::Error> {
+    let prk = extract(salt, ikm)
+    expand(prk, info, out_len)
+}

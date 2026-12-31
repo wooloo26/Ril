@@ -1,0 +1,92 @@
+-- Package-private flat zero-GC immutable word snapshots (`ImmWords8`, `ImmWords16`) and scalar byte-packing helpers so streaming cryptographic states stay strictly within `@no(gc)` stack `sret` layout (`Mode::Plain`, `<= 512` bytes) on C11 and freestanding targets.
+
+-- 56-bit unsigned integer (`7` packed bytes per scalar slot, C11 SmallInt).
+pkg type U56 = 0..=72057594037927935
+
+-- Immutable 8-word (`32`-byte) flat scalar snapshot.
+pkg type nom ImmWords8(.{
+    w0: U32,
+    w1: U32,
+    w2: U32,
+    w3: U32,
+    w4: U32,
+    w5: U32,
+    w6: U32,
+    w7: U32,
+})
+
+-- Immutable 16-word (`64`-byte) flat scalar snapshot.
+pkg type nom ImmWords16(.{
+    lo: ImmWords8,
+    hi: ImmWords8,
+})
+
+pkg fn imm8_from(w0: U32, w1: U32, w2: U32, w3: U32, w4: U32, w5: U32, w6: U32, w7: U32)
+    -> ImmWords8 {
+    ImmWords8::(.{ w0, w1, w2, w3, w4, w5, w6, w7 })
+}
+
+pkg fn imm8_get(w: ImmWords8, idx: 0..8) -> U32 {
+    match idx {
+        0 -> w._.w0
+        1 -> w._.w1
+        2 -> w._.w2
+        3 -> w._.w3
+        4 -> w._.w4
+        5 -> w._.w5
+        6 -> w._.w6
+        _ -> w._.w7
+    }
+}
+
+pkg fn imm16_get(w: ImmWords16, idx: 0..16) -> U32 {
+    if idx < 8 {
+        imm8_get(w._.lo, idx)
+    } else {
+        imm8_get(w._.hi, idx - 8)
+    }
+}
+
+pkg fn u32_get_byte(word: U32, bi: 0..4) -> U8 {
+    match bi {
+        0 -> word & 0xFF
+        1 -> (word >> 8) & 0xFF
+        2 -> (word >> 16) & 0xFF
+        _ -> (word >> 24) & 0xFF
+    }
+}
+
+pkg fn u32_set_byte(word: U32, bi: 0..4, val: U8) -> U32 {
+    let v32: U32 = val
+    match bi {
+        0 -> (word & 0xFFFFFF00) | v32
+        1 -> (word & 0xFFFF00FF) | (v32 << 8)
+        2 -> (word & 0xFF00FFFF) | (v32 << 16)
+        _ -> (word & 0x00FFFFFF) | (v32 << 24)
+    }
+}
+
+pkg fn u56_get_byte(slot: U56, bi: 0..7) -> U8 {
+    match bi {
+        0 -> slot & 0xFF
+        1 -> (slot >> 8) & 0xFF
+        2 -> (slot >> 16) & 0xFF
+        3 -> (slot >> 24) & 0xFF
+        4 -> (slot >> 32) & 0xFF
+        5 -> (slot >> 40) & 0xFF
+        _ -> (slot >> 48) & 0xFF
+    }
+}
+
+pkg fn u56_set_byte(slot: U56, bi: 0..7, val: U8) -> U56 {
+    let v56: 0..=255 = val
+    match bi {
+        0 -> (slot & 0xFFFFFFFFFFFF00) | v56
+        1 -> (slot & 0xFFFFFFFFFF00FF) | (v56 << 8)
+        2 -> (slot & 0xFFFFFFFF00FFFF) | (v56 << 16)
+        3 -> (slot & 0xFFFFFF00FFFFFF) | (v56 << 24)
+        4 -> (slot & 0xFFFF00FFFFFFFF) | (v56 << 32)
+        5 -> (slot & 0xFF00FFFFFFFFFF) | (v56 << 40)
+        _ -> (slot & 0x00FFFFFFFFFFFF) | (v56 << 48)
+    }
+}
