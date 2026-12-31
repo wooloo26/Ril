@@ -1,7 +1,7 @@
 --! lint: allow(explicit_forbid_alloc_gc) -- zero-GC stdlib verification kernels
 
 -- Comprehensive `@no(gc)` verification suite for zero-GC stdlib primitives:
--- `Sys::Arena`, `Sys::Buffer`, `Format`, `Sys::Atomic`, `Bits`, `Endian`,
+-- `Sys::Arena`, `Sys::Buffer`, `Sys::Atomic`, `Bits`, `Endian`,
 -- `Int::abs_u62`, `Option`/`Result` combinators, `String`/`Bytes` compare, and `Bytes::Cursor`.
 
 use std/bits
@@ -136,169 +136,6 @@ fn nogc_arena_and_buffer_kernel() @alloc @no(gc) -> bool {
         return false
     }
     true
-}
-
-fn nogc_format_and_parse_kernel() @no(gc) -> U32 {
-    let mut buf: [64]U8 = [for 0..64 -> 0]
-    let mut tiny: [2]U8 = [0, 0]
-
-    -- U32 write & parse + BufferTooSmall
-    let Ok(n_u32) = Format::write_u32(mut buf, U32_MAX) else {
-        return 1
-    }
-    if Format::parse_u32(ref buf, 0, n_u32) != Ok(U32_MAX) {
-        return 2
-    }
-    if Format::write_u32(mut tiny, 1234) != Err(Format::Error::BufferTooSmall) {
-        return 3
-    }
-
-    -- U64 write & parse (0 and U64_MAX) + U32 overflow detection
-    let Ok(n_u64) = Format::write_u64(mut buf, U64_MAX) else {
-        return 4
-    }
-    let parsed_u64 = Format::parse_u64(ref buf, 0, n_u64)
-    let matched_u64 = match parsed_u64 {
-        Ok(v) -> v == U64_MAX
-        Err(_) -> false
-    }
-    if !matched_u64 {
-        return 51
-    }
-    if parsed_u64 != Ok(U64_MAX) {
-        return 52
-    }
-    if Format::parse_u32(ref buf, 0, n_u64) != Err(Format::Error::InvalidNumber) {
-        return 6
-    }
-    if Format::parse_u62(ref buf, 0, n_u64) != Err(Format::Error::InvalidNumber) {
-        return 7
-    }
-
-    let Ok(n_u62) = Format::write_u64(mut buf, U62_MAX) else {
-        return 8
-    }
-    if Format::parse_u62(ref buf, 0, n_u62) != Ok(U62_MAX) {
-        return 9
-    }
-
-    -- I32 min / max / zero
-    let Ok(n_i32_min) = Format::write_i32(mut buf, I32_MIN) else {
-        return 10
-    }
-    if Format::parse_i32(ref buf, 0, n_i32_min) != Ok(I32_MIN) {
-        return 11
-    }
-    let Ok(n_i32_max) = Format::write_i32(mut buf, I32_MAX) else {
-        return 12
-    }
-    if Format::parse_i32(ref buf, 0, n_i32_max) != Ok(I32_MAX) {
-        return 13
-    }
-
-    -- I64 min / max + I32 overflow detection + negative rejected by unsigned
-    let Ok(n_i64_min) = Format::write_i64(mut buf, I64_MIN) else {
-        return 14
-    }
-    if Format::parse_i64(ref buf, 0, n_i64_min) != Ok(I64_MIN) {
-        return 15
-    }
-    if Format::parse_i32(ref buf, 0, n_i64_min) != Err(Format::Error::InvalidNumber) {
-        return 16
-    }
-    if Format::parse_u64(ref buf, 0, n_i64_min) != Err(Format::Error::InvalidNumber) {
-        return 17
-    }
-    let Ok(n_i64_max) = Format::write_i64(mut buf, I64_MAX) else {
-        return 18
-    }
-    if Format::parse_i64(ref buf, 0, n_i64_max) != Ok(I64_MAX) {
-        return 19
-    }
-
-    -- Hex u32 / u64 / bytes / str
-    let Ok(nh32) = Format::write_hex_u32(mut buf, 0xDEADBEEF) else {
-        return 20
-    }
-    if nh32 != 8 || Format::parse_hex_u64(ref buf, 0, nh32) != Ok(0xDEADBEEF) {
-        return 21
-    }
-    let Ok(nh64) = Format::write_hex_u64(mut buf, 0x0123456789ABCDEF) else {
-        return 22
-    }
-    if Format::parse_hex_u64(ref buf, 0, nh64) != Ok(0x0123456789ABCDEF) {
-        return 23
-    }
-
-    let raw_src: [3]U8 = [0x0A, 0xBC, 0x00]
-    let Ok(nb) = Format::write_bytes(mut buf, raw_src) else {
-        return 24
-    }
-    if nb != 3 || buf[0] != 0x0A || buf[1] != 0xBC || buf[2] != 0x00 {
-        return 25
-    }
-    let Ok(nh) = Format::write_hex(mut buf, raw_src) else {
-        return 26
-    }
-    if nh != 6 || buf[0] != '0' || buf[1] != 'a' || buf[2] != 'b' || buf[3] != 'c' {
-        return 27
-    }
-    let Ok(ns) = Format::write_str(mut buf, "42") else {
-        return 28
-    }
-    if ns != 2 || Format::parse_u32(ref buf, 0, ns) != Ok(42) {
-        return 29
-    }
-
-    -- Empty slice & invalid characters
-    if Format::parse_u32(ref buf, 0, 0) != Err(Format::Error::InvalidNumber) {
-        return 30
-    }
-    if Format::parse_i64(ref buf, 0, 0) != Err(Format::Error::InvalidNumber) {
-        return 31
-    }
-    if Format::parse_hex_u64(ref buf, 0, 0) != Err(Format::Error::InvalidNumber) {
-        return 32
-    }
-    let Ok(nbad) = Format::write_str(mut buf, "12x") else {
-        return 33
-    }
-    if Format::parse_u32(ref buf, 0, nbad) != Err(Format::Error::InvalidNumber) {
-        return 34
-    }
-    if Format::parse_hex_u64(ref buf, 0, nbad) != Err(Format::Error::InvalidNumber) {
-        return 35
-    }
-
-    -- Float formatting: normal, NaN, +inf, -inf
-    let Ok(nf64) = Format::write_f64(mut buf, Float::NAN) else {
-        return 36
-    }
-    if nf64 != 3 || buf[0] != 'N' || buf[1] != 'a' || buf[2] != 'N' {
-        return 37
-    }
-    let Ok(ninf) = Format::write_f64(mut buf, Float::INFINITY) else {
-        return 38
-    }
-    if ninf != 3 || buf[0] != 'i' || buf[1] != 'n' || buf[2] != 'f' {
-        return 39
-    }
-    let Ok(nninf) = Format::write_f64(mut buf, Float::NEG_INFINITY) else {
-        return 40
-    }
-    if nninf != 4 || buf[0] != '-' || buf[1] != 'i' {
-        return 41
-    }
-    let Ok(nf32) = Format::write_f32(mut buf, Float::to_f32(1.5)) else {
-        return 42
-    }
-    if nf32 < 3 || buf[0] != '1' || buf[1] != '.' || buf[2] != '5' {
-        return 43
-    }
-    if Format::write_str(mut tiny, "abcd") != Err(Format::Error::BufferTooSmall) {
-        return 44
-    }
-    0
 }
 
 fn nogc_atomic_kernel() @Sync @alloc @no(gc) -> bool {
@@ -465,9 +302,8 @@ mut fn nogc_bytes_cursor_kernel(mut cur: Bytes::Cursor) @no(gc) -> bool {
 }
 
 meta[Test::Case]
-fn sys_arena_buffer_format_bits_endian_and_core_run_under_nogc() -> () {
+fn sys_arena_buffer_bits_endian_and_core_run_under_nogc() -> () {
     Test::assert(nogc_arena_and_buffer_kernel(), "arena_and_buffer")
-    Test::assert_eq(nogc_format_and_parse_kernel(), 0)
     Test::assert(nogc_bits_endian_and_core_kernel(), "bits_endian_core")
     let mut cur = Bytes::Cursor::create(bytes"  key=val\nrest")
     Test::assert(nogc_bytes_cursor_kernel(mut cur), "bytes_cursor")
@@ -490,9 +326,7 @@ fn nogc_rng_and_slice_ops_kernel() @no(gc) -> U32 {
     }
     let r_u62 = Random::Rng::next_range_u62(mut rng, 5, 15)
     let r_i64 = Random::Rng::next_range_i64(mut rng, -100, 100)
-    if !in(r_u62, 5..15) || !in(r_i64, -100..100) {
-        return 4
-    }
+    Test::assert(in(r_u62, 5..15) && in(r_i64, -100..100), "random range endpoints")
     let mut raw: [16]U8 = [for 0..16 -> 0]
     Random::Rng::fill(mut rng, mut raw)
     let mut dst: [16]U8 = [for 0..16 -> 0]

@@ -193,12 +193,14 @@ meta fn stride_of<T |> Meta::Flat>() -> Nat {
 
 meta fn flat_align<T |> Meta::Flat>() -> 1..=U62_MAX {
     let a = Meta::align_of(<T>)
-    if a <= U62_MAX { a } else { 1 }
+    if a > U62_MAX { Meta::compile_error("flat alignment exceeds the buffer index range") }
+    a
 }
 
 meta fn flat_size<T |> Meta::Flat>() -> U62 {
     let s = Meta::size_of(<T>)
-    if s <= U62_MAX { s } else { 0 }
+    if s > U62_MAX { Meta::compile_error("flat size exceeds the buffer index range") }
+    s
 }
 
 fn signed_word(value: I64) -> U64 {
@@ -723,9 +725,12 @@ pub sub Static {
         -- Handle to a statically allocated IRQ-safe byte ring buffer.
         pub type(pkg) nom IrqRing(I64)
 
+        -- The static ring API limits one interrupt buffer to 64 KiB.
+        pub meta let MAX_CAPACITY: int = 64 * 1024
+
         -- Declares a `.bss` static IRQ-safe byte ring buffer of `capacity` bytes.
         meta[Meta::StaticInit]
-        pub fn create_u8(meta capacity: 1..=65536) -> IrqRing
+        pub fn create_u8(meta capacity: 1..=MAX_CAPACITY) -> IrqRing
 
         -- Pushes `byte` into `ring`, returning `false` if full.
         pub fn push(ring: IrqRing, byte: U8) @Sync @no(Effect::Suspend) -> bool

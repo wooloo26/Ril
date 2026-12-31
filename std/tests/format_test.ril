@@ -1,0 +1,92 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- verify caller-owned buffers across all backends
+
+use std/core::(I32_MAX, I32_MIN, I64_MAX, I64_MIN, U16_MAX, U32_MAX, U62_MAX, U64_MAX)
+use std/format
+use std/platform
+use std/test
+
+meta[Test::Case]
+fn decimal_u16_accepts_exact_slices_and_rejects_overflow() @no(alloc) -> () {
+    let input: [12]U8 = ['x', '6', '5', '5', '3', '5', '6', '5', '5', '3', '6', '0']
+    Test::assert(Format::parse_u16(input, 1, 5) == Ok(U16_MAX))
+    Test::assert(Format::parse_u16(input, 11, 1) == Ok(0))
+    Test::assert(Format::parse_u16(input, 6, 5) == Err(Format::Error::InvalidNumber))
+    Test::assert(Format::parse_u16(input, 0, 3) == Err(Format::Error::InvalidNumber))
+    Test::assert(Format::parse_u16(input, 1, 0) == Err(Format::Error::InvalidNumber))
+    Test::assert(Format::parse_u16(input, 1, U62_MAX) == Err(Format::Error::InvalidNumber))
+}
+
+meta[Test::Case]
+fn decimal_round_trips_in_fixed_storage() @no(alloc) -> () {
+    let mut buf: [20]U8 = [for 0..20 -> 0]
+    let mut tiny: [2]U8 = [0, 0]
+    let Ok(n) = Format::write_u32(mut buf, U32_MAX) else { panic("write U32_MAX") }
+    Test::assert(Format::parse_u32(ref buf, 0, n) == Ok(U32_MAX))
+    Test::assert(Format::write_u32(mut tiny, 1234) == Err(Format::Error::BufferTooSmall))
+    let Ok(n62) = Format::write_u64(mut buf, U62_MAX) else { panic("write U62_MAX") }
+    Test::assert(Format::parse_u62(ref buf, 0, n62) == Ok(U62_MAX))
+    let Ok(lo) = Format::write_i32(mut buf, I32_MIN) else { panic("write I32_MIN") }
+    Test::assert(Format::parse_i32(ref buf, 0, lo) == Ok(I32_MIN))
+    let Ok(hi) = Format::write_i32(mut buf, I32_MAX) else { panic("write I32_MAX") }
+    Test::assert(Format::parse_i32(ref buf, 0, hi) == Ok(I32_MAX))
+}
+
+-- C11 cannot box a full-width integer payload inside a Result.
+meta[Platform::Targets::(["native", "js", "py"])]
+meta[Test::Case]
+fn full_width_decimal_and_hex_results() @no(alloc) -> () {
+    let mut buf: [20]U8 = [for 0..20 -> 0]
+    let Ok(n) = Format::write_u64(mut buf, U64_MAX) else { panic("write U64_MAX") }
+    let parsed = Format::parse_u64(ref buf, 0, n)
+    let Ok(value) = parsed else { panic("parse U64_MAX") }
+    Test::assert(value == U64_MAX)
+    Test::assert(parsed == Ok(U64_MAX))
+    Test::assert(Format::parse_u32(ref buf, 0, n) == Err(Format::Error::InvalidNumber))
+    Test::assert(Format::parse_u62(ref buf, 0, n) == Err(Format::Error::InvalidNumber))
+
+    let Ok(lo) = Format::write_i64(mut buf, I64_MIN) else { panic("write I64_MIN") }
+    Test::assert(Format::parse_i64(ref buf, 0, lo) == Ok(I64_MIN))
+    Test::assert(Format::parse_i32(ref buf, 0, lo) == Err(Format::Error::InvalidNumber))
+    Test::assert(Format::parse_u64(ref buf, 0, lo) == Err(Format::Error::InvalidNumber))
+    let Ok(hi) = Format::write_i64(mut buf, I64_MAX) else { panic("write I64_MAX") }
+    Test::assert(Format::parse_i64(ref buf, 0, hi) == Ok(I64_MAX))
+
+    let Ok(h32) = Format::write_hex_u32(mut buf, 0xDEADBEEF) else { panic("write hex U32") }
+    Test::assert(h32 == 8 && Format::parse_hex_u64(ref buf, 0, h32) == Ok(0xDEADBEEF))
+    let Ok(h64) = Format::write_hex_u64(mut buf, 0x0123456789ABCDEF) else { panic("write hex U64") }
+    Test::assert(Format::parse_hex_u64(ref buf, 0, h64) == Ok(0x0123456789ABCDEF))
+    Test::assert(Format::parse_i64(ref buf, 0, 0) == Err(Format::Error::InvalidNumber))
+    Test::assert(Format::parse_hex_u64(ref buf, 0, 0) == Err(Format::Error::InvalidNumber))
+    let Ok(bad) = Format::write_str(mut buf, "12x") else { panic("write malformed number") }
+    Test::assert(Format::parse_hex_u64(ref buf, 0, bad) == Err(Format::Error::InvalidNumber))
+}
+
+meta[Test::Case]
+fn bytes_hex_text_and_invalid_digits() @no(alloc) -> () {
+    let mut buf: [6]U8 = [for 0..6 -> 0]
+    let src: [3]U8 = [0x0A, 0xBC, 0x00]
+    Test::assert(Format::write_bytes(mut buf, src) == Ok(3))
+    Test::assert(buf[0] == 0x0A && buf[1] == 0xBC && buf[2] == 0)
+    Test::assert(Format::write_hex(mut buf, src) == Ok(6))
+    Test::assert(buf[0] == '0' && buf[1] == 'a' && buf[2] == 'b' && buf[3] == 'c')
+    Test::assert(buf[4] == '0' && buf[5] == '0')
+    Test::assert(Format::write_str(mut buf, "42") == Ok(2))
+    Test::assert(Format::parse_u32(ref buf, 0, 2) == Ok(42))
+    Test::assert(Format::parse_u32(ref buf, 0, 0) == Err(Format::Error::InvalidNumber))
+    Test::assert(Format::write_str(mut buf, "12x") == Ok(3))
+    Test::assert(Format::parse_u32(ref buf, 0, 3) == Err(Format::Error::InvalidNumber))
+    Test::assert(Format::write_str(mut buf, "abcdefg") == Err(Format::Error::BufferTooSmall))
+}
+
+meta[Test::Case]
+fn decimal_float_and_non_finite_spellings() @no(alloc) -> () {
+    let mut buf: [64]U8 = [for 0..64 -> 0]
+    Test::assert(Format::write_f64(mut buf, Float::NAN) == Ok(3))
+    Test::assert(buf[0] == 'N' && buf[1] == 'a' && buf[2] == 'N')
+    Test::assert(Format::write_f64(mut buf, Float::INFINITY) == Ok(3))
+    Test::assert(buf[0] == 'i' && buf[1] == 'n' && buf[2] == 'f')
+    Test::assert(Format::write_f64(mut buf, Float::NEG_INFINITY) == Ok(4))
+    Test::assert(buf[0] == '-' && buf[1] == 'i' && buf[2] == 'n' && buf[3] == 'f')
+    Test::assert(Format::write_f32(mut buf, Float::to_f32(1.5)) == Ok(3))
+    Test::assert(buf[0] == '1' && buf[1] == '.' && buf[2] == '5')
+}

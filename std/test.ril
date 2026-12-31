@@ -82,6 +82,9 @@ fn fail_header(op: str, message: str) @gc -> str {
     if message == "" { "Test::{op} failed" } else { "Test::{op} failed ({message})" }
 }
 
+-- Limit quadratic diff work. Above this budget print both complete inputs.
+meta let LCS_CELL_BUDGET: int = 250000
+
 fn unified_diff(expected: str, actual: str) @gc -> str {
     let left = String::lines(expected)
     let right = String::lines(actual)
@@ -90,7 +93,7 @@ fn unified_diff(expected: str, actual: str) @gc -> str {
     let mut b = String::Builder::create()
     String::Builder::push_line(mut b, "--- expected")
     String::Builder::push_line(mut b, "+++ actual")
-    if n == 0 || m == 0 || n * m > 250000 {
+    if n == 0 || m == 0 || n * m > LCS_CELL_BUDGET {
         for left as l {
             String::Builder::push_line(mut b, "-{l}")
         }

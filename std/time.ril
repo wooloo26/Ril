@@ -8,13 +8,13 @@ pub meta let MS_PER_SECOND: int = 1000
 -- Nanoseconds per millisecond.
 pub meta let NS_PER_MS: int = 1000000
 -- Nanoseconds per second.
-pub meta let NS_PER_SECOND: int = 1000000000
+pub meta let NS_PER_SECOND: int = MS_PER_SECOND * NS_PER_MS
 -- Seconds per minute.
 pub meta let SECONDS_PER_MINUTE: int = 60
 -- Seconds per hour.
-pub meta let SECONDS_PER_HOUR: int = 3600
+pub meta let SECONDS_PER_HOUR: int = 60 * SECONDS_PER_MINUTE
 -- Seconds per day.
-pub meta let SECONDS_PER_DAY: int = 86400
+pub meta let SECONDS_PER_DAY: int = 24 * SECONDS_PER_HOUR
 
 meta let MAX_MS_AS_NS: int = U62_MAX / NS_PER_MS
 meta let MAX_SEC_AS_NS: int = U62_MAX / NS_PER_SECOND
@@ -213,7 +213,7 @@ pub with fn system_clock_host() @io @with(SystemClock) -> () {
         SystemClock::unix_ns = \-> unix_ns_raw()
         SystemClock::local_offset_seconds = \unix_seconds -> {
             let raw = local_offset_seconds_raw(unix_seconds)
-            if in(raw, -86400..=86400) { Some(raw) } else { None }
+            if in(raw, -SECONDS_PER_DAY..=SECONDS_PER_DAY) { Some(raw) } else { None }
         }
     }
 }

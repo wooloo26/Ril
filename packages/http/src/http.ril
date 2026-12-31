@@ -5,6 +5,7 @@
 -- (`http/wire`, `http/mime`, `http/sse`, `http/client`, `http/server`, `http/ws`) are imported
 -- directly on demand.
 
+use std/format
 use std/net
 use tls
 
@@ -58,7 +59,12 @@ pub fn method_from_str(token: str) -> !<Method, Error> {
 }
 
 -- HTTP status code (`100..=599`).
-pub type nom Status(U16)
+pub type nom Status(100..=599)
+
+-- Checks a dynamically supplied HTTP status code, preserving invalid input in the error.
+pub fn status_from_code(code: U16) -> !<Status, Error> {
+    if in(code, 100..=599) { Ok(Status::(code)) } else { Err(Error::InvalidStatus(code)) }
+}
 
 -- Structured HTTP status constructors and classifiers.
 pub sub StatusCodes {
@@ -124,27 +130,27 @@ pub fn reason_phrase(status: Status) -> str {
 
 -- Reports whether `status` is in the 2xx success range.
 pub fn status_is_success(status: Status) -> bool {
-    status._ >= 200 && status._ <= 299
+    in(status._, 200..300)
 }
 
 -- Reports whether `status` is in the 1xx informational range.
 pub fn status_is_informational(status: Status) -> bool {
-    status._ >= 100 && status._ <= 199
+    status._ < 200
 }
 
 -- Reports whether `status` is in the 3xx redirect range.
 pub fn status_is_redirect(status: Status) -> bool {
-    status._ >= 300 && status._ <= 399
+    in(status._, 300..400)
 }
 
 -- Reports whether `status` is in the 4xx client error range.
 pub fn status_is_client_error(status: Status) -> bool {
-    status._ >= 400 && status._ <= 499
+    in(status._, 400..500)
 }
 
 -- Reports whether `status` is in the 5xx server error range.
 pub fn status_is_server_error(status: Status) -> bool {
-    status._ >= 500 && status._ <= 599
+    status._ >= 500
 }
 
 -- Single HTTP header entry preserving original name casing and order.
@@ -359,23 +365,8 @@ fn parse_port(s: str) -> ?U16 {
     if n == 0 || n > 5 {
         return None
     }
-    var acc: U62 = 0
-    for 0..n as i {
-        let c = raw[i]
-        if !in(c, 48..=57) {
-            return None
-        }
-        if acc > 6553 {
-            return None
-        }
-        let d: U62 = c - 48
-        acc = acc * 10 + d
-    }
-    if acc == 0 || acc > 65535 {
-        return None
-    }
-    let p: U16 = acc
-    Some(p)
+    let Ok(port) = Format::parse_u16(raw, 0, n) else { return None }
+    if port == 0 { None } else { Some(port) }
 }
 
 -- Parses an `http://`, `https://`, `ws://`, or `wss://` URL.

@@ -230,20 +230,17 @@ pub fn parse_response_head(
         Some(c, _) -> c
         None -> rest
     }
-    if len(code_str) != 3 {
+    let digits = String::encode_utf8(code_str)
+    if len(digits) != 3 {
         return Err(Http::Error::MalformedMessage("status code must be 3 digits"))
     }
-    let Some(code_u62) = parse_u62_dec(code_str) else {
+    let Ok(code) = Format::parse_u16(digits, 0, 3) else {
         return Err(Http::Error::MalformedMessage("non-numeric status code"))
     }
-    if !in(code_u62, 100..=599) {
-        let bad: U16 = if code_u62 > 65535 { 0 } else { code_u62 }
-        return Err(Http::Error::InvalidStatus(bad))
-    }
-    let code: U16 = code_u62
+    let status = Http::status_from_code(code)?
     let headers = parse_header_lines(buf, frame.start, frame.end, limits)?
     Ok(Some(
-        Http::ResponseHead::(.{ status: Http::Status::(code), version, headers }),
+        Http::ResponseHead::(.{ status, version, headers }),
         frame.consumed,
     ))
 }
@@ -284,9 +281,6 @@ pub fn encode_request_head(head: Http::RequestHead) -> !<bytes, Http::Error> {
 -- Serializes an HTTP/1.1 response head with strict header-injection validation.
 pub fn encode_response_head(head: Http::ResponseHead) -> !<bytes, Http::Error> {
     let code = head._.status._
-    if !in(code, 100..=599) {
-        return Err(Http::Error::InvalidStatus(code))
-    }
     let mut b = Bytes::Builder::with_capacity(256)
     Bytes::Builder::push_str(mut b, head._.version)
     Bytes::Builder::push_u8(mut b, 32)
@@ -357,7 +351,9 @@ pub fn response_framing(
     req_method: Http::Method = Http::Method::Get,
 ) -> !<BodyFraming, Http::Error> {
     let code = head._.status._
-    if req_method == Http::Method::Head || in(code, 100..=199) || code == 204 || code == 304 {
+    if req_method == Http::Method::Head || Http::status_is_informational(head._.status) ||
+        code == 204 ||
+        code == 304 {
         return Ok(BodyFraming::Empty)
     }
     framing(head._.headers, request: false)

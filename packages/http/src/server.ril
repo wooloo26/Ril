@@ -205,7 +205,7 @@ pub sub ResponseWriter {
         }
         var hdrs = headers
         let code = status._
-        let bodyless = (in(code, 100..=199)) || code == 204 || code == 304
+        let bodyless = Http::status_is_informational(status) || code == 204 || code == 304
         if !bodyless {
             match content_length {
                 Some(n) -> {
@@ -608,23 +608,19 @@ pub ref fn serve<@E>(
     max_connections: ?U62 = None,
 ) @Task @Net::Tcp @E -> !<(), Http::Error> {
     with Task::scope() as mut scope
-    var served: U62 = 0
-    loop @diverge {
-        match max_connections {
-            Some(cap) if served >= cap -> break
-            _ -> ()
+    loop @diverge max_connections as remaining {
+        let next: ?U62 = match remaining {
+            Some(n) -> if n == 0 { break } else { Some(n - 1) }
+            None -> None
         }
         let (conn, _) = match Net::Tcp::accept(ref listener) {
             Ok(pair) -> pair
             Err(err) -> return Http::fail_net(err)
         }
-        if served < 4611686018427387903 {
-            served += 1
-        }
         Task::spawn(mut scope, \-> {
             Result::ignore(serve_connection(conn, handler, limits))
         })
-        recur()
+        recur(next)
     }
     Ok()
 }

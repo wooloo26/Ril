@@ -1,6 +1,6 @@
 -- Text and byte formatting into caller-owned buffers and ASCII integer parsing from slices.
 
-use std/core::(I32_MAX, I64_MAX, I64_MIN, U32_MAX, U62_MAX, U64_MAX)
+use std/core::(I32_MAX, I64_MAX, I64_MIN, U16_MAX, U32_MAX, U62_MAX, U64_MAX)
 
 -- Failure returned by fixed-capacity formatting or ASCII parsing operations.
 pub type sum Error {
@@ -324,6 +324,12 @@ pub mut fn write_f32(
 where -> Len<dst> == Len<Pre<dst>> {
     let count = write_f32_raw(mut dst, x)
     if count >= 0 { Ok(count) } else { Err(Error::BufferTooSmall) }
+}
+
+-- Parses unsigned decimal ASCII, rejecting an empty slice, non-digits and values above `U16_MAX`.
+pub ref fn parse_u16(ref buf: []U8, offset: U62, count: U62) -> !<U16, Error> {
+    let value = parse_u32(ref buf, offset, count)?
+    if value > U16_MAX { Err(Error::InvalidNumber) } else { Ok(value) }
 }
 
 -- Parses an unsigned base-10 ASCII `U32` from `buf[offset..offset + count]`.

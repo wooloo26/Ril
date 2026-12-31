@@ -1,0 +1,21 @@
+use std/test
+use http
+use http/wire
+
+meta[Test::Case]
+fn status_and_port_decimal_boundaries() -> () {
+    Test::assert_eq(Test::expect_ok(Http::status_from_code(100)), Http::Status::(100))
+    Test::assert_eq(Test::expect_ok(Http::status_from_code(599)), Http::Status::(599))
+    Test::assert_eq(Test::expect_err(Http::status_from_code(99)), Http::Error::InvalidStatus(99))
+    Test::assert_eq(Test::expect_err(Http::status_from_code(600)), Http::Error::InvalidStatus(600))
+    Test::assert_eq(
+        Test::expect_err(Wire::parse_response_head(bytes"HTTP/1.1 999 invalid\r\n\r\n")),
+        Http::Error::InvalidStatus(999),
+    )
+    Test::expect_err(Wire::parse_response_head(bytes"HTTP/1.1 20x invalid\r\n\r\n"))
+    Test::assert_eq(Test::expect_ok(Http::parse_url("http://localhost:65535/"))._.port, 65535)
+    Test::expect_err(Http::parse_url("http://localhost:65536/"))
+    let Http::Error::InvalidUrl(_) = Test::expect_err(Http::parse_url("http://localhost:0/")) else {
+        Test::fail("port zero must be rejected")
+    }
+}
