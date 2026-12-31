@@ -32,11 +32,11 @@ fn hex_value(b: U8) -> I32 {
 }
 
 -- Returns the exact percent-encoded length for `src`.
-pub ref fn encoded_component_len(ref src: []U8) -> U64 {
+pub ref fn encoded_component_len(ref src: []U8, space_as_plus: bool = false) -> U64 {
     let n = len(ref src)
     var escaped: U62 = 0
     for 0..n as i {
-        if !is_unreserved(src[i]) {
+        if !is_unreserved(src[i]) && !(space_as_plus && src[i] == ' ') {
             escaped += 1
         }
     }
@@ -50,7 +50,7 @@ pub mut fn encode_component_into(
     ref src: []U8,
     mut dst: [n]U8,
     space_as_plus: bool = false,
-) -> !<U62, Codec::Error>
+) -> !<U62 |> WithinLen<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)
@@ -91,7 +91,7 @@ pub mut fn decode_component_into(
     ref src: []U8,
     mut dst: [n]U8,
     plus_as_space: bool = false,
-) -> !<U62, Codec::Error>
+) -> !<U62 |> WithinLen<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)
@@ -130,26 +130,13 @@ where -> Len<dst> == Len<Pre<dst>> {
     Ok(out)
 }
 
--- Percent-encodes `text` according to RFC 3986.
-pub fn encode_component(text: str, space_as_plus: bool = false) -> str {
+-- Percent-encodes text. Reports Overflow when the result cannot fit one string.
+pub fn encode_component(text: str, space_as_plus: bool = false) -> !<str, Codec::Error> {
     let raw = String::encode_utf8(text)
-    let cap64 = encoded_component_len(raw)
-    if cap64 == 0 || cap64 > U62_MAX {
-        return ""
-    }
-    let cap: U62 = cap64
-    let mut buf: []U8 = Array::repeat<U8>(0, cap)
-    let written = Result::to_option(encode_component_into(
-        raw,
-        mut buf,
-        space_as_plus: space_as_plus,
-    ))
-        ?? 0
-    if written <= len(ref buf) {
-        String::decode_utf8(Bytes::from_slice(ref buf, 0, written)) ?? ""
-    } else {
-        ""
-    }
+    let size = Codec::output_size(encoded_component_len(raw, space_as_plus: space_as_plus))?
+    let mut buf = Array::repeat<U8>(0, size)
+    let written = encode_component_into(raw, mut buf, space_as_plus: space_as_plus)?
+    Codec::text(ref buf, written)
 }
 
 -- Percent-decodes `text` into a UTF-8 string.
@@ -161,29 +148,26 @@ pub fn decode_component(text: str, plus_as_space: bool = false) -> !<str, Codec:
     }
     let mut buf: []U8 = Array::repeat<U8>(0, cap)
     let written = decode_component_into(raw, mut buf, plus_as_space: plus_as_space)?
-    if written <= len(ref buf) {
-        Option::to_result(
-            String::decode_utf8(Bytes::from_slice(ref buf, 0, written)),
-            Codec::Error::InvalidInput,
-        )
-    } else {
-        Err(Codec::Error::BufferTooSmall)
-    }
+    Codec::text(ref buf, written)
 }
 
 -- Encodes key-value pairs into an `application/x-www-form-urlencoded` query string.
-pub fn encode_query(pairs: [](str, str)) -> str {
+pub fn encode_query(pairs: [](str, str)) -> !<str, Codec::Error> {
     let mut b = String::Builder::create()
+    var total: Nat = 0
     for 0..len(pairs) as i {
-        if i > 0 {
-            String::Builder::push(mut b, "&")
-        }
         let (k, v) = pairs[i]
-        String::Builder::push(mut b, encode_component(k, space_as_plus: true))
+        let key = encode_component(k, space_as_plus: true)?
+        let value = encode_component(v, space_as_plus: true)?
+        -- One equals sign and an ampersand before each subsequent pair.
+        total += len(key) + len(value) + (if i == 0 { 1 } else { 2 })
+        if total > U62_MAX { return Err(Codec::Error::Overflow) }
+        if i > 0 { String::Builder::push(mut b, "&") }
+        String::Builder::push(mut b, key)
         String::Builder::push(mut b, "=")
-        String::Builder::push(mut b, encode_component(v, space_as_plus: true))
+        String::Builder::push(mut b, value)
     }
-    String::Builder::finish(ref b)
+    Ok(String::Builder::finish(ref b))
 }
 
 -- Decodes an `application/x-www-form-urlencoded` query string (with or without leading `?`).

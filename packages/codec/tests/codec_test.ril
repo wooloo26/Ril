@@ -15,13 +15,13 @@ use codec/varint
 meta[Test::Case]
 fn base64_rfc4648_vectors() -> () {
     -- RFC 4648 section 10 test vectors.
-    Test::assert_eq(Base64::encode(bytes""), "")
-    Test::assert_eq(Base64::encode(bytes"f"), "Zg==")
-    Test::assert_eq(Base64::encode(bytes"fo"), "Zm8=")
-    Test::assert_eq(Base64::encode(bytes"foo"), "Zm9v")
-    Test::assert_eq(Base64::encode(bytes"foob"), "Zm9vYg==")
-    Test::assert_eq(Base64::encode(bytes"fooba"), "Zm9vYmE=")
-    Test::assert_eq(Base64::encode(bytes"foobar"), "Zm9vYmFy")
+    Test::assert_eq(Test::expect_ok(Base64::encode(bytes"")), "")
+    Test::assert_eq(Test::expect_ok(Base64::encode(bytes"f")), "Zg==")
+    Test::assert_eq(Test::expect_ok(Base64::encode(bytes"fo")), "Zm8=")
+    Test::assert_eq(Test::expect_ok(Base64::encode(bytes"foo")), "Zm9v")
+    Test::assert_eq(Test::expect_ok(Base64::encode(bytes"foob")), "Zm9vYg==")
+    Test::assert_eq(Test::expect_ok(Base64::encode(bytes"fooba")), "Zm9vYmE=")
+    Test::assert_eq(Test::expect_ok(Base64::encode(bytes"foobar")), "Zm9vYmFy")
 
     Test::assert_eq(Test::expect_ok(Base64::decode("")), bytes"")
     Test::assert_eq(Test::expect_ok(Base64::decode("Zg==")), bytes"f")
@@ -33,8 +33,8 @@ fn base64_rfc4648_vectors() -> () {
 
     -- URL-safe alphabet unpadded (`+` -> `-`, `/` -> `_`).
     let raw = bytes"\xFB\xFF\xBF\x3E"
-    let std_enc = Base64::encode(raw)
-    let url_enc = Base64::encode_url(raw)
+    let std_enc = Test::expect_ok(Base64::encode(raw))
+    let url_enc = Test::expect_ok(Base64::encode_url(raw))
     Test::assert_eq(std_enc, "+/+/Pg==")
     Test::assert_eq(url_enc, "-_-_Pg")
     Test::assert_eq(Test::expect_ok(Base64::decode_url(url_enc)), raw)
@@ -52,16 +52,16 @@ fn base64_rfc4648_vectors() -> () {
 meta[Test::Case]
 fn url_percent_query_and_parse() -> () {
     Test::assert_eq(
-        Url::encode_component("hello world/a?b=1&c=~_-."),
+        Test::expect_ok(Url::encode_component("hello world/a?b=1&c=~_-.")),
         "hello%20world%2Fa%3Fb%3D1%26c%3D~_-.",
     )
-    Test::assert_eq(Url::encode_component("a b+c", space_as_plus: true), "a+b%2Bc")
+    Test::assert_eq(Test::expect_ok(Url::encode_component("a b+c", space_as_plus: true)), "a+b%2Bc")
     Test::assert_eq(Test::expect_ok(Url::decode_component("hello%20world%21")), "hello world!")
     Test::assert_eq(Test::expect_ok(Url::decode_component("a+b%2Bc", plus_as_space: true)), "a b+c")
     Test::assert_eq(Test::expect_err(Url::decode_component("abc%2")), Codec::Error::UnexpectedEof)
     Test::assert_eq(Test::expect_err(Url::decode_component("abc%ZZ")), Codec::Error::InvalidInput)
 
-    let q = Url::encode_query([("q", "ril lang"), ("tag", "a&b")])
+    let q = Test::expect_ok(Url::encode_query([("q", "ril lang"), ("tag", "a&b")]))
     Test::assert_eq(q, "q=ril+lang&tag=a%26b")
     let decoded = Test::expect_ok(Url::decode_query("?{q}"))
     Test::assert_eq(decoded, [("q", "ril lang"), ("tag", "a&b")])
@@ -155,14 +155,14 @@ fn crc_standard_check_values() -> () {
 meta[Test::Case]
 fn cobs_framing_roundtrip() -> () {
     -- Empty, single zero, embedded zeros, and 254/255/256-byte runs.
-    Test::assert_eq(Cobs::encode(bytes""), bytes"\x01")
+    Test::assert_eq(Test::expect_ok(Cobs::encode(bytes"")), bytes"\x01")
     Test::assert_eq(Test::expect_ok(Cobs::decode(bytes"\x01")), bytes"")
 
-    Test::assert_eq(Cobs::encode(bytes"\x00"), bytes"\x01\x01")
+    Test::assert_eq(Test::expect_ok(Cobs::encode(bytes"\x00")), bytes"\x01\x01")
     Test::assert_eq(Test::expect_ok(Cobs::decode(bytes"\x01\x01")), bytes"\x00")
 
     let sample = bytes"\x11\x22\x00\x33\x00\x00\x44"
-    let enc = Cobs::encode(sample)
+    let enc = Test::expect_ok(Cobs::encode(sample))
     -- COBS output never contains 0x00.
     for 0..len(enc) as i {
         Test::assert(enc[i] != 0)
@@ -171,13 +171,13 @@ fn cobs_framing_roundtrip() -> () {
 
     -- 254 and 255 non-zero bytes boundary.
     let run254 = Bytes::from_slice(Array::repeat<U8>(0x5A, 254), 0, 254)
-    let enc254 = Cobs::encode(run254)
+    let enc254 = Test::expect_ok(Cobs::encode(run254))
     Test::assert_eq(len(enc254), 255)
     Test::assert_eq(enc254?[0], Some(0xFF))
     Test::assert_eq(Test::expect_ok(Cobs::decode(enc254)), run254)
 
     let run255 = Bytes::from_slice(Array::repeat<U8>(0x5A, 255), 0, 255)
-    let enc255 = Cobs::encode(run255)
+    let enc255 = Test::expect_ok(Cobs::encode(run255))
     Test::assert_eq(len(enc255), 257)
     Test::assert_eq(Test::expect_ok(Cobs::decode(enc255)), run255)
 

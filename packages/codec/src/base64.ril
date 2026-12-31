@@ -1,6 +1,5 @@
 -- RFC 4648 Base64 and Base64URL encoding and decoding with zero-GC slice primitives.
 
-use std/core::U62_MAX
 use pkg as Codec
 
 -- Base64 alphabet variant (RFC 4648 section 4 Standard or section 5 URL-safe).
@@ -241,21 +240,16 @@ where -> Len<dst> == Len<Pre<dst>> {
     Ok(out_len)
 }
 
--- Encodes `data` into a Base64 string. Panics if the output cannot fit a Ril string.
--- Use `encoded_len` and `encode_into` for fallible, caller-owned storage.
+-- Encodes arbitrary bytes. Reports Overflow if the output cannot fit one Ril string.
 pub fn encode(
     data: bytes,
     alphabet: Alphabet = Alphabet::Standard,
     padded: bool = true,
-) -> str {
-    let need = encoded_len(len(data), padded: padded)
-    if need > U62_MAX { panic("Base64 output exceeds the maximum string length") }
-    let mut buf: []U8 = Array::repeat<U8>(0, need)
-    let Ok(written) = encode_into(data, mut buf, alphabet: alphabet, padded: padded) else {
-        panic("Base64 encoder exceeded its computed length")
-    }
-    if written != need { panic("Base64 encoder wrote fewer bytes than expected") }
-    String::decode_utf8(Bytes::from_u8(ref buf)) ?? panic("Base64 encoder produced invalid UTF-8")
+) -> !<str, Codec::Error> {
+    let need = Codec::output_size(encoded_len(len(data), padded: padded))?
+    let mut buf = Array::repeat<U8>(0, need)
+    let written = encode_into(data, mut buf, alphabet: alphabet, padded: padded)?
+    Codec::text(ref buf, written)
 }
 
 -- Decodes a Base64 string into raw bytes.
@@ -275,7 +269,7 @@ pub fn decode(
 }
 
 -- Encodes `data` as unpadded Base64URL (RFC 4648 section 5).
-pub fn encode_url(data: bytes) -> str {
+pub fn encode_url(data: bytes) -> !<str, Codec::Error> {
     encode(data, alphabet: Alphabet::UrlSafe, padded: false)
 }
 

@@ -307,7 +307,7 @@ meta[Test::Case]
 fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
     -- Official RFC 6455 section 1.3 WebSocket accept key vector
     Test::assert_eq(
-        Ws::sec_websocket_accept("dGhlIHNhbXBsZSBub25jZQ=="),
+        Test::expect_ok(Ws::sec_websocket_accept("dGhlIHNhbXBsZSBub25jZQ==")),
         "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
     )
 

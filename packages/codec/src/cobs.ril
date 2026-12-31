@@ -1,6 +1,5 @@
 -- Zero-GC Consistent Overhead Byte Stuffing (COBS) for zero-delimited MCU and serial packet framing.
 
-use std/core::U62_MAX
 use pkg as Codec
 
 -- Returns the worst-case COBS encoded byte length (excluding trailing `0x00` delimiter) for `input_len`.
@@ -14,7 +13,7 @@ pub fn max_encoded_len(input_len: U62) -> U64 {
 }
 
 -- Encodes `src` with COBS into `dst` (output contains no `0x00` bytes), returning bytes written.
-pub mut fn encode_into(ref src: []U8, mut dst: [n]U8) -> !<U62, Codec::Error>
+pub mut fn encode_into(ref src: []U8, mut dst: [n]U8) -> !<U62 |> WithinLen<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)
@@ -62,7 +61,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 }
 
 -- Decodes a COBS frame `src` (without trailing `0x00` delimiter) into `dst`, returning bytes written.
-pub mut fn decode_into(ref src: []U8, mut dst: [n]U8) -> !<U62, Codec::Error>
+pub mut fn decode_into(ref src: []U8, mut dst: [n]U8) -> !<U62 |> WithinLen<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)
@@ -104,20 +103,31 @@ where -> Len<dst> == Len<Pre<dst>> {
     Ok(write_idx)
 }
 
--- Encodes `data` into a COBS byte slice (without trailing `0x00` delimiter).
-pub fn encode(data: bytes) -> bytes {
-    let cap64 = max_encoded_len(len(data))
-    if cap64 > U62_MAX {
-        return bytes""
+-- Exact COBS output length. A full run of 254 nonzero bytes needs a
+-- following code byte only when another input byte remains.
+pub ref fn encoded_len(ref data: []U8) -> U64 {
+    let n = len(ref data)
+    var full: U62 = 0
+    var run: 0..254 = 0
+    for 0..n as i {
+        match {
+            data[i] == 0 -> run = 0
+            run == 253 -> {
+                if i + 1 < n { full += 1 }
+                run = 0
+            }
+            _ -> run += 1
+        }
     }
-    let cap: U62 = cap64
-    let mut buf: []U8 = Array::repeat<U8>(0, cap)
-    let written = Result::to_option(encode_into(data, mut buf)) ?? 0
-    if written <= len(ref buf) {
-        Bytes::from_slice(ref buf, 0, written)
-    } else {
-        bytes""
-    }
+    n + full + 1
+}
+
+-- Encodes a COBS frame without its trailing delimiter.
+pub fn encode(data: bytes) -> !<bytes, Codec::Error> {
+    let cap = Codec::output_size(encoded_len(data))?
+    let mut buf = Array::repeat<U8>(0, cap)
+    let written = encode_into(data, mut buf)?
+    Ok(Bytes::from_slice(ref buf, 0, written))
 }
 
 -- Decodes a COBS byte slice (without trailing `0x00` delimiter).
@@ -128,9 +138,5 @@ pub fn decode(data: bytes) -> !<bytes, Codec::Error> {
     }
     let mut buf: []U8 = Array::repeat<U8>(0, cap)
     let written = decode_into(data, mut buf)?
-    if written <= len(ref buf) {
-        Ok(Bytes::from_slice(ref buf, 0, written))
-    } else {
-        Err(Codec::Error::BufferTooSmall)
-    }
+    Ok(Bytes::from_slice(ref buf, 0, written))
 }

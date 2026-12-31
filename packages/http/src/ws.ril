@@ -13,6 +13,7 @@ use std/bits
 use std/net
 use std/sync
 use std/task
+use codec
 use codec/base64
 use tls
 use pkg as Http
@@ -113,9 +114,9 @@ fn sha1_digest(data: bytes) -> bytes {
 }
 
 -- Computes the RFC 6455 `Sec-WebSocket-Accept` header value for `client_key`.
-pub fn sec_websocket_accept(client_key: str) -> str {
+pub fn sec_websocket_accept(client_key: str) -> !<str, Http::Error> {
     let digest = sha1_digest(String::encode_utf8("{client_key}{WS_GUID}"))
-    Base64::encode(digest)
+    Base64::encode(digest) |> Result::map_error(\e -> Http::Error::ProtocolError(Codec::message(e)))
 }
 
 -- RFC 6455 WebSocket frame opcode.
@@ -376,7 +377,7 @@ pub fn verify_server_upgrade_head(head: Http::ResponseHead, client_key: str) -> 
             "expected HTTP 101 Switching Protocols, got {head._.status._}"
         ))
     }
-    let expected = sec_websocket_accept(client_key)
+    let expected = sec_websocket_accept(client_key)?
     let got = Http::header_get(head._.headers, "sec-websocket-accept") ?? ""
     if got != expected {
         return Err(Http::Error::ProtocolError("Sec-WebSocket-Accept mismatch"))
@@ -390,7 +391,7 @@ pub fn build_server_upgrade_head(req_head: Http::RequestHead)
     let Some(key) = Http::header_get(req_head._.headers, "sec-websocket-key") else {
         return Err(Http::Error::ProtocolError("missing Sec-WebSocket-Key"))
     }
-    let accept_key = sec_websocket_accept(key)
+    let accept_key = sec_websocket_accept(key)?
     let hdrs = Http::headers_from([
         ("Upgrade", "websocket"),
         ("Connection", "Upgrade"),
