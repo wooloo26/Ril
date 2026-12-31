@@ -797,13 +797,13 @@ pub fn replace_all(re: Regex, text: str, replacement: str) -> str {
     var last: int = 0
     per matches as m {
         if in(last, 0..m._.start) && m._.start <= total {
-            Bytes::Builder::push(mut b, Bytes::from_slice(raw, last, m._.start - last))
+            Bytes::Builder::push_range(mut b, raw, last, m._.start - last)
         }
         Bytes::Builder::push(mut b, rep_bytes)
         last = m._.end
     }
     if in(last, 0..total) {
-        Bytes::Builder::push(mut b, Bytes::from_slice(raw, last, total - last))
+        Bytes::Builder::push_range(mut b, raw, last, total - last)
     }
     String::decode_utf8(Bytes::Builder::finish(ref b)) ?? text
 }
@@ -817,7 +817,7 @@ pub fn split(re: Regex, text: str) -> new []str {
     var last: int = 0
     per matches as m {
         let piece = if in(last, 0..=m._.start) && m._.start <= total {
-            String::decode_utf8(Bytes::from_slice(raw, last, m._.start - last)) ?? ""
+            String::decode_utf8(raw[last..m._.start]) ?? ""
         } else {
             ""
         }
@@ -825,7 +825,7 @@ pub fn split(re: Regex, text: str) -> new []str {
         last = m._.end
     }
     let tail = if in(last, 0..=total) {
-        String::decode_utf8(Bytes::from_slice(raw, last, total - last)) ?? ""
+        String::decode_utf8(raw[last..]) ?? ""
     } else {
         ""
     }

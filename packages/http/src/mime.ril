@@ -221,13 +221,13 @@ pub fn parse_multipart(
             return Err(Http::Error::ProtocolError("multipart part count exceeds limit"))
         }
         let rem_len = blen - pos
-        let Some(rel_sep) = Wire::find_header_end(Bytes::from_slice(body, pos, rem_len)) else {
+        let Some(rel_sep) = Wire::find_header_end(body[pos..]) else {
             return Err(Http::Error::MalformedMessage("unterminated multipart part headers"))
         }
         if rel_sep > rem_len || rem_len - rel_sep < 4 {
             return Err(Http::Error::MalformedMessage("unterminated multipart part headers"))
         }
-        let head = parse_part_headers(Bytes::from_slice(body, pos, rel_sep))?
+        let head = parse_part_headers(body[pos..pos + rel_sep])?
         let data_start = pos + rel_sep + 4
         let Some(delim_pos) = find_bytes(body, next_delim, data_start) else {
             return Err(Http::Error::MalformedMessage("missing closing multipart boundary"))
@@ -235,7 +235,7 @@ pub fn parse_multipart(
         if !in(delim_pos, data_start..=blen) || blen - delim_pos < nd_len {
             return Err(Http::Error::MalformedMessage("malformed closing multipart boundary"))
         }
-        let payload = Bytes::from_slice(body, data_start, delim_pos - data_start)
+        let payload = body[data_start..delim_pos]
         Array::push(mut parts, Part::(.{ head, body: payload }))
         pos = delim_pos + nd_len
         recur()
@@ -256,14 +256,14 @@ pub fn encode_part_header(boundary: str, head: PartHead) -> !<bytes, Http::Error
     Bytes::Builder::push_str(mut b, boundary)
     Bytes::Builder::push(mut b, bytes"\r\nContent-Disposition: form-data; name=\"")
     Bytes::Builder::push_str(mut b, head._.name)
-    Bytes::Builder::push_u8(mut b, 34)
+    Bytes::Builder::push_byte(mut b, 34)
     if let Some(fname) = head._.filename {
         if !Http::is_valid_header_value(fname) {
             return Err(Http::Error::InvalidHeader("invalid multipart filename"))
         }
         Bytes::Builder::push(mut b, bytes"; filename=\"")
         Bytes::Builder::push_str(mut b, fname)
-        Bytes::Builder::push_u8(mut b, 34)
+        Bytes::Builder::push_byte(mut b, 34)
     }
     Bytes::Builder::push(mut b, bytes"\r\n")
     if let Some(ct) = head._.content_type {

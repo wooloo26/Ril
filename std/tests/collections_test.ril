@@ -379,11 +379,11 @@ fn array_map_set_deque_heap_and_copysign_additions() -> () {
 
 meta[Case]
 fn phase5_stdlib_refactors_and_helpers() -> () {
-    -- Bytes::from_u8 on []U8, bytes slice view, and Sys::Buffer<U8> slice view
+    -- Bytes::from_u8_slice on []U8, bytes slice view, and Sys::Buffer<U8> slice view
     let arr: []U8 = [72, 105, 33]
-    let b1 = Bytes::from_u8(arr)
+    let b1 = Bytes::from_u8_slice(arr)
     assert_eq(b1, bytes"Hi!")
-    assert_eq(Bytes::from_u8(b1), bytes"Hi!")
+    assert_eq(Bytes::from_u8_slice(b1), bytes"Hi!")
     let Ok(mut sbuf) = Sys::Buffer::alloc<U8>(3, 0) else {
         fail("alloc failed")
     }
@@ -391,7 +391,7 @@ fn phase5_stdlib_refactors_and_helpers() -> () {
     sbuf[0] = 'O'
     sbuf[1] = 'K'
     sbuf[2] = '!'
-    assert_eq(Bytes::from_u8(ref sbuf), bytes"OK!")
+    assert_eq(Bytes::from_u8_slice(ref sbuf), bytes"OK!")
 
     -- Map::modify (zero-GC) & Map::upsert_mut (@gc)
     let mut groups: [str: mut []int] = [:]

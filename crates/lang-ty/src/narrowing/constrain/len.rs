@@ -393,6 +393,22 @@ impl Checker<'_> {
             return;
         }
         dbm.add_le(target.clone(), base_len.clone(), 0);
+        // Cancel shared terms before temporary endpoint atoms expire. In
+        // particular, len(xs[start..start + n]) must stay related to n
+        // when the slice is assigned to a local or returned through a call.
+        if let (Some(start), Some(end)) = (start, end)
+            && let Some(lo) = self.lower_expr_to_lin(dctx, dbm, start)
+            && let Some(hi) = self.lower_expr_to_lin(dctx, dbm, end)
+            && let Some(delta) = hi
+                .sub(lo)
+                .and_then(|length| length.add(LinExpr::Const(bonus)))
+        {
+            match delta {
+                LinExpr::Pos { atom, offset } => dbm.add_eq(target.clone(), atom, offset),
+                LinExpr::Const(size) if size >= 0 => dbm.add_eq(target.clone(), Atom::Zero, size),
+                _ => {}
+            }
+        }
         if let (Some(c_lo), Some(c_hi)) = (dbm.exact(&lo_atom), dbm.exact(&hi_atom))
             && let Some(len) = c_hi.checked_sub(c_lo).and_then(|d| d.checked_add(bonus))
             && len >= 0

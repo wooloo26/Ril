@@ -1384,7 +1384,7 @@ impl<'a> Collector<'a> {
             region_tokens: ctx.region_tokens.clone(),
             formal_indices,
             parametric_formals,
-            local_closures: BTreeMap::new(),
+            local_callables: ctx.local_callables.clone(),
             local_record_fields: ctx.local_record_fields.clone(),
             non_zero_locals: BTreeSet::new(),
             active_post_defers: Vec::new(),

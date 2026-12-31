@@ -59,7 +59,7 @@ fn http_core_url_headers_and_wire_codec() -> () {
     per 0..len(wire_chunked) as i {
         let (part, done) = Test::expect_ok(Wire::ChunkedDecoder::feed(
             mut dec,
-            Bytes::from_slice(wire_chunked, i, 1),
+            wire_chunked[i..i + 1],
         ))
         if len(part) > 0 {
             Bytes::Builder::push(mut out, part)
@@ -116,7 +116,7 @@ fn http_sse_streaming_parser_and_formatter() -> () {
     let mut p = Sse::Parser::create()
     let mut events: []Sse::Event = []
     per 0..len(raw) as i {
-        let batch = Test::expect_ok(Sse::Parser::feed(mut p, Bytes::from_slice(raw, i, 1)))
+        let batch = Test::expect_ok(Sse::Parser::feed(mut p, raw[i..i + 1]))
         Array::extend(mut events, batch)
     }
     let [ev0, ev1] = events else {
@@ -313,7 +313,7 @@ fn http_ws_rfc6455_vectors_and_full_duplex_wss_over_simulated_net() -> () {
     -- Frame encode/parse with masking and 16-bit extended length (> 125 bytes)
     let mut big = Bytes::Builder::with_capacity(300)
     per 0..300 as i {
-        Bytes::Builder::push_u8(mut big, i & 0xFF)
+        Bytes::Builder::push_byte(mut big, i & 0xFF)
     }
     let big_bytes = Bytes::Builder::finish(ref big)
     let mask: [4]U8 = [0x37, 0xFA, 0x21, 0x3D]

@@ -1580,12 +1580,12 @@ fn main() @io -> () {
     with Io::output_host()
     with Sync::host()
     let raw_arr: []U8 = [72, 105]
-    let b1 = Bytes::from_u8(raw_arr)
-    let b2 = Bytes::from_u8(b1)
+    let b1 = Bytes::from_u8_slice(raw_arr)
+    let b2 = Bytes::from_u8_slice(b1)
     let Ok(mut sbuf) = Sys::Buffer::alloc<U8>(2, 65) else { panic("alloc") }
     defer Sys::Buffer::free(sbuf)
     sbuf[1] = 66
-    let b3 = Bytes::from_u8(ref sbuf)
+    let b3 = Bytes::from_u8_slice(ref sbuf)
     let bytes_ok = b1 == bytes"Hi" && b2 == bytes"Hi" && b3 == bytes"AB"
 
     let mut groups: [str: mut []int] = [:]

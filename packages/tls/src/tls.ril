@@ -96,7 +96,7 @@ fn encode_alpn_wire(alpn: []str) -> !<bytes, Error> {
             return Err(Error::InvalidConfig("ALPN protocol name must be 1..=255 bytes"))
         }
         let plen_u8: U8 = plen
-        Bytes::Builder::push_u8(mut b, plen_u8)
+        Bytes::Builder::push_byte(mut b, plen_u8)
         Bytes::Builder::push(mut b, p)
     }
     Ok(Bytes::Builder::finish(ref b))
@@ -116,7 +116,7 @@ fn decode_alpn_wire(raw: bytes) -> new !<[]str, Error> {
         if plen == 0 || plen > n - pos {
             return Err(Error::ProtocolError("malformed ALPN protocol list"))
         }
-        let Some(proto) = String::decode_utf8(Bytes::from_slice(raw, pos, plen)) else {
+        let Some(proto) = String::decode_utf8(raw[pos..pos + plen]) else {
             return Err(Error::ProtocolError("non-UTF-8 ALPN protocol"))
         }
         Array::push(mut out, proto)
@@ -454,8 +454,8 @@ fn make_pass_hello(magic: bytes, alpn_wire: bytes) -> bytes {
     let mut b = Bytes::Builder::create()
     Bytes::Builder::push(mut b, magic)
     let alen = len(alpn_wire)
-    Bytes::Builder::push_u8(mut b, (alen >> 8) & 0xFF)
-    Bytes::Builder::push_u8(mut b, alen & 0xFF)
+    Bytes::Builder::push_byte(mut b, (alen >> 8) & 0xFF)
+    Bytes::Builder::push_byte(mut b, alen & 0xFF)
     Bytes::Builder::push(mut b, alpn_wire)
     Bytes::Builder::finish(ref b)
 }
@@ -470,9 +470,9 @@ fn make_pass_app_records(data: bytes) -> bytes {
         }
         let rem = total - pos
         let chunk_len = if rem < 16384 { rem } else { 16384 }
-        Bytes::Builder::push_u8(mut b, 0x17)
-        Bytes::Builder::push_u8(mut b, (chunk_len >> 8) & 0xFF)
-        Bytes::Builder::push_u8(mut b, chunk_len & 0xFF)
+        Bytes::Builder::push_byte(mut b, 0x17)
+        Bytes::Builder::push_byte(mut b, (chunk_len >> 8) & 0xFF)
+        Bytes::Builder::push_byte(mut b, chunk_len & 0xFF)
         Bytes::Builder::push_range(mut b, data, pos, chunk_len)
         pos += chunk_len
         recur()

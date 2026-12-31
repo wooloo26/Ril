@@ -81,7 +81,7 @@ pub fn validate_entry_path(raw_path: str) -> !<str, Error> {
         if at_sep {
             let seg_len = i - seg_start
             if seg_len > 0 {
-                let seg_bytes = Bytes::from_slice(raw, seg_start, seg_len)
+                let seg_bytes = raw[seg_start..i]
                 let Some(seg) = String::decode_utf8(seg_bytes) else {
                     return Err(Error::UnsafePath(raw_path))
                 }
@@ -112,7 +112,7 @@ pub with fn from_bytes(data: bytes) @with(Source) -> () {
             if offset > total || count > total - offset {
                 return Err(Error::CorruptArchive("read past end of archive bytes"))
             }
-            Ok(Bytes::from_slice(data, offset, count))
+            Ok(data[offset..offset + count])
         }
     }
 }

@@ -308,16 +308,16 @@ fn cbor_deep_nesting_tags_and_truncated_containers() -> () {
     let mut nested = Bytes::Builder::create()
     let mut tags = Bytes::Builder::create()
     per 0..1200 {
-        Bytes::Builder::push_u8(mut nested, 0x81)
-        Bytes::Builder::push_u8(mut tags, 0xC0)
+        Bytes::Builder::push_byte(mut nested, 0x81)
+        Bytes::Builder::push_byte(mut tags, 0xC0)
     }
     let unfinished = Bytes::Builder::finish(ref nested)
     Test::assert_eq(
         Test::expect_err(Cbor::decode_value(unfinished)),
         Cbor::Error::Wire(Cbor::WireError::UnexpectedEof),
     )
-    Bytes::Builder::push_u8(mut nested, 0x01)
-    Bytes::Builder::push_u8(mut tags, 0x01)
+    Bytes::Builder::push_byte(mut nested, 0x01)
+    Bytes::Builder::push_byte(mut tags, 0x01)
     let wire = Bytes::Builder::finish(ref nested)
     let value = Test::expect_ok(Cbor::decode_value(wire))
     Test::assert_eq(Test::expect_ok(Cbor::encode_value(value)), wire)

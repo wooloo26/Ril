@@ -70,8 +70,8 @@ fn read_u32_le(data: bytes, off: U62) -> !<U32, Archive::Error> {
 mut fn push_u16_le(mut b: Bytes::Builder, v: U16) -> () {
     let b0: U8 = v & 0xFF
     let b1: U8 = (v >> 8) & 0xFF
-    Bytes::Builder::push_u8(mut b, b0)
-    Bytes::Builder::push_u8(mut b, b1)
+    Bytes::Builder::push_byte(mut b, b0)
+    Bytes::Builder::push_byte(mut b, b1)
 }
 
 mut fn push_u32_le(mut b: Bytes::Builder, v: U32) -> () {
@@ -79,10 +79,10 @@ mut fn push_u32_le(mut b: Bytes::Builder, v: U32) -> () {
     let b1: U8 = (v >> 8) & 0xFF
     let b2: U8 = (v >> 16) & 0xFF
     let b3: U8 = (v >> 24) & 0xFF
-    Bytes::Builder::push_u8(mut b, b0)
-    Bytes::Builder::push_u8(mut b, b1)
-    Bytes::Builder::push_u8(mut b, b2)
-    Bytes::Builder::push_u8(mut b, b3)
+    Bytes::Builder::push_byte(mut b, b0)
+    Bytes::Builder::push_byte(mut b, b1)
+    Bytes::Builder::push_byte(mut b, b2)
+    Bytes::Builder::push_byte(mut b, b3)
 }
 
 fn compute_crc32(data: bytes) -> U32 {
@@ -166,7 +166,7 @@ pub fn list_entries() @Archive::Source -> new !<[]ZipEntryInfo, Archive::Error> 
         if name_len > cd_len - header_end {
             return Err(Archive::Error::CorruptArchive("truncated zip entry filename"))
         }
-        let name_slice = Bytes::from_slice(cd, header_end, name_len)
+        let name_slice = cd[header_end..header_end + name_len]
         let Some(raw_name) = String::decode_utf8(name_slice) else {
             return Err(Archive::Error::CorruptArchive("non-UTF-8 zip entry filename"))
         }

@@ -233,9 +233,9 @@ fn bytes_builder_copy_slice_from_slice_and_slice_cursor() -> () {
     let mut b = Bytes::Builder::with_capacity(32)
     assert(Bytes::Builder::is_empty(ref b))
     Bytes::Builder::push_str(mut b, "hello ")
-    Bytes::Builder::push_u8(mut b, 'R')
+    Bytes::Builder::push_byte(mut b, 'R')
     Bytes::Builder::push_byte(mut b, 'i')
-    Bytes::Builder::push_slice(mut b, bytes"l!")
+    Bytes::Builder::push(mut b, bytes"l!")
     let extra: []U8 = [32, 65, 66, 67, 33]
     Bytes::Builder::push_range(mut b, extra, 1, 3)
     assert_eq(Bytes::Builder::len(ref b), 13)
@@ -265,4 +265,18 @@ fn bytes_builder_copy_slice_from_slice_and_slice_cursor() -> () {
     assert_eq(Bytes::SliceCursor::remaining(ref sc, payload), 3)
     Bytes::SliceCursor::advance(mut sc, payload, 10)
     assert(Bytes::SliceCursor::is_eof(ref sc, payload))
+}
+
+meta[Case]
+fn byte_builder_accepts_bytes_and_views_through_one_callback() -> () {
+    let mut builder = Bytes::Builder::create()
+    let append = Bytes::Builder::push
+    let mut values: [2]U8 = ['B', 'C']
+    append(mut builder, bytes"A")
+    append(mut builder, ref values)
+    let snapshot = Bytes::from_u8_slice(ref values)
+    values[0] = 'x'
+    Bytes::Builder::push_byte(mut builder, 'D')
+    assert_eq(snapshot, bytes"BC")
+    assert_eq(Bytes::Builder::finish(ref builder), bytes"ABCD")
 }

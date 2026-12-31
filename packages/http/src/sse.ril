@@ -19,25 +19,25 @@ pub fn format_event(ev: Event) -> bytes {
     if let Some(name) = ev._.event {
         Bytes::Builder::push(mut b, bytes"event: ")
         Bytes::Builder::push_str(mut b, name)
-        Bytes::Builder::push_u8(mut b, 10)
+        Bytes::Builder::push_byte(mut b, 10)
     }
     if let Some(id) = ev._.id {
         Bytes::Builder::push(mut b, bytes"id: ")
         Bytes::Builder::push_str(mut b, id)
-        Bytes::Builder::push_u8(mut b, 10)
+        Bytes::Builder::push_byte(mut b, 10)
     }
     if let Some(ms) = ev._.retry_ms {
         Bytes::Builder::push(mut b, bytes"retry: ")
         Bytes::Builder::push_str(mut b, "{ms}")
-        Bytes::Builder::push_u8(mut b, 10)
+        Bytes::Builder::push_byte(mut b, 10)
     }
     let lines = String::split(ev._.data, "\n")
     per lines as line {
         Bytes::Builder::push(mut b, bytes"data: ")
         Bytes::Builder::push_str(mut b, line)
-        Bytes::Builder::push_u8(mut b, 10)
+        Bytes::Builder::push_byte(mut b, 10)
     }
-    Bytes::Builder::push_u8(mut b, 10)
+    Bytes::Builder::push_byte(mut b, 10)
     Bytes::Builder::finish(ref b)
 }
 
@@ -90,7 +90,7 @@ pub sub Parser {
     }
 
     mut fn take_line(mut p: Parser) -> !<str, Http::Error> {
-        let raw = Bytes::from_u8(ref p._.line_buf)
+        let raw = Bytes::from_u8_slice(ref p._.line_buf)
         Array::clear(mut p._.line_buf)
         let Some(line) = String::decode_utf8(raw) else {
             reset_event(mut p)

@@ -37,7 +37,7 @@ impl<'a> Collector<'a> {
         self.walk_items(ctx.file, helpers, ctx.user_file, None, all_fns);
         let saved_post_defers = ctx.active_post_defers.len();
         let saved_handlers = ctx.handlers.len();
-        let saved_closures = ctx.local_closures.clone();
+        let saved_callables = ctx.local_callables.clone();
         let saved_record_fields = ctx.local_record_fields.clone();
         let saved_non_zero = ctx.non_zero_locals.clone();
 
@@ -114,16 +114,6 @@ impl<'a> Collector<'a> {
                             &self.ast(ctx.file).pattern(*pattern).value
                             && let Some(binding_id) = self.resolve_def(name.span)
                         {
-                            if !binding.storage.variable
-                                && !pat_storage.variable
-                                && matches!(
-                                    &self.ast(ctx.file).expr(*expr).value,
-                                    Expr::Closure { .. } | Expr::Accessor(_)
-                                )
-                            {
-                                ctx.local_closures
-                                    .insert(binding_id, self.ast(ctx.file).expr(*expr).span);
-                            }
                             let immutable_slot = !binding.storage.variable
                                 && binding.storage.slot_path.is_none()
                                 && binding.storage.slot_expr.is_none()
@@ -132,6 +122,28 @@ impl<'a> Collector<'a> {
                                 && pat_storage.slot_path.is_none()
                                 && pat_storage.slot_expr.is_none()
                                 && pat_storage.mode_path.is_none();
+                            if immutable_slot {
+                                let source = self.ast(ctx.file).expr(*expr);
+                                let owner = match &source.value {
+                                    Expr::Closure { .. } | Expr::Accessor(_) => {
+                                        Some(Owner::Closure(source.span))
+                                    }
+                                    Expr::Path(path)
+                                        if let Some(id) = self.resolve_def(path.span) =>
+                                    {
+                                        ctx.local_callables.get(&id).copied().or_else(|| {
+                                            (self.program.hir.definition(id).kind
+                                                == DefinitionKind::Function
+                                                && self.program.hir.operation_effect(id).is_none())
+                                            .then_some(Owner::Fn(id))
+                                        })
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(owner) = owner {
+                                    ctx.local_callables.insert(binding_id, owner);
+                                }
+                            }
                             if immutable_slot
                                 && let Some(fields) = self.resolve_record_expr_fields(ctx, *expr)
                             {
@@ -157,7 +169,7 @@ impl<'a> Collector<'a> {
                         region_tokens: ctx.region_tokens.clone(),
                         formal_indices: ctx.formal_indices.clone(),
                         parametric_formals: ctx.parametric_formals.clone(),
-                        local_closures: ctx.local_closures.clone(),
+                        local_callables: ctx.local_callables.clone(),
                         local_record_fields: ctx.local_record_fields.clone(),
                         non_zero_locals: ctx.non_zero_locals.clone(),
                         active_post_defers: Vec::new(),
@@ -304,7 +316,7 @@ impl<'a> Collector<'a> {
         }
         ctx.active_post_defers.truncate(saved_post_defers);
         ctx.handlers.truncate(saved_handlers);
-        ctx.local_closures = saved_closures;
+        ctx.local_callables = saved_callables;
         ctx.local_record_fields = saved_record_fields;
         ctx.non_zero_locals = saved_non_zero;
     }
@@ -599,14 +611,10 @@ impl<'a> Collector<'a> {
             let owner = if let Some(val) = field.value {
                 self.callable_owner(ctx, val)
             } else if let Some(def_id) = self.resolve_def(field.name.span) {
-                ctx.local_closures
-                    .get(&def_id)
-                    .copied()
-                    .map(Owner::Closure)
-                    .or_else(|| {
-                        (self.program.hir.definition(def_id).kind == DefinitionKind::Function)
-                            .then_some(Owner::Fn(def_id))
-                    })
+                ctx.local_callables.get(&def_id).copied().or_else(|| {
+                    (self.program.hir.definition(def_id).kind == DefinitionKind::Function)
+                        .then_some(Owner::Fn(def_id))
+                })
             } else {
                 None
             };
@@ -628,8 +636,8 @@ impl<'a> Collector<'a> {
             Expr::Closure { .. } | Expr::Accessor(_) => Some(Owner::Closure(node.span)),
             Expr::Path(path) => {
                 let def_id = self.resolve_def(path.span)?;
-                if let Some(&closure_span) = ctx.local_closures.get(&def_id) {
-                    Some(Owner::Closure(closure_span))
+                if let Some(&owner) = ctx.local_callables.get(&def_id) {
+                    Some(owner)
                 } else if let Some(eff_id) = self.program.hir.operation_effect(def_id) {
                     let eff_name = &self.program.hir.definition(eff_id).name.value;
                     let op_short = &self.program.hir.definition(def_id).name.value;

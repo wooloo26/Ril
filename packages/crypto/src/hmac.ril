@@ -347,7 +347,7 @@ pub sub HmacSha256 {
     pub ref fn finish(ref mac: HmacSha256) -> bytes |> LenEquals<Sha256Mod::DIGEST_LEN> {
         let mut out: [Sha256Mod::DIGEST_LEN]U8 = [per 0..Sha256Mod::DIGEST_LEN -> 0]
         write_tag(ref mac, mut out, 0)
-        Bytes::from_u8(ref out)
+        Bytes::from_u8_slice(ref out)
     }
 }
 
@@ -820,7 +820,7 @@ pub sub HmacSha512 {
     pub ref fn finish(ref mac: HmacSha512) -> bytes |> LenEquals<Sha512Mod::DIGEST_LEN> {
         let mut out: [Sha512Mod::DIGEST_LEN]U8 = [per 0..Sha512Mod::DIGEST_LEN -> 0]
         write_tag(ref mac, mut out, 0)
-        Bytes::from_u8(ref out)
+        Bytes::from_u8_slice(ref out)
     }
 }
 

@@ -256,9 +256,9 @@ pub fn encode_request_head(head: Http::RequestHead) -> !<bytes, Http::Error> {
     }
     let mut b = Bytes::Builder::with_capacity(256)
     Bytes::Builder::push_str(mut b, method_str)
-    Bytes::Builder::push_u8(mut b, 32)
+    Bytes::Builder::push_byte(mut b, 32)
     Bytes::Builder::push_str(mut b, head._.target)
-    Bytes::Builder::push_u8(mut b, 32)
+    Bytes::Builder::push_byte(mut b, 32)
     Bytes::Builder::push_str(mut b, head._.version)
     Bytes::Builder::push(mut b, bytes"\r\n")
     per head._.headers._ as h {
@@ -282,11 +282,11 @@ pub fn encode_response_head(head: Http::ResponseHead) -> !<bytes, Http::Error> {
     let code = head._.status._
     let mut b = Bytes::Builder::with_capacity(256)
     Bytes::Builder::push_str(mut b, head._.version)
-    Bytes::Builder::push_u8(mut b, 32)
+    Bytes::Builder::push_byte(mut b, 32)
     Bytes::Builder::push_str(mut b, "{code}")
     let reason = Http::reason_phrase(head._.status)
     if len(reason) > 0 {
-        Bytes::Builder::push_u8(mut b, 32)
+        Bytes::Builder::push_byte(mut b, 32)
         Bytes::Builder::push_str(mut b, reason)
     }
     Bytes::Builder::push(mut b, bytes"\r\n")

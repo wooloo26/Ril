@@ -39,7 +39,7 @@ fn sans_io_session_passthrough_handshake_and_alpn() -> () {
     per 0..len(sh) as i {
         let step = Test::expect_ok(Tls::Session::feed_ciphertext(
             ref client,
-            Bytes::from_slice(sh, i, 1),
+            sh[i..i + 1],
         ))
         if step._.handshake_complete {
             done = true

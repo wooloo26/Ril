@@ -131,7 +131,7 @@ mut fn extend_slice_raw(
 mut fn extend_str_raw(mut dst: []U8, text: str) @gc -> ()
 
 -- Builds `bytes` directly from a `[]U8` slice without range validation.
-pub ref fn from_u8(ref values: []U8) @gc -> bytes |> SameLen<values>
+pub ref fn from_u8_slice(ref values: []U8) @gc -> bytes |> SameLen<values>
 
 -- Copies `count` bytes from `src[src_offset..]` into `dst[dst_offset..]` in place (overlap-safe).
 pub mut fn copy_slice(
@@ -271,23 +271,13 @@ pub sub Builder {
         Array::clear(mut b._.buf)
     }
 
-    -- Appends `chunk` to `b`.
-    pub mut fn push(mut b: Builder, chunk: bytes) @gc -> () {
-        Super::extend_slice_raw(mut b._.buf, chunk, 0, Core::len(chunk))
-    }
-
     -- Appends a single byte to `b`.
     pub mut fn push_byte(mut b: Builder, byte: U8) @gc -> () {
         Array::push(mut b._.buf, byte)
     }
 
-    -- Appends a single `U8` byte to `b`.
-    pub mut fn push_u8(mut b: Builder, byte: U8) @gc -> () {
-        Array::push(mut b._.buf, byte)
-    }
-
     -- Appends all bytes from `src` (`bytes`, `[]U8`, `[N]U8`, or `Sys::Buffer<U8>`) to `b`.
-    pub mut fn push_slice(mut b: Builder, ref src: []U8) @gc -> () {
+    pub mut fn push(mut b: Builder, ref src: []U8) @gc -> () {
         Super::extend_slice_raw(mut b._.buf, ref src, 0, Core::len(ref src))
     }
 
@@ -309,7 +299,7 @@ pub sub Builder {
 
     -- Materializes all buffered bytes into an immutable `bytes` snapshot.
     pub ref fn finish(ref b: Builder) @gc -> bytes {
-        Super::from_u8(ref b._.buf)
+        Super::from_u8_slice(ref b._.buf)
     }
 }
 

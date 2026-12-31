@@ -158,7 +158,7 @@ def _op_bytes_from_array(rt: _RilRuntime, arr: Any) -> Any:
 def _op_bytes_from_u8(rt: _RilRuntime, arr: Any) -> _RilBytes:
     raw = _extract_bytes(arr)
     if raw is None:
-        rt.raise_panic("Bytes::from_u8 requires U8 values")
+        rt.raise_panic("Bytes::from_u8_slice requires U8 values")
         return _RilBytes(b"")
     return _RilBytes(raw)
 

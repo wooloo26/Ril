@@ -568,7 +568,7 @@ fn test_net_sim_split_full_duplex_reunite_shutdown_eof_and_read_buffer() -> () {
                     if len(chunk) == 0 {
                         leave
                     }
-                    Bytes::Builder::push_slice(mut acc, chunk)
+                    Bytes::Builder::push(mut acc, chunk)
                     recur()
                 }
                 let received = Bytes::Builder::finish(ref acc)
@@ -762,7 +762,7 @@ fn test_net_host_split_full_duplex_reunite_shutdown_keepalive_and_read_buffer() 
                 if len(chunk) == 0 {
                     leave
                 }
-                Bytes::Builder::push_slice(mut acc, chunk)
+                Bytes::Builder::push(mut acc, chunk)
                 recur()
             }
             let got = Bytes::Builder::finish(ref acc)
@@ -838,7 +838,7 @@ fn test_net_host_split_full_duplex_reunite_shutdown_keepalive_and_read_buffer() 
                             leave
                         }
                         if n <= len(ref b) {
-                            Bytes::Builder::push_slice(mut out, Bytes::from_slice(ref b, 0, n))
+                            Bytes::Builder::push_range(mut out, ref b, 0, n)
                         }
                         recur(b)
                     }

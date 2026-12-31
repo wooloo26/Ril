@@ -30,19 +30,19 @@ fn sha1_digest(data: bytes) -> bytes {
     let total = n + 1 + pad_zeros + 8
     let mut padded = Bytes::Builder::with_capacity(total)
     Bytes::Builder::push(mut padded, data)
-    Bytes::Builder::push_u8(mut padded, 0x80)
+    Bytes::Builder::push_byte(mut padded, 0x80)
     per 0..pad_zeros {
-        Bytes::Builder::push_u8(mut padded, 0)
+        Bytes::Builder::push_byte(mut padded, 0)
     }
     let bit_len: U64 = Bits::wrapping_mul_u64(n, 8)
-    Bytes::Builder::push_u8(mut padded, (bit_len >> 56) & 0xFF)
-    Bytes::Builder::push_u8(mut padded, (bit_len >> 48) & 0xFF)
-    Bytes::Builder::push_u8(mut padded, (bit_len >> 40) & 0xFF)
-    Bytes::Builder::push_u8(mut padded, (bit_len >> 32) & 0xFF)
-    Bytes::Builder::push_u8(mut padded, (bit_len >> 24) & 0xFF)
-    Bytes::Builder::push_u8(mut padded, (bit_len >> 16) & 0xFF)
-    Bytes::Builder::push_u8(mut padded, (bit_len >> 8) & 0xFF)
-    Bytes::Builder::push_u8(mut padded, bit_len & 0xFF)
+    Bytes::Builder::push_byte(mut padded, (bit_len >> 56) & 0xFF)
+    Bytes::Builder::push_byte(mut padded, (bit_len >> 48) & 0xFF)
+    Bytes::Builder::push_byte(mut padded, (bit_len >> 40) & 0xFF)
+    Bytes::Builder::push_byte(mut padded, (bit_len >> 32) & 0xFF)
+    Bytes::Builder::push_byte(mut padded, (bit_len >> 24) & 0xFF)
+    Bytes::Builder::push_byte(mut padded, (bit_len >> 16) & 0xFF)
+    Bytes::Builder::push_byte(mut padded, (bit_len >> 8) & 0xFF)
+    Bytes::Builder::push_byte(mut padded, bit_len & 0xFF)
     let msg = Bytes::Builder::finish(ref padded)
 
     var h0: U32 = 0x67452301
@@ -106,10 +106,10 @@ fn sha1_digest(data: bytes) -> bytes {
     let words: [5]U32 = [h0, h1, h2, h3, h4]
     per 0..5 as i {
         let word = words[i]
-        Bytes::Builder::push_u8(mut out, (word >> 24) & 0xFF)
-        Bytes::Builder::push_u8(mut out, (word >> 16) & 0xFF)
-        Bytes::Builder::push_u8(mut out, (word >> 8) & 0xFF)
-        Bytes::Builder::push_u8(mut out, word & 0xFF)
+        Bytes::Builder::push_byte(mut out, (word >> 24) & 0xFF)
+        Bytes::Builder::push_byte(mut out, (word >> 16) & 0xFF)
+        Bytes::Builder::push_byte(mut out, (word >> 8) & 0xFF)
+        Bytes::Builder::push_byte(mut out, word & 0xFF)
     }
     Bytes::Builder::finish(ref out)
 }
@@ -175,7 +175,7 @@ pub fn encode_frame(frame: Frame, mask_key: ?[4]U8 = None) -> bytes {
     let plen = len(payload)
     let mut b = Bytes::Builder::with_capacity(plen + 14)
     let b0: U8 = (if frame._.fin { 0x80 } else { 0 }) | opcode_to_u8(frame._.opcode)
-    Bytes::Builder::push_u8(mut b, b0)
+    Bytes::Builder::push_byte(mut b, b0)
     let mask_bit: U8 = match mask_key {
         Some(_) -> 0x80
         None -> 0
@@ -183,35 +183,35 @@ pub fn encode_frame(frame: Frame, mask_key: ?[4]U8 = None) -> bytes {
     match {
         plen < 126 -> {
             let len_u8: U8 = plen
-            Bytes::Builder::push_u8(mut b, mask_bit | len_u8)
+            Bytes::Builder::push_byte(mut b, mask_bit | len_u8)
         }
         plen <= 65535 -> {
-            Bytes::Builder::push_u8(mut b, mask_bit | 126)
-            Bytes::Builder::push_u8(mut b, (plen >> 8) & 0xFF)
-            Bytes::Builder::push_u8(mut b, plen & 0xFF)
+            Bytes::Builder::push_byte(mut b, mask_bit | 126)
+            Bytes::Builder::push_byte(mut b, (plen >> 8) & 0xFF)
+            Bytes::Builder::push_byte(mut b, plen & 0xFF)
         }
         _ -> {
             let p64: U64 = plen
-            Bytes::Builder::push_u8(mut b, mask_bit | 127)
-            Bytes::Builder::push_u8(mut b, (p64 >> 56) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (p64 >> 48) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (p64 >> 40) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (p64 >> 32) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (p64 >> 24) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (p64 >> 16) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (p64 >> 8) & 0xFF)
-            Bytes::Builder::push_u8(mut b, p64 & 0xFF)
+            Bytes::Builder::push_byte(mut b, mask_bit | 127)
+            Bytes::Builder::push_byte(mut b, (p64 >> 56) & 0xFF)
+            Bytes::Builder::push_byte(mut b, (p64 >> 48) & 0xFF)
+            Bytes::Builder::push_byte(mut b, (p64 >> 40) & 0xFF)
+            Bytes::Builder::push_byte(mut b, (p64 >> 32) & 0xFF)
+            Bytes::Builder::push_byte(mut b, (p64 >> 24) & 0xFF)
+            Bytes::Builder::push_byte(mut b, (p64 >> 16) & 0xFF)
+            Bytes::Builder::push_byte(mut b, (p64 >> 8) & 0xFF)
+            Bytes::Builder::push_byte(mut b, p64 & 0xFF)
         }
     }
     match mask_key {
         Some(mk) ->
             if len(mk) == 4 {
-                Bytes::Builder::push_u8(mut b, mk[0])
-                Bytes::Builder::push_u8(mut b, mk[1])
-                Bytes::Builder::push_u8(mut b, mk[2])
-                Bytes::Builder::push_u8(mut b, mk[3])
+                Bytes::Builder::push_byte(mut b, mk[0])
+                Bytes::Builder::push_byte(mut b, mk[1])
+                Bytes::Builder::push_byte(mut b, mk[2])
+                Bytes::Builder::push_byte(mut b, mk[3])
                 per 0..plen as i {
-                    Bytes::Builder::push_u8(mut b, payload[i] ^ mk[i & 3])
+                    Bytes::Builder::push_byte(mut b, payload[i] ^ mk[i & 3])
                 }
             } else {
                 Bytes::Builder::push(mut b, payload)
@@ -300,11 +300,11 @@ pub fn parse_frame(
         let start = pos + 4
         let mut out = Bytes::Builder::with_capacity(plen)
         per 0..plen as i {
-            Bytes::Builder::push_u8(mut out, buf[start + i] ^ mask[i & 3])
+            Bytes::Builder::push_byte(mut out, buf[start + i] ^ mask[i & 3])
         }
         Bytes::Builder::finish(ref out)
     } else {
-        Bytes::from_slice(buf, pos, plen)
+        buf[pos..pos + plen]
     }
     let consumed = pos + mask_bytes + plen
     Ok(Some(Frame::(.{ fin, opcode, payload }), consumed))
@@ -320,8 +320,8 @@ pub fn message_to_frame(msg: Message) -> Frame {
         Message::Pong(b) -> Frame::(.{ fin: true, opcode: Opcode::Pong, payload: b })
         Message::Close(code, reason) -> {
             let mut b = Bytes::Builder::with_capacity(len(reason) + 2)
-            Bytes::Builder::push_u8(mut b, (code >> 8) & 0xFF)
-            Bytes::Builder::push_u8(mut b, code & 0xFF)
+            Bytes::Builder::push_byte(mut b, (code >> 8) & 0xFF)
+            Bytes::Builder::push_byte(mut b, code & 0xFF)
             Bytes::Builder::push_str(mut b, reason)
             Frame::(.{ fin: true, opcode: Opcode::Close, payload: Bytes::Builder::finish(ref b) })
         }
@@ -636,7 +636,7 @@ mut fn take_message(mut buf: []U8, max_payload: U62) -> !<?Message, Http::Error>
     if len(ref buf) == 0 {
         return Ok(None)
     }
-    let cur = Bytes::from_slice(ref buf, 0, len(ref buf))
+    let cur = Bytes::from_u8_slice(ref buf)
     let Some(frame, consumed) = parse_frame(cur, max_payload)? else {
         return Ok(None)
     }
@@ -981,14 +981,14 @@ pub fn connect<T, @E>(
 
     var leftover = bytes""
     loop @diverge {
-        let cur = Bytes::from_slice(ref pt_buf, 0, len(ref pt_buf))
+        let cur = Bytes::from_u8_slice(ref pt_buf)
         match Wire::parse_response_head(cur)? {
             Some(resp_head, consumed) -> {
                 verify_server_upgrade_head(resp_head, client_key)?
                 let cur_len = len(cur)
                 leftover =
                     if consumed < cur_len {
-                        Bytes::from_slice(cur, consumed, cur_len - consumed)
+                        cur[consumed..]
                     } else {
                         bytes""
                     }
@@ -1043,7 +1043,7 @@ pub fn accept<T, @E>(
     var req_head_opt: ?Http::RequestHead = None
     var leftover = bytes""
     loop @diverge {
-        let cur = Bytes::from_slice(ref pt_buf, 0, len(ref pt_buf))
+        let cur = Bytes::from_u8_slice(ref pt_buf)
         match Wire::parse_request_head(cur)? {
             Some(req_head, consumed) -> {
                 let resp_head = build_server_upgrade_head(req_head)?
@@ -1053,7 +1053,7 @@ pub fn accept<T, @E>(
                 let cur_len = len(cur)
                 leftover =
                     if consumed < cur_len {
-                        Bytes::from_slice(cur, consumed, cur_len - consumed)
+                        cur[consumed..]
                     } else {
                         bytes""
                     }

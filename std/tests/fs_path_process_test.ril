@@ -251,11 +251,11 @@ fn fs_memory_streaming_random_handles_inodes_and_symlinks() -> () {
 
     let mut buf1: []U8 = [per 0..5 -> 0]
     Test::assert_eq(Test::expect_ok(Fs::ReadFile::read_into(ref r1, mut buf1)), 5)
-    Test::assert_eq(Bytes::from_u8(ref buf1), bytes"hello")
+    Test::assert_eq(Bytes::from_u8_slice(ref buf1), bytes"hello")
     -- read_at must NOT disturb r1's cursor (still at 5)
     let mut peek: []U8 = [per 0..3 -> 0]
     Test::assert_eq(Test::expect_ok(Fs::ReadFile::read_at(ref r1, 6, mut peek)), 3)
-    Test::assert_eq(Bytes::from_u8(ref peek), bytes"RIL")
+    Test::assert_eq(Bytes::from_u8_slice(ref peek), bytes"RIL")
     Test::assert_eq(Test::expect_ok(Fs::ReadFile::seek(ref r1, Fs::SeekFrom::Current(0))), 5)
     -- r2 is still at offset 0
     Test::assert_eq(Test::expect_ok(Fs::ReadFile::read_bytes(ref r2, 5)), bytes"hello")
@@ -349,7 +349,7 @@ fn fs_host_streaming_random_handles_read_host_and_blocking() @io -> () {
     let big_src = Path::join(dir, "big_src.bin")
     let big_dst = Path::join(dir, "big_dst.bin")
     let big_arr: []U8 = [per 0..131072 as i -> i & 255]
-    let big_bytes = Bytes::from_u8(big_arr)
+    let big_bytes = Bytes::from_u8_slice(big_arr)
     Test::expect_ok(Fs::write_atomic(big_src, big_bytes))
     Test::expect_ok(Fs::copy_file(big_src, big_dst))
     Test::assert_eq(Test::expect_ok(Fs::read_bytes(big_dst)), big_bytes)

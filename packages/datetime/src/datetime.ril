@@ -888,13 +888,13 @@ pub sub OffsetDateTime {
         if tz_idx >= n {
             return Err(Super::Error::InvalidFormat)
         }
-        let Some(date_s) = String::decode_utf8(Bytes::from_slice(bs, 0, 10)) else {
+        let Some(date_s) = String::decode_utf8(bs[..10]) else {
             return Err(Super::Error::InvalidFormat)
         }
-        let Some(time_s) = String::decode_utf8(Bytes::from_slice(bs, 11, tz_idx - 11)) else {
+        let Some(time_s) = String::decode_utf8(bs[11..tz_idx]) else {
             return Err(Super::Error::InvalidFormat)
         }
-        let Some(off_s) = String::decode_utf8(Bytes::from_slice(bs, tz_idx, n - tz_idx)) else {
+        let Some(off_s) = String::decode_utf8(bs[tz_idx..]) else {
             return Err(Super::Error::InvalidFormat)
         }
         let d = Super::Date::parse_iso(date_s)?

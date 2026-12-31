@@ -593,8 +593,8 @@ pub fn seal(key: bytes, nonce: bytes, aad: bytes, plaintext: bytes) -> !<bytes, 
     let mut tag: [16]U8 = [per 0..16 -> 0]
     seal_into(key, nonce, aad, plaintext, mut ct, mut tag)?
     let mut b = Bytes::Builder::with_capacity(pt_len + 16)
-    Bytes::Builder::push_slice(mut b, ref ct)
-    Bytes::Builder::push_slice(mut b, ref tag)
+    Bytes::Builder::push(mut b, ref ct)
+    Bytes::Builder::push(mut b, ref tag)
     Ok(Bytes::Builder::finish(ref b))
 }
 
@@ -605,8 +605,8 @@ pub fn open(key: bytes, nonce: bytes, aad: bytes, sealed: bytes) -> !<bytes, Cry
         return Err(Crypto::Error::AuthenticationFailed)
     }
     let ct_len = total - 16
-    let ct = Bytes::from_slice(sealed, 0, ct_len)
-    let tag = Bytes::from_slice(sealed, ct_len, 16)
+    let ct = sealed[..ct_len]
+    let tag = sealed[ct_len..]
     let mut pt: []U8 = Array::repeat<U8>(0, ct_len)
     open_into(key, nonce, aad, ct, tag, mut pt)?
     Ok(Bytes::from_slice(ref pt, 0, ct_len))

@@ -284,7 +284,7 @@ registerOps({
   bytesFromU8(rt: RilRuntime, arr: RilValue): RilBytes {
     const out = extractBytes(arr);
     if (!out) {
-      rt.raise("Bytes::from_u8 requires U8 values");
+      rt.raise("Bytes::from_u8_slice requires U8 values");
       return $mkBytes(new Uint8Array(0));
     }
     return $mkBytes(out);

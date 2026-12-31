@@ -429,7 +429,7 @@ pub sub Sha256 {
     pub ref fn finish(ref state: Sha256) -> bytes |> LenEquals<Super::DIGEST_LEN> {
         let mut out: [Super::DIGEST_LEN]U8 = [per 0..Super::DIGEST_LEN -> 0]
         write_digest(ref state, mut out, 0)
-        Bytes::from_u8(ref out)
+        Bytes::from_u8_slice(ref out)
     }
 }
 

@@ -346,8 +346,7 @@ pub sub ResponseWriter {
                     let start = r._.start
                     let end = r._.end
                     if in(end, start..total) {
-                        let slice_len = end - start + 1
-                        let slice = Bytes::from_slice(full_body, start, slice_len)
+                        let slice = full_body[start..=end]
                         hdrs =
                             Http::header_set(
                                 hdrs,
@@ -435,12 +434,12 @@ mut fn read_request_from_buf(
     -- 1. Read until complete request head is buffered.
     var head_opt: ?Http::RequestHead = None
     loop @diverge {
-        let cur = Bytes::from_slice(ref buf, 0, len(ref buf))
+        let cur = Bytes::from_u8_slice(ref buf)
         match Wire::parse_request_head(cur, limits)? {
             Some(head, consumed) -> {
                 let cur_len = len(cur)
                 let tail = if consumed < cur_len {
-                    Bytes::from_slice(cur, consumed, cur_len - consumed)
+                    cur[consumed..]
                 } else {
                     bytes""
                 }
@@ -508,7 +507,7 @@ mut fn read_request_from_buf(
         Wire::BodyFraming::Chunked -> {
             let mut dec = Wire::ChunkedDecoder::create(limits._.max_body_bytes)
             let mut out = Bytes::Builder::create()
-            let initial = Bytes::from_slice(ref buf, 0, len(ref buf))
+            let initial = Bytes::from_u8_slice(ref buf)
             Array::clear(mut buf)
             let (p0, done0) = Wire::ChunkedDecoder::feed(mut dec, initial)?
             if len(p0) > 0 {

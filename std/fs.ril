@@ -952,7 +952,7 @@ fn slice_bytes_clamped(data: bytes, start: U62, max_bytes: U62) @gc -> bytes {
     }
     let avail = total - start
     let take = if max_bytes < avail { max_bytes } else { avail }
-    Bytes::from_slice(data, start, take)
+    data[start..start + take]
 }
 
 fn overwrite_bytes_at(prev: bytes, offset: U62, patch: bytes) @gc -> bytes {
@@ -970,7 +970,7 @@ fn overwrite_bytes_at(prev: bytes, offset: U62, patch: bytes) @gc -> bytes {
     if offset <= out_len && patch_len <= out_len - offset {
         Bytes::copy_slice(mut buf, offset, patch, 0, patch_len)
     }
-    Bytes::from_u8(ref buf)
+    Bytes::from_u8_slice(ref buf)
 }
 
 fn resize_bytes(prev: bytes, new_len: U62) @gc -> bytes {
@@ -982,13 +982,13 @@ fn resize_bytes(prev: bytes, new_len: U62) @gc -> bytes {
         return bytes""
     }
     if new_len < prev_len {
-        return Bytes::from_slice(prev, 0, new_len)
+        return prev[..new_len]
     }
     let mut buf: []U8 = [per 0..new_len -> 0]
     if prev_len > 0 {
         Bytes::copy_slice(mut buf, 0, prev, 0, prev_len)
     }
-    Bytes::from_u8(ref buf)
+    Bytes::from_u8_slice(ref buf)
 }
 
 -- Scoped inspection handle returned by `Fs::memory`.

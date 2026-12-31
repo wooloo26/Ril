@@ -225,10 +225,10 @@ fn chacha20_poly1305_rfc8439_vectors() -> () {
 meta[Test::Case]
 fn argon2id_rfc9106_test_vector() -> () {
     -- RFC 9106 section 5.3 official Argon2id test vector.
-    let pwd = Bytes::from_slice(Array::repeat<U8>(0x01, 32), 0, 32)
-    let salt = Bytes::from_slice(Array::repeat<U8>(0x02, 16), 0, 16)
-    let secret = Bytes::from_slice(Array::repeat<U8>(0x03, 8), 0, 8)
-    let ad = Bytes::from_slice(Array::repeat<U8>(0x04, 12), 0, 12)
+    let pwd = Bytes::from_u8_slice(Array::repeat<U8>(0x01, 32))
+    let salt = Bytes::from_u8_slice(Array::repeat<U8>(0x02, 16))
+    let secret = Bytes::from_u8_slice(Array::repeat<U8>(0x03, 8))
+    let ad = Bytes::from_u8_slice(Array::repeat<U8>(0x04, 12))
     let params = Argon2::Params::(.{
         memory_kib: 32,
         iterations: 3,

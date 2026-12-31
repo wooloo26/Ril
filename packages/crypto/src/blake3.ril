@@ -751,14 +751,14 @@ pub sub Hasher {
     pub ref fn finalize(ref h: Hasher) -> bytes |> LenEquals<Super::OUT_LEN> {
         let mut buf: [Super::OUT_LEN]U8 = [per 0..Super::OUT_LEN -> 0]
         write_output(ref h, mut buf, 0, Super::OUT_LEN)
-        Bytes::from_u8(ref buf)
+        Bytes::from_u8_slice(ref buf)
     }
 
     -- Finalizes `h` into an extendable-output `bytes` value of length `out_len`.
     pub ref fn finalize_xof(ref h: Hasher, out_len: U62) -> bytes |> LenEquals<out_len> {
         let mut buf = Array::repeat<U8>(0, out_len)
         write_output(ref h, mut buf, 0, out_len)
-        Bytes::from_u8(ref buf)
+        Bytes::from_u8_slice(ref buf)
     }
 }
 

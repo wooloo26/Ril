@@ -103,7 +103,7 @@ where -> Len<okm_out> == Len<Pre<okm_out>> {
 pub fn extract(salt: bytes, ikm: bytes) -> bytes |> LenEquals<DIGEST_LEN> {
     let mut prk: [DIGEST_LEN]U8 = [per 0..DIGEST_LEN -> 0]
     write_prk(salt, ikm, mut prk)
-    Bytes::from_u8(ref prk)
+    Bytes::from_u8_slice(ref prk)
 }
 
 -- RFC 5869 `HKDF-Expand(prk, info, out_len)` returning `out_len` derived bytes.
@@ -120,7 +120,7 @@ pub fn expand(prk: bytes, info: bytes, out_len: U62)
     }
     let mut out: []U8 = Array::repeat<U8>(0, out_len)
     expand_into(prk, info, out_len, mut out)?
-    Ok(Bytes::from_u8(ref out))
+    Ok(Bytes::from_u8_slice(ref out))
 }
 
 -- Combined HKDF-SHA256 extract-and-expand returning `out_len` derived bytes.

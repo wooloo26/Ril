@@ -390,7 +390,7 @@ pub fn compress(src: bytes) -> !<bytes, Compress::Error> {
     Endian::write_u32_le(mut header, 0, FRAME_MAGIC)
     Endian::write_u32_le(mut header, 4, slen)
     let mut b = Bytes::Builder::create()
-    Bytes::Builder::push_slice(mut b, ref header)
+    Bytes::Builder::push(mut b, ref header)
     Bytes::Builder::push(mut b, block)
     Ok(Bytes::Builder::finish(ref b))
 }

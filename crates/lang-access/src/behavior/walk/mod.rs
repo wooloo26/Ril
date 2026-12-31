@@ -1062,7 +1062,7 @@ impl<'a> Collector<'a> {
             region_tokens: BTreeMap::new(),
             formal_indices,
             parametric_formals,
-            local_closures: BTreeMap::new(),
+            local_callables: BTreeMap::new(),
             local_record_fields: BTreeMap::new(),
             non_zero_locals: BTreeSet::new(),
             active_post_defers: Vec::new(),
@@ -1341,17 +1341,12 @@ impl<'a> Collector<'a> {
         };
         let actual = self.program.bindings.get(&def);
         if let Ty::Callable(cb) = expected.base_ty() {
-            let owner = ctx
-                .local_closures
-                .get(&def)
-                .copied()
-                .map(Owner::Closure)
-                .or_else(|| {
-                    self.program
-                        .callables
-                        .contains_key(&def)
-                        .then_some(Owner::Fn(def))
-                });
+            let owner = ctx.local_callables.get(&def).copied().or_else(|| {
+                self.program
+                    .callables
+                    .contains_key(&def)
+                    .then_some(Owner::Fn(def))
+            });
             self.check_callable_value(span, None, actual, cb, owner, "record field");
         }
         if let Some(actual) = actual {

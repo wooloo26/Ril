@@ -232,7 +232,7 @@ pub fn v7() @Time::SystemClock @Random::Entropy -> !<Uuid, GenerationError> {
 pub fn to_bytes(uuid: Uuid) -> bytes |> LenEquals<16> {
     let mut buf: [16]U8 = [per 0..16 -> 0]
     put_bytes(uuid, mut buf, 0)
-    Bytes::from_u8(ref buf)
+    Bytes::from_u8_slice(ref buf)
 }
 
 -- Formats a lowercase UUID using the canonical 8-4-4-4-12 grouping.

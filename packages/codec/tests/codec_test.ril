@@ -170,13 +170,13 @@ fn cobs_framing_roundtrip() -> () {
     Test::assert_eq(Test::expect_ok(Cobs::decode(enc)), sample)
 
     -- 254 and 255 non-zero bytes boundary.
-    let run254 = Bytes::from_slice(Array::repeat<U8>(0x5A, 254), 0, 254)
+    let run254 = Bytes::from_u8_slice(Array::repeat<U8>(0x5A, 254))
     let enc254 = Test::expect_ok(Cobs::encode(run254))
     Test::assert_eq(len(enc254), 255)
     Test::assert_eq(enc254?[0], Some(0xFF))
     Test::assert_eq(Test::expect_ok(Cobs::decode(enc254)), run254)
 
-    let run255 = Bytes::from_slice(Array::repeat<U8>(0x5A, 255), 0, 255)
+    let run255 = Bytes::from_u8_slice(Array::repeat<U8>(0x5A, 255))
     let enc255 = Test::expect_ok(Cobs::encode(run255))
     Test::assert_eq(len(enc255), 257)
     Test::assert_eq(Test::expect_ok(Cobs::decode(enc255)), run255)

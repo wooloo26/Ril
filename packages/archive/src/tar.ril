@@ -39,7 +39,7 @@ fn parse_cstr_slice(block: bytes, offset: U62, max_len: U62) -> !<str, Archive::
         }
         actual += 1
     }
-    let slice = Bytes::from_slice(block, offset, actual)
+    let slice = block[offset..offset + actual]
     match String::decode_utf8(slice) {
         Some(s) -> Ok(s)
         None -> Err(Archive::Error::CorruptArchive("non-UTF-8 tar header string"))
@@ -164,15 +164,15 @@ pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
         write_octal(mut hdr, 148, 7, checksum)?
         hdr[155] = ' '
 
-        Bytes::Builder::push(mut b, Bytes::from_slice(ref hdr, 0, TAR_BLOCK))
+        Bytes::Builder::push(mut b, ref hdr)
         Bytes::Builder::push(mut b, entry._.data)
         per 0..padding(dlen) {
-            Bytes::Builder::push_u8(mut b, 0)
+            Bytes::Builder::push_byte(mut b, 0)
         }
     }
     -- Two zero blocks terminate the archive.
     per 0..(2 * TAR_BLOCK) {
-        Bytes::Builder::push_u8(mut b, 0)
+        Bytes::Builder::push_byte(mut b, 0)
     }
     Ok(Bytes::Builder::finish(ref b))
 }

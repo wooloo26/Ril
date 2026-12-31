@@ -5690,7 +5690,7 @@ pub with fn invalid() @with(Random::Entropy) -> () {
 use std/random
 fn source(size: Nat) @gc -> !<bytes |> LenEquals<size>, Random::Error> {
     if size > Int::U62_MAX { return Err(Random::Error::InvalidLength) }
-    Ok(Bytes::from_u8(Array::repeat<U8>(0, size)))
+    Ok(Bytes::from_u8_slice(Array::repeat<U8>(0, size)))
 }
 pub with fn valid() @with(Random::Entropy) -> () {
     with Random::Entropy::next_bytes = \n -> {
@@ -5713,7 +5713,7 @@ fn invalid() -> !<bytes, int> { read(\n -> Ok(bytes"")) }
 
 -- @case callback_accepts_verified_forwarding_with_distinct_parameters compile-pass
 fn read(f: fn(count: U32) -> !<bytes |> LenEquals<count>, int>) -> !<bytes, int> { f(3) }
-fn data(size: U32) -> !<bytes |> LenEquals<size>, int> { Ok(Bytes::from_u8(Array::repeat<U8>(0, size))) }
+fn data(size: U32) -> !<bytes |> LenEquals<size>, int> { Ok(Bytes::from_u8_slice(Array::repeat<U8>(0, size))) }
 fn valid() -> !<bytes, int> { read(\n -> data(n)) }
 
 -- @case callback_must_not_substitute_an_unrelated_parameter compile-fail E0364
@@ -5730,7 +5730,7 @@ fn valid() -> !<int, int> { read(\_ -> Ok(1)) }
 
 -- @case callable_accepts_renamed_parameter_in_direct_return_proof compile-pass
 fn read(f: fn(n: U32) -> bytes |> LenEquals<n>) -> bytes { f(5) }
-fn valid() -> bytes { read(\size -> Bytes::from_u8(Array::repeat<U8>(0, size))) }
+fn valid() -> bytes { read(\size -> Bytes::from_u8_slice(Array::repeat<U8>(0, size))) }
 
 -- @case callable_forwards_result_proof_for_literal_argument compile-pass
 fn read(f: fn(n: U32) -> !<bytes |> LenEquals<n>, int>) -> !<bytes |> LenEquals<8>, int> { f(8) }
@@ -6219,3 +6219,65 @@ fn bad(x: I32) -> I32 { -x }
 fn magnitude(x: I32) -> U32 { if x >= 0 { x } else { -x } }
 fn negative(x: U8) -> -255..=0 { -x }
 fn complement(x: U8) -> -256..=-1 { ~x }
+
+-- @case slice_count_survives_local_binding compile-pass
+fn final_byte(data: bytes, start: U62, count: U62) -> ?U8 {
+    if start > len(data) || count > len(data) - start { return None }
+    let part = data[start..start + count]
+    if count > 0 { Some(part[count - 1]) } else { None }
+}
+fn portion<T>(xs: []T, start: U62, count: U62) -> []T |> LenEquals<count>
+where start + count <= Len<xs> {
+    let result = xs[start..count + start]
+    result
+}
+
+-- @case slice_count_still_excludes_endpoint compile-fail E0362
+fn bad(xs: bytes, start: U62, count: U62) -> U8
+where start + count <= Len<xs> {
+    let part = xs[start..start + count]
+    part[count]
+}
+
+-- @case slice_count_cannot_outlive_count_mutation compile-fail E0362
+fn bad(xs: bytes, start: U62, count: U62) -> U8
+where start + count <= Len<xs> {
+    var n = count
+    let part = xs[start..start + n]
+    n += 1
+    part[n - 1]
+}
+
+-- @case immutable_function_alias_preserves_behavior compile-pass
+fn pass(x: int) -> int { x }
+fn forward() @no(panic, diverge) -> int {
+    let first = pass
+    let second = first
+    second(3)
+}
+
+-- @case immutable_function_alias_preserves_panic compile-fail E0628
+fn fail() -> int { panic("alias") }
+fn bad() @no(panic) -> int {
+    let first = fail
+    let second = first
+    second()
+}
+
+-- @case captured_immutable_function_alias_preserves_behavior compile-pass
+fn pass(x: int) -> int { x }
+fn forward() @no(panic, diverge) -> int {
+    let first = pass
+    let second = first
+    let invoke = \-> second(3)
+    invoke()
+}
+
+-- @case captured_immutable_function_alias_preserves_panic compile-fail E0628
+fn fail() -> int { panic("alias") }
+fn bad() @no(panic) -> int {
+    let first = fail
+    let second = first
+    let invoke = \-> second()
+    invoke()
+}

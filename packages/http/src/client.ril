@@ -237,7 +237,7 @@ pub sub StreamBody {
                     let n = len(raw)
                     let remaining = state._.remaining
                     let take = if n < remaining { n } else { remaining }
-                    state._.pending = if take == n { raw } else { Bytes::from_slice(raw, 0, take) }
+                    state._.pending = if take == n { raw } else { raw[..take] }
                     state._.remaining -= take
                     state._.eof = state._.remaining == 0
                 }
@@ -279,7 +279,7 @@ pub sub StreamBody {
                 let available = len(data) - offset
                 let take = if available < max_bytes { available } else { max_bytes }
                 state._.offset = offset + take
-                Ok(if take == len(data) { data } else { Bytes::from_slice(data, offset, take) })
+                Ok(if take == len(data) { data } else { data[offset..offset + take] })
             }
         }
     }
@@ -387,12 +387,12 @@ pub fn send_request(
     }
 
     loop @diverge {
-        let cur = Bytes::from_slice(ref rx, 0, len(ref rx))
+        let cur = Bytes::from_u8_slice(ref rx)
         match Wire::parse_response_head(cur, limits)? {
             Some(resp_head, consumed) -> {
                 let cur_len = len(cur)
                 let initial = if consumed < cur_len {
-                    Bytes::from_slice(cur, consumed, cur_len - consumed)
+                    cur[consumed..]
                 } else {
                     bytes""
                 }
@@ -535,7 +535,8 @@ mut fn mock_read_from(mut st: MockStream, max_bytes: Nat) -> bytes {
     }
     let rem = n - st._.pos
     let take = if max_bytes < rem { max_bytes } else { rem }
-    let out = Bytes::from_slice(st._.data, st._.pos, take)
+    let start = st._.pos
+    let out = st._.data[start..start + take]
     st._.pos += take
     out
 }

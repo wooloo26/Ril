@@ -741,16 +741,17 @@ impl<'a> Collector<'a> {
                 return;
             }
 
-            // 1e. Known local closure binding call (`let f = \...; f()`).
-            if let Some(&closure_span) = ctx.local_closures.get(&def_id) {
-                self.latent.call(
-                    call_span,
-                    Owner::Closure(closure_span),
-                    self.formal_arguments(call_span, args),
-                );
+            // 1e. An immutable alias keeps the callable's behavior.
+            if let Some(&owner) = ctx.local_callables.get(&def_id) {
+                if let Owner::Fn(target) = owner {
+                    self.link_named_function_call(ctx, call_span, target, args, false);
+                    return;
+                }
+                self.latent
+                    .call(call_span, owner, self.formal_arguments(call_span, args));
                 let name = def.name.value.clone();
                 self.link_all_in_ctx(
-                    Owner::Closure(closure_span),
+                    owner,
                     ctx,
                     RuleOrigin {
                         at: Some(call_span),

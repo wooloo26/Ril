@@ -1073,7 +1073,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Bytes",
-            "from_u8",
+            "from_u8_slice",
             Both,
             Some(Op::BytesFromU8),
             Some(BytesFromU8),

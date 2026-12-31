@@ -567,12 +567,12 @@ mut fn write_item(mut b: Bytes::Builder, mut work: []WriteStep, val: Value) -> (
                 Array::push(mut work, WriteStep::StartKey(key, value))
             }
         }
-        Value::Bool(flag) -> Bytes::Builder::push_u8(mut b, if flag { 0xF5 } else { 0xF4 })
-        Value::Null -> Bytes::Builder::push_u8(mut b, 0xF6)
+        Value::Bool(flag) -> Bytes::Builder::push_byte(mut b, if flag { 0xF5 } else { 0xF4 })
+        Value::Null -> Bytes::Builder::push_byte(mut b, 0xF6)
         Value::Float(f) -> {
             let mut raw: [9]U8 = [per 0..9 -> 0]
             Wire::encode_f64(mut raw, f)
-            Bytes::Builder::push_slice(mut b, ref raw)
+            Bytes::Builder::push(mut b, ref raw)
         }
     }
 }

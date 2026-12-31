@@ -49,7 +49,7 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             else {
                 return Some(Err(defect(
                     span,
-                    "static Bytes::from_u8 element out of U8 range",
+                    "static Bytes::from_u8_slice element out of U8 range",
                 )));
             };
             Ok(Value::Bytes(bytes))

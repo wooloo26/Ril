@@ -138,7 +138,7 @@ fn host_bytes(count: Nat) @io @gc -> !<bytes |> LenEquals<count>, Error> {
     if count > U62_MAX { return Err(Error::InvalidLength) }
     let mut buf = Array::repeat<U8>(0, count)
     fill(mut buf)?
-    Ok(Bytes::from_u8(ref buf))
+    Ok(Bytes::from_u8_slice(ref buf))
 }
 
 -- Bridges Random::Entropy to the host, preserving every fill error.
@@ -419,7 +419,7 @@ mut fn rng_bytes(mut rng: Rng, count: Nat) @gc -> !<bytes |> LenEquals<count>, E
     if count > U62_MAX { return Err(Error::InvalidLength) }
     let mut buf = Array::repeat<U8>(0, count)
     Rng::fill(mut rng, mut buf)
-    Ok(Bytes::from_u8(ref buf))
+    Ok(Bytes::from_u8_slice(ref buf))
 }
 
 -- Bridges `Random::Entropy` to a deterministic `Random::Rng` stream.

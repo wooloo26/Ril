@@ -169,9 +169,9 @@ mut fn skip_optional_newline(mut c: Bytes::Cursor) -> () {
 
 mut fn consume_trailing_quotes(mut c: Bytes::Cursor, mut out: Bytes::Builder) -> () {
     if Bytes::Cursor::consume_byte(mut c, '"') {
-        Bytes::Builder::push_u8(mut out, '"')
+        Bytes::Builder::push_byte(mut out, '"')
         if Bytes::Cursor::consume_byte(mut c, '"') {
-            Bytes::Builder::push_u8(mut out, '"')
+            Bytes::Builder::push_byte(mut out, '"')
         }
     }
 }
@@ -203,7 +203,7 @@ mut fn parse_multiline_basic_string(mut c: Bytes::Cursor) -> !<str, Error> {
                 Bytes::Builder::push_str(mut out, parse_basic_escape(mut c)?)
             }
         } else {
-            Bytes::Builder::push_u8(mut out, ch)
+            Bytes::Builder::push_byte(mut out, ch)
         }
     }
     Err(Error::UnexpectedEof)
