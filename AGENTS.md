@@ -18,10 +18,10 @@ Ril is a statically typed, expression-oriented language with static access modes
 
 ## Repository structure
 
-- `doc/` — [`PARADIGMS.md`](doc/PARADIGMS.md) (mental model, cheat sheet, paradigms), [`SPEC.md`](doc/SPEC.md) (canonical language spec & 143 `E0xxx` codes), [`TOOLCHAIN.md`](doc/TOOLCHAIN.md) (CLI, `ril.toml`, targets, FFI artifacts), [`STD_GUIDELINES.md`](doc/STD_GUIDELINES.md) (stdlib rules).
+- `doc/` — [`PARADIGMS.md`](doc/PARADIGMS.md) (mental model, cheat sheet, paradigms), [`SPEC.md`](doc/SPEC.md) (canonical language spec & 143 `E0xxx` codes), [`TOOLCHAIN.md`](doc/TOOLCHAIN.md) (CLI, `ril.toml`, targets, FFI artifacts), [`LIBRARIES.md`](doc/LIBRARIES.md) (design rules for the standard library and official packages).
 - `std/` — 35 embedded stdlib modules (`ril doc std`) + `std/tests/`.
 - `crates/` — 21 crates: `lang-source` → `lang-abi` → `lang-std-embed` → `lang-syntax` → `lang-hir` → `lang-solver` → `lang-ty` → `lang-access` → `lang-mir` → backends (`native`, `c`, `js`, `py`) & runtimes (`rt-core`, `rt`) → tooling (`session`, `lint`, `driver`, `lsp`, `cli`, `test`).
-- `compiler/` (self-hosted frontend), `packages/` (`cli`, `json`), `tests/` (`.ril` suites), `examples/`, `formal/` (Lean 4 proofs), `tools/`, `fuzz/`, `benches/`.
+- `compiler/` (self-hosted frontend), `packages/` (official libraries), `tests/` (`.ril` suites), `examples/`, `formal/` (Lean 4 proofs), `tools/`, `fuzz/`, `benches/`.
 
 ## Ril is not Rust
 

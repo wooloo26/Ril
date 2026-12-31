@@ -229,7 +229,15 @@ fn concurrency_demo() -> int {
 
 ## 5. Fast stdlib lookup & workflow
 
-All 35 embedded stdlib modules (Layer 0: `core`, `ctl`, `platform`; Prelude-reexported: `meta`, `array`, `bytes`, `float`, `int`, `map`, `math`, `option`, `result`, `set`, `string`; Opt-in collections: `deque`, `heap`; Systems/FFI/Concurrency: `bits`, `endian`, `ffi`, `sys`, `parallel`, `sync`, `task`, `async_io`; Capabilities & testing: `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `random`, `os`, `test`) follow [STD_GUIDELINES.md](STD_GUIDELINES.md). Query exact APIs directly from the CLI:
+The 35 embedded modules follow the [library design rules](LIBRARIES.md). Run `ril doc std/prelude --expand` to see which names are already in scope.
+
+| Group | Modules |
+| --- | --- |
+| Language and target support | `core`, `prelude`, `platform` |
+| Modules re-exported by the prelude | `array`, `bytes`, `ctl`, `float`, `int`, `map`, `math`, `meta`, `option`, `result`, `set`, `string` |
+| Additional collections | `deque`, `heap` |
+| Systems, FFI and concurrency | `bits`, `endian`, `ffi`, `sys`, `parallel`, `sync`, `task`, `async_io` |
+| Host capabilities, paths and testing | `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `random`, `os`, `test` |
 
 ```sh
 ril doc std                          # overview of all 35 stdlib modules
