@@ -5,8 +5,8 @@
 -- (`http/wire`, `http/mime`, `http/sse`, `http/client`, `http/server`, `http/ws`) are imported
 -- directly on demand.
 
-use std/format
 use std/net
+use std/number_text
 use tls
 
 -- HTTP request method.
@@ -365,7 +365,7 @@ fn parse_port(s: str) -> ?U16 {
     if n == 0 || n > 5 {
         return None
     }
-    let Ok(port) = Format::parse_u16(raw, 0, n) else { return None }
+    let Ok(port) = NumberText::parse_u16(raw, 0, n) else { return None }
     if port == 0 { None } else { Some(port) }
 }
 

@@ -4,9 +4,9 @@
 use std/endian
 use std/env
 use std/fd
-use std/format
 use std/fs
 use std/io
+use std/number_text
 use std/os
 use std/path
 use std/platform
@@ -406,19 +406,19 @@ fn duration_random_helpers_and_sys_format_bytes_hex() -> () {
     Array::sort(mut deck)
     assert_eq(ref deck, [1, 2, 3, 4, 5, 6, 7, 8])
 
-    -- Format::write_bytes & write_hex
+    -- Bytes::copy_into and Bytes::encode_hex_into
     let mut fbuf: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
-    assert_eq(expect_ok(Format::write_bytes(mut fbuf, bytes"AB")), 2)
+    assert_eq(expect_ok(Bytes::copy_into(mut fbuf, bytes"AB")), 2)
     assert_eq(fbuf?[0], Some('A'))
     assert_eq(fbuf?[1], Some('B'))
-    assert_eq(expect_ok(Format::write_hex(mut fbuf, bytes"\xDE\xAD\xBE\xEF")), 8)
+    assert_eq(expect_ok(Bytes::encode_hex_into(mut fbuf, bytes"\xDE\xAD\xBE\xEF")), 8)
     assert_eq(fbuf?[0], Some('d'))
     assert_eq(fbuf?[1], Some('e'))
     assert_eq(fbuf?[6], Some('e'))
     assert_eq(fbuf?[7], Some('f'))
     assert_eq(
-        expect_err(Format::write_hex(mut fbuf, bytes"\x01\x02\x03\x04\x05")),
-        Format::Error::BufferTooSmall,
+        expect_err(Bytes::encode_hex_into(mut fbuf, bytes"\x01\x02\x03\x04\x05")),
+        Bytes::WriteError::BufferTooSmall,
     )
 }
 
@@ -473,28 +473,28 @@ fn new_math_system_clock_collections_format_and_structured_errors() -> () {
     Set::insert(mut s, 9)
     assert_eq(in(9, ref s), true)
 
-    -- 4. Format::write_str / write_f64 / write_f32.
+    -- 4. String::encode_utf8_into / write_f64 / write_f32.
     let mut buf: [32]U8 = [per 0..32 -> 0]
-    assert_eq(expect_ok(Format::write_str(mut buf, "hello")), 5)
+    assert_eq(expect_ok(String::encode_utf8_into(mut buf, "hello")), 5)
     assert_eq(buf?[0], Some('h'))
     assert_eq(buf?[4], Some('o'))
-    let n_f64 = expect_ok(Format::write_f64(mut buf, 3.14))
+    let n_f64 = expect_ok(NumberText::write_f64(mut buf, 3.14))
     assert_eq(n_f64, 4)
     assert_eq(buf?[0], Some('3'))
     assert_eq(buf?[1], Some('.'))
     assert_eq(buf?[3], Some('4'))
     let f32_v: f32 = 1.5
-    assert_eq(expect_ok(Format::write_f32(mut buf, f32_v)), 3)
+    assert_eq(expect_ok(NumberText::write_f32(mut buf, f32_v)), 3)
     assert_eq(buf?[0], Some('1'))
     assert_eq(buf?[2], Some('5'))
     let mut tiny: [2]U8 = [0, 0]
     assert_eq(
-        expect_err(Format::write_str(mut tiny, "abc")),
-        Format::Error::BufferTooSmall,
+        expect_err(String::encode_utf8_into(mut tiny, "abc")),
+        Bytes::WriteError::BufferTooSmall,
     )
     assert_eq(
-        expect_err(Format::write_f64(mut tiny, 3.14)),
-        Format::Error::BufferTooSmall,
+        expect_err(NumberText::write_f64(mut tiny, 3.14)),
+        Bytes::WriteError::BufferTooSmall,
     )
 
     -- 5. Structured errors across Env, Io, Fs, Process + message().

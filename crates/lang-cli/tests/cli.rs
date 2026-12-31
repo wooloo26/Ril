@@ -2147,7 +2147,7 @@ fn doc_displays_public_buffer_and_descriptor_operations_without_private_paths() 
     for (module, name, signature) in [
         ("std/fd", "open", "pub ref fn open(\n    ref path: []U8,"),
         (
-            "std/format",
+            "std/number_text",
             "parse_u32",
             "pub ref fn parse_u32(\n    ref buf: []U8,",
         ),

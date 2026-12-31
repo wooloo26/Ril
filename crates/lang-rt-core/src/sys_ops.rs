@@ -2347,7 +2347,7 @@ pub fn sys_bytes_copy_slice(
 /// Returns tagged byte count on success, or `-1` (`BufferTooSmall`) if `src.len()` exceeds capacity.
 #[allow(
     unsafe_code,
-    reason = "copies bytes into any MutByteSeq layout for Format::{write_str, write_f64, write_f32}"
+    reason = "copies bytes into any MutByteSeq layout for String::encode_utf8_into and floating-point writers"
 )]
 pub fn sys_copy_slice_to_dst(dst_val: u64, src: &[u8]) -> u64 {
     let n = src.len();
@@ -2409,7 +2409,7 @@ pub fn sys_copy_slice_to_dst(dst_val: u64, src: &[u8]) -> u64 {
 
 #[allow(
     unsafe_code,
-    reason = "reads static UTF-8 text object in zero-GC Format::write_str"
+    reason = "reads static UTF-8 text object in zero-GC String::encode_utf8_into"
 )]
 pub fn sys_str_copy_bytes(dst_val: u64, str_val: u64) -> u64 {
     if str_val == 0 || (str_val & 7) != 0 {

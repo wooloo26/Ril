@@ -1,0 +1,288 @@
+-- ASCII numeric text in caller-owned buffers. Writers report capacity failures
+-- without changing the destination. Parsers read exactly the specified range.
+
+use std/core::(I32_MAX, I64_MAX, I64_MIN, U16_MAX, U32_MAX, U62_MAX, U64_MAX)
+
+-- An empty, malformed or out-of-range number.
+pub type sum ParseError {
+    InvalidNumber
+}
+
+-- Describes a numeric parsing error.
+pub fn message(_error: ParseError) -> str {
+    "invalid or out-of-range number"
+}
+
+-- The largest input determines the number of positions in each radix.
+meta let DECIMAL_WIDTH = len(Int::format(U64_MAX))
+meta let HEX_WIDTH = len(Int::format(U64_MAX, 16))
+meta let U62_DIV10: int = U62_MAX / 10
+meta let U64_DIV10: int = U64_MAX / 10
+meta let U64_HEX_LIMIT: int = U64_MAX >> 4
+
+fn decimal_digits(value: U64) -> 1..=DECIMAL_WIDTH {
+    var remaining: U64 = value
+    per 1..DECIMAL_WIDTH as digits {
+        if remaining < 10 { return digits }
+        remaining /= 10
+    }
+    DECIMAL_WIDTH
+}
+
+fn hex_digits(value: U64) -> 1..=HEX_WIDTH {
+    per 1..HEX_WIDTH as digits {
+        if (value >> (digits * 4)) == 0 { return digits }
+    }
+    HEX_WIDTH
+}
+
+mut fn write_decimal(
+    mut dst: [n]U8,
+    magnitude: U64,
+    negative: bool,
+) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+where -> Len<dst> == Len<Pre<dst>> {
+    let sign: 0..=1 = if negative { 1 } else { 0 }
+    let count = decimal_digits(magnitude) + sign
+    if count > len(ref dst) { return Err(Bytes::WriteError::BufferTooSmall) }
+    if negative { dst[0] = '-' }
+    loop magnitude as value, count as pos {
+        if pos <= sign {
+            ()
+        } else {
+            dst[pos - 1] = (value % 10) + '0'
+            recur(value / 10, pos - 1)
+        }
+    }
+    Ok(count)
+}
+
+-- Writes an unsigned 32-bit decimal integer and returns the byte count.
+pub mut fn write_u32(mut dst: [n]U8, x: U32) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+where -> Len<dst> == Len<Pre<dst>> {
+    write_decimal(mut dst, x, false)
+}
+
+-- Writes an unsigned 64-bit decimal integer and returns the byte count.
+pub mut fn write_u64(mut dst: [n]U8, x: U64) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+where -> Len<dst> == Len<Pre<dst>> {
+    write_decimal(mut dst, x, false)
+}
+
+-- Writes a signed 32-bit decimal integer and returns the byte count.
+pub mut fn write_i32(mut dst: [n]U8, x: I32) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+where -> Len<dst> == Len<Pre<dst>> {
+    if x >= 0 { return write_decimal(mut dst, x, false) }
+    let magnitude: U32 = -x
+    write_decimal(mut dst, magnitude, true)
+}
+
+-- Writes a signed 64-bit decimal integer and returns the byte count.
+pub mut fn write_i64(mut dst: [n]U8, x: I64) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+where -> Len<dst> == Len<Pre<dst>> {
+    if x >= 0 { return write_decimal(mut dst, x, false) }
+    if x == I64_MIN { return write_decimal(mut dst, I64_MAX + 1, true) }
+    write_decimal(mut dst, -x, true)
+}
+
+-- Writes an unsigned 32-bit integer in lowercase hexadecimal without a prefix.
+pub mut fn write_hex_u32(mut dst: [n]U8, x: U32) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+where -> Len<dst> == Len<Pre<dst>> {
+    write_hex_u64(mut dst, x)
+}
+
+-- Writes an unsigned 64-bit integer in lowercase hexadecimal without a prefix.
+pub mut fn write_hex_u64(mut dst: [n]U8, x: U64) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+where -> Len<dst> == Len<Pre<dst>> {
+    let digits = hex_digits(x)
+    if digits > len(ref dst) { return Err(Bytes::WriteError::BufferTooSmall) }
+    per 0..digits as i {
+        dst[digits - 1 - i] = Bytes::hex_digit((x >> (i * 4)) & 0xF)
+    }
+    Ok(digits)
+}
+
+mut fn write_f64_raw(mut dst: [n]U8, x: f64) -> -1..=U62_MAX where -> Len<dst> == Len<Pre<dst>>
+
+-- Formats `x` in ASCII decimal (`NaN`, `inf`, `-inf` for non-finite) into `dst[0..count]`.
+pub mut fn write_f64(
+    mut dst: [n]U8,
+    x: f64,
+) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+where -> Len<dst> == Len<Pre<dst>> {
+    let count = write_f64_raw(mut dst, x)
+    Bytes::written_count(count, len(ref dst))
+}
+
+mut fn write_f32_raw(mut dst: [n]U8, x: f32) -> -1..=U62_MAX where -> Len<dst> == Len<Pre<dst>>
+
+-- Formats `x` in ASCII decimal (`NaN`, `inf`, `-inf` for non-finite) into `dst[0..count]`.
+pub mut fn write_f32(
+    mut dst: [n]U8,
+    x: f32,
+) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+where -> Len<dst> == Len<Pre<dst>> {
+    let count = write_f32_raw(mut dst, x)
+    Bytes::written_count(count, len(ref dst))
+}
+
+fn parse_hex_digit(b: U8) -> -1..=15 {
+    match {
+        in(b, '0'..='9') -> b - '0'
+        in(b, 'a'..='f') -> (b - 'a') + 10
+        in(b, 'A'..='F') -> (b - 'A') + 10
+        _ -> -1
+    }
+}
+
+-- Parses unsigned decimal ASCII, rejecting an empty slice, non-digits and values above `U16_MAX`.
+pub ref fn parse_u16(ref buf: []U8, offset: U62, count: U62) -> !<U16, ParseError> {
+    let value = parse_u32(ref buf, offset, count)?
+    if value > U16_MAX { Err(ParseError::InvalidNumber) } else { Ok(value) }
+}
+
+-- Parses an unsigned base-10 ASCII `U32` from `buf[offset..offset + count]`.
+pub ref fn parse_u32(
+    ref buf: []U8,
+    offset: U62,
+    count: U62,
+) -> !<U32, ParseError> {
+    let total = len(ref buf)
+    if count == 0 || offset >= total || count > total - offset {
+        return Err(ParseError::InvalidNumber)
+    }
+    var value: U32 = 0
+    per offset..offset + count as i {
+        let byte = buf[i]
+        if !in(byte, '0'..='9') { return Err(ParseError::InvalidNumber) }
+        let next = value * 10 + (byte - '0')
+        if next > U32_MAX { return Err(ParseError::InvalidNumber) }
+        value = next
+    }
+    Ok(value)
+}
+
+-- Parses an unsigned base-10 ASCII `U62` from `buf[offset..offset + count]`.
+pub ref fn parse_u62(
+    ref buf: []U8,
+    offset: U62,
+    count: U62,
+) -> !<U62, ParseError> {
+    let total = len(ref buf)
+    if count == 0 || offset >= total || count > total - offset {
+        return Err(ParseError::InvalidNumber)
+    }
+    var value: U62 = 0
+    per offset..offset + count as i {
+        let byte = buf[i]
+        if !in(byte, '0'..='9') { return Err(ParseError::InvalidNumber) }
+        let digit = byte - '0'
+        if value > U62_DIV10 { return Err(ParseError::InvalidNumber) }
+        let shifted = value * 10
+        if digit > U62_MAX - shifted { return Err(ParseError::InvalidNumber) }
+        value = shifted + digit
+    }
+    Ok(value)
+}
+
+-- Parses an unsigned base-10 ASCII `U64` from `buf[offset..offset + count]`.
+pub ref fn parse_u64(
+    ref buf: []U8,
+    offset: U62,
+    count: U62,
+) -> !<U64, ParseError> {
+    let total = len(ref buf)
+    if count == 0 || offset >= total || count > total - offset {
+        return Err(ParseError::InvalidNumber)
+    }
+    var value: U64 = 0
+    per offset..offset + count as i {
+        let byte = buf[i]
+        if !in(byte, '0'..='9') { return Err(ParseError::InvalidNumber) }
+        let digit = byte - '0'
+        if value > U64_DIV10 { return Err(ParseError::InvalidNumber) }
+        let shifted = value * 10
+        if digit > U64_MAX - shifted { return Err(ParseError::InvalidNumber) }
+        value = shifted + digit
+    }
+    Ok(value)
+}
+
+-- Parses a signed base-10 ASCII `I32` from `buf[offset..offset + count]`.
+pub ref fn parse_i32(
+    ref buf: []U8,
+    offset: U62,
+    count: U62,
+) -> !<I32, ParseError> {
+    let total = len(ref buf)
+    if count == 0 || offset >= total || count > total - offset {
+        return Err(ParseError::InvalidNumber)
+    }
+    if buf[offset] == '-' {
+        if count == 1 {
+            return Err(ParseError::InvalidNumber)
+        }
+        let mag = parse_u32(ref buf, offset + 1, count - 1)?
+        if mag > I32_MAX + 1 {
+            Err(ParseError::InvalidNumber)
+        } else {
+            Ok(-mag)
+        }
+    } else {
+        let mag = parse_u32(ref buf, offset, count)?
+        if mag > I32_MAX {
+            Err(ParseError::InvalidNumber)
+        } else {
+            Ok(mag)
+        }
+    }
+}
+
+-- Parses a signed base-10 ASCII `I64` from `buf[offset..offset + count]`.
+pub ref fn parse_i64(
+    ref buf: []U8,
+    offset: U62,
+    count: U62,
+) -> !<I64, ParseError> {
+    let total = len(ref buf)
+    if count == 0 || offset >= total || count > total - offset {
+        return Err(ParseError::InvalidNumber)
+    }
+    if buf[offset] == '-' {
+        if count == 1 {
+            return Err(ParseError::InvalidNumber)
+        }
+        let mag = parse_u64(ref buf, offset + 1, count - 1)?
+        match {
+            mag > I64_MAX + 1 -> Err(ParseError::InvalidNumber)
+            mag == I64_MAX + 1 -> Ok(I64_MIN)
+            _ -> Ok(-mag)
+        }
+    } else {
+        let mag = parse_u64(ref buf, offset, count)?
+        if mag > I64_MAX {
+            Err(ParseError::InvalidNumber)
+        } else {
+            Ok(mag)
+        }
+    }
+}
+
+-- Parses an unsigned base-16 ASCII `U64` (without `0x` prefix) from `buf[offset..offset + count]`.
+pub ref fn parse_hex_u64(
+    ref buf: []U8,
+    offset: U62,
+    count: U62,
+) -> !<U64, ParseError> {
+    let total = len(ref buf)
+    if count == 0 || offset >= total || count > total - offset {
+        return Err(ParseError::InvalidNumber)
+    }
+    var value: U64 = 0
+    per offset..offset + count as i {
+        let digit = parse_hex_digit(buf[i])
+        if digit < 0 || value > U64_HEX_LIMIT { return Err(ParseError::InvalidNumber) }
+        value = (value << 4) | digit
+    }
+    Ok(value)
+}

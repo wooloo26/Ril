@@ -9,7 +9,6 @@ use std/core
 use std/core::(I32_MAX, I32_MIN, I64_MAX, I64_MIN, U32_MAX, U62_MAX, U64_MAX)
 use std/endian
 use std/fd
-use std/format
 use std/platform
 use std/random
 use std/sync
@@ -437,7 +436,7 @@ fn flat_bytes_preserve_padding_offsets_and_short_destinations() @no(alloc) -> ()
     Test::assert(Endian::read_u32_le(ref dst, 6) == 0x11223344)
     Test::assert(dst[10] == 0xFF && dst[11] == 0xFF)
     let Err(err) = Sys::write_flat(pair, mut dst, 5) else { panic("tuple should not fit") }
-    Test::assert(err == Format::Error::BufferTooSmall)
+    Test::assert(err == Bytes::WriteError::BufferTooSmall)
     Test::assert(Endian::read_u32_le(ref dst, 6) == 0x11223344)
     let f: f32 = 1.5
     let Ok(_) = Sys::write_flat(f, mut dst) else { panic("f32 did not fit") }

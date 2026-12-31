@@ -30,6 +30,20 @@ pub fn from_scalar(ch: int) @gc -> ?str {
 -- Encodes `text` as UTF-8 bytes.
 pub fn encode_utf8(text: str) @gc -> bytes
 
+mut fn encode_utf8_into_raw(mut dst: [n]U8, text: str) -> -1..=U62_MAX
+where -> Len<dst> == Len<Pre<dst>>
+
+-- Writes the UTF-8 bytes of `text` into `dst` and returns the byte count.
+-- A short destination is left unchanged.
+pub mut fn encode_utf8_into(
+    mut dst: [n]U8,
+    text: str,
+) -> !<U62 |> ValidOffset<dst>, Bytes::WriteError>
+where -> Len<dst> == Len<Pre<dst>> {
+    let count = encode_utf8_into_raw(mut dst, text)
+    Bytes::written_count(count, len(ref dst))
+}
+
 -- Decodes UTF-8 `data`, returning `None` on invalid UTF-8.
 pub fn decode_utf8(data: bytes) @gc -> ?str
 

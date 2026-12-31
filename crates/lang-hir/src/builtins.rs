@@ -1532,15 +1532,15 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             NONE,
         ),
         prim(
-            "Format",
-            "write_str_raw",
+            "String",
+            "encode_utf8_into_raw",
             Runtime,
             Some(Op::SysStrCopyBytes),
             Some(SysStrCopyBytes),
             NONE,
         ),
         prim(
-            "Format",
+            "NumberText",
             "write_f64_raw",
             Runtime,
             Some(Op::SysFormatF64),
@@ -1548,7 +1548,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             NONE,
         ),
         prim(
-            "Format",
+            "NumberText",
             "write_f32_raw",
             Runtime,
             Some(Op::SysFormatF32),

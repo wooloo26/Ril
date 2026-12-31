@@ -1752,7 +1752,7 @@ use std/fs
 use std/io
 use std/os
 use std/process
-use std/format
+use std/number_text
 use std/time
 
 fn main() @io -> () {
@@ -1782,10 +1782,10 @@ fn main() @io -> () {
     }
 
     let mut buf: [32]U8 = [per 0..32 -> 0]
-    let ns = match Format::write_str(mut buf, "hi") { Ok(n) -> n; Err(_) -> 0 }
-    let nf = match Format::write_f64(mut buf, 3.14) { Ok(n) -> n; Err(_) -> 0 }
+    let ns = match String::encode_utf8_into(mut buf, "hi") { Ok(n) -> n; Err(_) -> 0 }
+    let nf = match NumberText::write_f64(mut buf, 3.14) { Ok(n) -> n; Err(_) -> 0 }
     let f32_v: f32 = 1.5
-    let nf32 = match Format::write_f32(mut buf, f32_v) { Ok(n) -> n; Err(_) -> 0 }
+    let nf32 = match NumberText::write_f32(mut buf, f32_v) { Ok(n) -> n; Err(_) -> 0 }
     let fmt_ok = ns == 2 && nf == 4 && nf32 == 3
 
     let fs_err_ok = match Fs::read_bytes("/nonexistent_ril_js_path_987654321") {

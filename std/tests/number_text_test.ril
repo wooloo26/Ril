@@ -1,0 +1,161 @@
+--! lint: allow(explicit_forbid_alloc_gc) -- verify caller-owned buffers across all backends
+
+use std/core::(I32_MAX, I32_MIN, I64_MAX, I64_MIN, U16_MAX, U32_MAX, U62_MAX, U64_MAX)
+use std/number_text
+use std/platform
+use std/test
+
+meta[Test::Case]
+fn decimal_u16_accepts_exact_slices_and_rejects_overflow() @no(alloc) -> () {
+    let input: [12]U8 = ['x', '6', '5', '5', '3', '5', '6', '5', '5', '3', '6', '0']
+    Test::assert(NumberText::parse_u16(input, 1, 5) == Ok(U16_MAX))
+    Test::assert(NumberText::parse_u16(input, 11, 1) == Ok(0))
+    Test::assert(NumberText::parse_u16(input, 6, 5) == Err(NumberText::ParseError::InvalidNumber))
+    Test::assert(NumberText::parse_u16(input, 0, 3) == Err(NumberText::ParseError::InvalidNumber))
+    Test::assert(NumberText::parse_u16(input, 1, 0) == Err(NumberText::ParseError::InvalidNumber))
+    Test::assert(
+        NumberText::parse_u16(input, 1, U62_MAX) == Err(NumberText::ParseError::InvalidNumber)
+    )
+}
+
+meta[Test::Case]
+fn decimal_round_trips_in_fixed_storage() @no(alloc) -> () {
+    let mut buf: [20]U8 = [per 0..20 -> 0]
+    let mut tiny: [2]U8 = [0, 0]
+    let Ok(n) = NumberText::write_u32(mut buf, U32_MAX) else { panic("write U32_MAX") }
+    Test::assert(NumberText::parse_u32(ref buf, 0, n) == Ok(U32_MAX))
+    Test::assert(NumberText::write_u32(mut tiny, 1234) == Err(Bytes::WriteError::BufferTooSmall))
+    let Ok(n62) = NumberText::write_u64(mut buf, U62_MAX) else { panic("write U62_MAX") }
+    Test::assert(NumberText::parse_u62(ref buf, 0, n62) == Ok(U62_MAX))
+    let Ok(lo) = NumberText::write_i32(mut buf, I32_MIN) else { panic("write I32_MIN") }
+    Test::assert(NumberText::parse_i32(ref buf, 0, lo) == Ok(I32_MIN))
+    let Ok(hi) = NumberText::write_i32(mut buf, I32_MAX) else { panic("write I32_MAX") }
+    Test::assert(NumberText::parse_i32(ref buf, 0, hi) == Ok(I32_MAX))
+}
+
+-- C11 cannot box a full-width integer payload inside a Result.
+meta[Platform::Targets::(["native", "js", "py"])]
+meta[Test::Case]
+fn full_width_decimal_and_hex_results() @no(alloc) -> () {
+    let mut buf: [20]U8 = [per 0..20 -> 0]
+    let Ok(n) = NumberText::write_u64(mut buf, U64_MAX) else { panic("write U64_MAX") }
+    let parsed = NumberText::parse_u64(ref buf, 0, n)
+    let Ok(value) = parsed else { panic("parse U64_MAX") }
+    Test::assert(value == U64_MAX)
+    Test::assert(parsed == Ok(U64_MAX))
+    Test::assert(NumberText::parse_u32(ref buf, 0, n) == Err(NumberText::ParseError::InvalidNumber))
+    Test::assert(NumberText::parse_u62(ref buf, 0, n) == Err(NumberText::ParseError::InvalidNumber))
+
+    let Ok(lo) = NumberText::write_i64(mut buf, I64_MIN) else { panic("write I64_MIN") }
+    Test::assert(NumberText::parse_i64(ref buf, 0, lo) == Ok(I64_MIN))
+    Test::assert(
+        NumberText::parse_i32(ref buf, 0, lo) == Err(NumberText::ParseError::InvalidNumber)
+    )
+    Test::assert(
+        NumberText::parse_u64(ref buf, 0, lo) == Err(NumberText::ParseError::InvalidNumber)
+    )
+    let Ok(hi) = NumberText::write_i64(mut buf, I64_MAX) else { panic("write I64_MAX") }
+    Test::assert(NumberText::parse_i64(ref buf, 0, hi) == Ok(I64_MAX))
+
+    let Ok(h32) = NumberText::write_hex_u32(mut buf, 0xDEADBEEF) else { panic("write hex U32") }
+    Test::assert(h32 == 8 && NumberText::parse_hex_u64(ref buf, 0, h32) == Ok(0xDEADBEEF))
+    let Ok(h64) = NumberText::write_hex_u64(mut buf, 0x0123456789ABCDEF) else {
+        panic("write hex U64")
+    }
+    Test::assert(NumberText::parse_hex_u64(ref buf, 0, h64) == Ok(0x0123456789ABCDEF))
+    Test::assert(NumberText::parse_i64(ref buf, 0, 0) == Err(NumberText::ParseError::InvalidNumber))
+    Test::assert(
+        NumberText::parse_hex_u64(ref buf, 0, 0) == Err(NumberText::ParseError::InvalidNumber)
+    )
+    let Ok(bad) = String::encode_utf8_into(mut buf, "12x") else { panic("write malformed number") }
+    Test::assert(
+        NumberText::parse_hex_u64(ref buf, 0, bad) == Err(NumberText::ParseError::InvalidNumber)
+    )
+}
+
+meta[Test::Case]
+fn bytes_hex_text_and_invalid_digits() @no(alloc) -> () {
+    let mut buf: [6]U8 = [per 0..6 -> 0]
+    let src: [3]U8 = [0x0A, 0xBC, 0x00]
+    Test::assert(Bytes::copy_into(mut buf, src) == Ok(3))
+    Test::assert(buf[0] == 0x0A && buf[1] == 0xBC && buf[2] == 0)
+    Test::assert(Bytes::encode_hex_into(mut buf, src) == Ok(6))
+    Test::assert(buf[0] == '0' && buf[1] == 'a' && buf[2] == 'b' && buf[3] == 'c')
+    Test::assert(buf[4] == '0' && buf[5] == '0')
+    Test::assert(String::encode_utf8_into(mut buf, "42") == Ok(2))
+    Test::assert(NumberText::parse_u32(ref buf, 0, 2) == Ok(42))
+    Test::assert(NumberText::parse_u32(ref buf, 0, 0) == Err(NumberText::ParseError::InvalidNumber))
+    Test::assert(String::encode_utf8_into(mut buf, "12x") == Ok(3))
+    Test::assert(NumberText::parse_u32(ref buf, 0, 3) == Err(NumberText::ParseError::InvalidNumber))
+    Test::assert(
+        String::encode_utf8_into(mut buf, "abcdefg") == Err(Bytes::WriteError::BufferTooSmall)
+    )
+}
+
+meta[Test::Case]
+fn decimal_float_and_non_finite_spellings() @no(alloc) -> () {
+    let mut buf: [64]U8 = [per 0..64 -> 0]
+    Test::assert(NumberText::write_f64(mut buf, Float::NAN) == Ok(3))
+    Test::assert(buf[0] == 'N' && buf[1] == 'a' && buf[2] == 'N')
+    Test::assert(NumberText::write_f64(mut buf, Float::INFINITY) == Ok(3))
+    Test::assert(buf[0] == 'i' && buf[1] == 'n' && buf[2] == 'f')
+    Test::assert(NumberText::write_f64(mut buf, Float::NEG_INFINITY) == Ok(4))
+    Test::assert(buf[0] == '-' && buf[1] == 'i' && buf[2] == 'n' && buf[3] == 'f')
+    Test::assert(NumberText::write_f32(mut buf, Float::to_f32(1.5)) == Ok(3))
+    Test::assert(buf[0] == '1' && buf[1] == '.' && buf[2] == '5')
+}
+
+meta[Test::Case]
+fn fixed_writers_leave_short_destinations_intact() @no(alloc) -> () {
+    let mut dst: [2]U8 = ['x', 'y']
+    let small = Bytes::WriteError::BufferTooSmall
+    Test::assert(Bytes::copy_into(mut dst, bytes"abc") == Err(small))
+    Test::assert(Bytes::encode_hex_into(mut dst, bytes"ab") == Err(small))
+    Test::assert(String::encode_utf8_into(mut dst, "雪") == Err(small))
+    Test::assert(NumberText::write_i64(mut dst, -10) == Err(small))
+    Test::assert(NumberText::write_hex_u64(mut dst, 0x100) == Err(small))
+    Test::assert(dst[0] == 'x' && dst[1] == 'y')
+    Test::assert(Bytes::copy_into(mut dst, bytes"") == Ok(0))
+    Test::assert(Bytes::encode_hex_into(mut dst, bytes"") == Ok(0))
+    Test::assert(String::encode_utf8_into(mut dst, "") == Ok(0))
+    Test::assert(dst[0] == 'x' && dst[1] == 'y')
+    Test::assert(String::encode_utf8_into(mut dst, "é") == Ok(2))
+    Test::assert(dst[0] == 0xC3 && dst[1] == 0xA9)
+}
+
+meta[Test::Case]
+fn integer_writers_cover_zero_and_radix_boundaries() @no(alloc) -> () {
+    let mut buf: [16]U8 = [per 0..16 -> 0]
+    Test::assert(NumberText::write_u32(mut buf, 0) == Ok(1))
+    Test::assert(buf[0] == '0')
+    Test::assert(NumberText::write_i32(mut buf, -1) == Ok(2))
+    Test::assert(buf[0] == '-' && buf[1] == '1')
+    Test::assert(NumberText::write_u64(mut buf, 9) == Ok(1))
+    Test::assert(NumberText::write_u64(mut buf, 10) == Ok(2))
+    Test::assert(buf[0] == '1' && buf[1] == '0')
+    Test::assert(NumberText::write_hex_u32(mut buf, 0) == Ok(1))
+    Test::assert(buf[0] == '0')
+    Test::assert(NumberText::write_hex_u64(mut buf, 15) == Ok(1))
+    Test::assert(buf[0] == 'f')
+    Test::assert(NumberText::write_hex_u64(mut buf, 16) == Ok(2))
+    Test::assert(buf[0] == '1' && buf[1] == '0')
+    Test::assert(NumberText::write_hex_u64(mut buf, U64_MAX) == Ok(16))
+    per 0..16 as i {
+        Test::assert(buf[i] == 'f')
+    }
+}
+
+meta[Test::Case]
+fn full_width_writers_use_the_entire_buffer() @no(alloc) -> () {
+    let mut dst: [20]U8 = [per 0..20 -> 0]
+    Test::assert(NumberText::write_i64(mut dst, I64_MIN) == Ok(20))
+    let minimum = bytes"-9223372036854775808"
+    per 0..len(minimum) as i {
+        Test::assert(dst[i] == minimum[i])
+    }
+    Test::assert(NumberText::write_u64(mut dst, U64_MAX) == Ok(20))
+    let maximum = bytes"18446744073709551615"
+    per 0..len(maximum) as i {
+        Test::assert(dst[i] == maximum[i])
+    }
+}

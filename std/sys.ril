@@ -4,7 +4,6 @@ use std/bits
 use std/core::(I64_MAX, I64_MIN, U32_MAX, U62_MAX)
 pub use std/core::(AllocError, alloc_error_message)
 use std/endian
-use std/format
 use std/platform
 
 -- Power-of-two byte alignment between `1` and `4096`.
@@ -316,12 +315,12 @@ pub mut fn write_flat<T |> Meta::Flat>(
     value: T,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62, Format::Error>
+) -> !<U62, Bytes::WriteError>
 where -> Len<dst> == Len<Pre<dst>> {
     let total = len(ref dst)
     let sz = meta Meta::size_of(<T>)
     if sz < 0 || offset > total || sz > total - offset {
-        return Err(Format::Error::BufferTooSmall)
+        return Err(Bytes::WriteError::BufferTooSmall)
     }
     loop sz as rem, offset as pos
     where 0 <= rem && 0 <= pos && pos <= total && rem <= total - pos {

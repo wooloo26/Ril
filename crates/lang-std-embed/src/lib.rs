@@ -84,10 +84,13 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/endian.ril")),
     ),
     (
-        "Format",
-        "std/format",
-        "std/format.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/format.ril")),
+        "NumberText",
+        "std/number_text",
+        "std/number_text.ril",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../std/number_text.ril"
+        )),
     ),
     (
         "Array",

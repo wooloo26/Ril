@@ -11,7 +11,7 @@ Choose a module by what callers need to import independently.
 | Caller needs | Import |
 | --- | --- |
 | Values and operations already in scope | Check `ril doc std/prelude --expand` |
-| Text conversion in caller-owned storage | `std/format` |
+| Numeric text in caller-owned storage | `std/number_text` |
 | Byte order and fixed-width arithmetic | `std/endian`, `std/bits` |
 | Console streams, lexical paths or filesystem access | `std/io`, `std/path`, `std/fs` |
 | File descriptors, polling or asynchronous transfers | `std/fd`, `std/async_io` |
@@ -34,7 +34,7 @@ Validate input once and keep the proof in a sealed field, a refined result or a 
 
 Use `Nat` for unbounded counts. Check capacity where storage requires it. Explain protocol limits at their definition. Never patch a missing proof with a cap, default, assertion or panic. Test the limit and the first value outside it. See [proof checks](TOOLCHAIN.md#reviewing-integer-bounds).
 
-`*_into` names the destination. Check allocation separately. Follow [std lint policy](../std/ril.toml) for `@gc` and `@alloc`. Packages normally infer them. `@no(gc)` permits manual allocation. `@no(alloc)` excludes both. Put shared exclusions after the imports in a `sub`.
+`*_into` names the destination. Fixed-buffer writers share `Bytes::WriteError`. Check allocation separately. Follow [std lint policy](../std/ril.toml) for `@gc` and `@alloc`. Packages normally infer them. `@no(gc)` permits manual allocation. `@no(alloc)` excludes both. Put shared exclusions after the imports in a `sub`.
 
 ## Host capabilities and FFI
 

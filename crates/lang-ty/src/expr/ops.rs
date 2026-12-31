@@ -464,11 +464,14 @@ impl Checker<'_> {
             }
             "-" => {
                 self.require_domain(env, &ty, &[Ty::Int, Ty::F32, Ty::F64], op.span);
-                ty
+                // The result has the same scalar representation, but the
+                // operand's interval need not contain its negation. Derive
+                // result bounds from the operation before choosing a width.
+                ty.erased_base()
             }
             "~" => {
                 self.require_domain(env, &ty, &[Ty::Int], op.span);
-                ty
+                ty.erased_base()
             }
             "?" => self.propagate(env, ty, op.span),
             "ref" | "^mut"

@@ -95,7 +95,7 @@ fn c_target_strict_c11_exec_sys_buf_arena_stack_and_math() -> Result<(), String>
 use std/bits
 use std/endian
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
@@ -164,7 +164,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     }
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
-    match Format::write_u32(mut out, 42) {
+    match NumberText::write_u32(mut out, 42) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -328,7 +328,7 @@ fn c_target_safe_decl_c_boundary_guards_rollback_and_handle_table() -> Result<()
     let ril_src = r#"
 use std/ffi
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 ffi(c) Host {
@@ -349,7 +349,7 @@ fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> U16 {
 fn emit_u32(v |> U32) @io @no(gc, panic, abort, diverge) -> () {
     let Ok(mut b) = Sys::Buffer::alloc<U8>(32, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(b)
-    match Format::write_u32(mut b, v) {
+    match NumberText::write_u32(mut b, v) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref b, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -601,7 +601,7 @@ RilResult_handle host_forged_handle(void) {
 fn c_target_monomorphizes_nested_with_effects_and_std_time() -> Result<(), String> {
     let source = r#"
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 use std/time
 
@@ -628,7 +628,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
     let clamped = if res >= 42 { 42 } else { 0 }
-    match Format::write_u32(mut out, clamped) {
+    match NumberText::write_u32(mut out, clamped) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -669,7 +669,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
 fn c_target_sys_buf_flat_record_ring_buffer() -> Result<(), String> {
     let source = r#"
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 type nom ImuSample(.{ ax: f64, ay: f64, az: f64, ts |> U62 })
@@ -731,7 +731,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
 
         let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
         defer Sys::Buffer::free(out)
-        match Format::write_u32(mut out, ans) {
+        match NumberText::write_u32(mut out, ans) {
             Ok(n) -> {
                 let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
                 let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -780,7 +780,7 @@ fn c_target_std_bits_endian_and_crc16_nogc() -> Result<(), String> {
 use std/bits
 use std/endian
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 ref fn crc16_ccitt(ref data: []U8) @no(gc, panic, abort, diverge) -> U16 {
@@ -820,7 +820,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
 
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
-    match Format::write_u32(mut out, score) {
+    match NumberText::write_u32(mut out, score) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -1912,7 +1912,7 @@ fn c_target_flat_sret_escaping_closures_and_eff_fn() -> Result<(), String> {
 @no(gc)
 
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 type Point = .{ x: int |> U32, y: int |> U32, w: f64 }
@@ -1962,7 +1962,7 @@ fn query(k |> U32) @Lookup -> U32 {
 fn emit_u32(v |> U32) @io -> () {
     let Ok(mut b) = Sys::Buffer::alloc<U8>(32, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(b)
-    match Format::write_u32(mut b, v) {
+    match NumberText::write_u32(mut b, v) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref b, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -2038,7 +2038,7 @@ fn c_target_abort_only_ctl_lowers_to_jump_and_lifo_defer() -> Result<(), String>
 @no(gc)
 
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 eff Bail {
@@ -2065,7 +2065,7 @@ mut fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) -> U8 {
 fn emit_u32(v |> U32) @io -> () {
     let Ok(mut b) = Sys::Buffer::alloc<U8>(32, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(b)
-    match Format::write_u32(mut b, v) {
+    match NumberText::write_u32(mut b, v) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref b, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -2655,7 +2655,7 @@ fn c_target_single_linear_defer_auto_disarm_and_no_alloc_lattice() -> Result<(),
     let source = r#"
 @no(gc)
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 fn maybe_init(fail: bool) -> !<(), U8> {
@@ -2673,7 +2673,7 @@ fn open_buf(fill |> U8, fail: bool) @io -> !<Sys::Buffer<U8>, U8> {
 fn emit_u32(v |> U32) @io -> () {
     let Ok(mut b) = Sys::Buffer::alloc<U8>(32, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(b)
-    match Format::write_u32(mut b, v) {
+    match NumberText::write_u32(mut b, v) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref b, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -2805,7 +2805,7 @@ pub fn probe_fixed(n |> U32) @no(alloc, ctl, block, panic, abort, diverge) -> U3
     let hosted_source = r#"
 @no(panic, abort, diverge)
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
@@ -2869,7 +2869,7 @@ fn main() @io @no(gc) -> () {
     let total = if a <= 500 && b <= 500 { a + b } else { 0 }
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
-    match Format::write_u32(mut out, total) {
+    match NumberText::write_u32(mut out, total) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -2927,7 +2927,7 @@ fn c_target_safe_ffi_owned_handle_cfn_symbol_and_slice_alignment_guard() -> Resu
 use std/ffi
 use std/bits
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 type nom CounterTag
@@ -2965,7 +2965,7 @@ fn main() @io -> () {
     }
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
-    match Format::write_u32(mut out, total) {
+    match NumberText::write_u32(mut out, total) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -3162,7 +3162,7 @@ use std/parallel
 use std/sync
 use std/bits
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 type Counter = .{ var total |> U32, var hits |> U32 }
@@ -3236,7 +3236,7 @@ ref fn bump_mutex(ref m: Sync::Mutex<Counter>, n |> U32) @Sync @no(alloc, ctl, b
 
 fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
     let mut line: [32]U8 = [per 0..32 as _ -> 0]
-    match Format::write_u64(mut line, v) {
+    match NumberText::write_u64(mut line, v) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref line, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -4409,7 +4409,7 @@ fn isr_param(x: int) -> () { let _ = x; () }
 fn c_safe_index_and_array_first_last_no_gc() -> Result<(), String> {
     let source = r#"
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 ref fn check_arr(ref xs: [3]I32) @no(gc) -> I32 {
@@ -4428,7 +4428,7 @@ fn main() @io @no(gc) -> () {
     }
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
-    match Format::write_u32(mut out, 48) {
+    match NumberText::write_u32(mut out, 48) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -4470,7 +4470,7 @@ fn c_target_zero_gc_with_records_where_fn_and_closure_records() -> Result<(), St
 @no(gc)
 
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 type Pair = .{ a |> U32, b |> U32 }
@@ -4592,7 +4592,7 @@ fn main() @io -> () {
     )
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
-    match Format::write_u32(mut out, total) {
+    match NumberText::write_u32(mut out, total) {
         Ok(n) -> {
             let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
             let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
@@ -4635,7 +4635,7 @@ fn c_e2e_math_system_clock_and_sys_format_str_floats() -> Result<(), String> {
 use std/float
 use std/math
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 use std/time
 
@@ -4672,21 +4672,21 @@ fn main() @io -> () {
         Sys::exit_immediate(3)
     }
     let mut stack_buf: [32]U8 = [per 0..32 -> 0]
-    let Ok(ns) = Format::write_str(mut stack_buf, "ok:") else { Sys::exit_immediate(4) }
+    let Ok(ns) = String::encode_utf8_into(mut stack_buf, "ok:") else { Sys::exit_immediate(4) }
     let _ = Result::to_option(Fd::write_stdout(ref stack_buf, 0, ns))
-    let Ok(nf) = Format::write_f64(mut stack_buf, 3.14) else { Sys::exit_immediate(5) }
+    let Ok(nf) = NumberText::write_f64(mut stack_buf, 3.14) else { Sys::exit_immediate(5) }
     let _ = Result::to_option(Fd::write_stdout(ref stack_buf, 0, nf))
     let _ = Result::to_option(Fd::write_stdout(bytes":", 0, 1))
     let f32_v: f32 = 1.5
-    let Ok(nf32) = Format::write_f32(mut stack_buf, f32_v) else { Sys::exit_immediate(6) }
+    let Ok(nf32) = NumberText::write_f32(mut stack_buf, f32_v) else { Sys::exit_immediate(6) }
     let _ = Result::to_option(Fd::write_stdout(ref stack_buf, 0, nf32))
     let _ = Result::to_option(Fd::write_stdout(bytes":", 0, 1))
-    let Ok(nnan) = Format::write_f64(mut stack_buf, Math::asin(2.0)) else { Sys::exit_immediate(7) }
+    let Ok(nnan) = NumberText::write_f64(mut stack_buf, Math::asin(2.0)) else { Sys::exit_immediate(7) }
     let _ = Result::to_option(Fd::write_stdout(ref stack_buf, 0, nnan))
     let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
     let mut tiny: [2]U8 = [0, 0]
-    match Format::write_str(mut tiny, "toolong") {
-        Err(Format::Error::BufferTooSmall) -> ()
+    match String::encode_utf8_into(mut tiny, "toolong") {
+        Err(Bytes::WriteError::BufferTooSmall) -> ()
         _ -> Sys::exit_immediate(8)
     }
 }
@@ -4725,7 +4725,7 @@ fn main() @io -> () {
 fn c_e2e_per_loop_leave_onward_lifo_defer_and_linear_cleanup() -> Result<(), String> {
     let source = r#"
 use std/fd
-use std/format
+use std/number_text
 use std/sys
 
 linear type nom Tok(I32)
@@ -4739,7 +4739,7 @@ mut fn record_close(mut trace: [16]I32, mut pos: .{ var i: 0..=16 }, t: Tok) -> 
 }
 
 mut fn write_int(mut buf: [64]U8, n: I32) @io -> () {
-    let Ok(len_n) = Format::write_i32(mut buf, n) else { Sys::exit_immediate(2) }
+    let Ok(len_n) = NumberText::write_i32(mut buf, n) else { Sys::exit_immediate(2) }
     let _ = Result::to_option(Fd::write_stdout(ref buf, 0, len_n))
 }
 

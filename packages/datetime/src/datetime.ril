@@ -1,6 +1,6 @@
 -- Pure-Ril Gregorian calendar arithmetic, RFC 3339, ISO 8601, and RFC 9110 HTTP-date formatting and parsing.
 
-use std/format
+use std/number_text
 
 -- Structured error returned by date, time, and offset construction or parsing.
 pub type sum Error {
@@ -78,7 +78,7 @@ fn pad4_year(y: I32) -> str {
 }
 
 ref fn parse_ascii_digits(ref bs: []U8, start: U62, count: 1..=9) -> ?U32 {
-    Result::to_option(Format::parse_u32(ref bs, start, count))
+    Result::to_option(NumberText::parse_u32(ref bs, start, count))
 }
 
 fn month_short_name(month: 1..=12) -> str {
