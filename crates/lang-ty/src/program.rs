@@ -2249,6 +2249,10 @@ impl TypedProgram {
         Some(layout.specialize(&arguments))
     }
 
+    pub fn has_generic_arguments(&self, span: Span) -> bool {
+        self.staging.static_generic_arguments.contains_key(&span)
+    }
+
     pub fn effect_argument(
         &self,
         site: Span,

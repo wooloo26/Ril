@@ -1125,7 +1125,7 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn link_named_function_call(
+    pub(super) fn link_named_function_call(
         &mut self,
         ctx: &mut WalkCtx,
         call_span: Span,

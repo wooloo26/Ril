@@ -235,6 +235,7 @@ impl Analyzer<'_> {
         self.closure_modes.insert(
             body_span,
             ClosureModes {
+                local_effects: None,
                 formals: probe_ctx.formals,
                 via: BTreeSet::new(),
                 implicit_via: false,

@@ -181,6 +181,9 @@ struct ArenaFrame {
 #[derive(Clone)]
 struct ContextInner {
     owner: Span,
+    /// The invocation has its own argument facts. A specialized function
+    /// value supplies the generic substitution at its creation site.
+    alias_instance: Option<(Span, Span)>,
     file: FileId,
     scope: Span,
     hir_scope: Option<lang_hir::ScopeId>,
@@ -225,9 +228,16 @@ struct ContextInner {
 type Context = Box<ContextInner>;
 
 impl ContextInner {
+    fn application(&self, site: Span) -> Span {
+        self.alias_instance
+            .filter(|(at, _)| *at == site)
+            .map_or(site, |(_, origin)| origin)
+    }
+
     fn new(owner: Span) -> Context {
         Box::new(Self {
             owner,
+            alias_instance: None,
             file: owner.file,
             scope: owner,
             hir_scope: None,
@@ -419,6 +429,7 @@ struct ModeUse {
 
 #[derive(Clone)]
 struct ClosureModes {
+    local_effects: Option<(Span, BTreeSet<Fact>)>,
     formals: Vec<Option<Span>>,
     via: BTreeSet<Span>,
     implicit_via: bool,

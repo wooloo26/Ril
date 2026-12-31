@@ -556,6 +556,7 @@ impl Analyzer<'_> {
             self.closure_modes.insert(
                 node.span,
                 ClosureModes {
+                    local_effects: None,
                     formals: inner.formals.clone(),
                     via,
                     implicit_via: false,
@@ -1075,12 +1076,18 @@ impl Analyzer<'_> {
         {
             ledger.record_linear(&mut closure, node.span, false);
         }
+        // Outside this enclosing body an escaped closure carries its
+        // instantiated row, not the generic variables of its definition.
+        let mut local_effects = BTreeSet::new();
         for rule in self
             .rules
             .iter()
             .skip(before)
             .filter(|rule| rule.conclusion.owner == inner.owner)
         {
+            if rule.conclusion.guarded() {
+                local_effects.insert(rule.conclusion.clone());
+            }
             match &rule.conclusion.obligation {
                 Obligation::Effect(effect) | Obligation::DirectEffect(effect) => {
                     closure.latent_effects.insert(effect.clone());
@@ -1132,6 +1139,9 @@ impl Analyzer<'_> {
                 })
                 .collect();
             closure.invocations.insert(inner.owner, bindings);
+        }
+        if let Some(modes) = self.closure_modes.get_mut(&node.span) {
+            modes.local_effects = Some((ctx.owner, local_effects));
         }
         let allows_mut = matches!(self.ty(node.span).base_ty(), Ty::Callable(cb) if cb.is_up_mut());
         let allows_ref = allows_mut

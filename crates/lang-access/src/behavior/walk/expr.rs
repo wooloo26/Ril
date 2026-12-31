@@ -879,6 +879,12 @@ impl<'a> Collector<'a> {
                     for arg in args.iter().flatten() {
                         self.walk_expr(ctx, arg.value, all_fns);
                     }
+                    if let Some(args) = args {
+                        for target in self.program.pending_function_targets(span) {
+                            let actuals: Vec<_> = args.iter().map(|a| a.value).collect();
+                            self.link_named_function_call(ctx, span, target, &actuals, false);
+                        }
+                    }
                 }
             }
             Expr::MappedRecord {

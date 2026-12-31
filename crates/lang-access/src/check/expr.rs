@@ -519,7 +519,7 @@ impl Analyzer<'_> {
                         self.read_span(ctx, ledger, self.program.hir.definition(*target).name.span)
                     }
                 } else {
-                    self.eval_dynamic_member_access(ctx, ledger, args.as_deref(), span)
+                    self.eval_dynamic_member_access(ctx, ledger, id, args.as_deref(), span)
                 }
             }
             Expr::Tuple(items) | Expr::Array(items) => {
@@ -1111,7 +1111,11 @@ impl Analyzer<'_> {
                 let new =
                     !captures.is_empty() && (ctx.expected == Mode::New || has_writable_capture);
                 let mut value = Datum::source(
-                    if captures.is_empty() { decl } else { span },
+                    if captures.is_empty() && !self.program.has_generic_arguments(span) {
+                        decl
+                    } else {
+                        span
+                    },
                     if new { Access::Mut } else { Access::Immutable },
                     new,
                 );
@@ -1280,9 +1284,33 @@ impl Analyzer<'_> {
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
+        expr: ExprId,
         args: Option<&[lang_syntax::syntax::Argument]>,
         span: Span,
     ) -> Datum {
+        let candidates = self.program.pending_function_targets(span);
+        if !candidates.is_empty() {
+            let before = ledger.clone();
+            let mut alternatives = Vec::new();
+            let mut output = None;
+            for id in candidates {
+                let mut branch = before.clone();
+                let value = if let Some(args) = args {
+                    self.call_target(ctx, &mut branch, expr, args, span, Some(id))
+                } else {
+                    self.read_span(ctx, &branch, self.program.hir.definition(id).name.span)
+                };
+                if !branch.no_continuation {
+                    output = Some(match output {
+                        Some(old) => value.joined(old),
+                        None => value,
+                    });
+                    alternatives.push(branch);
+                }
+            }
+            ledger.merge(&before, &alternatives);
+            return output.unwrap_or_default();
+        }
         let ast = self.ast(ctx.file);
         let mut eval_spans = Vec::new();
         let mut eval_modes = Vec::new();
@@ -1804,6 +1832,7 @@ impl Analyzer<'_> {
         self.closure_modes.insert(
             span,
             ClosureModes {
+                local_effects: None,
                 formals: vec![Some(span)],
                 via,
                 implicit_via: true,

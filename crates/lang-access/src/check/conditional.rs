@@ -6,7 +6,7 @@ use super::*;
 use crate::guard::{EffectCondition, EffectSubject, Guard};
 
 impl Fact {
-    fn guarded(&self) -> bool {
+    pub(super) fn guarded(&self) -> bool {
         matches!(
             self.obligation,
             Obligation::Effect(_)

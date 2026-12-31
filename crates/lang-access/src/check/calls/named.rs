@@ -552,7 +552,8 @@ impl<'program> Analyzer<'program> {
                     self.forward_via_input(ctx, ledger, value, (fun.name.span, formal), span);
                 }
                 self.link_invocation_if(ctx, value, Some(&invocation));
-                let formal_param_ty = self.callback_parameter(span, fun.name.span, *index, sig);
+                let formal_param_ty =
+                    self.callback_parameter(ctx.application(span), fun.name.span, *index, sig);
                 if ctx.reachable
                     && !ctx.probing_defer
                     && let Some(formal_ty) = &formal_param_ty
@@ -999,7 +1000,7 @@ impl<'program> Analyzer<'program> {
         let indirect = matches!(source, RowSource::Signature { indirect: true, .. });
         let direct = direct_only || signature.forbids_behavior(ForbiddenBehavior::Ctl);
         for (index, &var) in signature.effect_vars.iter().enumerate() {
-            let Some(row) = self.program.effect_argument(span, var) else {
+            let Some(row) = self.program.effect_argument(ctx.application(span), var) else {
                 if indirect {
                     self.use_effect_var(ctx, ledger, var, direct, span);
                 }
@@ -1078,7 +1079,9 @@ impl<'program> Analyzer<'program> {
         }
         if let Some(effects) = self.program.effects.effect_applications.get(&span) {
             for effect in effects {
-                if !self.applied_labels(signature, span).contains(effect)
+                if !self
+                    .applied_labels(signature, ctx.application(span))
+                    .contains(effect)
                     && !assigned.concrete.contains(effect)
                 {
                     let obligation = if direct_only {
@@ -1127,11 +1130,10 @@ impl<'program> Analyzer<'program> {
         direct_only: bool,
         span: Span,
     ) {
-        for (template, applied) in signature
-            .effects
-            .iter()
-            .zip(self.applied_labels(signature, span).to_vec())
-        {
+        for (template, applied) in signature.effects.iter().zip(
+            self.applied_labels(signature, ctx.application(span))
+                .to_vec(),
+        ) {
             if let Some(owner) = owner {
                 self.link_effects(ctx, ledger, owner, template, &applied, span);
             } else if direct_only {
@@ -1166,6 +1168,11 @@ impl<'program> Analyzer<'program> {
         target: &Datum,
         span: Span,
     ) {
+        self.record_invocation(ctx, target, span);
+        self.charge_latent_effects(ctx, ledger, target, span);
+    }
+
+    pub(super) fn record_invocation(&mut self, ctx: &Context, target: &Datum, span: Span) {
         self.link_invocation(ctx, target);
         for source in target.root_dependencies() {
             if ctx.reachable && !ctx.probing_defer {
@@ -1173,7 +1180,6 @@ impl<'program> Analyzer<'program> {
             }
             self.seed(ctx, Obligation::Invoke(source));
         }
-        self.charge_latent_effects(ctx, ledger, target, span);
     }
 
     pub(super) fn check_capture_overlap(

@@ -6898,3 +6898,74 @@ fn test() @no(Hit) -> () {
     var xs: []int = []
     run(xs, { xs = [1]; 1 })
 }
+
+-- @case conditional_alias_row_activates_at_invocation compile-fail E0628
+use std/io
+fn emit() @io -> () { with Io::host(); Io::println("called") }
+fn apply<@E>(n: int, f: fn() @E -> ()) @E -> () { if n > 0 { f() } }
+fn main() @no(io) -> () {
+    let go = apply<@io>
+    go(1, emit)
+}
+
+-- @case conditional_alias_typed_function_row compile-fail E0628
+eff Notify { fn send() -> () }
+fn apply<@E>(n: int, f: fn() @E -> ()) @E -> () { if n > 0 { f() } }
+fn bad() @no(Notify) -> () {
+    let go: fn(int, fn() @Notify -> ()) @Notify -> () = apply<@Notify>
+    go(1, \-> Notify::send())
+}
+
+-- @case conditional_alias_uses_actual_parameter_guard compile-pass
+eff Notify { fn send() -> () }
+fn apply<@E>(n: int, f: fn() @E -> ()) @E -> () { if n > 0 { f() } }
+fn safe() @no(Notify) -> () {
+    let go = apply<@Notify>
+    go(0, \-> Notify::send())
+}
+
+-- @case selected_meta_member_checks_effects compile-fail E0628
+sub Api {
+    pub eff Hit { fn mark() -> int }
+    pub fn ping() @Hit -> int { Hit::mark() }
+}
+fn selected(meta name: str) @no(Api::Hit) -> int { Api::[name]() }
+fn main() -> () { let _ = selected("ping") }
+
+-- @case selected_meta_member_checks_behavior compile-fail E0628
+sub Api {
+    pub fn pure() -> int { 1 }
+    pub fn fail() -> int { panic("selected") }
+}
+fn selected(meta name: str) @no(panic) -> int { Api::[name]() }
+fn main() -> () { let _ = selected("fail") }
+
+-- @case selected_meta_member_checks_precondition compile-fail E0364 stage=type
+sub Api { pub fn positive(x: int) -> int where x > 0 { x } }
+fn selected(meta name: str) -> int { Api::[name](0) }
+fn main() -> () { let _ = selected("positive") }
+
+-- @case conditional_effects_option_fallback_paths compile-pass
+eff Hit { fn get() -> bool }
+fn fallback(opt: ?bool) @Hit -> bool { opt ?? Hit::get() }
+fn present() @no(Hit) -> bool { fallback(Some(true)) }
+fn literal() @no(Hit) -> bool { Some(false) ?? Hit::get() }
+
+-- @case conditional_effects_missing_option_fallback compile-fail E0628
+eff Hit { fn get() -> bool }
+fn fallback(opt: ?bool) @Hit -> bool { opt ?? Hit::get() }
+fn missing() @no(Hit) -> bool { fallback(None) }
+
+-- @case conditional_effects_local_closure_called_safely compile-pass
+eff Hit { fn run() -> () }
+fn safe() @no(Hit) -> () {
+    let g = \n: int -> { if n > 0 { Hit::run() } }
+    g(0)
+}
+
+-- @case conditional_effects_local_closure_called_unsafely compile-fail E0628
+eff Hit { fn run() -> () }
+fn bad() @no(Hit) -> () {
+    let g = \n: int -> { if n > 0 { Hit::run() } }
+    g(1)
+}

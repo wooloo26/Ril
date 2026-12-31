@@ -640,6 +640,12 @@ impl<'p> Analyzer<'p> {
                     .iter()
                     .all(|root| Self::known_closure(&closures, root).is_some())
         });
+        let checked_local = all_closures_known
+            && closures.values().all(|m| {
+                m.local_effects
+                    .as_ref()
+                    .is_some_and(|(owner, _)| *owner == ctx.owner)
+            });
         let aliases = self.collect_callable_aliases(target.as_ref());
         let all_aliases_known = !aliases.is_empty()
             && target.as_ref().is_some_and(|target| {
@@ -676,7 +682,12 @@ impl<'p> Analyzer<'p> {
                 diag = diag.with_help("bind or pass the stateful callable with 'mut' or '^mut'");
                 self.diagnostics.push(diag);
             }
-            self.invoke_callable_obligations(ctx, ledger, target, span);
+            if checked_local {
+                self.record_invocation(ctx, target, span);
+                self.link_closure_effects(ctx, ledger, &closures, span);
+            } else {
+                self.invoke_callable_obligations(ctx, ledger, target, span);
+            }
         }
         let syntax = id.and_then(|id| self.function_syntax(id));
         let indirect_template = target.as_ref().is_some_and(|target| {
@@ -987,6 +998,7 @@ impl<'p> Analyzer<'p> {
             }
         }
         if syntax.is_none()
+            && !checked_local
             && !all_aliases_known
             && let Some(sig) = sig
         {
@@ -1036,6 +1048,49 @@ impl<'p> Analyzer<'p> {
                 span,
             },
         )
+    }
+
+    // The same closure can be called with different arguments. Reference
+    // its obligations instead of charging the union stored on the value.
+    fn link_closure_effects(
+        &mut self,
+        ctx: &Context,
+        ledger: &Ledger,
+        closures: &ClosureMap,
+        span: Span,
+    ) {
+        for fact in closures
+            .values()
+            .filter_map(|m| m.local_effects.as_ref())
+            .flat_map(|(_, effects)| effects.iter().cloned())
+        {
+            match &fact.obligation {
+                Obligation::Effect(_) | Obligation::DirectEffect(_) | Obligation::Operation(_) => {
+                    self.use_effect(ctx, ledger, fact.obligation.clone(), span, Some(fact));
+                }
+                Obligation::EffectVar(v) | Obligation::DirectEffectVar(v) => {
+                    self.use_row_if(
+                        ctx,
+                        ledger,
+                        Some(*v),
+                        matches!(fact.obligation, Obligation::DirectEffectVar(_)),
+                        span,
+                        Some(fact),
+                    );
+                }
+                Obligation::OpenEffect | Obligation::DirectOpenEffect => {
+                    self.use_row_if(
+                        ctx,
+                        ledger,
+                        None,
+                        matches!(fact.obligation, Obligation::DirectOpenEffect),
+                        span,
+                        Some(fact),
+                    );
+                }
+                _ => {}
+            }
+        }
     }
 
     fn collect_callable_aliases(&self, target: Option<&Datum>) -> AliasMap<'p> {
@@ -1738,13 +1793,17 @@ impl<'p> Analyzer<'p> {
         let before = ledger.clone();
         let mut alternatives = Vec::new();
         let mut outputs = Vec::new();
-        for &(id, fun) in aliases.values() {
+        for (&instance, &(id, fun)) in aliases {
             let mut after = before.clone();
             let actual = self
                 .program
                 .callables
                 .get(&id)
                 .map(|signature| signature.as_ref());
+            let saved = ctx.alias_instance;
+            if self.program.has_generic_arguments(instance) {
+                ctx.alias_instance = Some((span, instance));
+            }
             let mut result = self.named_call(
                 ctx,
                 &mut after,
@@ -1753,6 +1812,7 @@ impl<'p> Analyzer<'p> {
                 (values, value_spans),
                 (span, &[]),
             );
+            ctx.alias_instance = saved;
             if !after.no_continuation {
                 if sig.is_some_and(|signature| signature.result_mode == Mode::Plain)
                     && fun.signature.result_mode == Mode::New

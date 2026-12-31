@@ -292,6 +292,25 @@ impl Checker<'_> {
                     // Taking a function value needs the same concrete callee
                     // environment as calling it, including effect instances.
                     if !env.flags.shadow && !generic.is_empty() {
+                        if let Ty::Callable(template) = ty.base_ty() {
+                            if !template.effects.is_empty() {
+                                let labels = template
+                                    .effects
+                                    .iter()
+                                    .map(|label| self.substitute_effect_label(label, &generic))
+                                    .collect();
+                                self.effects.instantiated_labels.insert(path.span, labels);
+                            }
+                            for (index, param) in template.parameters.iter().enumerate() {
+                                if param.ty.any_nested_callable(&|c| !c.effects.is_empty()) {
+                                    let applied = self
+                                        .instantiate_callable_effects_in_ty(&param.ty, &generic);
+                                    self.effects
+                                        .callback_types
+                                        .insert((path.span, id, index), applied);
+                                }
+                            }
+                        }
                         self.generic_arguments.insert(path.span, generic);
                     }
                     return specialized;
@@ -574,6 +593,19 @@ impl Checker<'_> {
                         span,
                         expected: name == "&&",
                     });
+            }
+            Some(saved)
+        } else if name == "??" && a.as_option(self.hir).is_some() {
+            // The fallback runs only for None. As with && and ||, keep
+            // the original state as the alternate short-circuit path.
+            let saved = env.flow.refinements.clone();
+            if self.expr_sum_tag(env.ctx.file, left).as_deref() == Some("Some") {
+                env.flow.refinements.dbm.unsat = true;
+            } else if let Some(place) = self.place(env, left) {
+                env.flow
+                    .refinements
+                    .dbm
+                    .add_is_tag(crate::solver::Atom::Val(place), "None");
             }
             Some(saved)
         } else {

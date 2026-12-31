@@ -202,6 +202,18 @@ impl<'program> Analyzer<'program> {
                 .copied(),
             _ => None,
         };
+        self.call_target(ctx, ledger, callee, args, span, id)
+    }
+
+    pub(super) fn call_target(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        callee: ExprId,
+        args: &[Argument],
+        span: Span,
+        id: Option<DefinitionId>,
+    ) -> Datum {
         let mut result = self.call_value(ctx, ledger, callee, args, span, id);
         if !id.is_some_and(|id| data_constructor(self.program.hir.definition(id))) {
             // The signature specifies the possible tags at a call boundary.

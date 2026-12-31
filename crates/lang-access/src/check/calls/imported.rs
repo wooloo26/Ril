@@ -225,8 +225,12 @@ impl<'program> Analyzer<'program> {
                         argument_span,
                     );
                 }
-                let formal_param_ty =
-                    self.callback_parameter(span, function.name.span, *position, signature);
+                let formal_param_ty = self.callback_parameter(
+                    ctx.application(span),
+                    function.name.span,
+                    *position,
+                    signature,
+                );
                 let invoked = summary.invoked.contains(position);
                 let guard = self.imported_condition(
                     function.name.span,
@@ -612,7 +616,7 @@ impl<'program> Analyzer<'program> {
             super::named::RowSource::Imported(owner, summary),
         );
         for (subject, obligation) in
-            self.imported_effect_obligations(owner, signature, summary, span)
+            self.imported_effect_obligations(owner, signature, summary, ctx.application(span))
         {
             let start = self.rules.len();
             self.use_effect(ctx, ledger, obligation, span, None);

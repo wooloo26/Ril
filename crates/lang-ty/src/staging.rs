@@ -90,6 +90,38 @@ pub(super) struct StaticDynamicMember {
     pub pending: Option<PendingSelection>,
 }
 
+impl StaticDynamicMember {
+    fn check_selection(
+        &self,
+        pending: &PendingSelection,
+        checker: &mut Checker<'_>,
+        caller: &mut Env,
+        span: Span,
+        expected: Option<&Ty>,
+    ) -> Result<Ty, Diagnostic> {
+        let actual = checker.dynamic_member(
+            caller,
+            &self.path,
+            self.tag,
+            pending.arguments.as_deref(),
+            expected,
+            pending.expr,
+        );
+        if let Some(expected) = expected {
+            checker.require(caller, span, &actual, expected);
+        }
+        if let Some(err) = checker
+            .diagnostics
+            .drain(..)
+            .find(|d| d.severity == lang_source::diag::Severity::Error)
+        {
+            return Err(err);
+        }
+
+        Ok(actual)
+    }
+}
+
 pub(super) struct StaticGenericWrap {
     pub caller: StagingEnv,
     pub param_id: DefinitionId,
@@ -429,27 +461,7 @@ impl TypedProgram {
             .get(&span)
             .map(|ty| self.specialize_ty(ty, statics, types));
         let ty = if let Some(pending) = &plan.pending {
-            // A dependent selector can only be checked against the chosen
-            // constructor after the surrounding meta call has been specialized.
-            let actual = checker.dynamic_member(
-                &mut caller,
-                &plan.path,
-                plan.tag,
-                pending.arguments.as_deref(),
-                expected.as_ref(),
-                pending.expr,
-            );
-            if let Some(expected) = &expected {
-                checker.require(&caller, span, &actual, expected);
-            }
-            if let Some(err) = checker
-                .diagnostics
-                .drain(..)
-                .find(|d| d.severity == lang_source::diag::Severity::Error)
-            {
-                return Err(err);
-            }
-            actual
+            plan.check_selection(pending, &mut checker, &mut caller, span, expected.as_ref())?
         } else if let Some(def_id) = checker.resolve(plan.path.span)
             && checker.hir.definition(def_id).kind == lang_hir::DefinitionKind::Generic
         {
@@ -488,6 +500,54 @@ impl TypedProgram {
             ));
         };
         Ok((tag, payload.len()))
+    }
+
+    /// A definition checked before its meta arguments are known must
+    /// satisfy its contract for every callable the selector can denote.
+    pub fn pending_function_targets(&self, span: Span) -> Vec<DefinitionId> {
+        use lang_hir::{DefinitionKind, Resolution};
+        let Some(plan) = self.staging.static_dynamic_members.get(&span) else {
+            return Vec::new();
+        };
+        let Some(pending) = &plan.pending else {
+            return Vec::new();
+        };
+        let scope = match self.hir.resolve(plan.path.span) {
+            Some(Resolution::Module(s) | Resolution::TypeAndModule(_, s)) => s,
+            Some(Resolution::Definition(id))
+                if let DefinitionKind::Namespace(s) = self.hir.definition(id).kind =>
+            {
+                s
+            }
+            _ => return Vec::new(),
+        };
+        let caller = plan.caller.ctx.effective_scope();
+        let mut targets: Vec<_> = self
+            .hir
+            .qualified_entries(scope, caller)
+            .into_iter()
+            .filter_map(|(_, res, vis)| {
+                let id = res.definition()?;
+                if !matches!(
+                    self.hir.definition(id).kind,
+                    DefinitionKind::Function | DefinitionKind::Primitive(_)
+                ) || !self.hir.is_visible(scope, caller, vis)
+                {
+                    return None;
+                }
+                if let Some(args) = &pending.arguments
+                    && let Some(sig) = self.callables.get(&id)
+                    && (args.len() > sig.parameters.len()
+                        || args.len() < sig.parameters.iter().filter(|p| !p.optional).count())
+                {
+                    return None;
+                }
+                Some(id)
+            })
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        targets
     }
 
     pub fn eval_dynamic_target(
@@ -924,12 +984,34 @@ impl TypedProgram {
                             Err(diag) => Err(diag),
                         }
                     }
-                    Site::DynamicMember(_) => {
+                    Site::DynamicMember(plan) => {
                         match self.eval_dynamic_target(
                             span,
                             &site_context.values,
                             &site_context.types,
                         ) {
+                            Ok(Some(_)) if let Some(pending) = &plan.pending => {
+                                let mut caller = realize_override(
+                                    &plan.caller,
+                                    &site_context.values,
+                                    &site_context.types,
+                                );
+                                let expected = self.types.get(&span).map(|ty| {
+                                    self.specialize_ty(
+                                        ty,
+                                        &site_context.values,
+                                        &site_context.types,
+                                    )
+                                });
+                                plan.check_selection(
+                                    pending,
+                                    &mut self.static_checker(),
+                                    &mut caller,
+                                    span,
+                                    expected.as_ref(),
+                                )
+                                .map(|_| ())
+                            }
                             Ok(Some(_)) => Ok(()),
                             Ok(None) => match self.eval_dynamic_variant_info(
                                 span,
