@@ -71,7 +71,7 @@ pub mut fn encode_into(
     mut dst: [n]U8,
     alphabet: Alphabet = Alphabet::Standard,
     padded: bool = true,
-) -> !<U62 |> WithinLen<dst>, Codec::Error>
+) -> !<U62 |> ValidOffset<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)
@@ -139,7 +139,7 @@ pub mut fn decode_into(
     mut dst: [n]U8,
     alphabet: Alphabet = Alphabet::Standard,
     padded: bool = true,
-) -> !<U62 |> WithinLen<dst>, Codec::Error>
+) -> !<U62 |> ValidOffset<dst>, Codec::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let raw_len = len(ref src)
     let dst_len = len(ref dst)

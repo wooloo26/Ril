@@ -3,7 +3,7 @@
 use std/core::PopPost
 
 -- Allocates an empty map with reserved space for at least `capacity` entries.
-pub fn with_capacity<K, V>(capacity: Nat) @gc -> new [K: V] |> LenEq<0>
+pub fn with_capacity<K, V>(capacity: Nat) @gc -> new [K: V] |> LenEquals<0>
 
 -- Use `map[key] = value` for a write that does not need the previous value.
 -- Inserts `value` for `key` in `map`, returning the previous value (`Some(old)`) if present.

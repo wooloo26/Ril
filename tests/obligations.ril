@@ -909,10 +909,10 @@ fn avg_checked(xs: []int, months |> Positive) -> int {
 }
 
 -- @case static_proof_lower_bound_and_insert_sorted compile-pass
-fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
+fn lower_bound(xs: []int, target: int) -> int |> ValidOffset<xs> {
     loop 0..len(xs) as lo..hi
     where
-        WithinLen<lo, xs>
+        ValidOffset<lo, xs>
     {
         let mid = lo + (hi - lo) / 2
         if xs[mid] < target {
@@ -1260,7 +1260,7 @@ fn map_indexed<T, R>(
     let mut out: []R = []
     loop 0..len(xs) as i..end
     where
-        LenEq<out, i>
+        LenEquals<out, i>
         (i <= end)
         (end == Len<xs>)
     {
@@ -1285,7 +1285,7 @@ fn bad_hof(xs: []int, f: fn(i |> InBounds<xs>) -> int) -> int {
 -- @case exact_slice_length_conservation compile-pass
 type fn DiffLen<s: []int, a: int, b: int> -> bool { Len<s> == b - a }
 
-fn takes_len(xs: []int, n: int, s: []int |> LenEq<n>) -> int {
+fn takes_len(xs: []int, n: int, s: []int |> LenEquals<n>) -> int {
     len(xs) + len(s)
 }
 
@@ -1471,7 +1471,7 @@ fn bad() -> () {
 }
 
 -- @case soundness_map_insert_updates_length compile-fail E0364
-fn needs_len1(m: [str: int] |> LenEq<1>) -> int { len(m) }
+fn needs_len1(m: [str: int] |> LenEquals<1>) -> int { len(m) }
 fn bad() -> int {
     let mut m: [str: int] = ["a": 1]
     m["b"] = 2
@@ -1889,7 +1889,7 @@ fn get_int(arr: []int, idx |> InBounds<arr>) -> int { arr[idx] }
 
 mut fn push_twice(mut xs: []int, a: int, b: int) -> ()
 where
-    -> LenEq<xs, Len<Pre<xs>> + 2>
+    -> LenEquals<xs, Len<Pre<xs>> + 2>
 {
     Array::push(mut xs, a)
     Array::push(mut xs, b)
@@ -2075,11 +2075,11 @@ fn run_callable_where() -> int {
 }
 
 -- @case loop_inline_invariant_compile_pass compile-pass
-fn build_doubled(n |> Nat) -> new []int |> LenEq<n> {
+fn build_doubled(n |> Nat) -> new []int |> LenEquals<n> {
     let mut out: []int = []
     loop 0..n as i..end
     where
-        LenEq<out, i>
+        LenEquals<out, i>
         (i <= end)
         (end == n)
     {
@@ -2108,7 +2108,7 @@ fn sum_with_inv(xs: []int) -> int {
 -- @case loop_invariant_entry_violation_is_e0323 compile-fail E0364
 fn bad_entry(n |> Nat) -> () {
     let mut out = [1]
-    loop 0..n as i..end where LenEq<out, i> {
+    loop 0..n as i..end where LenEquals<out, i> {
         -- ^ E0364
         if i < end {
             Array::push(mut out, i)
@@ -5254,7 +5254,7 @@ pub fn build_range_for(n: Nat) -> new [n]int {
     out
 }
 
-pub fn build_inclusive_for(n: Nat) -> new []int |> LenEq<n + 1> {
+pub fn build_inclusive_for(n: Nat) -> new []int |> LenEquals<n + 1> {
     let mut out: []int = []
     per 0..=n as i
     where Len<out> == i {
@@ -5277,7 +5277,7 @@ pub fn build_range_with_continue(n: Nat) -> new [n]int {
 }
 
 -- @case per_range_where_empty_range_soundness_rejects_unproved_len_e0364 compile-fail E0364
-pub fn bad_unconstrained_n(n: int) -> new []int |> LenEq<n> {
+pub fn bad_unconstrained_n(n: int) -> new []int |> LenEquals<n> {
     let mut out: []int = []
     per 0..n as i
     where Len<out> == i {
@@ -5688,7 +5688,7 @@ pub with fn invalid() @with(Random::Entropy) -> () {
 
 -- @case handler_renames_payload_parameters_and_preserves_valid_calls compile-pass
 use std/random
-fn source(size: Nat) @gc -> !<bytes |> LenEq<size>, Random::Error> {
+fn source(size: Nat) @gc -> !<bytes |> LenEquals<size>, Random::Error> {
     if size > Int::U62_MAX { return Err(Random::Error::InvalidLength) }
     Ok(Bytes::from_u8(Array::repeat<U8>(0, size)))
 }
@@ -5708,12 +5708,12 @@ fn read(f: fn(count: U32) -> ?(0..=count)) -> ?int { f(3) }
 fn valid() -> ?int { read(\n -> if n == 0 { None } else { Some(n - 1) }) }
 
 -- @case callback_checks_fallible_length_annotation compile-fail E0364
-fn read(f: fn(count: U32) -> !<bytes |> LenEq<count>, int>) -> !<bytes, int> { f(3) }
+fn read(f: fn(count: U32) -> !<bytes |> LenEquals<count>, int>) -> !<bytes, int> { f(3) }
 fn invalid() -> !<bytes, int> { read(\n -> Ok(bytes"")) }
 
 -- @case callback_accepts_verified_forwarding_with_distinct_parameters compile-pass
-fn read(f: fn(count: U32) -> !<bytes |> LenEq<count>, int>) -> !<bytes, int> { f(3) }
-fn data(size: U32) -> !<bytes |> LenEq<size>, int> { Ok(Bytes::from_u8(Array::repeat<U8>(0, size))) }
+fn read(f: fn(count: U32) -> !<bytes |> LenEquals<count>, int>) -> !<bytes, int> { f(3) }
+fn data(size: U32) -> !<bytes |> LenEquals<size>, int> { Ok(Bytes::from_u8(Array::repeat<U8>(0, size))) }
 fn valid() -> !<bytes, int> { read(\n -> data(n)) }
 
 -- @case callback_must_not_substitute_an_unrelated_parameter compile-fail E0364
@@ -5721,7 +5721,7 @@ fn call(f: fn(cap: U32, other: U32) -> !<0..=cap, int>) -> !<int, int> { f(0, 5)
 fn invalid() -> !<int, int> { call(\renamed, cap -> Ok(cap)) }
 
 -- @case wildcard_must_not_make_a_nonzero_precondition_unsatisfiable compile-fail E0364
-fn read(f: fn(n: 1..=10) -> !<bytes |> LenEq<n>, int>) -> !<bytes, int> { f(5) }
+fn read(f: fn(n: 1..=10) -> !<bytes |> LenEquals<n>, int>) -> !<bytes, int> { f(5) }
 fn invalid() -> !<bytes, int> { read(\_ -> Ok(bytes"")) }
 
 -- @case wildcard_keeps_the_declared_parameter_bounds compile-pass
@@ -5729,14 +5729,14 @@ fn read(f: fn(n: 1..=10) -> !<1..=n, int>) -> !<int, int> { f(5) }
 fn valid() -> !<int, int> { read(\_ -> Ok(1)) }
 
 -- @case callable_accepts_renamed_parameter_in_direct_return_proof compile-pass
-fn read(f: fn(n: U32) -> bytes |> LenEq<n>) -> bytes { f(5) }
+fn read(f: fn(n: U32) -> bytes |> LenEquals<n>) -> bytes { f(5) }
 fn valid() -> bytes { read(\size -> Bytes::from_u8(Array::repeat<U8>(0, size))) }
 
 -- @case callable_forwards_result_proof_for_literal_argument compile-pass
-fn read(f: fn(n: U32) -> !<bytes |> LenEq<n>, int>) -> !<bytes |> LenEq<8>, int> { f(8) }
+fn read(f: fn(n: U32) -> !<bytes |> LenEquals<n>, int>) -> !<bytes |> LenEquals<8>, int> { f(8) }
 
 -- @case callable_literal_argument_does_not_prove_another_value compile-fail E0364
-fn read(f: fn(n: U32) -> !<bytes |> LenEq<n>, int>) -> !<bytes |> LenEq<8>, int> { f(9) }
+fn read(f: fn(n: U32) -> !<bytes |> LenEquals<n>, int>) -> !<bytes |> LenEquals<8>, int> { f(9) }
 
 -- @case sum_variant_rejects_out_of_range_payload compile-fail E0364
 type sum Field { Small(0..=5) }
@@ -6172,33 +6172,33 @@ where -> in(other, m) {
 use std/core::HasLen
 type fn Exact<xs: T, n: int, T |> HasLen> -> bool { Len<xs> == n }
 fn alias(xs: []int) -> new []int |> Exact<Len<xs>> { xs[..] }
-fn size(xs: []int) -> new []int |> LenEq<Len<xs>> { xs[..] }
+fn size(xs: []int) -> new []int |> LenEquals<Len<xs>> { xs[..] }
 fn forwarded(xs: []int) -> new []int |> SameLen<xs> { size(xs) }
-fn exact_empty() -> new []int |> LenEq<0> { [] }
-fn copy_bytes(xs: bytes) -> bytes |> LenEq<Len<xs>> { xs[..] }
-fn take(xs: []int, ys: []int |> LenEq<Len<xs>>) -> U62 { len(ys) }
+fn exact_empty() -> new []int |> LenEquals<0> { [] }
+fn copy_bytes(xs: bytes) -> bytes |> LenEquals<Len<xs>> { xs[..] }
+fn take(xs: []int, ys: []int |> LenEquals<Len<xs>>) -> U62 { len(ys) }
 fn good(xs: []int) -> U62 { take(xs, alias(xs)) }
-fn from_caller(xs: []int, ys: []int |> LenEq<Len<xs>>) -> new []int |> SameLen<xs> { ys[..] }
-fn check_where(xs: []int, ys: []int) -> int where LenEq<ys, Len<xs>> { len(ys) }
+fn from_caller(xs: []int, ys: []int |> LenEquals<Len<xs>>) -> new []int |> SameLen<xs> { ys[..] }
+fn check_where(xs: []int, ys: []int) -> int where LenEquals<ys, Len<xs>> { len(ys) }
 fn checked(xs: []int) -> int { check_where(xs, xs) }
 
 -- @case nested_length_argument_does_not_equal_zero compile-fail E0364
-fn bad(xs: []int) -> new []int |> LenEq<Len<xs>> { [] }
+fn bad(xs: []int) -> new []int |> LenEquals<Len<xs>> { [] }
 
 -- @case nested_length_argument_rejects_empty_bytes compile-fail E0364
-fn bad(xs: bytes) -> bytes |> LenEq<Len<xs>> { bytes"" }
+fn bad(xs: bytes) -> bytes |> LenEquals<Len<xs>> { bytes"" }
 
 -- @case nested_length_argument_checks_call_site compile-fail E0364
-fn equal(xs: []int, ys: []int |> LenEq<Len<xs>>) -> int { len(ys) }
+fn equal(xs: []int, ys: []int |> LenEquals<Len<xs>>) -> int { len(ys) }
 fn bad() -> int { equal([1], []) }
 
 -- @case nested_length_argument_does_not_shorten_input compile-fail E0364
-fn bad(xs: []int, ys: []int |> LenEq<Len<xs>>) -> 0..=0 { len(ys) }
+fn bad(xs: []int, ys: []int |> LenEquals<Len<xs>>) -> 0..=0 { len(ys) }
 
 -- @case nested_integer_argument_keeps_its_value compile-pass
 type fn More<n: int> -> int { n + 1 }
-fn good() -> new []int |> LenEq<More<1>> { [3, 4] }
+fn good() -> new []int |> LenEquals<More<1>> { [3, 4] }
 
 -- @case nested_integer_argument_is_not_an_implicit_zero compile-fail E0364
 type fn More<n: int> -> int { n + 1 }
-fn bad() -> new []int |> LenEq<More<1>> { [] }
+fn bad() -> new []int |> LenEquals<More<1>> { [] }

@@ -744,7 +744,7 @@ ref fn read_pair_field(
 fn check_f64_buf() @io @no(gc, panic, abort, diverge) -> int |> I32 {
     let Ok(mut b) = Sys::Buffer::alloc<f64>(4, 1.5) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(b)
-    -- Proved bounds via LenEq<4> postcondition + direct indexing!
+    -- Proved bounds via LenEquals<4> postcondition + direct indexing!
     b[0] = 2.25
     b[1] = 3.75
     let sum0 = b[0] + b[1] + b[2]

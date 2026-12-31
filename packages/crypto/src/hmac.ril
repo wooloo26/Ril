@@ -268,7 +268,7 @@ pub sub HmacSha256 {
         ref mac: HmacSha256,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
+    ) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
     where -> Len<dst> == Len<Pre<dst>> {
         if offset > len(ref dst) || Sha256Mod::DIGEST_LEN > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
@@ -344,7 +344,7 @@ pub sub HmacSha256 {
     }
 
     -- Finalizes `mac` into a 32-byte `bytes` value.
-    pub ref fn finish(ref mac: HmacSha256) -> bytes |> LenEq<Sha256Mod::DIGEST_LEN> {
+    pub ref fn finish(ref mac: HmacSha256) -> bytes |> LenEquals<Sha256Mod::DIGEST_LEN> {
         let mut out: [Sha256Mod::DIGEST_LEN]U8 = [per 0..Sha256Mod::DIGEST_LEN -> 0]
         write_tag(ref mac, mut out, 0)
         Bytes::from_u8(ref out)
@@ -359,7 +359,7 @@ pub mut fn sha256_into(
     ref data: []U8,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
+) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let mut m = HmacSha256::create(ref key)
     HmacSha256::update(mut m, ref data)
@@ -367,7 +367,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 }
 
 -- Computes one-shot HMAC-SHA256, returning 32 `bytes`.
-pub fn sha256(key: bytes, data: bytes) -> bytes |> LenEq<Sha256Mod::DIGEST_LEN> {
+pub fn sha256(key: bytes, data: bytes) -> bytes |> LenEquals<Sha256Mod::DIGEST_LEN> {
     let mut m = HmacSha256::create(key)
     HmacSha256::update(mut m, data)
     HmacSha256::finish(ref m)
@@ -719,7 +719,7 @@ pub sub HmacSha512 {
         ref mac: HmacSha512,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
+    ) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
     where -> Len<dst> == Len<Pre<dst>> {
         if offset > len(ref dst) || Sha512Mod::DIGEST_LEN > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
@@ -817,7 +817,7 @@ pub sub HmacSha512 {
     }
 
     -- Finalizes `mac` into a 64-byte `bytes` value.
-    pub ref fn finish(ref mac: HmacSha512) -> bytes |> LenEq<Sha512Mod::DIGEST_LEN> {
+    pub ref fn finish(ref mac: HmacSha512) -> bytes |> LenEquals<Sha512Mod::DIGEST_LEN> {
         let mut out: [Sha512Mod::DIGEST_LEN]U8 = [per 0..Sha512Mod::DIGEST_LEN -> 0]
         write_tag(ref mac, mut out, 0)
         Bytes::from_u8(ref out)
@@ -832,7 +832,7 @@ pub mut fn sha512_into(
     ref data: []U8,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
+) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let mut m = HmacSha512::create(ref key)
     HmacSha512::update(mut m, ref data)
@@ -840,7 +840,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 }
 
 -- Computes one-shot HMAC-SHA512, returning 64 `bytes`.
-pub fn sha512(key: bytes, data: bytes) -> bytes |> LenEq<Sha512Mod::DIGEST_LEN> {
+pub fn sha512(key: bytes, data: bytes) -> bytes |> LenEquals<Sha512Mod::DIGEST_LEN> {
     let mut m = HmacSha512::create(key)
     HmacSha512::update(mut m, data)
     HmacSha512::finish(ref m)

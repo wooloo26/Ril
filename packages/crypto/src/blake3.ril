@@ -496,7 +496,7 @@ mut fn compress_oneshot_with_key(
     mut dst: [n]U8,
     offset: U62,
     out_len: U62,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
+) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let dst_len = len(ref dst)
     if offset > dst_len || out_len > dst_len - offset {
@@ -710,7 +710,7 @@ pub sub Hasher {
         mut dst: [n]U8,
         offset: U62 = 0,
         out_len: U62 = 32,
-    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
+    ) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
     where -> Len<dst> == Len<Pre<dst>> {
         if offset > len(ref dst) || out_len > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
@@ -748,14 +748,14 @@ pub sub Hasher {
     }
 
     -- Finalizes `h` into a 32-byte `bytes` digest.
-    pub ref fn finalize(ref h: Hasher) -> bytes |> LenEq<Super::OUT_LEN> {
+    pub ref fn finalize(ref h: Hasher) -> bytes |> LenEquals<Super::OUT_LEN> {
         let mut buf: [Super::OUT_LEN]U8 = [per 0..Super::OUT_LEN -> 0]
         write_output(ref h, mut buf, 0, Super::OUT_LEN)
         Bytes::from_u8(ref buf)
     }
 
     -- Finalizes `h` into an extendable-output `bytes` value of length `out_len`.
-    pub ref fn finalize_xof(ref h: Hasher, out_len: U62) -> bytes |> LenEq<out_len> {
+    pub ref fn finalize_xof(ref h: Hasher, out_len: U62) -> bytes |> LenEquals<out_len> {
         let mut buf = Array::repeat<U8>(0, out_len)
         write_output(ref h, mut buf, 0, out_len)
         Bytes::from_u8(ref buf)
@@ -770,7 +770,7 @@ pub mut fn hash_into(
     mut dst: [n]U8,
     offset: U62 = 0,
     out_len: U62 = 32,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
+) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     compress_oneshot_with_key(iv_imm(), 0, ref data, mut dst, offset, out_len)
 }
@@ -782,28 +782,28 @@ pub mut fn keyed_hash_into(
     mut dst: [n]U8,
     offset: U62 = 0,
     out_len: U62 = 32,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
+) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let kw = key_from_bytes32(ref key)?
     compress_oneshot_with_key(kw, FLAG_KEYED_HASH, ref data, mut dst, offset, out_len)
 }
 
 -- Computes one-shot BLAKE3 32-byte digest of `data`.
-pub fn hash(data: bytes) -> bytes |> LenEq<OUT_LEN> {
+pub fn hash(data: bytes) -> bytes |> LenEquals<OUT_LEN> {
     let mut h = Hasher::create()
     Hasher::update(mut h, data)
     Hasher::finalize(ref h)
 }
 
 -- Computes one-shot keyed BLAKE3 32-byte MAC of `data` with 32-byte `key`.
-pub fn keyed_hash(key: bytes, data: bytes) -> !<bytes |> LenEq<OUT_LEN>, Crypto::Error> {
+pub fn keyed_hash(key: bytes, data: bytes) -> !<bytes |> LenEquals<OUT_LEN>, Crypto::Error> {
     let mut h = Hasher::create_keyed(key)?
     Hasher::update(mut h, data)
     Ok(Hasher::finalize(ref h))
 }
 
 -- Derives a 32-byte subkey from `context` and `key_material` using BLAKE3 KDF mode.
-pub fn derive_key(context: str, key_material: bytes) -> bytes |> LenEq<OUT_LEN> {
+pub fn derive_key(context: str, key_material: bytes) -> bytes |> LenEquals<OUT_LEN> {
     let mut h = Hasher::create_derive_key(context)
     Hasher::update(mut h, key_material)
     Hasher::finalize(ref h)

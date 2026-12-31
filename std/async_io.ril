@@ -92,7 +92,7 @@ pub with fn host() @io @with(Ring<Host>) -> () {
     }
 }
 
-fn ready(buffer: Sys::Buffer<U8>, count |> WithinLen<buffer>) -> Operation<Simulated> {
+fn ready(buffer: Sys::Buffer<U8>, count |> ValidOffset<buffer>) -> Operation<Simulated> {
     Operation::(State::Ready(Completion.{ buffer, count }))
 }
 

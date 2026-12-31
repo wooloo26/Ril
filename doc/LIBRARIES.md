@@ -23,14 +23,14 @@ A package named `p` starts at `src/p.ril`. Omit `[package].entry` for libraries.
 
 ## Public APIs
 
-- Use `snake_case` nouns for modules, `PascalCase` for types and short verbs for operations. Prefer `Bytes::Cursor::position` to a repeated type prefix. Include units such as `_ms` and `_bytes` where ambiguous.
+- Name modules with `snake_case` nouns, types with `PascalCase` and operations with precise verbs. Keep familiar abbreviations (`len`, `id`, `ms`, `utf8`) and spell out uncommon ones. Put units in names where ambiguous. Import a module once when it exposes a matching type, as in `use std/fd` with `fd: Fd` and `Fd::raw(ref fd)`.
 - Put data first for `|>`. Use `ref` for live reads, `mut` for writes and `via` to preserve the caller's mode. Use `linear` for resources and guard fallible setup with `defer(handle) cleanup(handle)`.
 - Use `?T` for absence and `!<T, Error>` for failure. Give errors named variants and a `message` function. Document partial writes, EOF, rounding, saturation and resource consumption in leading `--` comments.
 - Use ordinary sums for dynamic data, `meta` for known schemas and [GADTs](SPEC.md#type-indexed-sums-pure-gadt) when a request determines its result type.
 
 ## Bounds and allocation
 
-Validate external input once. Carry the fact in a sealed field, a refined return type or a `where` clause. Use `InBounds` for indices, `WithinLen` for cursors and `SameLen` or `LenEq` for exact sizes.
+Validate input once and keep the proof in a sealed field, a refined result or a `where` clause. `InBounds<xs>` permits reading an element. `ValidOffset<xs>` also permits the end. Use `SameLen<xs>` for a second container and `LenEquals<n>` for a number.
 
 Use `Nat` for unbounded counts. Check capacity where storage requires it. Explain protocol limits at their definition. Never patch a missing proof with a cap, default, assertion or panic. Test the limit and the first value outside it. See [proof checks](TOOLCHAIN.md#reviewing-integer-bounds).
 

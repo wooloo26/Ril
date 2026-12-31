@@ -511,7 +511,7 @@ impl Checker<'_> {
                         matches!(
                             r,
                             crate::TypeRefinement::NamedGuard { tf_id, .. }
-                                if self.hir.definition(*tf_id).name.value == "LenEq"
+                                if self.hir.definition(*tf_id).name.value == "LenEquals"
                                     && self
                                         .hir
                                         .is_stdlib_file(self.hir.definition(*tf_id).name.span.file)

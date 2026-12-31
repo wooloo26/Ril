@@ -887,8 +887,8 @@ pub fn forwarded<T>(x: T) -> int { put(x, 42) }
 fn nested_length_proofs_survive_separate_compilation() -> Result<(), String> {
     let library = lib_package(
         r#"
-pub fn copy(xs: []int) -> new []int |> LenEq<Len<xs>> { xs[..] }
-pub fn equal(xs: []int, ys: []int |> LenEq<Len<xs>>) -> int { len(ys) }
+pub fn copy(xs: []int) -> new []int |> LenEquals<Len<xs>> { xs[..] }
+pub fn equal(xs: []int, ys: []int |> LenEquals<Len<xs>>) -> int { len(ys) }
 "#,
     );
     let iface = Driver.interface(&library).map_err(|e| format!("{e:?}"))?;
@@ -912,7 +912,7 @@ pub fn forwarded(xs: []int) -> int { Lib::equal(xs, Lib::copy(xs)) }
     assert!(good.is_empty(), "{good:?}");
     for source in [
         "pub fn unequal() -> int { Lib::equal([1], []) }",
-        "pub fn wrong(xs: []int) -> new []int |> LenEq<0> { Lib::copy(xs) }",
+        "pub fn wrong(xs: []int) -> new []int |> LenEquals<0> { Lib::copy(xs) }",
     ] {
         let errors = check(source);
         assert!(

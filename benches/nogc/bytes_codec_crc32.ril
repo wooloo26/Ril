@@ -23,7 +23,7 @@ fn crc32_step(crc: U32, word: U32) -> U32 {
 }
 
 ref fn crc32_read_round(
-    ref buf: Sys::Buffer<U8> |> LenEq<1024>,
+    ref buf: Sys::Buffer<U8> |> LenEquals<1024>,
     init_crc: U32,
 ) -> U32 {
     per 0..256 as i, init_crc as cur {

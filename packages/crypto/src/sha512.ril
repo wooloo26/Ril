@@ -475,7 +475,7 @@ pub sub Sha512 {
         ref state: Sha512,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
+    ) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
     where -> Len<dst> == Len<Pre<dst>> {
         if offset > len(ref dst) || Super::DIGEST_LEN > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
@@ -539,7 +539,7 @@ pub sub Sha512 {
     }
 
     -- Finalizes `state` and returns the 64-byte digest as immutable `bytes`.
-    pub ref fn finish(ref state: Sha512) -> bytes |> LenEq<Super::DIGEST_LEN> {
+    pub ref fn finish(ref state: Sha512) -> bytes |> LenEquals<Super::DIGEST_LEN> {
         let mut out: [Super::DIGEST_LEN]U8 = [per 0..Super::DIGEST_LEN -> 0]
         write_digest(ref state, mut out, 0)
         Bytes::from_u8(ref out)
@@ -553,7 +553,7 @@ pub mut fn digest_into(
     ref data: []U8,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
+) -> !<U62 |> ValidOffset<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let mut h = Sha512::create()
     Sha512::update(mut h, ref data)
@@ -561,7 +561,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 }
 
 -- Computes one-shot SHA-512 of `data`, returning a 64-byte `bytes` digest.
-pub fn digest(data: bytes) -> bytes |> LenEq<DIGEST_LEN> {
+pub fn digest(data: bytes) -> bytes |> LenEquals<DIGEST_LEN> {
     let mut h = Sha512::create()
     Sha512::update(mut h, data)
     Sha512::finish(ref h)

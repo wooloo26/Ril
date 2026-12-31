@@ -37,7 +37,7 @@ pub mut fn fill(mut dst: [n]U8) @io -> !<(), Error> where -> Len<dst> == Len<Pre
 
 -- Entropy sources return exactly the requested number of bytes or a typed error.
 pub eff Entropy {
-    fn next_bytes(count: Nat) -> !<bytes |> LenEq<count>, Error>
+    fn next_bytes(count: Nat) -> !<bytes |> LenEquals<count>, Error>
 }
 
 pub use Entropy::next_bytes
@@ -134,7 +134,7 @@ pub mut fn shuffle<T>(mut xs: [via]T) @Entropy -> !<(), Error> where -> Len<xs> 
     Ok()
 }
 
-fn host_bytes(count: Nat) @io @gc -> !<bytes |> LenEq<count>, Error> {
+fn host_bytes(count: Nat) @io @gc -> !<bytes |> LenEquals<count>, Error> {
     if count > U62_MAX { return Err(Error::InvalidLength) }
     let mut buf = Array::repeat<U8>(0, count)
     fill(mut buf)?
@@ -415,7 +415,7 @@ pub sub Rng {
 
 pub use Rng::Rng
 
-mut fn rng_bytes(mut rng: Rng, count: Nat) @gc -> !<bytes |> LenEq<count>, Error> {
+mut fn rng_bytes(mut rng: Rng, count: Nat) @gc -> !<bytes |> LenEquals<count>, Error> {
     if count > U62_MAX { return Err(Error::InvalidLength) }
     let mut buf = Array::repeat<U8>(0, count)
     Rng::fill(mut rng, mut buf)

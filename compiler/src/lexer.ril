@@ -56,7 +56,7 @@ type LexerState = .{
     mut modes: []LexMode,
 }
 
-ref fn pos_of(ref st: LexerState) @no(gc) -> int |> WithinLen<st.cur._.data> {
+ref fn pos_of(ref st: LexerState) @no(gc) -> int |> ValidOffset<st.cur._.data> {
     Bytes::Cursor::position(ref st.cur)
 }
 

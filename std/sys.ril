@@ -122,15 +122,15 @@ pub sub Buffer {
     pub fn alloc<T |> Element>(
         n: U62,
         init: T,
-    ) @alloc -> !<Buffer<T> |> LenEq<n>, AllocError>
+    ) @alloc -> !<Buffer<T> |> LenEquals<n>, AllocError>
 
     -- Splits `buf` into disjoint mutable views `[0..mid)` and `[mid..len)` for `body`.
     pub mut fn split_mut<T, R, @E>(
         mut buf: Buffer<T>,
-        mid |> WithinLen<buf>,
+        mid |> ValidOffset<buf>,
         body: linear fn(
-            mut Buffer<T> |> LenEq<mid>,
-            mut Buffer<T> |> LenEq<Len<buf> - mid>,
+            mut Buffer<T> |> LenEquals<mid>,
+            mut Buffer<T> |> LenEquals<Len<buf> - mid>,
         ) @E @no(ctl) &.. -> via R,
     ) @E @no(ctl) -> via(body) R
     where -> Len<buf> == Len<Pre<buf>>

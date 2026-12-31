@@ -4,10 +4,10 @@ use std/core::PopPost
 pub use std/core::Set
 
 -- Creates an empty `Set<T>`.
-pub fn create<T>() @gc -> new Set<T> |> LenEq<0>
+pub fn create<T>() @gc -> new Set<T> |> LenEquals<0>
 
 -- Allocates an empty `Set<T>` with reserved space for at least `capacity` elements.
-pub fn with_capacity<T>(capacity: Nat) @gc -> new Set<T> |> LenEq<0>
+pub fn with_capacity<T>(capacity: Nat) @gc -> new Set<T> |> LenEquals<0>
 
 mut fn insert_raw<T>(mut set: Set<T>, value: T, unit: ()) @gc -> ?()
 where -> in(value, set) && Len<Pre<set>> <= Len<set> && Len<set> <= Len<Pre<set>> + 1

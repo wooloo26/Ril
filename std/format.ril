@@ -83,7 +83,7 @@ fn parse_hex_digit(b: U8) -> -1..=15 {
 pub mut fn write_u32(
     mut dst: [n]U8,
     x: U32,
-) -> !<U62 |> WithinLen<dst>, Error>
+) -> !<U62 |> ValidOffset<dst>, Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let cap = len(ref dst)
     if cap == 0 {
@@ -113,7 +113,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 pub mut fn write_u64(
     mut dst: [n]U8,
     x: U64,
-) -> !<U62 |> WithinLen<dst>, Error>
+) -> !<U62 |> ValidOffset<dst>, Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let cap = len(ref dst)
     if cap == 0 {
@@ -143,7 +143,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 pub mut fn write_i32(
     mut dst: [n]U8,
     x: I32,
-) -> !<U62 |> WithinLen<dst>, Error>
+) -> !<U62 |> ValidOffset<dst>, Error>
 where -> Len<dst> == Len<Pre<dst>> {
     if x >= 0 {
         return write_u32(mut dst, x)
@@ -171,7 +171,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 pub mut fn write_i64(
     mut dst: [n]U8,
     x: I64,
-) -> !<U62 |> WithinLen<dst>, Error>
+) -> !<U62 |> ValidOffset<dst>, Error>
 where -> Len<dst> == Len<Pre<dst>> {
     if x >= 0 {
         return write_u64(mut dst, x)
@@ -199,7 +199,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 pub mut fn write_hex_u32(
     mut dst: [n]U8,
     x: U32,
-) -> !<U62 |> WithinLen<dst>, Error>
+) -> !<U62 |> ValidOffset<dst>, Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let cap = len(ref dst)
     if cap == 0 {
@@ -229,7 +229,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 pub mut fn write_hex_u64(
     mut dst: [n]U8,
     x: U64,
-) -> !<U62 |> WithinLen<dst>, Error>
+) -> !<U62 |> ValidOffset<dst>, Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let cap = len(ref dst)
     if cap == 0 {
@@ -259,7 +259,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 pub mut fn write_bytes(
     mut dst: [n]U8,
     ref src: []U8,
-) -> !<U62 |> WithinLen<dst>, Error>
+) -> !<U62 |> ValidOffset<dst>, Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let count = len(ref src)
     if count > len(ref dst) {
@@ -275,7 +275,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 pub mut fn write_hex(
     mut dst: [n]U8,
     ref src: []U8,
-) -> !<U62 |> WithinLen<dst>, Error>
+) -> !<U62 |> ValidOffset<dst>, Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let count = len(ref src)
     let cap = len(ref dst)
@@ -301,7 +301,7 @@ mut fn write_str_raw(mut dst: [n]U8, text: str) -> -1..=U62_MAX where -> Len<dst
 pub mut fn write_str(
     mut dst: [n]U8,
     text: str,
-) -> !<U62 |> WithinLen<dst>, Error>
+) -> !<U62 |> ValidOffset<dst>, Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let count = write_str_raw(mut dst, text)
     written(count, len(ref dst))
@@ -313,7 +313,7 @@ mut fn write_f64_raw(mut dst: [n]U8, x: f64) -> -1..=U62_MAX where -> Len<dst> =
 pub mut fn write_f64(
     mut dst: [n]U8,
     x: f64,
-) -> !<U62 |> WithinLen<dst>, Error>
+) -> !<U62 |> ValidOffset<dst>, Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let count = write_f64_raw(mut dst, x)
     written(count, len(ref dst))
@@ -325,7 +325,7 @@ mut fn write_f32_raw(mut dst: [n]U8, x: f32) -> -1..=U62_MAX where -> Len<dst> =
 pub mut fn write_f32(
     mut dst: [n]U8,
     x: f32,
-) -> !<U62 |> WithinLen<dst>, Error>
+) -> !<U62 |> ValidOffset<dst>, Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let count = write_f32_raw(mut dst, x)
     written(count, len(ref dst))

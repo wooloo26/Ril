@@ -13,7 +13,7 @@ pub mut fn extract_into(
     ref salt: []U8,
     ref ikm: []U8,
     mut prk_out: [n]U8,
-) -> !<U62 |> WithinLen<prk_out>, Crypto::Error>
+) -> !<U62 |> ValidOffset<prk_out>, Crypto::Error>
 where -> Len<prk_out> == Len<Pre<prk_out>> {
     if len(ref prk_out) < DIGEST_LEN {
         return Err(Crypto::Error::BufferTooSmall)
@@ -43,7 +43,7 @@ pub mut fn expand_into(
     ref info: []U8,
     out_len: U62,
     mut okm_out: [n]U8,
-) -> !<U62 |> WithinLen<okm_out>, Crypto::Error>
+) -> !<U62 |> ValidOffset<okm_out>, Crypto::Error>
 where -> Len<okm_out> == Len<Pre<okm_out>> {
     if len(ref prk) < DIGEST_LEN {
         return Err(Crypto::Error::InvalidKeyLength)
@@ -91,7 +91,7 @@ pub mut fn derive_key_into(
     ref info: []U8,
     out_len: U62,
     mut okm_out: [n]U8,
-) -> !<U62 |> WithinLen<okm_out>, Crypto::Error>
+) -> !<U62 |> ValidOffset<okm_out>, Crypto::Error>
 where -> Len<okm_out> == Len<Pre<okm_out>> {
     let mut prk: [DIGEST_LEN]U8 = [per 0..DIGEST_LEN -> 0]
     write_prk(ref salt, ref ikm, mut prk)
@@ -100,14 +100,15 @@ where -> Len<okm_out> == Len<Pre<okm_out>> {
 }
 
 -- RFC 5869 `HKDF-Extract(salt, ikm)` returning a 32-byte PRK.
-pub fn extract(salt: bytes, ikm: bytes) -> bytes |> LenEq<DIGEST_LEN> {
+pub fn extract(salt: bytes, ikm: bytes) -> bytes |> LenEquals<DIGEST_LEN> {
     let mut prk: [DIGEST_LEN]U8 = [per 0..DIGEST_LEN -> 0]
     write_prk(salt, ikm, mut prk)
     Bytes::from_u8(ref prk)
 }
 
 -- RFC 5869 `HKDF-Expand(prk, info, out_len)` returning `out_len` derived bytes.
-pub fn expand(prk: bytes, info: bytes, out_len: U62) -> !<bytes |> LenEq<out_len>, Crypto::Error> {
+pub fn expand(prk: bytes, info: bytes, out_len: U62)
+    -> !<bytes |> LenEquals<out_len>, Crypto::Error> {
     if out_len > MAX_OUTPUT_LEN {
         return Err(Crypto::Error::InvalidParameter)
     }
@@ -124,7 +125,7 @@ pub fn expand(prk: bytes, info: bytes, out_len: U62) -> !<bytes |> LenEq<out_len
 
 -- Combined HKDF-SHA256 extract-and-expand returning `out_len` derived bytes.
 pub fn derive_key(salt: bytes, ikm: bytes, info: bytes, out_len: U62)
-    -> !<bytes |> LenEq<out_len>, Crypto::Error> {
+    -> !<bytes |> LenEquals<out_len>, Crypto::Error> {
     let prk = extract(salt, ikm)
     expand(prk, info, out_len)
 }

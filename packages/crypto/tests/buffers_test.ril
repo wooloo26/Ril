@@ -11,17 +11,17 @@ fn fixed_width_results_carry_their_lengths_to_callers() -> () {
     let data = bytes"payload"
     let key = bytes"key"
     -- These are checked assignments, including across the package boundary.
-    let a: bytes |> LenEq<32> = Sha256::digest(data)
-    let b: bytes |> LenEq<64> = Sha512::digest(data)
-    let c: bytes |> LenEq<32> = Hmac::sha256(key, data)
-    let d: bytes |> LenEq<64> = Hmac::sha512(key, data)
-    let e: bytes |> LenEq<32> = Hkdf::extract(key, data)
-    let f: bytes |> LenEq<32> = Blake3::hash(data)
+    let a: bytes |> LenEquals<32> = Sha256::digest(data)
+    let b: bytes |> LenEquals<64> = Sha512::digest(data)
+    let c: bytes |> LenEquals<32> = Hmac::sha256(key, data)
+    let d: bytes |> LenEquals<64> = Hmac::sha512(key, data)
+    let e: bytes |> LenEquals<32> = Hkdf::extract(key, data)
+    let f: bytes |> LenEquals<32> = Blake3::hash(data)
     Test::assert_eq([len(a), len(b), len(c), len(d), len(e), len(f)], [32, 64, 32, 64, 32, 32])
     let h = Blake3::Hasher::create()
     let lengths: []U62 = [0, 1, 31, 32, 33, 64, 65]
     per lengths as n {
-        let bytes_out: bytes |> LenEq<n> = Blake3::Hasher::finalize_xof(h, n)
+        let bytes_out: bytes |> LenEquals<n> = Blake3::Hasher::finalize_xof(h, n)
         Test::assert_eq(len(bytes_out), n)
     }
 }

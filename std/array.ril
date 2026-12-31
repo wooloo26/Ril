@@ -31,10 +31,10 @@ pub ref fn contains<T>(ref xs: [via]T, ref target: T) -> bool {
 -- Splits `xs` into disjoint mutable views `[0..mid)` and `[mid..len)` for `body`.
 pub mut fn split_mut<T, R, @E>(
     mut xs: [n]T,
-    mid |> WithinLen<xs>,
+    mid |> ValidOffset<xs>,
     body: linear fn(
-        mut []T |> LenEq<mid>,
-        mut []T |> LenEq<Len<xs> - mid>,
+        mut []T |> LenEquals<mid>,
+        mut []T |> LenEquals<Len<xs> - mid>,
     ) @E @no(ctl) &.. -> via R,
 ) @E @no(ctl) -> via(body) R
 where -> Len<xs> == Len<Pre<xs>>
@@ -60,7 +60,7 @@ pub mut fn clear<T>(mut xs: [via]T) -> () where -> Len<xs> == 0 {
 }
 
 -- Inserts `item` at `index` in `xs`, shifting subsequent elements right.
-pub mut fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) @gc -> ()
+pub mut fn insert<T>(mut xs: [via]T, index |> ValidOffset<xs>, via item: T) @gc -> ()
 where -> Len<xs> == Len<Pre<xs>> + 1 {
     let end_idx = len(ref xs)
     push(mut xs, item)
@@ -165,7 +165,7 @@ pub ref fn last<T>(ref xs: [via]T) -> ref(xs) ?T {
 }
 
 -- Returns a new array containing `n` copies of `value`.
-pub fn repeat<T>(value: T, n: Nat) @gc -> new []T |> LenEq<n> {
+pub fn repeat<T>(value: T, n: Nat) @gc -> new []T |> LenEquals<n> {
     [per 0..n -> value]
 }
 

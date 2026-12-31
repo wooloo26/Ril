@@ -212,7 +212,7 @@ pub type I64 = I64_MIN..=I64_MAX
 pub type fn NonEmpty<xs: T, T |> HasLen> -> bool { Len<xs> > 0 }
 
 -- Exact container length predicate.
-pub type fn LenEq<xs: T, n: int, T |> HasLen> -> bool { Len<xs> == n }
+pub type fn LenEquals<xs: T, n: int, T |> HasLen> -> bool { Len<xs> == n }
 
 -- Equal length predicate across two containers.
 pub type fn SameLen<xs: A, ys: B, A |> HasLen, B |> HasLen> -> bool { Len<xs> == Len<ys> }
@@ -221,7 +221,7 @@ pub type fn SameLen<xs: A, ys: B, A |> HasLen, B |> HasLen> -> bool { Len<xs> ==
 pub type fn InBounds<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..Len<xs>) }
 
 -- Valid cursor or slice boundary (`0 <= i <= Len<xs>`).
-pub type fn WithinLen<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..=Len<xs>) }
+pub type fn ValidOffset<i: int, xs: T, T |> HasLen> -> bool { in(i, 0..=Len<xs>) }
 
 -- Postcondition for popping an element from a `HasLen` container.
 pub type fn PopPost<res: Option<E>, xs: C, E, C |> HasLen> -> bool {

@@ -28,7 +28,7 @@ pkg fn output_size(length: U64) -> !<U62, Error> {
 }
 
 -- Decode only the initialized prefix. Malformed text is never silently dropped.
-pkg ref fn text(ref src: []U8, count |> WithinLen<src>) -> !<str, Error> {
+pkg ref fn text(ref src: []U8, count |> ValidOffset<src>) -> !<str, Error> {
     let data = Bytes::from_slice(ref src, 0, count)
     Option::to_result(String::decode_utf8(data), Error::InvalidInput)
 }

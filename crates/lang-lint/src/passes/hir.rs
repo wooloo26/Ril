@@ -271,7 +271,7 @@ fn is_prelude_reexported_item(module: &str, name: &str) -> bool {
                 | "I64"
                 | "InBounds"
                 | "Len"
-                | "LenEq"
+                | "LenEquals"
                 | "Nat"
                 | "NonEmpty"
                 | "NonZero"
@@ -286,7 +286,7 @@ fn is_prelude_reexported_item(module: &str, name: &str) -> bool {
                 | "U32"
                 | "U62"
                 | "U64"
-                | "WithinLen"
+                | "ValidOffset"
                 | "len"
                 | "panic"
         ),

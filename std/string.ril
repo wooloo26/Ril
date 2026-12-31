@@ -143,7 +143,7 @@ pub sub Cursor {
     }
 
     -- Returns the current UTF-8 byte offset of `c`.
-    pub ref fn position(ref c: Cursor) -> int |> WithinLen<c._.data> {
+    pub ref fn position(ref c: Cursor) -> int |> ValidOffset<c._.data> {
         c._.pos
     }
 

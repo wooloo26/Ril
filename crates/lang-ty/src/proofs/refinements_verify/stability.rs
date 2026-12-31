@@ -58,7 +58,8 @@ impl Checker<'_> {
                     .filter(|r| match r {
                         crate::TypeRefinement::NamedGuard { tf_id, .. } => {
                             let def = self.hir.definition(*tf_id);
-                            def.name.value == "LenEq" && self.hir.is_stdlib_file(def.name.span.file)
+                            def.name.value == "LenEquals"
+                                && self.hir.is_stdlib_file(def.name.span.file)
                         }
                         _ => true,
                     })
@@ -107,7 +108,8 @@ impl Checker<'_> {
                         crate::TypeRefinement::ArrayLen { .. } => true,
                         crate::TypeRefinement::NamedGuard { tf_id, .. } => {
                             let def = self.hir.definition(*tf_id);
-                            def.name.value == "LenEq" && self.hir.is_stdlib_file(def.name.span.file)
+                            def.name.value == "LenEquals"
+                                && self.hir.is_stdlib_file(def.name.span.file)
                         }
                         _ => false,
                     }) =>
@@ -514,7 +516,7 @@ impl Checker<'_> {
             scratch.add_eq(len_atom, Atom::Zero, n as i128);
             return;
         }
-        // Check `Array::repeat(v, count)` / `Array::build(count, f)` / any call with `LenEq` or `[count]T` return!
+        // Check `Array::repeat(v, count)` / `Array::build(count, f)` / any call with `LenEquals` or `[count]T` return!
         let ast = self.ast(env.ctx.file);
         if let Expr::Call { callee, args } = &ast.expr(value_expr).value
             && let Expr::Path(path) = &ast.expr(*callee).value
