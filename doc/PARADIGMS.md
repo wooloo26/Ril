@@ -234,18 +234,19 @@ fn concurrency_demo() -> int {
 
 ## 5. Fast stdlib lookup & workflow
 
-The 35 embedded modules follow the [library design rules](LIBRARIES.md). Run `ril doc std/prelude --expand` to see which names are already in scope.
+The embedded modules follow the [library design rules](LIBRARIES.md). Run `ril doc std/prelude --expand` to see which names are already in scope.
 
 | Group | Modules |
 | --- | --- |
 | Language and target support | `core`, `prelude`, `platform` |
 | Modules re-exported by the prelude | `array`, `bytes`, `ctl`, `float`, `int`, `map`, `math`, `meta`, `option`, `result`, `set`, `string` |
 | Additional collections | `deque`, `heap` |
-| Systems, FFI and concurrency | `bits`, `endian`, `ffi`, `sys`, `parallel`, `sync`, `task`, `async_io` |
+| Fixed-width and buffer operations | `bits`, `endian`, `format` |
+| Systems, FFI and concurrency | `ffi`, `sys`, `fd`, `parallel`, `sync`, `task`, `async_io` |
 | Host capabilities, paths and testing | `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `random`, `os`, `test` |
 
 ```sh
-ril doc std                          # overview of all 35 stdlib modules
+ril doc std                          # overview of all stdlib modules
 ril doc std/array                    # full public API + doc comments
 ril doc std --search split           # search across all stdlib modules
 ril doc std/sys --no gc              # filter @no(gc)-compatible APIs

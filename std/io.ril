@@ -1,4 +1,4 @@
--- Capability-based console I/O (`Output`, `Input`, `Console`) with host and in-memory capture handlers.
+-- Console input and output over stdin, stdout and stderr, with host and capture handlers.
 
 use std/platform
 

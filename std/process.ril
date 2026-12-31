@@ -2,7 +2,6 @@
 
 use std/core::(Sync, U62_MAX)
 use std/platform
-use std/sys
 use std/task
 use std/time
 
@@ -158,8 +157,9 @@ pub fn stderr_text(out: Output) @gc -> ?str {
 
 -- Linear child subprocess handles and lifecycle operations.
 pub sub Child {
+    use std/fd
+    use std/fd::Fd
     use std/platform
-    use std/sys
 
     -- Must-consume handle for a running child process; consume with `wait`, `kill`, or `cleanup`.
     pub linear type(sub) nom Child(int)
@@ -167,9 +167,9 @@ pub sub Child {
     -- Linear bundle pairing a running `Child` with optional streaming pipe descriptors.
     pub type PipedChild = .{
         child: Child,
-        stdin: ?Sys::Io::Fd,
-        stdout: ?Sys::Io::Fd,
-        stderr: ?Sys::Io::Fd,
+        stdin: ?Fd,
+        stdout: ?Fd,
+        stderr: ?Fd,
     }
 
     -- Spawns `command` asynchronously and returns a linear `Child` handle.
@@ -220,7 +220,7 @@ pub sub Child {
         Result::ignore(Super::kill_raw(id))
     }
 
-    -- Spawns `command` with selectable streaming `Sys::Io::Fd` pipe endpoints.
+    -- Spawns `command` with selectable streaming `Fd` pipe endpoints.
     meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
     pub fn spawn_piped(
         command: Super::Command,
@@ -243,15 +243,15 @@ pub sub Child {
             Super::decode_error,
         )?
         let stdin = match raw_in {
-            Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
+            Some(fd) -> Some(Fd::from_raw(fd))
             None -> None
         }
         let stdout = match raw_out {
-            Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
+            Some(fd) -> Some(Fd::from_raw(fd))
             None -> None
         }
         let stderr = match raw_err {
-            Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
+            Some(fd) -> Some(Fd::from_raw(fd))
             None -> None
         }
         Ok(PipedChild.{

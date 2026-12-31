@@ -5,7 +5,7 @@
 -- `Content-Length` combinations to defend against HTTP/1.1 request smuggling.
 
 use std/core::U62_MAX
-use std/sys
+use std/format
 use pkg as Http
 
 -- Resource limits applied while parsing HTTP/1.1 wire messages.
@@ -71,13 +71,13 @@ pub fn find_header_end(buf: bytes) -> ?(0..=(Len<buf> - 4)) {
 -- Parses a non-empty ASCII decimal `U62` integer (rejecting signs, spaces, and overflow).
 pub fn parse_u62_dec(s: str) -> ?U62 {
     let raw = String::encode_utf8(s)
-    Sys::Format::parse_u62(raw, 0, len(raw)) |> Result::to_option()
+    Format::parse_u62(raw, 0, len(raw)) |> Result::to_option()
 }
 
 -- Parses a non-empty ASCII hexadecimal `U62` without a sign or prefix.
 pub fn parse_u62_hex(s: str) -> ?U62 {
     let raw = String::encode_utf8(s)
-    let Ok(value) = Sys::Format::parse_hex_u64(raw, 0, len(raw)) else { return None }
+    let Ok(value) = Format::parse_hex_u64(raw, 0, len(raw)) else { return None }
     if value <= U62_MAX { Some(value) } else { None }
 }
 

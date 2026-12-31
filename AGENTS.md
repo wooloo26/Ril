@@ -12,14 +12,14 @@ Ril is a statically typed, expression-oriented language with static access modes
 
 ## AI quick workflow
 
-- **API lookup**: Run `ril doc std` (all 35 stdlib modules), `ril doc std/<mod>`, `ril doc std --search <q>`, or `ril doc std/<mod> --no gc` instead of reading `std/*.ril` files directly.
+- **API lookup**: Run `ril doc std` (all stdlib modules), `ril doc std/<mod>`, `ril doc std --search <q>`, or `ril doc std/<mod> --no gc` instead of reading `std/*.ril` files directly.
 - **Fast edit-check loop**: Run `ril check --with-lint <target>` (batched multi-stage errors + lints + fix hints in one command) and `ril fix <target>` (auto-fixes call modes, `fn` prefixes, imports, and safe lints, and prints remaining errors).
 - **Verification gates**: `just ci-fast` (fast inner loop), `just doc-check`, `just spec-audit`, `just verify-lang` (examples, doctests, `SPEC.md`/`PARADIGMS.md`/`README.md` sync), `just test-suites`, `just runtime-checks`, and `just formal-verify` (when changing access/Horn semantics).
 
 ## Repository structure
 
 - `doc/` — [`PARADIGMS.md`](doc/PARADIGMS.md) (mental model, cheat sheet, paradigms), [`SPEC.md`](doc/SPEC.md) (canonical language spec & 143 `E0xxx` codes), [`TOOLCHAIN.md`](doc/TOOLCHAIN.md) (CLI, `ril.toml`, targets, FFI artifacts), [`LIBRARIES.md`](doc/LIBRARIES.md) (design rules for the standard library and official packages).
-- `std/` — 35 embedded stdlib modules (`ril doc std`) + `std/tests/`.
+- `std/` — embedded stdlib modules (`ril doc std`) + `std/tests/`.
 - `crates/` — 21 crates: `lang-source` → `lang-abi` → `lang-std-embed` → `lang-syntax` → `lang-hir` → `lang-solver` → `lang-ty` → `lang-access` → `lang-mir` → backends (`native`, `c`, `js`, `py`) & runtimes (`rt-core`, `rt`) → tooling (`session`, `lint`, `driver`, `lsp`, `cli`, `test`).
 - `compiler/` (self-hosted frontend), `packages/` (official libraries), `tests/` (`.ril` suites), `examples/`, `formal/` (Lean 4 proofs), `tools/`, `fuzz/`, `benches/`.
 

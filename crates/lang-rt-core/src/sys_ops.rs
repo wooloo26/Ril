@@ -13,7 +13,7 @@ use crate::{
     tag_small_int, untag_small_int,
 };
 
-/// Normalizes a raw OS errno into Ril's portable negative `Sys::IoErr` wire code:
+/// Normalizes a raw OS errno into Ril's portable negative `Fd::Error` wire code:
 /// `-1` NotFound, `-2` PermissionDenied, `-3` AlreadyExists, `-4` BrokenPipe,
 /// `-5` Interrupted, `-6` WouldBlock, `-7` InvalidFd, `-8` InvalidInput,
 /// `-9` Unsupported, `-10` Cancelled, `-11` Closed, `-100 - errno` OsError(errno).
@@ -54,7 +54,7 @@ pub const fn normalize_sys_io_errno(err: i32) -> i64 {
 }
 
 /// Writes `bytes` to `fd`, retrying `EINTR`, returning partial bytes written on subsequent errors
-/// (e.g. `EAGAIN` on non-blocking fds) or a normalized negative `Sys::IoErr` code if zero bytes were written.
+/// (e.g. `EAGAIN` on non-blocking fds) or a normalized negative `Fd::Error` code if zero bytes were written.
 pub fn sys_write_raw_slice(fd: i32, bytes: &[u8]) -> i64 {
     let mut written_total = 0usize;
     while written_total < bytes.len() {
@@ -79,7 +79,7 @@ pub fn sys_write_raw_slice(fd: i32, bytes: &[u8]) -> i64 {
     written_total as i64
 }
 
-/// Reads into `dst` from `fd`, returning bytes read or a normalized negative `Sys::IoErr` code.
+/// Reads into `dst` from `fd`, returning bytes read or a normalized negative `Fd::Error` code.
 pub fn sys_read_raw_slice(fd: i32, dst: &mut [u8]) -> i64 {
     if dst.is_empty() {
         return 0;
@@ -91,7 +91,7 @@ pub fn sys_read_raw_slice(fd: i32, dst: &mut [u8]) -> i64 {
 }
 
 /// Opens a file path given as raw UTF-8 bytes (no NUL terminator required).
-#[allow(unsafe_code, reason = "POSIX open for Sys::Io::Fd from raw byte slice")]
+#[allow(unsafe_code, reason = "POSIX open for Fd from raw byte slice")]
 pub fn sys_fd_open_raw_slice(path_bytes: &[u8], flags: i64, mode: i64) -> i64 {
     if path_bytes.is_empty() || path_bytes.contains(&0) {
         return -8;
@@ -437,7 +437,7 @@ pub fn sys_read_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) -> 
 }
 
 #[cfg(unix)]
-#[allow(unsafe_code, reason = "POSIX raw fd syscall wrappers for Sys::Io::Fd")]
+#[allow(unsafe_code, reason = "POSIX raw fd syscall wrappers for Fd")]
 mod unix_fd {
     #[repr(C)]
     pub(super) struct PollFd {
@@ -474,7 +474,7 @@ mod unix_fd {
 
 #[allow(
     unsafe_code,
-    reason = "POSIX open for Sys::Io::Fd from ByteSeq (Buffer<U8>, bytes, []U8, [N]U8)"
+    reason = "POSIX open for Fd from ByteSeq (Buffer<U8>, bytes, []U8, [N]U8)"
 )]
 pub fn sys_fd_open(path_val: u64, flags_val: u64, mode_val: u64) -> u64 {
     let (Some(flags), Some(mode)) = (untag_small_int(flags_val), untag_small_int(mode_val)) else {
@@ -565,7 +565,7 @@ pub fn sys_fd_open(path_val: u64, flags_val: u64, mode_val: u64) -> u64 {
     }
 }
 
-#[allow(unsafe_code, reason = "POSIX close for linear Sys::Io::Fd")]
+#[allow(unsafe_code, reason = "POSIX close for linear Fd")]
 pub fn sys_fd_close(fd_val: u64) -> u64 {
     let Some(fd) = untag_small_int(fd_val) else {
         return tag_small_int(-22);
@@ -590,7 +590,7 @@ pub fn sys_fd_close(fd_val: u64) -> u64 {
     }
 }
 
-#[allow(unsafe_code, reason = "POSIX poll for single Sys::Io::Fd")]
+#[allow(unsafe_code, reason = "POSIX poll for single Fd")]
 pub fn sys_fd_poll(fd_val: u64, events_val: u64, timeout_val: u64) -> u64 {
     let (Some(fd), Some(events), Some(timeout_ms)) = (
         untag_small_int(fd_val),
@@ -627,7 +627,7 @@ pub fn sys_fd_poll(fd_val: u64, events_val: u64, timeout_val: u64) -> u64 {
     }
 }
 
-#[allow(unsafe_code, reason = "POSIX fcntl O_NONBLOCK toggle for Sys::Io::Fd")]
+#[allow(unsafe_code, reason = "POSIX fcntl O_NONBLOCK toggle for Fd")]
 pub fn sys_fd_set_nonblocking(fd_val: u64, enabled_val: u64) -> u64 {
     let Some(fd) = untag_small_int(fd_val) else {
         return tag_small_int(-8);
@@ -670,7 +670,7 @@ pub fn sys_fd_set_nonblocking(fd_val: u64, enabled_val: u64) -> u64 {
     }
 }
 
-#[allow(unsafe_code, reason = "POSIX batch poll(2) over []Sys::Io::PollFd")]
+#[allow(unsafe_code, reason = "POSIX batch poll(2) over []Fd::PollFd")]
 pub fn sys_fd_poll_many(fds_val: u64, timeout_val: u64) -> u64 {
     let Some(timeout_ms) = untag_small_int(timeout_val) else {
         return tag_small_int(-8);
@@ -691,7 +691,7 @@ pub fn sys_fd_poll_many(fds_val: u64, timeout_val: u64) -> u64 {
     }
     #[cfg(unix)]
     {
-        // Record layout for `Sys::Io::PollFd = .{ fd, events, var revents }` in alphabetical order:
+        // Record layout for `Fd::PollFd = .{ fd, events, var revents }` in alphabetical order:
         // slot 0 = events, slot 1 = fd, slot 2 = revents.
         let mut stack_pfds = [const {
             unix_fd::PollFd {
@@ -796,7 +796,7 @@ pub fn sys_fd_poll_many(fds_val: u64, timeout_val: u64) -> u64 {
     }
 }
 
-#[allow(unsafe_code, reason = "POSIX ioctl for Sys::Io::Fd device control")]
+#[allow(unsafe_code, reason = "POSIX ioctl for Fd device control")]
 pub fn sys_fd_ioctl(fd_val: u64, req_raw: u64, arg_raw: u64) -> u64 {
     let Some(fd) = untag_small_int(fd_val) else {
         return tag_small_int(-22);
@@ -822,7 +822,7 @@ pub fn sys_fd_ioctl(fd_val: u64, req_raw: u64, arg_raw: u64) -> u64 {
     }
 }
 
-#[allow(unsafe_code, reason = "POSIX fsync for Sys::Io::Fd")]
+#[allow(unsafe_code, reason = "POSIX fsync for Fd")]
 pub fn sys_fd_sync(fd_val: u64) -> u64 {
     let Some(fd) = untag_small_int(fd_val) else {
         return tag_small_int(-8);
@@ -846,7 +846,7 @@ pub fn sys_fd_sync(fd_val: u64) -> u64 {
     }
 }
 
-#[allow(unsafe_code, reason = "POSIX fdatasync for Sys::Io::Fd")]
+#[allow(unsafe_code, reason = "POSIX fdatasync for Fd")]
 pub fn sys_fd_datasync(fd_val: u64) -> u64 {
     let Some(fd) = untag_small_int(fd_val) else {
         return tag_small_int(-8);
@@ -875,7 +875,7 @@ pub fn sys_fd_datasync(fd_val: u64) -> u64 {
 }
 
 /// Performs POSIX `lseek(fd, offset, whence)` (`whence`: `0` = SET, `1` = CUR, `2` = END).
-#[allow(unsafe_code, reason = "POSIX lseek for Sys::Io::Fd")]
+#[allow(unsafe_code, reason = "POSIX lseek for Fd")]
 pub fn sys_fd_seek(fd_val: u64, off_raw: u64, whence_val: u64) -> u64 {
     let (Some(fd), Some(whence)) = (untag_small_int(fd_val), untag_small_int(whence_val)) else {
         return tag_small_int(-8);
@@ -907,7 +907,7 @@ pub fn sys_fd_seek(fd_val: u64, off_raw: u64, whence_val: u64) -> u64 {
 }
 
 /// Performs POSIX `pread(fd, dst, file_offset)` without modifying `fd`'s cursor.
-#[allow(unsafe_code, reason = "POSIX pread for Sys::Io::Fd")]
+#[allow(unsafe_code, reason = "POSIX pread for Fd")]
 pub fn sys_fd_read_at_raw_slice(fd: i32, dst: &mut [u8], file_offset: i64) -> i64 {
     if file_offset < 0 {
         return -8;
@@ -933,7 +933,7 @@ pub fn sys_fd_read_at_raw_slice(fd: i32, dst: &mut [u8], file_offset: i64) -> i6
 }
 
 /// Performs POSIX `pwrite(fd, src, file_offset)` without modifying `fd`'s cursor.
-#[allow(unsafe_code, reason = "POSIX pwrite for Sys::Io::Fd")]
+#[allow(unsafe_code, reason = "POSIX pwrite for Fd")]
 pub fn sys_fd_write_at_raw_slice(fd: i32, src: &[u8], file_offset: i64) -> i64 {
     if file_offset < 0 {
         return -8;
@@ -1237,7 +1237,7 @@ pub fn sys_fd_write_at(
 }
 
 /// Performs POSIX `ftruncate(fd, size)`.
-#[allow(unsafe_code, reason = "POSIX ftruncate for Sys::Io::Fd")]
+#[allow(unsafe_code, reason = "POSIX ftruncate for Fd")]
 pub fn sys_fd_truncate(fd_val: u64, size_val: u64) -> u64 {
     let (Some(fd), Some(size)) = (untag_small_int(fd_val), untag_small_int(size_val)) else {
         return tag_small_int(-8);
@@ -1266,7 +1266,7 @@ pub fn sys_fd_truncate(fd_val: u64, size_val: u64) -> u64 {
 }
 
 /// Queries the byte size of seekable `fd` without disturbing its cursor.
-#[allow(unsafe_code, reason = "POSIX lseek save/restore for Sys::Io::Fd size")]
+#[allow(unsafe_code, reason = "POSIX lseek save/restore for Fd size")]
 pub fn sys_fd_size(fd_val: u64) -> u64 {
     let Some(fd) = untag_small_int(fd_val) else {
         return tag_small_int(-8);
@@ -1455,7 +1455,7 @@ fn mmap_unlock() {
 
 #[allow(
     unsafe_code,
-    reason = "zero-alloc fixed 64-slot mmap descriptor table for linear Sys::Io::Mmap"
+    reason = "zero-alloc fixed 64-slot mmap descriptor table for linear Sys::Mmap"
 )]
 pub fn sys_mmap_fd(fd_val: u64, off_raw: u64, len_val: u64, writable_val: u64) -> u64 {
     let (Some(fd), Some(len_i)) = (untag_small_int(fd_val), untag_small_int(len_val)) else {
@@ -1534,7 +1534,7 @@ pub fn sys_mmap_fd(fd_val: u64, off_raw: u64, len_val: u64, writable_val: u64) -
 
 #[allow(
     unsafe_code,
-    reason = "unmaps and frees a linear Sys::Io::Mmap descriptor slot"
+    reason = "unmaps and frees a linear Sys::Mmap descriptor slot"
 )]
 pub fn sys_munmap(id_val: u64) -> u64 {
     let Some(id) = untag_small_int(id_val) else {
@@ -1579,7 +1579,7 @@ pub fn sys_munmap(id_val: u64) -> u64 {
     }
 }
 
-#[allow(unsafe_code, reason = "queries length of active Sys::Io::Mmap slot")]
+#[allow(unsafe_code, reason = "queries length of active Sys::Mmap slot")]
 pub fn sys_mmap_len(id_val: u64) -> u64 {
     let Some(id) = untag_small_int(id_val) else {
         return tag_small_int(0);
@@ -1604,7 +1604,7 @@ pub fn sys_mmap_len(id_val: u64) -> u64 {
 
 #[allow(
     unsafe_code,
-    reason = "volatile byte copy from Sys::Io::Mmap into any MutByteSeq"
+    reason = "volatile byte copy from Sys::Mmap into any MutByteSeq"
 )]
 pub fn sys_mmap_read_into(id_val: u64, off_val: u64, dst_val: u64, count_val: u64) -> u64 {
     let (Some(id), Some(off_i), Some(count_i)) = (
@@ -1697,7 +1697,7 @@ pub fn sys_mmap_read_into(id_val: u64, off_val: u64, dst_val: u64, count_val: u6
 
 #[allow(
     unsafe_code,
-    reason = "volatile byte copy from raw Rust byte slice into writable Sys::Io::Mmap"
+    reason = "volatile byte copy from raw Rust byte slice into writable Sys::Mmap"
 )]
 pub fn sys_mmap_write_raw_slice(id_val: u64, off_val: u64, src: &[u8], count_val: u64) -> u64 {
     let (Some(id), Some(off_i), Some(count_i)) = (
@@ -1746,7 +1746,7 @@ pub fn sys_mmap_write_raw_slice(id_val: u64, off_val: u64, src: &[u8], count_val
 
 #[allow(
     unsafe_code,
-    reason = "volatile byte copy from any ByteSeq into writable Sys::Io::Mmap"
+    reason = "volatile byte copy from any ByteSeq into writable Sys::Mmap"
 )]
 pub fn sys_mmap_write_from(id_val: u64, off_val: u64, src_val: u64, count_val: u64) -> u64 {
     let (Some(id), Some(off_i), Some(count_i)) = (
@@ -1858,7 +1858,7 @@ pub fn sys_mmap_write_from(id_val: u64, off_val: u64, src_val: u64, count_val: u
     }
 }
 
-#[allow(unsafe_code, reason = "OS CSPRNG entropy fill for Sys::Random::fill")]
+#[allow(unsafe_code, reason = "OS CSPRNG entropy fill for Random::fill")]
 fn fill_os_random_slice(dst: &mut [u8]) -> i64 {
     if dst.is_empty() {
         return 0;
@@ -1940,7 +1940,7 @@ fn fill_os_random_slice(dst: &mut [u8]) -> i64 {
 
 #[allow(
     unsafe_code,
-    reason = "fills any MutByteSeq layout with OS CSPRNG bytes for Sys::Random::fill"
+    reason = "fills any MutByteSeq layout with OS CSPRNG bytes for Random::fill"
 )]
 pub fn sys_random_fill(dst_val: u64) -> u64 {
     if (dst_val & SMALL_INT_TAG) != 0 {
@@ -2347,7 +2347,7 @@ pub fn sys_bytes_copy_slice(
 /// Returns tagged byte count on success, or `-1` (`BufferTooSmall`) if `src.len()` exceeds capacity.
 #[allow(
     unsafe_code,
-    reason = "copies bytes into any MutByteSeq layout for Sys::Format::{write_str, write_f64, write_f32}"
+    reason = "copies bytes into any MutByteSeq layout for Format::{write_str, write_f64, write_f32}"
 )]
 pub fn sys_copy_slice_to_dst(dst_val: u64, src: &[u8]) -> u64 {
     let n = src.len();
@@ -2409,7 +2409,7 @@ pub fn sys_copy_slice_to_dst(dst_val: u64, src: &[u8]) -> u64 {
 
 #[allow(
     unsafe_code,
-    reason = "reads static UTF-8 text object in zero-GC Sys::Format::write_str"
+    reason = "reads static UTF-8 text object in zero-GC Format::write_str"
 )]
 pub fn sys_str_copy_bytes(dst_val: u64, str_val: u64) -> u64 {
     if str_val == 0 || (str_val & 7) != 0 {

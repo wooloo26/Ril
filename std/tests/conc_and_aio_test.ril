@@ -6,6 +6,8 @@
 
 use std/async_io
 use std/bits
+use std/fd
+use std/fd::Fd
 use std/net
 use std/parallel
 use std/platform
@@ -383,14 +385,14 @@ mut fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
-fn open_path(text: bytes, flags: I32, mode: U32) @io -> !<Sys::Io::Fd, Sys::Io::Error> {
+fn open_path(text: bytes, flags: I32, mode: U32) @io -> !<Fd, Fd::Error> {
     let n = len(text)
     let Ok(mut path) = Sys::Buffer::alloc<U8>(n, 0) else {
-        return Err(Sys::Io::Error::InvalidInput)
+        return Err(Fd::Error::InvalidInput)
     }
     defer Sys::Buffer::free(path)
     fill_ascii(mut path, text)
-    Sys::Io::open(ref path, flags, mode)
+    Fd::open(ref path, flags, mode)
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
@@ -400,10 +402,10 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
 
     AsyncIo::simulate(50, bytes"ring_dma", \-> {
         -- 1. Normal completion: `AsyncIo::finish(op)` disarms `defer(op) AsyncIo::cancel(op)`.
-        let Ok(fd) = open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) else {
+        let Ok(fd) = open_path(bytes"/dev/null", Fd::O_RDONLY, 0) else {
             panic("failed to open /dev/null")
         }
-        defer Sys::Io::close(fd)
+        defer Fd::close(fd)
         let Ok(buf) = Sys::Buffer::alloc<U8>(16, 0) else {
             panic("alloc buf failed")
         }
@@ -428,10 +430,10 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
     -- 2. Timeout unwind: `defer(op) AsyncIo::cancel(op)` reclaims & frees `buf`!
     let timed = Time::sleep_budget(10, \-> {
         AsyncIo::simulate(50, bytes"ring_dma", \-> {
-            let Ok(fd2) = open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) else {
+            let Ok(fd2) = open_path(bytes"/dev/null", Fd::O_RDONLY, 0) else {
                 panic("failed to open /dev/null")
             }
-            defer Sys::Io::close(fd2)
+            defer Fd::close(fd2)
             let Ok(buf2) = Sys::Buffer::alloc<U8>(16, 0) else {
                 panic("alloc buf2 failed")
             }
@@ -460,14 +462,14 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 meta[Test::Case, Test::tag("io")]
 fn test_ring_with_host_real_file_write_and_read() @io -> () {
-    let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
+    let flags = meta (Fd::O_RDWR + Fd::O_CREAT + Fd::O_TRUNC)
     with AsyncIo::host()
 
     {
         let Ok(wfd) = open_path(bytes"/tmp/ril_aio_host_test.bin", flags, 420) else {
             panic("open write failed")
         }
-        defer Sys::Io::close(wfd)
+        defer Fd::close(wfd)
         let Ok(mut wbuf) = Sys::Buffer::alloc<U8>(8, 0) else {
             panic("alloc wbuf failed")
         }
@@ -488,10 +490,10 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
     }
 
     {
-        let Ok(rfd) = open_path(bytes"/tmp/ril_aio_host_test.bin", Sys::Io::O_RDONLY, 0) else {
+        let Ok(rfd) = open_path(bytes"/tmp/ril_aio_host_test.bin", Fd::O_RDONLY, 0) else {
             panic("open read failed")
         }
-        defer Sys::Io::close(rfd)
+        defer Fd::close(rfd)
         let Ok(rbuf) = Sys::Buffer::alloc<U8>(8, 0) else {
             panic("alloc rbuf failed")
         }
@@ -615,10 +617,10 @@ fn test_ring_with_host_cooperative_in_conc() @io -> () {
 
         let Ok(wfd) = open_path(
             bytes"/tmp/ril_aio_conc_coop.bin",
-            Sys::Io::O_WRONLY | Sys::Io::O_CREAT | Sys::Io::O_TRUNC,
+            Fd::O_WRONLY | Fd::O_CREAT | Fd::O_TRUNC,
             0o644,
         ) else { panic("open write failed") }
-        defer Sys::Io::close(wfd)
+        defer Fd::close(wfd)
         let Ok(mut wbuf) = Sys::Buffer::alloc<U8>(6, 0) else {
             panic("alloc wbuf failed")
         }
@@ -819,7 +821,7 @@ meta[Platform::Targets::(["native"])]
 meta[Test::Case, Test::tag("io")]
 fn test_piped_child_wait_fd_poll_many_and_host_signal() @io -> () {
     Task::host(\-> {
-        -- 1. `Process::spawn_piped` + `Sys::Io::set_nonblocking` + `Task::wait_fd` + `Task::timeout` + `poll_many`.
+        -- 1. `Process::spawn_piped` + `Fd::set_nonblocking` + `Task::wait_fd` + `Task::timeout` + `poll_many`.
         let piped = match Process::Child::spawn_piped(
             Process::Command::(.{
                 program: "sh",
@@ -834,19 +836,19 @@ fn test_piped_child_wait_fd_poll_many_and_host_signal() @io -> () {
         let .{ child, stdin: opt_in, stdout: opt_out, stderr: opt_err } = piped
         defer(child) Process::Child::cleanup(child)
         if let Some(efd) = opt_err {
-            Sys::Io::close(efd)
+            Fd::close(efd)
         }
         let Some(in_fd) = opt_in else { panic("missing stdin pipe") }
-        defer(in_fd) Sys::Io::close(in_fd)
+        defer(in_fd) Fd::close(in_fd)
         let Some(out_fd) = opt_out else { panic("missing stdout pipe") }
-        defer Sys::Io::close(out_fd)
+        defer Fd::close(out_fd)
 
-        match Sys::Io::set_nonblocking(ref out_fd, true) {
+        match Fd::set_nonblocking(ref out_fd, true) {
             Ok() -> ()
             Err(_) -> panic("set_nonblocking failed")
         }
         -- Before writing to stdin, stdout is not readable; `Task::timeout` cancels `Task::wait_fd`!
-        match Task::timeout(30, \-> Task::wait_fd(ref out_fd, Sys::Io::POLLIN)) {
+        match Task::timeout(30, \-> Task::wait_fd(ref out_fd, Fd::POLLIN)) {
             Time::Timeout::TimedOut -> ()
             Time::Timeout::Completed(r) -> {
                 match r {
@@ -857,43 +859,43 @@ fn test_piped_child_wait_fd_poll_many_and_host_signal() @io -> () {
         }
 
         -- Send payload into child's stdin and close write end so `read` finishes.
-        match Sys::Io::write(ref in_fd, bytes"hello_pipe\n", 0, 11) {
+        match Fd::write(ref in_fd, bytes"hello_pipe\n", 0, 11) {
             Ok(n) -> n
-            Err(_) -> panic("Sys::Io::write to stdin pipe failed")
+            Err(_) -> panic("Fd::write to stdin pipe failed")
         }
-        Sys::Io::close(in_fd)
+        Fd::close(in_fd)
 
         -- Wait cooperatively for child's stdout to become readable.
-        let rev = match Task::timeout(2000, \-> Task::wait_fd(ref out_fd, Sys::Io::POLLIN)) {
+        let rev = match Task::timeout(2000, \-> Task::wait_fd(ref out_fd, Fd::POLLIN)) {
             Time::Timeout::Completed(Ok(r)) -> r
             Time::Timeout::Completed(Err(_)) -> panic("wait_fd returned io err")
             Time::Timeout::TimedOut -> panic("wait_fd timed out waiting for child stdout")
         }
-        Test::assert_eq((rev & Sys::Io::POLLIN) != 0, true)
+        Test::assert_eq((rev & Fd::POLLIN) != 0, true)
 
-        -- Also verify synchronous batch `Sys::Io::poll_many` sees `POLLIN` on `out_fd`.
-        let mut pfds: []Sys::Io::PollFd = [
-            Sys::Io::PollFd.{
-                fd: Sys::Io::raw_fd(ref out_fd),
-                events: Sys::Io::POLLIN,
+        -- Also verify synchronous batch `Fd::poll_many` sees `POLLIN` on `out_fd`.
+        let mut pfds: []Fd::PollFd = [
+            Fd::PollFd.{
+                fd: Fd::raw(ref out_fd),
+                events: Fd::POLLIN,
                 var revents: 0,
             },
         ]
-        let Ok(ready_n) = Sys::Io::poll_many(mut pfds, 100) else {
-            panic("Sys::Io::poll_many failed")
+        let Ok(ready_n) = Fd::poll_many(mut pfds, 100) else {
+            panic("Fd::poll_many failed")
         }
         Test::assert_eq(ready_n, 1)
         let Some(entry) = pfds?[0] else {
             panic("missing pfds[0]")
         }
-        Test::assert_eq((entry.revents & Sys::Io::POLLIN) != 0, true)
+        Test::assert_eq((entry.revents & Fd::POLLIN) != 0, true)
 
         let Ok(mut rbuf) = Sys::Buffer::alloc<U8>(32, 0) else {
             panic("alloc rbuf failed")
         }
         defer Sys::Buffer::free(rbuf)
-        let Ok(got_n) = Sys::Io::read(ref out_fd, mut rbuf, 0, 32) else {
-            panic("Sys::Io::read from stdout pipe failed")
+        let Ok(got_n) = Fd::read(ref out_fd, mut rbuf, 0, 32) else {
+            panic("Fd::read from stdout pipe failed")
         }
         Test::assert_eq(got_n, 15)
         Test::assert_eq(rbuf?[0], Some(101)) -- 'e'

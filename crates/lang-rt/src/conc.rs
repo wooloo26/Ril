@@ -507,7 +507,7 @@ pub(crate) fn yield_wait_fd(rt: &mut Runtime, fd: i32, events: i16) -> bool {
 }
 
 /// Cooperatively waits for `fd` to become ready for `events`, returning `revents >= 0` or a
-/// normalized negative `Sys::IoErr` wire code (`-7` InvalidFd on `POLLNVAL`, `-9` Unsupported).
+/// normalized negative `Fd::Error` wire code (`-7` InvalidFd on `POLLNVAL`, `-9` Unsupported).
 pub(crate) fn conc_wait_fd(rt: &mut Runtime, fd_val: Value, events_val: Value) -> Value {
     let Some(fd_i) = fd_val.small_int() else {
         return rt.gc.int_i64(-8);

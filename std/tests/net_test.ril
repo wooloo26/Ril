@@ -2,6 +2,7 @@
 -- with `@Time::Sleep` latency, `Time::sleep_budget` cancellation, zero-copy `Net::tcp_read_into`,
 -- periodic UDP drops, flat `Net::Error`, plus real OS loopback `Net::host`).
 
+use std/fd
 use std/fs
 use std/net
 use std/path
@@ -303,7 +304,7 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
             match Net::unix_into_fd(uc) {
                 Err(Net::Error::Unsupported) -> ()
                 Ok(fd) -> {
-                    Sys::Io::close(fd)
+                    Fd::close(fd)
                     panic("expected Unsupported for simulated UnixStream")
                 }
                 Err(_) -> panic("expected Unsupported for simulated UnixStream")
@@ -358,12 +359,12 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
             Ok(f) -> f
             Err(e) -> panic(Net::message(e))
         }
-        defer Sys::Io::close(ts_fd)
+        defer Fd::close(ts_fd)
         match Net::Tcp::write(ref tc, bytes"fd_ok") {
             Ok(n) -> n
             Err(e) -> panic(Net::message(e))
         }
-        match Task::timeout(1000, \-> Task::wait_fd(ref ts_fd, Sys::Io::POLLIN)) {
+        match Task::timeout(1000, \-> Task::wait_fd(ref ts_fd, Fd::POLLIN)) {
             Time::Timeout::Completed(Ok(r)) -> r
             _ -> panic("expected ts_fd POLLIN")
         }
@@ -371,8 +372,8 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
             panic("alloc tbuf failed")
         }
         defer Sys::Buffer::free(tbuf)
-        let Ok(tn) = Sys::Io::read(ref ts_fd, mut tbuf, 0, 5) else {
-            panic("Sys::Io::read on tcp_into_fd failed")
+        let Ok(tn) = Fd::read(ref ts_fd, mut tbuf, 0, 5) else {
+            panic("Fd::read on tcp_into_fd failed")
         }
         Test::assert_eq(tn, 5)
         Test::assert_eq(tbuf?[0], Some(102)) -- 'f'
@@ -408,8 +409,8 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
             Ok(f) -> f
             Err(e) -> panic(Net::message(e))
         }
-        defer Sys::Io::close(us_fd)
-        match Task::timeout(1000, \-> Task::wait_fd(ref us_fd, Sys::Io::POLLIN)) {
+        defer Fd::close(us_fd)
+        match Task::timeout(1000, \-> Task::wait_fd(ref us_fd, Fd::POLLIN)) {
             Time::Timeout::Completed(Ok(r)) -> r
             _ -> panic("expected us_fd POLLIN")
         }
@@ -417,13 +418,13 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
             panic("alloc ubuf failed")
         }
         defer Sys::Buffer::free(ubuf)
-        let Ok(un) = Sys::Io::read(ref us_fd, mut ubuf, 0, 8) else {
-            panic("Sys::Io::read on unix_into_fd failed")
+        let Ok(un) = Fd::read(ref us_fd, mut ubuf, 0, 8) else {
+            panic("Fd::read on unix_into_fd failed")
         }
         Test::assert_eq(un, 8)
-        match Sys::Io::write(ref us_fd, ref ubuf, 0, 8) {
+        match Fd::write(ref us_fd, ref ubuf, 0, 8) {
             Ok(n) -> n
-            Err(_) -> panic("Sys::Io::write on unix_into_fd failed")
+            Err(_) -> panic("Fd::write on unix_into_fd failed")
         }
         Test::assert_eq(Task::await(cli_task), "AF_UNIX!")
     })

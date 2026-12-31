@@ -1,6 +1,8 @@
 -- Capability-based DNS, TCP, UDP, and Unix domain networking with host bridges and virtual simulation.
 
 use std/core::(I32_MAX, I32_MIN, U16_MAX, U62_MAX, U64_MAX)
+use std/fd
+use std/fd::Fd
 use std/platform
 use std/sys
 use std/time
@@ -268,17 +270,17 @@ pub eff Network = Dns + Tcp + Udp
 
 pub use Dns::resolve
 
--- Transfers a host `TcpStream` into a linear `Sys::Io::Fd`; fails with `Error::Unsupported` on simulated streams.
+-- Transfers a host `TcpStream` into a linear `Fd`; fails with `Error::Unsupported` on simulated streams.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub fn tcp_into_fd(
     stream: TcpStream,
     nonblocking: bool = false,
-) @io @gc -> !<Sys::Io::Fd, Error> {
+) @io @gc -> !<Fd, Error> {
     let TcpStream::(id) = stream
     match tcp_into_fd_raw(id, nonblocking) {
         Ok(raw) ->
             if in(raw, 0..=I32_MAX) {
-                Ok(Sys::Io::from_raw_fd(raw))
+                Ok(Fd::from_raw(raw))
             } else {
                 Err(Error::InvalidInput)
             }
@@ -286,17 +288,17 @@ pub fn tcp_into_fd(
     }
 }
 
--- Transfers a host `UnixStream` into a linear `Sys::Io::Fd`; fails with `Error::Unsupported` on simulated streams.
+-- Transfers a host `UnixStream` into a linear `Fd`; fails with `Error::Unsupported` on simulated streams.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub fn unix_into_fd(
     stream: UnixStream,
     nonblocking: bool = false,
-) @io @gc -> !<Sys::Io::Fd, Error> {
+) @io @gc -> !<Fd, Error> {
     let UnixStream::(id) = stream
     match unix_into_fd_raw(id, nonblocking) {
         Ok(raw) ->
             if in(raw, 0..=I32_MAX) {
-                Ok(Sys::Io::from_raw_fd(raw))
+                Ok(Fd::from_raw(raw))
             } else {
                 Err(Error::InvalidInput)
             }

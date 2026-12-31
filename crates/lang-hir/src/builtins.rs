@@ -1356,7 +1356,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             NONE,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "write_bytes_raw",
             Runtime,
             Some(Op::SysWriteBuf),
@@ -1364,7 +1364,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "read_bytes_raw",
             Runtime,
             Some(Op::SysReadBuf),
@@ -1372,7 +1372,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_open_raw",
             Runtime,
             Some(Op::SysFdOpen),
@@ -1380,7 +1380,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_close_raw",
             Runtime,
             Some(Op::SysFdClose),
@@ -1388,7 +1388,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_poll_raw",
             Runtime,
             Some(Op::SysFdPoll),
@@ -1396,7 +1396,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_set_nonblocking_raw",
             Runtime,
             Some(Op::SysFdSetNonblocking),
@@ -1404,7 +1404,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             NONE,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_poll_many_raw",
             Runtime,
             Some(Op::SysFdPollMany),
@@ -1412,7 +1412,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_ioctl_raw",
             Runtime,
             Some(Op::SysFdIoctl),
@@ -1420,7 +1420,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_sync_raw",
             Runtime,
             Some(Op::SysFdSync),
@@ -1428,7 +1428,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_datasync_raw",
             Runtime,
             Some(Op::SysFdDatasync),
@@ -1436,7 +1436,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_ioctl_bytes_raw",
             Runtime,
             Some(Op::SysFdIoctlBytes),
@@ -1444,7 +1444,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_seek_raw",
             Runtime,
             Some(Op::SysFdSeek),
@@ -1452,7 +1452,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_read_at_raw",
             Runtime,
             Some(Op::SysFdReadAt),
@@ -1460,7 +1460,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_write_at_raw",
             Runtime,
             Some(Op::SysFdWriteAt),
@@ -1468,7 +1468,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_truncate_raw",
             Runtime,
             Some(Op::SysFdTruncate),
@@ -1476,7 +1476,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
-            "Sys::Io",
+            "Fd::Native",
             "fd_size_raw",
             Runtime,
             Some(Op::SysFdSize),
@@ -1532,7 +1532,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             NONE,
         ),
         prim(
-            "Sys::Format",
+            "Format",
             "write_str_raw",
             Runtime,
             Some(Op::SysStrCopyBytes),
@@ -1540,7 +1540,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             NONE,
         ),
         prim(
-            "Sys::Format",
+            "Format",
             "write_f64_raw",
             Runtime,
             Some(Op::SysFormatF64),
@@ -1548,7 +1548,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             NONE,
         ),
         prim(
-            "Sys::Format",
+            "Format",
             "write_f32_raw",
             Runtime,
             Some(Op::SysFormatF32),
@@ -2648,8 +2648,7 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
         ("Sys", "Buffer") => Some("Sys::Buffer"),
         ("Sys", "Arena") => Some("Sys::Arena"),
         ("Sys", "Atomic") => Some("Sys::Atomic"),
-        ("Sys", "Format") => Some("Sys::Format"),
-        ("Sys", "Io") => Some("Sys::Io"),
+        ("Fd", "Native") => Some("Fd::Native"),
         ("Sys", "Mmap") => Some("Sys::Mmap"),
         ("Sys", "Mmio") => Some("Sys::Mmio"),
         ("Sys", "Static") => Some("Sys::Static"),

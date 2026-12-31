@@ -1339,7 +1339,7 @@ impl Checker<'_> {
                     return ResolvedCallee::EarlyReturn(Ty::Unknown);
                 }
                 DefinitionKind::Function => {
-                    self.check_target_availability(env, id, callee.span);
+                    self.check_target_availability(env, id, callee.span, path);
                     let args = path
                         .and_then(|p| p.segments.last())
                         .map_or(&[][..], |p| p.arguments.as_slice());

@@ -2,7 +2,9 @@
 
 use std/deque
 use std/endian
+use std/fd
 use std/ffi
+use std/format
 use std/heap
 use std/platform
 use std/random
@@ -400,9 +402,9 @@ fn phase5_stdlib_refactors_and_helpers() -> () {
     assert_eq(groups?["a"], Some([10, 20]))
 
     -- Error message helpers
-    assert(len(Sys::Format::message(Sys::Format::Error::BufferTooSmall)) > 0)
+    assert(len(Format::message(Format::Error::BufferTooSmall)) > 0)
     meta if Platform::IS_C_FAMILY {
-        assert(len(Sys::Io::message(Sys::Io::Error::NotFound)) > 0)
+        assert(len(Fd::message(Fd::Error::NotFound)) > 0)
     }
     assert(len(Random::message(Random::Error::Unsupported)) > 0)
     assert(len(Ffi::fault_message(Ffi::Fault::InvalidHandle)) > 0)

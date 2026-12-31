@@ -11,6 +11,8 @@ use lang_test::{Stage, Unit, VirtualPackage, run_worker};
 fn nogc_aot_binary_runs_and_strips_gc_runtime_symbols() -> Result<(), String> {
     let source = r#"
 use std/bits
+use std/fd
+use std/format
 use std/sys
 
 fn compute(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
@@ -24,10 +26,10 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     defer Sys::Buffer::free(buf)
 
     let val = compute(10, 5)
-    match Sys::Format::write_u32(mut buf, val) {
+    match Format::write_u32(mut buf, val) {
         Ok(n) -> {
-            let _ = Result::to_option(Sys::Io::write_stdout(ref buf, 0, n))
-            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+            let _ = Result::to_option(Fd::write_stdout(ref buf, 0, n))
+            let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
         }
         Err(_) -> ()
     }
@@ -237,6 +239,8 @@ fn main() -> () {
 #[test]
 fn packed_sys_buf_and_proved_ops_in_nogc_aot() -> Result<(), String> {
     let source = r#"
+use std/fd
+use std/format
 use std/sys
 
 ref fn sum_proved(n |> 1..=16, ref xs: [n]U32) @no(gc, panic, abort, diverge) -> U32 {
@@ -281,10 +285,10 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
 
     let total: int = arr_sum + (v_i8_1 + v_i8_2 - v_i8_0) + (v_i32_1 + v_i32_0)
     if total >= 0 && total <= 0xFFFFFFFF {
-        match Sys::Format::write_u32(mut b_u8, total) {
+        match Format::write_u32(mut b_u8, total) {
             Ok(n) -> {
-                let _ = Result::to_option(Sys::Io::write_stdout(ref b_u8, 0, n))
-                let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+                let _ = Result::to_option(Fd::write_stdout(ref b_u8, 0, n))
+                let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
             }
             Err(_) -> ()
         }
@@ -339,6 +343,8 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
 #[test]
 fn fixed_stack_array_and_arena_helper_run_in_nogc_aot_without_gc() -> Result<(), String> {
     let source = r#"
+use std/fd
+use std/format
 use std/sys
 
 fn make_grid(n |> 1..=64) -> new []U32 {
@@ -384,10 +390,10 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
     let res = compute_stack_and_arena()
-    match Sys::Format::write_u32(mut out, res) {
+    match Format::write_u32(mut out, res) {
         Ok(n) -> {
-            let _ = Result::to_option(Sys::Io::write_stdout(ref out, 0, n))
-            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+            let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
+            let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
         }
         Err(_) -> ()
     }
@@ -469,6 +475,8 @@ fn main() -> () {
 #[test]
 fn layer2_arena_scope_runs_in_nogc_aot_with_nesting_and_overflow() -> Result<(), String> {
     let source = r#"
+use std/fd
+use std/format
 use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
@@ -534,10 +542,10 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
     let res = run_arena()
-    match Sys::Format::write_u32(mut out, res) {
+    match Format::write_u32(mut out, res) {
         Ok(n) -> {
-            let _ = Result::to_option(Sys::Io::write_stdout(ref out, 0, n))
-            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+            let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
+            let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
         }
         Err(_) -> ()
     }
@@ -718,6 +726,7 @@ fn hardened_sys_buf_f64_proved_ops_bits_and_endian_in_nogc_aot() -> Result<(), S
 use std/meta
 use std/bits
 use std/endian
+use std/fd
 use std/sys
 
 type(sub) nom Score(f64)
@@ -875,7 +884,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     if e2 != 0 {
         Sys::exit_immediate(e2)
     }
-    let _ = Result::to_option(Sys::Io::write_stdout(bytes"OK\n", 0, 3))
+    let _ = Result::to_option(Fd::write_stdout(bytes"OK\n", 0, 3))
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
@@ -1028,6 +1037,8 @@ fn native_nogc_aot_safe_decl_c_and_compile_time_guards() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let ril_src = r#"
 use std/ffi
+use std/fd
+use std/format
 use std/sys
 
 ffi(c) Host {
@@ -1046,10 +1057,10 @@ fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> U16 {
 fn emit_u32(v |> U32) @io @no(gc, panic, abort, diverge) -> () {
     let Ok(mut b) = Sys::Buffer::alloc<U8>(32, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(b)
-    match Sys::Format::write_u32(mut b, v) {
+    match Format::write_u32(mut b, v) {
         Ok(n) -> {
-            let _ = Result::to_option(Sys::Io::write_stdout(ref b, 0, n))
-            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+            let _ = Result::to_option(Fd::write_stdout(ref b, 0, n))
+            let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
         }
         Err(_) -> ()
     }
@@ -1234,6 +1245,8 @@ fn main() -> () {}
 #[test]
 fn match_type_refined_aliases_and_unified_buffer_len() -> Result<(), String> {
     let source = r#"
+use std/fd
+use std/format
 use std/sys
 
 meta fn tag_of<T>() -> int {
@@ -1268,10 +1281,10 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
     if 0 <= total && total <= 4294967295 {
-        match Sys::Format::write_u32(mut out, total) {
+        match Format::write_u32(mut out, total) {
             Ok(n) -> {
-                let _ = Result::to_option(Sys::Io::write_stdout(ref out, 0, n))
-                let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+                let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
+                let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
             }
             Err(_) -> ()
         }
@@ -1307,6 +1320,8 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
 #[test]
 fn file_level_no_gc_proof_bridges_and_nostd_tiny_binary() -> Result<(), String> {
     let source = r#"
+use std/fd
+use std/format
 use std/sys
 
 @no(gc)
@@ -1348,10 +1363,10 @@ fn main() @io -> () {
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
     if in(code, 0..=4294967295) {
-        match Sys::Format::write_u32(mut out, code) {
+        match Format::write_u32(mut out, code) {
             Ok(n) -> {
-                let _ = Result::to_option(Sys::Io::write_stdout(ref out, 0, n))
-                let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+                let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
+                let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
             }
             Err(_) -> ()
         }
@@ -1444,6 +1459,8 @@ fn flat_composites_sret_derive_recur_swap_and_mixed_gc_boundary() -> Result<(), 
     let source = r#"
 @no(gc)
 
+use std/fd
+use std/format
 use std/sys
 
 type Point = .{ x: int |> U32, y: int |> U32, w: f64 }
@@ -1492,10 +1509,10 @@ fn swap_points(p1: Point, p2: Point, steps |> U8) -> Point {
 fn emit_u32(v |> U32) @io -> () {
     let Ok(mut b) = Sys::Buffer::alloc<U8>(32, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(b)
-    match Sys::Format::write_u32(mut b, v) {
+    match Format::write_u32(mut b, v) {
         Ok(n) -> {
-            let _ = Result::to_option(Sys::Io::write_stdout(ref b, 0, n))
-            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+            let _ = Result::to_option(Fd::write_stdout(ref b, 0, n))
+            let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
         }
         Err(_) -> ()
     }
@@ -1626,6 +1643,8 @@ fn zero_gc_escaping_closures_defunctionalize_and_eff_fn() -> Result<(), String> 
     let source = r#"
 @no(gc)
 
+use std/fd
+use std/format
 use std/sys
 
 type Point = .{ x: int |> U32, y: int |> U32 }
@@ -1669,10 +1688,10 @@ fn lookup_sum(k |> U32) @Lookup -> U32 {
 fn emit_u32(v |> U32) @io -> () {
     let Ok(mut b) = Sys::Buffer::alloc<U8>(32, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(b)
-    match Sys::Format::write_u32(mut b, v) {
+    match Format::write_u32(mut b, v) {
         Ok(n) -> {
-            let _ = Result::to_option(Sys::Io::write_stdout(ref b, 0, n))
-            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+            let _ = Result::to_option(Fd::write_stdout(ref b, 0, n))
+            let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
         }
         Err(_) -> ()
     }
@@ -1785,6 +1804,8 @@ fn abort_only_ctl_runs_zero_gc_with_lifo_defer_and_rejects_resumable_ctl() -> Re
     let source = r#"
 @no(gc)
 
+use std/fd
+use std/format
 use std/sys
 
 eff Bail {
@@ -1818,10 +1839,10 @@ mut fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) @io -> U8 {
 fn emit_u32(v |> U32) @io -> () {
     let Ok(mut b) = Sys::Buffer::alloc<U8>(32, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(b)
-    match Sys::Format::write_u32(mut b, v) {
+    match Format::write_u32(mut b, v) {
         Ok(n) -> {
-            let _ = Result::to_option(Sys::Io::write_stdout(ref b, 0, n))
-            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+            let _ = Result::to_option(Fd::write_stdout(ref b, 0, n))
+            let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
         }
         Err(_) -> ()
     }
@@ -2258,6 +2279,8 @@ fn equal_flat_sums_packed_arrays_zero_len_buf_fmt_and_polymorphic_io() -> Result
     let nogc_src = r#"
 @no(gc, panic, abort, diverge)
 use std/meta
+use std/fd
+use std/format
 use std/sys
 
 type sum Shape {
@@ -2330,9 +2353,9 @@ fn main() @io -> () {
 
     -- Sys::Fmt write_u64 + parse_u32 + parse_u62 + BufferTooSmall + InvalidNumber
     let mut small: [3]U8 = [0, 0, 0]
-    let small_err = match Sys::Format::write_u32(mut small, 1234) {
+    let small_err = match Format::write_u32(mut small, 1234) {
         Ok(_) -> false
-        Err(Sys::Format::Error::BufferTooSmall) -> true
+        Err(Format::Error::BufferTooSmall) -> true
         Err(_) -> false
     }
     if !small_err {
@@ -2340,20 +2363,20 @@ fn main() @io -> () {
     }
 
     let mut fbuf: [24]U8 = [for 0..24 as _ -> 0]
-    let u64_ok = match Sys::Format::write_u64(mut fbuf, 18446744073709551615) {
+    let u64_ok = match Format::write_u64(mut fbuf, 18446744073709551615) {
         Ok(n) -> n == 20 && fbuf[0] == '1' && fbuf[19] == '5'
         Err(_) -> false
     }
-    let p32_ok = match Sys::Format::parse_u32(bytes"4294967295", 0, 10) {
+    let p32_ok = match Format::parse_u32(bytes"4294967295", 0, 10) {
         Ok(v) -> v == 4294967295
         Err(_) -> false
     }
-    let p32_ovf = match Sys::Format::parse_u32(bytes"4294967296", 0, 10) {
+    let p32_ovf = match Format::parse_u32(bytes"4294967296", 0, 10) {
         Ok(_) -> false
-        Err(Sys::Format::Error::InvalidNumber) -> true
+        Err(Format::Error::InvalidNumber) -> true
         Err(_) -> false
     }
-    let p62_ok = match Sys::Format::parse_u62(bytes"4611686018427387903", 0, 19) {
+    let p62_ok = match Format::parse_u62(bytes"4611686018427387903", 0, 19) {
         Ok(v) -> v == 4611686018427387903
         Err(_) -> false
     }
@@ -2361,13 +2384,13 @@ fn main() @io -> () {
         Sys::exit_immediate(10)
     }
 
-    -- Polymorphic Sys::Io::write_bytes over bytes, [N]U8, and Sys::Buffer<U8>
-    let _ = Result::to_option(Sys::Io::write_stdout(bytes"OK:", 0, 3))
+    -- Polymorphic Fd::write_bytes over bytes, [N]U8, and Sys::Buffer<U8>
+    let _ = Result::to_option(Fd::write_stdout(bytes"OK:", 0, 3))
     let arr_out: [2]U8 = ['1', 'B']
-    let _ = Result::to_option(Sys::Io::write_stdout(arr_out, 0, 2))
+    let _ = Result::to_option(Fd::write_stdout(arr_out, 0, 2))
     let Ok(b_nl) = Sys::Buffer::alloc<U8>(1, 10) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(b_nl)
-    let _ = Result::to_option(Sys::Io::write_stdout(ref b_nl, 0, 1))
+    let _ = Result::to_option(Fd::write_stdout(ref b_nl, 0, 1))
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
@@ -2452,6 +2475,8 @@ fn main() @io -> () {
 #[test]
 fn nogc_aot_f32_math_packed_array_and_buffer() -> Result<(), String> {
     let source = r#"
+use std/fd
+use std/format
 use std/sys
 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
@@ -2466,10 +2491,10 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let bits = Float::to_bits_u32(sum)
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
-    match Sys::Format::write_u32(mut out, bits) {
+    match Format::write_u32(mut out, bits) {
         Ok(n) -> {
-            let _ = Result::to_option(Sys::Io::write_stdout(ref out, 0, n))
-            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+            let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
+            let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
         }
         Err(_) -> ()
     }
@@ -2503,6 +2528,8 @@ fn arena_fixed_oom_cross_frame_lifo_defer_and_dual_arena_in_nogc_and_gc() -> Res
     // 1. `@no(Unbounded)` `Arena::fixed(mut backing)` + cross-frame OOM unwind + LIFO `defer`s + `Array::with_capacity`
     //    AND `Arena::scoped` + `as ref outer` + `Arena::in_region` dual-arena in `@no(gc)` AOT!
     let nogc_source = r#"
+use std/fd
+use std/format
 use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
@@ -2588,10 +2615,10 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let total = if a <= 1000 && b <= 1000 && c <= 1000 { a + b + c } else { 0 }
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
-    match Sys::Format::write_u32(mut out, total) {
+    match Format::write_u32(mut out, total) {
         Ok(n) -> {
-            let _ = Result::to_option(Sys::Io::write_stdout(ref out, 0, n))
-            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+            let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
+            let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
         }
         Err(_) -> ()
     }
@@ -3038,6 +3065,8 @@ fn nogc_aot_par_join_split_mut_atomic_mutex_and_channel_multicore() -> Result<()
 use std/parallel
 use std/sync
 use std/bits
+use std/fd
+use std/format
 use std/sys
 
 type Counter = .{ var total |> U64, var hits |> U32 }
@@ -3113,10 +3142,10 @@ ref fn bump_mutex(ref m: Sync::Mutex<Counter>, n |> U32) @Sync @no(alloc, ctl, b
 
 fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
     let mut line: [32]U8 = [for 0..32 as _ -> 0]
-    match Sys::Format::write_u64(mut line, v) {
+    match Format::write_u64(mut line, v) {
         Ok(n) -> {
-            let _ = Result::to_option(Sys::Io::write_stdout(ref line, 0, n))
-            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+            let _ = Result::to_option(Fd::write_stdout(ref line, 0, n))
+            let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
         }
         Err(_) -> ()
     }
@@ -3815,6 +3844,8 @@ fn nogc_aot_with_records_where_fn_and_closure_records_and_rejects_mut_closure_re
     let source = r#"
 @no(gc)
 
+use std/fd
+use std/format
 use std/sys
 
 type Pair = .{ a |> U32, b |> U32 }
@@ -3936,10 +3967,10 @@ fn main() @io -> () {
     )
     let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(out)
-    match Sys::Format::write_u32(mut out, total) {
+    match Format::write_u32(mut out, total) {
         Ok(n) -> {
-            let _ = Result::to_option(Sys::Io::write_stdout(ref out, 0, n))
-            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+            let _ = Result::to_option(Fd::write_stdout(ref out, 0, n))
+            let _ = Result::to_option(Fd::write_stdout(bytes"\n", 0, 1))
         }
         Err(_) -> ()
     }

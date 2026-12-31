@@ -1,0 +1,449 @@
+-- Linear file descriptors, positional and sequential I/O, and readiness polling.
+
+use std/core::(I32_MIN, U62_MAX)
+use std/platform
+
+pkg type RawIoResult = I32_MIN..=U62_MAX
+
+-- Structured zero-GC error for low-level file-descriptor and memory-map I/O.
+pub type sum Error {
+    NotFound
+    PermissionDenied
+    AlreadyExists
+    BrokenPipe
+    Interrupted
+    WouldBlock
+    InvalidFd
+    InvalidInput
+    Unsupported
+    Cancelled
+    Closed
+    UnexpectedEof
+    OsError(I32)
+}
+
+-- Must-consume handle to an opened OS file descriptor; close with `Fd::close`.
+pub linear type(sub) nom Fd(I32)
+
+-- Open flag: read-only access.
+pub meta let O_RDONLY: int = 0
+-- Open flag: write-only access.
+pub meta let O_WRONLY: int = 1
+-- Open flag: read/write access.
+pub meta let O_RDWR: int = 2
+-- Open flag: create file if missing.
+pub meta let O_CREAT: int = 64
+-- Open flag: fail if file already exists (used with `O_CREAT`).
+pub meta let O_EXCL: int = 128
+-- Open flag: do not assign controlling terminal.
+pub meta let O_NOCTTY: int = 256
+-- Open flag: truncate existing file to zero length.
+pub meta let O_TRUNC: int = 512
+-- Open flag: append each write to the end of the file.
+pub meta let O_APPEND: int = 1024
+-- Open flag: non-blocking I/O mode.
+pub meta let O_NONBLOCK: int = 2048
+-- Open flag: close file descriptor on `exec`.
+pub meta let O_CLOEXEC: int = 524288
+
+-- Seek anchor: offset from start of file (`SEEK_SET`).
+pub meta let SEEK_SET: int = 0
+-- Seek anchor: offset from current file cursor (`SEEK_CUR`).
+pub meta let SEEK_CUR: int = 1
+-- Seek anchor: offset from end of file (`SEEK_END`).
+pub meta let SEEK_END: int = 2
+
+-- Poll event bit: data available to read.
+pub meta let POLLIN: int = 1
+-- Poll event bit: ready for non-blocking write.
+pub meta let POLLOUT: int = 4
+-- Poll event bit: error condition.
+pub meta let POLLERR: int = 8
+-- Poll event bit: peer hung up.
+pub meta let POLLHUP: int = 16
+
+-- Poll descriptor passed to `Fd::poll_many` for multi-fd readiness polling.
+pub type PollFd = .{
+    fd: I32,
+    events: I32,
+    var revents: I32,
+}
+
+pkg fn from_raw(number: I32) -> Fd {
+    Fd::(number)
+}
+
+-- Returns a human-readable message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::NotFound -> "not found"
+        Error::PermissionDenied -> "permission denied"
+        Error::AlreadyExists -> "already exists"
+        Error::BrokenPipe -> "broken pipe"
+        Error::Interrupted -> "interrupted"
+        Error::WouldBlock -> "operation would block"
+        Error::InvalidFd -> "invalid file descriptor"
+        Error::InvalidInput -> "invalid input"
+        Error::Unsupported -> "unsupported"
+        Error::Cancelled -> "operation cancelled"
+        Error::Closed -> "descriptor closed"
+        Error::UnexpectedEof -> "unexpected EOF"
+        Error::OsError(_) -> "OS I/O error"
+    }
+}
+
+-- Other OS errors are encoded by normalize_sys_io_errno as -100 - errno.
+meta let OS_ERROR_BASE: int = 100
+
+pkg fn decode_error(code: I32_MIN..=-1) -> Error {
+    match code {
+        -1 -> Error::NotFound
+        -2 -> Error::PermissionDenied
+        -3 -> Error::AlreadyExists
+        -4 -> Error::BrokenPipe
+        -5 -> Error::Interrupted
+        -6 -> Error::WouldBlock
+        -7 -> Error::InvalidFd
+        -8 -> Error::InvalidInput
+        -9 -> Error::Unsupported
+        -10 -> Error::Cancelled
+        -11 -> Error::Closed
+        _ -> {
+            if code <= -OS_ERROR_BASE {
+                Error::OsError(0 - (code + OS_ERROR_BASE))
+            } else {
+                Error::OsError(0 - code)
+            }
+        }
+    }
+}
+
+pub use Native::(
+    open,
+    close,
+    raw,
+    write,
+    read,
+    read_exact,
+    write_all,
+    write_stdout,
+    write_stderr,
+    read_stdin,
+    poll,
+    poll_many,
+    set_nonblocking,
+    sync,
+    datasync,
+    ioctl_int,
+    ioctl_bytes,
+    seek,
+    truncate,
+    file_size,
+    write_at,
+    read_at,
+)
+
+-- Gate the entire descriptor interface, including its bodyless host primitives.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+sub Native {
+    use std/core::U62_MAX
+    use Super::(Error, Fd, PollFd, decode_error)
+
+    meta let STDIN_FD: I32 = 0
+    meta let STDOUT_FD: I32 = 1
+    meta let STDERR_FD: I32 = 2
+
+    ref fn write_bytes_raw(
+        fd: I32,
+        ref buf: []U8,
+        off: U62,
+        count: U62,
+    ) @io -> Super::RawIoResult
+    ref fn fd_open_raw(ref path: []U8, flags: I32, mode: U32) @io -> I32
+    fn fd_close_raw(fd: I32) @io -> I32
+    fn fd_poll_raw(fd: I32, events: I32, timeout_ms: I32) @io -> I32
+    fn fd_set_nonblocking_raw(fd: I32, enabled: bool) @io -> I32
+    fn fd_ioctl_raw(fd: I32, request: U64, arg: I64) @io -> I64
+    fn fd_sync_raw(fd: I32) @io -> I32
+    fn fd_datasync_raw(fd: I32) @io -> I32
+    fn fd_seek_raw(fd: I32, offset: I64, whence: 0..=2) @io -> Super::RawIoResult
+    ref fn fd_write_at_raw(
+        fd: I32,
+        ref buf: []U8,
+        off: U62,
+        count: U62,
+        file_offset: U62,
+    ) @io -> Super::RawIoResult
+    fn fd_truncate_raw(fd: I32, size: U62) @io -> I32
+    fn fd_size_raw(fd: I32) @io -> Super::RawIoResult
+
+    -- Opens a file or device path encoded as UTF-8 bytes.
+    pub ref fn open(
+        ref path: []U8,
+        flags: I32,
+        mode: U32,
+    ) @io -> !<Fd, Error> {
+        let rc = fd_open_raw(ref path, flags, mode)
+        if rc >= 0 { Ok(Fd::(rc)) } else { Err(decode_error(rc)) }
+    }
+
+    -- Closes and consumes an opened `Fd`.
+    pub fn close(fd: Fd) @io -> () {
+        let Fd::(number) = fd
+        let _ = fd_close_raw(number)
+    }
+
+    -- Returns the raw OS file descriptor integer without consuming `fd`.
+    pub ref fn raw(ref fd: Fd) -> I32 {
+        fd._
+    }
+
+    -- Decode at the boundary so a successful transfer cannot exceed the request.
+    fn transferred(rc: Super::RawIoResult, count: U62) -> !<U62 |> ..=count, Error> {
+        match {
+            rc < 0 -> Err(decode_error(rc))
+            rc > count -> Err(Error::InvalidInput)
+            _ -> Ok(rc)
+        }
+    }
+
+    -- Writes `count` bytes from `buf[offset..]` to `fd`.
+    pub ref fn write(
+        ref fd: Fd,
+        ref buf: []U8,
+        offset: U62,
+        count: U62,
+    ) @io -> !<U62 |> ..=count, Error> {
+        let rc = write_bytes_raw(fd._, ref buf, offset, count)
+        transferred(rc, count)
+    }
+
+    mut fn read_bytes_raw(
+        fd: I32,
+        mut buf: [n]U8,
+        off: U62,
+        count: U62,
+    ) @io -> Super::RawIoResult
+    where -> Len<buf> == Len<Pre<buf>>
+
+    -- Reads up to `count` bytes from `fd` into `buf[offset..]`, returning `Ok(0)` on EOF.
+    pub mut fn read(
+        ref fd: Fd,
+        mut buf: [n]U8,
+        offset: U62,
+        count: U62,
+    ) @io -> !<U62 |> ..=count, Error>
+    where -> Len<buf> == Len<Pre<buf>> {
+        let rc = read_bytes_raw(fd._, mut buf, offset, count)
+        transferred(rc, count)
+    }
+
+    -- Reads exactly `count` bytes from `fd` into `buf[offset..]`, retrying short reads and `Interrupted`.
+    pub mut fn read_exact(
+        ref fd: Fd,
+        mut buf: [n]U8,
+        offset: U62,
+        count: U62,
+    ) @io -> !<(), Error>
+    where -> Len<buf> == Len<Pre<buf>> {
+        let total = len(ref buf)
+        if offset > total || count > total - offset {
+            return Err(Error::InvalidInput)
+        }
+        let end = offset + count
+        loop @diverge offset as pos
+        where 0 <= pos && pos <= end {
+            if pos == end {
+                return Ok()
+            }
+            let rem = end - pos
+            match read(ref fd, mut buf, pos, rem) {
+                Ok(0) -> Err(Error::UnexpectedEof)
+                Ok(got) -> recur(pos + got)
+                Err(Error::Interrupted) -> recur(pos)
+                Err(e) -> Err(e)
+            }
+        }
+    }
+
+    -- Writes all `count` bytes from `buf[offset..]` to `fd`, retrying short writes and `Interrupted`.
+    pub ref fn write_all(
+        ref fd: Fd,
+        ref buf: []U8,
+        offset: U62,
+        count: U62,
+    ) @io -> !<(), Error> {
+        let total = len(ref buf)
+        if offset > total || count > total - offset {
+            return Err(Error::InvalidInput)
+        }
+        let end = offset + count
+        loop @diverge offset as pos
+        where 0 <= pos && pos <= end {
+            if pos == end {
+                return Ok()
+            }
+            let rem = end - pos
+            match write(ref fd, ref buf, pos, rem) {
+                Ok(0) -> Err(Error::UnexpectedEof)
+                Ok(wrote) -> recur(pos + wrote)
+                Err(Error::Interrupted) -> recur(pos)
+                Err(e) -> Err(e)
+            }
+        }
+    }
+
+    -- Writes up to `count` bytes from `buf[offset..]` directly to stdout.
+    pub ref fn write_stdout(
+        ref buf: []U8,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @io -> !<U62 |> ..=count, Error> {
+        let total = len(ref buf)
+        if offset > total {
+            return Err(Error::InvalidInput)
+        }
+        let avail = total - offset
+        let n = if count < avail { count } else { avail }
+        let rc = write_bytes_raw(STDOUT_FD, ref buf, offset, n)
+        transferred(rc, n)
+    }
+
+    -- Writes up to `count` bytes from `buf[offset..]` directly to stderr.
+    pub ref fn write_stderr(
+        ref buf: []U8,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @io -> !<U62 |> ..=count, Error> {
+        let total = len(ref buf)
+        if offset > total {
+            return Err(Error::InvalidInput)
+        }
+        let avail = total - offset
+        let n = if count < avail { count } else { avail }
+        let rc = write_bytes_raw(STDERR_FD, ref buf, offset, n)
+        transferred(rc, n)
+    }
+
+    -- Reads up to `count` bytes directly from stdin into `buf[offset..]`, returning `Ok(0)` on EOF.
+    pub mut fn read_stdin(
+        mut buf: [n]U8,
+        offset: U62 = 0,
+        count: U62 = U62_MAX,
+    ) @io -> !<U62 |> ..=count, Error>
+    where -> Len<buf> == Len<Pre<buf>> {
+        let total = len(ref buf)
+        if offset > total {
+            return Err(Error::InvalidInput)
+        }
+        let avail = total - offset
+        let take = if count < avail { count } else { avail }
+        let rc = read_bytes_raw(STDIN_FD, mut buf, offset, take)
+        transferred(rc, take)
+    }
+
+    -- Polls `fd` for `events` up to `timeout_ms` milliseconds (`-1` waits indefinitely).
+    pub ref fn poll(ref fd: Fd, events: I32, timeout_ms: I32) @io -> !<U32, Error> {
+        let rc = fd_poll_raw(fd._, events, timeout_ms)
+        if rc >= 0 { Ok(rc) } else { Err(decode_error(rc)) }
+    }
+
+    mut fn fd_poll_many_raw(mut fds: []PollFd, timeout_ms: I32) @io -> I32
+    where -> Len<fds> == Len<Pre<fds>>
+
+    -- Polls `fds` for up to `timeout_ms` milliseconds, updating each entry's `revents` in place.
+    pub mut fn poll_many(mut fds: []PollFd, timeout_ms: I32) @io -> !<U32, Error>
+    where -> Len<fds> == Len<Pre<fds>> {
+        let rc = fd_poll_many_raw(mut fds, timeout_ms)
+        if rc >= 0 { Ok(rc) } else { Err(decode_error(rc)) }
+    }
+
+    -- Enables or disables `O_NONBLOCK` on `fd`.
+    pub ref fn set_nonblocking(ref fd: Fd, enabled: bool) @io -> !<(), Error> {
+        let rc = fd_set_nonblocking_raw(fd._, enabled)
+        if rc >= 0 { Ok() } else { Err(decode_error(rc)) }
+    }
+
+    -- Flushes all buffered data and metadata for `fd` to durable storage (`fsync`).
+    pub ref fn sync(ref fd: Fd) @io -> !<(), Error> {
+        let rc = fd_sync_raw(fd._)
+        if rc >= 0 { Ok() } else { Err(decode_error(rc)) }
+    }
+
+    -- Flushes buffered data for `fd` to durable storage (`fdatasync`).
+    pub ref fn datasync(ref fd: Fd) @io -> !<(), Error> {
+        let rc = fd_datasync_raw(fd._)
+        if rc >= 0 { Ok() } else { Err(decode_error(rc)) }
+    }
+
+    -- Performs an integer `ioctl(fd, request, arg)` device control call.
+    pub ref fn ioctl_int(ref fd: Fd, request: U64, arg: I64) @io -> I64 {
+        fd_ioctl_raw(fd._, request, arg)
+    }
+
+    mut fn fd_ioctl_bytes_raw(fd: I32, request: U64, mut buf: [n]U8) @io -> I32
+    where -> Len<buf> == Len<Pre<buf>>
+
+    -- Performs a buffer `ioctl(fd, request, buf)` call allowing the driver to mutate `buf` in place.
+    pub mut fn ioctl_bytes(
+        ref fd: Fd,
+        request: U64,
+        mut buf: [n]U8,
+    ) @io -> !<I32, Error>
+    where -> Len<buf> == Len<Pre<buf>> {
+        let rc = fd_ioctl_bytes_raw(fd._, request, mut buf)
+        if rc >= 0 { Ok(rc) } else { Err(decode_error(rc)) }
+    }
+
+    -- Repositions the file cursor of `fd` using `SEEK_SET`, `SEEK_CUR`, or `SEEK_END`.
+    pub ref fn seek(ref fd: Fd, offset: I64, whence: 0..=2) @io -> !<U62, Error> {
+        let rc = fd_seek_raw(fd._, offset, whence)
+        if rc >= 0 { Ok(rc) } else { Err(decode_error(rc)) }
+    }
+
+    -- Truncates or zero-extends `fd` to `size` bytes (`ftruncate`).
+    pub ref fn truncate(ref fd: Fd, size: U62) @io -> !<(), Error> {
+        let rc = fd_truncate_raw(fd._, size)
+        if rc >= 0 { Ok() } else { Err(decode_error(rc)) }
+    }
+
+    -- Returns the byte length of seekable `fd` without disturbing its cursor.
+    pub ref fn file_size(ref fd: Fd) @io -> !<U62, Error> {
+        let rc = fd_size_raw(fd._)
+        if rc >= 0 { Ok(rc) } else { Err(decode_error(rc)) }
+    }
+
+    -- Writes up to `count` bytes from `buf[offset..]` to `fd` at `file_offset` without moving the cursor.
+    pub ref fn write_at(
+        ref fd: Fd,
+        ref buf: []U8,
+        offset: U62,
+        count: U62,
+        file_offset: U62,
+    ) @io -> !<U62 |> ..=count, Error> {
+        let rc = fd_write_at_raw(fd._, ref buf, offset, count, file_offset)
+        transferred(rc, count)
+    }
+
+    mut fn fd_read_at_raw(
+        fd: I32,
+        mut buf: [n]U8,
+        off: U62,
+        count: U62,
+        file_offset: U62,
+    ) @io -> Super::RawIoResult
+    where -> Len<buf> == Len<Pre<buf>>
+
+    -- Reads up to `count` bytes from `fd` at `file_offset` into `buf[offset..]` without moving the cursor.
+    pub mut fn read_at(
+        ref fd: Fd,
+        mut buf: [n]U8,
+        offset: U62,
+        count: U62,
+        file_offset: U62,
+    ) @io -> !<U62 |> ..=count, Error>
+    where -> Len<buf> == Len<Pre<buf>> {
+        let rc = fd_read_at_raw(fd._, mut buf, offset, count, file_offset)
+        transferred(rc, count)
+    }
+}

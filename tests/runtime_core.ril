@@ -3922,10 +3922,10 @@ fn main() -> () {
 
 -- @case guarded_small_int_view_does_not_retype_earlier_wide_uses run-pass backend=both
 use std/core::U62_MAX
-use std/sys
+use std/format
 
 fn checked_hex(text: bytes) -> ?U62 {
-    let Ok(value) = Sys::Format::parse_hex_u64(text, 0, len(text)) else { return None }
+    let Ok(value) = Format::parse_hex_u64(text, 0, len(text)) else { return None }
     if value <= U62_MAX { Some(value) } else { None }
 }
 

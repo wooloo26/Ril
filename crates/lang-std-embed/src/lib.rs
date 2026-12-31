@@ -84,6 +84,12 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/endian.ril")),
     ),
     (
+        "Format",
+        "std/format",
+        "std/format.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/format.ril")),
+    ),
+    (
         "Array",
         "std/array",
         "std/array.ril",
@@ -145,6 +151,12 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         "std/random",
         "std/random.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/random.ril")),
+    ),
+    (
+        "Fd",
+        "std/fd",
+        "std/fd.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/fd.ril")),
     ),
     (
         "Sys",

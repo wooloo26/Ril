@@ -235,6 +235,20 @@ fn main() @io -> () {
         "expected E0911, got: {err:#?}"
     );
 
+    let bad_fd = r#"
+use std/fd as Descriptor
+fn main() @io -> () {
+    let _ = Result::to_option(Descriptor::write_stdout(bytes"hello"))
+}
+"#;
+    let err = compile_ril_to_js(bad_fd, CompileTarget::JsBrowser, Unit::Bin, "app.ril")
+        .expect_err("descriptor operations need a native host");
+    assert!(
+        err.iter()
+            .any(|d| d.code == Some(Code::E0911) && d.message.contains("Descriptor::write_stdout")),
+        "the diagnostic should use the public path at the call: {err:#?}"
+    );
+
     let bad_decl = r#"
 ffi(js/node) NodeHost {
     fn host_only() @io -> ()
@@ -1719,7 +1733,7 @@ use std/fs
 use std/io
 use std/os
 use std/process
-use std/sys
+use std/format
 use std/time
 
 fn main() @io -> () {
@@ -1749,10 +1763,10 @@ fn main() @io -> () {
     }
 
     let mut buf: [32]U8 = [for 0..32 -> 0]
-    let ns = match Sys::Format::write_str(mut buf, "hi") { Ok(n) -> n; Err(_) -> 0 }
-    let nf = match Sys::Format::write_f64(mut buf, 3.14) { Ok(n) -> n; Err(_) -> 0 }
+    let ns = match Format::write_str(mut buf, "hi") { Ok(n) -> n; Err(_) -> 0 }
+    let nf = match Format::write_f64(mut buf, 3.14) { Ok(n) -> n; Err(_) -> 0 }
     let f32_v: f32 = 1.5
-    let nf32 = match Sys::Format::write_f32(mut buf, f32_v) { Ok(n) -> n; Err(_) -> 0 }
+    let nf32 = match Format::write_f32(mut buf, f32_v) { Ok(n) -> n; Err(_) -> 0 }
     let fmt_ok = ns == 2 && nf == 4 && nf32 == 3
 
     let fs_err_ok = match Fs::read_bytes("/nonexistent_ril_js_path_987654321") {

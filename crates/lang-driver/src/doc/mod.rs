@@ -960,7 +960,18 @@ fn collect_stmt_docs(
                 }
             }
             StmtKind::Import(imp) if stmt.visibility == Visibility::Public => {
-                if (query.expand || allowed_by_no.is_some())
+                // A private sub has no public path of its own. Show the selected
+                // members under their exported names even in the default view.
+                let local_export = imp.file.is_none()
+                    && matches!(imp.target, ImportTarget::Items(_))
+                    && imp.modules.first().is_some_and(|root| {
+                        stmts.iter().any(|&id| {
+                            let stmt = &ast.stmt(id).value;
+                            stmt.visibility != Visibility::Public
+                                && matches!(&stmt.kind, StmtKind::Sub { name, .. } if name.value == root.value)
+                        })
+                    });
+                if (local_export || query.expand || allowed_by_no.is_some())
                     && let Some(key) = ast_cache.import_key(key, imp)
                 {
                     let mut visited = BTreeSet::new();

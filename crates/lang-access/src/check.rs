@@ -1528,7 +1528,7 @@ fn analyze_with_mode_inner(
                 .any(|s| s.cause == Some(crate::behavior::WitnessCause::BigIntOverflow))
             {
                 diag = diag.with_help(
-                    "bound operands with narrow range refinements (e.g. `U8`..`U62`, `I8`..`I32`), add a `where` bound, or use `Sys::Bits` wrapping/saturating ops",
+                    "prove the range from the input type, container length or a `where` condition. Use `Bits` wrapping or saturation only if the API specifies it",
                 );
             } else if violation.behavior == lang_syntax::syntax::ForbiddenBehavior::Gc {
                 diag = diag.with_help(

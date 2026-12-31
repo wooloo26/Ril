@@ -1,9 +1,10 @@
 -- Structured M:N cooperative concurrency, host runtime bridge, and deterministic discrete-event simulation.
 
 use std/core::(Sync, U62_MAX)
+use std/fd
+use std/fd::Fd
 use std/platform
 use std/sync as SyncMod
-use std/sys
 use std/time
 
 -- Cooperative concurrency capability effect.
@@ -96,9 +97,9 @@ pub fn timeout<T |> Meta::Portable, @E>(
 -- Suspends the current fiber until OS file descriptor `fd` is ready for `events`.
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Task` reactor
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
-pub ref fn wait_fd(ref fd: Sys::Io::Fd, events: I32) @Task @io @gc -> !<U32, Sys::Io::Error> {
-    let raw = wait_fd_raw(Sys::Io::raw_fd(ref fd), events)
-    if raw >= 0 { Ok(raw) } else { Err(Sys::Io::decode_io_error(raw)) }
+pub ref fn wait_fd(ref fd: Fd, events: I32) @Task @io @gc -> !<U32, Fd::Error> {
+    let raw = wait_fd_raw(Fd::raw(ref fd), events)
+    if raw >= 0 { Ok(raw) } else { Err(Fd::decode_error(raw)) }
 }
 
 -- Offloads blocking non-`ctl` work onto the runtime's blocking pool without starving cooperative fibers.

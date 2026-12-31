@@ -47,6 +47,7 @@ impl Checker<'_> {
         env: &Env,
         id: DefinitionId,
         span: Span,
+        path: Option<&syntax::Path>,
     ) {
         if env.flags.shadow
             || self.hir.is_stdlib_file(env.ctx.file)
@@ -72,45 +73,40 @@ impl Checker<'_> {
         let def_file = def.name.span.file;
         let def_scope = def.scope;
         let def_stmt = def.stmt;
-        let def_name = def.name.value.clone();
-        if let Some(stmt_id) = def_stmt
-            && let Some(allowed) = self.stmt_target_allowlist(def_file, def_scope, stmt_id)
-            && !allowed
-                .iter()
-                .any(|pat| self.hir.target.matches_target_pattern(pat))
+        let active = self.hir.target;
+        let unavailable =
+            |allowed: Vec<String>| !allowed.iter().any(|pat| active.matches_target_pattern(pat));
+        let direct = def_stmt.is_some_and(|stmt| {
+            self.stmt_target_allowlist(def_file, def_scope, stmt)
+                .is_some_and(unavailable)
+        });
+        if direct
+            || self
+                .hir
+                .enclosing_sub_stmts(def_scope)
+                .into_iter()
+                .any(|(scope, file, stmt)| {
+                    let parent = self.hir.parent_scope(scope).unwrap_or(scope);
+                    self.stmt_target_allowlist(file, parent, stmt)
+                        .is_some_and(unavailable)
+                })
         {
-            let active = self.hir.target;
-            let qualified = self.hir.primitive_module_of(id).map_or_else(
-                || def_name.clone(),
-                |mod_name| format!("{mod_name}::{def_name}"),
+            // Report the caller's path, including aliases and public re-exports.
+            let name = path.map_or_else(
+                || self.hir.definition(id).name.value.clone(),
+                |p| {
+                    p.segments
+                        .iter()
+                        .map(|s| s.name.value.as_str())
+                        .collect::<Vec<_>>()
+                        .join("::")
+                },
             );
             self.error(
                 Code::E0911,
                 span,
-                format!("'{qualified}' is unavailable on target '{active}'"),
+                format!("'{name}' is unavailable on target '{active}'"),
             );
-            return;
-        }
-        let enclosing_subs = self.hir.enclosing_sub_stmts(def_scope);
-        for (sub_scope, sub_file, sub_stmt) in enclosing_subs {
-            let parent_scope = self.hir.parent_scope(sub_scope).unwrap_or(sub_scope);
-            if let Some(allowed) = self.stmt_target_allowlist(sub_file, parent_scope, sub_stmt)
-                && !allowed
-                    .iter()
-                    .any(|pat| self.hir.target.matches_target_pattern(pat))
-            {
-                let active = self.hir.target;
-                let qualified = self.hir.primitive_module_of(id).map_or_else(
-                    || def_name.clone(),
-                    |mod_name| format!("{mod_name}::{def_name}"),
-                );
-                self.error(
-                    Code::E0911,
-                    span,
-                    format!("'{qualified}' is unavailable on target '{active}'"),
-                );
-                return;
-            }
         }
     }
 
@@ -122,7 +118,7 @@ impl Checker<'_> {
         called: bool,
     ) -> Ty {
         if let Some(id) = self.resolve(path.span) {
-            self.check_target_availability(env, id, path.span);
+            self.check_target_availability(env, id, path.span, Some(path));
             let def = self.hir.definition(id);
             if self.hir.is_erased_index(id) {
                 if env.ctx.phase != Phase::TypeEval && !env.flags.shadow {

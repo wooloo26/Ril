@@ -1,5 +1,5 @@
 /*
- * Ril Zero-GC Portable C11 Runtime — Zero-Copy Asynchronous I/O (std/aio)
+ * Ril Zero-GC Portable C11 Runtime — Zero-Copy Asynchronous I/O (std/async_io)
  */
 
 #ifndef RIL_RT_AIO_H
@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 #ifndef RIL_FREESTANDING
-/* ---- Zero-copy asynchronous I/O (`std/aio`) ---- */
+/* ---- Zero-copy asynchronous I/O (`std/async_io`) ---- */
 typedef struct {
     uint8_t kind;   /* 0=free, 1=read, 2=write */
     uint8_t done;

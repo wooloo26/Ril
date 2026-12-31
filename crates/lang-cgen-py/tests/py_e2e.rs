@@ -1484,7 +1484,7 @@ use std/io
 use std/os
 use std/path
 use std/process
-use std/sys
+use std/format
 use std/time
 
 fn main() @io -> () {
@@ -1520,10 +1520,10 @@ fn main() @io -> () {
     }
 
     let mut buf: [32]U8 = [for 0..32 -> 0]
-    let ns = match Sys::Format::write_str(mut buf, "hi") { Ok(n) -> n; Err(_) -> 0 }
-    let nf = match Sys::Format::write_f64(mut buf, 3.14) { Ok(n) -> n; Err(_) -> 0 }
+    let ns = match Format::write_str(mut buf, "hi") { Ok(n) -> n; Err(_) -> 0 }
+    let nf = match Format::write_f64(mut buf, 3.14) { Ok(n) -> n; Err(_) -> 0 }
     let f32_v: f32 = 1.5
-    let nf32 = match Sys::Format::write_f32(mut buf, f32_v) { Ok(n) -> n; Err(_) -> 0 }
+    let nf32 = match Format::write_f32(mut buf, f32_v) { Ok(n) -> n; Err(_) -> 0 }
     let fmt_ok = ns == 2 && nf == 4 && nf32 == 3
 
     -- Verify Python parity bug #3 fixes: Fs::read_dir (name, kind) and Fs::metadata (4-tuple) + Fs::Error::NotFound!

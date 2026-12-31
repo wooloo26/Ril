@@ -789,7 +789,7 @@ define_runtime_ops! {
     ConcNotifyWaitSince => { sym: "lrt_conc_notify_wait_since", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
     ConcNotifyClose => { sym: "lrt_conc_notify_close", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
 
-    // Zero-copy asynchronous I/O (`std/aio`, `@no(gc)` & `@no(alloc)` compatible)
+    // Zero-copy asynchronous I/O (`std/async_io`, `@no(gc)` & `@no(alloc)` compatible)
     AioSubmitRead => { sym: "lrt_aio_submit_read", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
     AioSubmitWrite => { sym: "lrt_aio_submit_write", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
     AioWait => { sym: "lrt_aio_wait", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },

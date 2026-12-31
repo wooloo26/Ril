@@ -1,4 +1,4 @@
-//! Zero-GC, `@no(alloc)`-compatible asynchronous I/O backend (`std/aio`).
+//! Zero-GC, `@no(alloc)`-compatible asynchronous I/O backend (`std/async_io`).
 //!
 //! Uses a fixed pre-allocated op table (256 slots, zero heap allocation). On Linux hosts
 //! (outside `miri` / `no-std`), lazily initializes a real kernel `io_uring` instance
@@ -22,7 +22,7 @@ const OP_WRITE: u8 = 2;
 const STATE_PENDING: u8 = 0;
 const STATE_DONE: u8 = 1;
 
-// Unified negative `Sys::IoErr` wire codes decoded by `std/sys.ril::Io::decode_io_err`.
+// Unified negative `Fd::Error` wire codes decoded by `std/fd.ril::decode_error`.
 const ERR_INVALID_FD: i64 = -7;
 const ERR_INVALID_INPUT: i64 = -8;
 #[cfg(any(miri, feature = "no-std"))]

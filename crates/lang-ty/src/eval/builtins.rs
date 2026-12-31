@@ -381,82 +381,67 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         )),
         (SysClzU32, [Value::Int(x)]) => {
             let Some(v) = x.to_u32() else {
-                return Some(Err(defect(span, "Sys::Bits::clz_u32 requires U32")));
+                return Some(Err(defect(span, "Bits::leading_zeros_u32 requires U32")));
             };
             Ok(Value::Int(BigInt::from(v.leading_zeros())))
         }
         (SysCtzU32, [Value::Int(x)]) => {
             let Some(v) = x.to_u32() else {
-                return Some(Err(defect(span, "Sys::Bits::ctz_u32 requires U32")));
+                return Some(Err(defect(span, "Bits::trailing_zeros_u32 requires U32")));
             };
             Ok(Value::Int(BigInt::from(v.trailing_zeros())))
         }
         (SysPopcountU32, [Value::Int(x)]) => {
             let Some(v) = x.to_u32() else {
-                return Some(Err(defect(span, "Sys::Bits::popcount_u32 requires U32")));
+                return Some(Err(defect(span, "Bits::count_ones_u32 requires U32")));
             };
             Ok(Value::Int(BigInt::from(v.count_ones())))
         }
         (SysClzU64, [Value::Int(x)]) => {
             let Some(v) = x.to_u64() else {
-                return Some(Err(defect(span, "Sys::Bits::clz_u64 requires U64")));
+                return Some(Err(defect(span, "Bits::leading_zeros_u64 requires U64")));
             };
             Ok(Value::Int(BigInt::from(v.leading_zeros())))
         }
         (SysCtzU64, [Value::Int(x)]) => {
             let Some(v) = x.to_u64() else {
-                return Some(Err(defect(span, "Sys::Bits::ctz_u64 requires U64")));
+                return Some(Err(defect(span, "Bits::trailing_zeros_u64 requires U64")));
             };
             Ok(Value::Int(BigInt::from(v.trailing_zeros())))
         }
         (SysPopcountU64, [Value::Int(x)]) => {
             let Some(v) = x.to_u64() else {
-                return Some(Err(defect(span, "Sys::Bits::popcount_u64 requires U64")));
+                return Some(Err(defect(span, "Bits::count_ones_u64 requires U64")));
             };
             Ok(Value::Int(BigInt::from(v.count_ones())))
         }
         (SysWrappingAddU64, [Value::Int(a), Value::Int(b)]) => {
             let (Some(a), Some(b)) = (a.to_u64(), b.to_u64()) else {
-                return Some(Err(defect(
-                    span,
-                    "Sys::Bits::wrapping_add_u64 requires U64",
-                )));
+                return Some(Err(defect(span, "Bits::wrapping_add_u64 requires U64")));
             };
             Ok(Value::Int(BigInt::from(a.wrapping_add(b))))
         }
         (SysWrappingSubU64, [Value::Int(a), Value::Int(b)]) => {
             let (Some(a), Some(b)) = (a.to_u64(), b.to_u64()) else {
-                return Some(Err(defect(
-                    span,
-                    "Sys::Bits::wrapping_sub_u64 requires U64",
-                )));
+                return Some(Err(defect(span, "Bits::wrapping_sub_u64 requires U64")));
             };
             Ok(Value::Int(BigInt::from(a.wrapping_sub(b))))
         }
         (SysWrappingMulU64, [Value::Int(a), Value::Int(b)]) => {
             let (Some(a), Some(b)) = (a.to_u64(), b.to_u64()) else {
-                return Some(Err(defect(
-                    span,
-                    "Sys::Bits::wrapping_mul_u64 requires U64",
-                )));
+                return Some(Err(defect(span, "Bits::wrapping_mul_u64 requires U64")));
             };
             Ok(Value::Int(BigInt::from(a.wrapping_mul(b))))
         }
         (SysSaturatingAddU64, [Value::Int(a), Value::Int(b)]) => {
             let (Some(a), Some(b)) = (a.to_u64(), b.to_u64()) else {
-                return Some(Err(defect(
-                    span,
-                    "Sys::Bits::saturating_add_u64 requires U64",
-                )));
+                return Some(Err(defect(span, "Bits::saturating_add_u64 requires U64")));
             };
             Ok(Value::Int(BigInt::from(a.saturating_add(b))))
         }
         (SysSaturatingSubU64, [Value::Int(a), Value::Int(b)]) => {
             let (Some(a), Some(b)) = (a.to_u64(), b.to_u64()) else {
-                return Some(Err(defect(
-                    span,
-                    "Sys::Bits::saturating_sub_u64 requires U64",
-                )));
+                return Some(Err(defect(span, "Bits::saturating_sub_u64 requires U64")));
             };
             Ok(Value::Int(BigInt::from(a.saturating_sub(b))))
         }
@@ -464,7 +449,7 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             let (Some(x), Some(n)) = (x.to_u64(), n.to_u32()) else {
                 return Some(Err(defect(
                     span,
-                    "Sys::Bits::rotl_u64 requires (U64, 0..64)",
+                    "Bits::rotate_left_u64 requires (U64, 0..64)",
                 )));
             };
             Ok(Value::Int(BigInt::from(x.rotate_left(n))))
@@ -473,23 +458,20 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             let (Some(x), Some(n)) = (x.to_u64(), n.to_u32()) else {
                 return Some(Err(defect(
                     span,
-                    "Sys::Bits::rotr_u64 requires (U64, 0..64)",
+                    "Bits::rotate_right_u64 requires (U64, 0..64)",
                 )));
             };
             Ok(Value::Int(BigInt::from(x.rotate_right(n))))
         }
         (SysBswapU64, [Value::Int(x)]) => {
             let Some(v) = x.to_u64() else {
-                return Some(Err(defect(span, "Sys::Bits::bswap_u64 requires U64")));
+                return Some(Err(defect(span, "Bits::swap_bytes_u64 requires U64")));
             };
             Ok(Value::Int(BigInt::from(v.swap_bytes())))
         }
         (SysReverseBitsU64, [Value::Int(x)]) => {
             let Some(v) = x.to_u64() else {
-                return Some(Err(defect(
-                    span,
-                    "Sys::Bits::reverse_bits_u64 requires U64",
-                )));
+                return Some(Err(defect(span, "Bits::reverse_bits_u64 requires U64")));
             };
             Ok(Value::Int(BigInt::from(v.reverse_bits())))
         }
