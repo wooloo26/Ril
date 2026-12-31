@@ -548,7 +548,7 @@ pub const EXPLICIT_PANIC: LintDescriptor = LintDescriptor {
     category: LintCategory::Correctness,
     default_level: LintLevel::Allow,
     stage: LintStage::Typed,
-    summary: "Runtime reference to the panic primitive outside tests",
+    summary: "Runtime reference to the panic primitive or panicking test helpers outside tests",
     fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: false,

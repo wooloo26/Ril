@@ -49,7 +49,9 @@ A package manifest configures compilation metadata, dependencies, static assets,
 
 Two opt-in `[lint]` rules help review range proofs. `silent_range_fallback` flags simple guards that keep a checked integer on one branch and substitute a literal on the other. `unnamed_large_bound` flags decimal magnitudes above `U16_MAX` in type bounds, membership tests and ordering comparisons. This threshold prioritizes review. It imposes no limit on integer values.
 
-Both rules leave the fix to the author. An inline `allow` or `expect` for either rule requires a trailing `-- reason`, as do other rules requiring justified suppression. See [library bounds](LIBRARIES.md#bounds-and-allocation).
+The opt-in `explicit_panic` rule flags runtime references to `panic` and panicking `std/test` helpers outside tests, including aliases and nested handlers. The standard library and official packages deny it. Use `ril check --no panic` on concrete callers to check indirect behavior through callbacks and handlers.
+
+These three rules have no automatic fix. Inline `allow` and `expect` directives require a trailing `-- reason`. See [library bounds](LIBRARIES.md#bounds-and-allocation).
 
 ---
 

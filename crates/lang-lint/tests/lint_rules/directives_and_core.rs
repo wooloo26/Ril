@@ -452,6 +452,7 @@ fn all_stdlib_modules_pass_default_lints() -> Result<(), String> {
         lang_access::check(&typed).map_err(|diags| format!("access failed: {diags:?}"))?;
     let mut std_cfg = LintConfig::default();
     std_cfg.insert_manifest_entry("explicit_alloc_gc", "deny")?;
+    std_cfg.insert_manifest_entry("explicit_panic", "deny")?;
     std_cfg.insert_manifest_entry("explicit_forbid_implicit_behavior", "deny")?;
     std_cfg.insert_manifest_entry("explicit_forbid_alloc_gc", "deny")?;
     let report =

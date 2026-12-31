@@ -1,0 +1,3 @@
+# Shared by the official packages, including modules outside thin package roots.
+[lint]
+explicit_panic = "deny"

@@ -48,10 +48,23 @@ pub(in crate::passes::typed) fn walk_expr(
         && !flags.in_meta_context
         && let Expr::Path(path) | Expr::TailJump { target: path, .. } = &spanned.value
         && let Some(id) = typed.hir.resolve(path.span).and_then(|r| r.definition())
-        && typed.hir.intrinsic(id) == Some(Intrinsic::Panic)
     {
-        ctx.report(&registry::EXPLICIT_PANIC, path.span, "explicit use of the `panic` primitive")
-            .with_help("prove an invariant with a refined type or `where` clause, or return a Result for a failure the caller can handle");
+        let test_assertion = typed
+            .hir
+            .is_testing_stdlib_file(typed.hir.definition(id).name.span.file)
+            && ctx
+                .analysis
+                .and_then(|analysis| analysis.behavior.summaries.get(&id))
+                .is_some_and(|summary| summary.may_panic);
+        if typed.hir.intrinsic(id) == Some(Intrinsic::Panic) || test_assertion {
+            let message = if test_assertion {
+                "panicking test helper used outside tests"
+            } else {
+                "explicit use of the `panic` primitive"
+            };
+            ctx.report(&registry::EXPLICIT_PANIC, path.span, message)
+                .with_help("prove an invariant with a refined type or `where` clause, or return a Result for a failure the caller can handle");
+        }
     }
 
     match &spanned.value {

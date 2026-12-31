@@ -1083,3 +1083,35 @@ pub fn deliberate() -> int { panic("deliberate") }
     assert_eq!(count("unfulfilled_expect"), 0, "{report:?}");
     Ok(())
 }
+
+#[test]
+fn explicit_panic_includes_test_assertions_used_as_runtime_proofs() -> Result<(), String> {
+    let src = r#"
+use std/test
+use std/test::(assert as insist)
+pub fn byte(n: int) -> U8 {
+    insist(in(n, 0..=255))
+    n
+}
+pub fn choose(x: ?int) -> int { Test::expect_some(x) }
+pub fn broken() -> never { Test::fail("nothing") }
+pub fn soft() @Test::Check -> () { Test::check(true) }
+meta[Test::Case]
+fn in_test() -> () { Test::assert(true) }
+"#;
+    let mut cfg = LintConfig::default();
+    cfg.insert_manifest_entry("explicit_panic", "deny")?;
+    let report = run(src, &cfg)?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "explicit_panic")
+        .map(|d| &src[d.primary.start..d.primary.end])
+        .collect();
+    assert_eq!(
+        hits,
+        ["insist", "Test::expect_some", "Test::fail"],
+        "{report:?}"
+    );
+    Ok(())
+}

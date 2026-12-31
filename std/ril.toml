@@ -6,3 +6,4 @@ stdlib = true
 explicit_alloc_gc = "deny"
 explicit_forbid_implicit_behavior = "deny"
 explicit_forbid_alloc_gc = "deny"
+explicit_panic = "deny"
