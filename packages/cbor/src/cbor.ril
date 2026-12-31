@@ -1,15 +1,17 @@
 -- Official pure-Ril RFC 8949 Deterministic CBOR codec (`cbor`).
 --
 -- Features:
--- - Zero-GC, zero-alloc streaming `Writer` and `Reader` over caller-owned `[n]U8` / `[]U8`
---   returning flat `WireError` (compiles cleanly to strict C11 `--freestanding`).
+-- - Streaming `Writer` and `Reader` over caller-owned buffers. On strict C11, use
+--   `read_head_parts` and `head_argument` for full-width arguments or `read_head_u62`
+--   for bounded integers. The convenience readers returning a 64-bit integer
+--   inside a tuple or result can require a boxed value.
 -- - Dynamic `Value` tree with RFC 8949 §4.2 deterministic encoding (shortest-width integers,
 --   bytewise lexicographic map-key sorting, duplicate-key rejection).
 -- - Compile-time `Meta` reflection `encode<T>` / `decode<T>` with native binary `bytes` support.
 
-use std/core::(U62_MAX, compare)
+use std/core::(I64_MAX, U62_MAX, compare)
 
--- Flat `@no(gc, alloc)` streaming wire error for embedded / C11 `Writer` and `Reader`.
+-- Flat `@no(alloc)` streaming wire error for embedded / C11 `Writer` and `Reader`.
 pub type sum WireError {
     UnexpectedEof
     BufferTooSmall
@@ -57,543 +59,475 @@ pub meta let MAJOR_MAP: U8 = 5
 pub meta let MAJOR_TAG: U8 = 6
 pub meta let MAJOR_SIMPLE: U8 = 7
 
--- ============================================================================
--- Zero-GC, Zero-Alloc Streaming Writer & Reader (`@no(gc, alloc)` on C11)
--- ============================================================================
-
--- Flat `@no(gc, alloc)` cursor for writing canonical RFC 8949 CBOR into a caller-owned buffer.
-pub type(sub) nom Writer(.{
-    var pos: U62,
-})
-
--- Creates a `Writer` positioned at byte 0.
-pub fn writer_create() @no(gc, alloc) -> new Writer {
-    Writer::(.{ var pos: 0 })
-}
-
--- Returns the number of bytes written so far by `w`.
-pub ref fn writer_len(ref w: Writer) @no(gc, alloc) -> U62 {
-    w._.pos
-}
-
-mut fn write_byte(mut w: Writer, mut dst: [n]U8, b: U8) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    let p = w._.pos
-    let cap = len(ref dst)
-    if p >= cap {
-        return Err(WireError::BufferTooSmall)
-    }
-    dst[p] = b
-    w._.pos = p + 1
-    Ok()
-}
-
--- Writes a canonical RFC 8949 §4.2.1 shortest-width header `(major << 5) | ai` + big-endian arg.
-pub mut fn write_head(
-    mut w: Writer,
-    mut dst: [n]U8,
-    major: U8,
-    arg: U64,
-) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    let prefix: U8 = (major & 7) << 5
-    let lim24: U64 = 24
-    let lim8: U64 = 0xFF
-    let lim16: U64 = 0xFFFF
-    let lim32: U64 = 0xFFFFFFFF
-    match {
-        arg < lim24 -> {
-            let low: U8 = arg & 0x1F
-            write_byte(mut w, mut dst, prefix | low)
-        }
-        arg <= lim8 -> {
-            write_byte(mut w, mut dst, prefix | 24)?
-            let b0: U8 = arg & 0xFF
-            write_byte(mut w, mut dst, b0)
-        }
-        arg <= lim16 -> {
-            write_byte(mut w, mut dst, prefix | 25)?
-            let b0: U8 = (arg >> 8) & 0xFF
-            let b1: U8 = arg & 0xFF
-            write_byte(mut w, mut dst, b0)?
-            write_byte(mut w, mut dst, b1)
-        }
-        arg <= lim32 -> {
-            write_byte(mut w, mut dst, prefix | 26)?
-            let b0: U8 = (arg >> 24) & 0xFF
-            let b1: U8 = (arg >> 16) & 0xFF
-            let b2: U8 = (arg >> 8) & 0xFF
-            let b3: U8 = arg & 0xFF
-            write_byte(mut w, mut dst, b0)?
-            write_byte(mut w, mut dst, b1)?
-            write_byte(mut w, mut dst, b2)?
-            write_byte(mut w, mut dst, b3)
-        }
-        _ -> {
-            write_byte(mut w, mut dst, prefix | 27)?
-            let b0: U8 = (arg >> 56) & 0xFF
-            let b1: U8 = (arg >> 48) & 0xFF
-            let b2: U8 = (arg >> 40) & 0xFF
-            let b3: U8 = (arg >> 32) & 0xFF
-            let b4: U8 = (arg >> 24) & 0xFF
-            let b5: U8 = (arg >> 16) & 0xFF
-            let b6: U8 = (arg >> 8) & 0xFF
-            let b7: U8 = arg & 0xFF
-            write_byte(mut w, mut dst, b0)?
-            write_byte(mut w, mut dst, b1)?
-            write_byte(mut w, mut dst, b2)?
-            write_byte(mut w, mut dst, b3)?
-            write_byte(mut w, mut dst, b4)?
-            write_byte(mut w, mut dst, b5)?
-            write_byte(mut w, mut dst, b6)?
-            write_byte(mut w, mut dst, b7)
-        }
-    }
-}
-
--- Writes an unsigned 64-bit CBOR integer (major type 0).
-pub mut fn write_uint(mut w: Writer, mut dst: [n]U8, val: U64) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    write_head(mut w, mut dst, MAJOR_UINT, val)
-}
-
--- Writes a negative CBOR integer representing `-1 - arg` (major type 1).
-pub mut fn write_nint(mut w: Writer, mut dst: [n]U8, arg: U64) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    write_head(mut w, mut dst, MAJOR_NINT, arg)
-}
-
--- Writes a signed 32-bit CBOR integer (unboxed `SmallInt`, zero-boxing on strict C11).
-pub mut fn write_i32(mut w: Writer, mut dst: [n]U8, val: I32) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    let zero: I32 = 0
-    if val >= zero {
-        let u: U64 = val
-        write_head(mut w, mut dst, MAJOR_UINT, u)
-    } else {
-        let neg_one: I64 = -1
-        let v64: I64 = val
-        let mag: U64 = neg_one - v64
-        write_head(mut w, mut dst, MAJOR_NINT, mag)
-    }
-}
-
--- Writes a signed 64-bit CBOR integer (major type 0 if `>= 0`, major type 1 if `< 0`).
-pub mut fn write_i64(mut w: Writer, mut dst: [n]U8, val: I64) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    let zero: I64 = 0
-    if val >= zero {
-        let u: U64 = val
-        write_head(mut w, mut dst, MAJOR_UINT, u)
-    } else {
-        let neg_one: I64 = -1
-        let mag: U64 = neg_one - val
-        write_head(mut w, mut dst, MAJOR_NINT, mag)
-    }
-}
-
--- Writes a CBOR boolean (`0xF4` false, `0xF5` true).
-pub mut fn write_bool(mut w: Writer, mut dst: [n]U8, val: bool) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    let b: U8 = if val { 0xF5 } else { 0xF4 }
-    write_byte(mut w, mut dst, b)
-}
-
--- Writes a CBOR null (`0xF6`).
-pub mut fn write_null(mut w: Writer, mut dst: [n]U8) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    let b: U8 = 0xF6
-    write_byte(mut w, mut dst, b)
-}
-
--- Writes an IEEE-754 `f32` (major type 7, ai 26, 4 big-endian bytes; zero-boxing on strict C11).
-pub mut fn write_f32(mut w: Writer, mut dst: [n]U8, val: f32) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    let bits: U32 = Float::to_bits_u32(val)
-    write_byte(mut w, mut dst, 0xFA)?
-    let b0: U8 = (bits >> 24) & 0xFF
-    let b1: U8 = (bits >> 16) & 0xFF
-    let b2: U8 = (bits >> 8) & 0xFF
-    let b3: U8 = bits & 0xFF
-    write_byte(mut w, mut dst, b0)?
-    write_byte(mut w, mut dst, b1)?
-    write_byte(mut w, mut dst, b2)?
-    write_byte(mut w, mut dst, b3)
-}
-
--- Writes an IEEE-754 `f64` (major type 7, ai 27, 8 big-endian bytes; canonical quiet NaN).
-pub mut fn write_f64(mut w: Writer, mut dst: [n]U8, val: f64) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    let bits: U64 = if Float::is_nan(val) { 0x7FF8000000000000 } else { Float::to_bits_u64(val) }
-    write_byte(mut w, mut dst, 0xFB)?
-    let b0: U8 = (bits >> 56) & 0xFF
-    let b1: U8 = (bits >> 48) & 0xFF
-    let b2: U8 = (bits >> 40) & 0xFF
-    let b3: U8 = (bits >> 32) & 0xFF
-    let b4: U8 = (bits >> 24) & 0xFF
-    let b5: U8 = (bits >> 16) & 0xFF
-    let b6: U8 = (bits >> 8) & 0xFF
-    let b7: U8 = bits & 0xFF
-    write_byte(mut w, mut dst, b0)?
-    write_byte(mut w, mut dst, b1)?
-    write_byte(mut w, mut dst, b2)?
-    write_byte(mut w, mut dst, b3)?
-    write_byte(mut w, mut dst, b4)?
-    write_byte(mut w, mut dst, b5)?
-    write_byte(mut w, mut dst, b6)?
-    write_byte(mut w, mut dst, b7)
-}
-
--- Writes a CBOR byte-string header + raw payload slice `src[offset..offset+count]`.
-pub mut fn write_bytes_slice(
-    mut w: Writer,
-    mut dst: [n]U8,
-    ref src: []U8,
-    offset: U62,
-    count: U62,
-) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    let slen = len(ref src)
-    if offset > slen || count > slen - offset {
-        return Err(WireError::BufferTooSmall)
-    }
-    let count_u64: U64 = count
-    write_head(mut w, mut dst, MAJOR_BYTES, count_u64)?
-    for 0..count as i {
-        write_byte(mut w, mut dst, src[offset + i])?
-    }
-    Ok()
-}
-
--- Writes a CBOR array header of `count` items (major type 4).
-pub mut fn write_array_header(
-    mut w: Writer,
-    mut dst: [n]U8,
-    count: U62,
-) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    let c: U64 = count
-    write_head(mut w, mut dst, MAJOR_ARRAY, c)
-}
-
--- Writes a CBOR map header of `count` key-value pairs (major type 5).
-pub mut fn write_map_header(
-    mut w: Writer,
-    mut dst: [n]U8,
-    count: U62,
-) @no(gc, alloc) -> !<(), WireError>
-where -> Len<dst> == Len<Pre<dst>> {
-    let c: U64 = count
-    write_head(mut w, mut dst, MAJOR_MAP, c)
-}
-
--- Flat `@no(gc, alloc)` cursor for streaming RFC 8949 CBOR decoding over `ref src: []U8`.
+-- Flat `@no(alloc)` cursor for streaming RFC 8949 CBOR decoding over `ref src: []U8`.
 pub type(sub) nom Reader(.{
     var pos: U62,
 })
 
--- Creates a `Reader` positioned at byte 0.
-pub fn reader_create() @no(gc, alloc) -> new Reader {
-    Reader::(.{ var pos: 0 })
-}
+-- Flat `@no(alloc)` cursor for writing canonical RFC 8949 CBOR into a caller-owned buffer.
+pub type(sub) nom Writer(.{
+    var pos: U62,
+})
 
--- Returns the current byte offset of `r`.
-pub ref fn reader_pos(ref r: Reader) @no(gc, alloc) -> U62 {
-    r._.pos
-}
+-- A CBOR header with the major type, additional information and two 32-bit argument words.
+pub type Head = .{ major: U8, additional: U8, high: U32, low: U32 }
 
--- Returns how many unread bytes remain in `src`.
-pub ref fn reader_remaining(ref r: Reader, ref src: []U8) @no(gc, alloc) -> U62 {
-    let n = len(ref src)
-    let p = r._.pos
-    if p <= n { n - p } else { 0 }
-}
+pub use Wire::(
+    writer_create,
+    writer_len,
+    write_head,
+    write_uint,
+    write_nint,
+    write_i32,
+    write_i64,
+    write_bool,
+    write_null,
+    write_f32,
+    write_f64,
+    write_bytes_slice,
+    write_array_header,
+    write_map_header,
+    reader_create,
+    reader_pos,
+    reader_remaining,
+    head_argument,
+    read_head_parts,
+    read_head_u62,
+    read_u32,
+    read_i32,
+    read_f32,
+    read_f64,
+    read_bool,
+)
 
-mut fn read_byte(mut r: Reader, ref src: []U8) @no(gc, alloc) -> !<U8, WireError> {
-    let p = r._.pos
-    let n = len(ref src)
-    if p >= n {
-        return Err(WireError::UnexpectedEof)
+sub Wire {
+    use std/core::U62_MAX
+    use std/endian
+    use Super::(
+        Head,
+        Reader,
+        Writer,
+        WireError,
+        MAJOR_UINT,
+        MAJOR_NINT,
+        MAJOR_BYTES,
+        MAJOR_ARRAY,
+        MAJOR_MAP,
+        MAJOR_SIMPLE,
+    )
+
+    @no(alloc)
+
+    -- Creates a `Writer` positioned at byte 0.
+    pub fn writer_create() -> new Writer {
+        Writer::(.{ var pos: 0 })
     }
-    let b = src[p]
-    r._.pos = p + 1
-    Ok(b)
-}
 
--- Decodes one CBOR initial byte + argument into `(major: 0..=7, ai: 0..=31, arg: U64)`.
-pub mut fn read_head(mut r: Reader, ref src: []U8) @no(gc, alloc) -> !<(U8, U8, U64), WireError> {
-    let first = read_byte(mut r, ref src)?
-    let major: U8 = (first >> 5) & 7
-    let ai: U8 = first & 0x1F
-    let a24: U8 = 24
-    let a25: U8 = 25
-    let a26: U8 = 26
-    let a27: U8 = 27
-    let a31: U8 = 31
-    match {
-        ai < a24 -> {
-            let v: U64 = ai
-            Ok(major, ai, v)
-        }
-        ai == a24 -> {
-            let b0 = read_byte(mut r, ref src)?
-            let v: U64 = b0
-            Ok(major, ai, v)
-        }
-        ai == a25 -> {
-            let b0: U64 = read_byte(mut r, ref src)?
-            let b1: U64 = read_byte(mut r, ref src)?
-            Ok(major, ai, (b0 << 8) | b1)
-        }
-        ai == a26 -> {
-            let b0: U64 = read_byte(mut r, ref src)?
-            let b1: U64 = read_byte(mut r, ref src)?
-            let b2: U64 = read_byte(mut r, ref src)?
-            let b3: U64 = read_byte(mut r, ref src)?
-            Ok(major, ai, (b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
-        }
-        ai == a27 -> {
-            let b0: U64 = read_byte(mut r, ref src)?
-            let b1: U64 = read_byte(mut r, ref src)?
-            let b2: U64 = read_byte(mut r, ref src)?
-            let b3: U64 = read_byte(mut r, ref src)?
-            let b4: U64 = read_byte(mut r, ref src)?
-            let b5: U64 = read_byte(mut r, ref src)?
-            let b6: U64 = read_byte(mut r, ref src)?
-            let b7: U64 = read_byte(mut r, ref src)?
-            let hi = (b0 << 56) | (b1 << 48) | (b2 << 40) | (b3 << 32)
-            let lo = (b4 << 24) | (b5 << 16) | (b6 << 8) | b7
-            Ok(major, ai, hi | lo)
-        }
-        ai == a31 -> Err(WireError::IndefiniteLengthUnsupported)
-        _ -> Err(WireError::InvalidAdditionalInfo(ai))
+    -- Returns the number of bytes written so far by `w`.
+    pub ref fn writer_len(ref w: Writer) -> U62 {
+        w._.pos
     }
-}
 
--- Decodes one CBOR initial byte + argument into `(major: 0..=7, ai: 0..=31, arg: U62)`.
--- Rejects arguments exceeding `U62` (`2^62 - 1`) with `WireError::Overflow` so strict C11
--- callers never allocate a boxed `U64`.
-pub mut fn read_head_u62(mut r: Reader, ref src: []U8)
-    @no(gc, alloc) -> !<(U8, U8, U62), WireError> {
-    let first = read_byte(mut r, ref src)?
-    let major: U8 = (first >> 5) & 7
-    let ai: U8 = first & 0x1F
-    let a24: U8 = 24
-    let a25: U8 = 25
-    let a26: U8 = 26
-    let a27: U8 = 27
-    let a31: U8 = 31
-    match {
-        ai < a24 -> {
-            let v: U62 = ai
-            Ok(major, ai, v)
+    mut fn write_byte(mut w: Writer, mut dst: [n]U8, b: U8) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let p = w._.pos
+        let cap = len(ref dst)
+        if p >= cap {
+            return Err(WireError::BufferTooSmall)
         }
-        ai == a24 -> {
-            let b0 = read_byte(mut r, ref src)?
-            let v: U62 = b0
-            Ok(major, ai, v)
-        }
-        ai == a25 -> {
-            let b0: U62 = read_byte(mut r, ref src)?
-            let b1: U62 = read_byte(mut r, ref src)?
-            Ok(major, ai, (b0 << 8) | b1)
-        }
-        ai == a26 -> {
-            let b0: U62 = read_byte(mut r, ref src)?
-            let b1: U62 = read_byte(mut r, ref src)?
-            let b2: U62 = read_byte(mut r, ref src)?
-            let b3: U62 = read_byte(mut r, ref src)?
-            Ok(major, ai, (b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
-        }
-        ai == a27 -> {
-            let b0 = read_byte(mut r, ref src)?
-            let b1 = read_byte(mut r, ref src)?
-            let b2 = read_byte(mut r, ref src)?
-            let b3 = read_byte(mut r, ref src)?
-            let b4 = read_byte(mut r, ref src)?
-            let b5 = read_byte(mut r, ref src)?
-            let b6 = read_byte(mut r, ref src)?
-            let b7 = read_byte(mut r, ref src)?
-            let top_max: U8 = 0x3F
-            if b0 > top_max {
-                return Err(WireError::Overflow)
+        dst[p] = b
+        w._.pos = p + 1
+        Ok()
+    }
+
+    -- Nine bytes cover every CBOR header. The builder and fixed-buffer paths
+    -- use this same shortest-width encoding.
+    pkg mut fn encode_head(mut dst: [9]U8, major: U8, arg: U64) -> 1..=9 {
+        let prefix: U8 = (major & 7) << 5
+        match {
+            arg < 24 -> {
+                dst[0] = prefix | (arg & 0x1F)
+                1
             }
-            let v0: U62 = b0
-            let v1: U62 = b1
-            let v2: U62 = b2
-            let v3: U62 = b3
-            let v4: U62 = b4
-            let v5: U62 = b5
-            let v6: U62 = b6
-            let v7: U62 = b7
-            let hi = (v0 << 56) | (v1 << 48) | (v2 << 40) | (v3 << 32)
-            let lo = (v4 << 24) | (v5 << 16) | (v6 << 8) | v7
-            Ok(major, ai, hi | lo)
+            arg <= 0xFF -> {
+                dst[0] = prefix | 24
+                dst[1] = arg & 0xFF
+                2
+            }
+            arg <= 0xFFFF -> {
+                dst[0] = prefix | 25
+                Endian::write_u16_be(mut dst, 1, arg & 0xFFFF)
+                3
+            }
+            arg <= 0xFFFFFFFF -> {
+                dst[0] = prefix | 26
+                Endian::write_u32_be(mut dst, 1, arg & 0xFFFFFFFF)
+                5
+            }
+            _ -> {
+                dst[0] = prefix | 27
+                Endian::write_u64_be(mut dst, 1, arg)
+                9
+            }
         }
-        ai == a31 -> Err(WireError::IndefiniteLengthUnsupported)
-        _ -> Err(WireError::InvalidAdditionalInfo(ai))
+    }
+
+    -- Writes the shortest header for an RFC 8949 major type and argument.
+    pub mut fn write_head(
+        mut w: Writer,
+        mut dst: [n]U8,
+        major: U8,
+        arg: U64,
+    ) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let mut raw: [9]U8 = [for 0..9 -> 0]
+        let count = encode_head(mut raw, major, arg)
+        for 0..count as i {
+            write_byte(mut w, mut dst, raw[i])?
+        }
+        Ok()
+    }
+
+    -- Writes an unsigned 64-bit CBOR integer (major type 0).
+    pub mut fn write_uint(mut w: Writer, mut dst: [n]U8, val: U64) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        write_head(mut w, mut dst, MAJOR_UINT, val)
+    }
+
+    -- Writes a negative CBOR integer representing `-1 - arg` (major type 1).
+    pub mut fn write_nint(mut w: Writer, mut dst: [n]U8, arg: U64) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        write_head(mut w, mut dst, MAJOR_NINT, arg)
+    }
+
+    -- Writes a signed 32-bit CBOR integer using the shortest representation.
+    pub mut fn write_i32(mut w: Writer, mut dst: [n]U8, val: I32) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        write_i64(mut w, mut dst, val)
+    }
+
+    -- Writes a signed 64-bit CBOR integer using the shortest representation.
+    pub mut fn write_i64(mut w: Writer, mut dst: [n]U8, val: I64) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        if val >= 0 {
+            write_head(mut w, mut dst, MAJOR_UINT, val)
+        } else {
+            let magnitude: U64 = -1 - val
+            write_head(mut w, mut dst, MAJOR_NINT, magnitude)
+        }
+    }
+
+    -- Writes a CBOR boolean (`0xF4` false, `0xF5` true).
+    pub mut fn write_bool(mut w: Writer, mut dst: [n]U8, val: bool) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        write_byte(mut w, mut dst, if val { 0xF5 } else { 0xF4 })
+    }
+
+    -- Writes a CBOR null (`0xF6`).
+    pub mut fn write_null(mut w: Writer, mut dst: [n]U8) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        write_byte(mut w, mut dst, 0xF6)
+    }
+
+    -- Writes the exact bits of an IEEE-754 single-precision number.
+    pub mut fn write_f32(mut w: Writer, mut dst: [n]U8, val: f32) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let mut raw: [4]U8 = [for 0..4 -> 0]
+        Endian::write_f32_be(mut raw, 0, val)
+        write_byte(mut w, mut dst, 0xFA)?
+        for 0..4 as i {
+            write_byte(mut w, mut dst, raw[i])?
+        }
+        Ok()
+    }
+
+    pkg mut fn encode_f64(mut raw: [9]U8, val: f64) -> () {
+        raw[0] = 0xFB
+        let bits: U64 = if Float::is_nan(val) {
+            0x7FF8000000000000
+        } else {
+            Float::to_bits_u64(val)
+        }
+        Endian::write_u64_be(mut raw, 1, bits)
+    }
+
+    -- Writes an IEEE-754 double-precision number with a canonical quiet NaN.
+    pub mut fn write_f64(mut w: Writer, mut dst: [n]U8, val: f64) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let mut raw: [9]U8 = [for 0..9 -> 0]
+        encode_f64(mut raw, val)
+        for 0..9 as i {
+            write_byte(mut w, mut dst, raw[i])?
+        }
+        Ok()
+    }
+
+    -- Writes a CBOR byte-string header + raw payload slice `src[offset..offset+count]`.
+    pub mut fn write_bytes_slice(
+        mut w: Writer,
+        mut dst: [n]U8,
+        ref src: []U8,
+        offset: U62,
+        count: U62,
+    ) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        let slen = len(ref src)
+        if offset > slen || count > slen - offset {
+            return Err(WireError::BufferTooSmall)
+        }
+        write_head(mut w, mut dst, MAJOR_BYTES, count)?
+        for 0..count as i {
+            write_byte(mut w, mut dst, src[offset + i])?
+        }
+        Ok()
+    }
+
+    -- Writes a CBOR array header of `count` items (major type 4).
+    pub mut fn write_array_header(
+        mut w: Writer,
+        mut dst: [n]U8,
+        count: U62,
+    ) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        write_head(mut w, mut dst, MAJOR_ARRAY, count)
+    }
+
+    -- Writes a CBOR map header of `count` key-value pairs (major type 5).
+    pub mut fn write_map_header(
+        mut w: Writer,
+        mut dst: [n]U8,
+        count: U62,
+    ) -> !<(), WireError>
+    where -> Len<dst> == Len<Pre<dst>> {
+        write_head(mut w, mut dst, MAJOR_MAP, count)
+    }
+
+    -- Creates a `Reader` positioned at byte 0.
+    pub fn reader_create() -> new Reader {
+        Reader::(.{ var pos: 0 })
+    }
+
+    -- Returns the current byte offset of `r`.
+    pub ref fn reader_pos(ref r: Reader) -> U62 {
+        r._.pos
+    }
+
+    -- Returns how many unread bytes remain in `src`.
+    pub ref fn reader_remaining(ref r: Reader, ref src: []U8) -> U62 {
+        let n = len(ref src)
+        let p = r._.pos
+        if p <= n { n - p } else { 0 }
+    }
+
+    mut fn read_byte(mut r: Reader, ref src: []U8) -> !<U8, WireError> {
+        let p = r._.pos
+        let n = len(ref src)
+        if p >= n {
+            return Err(WireError::UnexpectedEof)
+        }
+        let b = src[p]
+        r._.pos = p + 1
+        Ok(b)
+    }
+
+    -- Reassembles a header's argument as a scalar over the full unsigned 64-bit range.
+    pub fn head_argument(head: Head) -> U64 {
+        let high: U64 = head.high
+        let low: U64 = head.low
+        (high << 32) | low
+    }
+
+    -- Reads the full argument as two words. On truncation the cursor reaches the end of the input.
+    pub mut fn read_head_parts(mut r: Reader, ref src: []U8) -> !<Head, WireError> {
+        let first = read_byte(mut r, ref src)?
+        let major: U8 = first >> 5
+        let additional: U8 = first & 0x1F
+        let p = r._.pos
+        let n = len(ref src)
+        var high: U32 = 0
+        let low: U32 = match {
+            additional < 24 -> additional
+            additional == 24 -> read_byte(mut r, ref src)?
+            additional == 25 && p <= n - 2 -> {
+                r._.pos = p + 2
+                Endian::read_u16_be(ref src, p)
+            }
+            additional == 26 && p <= n - 4 -> {
+                r._.pos = p + 4
+                Endian::read_u32_be(ref src, p)
+            }
+            additional == 27 && p <= n - 8 -> {
+                r._.pos = p + 8
+                high = Endian::read_u32_be(ref src, p)
+                Endian::read_u32_be(ref src, p + 4)
+            }
+            additional == 31 -> return Err(WireError::IndefiniteLengthUnsupported)
+            additional >= 28 -> return Err(WireError::InvalidAdditionalInfo(additional))
+            _ -> {
+                -- Every available byte belongs to this truncated header.
+                r._.pos = n
+                return Err(WireError::UnexpectedEof)
+            }
+        }
+        Ok(Head.{ major, additional, high, low })
+    }
+
+    -- Decodes the header with a small integer argument, reporting overflow above `U62_MAX`.
+    pub mut fn read_head_u62(mut r: Reader, ref src: []U8) -> !<(U8, U8, U62), WireError> {
+        let h = read_head_parts(mut r, ref src)?
+        let arg = head_argument(h)
+        if arg > U62_MAX { return Err(WireError::Overflow) }
+        Ok(h.major, h.additional, arg)
+    }
+
+    -- Reads an unsigned 32-bit CBOR integer (unboxed `SmallInt`, zero-boxing on strict C11).
+    pub mut fn read_u32(mut r: Reader, ref src: []U8) -> !<U32, WireError> {
+        let (major, _, arg) = read_head_u62(mut r, ref src)?
+        if major != MAJOR_UINT {
+            return Err(WireError::InvalidAdditionalInfo(major))
+        }
+        let max_u32: U62 = 4294967295
+        if arg > max_u32 {
+            return Err(WireError::Overflow)
+        }
+        let out: U32 = arg
+        Ok(out)
+    }
+
+    -- Reads a signed 32-bit CBOR integer (unboxed `SmallInt`, zero-boxing on strict C11).
+    pub mut fn read_i32(mut r: Reader, ref src: []U8) -> !<I32, WireError> {
+        let (major, _, arg) = read_head_u62(mut r, ref src)?
+        let max_pos: U62 = 2147483647
+        let max_neg: U62 = 2147483647
+        match {
+            major == MAJOR_UINT -> {
+                if arg > max_pos {
+                    return Err(WireError::Overflow)
+                }
+                let out: I32 = arg
+                Ok(out)
+            }
+            major == MAJOR_NINT -> {
+                if arg > max_neg {
+                    return Err(WireError::Overflow)
+                }
+                let mag: U32 = arg
+                let neg_one: I32 = -1
+                let m_i32: I32 = mag
+                Ok(neg_one - m_i32)
+            }
+            _ -> Err(WireError::InvalidAdditionalInfo(major))
+        }
+    }
+
+    -- Reads an IEEE-754 single-precision `f32` CBOR item (major 7, ai 26; zero-boxing on strict C11).
+    pub mut fn read_f32(mut r: Reader, ref src: []U8) -> !<f32, WireError> {
+        let (major, ai, arg) = read_head_u62(mut r, ref src)?
+        let a26: U8 = 26
+        if major != MAJOR_SIMPLE || ai != a26 {
+            return Err(WireError::InvalidAdditionalInfo(ai))
+        }
+        let bits: U32 = arg & 0xFFFFFFFF
+        Ok(Float::from_bits_u32(bits))
+    }
+
+    -- Reads a CBOR boolean (`0xF4`/`0xF5`).
+    pub mut fn read_bool(mut r: Reader, ref src: []U8) -> !<bool, WireError> {
+        let b = read_byte(mut r, ref src)?
+        match b {
+            0xF4 -> Ok(false)
+            0xF5 -> Ok(true)
+            _ -> Err(WireError::InvalidAdditionalInfo(b))
+        }
+    }
+
+    fn decode_f16_bits(raw: U64) -> f64 {
+        let sign: U64 = (raw >> 15) & 1
+        let exp: U64 = (raw >> 10) & 0x1F
+        let mant: U64 = raw & 0x3FF
+        let zero64: U64 = 0
+        let exp31: U64 = 31
+        match {
+            exp == zero64 -> {
+                if mant == zero64 {
+                    Float::from_bits_u64(sign << 63)
+                } else {
+                    var m: U64 = mant
+                    var e: U64 = 1009
+                    for 0..10 {
+                        let bit10: U64 = 0x400
+                        if (m & bit10) != zero64 {
+                            break
+                        }
+                        m = (m & 0x3FF) << 1
+                        if e > zero64 {
+                            e -= 1
+                        }
+                    }
+                    let frac: U64 = (m & 0x3FF) << 42
+                    Float::from_bits_u64((sign << 63) | (e << 52) | frac)
+                }
+            }
+            exp == exp31 -> {
+                let inf_exp: U64 = 0x7FF
+                let frac: U64 = mant << 42
+                Float::from_bits_u64((sign << 63) | (inf_exp << 52) | frac)
+            }
+            _ -> {
+                let e64: U64 = (exp + 1008) & 0x7FF
+                let frac: U64 = mant << 42
+                Float::from_bits_u64((sign << 63) | (e64 << 52) | frac)
+            }
+        }
+    }
+
+    pkg fn decode_float(ai: U8, arg: U64) -> !<f64, WireError> {
+        match ai {
+            25 -> Ok(decode_f16_bits(arg))
+            26 -> Ok(Float::to_f64(Float::from_bits_u32(arg & 0xFFFFFFFF)))
+            27 -> Ok(Float::from_bits_u64(arg))
+            _ -> Err(WireError::InvalidAdditionalInfo(ai))
+        }
+    }
+
+    -- Reads half-, single- or double-precision IEEE-754 data as an `f64`.
+    pub mut fn read_f64(mut r: Reader, ref src: []U8) -> !<f64, WireError> {
+        let head = read_head_parts(mut r, ref src)?
+        if head.major != MAJOR_SIMPLE {
+            return Err(WireError::InvalidAdditionalInfo(head.major))
+        }
+        decode_float(head.additional, head_argument(head))
     }
 }
 
--- Reads an unsigned 32-bit CBOR integer (unboxed `SmallInt`, zero-boxing on strict C11).
-pub mut fn read_u32(mut r: Reader, ref src: []U8) @no(gc, alloc) -> !<U32, WireError> {
-    let (major, _, arg) = read_head_u62(mut r, ref src)?
-    if major != MAJOR_UINT {
-        return Err(WireError::InvalidAdditionalInfo(major))
+-- Decodes one header to a full-width tuple. Strict C11 callers can use `read_head_parts`.
+pub mut fn read_head(mut r: Reader, ref src: []U8) -> !<(U8, U8, U64), WireError> {
+    let h = read_head_parts(mut r, ref src)?
+    Ok(h.major, h.additional, head_argument(h))
+}
+
+-- Reads an unsigned 64-bit CBOR integer (major type 0). On C11 use `read_head_parts` and `head_argument`.
+pub mut fn read_uint(mut r: Reader, ref src: []U8) -> !<U64, WireError> {
+    let head = read_head_parts(mut r, ref src)?
+    if head.major != MAJOR_UINT {
+        return Err(WireError::InvalidAdditionalInfo(head.major))
     }
-    let max_u32: U62 = 4294967295
-    if arg > max_u32 {
+    Ok(head_argument(head))
+}
+
+-- Reads a signed 64-bit CBOR integer (major type 0 or 1). On C11 use `read_head_parts` and `head_argument`.
+pub mut fn read_i64(mut r: Reader, ref src: []U8) -> !<I64, WireError> {
+    let head = read_head_parts(mut r, ref src)?
+    if head.major != MAJOR_UINT && head.major != MAJOR_NINT {
+        return Err(WireError::InvalidAdditionalInfo(head.major))
+    }
+    let arg = head_argument(head)
+    if arg > I64_MAX {
         return Err(WireError::Overflow)
     }
-    let out: U32 = arg
-    Ok(out)
+    let signed: I64 = arg
+    if head.major == MAJOR_UINT { Ok(signed) } else { Ok(-1 - signed) }
 }
-
--- Reads a signed 32-bit CBOR integer (unboxed `SmallInt`, zero-boxing on strict C11).
-pub mut fn read_i32(mut r: Reader, ref src: []U8) @no(gc, alloc) -> !<I32, WireError> {
-    let (major, _, arg) = read_head_u62(mut r, ref src)?
-    let max_pos: U62 = 2147483647
-    let max_neg: U62 = 2147483647
-    match {
-        major == MAJOR_UINT -> {
-            if arg > max_pos {
-                return Err(WireError::Overflow)
-            }
-            let out: I32 = arg
-            Ok(out)
-        }
-        major == MAJOR_NINT -> {
-            if arg > max_neg {
-                return Err(WireError::Overflow)
-            }
-            let mag: U32 = arg
-            let neg_one: I32 = -1
-            let m_i32: I32 = mag
-            Ok(neg_one - m_i32)
-        }
-        _ -> Err(WireError::InvalidAdditionalInfo(major))
-    }
-}
-
--- Reads an IEEE-754 single-precision `f32` CBOR item (major 7, ai 26; zero-boxing on strict C11).
-pub mut fn read_f32(mut r: Reader, ref src: []U8) @no(gc, alloc) -> !<f32, WireError> {
-    let (major, ai, arg) = read_head_u62(mut r, ref src)?
-    let a26: U8 = 26
-    if major != MAJOR_SIMPLE || ai != a26 {
-        return Err(WireError::InvalidAdditionalInfo(ai))
-    }
-    let bits: U32 = arg & 0xFFFFFFFF
-    Ok(Float::from_bits_u32(bits))
-}
-
--- Reads an unsigned 64-bit CBOR integer (major type 0).
-pub mut fn read_uint(mut r: Reader, ref src: []U8) @no(gc, alloc) -> !<U64, WireError> {
-    let (major, _, arg) = read_head(mut r, ref src)?
-    if major != MAJOR_UINT {
-        return Err(WireError::InvalidAdditionalInfo(major))
-    }
-    Ok(arg)
-}
-
--- Reads a signed 64-bit CBOR integer (major type 0 or 1).
-pub mut fn read_i64(mut r: Reader, ref src: []U8) @no(gc, alloc) -> !<I64, WireError> {
-    let (major, _, arg) = read_head(mut r, ref src)?
-    let max_i64: U64 = 0x7FFFFFFFFFFFFFFF
-    match {
-        major == MAJOR_UINT -> {
-            if arg > max_i64 {
-                return Err(WireError::Overflow)
-            }
-            let out: I64 = arg
-            Ok(out)
-        }
-        major == MAJOR_NINT -> {
-            if arg > max_i64 {
-                return Err(WireError::Overflow)
-            }
-            let neg_one: I64 = -1
-            let a_i64: I64 = arg
-            Ok(neg_one - a_i64)
-        }
-        _ -> Err(WireError::InvalidAdditionalInfo(major))
-    }
-}
-
--- Reads a CBOR boolean (`0xF4`/`0xF5`).
-pub mut fn read_bool(mut r: Reader, ref src: []U8) @no(gc, alloc) -> !<bool, WireError> {
-    let b = read_byte(mut r, ref src)?
-    let f_val: U8 = 0xF4
-    let t_val: U8 = 0xF5
-    match {
-        b == f_val -> Ok(false)
-        b == t_val -> Ok(true)
-        _ -> Err(WireError::InvalidAdditionalInfo(b))
-    }
-}
-
-fn decode_f16_bits(raw: U64) @no(gc, alloc) -> f64 {
-    let sign: U64 = (raw >> 15) & 1
-    let exp: U64 = (raw >> 10) & 0x1F
-    let mant: U64 = raw & 0x3FF
-    let zero64: U64 = 0
-    let exp31: U64 = 31
-    match {
-        exp == zero64 -> {
-            if mant == zero64 {
-                Float::from_bits_u64(sign << 63)
-            } else {
-                var m: U64 = mant
-                var e: U64 = 1009
-                for 0..10 {
-                    let bit10: U64 = 0x400
-                    if (m & bit10) != zero64 {
-                        break
-                    }
-                    m = (m & 0x3FF) << 1
-                    if e > zero64 {
-                        e -= 1
-                    }
-                }
-                let frac: U64 = (m & 0x3FF) << 42
-                Float::from_bits_u64((sign << 63) | (e << 52) | frac)
-            }
-        }
-        exp == exp31 -> {
-            let inf_exp: U64 = 0x7FF
-            let frac: U64 = mant << 42
-            Float::from_bits_u64((sign << 63) | (inf_exp << 52) | frac)
-        }
-        _ -> {
-            let e64: U64 = (exp + 1008) & 0x7FF
-            let frac: U64 = mant << 42
-            Float::from_bits_u64((sign << 63) | (e64 << 52) | frac)
-        }
-    }
-}
-
--- Reads a CBOR IEEE-754 float (half `f16`, single `f32`, or double `f64`) widened to `f64`.
-pub mut fn read_f64(mut r: Reader, ref src: []U8) @no(gc, alloc) -> !<f64, WireError> {
-    let (major, ai, arg) = read_head(mut r, ref src)?
-    if major != MAJOR_SIMPLE {
-        return Err(WireError::InvalidAdditionalInfo(major))
-    }
-    let a25: U8 = 25
-    let a26: U8 = 26
-    let a27: U8 = 27
-    match {
-        ai == a25 -> Ok(decode_f16_bits(arg))
-        ai == a26 -> {
-            let bits32: U32 = arg & 0xFFFFFFFF
-            Ok(Float::to_f64(Float::from_bits_u32(bits32)))
-        }
-        ai == a27 -> Ok(Float::from_bits_u64(arg))
-        _ -> Err(WireError::InvalidAdditionalInfo(ai))
-    }
-}
-
--- ============================================================================
--- Dynamic RFC 8949 Deterministic `Value` Codec & `Meta` Reflection (`@gc`)
--- ============================================================================
 
 -- Dynamic RFC 8949 CBOR value tree.
 -- `Negative(n)` represents `-1 - n` (covering full CBOR major type 1 range `-2^64..-1`).
@@ -610,37 +544,9 @@ pub type sum Value {
 }
 
 mut fn push_head(mut b: Bytes::Builder, major: U8, arg: U64) -> () {
-    let prefix: U8 = (major & 7) << 5
-    match {
-        arg < 24 -> Bytes::Builder::push_u8(mut b, prefix | (arg & 0x1F))
-        arg <= 0xFF -> {
-            Bytes::Builder::push_u8(mut b, prefix | 24)
-            Bytes::Builder::push_u8(mut b, arg & 0xFF)
-        }
-        arg <= 0xFFFF -> {
-            Bytes::Builder::push_u8(mut b, prefix | 25)
-            Bytes::Builder::push_u8(mut b, (arg >> 8) & 0xFF)
-            Bytes::Builder::push_u8(mut b, arg & 0xFF)
-        }
-        arg <= 0xFFFFFFFF -> {
-            Bytes::Builder::push_u8(mut b, prefix | 26)
-            Bytes::Builder::push_u8(mut b, (arg >> 24) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (arg >> 16) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (arg >> 8) & 0xFF)
-            Bytes::Builder::push_u8(mut b, arg & 0xFF)
-        }
-        _ -> {
-            Bytes::Builder::push_u8(mut b, prefix | 27)
-            Bytes::Builder::push_u8(mut b, (arg >> 56) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (arg >> 48) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (arg >> 40) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (arg >> 32) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (arg >> 24) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (arg >> 16) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (arg >> 8) & 0xFF)
-            Bytes::Builder::push_u8(mut b, arg & 0xFF)
-        }
-    }
+    let mut raw: [9]U8 = [for 0..9 -> 0]
+    let count = Wire::encode_head(mut raw, major, arg)
+    Bytes::Builder::push_range(mut b, ref raw, 0, count)
 }
 
 -- Nested maps sort by encoded keys. Only a key needs its own output buffer.
@@ -681,20 +587,9 @@ mut fn write_item(mut b: Bytes::Builder, mut work: []WriteStep, val: Value) -> (
         Value::Bool(flag) -> Bytes::Builder::push_u8(mut b, if flag { 0xF5 } else { 0xF4 })
         Value::Null -> Bytes::Builder::push_u8(mut b, 0xF6)
         Value::Float(f) -> {
-            let bits: U64 = if Float::is_nan(f) {
-                0x7FF8000000000000
-            } else {
-                Float::to_bits_u64(f)
-            }
-            Bytes::Builder::push_u8(mut b, 0xFB)
-            Bytes::Builder::push_u8(mut b, (bits >> 56) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (bits >> 48) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (bits >> 40) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (bits >> 32) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (bits >> 24) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (bits >> 16) & 0xFF)
-            Bytes::Builder::push_u8(mut b, (bits >> 8) & 0xFF)
-            Bytes::Builder::push_u8(mut b, bits & 0xFF)
+            let mut raw: [9]U8 = [for 0..9 -> 0]
+            Wire::encode_f64(mut raw, f)
+            Bytes::Builder::push_slice(mut b, ref raw)
         }
     }
 }
@@ -799,13 +694,10 @@ mut fn read_scalar(
             20 -> Ok(Value::Bool(false))
             21 -> Ok(Value::Bool(true))
             22 | 23 -> Ok(Value::Null)
-            25 -> Ok(Value::Float(decode_f16_bits(arg)))
-            26 -> {
-                let bits32: U32 = arg & 0xFFFFFFFF
-                Ok(Value::Float(Float::to_f64(Float::from_bits_u32(bits32))))
+            _ -> {
+                let val = Wire::decode_float(ai, arg) |> Result::map_error(\e -> Error::Wire(e))?
+                Ok(Value::Float(val))
             }
-            27 -> Ok(Value::Float(Float::from_bits_u64(arg)))
-            _ -> Err(Error::Wire(WireError::InvalidAdditionalInfo(ai)))
         }
         _ -> Err(Error::Wire(WireError::InvalidAdditionalInfo(major)))
     }
@@ -854,13 +746,15 @@ pub fn decode_value(data: bytes) -> !<Value, Error> {
     let mut frames: []ReadFrame = []
     let mut values: []Value = []
     for 0..len(data) {
-        let (major, ai, arg) = read_head(mut r, data) |> Result::map_error(\e -> Error::Wire(e))?
+        let head = read_head_parts(mut r, data) |> Result::map_error(\e -> Error::Wire(e))?
+        let major = head.major
+        let arg = head_argument(head)
         if major == MAJOR_TAG { continue }
         if major == MAJOR_ARRAY || major == MAJOR_MAP {
             let frame = read_frame(major, arg, len(ref values), reader_remaining(ref r, data))?
             Array::push(mut frames, frame)
         } else {
-            Array::push(mut values, read_scalar(mut r, data, major, ai, arg)?)
+            Array::push(mut values, read_scalar(mut r, data, major, head.additional, arg)?)
         }
         for 0..len(ref frames) {
             let Some(frame) = Array::last(ref frames) else { break }
@@ -871,8 +765,9 @@ pub fn decode_value(data: bytes) -> !<Value, Error> {
             let _ = Array::pop(mut frames)
         }
         if len(ref frames) == 0 {
-            if r._.pos < len(data) {
-                return Err(Error::TrailingBytes(r._.pos))
+            let pos = reader_pos(ref r)
+            if pos < len(data) {
+                return Err(Error::TrailingBytes(pos))
             }
             let Some(value) = Array::pop(mut values) else {
                 return Err(Error::Wire(WireError::UnexpectedEof))

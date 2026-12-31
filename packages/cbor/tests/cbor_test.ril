@@ -1,3 +1,4 @@
+use std/core::(I64_MIN, U62_MAX, U64_MAX)
 use std/test
 use cbor
 
@@ -10,9 +11,9 @@ type nom SaveFrame(.{
     note: ?str,
 })
 
--- Strict `@no(gc, alloc)` C11 test for streaming `Cbor::Writer` & `Cbor::Reader`.
+-- Strict `@no(alloc)` C11 test for streaming `Cbor::Writer` & `Cbor::Reader`.
 meta[Test::Case]
-fn cbor_streaming_nogc_c11() @no(gc) -> () {
+fn cbor_streaming_nogc_c11() @no(alloc) -> () {
     let mut buf: [64]U8 = [for 0..64 -> 0]
     let mut w = Cbor::writer_create()
     match Cbor::write_array_header(mut w, mut buf, 4) {
@@ -72,6 +73,148 @@ fn cbor_streaming_nogc_c11() @no(gc) -> () {
         Err(_) -> Test::assert(false)
     }
     Test::assert(Cbor::reader_pos(ref r) == exp_len)
+}
+
+meta[Test::Case]
+fn cbor_header_full_width_and_bounds() @no(alloc) -> () {
+    let mut raw: [9]U8 = [for 0..9 -> 0]
+    let mut w = Cbor::writer_create()
+    match Cbor::write_uint(mut w, mut raw, U64_MAX) {
+        Ok() -> Test::assert(Cbor::writer_len(ref w) == 9)
+        Err(_) -> Test::assert(false)
+    }
+    let mut full = Cbor::reader_create()
+    match Cbor::read_head_parts(mut full, ref raw) {
+        Ok(head) -> {
+            Test::assert(head.major == Cbor::MAJOR_UINT && head.additional == 27)
+            Test::assert(head.high == 0xFFFFFFFF && head.low == 0xFFFFFFFF)
+            Test::assert(Cbor::head_argument(head) == U64_MAX)
+        }
+        Err(_) -> Test::assert(false)
+    }
+    let mut small = Cbor::reader_create()
+    match Cbor::read_head_u62(mut small, ref raw) {
+        Err(Cbor::WireError::Overflow) -> Test::assert(Cbor::reader_pos(ref small) == 9)
+        _ -> Test::assert(false)
+    }
+    raw[1] = 0x3F
+    let mut limit = Cbor::reader_create()
+    match Cbor::read_head_u62(mut limit, ref raw) {
+        Ok(_, _, value) -> Test::assert(value == U62_MAX)
+        Err(_) -> Test::assert(false)
+    }
+}
+
+meta[Test::Case]
+fn cbor_shortest_header_widths_and_partial_inputs() -> () {
+    let args: []U64 = [
+        0,
+        23,
+        24,
+        255,
+        256,
+        65535,
+        65536,
+        0xFFFFFFFF,
+        0x100000000,
+        0xFEDCBA9876543210,
+    ]
+    for args as arg {
+        let data = Test::expect_ok(Cbor::encode_value(Cbor::Value::Unsigned(arg)))
+        let width = match {
+            arg < 24 -> 1
+            arg <= 255 -> 2
+            arg <= 65535 -> 3
+            arg <= 0xFFFFFFFF -> 5
+            _ -> 9
+        }
+        Test::assert_eq(len(data), width)
+        let mut buf: [9]U8 = [for 0..9 -> 0]
+        let mut w = Cbor::writer_create()
+        Test::expect_ok(Cbor::write_uint(mut w, mut buf, arg))
+        Test::assert_eq(Cbor::writer_len(ref w), width)
+        Test::assert_eq(Bytes::from_slice(ref buf, 0, width), data)
+        let mut r = Cbor::reader_create()
+        let head = Test::expect_ok(Cbor::read_head_parts(mut r, data))
+        Test::assert_eq(Cbor::head_argument(head), arg)
+        Test::assert_eq(Cbor::reader_remaining(ref r, data), 0)
+        let mut direct = Cbor::reader_create()
+        Test::assert_eq(Test::expect_ok(Cbor::read_uint(mut direct, data)), arg)
+        for 0..len(data) as i {
+            let mut partial = Cbor::reader_create()
+            let short = data[0..i]
+            Test::assert_eq(
+                Test::expect_err(Cbor::read_head_parts(mut partial, short)),
+                Cbor::WireError::UnexpectedEof,
+            )
+            Test::assert_eq(Cbor::reader_pos(ref partial), i)
+        }
+    }
+    let mut w = Cbor::writer_create()
+    let mut short: [3]U8 = [for 0..3 -> 0]
+    Test::assert_eq(
+        Test::expect_err(Cbor::write_uint(mut w, mut short, 0x12345678)),
+        Cbor::WireError::BufferTooSmall,
+    )
+    Test::assert_eq(Cbor::writer_len(ref w), 3)
+    Test::assert_eq(Bytes::from_slice(ref short, 0, 3), bytes"\x1A\x12\x34")
+    let mut invalid = Cbor::reader_create()
+    Test::assert_eq(
+        Test::expect_err(Cbor::read_head_parts(mut invalid, bytes"\x1c")),
+        Cbor::WireError::InvalidAdditionalInfo(28),
+    )
+    let mut indefinite = Cbor::reader_create()
+    Test::assert_eq(
+        Test::expect_err(Cbor::read_head_parts(mut indefinite, bytes"\x9f")),
+        Cbor::WireError::IndefiniteLengthUnsupported,
+    )
+}
+
+meta[Test::Case]
+fn cbor_wide_writes_under_no_alloc() @no(alloc) -> () {
+    let mut data: [18]U8 = [for 0..18 -> 0]
+    let mut w = Cbor::writer_create()
+    match Cbor::write_i64(mut w, mut data, I64_MIN) {
+        Ok() -> Test::assert(Cbor::writer_len(ref w) == 9)
+        Err(_) -> Test::assert(false)
+    }
+    match Cbor::write_f64(mut w, mut data, -1.5) {
+        Ok() -> Test::assert(Cbor::writer_len(ref w) == 18)
+        Err(_) -> Test::assert(false)
+    }
+    let mut r = Cbor::reader_create()
+    match Cbor::read_head_parts(mut r, ref data) {
+        Ok(h) -> {
+            Test::assert(h.major == Cbor::MAJOR_NINT)
+            Test::assert(Cbor::head_argument(h) == 0x7FFFFFFFFFFFFFFF)
+        }
+        Err(_) -> Test::assert(false)
+    }
+    match Cbor::read_head_parts(mut r, ref data) {
+        Ok(h) -> {
+            Test::assert(h.major == Cbor::MAJOR_SIMPLE && h.additional == 27)
+            Test::assert(Float::from_bits_u64(Cbor::head_argument(h)) == -1.5)
+        }
+        Err(_) -> Test::assert(false)
+    }
+}
+
+meta[Test::Case]
+fn cbor_float_read_all_widths_under_no_alloc() @no(alloc) -> () {
+    let mut r = Cbor::reader_create()
+    let data: [17]U8 = [0xF9, 0x3E, 0, 0xFA, 0x40, 0, 0, 0, 0xFB, 0xBF, 0xF8, 0, 0, 0, 0, 0, 0]
+    match Cbor::read_f64(mut r, data) {
+        Ok(v) -> Test::assert(v == 1.5)
+        Err(_) -> Test::assert(false)
+    }
+    match Cbor::read_f64(mut r, data) {
+        Ok(v) -> Test::assert(v == 2.0)
+        Err(_) -> Test::assert(false)
+    }
+    match Cbor::read_f64(mut r, data) {
+        Ok(v) -> Test::assert(v == -1.5)
+        Err(_) -> Test::assert(false)
+    }
 }
 
 meta[Test::Case]

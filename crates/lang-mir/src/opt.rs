@@ -369,6 +369,9 @@ pub(crate) fn unbox_scalar_functions(program: &mut Program) {
         return;
     }
 
+    // Inlining leaves the original definitions in the program. A discarded
+    // caller cannot constrain the ABI of a function that is still reachable.
+    let reachable = crate::analysis::reachable_functions(program);
     let mut ineligible: BTreeSet<usize> = BTreeSet::new();
     if program.exports.is_empty() || !program.target.is_c() {
         ineligible.insert(program.entry.0);
@@ -623,6 +626,9 @@ pub(crate) fn unbox_scalar_functions(program: &mut Program) {
             let mut call_sites_per_fn: Vec<Vec<(usize, BlockId, Vec<Register>)>> =
                 vec![Vec::new(); fn_count];
             for (caller_idx, caller) in program.functions.iter().enumerate() {
+                if reachable.get(caller_idx) != Some(&true) {
+                    continue;
+                }
                 for &bid in &caller.rpo() {
                     if let Some(block) = caller.blocks.get(bid.0)
                         && let Some(Terminator::Invoke {
@@ -695,17 +701,18 @@ pub(crate) fn unbox_scalar_functions(program: &mut Program) {
                         else {
                             return false;
                         };
-                        let arg_ty = program
-                            .functions
-                            .get(*caller_idx)
-                            .and_then(|cf| cf.reg_types.get(arg.0));
+                        let Some(caller) = program.functions.get(*caller_idx) else {
+                            return false;
+                        };
+                        let arg_ty = caller.reg_types.get(arg.0);
                         let is_raw = arg_ty == Some(&raw_ty);
                         if caller_strict.contains(&arg) || is_raw {
                             saw_strict = true;
                         }
                         caller_boxed.contains(&arg)
                             || (declared_wide
-                                && matches!(arg_ty, Some(MirTy::SmallInt | MirTy::Int)))
+                                && (matches!(arg_ty, Some(MirTy::SmallInt | MirTy::Int))
+                                    || caller.wide_int_params.contains(&(arg, abi))))
                             || (*caller_idx == fid && arg == param_reg)
                             || is_raw
                     });
