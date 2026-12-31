@@ -1246,8 +1246,13 @@ pub eff Read { fn get() -> int }
 pub fn read(n: U62) @Read -> int { if n <= 1 { return 0 }; Read::get() }
 pub fn run<@E>(n: U62, f: fn() @E -> int) @E -> int { if n > 1 { f() } else { 0 } }
 pub fn opened(n: U62, f: fn() @.. -> int) -> int { if n > 1 { f() } else { 0 } }
+pub fn inactive(n: 0..=1, f: fn() @.. -> int) -> int { if n > 1 { f() } else { 0 } }
 "#,
         &[
+            (
+                r#"fn test() @no(Lib::Read) -> int { Lib::inactive(1, \-> Lib::Read::get()) }"#,
+                None,
+            ),
             (
                 r#"fn test(n: 0..=1) @no(Lib::Read) -> int { Lib::read(n) }"#,
                 None,
@@ -1270,6 +1275,32 @@ pub fn opened(n: U62, f: fn() @.. -> int) -> int { if n > 1 { f() } else { 0 } }
             ),
             (
                 r#"fn test() @no(Lib::Read) -> int { Lib::opened(2, \-> Lib::Read::get()) }"#,
+                Some("E0628"),
+            ),
+        ],
+    )
+}
+
+#[test]
+fn imported_conditional_rows_distinguish_cleanup_from_resumption() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub eff Pause { fn stop() @ctl -> () }
+pub fn use_it<@E>(run: bool, k: Ctl<fn() @E -> ()>) @E -> () {
+    if run { Ctl::resume(k) } else { Ctl::unwind(k) }
+}
+"#,
+        &[
+            (
+                "fn test(k: Ctl<fn() @Lib::Pause -> ()>) @no(Lib::Pause) -> () { Lib::use_it<@Lib::Pause>(false, k) }",
+                None,
+            ),
+            (
+                "fn test(k: Ctl<fn() @Lib::Pause -> ()>) @no(Lib::Pause) -> () { Lib::use_it<@Lib::Pause>(true, k) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test(k: Ctl<fn() @io -> ()>) @no(io) -> () { Lib::use_it<@io>(false, k) }",
                 Some("E0628"),
             ),
         ],

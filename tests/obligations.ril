@@ -6878,3 +6878,23 @@ fn fire(n: int) @Hit -> () { if n > 1 { Hit::run() } }
 fn safe(flag: bool) @no(Hit) -> () {
     fire(loop 0..1 as i { if flag { leave 1 }; recur(i + 1) } else { 0 })
 }
+
+-- @case conditional_effects_live_reference_sees_later_write compile-fail E0628
+eff Hit { fn fire() -> () }
+ref fn run(ref xs: []int, _: int) @Hit -> () {
+    if len(ref xs) > 0 { Hit::fire() }
+}
+fn test() @no(Hit) -> () {
+    let mut xs: []int = []
+    run(ref xs, { Array::push(mut xs, 1); 1 })
+}
+
+-- @case conditional_effects_rebinding_keeps_prior_snapshot compile-pass
+eff Hit { fn fire() -> () }
+ref fn run(ref xs: []int, _: int) @Hit -> () {
+    if len(ref xs) > 0 { Hit::fire() }
+}
+fn test() @no(Hit) -> () {
+    var xs: []int = []
+    run(xs, { xs = [1]; 1 })
+}

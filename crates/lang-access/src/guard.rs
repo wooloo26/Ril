@@ -146,6 +146,9 @@ impl Guard {
         let Some(guard) = &self.0 else {
             return Vec::new();
         };
+        if self.impossible() {
+            return vec![vec![ProofPred::False]];
+        }
         let mut terms = Vec::new();
         for path in &guard.paths {
             let clause: Vec<_> = path
@@ -394,6 +397,7 @@ fn expression(quantity: Quantity) -> Option<(Option<Atom>, i128)> {
 pub enum EffectSubject {
     Effect(usize, Option<String>),
     Row(usize),
+    DirectRow(usize),
     Invoke(usize),
 }
 

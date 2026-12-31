@@ -1006,7 +1006,6 @@ impl<'program> Analyzer<'program> {
                 continue;
             };
             assigned.merge(row);
-            let start = self.rules.len();
             let projection = |direct_row| match source {
                 RowSource::Local(owner) => Some(Some(Fact {
                     owner,
@@ -1017,7 +1016,7 @@ impl<'program> Analyzer<'program> {
                     },
                 })),
                 RowSource::Imported(_, summary)
-                    if summary.direct_effect_rows.contains(&index) == direct_row =>
+                    if direct_row || !summary.direct_effect_rows.contains(&index) =>
                 {
                     Some(None)
                 }
@@ -1028,6 +1027,22 @@ impl<'program> Analyzer<'program> {
                 let Some(condition) = projection(direct_row) else {
                     continue;
                 };
+                let guard = if let RowSource::Imported(owner, summary) = source {
+                    let subject = if direct_row {
+                        crate::EffectSubject::DirectRow(index)
+                    } else {
+                        crate::EffectSubject::Row(index)
+                    };
+                    let when = self.published_guard(owner, subject, span);
+                    if direct_row && when.is_none() && !summary.direct_effect_rows.contains(&index)
+                    {
+                        continue;
+                    }
+                    when
+                } else {
+                    None
+                };
+                let start = self.rules.len();
                 for label in &row.concrete {
                     if direct_row {
                         self.charge_cleanup_effect(ctx, ledger, label, span, condition.clone());
@@ -1056,10 +1071,9 @@ impl<'program> Analyzer<'program> {
                         condition.clone(),
                     );
                 }
-            }
-            if let RowSource::Imported(owner, _) = source {
-                let guard = self.imported_condition(owner, crate::EffectSubject::Row(index), span);
-                self.condition_range(start, span, &guard);
+                if let Some(guard) = guard {
+                    self.condition_range(start, span, &guard);
+                }
             }
         }
         if let Some(effects) = self.program.effects.effect_applications.get(&span) {

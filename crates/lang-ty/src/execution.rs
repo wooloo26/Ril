@@ -209,6 +209,15 @@ impl Checker<'_> {
         let node = self.ast(file).expr(expr);
         let mut arg = Argument::default();
         let place = self.resolve_place_in(file, expr);
+        // A reference into a live allocation observes later argument
+        // evaluations. Rebinding a variable holding an immutable snapshot
+        // leaves that snapshot intact.
+        let live_reference = mode == Mode::Ref
+            && place.as_ref().is_some_and(|p| {
+                self.locals.live_mode_defs.contains(&p.root)
+                    || self.locals.shared_live.contains(&p.root)
+                    || (!p.path.is_empty() && self.locals.live.contains(&p.root))
+            });
         if let Some(p) = &place {
             let atom = Atom::Val(p.clone());
             arg.truth = boolean(dbm, &atom);
@@ -246,7 +255,7 @@ impl Checker<'_> {
                 }
             }
         }
-        if matches!(mode, Mode::Mut | Mode::Shared | Mode::Via) {
+        if live_reference || matches!(mode, Mode::Mut | Mode::Shared | Mode::Via) {
             // A live writable argument is observed by the callee after
             // evaluation of later arguments. Retain no stale snapshots.
             arg = Argument::default();

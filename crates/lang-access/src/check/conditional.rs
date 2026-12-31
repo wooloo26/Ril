@@ -29,11 +29,19 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn imported_condition(&self, owner: Span, key: EffectSubject, site: Span) -> Guard {
+        self.published_guard(owner, key, site).unwrap_or_default()
+    }
+
+    pub(super) fn published_guard(
+        &self,
+        owner: Span,
+        key: EffectSubject,
+        site: Span,
+    ) -> Option<Guard> {
         self.definition(owner)
             .and_then(|def| self.imports.behaviors.get(&def))
             .and_then(|summary| summary.effect_conditions.iter().find(|c| c.subject == key))
             .map(|c| Guard::import(&c.when).apply(self.program, None, site))
-            .unwrap_or_default()
     }
 
     pub(super) fn condition_range(&mut self, start: usize, site: Span, guard: &Guard) {
@@ -57,6 +65,9 @@ impl Analyzer<'_> {
             let Some(required) = known.get(premise) else {
                 return Guard::never();
             };
+            if required.impossible() {
+                return Guard::never();
+            }
             if required.unconditional() {
                 continue;
             }
@@ -110,6 +121,16 @@ impl Analyzer<'_> {
                 }
             }
         }
+        // Access checks keep Invoke even on paths proved dead by the
+        // refinement solver. Publish the impossible activation explicitly
+        // so an interface consumer never mistakes it for an unrestricted use.
+        for &(_, rule) in &selected {
+            if matches!(rule.conclusion.obligation, Obligation::Invoke(_)) {
+                known
+                    .entry(rule.conclusion.clone())
+                    .or_insert_with(Guard::never);
+            }
+        }
         let inactive: BTreeSet<_> = selected
             .iter()
             .filter_map(|&(idx, rule)| {
@@ -154,7 +175,12 @@ impl Analyzer<'_> {
                             Some(self.program.hir.definition(op.id).name.value.clone()),
                         )
                     }),
-                Obligation::EffectVar(var) | Obligation::DirectEffectVar(var) => signature
+                Obligation::DirectEffectVar(var) => signature
+                    .effect_vars
+                    .iter()
+                    .position(|v| v == var)
+                    .map(EffectSubject::DirectRow),
+                Obligation::EffectVar(var) => signature
                     .effect_vars
                     .iter()
                     .position(|v| v == var)
@@ -178,7 +204,10 @@ impl Analyzer<'_> {
             .into_iter()
             .filter_map(|(subject, guard)| {
                 let when = guard.export(params);
-                (!when.is_empty()).then_some(EffectCondition { subject, when })
+                // A direct activation may coexist with a conditional
+                // full-row activation. Publish its presence even if true.
+                (!when.is_empty() || matches!(subject, EffectSubject::DirectRow(_)))
+                    .then_some(EffectCondition { subject, when })
             })
             .collect()
     }
