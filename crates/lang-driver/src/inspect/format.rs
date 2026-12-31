@@ -340,7 +340,7 @@ pub(super) fn build_symbol_fact(
         }
     }
     if callable.open_effects {
-        effect_ops.insert("@".into());
+        effect_ops.insert("@..".into());
     }
 
     let pure = is_pure(callable, &summary);

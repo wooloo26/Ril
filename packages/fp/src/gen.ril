@@ -10,13 +10,13 @@ pub eff Yield<T> {
 }
 
 -- Single step outcome produced by starting or advancing a `Gen<T, @E>`.
-pub type sum Step<T, @E = @()> {
+pub type sum Step<T, @E = @> {
     Yielded(T, Gen<T, @E>)
     Done
 }
 
 -- A suspended continuation. Resuming it may perform `@E`. Closing it only unwinds cleanup.
-pub linear type(sub) nom Gen<T, @E = @()>(Ctl<fn() @E -> Step<T, @E>>)
+pub linear type(sub) nom Gen<T, @E = @>(Ctl<fn() @E -> Step<T, @E>>)
 
 -- Starts running `body` up to its first `Yield<T>::send(v)` or completion (`Step::Done`).
 pub fn start<T, @E>(body: fn() @Yield<T> @E &.. -> ()) @E -> Step<T, @E> {

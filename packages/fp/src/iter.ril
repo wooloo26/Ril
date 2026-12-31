@@ -9,7 +9,7 @@ use pkg/effect as Eff
 use pkg/gen
 
 -- A replayable producer. Its additional effects `@E` run when the iterator is driven.
-pub type(sub) nom Iter<T, @E = @()>(fn() @Gen::Yield<T> @E -> ())
+pub type(sub) nom Iter<T, @E = @>(fn() @Gen::Yield<T> @E -> ())
 
 -- Stores the producer without executing it. Consumers handle its effects.
 pub fn from_yield<T, @E>(body: fn() @Gen::Yield<T> @E -> ()) -> Iter<T, @E> {

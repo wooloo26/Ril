@@ -1361,7 +1361,7 @@ fn main() -> () {
 }
 
 -- @case inferred_nominal_arguments_keep_refined_components compile-pass unit=lib
-type(sub) nom Queue<T, @E = @()>(fn(T) @E -> ())
+type(sub) nom Queue<T, @E = @>(fn(T) @E -> ())
 fn number<T, @E>(f: fn(T) @E -> ()) -> Queue<(Nat, T), @E> {
     Queue::(\pair -> f(pair.1))
 }
@@ -1443,3 +1443,15 @@ fn bad() -> U8 {
     double<U8>(mut box)
     box.value
 }
+
+-- @case type_parameter_cannot_default_to_empty_row compile-fail E0306
+type Wrong<T = @> = T
+fn explicit(x: Wrong<int>) -> int { x }
+
+-- @case effect_parameter_cannot_default_to_type compile-fail E0306
+type Wrong<@E = int> = fn() @E -> int
+fn explicit(x: Wrong<@>) -> int { x() }
+
+-- @case effect_parameter_can_default_to_earlier_row compile-pass
+type Chain<@A, @B = @A> = fn() @A @B -> int
+fn read(f: Chain<@>) -> int { f() }

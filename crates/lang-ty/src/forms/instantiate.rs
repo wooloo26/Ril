@@ -348,7 +348,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0306,
                     span,
-                    "effect row parameter requires '@Eff' or '@()' syntax",
+                    "effect row parameter requires '@Eff' or '@' syntax",
                 );
                 return GenericValue::Effects(crate::EffectRow::default());
             };

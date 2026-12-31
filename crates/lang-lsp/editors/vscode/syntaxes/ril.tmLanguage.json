@@ -180,7 +180,7 @@
         },
         {
           "name": "entity.other.attribute-name.effect.ril",
-          "match": "@(?:abort|alloc|block|ctl|diverge|gc|io|no|panic|with)\\b|@&|@\\.\\.|@[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*"
+          "match": "@(?:abort|alloc|block|ctl|diverge|gc|io|no|panic|with)\\b|@&|@\\.\\.|@(?=\\s*(?:[,>]|--|$))|@[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*"
         }
       ]
     },

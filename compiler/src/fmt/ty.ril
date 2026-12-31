@@ -450,7 +450,7 @@ fn print_generic_arg(arg: GenericArg) @Fmt -> DocId {
             }
         GenericArg::EffectArg(paths, _) -> {
             if len(paths) == 0 {
-                return Context::text("@()")
+                return Context::text("@")
             }
             let mut parts: []DocId = []
             per 0..len(paths) as i {

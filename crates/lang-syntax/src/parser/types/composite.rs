@@ -359,23 +359,24 @@ impl Parser<'_> {
     }
 
     fn generic_arg(&mut self) -> Result<GenericArg> {
-        if self.is("@") {
-            let start = self.current().span;
+        if self.eat("@") {
+            let start = self.last;
+            self.skip_lines();
+            // An empty row occupies the entire argument. Every subsequent
+            // sigil in a nonempty row must introduce a path.
+            if self.is(",") || self.at_end(">") {
+                return Ok(GenericArg::Effect(Vec::new(), start));
+            }
             let mut paths = Vec::new();
-            while self.eat("@") {
-                if self.is("(") && self.current().tight_left {
-                    self.open("(", ")", Layout::List)?;
-                    self.close(")")?;
-                    break;
-                }
+            loop {
                 let path = self.path(Angle::Type, true)?;
+                let end = path.span;
                 paths.push(path);
                 self.skip_lines();
-                if !self.is("@") {
-                    break;
+                if !self.eat("@") {
+                    return Ok(GenericArg::Effect(paths, start.join(end)));
                 }
             }
-            return Ok(GenericArg::Effect(paths, start.join(self.last)));
         }
         if matches!(
             self.current().kind,

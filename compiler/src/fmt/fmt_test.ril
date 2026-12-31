@@ -975,3 +975,15 @@ fn doc_render_expands_shared_nodes_and_grows_command_stack() -> () {
     let expected = String::repeat("x", 1200)
     Test::assert_eq(Docs::render(ref arena, root), "{expected}\n")
 }
+
+meta[Test::Case]
+fn formats_empty_effect_arguments_and_defaults() -> () {
+    let source = lines([
+        "type Job<@E = @> = fn() @E -> int",
+        "type Two = Pair<@, Job<@>>",
+        "fn pure() -> int {{",
+        "    run<@>(\\-> 42)",
+        "}}",
+    ])
+    Test::assert_eq(fmt_idempotent(source), source)
+}

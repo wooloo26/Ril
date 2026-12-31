@@ -504,3 +504,25 @@ mut fn extend_slice_raw(mut dst: []U8, ref xs: []U8) -> ()
 where -> Len<dst> >= Len<xs>
 ref fn last(ref xs: []U8) -> U8 where Len<xs> > 0
 fn next(n: int) -> int { n }
+
+-- @case empty_effect_argument_layout compile-pass
+type Job<@E = @> = fn() @E -> int
+type Mixed = Triple<@Clock
+    , @
+    , Pair<@Log @Clock, Job<@>>>
+fn pure() -> int { run<@>(\-> 42) }
+
+-- @case reject_trailing_empty_marker_in_nonempty_row compile-fail E0120
+type Bad = Job<@Clock @>
+
+-- @case reject_leading_empty_marker_in_nonempty_row compile-fail E0120
+type Bad = Job<@ @Clock>
+
+-- @case reject_parenthesized_empty_effect_argument compile-fail E0120
+type Bad = Job<@()>
+
+-- @case reject_parenthesized_empty_effect_default compile-fail E0120
+type Bad<@E = @()> = fn() @E -> int
+
+-- @case empty_effect_is_not_a_type_bound compile-fail E0613
+type Bad<T: @> = T

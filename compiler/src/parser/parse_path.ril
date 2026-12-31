@@ -500,28 +500,25 @@ fn is_generic_mode_start() @Parser -> bool {
 }
 
 fn parse_effect_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
-    let start = State::cur_span()
-    let paths = {
-        let mut paths: []Path = []
-        loop @diverge {
-            match {
-                !State::eat_text("@") -> ()
-                State::is_text("(") && State::current()._.tight_left -> {
-                    State::open_delim("(", ")", Layout::List)?
-                    State::close_delim(")")?
-                }
-                _ -> {
-                    Array::push(mut paths, parse_path(Angle::TypeAngle, true)?)
-                    State::skip_lines()
-                    if State::is_text("@") {
-                        recur()
-                    }
-                }
-            }
-        }
-        paths
+    let start = State::require_text("@")?
+    State::skip_lines()
+    if State::is_text(",") || State::at_end(">") {
+        return Ok(GenericArg::EffectArg([], start))
     }
-    Ok(GenericArg::EffectArg(paths, State::join_last(start)))
+    let (paths, end) = {
+        let mut paths: []Path = []
+        let end = loop @diverge {
+            let path = parse_path(Angle::TypeAngle, true)?
+            Array::push(mut paths, path)
+            State::skip_lines()
+            if State::eat_text("@") {
+                recur()
+            }
+            path._.span
+        }
+        (paths, end)
+    }
+    Ok(GenericArg::EffectArg(paths, Spans::join(start, end)))
 }
 
 fn parse_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
@@ -620,7 +617,7 @@ pkg fn parse_generic_param() @Parser -> !<GenericParam, Diagnostic> {
         let cur_t = State::text()
         if cur_t == "@" || cur_t == "&" {
             return Err(Diag::error(
-                Code::E0334,
+                Code::E0613,
                 State::cur_span(),
                 "effect or state cannot be a generic bound",
             ))

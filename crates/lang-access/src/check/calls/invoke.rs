@@ -1505,7 +1505,7 @@ impl<'p> Analyzer<'p> {
                         self.error(
                             code,
                             argument_span,
-                            "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+                            "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @..",
                         );
                     }
                     self.record_non_shared_downgrade(ctx, value, code, Vec::new(), argument_span);
@@ -1522,7 +1522,7 @@ impl<'p> Analyzer<'p> {
                         let mut diag = Diagnostic::error(
                             code,
                             span,
-                            "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+                            "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @..",
                         );
                         if *held_span != span {
                             let label = match kind {
@@ -1564,7 +1564,7 @@ impl<'p> Analyzer<'p> {
                 conditions: conditions.clone(),
                 test: super::super::domains::ModeTest::NonShared(expressions, code),
                 span,
-                message: "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+                message: "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @..",
                 secondary: None,
                 help: None,
             });

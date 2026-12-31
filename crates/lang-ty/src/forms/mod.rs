@@ -73,9 +73,22 @@ impl Checker<'_> {
                 let span = match default {
                     GenericArg::Type(ty) => self.ast(env.ctx.file).ty(*ty).span,
                     GenericArg::Value(expr) => self.ast(env.ctx.file).expr(*expr).span,
-                    GenericArg::Mode(_) => continue,
+                    GenericArg::Mode(_) if !parameter.is_effect => continue,
+                    GenericArg::Mode(_) => parameter.name.span,
                     GenericArg::Effect(_, span) => *span,
                 };
+                if parameter.is_effect != matches!(default, GenericArg::Effect(..)) {
+                    let message = if parameter.is_effect {
+                        "effect row default requires '@Eff' or '@'"
+                    } else {
+                        "only an effect parameter can default to an effect row"
+                    };
+                    self.error(Code::E0306, span, message);
+                    continue;
+                }
+                if let GenericArg::Effect(paths, _) = default {
+                    self.effect_row_from_paths(&mut env.clone(), paths);
+                }
                 let refs: HashSet<_> = self.hir.references_within(span).map(|(_, id)| id).collect();
                 if parameters
                     .iter()

@@ -280,7 +280,7 @@ impl<'program> Analyzer<'program> {
                                     self.error(
                                         code,
                                         other_span,
-                                        "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+                                        "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @..",
                                     );
                                 }
                                 self.record_non_shared_downgrade(

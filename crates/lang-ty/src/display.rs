@@ -67,10 +67,10 @@ impl fmt::Display for Display<'_> {
                                         .push(format!("@{}", self.hir.definition(*var).name.value));
                                 }
                                 if row.open {
-                                    parts.push("@".into());
+                                    parts.push("@..".into());
                                 }
                                 if parts.is_empty() {
-                                    f.write_str("@()")?;
+                                    f.write_str("@")?;
                                 } else {
                                     f.write_str(&parts.join(" "))?;
                                 }

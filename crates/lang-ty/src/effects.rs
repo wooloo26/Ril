@@ -58,10 +58,10 @@ fn label(hir: &Program, definition: DefinitionId, arguments: &[GenericValue]) ->
                     parts.push(format!("@{}", hir.definition(v).name.value));
                 }
                 if row.open {
-                    parts.push("@".into());
+                    parts.push("@..".into());
                 }
                 if parts.is_empty() {
-                    "@()".into()
+                    "@".into()
                 } else {
                     parts.join(" ")
                 }

@@ -594,7 +594,7 @@ impl<'program> Analyzer<'program> {
                                         Diagnostic::error(
                                             code,
                                             other_span,
-                                            "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+                                            "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @..",
                                         ),
                                     ));
                                 }

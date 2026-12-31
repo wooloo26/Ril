@@ -479,7 +479,7 @@ impl Checker<'_> {
                 eff_parts.sort();
                 eff_parts.dedup();
                 if obligations.open_effects || effect_row.open {
-                    eff_parts.push("@".into());
+                    eff_parts.push("@..".into());
                 }
                 if !obligations.forbids.is_empty() {
                     let (forbid_row, forbid_behaviors, forbid_all) =
@@ -627,7 +627,7 @@ impl Checker<'_> {
                             GenericArg::Mode(storage) => format_storage(storage),
                             GenericArg::Effect(paths, _) => {
                                 if paths.is_empty() {
-                                    "@()".into()
+                                    "@".into()
                                 } else {
                                     paths
                                         .iter()

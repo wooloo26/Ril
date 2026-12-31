@@ -2386,12 +2386,17 @@ impl Checker<'_> {
                     TypeDefinition::Sealed => {}
                 }
             }
-            StmtKind::Effect { operations, .. } => {
+            StmtKind::Effect {
+                operations,
+                generics,
+                ..
+            } => {
+                self.validate_defaults(env, generics);
                 for &operation in operations {
                     self.statement(env, operation, false);
                 }
             }
-            StmtKind::EffectAlias { .. } => {}
+            StmtKind::EffectAlias { generics, .. } => self.validate_defaults(env, generics),
             StmtKind::ForeignUse { target, items, .. } => {
                 let target_name = target
                     .iter()
@@ -3454,7 +3459,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0708,
                         fun.name.span,
-                        "Sys::Interrupt function may only declare '@io' and '@Sync' effects (no user effects or open '@')",
+                        "Sys::Interrupt function may only declare '@io' and '@Sync' effects (no user effects or open '@..')",
                     );
                     continue;
                 }

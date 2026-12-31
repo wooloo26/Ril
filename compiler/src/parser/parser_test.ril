@@ -668,3 +668,25 @@ fn parses_omitted_as_wildcard_in_generators() -> () {
     let ast = parse_ok(67, src, FileKind::Module)
     Test::assert_eq(len(Arena::items(ast)), 1)
 }
+
+meta[Test::Case]
+fn parses_empty_effect_arguments_and_defaults() -> () {
+    let src = lines([
+        "type Job<@E = @> = fn() @E -> int",
+        "type Two = Pair<@, Job<@>>",
+        "type Rows = Pair<@",
+        "    , @Clock @Log>",
+        "fn pure() -> int {{ run<@>(\\-> 42) }}",
+        "",
+    ])
+    let ast = parse_ok(56, src, FileKind::Module)
+    Test::assert_eq(len(Arena::items(ast)), 4)
+    per [
+        "type Bad = Job<@()>",
+        "type Bad = Job<@Clock @>",
+        "type Bad = Job<@ @Clock>",
+        "fn bad() @ -> int {{ 0 }}",
+    ] as invalid {
+        Test::assert_eq(parse_err_code(57, invalid, FileKind::Module), Code::E0120)
+    }
+}

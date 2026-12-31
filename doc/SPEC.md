@@ -170,11 +170,29 @@ fn connect_port(raw: str) -> !<int, str> {
    - `@alloc`: any dynamic heap allocation, including both GC heap allocations and manual OS allocator calls (`Sys::Buffer::alloc`, `Sys::Buffer::resize`, `Sys::Arena::{create, frame, scoped}`, unvouched foreign `use` calls). Strictly ordered with `gc => alloc`: `@no(gc)` forbids GC allocation while permitting manual OS buffers/arenas, whereas `@no(alloc)` implies `@no(gc)` and forbids all dynamic allocation (while still permitting stack arrays, flat composites, and `Sys::Arena::fixed(mut backing)` over caller-owned byte storage).
    - `@ctl`: unhandled delimited `@ctl` suspension (handled locally by `with @ctl` handlers). Direct-only open effect bounds write `@.. @no(ctl)`, and polymorphic direct-only effect rows write `<@E> ... @E @no(ctl)`.
    - `@block`: synchronous OS-thread-blocking host operations (console/file/process/network/sleep intrinsics and `@io` `ffi` calls not vouched `@no(block)`).
-   - `@panic` covers reachable runtime panics. A higher-order call includes panic from the callbacks it invokes. Storing a closure or continuation defers this contribution until the value is invoked or resumed. Analysis propagates these dependencies through function results, selected payloads and compiled interfaces. A concrete call can satisfy `@no(panic)` when the implementation and all invoked arguments exclude panic. An unconstrained caller must account for every permitted argument. An empty user effect row `@()` supplies no panic guarantee. When a control handler only packages or unwinds its continuation, a proven unconditional suspension separates the work before the operation from its continuation. Argument evaluation belongs to the current invocation. Resumption accounts for the remaining body. Unwinding runs armed cleanup without resuming the body. If the operation, effect instance or suspension is uncertain, analysis includes the whole body.
+   - `@panic` covers reachable runtime panics. `Panic::recover` handles a panic from its action outside cleanup. A panic in cleanup can cause a double panic and is prohibited.
    - `@abort`: developer-controllable unrecoverable aborts — runtime recursive call cycles (`recur` compiles to constant-space jumps and never overflows the stack; left shifts are statically bounded to `0..=65536` via `E0361`; implicit `@no(panic)` on `defer` statically eliminates user `defer` panics via `E0628`).
    - `@diverge`: potential non-termination via `recur` loops or recursion not proved terminating by `where recur(...)` or automatic size-change termination (SCT), unknown indirect calls, or blocking host operations.
    - **Transparent effect aliases (`eff Alias<...> = E1 + E2`)**: Effect aliases compose arbitrary user effects, `@io`, and implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) with `+` and expand transparently in positive (`@Alias`), negative (`@no(Alias)`), record-handler (`with Alias = rec`), and reflection (`Meta::operations(<@Alias>)`) positions; cyclic aliases fail `E0313`.
    - **Opt-in negative contracts (`@no(...)`) and explicit behavior emphasis**: Any function, `ffi` function, `eff` op, callable type, closure, file header (`@no(...)`, appearing before any non-`use` declaration; misplaced headers fail `E0120`), or `sub` header (`sub Name { @no(...); ... }`) may declare `@no(...)` over implicit behaviors, `io`, user effects, effect aliases, or `all` (forbidding all implicit behaviors and effects; invalid labels fail `E0620`; file and `sub` contracts are monotonically inherited by nested `sub`s and runtime members). Open callable effect bounds admit exclusions (`@.. @no(io, gc)`). Named runtime functions may also explicitly annotate `@gc`/`@alloc`/`@ctl`/`@block`/`@panic`/`@abort`/`@diverge` for emphasis (subject to `E0626` minimality and `E0628` contradiction checks). Packages may also enforce built-in lowercase `no` constraints (`gc`, `alloc`, `ctl`, `block`, `io`, `panic`, `abort`, `diverge`, or `all`; see [TOOLCHAIN.md](TOOLCHAIN.md)) on entrypoints/exports. Violating any declared or package-level `@no(...)` contract fails `E0628` with the shortest behavioral witness path and root-cause witness label. Higher-order functions and `eff` handlers are checked at concrete call/`with` sites without function coloring.
+
+### Conditional effects and behaviors
+
+The checker attaches necessary execution conditions to direct operations, callback invocations, handlers, resumption and cleanup. These conditions apply to all implicit behaviors, `@io` and named effects. A call can exclude a contribution only when the caller's facts contradict its execution condition or the supplied implementation rules it out. Unknown inputs retain the possibilities allowed by their source types. An exclusion on a destination type requires evidence.
+
+```ril
+fn choose<@E>(n: U62, action: fn() @E -> int) @E -> int {
+    if n <= 1 { return 0 }
+    action()
+}
+fn safe(n: 0..=1, action: fn() -> int) @no(panic, block) -> int {
+    choose<@>(n, action)
+}
+```
+
+The guard on `action()` is `n >= 2`. The checker uses entry values, lengths, variant tags, branch facts and loop invariants. It joins alternatives and weakens changing facts on recursion. It evaluates arguments in source order and substitutes them by formal position. Later writes can invalidate facts about live references. Evaluating arguments and conditions may itself perform effects or behaviors.
+
+Storing a callable defers its invocation. Returned values carry their captured dependencies through field selection and compiled interfaces. When an unconditional operation suspends under a handler that only packages or unwinds the continuation, the current invocation includes the prefix through argument evaluation. Resuming runs the continuation. Unwinding runs registered cleanup and can perform the direct operations in the residual effect row. If the operation, instance or suspension is uncertain, analysis keeps the possible contributions.
 
 ### Runtime Failure Conditions
 
@@ -958,8 +976,8 @@ type fn WrongCheck<n: int> -> type { <str> }
 ```ebnf
 GenericParams         ::= "<" GenericParamDecl { "," GenericParamDecl } [ "," ] ">"
 GenericParamDecl      ::= TypeParamDecl | StaticValueParamDecl | ModeParamDecl | EffectParamDecl
-EffectParamDecl       ::= "@" PascalCase [ ":" "fn" ] [ "=" EffectArg ]
-EffectArg             ::= "@" "(" ")" | EffectAnnot
+EffectParamDecl       ::= "@" PascalCase [ "=" EffectArg ]
+EffectArg             ::= "@" | "@" ( SystemEffect | EffectIdentifier ) { "@" ( SystemEffect | EffectIdentifier ) }
 TypeParamDecl         ::= PascalCase [ TypeConstraint ] [ "=" TypeExpression ]
 TypeConstraint        ::= [ ":" TypeKind ] { "|>" PipelineConstraint }
 TypeKind              ::= TypeSetKind | TypeReference | "Type" | RecordConstraint
@@ -976,9 +994,11 @@ GenericArg            ::= EffectArg | TypeExpression | Expression | ModeLiteral
 ModeLiteral           ::= "let" | "var" | "mut" | "^mut" | "ref"
 ```
 
+A bare `@` occupies a complete generic effect argument or an effect parameter default, as in `Job<int, @>` or `type Job<T, @E = @> = fn() @E -> T`. It closes the row of named effects and `@io`. Implicit behaviors and state have separate contracts. The checker rejects a default of the wrong kind at the declaration (`E0306`). A nonempty row lists one or more effects, as in `Job<int, @Clock @Log>`. On a function arrow, omit an empty row and write `@..` for an open row.
+
 ### Type Definition Boundaries
 
-Effects (`@Eff`), state clauses (`&up`, `&no(up)`, `&detach`), and open effect/state markers (`@..`, `&..`, `@&`) belong exclusively on `CallableType` arrows and function declarations:
+Outside generic effect rows, effects (`@Eff`), state clauses (`&up`, `&no(up)`, `&detach`), and open effect/state markers (`@..`, `&..`, `@&`) belong exclusively on `CallableType` arrows and function declarations:
 
 ```ril
 -- type BadEff = @io                   -- Error [E0613]: effect is not a data type
@@ -1988,7 +2008,7 @@ The compiler infers complete effects and provenance for every callable body:
 
 #### Closed, Open, and Polymorphic Effect and State Sets
 
-- **Closed vs. open bounds (`E0547`, `E0616`)**: Omitted sets are closed empty (`@()` denotes the empty effect row in generic arguments). `@..` (any effects, including `@ctl`; combine with `@no(ctl)` for direct-only effects forbidding `@ctl`, `E0616`), `&..` (open state/provenance), and `@&` (open both effects and state; `@&..` fails `E0120`) open compiler-tracked bounds on `CallableType` in parameters, record fields, and collection elements (`E0547` on `EffectOpDecl`, outer arrows of named definitions, or local `where` functions capturing open-effect callables via `&up(...)`). Open `&..`/`@&` (and `&up(mut)`) callback parameters are automatically mode-polymorphic; writing `via` on them fails `E0550`.
+- **Closed vs. open bounds (`E0547`, `E0616`)**: Omitted sets are closed empty (`@` denotes the entire empty row in a generic argument or default). `@..` (any effects, including `@ctl`; combine with `@no(ctl)` for direct-only effects forbidding `@ctl`, `E0616`), `&..` (open state/provenance), and `@&` (open both effects and state; `@&..` fails `E0120`) open compiler-tracked bounds on `CallableType` in parameters, record fields, and collection elements (`E0547` on `EffectOpDecl`, outer arrows of named definitions, or local `where` functions capturing open-effect callables via `&up(...)`). Open `&..`/`@&` (and `&up(mut)`) callback parameters are automatically mode-polymorphic; writing `via` on them fails `E0550`.
 - **Call-site propagation & local discharge (`E0534`)**: Named functions taking open-effect callback parameters propagate invoked callback effects automatically at each call site without repeating `@..` on the outer arrow, while effects handled locally inside the body (`fn f(cb: fn() @Clock @.. -> T) -> T`) are discharged from the caller. Such functions require direct application (`E0534` as first-class values; wrap in a closure or use `<@E>` instead).
 
 When multiple callbacks, stored types, first-class higher-order values, or `eff` declarations must share or return the same polymorphic effect row, declare an explicit flat idempotent effect row parameter `<@E>` (and combine with `@no(ctl)` for direct-only rows): `@..` is syntactic sugar for an anonymous `<@E>`. Underlying effects, state obligations, and provenance remain tracked through bindings, records, collections, and module interfaces and are charged at every call site.
@@ -2026,7 +2046,7 @@ test_callables()
 
 | Callable annotation | Effects (`@`) | State & provenance (`&`) |
 | :--- | :--- | :--- |
-| *(omitted)* | Closed empty (`@()`) | Closed pure (reusable via immutable access) |
+| *(omitted)* | Closed empty | Closed pure (reusable via immutable access) |
 | `@io` | Closed `{io}` | Closed pure |
 | `&up(ref)` | Closed empty | Read-only closure env (invoked via `ref`; pure callables matching `&up(ref)` stay immutable) |
 | `&up` | Closed empty | Mutable/abstract closure env (requires `mut`/`^mut` path, `E0520`) |

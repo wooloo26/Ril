@@ -1062,6 +1062,29 @@ mod tests {
     }
 
     #[test]
+    fn empty_row_is_a_complete_generic_argument() {
+        for src in [
+            "type Job<@E = @> = fn() @E -> int",
+            "type T = Pair<@, Item<int, @>>",
+            "type T = Pair<@\n, @Clock @Log>",
+            "type T = Item<int, @\n>",
+            "fn f() -> int { run<@>(\\-> 42) }",
+        ] {
+            must_parse(src, FileKind::Module);
+        }
+        for src in [
+            "type Job<@E = @()> = fn() @E -> int",
+            "type T = Item<int, @()>",
+            "type T = Item<int, @Clock @>",
+            "type T = Item<int, @ @Clock>",
+            "fn f() @ -> int { 0 }",
+            "fn f() @no() -> int { 0 }",
+        ] {
+            must_fail_parse(src, FileKind::Module);
+        }
+    }
+
+    #[test]
     fn bodyless_where_stops_before_a_private_runtime_function() {
         let header = "pub ref fn read(ref xs: []U8, n: U62) -> bytes where n <= Len<xs>";
         for prefix in [

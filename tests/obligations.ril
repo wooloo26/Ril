@@ -6465,7 +6465,7 @@ fn provide<T, @E>(init: T, f: fn() @Source<T> @E &.. -> T) @E -> T {
     f()
 }
 fn named() -> int { provide<int>(2, simple) }
-fn explicit() -> int { provide<int, @()>(3, simple) }
+fn explicit() -> int { provide<int, @>(3, simple) }
 fn remaining() @Extra -> int { provide<int>(3, multiple) }
 
 -- @case storage_replay_keeps_unhandled_callback_effect compile-fail E0612
@@ -7200,3 +7200,22 @@ fn bad() @no(panic) -> () { optional() }
 -- @case execution_facts_field_active compile-fail E0628
 fn field(r: .{ limit: int }) -> () { if r.limit > 0 { panic("active") } }
 fn bad() @no(panic) -> () { field(.{ limit: 1 }) }
+
+-- @case complete_empty_effect_argument_and_default compile-pass
+type Job<@E = @> = fn() @E -> int
+type Nested = .{ action: Job<@> }
+fn run<@E>(action: Job<@E>) @E -> int { action() }
+fn concrete(job: Job) @no(io) -> int { run<@>(job) }
+fn dotted(job: Job<@>) @no(io) -> int { run<@
+>(job) }
+fn mixed<@A, @B>(a: Job<@A>, b: Job<@B>) @A @B -> int { a() + b() }
+fn choose(a: Job, b: Job) -> int { mixed<@, @>(a, b) }
+
+-- @case explicit_empty_argument_still_checks_behavior compile-fail E0628
+fn run<@E>(f: fn() @E -> int) @E -> int { f() }
+fn bad() @no(panic) -> int { run<@>(\-> panic("ordinary failure")) }
+
+-- @case explicit_empty_argument_forbids_named_effect compile-fail E0534 stage=type
+eff Clock { fn now() -> int }
+fn run<@E>(f: fn() @E -> int) @E -> int { f() }
+fn bad() -> int { run<@>(\-> Clock::now()) }
