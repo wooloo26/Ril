@@ -1,0 +1,579 @@
+-- Official Ril SQLite 3 driver (`sqlite`).
+--
+-- Architecture:
+-- - Lowest-level, core SQLite 3 driver (strictly zero ORM, zero migration framework).
+-- - `linear Db` and `linear Stmt` handles enforce leak-free cleanup via `defer`.
+-- - `transaction(ref db, action)` automatically runs `ROLLBACK` in `defer` on any error or unwind.
+-- - `from_row<T>` / `query_as<T>` decode query rows straight into Ril records via `Meta` reflection.
+-- - `blocking_execute` / `blocking_query` offload SQLite work onto `Task::blocking` while `ref db`
+--   guarantees connection liveness and `SQLITE_OPEN_FULLMUTEX` ensures thread safety.
+-- - Native C bridge (`[[ffi.c]]` `c/sqlite_shim.c`) loads `libsqlite3` dynamically via `dlopen`.
+
+use std/platform
+use std/sys
+use std/task
+
+-- Structured SQLite 3 error sum.
+pub type sum Error {
+    OpenFailed(str)
+    SqlError(I32, str)
+    Busy(str)
+    Constraint(str)
+    TypeMismatch(str, str, str)
+    MissingColumn(str)
+    NativeLibraryUnavailable(str)
+    OutOfMemory
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::OpenFailed(msg) -> "SQLite open failed: {msg}"
+        Error::SqlError(code, msg) -> "SQLite error ({code}): {msg}"
+        Error::Busy(msg) -> "SQLite database busy: {msg}"
+        Error::Constraint(msg) -> "SQLite constraint violation: {msg}"
+        Error::TypeMismatch(col, expected, found) ->
+            "SQLite column '{col}' type mismatch: expected {expected}, found {found}"
+        Error::MissingColumn(col) -> "SQLite row missing column '{col}'"
+        Error::NativeLibraryUnavailable(msg) -> "SQLite native library unavailable: {msg}"
+        Error::OutOfMemory -> "SQLite out of memory"
+    }
+}
+
+-- Dynamic SQLite 3 column / bind parameter value.
+pub type sum Value {
+    Null
+    Int(I64)
+    Float(f64)
+    Text(str)
+    Blob(bytes)
+}
+
+-- Connection open options (`WAL` + `foreign_keys` + 5s busy timeout enabled by default).
+pub type nom OpenOptions(.{
+    read_only: bool = false,
+    create: bool = true,
+    wal_mode: bool = true,
+    foreign_keys: bool = true,
+    busy_timeout_ms: I32 = 5000,
+})
+
+-- Must-consume SQLite 3 database connection handle; close with `Sqlite::close`.
+pub linear type(sub) nom Db(.{
+    handle: U64,
+})
+
+-- Must-consume prepared SQLite 3 statement handle; release with `Sqlite::finalize`.
+pub linear type(sub) nom Stmt(.{
+    handle: U64,
+})
+
+-- Immutable materialized result row preserving column order and lookup by column name.
+pub type nom Row(.{
+    columns: []str,
+    values: [str: Value],
+})
+
+fn value_kind_name(v: Value) -> str {
+    match v {
+        Value::Null -> "NULL"
+        Value::Int(_) -> "INTEGER"
+        Value::Float(_) -> "REAL"
+        Value::Text(_) -> "TEXT"
+        Value::Blob(_) -> "BLOB"
+    }
+}
+
+-- Decodes a single `Value` into a typed Ril field `T`.
+fn decode_value<T>(v: Value, col: str) -> !<T, Error> {
+    meta match <T> {
+        <Value> -> Ok(v)
+        <?let U> -> match v {
+            Value::Null -> {
+                let none_val: ?U = None
+                Ok(none_val)
+            }
+            other -> {
+                -- lint: allow(may_abort, may_diverge) -- finite Option<U> type-directed recursion
+                Ok(Some(decode_value<U>(other, col)?))
+            }
+        }
+        <bool> -> match v {
+            Value::Int(n) -> Ok(n != 0)
+            other -> Err(Error::TypeMismatch(col, "bool (INTEGER 0/1)", value_kind_name(other)))
+        }
+        <I64> -> match v {
+            Value::Int(n) -> Ok(n)
+            other -> Err(Error::TypeMismatch(col, "I64", value_kind_name(other)))
+        }
+        <int> -> match v {
+            Value::Int(n) -> {
+                let out: int = n
+                Ok(out)
+            }
+            other -> Err(Error::TypeMismatch(col, "int", value_kind_name(other)))
+        }
+        <f64> -> match v {
+            Value::Float(f) -> Ok(f)
+            Value::Int(n) -> Ok(Int::to_float<f64>(n))
+            other -> Err(Error::TypeMismatch(col, "f64", value_kind_name(other)))
+        }
+        <f32> -> match v {
+            Value::Float(f) -> Ok(Float::to_f32(f))
+            Value::Int(n) -> Ok(Int::to_float<f32>(n))
+            other -> Err(Error::TypeMismatch(col, "f32", value_kind_name(other)))
+        }
+        <str> -> match v {
+            Value::Text(s) -> Ok(s)
+            other -> Err(Error::TypeMismatch(col, "str", value_kind_name(other)))
+        }
+        <bytes> -> match v {
+            Value::Blob(b) -> Ok(b)
+            Value::Text(s) -> Ok(String::encode_utf8(s))
+            other -> Err(Error::TypeMismatch(col, "bytes", value_kind_name(other)))
+        }
+        _ -> meta Meta::compile_error("Sqlite::from_row does not support this field type")
+    }
+}
+
+fn decode_missing_col<FieldTy>(col: str) -> !<FieldTy, Error> {
+    meta match <FieldTy> {
+        <?let U> -> {
+            let none_val: ?U = None
+            Ok(none_val)
+        }
+        _ -> Err(Error::MissingColumn(col))
+    }
+}
+
+-- Decodes a `Row` into a strongly typed Ril record or nominal struct `T` via `Meta` reflection.
+pub fn from_row<T>(row: Row) -> !<T, Error> {
+    let vals = row._.values
+    meta match <T> {
+        <_::(.{ .. })> -> {
+            let rec = .{ for Meta::fields(<T>) as f -> (f.key): match vals?[f.key] {
+                Some(v) -> decode_value<T._.[f.key]>(v, f.key)?
+                None -> decode_missing_col<T._.[f.key]>(f.key)?
+            } }
+            Ok(T::(rec))
+        }
+        <.{ .. }> ->
+            Ok(
+                .{ for Meta::fields(<T>) as f -> (f.key): match vals?[f.key] {
+                    Some(v) -> decode_value<T.[f.key]>(v, f.key)?
+                    None -> decode_missing_col<T.[f.key]>(f.key)?
+                } }
+            )
+        _ -> meta Meta::compile_error("Sqlite::from_row requires a record or nominal record type")
+    }
+}
+
+ffi(c) RilSqlite {
+    ref fn open(ref path: Sys::Buffer<U8>, flags: U32, busy_timeout_ms: I32)
+        @io @no(gc, ctl, panic, abort, diverge) -> U64
+
+    fn close(db_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    ref fn exec(db_handle: U64, ref sql: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn changes(db_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I64
+
+    fn last_insert_rowid(db_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I64
+
+    ref fn prepare(db_handle: U64, ref sql: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> U64
+
+    fn finalize(stmt_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn reset(stmt_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn bind_null(stmt_handle: U64, idx: I32) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn bind_int64(stmt_handle: U64, idx: I32, val: I64)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn bind_double(stmt_handle: U64, idx: I32, val: f64)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    ref fn bind_text(stmt_handle: U64, idx: I32, ref data: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    ref fn bind_blob(stmt_handle: U64, idx: I32, ref data: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn step(stmt_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn column_count(stmt_handle: U64) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn column_type(stmt_handle: U64, col: I32) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    mut fn column_name(stmt_handle: U64, col: I32, mut out: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    fn column_int64(stmt_handle: U64, col: I32) @io @no(gc, ctl, panic, abort, diverge) -> I64
+
+    fn column_double(stmt_handle: U64, col: I32) @io @no(gc, ctl, panic, abort, diverge) -> f64
+
+    fn column_bytes_len(stmt_handle: U64, col: I32) @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    mut fn column_copy_bytes(stmt_handle: U64, col: I32, mut out: Sys::Buffer<U8>)
+        @io @no(gc, ctl, panic, abort, diverge) -> I32
+
+    mut fn last_error(mut out: Sys::Buffer<U8>) @io @no(gc, ctl, panic, abort, diverge) -> I32
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn native_last_error() @io -> str {
+    let Ok(mut buf) = Sys::Buffer::alloc<U8>(512, 0) else {
+        return "out of memory"
+    }
+    defer Sys::Buffer::free(buf)
+    let n = RilSqlite::last_error(mut buf)
+    if n <= 0 {
+        return "unknown SQLite error"
+    }
+    let blen = len(ref buf)
+    let count: U62 = if n > blen { blen } else { n }
+    String::decode_utf8(Bytes::from_slice(ref buf, 0, count)) ?? "SQLite error"
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn alloc_copy(data: bytes) -> !<Sys::Buffer<U8>, Error> {
+    let n = len(data)
+    let Ok(mut buf) = Sys::Buffer::alloc<U8>(n, 0) else {
+        return Err(Error::OutOfMemory)
+    }
+    if n > 0 && n <= len(ref buf) {
+        Bytes::copy_slice(mut buf, 0, data, 0, n)
+    }
+    Ok(buf)
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn map_sql_rc(rc: I32) @io -> Error {
+    let msg = native_last_error()
+    match rc {
+        5 -> Error::Busy(msg)
+        19 -> Error::Constraint(msg)
+        _ -> Error::SqlError(rc, msg)
+    }
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn exec_handle(handle: U64, sql: str) @io -> !<(), Error> {
+    let buf = alloc_copy(String::encode_utf8(sql))?
+    defer Sys::Buffer::free(buf)
+    let rc = RilSqlite::exec(handle, ref buf)
+    if rc != 0 {
+        return Err(map_sql_rc(rc))
+    }
+    Ok()
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn bind_one_handle(stmt_h: U64, idx: I32, val: Value) @io -> !<(), Error> {
+    let rc = match val {
+        Value::Null -> RilSqlite::bind_null(stmt_h, idx)
+        Value::Int(n) -> RilSqlite::bind_int64(stmt_h, idx, n)
+        Value::Float(f) -> RilSqlite::bind_double(stmt_h, idx, f)
+        Value::Text(s) -> {
+            let buf = alloc_copy(String::encode_utf8(s))?
+            defer Sys::Buffer::free(buf)
+            RilSqlite::bind_text(stmt_h, idx, ref buf)
+        }
+        Value::Blob(b) -> {
+            let buf = alloc_copy(b)?
+            defer Sys::Buffer::free(buf)
+            RilSqlite::bind_blob(stmt_h, idx, ref buf)
+        }
+    }
+    if rc != 0 {
+        return Err(map_sql_rc(rc))
+    }
+    Ok()
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn read_col_name_handle(stmt_h: U64, col: I32) @io -> str {
+    let Ok(mut buf) = Sys::Buffer::alloc<U8>(256, 0) else {
+        return ""
+    }
+    defer Sys::Buffer::free(buf)
+    let n = RilSqlite::column_name(stmt_h, col, mut buf)
+    if n <= 0 {
+        return ""
+    }
+    let blen = len(ref buf)
+    let count: U62 = if n > blen { blen } else { n }
+    String::decode_utf8(Bytes::from_slice(ref buf, 0, count)) ?? ""
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn read_col_bytes_handle(stmt_h: U64, col: I32) @io -> !<bytes, Error> {
+    let n = RilSqlite::column_bytes_len(stmt_h, col)
+    if n <= 0 {
+        return Ok(bytes"")
+    }
+    let sz: U62 = n
+    let Ok(mut buf) = Sys::Buffer::alloc<U8>(sz, 0) else {
+        return Err(Error::OutOfMemory)
+    }
+    defer Sys::Buffer::free(buf)
+    let copied = RilSqlite::column_copy_bytes(stmt_h, col, mut buf)
+    if copied <= 0 {
+        return Ok(bytes"")
+    }
+    let blen = len(ref buf)
+    let count: U62 = if copied > blen { blen } else { copied }
+    Ok(Bytes::from_slice(ref buf, 0, count))
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn read_row_handle(stmt_h: U64) @io -> !<Row, Error> {
+    let ncols = RilSqlite::column_count(stmt_h)
+    let count: U62 = if ncols > 0 { ncols } else { 0 }
+    let mut cols: []str = []
+    let mut vals: [str: Value] = [:]
+    for 0..count as i {
+        let col_i32: I32 = i & 0x7FFFFFFF
+        let name = read_col_name_handle(stmt_h, col_i32)
+        Array::push(mut cols, name)
+        let ctype = RilSqlite::column_type(stmt_h, col_i32)
+        let v = match ctype {
+            1 -> Value::Int(RilSqlite::column_int64(stmt_h, col_i32))
+            2 -> Value::Float(RilSqlite::column_double(stmt_h, col_i32))
+            3 -> {
+                let raw = read_col_bytes_handle(stmt_h, col_i32)?
+                Value::Text(String::decode_utf8(raw) ?? "")
+            }
+            4 -> Value::Blob(read_col_bytes_handle(stmt_h, col_i32)?)
+            _ -> Value::Null
+        }
+        vals[name] = v
+    }
+    let frozen_cols: []str = clone(ref cols)
+    let frozen_vals: [str: Value] = [for vals as (k, v) -> k: v]
+    Ok(Row::(.{ columns: frozen_cols, values: frozen_vals }))
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn execute_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<I64, Error> {
+    let sql_buf = alloc_copy(String::encode_utf8(sql))?
+    defer Sys::Buffer::free(sql_buf)
+    let stmt_h = RilSqlite::prepare(db_h, ref sql_buf)
+    if stmt_h == 0 {
+        return Err(map_sql_rc(1))
+    }
+    defer {
+        let _ = RilSqlite::finalize(stmt_h)
+    }
+    let n = len(params)
+    for 0..n as i {
+        let bind_idx: I32 = (i + 1) & 0x7FFFFFFF
+        bind_one_handle(stmt_h, bind_idx, params[i])?
+    }
+    let rc = RilSqlite::step(stmt_h)
+    if rc != 100 && rc != 101 {
+        return Err(map_sql_rc(rc))
+    }
+    Ok(RilSqlite::changes(db_h))
+}
+
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+fn query_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<[]Row, Error> {
+    let sql_buf = alloc_copy(String::encode_utf8(sql))?
+    defer Sys::Buffer::free(sql_buf)
+    let stmt_h = RilSqlite::prepare(db_h, ref sql_buf)
+    if stmt_h == 0 {
+        return Err(map_sql_rc(1))
+    }
+    defer {
+        let _ = RilSqlite::finalize(stmt_h)
+    }
+    let n = len(params)
+    for 0..n as i {
+        let bind_idx: I32 = (i + 1) & 0x7FFFFFFF
+        bind_one_handle(stmt_h, bind_idx, params[i])?
+    }
+    let mut rows: []Row = []
+    loop @diverge {
+        let rc = RilSqlite::step(stmt_h)
+        match rc {
+            100 -> {
+                let row = read_row_handle(stmt_h)?
+                Array::push(mut rows, row)
+                recur()
+            }
+            101 -> break
+            _ -> return Err(map_sql_rc(rc))
+        }
+    }
+    let frozen: []Row = clone(ref rows)
+    Ok(frozen)
+}
+
+-- Opens a SQLite 3 database file at `path` (or `":memory:"`) with `options`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn open(path: str, options: OpenOptions = OpenOptions::(.{})) @io -> !<Db, Error> {
+    let path_buf = alloc_copy(String::encode_utf8(path))?
+    defer Sys::Buffer::free(path_buf)
+    let flags: U32 = match {
+        options._.read_only -> 1
+        options._.create -> 6
+        _ -> 2
+    }
+    let h = RilSqlite::open(ref path_buf, flags, options._.busy_timeout_ms)
+    if h == 0 {
+        let msg = native_last_error()
+        if path == ":memory:" && msg == "could not dlopen libsqlite3.so.0" {
+            return Err(Error::NativeLibraryUnavailable(msg))
+        }
+        return Err(Error::OpenFailed(msg))
+    }
+    let db = Db::(.{ handle: h })
+    defer(db) close(db)
+    if options._.foreign_keys {
+        exec(ref db, "PRAGMA foreign_keys = ON;")?
+    }
+    if options._.wal_mode && !options._.read_only && path != ":memory:" {
+        exec(ref db, "PRAGMA journal_mode = WAL;")?
+    }
+    Ok(db)
+}
+
+-- Opens an isolated in-memory SQLite 3 database (`":memory:"`) with foreign keys enabled.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn open_memory() @io -> !<Db, Error> {
+    open(":memory:", OpenOptions::(.{ wal_mode: false, foreign_keys: true }))
+}
+
+-- Closes and consumes `db`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn close(db: Db) @io -> () {
+    let h = match db {
+        Db::(.{ handle }) -> handle
+    }
+    let _ = RilSqlite::close(h)
+}
+
+-- Executes one or more semicolon-separated SQL statements without parameters.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn exec(ref db: Db, sql: str) @io -> !<(), Error> {
+    exec_handle(db._.handle, sql)
+}
+
+-- Executes a parameterized SQL statement (`INSERT`/`UPDATE`/`DELETE`) and returns affected row count.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn execute(ref db: Db, sql: str, params: []Value = []) @io -> !<I64, Error> {
+    execute_raw_handle(db._.handle, sql, params)
+}
+
+-- Returns the rowid of the most recent successful `INSERT` on `db`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn last_insert_rowid(ref db: Db) @io -> I64 {
+    RilSqlite::last_insert_rowid(db._.handle)
+}
+
+-- Prepares a reusable linear `Stmt` for `sql`; release with `Sqlite::finalize`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn prepare(ref db: Db, sql: str) @io -> !<Stmt, Error> {
+    let sql_buf = alloc_copy(String::encode_utf8(sql))?
+    defer Sys::Buffer::free(sql_buf)
+    let h = RilSqlite::prepare(db._.handle, ref sql_buf)
+    if h == 0 {
+        return Err(map_sql_rc(1))
+    }
+    Ok(Stmt::(.{ handle: h }))
+}
+
+-- Finalizes and consumes `stmt`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn finalize(stmt: Stmt) @io -> () {
+    let h = match stmt {
+        Stmt::(.{ handle }) -> handle
+    }
+    let _ = RilSqlite::finalize(h)
+}
+
+-- Resets `stmt` and clears all bound parameters for reuse.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn reset(ref stmt: Stmt) @io -> !<(), Error> {
+    let rc = RilSqlite::reset(stmt._.handle)
+    if rc != 0 {
+        return Err(map_sql_rc(rc))
+    }
+    Ok()
+}
+
+-- Binds 1-based positional parameters `params` onto `stmt`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn bind_all(ref stmt: Stmt, params: []Value) @io -> !<(), Error> {
+    let n = len(params)
+    for 0..n as i {
+        let bind_idx: I32 = (i + 1) & 0x7FFFFFFF
+        bind_one_handle(stmt._.handle, bind_idx, params[i])?
+    }
+    Ok()
+}
+
+-- Steps `stmt` once, returning `Ok(Some(row))` on `SQLITE_ROW` or `Ok(None)` on `SQLITE_DONE`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn step_row(ref stmt: Stmt) @io -> !<?Row, Error> {
+    let rc = RilSqlite::step(stmt._.handle)
+    match rc {
+        100 -> Ok(Some(read_row_handle(stmt._.handle)?))
+        101 -> Ok(None)
+        _ -> Err(map_sql_rc(rc))
+    }
+}
+
+-- Runs a parameterized SQL query and returns all materialized `Row`s.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn query(ref db: Db, sql: str, params: []Value = []) @io -> !<[]Row, Error> {
+    query_raw_handle(db._.handle, sql, params)
+}
+
+-- Runs a parameterized SQL query and decodes every row into `T` via `Meta` reflection.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn query_as<T>(ref db: Db, sql: str, params: []Value = []) @io -> new !<[]T, Error> {
+    let rows = query(ref db, sql, params)?
+    Ok([for rows as row -> from_row<T>(row)?])
+}
+
+-- Runs `action` inside a `BEGIN IMMEDIATE` transaction with `defer`-guaranteed automatic `ROLLBACK`
+-- on error, early exit, or panic.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn transaction<T, @E>(
+    ref db: Db,
+    action: fn() @io @E &.. -> !<T, Error>,
+) @io @E -> !<T, Error> {
+    exec(ref db, "BEGIN IMMEDIATE;")?
+    var committed = false
+    defer if !committed {
+        match exec(ref db, "ROLLBACK;") {
+            Ok(_) -> ()
+            Err(_) -> ()
+        }
+    }
+    let result = action()?
+    exec(ref db, "COMMIT;")?
+    committed = true
+    Ok(result)
+}
+
+-- Offloads a parameterized statement onto `Task::blocking` without starving cooperative fibers.
+-- lint: allow(mixed_ambient_io_and_capability) -- SQLite FFI bridges native @io onto @Task::blocking
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn blocking_execute(ref db: Db, sql: str, params: []Value = []) @Task @io -> !<I64, Error> {
+    let h = db._.handle
+    Task::blocking(\-> execute_raw_handle(h, sql, params))
+}
+
+-- Offloads a parameterized query onto `Task::blocking` without starving cooperative fibers.
+-- lint: allow(mixed_ambient_io_and_capability) -- SQLite FFI bridges native @io onto @Task::blocking
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub ref fn blocking_query(ref db: Db, sql: str, params: []Value = []) @Task @io -> !<[]Row, Error> {
+    let h = db._.handle
+    Task::blocking(\-> query_raw_handle(h, sql, params))
+}

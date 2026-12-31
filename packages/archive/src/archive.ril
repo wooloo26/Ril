@@ -1,0 +1,143 @@
+-- Official Ril archive package root (`archive`).
+--
+-- Architecture:
+-- - `eff Source` abstracts random-access archive reading (`size()`, `read_at(offset, count)`),
+--   decoupling `archive/tar` and `archive/zip` from storage backends (in-memory `bytes`,
+--   `Fs::ReadFile` without full extraction, HTTP Range streams, or encrypted stores).
+-- - `validate_entry_path` enforces strict Zip Slip / path-traversal protection on every read & write.
+
+use std/fs
+use compress
+
+-- Structured archive error sum.
+pub type sum Error {
+    CorruptArchive(str)
+    UnsupportedFeature(str)
+    EntryNotFound(str)
+    UnsafePath(str)
+    ChecksumMismatch(str)
+    IoError(str)
+    CompressionError(Compress::Error)
+}
+
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::CorruptArchive(msg) -> "corrupt archive: {msg}"
+        Error::UnsupportedFeature(msg) -> "unsupported archive feature: {msg}"
+        Error::EntryNotFound(path) -> "archive entry not found: {path}"
+        Error::UnsafePath(path) -> "unsafe archive entry path (path traversal rejected): {path}"
+        Error::ChecksumMismatch(path) -> "archive checksum mismatch for entry: {path}"
+        Error::IoError(msg) -> "archive I/O error: {msg}"
+        Error::CompressionError(e) -> "archive compression error: {Compress::message(e)}"
+    }
+}
+
+-- Portable metadata describing a single entry inside a Tar or Zip archive.
+pub type nom EntryMeta(.{
+    path: str,
+    size: U62,
+    is_dir: bool,
+    modified_unix: I64,
+    mode: U32,
+})
+
+-- Random-access byte source capability for reading archives without loading them wholly in memory.
+pub eff Source {
+    fn size() @no(ctl) -> U62
+    fn read_at(offset: U62, count: U62) @no(ctl) -> !<bytes, Error>
+}
+
+-- Validates and normalizes an archive member path, rejecting Zip Slip / path-traversal attacks:
+-- - Rejects NUL bytes, empty paths, absolute paths (`/foo`, `\foo`), Windows drive prefixes (`C:...`),
+--   backslash path separators, and any `..` segment.
+-- - Collapses redundant `.` segments and trailing `/` into a clean canonical relative POSIX path.
+pub fn validate_entry_path(raw_path: str) -> !<str, Error> {
+    let raw = String::encode_utf8(raw_path)
+    let n = len(raw)
+    if n == 0 {
+        return Err(Error::UnsafePath(raw_path))
+    }
+    -- Reject NUL bytes and backslashes anywhere in the path.
+    for 0..n as i {
+        let b = raw[i]
+        if b == 0 || b == '\\' {
+            return Err(Error::UnsafePath(raw_path))
+        }
+    }
+    -- Reject absolute POSIX paths (`/etc/passwd`).
+    if raw[0] == '/' {
+        return Err(Error::UnsafePath(raw_path))
+    }
+    -- Reject Windows drive prefixes (`C:foo`, `c:/foo`).
+    if n >= 2 && raw[1] == ':' && (in(raw[0], 'A'..='Z') || in(raw[0], 'a'..='z')) {
+        return Err(Error::UnsafePath(raw_path))
+    }
+
+    let mut clean_parts: []str = []
+    var seg_start: U62 = 0
+    for 0..=n as i {
+        let at_sep = if i < n { raw[i] == '/' } else { true }
+        if at_sep {
+            let seg_len = i - seg_start
+            if seg_len > 0 {
+                let seg_bytes = Bytes::from_slice(raw, seg_start, seg_len)
+                let Some(seg) = String::decode_utf8(seg_bytes) else {
+                    return Err(Error::UnsafePath(raw_path))
+                }
+                if seg == ".." {
+                    return Err(Error::UnsafePath(raw_path))
+                }
+                if seg != "." {
+                    Array::push(mut clean_parts, seg)
+                }
+            }
+            if i < n {
+                seg_start = i + 1
+            }
+        }
+    }
+    if len(ref clean_parts) == 0 {
+        return Err(Error::UnsafePath(raw_path))
+    }
+    Ok(String::join(ref clean_parts, "/"))
+}
+
+-- Installs an in-memory `Source` handler backed by immutable `data: bytes` (all 5 targets).
+pub with fn from_bytes(data: bytes) @with(Source) -> () {
+    let total = len(data)
+    with {
+        Source::size = \-> total
+        Source::read_at = \offset, count -> {
+            if offset > total || count > total - offset {
+                return Err(Error::CorruptArchive("read past end of archive bytes"))
+            }
+            Ok(Bytes::from_slice(data, offset, count))
+        }
+    }
+}
+
+-- Installs a random-access `Source` handler backed by an open `Fs::ReadFile` (`@Fs::Read`).
+-- Reads only requested byte ranges via `Fs::ReadFile::read_bytes_at` without loading the whole file.
+pub with ref fn from_read_file(ref f: Fs::ReadFile, file_size: U62) @Fs::Read @with(Source) -> () {
+    with {
+        Source::size = \-> file_size
+        Source::read_at = \offset, count -> {
+            if offset > file_size || count > file_size - offset {
+                return Err(Error::CorruptArchive("read past end of archive file"))
+            }
+            if count == 0 {
+                return Ok(bytes"")
+            }
+            match Fs::ReadFile::read_bytes_at(ref f, offset, count) {
+                Ok(chunk) -> {
+                    if len(chunk) < count {
+                        return Err(Error::CorruptArchive("short read from archive file"))
+                    }
+                    Ok(chunk)
+                }
+                Err(e) -> Err(Error::IoError(Fs::message(e)))
+            }
+        }
+    }
+}

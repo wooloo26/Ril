@@ -1,0 +1,9 @@
+[package]
+name = "archive"
+version = "0.1.0"
+edition = "2026"
+description = "Official Ril archive package with effect-abstracted random-access Source, POSIX ustar Tar, Zip central-directory reader/writer, and Zip Slip protection"
+
+[dependencies]
+codec = { path = "../codec" }
+compress = { path = "../compress" }

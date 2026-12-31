@@ -1,0 +1,141 @@
+use std/fs
+use std/platform
+use std/test
+use archive
+use archive/tar
+use archive/zip
+
+meta[Test::Case]
+fn archive_zip_slip_path_traversal_guard() -> () {
+    Test::assert_eq(
+        Test::expect_ok(Archive::validate_entry_path("docs/2026/report.md")),
+        "docs/2026/report.md",
+    )
+    Test::assert_eq(
+        Test::expect_ok(Archive::validate_entry_path("./docs/./notes.txt")),
+        "docs/notes.txt",
+    )
+
+    -- Every classic Zip Slip vector must be rejected.
+    let nul_path = String::decode_utf8(bytes"foo\x00bar") ?? ""
+    let bad_paths = [
+        "../../etc/passwd",
+        "a/b/../../../escape",
+        "/etc/shadow",
+        "\\windows\\system32\\cmd.exe",
+        "C:evil.txt",
+        "C:/evil.txt",
+        "",
+        "..",
+        nul_path,
+    ]
+    for bad_paths as bad {
+        let err = Test::expect_err(Archive::validate_entry_path(bad))
+        match err {
+            Archive::Error::UnsafePath(_) -> ()
+            _ -> Test::assert(false)
+        }
+    }
+}
+
+meta[Test::Case]
+fn archive_tar_roundtrip_and_selective_read() -> () {
+    let entries = [
+        Tar::Entry::(.{
+            path: "notes/readme.txt",
+            data: bytes"Hello from Ril POSIX ustar Tar!",
+            modified_unix: 1735689600,
+        }),
+        Tar::Entry::(.{
+            path: "data/blob.bin",
+            data: bytes"\x00\x01\x02\xFE\xFF",
+            modified_unix: 1735689601,
+        }),
+    ]
+    let tar_bytes = Test::expect_ok(Tar::write_tar(entries))
+    with Archive::from_bytes(tar_bytes)
+    let metas = Test::expect_ok(Tar::list_entries())
+    Test::assert_eq(len(metas), 2)
+    Test::assert_eq(
+        metas?[0],
+        Some(Archive::EntryMeta::(.{
+            path: "notes/readme.txt",
+            size: 31,
+            is_dir: false,
+            modified_unix: 1735689600,
+            mode: 420,
+        })),
+    )
+    Test::assert_eq(
+        Test::expect_ok(Tar::read_entry("data/blob.bin")),
+        bytes"\x00\x01\x02\xFE\xFF",
+    )
+    let missing = Test::expect_err(Tar::read_entry("nope.txt"))
+    match missing {
+        Archive::Error::EntryNotFound(_) -> ()
+        _ -> Test::assert(false)
+    }
+}
+
+meta[Test::Case]
+fn archive_zip_random_access_via_bytes_and_read_file() -> () {
+    let entries = [
+        Zip::Entry::(.{ path: "index.html", data: bytes"<h1>Archive</h1>" }),
+        Zip::Entry::(.{ path: "sub/doc.txt", data: bytes"instant random-access preview!" }),
+    ]
+    let zip_bytes = Test::expect_ok(Zip::write_zip(entries))
+
+    -- 1. In-memory Source handler (all 5 targets)
+    with Archive::from_bytes(zip_bytes)
+    let listed = Test::expect_ok(Zip::list_entries())
+    Test::assert_eq(len(listed), 2)
+    Test::assert_eq(
+        Test::expect_ok(Zip::read_entry("sub/doc.txt")),
+        bytes"instant random-access preview!",
+    )
+
+    -- 2. Fs::ReadFile random-access Source handler under Fs::memory() (no full extraction!)
+    with Fs::memory()
+    Test::expect_ok(Fs::write_bytes("/vault/bundle.zip", zip_bytes))
+    let rf = Test::expect_ok(Fs::ReadFile::open("/vault/bundle.zip"))
+    defer Fs::ReadFile::close(rf)
+    let fmeta = Test::expect_ok(Fs::ReadFile::metadata(ref rf))
+    let fsize: U62 = if in(fmeta._.size, 0..=4611686018427387903) { fmeta._.size } else { 0 }
+    with Archive::from_read_file(ref rf, fsize)
+    let file_listed = Test::expect_ok(Zip::list_entries())
+    Test::assert_eq(len(file_listed), 2)
+    Test::assert_eq(
+        Test::expect_ok(Zip::read_entry("index.html")),
+        bytes"<h1>Archive</h1>",
+    )
+}
+
+meta[Platform::Targets::(["native"])]
+meta[Test::Case, Test::tag("native_ffi")]
+fn archive_zip_deflate_compression_and_crc_check() @io -> () {
+    let mut big = Bytes::Builder::create()
+    for 0..80 {
+        Bytes::Builder::push(mut big, String::encode_utf8("Archiver document line 0123456789\n"))
+    }
+    let big_bytes = Bytes::Builder::finish(ref big)
+
+    let entries = [
+        Zip::Entry::(.{
+            path: "docs/large.txt",
+            data: big_bytes,
+            method: Zip::Method::Deflate,
+        }),
+        Zip::Entry::(.{
+            path: "meta.json",
+            data: bytes"{{\"ok\":true}}",
+            method: Zip::Method::Stored,
+        }),
+    ]
+    let zip_bytes = Test::expect_ok(Zip::write_zip_deflate(entries, 6))
+    -- Compressed Zip must be far smaller than uncompressed payload.
+    Test::assert(len(zip_bytes) < len(big_bytes) / 4)
+
+    with Archive::from_bytes(zip_bytes)
+    Test::assert_eq(Test::expect_ok(Zip::read_entry_deflate("docs/large.txt")), big_bytes)
+    Test::assert_eq(Test::expect_ok(Zip::read_entry_deflate("meta.json")), bytes"{{\"ok\":true}}")
+}

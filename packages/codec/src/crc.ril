@@ -101,7 +101,7 @@ pub sub Crc32 {
         let n = len(ref data)
         for 0..n as i {
             let b: U32 = data[i]
-            s = s ^ b
+            s ^= b
             for 0..8 {
                 let lsb = s & 1
                 let shifted = s >> 1
@@ -142,7 +142,7 @@ pub sub Crc32c {
         let n = len(ref data)
         for 0..n as i {
             let b: U32 = data[i]
-            s = s ^ b
+            s ^= b
             for 0..8 {
                 let lsb = s & 1
                 let shifted = s >> 1

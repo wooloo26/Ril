@@ -1,0 +1,286 @@
+-- POSIX ustar Tar reader and writer (`archive/tar`, 100% pure Ril across all 5 targets).
+--
+-- Features:
+-- - Reads over `@Archive::Source` by seeking past entry payloads when listing headers.
+-- - Enforces header checksum verification and Zip Slip path sanitization (`Archive::validate_entry_path`).
+
+use pkg as Archive
+
+meta let TAR_BLOCK: U62 = 512
+
+-- Input entry specification for `Tar::write_tar`.
+pub type nom Entry(.{
+    path: str,
+    data: bytes,
+    modified_unix: I64 = 0,
+    mode: U32 = 420,
+})
+
+fn is_all_zero_block(block: bytes) -> bool {
+    let n = len(block)
+    for 0..n as i {
+        if block[i] != 0 {
+            return false
+        }
+    }
+    true
+}
+
+fn parse_cstr_slice(block: bytes, offset: U62, max_len: U62) -> !<str, Archive::Error> {
+    let total = len(block)
+    if offset > total || max_len > total - offset {
+        return Err(Archive::Error::CorruptArchive("truncated tar header field"))
+    }
+    var actual: U62 = 0
+    for 0..max_len as i {
+        if block[offset + i] == 0 {
+            break
+        }
+        actual += 1
+    }
+    let slice = Bytes::from_slice(block, offset, actual)
+    match String::decode_utf8(slice) {
+        Some(s) -> Ok(s)
+        None -> Err(Archive::Error::CorruptArchive("non-UTF-8 tar header string"))
+    }
+}
+
+fn parse_octal_field(block: bytes, offset: U62, max_len: U62) -> !<U62, Archive::Error> {
+    let total = len(block)
+    if offset > total || max_len > total - offset {
+        return Err(Archive::Error::CorruptArchive("truncated tar octal field"))
+    }
+    var pos: U62 = 0
+    loop {
+        if pos >= max_len {
+            break
+        }
+        let b = block[offset + pos]
+        if b == ' ' || b == 0 {
+            pos += 1
+            recur()
+        }
+        break
+    }
+    var acc: U62 = 0
+    let max_div8: U62 = 576460752303423487
+    loop {
+        if pos >= max_len {
+            break
+        }
+        let b = block[offset + pos]
+        if b == 0 || b == ' ' {
+            break
+        }
+        if !in(b, '0'..='7') {
+            return Err(Archive::Error::CorruptArchive("invalid octal digit in tar header"))
+        }
+        if acc > max_div8 {
+            return Err(Archive::Error::CorruptArchive("tar octal field overflow"))
+        }
+        let d: U62 = b - '0'
+        acc = (acc << 3) | d
+        pos += 1
+        recur()
+    }
+    Ok(acc)
+}
+
+fn compute_header_checksum(block: bytes) -> int {
+    let n = len(block)
+    var sum: int = 0
+    for 0..n as i {
+        let b: int = if in(i, 148..156) { ' ' } else { block[i] }
+        sum += b
+    }
+    sum
+}
+
+mut fn write_octal(mut hdr: [512]U8, offset: U62, width: U62, value: U62) -> ()
+where -> Len<hdr> == Len<Pre<hdr>> {
+    if width < 2 || offset > 512 || width > 512 - offset {
+        return
+    }
+    let digits = width - 1
+    var v = value
+    for 0..digits as i {
+        let pos = offset + (digits - 1 - i)
+        let d: U8 = (v & 7) + '0'
+        if pos < 512 {
+            hdr[pos] = d
+        }
+        v >>= 3
+    }
+    let nul_pos = offset + digits
+    if nul_pos < 512 {
+        hdr[nul_pos] = 0
+    }
+}
+
+fn pad512_len(size: U62) -> U62 {
+    let rem = size & 511
+    if rem == 0 {
+        size
+    } else {
+        let pad = 512 - rem
+        let max_u62: U62 = 4611686018427387903
+        if size <= max_u62 - pad { size + pad } else { max_u62 }
+    }
+}
+
+-- Encodes `entries` into a POSIX ustar Tar byte archive (all 5 targets).
+-- Validates every path via `Archive::validate_entry_path` to prevent Zip Slip.
+pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
+    let mut b = Bytes::Builder::create()
+    for entries as entry {
+        let clean_path = Archive::validate_entry_path(entry._.path)?
+        let path_bytes = String::encode_utf8(clean_path)
+        let plen = len(path_bytes)
+        if plen > 100 {
+            return Err(Archive::Error::UnsupportedFeature(
+                "tar entry path exceeds 100-byte ustar name field"
+            ))
+        }
+        let dlen = len(entry._.data)
+
+        let zero: U8 = 0
+        let mut hdr: [512]U8 = [for 0..512 -> zero]
+        for 0..plen as i {
+            hdr[i] = path_bytes[i]
+        }
+        let mode_u62: U62 = entry._.mode
+        write_octal(mut hdr, 100, 8, mode_u62)
+        write_octal(mut hdr, 108, 8, 0)
+        write_octal(mut hdr, 116, 8, 0)
+        write_octal(mut hdr, 124, 12, dlen)
+        let max_u62: I64 = 4611686018427387903
+        let mtime_u62: U62 = if in(entry._.modified_unix, 0..=max_u62) {
+            entry._.modified_unix
+        } else {
+            0
+        }
+        write_octal(mut hdr, 136, 12, mtime_u62)
+        -- Temporary spaces in checksum field (148..156)
+        for 148..156 as ci {
+            hdr[ci] = ' '
+        }
+        -- Typeflag '0' = regular file
+        hdr[156] = '0'
+        -- ustar magic "ustar\0" at 257..263 and version "00" at 263..265
+        let magic = bytes"ustar\x0000"
+        for 0..8 as mi {
+            hdr[257 + mi] = magic[mi]
+        }
+
+        var cksum: int = 0
+        for 0..512 as hi {
+            let v: int = hdr[hi]
+            cksum += v
+        }
+        let cksum_u62: U62 = if in(cksum, 0..=4611686018427387903) { cksum } else { 0 }
+        write_octal(mut hdr, 148, 7, cksum_u62)
+        hdr[155] = ' '
+
+        Bytes::Builder::push(mut b, Bytes::from_slice(ref hdr, 0, 512))
+        if dlen > 0 {
+            Bytes::Builder::push(mut b, entry._.data)
+            let rem = dlen & 511
+            if rem != 0 {
+                let pad = 512 - rem
+                for 0..pad {
+                    Bytes::Builder::push_u8(mut b, 0)
+                }
+            }
+        }
+    }
+    -- Two 512-byte zero blocks terminate the Tar archive.
+    for 0..1024 {
+        Bytes::Builder::push_u8(mut b, 0)
+    }
+    Ok(Bytes::Builder::finish(ref b))
+}
+
+fn parse_tar_header(hdr: bytes) -> !<Archive::EntryMeta, Archive::Error> {
+    if len(hdr) != TAR_BLOCK {
+        return Err(Archive::Error::CorruptArchive("short tar header block"))
+    }
+    let stored_sum: int = parse_octal_field(hdr, 148, 8)?
+    let calc_sum = compute_header_checksum(hdr)
+    if stored_sum != calc_sum {
+        return Err(Archive::Error::ChecksumMismatch("tar header checksum mismatch"))
+    }
+    let name_part = parse_cstr_slice(hdr, 0, 100)?
+    let prefix_part = parse_cstr_slice(hdr, 345, 155)?
+    let raw_path = if len(prefix_part) > 0 { "{prefix_part}/{name_part}" } else { name_part }
+    let clean_path = Archive::validate_entry_path(raw_path)?
+    let mode_u62 = parse_octal_field(hdr, 100, 8)?
+    let size = parse_octal_field(hdr, 124, 12)?
+    let mtime_u62 = parse_octal_field(hdr, 136, 12)?
+    let typeflag = hdr[156]
+    let is_dir = typeflag == '5'
+    let mode: U32 = mode_u62 & 0xFFFFFFFF
+    let modified_unix: I64 = mtime_u62
+    Ok(Archive::EntryMeta::(.{
+        path: clean_path,
+        size,
+        is_dir,
+        modified_unix,
+        mode,
+    }))
+}
+
+-- Lists all entries in a Tar archive via `@Archive::Source` without reading entry payload bytes.
+pub fn list_entries() @Archive::Source -> new !<[]Archive::EntryMeta, Archive::Error> {
+    let total = Archive::Source::size()
+    let mut out: []Archive::EntryMeta = []
+    var offset: U62 = 0
+    loop {
+        if offset > total || total - offset < TAR_BLOCK {
+            break
+        }
+        let hdr = Archive::Source::read_at(offset, TAR_BLOCK)?
+        if is_all_zero_block(hdr) {
+            break
+        }
+        let entry_meta = parse_tar_header(hdr)?
+        Array::push(mut out, entry_meta)
+        let advance = TAR_BLOCK + pad512_len(entry_meta._.size)
+        if advance > total - offset {
+            return Err(Archive::Error::CorruptArchive("tar entry payload exceeds archive size"))
+        }
+        offset += advance
+        recur()
+    }
+    Ok(out)
+}
+
+-- Reads the payload bytes of `target_path` from a Tar archive via `@Archive::Source`.
+pub fn read_entry(target_path: str) @Archive::Source -> !<bytes, Archive::Error> {
+    let clean_target = Archive::validate_entry_path(target_path)?
+    let total = Archive::Source::size()
+    var offset: U62 = 0
+    loop {
+        if offset > total || total - offset < TAR_BLOCK {
+            break
+        }
+        let hdr = Archive::Source::read_at(offset, TAR_BLOCK)?
+        if is_all_zero_block(hdr) {
+            break
+        }
+        let entry_meta = parse_tar_header(hdr)?
+        let data_off = offset + TAR_BLOCK
+        if entry_meta._.size > total - data_off {
+            return Err(Archive::Error::CorruptArchive("tar entry payload exceeds archive size"))
+        }
+        if entry_meta._.path == clean_target {
+            return Archive::Source::read_at(data_off, entry_meta._.size)
+        }
+        let advance = TAR_BLOCK + pad512_len(entry_meta._.size)
+        if advance > total - offset {
+            return Err(Archive::Error::CorruptArchive("tar entry payload exceeds archive size"))
+        }
+        offset += advance
+        recur()
+    }
+    Err(Archive::Error::EntryNotFound(clean_target))
+}

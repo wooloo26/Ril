@@ -981,27 +981,39 @@ impl<'program> Analyzer<'program> {
             }
         };
         if let Some(applied_list) = self.program.effects.effect_applications.get(&span).cloned() {
-            for (index, template) in signature.effects.iter().enumerate() {
-                let applied = applied_list
-                    .get(index)
-                    .map_or(template.as_str(), String::as_str)
-                    .to_owned();
-                if let Some(owner) = owner {
-                    self.link_effects(ctx, ledger, owner, template, &applied, span);
-                } else {
-                    charge_concrete(self, &applied);
-                }
-            }
-            // Any extra concrete effects came from instantiated `<@E>` effect row variables!
-            if !signature.effect_vars.is_empty() {
-                for eff in applied_list {
-                    if !signature
-                        .effects
+            if let Some(owner) = owner {
+                let mut entries: Vec<(String, bool)> =
+                    applied_list.into_iter().map(|eff| (eff, false)).collect();
+                for template in &signature.effects {
+                    let tmpl_def = self.program.effect_definition(template);
+                    let pos = entries
                         .iter()
-                        .any(|t| self.program.effect_covers(t, &eff))
-                    {
-                        charge_concrete(self, &eff);
+                        .position(|(a, used)| !*used && a == template)
+                        .or_else(|| {
+                            tmpl_def.and_then(|td| {
+                                entries.iter().position(|(a, used)| {
+                                    !*used && self.program.effect_definition(a) == Some(td)
+                                })
+                            })
+                        });
+                    let applied = if let Some((eff, used)) = pos.and_then(|i| entries.get_mut(i)) {
+                        *used = true;
+                        eff.clone()
+                    } else {
+                        template.clone()
+                    };
+                    self.link_effects(ctx, ledger, owner, template, &applied, span);
+                }
+                if !signature.effect_vars.is_empty() {
+                    for (eff, used) in &entries {
+                        if !*used {
+                            charge_concrete(self, eff);
+                        }
                     }
+                }
+            } else {
+                for eff in &applied_list {
+                    charge_concrete(self, eff);
                 }
             }
         } else {

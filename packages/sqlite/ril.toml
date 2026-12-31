@@ -1,0 +1,12 @@
+[package]
+name = "sqlite"
+version = "0.1.0"
+edition = "2026"
+description = "Official Ril SQLite 3 driver with linear Db/Stmt handles, defer transactions, Meta row decoding, and Task::blocking wrappers"
+
+[[ffi.c]]
+module = "sqlite"
+sources = ["c/sqlite_shim.c"]
+defines = ["_POSIX_C_SOURCE=200809L"]
+cflags = ["-std=c11"]
+libs = []

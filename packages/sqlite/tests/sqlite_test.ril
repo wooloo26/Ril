@@ -1,0 +1,174 @@
+use std/fs
+use std/platform
+use std/task
+use std/test
+use sqlite
+
+type nom DocRow(.{
+    id: int,
+    title: str,
+    score: f64,
+    pinned: bool,
+    tag: ?str,
+    blob: bytes,
+})
+
+meta[Platform::Targets::(["native"])]
+meta[Test::Case, Test::tag("native_ffi")]
+fn sqlite_crud_meta_decode_and_transaction_rollback() @io -> () {
+    let db = Test::expect_ok(Sqlite::open_memory())
+    defer Sqlite::close(db)
+
+    Test::expect_ok(Sqlite::exec(
+        ref db,
+        "CREATE TABLE docs (id INTEGER PRIMARY KEY, title TEXT NOT NULL, score REAL NOT NULL, pinned INTEGER NOT NULL, tag TEXT, blob BLOB NOT NULL);",
+    ))
+
+    let inserted = Test::expect_ok(Sqlite::execute(
+        ref db,
+        "INSERT INTO docs (id, title, score, pinned, tag, blob) VALUES (?, ?, ?, ?, ?, ?);",
+        [
+            Sqlite::Value::Int(1),
+            Sqlite::Value::Text("Archiver Spec"),
+            Sqlite::Value::Float(9.5),
+            Sqlite::Value::Int(1),
+            Sqlite::Value::Text("core"),
+            Sqlite::Value::Blob(bytes"\xCA\xFE"),
+        ],
+    ))
+    Test::assert_eq(inserted, 1)
+
+    -- Successful transaction commits.
+    let tx_ok = Test::expect_ok(Sqlite::transaction(
+        ref db,
+        \-> {
+            Sqlite::execute(
+                ref db,
+                "INSERT INTO docs (id, title, score, pinned, tag, blob) VALUES (?, ?, ?, ?, ?, ?);",
+                [
+                    Sqlite::Value::Int(2),
+                    Sqlite::Value::Text("CRPG Rules"),
+                    Sqlite::Value::Float(8.25),
+                    Sqlite::Value::Int(0),
+                    Sqlite::Value::Null,
+                    Sqlite::Value::Blob(bytes"\x01\x02"),
+                ],
+            )
+        },
+    ))
+    Test::assert_eq(tx_ok, 1)
+
+    -- Failing transaction rolls back automatically via `defer`.
+    let tx_err: !<int, Sqlite::Error> = Sqlite::transaction(
+        ref db,
+        \-> {
+            Sqlite::execute(
+                ref db,
+                "INSERT INTO docs (id, title, score, pinned, tag, blob) VALUES (3, 'RolledBack', 1.0, 0, NULL, X'00');",
+            )?
+            Err(Sqlite::Error::Constraint("forced rollback"))
+        },
+    )
+    Test::expect_err(tx_err)
+
+    -- Meta reflection `query_as<DocRow>` verifies committed rows and confirms row 3 rolled back.
+    let rows = Test::expect_ok(Sqlite::query_as<DocRow>(
+        ref db,
+        "SELECT id, title, score, pinned, tag, blob FROM docs ORDER BY id;",
+    ))
+    Test::assert_eq(len(rows), 2)
+    Test::assert_eq(
+        rows?[0],
+        Some(DocRow::(.{
+            id: 1,
+            title: "Archiver Spec",
+            score: 9.5,
+            pinned: true,
+            tag: Some("core"),
+            blob: bytes"\xCA\xFE",
+        })),
+    )
+    Test::assert_eq(
+        rows?[1],
+        Some(DocRow::(.{
+            id: 2,
+            title: "CRPG Rules",
+            score: 8.25,
+            pinned: false,
+            tag: None,
+            blob: bytes"\x01\x02",
+        })),
+    )
+}
+
+meta[Platform::Targets::(["native"])]
+meta[Test::Case, Test::tag("native_ffi")]
+fn sqlite_wal_fts5_json1_and_task_blocking() @io -> () {
+    with Fs::host()
+    let tmp_dir = Test::expect_ok(Fs::TempDir::create("ril_sqlite_test"))
+    defer Fs::TempDir::cleanup(tmp_dir)
+    let db_path = "{Fs::TempDir::path(ref tmp_dir)}/vault.sqlite"
+
+    let db = Test::expect_ok(Sqlite::open(db_path))
+    defer Sqlite::close(db)
+
+    -- Verify WAL journal mode is active on disk-backed DB.
+    let mode_rows = Test::expect_ok(Sqlite::query(ref db, "PRAGMA journal_mode;"))
+    Test::assert_eq(len(mode_rows), 1)
+    let mode_row = Test::expect_some(mode_rows?[0])
+    Test::assert_eq(mode_row._.values?["journal_mode"], Some(Sqlite::Value::Text("wal")))
+
+    -- Verify FTS5 full-text index & search (archiver core requirement).
+    Test::expect_ok(Sqlite::exec(
+        ref db,
+        "CREATE VIRTUAL TABLE notes_fts USING fts5(title, body);",
+    ))
+    let _ = Test::expect_ok(Sqlite::execute(
+        ref db,
+        "INSERT INTO notes_fts (title, body) VALUES (?, ?);",
+        [
+            Sqlite::Value::Text("Manual"),
+            Sqlite::Value::Text("Ril algebraic effects and WAL indexing"),
+        ],
+    ))
+    let _ = Test::expect_ok(Sqlite::execute(
+        ref db,
+        "INSERT INTO notes_fts (title, body) VALUES (?, ?);",
+        [Sqlite::Value::Text("Recipe"), Sqlite::Value::Text("Sourdough bread fermentation")],
+    ))
+    let hits = Test::expect_ok(Sqlite::query(
+        ref db,
+        "SELECT title FROM notes_fts WHERE notes_fts MATCH ?;",
+        [Sqlite::Value::Text("algebraic")],
+    ))
+    Test::assert_eq(len(hits), 1)
+    let hit0 = Test::expect_some(hits?[0])
+    Test::assert_eq(hit0._.values?["title"], Some(Sqlite::Value::Text("Manual")))
+
+    -- Verify JSON1 `json_extract`.
+    let jrows = Test::expect_ok(Sqlite::query(
+        ref db,
+        "SELECT json_extract(?, '$.actor') AS actor;",
+        [Sqlite::Value::Text("{{\"actor\":\"astarion\",\"hp\":42}}")],
+    ))
+    let j0 = Test::expect_some(jrows?[0])
+    Test::assert_eq(j0._.values?["actor"], Some(Sqlite::Value::Text("astarion")))
+
+    -- Verify `Task::blocking` offloading under `Task::host`.
+    Task::host(\-> {
+        let n = Test::expect_ok(Sqlite::blocking_execute(
+            ref db,
+            "INSERT INTO notes_fts (title, body) VALUES (?, ?);",
+            [Sqlite::Value::Text("AsyncNote"), Sqlite::Value::Text("Offloaded via Task::blocking")],
+        ))
+        Test::assert_eq(n, 1)
+        let b_hits = Test::expect_ok(Sqlite::blocking_query(
+            ref db,
+            "SELECT title FROM notes_fts WHERE notes_fts MATCH ?;",
+            [Sqlite::Value::Text("Offloaded")],
+        ))
+        Test::assert_eq(len(b_hits), 1)
+        let bh0 = Test::expect_some(b_hits?[0])
+        Test::assert_eq(bh0._.values?["title"], Some(Sqlite::Value::Text("AsyncNote")))
+    })
+}

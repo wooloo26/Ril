@@ -1,0 +1,467 @@
+-- Zip central-directory random-access reader and writer (`archive/zip`).
+--
+-- Features:
+-- - True random access over `@Archive::Source`: `list_entries` reads ONLY the End of Central
+--   Directory (EOCD) + Central Directory without scanning or loading file payloads.
+-- - `read_entry` seeks straight to the target Local File Header, supports Stored (method 0)
+--   across all 5 targets, and verifies IEEE CRC-32 via `codec/crc`.
+-- - `read_entry_deflate` & `write_zip_deflate` add Raw Deflate (method 8) on native targets via
+--   `compress/deflate` while keeping the module checkable on `--target js/browser`.
+-- - Strict Zip Slip path-traversal protection via `Archive::validate_entry_path`.
+
+use std/platform
+use codec/crc
+use compress
+use compress/deflate
+use pkg as Archive
+
+meta let SIG_LOCAL_HDR: U32 = 0x04034B50
+meta let SIG_CENTRAL_HDR: U32 = 0x02014B50
+meta let SIG_EOCD: U32 = 0x06054B50
+meta let METHOD_STORED: U16 = 0
+meta let METHOD_DEFLATE: U16 = 8
+
+-- Compression method for `Zip::write_zip` / `Zip::write_zip_deflate`.
+pub type sum Method {
+    Stored
+    Deflate
+}
+
+-- Input entry specification for creating a Zip archive.
+pub type nom Entry(.{
+    path: str,
+    data: bytes,
+    method: Method = Method::Stored,
+    modified_unix: I64 = 0,
+})
+
+-- Parsed Central Directory metadata for a Zip archive member.
+pub type nom ZipEntryInfo(.{
+    entry: Archive::EntryMeta,
+    method: U16,
+    crc32: U32,
+    compressed_size: U62,
+    local_header_offset: U62,
+})
+
+fn read_u16_le(data: bytes, off: U62) -> !<U16, Archive::Error> {
+    let n = len(data)
+    if off > n || n - off < 2 {
+        return Err(Archive::Error::CorruptArchive("truncated zip u16"))
+    }
+    let b0: U16 = data[off]
+    let b1: U16 = data[off + 1]
+    Ok(b0 | (b1 << 8))
+}
+
+fn read_u32_le(data: bytes, off: U62) -> !<U32, Archive::Error> {
+    let n = len(data)
+    if off > n || n - off < 4 {
+        return Err(Archive::Error::CorruptArchive("truncated zip u32"))
+    }
+    let b0: U32 = data[off]
+    let b1: U32 = data[off + 1]
+    let b2: U32 = data[off + 2]
+    let b3: U32 = data[off + 3]
+    Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+mut fn push_u16_le(mut b: Bytes::Builder, v: U16) -> () {
+    let b0: U8 = v & 0xFF
+    let b1: U8 = (v >> 8) & 0xFF
+    Bytes::Builder::push_u8(mut b, b0)
+    Bytes::Builder::push_u8(mut b, b1)
+}
+
+mut fn push_u32_le(mut b: Bytes::Builder, v: U32) -> () {
+    let b0: U8 = v & 0xFF
+    let b1: U8 = (v >> 8) & 0xFF
+    let b2: U8 = (v >> 16) & 0xFF
+    let b3: U8 = (v >> 24) & 0xFF
+    Bytes::Builder::push_u8(mut b, b0)
+    Bytes::Builder::push_u8(mut b, b1)
+    Bytes::Builder::push_u8(mut b, b2)
+    Bytes::Builder::push_u8(mut b, b3)
+}
+
+fn compute_crc32(data: bytes) -> U32 {
+    let n = len(data)
+    let arr: []U8 = [for 0..n as i -> data[i]]
+    Crc::crc32(arr)
+}
+
+type nom EocdInfo(.{
+    entry_count: U62,
+    cd_size: U62,
+    cd_offset: U62,
+})
+
+fn locate_eocd() @Archive::Source -> !<EocdInfo, Archive::Error> {
+    let total = Archive::Source::size()
+    if total < 22 {
+        return Err(Archive::Error::CorruptArchive("zip archive smaller than 22-byte EOCD"))
+    }
+    let max_tail: U62 = 65557
+    let read_len: U62 = if total < max_tail { total } else { max_tail }
+    let tail_off = total - read_len
+    let tail = Archive::Source::read_at(tail_off, read_len)?
+    let tlen = len(tail)
+    if tlen < 22 {
+        return Err(Archive::Error::CorruptArchive("short read locating zip EOCD"))
+    }
+    var found = false
+    var eocd_pos: U62 = 0
+    let max_start = tlen - 22
+    for 0..=max_start as rev {
+        let pos = max_start - rev
+        let sig = read_u32_le(tail, pos)?
+        if sig == SIG_EOCD {
+            let comment_len: U62 = read_u16_le(tail, pos + 20)?
+            if pos + 22 + comment_len == tlen {
+                found = true
+                eocd_pos = pos
+                break
+            }
+        }
+    }
+    if !found {
+        return Err(Archive::Error::CorruptArchive("zip EOCD signature not found"))
+    }
+    let entry_count: U62 = read_u16_le(tail, eocd_pos + 10)?
+    let cd_size: U62 = read_u32_le(tail, eocd_pos + 12)?
+    let cd_offset: U62 = read_u32_le(tail, eocd_pos + 16)?
+    if cd_offset > total || cd_size > total - cd_offset {
+        return Err(Archive::Error::CorruptArchive("zip central directory outside archive bounds"))
+    }
+    Ok(EocdInfo::(.{ entry_count, cd_size, cd_offset }))
+}
+
+-- Lists all entries in a Zip archive by reading ONLY the EOCD and Central Directory.
+-- Rejects any entry failing Zip Slip validation (`Archive::validate_entry_path`).
+pub fn list_entries() @Archive::Source -> new !<[]ZipEntryInfo, Archive::Error> {
+    let eocd = locate_eocd()?
+    let cd = Archive::Source::read_at(eocd._.cd_offset, eocd._.cd_size)?
+    let cd_len = len(cd)
+    let mut out: []ZipEntryInfo = []
+    var pos: U62 = 0
+    for 0..eocd._.entry_count {
+        if pos > cd_len || cd_len - pos < 46 {
+            return Err(Archive::Error::CorruptArchive("truncated zip central directory header"))
+        }
+        let sig = read_u32_le(cd, pos)?
+        if sig != SIG_CENTRAL_HDR {
+            return Err(Archive::Error::CorruptArchive("invalid zip central directory signature"))
+        }
+        let method = read_u16_le(cd, pos + 10)?
+        let crc32 = read_u32_le(cd, pos + 16)?
+        let comp_size: U62 = read_u32_le(cd, pos + 20)?
+        let uncomp_size: U62 = read_u32_le(cd, pos + 24)?
+        let name_len: U62 = read_u16_le(cd, pos + 28)?
+        let extra_len: U62 = read_u16_le(cd, pos + 30)?
+        let comment_len: U62 = read_u16_le(cd, pos + 32)?
+        let local_off: U62 = read_u32_le(cd, pos + 42)?
+
+        let header_end = pos + 46
+        if name_len > cd_len - header_end {
+            return Err(Archive::Error::CorruptArchive("truncated zip entry filename"))
+        }
+        let name_slice = Bytes::from_slice(cd, header_end, name_len)
+        let Some(raw_name) = String::decode_utf8(name_slice) else {
+            return Err(Archive::Error::CorruptArchive("non-UTF-8 zip entry filename"))
+        }
+        let is_dir = name_len > 0 && name_slice[name_len - 1] == '/'
+        let clean_path = Archive::validate_entry_path(raw_name)?
+
+        Array::push(
+            mut out,
+            ZipEntryInfo::(.{
+                entry: Archive::EntryMeta::(.{
+                    path: clean_path,
+                    size: uncomp_size,
+                    is_dir,
+                    modified_unix: 0,
+                    mode: 420,
+                }),
+                method,
+                crc32,
+                compressed_size: comp_size,
+                local_header_offset: local_off,
+            }),
+        )
+
+        let total_skip = name_len + extra_len + comment_len
+        if total_skip > cd_len - header_end {
+            return Err(Archive::Error::CorruptArchive("zip central directory entry overflows"))
+        }
+        pos = header_end + total_skip
+    }
+    Ok(out)
+}
+
+fn find_entry_info(clean_target: str) @Archive::Source -> !<ZipEntryInfo, Archive::Error> {
+    let entries = list_entries()?
+    for entries as info {
+        if info._.entry._.path == clean_target {
+            return Ok(info)
+        }
+    }
+    Err(Archive::Error::EntryNotFound(clean_target))
+}
+
+fn read_raw_entry_payload(info: ZipEntryInfo) @Archive::Source -> !<bytes, Archive::Error> {
+    let total = Archive::Source::size()
+    let lho = info._.local_header_offset
+    if lho > total || total - lho < 30 {
+        return Err(Archive::Error::CorruptArchive("zip local header out of bounds"))
+    }
+    let lhdr = Archive::Source::read_at(lho, 30)?
+    let sig = read_u32_le(lhdr, 0)?
+    if sig != SIG_LOCAL_HDR {
+        return Err(Archive::Error::CorruptArchive("invalid zip local file header signature"))
+    }
+    let name_len: U62 = read_u16_le(lhdr, 26)?
+    let extra_len: U62 = read_u16_le(lhdr, 28)?
+    let skip = 30 + name_len + extra_len
+    if skip > total - lho {
+        return Err(Archive::Error::CorruptArchive("zip local file data offset out of bounds"))
+    }
+    let data_off = lho + skip
+    if info._.compressed_size > total - data_off {
+        return Err(Archive::Error::CorruptArchive("zip compressed payload out of bounds"))
+    }
+    Archive::Source::read_at(data_off, info._.compressed_size)
+}
+
+fn verify_entry_crc(path: str, expected_crc: U32, expected_size: U62, data: bytes)
+    -> !<bytes, Archive::Error> {
+    if len(data) != expected_size {
+        return Err(Archive::Error::CorruptArchive("zip uncompressed length mismatch"))
+    }
+    let actual_crc = compute_crc32(data)
+    if actual_crc != expected_crc {
+        return Err(Archive::Error::ChecksumMismatch(path))
+    }
+    Ok(data)
+}
+
+-- Reads a Stored (method 0) entry by random-access seek over `@Archive::Source` (all 5 targets).
+-- Verifies CRC-32 checksum and Zip Slip path safety.
+pub fn read_entry(target_path: str) @Archive::Source -> !<bytes, Archive::Error> {
+    let clean_target = Archive::validate_entry_path(target_path)?
+    let info = find_entry_info(clean_target)?
+    if info._.method != METHOD_STORED {
+        return Err(Archive::Error::UnsupportedFeature(
+            "zip entry uses compression method {info._.method}; call Zip::read_entry_deflate on native"
+        ))
+    }
+    let raw = read_raw_entry_payload(info)?
+    verify_entry_crc(clean_target, info._.crc32, info._.entry._.size, raw)
+}
+
+-- Reads a Stored (method 0) or Deflate (method 8) Zip entry on native targets via `compress/deflate`.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn read_entry_deflate(target_path: str) @io @Archive::Source -> !<bytes, Archive::Error> {
+    let clean_target = Archive::validate_entry_path(target_path)?
+    let info = find_entry_info(clean_target)?
+    let raw = read_raw_entry_payload(info)?
+    let decoded = match info._.method {
+        0 -> raw
+        8 -> match Deflate::decompress(raw, Compress::Format::Raw) {
+            Ok(d) -> d
+            Err(e) -> return Err(Archive::Error::CompressionError(e))
+        }
+        other ->
+            return Err(Archive::Error::UnsupportedFeature(
+                "unsupported zip compression method {other}"
+            ))
+    }
+    verify_entry_crc(clean_target, info._.crc32, info._.entry._.size, decoded)
+}
+
+type nom BuiltRecord(.{
+    name_bytes: bytes,
+    method: U16,
+    crc32: U32,
+    comp_size: U32,
+    uncomp_size: U32,
+    local_offset: U32,
+})
+
+mut fn finalize_zip_bytes(
+    mut b: Bytes::Builder,
+    records: []BuiltRecord,
+    cd_offset: U32,
+) -> !<bytes, Archive::Error> {
+    let n = len(records)
+    if n > 65535 {
+        return Err(Archive::Error::UnsupportedFeature("zip entry count exceeds 65535"))
+    }
+    var cd_size: int = 0
+    for records as rec {
+        let nlen = len(rec._.name_bytes)
+        let nlen_u16: U16 = nlen & 0xFFFF
+        push_u32_le(mut b, SIG_CENTRAL_HDR)
+        push_u16_le(mut b, 20)
+        push_u16_le(mut b, 20)
+        push_u16_le(mut b, 0x0800)
+        push_u16_le(mut b, rec._.method)
+        push_u16_le(mut b, 0)
+        push_u16_le(mut b, 0)
+        push_u32_le(mut b, rec._.crc32)
+        push_u32_le(mut b, rec._.comp_size)
+        push_u32_le(mut b, rec._.uncomp_size)
+        push_u16_le(mut b, nlen_u16)
+        push_u16_le(mut b, 0)
+        push_u16_le(mut b, 0)
+        push_u16_le(mut b, 0)
+        push_u16_le(mut b, 0)
+        push_u32_le(mut b, 0)
+        push_u32_le(mut b, rec._.local_offset)
+        Bytes::Builder::push(mut b, rec._.name_bytes)
+        let add_len: int = 46 + nlen
+        cd_size += add_len
+    }
+
+    if !in(cd_size, 0..=4294967295) {
+        return Err(Archive::Error::UnsupportedFeature("zip central directory exceeds 4GiB"))
+    }
+    let cd_size_u32: U32 = cd_size
+    let count_u16: U16 = n & 0xFFFF
+    push_u32_le(mut b, SIG_EOCD)
+    push_u16_le(mut b, 0)
+    push_u16_le(mut b, 0)
+    push_u16_le(mut b, count_u16)
+    push_u16_le(mut b, count_u16)
+    push_u32_le(mut b, cd_size_u32)
+    push_u32_le(mut b, cd_offset)
+    push_u16_le(mut b, 0)
+    Ok(Bytes::Builder::finish(ref b))
+}
+
+-- Writes a standard PKZIP archive using Stored (method 0) across all 5 targets.
+pub fn write_zip(entries: []Entry) -> !<bytes, Archive::Error> {
+    let mut b = Bytes::Builder::create()
+    let mut records: []BuiltRecord = []
+    var offset: U62 = 0
+    let max_u32: U62 = 4294967295
+
+    for entries as entry {
+        let clean_path = Archive::validate_entry_path(entry._.path)?
+        let name_bytes = String::encode_utf8(clean_path)
+        let nlen = len(name_bytes)
+        if nlen > 65535 {
+            return Err(Archive::Error::UnsupportedFeature("zip entry filename exceeds 65535 bytes"))
+        }
+        let dlen = len(entry._.data)
+        if dlen > max_u32 || offset > max_u32 {
+            return Err(Archive::Error::UnsupportedFeature("ZIP64 is not supported"))
+        }
+        let crc = compute_crc32(entry._.data)
+        let nlen_u16: U16 = nlen
+        let dlen_u32: U32 = dlen
+        let off_u32: U32 = offset
+
+        push_u32_le(mut b, SIG_LOCAL_HDR)
+        push_u16_le(mut b, 20)
+        push_u16_le(mut b, 0x0800)
+        push_u16_le(mut b, METHOD_STORED)
+        push_u16_le(mut b, 0)
+        push_u16_le(mut b, 0)
+        push_u32_le(mut b, crc)
+        push_u32_le(mut b, dlen_u32)
+        push_u32_le(mut b, dlen_u32)
+        push_u16_le(mut b, nlen_u16)
+        push_u16_le(mut b, 0)
+        Bytes::Builder::push(mut b, name_bytes)
+        Bytes::Builder::push(mut b, entry._.data)
+
+        Array::push(
+            mut records,
+            BuiltRecord::(.{
+                name_bytes,
+                method: METHOD_STORED,
+                crc32: crc,
+                comp_size: dlen_u32,
+                uncomp_size: dlen_u32,
+                local_offset: off_u32,
+            }),
+        )
+        offset += 30 + nlen + dlen
+    }
+
+    if offset > max_u32 {
+        return Err(Archive::Error::UnsupportedFeature("ZIP64 is not supported"))
+    }
+    let cd_off_u32: U32 = offset
+    let frozen_records: []BuiltRecord = clone(ref records)
+    finalize_zip_bytes(mut b, frozen_records, cd_off_u32)
+}
+
+-- Writes a standard PKZIP archive honoring `Method::Stored` and `Method::Deflate` on native targets.
+meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
+pub fn write_zip_deflate(entries: []Entry, level: I32 = 6) @io -> !<bytes, Archive::Error> {
+    let mut b = Bytes::Builder::create()
+    let mut records: []BuiltRecord = []
+    var offset: U62 = 0
+    let max_u32: U62 = 4294967295
+
+    for entries as entry {
+        let clean_path = Archive::validate_entry_path(entry._.path)?
+        let name_bytes = String::encode_utf8(clean_path)
+        let nlen = len(name_bytes)
+        if nlen > 65535 {
+            return Err(Archive::Error::UnsupportedFeature("zip entry filename exceeds 65535 bytes"))
+        }
+        let dlen = len(entry._.data)
+        let crc = compute_crc32(entry._.data)
+        let (method_code, payload) = match entry._.method {
+            Method::Stored -> (METHOD_STORED, entry._.data)
+            Method::Deflate -> match Deflate::compress(entry._.data, Compress::Format::Raw, level) {
+                Ok(c) -> (METHOD_DEFLATE, c)
+                Err(e) -> return Err(Archive::Error::CompressionError(e))
+            }
+        }
+        let clen = len(payload)
+        if dlen > max_u32 || clen > max_u32 || offset > max_u32 {
+            return Err(Archive::Error::UnsupportedFeature("ZIP64 is not supported"))
+        }
+        let nlen_u16: U16 = nlen
+        let clen_u32: U32 = clen
+        let dlen_u32: U32 = dlen
+        let off_u32: U32 = offset
+
+        push_u32_le(mut b, SIG_LOCAL_HDR)
+        push_u16_le(mut b, 20)
+        push_u16_le(mut b, 0x0800)
+        push_u16_le(mut b, method_code)
+        push_u16_le(mut b, 0)
+        push_u16_le(mut b, 0)
+        push_u32_le(mut b, crc)
+        push_u32_le(mut b, clen_u32)
+        push_u32_le(mut b, dlen_u32)
+        push_u16_le(mut b, nlen_u16)
+        push_u16_le(mut b, 0)
+        Bytes::Builder::push(mut b, name_bytes)
+        Bytes::Builder::push(mut b, payload)
+
+        Array::push(
+            mut records,
+            BuiltRecord::(.{
+                name_bytes,
+                method: method_code,
+                crc32: crc,
+                comp_size: clen_u32,
+                uncomp_size: dlen_u32,
+                local_offset: off_u32,
+            }),
+        )
+        offset += 30 + nlen + clen
+    }
+
+    if offset > max_u32 {
+        return Err(Archive::Error::UnsupportedFeature("ZIP64 is not supported"))
+    }
+    let cd_off_u32: U32 = offset
+    let frozen_records: []BuiltRecord = clone(ref records)
+    finalize_zip_bytes(mut b, frozen_records, cd_off_u32)
+}
