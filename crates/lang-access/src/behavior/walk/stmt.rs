@@ -255,7 +255,7 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, *call, all_fns);
                     let ast = self.ast(ctx.file);
                     let target_call = match &ast.expr(*call).value {
-                        Expr::Unary { op, value } if op.value == "?" => *value,
+                        Expr::Unary { op, value } if op.value == "^" => *value,
                         _ => *call,
                     };
                     let target_span = ast.expr(target_call).span;

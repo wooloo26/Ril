@@ -1005,7 +1005,7 @@ pub fn hash(password: bytes, salt: bytes, params: Params = INTERACTIVE_PARAMS)
         return Err(Crypto::Error::InvalidParameter)
     }
     let mut out: []U8 = Array::repeat<U8>(0, out_len)
-    hash_into(password, salt, params, mut out)?
+    ^hash_into(password, salt, params, mut out)
     Ok(Bytes::from_slice(ref out, 0, out_len))
 }
 
@@ -1027,6 +1027,6 @@ pub ref fn verify(
         Sys::Buffer::fill(mut computed, 0)
         Sys::Buffer::free(computed)
     }
-    hash_into(ref password, ref salt, params, mut computed)?
+    ^hash_into(ref password, ref salt, params, mut computed)
     Ok(Crypto::constant_time_eq(ref computed, ref expected_hash))
 }

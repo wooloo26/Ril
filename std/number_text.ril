@@ -128,7 +128,7 @@ fn parse_hex_digit(b: U8) -> -1..=15 {
 
 -- Parses unsigned decimal ASCII, rejecting an empty slice, non-digits and values above `U16_MAX`.
 pub ref fn parse_u16(ref buf: []U8, offset: U62, count: U62) -> !<U16, ParseError> {
-    let value = parse_u32(ref buf, offset, count)?
+    let value = ^parse_u32(ref buf, offset, count)
     if value > U16_MAX { Err(ParseError::InvalidNumber) } else { Ok(value) }
 }
 
@@ -213,14 +213,14 @@ pub ref fn parse_i32(
         if count == 1 {
             return Err(ParseError::InvalidNumber)
         }
-        let mag = parse_u32(ref buf, offset + 1, count - 1)?
+        let mag = ^parse_u32(ref buf, offset + 1, count - 1)
         if mag > I32_MAX + 1 {
             Err(ParseError::InvalidNumber)
         } else {
             Ok(-mag)
         }
     } else {
-        let mag = parse_u32(ref buf, offset, count)?
+        let mag = ^parse_u32(ref buf, offset, count)
         if mag > I32_MAX {
             Err(ParseError::InvalidNumber)
         } else {
@@ -243,14 +243,14 @@ pub ref fn parse_i64(
         if count == 1 {
             return Err(ParseError::InvalidNumber)
         }
-        let mag = parse_u64(ref buf, offset + 1, count - 1)?
+        let mag = ^parse_u64(ref buf, offset + 1, count - 1)
         match {
             mag > I64_MAX + 1 -> Err(ParseError::InvalidNumber)
             mag == I64_MAX + 1 -> Ok(I64_MIN)
             _ -> Ok(-mag)
         }
     } else {
-        let mag = parse_u64(ref buf, offset, count)?
+        let mag = ^parse_u64(ref buf, offset, count)
         if mag > I64_MAX {
             Err(ParseError::InvalidNumber)
         } else {

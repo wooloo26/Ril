@@ -1363,7 +1363,7 @@ use std/meta
 use library/type_fn_adt
 
 type ModeTag = TypeFnAdt::TagOf<TypeFnAdt::Mode>
-meta Meta::assert(Meta::is_flat(<ModeTag>))
+meta(Meta::assert(Meta::is_flat(<ModeTag>)))
 
 pub fn run() -> int {
     let t = ModeTag::Fast
@@ -1494,7 +1494,7 @@ pub fn eval<T>(e: Expr<T>) -> T {
 use std/meta
 use library/gadt_iface
 
-meta Meta::assert(len(Meta::sum_cases(<GadtIface::Expr<int>>)) == 2)
+meta(Meta::assert(len(Meta::sum_cases(<GadtIface::Expr<int>>)) == 2))
 
 pub fn eval_int_only(e: GadtIface::Expr<int>) -> int {
     match e {

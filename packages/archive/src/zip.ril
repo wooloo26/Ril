@@ -105,7 +105,7 @@ fn locate_eocd() @Archive::Source -> !<EocdInfo, Archive::Error> {
     let max_tail: U62 = 65557
     let read_len: U62 = if total < max_tail { total } else { max_tail }
     let tail_off = total - read_len
-    let tail = Archive::Source::read_at(tail_off, read_len)?
+    let tail = ^Archive::Source::read_at(tail_off, read_len)
     let tlen = len(tail)
     if tlen < 22 {
         return Err(Archive::Error::CorruptArchive("short read locating zip EOCD"))
@@ -115,9 +115,9 @@ fn locate_eocd() @Archive::Source -> !<EocdInfo, Archive::Error> {
     let max_start = tlen - 22
     per 0..=max_start as rev {
         let pos = max_start - rev
-        let sig = read_u32_le(tail, pos)?
+        let sig = ^read_u32_le(tail, pos)
         if sig == SIG_EOCD {
-            let comment_len: U62 = read_u16_le(tail, pos + 20)?
+            let comment_len: U62 = ^read_u16_le(tail, pos + 20)
             if pos + 22 + comment_len == tlen {
                 found = true
                 eocd_pos = pos
@@ -128,9 +128,9 @@ fn locate_eocd() @Archive::Source -> !<EocdInfo, Archive::Error> {
     if !found {
         return Err(Archive::Error::CorruptArchive("zip EOCD signature not found"))
     }
-    let entry_count: U62 = read_u16_le(tail, eocd_pos + 10)?
-    let cd_size: U62 = read_u32_le(tail, eocd_pos + 12)?
-    let cd_offset: U62 = read_u32_le(tail, eocd_pos + 16)?
+    let entry_count: U62 = ^read_u16_le(tail, eocd_pos + 10)
+    let cd_size: U62 = ^read_u32_le(tail, eocd_pos + 12)
+    let cd_offset: U62 = ^read_u32_le(tail, eocd_pos + 16)
     if cd_offset > total || cd_size > total - cd_offset {
         return Err(Archive::Error::CorruptArchive("zip central directory outside archive bounds"))
     }
@@ -140,8 +140,8 @@ fn locate_eocd() @Archive::Source -> !<EocdInfo, Archive::Error> {
 -- Lists all entries in a Zip archive by reading ONLY the EOCD and Central Directory.
 -- Rejects any entry failing Zip Slip validation (`Archive::validate_entry_path`).
 pub fn list_entries() @Archive::Source -> new !<[]ZipEntryInfo, Archive::Error> {
-    let eocd = locate_eocd()?
-    let cd = Archive::Source::read_at(eocd._.cd_offset, eocd._.cd_size)?
+    let eocd = ^locate_eocd()
+    let cd = ^Archive::Source::read_at(eocd._.cd_offset, eocd._.cd_size)
     let cd_len = len(cd)
     let mut out: []ZipEntryInfo = []
     var pos: U62 = 0
@@ -149,18 +149,18 @@ pub fn list_entries() @Archive::Source -> new !<[]ZipEntryInfo, Archive::Error> 
         if pos > cd_len || cd_len - pos < 46 {
             return Err(Archive::Error::CorruptArchive("truncated zip central directory header"))
         }
-        let sig = read_u32_le(cd, pos)?
+        let sig = ^read_u32_le(cd, pos)
         if sig != SIG_CENTRAL_HDR {
             return Err(Archive::Error::CorruptArchive("invalid zip central directory signature"))
         }
-        let method = read_u16_le(cd, pos + 10)?
-        let crc32 = read_u32_le(cd, pos + 16)?
-        let comp_size: U62 = read_u32_le(cd, pos + 20)?
-        let uncomp_size: U62 = read_u32_le(cd, pos + 24)?
-        let name_len: U62 = read_u16_le(cd, pos + 28)?
-        let extra_len: U62 = read_u16_le(cd, pos + 30)?
-        let comment_len: U62 = read_u16_le(cd, pos + 32)?
-        let local_off: U62 = read_u32_le(cd, pos + 42)?
+        let method = ^read_u16_le(cd, pos + 10)
+        let crc32 = ^read_u32_le(cd, pos + 16)
+        let comp_size: U62 = ^read_u32_le(cd, pos + 20)
+        let uncomp_size: U62 = ^read_u32_le(cd, pos + 24)
+        let name_len: U62 = ^read_u16_le(cd, pos + 28)
+        let extra_len: U62 = ^read_u16_le(cd, pos + 30)
+        let comment_len: U62 = ^read_u16_le(cd, pos + 32)
+        let local_off: U62 = ^read_u32_le(cd, pos + 42)
 
         let header_end = pos + 46
         if name_len > cd_len - header_end {
@@ -171,7 +171,7 @@ pub fn list_entries() @Archive::Source -> new !<[]ZipEntryInfo, Archive::Error> 
             return Err(Archive::Error::CorruptArchive("non-UTF-8 zip entry filename"))
         }
         let is_dir = name_len > 0 && name_slice[name_len - 1] == '/'
-        let clean_path = Archive::validate_entry_path(raw_name)?
+        let clean_path = ^Archive::validate_entry_path(raw_name)
 
         Array::push(
             mut out,
@@ -200,7 +200,7 @@ pub fn list_entries() @Archive::Source -> new !<[]ZipEntryInfo, Archive::Error> 
 }
 
 fn find_entry_info(clean_target: str) @Archive::Source -> !<ZipEntryInfo, Archive::Error> {
-    let entries = list_entries()?
+    let entries = ^list_entries()
     per entries as info {
         if info._.entry._.path == clean_target {
             return Ok(info)
@@ -215,13 +215,13 @@ fn read_raw_entry_payload(info: ZipEntryInfo) @Archive::Source -> !<bytes, Archi
     if lho > total || total - lho < 30 {
         return Err(Archive::Error::CorruptArchive("zip local header out of bounds"))
     }
-    let lhdr = Archive::Source::read_at(lho, 30)?
-    let sig = read_u32_le(lhdr, 0)?
+    let lhdr = ^Archive::Source::read_at(lho, 30)
+    let sig = ^read_u32_le(lhdr, 0)
     if sig != SIG_LOCAL_HDR {
         return Err(Archive::Error::CorruptArchive("invalid zip local file header signature"))
     }
-    let name_len: U62 = read_u16_le(lhdr, 26)?
-    let extra_len: U62 = read_u16_le(lhdr, 28)?
+    let name_len: U62 = ^read_u16_le(lhdr, 26)
+    let extra_len: U62 = ^read_u16_le(lhdr, 28)
     let skip = 30 + name_len + extra_len
     if skip > total - lho {
         return Err(Archive::Error::CorruptArchive("zip local file data offset out of bounds"))
@@ -248,23 +248,23 @@ fn verify_entry_crc(path: str, expected_crc: U32, expected_size: U62, data: byte
 -- Reads a Stored (method 0) entry by random-access seek over `@Archive::Source` (all 5 targets).
 -- Verifies CRC-32 checksum and Zip Slip path safety.
 pub fn read_entry(target_path: str) @Archive::Source -> !<bytes, Archive::Error> {
-    let clean_target = Archive::validate_entry_path(target_path)?
-    let info = find_entry_info(clean_target)?
+    let clean_target = ^Archive::validate_entry_path(target_path)
+    let info = ^find_entry_info(clean_target)
     if info._.method != METHOD_STORED {
         return Err(Archive::Error::UnsupportedFeature(
             "zip entry uses compression method {info._.method}; call Zip::read_entry_deflate on native"
         ))
     }
-    let raw = read_raw_entry_payload(info)?
+    let raw = ^read_raw_entry_payload(info)
     verify_entry_crc(clean_target, info._.crc32, info._.entry._.size, raw)
 }
 
 -- Reads a Stored (method 0) or Deflate (method 8) Zip entry on native targets via `compress/deflate`.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub fn read_entry_deflate(target_path: str) @io @Archive::Source -> !<bytes, Archive::Error> {
-    let clean_target = Archive::validate_entry_path(target_path)?
-    let info = find_entry_info(clean_target)?
-    let raw = read_raw_entry_payload(info)?
+    let clean_target = ^Archive::validate_entry_path(target_path)
+    let info = ^find_entry_info(clean_target)
+    let raw = ^read_raw_entry_payload(info)
     let decoded = match info._.method {
         0 -> raw
         8 -> match Deflate::decompress(raw, Compress::Format::Raw) {
@@ -346,7 +346,7 @@ pub fn write_zip(entries: []Entry) -> !<bytes, Archive::Error> {
     var offset: U62 = 0
 
     per entries as entry {
-        let clean_path = Archive::validate_entry_path(entry._.path)?
+        let clean_path = ^Archive::validate_entry_path(entry._.path)
         let name_bytes = String::encode_utf8(clean_path)
         let nlen = len(name_bytes)
         if nlen > U16_MAX {
@@ -405,7 +405,7 @@ pub fn write_zip_deflate(entries: []Entry, level: I32 = 6) @io -> !<bytes, Archi
     var offset: U62 = 0
 
     per entries as entry {
-        let clean_path = Archive::validate_entry_path(entry._.path)?
+        let clean_path = ^Archive::validate_entry_path(entry._.path)
         let name_bytes = String::encode_utf8(clean_path)
         let nlen = len(name_bytes)
         if nlen > U16_MAX {

@@ -329,7 +329,7 @@ fn read_host_impl(id: U64, max_bytes: Nat) @io @gc -> !<bytes, Error> {
 }
 
 fn transfer_count(result: !<int, int>) @gc -> !<U62, Error> {
-    let n = result |> Result::map_error(decode_error)?
+    let n = result |> ^Result::map_error(decode_error)
     checked_u62(n)
 }
 
@@ -639,7 +639,7 @@ type SimulatedNetState = .{
 -- Keep the counter exact. Apply the same handle-width check as the host
 -- before publishing a socket, so an exhausted counter never reuses a live ID.
 mut fn alloc_id(mut st: SimulatedNetState) @gc -> !<U64, Error> {
-    let id = checked_u64(st.next_id)?
+    let id = ^checked_u64(st.next_id)
     st.next_id += 1
     Ok(id)
 }
@@ -670,8 +670,8 @@ mut fn sim_address(mut s: SimulatedNetState, req: SocketAddress, protocol: SimPr
 
 mut fn simulate_tcp_listen(mut s: SimulatedNetState, address: SocketAddress)
     @gc -> !<TcpListener, Error> {
-    let bound = sim_address(mut s, address, SimProtocol::Tcp)?
-    let lid = alloc_id(mut s)?
+    let bound = ^sim_address(mut s, address, SimProtocol::Tcp)
+    let lid = ^alloc_id(mut s)
     s.tcp_listeners[address_key(bound)] = lid
     s.tcp_listener_addrs[lid] = bound
     s.tcp_accept_queues[lid] = []
@@ -685,9 +685,9 @@ mut fn simulate_tcp_connect(mut s: SimulatedNetState, address: SocketAddress)
     }
     let Some(laddr) = s.tcp_listener_addrs?[lid] else { return Err(Error::Closed) }
     let local = SocketAddress::(.{ host: "127.0.0.1", port: 0 })
-    let caddr = sim_address(mut s, local, SimProtocol::Tcp)?
-    let cid = alloc_id(mut s)?
-    let sid = alloc_id(mut s)?
+    let caddr = ^sim_address(mut s, local, SimProtocol::Tcp)
+    let cid = ^alloc_id(mut s)
+    let sid = ^alloc_id(mut s)
     s.tcp_clients[address_key(caddr)] = cid
     s.tcp_peers[cid] = sid
     s.tcp_peers[sid] = cid
@@ -717,8 +717,8 @@ mut fn simulate_tcp_connect(mut s: SimulatedNetState, address: SocketAddress)
 
 mut fn simulate_udp_bind(mut s: SimulatedNetState, address: SocketAddress)
     @gc -> !<UdpSocket, Error> {
-    let bound = sim_address(mut s, address, SimProtocol::Udp)?
-    let sid = alloc_id(mut s)?
+    let bound = ^sim_address(mut s, address, SimProtocol::Udp)
+    let sid = ^alloc_id(mut s)
     s.udp_by_addr[address_key(bound)] = sid
     s.udp_addrs[sid] = bound
     s.udp_queues[sid] = []
@@ -727,7 +727,7 @@ mut fn simulate_udp_bind(mut s: SimulatedNetState, address: SocketAddress)
 
 mut fn simulate_unix_listen(mut s: SimulatedNetState, path: str) @gc -> !<UnixListener, Error> {
     if in(path, ref s.unix_listeners) { return Err(Error::AddressInUse) }
-    let lid = alloc_id(mut s)?
+    let lid = ^alloc_id(mut s)
     s.unix_listeners[path] = lid
     s.unix_listener_paths[lid] = path
     s.unix_accept_queues[lid] = []
@@ -736,8 +736,8 @@ mut fn simulate_unix_listen(mut s: SimulatedNetState, path: str) @gc -> !<UnixLi
 
 mut fn simulate_unix_connect(mut s: SimulatedNetState, path: str) @gc -> !<UnixStream, Error> {
     let Some(lid) = s.unix_listeners?[path] else { return Err(Error::NotFound) }
-    let cid = alloc_id(mut s)?
-    let sid = alloc_id(mut s)?
+    let cid = ^alloc_id(mut s)
+    let sid = ^alloc_id(mut s)
     s.unix_peers[cid] = sid
     s.unix_peers[sid] = cid
     s.unix_rx[cid] = bytes""

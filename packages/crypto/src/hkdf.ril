@@ -112,7 +112,7 @@ pub fn expand(prk: bytes, info: bytes, out_len: U62)
         return Ok(bytes"")
     }
     let mut out: []U8 = Array::repeat<U8>(0, out_len)
-    expand_into(prk, info, out_len, mut out)?
+    ^expand_into(prk, info, out_len, mut out)
     Ok(Bytes::from_u8_slice(ref out))
 }
 

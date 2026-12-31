@@ -164,12 +164,12 @@ pub fn compress(
     format: Compress::Format = Compress::Format::Zlib,
     level: I32 = 6,
 ) @io -> !<bytes, Compress::Error> {
-    let enc = encoder_create(format, level)?
+    let enc = ^encoder_create(format, level)
     defer(enc) encoder_close(enc)
     let mut b = Bytes::Builder::create()
-    let part = encoder_write(ref enc, data)?
+    let part = ^encoder_write(ref enc, data)
     Bytes::Builder::push(mut b, part)
-    let tail = encoder_finish(enc)?
+    let tail = ^encoder_finish(enc)
     Bytes::Builder::push(mut b, tail)
     Ok(Bytes::Builder::finish(ref b))
 }
@@ -180,12 +180,12 @@ pub fn decompress(
     data: bytes,
     format: Compress::Format = Compress::Format::Zlib,
 ) @io -> !<bytes, Compress::Error> {
-    let dec = decoder_create(format)?
+    let dec = ^decoder_create(format)
     defer(dec) decoder_close(dec)
     let mut b = Bytes::Builder::create()
-    let part = decoder_write(ref dec, data)?
+    let part = ^decoder_write(ref dec, data)
     Bytes::Builder::push(mut b, part)
-    let tail = decoder_finish(dec)?
+    let tail = ^decoder_finish(dec)
     Bytes::Builder::push(mut b, tail)
     Ok(Bytes::Builder::finish(ref b))
 }

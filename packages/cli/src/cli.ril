@@ -107,14 +107,14 @@ pub fn parse(argv: []str, spec: Spec) -> !<Parsed, Error> {
                 recur(i + 1, true)
             }
             if let Some(long_body) = String::strip_prefix(tok, "--") {
-                let consumed_next = parse_long_opt(i, long_body)?
+                let consumed_next = ^parse_long_opt(i, long_body)
                 if consumed_next {
                     recur(i + 2, rest_positional)
                 }
                 recur(i + 1, rest_positional)
             }
             if let Some(short) = String::strip_prefix(tok, "-") && len(short) > 0 {
-                let consumed_next = parse_short_opt(i, short)?
+                let consumed_next = ^parse_short_opt(i, short)
                 if consumed_next {
                     recur(i + 2, rest_positional)
                 }

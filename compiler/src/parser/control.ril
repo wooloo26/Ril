@@ -40,29 +40,29 @@ pkg fn parse_recur_jump_expr() @Parser -> !<Expr, Diagnostic> {
             "'recur' is a jump inside 'loop' and requires tight '(' as 'recur(...)' (or 'return recur target(...)')",
         ))
     }
-    State::open_delim("(", ")", Layout::List)?
-    let args = State::parse_list(")", \-> {
+    ^State::open_delim("(", ")", Layout::List)
+    let args = ^State::parse_list(")", \-> {
         let name = if ParseExpr::has_word_before_colon() {
-            let n = State::parse_name(Some(Word::Value), false)?
-            State::require_text(":")?
+            let n = ^State::parse_name(Some(Word::Value), false)
+            ^State::require_text(":")
             State::skip_lines()
             Some(n)
         } else {
             None
         }
         let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
-        let val = ParseExpr::parse_expression(
+        let val = ^ParseExpr::parse_expression(
             1,
             ExprContext::(.{ allow_range: true }),
-        )?
+        )
         Ok(RecurArg.{ name, mode, mode_span, value: val })
-    })?
+    })
     Ok(Expr::RecurJump(args))
 }
 
 pkg fn parse_per_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
     if is_meta {
-        let (mode, mode_span, pat, source) = ParseExpr::parse_per_clause(false)?
+        let (mode, mode_span, pat, source) = ^ParseExpr::parse_per_clause(false)
         State::skip_lines()
         if State::is_text(",") {
             return Err(Diag::error(
@@ -78,7 +78,7 @@ pkg fn parse_per_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
                 "'where' loop clauses are not allowed on 'meta per'",
             ))
         }
-        let body = parse_block()?
+        let body = ^parse_block()
         State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::Else)))
         if State::is_text("else") {
             return Err(Diag::error(
@@ -90,7 +90,7 @@ pkg fn parse_per_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
         let meta_spec = LoopSpec::(.{ invariants: [], helpers: [] })
         return Ok(Expr::PerExpr(true, source, mode, mode_span, pat, None, meta_spec, body, None))
     }
-    let (mode, mode_span, pat, source) = ParseExpr::parse_per_clause(true)?
+    let (mode, mode_span, pat, source) = ^ParseExpr::parse_per_clause(true)
     State::skip_lines()
     let state: ?LoopInit = if State::eat_text(",") {
         State::skip_lines()
@@ -98,13 +98,13 @@ pkg fn parse_per_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
             None
         } else {
             let (smode, smode_span) = State::parse_mode_spanned(State::arg_modes())
-            let svalue = ParseExpr::parse_expression(
+            let svalue = ^ParseExpr::parse_expression(
                 1,
                 ExprContext::(.{ stop_at_as: true, allow_range: true }),
-            )?
-            State::require_text("as")?
+            )
+            ^State::require_text("as")
             State::skip_lines()
-            let spat = Pat::parse_pattern_for_recur()?
+            let spat = ^Pat::parse_pattern_for_recur()
             if let Some(var_sp) = Pat::pattern_var_span(spat) {
                 return Err(Diag::error(
                     Code::E0120,
@@ -129,8 +129,8 @@ pkg fn parse_per_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
     } else {
         None
     }
-    let spec = parse_loop_spec()?
-    let body = parse_block()?
+    let spec = ^parse_loop_spec()
+    let body = ^parse_block()
     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::Else)))
     let exit = if State::eat_text("else") {
         if state != None {
@@ -141,7 +141,7 @@ pkg fn parse_per_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
             ))
         }
         State::skip_lines()
-        Some(parse_block()?)
+        Some(^parse_block())
     } else {
         None
     }
@@ -175,13 +175,13 @@ pkg fn parse_loop_expr() @Parser -> !<Expr, Diagnostic> {
         if !State::is_text("{{") && !State::is_text("where") {
             loop @diverge {
                 let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
-                let value = ParseExpr::parse_expression(
+                let value = ^ParseExpr::parse_expression(
                     1,
                     ExprContext::(.{ stop_at_as: true, allow_range: true }),
-                )?
-                State::require_text("as")?
+                )
+                ^State::require_text("as")
                 State::skip_lines()
-                let pat = Pat::parse_pattern_for_recur()?
+                let pat = ^Pat::parse_pattern_for_recur()
                 if let Some(var_sp) = Pat::pattern_var_span(pat) {
                     return Err(Diag::error(
                         Code::E0120,
@@ -203,12 +203,12 @@ pkg fn parse_loop_expr() @Parser -> !<Expr, Diagnostic> {
         }
         inits
     }
-    let spec = parse_loop_spec()?
-    let body = parse_block()?
+    let spec = ^parse_loop_spec()
+    let body = ^parse_block()
     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::Else)))
     let exit = if State::eat_text("else") {
         State::skip_lines()
-        Some(parse_block()?)
+        Some(^parse_block())
     } else {
         None
     }
@@ -217,9 +217,9 @@ pkg fn parse_loop_expr() @Parser -> !<Expr, Diagnostic> {
 
 pkg fn parse_if_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
     State::bump_span()
-    let cond = parse_condition()?
+    let cond = ^parse_condition()
     State::skip_lines()
-    let yes = parse_block()?
+    let yes = ^parse_block()
     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::Else)))
     let no = if State::eat_text("else") {
         State::skip_lines()
@@ -230,7 +230,7 @@ pkg fn parse_if_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
                 "'else if' is not supported; use 'match {{ cond1 -> ...; cond2 -> ...; _ -> ... }}' (or 'meta match {{ ... }}') for multi-way branches",
             ))
         }
-        Some(parse_block()?)
+        Some(^parse_block())
     } else {
         None
     }
@@ -244,25 +244,25 @@ pkg fn parse_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
         return parse_guard_match_expr(is_meta)
     }
     let mode = State::parse_mode(State::storage_modes())
-    let value = ParseExpr::parse_expr()?
+    let value = ^ParseExpr::parse_expr()
     State::skip_lines()
-    let arms = parse_match_arms_block()?
+    let arms = ^parse_match_arms_block()
     Ok(Expr::MatchExpr(is_meta, mode, value, arms))
 }
 
 fn parse_match_arms_block() @Parser -> new !<[]MatchArm, Diagnostic> {
-    State::open_delim("{{", "}}", Layout::Block)?
+    ^State::open_delim("{{", "}}", Layout::Block)
     State::separators()
     let mut arms: []MatchArm = []
     loop @diverge {
         if !State::is_text("}}") {
-            Array::push(mut arms, parse_match_arm()?)
+            Array::push(mut arms, ^parse_match_arm())
             if State::separators() {
                 recur()
             }
         }
     }
-    State::close_delim("}}")?
+    ^State::close_delim("}}")
     Ok(arms)
 }
 
@@ -271,18 +271,18 @@ fn parse_match_arm() @Parser -> !<MatchArm, Diagnostic> {
         (State::is_text("meta") && State::next_text() == "per") || State::is_text("per") -> {
             let start = State::cur_span()
             let is_meta = State::eat_text("meta")
-            let (.., pat, source) = ParseExpr::parse_per_clause(false)?
+            let (.., pat, source) = ^ParseExpr::parse_per_clause(false)
             State::skip_lines()
-            let inner = parse_match_arms_block()?
+            let inner = ^parse_match_arms_block()
             Ok(MatchArm::MetaPer(is_meta, pat, source, inner, State::join_last(start)))
         }
         (State::is_text("meta") && State::next_text() == "if") || State::is_text("if") -> {
             let start = State::cur_span()
             let is_meta = State::eat_text("meta")
             State::bump_span()
-            let cond = parse_condition()?
+            let cond = ^parse_condition()
             State::skip_lines()
-            let yes = parse_match_arms_block()?
+            let yes = ^parse_match_arms_block()
             State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::Else)))
             let no: []MatchArm = if State::eat_text("else") {
                 State::skip_lines()
@@ -294,7 +294,7 @@ fn parse_match_arm() @Parser -> !<MatchArm, Diagnostic> {
                         "'else if' is not supported; use nested 'else {{ {nested} ... }}'",
                     ))
                 }
-                parse_match_arms_block()?
+                ^parse_match_arms_block()
             } else {
                 []
             }
@@ -304,23 +304,23 @@ fn parse_match_arm() @Parser -> !<MatchArm, Diagnostic> {
             if State::eat_text("|") {
                 State::skip_lines()
             }
-            let pat = Pat::parse_pattern(true)?
+            let pat = ^Pat::parse_pattern(true)
             let guard = if State::eat_text("if") {
-                Some(parse_condition()?)
+                Some(^parse_condition())
             } else {
                 None
             }
             State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
-            State::require_text("->")?
+            ^State::require_text("->")
             State::skip_lines()
-            let body = ParseExpr::parse_expr()?
+            let body = ^ParseExpr::parse_expr()
             Ok(MatchArm::Case(pat, guard, body))
         }
     }
 }
 
 fn parse_guard_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
-    State::open_delim("{{", "}}", Layout::Block)?
+    ^State::open_delim("{{", "}}", Layout::Block)
     State::separators()
     let frozen = {
         let mut arms: []GuardArm = []
@@ -328,15 +328,15 @@ fn parse_guard_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
             if !State::is_text("}}") {
                 let arm = if State::eat_text("_") {
                     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
-                    State::require_text("->")?
+                    ^State::require_text("->")
                     State::skip_lines()
-                    GuardArm::Wildcard(ParseExpr::parse_expr()?)
+                    GuardArm::Wildcard(^ParseExpr::parse_expr())
                 } else {
-                    let cond = parse_condition()?
+                    let cond = ^parse_condition()
                     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
-                    State::require_text("->")?
+                    ^State::require_text("->")
                     State::skip_lines()
-                    GuardArm::Cond(cond, ParseExpr::parse_expr()?)
+                    GuardArm::Cond(cond, ^ParseExpr::parse_expr())
                 }
                 Array::push(mut arms, arm)
                 if State::separators() {
@@ -346,7 +346,7 @@ fn parse_guard_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
         }
         arms
     }
-    State::close_delim("}}")?
+    ^State::close_delim("}}")
     Ok(Expr::GuardMatch(is_meta, frozen))
 }
 
@@ -356,7 +356,7 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
     let mut items: []ConditionItem = []
     let mut op_spans: []Span = []
     var has_let = false
-    let (first_item, first_is_let) = parse_condition_item()?
+    let (first_item, first_is_let) = ^parse_condition_item()
     if first_is_let {
         has_let = true
     }
@@ -365,7 +365,7 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
         if State::at_kind(Kind::AmpAmp) {
             Array::push(mut op_spans, State::bump_span())
             State::skip_lines()
-            let (item, is_let) = parse_condition_item()?
+            let (item, is_let) = ^parse_condition_item()
             if is_let {
                 has_let = true
             }
@@ -415,7 +415,7 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
         )
         Parser::add_expr(sp, Expr::Binary(op, acc, right))
     }
-    let full = ParseExpr::parse_expr_tail(folded, 1, State::default_expr_ctx())?
+    let full = ^ParseExpr::parse_expr_tail(folded, 1, State::default_expr_ctx())
     let full_sp = Parser::expr(full)._.span
     Ok(Condition.{ items: [ConditionItem::ExprCond(full)], span: full_sp })
 }
@@ -425,28 +425,28 @@ fn parse_condition_item() @Parser -> !<(ConditionItem, bool), Diagnostic> {
     let start = State::cur_span()
     if State::eat_text("let") {
         let mode = State::parse_mode(State::storage_modes())
-        let pat = Pat::parse_pattern(false)?
-        State::require_text("=")?
+        let pat = ^Pat::parse_pattern(false)
+        ^State::require_text("=")
         State::skip_lines()
-        let value = ParseExpr::parse_expression(5, State::default_expr_ctx())?
+        let value = ^ParseExpr::parse_expression(5, State::default_expr_ctx())
         return Ok(ConditionItem::LetCond(mode, pat, value, State::join_last(start)), true)
     }
     Ok(
-        ConditionItem::ExprCond(ParseExpr::parse_expression(5, State::default_expr_ctx())?),
+        ConditionItem::ExprCond(^ParseExpr::parse_expression(5, State::default_expr_ctx())),
         false,
     )
 }
 
 pkg fn parse_block() @Parser -> !<ExprId, Diagnostic> {
-    let start = State::open_delim("{{", "}}", Layout::Block)?
-    let statements = ParseStmt::parse_sequence(Some("}}"), DeclContext::Block)?
+    let start = ^State::open_delim("{{", "}}", Layout::Block)
+    let statements = ^ParseStmt::parse_sequence(Some("}}"), DeclContext::Block)
     let helpers: []StmtId = if State::eat_text("where") {
         State::skip_lines()
-        ParseStmt::parse_sequence(Some("}}"), DeclContext::BlockWhere)?
+        ^ParseStmt::parse_sequence(Some("}}"), DeclContext::BlockWhere)
     } else {
         []
     }
-    State::close_delim("}}")?
+    ^State::close_delim("}}")
     let block_span = State::join_last(start)
     Ok(Parser::add_expr(block_span, Expr::Block(statements, helpers)))
 }
@@ -471,7 +471,7 @@ fn parse_loop_spec() @Parser -> !<LoopSpec, Diagnostic> {
             if !State::at_kind(Kind::Eof) && !State::is_text("{{") {
                 match {
                     State::is_text("recur") -> {
-                        let wp = parse_recur_measure()?
+                        let wp = ^parse_recur_measure()
                         Array::push(mut invariants, wp)
                     }
                     State::is_text("->") -> return Err(Diag::error(
@@ -481,7 +481,7 @@ fn parse_loop_spec() @Parser -> !<LoopSpec, Diagnostic> {
                     ))
                     Lookahead::is_where_proof_start() -> {
                         let start = State::cur_span()
-                        let pred = Ty::parse_refinement_pred(false)?
+                        let pred = ^Ty::parse_refinement_pred(false)
                         Array::push(
                             mut invariants,
                             WhereProof.{
@@ -491,7 +491,7 @@ fn parse_loop_spec() @Parser -> !<LoopSpec, Diagnostic> {
                         )
                     }
                     _ -> {
-                        let stmt = ParseStmt::parse_statement_nested(DeclContext::LoopWhere)?
+                        let stmt = ^ParseStmt::parse_statement_nested(DeclContext::LoopWhere)
                         Array::push(mut helpers, stmt)
                     }
                 }
@@ -515,8 +515,8 @@ pkg fn parse_recur_measure() @Parser -> !<WhereProof, Diagnostic> {
             "'where recur(...)' requires tightly attached '('",
         ))
     }
-    State::open_delim("(", ")", Layout::List)?
-    let measures = State::parse_list(")", ParseExpr::parse_type_static_expr)?
+    ^State::open_delim("(", ")", Layout::List)
+    let measures = ^State::parse_list(")", ParseExpr::parse_type_static_expr)
     let span = State::join_last(start)
     if len(measures) == 0 {
         return Err(Diag::error(

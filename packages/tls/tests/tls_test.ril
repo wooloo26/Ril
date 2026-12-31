@@ -79,36 +79,36 @@ fn tls_stream_over_simulated_tcp_full_exchange() -> () {
                 let (server_res, client_res) = Task::join(
                     \-> {
                         defer Net::Tcp::close_listener(listener)
-                        let (conn, _) = Net::Tcp::accept(ref listener)?
-                        let mut stream = Tls::Stream::accept(
+                        let (conn, _) = ^Net::Tcp::accept(ref listener)
+                        let mut stream = ^Tls::Stream::accept(
                             conn,
                             Tls::ServerConfig::(.{
                                 cert_pem: bytes"",
                                 key_pem: bytes"",
                                 alpn: ["http/1.1"],
                             }),
-                        )?
+                        )
                         defer Tls::Stream::close(stream)
-                        let req = Tls::Stream::read(mut stream, 4096)?
-                        Tls::Stream::write_all(ref stream, bytes"ECHO:")?
-                        Tls::Stream::write_all(ref stream, req)?
-                        Tls::Stream::shutdown(ref stream)?
+                        let req = ^Tls::Stream::read(mut stream, 4096)
+                        ^Tls::Stream::write_all(ref stream, bytes"ECHO:")
+                        ^Tls::Stream::write_all(ref stream, req)
+                        ^Tls::Stream::shutdown(ref stream)
                         Ok(Tls::Stream::alpn(ref stream))
                     },
                     \-> {
-                        let conn = Net::Tcp::connect(addr)?
-                        let mut stream = Tls::Stream::connect(
+                        let conn = ^Net::Tcp::connect(addr)
+                        let mut stream = ^Tls::Stream::connect(
                             conn,
                             Tls::Config::(.{
                                 server_name: "localhost",
                                 alpn: ["http/1.1"],
                             }),
-                        )?
+                        )
                         defer Tls::Stream::close(stream)
-                        Tls::Stream::write_all(ref stream, bytes"ping over tls")?
+                        ^Tls::Stream::write_all(ref stream, bytes"ping over tls")
                         let mut out = Bytes::Builder::create()
                         loop @diverge {
-                            let chunk = Tls::Stream::read(mut stream, 7)?
+                            let chunk = ^Tls::Stream::read(mut stream, 7)
                             if len(chunk) == 0 {
                                 leave
                             }

@@ -394,7 +394,7 @@ impl Parser<'_> {
                         },
                     )?;
                     let target_expr = match &self.ast.expr(call).value {
-                        crate::syntax::Expr::Unary { op, value } if op.value == "?" => *value,
+                        crate::syntax::Expr::Unary { op, value } if op.value == "^" => *value,
                         _ => call,
                     };
                     if !matches!(
@@ -420,33 +420,8 @@ impl Parser<'_> {
                     StmtKind::WithCall { call, binding }
                 }
             }
-            "meta"
-                if (top || context == Context::Snippet)
-                    && visibility == Visibility::Private
-                    && attrs.is_empty() =>
-            {
-                let expr = if matches!(
-                    self.peek_token(1).map(|t| t.kind),
-                    Some(Kind::Keyword(Kw::If | Kw::Match | Kw::Per))
-                ) {
-                    self.atom(super::expr::ExprContext::default())?
-                } else {
-                    let meta_tok = self.bump();
-                    if self.tight("[") {
-                        return Err(self.error(
-                            Code::E0120,
-                            meta_tok.span.join(self.current().span),
-                            "attributes 'meta[...]' only attach to declarations and members; add a space in 'meta [...]' for a compile-time array literal",
-                        ));
-                    }
-                    self.skip_lines();
-                    let inner = self.expr()?;
-                    self.ast.add_expr(
-                        meta_tok.span.join(self.last),
-                        crate::syntax::Expr::Meta(inner),
-                    )
-                };
-                StmtKind::Expr(expr)
+            "meta" if top && visibility == Visibility::Private && attrs.is_empty() => {
+                StmtKind::Expr(self.atom(super::expr::ExprContext::default())?)
             }
             _ if !top && visibility == Visibility::Private && attrs.is_empty() => {
                 StmtKind::Expr(self.expr()?)
@@ -484,33 +459,11 @@ impl Parser<'_> {
 
     pub(super) fn attributes(&mut self) -> Result<Vec<ExprId>> {
         let mut attrs = Vec::new();
-        while self.is("meta")
-            && self
-                .peek_token(1)
-                .is_some_and(|t| t.kind == Kind::LBracket && t.tight_left)
-        {
+        while self.is("meta") && self.peek_token(1).is_some_and(|t| t.kind == Kind::LBracket) {
             self.bump();
             self.open("[", "]", Layout::List)?;
             attrs.extend(self.list("]", Self::expr)?);
             self.skip_lines();
-        }
-        Ok(attrs)
-    }
-
-    pub(in crate::parser) fn member_attributes(&mut self) -> Result<Vec<ExprId>> {
-        let attrs = self.attributes()?;
-        if self.is("meta")
-            && self
-                .peek_token(1)
-                .is_some_and(|t| t.kind == Kind::LBracket && !t.tight_left)
-        {
-            let meta_span = self.current().span;
-            let bracket_span = self.peek_token(1).map_or(meta_span, |t| t.span);
-            return Err(self.error(
-                Code::E0120,
-                meta_span.join(bracket_span),
-                "attribute requires tightly attached brackets, e.g. 'meta[...]'",
-            ));
         }
         Ok(attrs)
     }
@@ -777,16 +730,10 @@ impl Parser<'_> {
         if self.is_bodyless_boundary_at(self.pos) {
             return true;
         }
-        if self.is("meta")
-            && self
-                .peek_token(1)
-                .is_some_and(|t| t.kind == Kind::LBracket && t.tight_left)
-        {
+        if self.is("meta") && self.peek_token(1).is_some_and(|t| t.kind == Kind::LBracket) {
             let mut look = self.lookahead();
             while look.kind() == Some(Kind::Keyword(Kw::Meta))
-                && look
-                    .peek(1)
-                    .is_some_and(|t| t.kind == Kind::LBracket && t.tight_left)
+                && look.peek(1).is_some_and(|t| t.kind == Kind::LBracket)
             {
                 look.advance();
                 look.advance();
@@ -1700,7 +1647,7 @@ impl Parser<'_> {
     }
 
     pub(in crate::parser) fn parse_sum_variant(&mut self, allow_gadt: bool) -> Result<Variant> {
-        let attrs = self.member_attributes()?;
+        let attrs = self.attributes()?;
         if self.eat("..") {
             Ok(Variant::Spread(self.ty()?))
         } else {
@@ -2146,7 +2093,7 @@ impl Parser<'_> {
                 ));
             }
             let start = self.current().span;
-            let attrs = self.member_attributes()?;
+            let attrs = self.attributes()?;
             let write_mode = self.parse_fn_write_mode()?;
             let function = self.function(false, true, false, write_mode)?;
             operations.push(self.ast.add_stmt(
@@ -2293,7 +2240,7 @@ impl Parser<'_> {
         self.separators();
         while !self.is("}") {
             let start = self.current().span;
-            let attrs = self.member_attributes()?;
+            let attrs = self.attributes()?;
             if self.eat("pub") || self.eat("pkg") {
                 return Err(self.error(
                     Code::E0120,

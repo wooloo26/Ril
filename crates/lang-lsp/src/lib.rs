@@ -5,7 +5,7 @@
 //! Features:
 //! - Live `ril.toml` workspace & `std/*.ril` resolution (zero false bodyless errors on stdlib)
 //! - Fault-tolerant partial analysis (`publishDiagnostics` + cached `TypedProgram`)
-//! - First-parameter-driven pipeline auto-suggestion (`|>`, `|?>`, and optional dot-to-pipe `.`)
+//! - First-parameter-driven pipeline auto-suggestion (`|>`, `|> ^`, and optional dot-to-pipe `.`)
 //! - Context-aware completion, pipeline-aware signature help, and rich hover with doc comments
 //! - TypeScript-Monokai-aligned semantic tokens (`textDocument/semanticTokens/full`)
 //! - Go-to-definition, find references, safe rename, document/workspace symbols, inlay hints,

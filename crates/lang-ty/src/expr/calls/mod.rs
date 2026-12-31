@@ -84,7 +84,7 @@ impl Checker<'_> {
             self.repack_all_unpacked(
                 &mut exit_env,
                 span,
-                "mutable invariant not restored before '?' early exit",
+                "mutable invariant not restored before '^' early exit",
             );
         }
         if !env.flags.shadow
@@ -1847,19 +1847,25 @@ impl Checker<'_> {
         let insert_span = Span::new(call_span.file, call_span.start, call_span.start);
         let fix = lang_source::fix::Fix {
             id: format!("E0810:meta_prefix:{}:{}", call_span.file.0, call_span.start),
-            title: "Insert `meta ` prefix".to_owned(),
+            title: "Wrap the call in `meta(...)`".to_owned(),
             safety: lang_source::fix::FixSafety::Safe,
             kind: lang_source::fix::FixKind::SyntaxForm,
             is_preferred: true,
             is_organize_imports: false,
-            edits: vec![lang_source::fix::TextEdit::new(insert_span, "meta ")],
+            edits: vec![
+                lang_source::fix::TextEdit::new(insert_span, "meta("),
+                lang_source::fix::TextEdit::new(
+                    Span::new(call_span.file, call_span.end, call_span.end),
+                    ")",
+                ),
+            ],
             delta: None,
         };
         self.error_diag(
             lang_source::diag::Diagnostic::error(
                 Code::E0810,
                 callee_span,
-                "calling a meta fn in runtime code requires 'meta'",
+                "calling a meta fn in runtime code requires 'meta(...)'",
             )
             .with_fix(fix),
         );

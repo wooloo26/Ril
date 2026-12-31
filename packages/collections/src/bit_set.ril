@@ -175,7 +175,7 @@ pub ref fn is_subset(ref a: BitSet, ref b: BitSet) -> bool {
 -- Returns all set indices in ascending order. The set of every U62 index
 -- has U62_MAX + 1 elements and cannot be materialized as a single array.
 pub ref fn to_array(ref s: BitSet) -> new !<[]U62, Collections::Error> {
-    let capacity = Collections::array_capacity(s._.count)?
+    let capacity = ^Collections::array_capacity(s._.count)
     let mut out = Array::with_capacity<U62>(capacity)
     let n = len(ref s._.words)
     per 0..n as i {

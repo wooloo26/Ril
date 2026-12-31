@@ -15,7 +15,7 @@ use lang_ty::Ty;
 
 use crate::{LintContext, passes::util::TypedEnv, registry};
 
-use match_idioms::{classify_manual_question_mark, is_let_else_fallback_arm_pattern};
+use match_idioms::{classify_manual_propagation, is_let_else_fallback_arm_pattern};
 use util::{pattern_binds_any_name, unwrap_single_block_expr};
 
 #[derive(Clone, Copy)]
@@ -331,7 +331,7 @@ pub(super) fn walk_stmt(
             }
             // `redundant_let_discard`:
             // - `let _ = expr` (non-top-level) where `ty(expr) == Ty::Unit` -> `expr`
-            // - `meta let _ = expr` (outside compile-time contexts) where `ty(expr) == () | never` -> `meta expr`
+            // - `meta let _ = expr` (outside compile-time contexts) where `ty(expr) == () | never` -> `meta(expr)`
             if matches!(ast.pattern(*pattern).value, Pattern::Wildcard)
                 && fallback.is_none()
                 && ty.is_none()
@@ -344,22 +344,7 @@ pub(super) fn walk_stmt(
                         && matches!(val_ty, Some(Ty::Unit | Ty::Never))
                         && let Some(val_txt) = src.get(val_span.start..val_span.end)
                     {
-                        let needs_parens = !flags.at_top_level
-                            && matches!(
-                                ast.expr(*val_id).value,
-                                Expr::Binary { .. }
-                                    | Expr::Pipeline { .. }
-                                    | Expr::If { is_meta: false, .. }
-                                    | Expr::Match { is_meta: false, .. }
-                                    | Expr::GuardMatch { is_meta: false, .. }
-                                    | Expr::Per { is_meta: false, .. }
-                                    | Expr::Loop { .. }
-                            );
-                        let replacement = if needs_parens {
-                            format!("meta ({val_txt})")
-                        } else {
-                            format!("meta {val_txt}")
-                        };
+                        let replacement = format!("meta({val_txt})");
                         let fix = Fix {
                             id: format!(
                                 "redundant_let_discard:{}:{}",
@@ -403,7 +388,7 @@ pub(super) fn walk_stmt(
                 }
             }
             // `prefer_let_else`: `let x = match e { Pat(v) -> v; (_ | None | Err(_)) -> <never> }`
-            // Skip if `manual_question_mark` already covers this `match`, or if `var` binding (which `let ... else` cannot declare).
+            // Skip if `manual_propagation` already covers this `match`, or if `var` binding (which `let ... else` cannot declare).
             if let Pattern::Binding(bind_storage, bind_name) = &ast.pattern(*pattern).value
                 && !storage.variable
                 && !bind_storage.variable
@@ -424,7 +409,7 @@ pub(super) fn walk_stmt(
                 && typed.types.get(&ast.expr(a1_body).span) == Some(&Ty::Never)
                 && let Expr::Path(p) = &ast.expr(unwrap_single_block_expr(ast, a0_body)).value
                 && p.segments.len() == 1
-                && classify_manual_question_mark(
+                && classify_manual_propagation(
                     typed,
                     ast,
                     *scrutinee,

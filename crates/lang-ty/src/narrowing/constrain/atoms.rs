@@ -476,7 +476,7 @@ impl Checker<'_> {
             }
             Expr::Call { .. }
             | Expr::Pipeline {
-                propagate: false, ..
+                propagate: None, ..
             } => {
                 if let Some((callee, args, false)) = self.desugar_call_like(dctx.file, expr)
                     && let Expr::Path(path) = &ast.expr(callee).value

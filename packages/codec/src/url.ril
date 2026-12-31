@@ -131,9 +131,9 @@ pub mut fn decode_component_into(
 -- Percent-encodes text. Reports Overflow when the result cannot fit one string.
 pub fn encode_component(text: str, space_as_plus: bool = false) -> !<str, Codec::Error> {
     let raw = String::encode_utf8(text)
-    let size = Codec::output_size(encoded_component_len(raw, space_as_plus: space_as_plus))?
+    let size = ^Codec::output_size(encoded_component_len(raw, space_as_plus: space_as_plus))
     let mut buf = Array::repeat<U8>(0, size)
-    let written = encode_component_into(raw, mut buf, space_as_plus: space_as_plus)?
+    let written = ^encode_component_into(raw, mut buf, space_as_plus: space_as_plus)
     Codec::text(ref buf, written)
 }
 
@@ -145,7 +145,7 @@ pub fn decode_component(text: str, plus_as_space: bool = false) -> !<str, Codec:
         return Ok("")
     }
     let mut buf: []U8 = Array::repeat<U8>(0, cap)
-    let written = decode_component_into(raw, mut buf, plus_as_space: plus_as_space)?
+    let written = ^decode_component_into(raw, mut buf, plus_as_space: plus_as_space)
     Codec::text(ref buf, written)
 }
 
@@ -155,8 +155,8 @@ pub fn encode_query(pairs: [](str, str)) -> !<str, Codec::Error> {
     var total: Nat = 0
     per 0..len(pairs) as i {
         let (k, v) = pairs[i]
-        let key = encode_component(k, space_as_plus: true)?
-        let value = encode_component(v, space_as_plus: true)?
+        let key = ^encode_component(k, space_as_plus: true)
+        let value = ^encode_component(v, space_as_plus: true)
         -- One equals sign and an ampersand before each subsequent pair.
         total += len(key) + len(value) + (if i == 0 { 1 } else { 2 })
         if total > U62_MAX { return Err(Codec::Error::Overflow) }
@@ -183,8 +183,8 @@ pub fn decode_query(query: str) -> !<[](str, str), Codec::Error> {
                     Some(k, v) -> (k, v)
                     None -> (part, "")
                 }
-                let k = decode_component(k_raw, plus_as_space: true)?
-                let v = decode_component(v_raw, plus_as_space: true)?
+                let k = ^decode_component(k_raw, plus_as_space: true)
+                let v = ^decode_component(v_raw, plus_as_space: true)
                 Array::push(mut out, (k, v))
             }
         }
@@ -225,7 +225,7 @@ fn parse_authority(authority: str) -> !<(str, ?U16), Codec::Error> {
         let Some(port_s) = String::strip_prefix(rest, ":") else {
             return Err(Codec::Error::InvalidInput)
         }
-        let p = parse_port(port_s)?
+        let p = ^parse_port(port_s)
         return Ok(host, Some(p))
     }
     match String::split_once(authority, ":") {
@@ -233,7 +233,7 @@ fn parse_authority(authority: str) -> !<(str, ?U16), Codec::Error> {
             if len(host) == 0 {
                 return Err(Codec::Error::InvalidInput)
             }
-            let p = parse_port(port_s)?
+            let p = ^parse_port(port_s)
             Ok(host, Some(p))
         }
         None -> Ok(authority, None)
@@ -260,7 +260,7 @@ pub fn parse(raw: str) -> !<Url, Codec::Error> {
         Some(auth, tail) -> (auth, "/{tail}")
         None -> (before_query, "/")
     }
-    let (host, port) = parse_authority(authority)?
+    let (host, port) = ^parse_authority(authority)
     Ok(Url::(.{ scheme, host, port, path, query, fragment }))
 }
 

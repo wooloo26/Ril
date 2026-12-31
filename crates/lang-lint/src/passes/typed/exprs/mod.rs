@@ -1384,7 +1384,7 @@ pub(in crate::passes::typed) fn walk_expr(
         }
         Expr::Unary { op, value } => {
             let mut inner_flags = clean_flags;
-            if op.value == "?"
+            if op.value == "^"
                 && let Expr::Index {
                     base,
                     index,
@@ -1405,9 +1405,9 @@ pub(in crate::passes::typed) fn walk_expr(
                         .report(
                             &registry::REDUNDANT_CHECKED_ACCESS,
                             span,
-                            "checked `?[...]?` access is already statically proved in bounds/present by Ril's DBM prover",
+                            "propagated checked access is already statically proved in bounds/present by Ril's DBM prover",
                         )
-                        .with_help("use direct `[...]` indexing without `?`");
+                        .with_help("use direct `[...]` indexing without propagation");
                     if src
                         .get(span.start..span.end)
                         .is_some_and(|s| !s.contains("--"))

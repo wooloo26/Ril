@@ -133,7 +133,7 @@ fn padding(size: U62) -> 0..TAR_BLOCK {
 pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
     let mut b = Bytes::Builder::create()
     per entries as entry {
-        let clean_path = Archive::validate_entry_path(entry._.path)?
+        let clean_path = ^Archive::validate_entry_path(entry._.path)
         let path_bytes = String::encode_utf8(clean_path)
         let plen = len(path_bytes)
         if plen > 100 {
@@ -147,11 +147,11 @@ pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
         per 0..plen as i {
             hdr[i] = path_bytes[i]
         }
-        write_octal(mut hdr, 100, 8, entry._.mode)?
-        write_octal(mut hdr, 108, 8, 0)?
-        write_octal(mut hdr, 116, 8, 0)?
-        write_octal(mut hdr, 124, 12, dlen)?
-        write_octal(mut hdr, 136, 12, entry._.modified_unix)?
+        ^write_octal(mut hdr, 100, 8, entry._.mode)
+        ^write_octal(mut hdr, 108, 8, 0)
+        ^write_octal(mut hdr, 116, 8, 0)
+        ^write_octal(mut hdr, 124, 12, dlen)
+        ^write_octal(mut hdr, 136, 12, entry._.modified_unix)
         -- Typeflag '0' = regular file
         hdr[156] = '0'
         -- ustar magic "ustar\0" at 257..263 and version "00" at 263..265
@@ -161,7 +161,7 @@ pub fn write_tar(entries: []Entry) -> !<bytes, Archive::Error> {
         }
 
         let checksum = header_checksum(ref hdr)
-        write_octal(mut hdr, 148, 7, checksum)?
+        ^write_octal(mut hdr, 148, 7, checksum)
         hdr[155] = ' '
 
         Bytes::Builder::push(mut b, ref hdr)
@@ -181,18 +181,18 @@ fn parse_tar_header(hdr: bytes) -> !<Archive::EntryMeta, Archive::Error> {
     if len(hdr) != TAR_BLOCK {
         return Err(Archive::Error::CorruptArchive("short tar header block"))
     }
-    let stored_sum: int = parse_octal_field(hdr, 148, 8)?
+    let stored_sum: int = ^parse_octal_field(hdr, 148, 8)
     let calc_sum = header_checksum(hdr)
     if stored_sum != calc_sum {
         return Err(Archive::Error::ChecksumMismatch("tar header checksum mismatch"))
     }
-    let name_part = parse_cstr_slice(hdr, 0, 100)?
-    let prefix_part = parse_cstr_slice(hdr, 345, 155)?
+    let name_part = ^parse_cstr_slice(hdr, 0, 100)
+    let prefix_part = ^parse_cstr_slice(hdr, 345, 155)
     let raw_path = if len(prefix_part) > 0 { "{prefix_part}/{name_part}" } else { name_part }
-    let clean_path = Archive::validate_entry_path(raw_path)?
-    let mode_u62 = parse_octal_field(hdr, 100, 8)?
-    let size = parse_octal_field(hdr, 124, 12)?
-    let mtime_u62 = parse_octal_field(hdr, 136, 12)?
+    let clean_path = ^Archive::validate_entry_path(raw_path)
+    let mode_u62 = ^parse_octal_field(hdr, 100, 8)
+    let size = ^parse_octal_field(hdr, 124, 12)
+    let mtime_u62 = ^parse_octal_field(hdr, 136, 12)
     let typeflag = hdr[156]
     let is_dir = typeflag == '5'
     if mode_u62 > U32_MAX {
@@ -218,11 +218,11 @@ pub fn list_entries() @Archive::Source -> new !<[]Archive::EntryMeta, Archive::E
         if offset > total || total - offset < TAR_BLOCK {
             leave
         }
-        let hdr = Archive::Source::read_at(offset, TAR_BLOCK)?
+        let hdr = ^Archive::Source::read_at(offset, TAR_BLOCK)
         if is_all_zero_block(hdr) {
             leave
         }
-        let entry_meta = parse_tar_header(hdr)?
+        let entry_meta = ^parse_tar_header(hdr)
         Array::push(mut out, entry_meta)
         let advance = TAR_BLOCK + entry_meta._.size + padding(entry_meta._.size)
         if advance > total - offset {
@@ -236,18 +236,18 @@ pub fn list_entries() @Archive::Source -> new !<[]Archive::EntryMeta, Archive::E
 
 -- Reads the payload bytes of `target_path` from a Tar archive via `@Archive::Source`.
 pub fn read_entry(target_path: str) @Archive::Source -> !<bytes, Archive::Error> {
-    let clean_target = Archive::validate_entry_path(target_path)?
+    let clean_target = ^Archive::validate_entry_path(target_path)
     let total = Archive::Source::size()
     var offset: U62 = 0
     loop {
         if offset > total || total - offset < TAR_BLOCK {
             leave
         }
-        let hdr = Archive::Source::read_at(offset, TAR_BLOCK)?
+        let hdr = ^Archive::Source::read_at(offset, TAR_BLOCK)
         if is_all_zero_block(hdr) {
             leave
         }
-        let entry_meta = parse_tar_header(hdr)?
+        let entry_meta = ^parse_tar_header(hdr)
         let data_off = offset + TAR_BLOCK
         if entry_meta._.size > total - data_off {
             return Err(Archive::Error::CorruptArchive("tar entry payload exceeds archive size"))

@@ -241,23 +241,23 @@ fn verify_nogc_primitives() @no(gc) -> !<(), Codec::Error> {
     let src: [3]U8 = ['f', 'o', 'o']
     let mut b64: [8]U8 = [per 0..8 -> 0]
     let mut out: [8]U8 = [per 0..8 -> 0]
-    let n_enc = Base64::encode_into(src, mut b64)?
+    let n_enc = ^Base64::encode_into(src, mut b64)
     Test::assert(n_enc == 4 && b64[0] == 'Z' && b64[3] == 'v')
     let b64_4: [4]U8 = [b64[0], b64[1], b64[2], b64[3]]
-    let n_dec = Base64::decode_into(b64_4, mut out)?
+    let n_dec = ^Base64::decode_into(b64_4, mut out)
     Test::assert(n_dec == 3 && out[0] == 'f' && out[2] == 'o')
 
     -- URL percent zero-GC.
     let raw_url: [3]U8 = ['a', ' ', 'b']
     let mut enc_url: [8]U8 = [per 0..8 -> 0]
-    let u_len = Url::encode_component_into(raw_url, mut enc_url)?
+    let u_len = ^Url::encode_component_into(raw_url, mut enc_url)
     Test::assert(u_len == 5 && enc_url[1] == '%' && enc_url[2] == '2' && enc_url[3] == '0')
 
     -- Varint zero-GC (C11 unboxed).
     let mut vbuf: [10]U8 = [per 0..10 -> 0]
-    let vn = Varint::encode_i32(-300, mut vbuf, offset: 0)?
+    let vn = ^Varint::encode_i32(-300, mut vbuf, offset: 0)
     Test::assert(vn == 2)
-    let (vval, vused): (I32, U62) = Varint::decode_i32(ref vbuf, offset: 0)?
+    let (vval, vused): (I32, U62) = ^Varint::decode_i32(ref vbuf, offset: 0)
     Test::assert(vval == -300 && vused == 2)
 
     -- CRC zero-GC.
@@ -269,10 +269,10 @@ fn verify_nogc_primitives() @no(gc) -> !<(), Codec::Error> {
     let csrc: [4]U8 = [0x11, 0x00, 0x22, 0x33]
     let mut cenc: [8]U8 = [per 0..8 -> 0]
     let mut cdec: [8]U8 = [per 0..8 -> 0]
-    let cn = Cobs::encode_into(csrc, mut cenc)?
+    let cn = ^Cobs::encode_into(csrc, mut cenc)
     Test::assert(cn == 5)
     let cenc5: [5]U8 = [cenc[0], cenc[1], cenc[2], cenc[3], cenc[4]]
-    let dn = Cobs::decode_into(cenc5, mut cdec)?
+    let dn = ^Cobs::decode_into(cenc5, mut cdec)
     Test::assert(dn == 4 && cdec[0] == 0x11 && cdec[1] == 0 && cdec[3] == 0x33)
 
     -- UUID & ULID zero-GC.
@@ -280,15 +280,15 @@ fn verify_nogc_primitives() @no(gc) -> !<(), Codec::Error> {
     let ms: Uuid::TimestampMs = Uuid::TIMESTAMP_LIMIT - 1
     let u7 = Uuid::v7_from_rng(ms, mut rng)
     let mut ustr: [36]U8 = [per 0..36 -> 0]
-    let un = Uuid::write_string(u7, mut ustr, offset: 0)?
+    let un = ^Uuid::write_string(u7, mut ustr, offset: 0)
     Test::assert(un == 36)
-    let u7_back = Uuid::parse_bytes(ref ustr)?
+    let u7_back = ^Uuid::parse_bytes(ref ustr)
     Test::assert(Uuid::equal(u7_back, u7))
     let ul = Uuid::Ulid::from_rng(ms, mut rng)
     let mut lstr: [26]U8 = [per 0..26 -> 0]
-    let ln = Uuid::Ulid::write_string(ul, mut lstr, offset: 0)?
+    let ln = ^Uuid::Ulid::write_string(ul, mut lstr, offset: 0)
     Test::assert(ln == 26)
-    let ul_back = Uuid::Ulid::parse_bytes(ref lstr)?
+    let ul_back = ^Uuid::Ulid::parse_bytes(ref lstr)
     Test::assert(Uuid::Ulid::equal(ul_back, ul))
     Ok()
 }

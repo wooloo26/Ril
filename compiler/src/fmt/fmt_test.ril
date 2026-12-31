@@ -90,14 +90,14 @@ fn zig_trailing_comma_and_comments_and_meta_space() -> () {
         "-- Doc comment.",
         "-- lint: allow(unused_binding)",
         "fn f() -> int {{",
-        "    let x = meta (1 + 2) -- inline note",
+        "    let x = meta(1 + 2) -- inline note",
         "    x",
         "}}",
     ])
     Test::assert_eq(fmt_idempotent(comments_src), comments_src)
     Test::assert_eq(
-        fmt_idempotent("fn g() -> int {{\n    meta(1 + 2)\n}}\n"),
-        "fn g() -> int {{\n    meta (1 + 2)\n}}\n",
+        fmt_idempotent("fn g() -> int {{\n    meta (1 + 2)\n}}\n"),
+        "fn g() -> int {{\n    meta(1 + 2)\n}}\n",
     )
 
     -- Validate formatting of ffi(...) headers and multiline variant/field attributes.

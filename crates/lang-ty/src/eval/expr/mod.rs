@@ -413,10 +413,10 @@ impl Checker<'_> {
                     ("!", Value::Bool(v)) => Ok(Value::Bool(!v)),
                     ("~", Value::Int(v)) => Ok(Value::Int(!v)),
                     ("ref" | "new" | "^mut", v) => Ok(v),
-                    ("?", Value::Tag(tag, mut values)) if matches!(tag.as_str(), "Some" | "Ok") => {
+                    ("^", Value::Tag(tag, mut values)) if matches!(tag.as_str(), "Some" | "Ok") => {
                         Ok(values.pop().unwrap_or(Value::Unit))
                     }
-                    ("?", Value::Tag(tag, values)) if matches!(tag.as_str(), "Err" | "None") => {
+                    ("^", Value::Tag(tag, values)) if matches!(tag.as_str(), "Err" | "None") => {
                         Err(Signal::Return(Value::Tag(tag, values)))
                     }
                     _ => Err(defect(span, "invalid static unary operand")),
@@ -923,7 +923,9 @@ impl Checker<'_> {
                     }
                     _ => self.eval_call(env, slots, *target, &[input], span, fuel)?,
                 };
-                if *propagate && let Value::Tag(tag, mut values) = value {
+                if propagate.is_some()
+                    && let Value::Tag(tag, mut values) = value
+                {
                     if matches!(tag.as_str(), "Ok" | "Some") {
                         Ok(values.pop().unwrap_or(Value::Unit))
                     } else {

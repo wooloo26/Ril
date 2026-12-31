@@ -1,3 +1,4 @@
+use lang_source::span::Span;
 use std::collections::HashSet;
 
 use lang_source::diag::{Code, Diagnostic};
@@ -10,6 +11,17 @@ use super::{Frame, Walk};
 use crate::{DefinitionId, DefinitionKind};
 
 impl Walk<'_> {
+    fn check_propagation(&mut self, span: Span) {
+        if self.funcs == 0 {
+            let message = if self.in_barrier > 0 {
+                "propagation cannot escape a defer or ctl handler boundary"
+            } else {
+                "propagation requires an enclosing function"
+            };
+            self.report(Code::E0707, span, message);
+        }
+    }
+
     pub(super) fn expr(&mut self, id: ExprId) {
         let node = self.ast.expr(id);
         match &node.value {
@@ -19,20 +31,8 @@ impl Walk<'_> {
                 helpers,
             } => self.block(statements, helpers),
             Expr::Unary { op, value } => {
-                if op.value == "?" && self.funcs == 0 {
-                    if self.in_barrier > 0 {
-                        self.report(
-                            Code::E0707,
-                            op.span,
-                            "propagation cannot escape a defer or ctl handler boundary",
-                        );
-                    } else {
-                        self.report(
-                            Code::E0707,
-                            op.span,
-                            "propagation requires an enclosing function",
-                        );
-                    }
+                if op.value == "^" {
+                    self.check_propagation(op.span);
                 }
                 self.expr(*value);
             }
@@ -44,7 +44,15 @@ impl Walk<'_> {
                 self.expr(*value);
                 self.ty(*target);
             }
-            Expr::Pipeline { value, target, .. } => {
+            Expr::Pipeline {
+                value,
+                target,
+                propagate,
+                ..
+            } => {
+                if let Some(span) = propagate {
+                    self.check_propagation(*span);
+                }
                 self.expr(*value);
                 self.expr(*target);
             }

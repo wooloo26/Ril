@@ -83,10 +83,10 @@ impl Checker<'_> {
                     let mut all = Vec::with_capacity(1 + args.len());
                     all.push(*value);
                     all.extend(args.iter().map(|a| a.value));
-                    Some((*callee, all, *propagate))
+                    Some((*callee, all, propagate.is_some()))
                 }
                 Expr::Wrap { .. } => None,
-                _ => Some((*target, vec![*value], *propagate)),
+                _ => Some((*target, vec![*value], propagate.is_some())),
             },
             _ => None,
         }
@@ -122,7 +122,7 @@ impl Checker<'_> {
             }
             Expr::Call { .. }
             | Expr::Pipeline {
-                propagate: false, ..
+                propagate: None, ..
             } => {
                 if let Some((callee, _, false)) = self.desugar_call_like(file, expr)
                     && let Expr::Path(path) = &ast.expr(callee).value

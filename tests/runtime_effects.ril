@@ -287,8 +287,8 @@ fn second() -> !<int, Extended> { Ok(3) }
 fn main() @io -> () {
     with Io::host()
     let sum = \-> {
-        let a = first()?
-        Ok(a + second()?)
+        let a = ^first()
+        Ok(a + ^second())
     }
     match sum() {
         Ok(_) -> Io::println("success")
@@ -832,7 +832,7 @@ fn early_return(flag: bool) -> int {
 
 fn early_prop(flag: bool) -> !<int, str> {
     with with_combined(30)
-    let x = if flag { Err("stop") } else { Ok(Alpha::get_a()) }?
+    let x = ^if flag { Err("stop") } else { Ok(Alpha::get_a()) }
     Ok(x + Beta::get_b())
 }
 
@@ -870,7 +870,7 @@ mut fn prop_update(user: User, fail: bool, mut log: []int) -> !<User, str> {
     let next = derive(user, u) {
         defer Array::push(mut log, 2)
         u.age = 777
-        let delta = if fail { Err("nope") } else { Ok(5) }?
+        let delta = ^if fail { Err("nope") } else { Ok(5) }
         u.age = user.age + delta
     }
     Ok(next)
@@ -913,7 +913,7 @@ fn main() -> () {
     assert(r_abort.age == -1 && user.age == 20 && len(user.tags) == 1)
     assert(log == [1])
 
-    -- `?` propagation aborts draft and runs defer LIFO
+    -- `^` propagation aborts draft and runs defer LIFO
     let p_abort = prop_update(user, true, mut log)
     assert(p_abort == Err("nope") && user.age == 20)
     let p_ok = prop_update(user, false, mut log)
@@ -1147,19 +1147,19 @@ sub Ops {
     }
 
     pub with mut fn checked_tag(r: !<int, str>, mut trace: []int) -> !<int, str> {
-        let init = r?
+        let init = ^r
         defer Array::push(mut trace, init + 1000)
         Ok(init)
     }
 }
 
 mut fn try_err_path(mut trace: []int) -> !<int, str> {
-    with Ops::checked_tag(Err("fail"), mut trace)? as v
+    with ^Ops::checked_tag(Err("fail"), mut trace) as v
     Ok(v + 1)
 }
 
 mut fn try_ok_path(mut trace: []int) -> !<int, str> {
-    with Ops::checked_tag(Ok(7), mut trace)? as v
+    with ^Ops::checked_tag(Ok(7), mut trace) as v
     Ok(v + 5)
 }
 
@@ -1354,4 +1354,21 @@ fn main() -> () {
     let inner = count(\-> [1, 2] |> Array::map \x -> { x + 1 |> touch })
     let outer = count(\-> [1, 2] |> Array::map \x -> { x + 1 } |> touch)
     assert((bare, inner, outer) == (2, 2, 1))
+}
+
+-- @case propagation_scope_for_tail_closure_calls run-pass
+mut fn change(mut input: []int, cb: fn(mut []int) @& -> !<int, str>) -> !<int, str> {
+    cb(mut input)
+}
+fn run(bad: bool) -> !<int, str> {
+    let mut xs = [41]
+    let value = xs |> mut ^change \mut ys -> {
+        Array::push(mut ys, 1)
+        if bad { Err("stop") } else { Ok(len(ref ys)) }
+    }
+    Ok(40 + value)
+}
+fn main() -> () {
+    assert(run(false) == Ok(42))
+    assert(run(true) == Err("stop"))
 }

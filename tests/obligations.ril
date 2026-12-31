@@ -161,7 +161,7 @@ fn value(ok: bool) -> !<int, str> {
 }
 fn total(ok: bool) -> !<int, str> {
     let acc = loop 0..3 as i..end, 0 as acc {
-        recur((i + 1)..end, acc + value(ok)?)
+        recur((i + 1)..end, acc + ^value(ok))
     } else {
         acc
     }
@@ -2828,7 +2828,7 @@ with fn with_ping() @with(Ping) -> () {
 fn ok(flag: bool) -> !<int, str> {
     let v = {
         with with_ping()
-        let x = if flag { Err("no") } else { Ok(Ping::ping()) }?
+        let x = ^if flag { Err("no") } else { Ok(Ping::ping()) }
         x
     }
     Ok(v)
@@ -3348,7 +3348,7 @@ sub PropBuf {
 
     pub mut fn bad_prop(mut c: Counter, opt: ?int) -> new ?int {
         c._.value = -1
-        let v = opt?
+        let v = ^opt
         --         ^ E0364
         c._.value = 0
         Some(v)
@@ -3974,7 +3974,7 @@ fn main() -> () {
     assert(decrement_to_negative_const() == 5)
     let mut q = [1, 2, 3, 4]
     assert(drain_fifo(mut q) == 10)
-    assert(meta meta_diverge_allowed(true) == 1)
+    assert(meta(meta_diverge_allowed(true)) == 1)
 }
 
 -- @case first_class_effect_op_rejected_as_pure_callable compile-fail E0534
@@ -4327,12 +4327,12 @@ fn bad() @no(gc) -> int |> U32 {
 
 -- @case meta_is_flat_and_size_of_work compile-pass
 type nom Pair(.{ a: int |> U32, b: int |> U32 })
-meta Meta::assert(Meta::is_flat(<U8>))
-meta Meta::assert(Meta::is_flat(<Pair>))
-meta Meta::assert(Meta::is_flat(<[4]U8>))
-meta Meta::assert(!Meta::is_flat(<str>))
-meta Meta::assert(Meta::size_of(<Pair>) == 8)
-meta Meta::assert(Meta::align_of(<Pair>) == 4)
+meta(Meta::assert(Meta::is_flat(<U8>)))
+meta(Meta::assert(Meta::is_flat(<Pair>)))
+meta(Meta::assert(Meta::is_flat(<[4]U8>)))
+meta(Meta::assert(!Meta::is_flat(<str>)))
+meta(Meta::assert(Meta::size_of(<Pair>) == 8))
+meta(Meta::assert(Meta::align_of(<Pair>) == 4))
 fn main() -> () { () }
 
 -- @case effect_alias_transparent_positive_and_negative compile-pass
@@ -4979,7 +4979,7 @@ fn ok(flag: bool) -> !<int, str> {
         return Ok(Mod::Step::next(10))
     }
     let res: !<int, str> = Ok(Mod::Step::next(4))
-    let base = res?
+    let base = ^res
     with Mod::scoped_counter(base, mut buf) as mut c
     loop 0..3 as i {
         c.n += i
@@ -5036,7 +5036,7 @@ with fn bad(flag: bool) @with(A) -> () {
 -- @case with_fn_rejects_early_try_before_with_install_e0626 compile-fail E0624 stage=type
 eff A { fn ping() -> () }
 with fn bad(r: !<int, str>) @with(A) -> !<int, str> {
-    let v = r?
+    let v = ^r
     -- ^ E0624
     with A::ping = \-> ()
     Ok(v)
@@ -5594,7 +5594,7 @@ fn bad(a: U32, b: int) -> int { apply<U32, int>(a, b, small) }
 -- @case fd_transfer_count_is_bounded_by_request compile-pass
 use std/fd
 ref fn remaining(ref file: Fd, data: bytes, requested: U62) @io @no(gc) -> !<U62, Fd::Error> {
-    let written = Fd::write(ref file, data, 0, requested)?
+    let written = ^Fd::write(ref file, data, 0, requested)
     Ok(requested - written)
 }
 
@@ -5652,14 +5652,14 @@ where
 -- @case format_output_fits_its_destination compile-pass
 use std/number_text
 mut fn write_remaining(mut dst: [n]U8, value: U32) @no(alloc) -> !<U62, Bytes::WriteError> {
-    let count = NumberText::write_u32(mut dst, value)?
+    let count = ^NumberText::write_u32(mut dst, value)
     Ok(len(ref dst) - count)
 }
 
 -- @case format_output_cannot_justify_a_different_destination compile-fail E0364
 use std/number_text
 mut fn invalid(mut dst: [n]U8, other: bytes, value: U32) -> !<U62, Bytes::WriteError> {
-    let count = NumberText::write_u32(mut dst, value)?
+    let count = ^NumberText::write_u32(mut dst, value)
     Ok(len(other) - count)
 }
 
@@ -5667,7 +5667,7 @@ mut fn invalid(mut dst: [n]U8, other: bytes, value: U32) -> !<U62, Bytes::WriteE
 use std/number_text
 
 mut fn invalid(mut dst: []U8, value: U32) -> !<U62, Bytes::WriteError> {
-    let count = NumberText::write_u32(mut dst, value)?
+    let count = ^NumberText::write_u32(mut dst, value)
     Array::clear(mut dst)
     Ok(len(ref dst) - count)
 }

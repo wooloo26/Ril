@@ -401,7 +401,7 @@ impl<'a> TirLowerer<'a> {
             ),
             StmtKind::WithCall { call, binding } => {
                 let (target_call, try_span) = match &self.ast(file).expr(*call).value {
-                    Expr::Unary { op, value } if op.value == "?" => {
+                    Expr::Unary { op, value } if op.value == "^" => {
                         (*value, Some(self.ast(file).expr(*call).span))
                     }
                     _ => (*call, None),
@@ -600,7 +600,7 @@ impl<'a> TirLowerer<'a> {
                             helper_spans: Vec::new(),
                         }
                     }
-                    "?" => TirExpr::Unary {
+                    "^" => TirExpr::Unary {
                         op: TirUnaryOp::Propagate,
                         value: inner,
                     },
@@ -802,7 +802,7 @@ impl<'a> TirLowerer<'a> {
                     } else {
                         (self.lower_expr(file, *target), vec![first_arg])
                     };
-                if *propagate {
+                if propagate.is_some() {
                     let call_node = self.push_expr(TirExprNode {
                         kind: TirExpr::Call {
                             callee,

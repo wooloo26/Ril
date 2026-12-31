@@ -224,7 +224,7 @@ fn parse_pattern(pat: bytes) -> !<([]Node, int), str> {
                 recur(pos + 1)
             }
             '[' -> {
-                let (cls_node, next_pos) = parse_class(pat, pos)?
+                let (cls_node, next_pos) = ^parse_class(pat, pos)
                 emit_atom(cls_node)
                 if next_pos > pos {
                     recur(next_pos)
@@ -394,7 +394,7 @@ where
 -- Compiles `pattern` into a linear-time NFA `Regex`.
 pub fn compile(pattern: str, ignore_case: bool = false) -> !<Regex, str> {
     let pat = String::encode_utf8(pattern)
-    let (nodes, root) = parse_pattern(pat)?
+    let (nodes, root) = ^parse_pattern(pat)
     let insts = emit_all(nodes, root)
     Ok(Regex::(.{ insts, ignore_case }))
 }

@@ -92,7 +92,7 @@ pub fn eprintln(text: str) @Output -> () {
 
 -- Reads all remaining stdin bytes and decodes them as UTF-8, failing with `Error::InvalidUtf8`.
 pub fn read_stdin_text() @Input @gc -> !<str, Error> {
-    let raw = Input::read_stdin_bytes()?
+    let raw = ^Input::read_stdin_bytes()
     match String::decode_utf8(raw) {
         Some(text) -> Ok(text)
         None -> Err(Error::InvalidUtf8)

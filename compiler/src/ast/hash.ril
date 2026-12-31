@@ -1020,7 +1020,8 @@ mut fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             mix_span(mut h, psp)
             mix_mode(mut h, m)
             hash_expr(ast, mut h, target)
-            mix_bool(mut h, prop)
+            mix_bool(mut h, prop != None)
+            if let Some(marker) = prop { mix_span(mut h, marker) }
         }
         Expr::InExpr(val, target, psp) -> {
             mix(mut h, 12)

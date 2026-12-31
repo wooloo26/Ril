@@ -44,24 +44,24 @@ pub use Entropy::next_bytes
 
 -- Generates a random unsigned 64-bit integer from `Random::Entropy`.
 pub fn next_u64() @Entropy -> !<U64, Error> {
-    let raw = Entropy::next_bytes(8)?
+    let raw = ^Entropy::next_bytes(8)
     Ok(Endian::read_u64_le(raw, 0))
 }
 
 -- Generates a uniformly random boolean from `Random::Entropy`.
 pub fn next_bool() @Entropy -> !<bool, Error> {
-    Ok((next_u64()? & 1) != 0)
+    Ok((^next_u64() & 1) != 0)
 }
 
 -- Generates a uniformly random `f64` in `[0.0, 1.0)` with 53 bits of precision.
 pub fn next_f64() @Entropy -> !<f64, Error> {
-    Ok(Int::to_float<f64>(next_u64()? >> 11) * (1.0 / 9007199254740992.0))
+    Ok(Int::to_float<f64>(^next_u64() >> 11) * (1.0 / 9007199254740992.0))
 }
 
 fn next_below_u62(bound: 1..=U62_MAX) @Entropy -> !<U62 |> ..bound, Error> {
     let threshold = (U62_MAX - bound + 1) % bound
     loop @diverge {
-        let sample: U62 = next_u64()? >> 2
+        let sample: U62 = ^next_u64() >> 2
         if sample >= threshold {
             Ok(sample % bound)
         } else {
@@ -74,14 +74,14 @@ fn next_below_u62(bound: 1..=U62_MAX) @Entropy -> !<U62 |> ..bound, Error> {
 pub fn next_range(lo: int, hi: int) @Entropy @gc -> !<lo..hi, Error> where lo < hi {
     let span = hi - lo
     if span <= U62_MAX {
-        return Ok(lo + next_below_u62(span)?)
+        return Ok(lo + ^next_below_u62(span))
     }
     let word_base = U62_MAX + 1
     let words = count_words()
     let max_val = pow_word_base()
     let limit = max_val - (max_val % span)
     loop @diverge {
-        let sample = draw_wide()?
+        let sample = ^draw_wide()
         if sample < limit {
             Ok(lo + (sample % span))
         } else {
@@ -108,7 +108,7 @@ where
     fn draw_wide() @Entropy @gc -> !<Nat, Error> {
         let value = per 0..words, 0 as acc
         where acc >= 0 {
-            let chunk: U62 = next_u64()? >> 2
+            let chunk: U62 = ^next_u64() >> 2
             acc * word_base + chunk
         }
         Ok(value)
@@ -124,7 +124,7 @@ pub mut fn shuffle<T>(mut xs: [via]T) @Entropy -> !<(), Error> where -> Len<xs> 
     }
     loop n - 1 as i {
         if i > 0 {
-            let j = next_below_u62(i + 1)?
+            let j = ^next_below_u62(i + 1)
             if j != i {
                 Array::swap(mut xs, i, j)
             }
@@ -137,7 +137,7 @@ pub mut fn shuffle<T>(mut xs: [via]T) @Entropy -> !<(), Error> where -> Len<xs> 
 fn host_bytes(count: Nat) @io @gc -> !<bytes |> LenEquals<count>, Error> {
     if count > U62_MAX { return Err(Error::InvalidLength) }
     let mut buf = Array::repeat<U8>(0, count)
-    fill(mut buf)?
+    ^fill(mut buf)
     Ok(Bytes::from_u8_slice(ref buf))
 }
 

@@ -78,7 +78,7 @@ impl Checker<'_> {
                 match &ast.stmt(sid).value.kind {
                     StmtKind::WithCall { call, .. } => {
                         let target = match &ast.expr(*call).value {
-                            Expr::Unary { op, value } if op.value == "?" => *value,
+                            Expr::Unary { op, value } if op.value == "^" => *value,
                             _ => *call,
                         };
                         if let Expr::Call { callee, .. } = &ast.expr(target).value
@@ -325,7 +325,7 @@ impl Checker<'_> {
         binding: Option<PatternId>,
     ) -> (Vec<String>, Vec<DefinitionId>, Ty) {
         let (target_call, _has_try) = match &self.ast(env.ctx.file).expr(call).value {
-            Expr::Unary { op, value } if op.value == "?" => (*value, true),
+            Expr::Unary { op, value } if op.value == "^" => (*value, true),
             _ => (call, false),
         };
         let target_span = self.ast(env.ctx.file).expr(target_call).span;

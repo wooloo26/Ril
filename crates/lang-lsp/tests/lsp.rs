@@ -478,14 +478,14 @@ fn lsp_pipeline_auto_suggestion_and_signature_help() -> Result<(), String> {
     let uri = "file:///workspace/pkg/pipe_demo.ril";
     let src = "\
 fn double_int(x: int) -> int { x * 2 }
-
-fn demo() -> () {
+fn forward(v: !<str, str>) -> !<str, str> { v }
+fn demo() -> !<(), str> {
     let nums = [1, 2, 3]
     let text = \"hello world\"
     let fallible: !<str, str> = Ok(\"hi\")
     let _a = nums |> 
     let _b = text |> 
-    let _c = fallible |?> 
+    let _c = fallible |> ^
     let _d = nums |> mut 
     let _e = nums.
     let _f = nums |> Array::map(
@@ -520,7 +520,7 @@ fn demo() -> () {
         "method": "textDocument/completion",
         "params": { "textDocument": { "uri": uri }, "position": { "line": 7, "character": 21 } }
     })));
-    // id 4: `fallible |?> ` (line 8, col 26)
+    // id 4: `fallible |> ^` (line 8, col 26)
     input.extend(frame_lsp(&json!({
         "jsonrpc": "2.0",
         "id": 4,
@@ -598,21 +598,30 @@ fn demo() -> () {
         "should not recommend Array::map for str: {text_labels:?}"
     );
 
-    // `fallible |?> ` unwraps `!<str, str>` -> `str` and suggests `String::split` + auto-import `Fs::read_text`
+    // Propagation applies to the result. The first parameter still receives a Result.
     let prop_items = frames
         .get(4)
         .and_then(|v| v.pointer("/result/items"))
         .and_then(Value::as_array)
-        .ok_or("missing |?> completion items")?;
+        .ok_or("missing propagating pipeline completions")?;
     let prop_labels: Vec<&str> = prop_items
         .iter()
         .filter_map(|it| it.get("label").and_then(Value::as_str))
         .collect();
     assert!(
-        prop_labels.contains(&"String::split"),
-        "expected unwrapped str suggestions for |?>, got: {prop_labels:?}"
+        prop_labels.contains(&"forward") && !prop_labels.contains(&"String::split"),
+        "expected Result-consuming functions, got: {prop_labels:?}"
     );
-    let fs_read = prop_items
+    assert!(
+        prop_items
+            .iter()
+            .any(|it| it.pointer("/textEdit/newText").and_then(Value::as_str) == Some("^forward"))
+    );
+    let fs_read = frames
+        .get(3)
+        .and_then(|v| v.pointer("/result/items"))
+        .and_then(Value::as_array)
+        .ok_or("missing text completions")?
         .iter()
         .find(|it| it.get("label").and_then(Value::as_str) == Some("Fs::read_text"));
     assert!(

@@ -8,10 +8,10 @@ use std/task
 use std/test
 
 -- A single record must be able to handle the complete filesystem effect.
-meta Meta::assert(
+meta(Meta::assert(
     len(Meta::operations(<@Fs::FileSystem>)) ==
         len(Meta::operations(<@Fs::Read>)) + len(Meta::operations(<@Fs::Write>))
-)
+))
 
 meta[Test::Case]
 fn path_posix_join_all_extension_with_extension_and_edges() -> () {

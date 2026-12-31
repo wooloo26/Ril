@@ -100,7 +100,7 @@ pub(crate) fn complete(state: &mut LspState, params: &Value) -> Value {
         return json!([]);
     };
 
-    // 1. Pipeline completion (`expr |> `, `expr |?> `, `expr |> mut `, `expr |> Array::`).
+    // 1. Pipeline completion (`expr |> `, `expr |> ^`, `expr |> mut `, `expr |> Array::`).
     if let Some(pipe_ctx) = detect_pipeline_context(&text, offset) {
         let items = pipeline_completions(state, uri, &text, offset, &pipe_ctx);
         return json!({ "isIncomplete": false, "items": items });

@@ -416,7 +416,7 @@ pub type sum Expr {
     Unary(Name, ExprId)
     Binary(Name, ExprId, ExprId)
     Cast(ExprId, TypeId)
-    Pipeline(ExprId, Span, Mode, ?Span, ExprId, bool)
+    Pipeline(ExprId, Span, Mode, ?Span, ExprId, ?Span)
     InExpr(ExprId, InTarget, ?Span)
     MemberExpr(ExprId, Member, bool)
     Raw(ExprId, bool)

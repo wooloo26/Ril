@@ -427,7 +427,7 @@ pub ^mut fn store(mut shelf: Shelf, ^mut value: Cell, n: int) -> () {
 -- @case propagation_can_exit_before_a_storage_update compile-pass
 pub type Shelf = .{ var ^mut item: Cell }
 pub ^mut fn store(mut shelf: Shelf, ^mut value: Cell, status: !<(), str>) -> !<(), str> {
-    status?
+    ^status
     shelf.item = ^mut value
     Ok()
 }
@@ -1573,9 +1573,9 @@ fn bad() @Tick -> int {
 
 -- @case c3_linear_fn_subtyping_and_reflection_ok compile-pass
 use std/meta
-meta Meta::assert(Meta::is_linear(<linear fn() -> int>))
-meta Meta::assert(!Meta::is_linear(<fn() -> int>))
-meta Meta::assert(Meta::is_linear(<Option<linear fn() -> ()>>))
+meta(Meta::assert(Meta::is_linear(<linear fn() -> int>)))
+meta(Meta::assert(!Meta::is_linear(<fn() -> int>)))
+meta(Meta::assert(Meta::is_linear(<Option<linear fn() -> ()>>)))
 
 linear type(sub) nom Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }

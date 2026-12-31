@@ -32,7 +32,7 @@ pkg fn suite_name(suite: Suite) -> str {
 }
 
 pkg fn parse_nonneg_int(p: Cli::Parsed, name: str, default: Nat) -> !<Nat, str> {
-    let n = Cli::option_int(p, name, default) |> Result::map_error(Cli::message)?
+    let n = Cli::option_int(p, name, default) |> ^Result::map_error(Cli::message)
     if n < 0 {
         return Err("invalid '--{name}': expected non-negative integer, got {n}")
     }
@@ -40,7 +40,7 @@ pkg fn parse_nonneg_int(p: Cli::Parsed, name: str, default: Nat) -> !<Nat, str> 
 }
 
 pkg fn parse_positive_int(p: Cli::Parsed, name: str, default: 1..) -> !<1.., str> {
-    let n = Cli::option_int(p, name, default) |> Result::map_error(Cli::message)?
+    let n = Cli::option_int(p, name, default) |> ^Result::map_error(Cli::message)
     if n < 1 {
         return Err("invalid '--{name}': expected positive integer (>= 1), got {n}")
     }
@@ -254,10 +254,10 @@ pkg fn run_timed_cmd(
     label: str,
 ) @Time::MonotonicClock @Process::Runner -> !<SampleStats, str> {
     per 0..warmup {
-        let warm_out = Result::map_error(
+        let warm_out = ^Result::map_error(
             Process::run(Process::Command::(.{ program, args })),
             Process::message,
-        )?
+        )
         if !Process::is_ok(warm_out) {
             let err_text = Process::stderr_text(warm_out) ?? ""
             return Err("benchmark {label} failed in warmup (exit {warm_out._.status}): {err_text}")
@@ -267,10 +267,10 @@ pkg fn run_timed_cmd(
     let mut samples: []int = []
     per 0..runs {
         let rt0 = Time::now_ns()
-        let run_out = Result::map_error(
+        let run_out = ^Result::map_error(
             Process::run(Process::Command::(.{ program, args })),
             Process::message,
-        )?
+        )
         let rt1 = Time::now_ns()
         if !Process::is_ok(run_out) {
             let err_text = Process::stderr_text(run_out) ?? ""
@@ -283,7 +283,7 @@ pkg fn run_timed_cmd(
 
 pkg fn collect_gc_stats(exe: str, label: str) @Process::Runner -> !<?GcReport, str> {
     let stats_cmd = Process::Command::(.{ program: exe, env: ["RIL_GC_STATS": "1"] })
-    let stats_out = Result::map_error(Process::run(stats_cmd), Process::message)?
+    let stats_out = ^Result::map_error(Process::run(stats_cmd), Process::message)
     if !Process::is_ok(stats_out) {
         let err_text = Process::stderr_text(stats_out) ?? ""
         return Err("benchmark {label} failed in gc-stats run: {err_text}")
@@ -306,10 +306,10 @@ pkg fn build_ril_bench(
         args
     }
     let t0 = Time::now_ns()
-    let build_out = Result::map_error(
+    let build_out = ^Result::map_error(
         Process::run(Process::Command::(.{ program: ril_bin, args: frozen_args })),
         Process::message,
-    )?
+    )
     let t1 = Time::now_ns()
     if !Process::is_ok(build_out) {
         let err_text = Process::stderr_text(build_out) ?? ""
@@ -324,11 +324,11 @@ pkg fn run_ril_entry(
     entry: BenchEntry,
 ) @Fs::Read @Time::MonotonicClock @Process::Runner -> !<RilRunMetrics, str> {
     let flags = build_flags_for_suite(cfg._.build_flags, entry._.suite)
-    let compile_ms = build_ril_bench(cfg._.ril_bin, flags, entry._.path, exe)?
+    let compile_ms = ^build_ril_bench(cfg._.ril_bin, flags, entry._.path, exe)
     let bin_kb = binary_size_kb(exe)
-    let stats = run_timed_cmd(exe, [], cfg._.warmup, cfg._.runs, entry._.key)?
+    let stats = ^run_timed_cmd(exe, [], cfg._.warmup, cfg._.runs, entry._.key)
     let gc = if cfg._.gc_stats && entry._.suite != "nogc" {
-        collect_gc_stats(exe, entry._.key)?
+        ^collect_gc_stats(exe, entry._.key)
     } else {
         None
     }
@@ -427,8 +427,8 @@ pkg fn discover_benches(
         Suite::Gc -> discover_suite_dir(bench_dir, "gc", filter_substr, true)
         Suite::NoGc -> discover_suite_dir(bench_dir, "nogc", filter_substr, true)
         Suite::All -> {
-            let gc_entries = discover_suite_dir(bench_dir, "gc", filter_substr, false)?
-            let nogc_entries = discover_suite_dir(bench_dir, "nogc", filter_substr, false)?
+            let gc_entries = ^discover_suite_dir(bench_dir, "gc", filter_substr, false)
+            let nogc_entries = ^discover_suite_dir(bench_dir, "nogc", filter_substr, false)
             let mut out: []BenchEntry = []
             Array::extend(mut out, gc_entries)
             Array::extend(mut out, nogc_entries)
@@ -439,7 +439,7 @@ pkg fn discover_benches(
 
 pkg fn write_json_file(path: str, payload: str) @Fs::Write -> !<(), str> {
     if let Some(parent) = Path::parent(path) && parent != "" && parent != "." {
-        Result::map_error(Fs::create_dir_all(parent), Fs::message)?
+        ^Result::map_error(Fs::create_dir_all(parent), Fs::message)
     }
     Result::map_error(Fs::write_text(path, "{payload}\n"), Fs::message)
 }

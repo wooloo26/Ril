@@ -123,7 +123,7 @@ pub mut fn replace<V>(mut m: SlotMap<V>, key: Key, next: V) -> ?V {
     if idx >= len(ref m._.values) || m._.generations[idx] != key._.generation {
         return None
     }
-    let prev = m._.values[idx]?
+    let prev = ^m._.values[idx]
     m._.values[idx] = Some(next)
     Some(prev)
 }
@@ -150,7 +150,7 @@ pub mut fn remove<V>(mut m: SlotMap<V>, key: Key) -> ?V {
     if m._.count == 0 || idx >= len(ref m._.values) || m._.generations[idx] != key._.generation {
         return None
     }
-    let prev = m._.values[idx]?
+    let prev = ^m._.values[idx]
     m._.count -= 1
     release(mut m._.generations, mut m._.values, mut m._.free_list, idx)
     Some(prev)

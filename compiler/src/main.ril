@@ -28,13 +28,13 @@ fn escape_diag_msg(msg: str) -> str {
 }
 
 mut fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
-    let walked = Result::map_error(
+    let walked = ^Result::map_error(
         Fs::walk(
             root,
             \name -> name == ".git" || name == "target" || name == "node_modules",
         ),
         Fs::message,
-    )?
+    )
     per walked as p {
         if String::ends_with(p, ".ril") {
             Array::push(mut out, p)

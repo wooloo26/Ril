@@ -223,7 +223,7 @@ fn prefer_match_over_if_chain_flags_single_nested_if_and_exempts_multi_stmt_else
 }
 
 #[test]
-fn manual_question_mark_and_prefer_let_else_cover_variants_without_duplicates() -> Result<(), String>
+fn manual_propagation_and_prefer_let_else_cover_variants_without_duplicates() -> Result<(), String>
 {
     let src = concat!(
         "pub fn res_unit_ok(r: !<(), str>) -> !<int, str> {\n",
@@ -289,12 +289,12 @@ fn manual_question_mark_and_prefer_let_else_cover_variants_without_duplicates() 
     let mqm: Vec<_> = report
         .diagnostics
         .iter()
-        .filter(|d| d.rule == "manual_question_mark")
+        .filter(|d| d.rule == "manual_propagation")
         .collect();
     assert_eq!(
         mqm.len(),
         5,
-        "expected 5 manual_question_mark hits (2 unit-ok, 1 res-reversed, 2 opt-in-opt; none on None->Err), got: {mqm:?}"
+        "expected 5 manual_propagation hits (2 unit-ok, 1 res-reversed, 2 opt-in-opt; none on None->Err), got: {mqm:?}"
     );
     let ple: Vec<_> = report
         .diagnostics
@@ -346,7 +346,7 @@ fn manual_fallback_and_option_combinator_cover_option_and_result() -> Result<(),
         "        None -> None\n",
         "    }\n",
         "    let with_q = match o {\n",
-        "        Some(v) -> Some(v + r?)\n",
+        "        Some(v) -> Some(v + ^r)\n",
         "        None -> None\n",
         "    }\n",
         "    Ok((m1, m2, nav, with_q))\n",
@@ -1656,8 +1656,8 @@ fn redundant_parens_flags_recur_init_and_defer_body_and_meta_let_discard_rewrite
     );
     let fixed = super::apply_safe_fixes(src, &report);
     assert!(
-        fixed.contains("meta Meta::assert(1 + 1 == 2)\n")
-            && fixed.contains("    meta Meta::assert(true)\n")
+        fixed.contains("meta(Meta::assert(1 + 1 == 2))\n")
+            && fixed.contains("    meta(Meta::assert(true))\n")
             && fixed.contains("    defer noop()\n")
             && fixed.contains("    loop n - 1 as i\n"),
         "unexpected fixed output:\n{fixed}"
@@ -1714,7 +1714,7 @@ fn phase4c_redundancy_lints_and_proof_upgrades_with_safe_fixes() -> Result<(), S
         "}\n",
         "pub fn checked_opt(xs: []int) -> ?int {\n",
         "    if len(xs) > 0 {\n",
-        "        let v = xs?[0]?\n",
+        "        let v = ^xs?[0]\n",
         "        Some(v)\n",
         "    } else {\n",
         "        None\n",

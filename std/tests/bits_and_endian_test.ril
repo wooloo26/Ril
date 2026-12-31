@@ -29,8 +29,8 @@ fn bits_and_endian_64_bit_operations() -> () {
     Test::assert_eq(Bits::extract_u64(v, 16, 16), 0x89AB)
     Test::assert_eq(Bits::insert_u64(v, 0xFFFF, 16, 16), 0x01234567FFFFCDEF)
 
-    let meta_rot = meta Bits::rotate_right_u64(0x0123456789ABCDEF, 8)
-    let meta_add = meta Bits::wrapping_add_u64(0xFFFFFFFFFFFFFFFF, 2)
+    let meta_rot = meta(Bits::rotate_right_u64(0x0123456789ABCDEF, 8))
+    let meta_add = meta(Bits::wrapping_add_u64(0xFFFFFFFFFFFFFFFF, 2))
     Test::assert_eq(meta_rot, 0xEF0123456789ABCD)
     Test::assert_eq(meta_add, 1)
 

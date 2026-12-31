@@ -146,12 +146,12 @@ pub fn decoder_close(dec: Decoder) @io -> () {
 -- One-shot Zstd compression of `data`.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub fn compress(data: bytes, level: I32 = 3) @io -> !<bytes, Compress::Error> {
-    let enc = encoder_create(level)?
+    let enc = ^encoder_create(level)
     defer(enc) encoder_close(enc)
     let mut b = Bytes::Builder::create()
-    let part = encoder_write(ref enc, data)?
+    let part = ^encoder_write(ref enc, data)
     Bytes::Builder::push(mut b, part)
-    let tail = encoder_finish(enc)?
+    let tail = ^encoder_finish(enc)
     Bytes::Builder::push(mut b, tail)
     Ok(Bytes::Builder::finish(ref b))
 }
@@ -159,12 +159,12 @@ pub fn compress(data: bytes, level: I32 = 3) @io -> !<bytes, Compress::Error> {
 -- One-shot Zstd decompression of `data`.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub fn decompress(data: bytes) @io -> !<bytes, Compress::Error> {
-    let dec = decoder_create()?
+    let dec = ^decoder_create()
     defer(dec) decoder_close(dec)
     let mut b = Bytes::Builder::create()
-    let part = decoder_write(ref dec, data)?
+    let part = ^decoder_write(ref dec, data)
     Bytes::Builder::push(mut b, part)
-    let tail = decoder_finish(dec)?
+    let tail = ^decoder_finish(dec)
     Bytes::Builder::push(mut b, tail)
     Ok(Bytes::Builder::finish(ref b))
 }

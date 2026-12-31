@@ -83,7 +83,7 @@ use pkg/types::Mode
 use pkg/ops
 
 fn main() -> () {
-    assert(meta Ops::checks())
+    assert(meta(Ops::checks()))
     let t = Ops::make_token(7)
     assert(Ops::read_token(t) == 7)
     let p = Ops::make_port(80)
@@ -191,17 +191,17 @@ use std/test::assert
 use dep/types
 use dep/types::(Token, Mode, Cursor)
 fn main() -> () {
-    assert(meta Meta::type_kind(<Token>) == Meta::TypeKind::Nominal)
-    assert(meta !Meta::is_writable(<Token>))
-    assert(meta Meta::is_composite(<Token>))
-    assert(meta Meta::type_kind(<Mode>) == Meta::TypeKind::Sum)
-    assert(meta !Meta::is_writable(<Mode>))
-    assert(meta Meta::is_composite(<Mode>))
-    assert(meta Meta::is_writable(<Cursor>))
-    assert(meta Meta::is_composite(<Cursor>))
-    assert(meta Meta::type_kind(<Set<int>>) == Meta::TypeKind::Nominal)
-    assert(meta Meta::is_writable(<Set<int>>))
-    assert(meta Meta::is_composite(<Set<int>>))
+    assert(meta(Meta::type_kind(<Token>)) == Meta::TypeKind::Nominal)
+    assert(meta(!Meta::is_writable(<Token>)))
+    assert(meta(Meta::is_composite(<Token>)))
+    assert(meta(Meta::type_kind(<Mode>)) == Meta::TypeKind::Sum)
+    assert(meta(!Meta::is_writable(<Mode>)))
+    assert(meta(Meta::is_composite(<Mode>)))
+    assert(meta(Meta::is_writable(<Cursor>)))
+    assert(meta(Meta::is_composite(<Cursor>)))
+    assert(meta(Meta::type_kind(<Set<int>>)) == Meta::TypeKind::Nominal)
+    assert(meta(Meta::is_writable(<Set<int>>)))
+    assert(meta(Meta::is_composite(<Set<int>>)))
     let c = Types::make_cursor(bytes"hi")
     let d: Cursor._.data = c._.data
     let Cursor::(.{ data, .. }) = c

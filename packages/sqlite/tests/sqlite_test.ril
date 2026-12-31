@@ -62,10 +62,10 @@ fn sqlite_crud_meta_decode_and_transaction_rollback() @io -> () {
     let tx_err: !<int, Sqlite::Error> = Sqlite::transaction(
         ref db,
         \-> {
-            Sqlite::execute(
+            ^Sqlite::execute(
                 ref db,
                 "INSERT INTO docs (id, title, score, pinned, tag, blob) VALUES (3, 'RolledBack', 1.0, 0, NULL, X'00');",
-            )?
+            )
             Err(Sqlite::Error::Constraint("forced rollback"))
         },
     )

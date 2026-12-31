@@ -1404,7 +1404,7 @@ fn get() -> !<int, str> { Ok(1) }
 fn run() -> !<(), str> {
     let wrapped: !<!<int, str>, str> = Ok(get())
     -- ^ E0720
-    let _ = wrapped?
+    let _ = ^wrapped
     Ok()
 }
 
@@ -1413,7 +1413,7 @@ fn get(flag: bool) -> !<int, str> { if flag { Ok(1) } else { Err("failed") } }
 fn run(flag: bool) -> !<(), str> {
     let pending = get(true)
     -- ^ E0720
-    get(flag)?
+    ^get(flag)
     assert(pending == Ok(1))
     Ok()
 }
@@ -1423,7 +1423,7 @@ fn get(flag: bool) -> !<int, str> { if flag { Ok(1) } else { Err("failed") } }
 fn run(flag: bool) -> !<(), str> {
     let pending = get(true)
     -- ^ E0720
-    flag |> get?
+    flag |> ^get
     assert(pending == Ok(1))
     Ok()
 }
@@ -1432,7 +1432,7 @@ fn run(flag: bool) -> !<(), str> {
 fn get() -> !<int, str> { Ok(1) }
 fn run() -> !<(), str> {
     let pending = get()
-    (Ok(1) as !<int, str>)?
+    ^(Ok(1) as !<int, str>)
     assert(pending == Ok(1))
     Ok()
 }
@@ -1443,7 +1443,7 @@ fn run(flag: bool) -> ?int {
     var pending = get()
     assert(pending == Ok(1))
     let decision = if flag { pending = get(); Some(1) } else { None }
-    let value = decision?
+    let value = ^decision
     assert(pending == Ok(1))
     Some(value)
 }
@@ -1452,7 +1452,7 @@ fn run(flag: bool) -> ?int {
 fn get() -> !<int, str> { Ok(1) }
 fn run() -> !<(), !<int, str>> {
     let failure: !<(), !<int, str>> = Err(get())
-    failure?
+    ^failure
     Ok()
 }
 
@@ -3538,7 +3538,7 @@ sub Net {
 }
 
 fn use_file() -> !<str, str> {
-    let mut f = Fs::open("a.txt")?
+    let mut f = ^Fs::open("a.txt")
     defer { let _ = Fs::close(f) }
     Fs::write(mut f, 10)
     Ok(Fs::path(ref f))
@@ -4200,7 +4200,7 @@ mut fn make_and_touch<T>(mut st: State, f: fn(mut State) @& -> !<T, str>) -> new
     loop @diverge {
         if st.n > 0 {
             st.n -= 1
-            let x = f(mut st)?
+            let x = ^f(mut st)
             Array::push(mut out, x)
             recur()
         }
@@ -4209,7 +4209,7 @@ mut fn make_and_touch<T>(mut st: State, f: fn(mut State) @& -> !<T, str>) -> new
 }
 mut fn caller(mut st: State) -> !<?Wrap, str> {
     let r: ?Wrap = if true {
-        let mut xs = make_and_touch(mut st, \mut _ -> Ok(42))?
+        let mut xs = ^make_and_touch(mut st, \mut _ -> Ok(42))
         Array::push(mut xs, 99)
         Some(Wrap::Mk(xs))
     } else {
@@ -4307,7 +4307,7 @@ type Box = .{ v: int }
 fn bad(b: Box) -> !<int, Box> {
     let _ = derive(b, d) {
         d.v = 1
-        let _: int = Err(d)?
+        let _: int = ^Err(d)
         --                 ^ E0607
     }
     Ok(0)
@@ -4696,9 +4696,9 @@ meta fn check_pat<T>() -> bool {
 type R1 = .{ read: fn() -> int }
 type R2 = .{ ref read: fn() &up(ref) -> int }
 type R3 = .{ ^mut bump: fn(x: int) &up -> () }
-meta Meta::assert(check_pat<R1>())
-meta Meta::assert(check_pat<R2>())
-meta Meta::assert(check_pat<R3>())
+meta(Meta::assert(check_pat<R1>()))
+meta(Meta::assert(check_pat<R2>()))
+meta(Meta::assert(check_pat<R3>()))
 
 -- @case standalone_callable_type_accepts_up_mut_and_shared compile-pass
 fn run_pair(a: fn() &up(mut) -> int, b: fn() &up(mut) -> int) -> int { a() + b() }
@@ -4996,14 +4996,14 @@ fn maybe_init(fail: bool) -> !<(), str> {
 fn open_and_init(id: int, fail: bool) @Trace -> !<Handle, str> {
     let h = Handle::(id)
     defer(h) close_handle(h)
-    maybe_init(fail)?
+    ^maybe_init(fail)
     Ok(h)
 }
 
 fn run_with_finish(id: int, fail: bool) @Trace -> !<int, str> {
     let h = Handle::(id)
     defer(h) close_handle(h)
-    maybe_init(fail)?
+    ^maybe_init(fail)
     Ok(finish_handle(h))
 }
 
@@ -5013,7 +5013,7 @@ fn run_with_match_and_multi_stmt(id: int, fail: bool) @Trace -> !<int, str> {
         Trace::emit(99)
         close_handle(h)
     }
-    maybe_init(fail)?
+    ^maybe_init(fail)
     let v = match h {
         Handle::(raw) -> raw
     }
@@ -5049,7 +5049,7 @@ fn main() -> () {
         Err(_) -> ()
     }
     assert(log == [7, 9, 30, 4])
-    -- Multi-stmt defer(h) disarms on by-value match destructuring and runs on ?:
+    -- Multi-stmt defer(h) disarms on by-value match destructuring and runs on ^:
     match run_with_match_and_multi_stmt(5, false) {
         Ok(v) -> assert(v == 5)
         Err(_) -> assert(false)
@@ -5267,12 +5267,12 @@ type PlainFieldLiveItems = .{ items: [^mut]Box }
 type PlainPair = .{ a: int, b: str }
 type ParseOutput = .{ pair: PlainPair, tags: []str }
 
-meta Meta::assert(Meta::is_writable(<Counter>))
-meta Meta::assert(Meta::is_writable(<Holder>))
-meta Meta::assert(Meta::is_writable(<PlainFieldLiveCall>))
-meta Meta::assert(Meta::is_writable(<PlainFieldLiveItems>))
-meta Meta::assert(!Meta::is_writable(<ParseOutput>))
-meta Meta::assert(!Meta::is_writable(<(Box, int)>))
+meta(Meta::assert(Meta::is_writable(<Counter>)))
+meta(Meta::assert(Meta::is_writable(<Holder>)))
+meta(Meta::assert(Meta::is_writable(<PlainFieldLiveCall>)))
+meta(Meta::assert(Meta::is_writable(<PlainFieldLiveItems>)))
+meta(Meta::assert(!Meta::is_writable(<ParseOutput>)))
+meta(Meta::assert(!Meta::is_writable(<(Box, int)>)))
 
 fn make_counter() &env -> new Counter {
     var n = 0
@@ -6252,7 +6252,7 @@ fn bad() -> !<int, str> {
 linear type nom LinearTicket(int)
 
 fn leak_on_try<T, E>(x: T, other: !<int, E>) -> !<T, E> {
-    let _ = other?
+    let _ = ^other
     Ok(x)
 }
 
@@ -6385,7 +6385,7 @@ use std/sys
 ref fn transfer(ref fd: Fd, buffer: Sys::Buffer<U8>) @io @no(alloc)
     -> !<AsyncIo::Completion, AsyncIo::Failure> {
     with AsyncIo::host()
-    let op = Ring<Host>::submit_write(ref fd, buffer)?
+    let op = ^Ring<Host>::submit_write(ref fd, buffer)
     defer(op) Ring<Host>::cancel(op)
     Ring<Host>::wait(ref op)
     Ring<Host>::finish(op)

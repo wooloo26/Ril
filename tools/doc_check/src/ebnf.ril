@@ -59,15 +59,15 @@ fn validate_tokens(
                     true
                 }
                 EbnfLexer::TokKind::RightBracket -> {
-                    expect_close(Closer::Bracket, "']'", expect_atom, tok)?
+                    ^expect_close(Closer::Bracket, "']'", expect_atom, tok)
                     false
                 }
                 EbnfLexer::TokKind::RightBrace -> {
-                    expect_close(Closer::Brace, "'}}'", expect_atom, tok)?
+                    ^expect_close(Closer::Brace, "'}}'", expect_atom, tok)
                     false
                 }
                 EbnfLexer::TokKind::RightParen -> {
-                    expect_close(Closer::Paren, "')'", expect_atom, tok)?
+                    ^expect_close(Closer::Paren, "')'", expect_atom, tok)
                     false
                 }
                 EbnfLexer::TokKind::Pipe -> {

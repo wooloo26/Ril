@@ -181,7 +181,7 @@ sub Wire {
         let mut raw: [9]U8 = [per 0..9 -> 0]
         let count = encode_head(mut raw, major, arg)
         per 0..count as i {
-            write_byte(mut w, mut dst, raw[i])?
+            ^write_byte(mut w, mut dst, raw[i])
         }
         Ok()
     }
@@ -225,9 +225,9 @@ sub Wire {
     pub mut fn write_f32(mut w: Writer, mut dst: [n]U8, val: f32) -> !<(), WireError> {
         let mut raw: [4]U8 = [per 0..4 -> 0]
         Endian::write_f32_be(mut raw, 0, val)
-        write_byte(mut w, mut dst, 0xFA)?
+        ^write_byte(mut w, mut dst, 0xFA)
         per 0..4 as i {
-            write_byte(mut w, mut dst, raw[i])?
+            ^write_byte(mut w, mut dst, raw[i])
         }
         Ok()
     }
@@ -247,7 +247,7 @@ sub Wire {
         let mut raw: [9]U8 = [per 0..9 -> 0]
         encode_f64(mut raw, val)
         per 0..9 as i {
-            write_byte(mut w, mut dst, raw[i])?
+            ^write_byte(mut w, mut dst, raw[i])
         }
         Ok()
     }
@@ -264,9 +264,9 @@ sub Wire {
         if offset > slen || count > slen - offset {
             return Err(WireError::BufferTooSmall)
         }
-        write_head(mut w, mut dst, MAJOR_BYTES, count)?
+        ^write_head(mut w, mut dst, MAJOR_BYTES, count)
         per 0..count as i {
-            write_byte(mut w, mut dst, src[offset + i])?
+            ^write_byte(mut w, mut dst, src[offset + i])
         }
         Ok()
     }
@@ -326,7 +326,7 @@ sub Wire {
 
     -- Reads the full argument as two words. On truncation the cursor reaches the end of the input.
     pub mut fn read_head_parts(mut r: Reader, ref src: []U8) -> !<Head, WireError> {
-        let first = read_byte(mut r, ref src)?
+        let first = ^read_byte(mut r, ref src)
         let major: U8 = first >> 5
         let additional: U8 = first & 0x1F
         let p = r._.pos
@@ -334,7 +334,7 @@ sub Wire {
         var high: U32 = 0
         let low: U32 = match {
             additional < 24 -> additional
-            additional == 24 -> read_byte(mut r, ref src)?
+            additional == 24 -> ^read_byte(mut r, ref src)
             additional == 25 && p <= n - 2 -> {
                 r._.pos = p + 2
                 Endian::read_u16_be(ref src, p)
@@ -361,7 +361,7 @@ sub Wire {
 
     -- Decodes the header with a small integer argument, reporting overflow above `U62_MAX`.
     pub mut fn read_head_u62(mut r: Reader, ref src: []U8) -> !<(U8, U8, U62), WireError> {
-        let h = read_head_parts(mut r, ref src)?
+        let h = ^read_head_parts(mut r, ref src)
         let arg = head_argument(h)
         if arg > U62_MAX { return Err(WireError::Overflow) }
         Ok(h.major, h.additional, arg)
@@ -369,7 +369,7 @@ sub Wire {
 
     -- Reads an unsigned 32-bit CBOR integer (unboxed `SmallInt`, zero-boxing on strict C11).
     pub mut fn read_u32(mut r: Reader, ref src: []U8) -> !<U32, WireError> {
-        let (major, _, arg) = read_head_u62(mut r, ref src)?
+        let (major, _, arg) = ^read_head_u62(mut r, ref src)
         if major != MAJOR_UINT {
             return Err(WireError::InvalidAdditionalInfo(major))
         }
@@ -381,7 +381,7 @@ sub Wire {
 
     -- Reads a signed 32-bit CBOR integer (unboxed `SmallInt`, zero-boxing on strict C11).
     pub mut fn read_i32(mut r: Reader, ref src: []U8) -> !<I32, WireError> {
-        let (major, _, arg) = read_head_u62(mut r, ref src)?
+        let (major, _, arg) = ^read_head_u62(mut r, ref src)
         match {
             major == MAJOR_UINT && arg <= I32_MAX -> Ok(arg)
             major == MAJOR_NINT && arg <= I32_MAX -> Ok(-1 - arg)
@@ -392,7 +392,7 @@ sub Wire {
 
     -- Reads an IEEE-754 single-precision `f32` CBOR item (major 7, ai 26; zero-boxing on strict C11).
     pub mut fn read_f32(mut r: Reader, ref src: []U8) -> !<f32, WireError> {
-        let (major, ai, arg) = read_head_u62(mut r, ref src)?
+        let (major, ai, arg) = ^read_head_u62(mut r, ref src)
         let a26: U8 = 26
         if major != MAJOR_SIMPLE || ai != a26 {
             return Err(WireError::InvalidAdditionalInfo(ai))
@@ -403,7 +403,7 @@ sub Wire {
 
     -- Reads a CBOR boolean (`0xF4`/`0xF5`).
     pub mut fn read_bool(mut r: Reader, ref src: []U8) -> !<bool, WireError> {
-        let b = read_byte(mut r, ref src)?
+        let b = ^read_byte(mut r, ref src)
         match b {
             0xF4 -> Ok(false)
             0xF5 -> Ok(true)
@@ -462,7 +462,7 @@ sub Wire {
 
     -- Reads half-, single- or double-precision IEEE-754 data as an `f64`.
     pub mut fn read_f64(mut r: Reader, ref src: []U8) -> !<f64, WireError> {
-        let head = read_head_parts(mut r, ref src)?
+        let head = ^read_head_parts(mut r, ref src)
         if head.major != MAJOR_SIMPLE {
             return Err(WireError::InvalidAdditionalInfo(head.major))
         }
@@ -472,13 +472,13 @@ sub Wire {
 
 -- Decodes one header to a full-width tuple. Strict C11 callers can use `read_head_parts`.
 pub mut fn read_head(mut r: Reader, ref src: []U8) -> !<(U8, U8, U64), WireError> {
-    let h = read_head_parts(mut r, ref src)?
+    let h = ^read_head_parts(mut r, ref src)
     Ok(h.major, h.additional, head_argument(h))
 }
 
 -- Reads an unsigned 64-bit CBOR integer (major type 0). On C11 use `read_head_parts` and `head_argument`.
 pub mut fn read_uint(mut r: Reader, ref src: []U8) -> !<U64, WireError> {
-    let head = read_head_parts(mut r, ref src)?
+    let head = ^read_head_parts(mut r, ref src)
     if head.major != MAJOR_UINT {
         return Err(WireError::InvalidAdditionalInfo(head.major))
     }
@@ -487,7 +487,7 @@ pub mut fn read_uint(mut r: Reader, ref src: []U8) -> !<U64, WireError> {
 
 -- Reads a signed 64-bit CBOR integer (major type 0 or 1). On C11 use `read_head_parts` and `head_argument`.
 pub mut fn read_i64(mut r: Reader, ref src: []U8) -> !<I64, WireError> {
-    let head = read_head_parts(mut r, ref src)?
+    let head = ^read_head_parts(mut r, ref src)
     if head.major != MAJOR_UINT && head.major != MAJOR_NINT {
         return Err(WireError::InvalidAdditionalInfo(head.major))
     }
@@ -593,7 +593,7 @@ pub fn encode_value(val: Value) -> !<bytes, Error> {
     let mut keys: [](bytes, Value) = []
     loop @diverge {
         let Some(step) = Array::pop(mut work) else { leave }
-        write_step(mut work, mut outputs, mut keys, step)?
+        ^write_step(mut work, mut outputs, mut keys, step)
         recur()
     }
     if len(ref outputs) != 1 {
@@ -626,7 +626,7 @@ mut fn write_step(
             }
             Array::push(mut keys, (Bytes::Builder::finish(key), value))
         }
-        WriteStep::FinishMap(count) -> finish_map(mut work, mut keys, count)?
+        WriteStep::FinishMap(count) -> ^finish_map(mut work, mut keys, count)
     }
     Ok()
 }
@@ -665,7 +665,7 @@ mut fn read_scalar(
             21 -> Ok(Value::Bool(true))
             22 | 23 -> Ok(Value::Null)
             _ -> {
-                let val = Wire::decode_float(ai, arg) |> Result::map_error(\e -> Error::Wire(e))?
+                let val = Wire::decode_float(ai, arg) |> ^Result::map_error(\e -> Error::Wire(e))
                 Ok(Value::Float(val))
             }
         }
@@ -716,20 +716,20 @@ pub fn decode_value(data: bytes) -> !<Value, Error> {
     let mut frames: []ReadFrame = []
     let mut values: []Value = []
     per 0..len(data) {
-        let head = read_head_parts(mut r, data) |> Result::map_error(\e -> Error::Wire(e))?
+        let head = read_head_parts(mut r, data) |> ^Result::map_error(\e -> Error::Wire(e))
         let major = head.major
         let arg = head_argument(head)
         if major == MAJOR_TAG { onward }
         if major == MAJOR_ARRAY || major == MAJOR_MAP {
-            let frame = read_frame(major, arg, len(ref values), reader_remaining(ref r, data))?
+            let frame = ^read_frame(major, arg, len(ref values), reader_remaining(ref r, data))
             Array::push(mut frames, frame)
         } else {
-            Array::push(mut values, read_scalar(mut r, data, major, head.additional, arg)?)
+            Array::push(mut values, ^read_scalar(mut r, data, major, head.additional, arg))
         }
         per 0..len(ref frames) {
             let Some(frame) = Array::last(ref frames) else { leave }
             if len(ref values) - frame.start < frame.count { leave }
-            let val = build_container(ref values, frame)?
+            let val = ^build_container(ref values, frame)
             Array::truncate(mut values, frame.start)
             Array::push(mut values, val)
             let _ = Array::pop(mut frames)
@@ -793,19 +793,19 @@ pub fn to_value<T>(val: T) -> !<Value, Error> {
             Some(inner) -> to_value(inner)
             None -> Ok(Value::Null)
         }
-        <[]let E> -> Ok(Value::Array([per val as elem -> to_value(elem)?]))
-        <[str: let V]> -> Ok(Value::Map([per val as (k, v) -> (Value::Text(k), to_value(v)?)]))
+        <[]let E> -> Ok(Value::Array([per val as elem -> ^to_value(elem)]))
+        <[str: let V]> -> Ok(Value::Map([per val as (k, v) -> (Value::Text(k), ^to_value(v))]))
         <_::(.{ .. })> -> {
             let mut pairs: [](Value, Value) = []
             meta per Meta::fields(<T>) as f {
-                Array::push(mut pairs, (Value::Text(f.key), to_value<T._.[f.key]>(val._.[f.key])?))
+                Array::push(mut pairs, (Value::Text(f.key), ^to_value<T._.[f.key]>(val._.[f.key])))
             }
             Ok(Value::Map(Array::concat([], ref pairs)))
         }
         <.{ .. }> -> {
             let mut pairs: [](Value, Value) = []
             meta per Meta::fields(<T>) as f {
-                Array::push(mut pairs, (Value::Text(f.key), to_value<T.[f.key]>(val.[f.key])?))
+                Array::push(mut pairs, (Value::Text(f.key), ^to_value<T.[f.key]>(val.[f.key])))
             }
             Ok(Value::Map(Array::concat([], ref pairs)))
         }
@@ -813,13 +813,13 @@ pub fn to_value<T>(val: T) -> !<Value, Error> {
             let inner: Inner = val._
             to_value(inner)
         }
-        _ -> meta Meta::compile_error("Cbor::to_value does not support this type")
+        _ -> meta(Meta::compile_error("Cbor::to_value does not support this type"))
     }
 }
 
 -- Deterministically encodes any supported Ril value to RFC 8949 CBOR bytes.
 pub fn encode<T>(val: T) -> !<bytes, Error> {
-    let v = to_value(val)?
+    let v = ^to_value(val)
     encode_value(v)
 }
 
@@ -886,11 +886,11 @@ fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
         <Value> -> Ok(val)
         <?let U> -> match val {
             Value::Null -> Ok(None)
-            _ -> Ok(Some(from_value_at<U>(val, path)?))
+            _ -> Ok(Some(^from_value_at<U>(val, path)))
         }
         <[]let E> -> match val {
             Value::Array(items) ->
-                Ok([per 0..len(items) as i -> from_value_at<E>(items[i], "{path}[{i}]")?])
+                Ok([per 0..len(items) as i -> ^from_value_at<E>(items[i], "{path}[{i}]")])
             _ -> Err(Error::TypeMismatch(path, "array", kind_name(val)))
         }
         <[str: let V]> -> match val {
@@ -900,7 +900,7 @@ fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
                     per pairs as pair {
                         let (k, v) = pair
                         match k {
-                            Value::Text(ks) -> out[ks] = from_value_at<V>(v, "{path}.{ks}")?
+                            Value::Text(ks) -> out[ks] = ^from_value_at<V>(v, "{path}.{ks}")
                             _ -> return Err(Error::TypeMismatch(path, "text map key", kind_name(k)))
                         }
                     }
@@ -916,8 +916,8 @@ fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
                     pairs,
                     f.key,
                 ) {
-                    Some(fv) -> from_value_at<T._.[f.key]>(fv, "{path}.{f.key}")?
-                    None -> decode_missing<T._.[f.key]>("{path}.{f.key}")?
+                    Some(fv) -> ^from_value_at<T._.[f.key]>(fv, "{path}.{f.key}")
+                    None -> ^decode_missing<T._.[f.key]>("{path}.{f.key}")
                 } }
                 Ok(T::(rec))
             }
@@ -927,14 +927,14 @@ fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
             Value::Map(pairs) ->
                 Ok(
                     .{ per Meta::fields(<T>) as f -> (f.key): match find_text_key(pairs, f.key) {
-                        Some(fv) -> from_value_at<T.[f.key]>(fv, "{path}.{f.key}")?
-                        None -> decode_missing<T.[f.key]>("{path}.{f.key}")?
+                        Some(fv) -> ^from_value_at<T.[f.key]>(fv, "{path}.{f.key}")
+                        None -> ^decode_missing<T.[f.key]>("{path}.{f.key}")
                     } }
                 )
             _ -> Err(Error::TypeMismatch(path, "map", kind_name(val)))
         }
-        <_::(let Inner)> -> Ok(T::(from_value_at<Inner>(val, path)?))
-        _ -> meta Meta::compile_error("Cbor::from_value does not support this type")
+        <_::(let Inner)> -> Ok(T::(^from_value_at<Inner>(val, path)))
+        _ -> meta(Meta::compile_error("Cbor::from_value does not support this type"))
     }
 }
 
@@ -945,6 +945,6 @@ pub fn from_value<T>(val: Value) -> !<T, Error> {
 
 -- Decodes RFC 8949 CBOR bytes directly into type `T` via `Meta` reflection.
 pub fn decode<T>(data: bytes) -> !<T, Error> {
-    let val = decode_value(data)?
+    let val = ^decode_value(data)
     from_value<T>(val)
 }

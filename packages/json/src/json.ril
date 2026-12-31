@@ -133,7 +133,7 @@ mut fn parse_hex4(mut c: Bytes::Cursor) -> !<int, Error> {
 
 mut fn parse_unicode_escape(mut c: Bytes::Cursor) -> !<str, Error> {
     let start = Bytes::Cursor::position(ref c)
-    let cp = parse_hex4(mut c)?
+    let cp = ^parse_hex4(mut c)
     if !in(cp, 0xD800..=0xDBFF) {
         let Some(s) = String::from_scalar(cp) else {
             return Err(Error::Syntax(start, "invalid Unicode scalar in JSON string"))
@@ -147,7 +147,7 @@ mut fn parse_unicode_escape(mut c: Bytes::Cursor) -> !<str, Error> {
         ))
     }
     let lo_pos = Bytes::Cursor::position(ref c)
-    let lo = parse_hex4(mut c)?
+    let lo = ^parse_hex4(mut c)
     if !in(lo, 0xDC00..=0xDFFF) {
         return Err(Error::Syntax(lo_pos, "invalid low surrogate in JSON string"))
     }
@@ -178,14 +178,14 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, Error> {
         match {
             ch == '"' -> {
                 if pos > seg_start {
-                    String::Builder::push(mut b, parse_segment(data, seg_start, pos)?)
+                    String::Builder::push(mut b, ^parse_segment(data, seg_start, pos))
                 }
                 Bytes::Cursor::set_position(mut c, pos + 1)
                 return Ok(String::Builder::finish(ref b))
             }
             ch == '\\' -> {
                 if pos > seg_start {
-                    String::Builder::push(mut b, parse_segment(data, seg_start, pos)?)
+                    String::Builder::push(mut b, ^parse_segment(data, seg_start, pos))
                 }
                 let esc_pos = pos + 1
                 if esc_pos >= n {
@@ -204,7 +204,7 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, Error> {
                     't' -> String::Builder::push(mut b, "\t")
                     'u' -> {
                         Bytes::Cursor::set_position(mut c, next_pos)
-                        String::Builder::push(mut b, parse_unicode_escape(mut c)?)
+                        String::Builder::push(mut b, ^parse_unicode_escape(mut c))
                         next_pos = Bytes::Cursor::position(ref c)
                     }
                     _ -> return Err(Error::Syntax(esc_pos, "invalid JSON escape sequence"))
@@ -271,7 +271,7 @@ mut fn parse_scalar(mut c: Bytes::Cursor, ch: int, pos: U62) -> !<Value, Error> 
             } else {
                 Err(Error::Syntax(pos, "invalid literal"))
             }
-        '"' -> Ok(Value::Str(parse_string(mut c)?))
+        '"' -> Ok(Value::Str(^parse_string(mut c)))
         '-' | '0'..='9' -> parse_number(mut c)
         _ -> Err(Error::Syntax(pos, "unexpected JSON token"))
     }
@@ -282,12 +282,12 @@ mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, Error> {
     let max_steps = 2 * (len(c._.data) - Bytes::Cursor::position(ref c)) + 4
     per 0..max_steps, ParseStep::WantValue as state {
         match state {
-            ParseStep::WantValue -> step_want_value()?
+            ParseStep::WantValue -> ^step_want_value()
             ParseStep::AfterValue(val) -> {
                 if len(ref ps.frames) == 0 {
                     return Ok(val)
                 }
-                step_after_value(val)?
+                ^step_after_value(val)
             }
         }
     }
@@ -330,7 +330,7 @@ where
                     let empty: [str: Value] = [:]
                     return Ok(ParseStep::AfterValue(Value::Object(empty)))
                 }
-                let key = parse_string(mut c)?
+                let key = ^parse_string(mut c)
                 skip_ws(mut c)
                 if !Bytes::Cursor::consume_byte(mut c, ':') {
                     return Err(Error::Syntax(
@@ -346,7 +346,7 @@ where
                 )
                 Ok(ParseStep::WantValue)
             }
-            _ -> Ok(ParseStep::AfterValue(parse_scalar(mut c, ch, pos)?))
+            _ -> Ok(ParseStep::AfterValue(^parse_scalar(mut c, ch, pos)))
         }
     }
 
@@ -404,7 +404,7 @@ where
         }
         if Bytes::Cursor::consume_byte(mut c, ',') {
             skip_ws(mut c)
-            let next_key = parse_string(mut c)?
+            let next_key = ^parse_string(mut c)
             skip_ws(mut c)
             if !Bytes::Cursor::consume_byte(mut c, ':') {
                 return Err(Error::Syntax(
@@ -426,7 +426,7 @@ where
 -- Parses a UTF-8 JSON document into `Json::Value`.
 pub fn parse(text: str) -> !<Value, Error> {
     let mut c = Bytes::Cursor::create(String::encode_utf8(text))
-    let val = parse_value(mut c)?
+    let val = ^parse_value(mut c)
     skip_ws(mut c)
     if !Bytes::Cursor::is_eof(ref c) {
         return Err(Error::TrailingInput(Bytes::Cursor::position(ref c)))
@@ -673,20 +673,20 @@ mut fn encode_record_field<FieldTy>(
             match pv {
                 Patch::Absent -> ()
                 Patch::Null -> obj[wire_key] = Value::Null
-                Patch::Set(inner) -> obj[wire_key] = to_value(inner, omit_none: child_omit)?
+                Patch::Set(inner) -> obj[wire_key] = ^to_value(inner, omit_none: child_omit)
             }
         }
         <?let U> -> {
             let ov: ?U = fval
             match ov {
-                Some(inner) -> obj[wire_key] = to_value(inner, omit_none: child_omit)?
+                Some(inner) -> obj[wire_key] = ^to_value(inner, omit_none: child_omit)
                 None ->
                     if !field_omit {
                         obj[wire_key] = Value::Null
                     }
             }
         }
-        _ -> obj[wire_key] = to_value(fval, omit_none: child_omit)?
+        _ -> obj[wire_key] = ^to_value(fval, omit_none: child_omit)
     }
     Ok()
 }
@@ -702,53 +702,53 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> !<Value, Error> {
     let tree = meta match <T> {
         <bool> -> Value::Bool(val)
         <int> -> Value::Int(val)
-        <f32> -> float_value(Float::to_f64(val))?
-        <f64> -> float_value(val)?
+        <f32> -> ^float_value(Float::to_f64(val))
+        <f64> -> ^float_value(val)
         <str> -> Value::Str(val)
-        <bytes> -> Value::Str(Base64::encode(val) |> Result::map_error(\e -> Error::Base64(e))?)
+        <bytes> -> Value::Str(Base64::encode(val) |> ^Result::map_error(\e -> Error::Base64(e)))
         <()> -> Value::Null
         <Value> -> val
         <?let U> -> match val {
-            Some(inner) -> to_value(inner, omit_none: omit_none)?
+            Some(inner) -> ^to_value(inner, omit_none: omit_none)
             None -> Value::Null
         }
         <Patch<let U>> -> match val {
-            Patch::Set(inner) -> to_value(inner, omit_none: omit_none)?
+            Patch::Set(inner) -> ^to_value(inner, omit_none: omit_none)
             Patch::Null | Patch::Absent -> Value::Null
         }
-        <Set<let E>> -> Value::Array([per val as elem -> to_value(elem, omit_none: omit_none)?])
-        <[]let E> -> Value::Array([per val as elem -> to_value(elem, omit_none: omit_none)?])
+        <Set<let E>> -> Value::Array([per val as elem -> ^to_value(elem, omit_none: omit_none)])
+        <[]let E> -> Value::Array([per val as elem -> ^to_value(elem, omit_none: omit_none)])
         <[str: let V]> ->
-            Value::Object([per val as (k, v) -> k: to_value(v, omit_none: omit_none)?])
+            Value::Object([per val as (k, v) -> k: ^to_value(v, omit_none: omit_none)])
         <(..)> -> {
             let frozen = {
                 let mut items: []Value = []
                 meta per 0..Meta::tuple_arity(<T>) as i {
-                    Array::push(mut items, to_value<T.[i]>(val.[i], omit_none: omit_none)?)
+                    Array::push(mut items, ^to_value<T.[i]>(val.[i], omit_none: omit_none))
                 }
                 items
             }
             Value::Array(frozen)
         }
         <_::(.{ .. })> -> {
-            let type_omit = omit_none || meta attr_has_omit_none(Meta::attributes(<T>, <Attr>))
+            let type_omit = omit_none || meta(attr_has_omit_none(Meta::attributes(<T>, <Attr>)))
             let frozen = {
                 let mut obj: [str: Value] = [:]
                 meta per Meta::fields(<T>) as f {
                     meta if !attr_has_skip(Meta::attributes(<T._.[f.key]>, <Attr>)) {
-                        let wire_key = meta attr_rename(
+                        let wire_key = meta(attr_rename(
                             Meta::attributes(<T._.[f.key]>, <Attr>),
                             f.key,
-                        )
+                        ))
                         let field_omit = type_omit ||
-                            meta attr_has_omit_none(Meta::attributes(<T._.[f.key]>, <Attr>))
-                        encode_record_field<T._.[f.key]>(
+                            meta(attr_has_omit_none(Meta::attributes(<T._.[f.key]>, <Attr>)))
+                        ^encode_record_field<T._.[f.key]>(
                             mut obj,
                             wire_key,
                             val._.[f.key],
                             field_omit,
                             type_omit,
-                        )?
+                        )
                     }
                 }
                 obj
@@ -759,13 +759,13 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> !<Value, Error> {
             let frozen = {
                 let mut obj: [str: Value] = [:]
                 meta per Meta::fields(<T>) as f {
-                    encode_record_field<T.[f.key]>(
+                    ^encode_record_field<T.[f.key]>(
                         mut obj,
                         f.key,
                         val.[f.key],
                         omit_none,
                         omit_none,
-                    )?
+                    )
                 }
                 obj
             }
@@ -773,16 +773,16 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> !<Value, Error> {
         }
         <_::(let Inner)> -> {
             let inner: Inner = val._
-            to_value(inner, omit_none: omit_none)?
+            ^to_value(inner, omit_none: omit_none)
         }
         <_::{ .. }> ->
-            (match val {
+            ^(match val {
                 meta per Meta::sum_cases(<T>) as c {
                     T::[c.tag](payload) -> {
-                        let wire_tag = meta attr_rename(
+                        let wire_tag = meta(attr_rename(
                             Meta::attributes(<T::[c.tag]>, <Attr>),
                             c.tag,
-                        )
+                        ))
                         meta if c.arity == 0 {
                             Ok(Value::Str(wire_tag))
                         } else {
@@ -791,15 +791,15 @@ pub fn to_value<T>(val: T, omit_none: bool = false) -> !<Value, Error> {
                         }
                     }
                 }
-            })?
-        _ -> meta Meta::compile_error("Json::to_value does not support this type")
+            })
+        _ -> meta(Meta::compile_error("Json::to_value does not support this type"))
     }
     Ok(tree)
 }
 
 -- Serializes a typed Ril value, reporting non-finite numbers and Base64 failures.
 pub fn encode<T>(val: T, pretty: bool = false, omit_none: bool = false) -> !<str, Error> {
-    let tree = to_value(val, omit_none: omit_none)?
+    let tree = ^to_value(val, omit_none: omit_none)
     Ok(stringify(tree, pretty: pretty))
 }
 
@@ -866,18 +866,18 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, Error> {
         <Value> -> Ok(val)
         <?let U> -> match val {
             Value::Null -> Ok(None)
-            _ -> Ok(Some(from_value_at<U>(val, path, strict)?))
+            _ -> Ok(Some(^from_value_at<U>(val, path, strict)))
         }
         <Patch<let U>> -> match val {
             Value::Null -> Ok(Patch::Null)
-            _ -> Ok(Patch::Set(from_value_at<U>(val, path, strict)?))
+            _ -> Ok(Patch::Set(^from_value_at<U>(val, path, strict)))
         }
         <Set<let E>> -> match val {
             Value::Array(items) -> {
                 let frozen = {
                     let mut out: Set<E> = Set::create<E>()
                     per 0..len(items) as i {
-                        let elem = from_value_at<E>(items[i], "{path}[{i}]", strict)?
+                        let elem = ^from_value_at<E>(items[i], "{path}[{i}]", strict)
                         Set::insert(mut out, elem)
                     }
                     out
@@ -888,17 +888,17 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, Error> {
         }
         <[]let E> -> match val {
             Value::Array(items) ->
-                Ok([per 0..len(items) as i -> from_value_at<E>(items[i], "{path}[{i}]", strict)?])
+                Ok([per 0..len(items) as i -> ^from_value_at<E>(items[i], "{path}[{i}]", strict)])
             _ -> Err(Error::TypeMismatch(path, "array", kind_name(val)))
         }
         <[str: let V]> -> match val {
             Value::Object(obj) ->
-                Ok([per obj as (k, v) -> k: from_value_at<V>(v, "{path}.{k}", strict)?])
+                Ok([per obj as (k, v) -> k: ^from_value_at<V>(v, "{path}.{k}", strict)])
             _ -> Err(Error::TypeMismatch(path, "object", kind_name(val)))
         }
         <(..)> -> match val {
             Value::Array(items) -> {
-                let expected_len = meta Meta::tuple_arity(<T>)
+                let expected_len = meta(Meta::tuple_arity(<T>))
                 if len(items) != expected_len {
                     return Err(Error::InvalidValue(
                         path,
@@ -909,7 +909,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, Error> {
                     let Some(elem_val) = items?[i] else {
                         return Err(Error::MissingField("{path}[{i}]"))
                     }
-                    from_value_at<T.[i]>(elem_val, "{path}[{i}]", strict)?
+                    ^from_value_at<T.[i]>(elem_val, "{path}[{i}]", strict)
                 })
                 Ok(tup)
             }
@@ -917,20 +917,20 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, Error> {
         }
         <_::(.{ .. })> -> match val {
             Value::Object(obj) -> {
-                let enforce_strict = strict || meta attr_has_strict(Meta::attributes(<T>, <Attr>))
+                let enforce_strict = strict || meta(attr_has_strict(Meta::attributes(<T>, <Attr>)))
                 if enforce_strict {
-                    let allowed = meta nominal_allowed_keys(<T>)
-                    check_unknown_keys(obj, allowed, path)?
+                    let allowed = meta(nominal_allowed_keys(<T>))
+                    ^check_unknown_keys(obj, allowed, path)
                 }
                 let raw = .{ per Meta::fields(<T>) as f -> (f.key): {
-                    let wire_key = meta attr_rename(
+                    let wire_key = meta(attr_rename(
                         Meta::attributes(<T._.[f.key]>, <Attr>),
                         f.key,
-                    )
+                    ))
                     let field_path = "{path}.{wire_key}"
                     meta if attr_has_skip(Meta::attributes(<T._.[f.key]>, <Attr>)) {
                         meta if f.has_default {
-                            match meta Meta::default_value(<T>, f.key) {
+                            match meta(Meta::default_value(<T>, f.key)) {
                                 Some(d) -> d
                                 None ->
                                     return Err(Error::InvalidValue(
@@ -939,16 +939,16 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, Error> {
                                     ))
                             }
                         } else {
-                            decode_missing_field<T._.[f.key]>(field_path)?
+                            ^decode_missing_field<T._.[f.key]>(field_path)
                         }
                     } else {
-                        let aliases = meta attr_aliases(Meta::attributes(<T._.[f.key]>, <Attr>))
+                        let aliases = meta(attr_aliases(Meta::attributes(<T._.[f.key]>, <Attr>)))
                         match lookup_field(obj, wire_key, aliases) {
                             Some(field_val) ->
-                                from_value_at<T._.[f.key]>(field_val, field_path, strict)?
+                                ^from_value_at<T._.[f.key]>(field_val, field_path, strict)
                             None ->
                                 meta if f.has_default {
-                                    match meta Meta::default_value(<T>, f.key) {
+                                    match meta(Meta::default_value(<T>, f.key)) {
                                         Some(d) -> d
                                         None ->
                                             return Err(Error::InvalidValue(
@@ -957,7 +957,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, Error> {
                                             ))
                                     }
                                 } else {
-                                    decode_missing_field<T._.[f.key]>(field_path)?
+                                    ^decode_missing_field<T._.[f.key]>(field_path)
                                 }
                         }
                     }
@@ -969,14 +969,14 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, Error> {
         <.{ .. }> -> match val {
             Value::Object(obj) -> {
                 if strict {
-                    let allowed = meta Meta::field_keys(<T>)
-                    check_unknown_keys(obj, allowed, path)?
+                    let allowed = meta(Meta::field_keys(<T>))
+                    ^check_unknown_keys(obj, allowed, path)
                 }
                 let raw = .{ per Meta::fields(<T>) as f -> (f.key): {
                     let field_path = "{path}.{f.key}"
                     match obj?[f.key] {
-                        Some(field_val) -> from_value_at<T.[f.key]>(field_val, field_path, strict)?
-                        None -> decode_missing_field<T.[f.key]>(field_path)?
+                        Some(field_val) -> ^from_value_at<T.[f.key]>(field_val, field_path, strict)
+                        None -> ^decode_missing_field<T.[f.key]>(field_path)
                     }
                 } }
                 Ok(raw)
@@ -984,12 +984,12 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, Error> {
             _ -> Err(Error::TypeMismatch(path, "object", kind_name(val)))
         }
         <_::(let Inner)> -> {
-            let inner = from_value_at<Inner>(val, path, strict)?
+            let inner = ^from_value_at<Inner>(val, path, strict)
             Ok(T::(inner))
         }
         <_::{ .. }> -> {
             meta per Meta::sum_cases(<T>) as c {
-                let wire_tag = meta attr_rename(Meta::attributes(<T::[c.tag]>, <Attr>), c.tag)
+                let wire_tag = meta(attr_rename(Meta::attributes(<T::[c.tag]>, <Attr>), c.tag))
                 meta if c.arity == 0 {
                     if let Value::Str(s) = val && s == wire_tag {
                         return Ok(T::[c.tag])
@@ -999,14 +999,14 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, Error> {
                         len(obj) == 1 &&
                         let Some(payload_val) = obj?[wire_tag] {
                         let field_path = "{path}.{wire_tag}"
-                        let payload = from_value_at<T.[c.tag]>(payload_val, field_path, strict)?
+                        let payload = ^from_value_at<T.[c.tag]>(payload_val, field_path, strict)
                         return Ok(T::[c.tag](payload))
                     }
                 }
             }
             Err(Error::InvalidVariant(path, "unrecognized sum variant (got {kind_name(val)})"))
         }
-        _ -> meta Meta::compile_error("Json::from_value does not support this type")
+        _ -> meta(Meta::compile_error("Json::from_value does not support this type"))
     }
 }
 
@@ -1020,7 +1020,7 @@ pub fn decode<T>(text: str, strict: bool = false) -> !<T, Error> {
     meta match <T> {
         <Value> -> parse(text)
         _ -> {
-            let val = parse(text)?
+            let val = ^parse(text)
             from_value<T>(val, strict: strict)
         }
     }
@@ -1070,7 +1070,7 @@ pub fn at(val: Value, pointer: str) -> ?Value {
             Value::Array(items) -> Option::and_then(Int::parse(seg), \idx -> items?[idx])
             _ -> None
         }
-        next?
+        ^next
     })
 }
 
@@ -1142,7 +1142,7 @@ pub fn set<T>(obj: Value, key: str, val: T) -> !<Value, Error> {
     let Value::Object(m) = obj else {
         return Err(Error::TypeMismatch("$", "object", kind_name(obj)))
     }
-    let child = to_value(val)?
+    let child = ^to_value(val)
     Ok(Value::Object(m |> derive(d) { d[key] = child }))
 }
 
@@ -1164,6 +1164,6 @@ pub fn push<T>(arr: Value, val: T) -> !<Value, Error> {
     let Value::Array(items) = arr else {
         return Err(Error::TypeMismatch("$", "array", kind_name(arr)))
     }
-    let child = to_value(val)?
+    let child = ^to_value(val)
     Ok(Value::Array(items |> derive(d) { Array::push(mut d, child) }))
 }

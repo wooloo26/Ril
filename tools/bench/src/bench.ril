@@ -67,7 +67,7 @@ fn run_one(
         runs: cfg._.runs,
         gc_stats: cfg._.gc_stats,
     })
-    let m = Common::run_ril_entry(run_cfg, exe, entry)?
+    let m = ^Common::run_ril_entry(run_cfg, exe, entry)
     Ok(BenchResult::(.{
         name: entry._.key,
         suite: entry._.suite,

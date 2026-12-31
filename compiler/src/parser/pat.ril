@@ -41,9 +41,9 @@ pkg fn parse_pattern_for_in_let(allow_typed: bool) @Parser -> !<PatternId, Diagn
 }
 
 fn parse_pattern_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
-    let guard = State::enter_nested()?
+    let guard = ^State::enter_nested()
     defer State::exit_nested(guard)
-    let first = parse_pattern_atom_ctx(ctx)?
+    let first = ^parse_pattern_atom_ctx(ctx)
     let alt_ctx = PatternCtx.{
         modified: ctx.modified,
         allow_typed: ctx.allow_typed,
@@ -56,7 +56,7 @@ fn parse_pattern_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
         loop @diverge {
             if State::eat_text("|") {
                 State::skip_lines()
-                Array::push(mut alts, parse_pattern_atom_ctx(alt_ctx)?)
+                Array::push(mut alts, ^parse_pattern_atom_ctx(alt_ctx))
                 State::layout()
                 State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Pipe))
                 recur()
@@ -82,14 +82,14 @@ fn finish_typed_pattern(
 ) @Parser -> !<PatternId, Diagnostic> {
     if allow_typed && State::eat_text(":") {
         State::skip_lines()
-        let ty = Ty::parse_ty()?
+        let ty = ^Ty::parse_ty()
         return Ok(Parser::add_pattern(
             State::join_last(start),
             Pattern::Typed(base, ty),
         ))
     }
     if allow_typed && State::is_text("|>") {
-        let ty = Ty::parse_guard_only_type()?
+        let ty = ^Ty::parse_guard_only_type()
         return Ok(Parser::add_pattern(
             State::join_last(start),
             Pattern::Typed(base, ty),
@@ -105,10 +105,10 @@ fn parse_range_pattern(
     let kind = if State::is_text("..") || State::is_text("..=") {
         let (op_txt, _) = State::bump_text_span()
         State::skip_lines()
-        let end = ParseExpr::parse_range_bound_expr()?
+        let end = ^ParseExpr::parse_range_bound_expr()
         Pattern::RangePat(None, Some(end), op_txt == "..=")
     } else {
-        let lo = ParseExpr::parse_range_bound_expr()?
+        let lo = ^ParseExpr::parse_range_bound_expr()
         let (op_txt, op_sp) = State::bump_text_span()
         let inclusive = op_txt == "..="
         let cur_t = State::text()
@@ -129,7 +129,7 @@ fn parse_range_pattern(
             None
         } else {
             State::skip_lines()
-            Some(ParseExpr::parse_range_bound_expr()?)
+            Some(^ParseExpr::parse_range_bound_expr())
         }
         Pattern::RangePat(Some(lo), end, inclusive)
     }
@@ -160,7 +160,7 @@ fn parse_positional_pattern_item() @Parser -> !<PatternId, Diagnostic> {
 }
 
 fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
-    let path = ParsePath::parse_path(Angle::TypeAngle, false)?
+    let path = ^ParsePath::parse_path(Angle::TypeAngle, false)
     match {
         State::is_text("::") && State::next_text() == "(" -> {
             if !State::tight_text("::") {
@@ -178,11 +178,11 @@ fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
                     "nominal wrap pattern requires tightly attached '::('",
                 ))
             }
-            State::open_delim("(", ")", Layout::List)?
-            let items = State::parse_list(
+            ^State::open_delim("(", ")", Layout::List)
+            let items = ^State::parse_list(
                 ")",
                 parse_positional_pattern_item,
-            )?
+            )
             Ok(Pattern::Wrap(path, items))
         }
         State::is_text("::") && State::next_text() == "[" -> {
@@ -201,13 +201,13 @@ fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
                     "dynamic variant pattern requires tightly attached '::['",
                 ))
             }
-            State::open_delim("[", "]", Layout::List)?
-            let tag = ParseExpr::parse_expr()?
+            ^State::open_delim("[", "]", Layout::List)
+            let tag = ^ParseExpr::parse_expr()
             State::skip_lines()
-            State::close_delim("]")?
+            ^State::close_delim("]")
             let payload: ?PatternId = if State::tight_text("(") {
-                let lp = State::open_delim("(", ")", Layout::List)?
-                let items = State::parse_list(")", parse_positional_pattern_item)?
+                let lp = ^State::open_delim("(", ")", Layout::List)
+                let items = ^State::parse_list(")", parse_positional_pattern_item)
                 let n = len(items)
                 if n > 1 {
                     return Err(Diag::error(
@@ -227,11 +227,11 @@ fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
             Ok(Pattern::DynamicConstructor(path, tag, payload))
         }
         State::tight_text("(") -> {
-            State::open_delim("(", ")", Layout::List)?
-            let items = State::parse_list(
+            ^State::open_delim("(", ")", Layout::List)
+            let items = ^State::parse_list(
                 ")",
                 parse_positional_pattern_item,
-            )?
+            )
             Ok(Pattern::Constructor(path, Some(items)))
         }
         State::tight_text(".{{") -> Err(Diag::error(
@@ -241,9 +241,9 @@ fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
         ))
         State::eat_text("as") -> {
             let ty = Parser::add_ty(path._.span, TypeNode::Named(path))
-            let guard = State::enter_nested()?
+            let guard = ^State::enter_nested()
             defer State::exit_nested(guard)
-            let binding = parse_pattern_atom(true)?
+            let binding = ^parse_pattern_atom(true)
             Ok(Pattern::Subset(ty, binding))
         }
         _ -> Ok(Pattern::Constructor(path, None))
@@ -268,18 +268,18 @@ fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
             Pattern::Wildcard
         }
         tok_txt == "<" -> {
-            State::open_delim("<", ">", Layout::List)?
-            let ty = Ty::parse_type_expr(true)?
+            ^State::open_delim("<", ">", Layout::List)
+            let ty = ^Ty::parse_type_expr(true)
             State::skip_lines()
-            State::close_delim(">")?
+            ^State::close_delim(">")
             Pattern::TypePat(ty)
         }
         tok_txt == "(" -> {
-            State::open_delim("(", ")", Layout::List)?
-            let children = State::parse_list(
+            ^State::open_delim("(", ")", Layout::List)
+            let children = ^State::parse_list(
                 ")",
                 parse_positional_pattern_item,
-            )?
+            )
             let n_ch = len(children)
             match {
                 n_ch == 0 -> Pattern::Unit
@@ -292,12 +292,12 @@ fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
         }
         tok_txt == "[" || is_str_slice -> {
             let is_text = State::eat_text("str")
-            State::open_delim("[", "]", Layout::List)?
-            let elems = State::parse_list("]", \-> {
+            ^State::open_delim("[", "]", Layout::List)
+            let elems = ^State::parse_list("]", \-> {
                 if State::eat_text("..") {
                     let r_start = State::last_span()
                     let name = if State::at_kind(Kind::Ident(IdentKind::Value)) {
-                        Some(State::parse_name(Some(Word::Value), false)?)
+                        Some(^State::parse_name(Some(Word::Value), false))
                     } else {
                         None
                     }
@@ -308,16 +308,16 @@ fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
                 } else {
                     parse_pattern(true)
                 }
-            })?
+            })
             Pattern::Slice(is_text, elems)
         }
-        tok_txt == ".{{" -> parse_record_pattern()?
+        tok_txt == ".{{" -> ^parse_record_pattern()
         ctx.modified && is_pattern_storage_start() -> {
-            let storage = ParsePath::parse_storage(false)?
-            let name = State::parse_name(Some(Word::Value), false)?
+            let storage = ^ParsePath::parse_storage(false)
+            let name = ^State::parse_name(Some(Word::Value), false)
             Pattern::Binding(storage, name)
         }
-        _ -> parse_pattern_atom_fallback(start, ctx.allow_range_bind)?
+        _ -> ^parse_pattern_atom_fallback(start, ctx.allow_range_bind)
     }
     let base = Parser::add_pattern(State::join_last(start), kind)
     finish_typed_pattern(start, base, ctx.allow_typed)
@@ -331,17 +331,17 @@ fn parse_pattern_atom_fallback(
     match k {
         Kind::Ident(IdentKind::Pascal) -> parse_pascal_pattern()
         Kind::Ident(IdentKind::Value) -> {
-            let first = State::parse_name(Some(Word::Value), false)?
+            let first = ^State::parse_name(Some(Word::Value), false)
             if allow_range_bind && (State::is_text("..") || State::is_text("..=")) {
                 let (op_txt, _) = State::bump_text_span()
-                let hi = State::parse_name(Some(Word::Value), false)?
+                let hi = ^State::parse_name(Some(Word::Value), false)
                 Ok(Pattern::RangeBind(first, hi, op_txt == "..="))
             } else {
                 Ok(Pattern::Binding(Nodes::plain_storage(), first))
             }
         }
         Kind::StringStart -> {
-            let expr_id = ParseExpr::parse_string()?
+            let expr_id = ^ParseExpr::parse_string()
             match Parser::expr(expr_id)._.value {
                 Expr::LiteralExpr(lit) -> Ok(Pattern::LiteralPat(lit))
                 _ ->
@@ -353,9 +353,9 @@ fn parse_pattern_atom_fallback(
             }
         }
         _ if State::is_text("-") || ParseExpr::is_literal_kind(k) ->
-            Ok(Pattern::LiteralPat(parse_pattern_literal()?))
+            Ok(Pattern::LiteralPat(^parse_pattern_literal()))
         Kind::Keyword(_) | Kind::Primitive(_) -> {
-            State::parse_name(Some(Word::Value), false)?
+            ^State::parse_name(Some(Word::Value), false)
             Err(State::unexpected("expected pattern"))
         }
         _ -> Err(State::unexpected("expected pattern"))
@@ -364,7 +364,7 @@ fn parse_pattern_atom_fallback(
 
 fn parse_pattern_literal() @Parser -> !<Literal, Diagnostic> {
     let minus = State::eat_text("-")
-    let val = ParseExpr::parse_literal()?
+    let val = ^ParseExpr::parse_literal()
     if minus {
         if val._.kind != LiteralKind::Int && val._.kind != LiteralKind::F64 {
             return Err(State::unexpected("minus in pattern must precede a number"))
@@ -375,7 +375,7 @@ fn parse_pattern_literal() @Parser -> !<Literal, Diagnostic> {
 }
 
 fn parse_record_pattern() @Parser -> new !<Pattern, Diagnostic> {
-    State::open_delim(".{{", "}}", Layout::List)?
+    ^State::open_delim(".{{", "}}", Layout::List)
     State::skip_lines()
     let mut fields: []PatternField = []
     var rest = RecordRest::Absent
@@ -384,7 +384,7 @@ fn parse_record_pattern() @Parser -> new !<Pattern, Diagnostic> {
             if State::eat_text("..") {
                 rest =
                     if State::at_kind(Kind::Ident(IdentKind::Value)) {
-                        RecordRest::Bind(State::parse_name(Some(Word::Value), false)?)
+                        RecordRest::Bind(^State::parse_name(Some(Word::Value), false))
                     } else {
                         RecordRest::Ignore
                     }
@@ -392,11 +392,11 @@ fn parse_record_pattern() @Parser -> new !<Pattern, Diagnostic> {
                 State::eat_text(",")
                 State::skip_lines()
             } else {
-                let storage = ParsePath::parse_storage(false)?
-                let name = State::parse_name(Some(Word::Value), false)?
+                let storage = ^ParsePath::parse_storage(false)
+                let name = ^State::parse_name(Some(Word::Value), false)
                 State::skip_lines()
                 let pat = if State::eat_text(":") {
-                    Some(parse_pattern(true)?)
+                    Some(^parse_pattern(true))
                 } else {
                     None
                 }
@@ -409,7 +409,7 @@ fn parse_record_pattern() @Parser -> new !<Pattern, Diagnostic> {
             }
         }
     }
-    State::close_delim("}}")?
+    ^State::close_delim("}}")
     Ok(Pattern::RecordPat(fields, rest))
 }
 

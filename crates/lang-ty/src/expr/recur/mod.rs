@@ -1775,7 +1775,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0707,
                         self.ast(env.ctx.file).expr(body).span,
-                        "bounded loop without 'else' must end every body path with 'recur(...)', 'leave', 'return', '?', or 'panic'; for early value exit add 'else { ... }'",
+                        "bounded loop without 'else' must end every body path with 'recur(...)', 'leave', 'return', '^', or 'panic'. For an early value exit add 'else { ... }'",
                     );
                 }
                 let mut exit_dbm = exit_env.flow.refinements.dbm;

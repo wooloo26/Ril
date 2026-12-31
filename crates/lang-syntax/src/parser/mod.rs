@@ -1234,7 +1234,7 @@ mod tests {
             FileKind::Module,
         );
         must_fail_parse("fn f() -> () { meta[1, 2] }\n", FileKind::Module);
-        must_parse("fn f() -> []int { meta [1, 2] }\n", FileKind::Module);
+        must_parse("fn f() -> []int { meta([1, 2]) }\n", FileKind::Module);
         must_parse(
             "ffi(c) Libc { fn c_abs(x: int) @no(io) -> int }\n",
             FileKind::Module,
@@ -1269,7 +1269,7 @@ mod tests {
             "with ref fn f() @with(E) -> ref Box { x }\n",
             FileKind::Module,
         );
-        must_parse("meta 1 + 2 == 3\n", FileKind::Module);
+        must_parse("meta(1 + 2 == 3)\n", FileKind::Module);
         must_parse(
             "fn f(u: User) -> User { derive u { u.x = 1 } }\n",
             FileKind::Module,
@@ -1334,7 +1334,7 @@ mod tests {
             FileKind::Module,
         );
 
-        // Nominal unwrap `._`, optional `?._`, accessor `\._`/`\?._`, and tight postfix `?`.
+        // Nominal unwrap `._`, optional `?._`, accessor `\._`/`\?._`, and propagation.
         must_parse("fn f(x: Id) -> int { x._ }\n", FileKind::Module);
         must_parse("fn f(x: ?Id) -> ?int { x?._ }\n", FileKind::Module);
         must_parse(

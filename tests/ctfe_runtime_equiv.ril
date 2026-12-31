@@ -34,10 +34,10 @@ fn calc_bigint_r(n: int) -> int {
 }
 
 fn main() -> () {
-    assert(meta calc_arith_m(19, 5) == calc_arith_r(19, 5))
-    assert(meta calc_arith_m(-13, 4) == calc_arith_r(-13, 4))
-    assert(meta calc_bigint_m(42) == calc_bigint_r(42))
-    assert(meta calc_bigint_m(-99) == calc_bigint_r(-99))
+    assert(meta(calc_arith_m(19, 5)) == calc_arith_r(19, 5))
+    assert(meta(calc_arith_m(-13, 4)) == calc_arith_r(-13, 4))
+    assert(meta(calc_bigint_m(42)) == calc_bigint_r(42))
+    assert(meta(calc_bigint_m(-99)) == calc_bigint_r(-99))
 }
 
 -- @case ctfe_runtime_bitwise_and_shifts run-pass backend=both
@@ -54,9 +54,9 @@ fn bits_r(x: int, y: int) -> int {
 }
 
 fn main() -> () {
-    assert(meta bits_m(0xAB, 0x3C) == bits_r(0xAB, 0x3C))
-    assert(meta bits_m(0, 255) == bits_r(0, 255))
-    assert(meta bits_m(12345, 6789) == bits_r(12345, 6789))
+    assert(meta(bits_m(0xAB, 0x3C)) == bits_r(0xAB, 0x3C))
+    assert(meta(bits_m(0, 255)) == bits_r(0, 255))
+    assert(meta(bits_m(12345, 6789)) == bits_r(12345, 6789))
 }
 
 -- @case ctfe_runtime_f64_math run-pass backend=both
@@ -69,9 +69,9 @@ fn poly_r(x: f64) -> f64 {
 }
 
 fn main() -> () {
-    assert(meta poly_m(2.0) == poly_r(2.0))
-    assert(meta poly_m(-0.5) == poly_r(-0.5))
-    assert(meta poly_m(0.0) == poly_r(0.0))
+    assert(meta(poly_m(2.0)) == poly_r(2.0))
+    assert(meta(poly_m(-0.5)) == poly_r(-0.5))
+    assert(meta(poly_m(0.0)) == poly_r(0.0))
 }
 
 -- @case ctfe_runtime_recur_loops_and_recursion run-pass backend=both
@@ -112,10 +112,10 @@ fn gcd_r(a: int, b: int) -> int {
 }
 
 fn main() -> () {
-    assert(meta fib_m(0) == fib_r(0))
-    assert(meta fib_m(12) == fib_r(12))
-    assert(meta fib_m(25) == fib_r(25))
-    assert(meta gcd_m(1071, 462) == gcd_r(1071, 462))
+    assert(meta(fib_m(0)) == fib_r(0))
+    assert(meta(fib_m(12)) == fib_r(12))
+    assert(meta(fib_m(25)) == fib_r(25))
+    assert(meta(gcd_m(1071, 462)) == gcd_r(1071, 462))
 }
 
 -- @case ctfe_runtime_records_tuples_and_derive run-pass backend=both
@@ -139,8 +139,8 @@ fn transform_r(p: Point, dx: int) -> (int, int) {
 
 fn main() -> () {
     let p = Point.{ x: 3, y: 7 }
-    assert(meta transform_m(Point.{ x: 3, y: 7 }, 5) == transform_r(p, 5))
-    assert(meta transform_m(Point.{ x: -4, y: 9 }, 2) == transform_r(Point.{ x: -4, y: 9 }, 2))
+    assert(meta(transform_m(Point.{ x: 3, y: 7 }, 5)) == transform_r(p, 5))
+    assert(meta(transform_m(Point.{ x: -4, y: 9 }, 2)) == transform_r(Point.{ x: -4, y: 9 }, 2))
 }
 
 -- @case ctfe_runtime_arrays_slices_and_maps run-pass backend=both
@@ -197,9 +197,9 @@ fn count_buckets_r() -> int {
 }
 
 fn main() -> () {
-    assert(meta sum_squares_m(6) == sum_squares_r(6))
-    assert(meta sum_squares_m(1) == sum_squares_r(1))
-    assert(meta count_buckets_m() == count_buckets_r())
+    assert(meta(sum_squares_m(6)) == sum_squares_r(6))
+    assert(meta(sum_squares_m(1)) == sum_squares_r(1))
+    assert(meta(count_buckets_m()) == count_buckets_r())
 }
 
 -- @case ctfe_runtime_sums_options_results_and_ranges run-pass backend=both
@@ -278,10 +278,10 @@ fn run_all_r(n: int) -> (int, str, bool) {
 }
 
 fn main() -> () {
-    assert(meta run_all_m(-2) == run_all_r(-2))
-    assert(meta run_all_m(0) == run_all_r(0))
-    assert(meta run_all_m(7) == run_all_r(7))
-    assert(meta run_all_m(42) == run_all_r(42))
+    assert(meta(run_all_m(-2)) == run_all_r(-2))
+    assert(meta(run_all_m(0)) == run_all_r(0))
+    assert(meta(run_all_m(7)) == run_all_r(7))
+    assert(meta(run_all_m(42)) == run_all_r(42))
 }
 
 -- @case ctfe_runtime_strings_and_closures run-pass backend=both
@@ -306,6 +306,6 @@ fn build_label_r(prefix: str, n: int) -> str {
 }
 
 fn main() -> () {
-    assert(meta build_label_m("ok", 4) == build_label_r("ok", 4))
-    assert(meta build_label_m("z", 0) == build_label_r("z", 0))
+    assert(meta(build_label_m("ok", 4)) == build_label_r("ok", 4))
+    assert(meta(build_label_m("z", 0)) == build_label_r("z", 0))
 }

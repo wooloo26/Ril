@@ -65,6 +65,22 @@ impl Parser<'_> {
                 self.bump();
                 self.per_expr(true, start)?
             }
+            "meta" => {
+                self.bump();
+                let value = if self.is("{") {
+                    self.block()?
+                } else if self.is("(") {
+                    self.open("(", ")", Layout::List)?;
+                    self.skip_lines();
+                    let value = self.expr()?;
+                    self.skip_lines();
+                    self.close(")")?;
+                    value
+                } else {
+                    return Err(self.unexpected("expected 'meta(expr)' or 'meta { ... }'"));
+                };
+                Expr::Meta(value)
+            }
             "if" => self.if_expr(false, context)?,
             "in" => self.in_expr()?,
             "derive" => self.derive_expr()?,

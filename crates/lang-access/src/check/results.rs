@@ -433,7 +433,7 @@ impl Analyzer<'_> {
                     self.storage_exit(ctx, &path);
                     let snap = path.snapshot(&value);
                     if snap.origins().any(|origin| origin.draft.is_some()) {
-                        self.error(Code::E0607, site, "draft cannot escape via '?' propagation");
+                        self.error(Code::E0607, site, "draft cannot escape via '^' propagation");
                     }
                     if ctx.runtime && !ctx.probing_defer {
                         ctx.return_values.push(snap);
@@ -450,7 +450,7 @@ impl Analyzer<'_> {
                         .origins()
                         .any(|origin| origin.draft.is_some())
                 {
-                    self.error(Code::E0607, site, "draft cannot escape via '?' propagation");
+                    self.error(Code::E0607, site, "draft cannot escape via '^' propagation");
                 }
                 let transfer = if let Some((ok, _)) = ty.as_result(&self.program.hir)
                     && self.program.is_value(ok)

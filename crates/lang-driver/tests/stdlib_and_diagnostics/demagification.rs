@@ -157,7 +157,7 @@ use std/test::assert
             Code::E0301,
         ),
         (
-            "fn main() -> () { let _ = meta Meta::fields(<int>) }\n",
+            "fn main() -> () { let _ = meta(Meta::fields(<int>)) }\n",
             Stage::Type,
             Code::E0818,
         ),
@@ -187,7 +187,7 @@ use std/test::assert
             Code::E0707,
         ),
         (
-            "fn main() -> () { let _ = meta <int> }\n",
+            "fn main() -> () { let _ = meta(<int>) }\n",
             Stage::Type,
             Code::E0816,
         ),
@@ -197,12 +197,12 @@ use std/test::assert
             Code::E0816,
         ),
         (
-            "fn main() -> () { let mut xs = meta [1, 2]; Array::push(mut xs, 3) }\n",
+            "fn main() -> () { let mut xs = meta([1, 2]); Array::push(mut xs, 3) }\n",
             Stage::Access,
             Code::E0520,
         ),
         (
-            "fn main() -> () { let xs: [mut][]int = meta [[1]]; let _ = xs }\n",
+            "fn main() -> () { let xs: [mut][]int = meta([[1]]); let _ = xs }\n",
             Stage::Access,
             Code::E0522,
         ),
@@ -307,12 +307,12 @@ use std/test::assert
         fn check_len<T |> HasLen>(via x: T) -> int { len(ref x) }
         fn generic_kind<T>(x: Option<T>) -> int {
             let _ = x
-            meta assert(Meta::type_kind(<Option<T>>) == Meta::TypeKind::Sum)
-            meta assert(Meta::type_kind(<Set<T>>) == Meta::TypeKind::Set)
-            meta assert(Meta::is_writable(<Set<T>>))
-            meta assert(Meta::is_composite(<Set<T>>))
+            meta(assert(Meta::type_kind(<Option<T>>) == Meta::TypeKind::Sum))
+            meta(assert(Meta::type_kind(<Set<T>>) == Meta::TypeKind::Set))
+            meta(assert(Meta::is_writable(<Set<T>>)))
+            meta(assert(Meta::is_composite(<Set<T>>)))
             meta if <T> == <str> {
-                meta Meta::compile_error("unreachable str branch")
+                meta(Meta::compile_error("unreachable str branch"))
             } else {
                 meta {
                     loop 1..=4 as i..=end, 0 as sum {
@@ -453,10 +453,10 @@ use std/test::assert
             assert(Custom::size(q0) == 1 && Custom::size(q1) == 2)
 
             assert(generic_kind(Some(1)) == 10)
-            let spaced = meta (1 + 2) * 3
+            let spaced = meta(1 + 2) * 3
             assert(spaced == 9)
-            let slot = meta Meta::Slot::Var
-            let acc = meta Meta::Access::Mut
+            let slot = meta(Meta::Slot::Var)
+            let acc = meta(Meta::Access::Mut)
             assert(slot == Meta::Slot::Var && acc == Meta::Access::Mut)
             Io::println("self-hosted-ok")
         }

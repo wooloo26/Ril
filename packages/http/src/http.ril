@@ -197,10 +197,10 @@ pub fn message(error: Error) -> str {
 pub fn fail_net<T>(err: Net::Error) -> !<T, Error> {
     let r_net: !<T, Net::Error> = Err(err)
     let r_tls: !<T, Tls::Error> = {
-        let v = r_net?
+        let v = ^r_net
         Ok(v)
     }
-    let v = r_tls?
+    let v = ^r_tls
     Ok(v)
 }
 

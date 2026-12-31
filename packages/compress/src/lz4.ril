@@ -89,7 +89,7 @@ sub Block {
         if lit_len >= c15 {
             dst[dp] = 0xF0
             dp += 1
-            dp = write_ext_len(mut dst, dp, lit_len - c15)?
+            dp = ^write_ext_len(mut dst, dp, lit_len - c15)
         } else {
             let tok: U8 = (lit_len << 4) & 0xF0
             dst[dp] = tok
@@ -186,7 +186,7 @@ sub Block {
             dp += 1
 
             if lit_len >= c15 {
-                dp = write_ext_len(mut dst, dp, lit_len - c15)?
+                dp = ^write_ext_len(mut dst, dp, lit_len - c15)
             }
             if lit_len > cap - dp || anchor > slen || lit_len > slen - anchor {
                 return Err(Compress::WireError::BufferTooSmall)
@@ -206,7 +206,7 @@ sub Block {
             dp += 2
 
             if mlen_minus4 >= c15 {
-                dp = write_ext_len(mut dst, dp, mlen_minus4 - c15)?
+                dp = ^write_ext_len(mut dst, dp, mlen_minus4 - c15)
             }
 
             if mlen > slen - pos {
@@ -218,7 +218,7 @@ sub Block {
         }
 
         if anchor < slen {
-            dp = emit_literals_only(ref src, anchor, slen - anchor, mut dst, dp)?
+            dp = ^emit_literals_only(ref src, anchor, slen - anchor, mut dst, dp)
         }
         Ok(dp)
     }
@@ -351,7 +351,7 @@ sub Block {
 pub fn compress_block(src: bytes) -> !<bytes, Compress::Error> {
     let mut dst: []U8 = [per 0..max_compressed_bound(len(src)) -> 0]
     let written = compress_block_slice(src, mut dst)
-        |> Result::map_error(\e -> Compress::Error::Wire(e))?
+        |> ^Result::map_error(\e -> Compress::Error::Wire(e))
     if written > len(ref dst) {
         return Err(Compress::Error::BufferTooSmall)
     }
@@ -362,7 +362,7 @@ fn decode_block(src: bytes, offset: U62, capacity: U62) -> !<bytes, Compress::Er
 where offset <= Len<src> {
     let mut dst: []U8 = [per 0..capacity -> 0]
     let written = decompress_block_range(src, offset, len(src) - offset, mut dst)
-        |> Result::map_error(\e -> Compress::Error::Wire(e))?
+        |> ^Result::map_error(\e -> Compress::Error::Wire(e))
     if written > len(ref dst) {
         return Err(Compress::Error::BufferTooSmall)
     }
@@ -382,7 +382,7 @@ pub fn compress(src: bytes) -> !<bytes, Compress::Error> {
     if slen > U32_MAX {
         return Err(Compress::Error::BufferTooSmall)
     }
-    let block = compress_block(src)?
+    let block = ^compress_block(src)
     let mut header: [8]U8 = [per 0..8 -> 0]
     Endian::write_u32_le(mut header, 0, FRAME_MAGIC)
     Endian::write_u32_le(mut header, 4, slen)
@@ -404,7 +404,7 @@ pub fn decompress(src: bytes, max_output_size: U62 = 67108864) -> !<bytes, Compr
     if expected > max_output_size {
         return Err(Compress::Error::BufferTooSmall)
     }
-    let out = decode_block(src, 8, expected)?
+    let out = ^decode_block(src, 8, expected)
     if len(out) != expected {
         return Err(Compress::Error::CorruptData("decoded LZ4 length mismatch"))
     }

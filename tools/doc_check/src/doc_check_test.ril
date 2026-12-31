@@ -134,7 +134,7 @@ fn toml_tables_arrays_and_errors() -> !<(), str> {
         ],
         "\n",
     )
-    let t = Toml::parse(src)?
+    let t = ^Toml::parse(src)
     assert_eq(Toml::get_str_array(t, "roots"), Some(["SourceFile", "LineComment"]))
     let tool = expect_some(Toml::get_table(t, "tool"))
     let dc = expect_some(Toml::get_table(tool, "doc_check"))

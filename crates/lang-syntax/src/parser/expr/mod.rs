@@ -235,9 +235,12 @@ impl Parser<'_> {
                         }
                         self.derive_expr_piped(left, op_span)?
                     } else {
+                        let propagate = self.eat_kind(Kind::Caret).then_some(self.last);
+                        if propagate.is_some() {
+                            self.skip_lines();
+                        }
                         let target = self.atom(context)?;
-                        let target = self.postfix(target, false, context)?;
-                        let propagate = self.eat_tight_propagate();
+                        let target = self.postfix(target, context)?;
                         Expr::Pipeline {
                             value: left,
                             pipe_span: op_span,
@@ -306,47 +309,13 @@ impl Parser<'_> {
             };
             left = self.ast.add_expr(start.join(self.last), node);
             if power == PIPE {
-                left = self.postfix(left, true, context)?;
+                left = self.postfix(left, context)?;
             }
         }
         Ok(left)
     }
 
-    fn eat_tight_propagate(&mut self) -> bool {
-        if self.tight_kind(Kind::Question)
-            && !self.at_glue(Kind::Question, Kind::Question)
-            && !self.at_glue(Kind::Question, Kind::Dot)
-            && !self.at_glue(Kind::Question, Kind::LBracket)
-        {
-            self.bump();
-            true
-        } else {
-            false
-        }
-    }
-
     fn prefix(&mut self, context: ExprContext) -> Result<ExprId> {
-        if !context.static_only
-            && self.at_kind(Kind::Keyword(Kw::Meta))
-            && !matches!(
-                self.peek_token(1).map(|t| t.kind),
-                Some(Kind::Keyword(Kw::If | Kw::Match | Kw::Per))
-            )
-        {
-            let token = self.bump();
-            if self.tight("[") {
-                return Err(self.error(
-                    Code::E0120,
-                    token.span.join(self.current().span),
-                    "attributes 'meta[...]' only attach to declarations and members; add a space in 'meta [...]' for a compile-time array literal",
-                ));
-            }
-            self.skip_lines();
-            let value = self.expression(UNARY, context)?;
-            return Ok(self
-                .ast
-                .add_expr(token.span.join(self.last), Expr::Meta(value)));
-        }
         if !context.static_only && (self.at_kind(Kind::Keyword(Kw::Ref)) || self.at_shared_mut()) {
             let (op_str, op_span) = if let Some(span) = self.eat_shared_mut() {
                 ("^mut", span)
@@ -356,12 +325,16 @@ impl Parser<'_> {
             let op = Spanned::new(op_str.to_owned(), op_span);
             self.skip_lines();
             let atom = self.atom(context)?;
-            let value = self.postfix(atom, true, context)?;
+            let value = self.postfix(atom, context)?;
             return Ok(self
                 .ast
                 .add_expr(op_span.join(self.last), Expr::Unary { op, value }));
         }
-        if matches!(self.current().kind, Kind::Minus | Kind::Bang | Kind::Tilde) {
+        // ^mut is a mode. A standalone caret at the start of an operand
+        // propagates the entire following unary expression.
+        if matches!(self.current().kind, Kind::Minus | Kind::Bang | Kind::Tilde)
+            || (!context.static_only && self.at_kind(Kind::Caret))
+        {
             let token = self.bump();
             let op = self.owned(token);
             if !context.static_only {
@@ -377,15 +350,10 @@ impl Parser<'_> {
                 .add_expr(token.span.join(self.last), Expr::Unary { op, value }));
         }
         let atom = self.atom(context)?;
-        self.postfix(atom, true, context)
+        self.postfix(atom, context)
     }
 
-    fn postfix(
-        &mut self,
-        mut value: ExprId,
-        propagate: bool,
-        context: ExprContext,
-    ) -> Result<ExprId> {
+    fn postfix(&mut self, mut value: ExprId, context: ExprContext) -> Result<ExprId> {
         loop {
             if !context.static_only {
                 self.layout();
@@ -497,11 +465,6 @@ impl Parser<'_> {
                 };
                 let name = name.clone();
                 self.parse_record_or_mapped(Some(name))?
-            } else if !context.static_only && propagate && self.eat_tight_propagate() {
-                Expr::Unary {
-                    op: Spanned::new("?".to_owned(), self.last),
-                    value,
-                }
             } else if !context.static_only && self.is("\\") {
                 Expr::Call {
                     callee: value,

@@ -2297,20 +2297,20 @@ meta[Sys::Layout::(.{ c: true, packed: true })]
 pub type nom WireHdr(.{ magic |> U8, length |> U32, crc |> U16 })
 
 pub fn layout_metrics() -> U32 {
-    let s1 = meta Meta::size_of(<CPacket>)
-    let a1 = meta Meta::align_of(<CPacket>)
-    let o1_z = meta Meta::offset_of(<CPacket>, "z_tag")
-    let o1_a = meta Meta::offset_of(<CPacket>, "a_val")
-    let o1_m = meta Meta::offset_of(<CPacket>, "m_crc")
+    let s1 = meta(Meta::size_of(<CPacket>))
+    let a1 = meta(Meta::align_of(<CPacket>))
+    let o1_z = meta(Meta::offset_of(<CPacket>, "z_tag"))
+    let o1_a = meta(Meta::offset_of(<CPacket>, "a_val"))
+    let o1_m = meta(Meta::offset_of(<CPacket>, "m_crc"))
 
-    let s2 = meta Meta::size_of(<CacheLine>)
-    let a2 = meta Meta::align_of(<CacheLine>)
+    let s2 = meta(Meta::size_of(<CacheLine>))
+    let a2 = meta(Meta::align_of(<CacheLine>))
 
-    let s3 = meta Meta::size_of(<WireHdr>)
-    let a3 = meta Meta::align_of(<WireHdr>)
-    let o3_m = meta Meta::offset_of(<WireHdr>, "magic")
-    let o3_l = meta Meta::offset_of(<WireHdr>, "length")
-    let o3_c = meta Meta::offset_of(<WireHdr>, "crc")
+    let s3 = meta(Meta::size_of(<WireHdr>))
+    let a3 = meta(Meta::align_of(<WireHdr>))
+    let o3_m = meta(Meta::offset_of(<WireHdr>, "magic"))
+    let o3_l = meta(Meta::offset_of(<WireHdr>, "length"))
+    let o3_c = meta(Meta::offset_of(<WireHdr>, "crc"))
 
     let ok1 = s1 == 12 && a1 == 4 && o1_z == 0 && o1_a == 4 && o1_m == 8
     let ok2 = s2 == 64 && a2 == 64
@@ -2665,7 +2665,7 @@ fn maybe_init(fail: bool) -> !<(), U8> {
 fn open_buf(fill |> U8, fail: bool) @io -> !<Sys::Buffer<U8>, U8> {
     let Ok(mut b) = Sys::Buffer::alloc<U8>(4, fill) else { Sys::exit_immediate(12) }
     defer(b) Sys::Buffer::free(b)
-    maybe_init(fail)?
+    ^maybe_init(fail)
     b[0] = fill
     Ok(b)
 }

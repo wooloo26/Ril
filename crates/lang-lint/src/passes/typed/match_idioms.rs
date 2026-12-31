@@ -18,7 +18,7 @@ use super::{
 };
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum ManualQuestionMarkKind {
+pub(super) enum ManualPropagationKind {
     Result,
     Option,
 }
@@ -90,13 +90,13 @@ fn is_none_return_arm(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, body_id
     is_ctor_path_name(ast, ret_val, "None")
 }
 
-pub(super) fn classify_manual_question_mark(
+pub(super) fn classify_manual_propagation(
     typed: &TypedProgram,
     ast: &Ast,
     scrutinee: ExprId,
     arms: &[lang_syntax::syntax::MatchArm],
     in_option_fn: bool,
-) -> Option<ManualQuestionMarkKind> {
+) -> Option<ManualPropagationKind> {
     if arms.len() != 2 {
         return None;
     }
@@ -114,7 +114,7 @@ pub(super) fn classify_manual_question_mark(
         let rev = is_err_return_arm(ast, a0_pat, a0_body)
             && is_ctor_unit_identity_arm(ast, a1_pat, a1_body, "Ok", ok_is_unit);
         if fwd || rev {
-            return Some(ManualQuestionMarkKind::Result);
+            return Some(ManualPropagationKind::Result);
         }
     }
     if in_option_fn && let Some(inner_ty) = scr_ty.as_option(&typed.hir) {
@@ -124,7 +124,7 @@ pub(super) fn classify_manual_question_mark(
         let rev = is_none_return_arm(ast, a0_pat, a0_body)
             && is_ctor_unit_identity_arm(ast, a1_pat, a1_body, "Some", inner_is_unit);
         if fwd || rev {
-            return Some(ManualQuestionMarkKind::Option);
+            return Some(ManualPropagationKind::Option);
         }
     }
     None
@@ -859,18 +859,22 @@ pub(super) fn check_match_idioms(
         }
     }
 
-    // `manual_question_mark`: `Result` (`Ok(v)/Ok(())/Ok(_)` + `Err(e) -> return Err(e)`)
+    // `manual_propagation`: `Result` (`Ok(v)/Ok(())/Ok(_)` + `Err(e) -> return Err(e)`)
     // and `Option` (`Some(v) -> v` + `None -> return None`, only in `?T`-returning fns).
-    if ctx.may_fire(&registry::MANUAL_QUESTION_MARK)
+    if ctx.may_fire(&registry::MANUAL_PROPAGATION)
         && let Some(kind) =
-            classify_manual_question_mark(typed, ast, scrutinee, arms, flags.in_option_fn)
+            classify_manual_propagation(typed, ast, scrutinee, arms, flags.in_option_fn)
     {
         let msg = match kind {
-            ManualQuestionMarkKind::Result => "trivial `Result` propagation `match` can use `?`",
-            ManualQuestionMarkKind::Option => "trivial `Option` propagation `match` can use `?`",
+            ManualPropagationKind::Result => {
+                "trivial `Result` propagation `match` can use prefix `^`"
+            }
+            ManualPropagationKind::Option => {
+                "trivial `Option` propagation `match` can use prefix `^`"
+            }
         };
-        ctx.report(&registry::MANUAL_QUESTION_MARK, match_span, msg)
-            .with_help(format!("consider replacing with `{scr_txt}?`"));
+        ctx.report(&registry::MANUAL_PROPAGATION, match_span, msg)
+            .with_help(format!("consider replacing with `^({scr_txt})`"));
     }
 
     // `match v { UnitCtor -> true; _ -> false }` → `v == UnitCtor` (and flipped → `v != UnitCtor`)

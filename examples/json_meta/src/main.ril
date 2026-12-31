@@ -68,10 +68,10 @@ fn config_to_json(cfg: ServiceConfig) -> !<Json::Value, Json::Error> {
 
 fn config_from_json(val: Json::Value) -> !<ServiceConfig, str> {
     let raw = .{ per Meta::fields(<ServiceConfig>) as f -> (f.key): match Json::get(val, f.key) {
-        Some(field_val) -> decode_field<ServiceConfig._.[f.key]>(field_val, f.key)?
+        Some(field_val) -> ^decode_field<ServiceConfig._.[f.key]>(field_val, f.key)
         None ->
             meta if f.has_default {
-                match meta Meta::default_value(<ServiceConfig>, f.key) {
+                match meta(Meta::default_value(<ServiceConfig>, f.key)) {
                     Some(d) -> d
                     None -> return Err("missing default for '{f.key}'")
                 }
@@ -166,7 +166,7 @@ fn verify_json_meta_example() -> () {
     Test::assert(wrapped._.tls)
     Test::assert(len(wrapped._.tags) == 3 && wrapped._.tags[2] == "canary")
 
-    -- Sum dynamic variant construction and `meta [...]` match expansion.
+    -- Sum dynamic variant construction and `meta per` match expansion.
     let m0 = Mode::["Standby"]
     let m1 = Mode::["Active"](42)
     let m2 = Mode::["Canary"]("v2", 10)

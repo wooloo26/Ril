@@ -296,7 +296,7 @@ mut fn parse_class(mut p: Parser) -> !<Ast, Error> {
                 let Some(after) = p_peek_at(ref p, 1) &&
                 after != ']' {
                 p._.pos += 1
-                let rng = parse_class_range_end(mut p, lo)?
+                let rng = ^parse_class_range_end(mut p, lo)
                 Array::push(mut ranges, rng)
             } else {
                 Array::push(mut ranges, CharRange::(.{ lo, hi: lo }))
@@ -330,7 +330,7 @@ mut fn parse_atom(mut p: Parser, depth: int) -> !<Ast, Error> {
                 p._.pos += 2
             }
             -- lint: allow(may_abort, may_diverge) -- recursion depth capped at MAX_NESTING_DEPTH (64)
-            let inner = parse_alt(mut p, depth + 1)?
+            let inner = ^parse_alt(mut p, depth + 1)
             match p_next(mut p) {
                 Some(')') -> Ok(inner)
                 _ -> Err(Error::UnclosedGroup)
@@ -354,7 +354,7 @@ mut fn parse_atom(mut p: Parser, depth: int) -> !<Ast, Error> {
 }
 
 mut fn parse_brace_quantifier(mut p: Parser, node: Ast) -> !<Ast, Error> {
-    let min_n = parse_uint_digits(mut p)?
+    let min_n = ^parse_uint_digits(mut p)
     var max_opt: ?int = Some(min_n)
     match p_peek(ref p) {
         Some(',') -> {
@@ -362,7 +362,7 @@ mut fn parse_brace_quantifier(mut p: Parser, node: Ast) -> !<Ast, Error> {
             if let Some('}') = p_peek(ref p) {
                 max_opt = None
             } else {
-                let max_n = parse_uint_digits(mut p)?
+                let max_n = ^parse_uint_digits(mut p)
                 if max_n < min_n {
                     return Err(Error::InvalidQuantifier("max < min in {{m,n}}"))
                 }
@@ -380,7 +380,7 @@ mut fn parse_brace_quantifier(mut p: Parser, node: Ast) -> !<Ast, Error> {
 
 mut fn parse_quantified(mut p: Parser, depth: int) -> !<Ast, Error> {
     -- lint: allow(may_abort, may_diverge) -- recursion depth capped at MAX_NESTING_DEPTH (64)
-    var node = parse_atom(mut p, depth)?
+    var node = ^parse_atom(mut p, depth)
     loop @diverge {
         let Some(ch) = p_peek(ref p) else { leave }
         match ch {
@@ -401,7 +401,7 @@ mut fn parse_quantified(mut p: Parser, depth: int) -> !<Ast, Error> {
             }
             '{' -> {
                 p._.pos += 1
-                node = parse_brace_quantifier(mut p, node)?
+                node = ^parse_brace_quantifier(mut p, node)
                 recur()
             }
             _ -> leave
@@ -418,7 +418,7 @@ mut fn parse_concat(mut p: Parser, depth: int) -> !<Ast, Error> {
             leave
         }
         -- lint: allow(may_abort, may_diverge) -- recursion depth capped at MAX_NESTING_DEPTH (64)
-        let part = parse_quantified(mut p, depth)?
+        let part = ^parse_quantified(mut p, depth)
         Array::push(mut items, part)
         recur()
     }
@@ -435,12 +435,12 @@ mut fn parse_concat(mut p: Parser, depth: int) -> !<Ast, Error> {
 
 mut fn parse_alt(mut p: Parser, depth: int) -> !<Ast, Error> {
     -- lint: allow(may_abort, may_diverge) -- recursion depth capped at MAX_NESTING_DEPTH (64)
-    let first = parse_concat(mut p, depth)?
+    let first = ^parse_concat(mut p, depth)
     let mut branches: []Ast = [first]
     loop @diverge {
         let Some('|') = p_peek(ref p) else { leave }
         p._.pos += 1
-        let next_b = parse_concat(mut p, depth)?
+        let next_b = ^parse_concat(mut p, depth)
         Array::push(mut branches, next_b)
         recur()
     }
@@ -474,29 +474,29 @@ mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) -> !<(), Error> {
     match node {
         Ast::Empty -> Ok()
         Ast::Literal(cp) -> {
-            emit_inst(mut ops, Inst::Literal(cp))?
+            ^emit_inst(mut ops, Inst::Literal(cp))
             Ok()
         }
         Ast::Any -> {
-            emit_inst(mut ops, Inst::AnyNotNewline)?
+            ^emit_inst(mut ops, Inst::AnyNotNewline)
             Ok()
         }
         Ast::StartAnchor -> {
-            emit_inst(mut ops, Inst::StartAnchor)?
+            ^emit_inst(mut ops, Inst::StartAnchor)
             Ok()
         }
         Ast::EndAnchor -> {
-            emit_inst(mut ops, Inst::EndAnchor)?
+            ^emit_inst(mut ops, Inst::EndAnchor)
             Ok()
         }
         Ast::Class(cid) -> {
-            emit_inst(mut ops, Inst::Class(cid))?
+            ^emit_inst(mut ops, Inst::Class(cid))
             Ok()
         }
         Ast::Concat(parts) -> {
             per parts as part {
                 -- lint: allow(may_abort, may_diverge) -- AST depth bounded by MAX_NESTING_DEPTH (64)
-                compile_ast(mut ops, part, depth + 1)?
+                ^compile_ast(mut ops, part, depth + 1)
             }
             Ok()
         }
@@ -508,12 +508,12 @@ mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) -> !<(), Error> {
             let mut end_jumps: []int = []
             per 0..nb as i {
                 if i + 1 == nb {
-                    compile_ast(mut ops, branches[i], depth + 1)?
+                    ^compile_ast(mut ops, branches[i], depth + 1)
                 } else {
-                    let split_pc = emit_inst(mut ops, Inst::Split(0, 0))?
+                    let split_pc = ^emit_inst(mut ops, Inst::Split(0, 0))
                     let branch_start: int = len(ref ops)
-                    compile_ast(mut ops, branches[i], depth + 1)?
-                    let jmp_pc = emit_inst(mut ops, Inst::Jump(0))?
+                    ^compile_ast(mut ops, branches[i], depth + 1)
+                    let jmp_pc = ^emit_inst(mut ops, Inst::Jump(0))
                     Array::push(mut end_jumps, jmp_pc)
                     let next_start: int = len(ref ops)
                     patch_inst(mut ops, split_pc, Inst::Split(branch_start, next_start))
@@ -526,26 +526,26 @@ mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) -> !<(), Error> {
             Ok()
         }
         Ast::Star(inner) -> {
-            let split_pc = emit_inst(mut ops, Inst::Split(0, 0))?
+            let split_pc = ^emit_inst(mut ops, Inst::Split(0, 0))
             let body_start: int = len(ref ops)
-            compile_ast(mut ops, inner, depth + 1)?
-            emit_inst(mut ops, Inst::Jump(split_pc))?
+            ^compile_ast(mut ops, inner, depth + 1)
+            ^emit_inst(mut ops, Inst::Jump(split_pc))
             let after: int = len(ref ops)
             patch_inst(mut ops, split_pc, Inst::Split(body_start, after))
             Ok()
         }
         Ast::Plus(inner) -> {
             let body_start: int = len(ref ops)
-            compile_ast(mut ops, inner, depth + 1)?
-            let split_pc = emit_inst(mut ops, Inst::Split(0, 0))?
+            ^compile_ast(mut ops, inner, depth + 1)
+            let split_pc = ^emit_inst(mut ops, Inst::Split(0, 0))
             let after: int = len(ref ops)
             patch_inst(mut ops, split_pc, Inst::Split(body_start, after))
             Ok()
         }
         Ast::Opt(inner) -> {
-            let split_pc = emit_inst(mut ops, Inst::Split(0, 0))?
+            let split_pc = ^emit_inst(mut ops, Inst::Split(0, 0))
             let body_start: int = len(ref ops)
-            compile_ast(mut ops, inner, depth + 1)?
+            ^compile_ast(mut ops, inner, depth + 1)
             let after: int = len(ref ops)
             patch_inst(mut ops, split_pc, Inst::Split(body_start, after))
             Ok()
@@ -553,7 +553,7 @@ mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) -> !<(), Error> {
         Ast::Repeat(inner, min_n, max_opt) -> {
             if min_n > 0 {
                 per 0..min_n {
-                    compile_ast(mut ops, inner, depth + 1)?
+                    ^compile_ast(mut ops, inner, depth + 1)
                 }
             }
             match max_opt {
@@ -561,7 +561,7 @@ mut fn compile_ast(mut ops: []Inst, node: Ast, depth: int) -> !<(), Error> {
                 Some(max_n) -> {
                     if max_n > min_n {
                         per 0..(max_n - min_n) {
-                            compile_ast(mut ops, Ast::Opt(inner), depth + 1)?
+                            ^compile_ast(mut ops, Ast::Opt(inner), depth + 1)
                         }
                     }
                     Ok()
@@ -578,13 +578,13 @@ pub fn compile(src: str) -> !<Regex, Error> {
         return Err(Error::EmptyPattern)
     }
     let mut p = Parser::(.{ scalars, var pos: 0, mut classes: [] })
-    let ast = parse_alt(mut p, 0)?
+    let ast = ^parse_alt(mut p, 0)
     if let Some(rem) = p_peek(ref p) {
         return Err(Error::UnexpectedToken(scalar_text(rem)))
     }
     let mut ops: []Inst = []
-    compile_ast(mut ops, ast, 0)?
-    emit_inst(mut ops, Inst::Match)?
+    ^compile_ast(mut ops, ast, 0)
+    ^emit_inst(mut ops, Inst::Match)
     let frozen_ops: []Inst = clone(ref ops)
     let frozen_classes: []CharClass = clone(ref p._.classes)
     Ok(Regex::(.{
@@ -731,9 +731,9 @@ where
 }
 
 fn materialize(span: Span, offsets: []int, raw: bytes) -> ?Match {
-    let start = offsets?[span.start]?
-    let end = offsets?[span.end]?
-    let text = String::decode_utf8(raw?[start..end]?)?
+    let start = ^offsets?[span.start]
+    let end = ^offsets?[span.end]
+    let text = ^String::decode_utf8(^raw?[start..end])
     Some(Match::(.{ start, end, text }))
 }
 
@@ -760,7 +760,7 @@ pub fn is_match(re: Regex, text: str) -> bool {
 -- Returns the leftmost match of `re` in `text`, or `None`.
 pub fn find(re: Regex, text: str) -> ?Match {
     let (scalars, offsets) = build_scalar_index(text)
-    let span = find_span(re, scalars, 0)?
+    let span = ^find_span(re, scalars, 0)
     materialize(span, offsets, String::encode_utf8(text))
 }
 

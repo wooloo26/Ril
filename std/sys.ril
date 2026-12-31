@@ -242,7 +242,7 @@ mut fn write_scalar<T |> Meta::Flat>(
         <I64> -> put_u64(mut dst, offset, signed_word(val))
         <f32> -> put_u32(mut dst, offset, Float::to_bits_u32(val))
         <f64> -> put_u64(mut dst, offset, Float::to_bits_u64(val))
-        _ -> meta Meta::compile_error("Sys::write_flat does not support this flat type")
+        _ -> meta(Meta::compile_error("Sys::write_flat does not support this flat type"))
     }
 }
 
@@ -256,14 +256,14 @@ mut fn write_inner<T |> Meta::Flat>(
         <()> -> ()
         <_::(.{ .. })> ->
             meta per Meta::fields(<T>) as f {
-                let foff = meta Meta::offset_of(<T>, f.key)
+                let foff = meta(Meta::offset_of(<T>, f.key))
                 if in(foff, 0..=total) && offset <= total - foff {
                     write_inner<T._.[f.key]>(val._.[f.key], mut dst, offset + foff)
                 }
             }
         <.{ .. }> ->
             meta per Meta::fields(<T>) as f {
-                let foff = meta Meta::offset_of(<T>, f.key)
+                let foff = meta(Meta::offset_of(<T>, f.key))
                 if in(foff, 0..=total) && offset <= total - foff {
                     write_inner<T.[f.key]>(val.[f.key], mut dst, offset + foff)
                 }
@@ -272,7 +272,7 @@ mut fn write_inner<T |> Meta::Flat>(
             write_inner<Payload>(val._, mut dst, offset)
         }
         <[]let Elem> -> {
-            let stride = meta stride_of<Elem>()
+            let stride = meta(stride_of<Elem>())
             let n = len(val)
             if stride > 0 && offset <= total {
                 let _ = per 0..n as i, offset as cur {
@@ -288,8 +288,8 @@ mut fn write_inner<T |> Meta::Flat>(
         <(..)> -> {
             var field_off: U62 = 0
             meta per 0..Meta::tuple_arity(<T>) as i {
-                let align: 1..=U62_MAX = meta flat_align<T.[i]>()
-                let elem_sz: U62 = meta flat_size<T.[i]>()
+                let align: 1..=U62_MAX = meta(flat_align<T.[i]>())
+                let elem_sz: U62 = meta(flat_size<T.[i]>())
                 let rem = field_off % align
                 let pad = if rem == 0 { 0 } else { align - rem }
                 if in(pad, 0..=U62_MAX - field_off) {
@@ -315,7 +315,7 @@ pub mut fn write_flat<T |> Meta::Flat>(
     offset: U62 = 0,
 ) -> !<U62, Bytes::WriteError> {
     let total = len(ref dst)
-    let sz = meta Meta::size_of(<T>)
+    let sz = meta(Meta::size_of(<T>))
     if sz < 0 || offset > total || sz > total - offset {
         return Err(Bytes::WriteError::BufferTooSmall)
     }
@@ -600,7 +600,7 @@ pub sub Atomic {
         ref a: Atomic<T>,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Effect::Suspend) -> T {
-        load_raw<T>(a._, meta load_order_code(order))
+        load_raw<T>(a._, meta(load_order_code(order)))
     }
 
     -- Atomically stores `value` into `a`.
@@ -609,7 +609,7 @@ pub sub Atomic {
         value: T,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Effect::Suspend) -> () {
-        store_raw<T>(a._, value, meta store_order_code(order))
+        store_raw<T>(a._, value, meta(store_order_code(order)))
     }
 
     -- Atomically replaces `a` with `value` and returns the previous value.
@@ -618,7 +618,7 @@ pub sub Atomic {
         value: T,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Effect::Suspend) -> T {
-        swap_raw<T>(a._, value, meta rmw_order_code(order))
+        swap_raw<T>(a._, value, meta(rmw_order_code(order)))
     }
 
     -- Atomically adds `delta` to `a` (wrapping at element width) and returns the previous value.
@@ -627,7 +627,7 @@ pub sub Atomic {
         delta: T,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Effect::Suspend) -> T {
-        fetch_add_raw<T>(a._, delta, meta rmw_order_code(order))
+        fetch_add_raw<T>(a._, delta, meta(rmw_order_code(order)))
     }
 
     -- Atomically subtracts `delta` from `a` (wrapping at element width) and returns the previous value.
@@ -636,7 +636,7 @@ pub sub Atomic {
         delta: T,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Effect::Suspend) -> T {
-        fetch_sub_raw<T>(a._, delta, meta rmw_order_code(order))
+        fetch_sub_raw<T>(a._, delta, meta(rmw_order_code(order)))
     }
 
     -- Atomically compares `a` against `expected` and swaps in `desired`, returning `Ok(expected)` or `Err(actual)`.
@@ -651,14 +651,14 @@ pub sub Atomic {
             a._,
             expected,
             desired,
-            meta rmw_order_code(success),
-            meta load_order_code(failure),
+            meta(rmw_order_code(success)),
+            meta(load_order_code(failure)),
         )
     }
 
     -- Emits a hardware memory fence with ordering `order`.
     pub fn fence(meta order: Order = Order::SeqCst) @Sync @no(Effect::Suspend) -> () {
-        fence_raw(meta fence_order_code(order))
+        fence_raw(meta(fence_order_code(order)))
     }
 }
 

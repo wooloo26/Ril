@@ -21,7 +21,7 @@ pub type sum ConnTls {
 
 fn tls_err<T>(err: Tls::Error) -> !<T, Http::Error> {
     let tmp: !<T, Tls::Error> = Err(err)
-    let v = tmp?
+    let v = ^tmp
     Ok(v)
 }
 
@@ -71,7 +71,7 @@ ref fn conn_write_all(
                 Err(e) -> return tls_err(e)
             }
             if len(ct) > 0 {
-                tcp_write_all(ref tcp, ct)?
+                ^tcp_write_all(ref tcp, ct)
             }
             Ok()
         }
@@ -98,7 +98,7 @@ ref fn conn_read_raw(
                 Err(e) -> return tls_err(e)
             }
             if len(step._.ciphertext_out) > 0 {
-                tcp_write_all(ref tcp, step._.ciphertext_out)?
+                ^tcp_write_all(ref tcp, step._.ciphertext_out)
             }
             Ok(step._.plaintext_out, step._.peer_closed)
         }
@@ -119,7 +119,7 @@ mut fn drive_client_tls_handshake(
                     Err(e) -> return tls_err(e)
                 }
                 if len(step._.ciphertext_out) > 0 {
-                    tcp_write_all(ref tcp, step._.ciphertext_out)?
+                    ^tcp_write_all(ref tcp, step._.ciphertext_out)
                 }
                 per step._.plaintext_out as byte {
                     Array::push(mut pt_buf, byte)
@@ -139,7 +139,7 @@ mut fn drive_client_tls_handshake(
                     Err(e) -> return tls_err(e)
                 }
                 if len(fed._.ciphertext_out) > 0 {
-                    tcp_write_all(ref tcp, fed._.ciphertext_out)?
+                    ^tcp_write_all(ref tcp, fed._.ciphertext_out)
                 }
                 per fed._.plaintext_out as byte {
                     Array::push(mut pt_buf, byte)
@@ -227,7 +227,7 @@ pub sub StreamBody {
                 state._.initial = bytes""
                 initial
             } else {
-                let (chunk, closed) = Super::conn_read_raw(ref tcp, ref tls, 16384)?
+                let (chunk, closed) = ^Super::conn_read_raw(ref tcp, ref tls, 16384)
                 state._.peer_closed = closed
                 chunk
             }
@@ -242,7 +242,7 @@ pub sub StreamBody {
                     state._.eof = state._.remaining == 0
                 }
                 Wire::BodyFraming::Chunked -> {
-                    let (decoded, done) = Wire::ChunkedDecoder::feed(mut state._.chunked, raw)?
+                    let (decoded, done) = ^Wire::ChunkedDecoder::feed(mut state._.chunked, raw)
                     state._.pending = decoded
                     state._.eof = done
                 }
@@ -269,7 +269,7 @@ pub sub StreamBody {
                 if state._.offset >= len(state._.pending) {
                     state._.offset = 0
                     state._.pending = bytes""
-                    refill(ref tcp, ref tls, mut state)?
+                    ^refill(ref tcp, ref tls, mut state)
                 }
                 let data = state._.pending
                 let offset = state._.offset
@@ -292,7 +292,7 @@ pub sub StreamBody {
         let mut out = Bytes::Builder::create()
         var total: U62 = 0
         loop {
-            let chunk = read_chunk(mut b, 16384)?
+            let chunk = ^read_chunk(mut b, 16384)
             if len(chunk) == 0 {
                 leave
             }
@@ -329,7 +329,7 @@ pub fn send_request(
     tls_config: ?Tls::Config = None,
     limits: Wire::Limits = Wire::Limits::(.{}),
 ) @Net::Tcp @Tls::Engine -> !<(Http::ResponseHead, StreamBody), Http::Error> {
-    let parsed = Http::parse_url(url)?
+    let parsed = ^Http::parse_url(url)
     let use_tls = match parsed._.scheme {
         "http" -> false
         "https" -> true
@@ -355,7 +355,7 @@ pub fn send_request(
     defer(tls_opt) close_conn_tls(tls_opt)
 
     let mut rx: []U8 = []
-    drive_client_tls_handshake(ref tcp, ref tls_opt, mut rx)?
+    ^drive_client_tls_handshake(ref tcp, ref tls_opt, mut rx)
 
     let host_hdr = if (use_tls && parsed._.port == 443) || (!use_tls && parsed._.port == 80) {
         parsed._.host
@@ -380,15 +380,15 @@ pub fn send_request(
         version: "HTTP/1.1",
         headers: hdrs,
     })
-    let wire_head = Wire::encode_request_head(req_head)?
-    conn_write_all(ref tcp, ref tls_opt, wire_head)?
+    let wire_head = ^Wire::encode_request_head(req_head)
+    ^conn_write_all(ref tcp, ref tls_opt, wire_head)
     if len(body) > 0 {
-        conn_write_all(ref tcp, ref tls_opt, body)?
+        ^conn_write_all(ref tcp, ref tls_opt, body)
     }
 
     loop @diverge {
         let cur = Bytes::from_u8_slice(ref rx)
-        match Wire::parse_response_head(cur, limits)? {
+        match ^Wire::parse_response_head(cur, limits) {
             Some(resp_head, consumed) -> {
                 let cur_len = len(cur)
                 let initial = if consumed < cur_len {
@@ -396,7 +396,7 @@ pub fn send_request(
                 } else {
                     bytes""
                 }
-                let framing = Wire::response_framing(resp_head, method)?
+                let framing = ^Wire::response_framing(resp_head, method)
                 let stream_body = StreamBody::create(
                     tcp,
                     tls_opt,
@@ -407,7 +407,7 @@ pub fn send_request(
                 return Ok(resp_head, stream_body)
             }
             None -> {
-                let (chunk, peer_closed) = conn_read_raw(ref tcp, ref tls_opt, 8192)?
+                let (chunk, peer_closed) = ^conn_read_raw(ref tcp, ref tls_opt, 8192)
                 per chunk as byte {
                     Array::push(mut rx, byte)
                 }
@@ -458,7 +458,7 @@ pub sub BodyStream {
         let mut out = Bytes::Builder::create()
         var total: U62 = 0
         loop {
-            let chunk = read_chunk(ref body, 16384)?
+            let chunk = ^read_chunk(ref body, 16384)
             if len(chunk) == 0 {
                 leave
             }
@@ -489,7 +489,7 @@ pub fn send(
     headers: Http::Headers = Http::headers_empty(),
     body: bytes = bytes"",
 ) @Transport -> !<(Http::ResponseHead, BodyStream), Http::Error> {
-    let (head, handle) = Transport::open(url, method, headers, body)?
+    let (head, handle) = ^Transport::open(url, method, headers, body)
     Ok(head, BodyStream::wrap(handle))
 }
 
@@ -501,8 +501,8 @@ pub fn request(
     body: bytes = bytes"",
     max_body_bytes: U62 = 16777216,
 ) @Transport -> !<Http::Response, Http::Error> {
-    let (head, stream) = send(url, method, headers, body)?
-    let data = BodyStream::read_all(stream, max_body_bytes)?
+    let (head, stream) = ^send(url, method, headers, body)
+    let data = ^BodyStream::read_all(stream, max_body_bytes)
     Ok(Http::Response::(.{ head, body: data }))
 }
 

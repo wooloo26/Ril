@@ -524,7 +524,7 @@ impl Checker<'_> {
                 self.require_domain(env, &ty, &[Ty::Int], op.span);
                 self.arithmetic_result(env, &ty)
             }
-            "?" => self.propagate(env, ty, op.span),
+            "^" => self.propagate(env, ty, op.span),
             "ref" | "^mut"
                 if !matches!(
                     self.ast(env.ctx.file).expr(value).value,

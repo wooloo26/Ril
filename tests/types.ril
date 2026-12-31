@@ -188,8 +188,8 @@ fn first() -> !<int, Basic> { Ok(2) }
 fn second() -> !<int, Extended> { Ok(3) }
 fn combine(condition: bool) -> !<int, Extended> {
     let sum = \-> {
-        let a = if condition { first()? } else { 0 }
-        let b = second()?
+        let a = if condition { ^first() } else { 0 }
+        let b = ^second()
         Ok(a + b)
     }
     sum()
@@ -203,8 +203,8 @@ fn second() -> !<int, Right> { Ok(3) }
 fn combine() -> () {
     let sum = \-> {
     -- ^ E0344
-        let a = first()?
-        Ok(a + second()?)
+        let a = ^first()
+        Ok(a + ^second())
     }
     let _ = sum
 }
@@ -218,8 +218,8 @@ fn first() -> !<int, Left> { Ok(2) }
 fn second() -> !<int, Right> { Ok(3) }
 fn combine() -> !<int, Both> {
     let sum: fn() -> !<int, Both> = \-> {
-        let a = first()?
-        Ok(a + second()?)
+        let a = ^first()
+        Ok(a + ^second())
     }
     sum()
 }
@@ -546,7 +546,7 @@ pub fn f() -> () {
 use std/meta
 
 pub fn f() -> () {
-    let _ = meta Meta::fields(<int>)
+    let _ = meta(Meta::fields(<int>))
     -- ^ E0301
 }
 
@@ -639,32 +639,32 @@ pub type sum TagOrArr {
     Items([]int)
 }
 pub fn check_meta() -> bool {
-    let w_color = meta Meta::is_writable(<Color>)
-    let w_maybe_unit = meta Meta::is_writable(<MaybeUnit>)
-    let w_user = meta Meta::is_writable(<UserId>)
-    let w_marker = meta Meta::is_writable(<Marker>)
-    let w_span = meta Meta::is_writable(<Span>)
-    let w_tup = meta Meta::is_writable(<(int, []int)>)
-    let w_pure_fn = meta Meta::is_writable(<fn() -> int>)
-    let w_opt_int = meta Meta::is_writable(<?int>)
-    let w_res_int = meta Meta::is_writable(<!<int, str>>)
+    let w_color = meta(Meta::is_writable(<Color>))
+    let w_maybe_unit = meta(Meta::is_writable(<MaybeUnit>))
+    let w_user = meta(Meta::is_writable(<UserId>))
+    let w_marker = meta(Meta::is_writable(<Marker>))
+    let w_span = meta(Meta::is_writable(<Span>))
+    let w_tup = meta(Meta::is_writable(<(int, []int)>))
+    let w_pure_fn = meta(Meta::is_writable(<fn() -> int>))
+    let w_opt_int = meta(Meta::is_writable(<?int>))
+    let w_res_int = meta(Meta::is_writable(<!<int, str>>))
 
-    let w_live_box = meta Meta::is_writable(<LiveBox>)
-    let w_arr = meta Meta::is_writable(<[]int>)
-    let w_up_fn = meta Meta::is_writable(<fn() &up -> int>)
-    let w_opt_arr = meta Meta::is_writable(<?[]int>)
-    let w_tag_arr = meta Meta::is_writable(<TagOrArr>)
-    let w_ffi = meta Meta::is_writable(<Ffi::Handle>)
+    let w_live_box = meta(Meta::is_writable(<LiveBox>))
+    let w_arr = meta(Meta::is_writable(<[]int>))
+    let w_up_fn = meta(Meta::is_writable(<fn() &up -> int>))
+    let w_opt_arr = meta(Meta::is_writable(<?[]int>))
+    let w_tag_arr = meta(Meta::is_writable(<TagOrArr>))
+    let w_ffi = meta(Meta::is_writable(<Ffi::Handle>))
 
-    let c_int = meta Meta::is_composite(<int>)
-    let c_color = meta Meta::is_composite(<Color>)
-    let c_user = meta Meta::is_composite(<UserId>)
-    let c_marker = meta Meta::is_composite(<Marker>)
-    let c_pure_fn = meta Meta::is_composite(<fn() -> int>)
-    let c_span = meta Meta::is_composite(<Span>)
-    let c_maybe_unit = meta Meta::is_composite(<MaybeUnit>)
-    let c_tup = meta Meta::is_composite(<(int, int)>)
-    let c_live_box = meta Meta::is_composite(<LiveBox>)
+    let c_int = meta(Meta::is_composite(<int>))
+    let c_color = meta(Meta::is_composite(<Color>))
+    let c_user = meta(Meta::is_composite(<UserId>))
+    let c_marker = meta(Meta::is_composite(<Marker>))
+    let c_pure_fn = meta(Meta::is_composite(<fn() -> int>))
+    let c_span = meta(Meta::is_composite(<Span>))
+    let c_maybe_unit = meta(Meta::is_composite(<MaybeUnit>))
+    let c_tup = meta(Meta::is_composite(<(int, int)>))
+    let c_live_box = meta(Meta::is_composite(<LiveBox>))
 
     !w_color && !w_maybe_unit && !w_user && !w_marker && !w_span && !w_tup && !w_pure_fn &&
         !w_opt_int && !w_res_int &&
@@ -811,7 +811,7 @@ fn ok_lit() -> int { 1 << 65536 }
 fn ok_right(x: int, k |> Nat) -> int { x >> k }
 
 -- @case question_mark_outside_function_e0205 compile-fail E0707 unit=lib
-let bad = Ok(1)?
+let bad = ^Ok(1)
 
 -- @case unexpected_record_field_e0302 compile-fail E0336
 type Pt = .{ x: int }
@@ -835,7 +835,7 @@ mut fn bad(mut xs: []int = [1]) -> () {
 
 -- @case question_mark_on_non_fallible_e0712 compile-fail E0712
 fn bad() -> new !<int, str> {
-    let x = 1?
+    let x = ^1
     Ok(x)
 }
 
@@ -1039,7 +1039,7 @@ type nom WrapAtomic<T>(Sys::Atomic::Atomic<T>)
 -- @case meta_if_is_flat_narrows_size_of_compile_pass compile-pass
 fn size_or_zero<T>() -> int {
     meta if Meta::is_flat(<T>) {
-        meta Meta::size_of(<T>)
+        meta(Meta::size_of(<T>))
     } else {
         0
     }
@@ -1467,3 +1467,14 @@ fn call(f: fn(int) -> int) -> int {
     f<int>(1)
     -- ^ E0340
 }
+
+-- @case prefix_propagation_requires_enclosing_callable compile-fail E0707
+let bad = ^Some(42)
+
+-- @case pipeline_propagation_requires_enclosing_callable compile-fail E0707
+fn maybe(x: int) -> ?int { Some(x) }
+let bad = 42 |> ^maybe
+
+-- @case propagation_before_projection_requires_grouping compile-fail E0337
+type User = .{ name: str }
+fn name(x: ?User) -> ?str { Some(^x.name) }

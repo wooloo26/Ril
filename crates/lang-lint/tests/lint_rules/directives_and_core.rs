@@ -884,7 +884,7 @@ fn redundant_let_discard_extended_non_tail_effectful_and_exclusions() -> Result<
         "    let _ = per 0..2 as i, 0 as acc {\n",
         "        bump(mut xs, i) + acc\n",
         "    }\n",
-        "    let _ = fallible(flag)?\n",
+        "    let _ = ^fallible(flag)\n",
         "    -- Exclusions: pure fn, pure closure, Option, Result, pure if, bare path\n",
         "    let _ = pure_add(1)\n",
         "    let f = \\x: int -> x + 1\n",
@@ -910,7 +910,7 @@ fn redundant_let_discard_extended_non_tail_effectful_and_exclusions() -> Result<
     assert_eq!(
         hits.len(),
         3,
-        "expected exactly 3 redundant_let_discard hits (bump, for, fallible?), got: {hits:?}"
+        "expected exactly 3 redundant_let_discard hits (bump, per, ^fallible), got: {hits:?}"
     );
     let fixed = super::apply_safe_fixes(src, &report);
     let clean = run(&fixed, &LintConfig::default())?;

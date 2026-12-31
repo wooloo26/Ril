@@ -3,12 +3,12 @@
 
 -- @case generic_close_and_layout compile-pass
 meta let SAME = <!<int, str>>==<!<int, str>>
-let out = convert<!<int, !<str, str>>>(
+let out = (convert<!<int, !<str, str>>>(
   .{ key: 1,
      value: (2, 3)
   },
 )
-    |> finish?
+    |> ^finish)
     .name
 let live = false || true && 1 + 2 * 3 == 7
 let nested: ??int = Some(Some(1))
@@ -526,3 +526,44 @@ type Bad<@E = @()> = fn() @E -> int
 
 -- @case empty_effect_is_not_a_type_bound compile-fail E0613
 type Bad<T: @> = T
+
+-- @case prefix_propagation_and_caret_positions compile-pass stage=parse
+fn test(xs: []int) -> ?int {
+    let v = ^xs?[0]
+    let b = !^ready()
+    let x = v ^ ^read()
+    let y = v ^ -x
+    let w = ^read().field
+    let z = (^read()).field
+    let label = (raw |> ^parse<User>).name
+    with ^Ops::checked_tag(value, mut trace) as tag
+    let a = data |> mut ^update(1)
+    let c = data |> ^mut share
+    let d = data |> ^mut ^share
+    let cb = data |> mut ^with_tx \mut m -> { Ok(m) }
+    Some(^^nested)
+}
+
+-- @case pipe_propagation_after_mode_only compile-fail E0120 stage=parse
+fn invalid() -> () { data |> ^ mut update }
+
+-- @case question_not_standalone_propagation compile-fail E0120 stage=parse
+fn invalid() -> ?int { Some(read()?) }
+
+-- @case meta_delimiters_compile_pass compile-pass stage=parse
+meta [Test::Case]
+fn check() -> () {
+    let x = meta([1, 2])[0]
+    let y = meta (a).key
+    let z = meta(a.key)
+    let pair = meta((1, 2))
+    let u = meta(())
+    let p = meta { 42 }
+    ()
+}
+
+-- @case meta_expression_requires_delimiters compile-fail E0120 stage=parse
+fn invalid() -> int { meta foo(42) }
+
+-- @case meta_spaced_attribute_in_value_position compile-fail E0120 stage=parse
+fn invalid() -> []int { meta [1, 2] }

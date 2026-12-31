@@ -650,7 +650,7 @@ pub fn open_delim(
     close_txt: str,
     lay: Layout,
 ) @Parser -> !<Span, Diagnostic> {
-    let opening = require_text(open_txt)?
+    let opening = ^require_text(open_txt)
     Parser::push_delimiter(Delimiter::(.{ close: close_txt, opening, layout: lay }))
     Ok(opening)
 }
@@ -672,7 +672,7 @@ pub fn at_end(close_txt: str) @Parser -> bool {
 }
 
 pub fn close_delim(close_txt: str) @Parser -> !<(), Diagnostic> {
-    require_text(close_txt)?
+    ^require_text(close_txt)
     let n = Parser::delimiters_len()
     if n > 0 {
         Parser::truncate_delimiters(n - 1)
@@ -688,7 +688,7 @@ pub fn parse_list<T>(
     skip_lines()
     loop @diverge {
         if !at_end(close_txt) {
-            let item = parse_item()?
+            let item = ^parse_item()
             Array::push(mut out, item)
             skip_lines()
             if eat_kind(Kind::Comma) {
@@ -697,7 +697,7 @@ pub fn parse_list<T>(
             }
         }
     }
-    close_delim(close_txt)?
+    ^close_delim(close_txt)
     Ok(out)
 }
 

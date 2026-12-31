@@ -165,12 +165,12 @@ mut fn parse_key_part(mut c: Bytes::Cursor) -> !<str, str> {
 
 mut fn parse_dotted_key(mut c: Bytes::Cursor) -> new !<[]str, str> {
     let mut parts: []str = []
-    Array::push(mut parts, parse_key_part(mut c)?)
+    Array::push(mut parts, ^parse_key_part(mut c))
     let max_steps = len(c._.data) - Bytes::Cursor::position(ref c) + 1
     per 0..max_steps {
         skip_inline_ws(mut c)
         if Bytes::Cursor::consume_byte(mut c, '.') {
-            Array::push(mut parts, parse_key_part(mut c)?)
+            Array::push(mut parts, ^parse_key_part(mut c))
         } else {
             leave
         }
@@ -187,7 +187,7 @@ mut fn parse_str_array(mut c: Bytes::Cursor) -> new !<[]str, str> {
         if Bytes::Cursor::consume_byte(mut c, ']') {
             return Ok(items)
         }
-        Array::push(mut items, parse_string(mut c)?)
+        Array::push(mut items, ^parse_string(mut c))
         skip_ws_and_comments(mut c)
         if Bytes::Cursor::consume_byte(mut c, ',') {
             onward
@@ -204,10 +204,10 @@ mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
     skip_inline_ws(mut c)
     match Bytes::Cursor::peek(ref c) {
         Some('[') -> {
-            let items: []str = parse_str_array(mut c)?
+            let items: []str = ^parse_str_array(mut c)
             Ok(Value::Array(items))
         }
-        Some('"') | Some('\'') -> Ok(Value::Str(parse_string(mut c)?))
+        Some('"') | Some('\'') -> Ok(Value::Str(^parse_string(mut c)))
         _ -> Err("unsupported TOML value at byte {Bytes::Cursor::position(ref c)}")
     }
 }
@@ -252,21 +252,21 @@ pkg fn parse(text: str) -> !<[str: Value], str> {
                 leave current_node
             }
             if Bytes::Cursor::consume_byte(mut c, '[') {
-                let header = parse_dotted_key(mut c)?
+                let header = ^parse_dotted_key(mut c)
                 skip_inline_ws(mut c)
                 if !Bytes::Cursor::consume_byte(mut c, ']') {
                     return Err("expected ']' closing TOML table header")
                 }
-                skip_rest_of_line(mut c)?
+                ^skip_rest_of_line(mut c)
                 onward walk_path(0, header, len(header))
             }
-            let key_parts = parse_dotted_key(mut c)?
+            let key_parts = ^parse_dotted_key(mut c)
             skip_inline_ws(mut c)
             if !Bytes::Cursor::consume_byte(mut c, '=') {
                 return Err("expected '=' after TOML key at byte {Bytes::Cursor::position(ref c)}")
             }
-            let val = parse_value(mut c)?
-            skip_rest_of_line(mut c)?
+            let val = ^parse_value(mut c)
+            ^skip_rest_of_line(mut c)
             let pn = len(key_parts)
             if pn > 0 {
                 let target = walk_path(current_node, key_parts, pn - 1)

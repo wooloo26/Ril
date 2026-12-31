@@ -238,14 +238,14 @@ mut fn collect_range<K: Orderable, V>(n: Node<K, V>, lo: K, hi: K, mut out: [](K
             let cmp_lo = compare(b.key, lo)
             let cmp_hi = compare(b.key, hi)
             if cmp_lo == Ordering::Greater {
-                collect_range(b.left, lo, hi, mut out)?
+                ^collect_range(b.left, lo, hi, mut out)
             }
             if cmp_lo != Ordering::Less && cmp_hi != Ordering::Greater {
                 if len(ref out) == Int::U62_MAX { return Err(Collections::Error::CapacityExceeded) }
                 Array::push(mut out, (b.key, b.value))
             }
             if cmp_hi == Ordering::Less {
-                collect_range(b.right, lo, hi, mut out)?
+                ^collect_range(b.right, lo, hi, mut out)
             }
         }
     }
@@ -322,28 +322,28 @@ pub ref fn map_range<K: Orderable, V>(ref m: BTreeMap<K, V>, lo: K, hi: K)
     -> new !<[](K, V), Collections::Error> {
     let mut out: [](K, V) = []
     if compare(lo, hi) != Ordering::Greater {
-        collect_range(m._.root, lo, hi, mut out)?
+        ^collect_range(m._.root, lo, hi, mut out)
     }
     Ok(out)
 }
 
 -- Returns all `(key, value)` entries in canonical ascending key order.
 pub ref fn map_entries<K, V>(ref m: BTreeMap<K, V>) -> new !<[](K, V), Collections::Error> {
-    let mut out = Array::with_capacity<(K, V)>(Collections::array_capacity(map_len(ref m))?)
+    let mut out = Array::with_capacity<(K, V)>(^Collections::array_capacity(map_len(ref m)))
     collect_entries(m._.root, mut out)
     Ok(out)
 }
 
 -- Returns all keys in canonical ascending order.
 pub ref fn map_keys<K, V>(ref m: BTreeMap<K, V>) -> new !<[]K, Collections::Error> {
-    let mut out = Array::with_capacity<K>(Collections::array_capacity(map_len(ref m))?)
+    let mut out = Array::with_capacity<K>(^Collections::array_capacity(map_len(ref m)))
     collect_keys(m._.root, mut out)
     Ok(out)
 }
 
 -- Returns all values ordered by ascending key.
 pub ref fn map_values<K, V>(ref m: BTreeMap<K, V>) -> new !<[]V, Collections::Error> {
-    let mut out = Array::with_capacity<V>(Collections::array_capacity(map_len(ref m))?)
+    let mut out = Array::with_capacity<V>(^Collections::array_capacity(map_len(ref m)))
     collect_values(m._.root, mut out)
     Ok(out)
 }
@@ -407,7 +407,7 @@ pub ref fn set_max<T>(ref s: BTreeSet<T>) -> ?T {
 -- Returns all elements `x` with `lo <= x <= hi` in canonical ascending order.
 pub ref fn set_range<T: Orderable>(ref s: BTreeSet<T>, lo: T, hi: T)
     -> new !<[]T, Collections::Error> {
-    let pairs = map_range(ref s._.inner, lo, hi)?
+    let pairs = ^map_range(ref s._.inner, lo, hi)
     let mut out: []T = []
     per pairs as pair {
         let (k, _) = pair

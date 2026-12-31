@@ -21,10 +21,10 @@ pub(crate) struct PipelineContext {
     pub(crate) typed_mode: Option<Mode>,
     pub(crate) qualifier: Option<String>,
     pub(crate) prefix: String,
-    pub(crate) prefix_start: usize,
+    pub(crate) replace_start: usize,
 }
 
-/// Detects whether `offset` in `text` is inside a pipeline RHS (`expr |> ...` or `expr |?> ...`).
+/// Detects whether `offset` in `text` is inside a pipeline RHS (`expr |> ...` or `expr |> ^...`).
 pub(crate) fn detect_pipeline_context(text: &str, offset: usize) -> Option<PipelineContext> {
     let before = text.get(..offset)?;
     let bytes = before.as_bytes();
@@ -55,16 +55,14 @@ pub(crate) fn detect_pipeline_context(text: &str, offset: usize) -> Option<Pipel
     // Skip spaces/tabs between mode keyword or `|>` and qualifier/prefix.
     let before_ident = trim_horiz_end(before.get(..scan)?);
 
-    // Check for optional explicit mode marker typed after `|>` (`mut`, `ref`, `^mut`, `new`, `via`).
-    let (after_op, typed_mode) = strip_trailing_mode(before_ident);
-    let after_op = trim_horiz_end(after_op);
-
-    let (op_start, propagate) = if let Some(stripped) = after_op.strip_suffix("|?>") {
-        (stripped.len(), true)
-    } else {
-        let stripped = after_op.strip_suffix("|>")?;
-        (stripped.len(), false)
+    // The mode belongs to the first argument and ^ to the call result.
+    // Replace the marker with the candidate so an inferred mode goes before it.
+    let (before_mode, propagate, replace_start) = match before_ident.strip_suffix('^') {
+        Some(rest) => (trim_horiz_end(rest), true, rest.len()),
+        None => (before_ident, false, scan),
     };
+    let (after_op, typed_mode) = strip_trailing_mode(before_mode);
+    let op_start = trim_horiz_end(after_op).strip_suffix("|>")?.len();
 
     let (lhs_start, lhs_end) = extract_lhs_expr_bounds(text, op_start)?;
     Some(PipelineContext {
@@ -75,7 +73,7 @@ pub(crate) fn detect_pipeline_context(text: &str, offset: usize) -> Option<Pipel
         typed_mode,
         qualifier,
         prefix,
-        prefix_start,
+        replace_start,
     })
 }
 
@@ -170,15 +168,13 @@ pub(crate) fn extract_lhs_expr_bounds(text: &str, op_start: usize) -> Option<(us
                 break;
             }
             b'\n' if paren == 0 && bracket == 0 && brace == 0 => {
-                // Allow multi-line pipeline continuation if the next non-ws token is `|>` / `|?>` / `.`
-                // or the previous line ends with `|>` / `|?>`.
+                // Allow multi-line pipeline continuation if the next non-ws token is `|>` / `.`
+                // or the previous line ends with `|>`.
                 let after_nl = trimmed.get(i..lhs_end).unwrap_or("").trim_start();
                 let before_nl = trimmed.get(..i - 1).unwrap_or("").trim_end();
                 if after_nl.starts_with("|>")
-                    || after_nl.starts_with("|?>")
                     || after_nl.starts_with('.')
                     || before_nl.ends_with("|>")
-                    || before_nl.ends_with("|?>")
                 {
                     i -= 1;
                 } else {
@@ -239,7 +235,7 @@ pub(crate) fn extract_lhs_expr_bounds(text: &str, op_start: usize) -> Option<(us
     (lhs_start < lhs_end).then_some((lhs_start, lhs_end))
 }
 
-/// Computes pipeline completion items for `expr |> <cursor>` or `expr |?> <cursor>`.
+/// Computes pipeline completion items for `expr |> <cursor>` or `expr |> ^<cursor>`.
 pub(crate) fn pipeline_completions(
     state: &mut LspState,
     uri: &str,
@@ -259,19 +255,8 @@ pub(crate) fn pipeline_completions(
         return Vec::new();
     };
 
-    let lhs_ty = if ctx.propagate {
-        unwrap_propagated_type(&raw_lhs_ty, &typed.hir)
-    } else {
-        raw_lhs_ty
-    };
-
-    let replace_start = if ctx.qualifier.is_some() {
-        ctx.prefix_start
-            .saturating_sub(2 + ctx.qualifier.as_deref().map_or(0, str::len))
-    } else {
-        ctx.prefix_start
-    };
-    let (start_line, start_col) = offset_to_line_col(text, replace_start);
+    let lhs_ty = raw_lhs_ty;
+    let (start_line, start_col) = offset_to_line_col(text, ctx.replace_start);
     let (end_line, end_col) = offset_to_line_col(text, offset);
     let replace_range = json!({
         "start": { "line": start_line, "character": start_col },
@@ -287,6 +272,8 @@ pub(crate) fn pipeline_completions(
         &lhs_ty,
         lhs_is_live,
         ctx.typed_mode,
+        ctx.propagate
+            .then(|| propagation_target(&typed, file_id, ctx.lhs_start)),
         ctx.qualifier.as_deref(),
         &ctx.prefix,
         &replace_range,
@@ -323,6 +310,7 @@ pub(crate) fn dot_to_pipe_completions(
         text,
         lhs_ty,
         lhs_is_live,
+        None,
         None,
         None,
         prefix,
@@ -412,14 +400,66 @@ pub(crate) fn resolve_lhs_type(
     Some((typed, file_id, ty))
 }
 
-fn unwrap_propagated_type(ty: &Ty, hir: &Program) -> Ty {
-    if let Some((ok, _)) = ty.as_result(hir) {
-        return ok.clone();
+#[derive(Clone, Copy)]
+enum PropagationTarget {
+    Option,
+    Result,
+    Unknown,
+    Incompatible,
+}
+
+impl PropagationTarget {
+    fn of(ty: &Ty, hir: &Program) -> Self {
+        if ty.is_option(hir) {
+            Self::Option
+        } else if ty.is_result(hir) {
+            Self::Result
+        } else if matches!(ty, Ty::Unknown | Ty::Infer(_) | Ty::Param(_)) {
+            Self::Unknown
+        } else {
+            Self::Incompatible
+        }
     }
-    if let Some(inner) = ty.as_option(hir) {
-        return inner.clone();
+
+    fn accepts(self, output: Self) -> bool {
+        use PropagationTarget::{Option, Result, Unknown};
+        matches!(
+            (self, output),
+            (Option | Unknown, Option)
+                | (Result | Unknown, Result)
+                | (Option | Result | Unknown, Unknown)
+        )
     }
-    ty.clone()
+}
+
+// Incomplete editor buffers may only resolve part of the enclosing frame.
+// Do not use an outer function's result as a constraint on a nested closure.
+fn propagation_target(typed: &TypedProgram, file_id: FileId, at: usize) -> PropagationTarget {
+    let ast = &typed.hir.file(file_id).ast;
+    let functions = ast.statements().filter_map(|stmt| {
+        let StmtKind::Function(f) = &stmt.value.kind else {
+            return None;
+        };
+        let span = ast.expr(f.body?).span;
+        let id = typed.hir.def_by_name_span(f.name.span)?;
+        let call = typed.callables.get(&id)?;
+        Some((span, PropagationTarget::of(&call.result, &typed.hir)))
+    });
+    let closures = ast.expressions().filter_map(|expr| {
+        let lang_syntax::syntax::Expr::Closure { body, .. } = expr.value else {
+            return None;
+        };
+        let kind = match typed.types.get(&expr.span) {
+            Some(Ty::Callable(call)) => PropagationTarget::of(&call.result, &typed.hir),
+            _ => PropagationTarget::Unknown,
+        };
+        Some((ast.expr(body).span, kind))
+    });
+    functions
+        .chain(closures)
+        .filter(|(span, _)| span.start <= at && at < span.end)
+        .min_by_key(|(span, _)| span.end - span.start)
+        .map_or(PropagationTarget::Unknown, |(_, kind)| kind)
 }
 
 struct PipeCandidate {
@@ -446,6 +486,7 @@ fn collect_pipe_candidates(
     lhs_ty: &Ty,
     lhs_is_live: bool,
     typed_mode: Option<Mode>,
+    propagate: Option<PropagationTarget>,
     qualifier_filter: Option<&str>,
     prefix: &str,
     replace_range: &Value,
@@ -503,6 +544,15 @@ fn collect_pipe_candidates(
         };
 
         let mut total_score = match_score + scope_bonus;
+        if let Some(target) = propagate {
+            let Some(callable) = typed.callables.get(&def_id) else {
+                return;
+            };
+            let result = callable.result.specialize(&subst);
+            if !target.accepts(PropagationTarget::of(&result, hir)) {
+                return;
+            }
+        }
         if let Some(tm) = typed_mode {
             if first_mode == tm {
                 total_score += 25;
@@ -620,13 +670,15 @@ fn collect_pipe_candidates(
                 lhs_is_live,
                 typed_mode,
                 replace_range,
+                propagate.is_some(),
                 is_dot_postfix,
                 insert_import_line,
             )
         })
         .collect();
 
-    if typed_mode.is_none()
+    if propagate.is_none()
+        && typed_mode.is_none()
         && qualifier_filter.is_none()
         && satisfies_known_guard("Composite", lhs_ty, typed)
         && (prefix.is_empty() || "derive".contains(&prefix.to_ascii_lowercase()))
@@ -685,10 +737,12 @@ fn build_pipe_completion_item(
     lhs_is_live: bool,
     typed_mode: Option<Mode>,
     replace_range: &Value,
+    propagate: bool,
     is_dot_postfix: bool,
     import_line: usize,
 ) -> Value {
     let (remaining_params, ret_display, full_sig) = format_pipe_signature(typed, cand);
+    let marker = if propagate { "^" } else { "" };
     let mode_prefix = if typed_mode.is_none() {
         match cand.first_mode {
             Mode::Mut => "mut ",
@@ -701,14 +755,18 @@ fn build_pipe_completion_item(
     };
 
     let snippet_body = if remaining_params.is_empty() {
-        format!("{mode_prefix}{}", cand.call_path)
+        format!("{mode_prefix}{marker}{}", cand.call_path)
     } else {
         let args: Vec<String> = remaining_params
             .iter()
             .enumerate()
             .map(|(idx, p)| format!("${{{}:{}}}", idx + 1, p.snippet_placeholder))
             .collect();
-        format!("{mode_prefix}{}({})", cand.call_path, args.join(", "))
+        format!(
+            "{mode_prefix}{marker}{}({})",
+            cand.call_path,
+            args.join(", ")
+        )
     };
 
     let new_text = if is_dot_postfix {
@@ -1308,14 +1366,9 @@ fn strip_trailing_mode(s: &str) -> (&str, Option<Mode>) {
         ("^mut", Mode::Shared),
         ("mut", Mode::Mut),
         ("ref", Mode::Ref),
-        ("new", Mode::New),
-        ("via", Mode::Via),
     ] {
         if let Some(rest) = s.strip_suffix(kw)
-            && (rest.is_empty()
-                || rest.ends_with([' ', '\t', '>'])
-                || rest.ends_with("|>")
-                || rest.ends_with("|?>"))
+            && (rest.is_empty() || rest.ends_with([' ', '\t', '>']))
         {
             return (rest, Some(mode));
         }

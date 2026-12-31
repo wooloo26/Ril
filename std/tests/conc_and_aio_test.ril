@@ -472,7 +472,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 meta[Test::Case, Test::tag("io")]
 fn test_ring_with_host_real_file_write_and_read() @io -> () {
-    let flags = meta (Fd::O_RDWR + Fd::O_CREAT + Fd::O_TRUNC)
+    let flags = meta(Fd::O_RDWR + Fd::O_CREAT + Fd::O_TRUNC)
     with AsyncIo::host()
 
     {
@@ -536,11 +536,11 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
 }
 
 fn stacked_mutex_helper() @Sync -> !<int, Sys::AllocError> {
-    Sync::Mutex::scoped(10, \ref m1 -> {
-        Sync::Mutex::scoped(32, \ref m2 -> {
+    ^Sync::Mutex::scoped(10, \ref m1 -> {
+        ^Sync::Mutex::scoped(32, \ref m2 -> {
             Ok(Sync::Mutex::get(ref m1) + Sync::Mutex::get(ref m2))
-        })?
-    })?
+        })
+    })
 }
 
 meta[Test::Case]

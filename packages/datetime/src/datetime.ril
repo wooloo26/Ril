@@ -702,8 +702,8 @@ pub sub DateTime {
                         if !in(dy, 1..=31) || !in(yr, 0..=9999) {
                             return Err(Super::Error::InvalidDate)
                         }
-                        let d = Super::Date::create(yr, mo, dy)?
-                        let t = parse_hms_only(parts[3])?
+                        let d = ^Super::Date::create(yr, mo, dy)
+                        let t = ^parse_hms_only(parts[3])
                         Ok(DateTime::(.{ date: d, time: t }))
                     }
                     len(parts) == 3 && parts[2] == "GMT" -> {
@@ -724,8 +724,8 @@ pub sub DateTime {
                             return Err(Super::Error::InvalidDate)
                         }
                         let yr: I32 = if yy >= 70 { 1900 + yy } else { 2000 + yy }
-                        let d = Super::Date::create(yr, mo, dy)?
-                        let t = parse_hms_only(parts[1])?
+                        let d = ^Super::Date::create(yr, mo, dy)
+                        let t = ^parse_hms_only(parts[1])
                         Ok(DateTime::(.{ date: d, time: t }))
                     }
                     _ -> Err(Super::Error::InvalidFormat)
@@ -757,8 +757,8 @@ pub sub DateTime {
                 if !in(dy, 1..=31) || !in(yr, 0..=9999) {
                     return Err(Super::Error::InvalidDate)
                 }
-                let d = Super::Date::create(yr, mo, dy)?
-                let t = parse_hms_only(tokens[3])?
+                let d = ^Super::Date::create(yr, mo, dy)
+                let t = ^parse_hms_only(tokens[3])
                 Ok(DateTime::(.{ date: d, time: t }))
             }
         }
@@ -808,7 +808,7 @@ pub sub OffsetDateTime {
             return Err(Super::Error::OutOfRange)
         }
         let off_s = Super::Offset::seconds(off)
-        let local = Super::DateTime::from_unix_seconds(secs + off_s, nanosecond: nanosecond)?
+        let local = ^Super::DateTime::from_unix_seconds(secs + off_s, nanosecond: nanosecond)
         Ok(OffsetDateTime::(.{ datetime: local, offset: off }))
     }
 
@@ -855,7 +855,7 @@ pub sub OffsetDateTime {
         let Some(off_secs) = StdTime::SystemClock::local_offset_seconds(secs) else {
             return Err(Super::Error::OffsetUnavailable)
         }
-        let off = Super::Offset::from_seconds(off_secs)?
+        let off = ^Super::Offset::from_seconds(off_secs)
         to_offset(utc, off)
     }
 
@@ -897,9 +897,9 @@ pub sub OffsetDateTime {
         let Some(off_s) = String::decode_utf8(bs[tz_idx..]) else {
             return Err(Super::Error::InvalidFormat)
         }
-        let d = Super::Date::parse_iso(date_s)?
-        let t = Super::Time::parse_iso(time_s)?
-        let off = Super::Offset::parse_iso(off_s)?
+        let d = ^Super::Date::parse_iso(date_s)
+        let t = ^Super::Time::parse_iso(time_s)
+        let off = ^Super::Offset::parse_iso(off_s)
         Ok(OffsetDateTime::(.{ datetime: Super::DateTime::create(d, t), offset: off }))
     }
 }

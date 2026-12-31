@@ -227,12 +227,12 @@ pub sub ResponseWriter {
         if w._.state._.close_after && !Http::header_has(hdrs, "connection") {
             hdrs = Http::header_set(hdrs, "Connection", "close")
         }
-        let wire = Wire::encode_response_head(Http::ResponseHead::(.{
+        let wire = ^Wire::encode_response_head(Http::ResponseHead::(.{
             status,
             version: "HTTP/1.1",
             headers: hdrs,
-        }))?
-        Super::tcp_write_all(ref tcp, wire)?
+        }))
+        ^Super::tcp_write_all(ref tcp, wire)
         w._.state._.head_sent = true
         if bodyless || w._.state._.is_head_request {
             w._.state._.finished = true
@@ -250,7 +250,7 @@ pub sub ResponseWriter {
             return Ok()
         }
         if !w._.state._.head_sent {
-            write_head(mut w, ref tcp, Http::StatusCodes::OK)?
+            ^write_head(mut w, ref tcp, Http::StatusCodes::OK)
         }
         if w._.state._.is_head_request || len(data) == 0 {
             return Ok()
@@ -269,12 +269,12 @@ pub sub ResponseWriter {
             return Ok()
         }
         if !w._.state._.head_sent {
-            write_head(mut w, ref tcp, Http::StatusCodes::OK, content_length: Some(0))?
+            ^write_head(mut w, ref tcp, Http::StatusCodes::OK, content_length: Some(0))
             w._.state._.finished = true
             return Ok()
         }
         if w._.state._.chunked && !w._.state._.is_head_request {
-            Super::tcp_write_all(ref tcp, Wire::CHUNKED_TERMINATOR)?
+            ^Super::tcp_write_all(ref tcp, Wire::CHUNKED_TERMINATOR)
         }
         w._.state._.finished = true
         Ok()
@@ -291,9 +291,9 @@ pub sub ResponseWriter {
         headers: Http::Headers = Http::headers_empty(),
     ) @Net::Tcp -> !<(), Http::Error> {
         let hdrs = Http::header_set(headers, "Content-Type", content_type)
-        write_head(mut w, ref tcp, status, headers: hdrs, content_length: Some(len(body)))?
+        ^write_head(mut w, ref tcp, status, headers: hdrs, content_length: Some(len(body)))
         if len(body) > 0 && !w._.state._.is_head_request {
-            Super::tcp_write_all(ref tcp, body)?
+            ^Super::tcp_write_all(ref tcp, body)
         }
         w._.state._.finished = true
         Ok()
@@ -333,7 +333,7 @@ pub sub ResponseWriter {
             hdrs = Http::header_set(hdrs, "ETag", tag)
             match Http::header_get(req_headers, "if-none-match") {
                 Some(inm) if Super::etag_matches(inm, tag) -> {
-                    write_head(mut w, ref tcp, Http::StatusCodes::NOT_MODIFIED, headers: hdrs)?
+                    ^write_head(mut w, ref tcp, Http::StatusCodes::NOT_MODIFIED, headers: hdrs)
                     return Ok()
                 }
                 _ -> ()
@@ -379,13 +379,13 @@ pub sub ResponseWriter {
                             "Content-Range",
                             Super::format_unsatisfiable_content_range(total),
                         )
-                    write_head(
+                    ^write_head(
                         mut w,
                         ref tcp,
                         Http::StatusCodes::RANGE_NOT_SATISFIABLE,
                         headers: hdrs,
                         content_length: Some(0),
-                    )?
+                    )
                     w._.state._.finished = true
                     Ok()
                 }
@@ -435,7 +435,7 @@ mut fn read_request_from_buf(
     var head_opt: ?Http::RequestHead = None
     loop @diverge {
         let cur = Bytes::from_u8_slice(ref buf)
-        match Wire::parse_request_head(cur, limits)? {
+        match ^Wire::parse_request_head(cur, limits) {
             Some(head, consumed) -> {
                 let cur_len = len(cur)
                 let tail = if consumed < cur_len {
@@ -472,7 +472,7 @@ mut fn read_request_from_buf(
         return Ok(None)
     }
     -- 2. Read request body according to validated framing.
-    let framing = Wire::request_framing(head)?
+    let framing = ^Wire::request_framing(head)
     let body = match framing {
         Wire::BodyFraming::Empty | Wire::BodyFraming::CloseDelimited -> bytes""
         Wire::BodyFraming::ContentLength(need) -> {
@@ -509,7 +509,7 @@ mut fn read_request_from_buf(
             let mut out = Bytes::Builder::create()
             let initial = Bytes::from_u8_slice(ref buf)
             Array::clear(mut buf)
-            let (p0, done0) = Wire::ChunkedDecoder::feed(mut dec, initial)?
+            let (p0, done0) = ^Wire::ChunkedDecoder::feed(mut dec, initial)
             if len(p0) > 0 {
                 Bytes::Builder::push(mut out, p0)
             }
@@ -525,7 +525,7 @@ mut fn read_request_from_buf(
                 if len(chunk) == 0 {
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
-                let (part, is_done) = Wire::ChunkedDecoder::feed(mut dec, chunk)?
+                let (part, is_done) = ^Wire::ChunkedDecoder::feed(mut dec, chunk)
                 if len(part) > 0 {
                     Bytes::Builder::push(mut out, part)
                 }

@@ -33,7 +33,6 @@ use pkg/parser/state::(Angle, DeclContext, ExprContext, Layout, Parser)
 use pkg/parser/ty
 use pkg/parser/type_decl
 use pkg/spans::(Span)
-use pkg/spans
 use pkg/token
 use pkg/token::(ContextualTypeModifier, IdentKind, Kind, Kw, Word)
 
@@ -42,7 +41,7 @@ pkg fn is_fatal_recovery_diag(diag: Diagnostic) -> bool {
 }
 
 pkg fn parse_statement_nested(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
-    let guard = State::enter_nested()?
+    let guard = ^State::enter_nested()
     defer State::exit_nested(guard)
     parse_statement(context)
 }
@@ -101,7 +100,7 @@ pkg fn parse_sequence(
             Ok(stmt) -> {
                 if context == DeclContext::Module || context == DeclContext::Sub ||
                     context == DeclContext::Snippet {
-                    saw_module_decl = check_module_forbid_order(stmt, start, saw_module_decl)?
+                    saw_module_decl = ^check_module_forbid_order(stmt, start, saw_module_decl)
                 }
                 Array::push(mut items, stmt)
                 let had_sep = State::separators()
@@ -180,7 +179,7 @@ fn is_local_decl_context(context: DeclContext) -> bool {
 
 fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
     let start = State::cur_span()
-    let attrs: []ExprId = if context == DeclContext::Block { [] } else { parse_attributes()? }
+    let attrs: []ExprId = if context == DeclContext::Block { [] } else { ^parse_attributes() }
     let visibility = match {
         State::eat_text("pub") -> Visibility::Public
         State::eat_text("pkg") -> Visibility::Package
@@ -246,7 +245,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                 ))
             }
             State::bump_span()
-            let write_mode = Decl::parse_fn_write_mode()?
+            let write_mode = ^Decl::parse_fn_write_mode()
             if State::next_text() == "main" {
                 return Err(Diag::error(
                     Code::E0904,
@@ -254,10 +253,10 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                     "main must be an ordinary function in the executable root",
                 ))
             }
-            StmtKind::Function(Decl::parse_function(false, false, true, write_mode)?)
+            StmtKind::Function(^Decl::parse_function(false, false, true, write_mode))
         }
         is_fn_decl -> {
-            let write_mode = Decl::parse_fn_write_mode()?
+            let write_mode = ^Decl::parse_fn_write_mode()
             if State::next_text() == "main" &&
                 (is_meta || write_mode != Mode::Plain || context == DeclContext::Sub ||
                     (context == DeclContext::Module && Parser::kind() != FileKind::Executable)) {
@@ -267,19 +266,19 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                     "main must be an ordinary function in the executable root",
                 ))
             }
-            StmtKind::Function(Decl::parse_function(is_meta, false, false, write_mode)?)
+            StmtKind::Function(^Decl::parse_function(is_meta, false, false, write_mode))
         }
-        cur_t == "type" -> StmtKind::TypeDeclStmt(TypeDecl::parse_type_decl(false)?)
+        cur_t == "type" -> StmtKind::TypeDeclStmt(^TypeDecl::parse_type_decl(false))
         cur_t == "linear" && is_linear_type -> {
             State::bump_span()
-            StmtKind::TypeDeclStmt(TypeDecl::parse_type_decl(true)?)
+            StmtKind::TypeDeclStmt(^TypeDecl::parse_type_decl(true))
         }
         cur_t == "sub" -> {
             State::bump_span()
-            let name = State::parse_name(Some(Word::Pascal), false)?
-            State::open_delim("{{", "}}", Layout::Block)?
-            let items = parse_sequence(Some("}}"), DeclContext::Sub)?
-            State::close_delim("}}")?
+            let name = ^State::parse_name(Some(Word::Pascal), false)
+            ^State::open_delim("{{", "}}", Layout::Block)
+            let items = ^parse_sequence(Some("}}"), DeclContext::Sub)
+            ^State::close_delim("}}")
             StmtKind::Sub(name, items)
         }
         cur_t == "@" &&
@@ -307,7 +306,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
             let mut forbids: []Path = []
             loop @diverge {
                 let at_span = State::bump_span()
-                Decl::parse_no_clause(at_span, mut forbids)?
+                ^Decl::parse_no_clause(at_span, mut forbids)
                 let more = State::is_text("@") &&
                     match State::peek_token(1) {
                         Some(t) ->
@@ -321,7 +320,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
             }
             StmtKind::ModuleForbids(forbids)
         }
-        cur_t == "eff" -> EffFfiImport::parse_effect()?
+        cur_t == "eff" -> ^EffFfiImport::parse_effect()
         cur_t == "ffi" -> {
             if is_meta {
                 return Err(Diag::error(
@@ -338,23 +337,23 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                     "'ffi' declaration is only allowed at module or sub top level",
                 ))
             }
-            EffFfiImport::parse_ffi_block()?
+            ^EffFfiImport::parse_ffi_block()
         }
-        cur_t == "use" -> StmtKind::Import(EffFfiImport::parse_import()?)
-        cur_t == "let" || cur_t == "var" -> parse_binding(is_meta, top)?
-        cur_t == "defer" && !top -> parse_defer_stmt()?
+        cur_t == "use" -> StmtKind::Import(^EffFfiImport::parse_import())
+        cur_t == "let" || cur_t == "var" -> ^parse_binding(is_meta, top)
+        cur_t == "defer" && !top -> ^parse_defer_stmt()
         cur_t == "with" && !top -> {
             State::bump_span()
             let after = State::skip_newlines_from(Parser::pos())
             match {
                 State::is_token_kind_at(after, Kind::LeftBrace) -> StmtKind::With(
-                    parse_with_group()?
+                    ^parse_with_group()
                 )
-                Lookahead::is_handler_arm() -> StmtKind::With([parse_handler()?])
+                Lookahead::is_handler_arm() -> StmtKind::With([^parse_handler()])
                 _ -> {
-                    let call = ParseExpr::parse_expression(2, ExprContext::(.{ stop_at_as: true }))?
+                    let call = ^ParseExpr::parse_expression(2, ExprContext::(.{ stop_at_as: true }))
                     let target_expr = match Parser::expr(call)._.value {
-                        Expr::Unary(op, inner) -> if op._.value == "?" { inner } else { call }
+                        Expr::Unary(op, inner) -> if op._.value == "^" { inner } else { call }
                         _ -> call
                     }
                     let is_call = match Parser::expr(target_expr)._.value {
@@ -373,7 +372,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                     )
                     let binding = if State::eat_text("as") {
                         State::skip_lines()
-                        Some(Pat::parse_pattern_for_with()?)
+                        Some(^Pat::parse_pattern_for_with())
                     } else {
                         None
                     }
@@ -381,34 +380,11 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                 }
             }
         }
-        cur_t == "meta" && (top || context == DeclContext::Snippet) &&
-            visibility == Visibility::Private &&
-            len(attrs) == 0 -> {
-            let next_is_meta_ctrl = match State::peek_token(1) {
-                Some(t) ->
-                    t._.kind == Kind::Keyword(Kw::If) || t._.kind == Kind::Keyword(Kw::Match) ||
-                        t._.kind == Kind::Keyword(Kw::Recur)
-                None -> false
-            }
-            let expr = if next_is_meta_ctrl {
-                ParseExpr::parse_atom(ExprContext::(.{}))?
-            } else {
-                let meta_sp = State::bump_span()
-                if State::tight_text("[") {
-                    return Err(Diag::error(
-                        Code::E0120,
-                        Spans::join(meta_sp, State::cur_span()),
-                        "attributes 'meta[...]' only attach to declarations and members; add a space in 'meta [...]' for a compile-time array literal",
-                    ))
-                }
-                State::skip_lines()
-                let inner = ParseExpr::parse_expr()?
-                Parser::add_expr(State::join_last(meta_sp), Expr::MetaExpr(inner))
-            }
-            StmtKind::ExprStmt(expr)
+        cur_t == "meta" && top && visibility == Visibility::Private && len(attrs) == 0 -> {
+            StmtKind::ExprStmt(^ParseExpr::parse_atom(ExprContext::(.{})))
         }
         !top && visibility == Visibility::Private && len(attrs) == 0 -> StmtKind::ExprStmt(
-            ParseExpr::parse_expr()?
+            ^ParseExpr::parse_expr()
         )
         _ -> return Err(State::unexpected("expected a declaration"))
     }
@@ -440,32 +416,17 @@ pkg fn parse_attributes() @Parser -> new !<[]ExprId, Diagnostic> {
     loop @diverge {
         let is_meta_attr = State::is_text("meta") &&
             match State::peek_token(1) {
-                Some(t) -> t._.kind == Kind::LeftBracket && t._.tight_left
+                Some(t) -> t._.kind == Kind::LeftBracket
                 None -> false
             }
         if is_meta_attr {
             State::bump_span()
-            State::open_delim("[", "]", Layout::List)?
-            let more = State::parse_list("]", ParseExpr::parse_expr)?
+            ^State::open_delim("[", "]", Layout::List)
+            let more = ^State::parse_list("]", ParseExpr::parse_expr)
             Array::extend(mut attrs, more)
             State::skip_lines()
             recur()
         }
-    }
-    Ok(attrs)
-}
-
-pkg fn parse_member_attributes() @Parser -> !<[]ExprId, Diagnostic> {
-    let attrs = parse_attributes()?
-    if State::is_text("meta") &&
-        let Some(next_t) = State::peek_token(1) &&
-        next_t._.kind == Kind::LeftBracket &&
-        !next_t._.tight_left {
-        return Err(Diag::error(
-            Code::E0120,
-            Spans::join(State::cur_span(), next_t._.span),
-            "attribute requires tightly attached brackets, e.g. 'meta[...]'",
-        ))
     }
     Ok(attrs)
 }
@@ -476,7 +437,7 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
         Some(State::last_span())
     } else {
         let sp = State::cur_span()
-        State::require_text("let")?
+        ^State::require_text("let")
         Some(sp)
     }
     let (mode, mode_span) = State::parse_mode_spanned(State::storage_modes())
@@ -496,9 +457,9 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
     }
     let pat = if variable || is_meta {
         let bname = if is_meta {
-            State::parse_name(None, true)?
+            ^State::parse_name(None, true)
         } else {
-            State::parse_name(Some(Word::Value), true)?
+            ^State::parse_name(Some(Word::Value), true)
         }
         let bspan = bname._.span
         let pkind = if bname._.value == "_" {
@@ -508,17 +469,17 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
         }
         Parser::add_pattern(bspan, pkind)
     } else {
-        Pat::parse_pattern(false)?
+        ^Pat::parse_pattern(false)
     }
     let (ty, guard_pipe_span) = if State::eat_text(":") {
         State::skip_lines()
-        let base = Ty::parse_type_union(false)?
+        let base = ^Ty::parse_type_union(false)
         let ps = if State::is_text("|>") { Some(State::cur_span()) } else { None }
-        let t = Ty::parse_refined_type_slot(Some(base))?
+        let t = ^Ty::parse_refined_type_slot(Some(base))
         (t, ps)
     } else {
         let ps = if State::is_text("|>") { Some(State::cur_span()) } else { None }
-        let t = Ty::parse_refined_type_slot(None)?
+        let t = ^Ty::parse_refined_type_slot(None)
         (t, ps)
     }
     match guard_pipe_span {
@@ -538,9 +499,9 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
             "value binding cannot carry effect or state clauses",
         ))
     }
-    State::require_text("=")?
+    ^State::require_text("=")
     State::skip_lines()
-    let value = Some(ParseExpr::parse_expr()?)
+    let value = Some(^ParseExpr::parse_expr())
     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::Else)))
     let fallback = if State::eat_text("else") {
         if variable || is_meta {
@@ -551,7 +512,7 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
             ))
         }
         State::skip_lines()
-        Some(Control::parse_block()?)
+        Some(^Control::parse_block())
     } else {
         None
     }
@@ -568,7 +529,7 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
 fn parse_defer_stmt() @Parser -> new !<StmtKind, Diagnostic> {
     State::bump_span()
     let guard = if State::tight_text("(") {
-        let lparen = State::open_delim("(", ")", Layout::List)?
+        let lparen = ^State::open_delim("(", ")", Layout::List)
         State::skip_lines()
         if State::is_text(")") {
             return Err(Diag::error(
@@ -577,7 +538,7 @@ fn parse_defer_stmt() @Parser -> new !<StmtKind, Diagnostic> {
                 "'defer(...)' requires a linear binding name",
             ))
         }
-        let name = State::parse_name(Some(Word::Value), false)?
+        let name = ^State::parse_name(Some(Word::Value), false)
         State::skip_lines()
         if State::is_text(",") {
             return Err(Diag::error(
@@ -586,22 +547,22 @@ fn parse_defer_stmt() @Parser -> new !<StmtKind, Diagnostic> {
                 "'defer(...)' guards a single linear binding; write separate 'defer(a)' and 'defer(b)' statements",
             ))
         }
-        State::close_delim(")")?
+        ^State::close_delim(")")
         Some(name)
     } else {
         None
     }
     let body = if State::is_text("{{") {
-        Control::parse_block()?
+        ^Control::parse_block()
     } else {
-        ParseExpr::parse_expr()?
+        ^ParseExpr::parse_expr()
     }
     Ok(StmtKind::Defer(guard, body))
 }
 
 fn parse_with_group() @Parser -> new !<[]Handler, Diagnostic> {
     State::skip_lines()
-    State::open_delim("{{", "}}", Layout::Block)?
+    ^State::open_delim("{{", "}}", Layout::Block)
     State::separators()
     let mut handlers: []Handler = []
     loop @diverge {
@@ -609,7 +570,7 @@ fn parse_with_group() @Parser -> new !<[]Handler, Diagnostic> {
             if !Lookahead::is_handler_arm() {
                 return Err(State::unexpected("expected a handler arm in 'with {{ ... }}'"))
             }
-            Array::push(mut handlers, parse_handler()?)
+            Array::push(mut handlers, ^parse_handler())
             if State::separators() {
                 recur()
             }
@@ -618,7 +579,7 @@ fn parse_with_group() @Parser -> new !<[]Handler, Diagnostic> {
     if len(ref handlers) == 0 {
         return Err(State::unexpected("expected at least one handler arm in 'with {{ ... }}'"))
     }
-    State::close_delim("}}")?
+    ^State::close_delim("}}")
     Ok(handlers)
 }
 
@@ -636,9 +597,9 @@ pkg fn parse_handler() @Parser -> !<Handler, Diagnostic> {
     } else {
         false
     }
-    let operation = ParsePath::parse_path(Angle::TypeAngle, false)?
-    State::require_text("=")?
+    let operation = ^ParsePath::parse_path(Angle::TypeAngle, false)
+    ^State::require_text("=")
     State::skip_lines()
     let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
-    Ok(Handler.{ is_ctl, operation, mode, mode_span, value: ParseExpr::parse_expr()? })
+    Ok(Handler.{ is_ctl, operation, mode, mode_span, value: ^ParseExpr::parse_expr() })
 }

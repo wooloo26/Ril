@@ -33,9 +33,9 @@ meta let TEXT_CHECK = Meta::assert(String::repr("{{a}}\u{1}") == #""{{a}}\u{1}""
 
 -- @case static_arbitrary_precision compile-pass
 meta let BIG = 1 << 150
-meta Meta::assert(BIG > 100000000000000000000000000000000)
-meta Meta::assert(-7 / 3 == -2 && -7 % 3 == -1)
-meta Meta::assert(~0 == -1 && (-8 >> 2) == -2)
+meta(Meta::assert(BIG > 100000000000000000000000000000000))
+meta(Meta::assert(-7 / 3 == -2 && -7 % 3 == -1))
+meta(Meta::assert(~0 == -1 && (-8 >> 2) == -2))
 
 -- @case static_named_call_and_defaults compile-pass
 meta fn align(n: int, size: int = 16) -> int {
@@ -43,15 +43,15 @@ meta fn align(n: int, size: int = 16) -> int {
     ((n + size - 1) / size) * size
 }
 meta let COUNT = align(22)
-meta Meta::assert(COUNT == 32)
-fn get() -> int { meta align(size: 8, n: 17) }
+meta(Meta::assert(COUNT == 32))
+fn get() -> int { meta(align(size: 8, n: 17)) }
 fn check_get() -> () { let _: int = get() }
 
 -- @case recursive_meta compile-pass budget=100
 meta fn factorial(n: int) -> int {
     if n == 0 { 1 } else { n * factorial(n - 1) }
 }
-meta Meta::assert(factorial(6) == 720)
+meta(Meta::assert(factorial(6) == 720))
 
 -- @case loop_budget compile-fail E0811 budget=8
 meta fn spin() -> never { loop { recur() } }
@@ -64,7 +64,7 @@ meta fn spin(n: int) -> int { spin(n + 1) }
 meta let _ = spin(0)
 
 -- @case failing_assert compile-fail E0830
-meta Meta::assert(false)
+meta(Meta::assert(false))
 -- ^ E0830
 
 -- @case dynamic_negative_shift compile-fail E0831
@@ -84,7 +84,7 @@ fn align_up(n: int, align: Positive = 4096) -> int {
 }
 meta let PAGE = align_up(3000)
 meta let CLZ32 = Bits::leading_zeros_u32(1)
-meta Meta::assert(PAGE == 4096 && CLZ32 == 31)
+meta(Meta::assert(PAGE == 4096 && CLZ32 == 31))
 fn check_rt() -> bool { align_up(5000) == 8192 }
 
 -- @case keyof_alias_unfolding compile-pass
@@ -148,7 +148,7 @@ fn bad() -> Phantom::Boxed<int> {
 
 -- @case meta_argument_must_be_static compile-fail E0814
 meta fn twice(n: int) -> int { n * 2 }
-fn bad(n: int) -> int { meta twice(n) }
+fn bad(n: int) -> int { meta(twice(n)) }
 -- ^ E0814
 
 -- @case runtime_bare_meta_fn_call_requires_meta compile-fail E0810
@@ -157,7 +157,7 @@ fn bad() -> int { twice(3) }
 -- ^ E0810
 
 -- @case nested_meta_expr_inside_meta_fn_rejected compile-fail E0810
-meta fn bad() -> int { meta (1 + 2) }
+meta fn bad() -> int { meta(1 + 2) }
 -- ^ E0810
 
 -- @case runtime_cannot_hold_type_values compile-fail E0816
@@ -176,16 +176,16 @@ type fn Choose<T> -> type {
     }
 }
 type Output = Choose<int>
-meta Meta::assert(<Output> == <str>)
-meta Meta::assert(<Choose<f64>> == <bool>)
+meta(Meta::assert(<Output> == <str>))
+meta(Meta::assert(<Choose<f64>> == <bool>))
 
 -- @case type_identity_uses_f64_bits compile-pass
 type nom Fixed<n: f64>(int)
-meta Meta::assert(<Fixed<-0.0>> != <Fixed<0.0>>)
-meta Meta::assert(-0.0 == 0.0)
+meta(Meta::assert(<Fixed<-0.0>> != <Fixed<0.0>>))
+meta(Meta::assert(-0.0 == 0.0))
 
 -- @case scalar_length compile-pass
-meta Meta::assert(len("αβ") == 2 && len(bytes"\xFF\0") == 2)
+meta(Meta::assert(len("αβ") == 2 && len(bytes"\xFF\0") == 2))
 
 -- @case static_value_checks_run_with_trailing_arguments compile-pass
 type Buffer<capacity: int |> Positive |> 4.. = 8> = .{ size: int }
@@ -220,11 +220,11 @@ meta let FIELD_ROLES = Meta::attributes(<Request._.email>, <Role>)
 meta let DYN_FIELD_ROLES = Meta::attributes(<Request._.["email"]>, <Role>)
 meta let DIRECT_VARIANT_ROLES = Meta::attributes(<ApiError::Missing>, <Role>)
 meta let VARIANT_ROLES = Meta::attributes(<NestedError::["Missing"]>, <Role>)
-meta Meta::assert(ROLES == [Role::("admin"), Role::("writer")])
-meta Meta::assert(FIELD_ROLES == [Role::("private")])
-meta Meta::assert(DYN_FIELD_ROLES == [Role::("private")])
-meta Meta::assert(DIRECT_VARIANT_ROLES == [Role::("log")])
-meta Meta::assert(VARIANT_ROLES == [Role::("log")])
+meta(Meta::assert(ROLES == [Role::("admin"), Role::("writer")]))
+meta(Meta::assert(FIELD_ROLES == [Role::("private")]))
+meta(Meta::assert(DYN_FIELD_ROLES == [Role::("private")]))
+meta(Meta::assert(DIRECT_VARIANT_ROLES == [Role::("log")]))
+meta(Meta::assert(VARIANT_ROLES == [Role::("log")]))
 
 -- @case metadata_cannot_contain_a_runtime_callable compile-fail E0816
 type nom Role(str)
@@ -245,7 +245,7 @@ meta fn evaluate() -> int {
     Meta::assert(len(ref values) == 1)
     order
 }
-meta Meta::assert(evaluate() == 12)
+meta(Meta::assert(evaluate() == 12))
 
 -- @case meta_key_specializes_projection_and_rejects_unknown_coordinate compile-fail E0364
 fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> via(item) T.[key] {
@@ -271,7 +271,7 @@ type fn Select<T: .{ .. }, keys: []str> -> type {
 }
 type Model = .{ id: int, var title: str, mut rows: []int }
 type Patch = Select<Model, ["title", "rows"]>
-meta Meta::assert(<Patch> == <.{ var title: str, mut rows: []int }>)
+meta(Meta::assert(<Patch> == <.{ var title: str, mut rows: []int }>))
 
 -- @case invalid_mapped_record_field_label compile-fail E0815
 type Invalid = .{ per ["where"] as key -> (key): int }
@@ -331,7 +331,7 @@ meta fn positive(n: int) -> int {
     -- ^ E0830
     n
 }
-fn relay(meta n: int) -> int { meta positive(n - 1) }
+fn relay(meta n: int) -> int { meta(positive(n - 1)) }
 fn use_relay() -> int { relay(1) }
 
 -- @case changing_static_recursion_exhausts_compilation_budget compile-fail E0811 budget=12
@@ -428,7 +428,7 @@ meta let CHECK = Meta::assert(edit(Pair::(1, 2))._ == (41, 3))
 meta fn choose(flag: bool) -> int {
     meta if flag { 1 } else { 2 }
 }
-meta Meta::assert(choose(true) == 1 && choose(false) == 2)
+meta(Meta::assert(choose(true) == 1 && choose(false) == 2))
 
 -- @case meta_match_in_type_function_is_allowed compile-pass
 type fn Pick<T> -> type {
@@ -437,7 +437,7 @@ type fn Pick<T> -> type {
         _ -> <str>
     }
 }
-meta Meta::assert(<Pick<int>> == <int> && <Pick<bool>> == <str>)
+meta(Meta::assert(<Pick<int>> == <int> && <Pick<bool>> == <str>))
 
 -- @case meta_fn_can_call_pure_static_type_fn compile-pass
 meta fn is_valid_port(n: int) -> bool {
@@ -447,8 +447,8 @@ meta fn has_key<T |> Meta::Record>(k: str) -> bool {
     Meta::KeyOf<k, T>
 }
 type User = .{ id: int, name: str }
-meta Meta::assert(is_valid_port(8080) && !is_valid_port(0))
-meta Meta::assert(has_key<User>("id") && !has_key<User>("missing"))
+meta(Meta::assert(is_valid_port(8080) && !is_valid_port(0)))
+meta(Meta::assert(has_key<User>("id") && !has_key<User>("missing")))
 
 -- @case const_meta_fn_folds_in_bounds_and_proofs compile-pass
 meta fn align_up(n: int, align |> Positive) -> int {
@@ -477,9 +477,9 @@ type Patch = Model |> Select<["title", "rows"]>
 type PatchKey = Model |> Select<["title", "rows"]> |> Meta::FieldKey
 type CheckedModel = Model |> Meta::Record
 type BoxedPort = (1..=65535) |> Box
-meta Meta::assert(<Patch> == <.{ var title: str, mut rows: []int }>)
-meta Meta::assert(<PatchKey> == <str>)
-meta Meta::assert(<CheckedModel> == <Model>)
+meta(Meta::assert(<Patch> == <.{ var title: str, mut rows: []int }>))
+meta(Meta::assert(<PatchKey> == <str>))
+meta(Meta::assert(<CheckedModel> == <Model>))
 fn make_box(p: 1..=65535) -> BoxedPort {
     .{ value: p }
 }
@@ -674,41 +674,41 @@ type fn MutParamOf<F> -> type {
     }
 }
 
-meta Meta::assert(<PlainParamOf<fn(int) -> ()>> == <int>)
-meta Meta::assert(<PlainParamOf<fn(mut []int) -> ()>> == <()>)
-meta Meta::assert(<PlainParamOf<fn(ref []int) -> ()>> == <()>)
-meta Meta::assert(<AnyModeParamOf<fn(int) -> ()>> == <int>)
-meta Meta::assert(<AnyModeParamOf<fn(mut []int) -> ()>> == <[]int>)
-meta Meta::assert(<AnyModeParamOf<fn(ref []int) -> ()>> == <[]int>)
-meta Meta::assert(<MutParamOf<fn(mut []int) -> ()>> == <[]int>)
-meta Meta::assert(<MutParamOf<fn(ref []int) -> ()>> == <()>)
-meta Meta::assert(<MutParamOf<fn([]int) -> ()>> == <()>)
+meta(Meta::assert(<PlainParamOf<fn(int) -> ()>> == <int>))
+meta(Meta::assert(<PlainParamOf<fn(mut []int) -> ()>> == <()>))
+meta(Meta::assert(<PlainParamOf<fn(ref []int) -> ()>> == <()>))
+meta(Meta::assert(<AnyModeParamOf<fn(int) -> ()>> == <int>))
+meta(Meta::assert(<AnyModeParamOf<fn(mut []int) -> ()>> == <[]int>))
+meta(Meta::assert(<AnyModeParamOf<fn(ref []int) -> ()>> == <[]int>))
+meta(Meta::assert(<MutParamOf<fn(mut []int) -> ()>> == <[]int>))
+meta(Meta::assert(<MutParamOf<fn(ref []int) -> ()>> == <()>))
+meta(Meta::assert(<MutParamOf<fn([]int) -> ()>> == <()>))
 
-meta Meta::assert(<ReturnOf<fn(int, str) @Clock -> f64>> == <f64>)
-meta Meta::assert(<ReturnOf<fn() @Clock &up -> int>> == <int>)
-meta Meta::assert(<ClockReturnOf<fn() @Clock -> str>> == <str>)
-meta Meta::assert(<ClockReturnOf<fn() @Clock &up -> str>> == <str>)
-meta Meta::assert(<ClockReturnOf<fn() @io -> str>> == <()>)
-meta Meta::assert(<FirstParamOf<fn(str, int) @io -> bool>> == <str>)
-meta Meta::assert(<IsPureThunk<fn() -> int>> == <bool>)
-meta Meta::assert(<IsPureThunk<fn() @Clock -> int>> == <()>)
-meta Meta::assert(<IsPureThunk<fn() &up -> int>> == <()>)
-meta Meta::assert(<IsStatefulThunk<fn() &up -> int>> == <bool>)
-meta Meta::assert(<IsStatefulThunk<fn() &up(ref) -> int>> == <bool>)
-meta Meta::assert(<IsStatefulThunk<fn() -> int>> == <()>)
-meta Meta::assert(<IsReadObsThunk<fn() &up(ref) -> int>> == <bool>)
-meta Meta::assert(<IsReadObsThunk<fn() &up -> int>> == <()>)
-meta Meta::assert(<IsDirectThunk<fn() @Clock &up -> int>> == <bool>)
-meta Meta::assert(<IsDirectThunk<fn() @.. @no(ctl) -> int>> == <bool>)
-meta Meta::assert(<IsDirectThunk<fn() @.. -> int>> == <()>)
-meta Meta::assert(<JoinOut<Tasks>> == <.{ user: str, count: int, flag: bool }>)
-meta Meta::assert(<TryJoinOut<FallibleTasks>> == <.{ a: int, b: bool }>)
-meta Meta::assert(<MapKeyOf<[str: int]>> == <str>)
-meta Meta::assert(<MapKeyOf<[int: mut []int]>> == <int>)
-meta Meta::assert(<PlainOrLiveArray<[]int>> == <int>)
-meta Meta::assert(<PlainOrLiveArray<[mut][]int>> == <bool>)
-meta Meta::assert(<RecordHasId<.{ var id: int, name: str }>> == <bool>)
-meta Meta::assert(<RecordHasId<.{ mut id: []int }>> == <bool>)
+meta(Meta::assert(<ReturnOf<fn(int, str) @Clock -> f64>> == <f64>))
+meta(Meta::assert(<ReturnOf<fn() @Clock &up -> int>> == <int>))
+meta(Meta::assert(<ClockReturnOf<fn() @Clock -> str>> == <str>))
+meta(Meta::assert(<ClockReturnOf<fn() @Clock &up -> str>> == <str>))
+meta(Meta::assert(<ClockReturnOf<fn() @io -> str>> == <()>))
+meta(Meta::assert(<FirstParamOf<fn(str, int) @io -> bool>> == <str>))
+meta(Meta::assert(<IsPureThunk<fn() -> int>> == <bool>))
+meta(Meta::assert(<IsPureThunk<fn() @Clock -> int>> == <()>))
+meta(Meta::assert(<IsPureThunk<fn() &up -> int>> == <()>))
+meta(Meta::assert(<IsStatefulThunk<fn() &up -> int>> == <bool>))
+meta(Meta::assert(<IsStatefulThunk<fn() &up(ref) -> int>> == <bool>))
+meta(Meta::assert(<IsStatefulThunk<fn() -> int>> == <()>))
+meta(Meta::assert(<IsReadObsThunk<fn() &up(ref) -> int>> == <bool>))
+meta(Meta::assert(<IsReadObsThunk<fn() &up -> int>> == <()>))
+meta(Meta::assert(<IsDirectThunk<fn() @Clock &up -> int>> == <bool>))
+meta(Meta::assert(<IsDirectThunk<fn() @.. @no(ctl) -> int>> == <bool>))
+meta(Meta::assert(<IsDirectThunk<fn() @.. -> int>> == <()>))
+meta(Meta::assert(<JoinOut<Tasks>> == <.{ user: str, count: int, flag: bool }>))
+meta(Meta::assert(<TryJoinOut<FallibleTasks>> == <.{ a: int, b: bool }>))
+meta(Meta::assert(<MapKeyOf<[str: int]>> == <str>))
+meta(Meta::assert(<MapKeyOf<[int: mut []int]>> == <int>))
+meta(Meta::assert(<PlainOrLiveArray<[]int>> == <int>))
+meta(Meta::assert(<PlainOrLiveArray<[mut][]int>> == <bool>))
+meta(Meta::assert(<RecordHasId<.{ var id: int, name: str }>> == <bool>))
+meta(Meta::assert(<RecordHasId<.{ mut id: []int }>> == <bool>))
 
 -- @case callable_type_pattern_compile_error_on_non_callable compile-fail E0832
 type fn ReturnOf<F> -> type {
@@ -865,12 +865,12 @@ fn dispatch<T: NumOrStr>(x: T) -> str {
     }
 }
 
-meta Meta::assert(in(5, 0..10))
-meta Meta::assert(!in(10, 0..10))
-meta Meta::assert(in(10, 0..=10))
-meta Meta::assert(in("a", ["a": 1, "b": 2]))
-meta Meta::assert(in(<int>, <Orderable>))
-meta Meta::assert(!in(<bool>, <Orderable>))
+meta(Meta::assert(in(5, 0..10)))
+meta(Meta::assert(!in(10, 0..10)))
+meta(Meta::assert(in(10, 0..=10)))
+meta(Meta::assert(in("a", ["a": 1, "b": 2])))
+meta(Meta::assert(in(<int>, <Orderable>)))
+meta(Meta::assert(!in(<bool>, <Orderable>)))
 
 fn main() -> () {
     assert(dispatch(42) == "int:42")
@@ -901,10 +901,10 @@ type Triple = (per 0..3 as _ -> int)
 type Empty = (per 0..0 as _ -> int)
 type Mirrored<T |> Meta::Tuple> = (per 0..Meta::tuple_arity(<T>) as i -> T.[i])
 
-meta Meta::assert(<Triple> == <(int, int, int)>)
-meta Meta::assert(<Empty> == <()>)
-meta Meta::assert(<Mirrored<(int, str)>> == <(int, str)>)
-meta Meta::assert(<Mirrored<()>> == <()>)
+meta(Meta::assert(<Triple> == <(int, int, int)>))
+meta(Meta::assert(<Empty> == <()>))
+meta(Meta::assert(<Mirrored<(int, str)>> == <(int, str)>))
+meta(Meta::assert(<Mirrored<()>> == <()>))
 
 fn make_triple(base: int) -> Triple {
     (per 0..3 as i -> base + i)
@@ -984,10 +984,10 @@ type sum Solo {
 }
 
 meta let CASES = Meta::sum_cases(<Shape>)
-meta Meta::assert(len(CASES) == 3)
-meta Meta::assert(CASES[0].tag == "Circle" && CASES[0].arity == 1)
-meta Meta::assert(CASES[1].tag == "Origin" && CASES[1].arity == 0)
-meta Meta::assert(CASES[2].tag == "Rect" && CASES[2].arity == 2)
+meta(Meta::assert(len(CASES) == 3))
+meta(Meta::assert(CASES[0].tag == "Circle" && CASES[0].arity == 1))
+meta(Meta::assert(CASES[1].tag == "Origin" && CASES[1].arity == 0))
+meta(Meta::assert(CASES[2].tag == "Rect" && CASES[2].arity == 2))
 
 meta fn static_describe(s: Shape) -> str {
     match s {
@@ -997,8 +997,8 @@ meta fn static_describe(s: Shape) -> str {
     }
 }
 
-meta Meta::assert(static_describe(Shape::Origin) == "Origin:0")
-meta Meta::assert(static_describe(Shape::Rect(1.0, 2.0)) == "Rect:2")
+meta(Meta::assert(static_describe(Shape::Origin) == "Origin:0"))
+meta(Meta::assert(static_describe(Shape::Rect(1.0, 2.0)) == "Rect:2"))
 
 fn describe_shape(s: Shape) -> str {
     match s {
@@ -1149,7 +1149,7 @@ fn main() -> () {
     -- CRLF normalization for `embed_str`:
     assert(CRLF_TEXT == "a\nb")
     -- Composable `meta fn` + block-local `meta` expression:
-    let dyn_routes = meta load_asset("routes")
+    let dyn_routes = meta(load_asset("routes"))
     assert(dyn_routes == ROUTES)
     -- Compile-time parsed mapped record type from embedded resource:
     let tbl: RouteTable = .{ health: 200, metrics: 201 }
@@ -1212,7 +1212,7 @@ pub meta fn leak() -> str {
 top-secret
 
 -- @case meta_paren_expr_and_top_level_meta_stmt run-pass
-meta Meta::assert(1 + 1 == 2)
+meta(Meta::assert(1 + 1 == 2))
 meta {
     let x = 2 * 3
     Meta::assert(x == 6)
@@ -1224,15 +1224,15 @@ meta per [1, 2, 3] as x {
 
 fn label_of<T>(x: T) -> str {
     let _ = x
-    let name = meta (Meta::type_name(<T>))
-    let prefix = meta ("type:")
-    let sum = meta (1 + 2)
-    let arr = meta [1, 2]
+    let name = meta(Meta::type_name(<T>))
+    let prefix = meta("type:")
+    let sum = meta(1 + 2)
+    let arr = meta([1, 2])
     "{prefix}{name}:{sum}:{len(arr)}"
 }
 
 fn block_meta_paren() -> int {
-    meta (20 + 22)
+    meta(20 + 22)
 }
 
 fn freed_identifiers() -> int {
@@ -1252,13 +1252,13 @@ fn main() -> () {
 }
 
 -- @case top_level_meta_assert_fail_e0830 compile-fail E0830
-meta Meta::assert(1 == 2)
+meta(Meta::assert(1 == 2))
 
 -- @case top_level_meta_non_unit_rejected_e0301 compile-fail E0301
-meta (10 + 20)
+meta(10 + 20)
 
 -- @case top_level_meta_binary_non_unit_rejected_e0301 compile-fail E0301
-meta 1 + 2 == 3
+meta(1 + 2 == 3)
 
 -- @case expr_tight_meta_bracket_rejected_e0120 compile-fail E0120 stage=parse
 fn bad() -> []int {
@@ -1268,7 +1268,7 @@ fn bad() -> []int {
 -- @case erased_index_in_meta_rejected_e0817 compile-fail E0817
 fn bad(xs: [n]int) -> int {
     let _ = xs
-    meta (n + 1)
+    meta(n + 1)
 }
 
 -- @case quoted_type_in_type_param_rejected_e0306 compile-fail E0306
@@ -1345,17 +1345,17 @@ meta let API_FNS = Meta::functions(<Api>)
 meta let PING_ROUTES = Meta::attributes(<Api::["ping"]>, <Route>)
 meta let PING_ROUTES_DIRECT = Meta::attributes(<Api::ping>, <Route>)
 
-meta Meta::assert(HEALTH_ROUTES == [Route::("/health")])
-meta Meta::assert(STORE_ROUTES == [Route::("eff.store")])
-meta Meta::assert(STORE_OPS == ["get", "put"])
-meta Meta::assert(GET_ROUTES == [Route::("store.get")])
-meta Meta::assert(GET_ROUTES_DIRECT == [Route::("store.get")])
-meta Meta::assert(GET_ROUTES_AT == [Route::("store.get")])
-meta Meta::assert(API_ROUTES == [Route::("sub.api")])
-meta Meta::assert(API_FNS == ["ping", "pong"])
-meta Meta::assert(PING_ROUTES == [Route::("/ping")])
-meta Meta::assert(PING_ROUTES_DIRECT == [Route::("/ping")])
-meta Meta::assert(<@Store> == <@Store>)
+meta(Meta::assert(HEALTH_ROUTES == [Route::("/health")]))
+meta(Meta::assert(STORE_ROUTES == [Route::("eff.store")]))
+meta(Meta::assert(STORE_OPS == ["get", "put"]))
+meta(Meta::assert(GET_ROUTES == [Route::("store.get")]))
+meta(Meta::assert(GET_ROUTES_DIRECT == [Route::("store.get")]))
+meta(Meta::assert(GET_ROUTES_AT == [Route::("store.get")]))
+meta(Meta::assert(API_ROUTES == [Route::("sub.api")]))
+meta(Meta::assert(API_FNS == ["ping", "pong"]))
+meta(Meta::assert(PING_ROUTES == [Route::("/ping")]))
+meta(Meta::assert(PING_ROUTES_DIRECT == [Route::("/ping")]))
+meta(Meta::assert(<@Store> == <@Store>))
 
 fn main() -> () {
     assert(Api::["ping"](41) == 42)
@@ -1423,10 +1423,10 @@ type fn UnquoteInTypeParam<T> -> type {
 }
 type fn PickType<flag: bool> -> type { if flag { <int> } else { <str> } }
 
-meta Meta::assert(IsSameType<<Point>, <Point>>)
-meta Meta::assert(!IsSameType<<Point>, <int>>)
-meta Meta::assert(IsSameType<Point, Point>)
-meta Meta::assert(SigmaQuoteOk<<.{ x: int, y: int }>>)
+meta(Meta::assert(IsSameType<<Point>, <Point>>))
+meta(Meta::assert(!IsSameType<<Point>, <int>>))
+meta(Meta::assert(IsSameType<Point, Point>))
+meta(Meta::assert(SigmaQuoteOk<<.{ x: int, y: int }>>))
 
 fn check_guard<T |> GuardMatches<<Point>>>(p: T) -> T {
     p
@@ -1449,10 +1449,10 @@ fn main() -> () {
 type User = .{ var id: int, name: str }
 type Renamed<T: .{ .. }> = .{ per Meta::fields(<T>) as f -> f.slot ("raw_{f.key}"): T.[f.key] }
 type Indexed = .{ per 0..3 as i -> ("f{i}"): int }
-meta Meta::assert(<Renamed<User>> == <.{ var raw_id: int, raw_name: str }>)
-meta Meta::assert(<Indexed> == <.{ f0: int, f1: int, f2: int }>)
+meta(Meta::assert(<Renamed<User>> == <.{ var raw_id: int, raw_name: str }>))
+meta(Meta::assert(<Indexed> == <.{ f0: int, f1: int, f2: int }>))
 meta let STATIC_MAP: [int: int] = [per 0..4 as i -> i % 2: i * 10]
-meta Meta::assert(len(STATIC_MAP) == 2 && STATIC_MAP?[0] == Some(20) && STATIC_MAP?[1] == Some(30))
+meta(Meta::assert(len(STATIC_MAP) == 2 && STATIC_MAP?[0] == Some(20) && STATIC_MAP?[1] == Some(30)))
 
 fn main() -> () {
     let idx: Indexed = .{ per 0..3 as i -> ("f{i}"): i * 10 }
@@ -1489,10 +1489,10 @@ type sum ConnMsg<State: ConnState> {
     Empty
 }
 
-meta Meta::assert(<Conn<Disconnected>._.fd> == <-1>)
-meta Meta::assert(<Conn<Connected>._.fd> == <Nat>)
-meta Meta::assert(<FdWrap<Disconnected>._> == <-1>)
-meta Meta::assert(<FdWrap<Connected>._> == <Nat>)
+meta(Meta::assert(<Conn<Disconnected>._.fd> == <-1>))
+meta(Meta::assert(<Conn<Connected>._.fd> == <Nat>))
+meta(Meta::assert(<FdWrap<Disconnected>._> == <-1>))
+meta(Meta::assert(<FdWrap<Connected>._> == <Nat>))
 
 fn open_raw() -> Conn<Disconnected> { Conn::(.{ fd: -1 }) }
 fn dial(c: Conn<Disconnected>, fd |> Nat) -> Conn<Connected> {
@@ -1583,9 +1583,9 @@ fn bad() -> []int {
 -- @case meta_eff_ops_expands_effect_aliases compile-pass
 use std/io
 meta let CONSOLE_OPS = Meta::operations(<@Io::Console>)
-meta Meta::assert(
+meta(Meta::assert(
     CONSOLE_OPS == ["eprint", "print", "read_stdin_bytes", "read_stdin_exact", "read_stdin_line"],
-)
+))
 
 -- @case meta_eff_ops_rejects_sealed_effect_e0308 compile-fail E0308
 sub SecretMod {
@@ -1617,12 +1617,12 @@ sub Secret {
     pub type(sub) nom Leak(Ffi::Handle)
 }
 
-meta Meta::assert(!Meta::is_portable(<MyLocal>))
-meta Meta::assert(Meta::is_portable(<MyHandle<int>>))
-meta Meta::assert(!Meta::is_portable(<MyHandle<MyLocal>>))
-meta Meta::assert(!Meta::is_portable(<Secret::Leak>))
-meta Meta::assert(Meta::is_flat(<MyHandle<int>>))
-meta Meta::assert(Meta::size_of(<MyHandle<int>>) == 8)
+meta(Meta::assert(!Meta::is_portable(<MyLocal>)))
+meta(Meta::assert(Meta::is_portable(<MyHandle<int>>)))
+meta(Meta::assert(!Meta::is_portable(<MyHandle<MyLocal>>)))
+meta(Meta::assert(!Meta::is_portable(<Secret::Leak>)))
+meta(Meta::assert(Meta::is_flat(<MyHandle<int>>)))
+meta(Meta::assert(Meta::size_of(<MyHandle<int>>) == 8))
 
 -- @case meta_owns_rejects_concrete_type_arg_e0708 compile-fail E0708
 meta[Meta::Owns<int>]
@@ -1708,7 +1708,7 @@ meta fn count_int_fields<T |> Meta::Record>() -> int {
 }
 
 meta let INT_FIELDS = count_int_fields<Point>()
-meta Meta::assert(INT_FIELDS == 2)
+meta(Meta::assert(INT_FIELDS == 2))
 
 fn sum_ints<T |> Meta::Record>(rec: T) -> int {
     var acc = 0
@@ -1872,21 +1872,21 @@ linear type nom OneShot(int)
 meta[Meta::MustHandle]
 type sum MustCheck { OkVal(int); ErrVal(str) }
 
-meta Meta::assert(Meta::Fn<fn() -> ()>)
-meta Meta::assert(Meta::Fn<fn(int, str) @& -> bool>)
-meta Meta::assert(Meta::Fn<linear fn(mut []int) -> new []int>)
-meta Meta::assert(!Meta::Fn<int>)
-meta Meta::assert(!Meta::Fn<.{ f: fn() -> () }>)
+meta(Meta::assert(Meta::Fn<fn() -> ()>))
+meta(Meta::assert(Meta::Fn<fn(int, str) @& -> bool>))
+meta(Meta::assert(Meta::Fn<linear fn(mut []int) -> new []int>))
+meta(Meta::assert(!Meta::Fn<int>))
+meta(Meta::assert(!Meta::Fn<.{ f: fn() -> () }>))
 
-meta Meta::assert(Meta::attributes(<User>, <Tag>) == [Tag::("user")])
-meta Meta::assert(Meta::attributes(<User._.id>, <Tag>) == [Tag::("pk")])
-meta Meta::assert(Meta::attributes(<User._.["id"]>, <Tag>) == [Tag::("pk")])
-meta Meta::assert(Meta::attributes(<User._.name>, <Tag>) == [])
-meta Meta::assert(Meta::attributes(<Shape::Circle>, <Tag>) == [Tag::("round")])
-meta Meta::assert(Meta::attributes(<Shape::["Circle"]>, <Tag>) == [Tag::("round")])
-meta Meta::assert(Meta::attributes(<Shape::Unit>, <Tag>) == [])
-meta Meta::assert(!Meta::is_portable(<LocalHandle>))
-meta Meta::assert(Meta::is_portable(<User>))
+meta(Meta::assert(Meta::attributes(<User>, <Tag>) == [Tag::("user")]))
+meta(Meta::assert(Meta::attributes(<User._.id>, <Tag>) == [Tag::("pk")]))
+meta(Meta::assert(Meta::attributes(<User._.["id"]>, <Tag>) == [Tag::("pk")]))
+meta(Meta::assert(Meta::attributes(<User._.name>, <Tag>) == []))
+meta(Meta::assert(Meta::attributes(<Shape::Circle>, <Tag>) == [Tag::("round")]))
+meta(Meta::assert(Meta::attributes(<Shape::["Circle"]>, <Tag>) == [Tag::("round")]))
+meta(Meta::assert(Meta::attributes(<Shape::Unit>, <Tag>) == []))
+meta(Meta::assert(!Meta::is_portable(<LocalHandle>)))
+meta(Meta::assert(Meta::is_portable(<User>)))
 
 fn consume_one_shot(x: OneShot) -> int {
     let OneShot::(v) = x
@@ -1931,9 +1931,9 @@ type fn UnwrapToken<X> -> type {
         _ -> <bool>
     }
 }
-meta Meta::assert(is_int_token(<int>))
-meta Meta::assert(<UnwrapToken<type<str>>> == <str>)
-meta Meta::assert(<UnwrapToken<int>> == <bool>)
+meta(Meta::assert(is_int_token(<int>)))
+meta(Meta::assert(<UnwrapToken<type<str>>> == <str>))
+meta(Meta::assert(<UnwrapToken<int>> == <bool>))
 fn main() -> () {
     let nom = 7
     let t = Type::(nom)
@@ -1968,10 +1968,10 @@ type fn ZeroArgGraph -> type sum {
 type QuestStateTag = TagOf<QuestState>
 type QuestEvent = LifecycleEvent<QuestState>
 
-meta Meta::assert(len(Meta::sum_cases(<QuestStateTag>)) == 4)
-meta Meta::assert(len(Meta::sum_cases(<QuestEvent>)) == 9)
-meta Meta::assert(Meta::is_flat(<QuestStateTag>))
-meta Meta::assert(Meta::size_of(<QuestStateTag>) == 1)
+meta(Meta::assert(len(Meta::sum_cases(<QuestStateTag>)) == 4))
+meta(Meta::assert(len(Meta::sum_cases(<QuestEvent>)) == 9))
+meta(Meta::assert(Meta::is_flat(<QuestStateTag>)))
+meta(Meta::assert(Meta::size_of(<QuestStateTag>) == 1))
 
 meta fn tag_score(t: QuestStateTag) -> int {
     match t {
@@ -1982,8 +1982,8 @@ meta fn tag_score(t: QuestStateTag) -> int {
     }
 }
 
-meta Meta::assert(tag_score(TagOf<QuestState>::Active) == 2)
-meta Meta::assert(tag_score(QuestStateTag::["Completed"]) == 3)
+meta(Meta::assert(tag_score(TagOf<QuestState>::Active) == 2))
+meta(Meta::assert(tag_score(QuestStateTag::["Completed"]) == 3))
 
 fn tag_code(t: QuestStateTag) @no(gc) -> int {
     match t {
@@ -2180,11 +2180,11 @@ fn check_pruned_meta_block(x: int) -> int {
 }
 
 fn main() -> () {
-    assert(meta field_count_int<Point>() == 1)
-    assert(meta has_int_field<Point>())
-    assert(meta read_default(<Point>, "x") == Some(10))
-    assert(meta describe_static(Shape::Origin) == "Origin:unit")
-    assert(meta describe_static(Shape::Rect(1.0, 2.0)) == "Rect:2")
+    assert(meta(field_count_int<Point>()) == 1)
+    assert(meta(has_int_field<Point>()))
+    assert(meta(read_default(<Point>, "x")) == Some(10))
+    assert(meta(describe_static(Shape::Origin)) == "Origin:unit")
+    assert(meta(describe_static(Shape::Rect(1.0, 2.0))) == "Rect:2")
     assert(check_pruned_meta_block(99) == 42)
 }
 
@@ -2208,3 +2208,21 @@ fn bad(s: Shape) -> str {
         }
     }
 }
+
+-- @case meta_delimiters_bound_computation run-pass
+meta [Meta::MustHandle]
+type sum Check { Done }
+meta fn pair() -> (int, int) { (20, 22) }
+meta(Meta::assert(pair().0 == 20))
+fn choose(i: 0..2) -> int {
+    meta([20, 22])[i]
+}
+fn main() -> () {
+    assert(choose(0) + choose(1) == 42)
+    assert(meta(pair().1) == meta(pair()).1)
+    assert(meta((1, 2)).1 == 2)
+    assert(meta { let a = 21; a * 2 } == 42)
+}
+
+-- @case meta_projection_before_delimiter_must_be_static compile-fail E0814
+fn bad(i: 0..2) -> int { meta([20, 22][i]) }

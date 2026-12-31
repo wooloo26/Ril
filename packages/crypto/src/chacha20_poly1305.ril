@@ -119,7 +119,7 @@ pub mut fn chacha20_xor_into(
     let blocks = (src_len + 63) / 64
     per 0..blocks
     where pos <= src_len {
-        chacha20_block(ref key, ctr, ref nonce, mut block, offset: 0)?
+        ^chacha20_block(ref key, ctr, ref nonce, mut block, offset: 0)
         let rem = src_len - pos
         let take = if rem < 64 { rem } else { 64 }
         per 0..take as i {
@@ -440,7 +440,7 @@ mut fn compute_aead_tag_len(
     mut tag_out: [n]U8,
 ) -> !<U62, Crypto::Error> {
     let mut otk_block: [64]U8 = [per 0..64 -> 0]
-    chacha20_block(ref key, 0, ref nonce, mut otk_block, offset: 0)?
+    ^chacha20_block(ref key, 0, ref nonce, mut otk_block, offset: 0)
     let mut otk: [32]U8 = [per 0..32 -> 0]
     per 0..32 as i {
         otk[i] = otk_block[i]
@@ -497,7 +497,7 @@ mut fn compute_aead_tag_len(
         return Err(Crypto::Error::BufferTooSmall)
     }
     let mut tag16: [16]U8 = [per 0..16 -> 0]
-    Poly1305::finish_into(mut poly, mut tag16, offset: 0)?
+    ^Poly1305::finish_into(mut poly, mut tag16, offset: 0)
     per 0..16 as i {
         tag_out[i] = tag16[i]
     }
@@ -528,15 +528,15 @@ pub mut fn seal_into(
     if pt_len > len(ref ciphertext_out) {
         return Err(Crypto::Error::BufferTooSmall)
     }
-    chacha20_xor_into(ref key, 1, ref nonce, ref plaintext, mut ciphertext_out)?
-    compute_aead_tag_len(
+    ^chacha20_xor_into(ref key, 1, ref nonce, ref plaintext, mut ciphertext_out)
+    ^compute_aead_tag_len(
         ref key,
         ref nonce,
         ref aad,
         ref ciphertext_out,
         pt_len,
         mut tag_out,
-    )?
+    )
     Ok(pt_len)
 }
 
@@ -564,14 +564,14 @@ pub mut fn open_into(
         return Err(Crypto::Error::BufferTooSmall)
     }
     let mut expected_tag: [16]U8 = [per 0..16 -> 0]
-    compute_aead_tag_len(
+    ^compute_aead_tag_len(
         ref key,
         ref nonce,
         ref aad,
         ref ciphertext,
         ct_len,
         mut expected_tag,
-    )?
+    )
     if !Crypto::constant_time_eq(ref expected_tag, ref tag) {
         Crypto::zeroize(mut expected_tag)
         return Err(Crypto::Error::AuthenticationFailed)
@@ -585,7 +585,7 @@ pub fn seal(key: bytes, nonce: bytes, aad: bytes, plaintext: bytes) -> !<bytes, 
     let pt_len = len(plaintext)
     let mut ct: []U8 = Array::repeat<U8>(0, pt_len)
     let mut tag: [16]U8 = [per 0..16 -> 0]
-    seal_into(key, nonce, aad, plaintext, mut ct, mut tag)?
+    ^seal_into(key, nonce, aad, plaintext, mut ct, mut tag)
     let mut b = Bytes::Builder::with_capacity(pt_len + 16)
     Bytes::Builder::push(mut b, ref ct)
     Bytes::Builder::push(mut b, ref tag)
@@ -602,6 +602,6 @@ pub fn open(key: bytes, nonce: bytes, aad: bytes, sealed: bytes) -> !<bytes, Cry
     let ct = sealed[..ct_len]
     let tag = sealed[ct_len..]
     let mut pt: []U8 = Array::repeat<U8>(0, ct_len)
-    open_into(key, nonce, aad, ct, tag, mut pt)?
+    ^open_into(key, nonce, aad, ct, tag, mut pt)
     Ok(Bytes::from_slice(ref pt, 0, ct_len))
 }

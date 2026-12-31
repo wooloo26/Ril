@@ -89,7 +89,7 @@ fn parse_glob_braces(
             c == '{' -> depth += 1
             c == '}' && depth == 1 -> {
                 -- lint: allow(may_abort) -- brace nesting depth capped at MAX_BRACE_DEPTH (32)
-                let frag = translate_glob(scalars, seg_start, i, brace_depth + 1)?
+                let frag = ^translate_glob(scalars, seg_start, i, brace_depth + 1)
                 Array::push(mut alts, frag)
                 i += 1
                 closed = true
@@ -97,7 +97,7 @@ fn parse_glob_braces(
             }
             c == '}' -> depth -= 1
             c == ',' && depth == 1 -> {
-                let frag = translate_glob(scalars, seg_start, i, brace_depth + 1)?
+                let frag = ^translate_glob(scalars, seg_start, i, brace_depth + 1)
                 Array::push(mut alts, frag)
                 seg_start = i + 1
             }
@@ -147,13 +147,13 @@ fn translate_glob(
                 Array::push(mut parts, "[^/]")
             }
             '[' -> {
-                let (frag, next_i) = parse_glob_class(scalars, i + 1, end)?
+                let (frag, next_i) = ^parse_glob_class(scalars, i + 1, end)
                 Array::push(mut parts, frag)
                 i = next_i
             }
             '{' -> {
                 -- lint: allow(may_abort) -- brace nesting depth capped at MAX_BRACE_DEPTH (32)
-                let (frag, next_i) = parse_glob_braces(scalars, i + 1, end, brace_depth)?
+                let (frag, next_i) = ^parse_glob_braces(scalars, i + 1, end, brace_depth)
                 Array::push(mut parts, frag)
                 i = next_i
             }
@@ -183,8 +183,8 @@ pub fn compile(src: str) -> !<Glob, Regex::Error> {
     if n == 0 {
         return Err(Regex::Error::EmptyPattern)
     }
-    let body = translate_glob(scalars, 0, n, 0)?
-    let re = Regex::compile("^{body}$")?
+    let body = ^translate_glob(scalars, 0, n, 0)
+    let re = ^Regex::compile("^{body}$")
     Ok(Glob::(.{ source: src, re }))
 }
 

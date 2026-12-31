@@ -169,22 +169,22 @@ fn skipped_test_is_not_run_by_default() -> () {
 meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 meta[Case, tag("os")]
 fn temp_dir_and_process_io_integration() @io -> !<(), str> {
-    let td = Result::map_error(Fs::TempDir::create("std_fs_test_"), Fs::message)?
+    let td = ^Result::map_error(Fs::TempDir::create("std_fs_test_"), Fs::message)
     defer Fs::TempDir::cleanup(td)
     let root = Fs::TempDir::path(ref td)
     with Os::host()
     let file = Path::join(root, "note.txt")
-    Result::map_error(Fs::write_text(file, "hello-fs"), Fs::message)?
-    assert_eq(Result::map_error(Fs::read_text(file), Fs::message)?, "hello-fs")
+    ^Result::map_error(Fs::write_text(file, "hello-fs"), Fs::message)
+    assert_eq(^Result::map_error(Fs::read_text(file), Fs::message), "hello-fs")
     assert_eq(Fs::is_file(file), true)
 
-    let out = Result::map_error(
+    let out = ^Result::map_error(
         Process::run(Process::Command::(.{
             program: "sh",
             args: ["-c", "printf 'proc-ok'"],
         })),
         Process::message,
-    )?
+    )
     assert_eq(out._.status, 0)
     assert_eq(Process::stdout_text(out), Some("proc-ok"))
 
@@ -237,7 +237,7 @@ fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> () {
 meta[Platform::Targets::(["native"])]
 meta[Case, tag("os")]
 fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
-    let td = Result::map_error(Fs::TempDir::create("ril_os_temp_"), Fs::message)?
+    let td = ^Result::map_error(Fs::TempDir::create("ril_os_temp_"), Fs::message)
     defer Fs::TempDir::cleanup(td)
     let root = Fs::TempDir::path(ref td)
 
@@ -247,21 +247,21 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     let v2 = Path::join(root, "v2.bin")
     let cur = Path::join(root, "current")
     let cur_next = Path::join(root, "current.next")
-    Result::map_error(Fs::write_atomic(v1, bytes"RELEASE_1"), Fs::message)?
-    Result::map_error(Fs::write_atomic(v2, bytes"RELEASE_2"), Fs::message)?
-    Result::map_error(Fs::set_mode(v2, 0o755), Fs::message)?
-    Result::map_error(Fs::symlink(v1, cur), Fs::message)?
-    assert_eq(Result::map_error(Fs::read_link(cur), Fs::message)?, v1)
-    assert_eq(Result::map_error(Fs::read_bytes(cur), Fs::message)?, bytes"RELEASE_1")
-    Result::map_error(Fs::symlink(v2, cur_next), Fs::message)?
-    Result::map_error(Fs::rename(cur_next, cur), Fs::message)?
-    Result::map_error(Fs::sync(root), Fs::message)?
-    assert_eq(Result::map_error(Fs::read_link(cur), Fs::message)?, v2)
-    assert_eq(Result::map_error(Fs::read_bytes(cur), Fs::message)?, bytes"RELEASE_2")
+    ^Result::map_error(Fs::write_atomic(v1, bytes"RELEASE_1"), Fs::message)
+    ^Result::map_error(Fs::write_atomic(v2, bytes"RELEASE_2"), Fs::message)
+    ^Result::map_error(Fs::set_mode(v2, 0o755), Fs::message)
+    ^Result::map_error(Fs::symlink(v1, cur), Fs::message)
+    assert_eq(^Result::map_error(Fs::read_link(cur), Fs::message), v1)
+    assert_eq(^Result::map_error(Fs::read_bytes(cur), Fs::message), bytes"RELEASE_1")
+    ^Result::map_error(Fs::symlink(v2, cur_next), Fs::message)
+    ^Result::map_error(Fs::rename(cur_next, cur), Fs::message)
+    ^Result::map_error(Fs::sync(root), Fs::message)
+    assert_eq(^Result::map_error(Fs::read_link(cur), Fs::message), v2)
+    assert_eq(^Result::map_error(Fs::read_bytes(cur), Fs::message), bytes"RELEASE_2")
 
     -- 2. Host `Fd::{sync_all, sync_data}`, `Sys::Mmap::{map, read_into, write_from, unmap}`.
     let mmap_file = Path::join(root, "frame.bin")
-    Result::map_error(Fs::write_bytes(mmap_file, bytes"0123456789ABCDEF"), Fs::message)?
+    ^Result::map_error(Fs::write_bytes(mmap_file, bytes"0123456789ABCDEF"), Fs::message)
     let Ok(fd) = Fd::open(String::encode_utf8(mmap_file), Fd::O_RDWR, 0) else {
         return Err("open mmap_file failed")
     }
@@ -313,7 +313,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
         assert_eq(out_arr?[2], Some(87)) -- 'W'
         assert_eq(out_arr?[5], Some(90)) -- 'Z'
     }
-    assert_eq(Result::map_error(Fs::read_bytes(mmap_file), Fs::message)?, bytes"0123WXYZ89ABCDEF")
+    assert_eq(^Result::map_error(Fs::read_bytes(mmap_file), Fs::message), bytes"0123WXYZ89ABCDEF")
 
     -- 3. `Random::fill` across `[N]U8`, `Sys::Buffer<U8>` & `Random::host`.
     let mut r_fixed: [32]U8 = [per 0..32 -> 0]
@@ -337,9 +337,9 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     }
     assert_eq(any_nonzero, true)
     with Random::host()
-    let rb = Result::map_error(Random::next_bytes(24), Random::message)?
+    let rb = ^Result::map_error(Random::next_bytes(24), Random::message)
     assert_eq(len(rb), 24)
-    let _u = Result::map_error(Random::next_u64(), Random::message)?
+    let _u = ^Result::map_error(Random::next_u64(), Random::message)
 
     -- 4. `Fd::write_all` & `Fd::read_exact` (including `UnexpectedEof`).
     let exact_file = Path::join(root, "exact.bin")

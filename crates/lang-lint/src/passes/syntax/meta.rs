@@ -561,7 +561,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, in_
     let span = spanned.span;
     match &spanned.value {
         Expr::Meta(inner) => {
-            // Do not flag outer `Expr::Meta` here: nested `meta expr` is a compiler error (`E0810`).
+            // Do not flag outer `Expr::Meta` here: nested `meta(expr)` is a compiler error (`E0810`).
             walk_expr(ctx, env, *inner, true);
         }
         Expr::If {

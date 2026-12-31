@@ -122,9 +122,9 @@ pub ref fn encoded_len(ref data: []U8) -> U64 {
 
 -- Encodes a COBS frame without its trailing delimiter.
 pub fn encode(data: bytes) -> !<bytes, Codec::Error> {
-    let cap = Codec::output_size(encoded_len(data))?
+    let cap = ^Codec::output_size(encoded_len(data))
     let mut buf = Array::repeat<U8>(0, cap)
-    let written = encode_into(data, mut buf)?
+    let written = ^encode_into(data, mut buf)
     Ok(Bytes::from_slice(ref buf, 0, written))
 }
 
@@ -135,6 +135,6 @@ pub fn decode(data: bytes) -> !<bytes, Codec::Error> {
         return Err(Codec::Error::InvalidLength)
     }
     let mut buf: []U8 = Array::repeat<U8>(0, cap)
-    let written = decode_into(data, mut buf)?
+    let written = ^decode_into(data, mut buf)
     Ok(Bytes::from_slice(ref buf, 0, written))
 }

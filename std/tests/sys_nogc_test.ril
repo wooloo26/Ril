@@ -311,9 +311,9 @@ fn sys_arena_buffer_bits_endian_and_core_run_under_nogc() -> () {
 
 fn nogc_rng_and_slice_ops_kernel() @no(gc) -> U32 {
     -- Verify Random::Rng is 32-byte Meta::Flat and Meta::Portable
-    if meta !(Meta::is_flat(<Random::Rng>) && Meta::is_portable(<Random::Rng>) &&
+    if meta(!(Meta::is_flat(<Random::Rng>) && Meta::is_portable(<Random::Rng>) &&
         Meta::size_of(<Random::Rng>) == 32 &&
-        Meta::align_of(<Random::Rng>) == 4) {
+        Meta::align_of(<Random::Rng>) == 4)) {
         return 1
     }
     let mut rng = Random::Rng::from_seed(42)

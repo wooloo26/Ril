@@ -210,7 +210,7 @@ pub mut fn encode_i32(v: I32, mut dst: [n]U8, offset: U62 = 0) -> !<U62, Codec::
 
 -- Decodes a ZigZag + LEB128 `I32` from `src` starting at `offset`, returning `(value, bytes_read)` (`@no(gc)` C11 unboxed).
 pub ref fn decode_i32(ref src: []U8, offset: U62 = 0) -> !<(I32, U62), Codec::Error> {
-    let (raw, used) = decode_u32(ref src, offset: offset)?
+    let (raw, used) = ^decode_u32(ref src, offset: offset)
     Ok(zigzag_decode_i32(raw), used)
 }
 
@@ -221,6 +221,6 @@ pub mut fn encode_i64(v: I64, mut dst: [n]U8, offset: U62 = 0) -> !<U62, Codec::
 
 -- Decodes a ZigZag + LEB128 `I64` from `src` starting at `offset`, returning `(value, bytes_read)`.
 pub ref fn decode_i64(ref src: []U8, offset: U62 = 0) -> !<(I64, U62), Codec::Error> {
-    let (raw, used) = decode_u64(ref src, offset: offset)?
+    let (raw, used) = ^decode_u64(ref src, offset: offset)
     Ok(zigzag_decode(raw), used)
 }

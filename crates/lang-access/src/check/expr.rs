@@ -106,7 +106,7 @@ impl Analyzer<'_> {
             StmtKind::WithCall { call, binding } => {
                 let value = self.expr(ctx, ledger, *call);
                 let target_call = match &self.ast(ctx.file).expr(*call).value {
-                    Expr::Unary { op, value } if op.value == "?" => *value,
+                    Expr::Unary { op, value } if op.value == "^" => *value,
                     _ => *call,
                 };
                 let target_span = self.ast(ctx.file).expr(target_call).span;
@@ -476,7 +476,7 @@ impl Analyzer<'_> {
                         }
                         value.requires_new = false;
                     }
-                    "?" => {
+                    "^" => {
                         if !ctx.defers.is_empty() && ctx.reachable && !ctx.probing_defer {
                             let mut err_ledger = ledger.clone();
                             err_ledger.consume_datum_linear(&value);
@@ -745,7 +745,7 @@ impl Analyzer<'_> {
                         *target
                     };
                     let result = self.call(ctx, ledger, callee, &args, span);
-                    if *propagate {
+                    if propagate.is_some() {
                         self.propagated(ctx, ledger, result, span)
                     } else {
                         result

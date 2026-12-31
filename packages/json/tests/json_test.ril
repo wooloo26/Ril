@@ -54,7 +54,7 @@ fn query<T>(val: Json::Value, pointer: str) -> new ?T {
 
 meta[Case, tag("json")]
 fn json_roundtrip_escapes_and_errors() -> () {
-    assert_eq(meta len(Meta::sum_tags(<Json::Value>)), 7)
+    assert_eq(meta(len(Meta::sum_tags(<Json::Value>))), 7)
     let src = "{{\"name\":\"ril\\nlang\",\"nums\":[1,2,3],\"pi\":3.5,\"ok\":true,\"nil\":null,\"nested\":{{\"k\":\"\\u0041\"}}}}"
     let val = expect_ok(Json::parse(src))
     assert_eq(Json::get(val, "name"), Some(Json::Value::Str("ril\nlang")))

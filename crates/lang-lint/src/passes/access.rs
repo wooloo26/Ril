@@ -1232,7 +1232,7 @@ fn expr_has_runtime_action(
 ) -> bool {
     match &ast.expr(expr_id).value {
         Expr::Unary { op, value } => {
-            op.value == "?" || expr_has_runtime_action(typed, analysis, ast, *value)
+            op.value == "^" || expr_has_runtime_action(typed, analysis, ast, *value)
         }
         Expr::Binary { op, left, right } => {
             matches!(
@@ -1255,7 +1255,7 @@ fn expr_has_runtime_action(
             propagate,
             ..
         } => {
-            *propagate
+            propagate.is_some()
                 || matches!(mode, Mode::Mut | Mode::Shared)
                 || expr_has_runtime_action(typed, analysis, ast, *value)
                 || expr_has_runtime_action(typed, analysis, ast, *target)

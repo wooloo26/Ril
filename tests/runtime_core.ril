@@ -897,7 +897,7 @@ use std/io
 meta fn values(scale: int) -> []int { [scale, scale * 2, scale * 3] }
 fn main() @io -> () {
     with Io::host()
-    let vector = meta values(2)
+    let vector = meta(values(2))
     Io::println("{vector?[2] ?? 0}")
 }
 
@@ -1084,7 +1084,7 @@ type nom Role(str)
 meta[Role::("admin")]
 type nom Request(.{ email: str })
 fn main() -> () {
-    let roles = meta Meta::attributes(<Request>, <Role>)
+    let roles = meta(Meta::attributes(<Request>, <Role>))
     assert(len(roles) == 1 && roles[0]._ == "admin")
 }
 
@@ -1203,7 +1203,7 @@ fn main() @io -> () {
 -- @case static_arguments_are_evaluated_with_the_callers_specialization run-pass backend=both
 meta fn square(x: int) -> int { x * x }
 fn selected(meta n: int, meta doubled: int = n * 2, tail: int = doubled) -> int {
-    meta square(n) + tail
+    meta(square(n)) + tail
 }
 fn forward(meta n: int) -> int {
     let direct = selected(n + 1)
@@ -1515,7 +1515,7 @@ sub Net {
 }
 
 fn run_file() -> !<int, str> {
-    let mut f = Resources::open("demo.txt")?
+    let mut f = ^Resources::open("demo.txt")
     Resources::write(mut f, 10)
     Resources::write(mut f, 5)
     assert(Resources::path(ref f) == "demo.txt")
@@ -1946,7 +1946,7 @@ fn recur_defer_lifo() -> new []int {
 }
 
 fn main() -> () {
-    assert(meta meta_sum(5) == 10)
+    assert(meta(meta_sum(5)) == 10)
 
     let sorted = [10, 20, 30, 40, 50]
     assert(binary_search(sorted, 30) == Some(2))
@@ -2067,7 +2067,7 @@ fn moded_slot_runtime() -> int {
 }
 
 fn main() -> () {
-    assert(meta meta_named_partial(5) == (0 + 10) + (2 + 10) + (4 + 10))
+    assert(meta(meta_named_partial(5)) == (0 + 10) + (2 + 10) + (4 + 10))
     assert(sum_single_cursor_else([]) == 0)
     assert(sum_single_cursor_else([3, 4, 5]) == 12)
     assert(nested_outer_recur_from_else([[1, 2], [], [3, 4, 5]]) == 15)
@@ -2401,7 +2401,7 @@ fn build_mut_map() -> new [str: mut Counter] {
 }
 
 fn main() -> () {
-    assert(meta static_named_derive() == 15)
+    assert(meta(static_named_derive()) == 15)
     let mut m = build_mut_map()
     if in("only", m) {
         m["only"].n += 2
@@ -2522,7 +2522,7 @@ fn main() -> () {
     assert(classify_bools(Ok(false, true)) == 3)
     assert(classify_bools(Err(99)) == 99)
 
-    let m = meta meta_tuple_variant(2, 5)
+    let m = meta(meta_tuple_variant(2, 5))
     assert(m == 215)
 }
 
@@ -2573,10 +2573,10 @@ fn with_ctl_span(bail: bool) -> Span {
 fn main() -> () {
     assert(pick_color(0) == Color::Red)
     assert(pick_color(2) == Color::Blue)
-    assert(!(meta Meta::is_writable(<Color>)))
-    assert(!(meta Meta::is_composite(<Color>)))
-    assert(!(meta Meta::is_writable(<Span>)))
-    assert(meta Meta::is_composite(<Span>))
+    assert(!(meta(Meta::is_writable(<Color>))))
+    assert(!(meta(Meta::is_composite(<Color>))))
+    assert(!(meta(Meta::is_writable(<Span>))))
+    assert(meta(Meta::is_composite(<Span>)))
 
     let s = Span::(.{ lo: Pos::(.{ line: 1, col: 1 }), hi: Pos::(.{ line: 1, col: 5 }) })
     let s_spread = Span::(.{ hi: Pos::(.{ line: 2, col: 9 }), ..s })
@@ -2960,11 +2960,11 @@ fn main() -> () {
     let opt_users: []?User = [Some(User::(.{ id: UserId::(8), name: "ok" })), None]
     assert((opt_users |> Array::map \?._.name) == [Some("ok"), None])
 
-    assert((meta static_unwrap_opt(Some(UserId::(12)))) == Some(12))
-    assert((meta static_unwrap_opt(None)) == None)
-    assert((meta static_unwrap_maybe(Some(MaybeInt::(Some(13))))) == Some(13))
-    assert((meta static_unwrap_maybe(Some(MaybeInt::(None)))) == None)
-    assert((meta static_unwrap_maybe(None)) == None)
+    assert((meta(static_unwrap_opt(Some(UserId::(12))))) == Some(12))
+    assert((meta(static_unwrap_opt(None))) == None)
+    assert((meta(static_unwrap_maybe(Some(MaybeInt::(Some(13)))))) == Some(13))
+    assert((meta(static_unwrap_maybe(Some(MaybeInt::(None))))) == None)
+    assert((meta(static_unwrap_maybe(None))) == None)
 }
 
 -- @case in_let_destructured_refinements_typed_and_field_ref run-pass
@@ -3765,11 +3765,11 @@ meta fn count_expr_cases<T>() -> int {
     len(Meta::sum_cases(<Expr<T>>))
 }
 
-meta Meta::assert(Meta::is_flat(<Packet<Word>>))
-meta Meta::assert(Meta::is_flat(<Packet<(Word, Word)>>))
-meta Meta::assert(count_expr_cases<int>() == 2)
-meta Meta::assert(count_expr_cases<bool>() == 3)
-meta Meta::assert(count_expr_cases<str>() == 1)
+meta(Meta::assert(Meta::is_flat(<Packet<Word>>)))
+meta(Meta::assert(Meta::is_flat(<Packet<(Word, Word)>>)))
+meta(Meta::assert(count_expr_cases<int>() == 2))
+meta(Meta::assert(count_expr_cases<bool>() == 3))
+meta(Meta::assert(count_expr_cases<str>() == 1))
 
 fn decode<T>(p: Packet<T>) @no(gc) -> T {
     match p {
@@ -4020,4 +4020,34 @@ fn main() -> () {
     assert(magnitude(I32_MAX) == I32_MAX)
     assert(complement(0) == -1)
     assert(complement(255) == -256)
+}
+
+-- @case prefix_propagation_navigation_and_xor run-pass backend=both
+type Config = .{ port: ?int }
+fn nav(c: ?Config) -> ?int { Some(c?.port ?? 80) }
+fn prop(c: ?Config) -> ?int { Some((^c).port ?? 80) }
+fn validate(n: int) -> !<bool, str> {
+    if n < 0 { Err("bad") } else { Ok(n == 1) }
+}
+fn negated(n: int) -> !<bool, str> { Ok(!^validate(n)) }
+fn xor(opt: ?int) -> ?int {
+    var x = 2 ^ ^opt
+    x ^= 1
+    Some(x)
+}
+fn lookup(xs: []int, n: int) -> ?int { Some(^xs?[n] + 2) }
+fn chain(c: ??int) -> ?int { Some(^^c) }
+fn main() -> () {
+    assert(nav(None) == Some(80))
+    assert(prop(None) == None)
+    assert(prop(Some(Config.{ port: None })) == Some(80))
+    assert(negated(1) == Ok(false))
+    assert(negated(-1) == Err("bad"))
+    assert(xor(Some(1)) == Some(2))
+    assert(xor(None) == None)
+    assert(lookup([40], 0) == Some(42))
+    assert(lookup([40], 1) == None)
+    assert(chain(Some(Some(42))) == Some(42))
+    assert(chain(Some(None)) == None)
+    assert(chain(None) == None)
 }

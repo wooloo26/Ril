@@ -35,13 +35,13 @@ fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Runner -> !<(int, 
         args,
         cwd: Some(formal_dir),
     })
-    let out = Result::map_error(Process::run(cmd), Process::message)?
+    let out = ^Result::map_error(Process::run(cmd), Process::message)
     let combined = "{Process::stdout_text(out) ?? ""}{Process::stderr_text(out) ?? ""}"
     Ok(out._.status, combined)
 }
 
 fn run_lake(formal_dir: str, args: []str) @Process::Runner -> !<str, str> {
-    let (status, combined) = run_lake_unchecked(formal_dir, args)?
+    let (status, combined) = ^run_lake_unchecked(formal_dir, args)
     if status != 0 {
         return Err("lake command failed (exit {status}):\n{combined}")
     }
@@ -52,7 +52,7 @@ pkg fn extract_audited_modules(output: str) -> new Set<str> {
     output
         |> String::lines
         |> Array::filter_map(\line -> {
-            let rest = String::strip_prefix(String::trim(line), "Audit module: ")?
+            let rest = ^String::strip_prefix(String::trim(line), "Audit module: ")
             let name = match String::split_once(rest, " ") {
                 Some(first, _) -> first
                 None -> rest
@@ -68,7 +68,7 @@ pkg fn verify_imports(output: str, root: str) @Fs::Read -> !<(), str> {
         let mut names: []str = ["AccessModel"]
         let pkg_dir = Path::join(root, "AccessModel")
         if Fs::is_dir(pkg_dir) {
-            let found = Result::map_error(Fs::walk(pkg_dir, skip_hidden), Fs::message)?
+            let found = ^Result::map_error(Fs::walk(pkg_dir, skip_hidden), Fs::message)
                 |> Array::filter(\f -> Path::extension(f) == Some("lean"))
                 |> Array::map(\f -> {
                     let rel = Path::relative_to(f, root) ?? f
@@ -94,13 +94,13 @@ fn audit_entrypoint(
     module_name: str,
 ) @Fs::FileSystem @Process::Runner @Io::Output -> !<str, str> {
     let probe = Path::join(scratch_root, "Entry_{module_name}.lean")
-    Result::map_error(
+    ^Result::map_error(
         Fs::write_text(probe, "import {module_name}\nimport AuditSupport\naudit_access\n"),
         Fs::message,
-    )?
-    let output = run_lake(formal_dir, ["env", "lean", probe])?
+    )
+    let output = ^run_lake(formal_dir, ["env", "lean", probe])
     Io::print(output)
-    verify_imports(output, formal_dir)?
+    ^verify_imports(output, formal_dir)
     let mods = extract_audited_modules(output)
     if !in(module_name, mods) {
         return Err("Unaudited entrypoint module: {module_name}")
@@ -116,8 +116,8 @@ fn audit_rejection(
 ) @Fs::FileSystem @Process::Runner @Io::Output -> !<(), str> {
     let probe_path = Path::join(scratch_root, "Probe_{idx}.lean")
     let src = "import AccessModel\nimport AuditSupport\nnamespace {probe._.namespace}\n{probe._.body}\nend {probe._.namespace}\naudit_access\n"
-    Result::map_error(Fs::write_text(probe_path, src), Fs::message)?
-    let (status, output) = run_lake_unchecked(formal_dir, ["env", "lean", probe_path])?
+    ^Result::map_error(Fs::write_text(probe_path, src), Fs::message)
+    let (status, output) = ^run_lake_unchecked(formal_dir, ["env", "lean", probe_path])
     if status == 0 || !String::contains(output, probe._.expected) {
         return Err("Audit self-test did not reject as expected ({probe._.expected}):\n{output}")
     }
@@ -134,21 +134,21 @@ fn trailing_declaration_rejection(
 ) @Fs::FileSystem @Process::Runner @Io::Output -> !<(), str> {
     let library = Path::join(formal_dir, ".lake/build/lib/lean")
     let probe_dir = Path::join(library, "AccessModel/AuditTailProbe")
-    Result::map_error(Fs::create_dir_all(probe_dir), Fs::message)?
+    ^Result::map_error(Fs::create_dir_all(probe_dir), Fs::message)
     defer Result::ignore(Fs::remove_dir_all(probe_dir))
     let source = Path::join(probe_dir, "Probe.lean")
     let olean = Path::join(probe_dir, "Probe.olean")
-    Result::map_error(
+    ^Result::map_error(
         Fs::write_text(
             source,
             "import Audit\naudit_access\nnamespace OutsideModel\naxiom afterAudit : False\nend OutsideModel\n",
         ),
         Fs::message,
-    )?
-    let compiled = run_lake(
+    )
+    let compiled = ^run_lake(
         formal_dir,
         ["env", "lean", "--root={library}", "-o", olean, source],
-    )?
+    )
     if !String::contains(compiled, "Audit passed:") {
         return Err("Trailing-declaration probe did not reach its source-local audit")
     }
@@ -167,11 +167,11 @@ fn trailing_declaration_rejection(
 fn orphan_rejection(output: str, scratch_root: str) @Fs::FileSystem @Io::Output -> !<(), str> {
     let root = Path::join(scratch_root, "orphan")
     let pkg_dir = Path::join(root, "AccessModel")
-    Result::map_error(Fs::create_dir_all(pkg_dir), Fs::message)?
-    Result::map_error(
+    ^Result::map_error(Fs::create_dir_all(pkg_dir), Fs::message)
+    ^Result::map_error(
         Fs::write_text(Path::join(pkg_dir, "OrphanProbe.lean"), "def orphan : Nat := 0\n"),
         Fs::message,
-    )?
+    )
     match verify_imports(output, root) {
         Ok() -> return Err("Import audit failed to reject an orphan source module")
         Err(msg) -> {
@@ -229,21 +229,21 @@ pkg fn run_all(
     formal_dir: str,
     scratch_root: str,
 ) @Fs::FileSystem @Process::Runner @Io::Output -> !<(), str> {
-    let build_out = run_lake(formal_dir, ["build"])?
+    let build_out = ^run_lake(formal_dir, ["build"])
     if build_out != "" {
         Io::print(build_out)
     }
-    let exe_out = run_lake(formal_dir, ["exe", "access-check"])?
+    let exe_out = ^run_lake(formal_dir, ["exe", "access-check"])
     if exe_out != "" {
         Io::print(exe_out)
     }
-    let output = audit_entrypoint(formal_dir, scratch_root, "Audit")?
-    audit_entrypoint(formal_dir, scratch_root, "Main")?
+    let output = ^audit_entrypoint(formal_dir, scratch_root, "Audit")
+    ^audit_entrypoint(formal_dir, scratch_root, "Main")
     let probes = rejection_probes()
     per 0..len(probes) as i {
-        audit_rejection(formal_dir, scratch_root, i, probes[i])?
+        ^audit_rejection(formal_dir, scratch_root, i, probes[i])
     }
-    trailing_declaration_rejection(formal_dir, scratch_root)?
-    orphan_rejection(output, scratch_root)?
+    ^trailing_declaration_rejection(formal_dir, scratch_root)
+    ^orphan_rejection(output, scratch_root)
     Ok()
 }

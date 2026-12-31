@@ -57,13 +57,28 @@ fn core_demo() -> (int, int, int) {
 }
 ```
 
+### Propagation and optional access
+
+Use `^` to return early from the current function or closure on `None` or `Err`. Safe access keeps an optional value in the expression. In a pipeline the marker goes after any access mode and applies to that step's result.
+
+```ril
+type Label = .{ name: str }
+fn name_or(x: ?Label) -> str { x?.name ?? "guest" }
+fn require_name(x: ?Label) -> ?str { Some((^x).name) }
+fn positive(n: int) -> !<int, str> { if n > 0 { Ok(n) } else { Err("nonpositive") } }
+fn increment(n: int) -> !<int, str> {
+    let value = n |> ^positive
+    Ok(value + 1)
+}
+```
+
 ### Structured loops (`per`, `loop`, `recur`, `leave`, `onward`), phases, and proofs
 
 - `per [ref | via] source [as pat] [, init as acc] [where ...] { ... } [else { ... }]` always terminates over ranges, arrays, `bytes`, maps, and sets (`[per ... -> elem]` / `[per ... -> k: v]` for comprehensions; `meta per` for compile-time unrolling). 0-state `per` steps via `onward` / fallthrough and exits via `leave [val]` + optional `else`; 1-state `per` folds via `onward next` / tail expression and returns the final state.
 - `loop [@diverge] [inits] [where ...] { ... } [else { ... }]` drives stateful, single-cursor (`a..b as i`), or auto-guarded dual-endpoint (`a..b as lo..hi`) loops with tight `recur(...)` and `leave [val]`, proving termination automatically unless `loop @diverge`.
 - `return recur target(args...)` guarantees constant-stack tail jumps for self-recursion, `where` siblings, and same-module top-level functions (clearing `@abort` on pure tail-jump cycles).
 - `in(x, target)` is a pure membership predicate (ranges, maps, sets, `meta` type sets, and static `|>` refinements).
-- Three phases: `fn` (runtime), `meta fn` / `meta let` (compile-time, entered via `meta expr` / `meta if` / `meta match` / `meta per`), and erased `type` / `type fn` (zero-cost proofs & type constructors).
+- Three phases: `fn` (runtime), `meta fn` / `meta let` (compile-time, entered via `meta(expr)` / `meta if` / `meta match` / `meta per`), and erased `type` / `type fn` (zero-cost proofs & type constructors).
 
 ```ril
 fn binary_search(xs: [n]int, target: int) -> ?(0..n) {

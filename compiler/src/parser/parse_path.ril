@@ -33,7 +33,7 @@ pkg fn parse_path(
                 let sp = State::bump_span()
                 State::owned_name_from_span(sp)
             } else {
-                State::parse_name(None, false)?
+                ^State::parse_name(None, false)
             }
             let want_args = State::at_kind(Kind::Lt) &&
                 match angle {
@@ -42,7 +42,7 @@ pkg fn parse_path(
                     Angle::NoAngle -> false
                 }
             let args: []GenericArg = if want_args {
-                parse_generic_args()?
+                ^parse_generic_args()
             } else {
                 []
             }
@@ -94,7 +94,7 @@ pkg fn parse_storage(allow_paths: bool) @Parser -> !<Storage, Diagnostic> {
     var slot_path: ?Path = None
     var mode_path: ?Path = None
     if allow_paths && mode == Mode::Plain && State::is_mode_ident() {
-        let first = parse_path(Angle::NoAngle, false)?
+        let first = ^parse_path(Angle::NoAngle, false)
         if !variable {
             let (m2, s2) = State::parse_mode_spanned(modes)
             match {
@@ -105,7 +105,7 @@ pkg fn parse_storage(allow_paths: bool) @Parser -> !<Storage, Diagnostic> {
                 }
                 State::is_mode_ident() -> {
                     slot_path = Some(first)
-                    mode_path = Some(parse_path(Angle::NoAngle, false)?)
+                    mode_path = Some(^parse_path(Angle::NoAngle, false))
                 }
                 _ -> {
                     mode_path = Some(first)
@@ -173,7 +173,7 @@ pkg fn parse_mapped_record_storage() @Parser -> !<Storage, Diagnostic> {
         return finish(mode, None, None, mode_span)
     }
     let e1_start = State::cur_span()
-    let e1 = parse_mapped_mode_expr()?
+    let e1 = ^parse_mapped_mode_expr()
     if State::is_text(":") {
         return Err(Diag::error(
             Code::E0120,
@@ -190,7 +190,7 @@ pkg fn parse_mapped_record_storage() @Parser -> !<Storage, Diagnostic> {
     }
     if is_mapped_mode_ident() {
         let e2_start = State::cur_span()
-        let e2 = parse_mapped_mode_expr()?
+        let e2 = ^parse_mapped_mode_expr()
         if State::is_text(":") {
             return Err(Diag::error(
                 Code::E0120,
@@ -281,7 +281,7 @@ pkg fn parse_mapped_field_storage() @Parser -> !<Storage, Diagnostic> {
 
 fn parse_mapped_mode_expr() @Parser -> !<ExprId, Diagnostic> {
     let start = State::cur_span()
-    let path = parse_path(Angle::ExprAngle, false)?
+    let path = ^parse_path(Angle::ExprAngle, false)
     var node = Parser::add_expr(State::join_last(start), Expr::PathExpr(path))
     loop @diverge {
         if State::at_kind(Kind::Dot) {
@@ -289,7 +289,7 @@ fn parse_mapped_mode_expr() @Parser -> !<ExprId, Diagnostic> {
             if State::eat_kind(Kind::Ident(IdentKind::Wildcard)) {
                 node = Parser::add_expr(State::join_last(start), Expr::Raw(node, false))
             } else {
-                let (first, second) = ParseExpr::parse_members(false)?
+                let (first, second) = ^ParseExpr::parse_members(false)
                 let first_end = ParseExpr::member_span(first, Parser::last())
                 node =
                     Parser::add_expr(
@@ -410,7 +410,7 @@ pkg fn parse_type_storage(
     }
     let mode_path = match {
         allow_bracket_mode && mode == Mode::Plain && cur_k == Kind::Ident(IdentKind::Pascal) &&
-            next_is_bracket_follow -> Some(parse_path(Angle::NoAngle, false)?)
+            next_is_bracket_follow -> Some(^parse_path(Angle::NoAngle, false))
         !allow_bracket_mode && mode == Mode::Plain && cur_k == Kind::Ident(IdentKind::Pascal) -> {
             let cp = State::checkpoint()
             match parse_path(Angle::NoAngle, false) {
@@ -455,19 +455,19 @@ pkg fn parse_type_pattern_path() @Parser -> !<Path, Diagnostic> {
                 let sp = State::bump_span()
                 State::owned_name_from_span(sp)
             } else {
-                State::parse_name(Some(Word::Pascal), false)?
+                ^State::parse_name(Some(Word::Pascal), false)
             }
             let args: []GenericArg = if State::at_kind(Kind::Lt) {
-                State::open_delim("<", ">", Layout::List)?
-                State::parse_list(">", \-> {
+                ^State::open_delim("<", ">", Layout::List)
+                ^State::parse_list(">", \-> {
                     let pk = State::current()._.kind
                     if pk == Kind::Keyword(Kw::Var) || pk == Kind::Keyword(Kw::Mut) ||
                         pk == Kind::Keyword(Kw::Ref) ||
                         State::at_shared_mut() {
-                        return Ok(GenericArg::ModeArg(parse_storage(false)?))
+                        return Ok(GenericArg::ModeArg(^parse_storage(false)))
                     }
-                    Ok(GenericArg::TypeArg(Ty::parse_type_expr(true)?))
-                })?
+                    Ok(GenericArg::TypeArg(^Ty::parse_type_expr(true)))
+                })
             } else {
                 []
             }
@@ -482,7 +482,7 @@ pkg fn parse_type_pattern_path() @Parser -> !<Path, Diagnostic> {
 }
 
 fn parse_generic_args() @Parser -> new !<[]GenericArg, Diagnostic> {
-    State::open_delim("<", ">", Layout::List)?
+    ^State::open_delim("<", ">", Layout::List)
     State::parse_list(">", parse_generic_arg)
 }
 
@@ -500,7 +500,7 @@ fn is_generic_mode_start() @Parser -> bool {
 }
 
 fn parse_effect_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
-    let start = State::require_text("@")?
+    let start = ^State::require_text("@")
     State::skip_lines()
     if State::is_text(",") || State::at_end(">") {
         return Ok(GenericArg::EffectArg([], start))
@@ -508,7 +508,7 @@ fn parse_effect_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
     let (paths, end) = {
         let mut paths: []Path = []
         let end = loop @diverge {
-            let path = parse_path(Angle::TypeAngle, true)?
+            let path = ^parse_path(Angle::TypeAngle, true)
             Array::push(mut paths, path)
             State::skip_lines()
             if State::eat_text("@") {
@@ -526,7 +526,7 @@ fn parse_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
         return parse_effect_generic_arg()
     }
     if is_generic_mode_start() {
-        return Ok(GenericArg::ModeArg(parse_storage(false)?))
+        return Ok(GenericArg::ModeArg(^parse_storage(false)))
     }
     if let Some(ty_arg) = try_parse_type_generic_arg() {
         return Ok(ty_arg)
@@ -536,19 +536,19 @@ fn parse_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
         let op_sp = State::bump_span()
         let inclusive = cur_k2 == Kind::DotDotEq
         State::skip_lines()
-        let end = ParseExpr::parse_expression(
+        let end = ^ParseExpr::parse_expression(
             8,
             ExprContext::(.{ angle: true }),
-        )?
+        )
         Parser::add_expr(
             State::join_last(op_sp),
             Expr::RangeExpr(None, Some(end), inclusive),
         )
     } else {
-        ParseExpr::parse_expression(
+        ^ParseExpr::parse_expression(
             1,
             ExprContext::(.{ angle: true, allow_range: true, in_range: true }),
-        )?
+        )
     }
     Ok(GenericArg::ValueArg(value))
 }
@@ -592,15 +592,15 @@ pkg fn parse_generics() @Parser -> new !<[]GenericParam, Diagnostic> {
     if !State::is_text("<") {
         return Ok([])
     }
-    State::open_delim("<", ">", Layout::List)?
+    ^State::open_delim("<", ">", Layout::List)
     State::parse_list(">", parse_generic_param)
 }
 
 pkg fn parse_generic_param() @Parser -> !<GenericParam, Diagnostic> {
     if State::eat_text("@") {
-        let name = State::parse_name(Some(Word::Pascal), false)?
+        let name = ^State::parse_name(Some(Word::Pascal), false)
         let default = if State::eat_text("=") {
-            Some(parse_generic_arg()?)
+            Some(^parse_generic_arg())
         } else {
             None
         }
@@ -611,7 +611,7 @@ pkg fn parse_generic_param() @Parser -> !<GenericParam, Diagnostic> {
             default,
         })
     }
-    let name = State::parse_name(None, false)?
+    let name = ^State::parse_name(None, false)
     let mut bound: []TypeId = []
     if State::eat_text(":") {
         let cur_t = State::text()
@@ -623,7 +623,7 @@ pkg fn parse_generic_param() @Parser -> !<GenericParam, Diagnostic> {
             ))
         }
         loop @diverge {
-            Array::push(mut bound, Ty::parse_type_prefix(false)?)
+            Array::push(mut bound, ^Ty::parse_type_prefix(false))
             State::layout()
             if State::eat_text("|") {
                 State::skip_lines()
@@ -644,12 +644,12 @@ pkg fn parse_generic_param() @Parser -> !<GenericParam, Diagnostic> {
             nb == 1 -> Array::pop(mut bound)
             _ -> None
         }
-        if let Some(ref_ty) = Ty::parse_refined_type_slot(base)? {
+        if let Some(ref_ty) = ^Ty::parse_refined_type_slot(base) {
             Array::push(mut bound, ref_ty)
         }
     }
     let default = if State::eat_text("=") {
-        Some(parse_generic_arg()?)
+        Some(^parse_generic_arg())
     } else {
         None
     }

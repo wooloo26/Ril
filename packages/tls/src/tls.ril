@@ -82,7 +82,7 @@ pub eff Engine {
 -- Widens a `Net::Error` into a fallible `Tls::Error` result via sum-inclusion propagation.
 fn fail_net<T>(err: Net::Error) -> !<T, Error> {
     let res: !<T, Net::Error> = Err(err)
-    let v = res?
+    let v = ^res
     Ok(v)
 }
 
@@ -133,13 +133,13 @@ pub sub Session {
 
     -- Creates a new client-side Sans-I/O TLS session.
     pub fn create_client(config: Super::Config) @Super::Engine -> !<Session, Super::Error> {
-        let handle = Super::Engine::create_client(config)?
+        let handle = ^Super::Engine::create_client(config)
         Ok(Session::(handle))
     }
 
     -- Creates a new server-side Sans-I/O TLS session.
     pub fn create_server(config: Super::ServerConfig) @Super::Engine -> !<Session, Super::Error> {
-        let handle = Super::Engine::create_server(config)?
+        let handle = ^Super::Engine::create_server(config)
         Ok(Session::(handle))
     }
 
@@ -207,7 +207,7 @@ ref fn tcp_write_all(ref tcp: Net::TcpStream, data: bytes) @Net::Tcp -> !<(), Er
             leave
         }
         let rem = total - pos
-        let n = Net::Tcp::write_slice(ref tcp, data, pos, rem)?
+        let n = ^Net::Tcp::write_slice(ref tcp, data, pos, rem)
         if n == 0 {
             return fail_net(Net::Error::BrokenPipe)
         }
@@ -240,9 +240,9 @@ pub sub Stream {
         match mut stream {
             Stream::(.{ ref tcp, ref session, mut state }) -> {
                 loop @diverge {
-                    let step = Super::Session::handshake_step(ref session)?
+                    let step = ^Super::Session::handshake_step(ref session)
                     if len(step._.ciphertext_out) > 0 {
-                        Super::tcp_write_all(ref tcp, step._.ciphertext_out)?
+                        ^Super::tcp_write_all(ref tcp, step._.ciphertext_out)
                     }
                     if len(step._.plaintext_out) > 0 {
                         per 0..len(step._.plaintext_out) as i {
@@ -256,13 +256,13 @@ pub sub Stream {
                         state._.alpn = Super::Session::alpn(ref session)
                         return Ok()
                     }
-                    let chunk = Net::Tcp::read(ref tcp, 16384)?
+                    let chunk = ^Net::Tcp::read(ref tcp, 16384)
                     if len(chunk) == 0 {
                         return Super::fail_net(Net::Error::UnexpectedEof)
                     }
-                    let fed = Super::Session::feed_ciphertext(ref session, chunk)?
+                    let fed = ^Super::Session::feed_ciphertext(ref session, chunk)
                     if len(fed._.ciphertext_out) > 0 {
-                        Super::tcp_write_all(ref tcp, fed._.ciphertext_out)?
+                        ^Super::tcp_write_all(ref tcp, fed._.ciphertext_out)
                     }
                     if len(fed._.plaintext_out) > 0 {
                         per 0..len(fed._.plaintext_out) as i {
@@ -295,7 +295,7 @@ pub sub Stream {
             }),
         })
         defer(stream) close(stream)
-        drive_handshake(mut stream)?
+        ^drive_handshake(mut stream)
         Ok(stream)
     }
 
@@ -351,14 +351,14 @@ pub sub Stream {
                     if state._.eof {
                         return Ok(bytes"")
                     }
-                    let chunk = Net::Tcp::read(ref tcp, 16384)?
+                    let chunk = ^Net::Tcp::read(ref tcp, 16384)
                     if len(chunk) == 0 {
                         state._.eof = true
                         return Ok(bytes"")
                     }
-                    let step = Super::Session::feed_ciphertext(ref session, chunk)?
+                    let step = ^Super::Session::feed_ciphertext(ref session, chunk)
                     if len(step._.ciphertext_out) > 0 {
-                        Super::tcp_write_all(ref tcp, step._.ciphertext_out)?
+                        ^Super::tcp_write_all(ref tcp, step._.ciphertext_out)
                     }
                     if len(step._.plaintext_out) > 0 {
                         per 0..len(step._.plaintext_out) as i {
@@ -381,9 +381,9 @@ pub sub Stream {
         }
         match ref stream {
             Stream::(.{ ref tcp, ref session, .. }) -> {
-                let ct = Super::Session::write_plaintext(ref session, data)?
+                let ct = ^Super::Session::write_plaintext(ref session, data)
                 if len(ct) > 0 {
-                    Super::tcp_write_all(ref tcp, ct)?
+                    ^Super::tcp_write_all(ref tcp, ct)
                 }
                 Ok(len(data))
             }
@@ -393,7 +393,7 @@ pub sub Stream {
     -- Encrypts and writes all bytes in `data` to the underlying TCP transport.
     pub ref fn write_all(ref stream: Stream, data: bytes)
         @Super::Engine @Net::Tcp -> !<(), Super::Error> {
-        write(ref stream, data)?
+        ^write(ref stream, data)
         Ok()
     }
 
@@ -408,11 +408,11 @@ pub sub Stream {
     pub ref fn shutdown(ref stream: Stream) @Super::Engine @Net::Tcp -> !<(), Super::Error> {
         match ref stream {
             Stream::(.{ ref tcp, ref session, .. }) -> {
-                let alert = Super::Session::shutdown_notify(ref session)?
+                let alert = ^Super::Session::shutdown_notify(ref session)
                 if len(alert) > 0 {
-                    Super::tcp_write_all(ref tcp, alert)?
+                    ^Super::tcp_write_all(ref tcp, alert)
                 }
-                Net::Tcp::shutdown(ref tcp, Net::Shutdown::Write)?
+                ^Net::Tcp::shutdown(ref tcp, Net::Shutdown::Write)
                 Ok()
             }
         }
@@ -483,7 +483,7 @@ fn make_pass_app_records(data: bytes) -> bytes {
 mut fn pass_try_handshake(mut st: PassState) -> !<bytes, Error> {
     var ct_out = bytes""
     if !st._.is_server && !st._.handshake_sent {
-        let wire = encode_alpn_wire(st._.alpn_offered)?
+        let wire = ^encode_alpn_wire(st._.alpn_offered)
         ct_out = make_pass_hello(bytes"RILT", wire)
         st._.handshake_sent = true
     }
@@ -504,7 +504,7 @@ mut fn pass_try_handshake(mut st: PassState) -> !<bytes, Error> {
         return Ok(ct_out)
     }
     let raw_alpn = Bytes::from_slice(ref st._.rx_buf, 6, alen)
-    let peer_list = decode_alpn_wire(raw_alpn)?
+    let peer_list = ^decode_alpn_wire(raw_alpn)
     let rest_len = avail - (6 + alen)
     let rest = Bytes::from_slice(ref st._.rx_buf, 6 + alen, rest_len)
     Array::clear(mut st._.rx_buf)
@@ -518,7 +518,7 @@ mut fn pass_try_handshake(mut st: PassState) -> !<bytes, Error> {
             Some(p) -> [p]
             None -> []
         }
-        let wire = encode_alpn_wire(reply_list)?
+        let wire = ^encode_alpn_wire(reply_list)
         ct_out = make_pass_hello(bytes"RILS", wire)
         st._.handshake_sent = true
         st._.handshake_done = true
@@ -530,7 +530,7 @@ mut fn pass_try_handshake(mut st: PassState) -> !<bytes, Error> {
 }
 
 mut fn pass_process(mut st: PassState) -> !<StepResult, Error> {
-    let ct_out = if !st._.handshake_done { pass_try_handshake(mut st)? } else { bytes"" }
+    let ct_out = if !st._.handshake_done { ^pass_try_handshake(mut st) } else { bytes"" }
     let mut pt_builder = Bytes::Builder::create()
 
     if st._.handshake_done {
@@ -597,7 +597,7 @@ pub with fn passthrough() @with(Engine) -> () {
 
     with {
         Engine::create_client = ^mut \config -> {
-            encode_alpn_wire(config._.alpn)?
+            ^encode_alpn_wire(config._.alpn)
             let id = store._.next_id
             store._.next_id = Bits::wrapping_add_u64(id, 1)
             store._.sessions[id] =
@@ -613,7 +613,7 @@ pub with fn passthrough() @with(Engine) -> () {
             Ok(id)
         }
         Engine::create_server = ^mut \config -> {
-            encode_alpn_wire(config._.alpn)?
+            ^encode_alpn_wire(config._.alpn)
             let id = store._.next_id
             store._.next_id = Bits::wrapping_add_u64(id, 1)
             store._.sessions[id] =
@@ -800,11 +800,11 @@ fn native_step(handle: U64) @io -> !<StepResult, Error> {
     }
     let done = rc == 1
     let (plaintext_out, peer_closed) = if done {
-        drain_plaintext(handle)?
+        ^drain_plaintext(handle)
     } else {
         (bytes"", false)
     }
-    let ciphertext_out = drain_ciphertext(handle)?
+    let ciphertext_out = ^drain_ciphertext(handle)
     Ok(StepResult::(.{
         ciphertext_out,
         plaintext_out,
@@ -818,13 +818,13 @@ fn native_step(handle: U64) @io -> !<StepResult, Error> {
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub with fn host() @io @with(Engine) -> () {
     with Engine::create_client = \config -> {
-        let alpn_wire = encode_alpn_wire(config._.alpn)?
+        let alpn_wire = ^encode_alpn_wire(config._.alpn)
         let sni_bytes = String::encode_utf8(config._.server_name)
-        let sni_buf = alloc_copy_bytes(sni_bytes)?
+        let sni_buf = ^alloc_copy_bytes(sni_bytes)
         defer Sys::Buffer::free(sni_buf)
-        let alpn_buf = alloc_copy_bytes(alpn_wire)?
+        let alpn_buf = ^alloc_copy_bytes(alpn_wire)
         defer Sys::Buffer::free(alpn_buf)
-        let ca_buf = alloc_copy_bytes(config._.ca_pem)?
+        let ca_buf = ^alloc_copy_bytes(config._.ca_pem)
         defer Sys::Buffer::free(ca_buf)
         let verify_u32: U32 = if config._.verify_peer { 1 } else { 0 }
         let h = RilTls::create_client(ref sni_buf, ref alpn_buf, ref ca_buf, verify_u32)
@@ -835,12 +835,12 @@ pub with fn host() @io @with(Engine) -> () {
     }
 
     with Engine::create_server = \config -> {
-        let alpn_wire = encode_alpn_wire(config._.alpn)?
-        let cert_buf = alloc_copy_bytes(config._.cert_pem)?
+        let alpn_wire = ^encode_alpn_wire(config._.alpn)
+        let cert_buf = ^alloc_copy_bytes(config._.cert_pem)
         defer Sys::Buffer::free(cert_buf)
-        let key_buf = alloc_copy_bytes(config._.key_pem)?
+        let key_buf = ^alloc_copy_bytes(config._.key_pem)
         defer Sys::Buffer::free(key_buf)
-        let alpn_buf = alloc_copy_bytes(alpn_wire)?
+        let alpn_buf = ^alloc_copy_bytes(alpn_wire)
         defer Sys::Buffer::free(alpn_buf)
         let h = RilTls::create_server(ref cert_buf, ref key_buf, ref alpn_buf)
         if h == 0 {
@@ -852,7 +852,7 @@ pub with fn host() @io @with(Engine) -> () {
     with Engine::handshake_step = native_step
 
     with Engine::feed_ciphertext = \handle, data -> {
-        let in_buf = alloc_copy_bytes(data)?
+        let in_buf = ^alloc_copy_bytes(data)
         defer Sys::Buffer::free(in_buf)
         let fed = RilTls::feed_ciphertext(handle, ref in_buf)
         if fed < 0 {
@@ -868,7 +868,7 @@ pub with fn host() @io @with(Engine) -> () {
         if len(data) == 0 {
             return Ok(bytes"")
         }
-        let in_buf = alloc_copy_bytes(data)?
+        let in_buf = ^alloc_copy_bytes(data)
         defer Sys::Buffer::free(in_buf)
         let rc = RilTls::write_plaintext(handle, ref in_buf)
         if rc < 0 {

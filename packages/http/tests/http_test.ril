@@ -194,7 +194,7 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                                 Ok(pair) -> pair
                                 Err(e) -> return Http::fail_net<()>(e)
                             }
-                            Server::serve_connection(
+                            ^Server::serve_connection(
                                 conn,
                                 \req, ref tcp, mut w ->
                                     match req._.head._.target {
@@ -208,12 +208,12 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                                                 etag: Some(doc_etag),
                                             )
                                         "/events" -> {
-                                            Server::ResponseWriter::start_sse(mut w, ref tcp)?
-                                            Server::ResponseWriter::write_sse_event(
+                                            ^Server::ResponseWriter::start_sse(mut w, ref tcp)
+                                            ^Server::ResponseWriter::write_sse_event(
                                                 mut w,
                                                 ref tcp,
                                                 Sse::Event::(.{ event: Some("tok"), data: "A" }),
-                                            )?
+                                            )
                                             Server::ResponseWriter::write_sse_event(
                                                 mut w,
                                                 ref tcp,
@@ -228,22 +228,22 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                                                 "missing",
                                             )
                                     },
-                            )?
+                            )
                         }
                         Ok()
                     },
                     \-> {
                         -- 1. Partial Range 206
-                        let (h1, b1) = Client::send_request(
+                        let (h1, b1) = ^Client::send_request(
                             "http://127.0.0.1:8080/file",
                             headers: Http::headers_from([("Range", "bytes=2-5")]),
-                        )?
+                        )
                         let mut partial = b1
                         defer Client::StreamBody::close(partial)
-                        Test::assert_eq(Client::StreamBody::read_chunk(mut partial, 0)?, bytes"")
-                        Test::assert_eq(Client::StreamBody::read_chunk(mut partial, 1)?, bytes"2")
-                        let d1 = Client::StreamBody::read_chunk(mut partial, 16)?
-                        Test::assert_eq(Client::StreamBody::read_chunk(mut partial, 16)?, bytes"")
+                        Test::assert_eq(^Client::StreamBody::read_chunk(mut partial, 0), bytes"")
+                        Test::assert_eq(^Client::StreamBody::read_chunk(mut partial, 1), bytes"2")
+                        let d1 = ^Client::StreamBody::read_chunk(mut partial, 16)
+                        Test::assert_eq(^Client::StreamBody::read_chunk(mut partial, 16), bytes"")
                         Test::assert_eq(h1._.status._, 206)
                         Test::assert_eq(
                             Http::header_get(h1._.headers, "content-range"),
@@ -252,11 +252,11 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                         Test::assert_eq(d1, bytes"345")
 
                         -- 2. Unsatisfiable Range 416
-                        let (h2, b2) = Client::send_request(
+                        let (h2, b2) = ^Client::send_request(
                             "http://127.0.0.1:8080/file",
                             headers: Http::headers_from([("Range", "bytes=50-60")]),
-                        )?
-                        let d2 = Client::StreamBody::read_all(b2)?
+                        )
+                        let d2 = ^Client::StreamBody::read_all(b2)
                         Test::assert_eq(h2._.status._, 416)
                         Test::assert_eq(
                             Http::header_get(h2._.headers, "content-range"),
@@ -265,33 +265,33 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                         Test::assert_eq(d2, bytes"")
 
                         -- 3. Conditional ETag 304 Not Modified
-                        let (h3, b3) = Client::send_request(
+                        let (h3, b3) = ^Client::send_request(
                             "http://127.0.0.1:8080/file",
                             headers: Http::headers_from([("If-None-Match", "W/\"v1\"")]),
-                        )?
-                        let d3 = Client::StreamBody::read_all(b3)?
+                        )
+                        let d3 = ^Client::StreamBody::read_all(b3)
                         Test::assert_eq(h3._.status._, 304)
                         Test::assert_eq(d3, bytes"")
 
                         -- 4. Streaming chunked SSE consumed incrementally via StreamBody + Sse::Parser
-                        let (h4, mut b4) = Client::send_request("http://127.0.0.1:8080/events")?
+                        let (h4, mut b4) = ^Client::send_request("http://127.0.0.1:8080/events")
                         defer Client::StreamBody::close(b4)
                         Test::assert_eq(h4._.status._, 200)
                         let mut parser = Sse::Parser::create()
                         let mut tokens: []str = []
                         loop @diverge {
-                            let chunk = Client::StreamBody::read_chunk(mut b4, 3)?
+                            let chunk = ^Client::StreamBody::read_chunk(mut b4, 3)
                             Test::assert(len(chunk) <= 3)
                             if len(chunk) == 0 {
                                 leave
                             }
-                            let evs = Sse::Parser::feed(mut parser, chunk)?
+                            let evs = ^Sse::Parser::feed(mut parser, chunk)
                             per evs as ev {
                                 Array::push(mut tokens, ev._.data)
                             }
                             recur()
                         }
-                        Sse::Parser::finish(mut parser)?
+                        ^Sse::Parser::finish(mut parser)
                         Test::assert_eq(ref tokens, ["A", "B"])
                         Ok()
                     },
@@ -442,20 +442,20 @@ fn http_https_staged_client_with_timeout_over_simulated_net() -> () {
                             Ok(pair) -> pair
                             Err(e) -> return Http::fail_net<()>(e)
                         }
-                        let mut stream = Tls::Stream::accept(
+                        let mut stream = ^Tls::Stream::accept(
                             conn,
                             Tls::ServerConfig::(.{
                                 cert_pem: bytes"",
                                 key_pem: bytes"",
                                 alpn: ["http/1.1"],
                             }),
-                        )?
+                        )
                         defer Tls::Stream::close(stream)
-                        Tls::Stream::read(mut stream, 4096)?
-                        let resp_head = Wire::encode_response_head(Http::ResponseHead::(.{
+                        ^Tls::Stream::read(mut stream, 4096)
+                        let resp_head = ^Wire::encode_response_head(Http::ResponseHead::(.{
                             status: Http::StatusCodes::OK,
                             headers: Http::headers_from([("Content-Length", "9")]),
-                        }))?
+                        }))
                         Result::ignore(Tls::Stream::write_all(ref stream, resp_head))
                         Result::ignore(Tls::Stream::write_all(ref stream, bytes"https-ok!"))
                         Result::ignore(Tls::Stream::shutdown(ref stream))

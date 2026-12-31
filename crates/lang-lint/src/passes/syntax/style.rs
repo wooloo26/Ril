@@ -1386,7 +1386,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 }
             }
             // `unnecessary_closure_braces`: `\x -> { e }` → `\x -> e`
-            // CRITICAL Ril grammar guard: NEVER fire when next token is `|>` or `?`!
+            // Removing braces before a pipeline can put the next step inside the closure.
             if ctx.may_fire(&registry::UNNECESSARY_CLOSURE_BRACES)
                 && let Expr::Block {
                     statements,
@@ -1400,9 +1400,9 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             {
                 let body_span = ast.expr(*body).span;
                 let next_tok = next_non_newline_token_text(src, tokens, span.end);
-                let followed_by_pipe_or_q = matches!(next_tok, Some("|>" | "?"));
+                let followed_by_pipe = next_tok == Some("|>");
                 let body_src = src.get(body_span.start..body_span.end).unwrap_or("");
-                if !followed_by_pipe_or_q
+                if !followed_by_pipe
                     && !is_bare_pipeline(ast, inner_expr)
                     && !body_src.contains('\n')
                     && !body_src.contains("--")

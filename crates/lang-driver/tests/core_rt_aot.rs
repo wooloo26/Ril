@@ -157,13 +157,13 @@ fn fold_small(n |> 0..=100) @no(gc, panic, abort, diverge) -> int |> 0..=10000 {
 }
 
 fn check_flat_meta() @no(gc, panic, abort, diverge) -> bool {
-    let ok_u32 = meta Meta::is_flat(<U32>)
-    let ok_arr = meta Meta::is_flat(<[4]U8>)
-    let not_str = meta !Meta::is_flat(<str>)
-    let sz_u32 = meta Meta::size_of(<U32>)
-    let al_u32 = meta Meta::align_of(<U32>)
-    let sz_u8 = meta Meta::size_of(<U8>)
-    let sz_arr = meta Meta::size_of(<[4]U8>)
+    let ok_u32 = meta(Meta::is_flat(<U32>))
+    let ok_arr = meta(Meta::is_flat(<[4]U8>))
+    let not_str = meta(!Meta::is_flat(<str>))
+    let sz_u32 = meta(Meta::size_of(<U32>))
+    let al_u32 = meta(Meta::align_of(<U32>))
+    let sz_u8 = meta(Meta::size_of(<U8>))
+    let sz_arr = meta(Meta::size_of(<[4]U8>))
     ok_u32 && ok_arr && not_str && sz_u32 == 4 && al_u32 == 4 && sz_u8 == 1 && sz_arr == 4
 }
 
@@ -1269,12 +1269,12 @@ where
 }
 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
-    let a = meta tag_of<U8>()
-    let b = meta tag_of<U16>()
-    let c = meta tag_of<I16>()
-    let d = meta tag_of<int>()
-    let e = meta tag_of<U32>()
-    let f = meta tag_of<f64>()
+    let a = meta(tag_of<U8>())
+    let b = meta(tag_of<U16>())
+    let c = meta(tag_of<I16>())
+    let d = meta(tag_of<int>())
+    let e = meta(tag_of<U32>())
+    let f = meta(tag_of<f64>())
     let Ok(buf) = Sys::Buffer::alloc<U8>(4, 7) else { Sys::exit_immediate(12) }
     defer Sys::Buffer::free(buf)
     let total = a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 + check_len(ref buf)
@@ -2307,9 +2307,9 @@ fn shape_area(s: Shape) -> f64 {
 
 fn main() @io -> () {
     -- Equal flat layout for non-recursive user sums
-    let sum_flat = meta Meta::is_flat(<Shape>)
-    let sum_sz = meta Meta::size_of(<Shape>)
-    let sum_al = meta Meta::align_of(<Shape>)
+    let sum_flat = meta(Meta::is_flat(<Shape>))
+    let sum_sz = meta(Meta::size_of(<Shape>))
+    let sum_al = meta(Meta::align_of(<Shape>))
     let a1 = shape_area(make_shape(1))
     let a2 = shape_area(make_shape(2))
     let a0 = shape_area(make_shape(0))
@@ -2660,7 +2660,7 @@ fn gc_dual_arena() -> new !<[]int, Sys::AllocError> {
             })
         }
     })
-    inner?
+    ^inner
     Ok(keep)
 }
 

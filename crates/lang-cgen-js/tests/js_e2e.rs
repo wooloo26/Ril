@@ -1403,10 +1403,10 @@ fn main() @io -> () {
     let mem_ok = {
         with Fs::memory() as ref _mem
         let check: fn() @Fs::FileSystem -> !<bool, Fs::Error> = \-> {
-            Fs::write_atomic("/ota/v1", bytes"M1")?
-            Fs::symlink("/ota/v1", "/ota/cur")?
-            let t = Fs::read_link("/ota/cur")?
-            let b = Fs::read_bytes("/ota/cur")?
+            ^Fs::write_atomic("/ota/v1", bytes"M1")
+            ^Fs::symlink("/ota/v1", "/ota/cur")
+            let t = ^Fs::read_link("/ota/cur")
+            let b = ^Fs::read_bytes("/ota/cur")
             Ok(t == "/ota/v1" && b == bytes"M1")
         }
         match check() { Ok(true) -> 1; _ -> 0 }

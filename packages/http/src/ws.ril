@@ -237,7 +237,7 @@ pub fn parse_frame(
     if (b0 & 0x70) != 0 {
         return Err(Http::Error::ProtocolError("non-zero reserved WebSocket RSV bits"))
     }
-    let opcode = opcode_from_u8(b0 & 0x0F)?
+    let opcode = ^opcode_from_u8(b0 & 0x0F)
     let masked = (b1 & 0x80) != 0
     let len7: U62 = b1 & 0x7F
     var pos: U62 = 2
@@ -381,7 +381,7 @@ pub fn verify_server_upgrade_head(head: Http::ResponseHead, client_key: str) -> 
             "expected HTTP 101 Switching Protocols, got {head._.status._}"
         ))
     }
-    let expected = sec_websocket_accept(client_key)?
+    let expected = ^sec_websocket_accept(client_key)
     let Some(got) = Http::header_get(head._.headers, "sec-websocket-accept") else {
         return Err(Http::Error::ProtocolError("missing Sec-WebSocket-Accept"))
     }
@@ -397,7 +397,7 @@ pub fn build_server_upgrade_head(req_head: Http::RequestHead)
     let Some(key) = Http::header_get(req_head._.headers, "sec-websocket-key") else {
         return Err(Http::Error::ProtocolError("missing Sec-WebSocket-Key"))
     }
-    let accept_key = sec_websocket_accept(key)?
+    let accept_key = ^sec_websocket_accept(key)
     let hdrs = Http::headers_from([
         ("Upgrade", "websocket"),
         ("Connection", "Upgrade"),
@@ -570,7 +570,7 @@ ref fn write_half_all(ref writer: Net::TcpWriter, data: bytes) @Net::Tcp -> !<()
 
 fn tls_error_to_http<T>(err: Tls::Error) -> !<T, Http::Error> {
     let tmp: !<T, Tls::Error> = Err(err)
-    let v = tmp?
+    let v = ^tmp
     Ok(v)
 }
 
@@ -611,7 +611,7 @@ ref fn driver_feed_net(
         DriverTls::Secure(ref sess) -> match Tls::Session::feed_ciphertext(ref sess, raw) {
             Ok(step) -> {
                 if len(step._.ciphertext_out) > 0 {
-                    write_half_all(ref tcp_w, step._.ciphertext_out)?
+                    ^write_half_all(ref tcp_w, step._.ciphertext_out)
                 }
                 Ok(step._.plaintext_out, step._.peer_closed)
             }
@@ -637,14 +637,14 @@ mut fn take_message(mut buf: []U8, max_payload: U62) -> !<?Message, Http::Error>
         return Ok(None)
     }
     let cur = Bytes::from_u8_slice(ref buf)
-    let Some(frame, consumed) = parse_frame(cur, max_payload)? else {
+    let Some(frame, consumed) = ^parse_frame(cur, max_payload) else {
         return Ok(None)
     }
     Array::clear(mut buf)
     per consumed..len(cur) as i {
         Array::push(mut buf, cur[i])
     }
-    Ok(Some(frame_to_message(frame)?))
+    Ok(Some(^frame_to_message(frame)))
 }
 
 -- Runs the single-driver full-duplex WebSocket session over `tcp` (and optional `tls_opt`),
@@ -847,7 +847,7 @@ mut fn drive_tls_handshake_on_tcp(
             Err(e) -> return tls_error_to_http(e)
         }
         if len(step._.ciphertext_out) > 0 {
-            tcp_write_all_stream(ref tcp, step._.ciphertext_out)?
+            ^tcp_write_all_stream(ref tcp, step._.ciphertext_out)
         }
         per 0..len(step._.plaintext_out) as i {
             Array::push(mut pt_buf, step._.plaintext_out[i])
@@ -867,7 +867,7 @@ mut fn drive_tls_handshake_on_tcp(
             Err(e) -> return tls_error_to_http(e)
         }
         if len(fed._.ciphertext_out) > 0 {
-            tcp_write_all_stream(ref tcp, fed._.ciphertext_out)?
+            ^tcp_write_all_stream(ref tcp, fed._.ciphertext_out)
         }
         per 0..len(fed._.plaintext_out) as i {
             Array::push(mut pt_buf, fed._.plaintext_out[i])
@@ -903,7 +903,7 @@ ref fn stream_write_driver_tls(
                 Err(e) -> return tls_error_to_http(e)
             }
             if len(ct) > 0 {
-                tcp_write_all_stream(ref tcp, ct)?
+                ^tcp_write_all_stream(ref tcp, ct)
             }
             Ok()
         }
@@ -923,7 +923,7 @@ ref fn stream_feed_driver_tls(
                 Err(e) -> return tls_error_to_http(e)
             }
             if len(step._.ciphertext_out) > 0 {
-                tcp_write_all_stream(ref tcp, step._.ciphertext_out)?
+                ^tcp_write_all_stream(ref tcp, step._.ciphertext_out)
             }
             Ok(step._.plaintext_out)
         }
@@ -942,7 +942,7 @@ pub fn connect<T, @E>(
     tls_config: ?Tls::Config = None,
     max_payload: U62 = 16777216,
 ) @Task @Sync @Net::Tcp @Tls::Engine @E -> !<T, Http::Error> {
-    let parsed = Http::parse_url(url)?
+    let parsed = ^Http::parse_url(url)
     let use_tls = match parsed._.scheme {
         "ws" -> false
         "wss" -> true
@@ -968,7 +968,7 @@ pub fn connect<T, @E>(
     defer(tls_opt) close_driver_tls(tls_opt)
 
     let mut pt_buf: []U8 = []
-    handshake_driver_tls(ref tcp, ref tls_opt, mut pt_buf)?
+    ^handshake_driver_tls(ref tcp, ref tls_opt, mut pt_buf)
 
     let host_hdr = if (use_tls && parsed._.port == 443) || (!use_tls && parsed._.port == 80) {
         parsed._.host
@@ -976,15 +976,15 @@ pub fn connect<T, @E>(
         "{parsed._.host}:{parsed._.port}"
     }
     let req_head = build_client_upgrade_head(host_hdr, parsed._.path_and_query, client_key, headers)
-    let req_wire = Wire::encode_request_head(req_head)?
-    stream_write_driver_tls(ref tcp, ref tls_opt, req_wire)?
+    let req_wire = ^Wire::encode_request_head(req_head)
+    ^stream_write_driver_tls(ref tcp, ref tls_opt, req_wire)
 
     var leftover = bytes""
     loop @diverge {
         let cur = Bytes::from_u8_slice(ref pt_buf)
-        match Wire::parse_response_head(cur)? {
+        match ^Wire::parse_response_head(cur) {
             Some(resp_head, consumed) -> {
-                verify_server_upgrade_head(resp_head, client_key)?
+                ^verify_server_upgrade_head(resp_head, client_key)
                 let cur_len = len(cur)
                 leftover =
                     if consumed < cur_len {
@@ -1002,7 +1002,7 @@ pub fn connect<T, @E>(
                 if len(raw) == 0 {
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
-                let plain = stream_feed_driver_tls(ref tcp, ref tls_opt, raw)?
+                let plain = ^stream_feed_driver_tls(ref tcp, ref tls_opt, raw)
                 per plain as byte {
                     Array::push(mut pt_buf, byte)
                 }
@@ -1038,17 +1038,17 @@ pub fn accept<T, @E>(
     defer(tls_opt) close_driver_tls(tls_opt)
 
     let mut pt_buf: []U8 = []
-    handshake_driver_tls(ref tcp, ref tls_opt, mut pt_buf)?
+    ^handshake_driver_tls(ref tcp, ref tls_opt, mut pt_buf)
 
     var req_head_opt: ?Http::RequestHead = None
     var leftover = bytes""
     loop @diverge {
         let cur = Bytes::from_u8_slice(ref pt_buf)
-        match Wire::parse_request_head(cur)? {
+        match ^Wire::parse_request_head(cur) {
             Some(req_head, consumed) -> {
-                let resp_head = build_server_upgrade_head(req_head)?
-                let resp_wire = Wire::encode_response_head(resp_head)?
-                stream_write_driver_tls(ref tcp, ref tls_opt, resp_wire)?
+                let resp_head = ^build_server_upgrade_head(req_head)
+                let resp_wire = ^Wire::encode_response_head(resp_head)
+                ^stream_write_driver_tls(ref tcp, ref tls_opt, resp_wire)
                 req_head_opt = Some(req_head)
                 let cur_len = len(cur)
                 leftover =
@@ -1067,7 +1067,7 @@ pub fn accept<T, @E>(
                 if len(raw) == 0 {
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
-                let plain = stream_feed_driver_tls(ref tcp, ref tls_opt, raw)?
+                let plain = ^stream_feed_driver_tls(ref tcp, ref tls_opt, raw)
                 per plain as byte {
                     Array::push(mut pt_buf, byte)
                 }

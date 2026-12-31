@@ -139,7 +139,7 @@ fn status_nested(res: !<int, Failure>) -> int {
         Err(Failure::Other) -> -3
     }
 }
-meta Meta::assert(match Account::Invalid as Failure { Account -> true; _ -> false })
+meta(Meta::assert(match Account::Invalid as Failure { Account -> true; _ -> false }))
 
 -- @case dotdot_subset_pattern_is_syntax_error compile-fail E0120
 type sum Account { Invalid }

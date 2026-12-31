@@ -211,14 +211,14 @@ pub ref fn parse_bytes(ref src: []U8) -> !<Uuid, Codec::Error> {
 
 -- Generates a version-4 UUID using `@Random::Entropy`.
 pub fn v4() @Random::Entropy -> !<Uuid, GenerationError> {
-    let mut rng = Random::Rng::from_seed(seed()?)
+    let mut rng = Random::Rng::from_seed(^seed())
     Ok(v4_from_rng(mut rng))
 }
 
 -- Generates a version-7 UUID. Invalid clock readings fail before consuming entropy.
 pub fn v7() @Time::SystemClock @Random::Entropy -> !<Uuid, GenerationError> {
-    let ms = clock_ms()?
-    let mut rng = Random::Rng::from_seed(seed()?)
+    let ms = ^clock_ms()
+    let mut rng = Random::Rng::from_seed(^seed())
     Ok(v7_from_rng(ms, mut rng))
 }
 
@@ -300,8 +300,8 @@ pub sub Ulid {
 
     -- Generates a ULID using `@Time::SystemClock` and `@Random::Entropy`.
     pub fn generate() @Time::SystemClock @Random::Entropy -> !<Ulid, Super::GenerationError> {
-        let ms = Super::clock_ms()?
-        let mut rng = Random::Rng::from_seed(Super::seed()?)
+        let ms = ^Super::clock_ms()
+        let mut rng = Random::Rng::from_seed(^Super::seed())
         Ok(from_rng(ms, mut rng))
     }
 

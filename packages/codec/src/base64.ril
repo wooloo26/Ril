@@ -176,9 +176,9 @@ pub mut fn decode_into(
             if di + 2 > dst_len {
                 return Err(Codec::Error::BufferTooSmall)
             }
-            let v0 = decode_byte(src[si], alphabet)?
-            let v1 = decode_byte(src[si + 1], alphabet)?
-            let v2 = decode_byte(src[si + 2], alphabet)?
+            let v0 = ^decode_byte(src[si], alphabet)
+            let v1 = ^decode_byte(src[si + 1], alphabet)
+            let v2 = ^decode_byte(src[si + 2], alphabet)
             if (v2 & 0x03) != 0 {
                 return Err(Codec::Error::InvalidPadding)
             }
@@ -190,8 +190,8 @@ pub mut fn decode_into(
             if di + 1 > dst_len {
                 return Err(Codec::Error::BufferTooSmall)
             }
-            let v0 = decode_byte(src[si], alphabet)?
-            let v1 = decode_byte(src[si + 1], alphabet)?
+            let v0 = ^decode_byte(src[si], alphabet)
+            let v1 = ^decode_byte(src[si + 1], alphabet)
             if (v1 & 0x0F) != 0 {
                 return Err(Codec::Error::InvalidPadding)
             }
@@ -205,10 +205,10 @@ pub mut fn decode_into(
         if group >= full { leave }
         let si = group * 4
         let di = group * 3
-        let v0 = decode_byte(src[si], alphabet)?
-        let v1 = decode_byte(src[si + 1], alphabet)?
-        let v2 = decode_byte(src[si + 2], alphabet)?
-        let v3 = decode_byte(src[si + 3], alphabet)?
+        let v0 = ^decode_byte(src[si], alphabet)
+        let v1 = ^decode_byte(src[si + 1], alphabet)
+        let v2 = ^decode_byte(src[si + 2], alphabet)
+        let v3 = ^decode_byte(src[si + 3], alphabet)
         dst[di] = ((v0 << 2) | (v1 >> 4)) & 0xFF
         dst[di + 1] = (((v1 & 0x0F) << 4) | (v2 >> 2)) & 0xFF
         dst[di + 2] = (((v2 & 0x03) << 6) | v3) & 0xFF
@@ -222,9 +222,9 @@ pub fn encode(
     alphabet: Alphabet = Alphabet::Standard,
     padded: bool = true,
 ) -> !<str, Codec::Error> {
-    let need = Codec::output_size(encoded_len(len(data), padded: padded))?
+    let need = ^Codec::output_size(encoded_len(len(data), padded: padded))
     let mut buf = Array::repeat<U8>(0, need)
-    let written = encode_into(data, mut buf, alphabet: alphabet, padded: padded)?
+    let written = ^encode_into(data, mut buf, alphabet: alphabet, padded: padded)
     Codec::text(ref buf, written)
 }
 
@@ -237,7 +237,7 @@ pub fn decode(
     let raw = String::encode_utf8(text)
     let cap = max_decoded_len(len(raw))
     let mut buf: []U8 = Array::repeat<U8>(0, cap)
-    let written = decode_into(raw, mut buf, alphabet: alphabet, padded: padded)?
+    let written = ^decode_into(raw, mut buf, alphabet: alphabet, padded: padded)
     Ok(Bytes::from_slice(ref buf, 0, written))
 }
 

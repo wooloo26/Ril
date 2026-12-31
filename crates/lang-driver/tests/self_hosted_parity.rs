@@ -1057,7 +1057,10 @@ impl AstHasher {
                 self.mix_span(*pipe_span);
                 self.mix_mode(*mode);
                 self.hash_expr(ast, *target);
-                self.mix_bool(*propagate);
+                self.mix_bool(propagate.is_some());
+                if let Some(marker) = propagate {
+                    self.mix_span(*marker);
+                }
             }
             Expr::In {
                 value,
@@ -1730,10 +1733,17 @@ fn formatting_preserves_expression_structure_and_control_flow() {
     }
     for text in [
         "fn neg(x: int) -> int { - -x }",
+        "fn masks(a: int, b: int, x: ?int) -> ?int { Some((a ^ -b) ^ ^x) }",
+        "fn flag(v: ?bool) -> ?bool { Some(!^v) }",
+        "fn pipe() -> () { buf |> mut ^write(1) }",
+        "fn shared() -> () { buf |> ^mut ^share }",
+        "fn calc() -> int { meta([1, 2])[0] + meta((2, 3)).1 }",
+        "meta [Tag] fn label() -> str { meta(item.key) }",
+        "fn label() -> str { meta(item).key }",
         "fn nav(c: ?Config) -> ?int { Some(c?.port ?? 80) }",
-        "fn prop(c: ?Config) -> ?int { Some(c? .port ?? 80) }",
-        "fn nominal(c: ?Config) -> ?int { Some(c? ._.port ?? 80) }",
-        "fn label(s: str) -> !<str, str> { Ok(s |> parse?\n    .name) }",
+        "fn prop(c: ?Config) -> ?int { Some((^c).port ?? 80) }",
+        "fn nominal(c: ?Config) -> ?int { Some((^c)._.port ?? 80) }",
+        "fn label(s: str) -> !<str, str> { Ok((s |> ^parse)\n    .name) }",
         "fn tuple(x: ?Pair) -> int { (x?.pair).1 }",
         r"fn run(xs: []int) -> []int { xs |> Array::map \x -> { x + 1 } |> touch }",
         r"fn run(xs: []int) -> []int { xs |> Array::map \x -> x + 1 |> touch }",

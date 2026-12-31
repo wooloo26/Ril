@@ -945,8 +945,8 @@ meta fn value(t: Tone) -> int {
         Tone::Night -> 0
     }
 }
-meta Meta::assert(Tone::["Single"](7) == Tone::One(7))
-meta Meta::assert(value(Tone::One(14)) == 14)
+meta(Meta::assert(Tone::["Single"](7) == Tone::One(7)))
+meta(Meta::assert(value(Tone::One(14)) == 14))
 -- @file pkg/tone.ril
 pub type sum Tone { One(int); Night }
 pub use Tone::One as Single

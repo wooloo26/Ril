@@ -170,7 +170,7 @@ pub sub Parser {
                 if b == 13 {
                     p._.skip_next_lf = true
                 }
-                let line = take_line(mut p)?
+                let line = ^take_line(mut p)
                 process_line(mut p, line, mut out)
             } else {
                 Array::push(mut p._.line_buf, b)
@@ -183,7 +183,7 @@ pub sub Parser {
     pub mut fn finish(mut p: Parser) -> new !<[]Super::Event, Http::Error> {
         let mut out: []Super::Event = []
         if len(ref p._.line_buf) > 0 {
-            let line = take_line(mut p)?
+            let line = ^take_line(mut p)
             process_line(mut p, line, mut out)
         }
         reset_event(mut p)

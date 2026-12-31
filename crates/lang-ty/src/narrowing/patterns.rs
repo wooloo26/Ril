@@ -453,7 +453,7 @@ impl Checker<'_> {
                     } else {
                         let ast = self.ast(env.ctx.file);
                         let propagated_inner = match &ast.expr(value_expr).value {
-                            Expr::Unary { op, value } if op.value == "?" => Some(*value),
+                            Expr::Unary { op, value } if op.value == "^" => Some(*value),
                             _ => None,
                         };
                         let has_call_proofs =
@@ -992,10 +992,10 @@ impl Checker<'_> {
         // 1. Direct call postcondition proofs (`-> new []Cell |> Len(1)`, `-> new Shelf |> HasRows`, etc.).
         self.apply_call_proof_to_place(env, target, expr, false);
 
-        // 2. If `expr` is `?` propagation on a fallible call (`let x = f()?`), seed payload proof!
+        // 2. If `expr` is `^` propagation on a fallible call (`let x = ^f()`), seed payload proof!
         let ast = self.ast(env.ctx.file);
         if let Expr::Unary { op, value } = &ast.expr(expr).value
-            && op.value == "?"
+            && op.value == "^"
         {
             self.apply_call_proof_to_place(env, target, *value, true);
         }

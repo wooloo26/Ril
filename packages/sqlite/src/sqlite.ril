@@ -99,7 +99,7 @@ fn decode_value<T>(v: Value, col: str) -> !<T, Error> {
             }
             other -> {
                 -- lint: allow(may_abort, may_diverge) -- finite Option<U> type-directed recursion
-                Ok(Some(decode_value<U>(other, col)?))
+                Ok(Some(^decode_value<U>(other, col)))
             }
         }
         <bool> -> match v {
@@ -136,7 +136,7 @@ fn decode_value<T>(v: Value, col: str) -> !<T, Error> {
             Value::Text(s) -> Ok(String::encode_utf8(s))
             other -> Err(Error::TypeMismatch(col, "bytes", value_kind_name(other)))
         }
-        _ -> meta Meta::compile_error("Sqlite::from_row does not support this field type")
+        _ -> meta(Meta::compile_error("Sqlite::from_row does not support this field type"))
     }
 }
 
@@ -156,19 +156,19 @@ pub fn from_row<T>(row: Row) -> !<T, Error> {
     meta match <T> {
         <_::(.{ .. })> -> {
             let rec = .{ per Meta::fields(<T>) as f -> (f.key): match vals?[f.key] {
-                Some(v) -> decode_value<T._.[f.key]>(v, f.key)?
-                None -> decode_missing_col<T._.[f.key]>(f.key)?
+                Some(v) -> ^decode_value<T._.[f.key]>(v, f.key)
+                None -> ^decode_missing_col<T._.[f.key]>(f.key)
             } }
             Ok(T::(rec))
         }
         <.{ .. }> ->
             Ok(
                 .{ per Meta::fields(<T>) as f -> (f.key): match vals?[f.key] {
-                    Some(v) -> decode_value<T.[f.key]>(v, f.key)?
-                    None -> decode_missing_col<T.[f.key]>(f.key)?
+                    Some(v) -> ^decode_value<T.[f.key]>(v, f.key)
+                    None -> ^decode_missing_col<T.[f.key]>(f.key)
                 } }
             )
-        _ -> meta Meta::compile_error("Sqlite::from_row requires a record or nominal record type")
+        _ -> meta(Meta::compile_error("Sqlite::from_row requires a record or nominal record type"))
     }
 }
 
@@ -260,7 +260,7 @@ fn map_sql_rc(rc: I32) @io -> Error {
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn exec_handle(handle: U64, sql: str) @io -> !<(), Error> {
-    let buf = alloc_copy(String::encode_utf8(sql))?
+    let buf = ^alloc_copy(String::encode_utf8(sql))
     defer Sys::Buffer::free(buf)
     let rc = RilSqlite::exec(handle, ref buf)
     if rc != 0 {
@@ -276,12 +276,12 @@ fn bind_one_handle(stmt_h: U64, idx: I32, val: Value) @io -> !<(), Error> {
         Value::Int(n) -> RilSqlite::bind_int64(stmt_h, idx, n)
         Value::Float(f) -> RilSqlite::bind_double(stmt_h, idx, f)
         Value::Text(s) -> {
-            let buf = alloc_copy(String::encode_utf8(s))?
+            let buf = ^alloc_copy(String::encode_utf8(s))
             defer Sys::Buffer::free(buf)
             RilSqlite::bind_text(stmt_h, idx, ref buf)
         }
         Value::Blob(b) -> {
-            let buf = alloc_copy(b)?
+            let buf = ^alloc_copy(b)
             defer Sys::Buffer::free(buf)
             RilSqlite::bind_blob(stmt_h, idx, ref buf)
         }
@@ -355,12 +355,12 @@ sub Column {
         let mut columns: []str = []
         let mut values: [str: Value] = [:]
         per 0..ncols as col {
-            let name = decode_text(read(stmt_h, col, Part::Name, mut buf)?, col)?
+            let name = ^decode_text(^read(stmt_h, col, Part::Name, mut buf), col)
             let value = match RilSqlite::column_type(stmt_h, col) {
                 1 -> Value::Int(RilSqlite::column_int64(stmt_h, col))
                 2 -> Value::Float(RilSqlite::column_double(stmt_h, col))
-                3 -> Value::Text(decode_text(read(stmt_h, col, Part::Text, mut buf)?, col)?)
-                4 -> Value::Blob(read(stmt_h, col, Part::Blob, mut buf)?)
+                3 -> Value::Text(^decode_text(^read(stmt_h, col, Part::Text, mut buf), col))
+                4 -> Value::Blob(^read(stmt_h, col, Part::Blob, mut buf))
                 5 -> Value::Null
                 rc -> return Err(map_sql_rc(rc))
             }
@@ -373,7 +373,7 @@ sub Column {
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn prepare_handle(db_h: U64, sql: str) @io -> !<Stmt, Error> {
-    let sql_buf = alloc_copy(String::encode_utf8(sql))?
+    let sql_buf = ^alloc_copy(String::encode_utf8(sql))
     defer Sys::Buffer::free(sql_buf)
     let handle = RilSqlite::prepare(db_h, ref sql_buf)
     if handle == 0 {
@@ -384,15 +384,15 @@ fn prepare_handle(db_h: U64, sql: str) @io -> !<Stmt, Error> {
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn prepare_bound(db_h: U64, sql: str, params: []Value) @io -> !<Stmt, Error> {
-    let stmt = prepare_handle(db_h, sql)?
+    let stmt = ^prepare_handle(db_h, sql)
     defer(stmt) finalize(stmt)
-    bind_all(ref stmt, params)?
+    ^bind_all(ref stmt, params)
     Ok(stmt)
 }
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn execute_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<I64, Error> {
-    let stmt = prepare_bound(db_h, sql, params)?
+    let stmt = ^prepare_bound(db_h, sql, params)
     defer finalize(stmt)
     let rc = RilSqlite::step(stmt._.handle)
     if rc != 100 && rc != 101 {
@@ -403,12 +403,12 @@ fn execute_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<I64, Error>
 
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 fn query_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<[]Row, Error> {
-    let stmt = prepare_bound(db_h, sql, params)?
+    let stmt = ^prepare_bound(db_h, sql, params)
     defer finalize(stmt)
     let rows = {
         let mut out: []Row = []
         loop @diverge {
-            let Some(row) = step_row(ref stmt)? else { leave }
+            let Some(row) = ^step_row(ref stmt) else { leave }
             Array::push(mut out, row)
             recur()
         }
@@ -420,7 +420,7 @@ fn query_raw_handle(db_h: U64, sql: str, params: []Value) @io -> !<[]Row, Error>
 -- Opens a SQLite 3 database file at `path` (or `":memory:"`) with `options`.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub fn open(path: str, options: OpenOptions = OpenOptions::(.{})) @io -> !<Db, Error> {
-    let path_buf = alloc_copy(String::encode_utf8(path))?
+    let path_buf = ^alloc_copy(String::encode_utf8(path))
     defer Sys::Buffer::free(path_buf)
     let flags: U32 = match {
         options._.read_only -> 1
@@ -438,10 +438,10 @@ pub fn open(path: str, options: OpenOptions = OpenOptions::(.{})) @io -> !<Db, E
     let db = Db::(.{ handle: h })
     defer(db) close(db)
     if options._.foreign_keys {
-        exec(ref db, "PRAGMA foreign_keys = ON;")?
+        ^exec(ref db, "PRAGMA foreign_keys = ON;")
     }
     if options._.wal_mode && !options._.read_only && path != ":memory:" {
-        exec(ref db, "PRAGMA journal_mode = WAL;")?
+        ^exec(ref db, "PRAGMA journal_mode = WAL;")
     }
     Ok(db)
 }
@@ -511,7 +511,7 @@ pub ref fn bind_all(ref stmt: Stmt, params: []Value) @io -> !<(), Error> {
         return Err(Error::SqlError(25, "too many bind parameters"))
     }
     per 0..len(params) as i {
-        bind_one_handle(stmt._.handle, i + 1, params[i])?
+        ^bind_one_handle(stmt._.handle, i + 1, params[i])
     }
     Ok()
 }
@@ -521,7 +521,7 @@ meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub ref fn step_row(ref stmt: Stmt) @io -> !<?Row, Error> {
     let rc = RilSqlite::step(stmt._.handle)
     match rc {
-        100 -> Ok(Some(Column::read_row(stmt._.handle)?))
+        100 -> Ok(Some(^Column::read_row(stmt._.handle)))
         101 -> Ok(None)
         _ -> Err(map_sql_rc(rc))
     }
@@ -536,8 +536,8 @@ pub ref fn query(ref db: Db, sql: str, params: []Value = []) @io -> !<[]Row, Err
 -- Runs a parameterized SQL query and decodes every row into `T` via `Meta` reflection.
 meta[Platform::Targets::(Platform::NATIVE_SYS_TARGETS)]
 pub ref fn query_as<T>(ref db: Db, sql: str, params: []Value = []) @io -> new !<[]T, Error> {
-    let rows = query(ref db, sql, params)?
-    Ok([per rows as row -> from_row<T>(row)?])
+    let rows = ^query(ref db, sql, params)
+    Ok([per rows as row -> ^from_row<T>(row)])
 }
 
 -- Runs `action` inside a `BEGIN IMMEDIATE` transaction with `defer`-guaranteed automatic `ROLLBACK`
@@ -547,13 +547,13 @@ pub ref fn transaction<T, @E>(
     ref db: Db,
     action: fn() @io @E &.. -> !<T, Error>,
 ) @io @E -> !<T, Error> {
-    exec(ref db, "BEGIN IMMEDIATE;")?
+    ^exec(ref db, "BEGIN IMMEDIATE;")
     var committed = false
     defer if !committed {
         Result::ignore(exec(ref db, "ROLLBACK;"))
     }
-    let result = action()?
-    exec(ref db, "COMMIT;")?
+    let result = ^action()
+    ^exec(ref db, "COMMIT;")
     committed = true
     Ok(result)
 }

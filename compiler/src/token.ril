@@ -545,8 +545,7 @@ pub fn kind_name(kind: Kind) -> str {
         Kind::Ident(IdentKind::Wildcard) -> "Ident(Wildcard)"
         meta per Meta::sum_cases(<Kind>) as c {
             meta if c.arity == 0 {
-                Kind::[c.tag] ->
-                    meta (Meta::attributes(<Kind::[c.tag]>, <DebugName>)?[0]._ ?? c.tag)
+                Kind::[c.tag] -> meta(Meta::attributes(<Kind::[c.tag]>, <DebugName>)?[0]._ ?? c.tag)
             }
         }
     }

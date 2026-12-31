@@ -444,14 +444,14 @@ pub ref fn map_indexed<T, U>(ref xs: [via]T, f: fn(0..Len<xs>, via T) @& -> U)
 -- Test::assert(ok_res == Ok([10, 20, 30]))
 -- ```
 pub ref fn try_map<T, U, E>(ref xs: [via]T, f: fn(via T) @& -> !<U, E>) @gc -> new !<[]U, E> {
-    Ok([per xs as via x -> f(x)?])
+    Ok([per xs as via x -> ^f(x)])
 }
 
 -- Folds `xs` left-to-right starting at `init`, short-circuiting on the first `Err(e)`.
 pub ref fn try_fold<T, Acc, E>(ref xs: [via]T, init: Acc, f: fn(Acc, via T) @& -> !<Acc, E>)
     -> !<Acc, E> {
     Ok(per xs as via x, init as acc {
-        f(acc, x)?
+        ^f(acc, x)
     })
 }
 
@@ -580,7 +580,7 @@ pub ref fn each<T>(ref xs: [via]T, f: fn(via T) @& -> ()) -> () {
 -- Calls fallible `f(x)` for each element of `xs`, short-circuiting on the first `Err(e)`.
 pub ref fn try_each<T, E>(ref xs: [via]T, f: fn(via T) @& -> !<(), E>) -> !<(), E> {
     per xs as via x {
-        f(x)?
+        ^f(x)
     }
     Ok()
 }

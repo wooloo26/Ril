@@ -104,7 +104,7 @@ fn run_audit(
             },
             pretty: true,
         )
-            |> Result::map_error(Json::message)?
+            |> ^Result::map_error(Json::message)
         Io::println(encoded)
     } else {
         Io::println(

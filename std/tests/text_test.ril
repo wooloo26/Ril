@@ -46,8 +46,8 @@ fn string_builder_and_utf8_operations() -> () {
     assert_eq(String::from_scalars(String::scalars("A😀中")), Some("A😀中"))
 
     -- Static meta evaluation of native String/Int primitives
-    let meta_trimmed = meta String::trim("\u{0085} ok ")
-    let meta_parsed = meta Int::parse("ff", 16)
+    let meta_trimmed = meta(String::trim("\u{0085} ok "))
+    let meta_parsed = meta(Int::parse("ff", 16))
     assert_eq(meta_trimmed, "ok")
     assert_eq(meta_parsed, Some(255))
 }

@@ -696,10 +696,13 @@ pub(crate) fn signature_help(state: &mut LspState, params: &Value) -> Option<Val
         return None;
     }
 
-    // Check if this call is the RHS of a pipeline (`|>` or `|?>`)!
+    // Check if this call is the RHS of a pipeline (`|>` or `|> ^`)!
     let before_callee = callee_text.get(..start)?.trim_end();
-    let before_mode = strip_mode_word(before_callee).trim_end();
-    let is_piped = before_mode.ends_with("|>") || before_mode.ends_with("|?>");
+    let before_marker = before_callee
+        .strip_suffix('^')
+        .unwrap_or(before_callee)
+        .trim_end();
+    let is_piped = strip_mode_word(before_marker).trim_end().ends_with("|>");
     let active_param = active_commas + usize::from(is_piped);
 
     let (ws, typed) = state.best_typed(uri)?;
@@ -809,7 +812,7 @@ fn strip_trailing_generics(s: &str) -> usize {
 }
 
 fn strip_mode_word(s: &str) -> &str {
-    for kw in ["^mut", "mut", "ref", "new", "via"] {
+    for kw in ["^mut", "mut", "ref"] {
         if let Some(rest) = s.strip_suffix(kw)
             && (rest.is_empty() || rest.ends_with([' ', '\t', '>']))
         {

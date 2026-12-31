@@ -1025,7 +1025,7 @@ pub enum Expr {
         mode: Mode,
         mode_span: Option<Span>,
         target: ExprId,
-        propagate: bool,
+        propagate: Option<Span>,
     },
     In {
         value: ExprId,

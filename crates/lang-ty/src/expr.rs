@@ -193,7 +193,7 @@ impl Checker<'_> {
                 } else {
                     self.call(env, id, *target, &[argument], expected, None)
                 };
-                if *propagate {
+                if propagate.is_some() {
                     self.propagate(env, result, span)
                 } else {
                     result
@@ -1016,7 +1016,7 @@ impl Checker<'_> {
             }
             Expr::Call { .. }
             | Expr::Pipeline {
-                propagate: false, ..
+                propagate: None, ..
             } => {
                 // `len(xs)` / `xs |> len` always satisfies `0 <= len(xs) <= (1 << 62) - 1` (U62)
                 if let Some((callee, args, false)) = self.desugar_call_like(env.ctx.file, id)

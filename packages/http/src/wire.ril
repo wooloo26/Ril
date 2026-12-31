@@ -194,7 +194,7 @@ pub fn parse_request_head(
     buf: bytes,
     limits: Limits = Limits::(.{}),
 ) -> !<?(Http::RequestHead, U62), Http::Error> {
-    let Some(frame) = head_frame(buf, limits, "request")? else { return Ok(None) }
+    let Some(frame) = ^head_frame(buf, limits, "request") else { return Ok(None) }
     let Some(method_tok, rest) = String::split_once(frame.line, " ") else {
         return Err(Http::Error::MalformedMessage("malformed request line"))
     }
@@ -207,8 +207,8 @@ pub fn parse_request_head(
     if version != "HTTP/1.1" && version != "HTTP/1.0" {
         return Err(Http::Error::ProtocolError("unsupported HTTP version '{version}'"))
     }
-    let method = Http::method_from_str(method_tok)?
-    let headers = parse_header_lines(buf, frame.start, frame.end, limits)?
+    let method = ^Http::method_from_str(method_tok)
+    let headers = ^parse_header_lines(buf, frame.start, frame.end, limits)
     Ok(Some(Http::RequestHead::(.{ method, target, version, headers }), frame.consumed))
 }
 
@@ -218,7 +218,7 @@ pub fn parse_response_head(
     buf: bytes,
     limits: Limits = Limits::(.{}),
 ) -> !<?(Http::ResponseHead, U62), Http::Error> {
-    let Some(frame) = head_frame(buf, limits, "status")? else { return Ok(None) }
+    let Some(frame) = ^head_frame(buf, limits, "status") else { return Ok(None) }
     let Some(version, rest) = String::split_once(frame.line, " ") else {
         return Err(Http::Error::MalformedMessage("malformed status line"))
     }
@@ -236,8 +236,8 @@ pub fn parse_response_head(
     let Ok(code) = NumberText::parse_u16(digits, 0, 3) else {
         return Err(Http::Error::MalformedMessage("non-numeric status code"))
     }
-    let status = Http::status_from_code(code)?
-    let headers = parse_header_lines(buf, frame.start, frame.end, limits)?
+    let status = ^Http::status_from_code(code)
+    let headers = ^parse_header_lines(buf, frame.start, frame.end, limits)
     Ok(Some(
         Http::ResponseHead::(.{ status, version, headers }),
         frame.consumed,
@@ -486,8 +486,8 @@ pub sub ChunkedDecoder {
         let consumed = loop 0..n as i {
             match dec._.stage {
                 Stage::Size -> {
-                    let Some(end) = size_end(buf, i)? else { leave i }
-                    begin_chunk(mut dec, buf[i..end])?
+                    let Some(end) = ^size_end(buf, i) else { leave i }
+                    ^begin_chunk(mut dec, buf[i..end])
                     recur(end + 2)
                 }
                 Stage::Payload(remaining) -> {

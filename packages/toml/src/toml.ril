@@ -144,14 +144,14 @@ mut fn parse_basic_escape(mut c: Bytes::Cursor) -> !<str, Error> {
         '"' -> Ok("\"")
         '\\' -> Ok("\\")
         'u' -> {
-            let cp = parse_hex_n(mut c, 4)?
+            let cp = ^parse_hex_n(mut c, 4)
             let Some(s) = String::from_scalar(cp) else {
                 return Err(Error::Syntax(esc_pos, "invalid \\u scalar value"))
             }
             Ok(s)
         }
         'U' -> {
-            let cp = parse_hex_n(mut c, 8)?
+            let cp = ^parse_hex_n(mut c, 8)
             let Some(s) = String::from_scalar(cp) else {
                 return Err(Error::Syntax(esc_pos, "invalid \\U scalar value"))
             }
@@ -200,7 +200,7 @@ mut fn parse_multiline_basic_string(mut c: Bytes::Cursor) -> !<str, Error> {
                 )
             } else {
                 Bytes::Cursor::set_position(mut c, peek_after)
-                Bytes::Builder::push_str(mut out, parse_basic_escape(mut c)?)
+                Bytes::Builder::push_str(mut out, ^parse_basic_escape(mut c))
             }
         } else {
             Bytes::Builder::push_byte(mut out, ch)
@@ -232,17 +232,17 @@ mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, Error> {
         match {
             ch == '"' -> {
                 if pos > seg_start {
-                    String::Builder::push(mut b, decode_text(data[seg_start..pos], seg_start)?)
+                    String::Builder::push(mut b, ^decode_text(data[seg_start..pos], seg_start))
                 }
                 Bytes::Cursor::set_position(mut c, pos + 1)
                 return Ok(String::Builder::finish(ref b))
             }
             ch == '\\' -> {
                 if pos > seg_start {
-                    String::Builder::push(mut b, decode_text(data[seg_start..pos], seg_start)?)
+                    String::Builder::push(mut b, ^decode_text(data[seg_start..pos], seg_start))
                 }
                 Bytes::Cursor::set_position(mut c, pos + 1)
-                String::Builder::push(mut b, parse_basic_escape(mut c)?)
+                String::Builder::push(mut b, ^parse_basic_escape(mut c))
                 pos = Bytes::Cursor::position(ref c)
                 seg_start = pos
             }
@@ -309,14 +309,14 @@ mut fn parse_single_key(mut c: Bytes::Cursor) -> !<str, Error> {
 mut fn parse_key_path(mut c: Bytes::Cursor) -> !<[]str, Error> {
     let frozen = {
         let mut parts: []str = []
-        Array::push(mut parts, parse_single_key(mut c)?)
+        Array::push(mut parts, ^parse_single_key(mut c))
         let max_parts = len(c._.data) - Bytes::Cursor::position(ref c) + 1
         per 0..max_parts {
             skip_inline_ws(mut c)
             if !Bytes::Cursor::consume_byte(mut c, '.') {
                 leave
             }
-            Array::push(mut parts, parse_single_key(mut c)?)
+            Array::push(mut parts, ^parse_single_key(mut c))
         }
         parts
     }
@@ -332,7 +332,7 @@ fn strip_underscores(text: str, pos: U62) -> !<str, Error> {
 }
 
 fn parse_radix_int(text: str, radix: int, pos: U62) -> !<int, Error> {
-    let cleaned = strip_underscores(text, pos)?
+    let cleaned = ^strip_underscores(text, pos)
     let raw = String::encode_utf8(cleaned)
     let n = len(raw)
     if n == 0 {
@@ -367,15 +367,15 @@ fn is_scalar_delim(b: U8) -> bool {
 
 mut fn parse_bare_scalar(mut c: Bytes::Cursor) -> !<Value, Error> {
     let start = Bytes::Cursor::position(ref c)
-    let text = decode_text(Bytes::Cursor::take_while(mut c, \b -> !is_scalar_delim(b)), start)?
+    let text = ^decode_text(Bytes::Cursor::take_while(mut c, \b -> !is_scalar_delim(b)), start)
     if len(String::encode_utf8(text)) == 10 && looks_like_datetime(text) {
         let saved = Bytes::Cursor::position(ref c)
         if Bytes::Cursor::consume_byte(mut c, ' ') {
             let t_start = Bytes::Cursor::position(ref c)
-            let tail = decode_text(
+            let tail = ^decode_text(
                 Bytes::Cursor::take_while(mut c, \b -> !is_scalar_delim(b)),
                 t_start,
-            )?
+            )
             if looks_like_datetime(tail) {
                 return Ok(Value::Datetime("{text} {tail}"))
             }
@@ -406,15 +406,15 @@ mut fn parse_bare_scalar(mut c: Bytes::Cursor) -> !<Value, Error> {
         return Ok(Value::Datetime(text))
     }
     if let Some(hex_body) = String::strip_prefix(text, "0x") {
-        return Ok(Value::Int(parse_radix_int(hex_body, 16, start)?))
+        return Ok(Value::Int(^parse_radix_int(hex_body, 16, start)))
     }
     if let Some(oct_body) = String::strip_prefix(text, "0o") {
-        return Ok(Value::Int(parse_radix_int(oct_body, 8, start)?))
+        return Ok(Value::Int(^parse_radix_int(oct_body, 8, start)))
     }
     if let Some(bin_body) = String::strip_prefix(text, "0b") {
-        return Ok(Value::Int(parse_radix_int(bin_body, 2, start)?))
+        return Ok(Value::Int(^parse_radix_int(bin_body, 2, start)))
     }
-    let cleaned = strip_underscores(text, start)?
+    let cleaned = ^strip_underscores(text, start)
     let has_dot = String::contains(cleaned, ".")
     let has_exp = String::contains(cleaned, "e") || String::contains(cleaned, "E")
     if has_dot || has_exp {
@@ -501,7 +501,7 @@ fn update_path(root: Table, path: []str, edit: Edit, inline: bool = false) -> !<
             _ -> return Err(Error::DuplicateKey(key))
         }
     }
-    let changed = apply_edit(leaf, path[n - 1], edit)?
+    let changed = ^apply_edit(leaf, path[n - 1], edit)
     let count = len(ref parents)
     let result = per 0..count as i, changed as child {
         match parents[count - i - 1] {
@@ -529,7 +529,7 @@ type sum Step {
 }
 
 mut fn inline_key(mut c: Bytes::Cursor) -> !<[]str, Error> {
-    let path = parse_key_path(mut c)?
+    let path = ^parse_key_path(mut c)
     skip_inline_ws(mut c)
     if !Bytes::Cursor::consume_byte(mut c, '=') {
         return Err(Error::Syntax(Bytes::Cursor::position(ref c), "expected '=' in inline table"))
@@ -540,8 +540,8 @@ mut fn inline_key(mut c: Bytes::Cursor) -> !<[]str, Error> {
 mut fn start_value(mut c: Bytes::Cursor, mut frames: []Frame, start: U62) -> !<Step, Error> {
     skip_inline_ws(mut c)
     match Bytes::Cursor::peek(ref c) {
-        Some('"') -> Ok(Step::Complete(Value::Str(parse_basic_string(mut c)?)))
-        Some('\'') -> Ok(Step::Complete(Value::Str(parse_literal_string(mut c)?)))
+        Some('"') -> Ok(Step::Complete(Value::Str(^parse_basic_string(mut c))))
+        Some('\'') -> Ok(Step::Complete(Value::Str(^parse_literal_string(mut c))))
         Some('[') -> {
             Bytes::Cursor::advance(mut c)
             skip_ws_and_comments(mut c)
@@ -559,10 +559,10 @@ mut fn start_value(mut c: Bytes::Cursor, mut frames: []Frame, start: U62) -> !<S
             if Bytes::Cursor::consume_byte(mut c, '}') {
                 return Ok(Step::Complete(Value::Table(empty)))
             }
-            Array::push(mut frames, Frame::Inline(empty, inline_key(mut c)?))
+            Array::push(mut frames, Frame::Inline(empty, ^inline_key(mut c)))
             Ok(Step::WantValue)
         }
-        Some(_) -> Ok(Step::Complete(parse_bare_scalar(mut c)?))
+        Some(_) -> Ok(Step::Complete(^parse_bare_scalar(mut c)))
         None -> Err(Error::UnexpectedEof)
     }
 }
@@ -601,7 +601,7 @@ mut fn finish_inline_item(
     path: []str,
     value: Value,
 ) -> !<Step, Error> {
-    let next = update_path(table, path, Edit::Put(value), inline: true)?
+    let next = ^update_path(table, path, Edit::Put(value), inline: true)
     skip_inline_ws(mut c)
     let comma = Bytes::Cursor::consume_byte(mut c, ',')
     if comma { skip_inline_ws(mut c) }
@@ -614,7 +614,7 @@ mut fn finish_inline_item(
             "expected ',' or '}}' in inline table",
         ))
     }
-    Array::push(mut frames, Frame::Inline(next, inline_key(mut c)?))
+    Array::push(mut frames, Frame::Inline(next, ^inline_key(mut c)))
     Ok(Step::WantValue)
 }
 
@@ -625,14 +625,14 @@ mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, Error> {
     let remaining = Bytes::Cursor::remaining(ref c)
     per 0..=remaining, Step::WantValue as step {
         match step {
-            Step::WantValue -> start_value(mut c, mut frames, len(ref items))?
+            Step::WantValue -> ^start_value(mut c, mut frames, len(ref items))
             Step::Complete(value) -> {
                 let Some(frame) = Array::pop(mut frames) else { return Ok(value) }
                 match frame {
                     Frame::Array(start) ->
-                        finish_array_item(mut c, mut frames, mut items, start, value)?
+                        ^finish_array_item(mut c, mut frames, mut items, start, value)
                     Frame::Inline(table, path) ->
-                        finish_inline_item(mut c, mut frames, table, path, value)?
+                        ^finish_inline_item(mut c, mut frames, table, path, value)
                 }
             }
         }
@@ -653,27 +653,27 @@ pub fn parse(text: str) -> !<Value, Error> {
         }
         match {
             Bytes::Cursor::consume(mut c, bytes"[[") -> {
-                let path = parse_key_path(mut c)?
+                let path = ^parse_key_path(mut c)
                 skip_inline_ws(mut c)
                 if !Bytes::Cursor::consume(mut c, bytes"]]") {
                     return Err(Error::Syntax(Bytes::Cursor::position(ref c), "expected ']]'"))
                 }
-                expect_eol_or_eof(mut c)?
-                root = update_path(root, path, Edit::AppendTable)?
+                ^expect_eol_or_eof(mut c)
+                root = ^update_path(root, path, Edit::AppendTable)
                 current_section = path
             }
             Bytes::Cursor::consume_byte(mut c, '[') -> {
-                let path = parse_key_path(mut c)?
+                let path = ^parse_key_path(mut c)
                 skip_inline_ws(mut c)
                 if !Bytes::Cursor::consume_byte(mut c, ']') {
                     return Err(Error::Syntax(Bytes::Cursor::position(ref c), "expected ']'"))
                 }
-                expect_eol_or_eof(mut c)?
-                root = update_path(root, path, Edit::EnsureTable)?
+                ^expect_eol_or_eof(mut c)
+                root = ^update_path(root, path, Edit::EnsureTable)
                 current_section = path
             }
             _ -> {
-                let key_path = parse_key_path(mut c)?
+                let key_path = ^parse_key_path(mut c)
                 skip_inline_ws(mut c)
                 if !Bytes::Cursor::consume_byte(mut c, '=') {
                     return Err(Error::Syntax(
@@ -681,10 +681,10 @@ pub fn parse(text: str) -> !<Value, Error> {
                         "expected '=' after key",
                     ))
                 }
-                let val = parse_value(mut c)?
-                expect_eol_or_eof(mut c)?
+                let val = ^parse_value(mut c)
+                ^expect_eol_or_eof(mut c)
                 let full_path = Array::concat(current_section, key_path)
-                root = update_path(root, full_path, Edit::Put(val))?
+                root = ^update_path(root, full_path, Edit::Put(val))
             }
         }
     }
@@ -943,7 +943,7 @@ pub fn to_value<T>(val: T) -> Value {
             let inner: Inner = val._
             to_value(inner)
         }
-        _ -> meta Meta::compile_error("Toml::to_value does not support this type")
+        _ -> meta(Meta::compile_error("Toml::to_value does not support this type"))
     }
 }
 
@@ -990,21 +990,21 @@ fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
             _ -> Err(Error::TypeMismatch(path, "str", kind_name(val)))
         }
         <Value> -> Ok(val)
-        <?let U> -> Ok(Some(from_value_at<U>(val, path)?))
+        <?let U> -> Ok(Some(^from_value_at<U>(val, path)))
         <[]let E> -> match val {
             Value::Array(items) ->
-                Ok([per 0..len(items) as i -> from_value_at<E>(items[i], "{path}[{i}]")?])
+                Ok([per 0..len(items) as i -> ^from_value_at<E>(items[i], "{path}[{i}]")])
             _ -> Err(Error::TypeMismatch(path, "array", kind_name(val)))
         }
         <[str: let V]> -> match val {
-            Value::Table(tbl) -> Ok([per tbl as (k, v) -> k: from_value_at<V>(v, "{path}.{k}")?])
+            Value::Table(tbl) -> Ok([per tbl as (k, v) -> k: ^from_value_at<V>(v, "{path}.{k}")])
             _ -> Err(Error::TypeMismatch(path, "table", kind_name(val)))
         }
         <_::(.{ .. })> -> match val {
             Value::Table(tbl) -> {
                 let rec = .{ per Meta::fields(<T>) as f -> (f.key): match tbl?[f.key] {
-                    Some(fv) -> from_value_at<T._.[f.key]>(fv, "{path}.{f.key}")?
-                    None -> decode_missing<T._.[f.key]>("{path}.{f.key}")?
+                    Some(fv) -> ^from_value_at<T._.[f.key]>(fv, "{path}.{f.key}")
+                    None -> ^decode_missing<T._.[f.key]>("{path}.{f.key}")
                 } }
                 Ok(T::(rec))
             }
@@ -1014,14 +1014,14 @@ fn from_value_at<T>(val: Value, path: str) -> !<T, Error> {
             Value::Table(tbl) ->
                 Ok(
                     .{ per Meta::fields(<T>) as f -> (f.key): match tbl?[f.key] {
-                        Some(fv) -> from_value_at<T.[f.key]>(fv, "{path}.{f.key}")?
-                        None -> decode_missing<T.[f.key]>("{path}.{f.key}")?
+                        Some(fv) -> ^from_value_at<T.[f.key]>(fv, "{path}.{f.key}")
+                        None -> ^decode_missing<T.[f.key]>("{path}.{f.key}")
                     } }
                 )
             _ -> Err(Error::TypeMismatch(path, "table", kind_name(val)))
         }
-        <_::(let Inner)> -> Ok(T::(from_value_at<Inner>(val, path)?))
-        _ -> meta Meta::compile_error("Toml::from_value does not support this type")
+        <_::(let Inner)> -> Ok(T::(^from_value_at<Inner>(val, path)))
+        _ -> meta(Meta::compile_error("Toml::from_value does not support this type"))
     }
 }
 
@@ -1032,6 +1032,6 @@ pub fn from_value<T>(val: Value) -> !<T, Error> {
 
 -- Parses TOML 1.0 text and decodes it directly into type `T` via `Meta` reflection.
 pub fn decode<T>(text: str) -> !<T, Error> {
-    let val = parse(text)?
+    let val = ^parse(text)
     from_value<T>(val)
 }

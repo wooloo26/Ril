@@ -120,7 +120,7 @@ fn split_name_ext(name: str) @gc -> (str, ?str) {
 
 -- Returns the extension of `path` without leading `.`, or `None`.
 pub fn extension(path: str) @gc -> ?str {
-    let name = file_name(path)?
+    let name = ^file_name(path)
     match split_name_ext(name) {
         (_, Some(ext)) -> Some(ext)
         _ -> None
@@ -129,7 +129,7 @@ pub fn extension(path: str) @gc -> ?str {
 
 -- Returns the final component of `path` without its extension, or `None`.
 pub fn file_stem(path: str) @gc -> ?str {
-    let name = file_name(path)?
+    let name = ^file_name(path)
     let (stem, _) = split_name_ext(name)
     Some(stem)
 }

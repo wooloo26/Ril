@@ -439,7 +439,7 @@ impl GenericLinearityWalker<'_> {
                     self.walk_borrowed_place(*value, live)
                 } else {
                     let d = self.walk_expr(*value, live);
-                    if !d && op.value == "?" {
+                    if !d && op.value == "^" {
                         self.mark_unguarded_live_drops(live);
                     }
                     d
@@ -1200,7 +1200,7 @@ impl GenericLinearityWalker<'_> {
                 if self.walk_expr(*target, live) {
                     return true;
                 }
-                if *propagate {
+                if propagate.is_some() {
                     self.mark_unguarded_live_drops(live);
                 }
                 false

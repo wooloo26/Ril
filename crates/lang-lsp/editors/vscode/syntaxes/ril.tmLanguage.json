@@ -171,6 +171,10 @@
           "match": "\\^mut\\b|&(?:detach|env|no|up)\\b|&\\.\\.|\\b(?:meta|mut|new|pkg|pub|ref|via)\\b|\\blinear\\b(?=\\s+(?:type|fn)\\b)"
         },
         {
+          "name": "keyword.operator.ril",
+          "match": "\\^=?|\\|>|\\?\\?|\\?\\.|\\?\\[|!=|!|~"
+        },
+        {
           "name": "constant.language.boolean.ril",
           "match": "\\b(?:true|false)\\b"
         },

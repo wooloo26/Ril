@@ -265,7 +265,7 @@ impl Checker<'_> {
                             return;
                         }
                     }
-                    // Inline call return proofs (honoring `propagate` for `|>` vs `|>?`).
+                    // Inline call return proofs (honoring `propagate` for `|>` vs `|> ^`).
                     if let Some(proofs) = dctx.call_proofs.get(&expr) {
                         for cp in proofs {
                             if cp.is_payload != propagate {

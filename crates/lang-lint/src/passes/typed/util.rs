@@ -278,7 +278,7 @@ pub(super) fn is_unit_expr(ast: &Ast, id: ExprId) -> bool {
 pub(super) fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
     match &ast.expr(id).value {
         Expr::Transfer { .. } | Expr::TailJump { .. } | Expr::RecurJump { .. } => true,
-        Expr::Unary { op, value } => op.value == "?" || contains_control_transfer(ast, *value),
+        Expr::Unary { op, value } => op.value == "^" || contains_control_transfer(ast, *value),
         Expr::Binary { left, right, .. } => {
             contains_control_transfer(ast, *left) || contains_control_transfer(ast, *right)
         }
@@ -288,7 +288,7 @@ pub(super) fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
             propagate,
             ..
         } => {
-            *propagate
+            propagate.is_some()
                 || contains_control_transfer(ast, *value)
                 || contains_control_transfer(ast, *target)
         }
