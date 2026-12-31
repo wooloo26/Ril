@@ -63,9 +63,13 @@ impl Checker<'_> {
         })
     }
 
-    fn strip_refinements_deep(ty: &Ty) -> Ty {
+    fn call_result_hint(ty: &Ty) -> Ty {
         crate::subst::try_transform(ty, &mut |t| match t {
-            Ty::Refined(base, _) => Some(Self::strip_refinements_deep(base)),
+            Ty::Refined(base, _) => Some(Self::call_result_hint(base)),
+            // Generic arguments participate in the identity of an invariant
+            // application. Erasing one here can permanently bind an outer
+            // inference variable to a type the actual result cannot inhabit.
+            Ty::Adt(_) => Some(t.clone()),
             _ => None,
         })
         .unwrap_or_else(|| ty.clone())
@@ -628,7 +632,7 @@ impl Checker<'_> {
             && Self::ty_has_infer_or_effect_infer(&result)
         {
             let hint = if Self::ty_contains_refinement(&result) {
-                Self::strip_refinements_deep(&result)
+                Self::call_result_hint(&result)
             } else {
                 result.clone()
             };
@@ -904,7 +908,7 @@ impl Checker<'_> {
         // 3. Seed return static proofs AFTER call invalidation!
         if env.flags.shadow {
             if Self::ty_contains_refinement(&result) {
-                result = Self::strip_refinements_deep(&result);
+                result = Self::call_result_hint(&result);
             }
         } else {
             if let Some(id) = def_id

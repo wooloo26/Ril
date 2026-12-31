@@ -1359,3 +1359,17 @@ fn main() -> () {
     assert(pick_from_len([3, 4, 5]) == 7)
     assert(tag_hit(Tag::A) == Some((Tag::A, 2)))
 }
+
+-- @case inferred_nominal_arguments_keep_refined_components compile-pass unit=lib
+type(sub) nom Queue<T, @E = @()>(fn(T) @E -> ())
+fn number<T, @E>(f: fn(T) @E -> ()) -> Queue<(Nat, T), @E> {
+    Queue::(\pair -> f(pair.1))
+}
+fn consume<T, @E>(queue: Queue<T, @E>) -> () {}
+fn accept() -> () { number<int>(\_ -> ()) |> consume() }
+
+-- @case nominal_parameter_stays_invariant_after_inference compile-fail E0301 unit=lib
+type(sub) nom Queue<T>(fn(T) -> ())
+fn make<T>(x: T) -> Queue<(Nat, T)> { Queue::(\_ -> ()) }
+fn consume<T>(q: Queue<(int, T)>) -> () {}
+fn bad() -> () { make(1) |> consume() }
