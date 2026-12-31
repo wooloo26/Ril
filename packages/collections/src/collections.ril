@@ -23,3 +23,9 @@ pub fn message(error: Error) -> str {
         Error::InvalidKey -> "key does not refer to a live slot"
     }
 }
+
+-- A logical cardinality is unbounded. Only materializing it as a single
+-- Ril array requires a machine-representable length.
+pkg fn array_capacity(n: Nat) -> !<U62, Error> {
+    if n > Int::U62_MAX { Err(Error::CapacityExceeded) } else { Ok(n) }
+}

@@ -1,0 +1,69 @@
+use std/test
+use collections/bit_set
+use collections/btree
+
+meta[Test::Case]
+fn bit_indices_and_counts_survive_growth_and_set_operations() -> () {
+    let mut a = BitSet::create()
+    let mut b = BitSet::with_capacity(33)
+    let expected: []U62 = [0, 31, 32, 63, 64, 127, 128, 1023]
+    for expected as i {
+        Test::assert(BitSet::insert(mut a, i))
+        Test::assert(!BitSet::insert(mut a, i))
+        Test::assert(BitSet::contains(ref a, i))
+    }
+    Test::assert_eq(BitSet::size(ref a), len(expected))
+    Test::assert(BitSet::insert(mut b, 31))
+    Test::assert(BitSet::insert(mut b, 64))
+    Test::assert(BitSet::insert(mut b, 99))
+    let union = BitSet::union(ref a, ref b)
+    let shared = BitSet::intersection(ref a, ref b)
+    let only_a = BitSet::difference(ref a, ref b)
+    let either = BitSet::symmetric_difference(ref a, ref b)
+    Test::assert_eq(BitSet::size(union), 9)
+    Test::assert_eq(BitSet::size(shared), 2)
+    Test::assert_eq(BitSet::size(only_a), 6)
+    Test::assert_eq(BitSet::size(either), 7)
+    Test::assert_eq(Test::expect_ok(BitSet::to_array(ref a)), expected)
+    Test::assert_eq(Test::expect_ok(BitSet::to_array(shared)), [31, 64])
+    Test::assert(BitSet::remove(mut a, 1023))
+    Test::assert(!BitSet::remove(mut a, 1023))
+    Test::assert_eq(BitSet::size(ref a), 7)
+    BitSet::clear(mut a)
+    Test::assert(BitSet::is_empty(ref a))
+    Test::assert_eq(len(Test::expect_ok(BitSet::to_array(ref a))), 0)
+}
+
+meta[Test::Case]
+fn tree_sizes_survive_rotations_replacements_and_deletions() -> () {
+    let mut m = Btree::map_create<int, int>()
+    let mut s = Btree::set_create<int>()
+    for 0..100 as i {
+        Test::assert_none(Btree::map_insert(mut m, i, i))
+        Test::assert(Btree::set_insert(mut s, i))
+        Test::assert_eq(Btree::map_len(ref m), i + 1)
+        Test::assert_eq(Btree::set_len(ref s), i + 1)
+    }
+    let saved = clone(ref m)
+    for 0..100 as i {
+        Test::assert_eq(Btree::map_insert(mut m, i, 2 * i), Some(i))
+        Test::assert(!Btree::set_insert(mut s, i))
+    }
+    Test::assert_eq(Btree::map_len(ref m), 100)
+    Test::assert_eq(Btree::set_len(ref s), 100)
+    Test::assert_eq(Test::expect_ok(Btree::map_values(ref m)), [for 0..100 as i -> 2 * i])
+    Test::assert_eq(len(Test::expect_ok(Btree::map_entries(ref m))), 100)
+    Test::assert_eq(len(Test::expect_ok(Btree::map_range(ref m, 2, 1))), 0)
+    Test::assert_eq(Test::expect_ok(Btree::set_range(ref s, 92, 94)), [92, 93, 94])
+    for 0..100 as i {
+        let k = (i * 37) % 100
+        Test::assert_eq(Btree::map_remove(mut m, k), Some(2 * k))
+        Test::assert(Btree::set_remove(mut s, k))
+        Test::assert_eq(Btree::map_len(ref m), 99 - i)
+        Test::assert_eq(Btree::set_len(ref s), 99 - i)
+    }
+    Test::assert_eq(Btree::map_len(saved), 100)
+    Test::assert_eq(Btree::map_get(saved, 42), Some(42))
+    Test::assert(Btree::map_is_empty(ref m))
+    Test::assert(Btree::set_is_empty(ref s))
+}

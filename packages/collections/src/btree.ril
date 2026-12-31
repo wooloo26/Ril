@@ -5,6 +5,7 @@
 -- with O(1) structural snapshot sharing across all 5 Ril targets.
 
 use std/core::compare
+use pkg as Collections
 
 type sum Node<K, V> {
     Empty
@@ -13,6 +14,7 @@ type sum Node<K, V> {
             key: K,
             value: V,
             height: Nat,
+            size: Nat,
             left: Node<K, V>,
             right: Node<K, V>,
         }
@@ -26,12 +28,20 @@ fn node_height<K, V>(n: Node<K, V>) -> Nat {
     }
 }
 
+fn node_size<K, V>(n: Node<K, V>) -> Nat {
+    match n {
+        Node::Empty -> 0
+        Node::Branch(b) -> b.size
+    }
+}
+
 fn make_branch<K, V>(key: K, value: V, left: Node<K, V>, right: Node<K, V>) -> Node<K, V> {
     let hl = node_height(left)
     let hr = node_height(right)
     let m = if hl > hr { hl } else { hr }
     let h = m + 1
-    Node::Branch(.{ key, value, height: h, left, right })
+    let size = node_size(left) + 1 + node_size(right)
+    Node::Branch(.{ key, value, height: h, size, left, right })
 }
 
 fn balance_factor<K, V>(n: Node<K, V>) -> int {
@@ -81,7 +91,7 @@ fn rebalance<K, V>(key: K, value: V, left: Node<K, V>, right: Node<K, V>) -> Nod
     }
 }
 
--- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_abort) -- AVL rebalancing keeps the recursive path logarithmic in the number of entries
 -- lint: allow(may_diverge) -- structural recursion over finite AVL tree
 fn node_insert<K: Orderable, V>(n: Node<K, V>, key: K, value: V) -> (Node<K, V>, ?V) {
     match n {
@@ -137,7 +147,7 @@ fn node_max<K, V>(n: Node<K, V>) -> ?(K, V) {
     }
 }
 
--- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_abort) -- AVL rebalancing keeps the recursive path logarithmic in the number of entries
 -- lint: allow(may_diverge) -- structural recursion over finite AVL tree
 fn pop_min<K, V>(n: Node<K, V>) -> ?(K, V, Node<K, V>) {
     match n {
@@ -153,7 +163,7 @@ fn pop_min<K, V>(n: Node<K, V>) -> ?(K, V, Node<K, V>) {
     }
 }
 
--- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_abort) -- AVL rebalancing keeps the recursive path logarithmic in the number of entries
 -- lint: allow(may_diverge) -- structural recursion over finite AVL tree
 fn node_remove<K: Orderable, V>(n: Node<K, V>, key: K) -> (Node<K, V>, ?V) {
     match n {
@@ -179,7 +189,7 @@ fn node_remove<K: Orderable, V>(n: Node<K, V>, key: K) -> (Node<K, V>, ?V) {
     }
 }
 
--- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_abort) -- AVL rebalancing keeps the recursive path logarithmic in the number of entries
 -- lint: allow(may_diverge) -- structural in-order traversal of finite AVL tree
 mut fn collect_entries<K, V>(n: Node<K, V>, mut out: [](K, V)) -> () {
     match n {
@@ -192,7 +202,7 @@ mut fn collect_entries<K, V>(n: Node<K, V>, mut out: [](K, V)) -> () {
     }
 }
 
--- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_abort) -- AVL rebalancing keeps the recursive path logarithmic in the number of entries
 -- lint: allow(may_diverge) -- structural in-order traversal of finite AVL tree
 mut fn collect_keys<K, V>(n: Node<K, V>, mut out: []K) -> () {
     match n {
@@ -205,7 +215,7 @@ mut fn collect_keys<K, V>(n: Node<K, V>, mut out: []K) -> () {
     }
 }
 
--- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_abort) -- AVL rebalancing keeps the recursive path logarithmic in the number of entries
 -- lint: allow(may_diverge) -- structural in-order traversal of finite AVL tree
 mut fn collect_values<K, V>(n: Node<K, V>, mut out: []V) -> () {
     match n {
@@ -218,62 +228,59 @@ mut fn collect_values<K, V>(n: Node<K, V>, mut out: []V) -> () {
     }
 }
 
--- lint: allow(may_abort) -- AVL tree height is O(log n) <= 90
+-- lint: allow(may_abort) -- AVL rebalancing keeps the recursive path logarithmic in the number of entries
 -- lint: allow(may_diverge) -- structural range traversal of finite AVL tree
-mut fn collect_range<K: Orderable, V>(n: Node<K, V>, lo: K, hi: K, mut out: [](K, V)) -> () {
+mut fn collect_range<K: Orderable, V>(n: Node<K, V>, lo: K, hi: K, mut out: [](K, V))
+    -> !<(), Collections::Error> {
     match n {
         Node::Empty -> ()
         Node::Branch(b) -> {
             let cmp_lo = compare(b.key, lo)
             let cmp_hi = compare(b.key, hi)
             if cmp_lo == Ordering::Greater {
-                collect_range(b.left, lo, hi, mut out)
+                collect_range(b.left, lo, hi, mut out)?
             }
             if cmp_lo != Ordering::Less && cmp_hi != Ordering::Greater {
+                if len(ref out) == Int::U62_MAX { return Err(Collections::Error::CapacityExceeded) }
                 Array::push(mut out, (b.key, b.value))
             }
             if cmp_hi == Ordering::Less {
-                collect_range(b.right, lo, hi, mut out)
+                collect_range(b.right, lo, hi, mut out)?
             }
         }
     }
+    Ok()
 }
 
--- Ordered associative map with O(log n) lookup, insert, remove, and sorted range queries.
+-- Ordered associative map with O(log n) lookup, insert and removal.
+-- Cardinalities are exact. Array exports report CapacityExceeded if too large.
 pub type(sub) nom BTreeMap<K, V>(.{
     var root: Node<K, V>,
-    var count: U62,
 })
 
 -- Creates an empty `BTreeMap`.
 pub fn map_create<K: Orderable, V>() -> new BTreeMap<K, V> {
-    BTreeMap::(.{ var root: Node::Empty, var count: 0 })
+    BTreeMap::(.{ var root: Node::Empty })
 }
 
 -- Returns the number of entries in `m`.
-pub ref fn map_len<K, V>(ref m: BTreeMap<K, V>) -> U62 {
-    m._.count
+pub ref fn map_len<K, V>(ref m: BTreeMap<K, V>) -> Nat {
+    node_size(m._.root)
 }
 
 -- Reports whether `m` contains no entries.
 pub ref fn map_is_empty<K, V>(ref m: BTreeMap<K, V>) -> bool {
-    m._.count == 0
+    node_size(m._.root) == 0
 }
 
 -- Removes all entries from `m`.
 pub mut fn map_clear<K, V>(mut m: BTreeMap<K, V>) -> () {
     m._.root = Node::Empty
-    m._.count = 0
 }
 
 -- Inserts a key and returns its previous value, if any.
--- Adding a new key beyond the maximum collection length panics before changing the map.
 pub mut fn map_insert<K: Orderable, V>(mut m: BTreeMap<K, V>, key: K, value: V) -> ?V {
     let (next_root, prev) = node_insert(m._.root, key, value)
-    if let None = prev {
-        if m._.count == Int::U62_MAX { panic("BTreeMap exceeds the maximum collection length") }
-        m._.count += 1
-    }
     m._.root = next_root
     prev
 }
@@ -296,9 +303,6 @@ pub ref fn map_contains_key<K: Orderable, V>(ref m: BTreeMap<K, V>, key: K) -> b
 pub mut fn map_remove<K: Orderable, V>(mut m: BTreeMap<K, V>, key: K) -> ?V {
     let (next_root, removed) = node_remove(m._.root, key)
     m._.root = next_root
-    if let Some(_) = removed && m._.count > 0 {
-        m._.count -= 1
-    }
     removed
 }
 
@@ -312,34 +316,36 @@ pub ref fn map_max<K, V>(ref m: BTreeMap<K, V>) -> ?(K, V) {
     node_max(m._.root)
 }
 
+-- Only the number of selected entries must fit one array.
 -- Returns all entries with `lo <= key <= hi` in canonical ascending key order.
-pub ref fn map_range<K: Orderable, V>(ref m: BTreeMap<K, V>, lo: K, hi: K) -> new [](K, V) {
+pub ref fn map_range<K: Orderable, V>(ref m: BTreeMap<K, V>, lo: K, hi: K)
+    -> new !<[](K, V), Collections::Error> {
     let mut out: [](K, V) = []
     if compare(lo, hi) != Ordering::Greater {
-        collect_range(m._.root, lo, hi, mut out)
+        collect_range(m._.root, lo, hi, mut out)?
     }
-    out
+    Ok(out)
 }
 
 -- Returns all `(key, value)` entries in canonical ascending key order.
-pub ref fn map_entries<K, V>(ref m: BTreeMap<K, V>) -> new [](K, V) {
-    let mut out: [](K, V) = []
+pub ref fn map_entries<K, V>(ref m: BTreeMap<K, V>) -> new !<[](K, V), Collections::Error> {
+    let mut out = Array::with_capacity<(K, V)>(Collections::array_capacity(map_len(ref m))?)
     collect_entries(m._.root, mut out)
-    out
+    Ok(out)
 }
 
 -- Returns all keys in canonical ascending order.
-pub ref fn map_keys<K, V>(ref m: BTreeMap<K, V>) -> new []K {
-    let mut out: []K = []
+pub ref fn map_keys<K, V>(ref m: BTreeMap<K, V>) -> new !<[]K, Collections::Error> {
+    let mut out = Array::with_capacity<K>(Collections::array_capacity(map_len(ref m))?)
     collect_keys(m._.root, mut out)
-    out
+    Ok(out)
 }
 
 -- Returns all values ordered by ascending key.
-pub ref fn map_values<K, V>(ref m: BTreeMap<K, V>) -> new []V {
-    let mut out: []V = []
+pub ref fn map_values<K, V>(ref m: BTreeMap<K, V>) -> new !<[]V, Collections::Error> {
+    let mut out = Array::with_capacity<V>(Collections::array_capacity(map_len(ref m))?)
     collect_values(m._.root, mut out)
-    out
+    Ok(out)
 }
 
 -- Ordered set of distinct `T: Orderable` elements with O(log n) operations and range queries.
@@ -353,7 +359,7 @@ pub fn set_create<T: Orderable>() -> new BTreeSet<T> {
 }
 
 -- Returns the number of elements in `s`.
-pub ref fn set_len<T>(ref s: BTreeSet<T>) -> U62 {
+pub ref fn set_len<T>(ref s: BTreeSet<T>) -> Nat {
     map_len(ref s._.inner)
 }
 
@@ -399,17 +405,18 @@ pub ref fn set_max<T>(ref s: BTreeSet<T>) -> ?T {
 }
 
 -- Returns all elements `x` with `lo <= x <= hi` in canonical ascending order.
-pub ref fn set_range<T: Orderable>(ref s: BTreeSet<T>, lo: T, hi: T) -> new []T {
-    let pairs = map_range(ref s._.inner, lo, hi)
+pub ref fn set_range<T: Orderable>(ref s: BTreeSet<T>, lo: T, hi: T)
+    -> new !<[]T, Collections::Error> {
+    let pairs = map_range(ref s._.inner, lo, hi)?
     let mut out: []T = []
     for pairs as pair {
         let (k, _) = pair
         Array::push(mut out, k)
     }
-    out
+    Ok(out)
 }
 
 -- Returns all elements of `s` in canonical ascending order.
-pub ref fn set_to_array<T>(ref s: BTreeSet<T>) -> new []T {
+pub ref fn set_to_array<T>(ref s: BTreeSet<T>) -> new !<[]T, Collections::Error> {
     map_keys(ref s._.inner)
 }

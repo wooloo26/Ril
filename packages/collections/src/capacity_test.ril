@@ -1,0 +1,14 @@
+use std/core::U62_MAX
+use std/test
+use pkg as Collections
+
+meta[Test::Case]
+fn cardinality_and_array_length_have_different_domains() -> () {
+    -- All U62 indices form a valid set whose length exceeds the largest array.
+    Test::assert_eq(Test::expect_ok(Collections::array_capacity(0)), 0)
+    Test::assert_eq(Test::expect_ok(Collections::array_capacity(U62_MAX)), U62_MAX)
+    Test::assert_eq(
+        Test::expect_err(Collections::array_capacity(U62_MAX + 1)),
+        Collections::Error::CapacityExceeded,
+    )
+}

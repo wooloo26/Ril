@@ -101,22 +101,22 @@ fn collections_btree_map_and_set() -> () {
     Test::assert_eq(Btree::map_len(ref m), 5)
     Test::assert_eq(Btree::map_min(ref m), Some(10, "ten"))
     Test::assert_eq(Btree::map_max(ref m), Some(50, "fifty"))
-    Test::assert_eq(Btree::map_keys(ref m), [10, 20, 30, 40, 50])
+    Test::assert_eq(Test::expect_ok(Btree::map_keys(ref m)), [10, 20, 30, 40, 50])
     Test::assert_eq(
-        Btree::map_range(ref m, 15, 45),
+        Test::expect_ok(Btree::map_range(ref m, 15, 45)),
         [(20, "TWENTY"), (30, "thirty"), (40, "forty")],
     )
     Test::assert_eq(Btree::map_remove(mut m, 30), Some("thirty"))
-    Test::assert_eq(Btree::map_keys(ref m), [10, 20, 40, 50])
+    Test::assert_eq(Test::expect_ok(Btree::map_keys(ref m)), [10, 20, 40, 50])
 
     let mut s = Btree::set_create<int>()
     Test::assert(Btree::set_insert(mut s, 9))
     Test::assert(Btree::set_insert(mut s, 3))
     Test::assert(Btree::set_insert(mut s, 6))
     Test::assert(!Btree::set_insert(mut s, 6))
-    Test::assert_eq(Btree::set_range(ref s, 3, 6), [3, 6])
+    Test::assert_eq(Test::expect_ok(Btree::set_range(ref s, 3, 6)), [3, 6])
     Test::assert(Btree::set_remove(mut s, 6))
-    Test::assert_eq(Btree::set_to_array(ref s), [3, 9])
+    Test::assert_eq(Test::expect_ok(Btree::set_to_array(ref s)), [3, 9])
 }
 
 meta[Test::Case]
@@ -208,13 +208,13 @@ fn collections_bit_set_and_owned_ring() -> () {
     Test::assert(BitSet::insert(mut b, 99))
 
     let u = BitSet::union(ref a, ref b)
-    Test::assert_eq(BitSet::to_array(u), [1, 33, 64, 99])
+    Test::assert_eq(Test::expect_ok(BitSet::to_array(u)), [1, 33, 64, 99])
     let inter = BitSet::intersection(ref a, ref b)
-    Test::assert_eq(BitSet::to_array(inter), [33, 99])
+    Test::assert_eq(Test::expect_ok(BitSet::to_array(inter)), [33, 99])
     let diff = BitSet::difference(ref a, ref b)
-    Test::assert_eq(BitSet::to_array(diff), [1])
+    Test::assert_eq(Test::expect_ok(BitSet::to_array(diff)), [1])
     let sym = BitSet::symmetric_difference(ref a, ref b)
-    Test::assert_eq(BitSet::to_array(sym), [1, 64])
+    Test::assert_eq(Test::expect_ok(BitSet::to_array(sym)), [1, 64])
     Test::assert(BitSet::is_subset(inter, ref a))
     Test::assert(BitSet::is_subset(inter, ref b))
     Test::assert(!BitSet::is_subset(ref a, ref b))
