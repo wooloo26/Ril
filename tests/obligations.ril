@@ -5557,3 +5557,22 @@ fn bad(n: U32) -> () {
         recur()
     }
 }
+
+-- @case generic_callback_recovers_inferred_parameter_range compile-pass
+fn then<A, B, C>(first: fn(A) -> B, second: fn(B) -> C) -> fn(A) -> C {
+    \x -> second(first(x))
+}
+fn run() -> int {
+    let f = then(\x: U32 -> x + 1, \x -> x * 2)
+    f(0xFFFFFFFF)
+}
+
+-- @case generic_callback_checks_explicit_where_after_substitution compile-fail E0534
+fn apply<T>(x: T, f: fn(T) -> int) -> int { f(x) }
+fn small(x: U32) -> int where x < 10 { x }
+fn bad(x: U32) -> int { apply<U32>(x, small) }
+
+-- @case generic_callback_cannot_borrow_another_parameters_range compile-fail E0534
+fn apply<A, B>(a: A, b: B, f: fn(A, B) -> int) -> int { f(a, b) }
+fn small(a: int, b: int) -> int where b >= 0 { a + b }
+fn bad(a: U32, b: int) -> int { apply<U32, int>(a, b, small) }

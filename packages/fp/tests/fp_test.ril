@@ -132,6 +132,9 @@ meta[Test::Case]
 fn fp_fn_gc_and_order_slice() -> () {
     let double_then_inc = Fn::then(\x: int -> x * 2, \x -> x + 1)
     Test::assert_eq(double_then_inc(10), 21)
+    let inc_then_double = Fn::then(\x: U32 -> x + 1, \x -> x * 2)
+    Test::assert_eq(inc_then_double(0), 2)
+    Test::assert_eq(inc_then_double(0xFFFFFFFF), 8589934592)
     let sub_flipped = Fn::flip(\a: int, b: int -> a - b)
     Test::assert_eq(sub_flipped(3, 10), 7)
     let is_even = \x: int -> (x % 2) == 0

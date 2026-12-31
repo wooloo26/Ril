@@ -863,6 +863,35 @@ impl Checker<'_> {
             && self.equiv(env, &a.ty, &b.ty)
     }
 
+    fn callable_preconditions_fit(&mut self, actual: &Callable, expected: &Callable) -> bool {
+        let required = &actual.preconditions;
+        if required.is_empty()
+            || crate::proofs::export_proofs_entail(&expected.preconditions, required)
+        {
+            return true;
+        }
+
+        // A generic fn(T) has no exported bounds for T at definition time.
+        // Once T is inferred, the caller also guarantees its instantiated
+        // parameter refinements. Only use predicates on the matching position.
+        let mut facts = Vec::new();
+        let locals = std::collections::HashMap::new();
+        for (param_idx, param) in expected.parameters.iter().enumerate() {
+            let subject = crate::solver::ProofPlace {
+                param_idx,
+                path: Vec::new(),
+                is_entry: false,
+            };
+            self.export_ty_refinements(&param.ty, &subject, &locals, false, &mut facts);
+        }
+        facts.retain(|proof| proof.pred.is_some() && !proof.is_payload);
+        if facts.is_empty() {
+            return false;
+        }
+        facts.extend_from_slice(&expected.preconditions);
+        crate::proofs::export_proofs_entail(&facts, required)
+    }
+
     fn callable_equiv(&mut self, env: &Env, a: &Callable, b: &Callable) -> bool {
         let effects_eq = if !b.effect_infers.is_empty() && a.effect_infers.is_empty() {
             for &eid in &b.effect_infers {
@@ -913,9 +942,8 @@ impl Checker<'_> {
             .iter()
             .map(|p| self.parameter_callable_mode(env, p))
             .collect();
-        let proofs_equiv = (a.preconditions.is_empty() && b.preconditions.is_empty()
-            || (crate::proofs::export_proofs_entail(&a.preconditions, &b.preconditions)
-                && crate::proofs::export_proofs_entail(&b.preconditions, &a.preconditions)))
+        let proofs_equiv = self.callable_preconditions_fit(a, b)
+            && self.callable_preconditions_fit(b, a)
             && (a.postconditions.is_empty() && b.postconditions.is_empty()
                 || (crate::proofs::export_proofs_entail_post(
                     &b.preconditions,
@@ -1244,8 +1272,7 @@ impl Checker<'_> {
             .iter()
             .map(|p| self.parameter_callable_mode(env, p))
             .collect();
-        let pre_ok = actual.preconditions.is_empty()
-            || crate::proofs::export_proofs_entail(&expected.preconditions, &actual.preconditions);
+        let pre_ok = self.callable_preconditions_fit(actual, expected);
         let post_ok = expected.postconditions.is_empty()
             || crate::proofs::export_proofs_entail_post(
                 &expected.preconditions,
@@ -1752,9 +1779,7 @@ impl Checker<'_> {
                 ),
             );
         }
-        if !actual.preconditions.is_empty()
-            && !crate::proofs::export_proofs_entail(&expected.preconditions, &actual.preconditions)
-        {
+        if !self.callable_preconditions_fit(actual, expected) {
             return Diagnostic::error(
                 Code::E0534,
                 span,
