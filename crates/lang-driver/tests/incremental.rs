@@ -71,6 +71,49 @@ fn incremental_reuses_unchanged_files_and_invalidates_on_source_edit() {
 }
 
 #[test]
+fn interface_behavior_changes_invalidate_exclusion_checks_with_unchanged_abi() {
+    let interface = |body: &str| {
+        let mut lib = VirtualPackage::new(Unit::Lib);
+        lib.entry = "pkg/calc.ril".into();
+        lib.insert(
+            lib.entry.clone(),
+            format!("pub fn compute(a: int, b: int) -> int {{ {body} }}\n").into_bytes(),
+        );
+        Driver.interface(&lib).unwrap()
+    };
+    let safe = interface("a + b");
+    let checked = interface(r#"if b == 0 { panic("zero") } else { a / b }"#);
+    assert_eq!(safe.abi_hash, checked.abi_hash);
+    assert_ne!(safe.behavior, checked.behavior);
+
+    let compiler = Driver.incremental(CompileOptions::default());
+    let mut client = VirtualPackage::new(Unit::Bin);
+    client.insert(
+        client.entry.clone(),
+        b"use dep/calc\nfn main() @no(panic) -> () { let _ = Calc::compute(5, 0) }\n".to_vec(),
+    );
+    client.insert("dep/calc.rili".into(), safe.encode().unwrap());
+    assert!(
+        compiler
+            .check(&client, Stage::Access)
+            .result
+            .diagnostics
+            .is_empty()
+    );
+    compiler.reset_stats();
+    client.insert("dep/calc.rili".into(), checked.encode().unwrap());
+    let second = compiler.check(&client, Stage::Access);
+    assert!(
+        second
+            .result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(Code::E0628))
+    );
+    assert_eq!(compiler.stats().unwrap().check_hits, 0);
+}
+
+#[test]
 fn incremental_invalidates_on_dependency_interface_change_and_reuses_same_abi_hash() {
     let mut dep_v1 = VirtualPackage::new(Unit::Lib);
     dep_v1.entry = PathBuf::from("pkg/cell.ril");

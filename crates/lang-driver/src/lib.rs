@@ -1267,19 +1267,24 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
                     interface_blobs
                         .insert((mount.clone(), digest.clone()), Arc::from(bytes.as_slice()));
                 }
+                // The public ABI intentionally hides implementation choices.
+                // A changed behavior can invalidate a downstream exclusion
+                // even when both the ABI and erased declarations are identical.
+                let behavior = serde_json::to_vec(&interface.behavior)
+                    .map_err(|err| format!("cannot fingerprint interface behavior: {err}"))?;
                 Ok((
-                    interface.abi_hash.clone(),
-                    interface.eval_hash.clone(),
+                    FileFingerprint::Interface {
+                        path: path.clone(),
+                        abi_hash: interface.abi_hash.clone(),
+                        eval_hash: interface.eval_hash.clone(),
+                        behavior_hash: sha256(&behavior),
+                    },
                     cg_hash,
                     source.as_bytes().to_vec(),
                 ))
             }) {
-                Ok((abi_hash, eval_hash, cg_hash, data)) => {
-                    fingerprints.push(FileFingerprint::Interface {
-                        path: path.clone(),
-                        abi_hash,
-                        eval_hash,
-                    });
+                Ok((fingerprint, cg_hash, data)) => {
+                    fingerprints.push(fingerprint);
                     codegen_hashes.push((path.clone(), cg_hash));
                     declarations = data;
                     &declarations

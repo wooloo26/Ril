@@ -70,6 +70,7 @@ pub(crate) enum FileFingerprint {
         path: PathBuf,
         abi_hash: String,
         eval_hash: String,
+        behavior_hash: ContentDigest,
     },
     InvalidInterface {
         path: PathBuf,
