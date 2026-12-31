@@ -233,6 +233,7 @@ fn blake2b_sigma(r: 0..12, i: 0..16) -> 0..16 {
     }
 }
 
+-- lint: allow(too_many_arguments) -- four state indices and two message words follow the G operation
 mut fn blake2b_g(mut v: [16]U64, a: 0..16, b: 0..16, c: 0..16, d: 0..16, x: U64, y: U64) -> () {
     v[a] = Bits::wrapping_add_u64(Bits::wrapping_add_u64(v[a], v[b]), x)
     v[d] = Bits::rotate_right_u64(v[d] ^ v[a], 32)
@@ -244,6 +245,7 @@ mut fn blake2b_g(mut v: [16]U64, a: 0..16, b: 0..16, c: 0..16, d: 0..16, x: U64,
     v[b] = Bits::rotate_right_u64(v[b] ^ v[c], 63)
 }
 
+-- lint: allow(too_many_arguments) -- split state arrays must keep distinct write access
 mut fn blake2b_compress(
     mut h_lo: [8]U32,
     mut h_hi: [8]U32,
@@ -1051,6 +1053,7 @@ mut fn permute_p16(mut v: [16]U64) -> () {
 
 -- Argon2 compression `G(X, Y)` operating on 128-word blocks in a flat `Sys::Buffer<U64>`.
 -- `work_base` must point to 256 scratch `U64` words (128 for `R`, 128 for `Z`).
+-- lint: allow(too_many_arguments) -- pass offsets into one buffer to keep a single write capability
 mut fn argon2_compress_in_buf(
     mut mem: Sys::Buffer<U64>,
     x_base: U62,
@@ -1112,6 +1115,7 @@ mut fn argon2_compress_in_buf(
 }
 
 -- Generates one 128-word Argon2i pseudo-random address block at `addr_base`.
+-- lint: allow(too_many_arguments) -- scratch offsets and input words stay unboxed in the inner loop
 mut fn next_argon2i_addresses(
     mut mem: Sys::Buffer<U64>,
     zero_base: U62,
@@ -1145,6 +1149,7 @@ mut fn next_argon2i_addresses(
 }
 
 -- Computes RFC 9106 Argon2id (with optional secret key and associated data) into `out[0..params._.output_len]` (`@no(gc)`).
+-- lint: allow(too_many_arguments) -- each borrowed input and the caller-owned output need independent access modes
 pub mut fn hash_with_ad_into(
     ref password: []U8,
     ref salt: []U8,
@@ -1180,9 +1185,7 @@ where -> Len<out> == Len<Pre<out>> {
     let m_prime: U32 = m_prime_u62
     -- Allocate `m_prime` blocks + 5 scratch blocks (`zero`, `input`, `addr`, `work_r`, `work_z`).
     let total_blocks: U62 = m_prime_u62 + 5
-    if total_blocks > 36028797018963967 {
-        return Err(Crypto::Error::OutOfMemory)
-    }
+    -- The U32 block bound above also bounds (blocks + 5) * 128 within U62.
     let total_words: U62 = total_blocks * 128
     let Ok(mut mem) = Sys::Buffer::alloc<U64>(total_words, 0) else {
         return Err(Crypto::Error::OutOfMemory)
@@ -1317,6 +1320,7 @@ where -> Len<out> == Len<Pre<out>> {
     Crypto::zeroize(mut h0_seed)
 
     -- Execute `t_cost` passes across 4 slices and `p` lanes.
+    -- lint: allow(deep_nesting) -- keep the pass, slice, lane and segment traversal in specification order
     for 0..t_cost as pass {
         for 0..4 as slice {
             let data_independent = pass == 0 && slice < 2
@@ -1347,32 +1351,34 @@ where -> Len<out> == Len<Pre<out>> {
                     let prev_base: U62 = (lane_u62 * lane_len + prev_col) * 128
                     let cur_base: U62 = (lane_u62 * lane_len + cur_col) * 128
 
-                    let pseudo_rand: U64 = if data_independent {
-                        let a_idx: 0..128 = idx % 128
-                        if a_idx == 0 && idx > 0 {
-                            addr_counter += 1
-                            next_argon2i_addresses(
-                                mut mem,
-                                zero_base,
-                                input_base,
-                                addr_base,
-                                work_r,
-                                work_z,
-                                pass,
-                                lane,
-                                slice,
-                                m_prime,
-                                t_cost,
-                                addr_counter,
-                            )
+                    let pseudo_rand: U64 = match {
+                        data_independent -> {
+                            let a_idx: 0..128 = idx % 128
+                            if a_idx == 0 && idx > 0 {
+                                addr_counter += 1
+                                next_argon2i_addresses(
+                                    mut mem,
+                                    zero_base,
+                                    input_base,
+                                    addr_base,
+                                    work_r,
+                                    work_z,
+                                    pass,
+                                    lane,
+                                    slice,
+                                    m_prime,
+                                    t_cost,
+                                    addr_counter,
+                                )
+                            }
+                            if addr_base < len(ref mem) && a_idx < len(ref mem) - addr_base {
+                                mem[addr_base + a_idx]
+                            } else {
+                                0
+                            }
                         }
-                        if addr_base < len(ref mem) && a_idx < len(ref mem) - addr_base {
-                            mem[addr_base + a_idx]
-                        } else {
-                            0
-                        }
-                    } else {
-                        if prev_base < len(ref mem) { mem[prev_base] } else { 0 }
+                        prev_base < len(ref mem) -> mem[prev_base]
+                        _ -> 0
                     }
 
                     let j1: U64 = pseudo_rand & 0xFFFFFFFF

@@ -498,6 +498,7 @@ mut fn poly1305_pad16(mut st: Poly1305, byte_len: U62) -> () {
     }
 }
 
+-- lint: allow(too_many_arguments, parameter_trampoline) -- only the block function needs the separate key and nonce views
 mut fn compute_aead_tag_len(
     ref key: []U8,
     ref nonce: []U8,
@@ -691,6 +692,7 @@ where -> Len<tag_out> == Len<Pre<tag_out>> {
         ]
         var pos: U62 = 0
         let steps = (ct_len + 63) / 64
+        -- lint: allow(deep_nesting) -- process full blocks and the final partial block in fixed stack buffers
         for 0..steps
         where pos <= ct_len && len(ref tag_out) == n {
             let rem = ct_len - pos
@@ -736,6 +738,7 @@ where -> Len<tag_out> == Len<Pre<tag_out>> {
 }
 
 -- Encrypts `plaintext` with RFC 8439 ChaCha20-Poly1305 into `ciphertext_out` and writes the 16-byte tag into `tag_out` (`@no(gc)`).
+-- lint: allow(too_many_arguments) -- keep the ciphertext and detached tag independently writable
 pub mut fn seal_into(
     ref key: []U8,
     ref nonce: []U8,
@@ -771,6 +774,7 @@ where -> Len<ciphertext_out> == Len<Pre<ciphertext_out>> && Len<tag_out> == Len<
 }
 
 -- Verifies `tag` in constant time and decrypts `ciphertext` into `plaintext_out` (`@no(gc)`).
+-- lint: allow(too_many_arguments) -- keep the detached tag and ciphertext as separate input views
 pub mut fn open_into(
     ref key: []U8,
     ref nonce: []U8,

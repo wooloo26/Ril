@@ -32,12 +32,11 @@ pub fn find_crlf(buf: bytes, from: U62 = 0) -> ?U62 {
     }
     var i: U62 = from
     let limit = n - 1
-    loop
-    where i <= limit {
+    loop {
         if i >= limit {
             break
         }
-        if buf[i] == 13 && buf[i + 1] == 10 {
+        if buf[i] == '\r' && buf[i + 1] == '\n' {
             return Some(i)
         }
         i += 1
@@ -54,12 +53,11 @@ pub fn find_header_end(buf: bytes) -> ?U62 {
     }
     var i: U62 = 0
     let limit = n - 3
-    loop
-    where i <= limit {
+    loop {
         if i >= limit {
             break
         }
-        if buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10 {
+        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
             return Some(i)
         }
         i += 1
@@ -128,7 +126,8 @@ pub fn format_hex(value: U62) -> str {
         }
         let d: U62 = v & 15
         Array::push(mut rev, digits[d])
-        v = v >> 4
+        let rest: U62 = v >> 4
+        v = rest
         recur()
     }
     let n = len(ref rev)
@@ -145,30 +144,28 @@ pub fn format_hex(value: U62) -> str {
     String::decode_utf8(Bytes::Builder::finish(ref b)) ?? "0"
 }
 
-fn trim_ows(s: str) -> str {
+pkg fn trim_ows(s: str) -> str {
     let raw = String::encode_utf8(s)
     let n = len(raw)
     var start: U62 = 0
-    loop
-    where start <= n {
+    loop {
         if start >= n {
             break
         }
         let c = raw[start]
-        if c != 32 && c != 9 {
+        if c != ' ' && c != '\t' {
             break
         }
         start += 1
         recur()
     }
     var end = n
-    loop
-    where start <= end && end <= n {
+    loop {
         if end <= start {
             break
         }
         let c = raw[end - 1]
-        if c != 32 && c != 9 {
+        if c != ' ' && c != '\t' {
             break
         }
         end -= 1

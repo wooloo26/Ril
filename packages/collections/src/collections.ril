@@ -4,7 +4,7 @@
 -- - `collections/btree` — balanced ordered `BTreeMap<K: Orderable, V>` and `BTreeSet<T: Orderable>`
 -- - `collections/slot_map` — generational `Key` + `SlotMap<V>` with disjoint `pair_mut`
 -- - `collections/bit_set` — compact `U32`-word `BitSet` with bitwise set algebra
--- - `collections/byte_ring` — heap `linear ByteRing` and `@no(gc, alloc)` `FixedByteRing<N>`
+-- - `collections/byte_ring` — `Ring` over caller-provided storage or an `OwnedRing` with its own array
 
 -- Structured error returned by collection operations.
 pub type sum Error {

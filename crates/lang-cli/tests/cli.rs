@@ -1408,6 +1408,70 @@ fn cli_doc_and_ai_diagnostics_workflow() {
 }
 
 #[test]
+fn cli_doc_uses_package_import_paths_and_expands_local_reexports() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("tests/library");
+    let src = pkg.join("src");
+    fs::create_dir_all(src.join("wire")).unwrap();
+    fs::write(pkg.join("ril.toml"), "[package]\nname = \"protocol\"\n").unwrap();
+    fs::write(
+        src.join("protocol.ril"),
+        "pub use pkg/api::answer\npub use pkg/wire as Wire\n",
+    )
+    .unwrap();
+    fs::write(src.join("api.ril"), "pub use pkg/wire::answer\n").unwrap();
+    fs::write(
+        src.join("wire/wire.ril"),
+        "pub fn answer() -> int { 42 }\nfn hidden() -> int { 0 }\n",
+    )
+    .unwrap();
+    fs::write(src.join("api_test.ril"), "pub fn test_only() -> () {}\n").unwrap();
+    let doc = |path: &str| -> serde_json::Value {
+        let result = Command::new(ril_bin())
+            .current_dir(dir.path())
+            .args(["doc", path, "--expand", "--format", "json"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice(&result.stdout).unwrap()
+    };
+    let report = doc("tests/library");
+    assert_eq!(report["target"], "protocol");
+    let modules = report["modules"].as_array().unwrap();
+    assert_eq!(modules.len(), 3);
+    assert_eq!(modules[0]["module"], "protocol");
+    assert_eq!(modules[1]["module"], "protocol/api");
+    assert_eq!(modules[2]["module"], "protocol/wire");
+    let items = &modules[0]["items"];
+    assert_eq!(items[0]["qualified"], "Protocol::answer");
+    assert_eq!(items[0]["signature"], "pub fn answer() -> int");
+    assert_eq!(items[1]["qualified"], "Protocol::Wire");
+    assert_eq!(modules[2]["items"].as_array().unwrap().len(), 1);
+    let single = doc("tests/library/src/protocol.ril");
+    assert_eq!(single["modules"], serde_json::json!([modules[0]]));
+
+    // Ril allows mutually recursive glob re-exports in the same directory.
+    fs::write(
+        src.join("a.ril"),
+        "pub use pkg/b::*\npub fn fa() -> int { 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("b.ril"),
+        "pub use pkg/a::*\npub fn fb() -> int { 2 }\n",
+    )
+    .unwrap();
+    let cycle = doc("tests/library/src/a.ril");
+    let items = cycle["modules"][0]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().any(|i| i["qualified"] == "A::fb"));
+}
+
+#[test]
 fn cli_doc_expand_signatures_auto_fix_hints_and_e0120_help() {
     let dir = tempfile::tempdir().unwrap();
 

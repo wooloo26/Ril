@@ -15,7 +15,7 @@ pub fn from_extension(ext: str) -> str {
         "js" | "mjs" -> "text/javascript; charset=utf-8"
         "json" -> "application/json; charset=utf-8"
         "xml" -> "application/xml; charset=utf-8"
-        "txt" | "log" -> "text/plain; charset=utf-8"
+        "txt" | "log" | "ril" -> "text/plain; charset=utf-8"
         "md" | "markdown" -> "text/markdown; charset=utf-8"
         "csv" -> "text/csv; charset=utf-8"
         "toml" -> "application/toml"
@@ -43,7 +43,6 @@ pub fn from_extension(ext: str) -> str {
         "woff2" -> "font/woff2"
         "ttf" -> "font/ttf"
         "otf" -> "font/otf"
-        "ril" -> "text/plain; charset=utf-8"
         _ -> "application/octet-stream"
     }
 }
@@ -94,32 +93,8 @@ pub type nom Part(.{
     body: bytes,
 })
 
-fn trim_ws(s: str) -> str {
-    let raw = String::encode_utf8(s)
-    let n = len(raw)
-    var a: U62 = 0
-    loop
-    where a <= n {
-        if a >= n || (raw[a] != 32 && raw[a] != 9) {
-            break
-        }
-        a += 1
-        recur()
-    }
-    var b = n
-    loop
-    where a <= b && b <= n {
-        if b <= a || (raw[b - 1] != 32 && raw[b - 1] != 9) {
-            break
-        }
-        b -= 1
-        recur()
-    }
-    String::decode_utf8(Bytes::from_slice(raw, a, b - a)) ?? ""
-}
-
 fn unquote_param(v: str) -> str {
-    let t = trim_ws(v)
+    let t = Wire::trim_ows(v)
     match String::strip_prefix(t, "\"") {
         Some(rest) -> String::strip_suffix(rest, "\"") ?? t
         None -> t
@@ -130,11 +105,11 @@ fn unquote_param(v: str) -> str {
 pub fn parse_boundary(content_type: str) -> ?str {
     let parts = String::split(content_type, ";")
     for 1..len(parts) as i {
-        let seg = trim_ws(parts[i])
+        let seg = Wire::trim_ows(parts[i])
         let Some(raw_k, raw_v) = String::split_once(seg, "=") else {
             continue
         }
-        let key = Http::ascii_lower(trim_ws(raw_k))
+        let key = Http::ascii_lower(Wire::trim_ows(raw_k))
         if key == "boundary" {
             let val = unquote_param(raw_v)
             if len(val) > 0 && len(val) <= 70 && Http::is_valid_header_value(val) {
@@ -151,11 +126,11 @@ fn parse_content_disposition(value: str) -> (str, ?str) {
     var name = ""
     var filename: ?str = None
     for 1..len(segs) as i {
-        let seg = trim_ws(segs[i])
+        let seg = Wire::trim_ows(segs[i])
         let Some(raw_k, raw_v) = String::split_once(seg, "=") else {
             continue
         }
-        let key = Http::ascii_lower(trim_ws(raw_k))
+        let key = Http::ascii_lower(Wire::trim_ows(raw_k))
         let val = unquote_param(raw_v)
         match key {
             "name" -> name = val
@@ -211,8 +186,8 @@ fn parse_part_headers(raw_head: bytes) -> !<PartHead, Http::Error> {
         let Some(raw_n, raw_v) = String::split_once(line, ":") else {
             return Err(Http::Error::InvalidHeader("malformed multipart header line"))
         }
-        let name = trim_ws(raw_n)
-        let value = trim_ws(raw_v)
+        let name = Wire::trim_ows(raw_n)
+        let value = Wire::trim_ows(raw_v)
         headers = Http::header_append(headers, name, value)
     }
     let (name, filename) = match Http::header_get(headers, "content-disposition") {
@@ -249,18 +224,15 @@ pub fn parse_multipart(
         if pos > blen || blen - pos < 2 {
             return Err(Http::Error::MalformedMessage("truncated multipart stream"))
         }
-        if body[pos] == 45 && body[pos + 1] == 45 {
+        if body[pos] == '-' && body[pos + 1] == '-' {
             break
         }
-        if body[pos] != 13 || body[pos + 1] != 10 {
+        if body[pos] != '\r' || body[pos + 1] != '\n' {
             return Err(Http::Error::MalformedMessage("expected CRLF after multipart boundary"))
         }
         pos += 2
         if len(ref parts) >= max_parts {
             return Err(Http::Error::ProtocolError("multipart part count exceeds limit"))
-        }
-        if pos > blen {
-            return Err(Http::Error::MalformedMessage("truncated multipart part"))
         }
         let rem_len = blen - pos
         let Some(rel_sep) = Wire::find_header_end(Bytes::from_slice(body, pos, rem_len)) else {
@@ -299,28 +271,22 @@ pub fn encode_part_header(boundary: str, head: PartHead) -> !<bytes, Http::Error
     Bytes::Builder::push(mut b, bytes"\r\nContent-Disposition: form-data; name=\"")
     Bytes::Builder::push_str(mut b, head._.name)
     Bytes::Builder::push_u8(mut b, 34)
-    match head._.filename {
-        Some(fname) -> {
-            if !Http::is_valid_header_value(fname) {
-                return Err(Http::Error::InvalidHeader("invalid multipart filename"))
-            }
-            Bytes::Builder::push(mut b, bytes"; filename=\"")
-            Bytes::Builder::push_str(mut b, fname)
-            Bytes::Builder::push_u8(mut b, 34)
+    if let Some(fname) = head._.filename {
+        if !Http::is_valid_header_value(fname) {
+            return Err(Http::Error::InvalidHeader("invalid multipart filename"))
         }
-        None -> ()
+        Bytes::Builder::push(mut b, bytes"; filename=\"")
+        Bytes::Builder::push_str(mut b, fname)
+        Bytes::Builder::push_u8(mut b, 34)
     }
     Bytes::Builder::push(mut b, bytes"\r\n")
-    match head._.content_type {
-        Some(ct) -> {
-            if !Http::is_valid_header_value(ct) {
-                return Err(Http::Error::InvalidHeader("invalid multipart content-type"))
-            }
-            Bytes::Builder::push(mut b, bytes"Content-Type: ")
-            Bytes::Builder::push_str(mut b, ct)
-            Bytes::Builder::push(mut b, bytes"\r\n")
+    if let Some(ct) = head._.content_type {
+        if !Http::is_valid_header_value(ct) {
+            return Err(Http::Error::InvalidHeader("invalid multipart content-type"))
         }
-        None -> ()
+        Bytes::Builder::push(mut b, bytes"Content-Type: ")
+        Bytes::Builder::push_str(mut b, ct)
+        Bytes::Builder::push(mut b, bytes"\r\n")
     }
     Bytes::Builder::push(mut b, bytes"\r\n")
     Ok(Bytes::Builder::finish(ref b))

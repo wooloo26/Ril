@@ -240,13 +240,18 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                             "http://127.0.0.1:8080/file",
                             headers: Http::headers_from([("Range", "bytes=2-5")]),
                         )?
-                        let d1 = Client::StreamBody::read_all(b1)?
+                        let mut partial = b1
+                        defer Client::StreamBody::close(partial)
+                        Test::assert_eq(Client::StreamBody::read_chunk(mut partial, 0)?, bytes"")
+                        Test::assert_eq(Client::StreamBody::read_chunk(mut partial, 1)?, bytes"2")
+                        let d1 = Client::StreamBody::read_chunk(mut partial, 16)?
+                        Test::assert_eq(Client::StreamBody::read_chunk(mut partial, 16)?, bytes"")
                         Test::assert_eq(h1._.status._, 206)
                         Test::assert_eq(
                             Http::header_get(h1._.headers, "content-range"),
                             Some("bytes 2-5/10"),
                         )
-                        Test::assert_eq(d1, bytes"2345")
+                        Test::assert_eq(d1, bytes"345")
 
                         -- 2. Unsatisfiable Range 416
                         let (h2, b2) = Client::send_request(
@@ -277,7 +282,8 @@ fn http_server_range_etag_sse_and_https_client_over_simulated_net() -> () {
                         let mut parser = Sse::Parser::create()
                         let mut tokens: []str = []
                         loop @diverge {
-                            let chunk = Client::StreamBody::read_chunk(mut b4, 16)?
+                            let chunk = Client::StreamBody::read_chunk(mut b4, 3)?
+                            Test::assert(len(chunk) <= 3)
                             if len(chunk) == 0 {
                                 break
                             }
@@ -491,6 +497,57 @@ fn http_https_staged_client_with_timeout_over_simulated_net() -> () {
                 let (status, body) = Test::expect_ok(cli_res)
                 Test::assert_eq(status, 200)
                 Test::assert_eq(body, bytes"https-ok!")
+            }),
+    )
+}
+
+meta[Test::Case]
+fn http_response_framing_at_peer_eof() -> () {
+    Task::simulate(
+        seed: 27,
+        action: \->
+            Net::simulate(action: \-> {
+                with Tls::passthrough()
+                let addr = Net::SocketAddress::(.{ host: "127.0.0.1", port: 8081 })
+                let listener = Test::expect_ok(Net::Tcp::listen(addr))
+                let ((), ()) = Task::join(
+                    \-> {
+                        defer Net::Tcp::close_listener(listener)
+                        -- Coalesce each head with its payload, then close immediately.
+                        for [
+                            bytes"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nfinal",
+                            bytes"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort",
+                            bytes"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n",
+                        ] as response {
+                            let (conn, _) = Test::expect_ok(Net::Tcp::accept(ref listener))
+                            defer Net::Tcp::close_stream(conn)
+                            let _ = Test::expect_ok(Net::Tcp::read(ref conn, 4096))
+                            let sent = Test::expect_ok(Net::Tcp::write(ref conn, response))
+                            Test::assert_eq(sent, len(response))
+                        }
+                    },
+                    \-> {
+                        let url = "http://127.0.0.1:8081/"
+                        let (_, mut body) = Test::expect_ok(Client::send_request(url))
+                        defer(body) Client::StreamBody::close(body)
+                        Test::assert_eq(
+                            Test::expect_ok(Client::StreamBody::read_chunk(mut body, 2)),
+                            bytes"fi",
+                        )
+                        Test::assert_eq(
+                            Test::expect_ok(Client::StreamBody::read_all(body)),
+                            bytes"nal",
+                        )
+                        for 0..2 {
+                            let (_, truncated) = Test::expect_ok(Client::send_request(url))
+                            let error = Test::expect_err(Client::StreamBody::read_all(truncated))
+                            let expected = Test::expect_err(Http::fail_net<bytes>(
+                                Net::Error::UnexpectedEof
+                            ))
+                            Test::assert_eq(error, expected)
+                        }
+                    },
+                )
             }),
     )
 }

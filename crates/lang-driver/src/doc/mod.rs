@@ -8,6 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use lang_source::{
@@ -233,18 +234,15 @@ pub fn build_stdlib_doc(
         allowed_by_no = Some(map);
     }
 
-    let mut ast_cache = StdlibAstCache::default();
+    let mut ast_cache = DocAstCache::default();
     let mut modules = Vec::new();
     for &(stem, pascal) in &selected {
-        let Some(src) = lang_hir::stdlib_source(stem) else {
-            continue;
-        };
         let mod_name = format!("std/{stem}");
+        let parsed = ast_cache.load(&mod_name)?;
         let mut doc_mod = extract_file_doc(
             &mod_name,
             pascal,
-            src,
-            FileKind::Module,
+            &parsed,
             query,
             allowed_by_no.as_ref(),
             &mut ast_cache,
@@ -269,118 +267,147 @@ pub fn build_stdlib_doc(
 }
 
 pub fn build_path_doc(path: &Path, query: &DocQuery) -> Result<DocReport, String> {
-    let manifest_pkg_name = if path.is_dir() {
-        let toml_path = path.join("ril.toml");
-        fs::read_to_string(&toml_path)
-            .ok()
-            .and_then(|t| crate::package::parse_manifest(&t).ok())
-            .filter(|m| !m.is_stdlib)
-            .and_then(|m| m.name)
+    // The file collector returns canonical paths. Match against the same form even
+    // for relative CLI arguments and packages reached through a symlink.
+    let target = path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let single_file = target.is_file();
+    let root = if single_file {
+        target.parent().unwrap_or(&target).to_path_buf()
+    } else if target.join("src").is_dir() {
+        target
+            .join("src")
+            .canonicalize()
+            .map_err(|e| e.to_string())?
     } else {
-        None
+        target.clone()
     };
-    let (source_root, files): (PathBuf, Vec<PathBuf>) = if path.is_file() {
-        (
-            path.parent().unwrap_or(path).to_path_buf(),
-            vec![path.to_path_buf()],
-        )
-    } else if path.is_dir() {
-        let src_dir = path.join("src");
-        let root = if src_dir.is_dir() {
-            src_dir
-        } else {
-            path.to_path_buf()
-        };
-        let mut all = collect_ril_files_checked(std::slice::from_ref(&root), &[])?;
-        all.retain(|p| !lang_hir::is_test_module_path(p));
-        (root, all)
-    } else {
-        return Err(format!("path not found: {}", path.display()));
-    };
-
-    let mut pkg_names = BTreeMap::new();
-    if let Some(ref name) = manifest_pkg_name {
-        pkg_names.insert(name.clone(), name.clone());
+    let package = crate::package::find_manifest_for(&target).and_then(|(dir, manifest)| {
+        let name = manifest.name.filter(|_| !manifest.is_stdlib)?;
+        let src = dir.join("src").canonicalize().ok()?;
+        root.starts_with(&src).then_some((name, src))
+    });
+    let mut cache = DocAstCache::default();
+    let mut names = BTreeMap::new();
+    if let Some((name, _)) = &package {
+        names.insert("pkg".to_owned(), name.clone());
     }
-    let mut ast_cache = StdlibAstCache::default();
-    let mut modules = Vec::new();
-    let has_filters = query.search.is_some() || !query.symbols.is_empty();
-    for file_path in files {
-        let bytes =
-            fs::read(&file_path).map_err(|err| format!("read {}: {err}", file_path.display()))?;
-        let text = String::from_utf8(bytes)
-            .map_err(|err| format!("utf-8 {}: {err}", file_path.display()))?;
-        let mod_name = if let Some(ref pkg_name) = manifest_pkg_name
-            && let Ok(rel_src) = file_path.strip_prefix(&source_root)
-        {
-            let logical = Path::new(pkg_name).join(rel_src);
-            lang_hir::module_key_with_packages(&logical, &pkg_names)
-                .display()
-                .to_string()
-                .replace('\\', "/")
-        } else {
-            file_path
-                .strip_prefix(path)
-                .unwrap_or(&file_path)
-                .display()
-                .to_string()
-                .replace('\\', "/")
+
+    // Index sibling modules for re-exports even when only a single file was requested.
+    let expanded_src = package
+        .as_ref()
+        .filter(|_| query.expand)
+        .map(|(_, src)| src);
+    let scan_root = expanded_src.unwrap_or(&root);
+    let files = if single_file && expanded_src.is_none() {
+        vec![target.clone()]
+    } else {
+        collect_ril_files_checked(std::slice::from_ref(scan_root), &[])?
+    };
+    let mut selected = Vec::new();
+    for file in files {
+        let Ok(relative) = file.strip_prefix(scan_root) else {
+            continue;
         };
-        let stem = file_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("module");
-        let namespace = to_pascal(stem);
-        let doc_mod = extract_file_doc(
-            &mod_name,
-            &namespace,
-            &text,
-            FileKind::Module,
-            query,
-            None,
-            &mut ast_cache,
-        );
-        if has_filters && doc_mod.items.is_empty() {
+        if file != target && lang_hir::is_test_module_path(relative) {
+            continue;
+        }
+        let (key, module) = if let Some((name, src)) = &package {
+            let rel = file.strip_prefix(src).map_err(|e| e.to_string())?;
+            let key = lang_hir::module_key_with_packages(&Path::new("pkg").join(rel), &names);
+            let key = key.to_string_lossy().replace('\\', "/");
+            let module = key.replacen("pkg", name, 1);
+            (key, module)
+        } else {
+            let module = relative.to_string_lossy().replace('\\', "/");
+            (module.clone(), module)
+        };
+        if file == target || (!single_file && file.starts_with(&root)) {
+            let stem = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("module");
+            selected.push((module, to_pascal(stem), key.clone()));
+        }
+        if let Some(other) = cache.files.insert(key.clone(), file.clone()) {
+            return Err(format!(
+                "duplicate module {key} in {} and {}",
+                other.display(),
+                file.display()
+            ));
+        }
+    }
+
+    selected.sort();
+    let mut modules = Vec::new();
+    for (module, namespace, key) in selected {
+        let parsed = cache.load(&key)?;
+        let doc_mod = extract_file_doc(&module, &namespace, &parsed, query, None, &mut cache);
+        if (query.search.is_some() || !query.symbols.is_empty()) && doc_mod.items.is_empty() {
             continue;
         }
         modules.push(doc_mod);
     }
-    if let Some(ref pkg_name) = manifest_pkg_name {
-        modules.sort_by(|a, b| {
-            let a_root = a.module == *pkg_name;
-            let b_root = b.module == *pkg_name;
-            b_root.cmp(&a_root).then_with(|| a.module.cmp(&b.module))
-        });
-    }
-
     Ok(DocReport {
-        target: manifest_pkg_name.unwrap_or_else(|| path.display().to_string()),
+        target: package.map_or_else(|| path.display().to_string(), |(name, _)| name),
         no_filter: query.no_filter.names(),
         modules,
     })
 }
 
+type ParsedModule = Rc<(SourceFile, Ast)>;
+
 #[derive(Default)]
-struct StdlibAstCache {
-    parsed: BTreeMap<String, (SourceFile, Ast)>,
+struct DocAstCache {
+    files: BTreeMap<String, PathBuf>,
+    parsed: BTreeMap<String, ParsedModule>,
+    expanding: BTreeSet<String>,
 }
 
-impl StdlibAstCache {
-    fn get_or_parse(&mut self, stem: &str) -> Option<&(SourceFile, Ast)> {
-        if !self.parsed.contains_key(stem) {
-            let raw = lang_hir::stdlib_source(stem)?;
-            let mod_name = format!("std/{stem}");
-            let source = SourceFile::from_bytes(
-                FileId::from_path(Path::new(&mod_name)),
-                PathBuf::from(&mod_name),
-                raw.as_bytes(),
-            )
-            .ok()?;
-            let lexed = lexer::lex_with_recovery(&source);
-            let parsed = parser::parse_with_recovery(&source, &lexed.tokens, FileKind::Module);
-            self.parsed.insert(stem.to_owned(), (source, parsed.ast));
+impl DocAstCache {
+    fn parse(&mut self, key: &str, bytes: &[u8]) -> Result<ParsedModule, String> {
+        let source =
+            SourceFile::from_bytes(FileId::from_path(Path::new(key)), PathBuf::from(key), bytes)
+                .map_err(|e| format!("read {key}: {e:?}"))?;
+        let lexed = lexer::lex_with_recovery(&source);
+        let parsed = parser::parse_with_recovery(&source, &lexed.tokens, FileKind::Module);
+        let module = Rc::new((source, parsed.ast));
+        self.parsed.insert(key.to_owned(), module.clone());
+        Ok(module)
+    }
+
+    fn load(&mut self, key: &str) -> Result<ParsedModule, String> {
+        if let Some(module) = self.parsed.get(key) {
+            return Ok(module.clone());
         }
-        self.parsed.get(stem)
+        if let Some(stem) = key.strip_prefix("std/")
+            && let Some(source) = lang_hir::stdlib_source(stem)
+        {
+            return self.parse(key, source.as_bytes());
+        }
+        let path = self
+            .files
+            .get(key)
+            .ok_or_else(|| format!("unknown module {key}"))?;
+        let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        self.parse(key, &bytes)
+    }
+
+    fn import_key(&self, imp: &Import) -> Option<String> {
+        if let Some(stem) = stdlib_import_stem(imp) {
+            return Some(format!("std/{stem}"));
+        }
+        let file = imp.file.as_ref()?;
+        if file.first()?.value != "pkg" || !imp.modules.is_empty() {
+            return None;
+        }
+        let key = file
+            .iter()
+            .map(|p| p.value.as_str())
+            .collect::<Vec<_>>()
+            .join("/");
+        self.files.contains_key(&key).then_some(key)
     }
 }
 
@@ -393,8 +420,9 @@ fn compact_signature(sig: &str) -> String {
 }
 
 fn render_prelude_overview_block() -> Option<String> {
-    let mut cache = StdlibAstCache::default();
-    let (_, ast) = cache.get_or_parse("prelude")?;
+    let mut cache = DocAstCache::default();
+    let prelude = cache.load("std/prelude").ok()?;
+    let (_, ast) = prelude.as_ref();
     let mut modules = Vec::new();
     let mut direct_items = Vec::new();
     for &stmt_id in &ast.items {
@@ -505,34 +533,20 @@ fn stdlib_import_stem(imp: &Import) -> Option<&str> {
 fn extract_file_doc(
     module: &str,
     namespace: &str,
-    raw_source: &str,
-    kind: FileKind,
+    parsed: &(SourceFile, Ast),
     query: &DocQuery,
     allowed_by_no: Option<&BTreeMap<String, StdlibFnMeta>>,
-    ast_cache: &mut StdlibAstCache,
+    ast_cache: &mut DocAstCache,
 ) -> DocModule {
-    let Ok(source) = SourceFile::from_bytes(
-        FileId::from_path(Path::new(module)),
-        PathBuf::from(module),
-        raw_source.as_bytes(),
-    ) else {
-        return DocModule {
-            module: module.to_owned(),
-            namespace: namespace.to_owned(),
-            doc: None,
-            items: Vec::new(),
-        };
-    };
+    let (source, ast) = parsed;
     let text = source.text();
-    let lexed = lexer::lex_with_recovery(&source);
-    let parsed = parser::parse_with_recovery(&source, &lexed.tokens, kind);
     let module_doc = extract_module_doc(text);
     let mut items = Vec::new();
     let mut seen_qualified = BTreeSet::new();
     collect_stmt_docs(
-        &parsed.ast,
+        ast,
         text,
-        &parsed.ast.items,
+        &ast.items,
         namespace,
         false,
         query,
@@ -558,7 +572,7 @@ fn collect_stmt_docs(
     in_effect: bool,
     query: &DocQuery,
     allowed_by_no: Option<&BTreeMap<String, StdlibFnMeta>>,
-    ast_cache: &mut StdlibAstCache,
+    ast_cache: &mut DocAstCache,
     seen_qualified: &mut BTreeSet<String>,
     out: &mut Vec<DocItem>,
 ) {
@@ -753,11 +767,11 @@ fn collect_stmt_docs(
             }
             StmtKind::Import(imp) if stmt.visibility == Visibility::Public => {
                 if query.expand
-                    && let Some(stem) = stdlib_import_stem(imp)
+                    && let Some(key) = ast_cache.import_key(imp)
                 {
                     let mut visited = BTreeSet::new();
-                    expand_stdlib_import(
-                        stem,
+                    expand_import(
+                        &key,
                         imp,
                         prefix,
                         query,
@@ -795,13 +809,13 @@ fn collect_stmt_docs(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn expand_stdlib_import(
-    stem: &str,
+fn expand_import(
+    key: &str,
     imp: &Import,
     prefix: &str,
     query: &DocQuery,
     allowed_by_no: Option<&BTreeMap<String, StdlibFnMeta>>,
-    ast_cache: &mut StdlibAstCache,
+    ast_cache: &mut DocAstCache,
     visited: &mut BTreeSet<(String, String)>,
     depth: usize,
     seen_qualified: &mut BTreeSet<String>,
@@ -815,12 +829,14 @@ fn expand_stdlib_import(
             if allowed_by_no.is_some() {
                 return;
             }
-            let alias_name = alias
-                .as_ref()
-                .map_or_else(|| to_pascal(stem), |a| a.value.clone());
+            let alias_name = alias.as_ref().map_or_else(
+                || to_pascal(key.rsplit('/').next().unwrap_or(key)),
+                |a| a.value.clone(),
+            );
             let (summary, fn_count, type_count) = ast_cache
-                .get_or_parse(stem)
-                .map(|(src, ast)| {
+                .load(key)
+                .map(|parsed| {
+                    let (src, ast) = parsed.as_ref();
                     let doc_line = extract_module_doc(src.text())
                         .and_then(|d| d.lines().next().map(str::to_owned))
                         .unwrap_or_default();
@@ -840,18 +856,20 @@ fn expand_stdlib_import(
                     (doc_line, fns, types)
                 })
                 .unwrap_or_default();
-            let detail = if summary.is_empty() {
-                format!("{fn_count} fn, {type_count} type; `ril doc std/{stem}`")
-            } else {
-                format!("{summary} ({fn_count} fn, {type_count} type; `ril doc std/{stem}`)")
-            };
+            let mut detail = format!("{fn_count} fn, {type_count} type");
+            if key.starts_with("std/") {
+                detail.push_str(&format!("; `ril doc {key}`"));
+            }
+            if !summary.is_empty() {
+                detail = format!("{summary} ({detail})");
+            }
             let signature = if let Some(a) = alias {
-                format!("pub use std/{stem} as {}", a.value)
+                format!("pub use {key} as {}", a.value)
             } else {
-                format!("pub use std/{stem}")
+                format!("pub use {key}")
             };
             let qualified = format!("{prefix}::{alias_name}");
-            let dedup_key = format!("{prefix}::use:std/{stem}");
+            let dedup_key = format!("{prefix}::use:{alias_name}");
             let item = DocItem {
                 kind: "reexport",
                 name: alias_name,
@@ -871,8 +889,8 @@ fn expand_stdlib_import(
                 let exposed = alias
                     .as_ref()
                     .map_or(orig.value.as_str(), |a| a.value.as_str());
-                expand_stdlib_symbol(
-                    stem,
+                expand_symbol(
+                    key,
                     &orig.value,
                     exposed,
                     prefix,
@@ -887,11 +905,15 @@ fn expand_stdlib_import(
             }
         }
         ImportTarget::Glob => {
-            let Some((src, ast)) = ast_cache.get_or_parse(stem).cloned() else {
+            let Ok(parsed) = ast_cache.load(key) else {
                 return;
             };
+            if !ast_cache.expanding.insert(key.to_owned()) {
+                return;
+            }
+            let (src, ast) = parsed.as_ref();
             collect_stmt_docs(
-                &ast,
+                ast,
                 src.text(),
                 &ast.items,
                 prefix,
@@ -902,32 +924,34 @@ fn expand_stdlib_import(
                 seen_qualified,
                 out,
             );
+            ast_cache.expanding.remove(key);
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn expand_stdlib_symbol(
-    stem: &str,
+fn expand_symbol(
+    key: &str,
     target_name: &str,
     exposed_name: &str,
     prefix: &str,
     query: &DocQuery,
     allowed_by_no: Option<&BTreeMap<String, StdlibFnMeta>>,
-    ast_cache: &mut StdlibAstCache,
+    ast_cache: &mut DocAstCache,
     visited: &mut BTreeSet<(String, String)>,
     depth: usize,
     seen_qualified: &mut BTreeSet<String>,
     out: &mut Vec<DocItem>,
 ) {
-    if depth >= 4 || !visited.insert((stem.to_owned(), target_name.to_owned())) {
+    if depth >= 4 || !visited.insert((key.to_owned(), target_name.to_owned())) {
         return;
     }
-    let Some((src, ast)) = ast_cache.get_or_parse(stem).cloned() else {
+    let Ok(parsed) = ast_cache.load(key) else {
         return;
     };
+    let (src, ast) = parsed.as_ref();
     let text = src.text();
-    let origin_ns = to_pascal(stem);
+    let origin_ns = to_pascal(key.rsplit('/').next().unwrap_or(key));
     for &stmt_id in &ast.items {
         let node = ast.stmt(stmt_id);
         let stmt = &node.value;
@@ -1028,7 +1052,7 @@ fn expand_stdlib_symbol(
                     }
                 }
                 collect_stmt_docs(
-                    &ast,
+                    ast,
                     text,
                     operations,
                     &qualified,
@@ -1080,7 +1104,7 @@ fn expand_stdlib_symbol(
                     }
                 }
                 collect_stmt_docs(
-                    &ast,
+                    ast,
                     text,
                     items,
                     &sub_prefix,
@@ -1119,7 +1143,7 @@ fn expand_stdlib_symbol(
                 }
             }
             StmtKind::Import(inner_imp) => {
-                if let Some(next_stem) = stdlib_import_stem(inner_imp)
+                if let Some(next_key) = ast_cache.import_key(inner_imp)
                     && let ImportTarget::Items(entries) = &inner_imp.target
                 {
                     for (orig, alias) in entries {
@@ -1127,8 +1151,8 @@ fn expand_stdlib_symbol(
                             .as_ref()
                             .map_or(orig.value.as_str(), |a| a.value.as_str());
                         if inner_exposed == target_name {
-                            expand_stdlib_symbol(
-                                next_stem,
+                            expand_symbol(
+                                &next_key,
                                 &orig.value,
                                 exposed_name,
                                 prefix,

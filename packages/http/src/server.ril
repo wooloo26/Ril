@@ -82,27 +82,7 @@ pub fn format_unsatisfiable_content_range(total_len: U62) -> str {
 }
 
 fn strip_weak_etag(tag: str) -> str {
-    let raw = String::encode_utf8(tag)
-    let n = len(raw)
-    var a: U62 = 0
-    loop
-    where a <= n {
-        if a >= n || (raw[a] != 32 && raw[a] != 9) {
-            break
-        }
-        a += 1
-        recur()
-    }
-    var b = n
-    loop
-    where a <= b && b <= n {
-        if b <= a || (raw[b - 1] != 32 && raw[b - 1] != 9) {
-            break
-        }
-        b -= 1
-        recur()
-    }
-    let t = String::decode_utf8(Bytes::from_slice(raw, a, b - a)) ?? ""
+    let t = Wire::trim_ows(tag)
     String::strip_prefix(t, "W/") ?? t
 }
 
@@ -301,6 +281,7 @@ pub sub ResponseWriter {
     }
 
     -- Sends a complete fixed-length binary response in one call.
+    -- lint: allow(too_many_arguments) -- independent writer and TCP permissions keep the optional headers last
     pub mut fn send_bytes(
         mut w: ResponseWriter,
         ref tcp: Net::TcpStream,
@@ -337,6 +318,7 @@ pub sub ResponseWriter {
     }
 
     -- Serves `full_body` with built-in RFC 9110 `ETag` (`304`) and `Range` (`206` / `416`) support.
+    -- lint: allow(too_many_arguments) -- keep optional ETag and response headers named independently of request headers
     pub mut fn send_range_bytes(
         mut w: ResponseWriter,
         ref tcp: Net::TcpStream,
@@ -347,18 +329,15 @@ pub sub ResponseWriter {
         headers: Http::Headers = Http::headers_empty(),
     ) @Net::Tcp -> !<(), Http::Error> {
         var hdrs = Http::header_set(headers, "Accept-Ranges", "bytes")
-        match etag {
-            Some(tag) -> {
-                hdrs = Http::header_set(hdrs, "ETag", tag)
-                match Http::header_get(req_headers, "if-none-match") {
-                    Some(inm) if Super::etag_matches(inm, tag) -> {
-                        write_head(mut w, ref tcp, Http::StatusCodes::NOT_MODIFIED, headers: hdrs)?
-                        return Ok()
-                    }
-                    _ -> ()
+        if let Some(tag) = etag {
+            hdrs = Http::header_set(hdrs, "ETag", tag)
+            match Http::header_get(req_headers, "if-none-match") {
+                Some(inm) if Super::etag_matches(inm, tag) -> {
+                    write_head(mut w, ref tcp, Http::StatusCodes::NOT_MODIFIED, headers: hdrs)?
+                    return Ok()
                 }
+                _ -> ()
             }
-            None -> ()
         }
         let total = len(full_body)
         match Http::header_get(req_headers, "range") {
@@ -483,8 +462,8 @@ mut fn read_request_from_buf(
                     }
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
-                for 0..len(chunk) as i {
-                    Array::push(mut buf, chunk[i])
+                for chunk as byte {
+                    Array::push(mut buf, byte)
                 }
                 recur()
             }
@@ -496,7 +475,7 @@ mut fn read_request_from_buf(
     -- 2. Read request body according to validated framing.
     let framing = Wire::request_framing(head)?
     let body = match framing {
-        Wire::BodyFraming::Empty -> bytes""
+        Wire::BodyFraming::Empty | Wire::BodyFraming::CloseDelimited -> bytes""
         Wire::BodyFraming::ContentLength(need) -> {
             if need > limits._.max_body_bytes {
                 return Err(Http::Error::BodyTooLarge(limits._.max_body_bytes))
@@ -512,8 +491,8 @@ mut fn read_request_from_buf(
                 if len(chunk) == 0 {
                     return Http::fail_net(Net::Error::UnexpectedEof)
                 }
-                for 0..len(chunk) as i {
-                    Array::push(mut buf, chunk[i])
+                for chunk as byte {
+                    Array::push(mut buf, byte)
                 }
                 recur()
             }
@@ -555,12 +534,11 @@ mut fn read_request_from_buf(
                 recur()
             }
             let leftover = Wire::ChunkedDecoder::remaining_bytes(ref dec)
-            for 0..len(leftover) as i {
-                Array::push(mut buf, leftover[i])
+            for leftover as byte {
+                Array::push(mut buf, byte)
             }
             Bytes::Builder::finish(ref out)
         }
-        Wire::BodyFraming::CloseDelimited -> bytes""
     }
     Ok(Some(Http::Request::(.{ head, body })))
 }

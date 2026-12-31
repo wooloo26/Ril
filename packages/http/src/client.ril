@@ -156,7 +156,10 @@ type nom StreamBodyState(.{
     framing: Wire::BodyFraming,
     var remaining: U62,
     var eof: bool,
-    mut buf: []U8,
+    var initial: bytes,
+    var peer_closed: bool,
+    var pending: bytes,
+    var offset: U62,
     mut chunked: Wire::ChunkedDecoder,
 })
 
@@ -181,10 +184,6 @@ pub sub StreamBody {
         initial_bytes: bytes,
         max_body_bytes: U62,
     ) -> StreamBody {
-        let mut buf: []U8 = []
-        for initial_bytes as byte {
-            Array::push(mut buf, byte)
-        }
         let remaining: U62 = match framing {
             Wire::BodyFraming::ContentLength(n) -> n
             _ -> 0
@@ -201,139 +200,87 @@ pub sub StreamBody {
                 framing,
                 var remaining,
                 var eof,
-                mut buf,
+                var initial: initial_bytes,
+                var peer_closed: false,
+                var pending: bytes"",
+                var offset: 0,
                 mut chunked: Wire::ChunkedDecoder::create(max_body_bytes),
             }),
         })
     }
 
-    -- Reads the next non-empty decoded body chunk, returning `bytes""` on clean EOF.
+    -- Feed each wire fragment exactly once, including bytes coalesced with the head.
+    mut fn refill(
+        ref tcp: Net::TcpStream,
+        ref tls: Super::ConnTls,
+        mut state: Super::StreamBodyState,
+    ) @Net::Tcp @Tls::Engine -> !<(), Http::Error> {
+        loop @diverge {
+            if state._.eof {
+                return Ok()
+            }
+            if state._.peer_closed {
+                return Http::fail_net(Net::Error::UnexpectedEof)
+            }
+            let raw = if len(state._.initial) > 0 {
+                let initial = state._.initial
+                state._.initial = bytes""
+                initial
+            } else {
+                let (chunk, closed) = Super::conn_read_raw(ref tcp, ref tls, 16384)?
+                state._.peer_closed = closed
+                chunk
+            }
+            match state._.framing {
+                Wire::BodyFraming::Empty -> state._.eof = true
+                Wire::BodyFraming::ContentLength(_) -> {
+                    let n = len(raw)
+                    let remaining = state._.remaining
+                    let take = if n < remaining { n } else { remaining }
+                    state._.pending = if take == n { raw } else { Bytes::from_slice(raw, 0, take) }
+                    state._.remaining -= take
+                    state._.eof = state._.remaining == 0
+                }
+                Wire::BodyFraming::Chunked -> {
+                    let (decoded, done) = Wire::ChunkedDecoder::feed(mut state._.chunked, raw)?
+                    state._.pending = decoded
+                    state._.eof = done
+                }
+                Wire::BodyFraming::CloseDelimited -> {
+                    state._.pending = raw
+                    state._.eof = state._.peer_closed
+                }
+            }
+            if len(state._.pending) > 0 {
+                return Ok()
+            }
+            recur()
+        }
+    }
+
+    -- Returns at most `max_bytes` decoded bytes. A zero limit leaves the stream untouched.
     pub mut fn read_chunk(mut body: StreamBody, max_bytes: Nat = 16384)
         @Net::Tcp @Tls::Engine -> !<bytes, Http::Error> {
         if max_bytes == 0 {
             return Ok(bytes"")
         }
         match mut body {
-            StreamBody::(.{ ref tcp, ref tls, mut state }) ->
-                loop @diverge {
-                    if state._.eof {
-                        return Ok(bytes"")
-                    }
-                    match state._.framing {
-                        Wire::BodyFraming::Empty -> {
-                            state._.eof = true
-                            return Ok(bytes"")
-                        }
-                        Wire::BodyFraming::ContentLength(_) -> {
-                            if state._.remaining == 0 {
-                                state._.eof = true
-                                return Ok(bytes"")
-                            }
-                            let blen = len(ref state._.buf)
-                            if blen > 0 {
-                                let cap = if state._.remaining < max_bytes {
-                                    state._.remaining
-                                } else {
-                                    max_bytes
-                                }
-                                let take = if blen < cap { blen } else { cap }
-                                let out = Bytes::from_slice(ref state._.buf, 0, take)
-                                let rem = blen - take
-                                let tail = Bytes::from_slice(ref state._.buf, take, rem)
-                                Array::clear(mut state._.buf)
-                                for tail as byte {
-                                    Array::push(mut state._.buf, byte)
-                                }
-                                state._.remaining -= take
-                                if state._.remaining == 0 {
-                                    state._.eof = true
-                                }
-                                return Ok(out)
-                            }
-                            let (chunk, peer_closed) = Super::conn_read_raw(
-                                ref tcp,
-                                ref tls,
-                                16384,
-                            )?
-                            for chunk as byte {
-                                Array::push(mut state._.buf, byte)
-                            }
-                            if len(ref state._.buf) == 0 && peer_closed {
-                                return Http::fail_net(Net::Error::UnexpectedEof)
-                            }
-                            recur()
-                        }
-                        Wire::BodyFraming::Chunked -> {
-                            if len(ref state._.buf) > 0 {
-                                let pending = Bytes::from_slice(
-                                    ref state._.buf,
-                                    0,
-                                    len(ref state._.buf),
-                                )
-                                Array::clear(mut state._.buf)
-                                let (decoded, done) = Wire::ChunkedDecoder::feed(
-                                    mut state._.chunked,
-                                    pending,
-                                )?
-                                if done {
-                                    state._.eof = true
-                                }
-                                if len(decoded) > 0 || done {
-                                    return Ok(decoded)
-                                }
-                            }
-                            let (chunk, peer_closed) = Super::conn_read_raw(
-                                ref tcp,
-                                ref tls,
-                                16384,
-                            )?
-                            if len(chunk) == 0 && peer_closed {
-                                return Http::fail_net(Net::Error::UnexpectedEof)
-                            }
-                            let (decoded, done) = Wire::ChunkedDecoder::feed(
-                                mut state._.chunked,
-                                chunk,
-                            )?
-                            if done {
-                                state._.eof = true
-                            }
-                            if len(decoded) > 0 || done {
-                                return Ok(decoded)
-                            }
-                            recur()
-                        }
-                        Wire::BodyFraming::CloseDelimited -> {
-                            let blen = len(ref state._.buf)
-                            if blen > 0 {
-                                let take = if blen < max_bytes { blen } else { max_bytes }
-                                let out = Bytes::from_slice(ref state._.buf, 0, take)
-                                let rem = blen - take
-                                let tail = Bytes::from_slice(ref state._.buf, take, rem)
-                                Array::clear(mut state._.buf)
-                                for tail as byte {
-                                    Array::push(mut state._.buf, byte)
-                                }
-                                return Ok(out)
-                            }
-                            let (chunk, peer_closed) = Super::conn_read_raw(
-                                ref tcp,
-                                ref tls,
-                                16384,
-                            )?
-                            for chunk as byte {
-                                Array::push(mut state._.buf, byte)
-                            }
-                            if peer_closed && len(ref state._.buf) == 0 {
-                                state._.eof = true
-                                return Ok(bytes"")
-                            }
-                            if peer_closed {
-                                state._.eof = true
-                            }
-                            recur()
-                        }
-                    }
+            StreamBody::(.{ ref tcp, ref tls, mut state }) -> {
+                if state._.offset >= len(state._.pending) {
+                    state._.offset = 0
+                    state._.pending = bytes""
+                    refill(ref tcp, ref tls, mut state)?
                 }
+                let data = state._.pending
+                let offset = state._.offset
+                if offset >= len(data) {
+                    return Ok(bytes"")
+                }
+                let available = len(data) - offset
+                let take = if available < max_bytes { available } else { max_bytes }
+                state._.offset = offset + take
+                Ok(if take == len(data) { data } else { Bytes::from_slice(data, offset, take) })
+            }
         }
     }
 
@@ -373,6 +320,7 @@ pub use StreamBody::StreamBody
 -- Dials `url` (`http://` or `https://`), sends the request, and returns `(ResponseHead, StreamBody)`.
 -- Splitting head receipt from body streaming allows separate `Task::timeout` deadlines for
 -- connect/TTFT vs per-chunk streaming and immediate cancellation via `defer StreamBody::close`.
+-- lint: allow(too_many_arguments) -- named defaults let callers set just one transport or request option
 pub fn send_request(
     url: str,
     method: Http::Method = Http::Method::Get,

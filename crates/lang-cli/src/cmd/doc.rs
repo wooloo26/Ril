@@ -34,7 +34,7 @@ pub(crate) struct DocArgs {
     /// Compact signature-only text output (omits doc comments and blank lines).
     #[arg(long)]
     pub(crate) signatures_only: bool,
-    /// Recursively expand `pub use std/...` re-exports (e.g. `ril doc std/prelude --expand`).
+    /// Expand public re-exports from the standard library and the local package.
     #[arg(long)]
     pub(crate) expand: bool,
     /// Output format (`text` or `json`).

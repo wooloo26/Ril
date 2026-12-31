@@ -16,29 +16,20 @@ pub type nom Event(.{
 -- Formats `ev` into canonical SSE wire bytes terminated by `\n\n`.
 pub fn format_event(ev: Event) -> bytes {
     let mut b = Bytes::Builder::with_capacity(64)
-    match ev._.event {
-        Some(name) -> {
-            Bytes::Builder::push(mut b, bytes"event: ")
-            Bytes::Builder::push_str(mut b, name)
-            Bytes::Builder::push_u8(mut b, 10)
-        }
-        None -> ()
+    if let Some(name) = ev._.event {
+        Bytes::Builder::push(mut b, bytes"event: ")
+        Bytes::Builder::push_str(mut b, name)
+        Bytes::Builder::push_u8(mut b, 10)
     }
-    match ev._.id {
-        Some(id) -> {
-            Bytes::Builder::push(mut b, bytes"id: ")
-            Bytes::Builder::push_str(mut b, id)
-            Bytes::Builder::push_u8(mut b, 10)
-        }
-        None -> ()
+    if let Some(id) = ev._.id {
+        Bytes::Builder::push(mut b, bytes"id: ")
+        Bytes::Builder::push_str(mut b, id)
+        Bytes::Builder::push_u8(mut b, 10)
     }
-    match ev._.retry_ms {
-        Some(ms) -> {
-            Bytes::Builder::push(mut b, bytes"retry: ")
-            Bytes::Builder::push_str(mut b, "{ms}")
-            Bytes::Builder::push_u8(mut b, 10)
-        }
-        None -> ()
+    if let Some(ms) = ev._.retry_ms {
+        Bytes::Builder::push(mut b, bytes"retry: ")
+        Bytes::Builder::push_str(mut b, "{ms}")
+        Bytes::Builder::push_u8(mut b, 10)
     }
     let lines = String::split(ev._.data, "\n")
     for lines as line {
@@ -143,8 +134,8 @@ pub sub Parser {
             "id" -> {
                 let raw = String::encode_utf8(value)
                 var has_nul = false
-                for 0..len(raw) as i {
-                    if raw[i] == 0 {
+                for raw as byte {
+                    if byte == 0 {
                         has_nul = true
                         break
                     }
@@ -153,10 +144,10 @@ pub sub Parser {
                     p._.last_id = Some(value)
                 }
             }
-            "retry" -> match Wire::parse_u62_dec(value) {
-                Some(ms) -> p._.cur_retry = Some(ms)
-                None -> ()
-            }
+            "retry" ->
+                if let Some(ms) = Wire::parse_u62_dec(value) {
+                    p._.cur_retry = Some(ms)
+                }
             _ -> ()
         }
     }

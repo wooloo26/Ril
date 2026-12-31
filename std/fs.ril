@@ -121,7 +121,7 @@ fn file_set_len_raw(handle: U64, size: U62) @io @gc -> !<(), (int, str)>
 fn file_flush_raw(handle: U64) @io @gc -> !<(), (int, str)>
 fn file_sync_raw(handle: U64) @io @gc -> !<(), (int, str)>
 fn file_metadata_raw(handle: U64) @io @gc -> !<(int, int, bool, int), (int, str)>
-fn file_close_raw(handle: U64) @io -> ()
+fn file_close_raw(handle: U64) @io @gc -> ()
 
 fn decode_kind(tag: int) -> FileKind {
     match tag {
@@ -271,7 +271,7 @@ fn file_metadata_host(handle: U64) @io @gc -> !<Metadata, Error> {
     Ok(Metadata::(.{ kind: decode_kind(tag), size, read_only, modified_ms }))
 }
 
-fn file_close_host(handle: U64) @io -> () {
+fn file_close_host(handle: U64) @io @gc -> () {
     file_close_raw(handle)
 }
 

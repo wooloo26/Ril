@@ -33,6 +33,7 @@ fn iv_imm() -> Flat::ImmWords8 {
     )
 }
 
+-- lint: allow(too_many_arguments) -- four state indices and two message words follow the G operation
 mut fn g(mut st: [16]U32, a: 0..16, b: 0..16, c: 0..16, d: 0..16, mx: U32, my: U32) -> () {
     st[a] = Bits::wrapping_add_u32(Bits::wrapping_add_u32(st[a], st[b]), mx)
     st[d] = Bits::rotate_right_u32(st[d] ^ st[a], 16)
@@ -90,6 +91,7 @@ mut fn permute(mut m: [16]U32) -> () {
     m[15] = p15
 }
 
+-- lint: allow(too_many_arguments) -- keep the split counter, length and flags as scalar words
 mut fn compress_words(
     cv: Flat::ImmWords8,
     block_words: Flat::ImmWords16,
@@ -613,6 +615,7 @@ ref fn key_from_bytes32(ref key: []U8) -> !<Flat::ImmWords8, Crypto::Error> {
     ))
 }
 
+-- lint: allow(too_many_arguments) -- the output region is passed as a writable buffer, offset and count
 mut fn compress_oneshot_with_key(
     key: Flat::ImmWords8,
     flags: U32,

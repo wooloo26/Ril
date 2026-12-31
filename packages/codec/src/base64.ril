@@ -102,8 +102,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     }
     var si: U62 = 0
     var di: U62 = 0
-    for 0..full
-    where si <= src_len && di <= dst_len {
+    for 0..full {
         if si + 3 > src_len || di + 4 > dst_len {
             return Err(Codec::Error::BufferTooSmall)
         }
@@ -198,8 +197,7 @@ where -> Len<dst> == Len<Pre<dst>> {
     }
     var si: U62 = 0
     var di: U62 = 0
-    for 0..full
-    where si <= raw_len && di <= dst_len {
+    for 0..full {
         if si + 4 > raw_len || di + 3 > dst_len {
             return Err(Codec::Error::BufferTooSmall)
         }
@@ -264,10 +262,8 @@ pub fn encode(
     }
     let need: U62 = need64
     let mut buf: []U8 = Array::repeat<U8>(0, need)
-    let written = match encode_into(data, mut buf, alphabet: alphabet, padded: padded) {
-        Ok(n) -> n
-        Err(_) -> 0
-    }
+    let written = Result::to_option(encode_into(data, mut buf, alphabet: alphabet, padded: padded))
+        ?? 0
     if written <= len(ref buf) {
         String::decode_utf8(Bytes::from_slice(ref buf, 0, written)) ?? ""
     } else {

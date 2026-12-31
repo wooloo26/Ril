@@ -111,4 +111,5 @@ Ril compiles to Cranelift native JIT/AOT (`x86_64`, `aarch64`, `riscv64`, `s390x
 - **Guide & paradigms**: [doc/PARADIGMS.md](doc/PARADIGMS.md)
 - **Canonical language spec**: [doc/SPEC.md](doc/SPEC.md)
 - **CLI, manifest & targets**: [doc/TOOLCHAIN.md](doc/TOOLCHAIN.md)
+- [Official packages](doc/PACKAGES_GUIDELINES.md) include [functional combinators, effects and iterators](packages/fp/src/fp.ril). Run `ril doc packages/fp` to browse the API.
 - **Quick stdlib API lookup**: `ril doc std`, `ril doc std/array`, `ril doc std --no gc`, `ril check --with-lint`

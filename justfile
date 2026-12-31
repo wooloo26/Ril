@@ -192,6 +192,41 @@ test-std *args:
 test-lang *args:
     just compiler="{{compiler}}" _run-ril test "$@"
 
+# Generate a searchable API reference for each official package in target/package-docs
+doc-packages: _ensure-compiler
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p target/package-docs
+    for manifest in packages/*/ril.toml; do
+        pkg="${manifest%/*}"
+        just compiler="{{compiler}}" _run-ril doc "$pkg" --expand >"target/package-docs/${pkg##*/}.txt"
+    done
+
+# Lint official packages, check browser and zero-GC boundaries, and test all backends
+test-packages *args: doc-packages
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shopt -s globstar
+    sources=()
+    for src in packages/*/src/**/*.ril; do
+        [[ "$src" == *_test.ril ]] || sources+=("$src")
+    done
+    # Thin roots intentionally leave optional submodules out of their import graph.
+    echo "[packages] linting and checking ${#sources[@]} modules for js/browser"
+    just compiler="{{compiler}}" _run-ril lint --deny warnings "${sources[@]}"
+    for src in "${sources[@]}"; do
+        just compiler="{{compiler}}" _run-ril check --target js/browser "$src"
+    done
+    # Mixed modules exercise their @no(gc) entry points in black-box tests.
+    for src in packages/codec/src/{crc,varint}.ril packages/fp/src/{fn,order}.ril packages/crypto/src/crypto.ril; do
+        just compiler="{{compiler}}" _run-ril check --no gc "$src"
+    done
+    for manifest in packages/*/ril.toml; do
+        pkg="${manifest%/*}"
+        echo "[packages] testing $pkg (--backend all)"
+        just compiler="{{compiler}}" _run-ril test "$pkg" --backend all "$@"
+    done
+
 # Validate SPEC.md, PARADIGMS.md, and README.md snippets (full parse + type + access checking)
 spec-sync:
     just compiler="{{compiler}}" _run-ril test --sync-spec-md --stage access
@@ -358,7 +393,7 @@ vscode-typecheck:
 ci-fast: fmt-rust-check clippy fuzz-check build-compiler fmt-lang-check lint-lang test-unit test-lang
 
 # Local equivalent of the GitHub Actions compiler job
-ci-compiler: fmt-rust-check clippy fuzz-check build-compiler fmt-lang-check lint-lang test-workspace test-opt-speed test-lang verify-lang doc-check spec-audit test-concurrency
+ci-compiler: fmt-rust-check clippy fuzz-check build-compiler fmt-lang-check lint-lang test-workspace test-opt-speed test-lang test-packages verify-lang doc-check spec-audit test-concurrency
 
 # Full local CI parity (compiler + runtime Miri/ASan + Lean 4 formal)
 ci: ci-compiler test-runtime formal-verify

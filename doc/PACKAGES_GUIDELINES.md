@@ -32,3 +32,13 @@ Normative architecture, layout, API, error, and FFI rules for official packages 
 
 - Keep protocol state machines, codecs, parsers, and data structures 100% pure Ril so they run across all 5 targets (`native`, `c --freestanding`, `js/node`, `js/browser`, `py`).
 - When a package wraps a C library (`tls`, `compress`, `sqlite`), keep its public types and `eff` declarations checkable on all targets, prefer single-file vendored C amalgamations declared via `[[ffi.c]]` (scoped per `module` when optional, with `libs = []`), and always supply a pure-Ril deterministic test stub.
+
+## 6. Browsing and verifying packages
+
+Run `ril doc packages/fp` to see the package root followed by its submodules. Use `ril doc packages/fp/src/iter.ril --symbol take` for a single operation. The `--expand` flag follows public re-exports from `pkg` and `std` within the selected API.
+
+- `just doc-packages` writes a text reference for each package to `target/package-docs/`. For example, `fp.txt` covers both the root and the six optional modules.
+- `just test-packages` generates the references, lints each source module with warnings denied, checks each module for `js/browser`, verifies selected zero-GC modules with `--no gc`, and runs the package suites with `--backend all`. Modules that mix allocating conveniences and zero-GC operations use `@no(gc)` test functions for the latter.
+- The runner reports skips separately. C11 runs zero-GC cases, and target-specific host tests run only on matching backends. The browser check compiles the source without launching a browser.
+
+The native integrations load OpenSSL 3, zlib, Zstandard and SQLite 3 from the host. The TLS tests also use the `openssl` command to create a temporary certificate. Running the full backend matrix requires a C compiler, Node.js and Python 3.

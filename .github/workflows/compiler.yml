@@ -43,6 +43,7 @@ jobs:
       - run: just lint-lang
       - run: just test-workspace
       - run: just test-lang
+      - run: just test-packages
       - run: just verify-lang
       - run: just doc-check
       - run: just spec-audit

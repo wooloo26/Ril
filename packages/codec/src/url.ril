@@ -35,8 +35,7 @@ fn hex_value(b: U8) -> I32 {
 pub ref fn encoded_component_len(ref src: []U8) -> U64 {
     let n = len(ref src)
     var escaped: U62 = 0
-    for 0..n as i
-    where escaped <= i {
+    for 0..n as i {
         if !is_unreserved(src[i]) {
             escaped += 1
         }
@@ -140,10 +139,12 @@ pub fn encode_component(text: str, space_as_plus: bool = false) -> str {
     }
     let cap: U62 = cap64
     let mut buf: []U8 = Array::repeat<U8>(0, cap)
-    let written = match encode_component_into(raw, mut buf, space_as_plus: space_as_plus) {
-        Ok(n) -> n
-        Err(_) -> 0
-    }
+    let written = Result::to_option(encode_component_into(
+        raw,
+        mut buf,
+        space_as_plus: space_as_plus,
+    ))
+        ?? 0
     if written <= len(ref buf) {
         String::decode_utf8(Bytes::from_slice(ref buf, 0, written)) ?? ""
     } else {
@@ -161,10 +162,10 @@ pub fn decode_component(text: str, plus_as_space: bool = false) -> !<str, Codec:
     let mut buf: []U8 = Array::repeat<U8>(0, cap)
     let written = decode_component_into(raw, mut buf, plus_as_space: plus_as_space)?
     if written <= len(ref buf) {
-        match String::decode_utf8(Bytes::from_slice(ref buf, 0, written)) {
-            Some(s) -> Ok(s)
-            None -> Err(Codec::Error::InvalidInput)
-        }
+        Option::to_result(
+            String::decode_utf8(Bytes::from_slice(ref buf, 0, written)),
+            Codec::Error::InvalidInput,
+        )
     } else {
         Err(Codec::Error::BufferTooSmall)
     }

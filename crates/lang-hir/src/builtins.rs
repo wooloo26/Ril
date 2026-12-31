@@ -584,7 +584,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some(Op::FsFileClose),
             Some(FsFileClose),
-            BLOCK,
+            GC_BLOCK,
         ),
         prim(
             "Process",

@@ -302,9 +302,6 @@ pub fn parse_frame(
         }
         Bytes::Builder::finish(ref out)
     } else {
-        if pos > n || plen > n - pos {
-            return Ok(None)
-        }
         Bytes::from_slice(buf, pos, plen)
     }
     let consumed = pos + mask_bytes + plen
@@ -393,11 +390,11 @@ pub fn build_server_upgrade_head(req_head: Http::RequestHead)
     let Some(key) = Http::header_get(req_head._.headers, "sec-websocket-key") else {
         return Err(Http::Error::ProtocolError("missing Sec-WebSocket-Key"))
     }
-    let accept = sec_websocket_accept(key)
+    let accept_key = sec_websocket_accept(key)
     let hdrs = Http::headers_from([
         ("Upgrade", "websocket"),
         ("Connection", "Upgrade"),
-        ("Sec-WebSocket-Accept", accept),
+        ("Sec-WebSocket-Accept", accept_key),
     ])
     Ok(Http::ResponseHead::(.{
         status: Http::StatusCodes::SWITCHING_PROTOCOLS,
@@ -485,6 +482,7 @@ fn queue_pop<T |> Meta::Portable>(q: AsyncQueue<T>) @Task @Sync -> ?T {
 }
 
 type sum DriverEvent {
+    Received(Message)
     NetBytes(bytes)
     NetEof
     NetErr(Http::Error)
@@ -626,16 +624,32 @@ ref fn driver_shutdown_tls(ref tls_opt: DriverTls, ref tcp_w: Net::TcpWriter)
     }
 }
 
+-- Consume one complete frame, retaining a partial frame for the next network read.
+mut fn take_message(mut buf: []U8, max_payload: U62) -> !<?Message, Http::Error> {
+    if len(ref buf) == 0 {
+        return Ok(None)
+    }
+    let cur = Bytes::from_slice(ref buf, 0, len(ref buf))
+    let Some(frame, consumed) = parse_frame(cur, max_payload)? else {
+        return Ok(None)
+    }
+    Array::clear(mut buf)
+    for consumed..len(cur) as i {
+        Array::push(mut buf, cur[i])
+    }
+    Ok(Some(frame_to_message(frame)?))
+}
+
 -- Runs the single-driver full-duplex WebSocket session over `tcp` (and optional `tls_opt`),
 -- invoking `action(tx, rx)` concurrently inside a structured `Task::scope()`.
 fn run_driver_session<T, @E>(
     tcp: Net::TcpStream,
     tls_opt: DriverTls,
     initial_plaintext: bytes,
-    is_client: bool,
-    max_payload: U62,
+    config: .{ is_client: bool, max_payload: U62 },
     action: fn(WsSender, WsReceiver) @Task @Sync @E &.. -> T,
 ) @Task @Sync @Net::Tcp @Tls::Engine @E -> T {
+    let is_client = config.is_client
     let (tcp_r, tcp_w) = Net::Tcp::split(tcp)
     defer(tcp_r) Net::Tcp::close_reader(tcp_r)
     defer(tcp_w) Net::Tcp::close_writer(tcp_w)
@@ -685,51 +699,42 @@ fn run_driver_session<T, @E>(
         defer queue_close(out_q)
         defer queue_close(drv_q)
 
-        let mut rx_buf: []U8 = []
-        for initial_plaintext as byte {
-            Array::push(mut rx_buf, byte)
-        }
+        let mut rx_buf: []U8 = [for initial_plaintext as byte -> byte]
         var mask_counter: U32 = 0x13572468
 
-        -- Drain any frames already present in `initial_plaintext`.
+        -- Frames coalesced with the upgrade use the same handling as later reads.
         loop @diverge {
-            let cur = Bytes::from_slice(ref rx_buf, 0, len(ref rx_buf))
-            match parse_frame(cur, max_payload) {
-                Ok(Some(frame, consumed)) -> {
-                    let cur_len = len(cur)
-                    let tail = if consumed < cur_len {
-                        Bytes::from_slice(cur, consumed, cur_len - consumed)
-                    } else {
-                        bytes""
-                    }
-                    Array::clear(mut rx_buf)
-                    for tail as byte {
-                        Array::push(mut rx_buf, byte)
-                    }
-                    match frame_to_message(frame) {
-                        Ok(msg) -> {
-                            let _ = queue_push(out_q, RxItem::Msg(msg))
-                        }
-                        Err(err) -> {
-                            queue_push(out_q, RxItem::Failed(err))
-                            return
-                        }
-                    }
-                    recur()
-                }
-                Ok(None) -> break
-                Err(err) -> {
-                    queue_push(out_q, RxItem::Failed(err))
-                    return
-                }
-            }
-        }
-
-        loop @diverge {
-            let Some(ev) = queue_pop(drv_q) else {
-                break
+            let ev = match take_message(mut rx_buf, config.max_payload) {
+                Ok(Some(msg)) -> DriverEvent::Received(msg)
+                Ok(None) -> queue_pop(drv_q) ?? DriverEvent::NetEof
+                Err(err) -> DriverEvent::NetErr(err)
             }
             match ev {
+                DriverEvent::Received(Message::Ping(payload)) -> {
+                    queue_push(out_q, RxItem::Msg(Message::Ping(payload)))
+                    let mk: ?[4]U8 = if is_client {
+                        mask_counter = Bits::wrapping_add_u32(mask_counter, 0x9E3779B9)
+                        Some([
+                            (mask_counter >> 24) & 0xFF,
+                            (mask_counter >> 16) & 0xFF,
+                            (mask_counter >> 8) & 0xFF,
+                            mask_counter & 0xFF,
+                        ])
+                    } else {
+                        None
+                    }
+                    let pong = encode_frame(message_to_frame(Message::Pong(payload)), mk)
+                    Result::ignore(driver_send_wire(ref tls_opt, ref tcp_w, pong))
+                    recur()
+                }
+                DriverEvent::Received(Message::Close(code, reason)) -> {
+                    queue_push(out_q, RxItem::Msg(Message::Close(code, reason)))
+                    break
+                }
+                DriverEvent::Received(msg) -> {
+                    queue_push(out_q, RxItem::Msg(msg))
+                    recur()
+                }
                 DriverEvent::NetBytes(raw) -> {
                     let (plain, peer_closed) = match driver_feed_net(ref tls_opt, ref tcp_w, raw) {
                         Ok(pair) -> pair
@@ -743,79 +748,6 @@ fn run_driver_session<T, @E>(
                     }
                     for plain as byte {
                         Array::push(mut rx_buf, byte)
-                    }
-                    var should_stop = false
-                    loop @diverge {
-                        let cur = Bytes::from_slice(ref rx_buf, 0, len(ref rx_buf))
-                        match parse_frame(cur, max_payload) {
-                            Ok(Some(frame, consumed)) -> {
-                                let cur_len = len(cur)
-                                let tail = if consumed < cur_len {
-                                    Bytes::from_slice(cur, consumed, cur_len - consumed)
-                                } else {
-                                    bytes""
-                                }
-                                Array::clear(mut rx_buf)
-                                for tail as byte {
-                                    Array::push(mut rx_buf, byte)
-                                }
-                                match frame_to_message(frame) {
-                                    Ok(Message::Ping(payload)) -> {
-                                        let mk: ?[4]U8 = if is_client {
-                                            mask_counter =
-                                                Bits::wrapping_add_u32(mask_counter, 0x9E3779B9)
-                                            Some([
-                                                (mask_counter >> 24) & 0xFF,
-                                                (mask_counter >> 16) & 0xFF,
-                                                (mask_counter >> 8) & 0xFF,
-                                                mask_counter & 0xFF,
-                                            ])
-                                        } else {
-                                            None
-                                        }
-                                        let pong = encode_frame(
-                                            Frame::(.{ fin: true, opcode: Opcode::Pong, payload }),
-                                            mk,
-                                        )
-                                        Result::ignore(driver_send_wire(
-                                            ref tls_opt,
-                                            ref tcp_w,
-                                            pong,
-                                        ))
-                                        let _ = queue_push(
-                                            out_q,
-                                            RxItem::Msg(Message::Ping(payload)),
-                                        )
-                                    }
-                                    Ok(Message::Close(code, reason)) -> {
-                                        queue_push(
-                                            out_q,
-                                            RxItem::Msg(Message::Close(code, reason)),
-                                        )
-                                        should_stop = true
-                                        break
-                                    }
-                                    Ok(msg) -> {
-                                        let _ = queue_push(out_q, RxItem::Msg(msg))
-                                    }
-                                    Err(err) -> {
-                                        queue_push(out_q, RxItem::Failed(err))
-                                        should_stop = true
-                                        break
-                                    }
-                                }
-                                recur()
-                            }
-                            Ok(None) -> break
-                            Err(err) -> {
-                                queue_push(out_q, RxItem::Failed(err))
-                                should_stop = true
-                                break
-                            }
-                        }
-                    }
-                    if should_stop {
-                        break
                     }
                     recur()
                 }
@@ -994,6 +926,7 @@ ref fn stream_feed_driver_tls(
 -- Connects to a `ws://` or `wss://` endpoint, performs the TLS (for `wss://`) and RFC 6455
 -- Upgrade handshakes, then runs `action(tx, rx)` over a deadlock-free single-driver full-duplex
 -- session inside a structured concurrency scope.
+-- lint: allow(too_many_arguments) -- named defaults keep the transport and frame limit independently configurable
 pub fn connect<T, @E>(
     url: str,
     action: fn(WsSender, WsReceiver) @Task @Sync @E &.. -> T,
@@ -1071,7 +1004,7 @@ pub fn connect<T, @E>(
         }
     }
 
-    Ok(run_driver_session(tcp, tls_opt, leftover, true, max_payload, action))
+    Ok(run_driver_session(tcp, tls_opt, leftover, .{ is_client: true, max_payload }, action))
 }
 
 -- Accepts a server-side `ws://` or `wss://` WebSocket connection over `tcp`, performing the
@@ -1142,8 +1075,7 @@ pub fn accept<T, @E>(
         tcp,
         tls_opt,
         leftover,
-        false,
-        max_payload,
+        .{ is_client: false, max_payload },
         \tx, rx -> action(req_head, tx, rx),
     ))
 }

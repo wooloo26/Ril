@@ -201,7 +201,7 @@ fn fp_effect_fail_emit_and_validation() -> () {
 
 meta[Test::Case]
 fn fp_iter_and_linear_gen_unwind() -> () {
-    -- Consuming pull iterator pipeline
+    -- Lazy producer pipeline
     let out = Iter::range(1, 100)
         |> Iter::filter(\x -> (x % 2) == 0)
         |> Iter::map(\x -> x * x)

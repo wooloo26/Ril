@@ -115,7 +115,7 @@ where -> Len<dst> == Len<Pre<dst>> {
         return Err(Codec::Error::BufferTooSmall)
     }
     let mut raw: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    let _ = write_bytes(uuid, mut raw, offset: 0)?
+    write_bytes(uuid, mut raw, offset: 0)?
     dst[offset + 8] = '-'
     dst[offset + 13] = '-'
     dst[offset + 18] = '-'
@@ -371,10 +371,10 @@ pub sub Ulid {
                 let shift: 0..=31 = 31 - (gbit % 32)
                 let mask: U32 = bit_val << shift
                 match {
-                    gbit < 32 -> w0 = w0 | mask
-                    gbit < 64 -> w1 = w1 | mask
-                    gbit < 96 -> w2 = w2 | mask
-                    _ -> w3 = w3 | mask
+                    gbit < 32 -> w0 |= mask
+                    gbit < 64 -> w1 |= mask
+                    gbit < 96 -> w2 |= mask
+                    _ -> w3 |= mask
                 }
             }
         }
