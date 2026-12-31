@@ -722,6 +722,7 @@ pub(crate) fn clone_function(func: &Function) -> Function {
         source_loc: func.source_loc,
         arity: func.arity,
         param_abi: func.param_abi.clone(),
+        wide_int_params: func.wide_int_params.clone(),
         ret_abi: func.ret_abi,
         registers: func.registers,
         reg_types: func.reg_types.clone(),
@@ -870,6 +871,8 @@ pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
             value: *value,
         },
         Instruction::RefineSmallInt(r) => Instruction::RefineSmallInt(*r),
+        Instruction::I64ToU64(r) => Instruction::I64ToU64(*r),
+        Instruction::U64ToI64(r) => Instruction::U64ToI64(*r),
         Instruction::BoolNot(r) => Instruction::BoolNot(*r),
         Instruction::EqConst { value, constant } => Instruction::EqConst {
             value: *value,

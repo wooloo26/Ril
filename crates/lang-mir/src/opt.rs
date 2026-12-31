@@ -643,7 +643,7 @@ pub(crate) fn unbox_scalar_functions(program: &mut Program) {
                 }
             }
 
-            let mut unbox_params: Vec<(usize, usize)> = Vec::new();
+            let mut unbox_params = Vec::new();
             for (fid, func) in program.functions.iter().enumerate() {
                 if ineligible.contains(&fid) || func.arity == 0 {
                     continue;
@@ -676,6 +676,16 @@ pub(crate) fn unbox_scalar_functions(program: &mut Program) {
                     {
                         continue;
                     }
+                    // The declared range lets a caller pass a proven small
+                    // integer or a nonnegative signed magnitude to a U64 slot.
+                    let declared = func
+                        .wide_int_params
+                        .iter()
+                        .find_map(|(reg, kind)| (*reg == param_reg).then_some(*kind));
+                    if declared.is_some_and(|kind| kind != abi) {
+                        continue;
+                    }
+                    let declared_wide = declared.is_some();
                     let mut saw_strict = unboxed_inside.contains(&param_reg);
                     let all_callers_ok = sites.iter().all(|(caller_idx, _, args)| {
                         let Some(&arg) = args.get(param_idx) else {
@@ -685,25 +695,27 @@ pub(crate) fn unbox_scalar_functions(program: &mut Program) {
                         else {
                             return false;
                         };
-                        let is_raw = program
+                        let arg_ty = program
                             .functions
                             .get(*caller_idx)
-                            .and_then(|cf| cf.reg_types.get(arg.0))
-                            == Some(&raw_ty);
+                            .and_then(|cf| cf.reg_types.get(arg.0));
+                        let is_raw = arg_ty == Some(&raw_ty);
                         if caller_strict.contains(&arg) || is_raw {
                             saw_strict = true;
                         }
                         caller_boxed.contains(&arg)
+                            || (declared_wide
+                                && matches!(arg_ty, Some(MirTy::SmallInt | MirTy::Int)))
                             || (*caller_idx == fid && arg == param_reg)
                             || is_raw
                     });
                     if all_callers_ok && saw_strict {
-                        unbox_params.push((fid, param_idx));
+                        unbox_params.push((fid, param_idx, declared_wide));
                     }
                 }
             }
 
-            for (fid, param_idx) in unbox_params {
+            for (fid, param_idx, declared_wide) in unbox_params {
                 if let Some(func) = program.functions.get_mut(fid) {
                     if let Some(slot) = func.param_abi.get_mut(param_idx) {
                         *slot = abi;
@@ -748,6 +760,23 @@ pub(crate) fn unbox_scalar_functions(program: &mut Program) {
                             }
                         }
                     }
+                    if sites.is_empty() {
+                        continue;
+                    }
+                    let mut conversions = HashMap::new();
+                    if declared_wide {
+                        for (dst, inst) in caller.blocks.iter().flat_map(|b| &b.instructions) {
+                            match (abi, inst) {
+                                (ScalarAbi::IntU64, Instruction::BoxI64(r)) => {
+                                    conversions.insert(*dst, *r);
+                                }
+                                (ScalarAbi::IntI64, Instruction::BoxU64(r)) => {
+                                    conversions.insert(*dst, *r);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     for (bid, arg) in sites {
                         if caller.reg_types.get(arg.0) == Some(&raw_ty) {
                             continue;
@@ -756,7 +785,12 @@ pub(crate) fn unbox_scalar_functions(program: &mut Program) {
                         caller.registers += 1;
                         caller.reg_types.push(raw_ty);
                         if let Some(block) = caller.blocks.get_mut(bid.0) {
-                            block.instructions.push((raw, make_unbox_inst(abi, arg).1));
+                            let inst = match (abi, conversions.get(&arg)) {
+                                (ScalarAbi::IntU64, Some(&r)) => Instruction::I64ToU64(r),
+                                (ScalarAbi::IntI64, Some(&r)) => Instruction::U64ToI64(r),
+                                _ => make_unbox_inst(abi, arg).1,
+                            };
+                            block.instructions.push((raw, inst));
                             if let Some(Terminator::Invoke { arguments, .. }) =
                                 &mut block.terminator
                                 && let Some(slot) = arguments.get_mut(param_idx)
@@ -1554,6 +1588,7 @@ fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
     let mut boxed_i32: HashMap<Register, Register> = HashMap::new();
     let mut boxed_u64: HashMap<Register, Register> = HashMap::new();
     let mut boxed_i64: HashMap<Register, Register> = HashMap::new();
+    let mut wide_consts: HashMap<Register, i128> = HashMap::new();
     let mut small_consts: HashMap<Register, i64> = HashMap::new();
     for &bid in &order {
         let Some(block) = function.blocks.get(bid.0) else {
@@ -1579,6 +1614,12 @@ fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
                 Instruction::BoxI64(raw) | Instruction::I64ToSmallInt(raw) => {
                     boxed_i64.insert(dst, *raw);
                 }
+                Instruction::ConstU64(v) => {
+                    wide_consts.insert(dst, i128::from(*v));
+                }
+                Instruction::ConstI64(v) => {
+                    wide_consts.insert(dst, i128::from(*v));
+                }
                 Instruction::ConstSmallInt(v) => {
                     small_consts.insert(dst, *v);
                 }
@@ -1596,6 +1637,17 @@ fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
         let mut new_insts = Vec::with_capacity(old_insts.len());
         for (dst, mut inst) in old_insts {
             match &mut inst {
+                Instruction::RefineSmallInt(src) => {
+                    // Only this use is range-checked. Tag the original raw
+                    // scalar here and keep all earlier wide uses intact.
+                    if let Some(&raw) = boxed_u64.get(src) {
+                        inst = Instruction::U64ToSmallInt(raw);
+                        changed = true;
+                    } else if let Some(&raw) = boxed_i64.get(src) {
+                        inst = Instruction::I64ToSmallInt(raw);
+                        changed = true;
+                    }
+                }
                 Instruction::UnboxF64(src) => {
                     if let Some(&raw) = boxed_f64.get(src) {
                         replacements.insert(dst, raw);
@@ -1631,17 +1683,29 @@ fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
                 Instruction::UnboxU64(src) => {
                     if let Some(&raw) = boxed_u64.get(src) {
                         replacements.insert(dst, raw);
-                    } else if let Some(&v) = small_consts.get(src)
-                        && v >= 0
+                    } else if let Some(v) = small_consts
+                        .get(src)
+                        .copied()
+                        .map(i128::from)
+                        .or_else(|| {
+                            boxed_i64
+                                .get(src)
+                                .and_then(|raw| wide_consts.get(raw))
+                                .copied()
+                        })
+                        .and_then(|v| u64::try_from(v).ok())
                     {
-                        inst = Instruction::ConstU64(v as u64);
+                        inst = Instruction::ConstU64(v);
                         changed = true;
                     }
                 }
                 Instruction::UnboxI64(src) => {
                     if let Some(&raw) = boxed_i64.get(src) {
                         replacements.insert(dst, raw);
-                    } else if let Some(&v) = small_consts.get(src) {
+                    } else if let Some(v) = small_consts.get(src).copied().or_else(|| {
+                        let raw = boxed_u64.get(src)?;
+                        i64::try_from(*wide_consts.get(raw)?).ok()
+                    }) {
                         inst = Instruction::ConstI64(v);
                         changed = true;
                     }
@@ -2082,6 +2146,7 @@ fn unbox_scalar_block_params(
                 ) | (
                     ScalarAbi::IntU64,
                     Instruction::BoxU64(_)
+                        | Instruction::U64ToI64(_)
                         | Instruction::U64ToSmallInt(_)
                         | Instruction::BitcastU64ToF64(_)
                         | Instruction::BitcastU32ToF32(_)
@@ -2091,6 +2156,7 @@ fn unbox_scalar_block_params(
                 ) | (
                     ScalarAbi::IntI64,
                     Instruction::BoxI64(_)
+                        | Instruction::I64ToU64(_)
                         | Instruction::I64ToSmallInt(_)
                         | Instruction::I64BinOp { .. }
                         | Instruction::I64Neg(_),

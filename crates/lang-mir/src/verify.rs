@@ -264,6 +264,22 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
             .ok_or_else(|| err(function, format!("invalid block {:?}", id)))?;
         for (inst_idx, (dst, inst)) in block.instructions.iter().enumerate() {
             match inst {
+                Instruction::I64ToU64(src)
+                    if reg_abi(*src) != ScalarAbi::IntI64 || reg_abi(*dst) != ScalarAbi::IntU64 =>
+                {
+                    return Err(err(
+                        function,
+                        "I64ToU64 requires raw I64 input and U64 output",
+                    ));
+                }
+                Instruction::U64ToI64(src)
+                    if reg_abi(*src) != ScalarAbi::IntU64 || reg_abi(*dst) != ScalarAbi::IntI64 =>
+                {
+                    return Err(err(
+                        function,
+                        "U64ToI64 requires raw U64 input and I64 output",
+                    ));
+                }
                 Instruction::RefineSmallInt(src)
                     if reg_abi(*src) != ScalarAbi::Value
                         || function.reg_types.get(dst.0) != Some(&MirTy::SmallInt) =>
@@ -1722,6 +1738,7 @@ mod contract_tests {
             source_loc: None,
             arity: 0,
             param_abi: Vec::new(),
+            wide_int_params: Vec::new(),
             ret_abi: ScalarAbi::Value,
             registers: reg_types.len(),
             reg_types,

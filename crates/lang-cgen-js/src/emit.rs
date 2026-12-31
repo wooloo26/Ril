@@ -667,7 +667,7 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
             };
             w.line(&format!("        $r{d} = {expr};"));
         }
-        Instruction::RefineSmallInt(r) => {
+        Instruction::RefineSmallInt(r) | Instruction::I64ToU64(r) | Instruction::U64ToI64(r) => {
             w.line(&format!("        $r{d} = $r{};", r.0));
         }
         Instruction::BoolNot(r) => {

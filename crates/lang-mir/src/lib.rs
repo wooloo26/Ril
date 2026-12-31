@@ -661,6 +661,9 @@ pub struct Function {
     pub arity: usize,
     #[serde(default)]
     pub param_abi: Vec<ScalarAbi>,
+    /// Declared ranges of wide integer entry parameters, retained until ABI selection.
+    #[serde(skip)]
+    pub wide_int_params: Vec<(Register, ScalarAbi)>,
     #[serde(default)]
     pub ret_abi: ScalarAbi,
     pub registers: usize,
@@ -844,6 +847,10 @@ pub enum Instruction {
     /// The same tagged value, proved to fit a small integer at this use.
     /// Its source may still be boxed on other control-flow paths.
     RefineSmallInt(Register),
+    /// Change the raw signedness at a call whose checked parameter range
+    /// guarantees that the value is representable in both 64-bit types.
+    I64ToU64(Register),
+    U64ToI64(Register),
     BoolNot(Register),
     EqConst {
         value: Register,
@@ -911,6 +918,8 @@ impl Instruction {
             | Self::U64BitUnary { value, .. }
             | Self::IntToF64(value)
             | Self::RefineSmallInt(value)
+            | Self::I64ToU64(value)
+            | Self::U64ToI64(value)
             | Self::BoolNot(value)
             | Self::EqConst { value, .. } => visit(*value),
             Self::IntBinOp { left, right, .. }
@@ -990,6 +999,8 @@ impl Instruction {
             | Self::U64BitUnary { value, .. }
             | Self::IntToF64(value)
             | Self::RefineSmallInt(value)
+            | Self::I64ToU64(value)
+            | Self::U64ToI64(value)
             | Self::BoolNot(value)
             | Self::EqConst { value, .. } => remap(value),
             Self::IntBinOp { left, right, .. }

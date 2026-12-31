@@ -508,7 +508,7 @@ fn emit_instruction(out: &mut String, dst: Register, inst: &Instruction) {
             };
             let _ = writeln!(out, "            _r{d} = {expr}");
         }
-        Instruction::RefineSmallInt(r) => {
+        Instruction::RefineSmallInt(r) | Instruction::I64ToU64(r) | Instruction::U64ToI64(r) => {
             let _ = writeln!(out, "            _r{d} = _r{}", r.0);
         }
         Instruction::BoolNot(r) => {

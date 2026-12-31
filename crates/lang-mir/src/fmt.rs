@@ -307,6 +307,12 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
         Instruction::IntUnaryOp { op, value } => {
             let _ = write!(out, "int.{} r{}", fmt_int_un(*op), value.0);
         }
+        Instruction::I64ToU64(r) => {
+            let _ = write!(out, "i64_to_u64 r{}", r.0);
+        }
+        Instruction::U64ToI64(r) => {
+            let _ = write!(out, "u64_to_i64 r{}", r.0);
+        }
         Instruction::RefineSmallInt(r) => {
             let _ = write!(out, "refine.smi r{}", r.0);
         }

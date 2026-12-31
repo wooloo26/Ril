@@ -607,3 +607,29 @@ fn flat_bytes_preserve_padding_offsets_and_short_destinations() @no(alloc) -> ()
     let Ok(_) = Sys::write_flat(f, mut dst) else { panic("f32 did not fit") }
     Test::assert(Endian::read_u32_le(ref dst, 0) == 0x3FC00000)
 }
+
+-- A range guard allows tagging the checked value in the successful arm.
+-- The comparison itself still needs the full width of the input.
+meta[Test::Case]
+fn guarded_integer_results_do_not_require_heap_boxes() @no(alloc) -> () {
+    match narrow_u64(U62_MAX) {
+        Some(value) -> Test::assert(value == U62_MAX)
+        None -> Test::assert(false)
+    }
+    match narrow_i64(I32_MIN) {
+        Some(value) -> Test::assert(value == I32_MIN)
+        None -> Test::assert(false)
+    }
+    if let Some(_) = narrow_u64(U64_MAX) { Test::assert(false) }
+    if let Some(_) = narrow_u64(U62_MAX + 1) { Test::assert(false) }
+    if let Some(_) = narrow_i64(I64_MIN) { Test::assert(false) }
+    if let Some(_) = narrow_i64(I64_MAX) { Test::assert(false) }
+where
+    fn narrow_u64(value: U64) -> ?U62 {
+        if value <= U62_MAX { Some(value) } else { None }
+    }
+
+    fn narrow_i64(value: I64) -> ?I32 {
+        if in(value, I32_MIN..=I32_MAX) { Some(value) } else { None }
+    }
+}

@@ -409,9 +409,11 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         registers.insert(*result, out);
                         store_root(&mut builder, root_frame, &root_layout, *result, out);
                     }
-                    Instruction::RefineSmallInt(value) => {
-                        let tagged = reg(&registers, *value)?;
-                        registers.insert(*result, tagged);
+                    Instruction::RefineSmallInt(value)
+                    | Instruction::I64ToU64(value)
+                    | Instruction::U64ToI64(value) => {
+                        let bits = reg(&registers, *value)?;
+                        registers.insert(*result, bits);
                     }
                     Instruction::BoolNot(value) => {
                         let a = reg(&registers, *value)?;
@@ -1057,6 +1059,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             | Instruction::IntBinOp { .. }
             | Instruction::IntUnaryOp { .. }
             | Instruction::RefineSmallInt(_)
+            | Instruction::I64ToU64(_)
+            | Instruction::U64ToI64(_)
             | Instruction::BoolNot(_)
             | Instruction::EqConst { .. }
             | Instruction::FloatConst(_)

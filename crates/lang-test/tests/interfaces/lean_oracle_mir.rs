@@ -255,6 +255,7 @@ fn make_fn(
         source_loc: None,
         arity: 0,
         param_abi: Vec::new(),
+        wide_int_params: Vec::new(),
         ret_abi: ScalarAbi::Value,
         registers: reg_types.len(),
         reg_types,

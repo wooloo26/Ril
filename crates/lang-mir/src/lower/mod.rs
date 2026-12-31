@@ -1187,6 +1187,8 @@ impl<'a> Builder<'_, 'a> {
             | Instruction::F32Cmp { .. } => MirTy::Bool,
             Instruction::Handle(v) if (v & 0b111) == 0b100 => MirTy::Unit,
             Instruction::Handle(_) => MirTy::Any,
+            Instruction::I64ToU64(_) => MirTy::IntU64,
+            Instruction::U64ToI64(_) => MirTy::IntI64,
             Instruction::ConstSmallInt(_)
             | Instruction::RefineSmallInt(_)
             | Instruction::StaticSlotAddr(_) => MirTy::SmallInt,

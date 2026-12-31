@@ -109,6 +109,7 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId], is_nogc: bool) -> Fun
         source_loc: None,
         arity: 0,
         param_abi: Vec::new(),
+        wide_int_params: Vec::new(),
         ret_abi: crate::ScalarAbi::Value,
         registers: reg_types.len(),
         reg_types,
@@ -897,6 +898,7 @@ impl<'a> Lowering<'a> {
                 source_loc,
                 arity: total_arity,
                 param_abi: vec![crate::ScalarAbi::Value; total_arity],
+                wide_int_params: Vec::new(),
                 ret_abi: crate::ScalarAbi::Value,
                 registers: 0,
                 reg_types: Vec::new(),
@@ -945,6 +947,23 @@ impl<'a> Lowering<'a> {
                 *slot = MirTy::RawU64;
             }
             builder.sret_param = Some(sret_reg);
+        }
+        if let Some(def_id) = named_def
+            && let Some(call) = builder.global.typed.callables.get(&def_id)
+        {
+            for (param, reg) in call
+                .parameters
+                .iter()
+                .filter(|p| !p.is_meta)
+                .zip(builder.params(entry))
+            {
+                let abi = match builder.raw64_int_kind(&param.ty) {
+                    Some(crate::StackArrayElem::U64) => crate::ScalarAbi::IntU64,
+                    Some(crate::StackArrayElem::I64) => crate::ScalarAbi::IntI64,
+                    _ => continue,
+                };
+                builder.function.wide_int_params.push((reg, abi));
+            }
         }
         builder.current = Some(entry);
         let fail = builder.block(0);
@@ -1306,6 +1325,7 @@ impl<'a> Lowering<'a> {
                 source_loc,
                 arity: total_arity,
                 param_abi: vec![crate::ScalarAbi::Value; total_arity],
+                wide_int_params: Vec::new(),
                 ret_abi: crate::ScalarAbi::Value,
                 registers: 0,
                 reg_types: Vec::new(),
