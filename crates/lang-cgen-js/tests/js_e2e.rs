@@ -1996,6 +1996,27 @@ pub fn ordinary() -> int {
     let (a, b) = Parallel::join((\-> 1, \-> 2))
     len(parked) + a + b
 }
+
+fn delayed() -> int { simulate().0 }
+fn ready() -> int { 19 }
+fn repeat(f: fn() -> int, n: int) -> int {
+    if n <= 0 { f() } else { f() + repeat(f, n - 1) }
+}
+fn choose(n: int) -> fn() -> int {
+    match { n == 0 -> delayed; n < 0 -> ready; _ -> choose(n - 1) }
+}
+pub fn scheduled(n: int) -> int { repeat(delayed, n) }
+pub fn immediate(n: int) -> int {
+    let idle = [delayed]
+    repeat(ready, n) + len(idle)
+}
+pub fn returned(n: int) -> int { choose(n)() }
+pub fn parked() -> int {
+    let idle = [delayed]
+    let active = [ready]
+    let pair = .{ idle: delayed, active: ready }
+    len(idle) + active[0]() + pair.active()
+}
 "#;
     for target in [CompileTarget::JsNode, CompileTarget::JsBrowser] {
         let out = compile_ril_to_js(source, target, Unit::Lib, "tasks.ril")
@@ -2006,13 +2027,27 @@ pub fn ordinary() -> int {
             "{dts}"
         );
         assert!(dts.contains("function ordinary(): bigint;"), "{dts}");
+        assert!(
+            dts.contains("function scheduled(n: bigint): Promise<bigint>;"),
+            "{dts}"
+        );
+        assert!(
+            dts.contains("function returned(n: bigint): Promise<bigint>;"),
+            "{dts}"
+        );
+        assert!(
+            dts.contains("function immediate(n: bigint): bigint;"),
+            "{dts}"
+        );
+        assert!(dts.contains("function parked(): bigint;"), "{dts}");
         let harness = r#"
-import { run, ordinary } from "./tasks.mjs";
+import { run, ordinary, scheduled, immediate, returned, parked } from "./tasks.mjs";
 const [total, elapsed] = await run();
 console.log(`${ordinary()} ${total} ${elapsed}`);
+console.log(String(await scheduled(1n)), String(immediate(1n)), String(await returned(2n)), String(parked()));
 "#;
         let (code, stdout, stderr) = run_js_in_node(harness, &[("tasks.mjs", &out.js)]);
         assert_eq!(code, 0, "{stderr}");
-        assert_eq!(stdout.trim(), "4 13 30");
+        assert_eq!(stdout.trim(), "4 13 30\n26 39 13 39");
     }
 }

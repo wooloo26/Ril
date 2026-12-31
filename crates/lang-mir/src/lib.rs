@@ -889,6 +889,24 @@ pub enum Instruction {
 }
 
 impl Instruction {
+    /// Managed callers can pass an immutable group to a strict function. Its
+    /// compact constructors carry the slots in the instruction itself.
+    pub(crate) fn managed_fields(&self) -> Option<&[Register]> {
+        let Instruction::RuntimeCall { op, arguments } = self else {
+            return None;
+        };
+        match op {
+            RuntimeOp::Tuple1 | RuntimeOp::Tuple2 | RuntimeOp::Tuple3 | RuntimeOp::Tuple4 => {
+                Some(arguments)
+            }
+            RuntimeOp::Record1 | RuntimeOp::Record2 | RuntimeOp::Record3 | RuntimeOp::Record4 => {
+                arguments.get(1..)
+            }
+            RuntimeOp::TupleNew | RuntimeOp::RecordNew => Some(&[]),
+            _ => None,
+        }
+    }
+
     pub fn visit_reads(&self, mut visit: impl FnMut(Register)) {
         match self {
             Self::StackStore { value, .. }

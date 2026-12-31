@@ -184,24 +184,6 @@ const fn round_up_8(n: u32) -> u32 {
     (n + 7) & !7
 }
 
-/// Managed callers can pass an immutable group to a strict function. Its
-/// compact constructors carry the slots in the instruction itself.
-fn managed_fields(inst: &Instruction) -> Option<&[Register]> {
-    let Instruction::RuntimeCall { op, arguments } = inst else {
-        return None;
-    };
-    match op {
-        RuntimeOp::Tuple1 | RuntimeOp::Tuple2 | RuntimeOp::Tuple3 | RuntimeOp::Tuple4 => {
-            Some(arguments)
-        }
-        RuntimeOp::Record1 | RuntimeOp::Record2 | RuntimeOp::Record3 | RuntimeOp::Record4 => {
-            arguments.get(1..)
-        }
-        RuntimeOp::TupleNew | RuntimeOp::RecordNew => Some(&[]),
-        _ => None,
-    }
-}
-
 fn collect_sites(program: &Program) -> (Vec<ClosureSite>, Vec<AggregateSite>) {
     let mut sites = Vec::new();
     let mixed = !program.no.is_nogc()
@@ -249,7 +231,7 @@ fn collect_sites(program: &Program) -> (Vec<ClosureSite>, Vec<AggregateSite>) {
                             managed: false,
                         });
                     }
-                    inst if mixed && let Some(fields) = managed_fields(inst) => {
+                    inst if mixed && let Some(fields) = inst.managed_fields() => {
                         rec_sites.push(AggregateSite {
                             creator_fn: FunctionId(fidx),
                             dst_reg: *reg,
@@ -941,7 +923,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
             };
             for block in &func.blocks {
                 for (dst, inst) in &block.instructions {
-                    if let Some(fields) = managed_fields(inst)
+                    if let Some(fields) = inst.managed_fields()
                         && let Some(&ridx) = rec_by_def.get(&(fidx, *dst))
                     {
                         for (slot, &item) in fields.iter().enumerate() {
@@ -1209,7 +1191,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
 
         for block in &func.blocks {
             for (dst, inst) in &block.instructions {
-                if rec_by_def.contains_key(&(fidx, *dst)) && managed_fields(inst).is_some() {
+                if rec_by_def.contains_key(&(fidx, *dst)) && inst.managed_fields().is_some() {
                     continue;
                 }
                 if matches!(
