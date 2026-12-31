@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use lang_hir::{DefinitionId, DefinitionKind};
 use lang_source::{diag::Code, span::Span};
@@ -1494,7 +1494,6 @@ impl Checker<'_> {
             call,
             generics,
             def_id,
-            result,
         } = site;
         let ast = self.ast(env.ctx.file);
         let (effects, effect_vars) = if (!call.effects.is_empty() || !call.effect_vars.is_empty())
@@ -1638,20 +1637,6 @@ impl Checker<'_> {
                     }
                 }
                 self.inspection_scopes.insert(span, env.ctx.scope);
-            }
-            if self.hir.primitive_module(known) == Some("Set")
-                && matches!(
-                    self.hir.definition(known).name.value.as_str(),
-                    "create" | "with_capacity" | "from_array"
-                )
-                && let Some(elem) = self.normalize(result).as_set(self.hir)
-                && !self.eligible_key(env, elem, &mut HashSet::new())
-            {
-                self.error(
-                    Code::E0328,
-                    span,
-                    "set element type does not support stable equality",
-                );
             }
         }
     }

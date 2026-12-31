@@ -6151,3 +6151,19 @@ fn bad() -> () { through(\-> panic("cleanup")) }
 -- @case cleanup_accepts_proved_callback compile-pass
 fn cleanup(f: fn() -> ()) -> () { defer f() }
 fn good() @no(panic) -> () { cleanup(\-> ()) }
+
+-- @case generic_map_assignment_proves_membership_and_length compile-pass
+mut fn put<K, V>(mut m: [K: V], k: K, v: V) -> ()
+where
+    -> in(k, m)
+    -> Len<Pre<m>> <= Len<m>
+    -> Len<m> <= Len<Pre<m>> + 1
+{
+    m[k] = v
+}
+
+-- @case generic_map_assignment_does_not_prove_unrelated_keys compile-fail E0364
+mut fn put<K, V>(mut m: [K: V], k: K, v: V, other: K) -> ()
+where -> in(other, m) {
+    m[k] = v
+}

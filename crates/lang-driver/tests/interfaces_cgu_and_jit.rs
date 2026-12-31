@@ -832,3 +832,53 @@ pub fn dangerous() -> Lib { Lib::(\-> panic("later")) }
     );
     Ok(())
 }
+
+#[test]
+fn rili_exports_generic_key_constraints_without_opening_sealed_types() -> Result<(), String> {
+    let library = lib_package(
+        r#"
+pub type(sub) nom Wrap<T>(T)
+pub type(sub) nom Store<K, V>([K: V])
+pub fn put<K, V>(k: K, v: V) -> int {
+    let mut m: [K: V] = [:]
+    m[k] = v
+    len(ref m)
+}
+pub fn forwarded<T>(x: T) -> int { put(x, 42) }
+"#,
+    );
+    let iface = Driver.interface(&library).map_err(|e| format!("{e:?}"))?;
+    let wire = iface.encode().map_err(|e| e.to_string())?;
+    let check = |body: &str| {
+        let mut consumer = VirtualPackage::new(Unit::Lib);
+        consumer.entry = "pkg/app.ril".into();
+        consumer.insert(
+            "pkg/app.ril".into(),
+            format!("use dep/lib\n{body}\n").into_bytes(),
+        );
+        consumer.insert("dep/lib.rili".into(), wire.clone());
+        Driver.check(&consumer, Stage::Type).result.diagnostics
+    };
+    for good in [
+        "fn f() -> int { Lib::put(1, 1.0) }",
+        "fn f(x: Lib::Store<int, f64>) -> () {}",
+        "type Good = [Lib::Wrap<int>: int]",
+    ] {
+        let errors = check(good);
+        assert!(errors.is_empty(), "{good} produced {errors:?}");
+    }
+    for bad in [
+        "fn f() -> int { Lib::forwarded<f64>(1.0) }",
+        "fn f(x: Lib::Store<f32, int>) -> () {}",
+        "type Bad = [Lib::Wrap<f64>: int]",
+    ] {
+        let errors = check(bad);
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.code == Some(lang_source::diag::Code::E0328)),
+            "{bad} produced {errors:?}"
+        );
+    }
+    Ok(())
+}

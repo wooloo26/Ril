@@ -14,6 +14,57 @@ use crate::{
 };
 
 impl Checker<'_> {
+    fn record_key_argument(
+        &mut self,
+        env: &Env,
+        formal: DefinitionId,
+        actual: &GenericValue,
+        span: Span,
+    ) {
+        if !env.flags.shadow
+            && let GenericValue::Type(ty) = actual
+        {
+            self.key_arguments
+                .entry(formal)
+                .or_default()
+                .push((span, ty.clone()));
+        }
+    }
+
+    /// In a generic body, using K as a key constrains every instantiation of
+    /// K. Substitution may expose further parameters. Process each formal
+    /// once, after inference, independently of declaration order.
+    pub(crate) fn validate_key_arguments(&mut self) {
+        let mut uses = std::mem::take(&mut self.key_arguments);
+        let mut invalid = std::collections::BTreeSet::new();
+        loop {
+            let required: Vec<_> = uses
+                .keys()
+                .filter(|id| self.key_parameters.contains(id))
+                .copied()
+                .collect();
+            if required.is_empty() {
+                break;
+            }
+            for id in required {
+                for (span, ty) in uses.remove(&id).into_iter().flatten() {
+                    let actual = self.finalize(&ty);
+                    let env = Env::new(span.file, self.hir.module_scope(span.file));
+                    if !self.eligible_key(&env, &actual) {
+                        invalid.insert(span);
+                    }
+                }
+            }
+        }
+        for span in invalid {
+            self.error(
+                Code::E0328,
+                span,
+                "generic key argument does not support stable equality",
+            );
+        }
+    }
+
     pub(crate) fn type_arguments(
         &mut self,
         env: &mut Env,
@@ -79,6 +130,7 @@ impl Checker<'_> {
             };
             if !is_symbolic {
                 if let Some(param_id) = self.resolve(param.name.span) {
+                    self.record_key_argument(env, param_id, &value, span);
                     local.generics_mut().values.insert(param_id, value.clone());
                 }
                 if let GenericValue::Type(actual) = &value {
@@ -952,6 +1004,7 @@ impl Checker<'_> {
                 continue;
             };
             if let Some(argument) = supplied.get(&definition) {
+                self.record_key_argument(caller, definition, argument, span);
                 self.validate_static_checks(&mut local, param, argument, span);
             }
             if let Some(GenericValue::Type(actual)) = supplied.get(&definition) {
@@ -1016,6 +1069,7 @@ impl Checker<'_> {
                 continue;
             };
             if let Some(argument) = supplied.get(&definition) {
+                self.record_key_argument(caller, definition, argument, span);
                 self.validate_static_checks(&mut local, param, argument, span);
             }
             if let Some(GenericValue::Type(actual)) = supplied.get(&definition) {

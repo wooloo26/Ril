@@ -97,6 +97,7 @@ fn check_impl(
     for (env, ty, span) in std::mem::take(&mut ck.pending_clone_checks) {
         ck.check_clone(&env, &ty, span, false);
     }
+    ck.validate_key_arguments();
     ck.check_resource_privacy();
     let mut diagnostics = std::mem::take(&mut ck.diagnostics);
     // A refined payload can be checked both at construction and on the
@@ -302,6 +303,7 @@ fn check_impl(
         via_callable_coercions,
         callable_expectations,
         named_call_arguments,
+        key_parameters,
         slice_view_coercions,
         closure_consumed_linear,
         interrupt_fns,
@@ -343,6 +345,7 @@ fn check_impl(
         via_callable_coercions,
         callable_expectations,
         named_call_arguments,
+        key_parameters,
         slice_view_coercions,
         closure_consumed_linear,
         interrupt_fns,
@@ -803,6 +806,8 @@ pub(super) struct Checker<'a> {
     pub(super) guards: RecursionGuards<'a>,
     pub(super) proof_scratch: ProofScratch,
     pub(super) implicit_exits: Vec<ImplicitExits>,
+    pub(super) key_parameters: HashSet<DefinitionId>,
+    pub(super) key_arguments: BTreeMap<DefinitionId, Vec<(Span, Ty)>>,
     pub(super) pending_clone_checks: Vec<(Env, Ty, Span)>,
     pub(super) pending_infer_checks: Vec<PendingInferCheck>,
     pub(super) reachable_stdlib: Option<HashSet<DefinitionId>>,
@@ -832,6 +837,8 @@ impl<'a> Checker<'a> {
             diagnostics: Vec::new(),
             types: CowMap::new(),
             generic_arguments: CowMap::new(),
+            key_parameters: imported.key_parameters.clone(),
+            key_arguments: BTreeMap::new(),
             bindings: CowMap::new(),
             callables: CowBTreeMap::new(),
             navigation_values: CowMap::new(),
@@ -1038,9 +1045,7 @@ impl<'a> Checker<'a> {
                 }
                 PendingInferCheck::MapKey { env, key, span } => {
                     let norm_k = self.normalize(&key);
-                    if !self.contains_infer(&norm_k)
-                        && !self.eligible_key(&env, &norm_k, &mut HashSet::new())
-                    {
+                    if !self.contains_infer(&norm_k) && !self.eligible_key(&env, &norm_k) {
                         self.error(Code::E0328, span, "invalid map key type");
                     }
                 }
@@ -1180,6 +1185,8 @@ impl<'a> Checker<'a> {
             diagnostics: Vec::new(),
             types: CowMap::borrowed(&program.types),
             generic_arguments: CowMap::borrowed(&program.staging.static_generic_arguments),
+            key_parameters: HashSet::new(),
+            key_arguments: BTreeMap::new(),
             bindings: CowMap::borrowed(&program.bindings),
             callables: CowBTreeMap::borrowed(&program.callables),
             navigation_values: CowMap::borrowed(&program.navigation_values),

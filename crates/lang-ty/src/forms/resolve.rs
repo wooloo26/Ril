@@ -129,7 +129,7 @@ impl Checker<'_> {
             Type::Map(key, mode, item) => {
                 let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                 let key = self.type_expr(env, *key);
-                if !self.eligible_key(env, &key, &mut HashSet::new()) {
+                if !self.eligible_key(env, &key) {
                     self.error(
                         Code::E0328,
                         node.span,
@@ -964,7 +964,7 @@ impl Checker<'_> {
                             return Ty::Unknown;
                         }
                         let elem = arg0(self, env);
-                        if !self.eligible_key(env, &elem, &mut HashSet::new()) {
+                        if !self.eligible_key(env, &elem) {
                             self.error(
                                 Code::E0328,
                                 path.span,

@@ -39,7 +39,6 @@ pub(super) struct CallEffectSite<'a> {
     call: &'a Callable,
     generics: &'a HashMap<DefinitionId, crate::GenericValue>,
     def_id: Option<DefinitionId>,
-    result: &'a Ty,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -457,7 +456,6 @@ impl Checker<'_> {
                 call: &call,
                 generics: &generics,
                 def_id: Some(target_id),
-                result: &result,
             },
             args,
             &bound.arg_by_formal,
@@ -1006,7 +1004,6 @@ impl Checker<'_> {
                 call: &call,
                 generics: &generics,
                 def_id,
-                result: &result,
             },
             args,
             &bound.arg_by_formal,

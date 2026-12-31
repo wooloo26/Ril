@@ -134,6 +134,8 @@ pub struct Declaration {
 pub struct Generic {
     pub name: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_key: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_effect: bool,
     pub bounds: Vec<String>,
     pub guards: Vec<String>,
@@ -585,24 +587,41 @@ impl Interface {
                                 || port_attrs.must_inspect
                                 || port_attrs.opaque
                                 || port_attrs.no_borrow)
-                                .then(|| ImportedTypeMeta {
-                                    writable: writable_kind.clone(),
-                                    inherent_live: inherent_live_kind.clone(),
-                                    composite: composite_kind,
-                                    has_sealed_fields,
-                                    key_eligible: compute_key_eligible(program, &self_ty),
-                                    equatable: compute_equatable(program, &self_ty),
-                                    clonable: compute_clonable(program, &self_ty),
-                                    meta_exportable: compute_meta_exportable(program, &self_ty),
-                                    has_live_members: compute_has_live_members(program, &self_ty),
-                                    pure_data: program.is_pure_data_for_export(&self_ty),
-                                    flat_layout,
-                                    thread_local,
-                                    owns_params,
-                                    must_inspect: port_attrs.must_inspect,
-                                    opaque: port_attrs.opaque,
-                                    no_borrow: port_attrs.no_borrow,
-                                    covariant_params,
+                                .then(|| {
+                                    let (key_eligible, key_components) =
+                                        program.key_eligibility(&self_ty, &param_ids);
+                                    ImportedTypeMeta {
+                                        writable: writable_kind.clone(),
+                                        inherent_live: inherent_live_kind.clone(),
+                                        composite: composite_kind,
+                                        has_sealed_fields,
+                                        key_eligible,
+                                        key_components,
+                                        key_parameters: param_ids
+                                            .iter()
+                                            .enumerate()
+                                            .filter_map(|(index, id)| {
+                                                id.is_some_and(|id| {
+                                                    program.key_parameters.contains(&id)
+                                                })
+                                                .then_some(index)
+                                            })
+                                            .collect(),
+                                        equatable: compute_equatable(program, &self_ty),
+                                        clonable: compute_clonable(program, &self_ty),
+                                        meta_exportable: compute_meta_exportable(program, &self_ty),
+                                        has_live_members: compute_has_live_members(
+                                            program, &self_ty,
+                                        ),
+                                        pure_data: program.is_pure_data_for_export(&self_ty),
+                                        flat_layout,
+                                        thread_local,
+                                        owns_params,
+                                        must_inspect: port_attrs.must_inspect,
+                                        opaque: port_attrs.opaque,
+                                        no_borrow: port_attrs.no_borrow,
+                                        covariant_params,
+                                    }
                                 });
                             let body = if is_sealed_payload {
                                 let base = match (&decl.definition, &writable_kind, composite_kind)
@@ -1557,6 +1576,11 @@ fn single_generic(program: &TypedProgram, ast: &Ast, param: &GenericParam) -> Ge
     guards.dedup();
     Generic {
         name: param.name.value.clone(),
+        requires_key: program
+            .hir
+            .resolve(param.name.span)
+            .and_then(Resolution::definition)
+            .is_some_and(|id| program.key_parameters.contains(&id)),
         is_effect: param.is_effect,
         bounds,
         guards,
@@ -1672,52 +1696,6 @@ fn collect_eval_items(
         );
     }
     items
-}
-
-fn compute_key_eligible(program: &TypedProgram, ty: &Ty) -> bool {
-    fn walk(
-        program: &TypedProgram,
-        ty: &Ty,
-        seen: &mut std::collections::HashSet<lang_hir::DefinitionId>,
-    ) -> bool {
-        let immutable = |m: &lang_ty::Member| m.mode == lang_ty::MemberMode::PLAIN;
-        match ty {
-            Ty::Refined(base, _) => walk(program, base, seen),
-            Ty::F32 | Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) | Ty::Entity(_) => false,
-            Ty::Array(m) => immutable(m) && walk(program, &m.ty, seen),
-            Ty::Map(k, v) => immutable(v) && walk(program, k, seen) && walk(program, &v.ty, seen),
-            Ty::Set(e) => walk(program, e, seen),
-            Ty::Record(fields, open) => {
-                !open
-                    && fields
-                        .values()
-                        .all(|m| immutable(m) && walk(program, &m.ty, seen))
-            }
-            Ty::Tuple(items) => items
-                .iter()
-                .all(|m| immutable(m) && walk(program, &m.ty, seen)),
-            Ty::Adt(adt) if seen.insert(adt.definition) => {
-                let res = if adt.is_linear {
-                    false
-                } else if adt.kind == lang_ty::AdtKind::Sum {
-                    program
-                        .sum_variant_payloads_instantiated(adt)
-                        .is_none_or(|ps| ps.iter().all(|p| walk(program, p, seen)))
-                } else {
-                    program
-                        .nominal_layout(adt)
-                        .is_none_or(|rep| walk(program, &rep, seen))
-                };
-                if !adt.arguments.is_empty() {
-                    seen.remove(&adt.definition);
-                }
-                res
-            }
-            Ty::Unknown => false,
-            _ => true,
-        }
-    }
-    walk(program, ty, &mut std::collections::HashSet::new())
 }
 
 fn compute_equatable(program: &TypedProgram, ty: &Ty) -> bool {

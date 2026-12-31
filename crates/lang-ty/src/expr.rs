@@ -9,7 +9,7 @@ mod sums;
 
 pub(crate) use composites::{MappedRecordSpec, MappedSpec};
 
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 use lang_source::{
     diag::Code,
@@ -502,7 +502,7 @@ impl Checker<'_> {
                                 span,
                             });
                     }
-                } else if !self.eligible_key(env, &norm_key, &mut HashSet::new()) {
+                } else if !self.eligible_key(env, &norm_key) {
                     self.error(Code::E0328, span, "invalid map key type");
                 }
                 Ty::Map(Box::new(key), Box::new(member))

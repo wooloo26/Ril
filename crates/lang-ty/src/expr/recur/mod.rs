@@ -2421,7 +2421,7 @@ impl Checker<'_> {
                         span,
                     });
             }
-        } else if !self.eligible_key(env, &norm_key, &mut std::collections::HashSet::new()) {
+        } else if !self.eligible_key(env, &norm_key) {
             self.error(Code::E0328, span, "invalid map key type");
         }
 

@@ -1373,3 +1373,35 @@ type(sub) nom Queue<T>(fn(T) -> ())
 fn make<T>(x: T) -> Queue<(Nat, T)> { Queue::(\_ -> ()) }
 fn consume<T>(q: Queue<(int, T)>) -> () {}
 fn bad() -> () { make(1) |> consume() }
+
+-- @case indirect_map_key_checked_at_generic_call compile-fail E0328
+fn build<T>(x: T) -> new [T: int] { [x: 1] }
+fn bad() -> () { let _ = build(0.0 / 0.0) }
+
+-- @case key_constraint_follows_forwarding_in_declaration_order compile-fail E0328
+fn bad() -> () { let _ = forward<f64>(0.0 / 0.0) }
+fn forward<T>(x: T) -> int { count(x) }
+fn count<K>(x: K) -> int { let table = [x: 1]; len(table) }
+
+-- @case key_constraint_on_map_capacity compile-fail E0328
+fn bad() -> () { let _ = Map::with_capacity<f64, int>(1) }
+
+-- @case key_constraint_on_set_capacity compile-fail E0328
+fn bad() -> () { let _ = Set::with_capacity<f32>(1) }
+
+-- @case key_constraint_in_set_wrapper compile-fail E0328
+fn make<K>() -> new Set<K> { Set::create<K>() }
+fn bad() -> () { let _ = make<f64>() }
+
+-- @case key_constraint_in_refined_float compile-fail E0328
+use std/float
+type Invalid = [f64 |> Float::Finite: int]
+
+-- @case key_constraint_in_nested_argument compile-fail E0328
+type nom Wrap<T>(T)
+type Invalid = [Wrap<Wrap<f64>>: int]
+
+-- @case generic_keys_allow_floats_in_value_or_phantom_positions compile-pass
+type nom Phantom<T>(int)
+fn make<K, V>(key: K, value: V) -> new [K: V] { [key: value] }
+fn good(p: Phantom<f64>) -> new [Phantom<f64>: f64] { make(p, 2.5) }

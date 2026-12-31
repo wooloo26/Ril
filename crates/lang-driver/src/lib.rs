@@ -613,8 +613,13 @@ impl Compiler {
         }
 
         hir_prog.set_resource_context(build_resource_context(pkg, interface_blobs));
-        let imported_tables =
-            build_imported_tables(&hir_prog, &must_consume, &must_consume_params, &type_meta);
+        let imported_tables = build_imported_tables(
+            &hir_prog,
+            &prepared.imports,
+            &must_consume,
+            &must_consume_params,
+            &type_meta,
+        );
         let (typed, type_diags) =
             ty::check_partial_with_imports(hir_prog, pkg.budget, imported_tables);
         diagnostics.extend(type_diags);
@@ -748,8 +753,13 @@ impl Compiler {
         let had_hir_errors = !hir_diags.is_empty();
         diagnostics.extend(hir_diags);
         hir_prog.set_resource_context(build_resource_context(pkg, interface_blobs));
-        let imported_tables =
-            build_imported_tables(&hir_prog, &must_consume, &must_consume_params, &type_meta);
+        let imported_tables = build_imported_tables(
+            &hir_prog,
+            &imports,
+            &must_consume,
+            &must_consume_params,
+            &type_meta,
+        );
         let (typed, type_diags) =
             ty::check_partial_with_imports(hir_prog, pkg.budget, imported_tables);
         let had_type_errors = !type_diags.is_empty();
@@ -1017,6 +1027,7 @@ impl Driver {
 
 fn build_imported_tables(
     program: &Program,
+    imports: &BTreeMap<String, Export>,
     must_consume: &BTreeSet<String>,
     must_consume_params: &BTreeMap<String, Vec<usize>>,
     type_meta: &BTreeMap<String, ty::ImportedTypeMeta>,
@@ -1049,6 +1060,45 @@ fn build_imported_tables(
             })
             .collect();
     }
+    // Parameter names are local to the importing HIR. Match the exported
+    // positions against its declarations instead of serializing definition IDs.
+    if !imports.is_empty() || !type_meta.is_empty() {
+        for (id, def) in program.definitions() {
+            let Some(stmt) = def.stmt else { continue };
+            if !program.file(def.name.span.file).is_interface() {
+                continue;
+            }
+            let mut require = |param: &lang_syntax::syntax::GenericParam| {
+                if let Some(id) = program
+                    .resolve(param.name.span)
+                    .and_then(hir::Resolution::definition)
+                {
+                    tables.key_parameters.insert(id);
+                }
+            };
+            match &program.ast_for(id).stmt(stmt).value.kind {
+                lang_syntax::syntax::StmtKind::Function(f)
+                    if let Some(export) = imports.get(&program.export_name(id)) =>
+                {
+                    for (param, generic) in f.generics.iter().zip(&export.generics) {
+                        if generic.requires_key {
+                            require(param);
+                        }
+                    }
+                }
+                lang_syntax::syntax::StmtKind::Type(decl)
+                    if let Some(meta) = tables.type_meta.get(&id) =>
+                {
+                    for &index in &meta.key_parameters {
+                        if let Some(param) = decl.type_params().get(index) {
+                            require(param);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     tables
 }
 
@@ -1061,8 +1111,13 @@ fn check_types(
     must_consume_params: &BTreeMap<String, Vec<usize>>,
     type_meta: &BTreeMap<String, ty::ImportedTypeMeta>,
 ) -> Result<(TypedProgram, access::ImportedAccess), Vec<Diagnostic>> {
-    let imported_tables =
-        build_imported_tables(&program, must_consume, must_consume_params, type_meta);
+    let imported_tables = build_imported_tables(
+        &program,
+        &imports,
+        must_consume,
+        must_consume_params,
+        type_meta,
+    );
     let typed = ty::check_with_imports(program, budget, imported_tables)?;
     let mut imported_access = access::ImportedAccess::default();
     if !imports.is_empty() {

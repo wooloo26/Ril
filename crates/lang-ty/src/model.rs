@@ -774,6 +774,12 @@ pub struct ImportedTypeMeta {
     pub has_sealed_fields: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub key_eligible: bool,
+    /// Positions used in a key inside the sealed representation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_parameters: Vec<usize>,
+    /// Positions whose equality matters when the whole type is used as a key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_components: Vec<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub equatable: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

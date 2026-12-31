@@ -650,57 +650,83 @@ impl Checker<'_> {
         }
     }
 
-    pub(crate) fn eligible_key(
-        &mut self,
-        env: &Env,
-        ty: &Ty,
-        seen: &mut HashSet<DefinitionId>,
-    ) -> bool {
+    pub(crate) fn eligible_key(&mut self, env: &Env, ty: &Ty) -> bool {
+        self.key_shape(env, ty, &mut Vec::new())
+    }
+
+    fn key_shape(&mut self, env: &Env, ty: &Ty, active: &mut Vec<Arc<crate::Adt>>) -> bool {
         let immutable = |m: &Member| m.mode == crate::MemberMode::PLAIN;
         match self.normalize(ty) {
+            Ty::Refined(base, _) => self.key_shape(env, &base, active),
+            Ty::Literal(value) => self.key_shape(env, &Ty::literal_base(&value), active),
             Ty::F32 | Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) | Ty::Entity(_) => false,
             Ty::Infer(id) if self.is_float_infer(id) => false,
-            Ty::Array(member) => immutable(&member) && self.eligible_key(env, &member.ty, seen),
+            Ty::Param(id) => {
+                if !env.flags.shadow {
+                    self.key_parameters.insert(id);
+                }
+                true
+            }
+            Ty::Array(member) => immutable(&member) && self.key_shape(env, &member.ty, active),
             Ty::Map(key, member) => {
                 immutable(&member)
-                    && self.eligible_key(env, &key, seen)
-                    && self.eligible_key(env, &member.ty, seen)
+                    && self.key_shape(env, &key, active)
+                    && self.key_shape(env, &member.ty, active)
             }
-            Ty::Set(elem) => self.eligible_key(env, &elem, seen),
+            Ty::Set(elem) => self.key_shape(env, &elem, active),
             Ty::Record(fields, open) => {
                 !open
                     && fields
                         .values()
-                        .all(|member| immutable(member) && self.eligible_key(env, &member.ty, seen))
+                        .all(|m| immutable(m) && self.key_shape(env, &m.ty, active))
             }
             Ty::Tuple(items) => items
                 .iter()
-                .all(|member| immutable(member) && self.eligible_key(env, &member.ty, seen)),
-            Ty::Adt(adt) if seen.insert(adt.definition) => {
-                let result = if adt.is_linear {
-                    false
-                } else if adt.kind == AdtKind::Sum {
+                .all(|m| immutable(m) && self.key_shape(env, &m.ty, active)),
+            Ty::Adt(adt) => {
+                if adt.is_linear {
+                    return false;
+                }
+                if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                    if !meta.key_eligible {
+                        return false;
+                    }
+                    let components = meta.key_components.clone();
+                    return components.into_iter().all(|index| {
+                        matches!(adt.arguments.get(index),
+                        Some(GenericValue::Type(inner)) if self.key_shape(env, inner, active))
+                    });
+                }
+                if active.iter().any(|outer| **outer == *adt) {
+                    return true;
+                }
+                if crate::is_active_adt_cycle(active, &adt) {
+                    return false;
+                }
+                active.push(adt.clone());
+                let result = if adt.kind == AdtKind::Sum {
                     let variants = self.sum_variants(&adt);
-                    if variants.is_empty()
-                        && let Some(meta) = self.imported.type_meta.get(&adt.definition)
-                    {
-                        meta.key_eligible
-                    } else {
-                        variants
+                    let plain = self
+                        .adts
+                        .sum_variant_member_modes
+                        .get(&adt.definition)
+                        .is_none_or(|cases| {
+                            cases
+                                .values()
+                                .flatten()
+                                .all(|mode| *mode == crate::MemberMode::PLAIN)
+                        });
+                    plain
+                        && variants
                             .values()
                             .flatten()
-                            .all(|payload| self.eligible_key(env, payload, seen))
-                    }
+                            .all(|ty| self.key_shape(env, ty, active))
                 } else if let Some(ty) = self.representation(env, &adt) {
-                    self.eligible_key(env, &ty, seen)
-                } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
-                    meta.key_eligible
+                    self.key_shape(env, &ty, active)
                 } else {
                     true
                 };
-                if !adt.arguments.is_empty() {
-                    seen.remove(&adt.definition);
-                }
+                active.pop();
                 result
             }
             _ => true,
@@ -766,5 +792,24 @@ impl Checker<'_> {
             Ty::Refined(base, _) => self.meta_exportable(env, &base, seen),
             _ => true,
         }
+    }
+}
+
+impl crate::TypedProgram {
+    /// Summarize a sealed representation with the same rule used for a local key.
+    pub fn key_eligibility(&self, ty: &Ty, params: &[Option<DefinitionId>]) -> (bool, Vec<usize>) {
+        let mut checker = Checker::for_static_evaluation(self);
+        let scope = self.hir.prelude_scope();
+        let env = Env::new(self.hir.scope_file(scope), scope);
+        let eligible = checker.eligible_key(&env, ty);
+        let required = params
+            .iter()
+            .enumerate()
+            .filter_map(|(index, id)| {
+                id.is_some_and(|id| checker.key_parameters.contains(&id))
+                    .then_some(index)
+            })
+            .collect();
+        (eligible, required)
     }
 }

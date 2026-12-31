@@ -292,6 +292,8 @@ impl Checker<'_> {
         match self.normalize(ty) {
             Ty::F32 | Ty::F64 => true,
             Ty::Infer(id) if self.infer.float_infers.contains(&id) => true,
+            Ty::Param(id) if self.key_parameters.contains(&id) => false,
+            Ty::Refined(inner, _) => self.ty_contains_f64_rec(generics, &inner, seen),
             Ty::Domain(dom) => dom
                 .iter()
                 .any(|t| self.ty_contains_f64_rec(generics, t, seen)),
