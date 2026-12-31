@@ -659,3 +659,14 @@ fn array_find_map_and_heap_keyed_indexed() -> () {
     assert(Heap::Indexed::is_empty(ref ih))
     assert(!Heap::Indexed::contains(ref ih, id_e))
 }
+
+meta[Case]
+fn write_flat_wide_scalars_and_signed_limits() -> () {
+    let mut raw: [16]U8 = [for 0..16 -> 0]
+    let min: I64 = -9223372036854775808
+    assert_eq(expect_ok(Sys::write_flat(min, mut raw)), 8)
+    assert_eq(Endian::read_u64_le(ref raw, 0), 0x8000000000000000)
+    let half: f64 = 0.5
+    assert_eq(expect_ok(Sys::write_flat(half, mut raw, 8)), 8)
+    assert_eq(Endian::read_u64_le(ref raw, 8), 0x3FE0000000000000)
+}

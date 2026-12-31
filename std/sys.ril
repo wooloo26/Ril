@@ -202,6 +202,51 @@ meta fn flat_size<T |> Meta::Flat>() -> U62 {
     if s <= U62_MAX { s } else { 0 }
 }
 
+fn signed_word(value: I64) -> U64 {
+    if value >= 0 { return value }
+    let magnitude: U64 = if value == I64_MIN { I64_MAX + 1 } else { -value }
+    Bits::wrapping_sub_u64(0, magnitude)
+}
+
+mut fn put_byte(mut dst: [k]U8, offset: U62, value: U8) -> () where -> Len<dst> == Len<Pre<dst>> {
+    if offset < len(ref dst) { dst[offset] = value }
+}
+
+mut fn put_u16(mut dst: [k]U8, offset: U62, value: U16) -> () where -> Len<dst> == Len<Pre<dst>> {
+    if offset <= len(ref dst) - 2 { Endian::write_u16_le(mut dst, offset, value) }
+}
+
+mut fn put_u32(mut dst: [k]U8, offset: U62, value: U32) -> () where -> Len<dst> == Len<Pre<dst>> {
+    if offset <= len(ref dst) - 4 { Endian::write_u32_le(mut dst, offset, value) }
+}
+
+mut fn put_u64(mut dst: [k]U8, offset: U62, value: U64) -> () where -> Len<dst> == Len<Pre<dst>> {
+    if offset <= len(ref dst) - 8 { Endian::write_u64_le(mut dst, offset, value) }
+}
+
+mut fn write_scalar<T |> Meta::Flat>(
+    val: T,
+    mut dst: [k]U8,
+    offset: U62,
+) -> ()
+where -> Len<dst> == Len<Pre<dst>> {
+    meta match <T> {
+        <bool> -> put_byte(mut dst, offset, if val { 1 } else { 0 })
+        <U8> -> put_byte(mut dst, offset, val)
+        <I8> -> put_byte(mut dst, offset, if val < 0 { val + 256 } else { val })
+        <U16> -> put_u16(mut dst, offset, val)
+        <I16> -> put_u16(mut dst, offset, if val < 0 { val + 65536 } else { val })
+        <U32> -> put_u32(mut dst, offset, val)
+        <I32> -> put_u32(mut dst, offset, if val < 0 { val + (U32_MAX + 1) } else { val })
+        <U62> -> put_u64(mut dst, offset, val)
+        <U64> -> put_u64(mut dst, offset, val)
+        <I64> -> put_u64(mut dst, offset, signed_word(val))
+        <f32> -> put_u32(mut dst, offset, Float::to_bits_u32(val))
+        <f64> -> put_u64(mut dst, offset, Float::to_bits_u64(val))
+        _ -> meta Meta::compile_error("Sys::write_flat does not support this flat type")
+    }
+}
+
 mut fn write_inner<T |> Meta::Flat>(
     val: T,
     mut dst: [k]U8,
@@ -211,66 +256,6 @@ where -> Len<dst> == Len<Pre<dst>> {
     let total = len(ref dst)
     meta match <T> {
         <()> -> ()
-        <bool> ->
-            if offset < total {
-                dst[offset] = if val { 1 } else { 0 }
-            }
-        <U8> ->
-            if offset < total {
-                dst[offset] = val
-            }
-        <I8> ->
-            if offset < total {
-                dst[offset] = if val < 0 { val + 256 } else { val }
-            }
-        <U16> ->
-            if total >= 2 && offset <= total - 2 {
-                Endian::write_u16_le(mut dst, offset, val)
-            }
-        <I16> ->
-            if total >= 2 && offset <= total - 2 {
-                let u16 = if val < 0 { val + 65536 } else { val }
-                Endian::write_u16_le(mut dst, offset, u16)
-            }
-        <U32> ->
-            if total >= 4 && offset <= total - 4 {
-                Endian::write_u32_le(mut dst, offset, val)
-            }
-        <I32> ->
-            if total >= 4 && offset <= total - 4 {
-                let u32 = if val < 0 { val + (U32_MAX + 1) } else { val }
-                Endian::write_u32_le(mut dst, offset, u32)
-            }
-        <U62> ->
-            if total >= 8 && offset <= total - 8 {
-                Endian::write_u64_le(mut dst, offset, val)
-            }
-        <U64> ->
-            if total >= 8 && offset <= total - 8 {
-                Endian::write_u64_le(mut dst, offset, val)
-            }
-        <I64> ->
-            if total >= 8 && offset <= total - 8 {
-                let u: U64 = if val < 0 {
-                    let mag: U64 = if val == I64_MIN {
-                        I64_MAX + 1
-                    } else {
-                        -val
-                    }
-                    Bits::wrapping_sub_u64(0, mag)
-                } else {
-                    val
-                }
-                Endian::write_u64_le(mut dst, offset, u)
-            }
-        <f32> ->
-            if 4 <= total && offset <= total - 4 {
-                Endian::write_f32_le(mut dst, offset, val)
-            }
-        <f64> ->
-            if 8 <= total && offset <= total - 8 {
-                Endian::write_f64_le(mut dst, offset, val)
-            }
         <_::(.{ .. })> ->
             meta for Meta::fields(<T>) as f {
                 let foff = meta Meta::offset_of(<T>, f.key)
@@ -321,7 +306,7 @@ where -> Len<dst> == Len<Pre<dst>> {
             }
             let _ = field_off
         }
-        _ -> meta Meta::compile_error("Sys::write_flat does not support this flat type")
+        _ -> write_scalar(val, mut dst, offset)
     }
 }
 

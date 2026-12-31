@@ -588,3 +588,22 @@ meta[Test::Case, Test::tag("io")]
 fn sys_io_seek_read_at_write_at_truncate_and_size_on_c11() @io @no(gc) -> () {
     Test::assert(nogc_sys_io_random_access_kernel() == 0, "sys_io_random_access")
 }
+
+meta[Test::Case]
+fn flat_bytes_preserve_padding_offsets_and_short_destinations() @no(alloc) -> () {
+    let mut dst: [12]U8 = [for 0..12 -> 0xFF]
+    let pair: (I16, U32) = (-2, 0x11223344)
+    let Ok(n) = Sys::write_flat(pair, mut dst, 2) else { panic("tuple did not fit") }
+    Test::assert(n == 8)
+    Test::assert(dst[0] == 0xFF && dst[1] == 0xFF)
+    Test::assert(dst[2] == 0xFE && dst[3] == 0xFF)
+    Test::assert(dst[4] == 0 && dst[5] == 0)
+    Test::assert(Endian::read_u32_le(ref dst, 6) == 0x11223344)
+    Test::assert(dst[10] == 0xFF && dst[11] == 0xFF)
+    let Err(err) = Sys::write_flat(pair, mut dst, 5) else { panic("tuple should not fit") }
+    Test::assert(err == Sys::Format::Error::BufferTooSmall)
+    Test::assert(Endian::read_u32_le(ref dst, 6) == 0x11223344)
+    let f: f32 = 1.5
+    let Ok(_) = Sys::write_flat(f, mut dst) else { panic("f32 did not fit") }
+    Test::assert(Endian::read_u32_le(ref dst, 0) == 0x3FC00000)
+}
