@@ -3,6 +3,7 @@ mod calls;
 mod closures;
 mod control;
 mod effects;
+mod equality;
 mod expr;
 mod ffi_schema;
 mod loops;

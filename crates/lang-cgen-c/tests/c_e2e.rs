@@ -4884,3 +4884,66 @@ fn main() @io -> () {
     assert!(output.status.success(), "{output:?}");
     Ok(())
 }
+
+#[test]
+fn c_target_compares_flat_payloads_by_value_without_allocation() -> Result<(), String> {
+    let source = r#"
+use std/core::Ordering
+use std/test
+
+type nom Pair(.{ x: U32, y: I32, active: bool })
+type nom Sample(.{ value: f64, weight: f32 })
+type sum Event {
+    Empty
+    Value(U16)
+    Changed(Pair, Ordering)
+}
+
+fn pair(x: U32, y: I32, active: bool) -> Pair { Pair::(.{ x, y, active }) }
+fn wrap(x: U32) -> Event { Event::Changed(pair(x, -4, true), Ordering::Less) }
+fn same(a: Event, b: Event) -> bool { a == b }
+fn sample(value: f64, weight: f32) -> Sample { Sample::(.{ value, weight }) }
+fn equal(a: Sample, b: Sample) -> bool { a == b }
+fn result(v: U16) -> !<U16, Ordering> { Ok(v) }
+
+fn main() @no(alloc) -> () {
+    let a = wrap(42)
+    Test::assert(same(a, wrap(42)))
+    Test::assert(!same(a, wrap(43)))
+    Test::assert(!same(a, Event::Empty))
+    Test::assert(!same(Event::Value(42), a))
+    Test::assert(same(Event::Empty, Event::Empty))
+    Test::assert(!same(a, Event::Changed(pair(42, -4, true), Ordering::Equal)))
+    Test::assert(pair(1, -4, true) != pair(1, -4, false))
+    Test::assert(pair(1, -4, true) != pair(1, -3, true))
+    Test::assert(result(42) == Ok(42))
+    Test::assert(result(42) != Err(Ordering::Less))
+    let t: (U16, U8) = (65535, 1)
+    let same_t: (U16, U8) = (65535, 1)
+    Test::assert(t == same_t)
+    let z = Float::to_f32(0.0)
+    let nan = Float::to_f32(Float::NAN)
+    Test::assert(equal(sample(0.0, z), sample(-0.0, Float::to_f32(-0.0))))
+    Test::assert(!equal(sample(Float::NAN, z), sample(Float::NAN, z)))
+    Test::assert(!equal(sample(1.0, nan), sample(1.0, nan)))
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let options = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "flat_equality".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &options)
+        .map_err(|diags| format!("C emit failed: {diags:?}"))?;
+    let output = strict_compile_and_run(dir.path(), &[&artifacts.c_path], "flat_equality")?;
+    assert!(output.status.success(), "{output:?}");
+    Ok(())
+}

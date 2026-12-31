@@ -559,8 +559,17 @@ impl Builder<'_, '_> {
         let right_raw64 = self
             .expr_ty(right)
             .is_some_and(|t| self.raw64_int_kind(&t).is_some());
+        let equality =
+            if self.global.target.is_c() && matches!(bop, TirBinaryOp::Eq | TirBinaryOp::Ne) {
+                self.c_equality(left, right)
+            } else {
+                None
+            };
         let left = self.expr(left)?;
         let right = self.expr(right)?;
+        if let Some(layout) = equality {
+            return Ok(self.compare_flat_values(&layout, left, right, bop == TirBinaryOp::Eq));
+        }
         if left_is_str_or_bytes && matches!(bop, TirBinaryOp::Eq | TirBinaryOp::Ne) {
             let eq = self.runtime(RuntimeOp::BytesEq, vec![left, right]);
             return Ok(if bop == TirBinaryOp::Ne {
