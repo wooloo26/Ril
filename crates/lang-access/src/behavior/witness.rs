@@ -257,6 +257,17 @@ impl<'a> Collector<'a> {
             }
             let (direct_behaviors, behavior_inputs) = self.latent.summary(self.program, owner);
             let summary = BehaviorSummary {
+                may_io: self.analysis.inferred_io.contains(&fn_id)
+                    || self
+                        .analysis
+                        .summaries
+                        .get(&fn_id)
+                        .is_some_and(|s| s.effects.iter().any(|e| e == "io"))
+                    || self
+                        .program
+                        .callables
+                        .get(&fn_id)
+                        .is_some_and(|c| c.effects.iter().any(|e| e == "io")),
                 effect_conditions: self
                     .analysis
                     .effect_conditions
@@ -348,6 +359,7 @@ impl<'a> Collector<'a> {
             });
             let (direct_behaviors, behavior_inputs) = self.latent.summary(self.program, owner);
             let behavior = BehaviorSummary {
+                may_io:self.program.types.get(span).is_some_and(|ty|matches!(ty.base_ty(),lang_ty::Ty::Callable(c) if c.effects.iter().any(|e|e=="io"))),
                 effect_conditions: Vec::new(),
                 may_gc: closure_may_gc,
                 may_alloc: closure_may_gc

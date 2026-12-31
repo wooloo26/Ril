@@ -573,7 +573,7 @@ impl<'program> Analyzer<'program> {
                             charge: true,
                         },
                     );
-                    self.condition_range(first, span, &crate::guard::Guard::default());
+                    self.condition_range(first, span, &Default::default());
                     if cb_unhandled {
                         for ((_, other_mode, other_val), &other_span) in
                             values.iter().zip(value_spans)
@@ -1034,7 +1034,7 @@ impl<'program> Analyzer<'program> {
                     } else {
                         crate::EffectSubject::Row(index)
                     };
-                    let when = self.published_guard(owner, subject, span);
+                    let when = self.published_guard(owner, subject);
                     if direct_row && when.is_none() && !summary.direct_effect_rows.contains(&index)
                     {
                         continue;

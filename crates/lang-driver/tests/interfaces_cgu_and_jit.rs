@@ -1478,3 +1478,55 @@ pub fn wrap(n:int) -> .{ run: fn() -> int } { .{ run: \-> if n>1 { panic("active
         ],
     )
 }
+
+#[test]
+fn imported_row_activations_compose_with_callback_preconditions() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub eff Hit { fn get() -> int }
+pub fn action(x:int) @Hit -> int { if x > 0 { Hit::get() } else { 0 } }
+pub fn invoke<@E>(n: int, f: fn(int) @E -> int) @E -> int { f(n) }
+pub fn indirect<@E>(n: int, f: fn(int) @E -> int) @E -> int { invoke(n + 1, f) }
+pub fn opened(n: int, f: fn(int) @.. -> int) -> int { f(n) }
+pub fn direct(n: int, f: fn(int) @Hit -> int) @Hit -> int { f(n) }
+"#,
+        &[
+            (
+                "fn test() @no(Lib::Hit) -> int { Lib::indirect(-1, Lib::action) }",
+                None,
+            ),
+            (
+                "fn test() @no(Lib::Hit) -> int { Lib::indirect(0, Lib::action) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(Lib::Hit) -> int { Lib::direct(0, Lib::action) }",
+                None,
+            ),
+            (
+                "fn test() @no(Lib::Hit) -> int { Lib::direct(1, Lib::action) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test() @no(Lib::Hit) -> int { Lib::opened(0, Lib::action) }",
+                None,
+            ),
+            (
+                "fn test() @no(Lib::Hit) -> int { Lib::opened(1, Lib::action) }",
+                Some("E0628"),
+            ),
+            (
+                "fn test(n: int) @no(Lib::Hit) -> int { Lib::opened(n, Lib::action) }",
+                Some("E0628"),
+            ),
+            (
+                r#"fn test() @no(panic) -> int { with Lib::Hit::get = \-> panic("unreachable"); Lib::invoke(0, Lib::action) }"#,
+                None,
+            ),
+            (
+                r#"fn test() @no(panic) -> int { with Lib::Hit::get = \-> panic("active"); Lib::invoke(1, Lib::action) }"#,
+                Some("E0628"),
+            ),
+        ],
+    )
+}

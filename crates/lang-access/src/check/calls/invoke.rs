@@ -861,7 +861,7 @@ impl<'p> Analyzer<'p> {
                             formal_open_effects,
                         ),
                     );
-                    self.condition_range(start, span, &crate::guard::Guard::default());
+                    self.condition_range(start, span, &Default::default());
                 }
             }
         }

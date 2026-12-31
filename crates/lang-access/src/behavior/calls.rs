@@ -724,12 +724,20 @@ impl<'a> Collector<'a> {
             detail: None,
             follow_premise: Some(0),
         };
-        let ctl_handled = self.callee_ctl_all_handled(ctx, def_id, call_span);
         for kind in BKind::ALL {
-            if kind == BKind::GcAlloc && ctx.arena_depth > 0 || kind == BKind::Ctl && ctl_handled {
+            if kind == BKind::GcAlloc && ctx.arena_depth > 0 {
                 continue;
             }
+            let start = self.rules.len();
             self.link_in_ctx(Owner::Fn(def_id), ctx, kind, origin.clone());
+            if kind == BKind::Ctl
+                && !ctx.handlers.is_empty()
+                && let Some(residual) = self.analysis.outward_control.get(&call_span)
+            {
+                for index in start..self.rules.len() {
+                    self.rule_guards.insert(index, residual.clone());
+                }
+            }
         }
         // When calling a generic/allocating helper inside `Sys::Arena::{fixed, frame, scoped}` with a
         // non-flat concrete return type (e.g. `Array::repeat("hi", 4)`), do NOT absorb its
@@ -857,42 +865,5 @@ impl<'a> Collector<'a> {
             .get(&span)
             .cloned()
             .unwrap_or_else(|| args.iter().copied().map(Some).collect())
-    }
-
-    fn callee_ctl_all_handled(&self, ctx: &WalkCtx, def_id: DefinitionId, site: Span) -> bool {
-        if ctx.handlers.is_empty() {
-            return false;
-        }
-        let Some(callable) = self.program.callables.get(&def_id) else {
-            return false;
-        };
-        if callable.open_effects
-            || !callable.effect_vars.is_empty()
-            || !callable.effect_infers.is_empty()
-        {
-            return false;
-        }
-        self.applied_labels(def_id, site).iter().all(|eff| {
-            if !self.program.effect_has_ctl(eff) {
-                return true;
-            }
-            let Some(eff_def) = self.program.effect_definition(eff) else {
-                return false;
-            };
-            let ctl_ops: Vec<_> = self
-                .program
-                .hir
-                .effect_operations(eff_def)
-                .filter(|&op_id| self.program.hir.is_ctl_operation(op_id))
-                .collect();
-            if ctl_ops.is_empty() {
-                return false;
-            }
-            ctl_ops.into_iter().all(|op_id| {
-                ctx.handlers
-                    .iter()
-                    .any(|(k, _, _)| k.id == op_id && &k.effect == eff)
-            })
-        })
     }
 }

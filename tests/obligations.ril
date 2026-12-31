@@ -7237,3 +7237,95 @@ mut fn get_or_add(mut values: [int: int], key: int) -> int where -> in(key, valu
 ref fn read_only(ref values: [int: int], key: int) -> int where -> in(key, values) {
     values?[key] ?? 42
 }
+
+-- @case abstract_row_requires_input_exclusion_for_io compile-fail E0628
+fn run<@E>(f: fn() @E -> int) @E @no(io) -> int { f() }
+
+-- @case abstract_row_requires_input_exclusion_for_named_effect compile-fail E0628
+eff Hit { fn mark() -> int }
+fn run<@E>(f: fn() @E -> int) @E @no(Hit) -> int { f() }
+
+-- @case abstract_row_preserves_exclusions_and_inactive_inputs compile-pass
+fn run<@E>(f: fn() @E @no(io) -> int) @E @no(io) -> int { f() }
+fn opened(f: fn() @.. @no(io) -> int) @no(io) -> int { f() }
+fn call<@E>(enabled: bool, f: fn() @E -> int) @E -> int { if enabled { f() } else { 0 } }
+fn skip<@E>(f: fn() @E -> int) @no(io) -> int { call(false, f) }
+
+-- @case callback_site_condition_controls_named_effect_and_handler compile-pass
+eff Hit { fn get() -> int }
+fn action(x: int) @Hit -> int { if x > 0 { Hit::get() } else { 0 } }
+fn invoke<@E>(n: int, f: fn(int) @E -> int) @E -> int { f(n) }
+fn indirect<@E>(n: int, f: fn(int) @E -> int) @E -> int { invoke(n + 1, f) }
+fn direct(n: int, f: fn(int) @Hit -> int) @Hit -> int { f(n) }
+fn opened(n: int, f: fn(int) @.. -> int) -> int { f(n) }
+fn installed(n: int) -> int { with Hit::get = \-> panic("active"); invoke(n, action) }
+fn safe() @no(Hit, panic) -> int {
+    indirect(-1, action) + direct(0, action) + opened(0, action) + installed(0)
+}
+
+-- @case callback_site_condition_keeps_reachable_named_effect compile-fail E0628
+eff Hit { fn get() -> int }
+fn action(x: int) @Hit -> int { if x > 0 { Hit::get() } else { 0 } }
+fn invoke<@E>(n: int, f: fn(int) @E -> int) @E -> int { f(n) }
+fn bad() @no(Hit) -> int { invoke(1, action) }
+
+-- @case callback_site_condition_keeps_reachable_handler compile-fail E0628
+eff Hit { fn get() -> int }
+fn action(x: int) @Hit -> int { if x > 0 { Hit::get() } else { 0 } }
+fn invoke<@E>(n: int, f: fn(int) @E -> int) @E -> int { f(n) }
+fn bad() @no(panic) -> int { with Hit::get = \-> panic("active"); invoke(1, action) }
+
+-- @case shared_effect_rows_select_the_invoked_callable compile-pass
+eff Clock { fn now() -> int }
+fn run<@E>(yes: bool, a: fn() @E -> int, b: fn() @E -> int) @E -> int {
+    if yes { a() } else { b() }
+}
+fn read() @Clock -> int { Clock::now() }
+fn pure() -> int { 42 }
+fn safe() @no(Clock) -> int { run<@Clock>(true, pure, read) }
+
+-- @case shared_effect_rows_propagate_unknown_choice compile-fail E0628
+eff Clock { fn now() -> int }
+fn run<@E>(yes: bool, a: fn() @E -> int, b: fn() @E -> int) @E -> int {
+    if yes { a() } else { b() }
+}
+fn read() @Clock -> int { Clock::now() }
+fn pure() -> int { 42 }
+fn unknown(b: bool) @no(Clock) -> int { run<@Clock>(b, pure, read) }
+
+-- @case applied_control_row_is_discharged_by_matching_handler compile-pass
+eff Pause { fn pause() @ctl -> () }
+fn run<@E>(f: fn() @E -> ()) @E -> () { f() }
+fn opened(f: fn() @.. -> ()) -> () { f() }
+fn local() @no(ctl) -> () {
+    with @ctl Pause::pause = \k -> Ctl::resume(k)
+    run(Pause::pause)
+    opened(Pause::pause)
+}
+
+-- @case applied_control_row_stays_live_under_unrelated_handler compile-fail E0628
+eff Pause { fn pause() @ctl -> () }
+eff Other { fn suspend() @ctl -> () }
+fn opened(f: fn() @.. -> ()) -> () { f() }
+fn wrong() @Pause @no(ctl) -> () {
+    with @ctl Other::suspend = \k -> Ctl::resume(k)
+    opened(Pause::pause)
+}
+
+-- @case open_callback_activates_local_handler compile-fail E0628
+eff Hit { fn get() -> int }
+fn opened(f: fn() @.. -> int) -> int { f() }
+fn active() @no(panic) -> int {
+    with Hit::get = \-> panic("handler")
+    opened(\-> Hit::get())
+}
+
+-- @case open_callback_guarded_handler_charges_only_live_path compile-pass
+eff Hit { fn get() -> int }
+fn opened(f: fn() @.. -> int) -> int { f() }
+fn run(n: int) @Hit -> int { if n > 0 { Hit::get() } else { 1 } }
+fn optional(n: int) -> int {
+    with Hit::get = \-> panic("handler")
+    opened(\-> run(n))
+}
+fn skipped() @no(panic) -> int { optional(0) }

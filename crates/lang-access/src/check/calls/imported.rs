@@ -235,7 +235,6 @@ impl<'program> Analyzer<'program> {
                 let guard = self.imported_condition(
                     function.name.span,
                     crate::EffectSubject::Invoke(*position),
-                    span,
                 );
                 if invoked {
                     let first = self.rules.len();
@@ -620,7 +619,7 @@ impl<'program> Analyzer<'program> {
         {
             let start = self.rules.len();
             self.use_effect(ctx, ledger, obligation, span, None);
-            let guard = self.imported_condition(owner, subject, span);
+            let guard = self.imported_condition(owner, subject);
             self.condition_range(start, span, &guard);
         }
     }

@@ -656,8 +656,16 @@ pub enum EffectSubject {
     Invoke(usize),
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EffectInput {
+    pub parameter: usize,
+    pub arguments: Arguments<ProofAtom>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectCondition {
     pub subject: EffectSubject,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<EffectInput>,
     pub when: Condition,
 }

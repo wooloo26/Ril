@@ -319,7 +319,11 @@ impl Graph {
                 let origin = RuleOrigin {
                     at: step.site,
                     call: None,
-                    cause: Some(WitnessCause::IndirectCall),
+                    // A callback chosen by the implementation contributes
+                    // its concrete allocation cost. A handler selected by
+                    // an argument's effect row remains polymorphic.
+                    cause: (premise.is_none() || !source.via_handlers.is_empty())
+                        .then_some(WitnessCause::IndirectCall),
                     detail: Some("invocation through a callable or continuation".to_owned()),
                     follow_premise: premise.map(|_| 0),
                 };

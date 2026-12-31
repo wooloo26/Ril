@@ -484,7 +484,7 @@ struct Analyzer<'a> {
     checked_defers: BTreeSet<Span>,
     generic_linear_calls: Vec<GenericLinearCall>,
     effect_sites: BTreeMap<(Span, String), Span>,
-    effect_origins: BTreeMap<usize, (Span, crate::guard::Guard)>,
+    effect_origins: BTreeMap<usize, (Span, conditional::Activation)>,
     hole_contexts: BTreeMap<Span, super::HoleAccessInfo>,
 }
 
@@ -1082,6 +1082,9 @@ fn analyze_with_mode_inner(
     };
     for function in functions {
         let summary = analyzer.finish_function(&facts, &function);
+        if analyzer.check_abstract_effects(&function, &effect_conditions) {
+            analysis.inferred_io.insert(function.id);
+        }
         let guards = analyzer.published_conditions(&function, &effect_conditions);
         if !guards.is_empty() {
             analysis.effect_conditions.insert(function.id, guards);
@@ -1446,7 +1449,7 @@ fn analyze_with_mode_inner(
                 .summaries
                 .get(&def_id)
                 .is_some_and(|s| s.effect_uses.iter().any(|u| u.effect == "io"));
-            declared || exercised
+            declared || exercised || analysis.inferred_io.contains(&def_id)
         };
         if !mains.is_empty() {
             for (def_id, span) in mains {

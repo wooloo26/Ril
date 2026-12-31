@@ -135,6 +135,10 @@ pub struct ExecutionFacts {
     /// Each argument is recorded at its evaluation point in declaration order.
     pub arguments: HashMap<Span, Arguments>,
     pub parameters: HashMap<Span, Parameters>,
+    /// The formal being invoked and the source of each callable argument.
+    /// A missing or ambiguous source cannot justify an exclusion.
+    pub invoked: HashMap<Span, Option<DefinitionId>>,
+    pub callbacks: HashMap<(Span, usize), Option<Span>>,
 }
 
 fn boolean(dbm: &Dbm, atom: &Atom) -> Option<bool> {
@@ -343,6 +347,52 @@ impl Checker<'_> {
             _ => {}
         }
         arg
+    }
+
+    pub(crate) fn record_callback_call(
+        &mut self,
+        env: &Env,
+        site: Span,
+        callee: Option<DefinitionId>,
+        args: &[Option<ExprId>],
+    ) {
+        if env.flags.shadow || env.ctx.phase != Phase::Runtime {
+            return;
+        }
+        let target = callee.filter(|id| {
+            env.fn_ctx.param_defs.contains(id)
+                && matches!(
+                    self.bindings.get(id).map(Ty::base_ty),
+                    Some(Ty::Callable(_))
+                )
+        });
+        let uses = &mut self.proofs.execution.invoked;
+        uses.entry(site)
+            .and_modify(|prev| {
+                if *prev != target {
+                    *prev = None;
+                }
+            })
+            .or_insert(target);
+        for (position, expr) in args.iter().enumerate() {
+            let Some(expr) = expr else { continue };
+            let span = self.ast(env.ctx.file).expr(*expr).span;
+            if matches!(
+                self.types.get(&span).map(Ty::base_ty),
+                Some(Ty::Callable(_))
+            ) {
+                self.proofs
+                    .execution
+                    .callbacks
+                    .entry((site, position))
+                    .and_modify(|prev| {
+                        if *prev != Some(span) {
+                            *prev = None;
+                        }
+                    })
+                    .or_insert(Some(span));
+            }
+        }
     }
 
     pub(crate) fn record_default_arguments(

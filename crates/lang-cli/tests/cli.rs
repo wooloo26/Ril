@@ -2248,3 +2248,47 @@ fn all_no_flags_show_the_complete_builtin_set() {
         );
     }
 }
+
+#[test]
+fn io_profile_accounts_for_unconstrained_rows_and_excludes_inactive_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("row.ril");
+    fs::write(
+        &src,
+        r#"
+pub fn run<@E>(f: fn() @E -> int) @E -> int { f() }
+pub fn opened(f: fn() @.. -> int) -> int { f() }
+pub fn closed(f: fn() -> int) -> int { f() }
+pub fn skip(f: fn() @.. -> int) -> int { if false { return f() }; 1 }
+pub fn excluded<@E>(f: fn() @E @no(io) -> int) @E @no(io) -> int { f() }
+"#,
+    )
+    .unwrap();
+    let check = Command::new(ril_bin())
+        .arg("check")
+        .arg(&src)
+        .args(["--no", "io", "--message-format", "compact"])
+        .output()
+        .unwrap();
+    assert!(!check.status.success());
+    let err = String::from_utf8_lossy(&check.stderr);
+    assert_eq!(err.matches("E0628").count(), 2, "{err}");
+    for name in ["run", "opened"] {
+        assert!(err.contains(&format!("`{name}`")), "{err}");
+    }
+    let inspect = Command::new(ril_bin())
+        .arg("inspect")
+        .arg(&src)
+        .args(["--no", "io", "--symbols-only"])
+        .output()
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+    let symbols: Vec<_> = result["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["sym"].as_str().unwrap())
+        .collect();
+    assert_eq!(symbols, ["closed", "skip", "excluded"]);
+}

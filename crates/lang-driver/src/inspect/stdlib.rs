@@ -219,7 +219,8 @@ pub(crate) fn classify_function(
         !callable.forbids_behavior(ForbiddenBehavior::Abort) && beh.is_some_and(|b| b.may_abort);
     let may_diverge = !callable.forbids_behavior(ForbiddenBehavior::Diverge)
         && beh.is_some_and(|b| b.may_diverge);
-    let has_io = callable.effects.iter().any(|e| e == "io")
+    let has_io = beh.is_some_and(|b| b.may_io)
+        || callable.effects.iter().any(|e| e == "io")
         || analysis
             .summaries
             .get(&def_id)

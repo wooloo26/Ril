@@ -48,6 +48,8 @@ pub struct BehaviorSummary {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effect_conditions: Vec<crate::EffectCondition>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_io: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_gc: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_alloc: bool,
@@ -94,6 +96,7 @@ impl BehaviorSummary {
             && !self.may_abort
             && !self.may_diverge
             && self.effect_conditions.is_empty()
+            && !self.may_io
             && self.behavior_inputs.is_empty()
             && self.direct_behaviors.is_empty()
             && self.returned_behavior.is_none()

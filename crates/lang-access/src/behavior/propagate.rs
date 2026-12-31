@@ -159,7 +159,15 @@ impl<'a> Collector<'a> {
         callee: DefinitionId,
         site: Span,
     ) -> BTreeSet<Operation> {
-        let mut ops = BTreeSet::new();
+        // Open rows and function-value specializations need not occur
+        // among the syntactic labels on the named declaration.
+        let mut ops: BTreeSet<_> = self
+            .analysis
+            .handled_conditions
+            .get(&site)
+            .into_iter()
+            .flat_map(|conditions| conditions.keys().cloned())
+            .collect();
         let declared = self.applied_labels(callee, site);
         let row = self.program.effects.effect_applications.get(&site);
         let summary = self.analysis.summaries.get(&callee);
@@ -271,7 +279,8 @@ impl<'a> Collector<'a> {
                         if let Some(when) = self
                             .analysis
                             .handled_conditions
-                            .get(&(call_span, key.clone()))
+                            .get(&call_span)
+                            .and_then(|uses| uses.get(key))
                         {
                             for idx in start..self.rules.len() {
                                 self.rule_guards.insert(idx, when.clone());

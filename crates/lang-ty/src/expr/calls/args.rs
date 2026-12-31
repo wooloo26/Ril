@@ -473,6 +473,7 @@ impl Checker<'_> {
         {
             self.error(Code::E0314, span, "required argument is missing");
         }
+        self.record_callback_call(env, span, def_id, &arg_by_formal);
         if let Some(owner) = def_id
             && used.iter().any(|supplied| !*supplied)
         {
