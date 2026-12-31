@@ -894,7 +894,9 @@ impl Checker<'_> {
         if let Some(expr) = field.value {
             self.expr(env, expr, expected)
         } else if let Some(id) = self.resolve(field.name.span) {
-            self.def_type(env, id, field.name.span, expected, false)
+            let ty = self.def_type(env, id, field.name.span, expected, false);
+            self.note_callable_expectation(env, field.name.span, &ty, expected);
+            ty
         } else {
             Ty::Unknown
         }

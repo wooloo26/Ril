@@ -5901,3 +5901,71 @@ fn accept(raw: Raw) -> ?Chunk {
     if raw.count > len(raw.data) { return None }
     Some(raw)
 }
+
+-- @case callable_promises_follow_record_projection_and_forwarding compile-pass
+fn invoke<@E>(f: fn() @E -> int) @E -> int { f() }
+fn projected(r: .{ f: fn() @no(panic) -> int }) @no(panic) -> int { invoke(r.f) }
+fn checked() @no(panic) -> int { projected(.{ f: \-> 42 }) }
+
+-- @case callable_promise_checked_on_nominal_storage compile-fail E0534
+type nom Safe(fn() @no(panic) -> int)
+fn bad() -> Safe { Safe::(\-> panic("stored")) }
+
+-- @case callable_promise_checked_on_sum_storage compile-fail E0534
+type sum Action { Run(fn() @no(panic) -> int) }
+fn bad() -> Action { Action::Run(\-> panic("stored")) }
+
+-- @case callable_promise_checked_on_tuple_storage compile-fail E0534
+fn bad() -> (fn() @no(panic) -> int, int) { (\-> panic("stored"), 1) }
+
+-- @case callable_promise_checked_on_record_storage compile-fail E0534
+type Safe = .{ run: fn() @no(panic) -> int }
+fn bad() -> Safe { .{ run: \-> panic("stored") } }
+
+-- @case callable_promise_checked_on_short_record_field compile-fail E0534
+type Safe = .{ run: fn() @no(panic) -> int }
+fn bad(run: fn() -> int) -> Safe { .{ run } }
+
+-- @case callable_promise_checked_on_record_spread compile-fail E0534
+type Safe = .{ run: fn() @no(panic) -> int }
+fn bad(w: .{ run: fn() -> int }) -> Safe { .{ ..w } }
+
+-- @case callable_promise_checked_on_generic_argument compile-fail E0534
+fn keep<T>(x: T) -> T { x }
+fn bad(f: fn() -> int) -> fn() @no(panic) -> int { keep<fn() @no(panic) -> int>(f) }
+
+-- @case callable_promise_checked_on_nested_result compile-fail E0534
+fn bad(f: fn() -> fn() -> int) -> fn() -> fn() @no(panic) -> int { f }
+
+-- @case callable_promise_checked_on_contravariant_parameter compile-fail E0534
+fn bad(f: fn(fn() @no(panic) -> int) -> int) -> fn(fn() -> int) -> int { f }
+
+-- @case callable_promise_checked_on_escaped_continuation compile-fail E0534
+fn bad(k: Ctl<fn() -> int>) -> Ctl<fn() @no(panic) -> int> { k }
+
+-- @case callable_promise_checked_on_sum_conversion compile-fail E0534
+fn bad(x: ?fn() -> int) -> ?fn() @no(panic) -> int { x }
+
+-- @case callable_promise_checked_on_branch_merge compile-fail E0628
+fn bad(yes: fn() @no(panic) -> int, no: fn() -> int, flag: bool) @no(panic) -> int {
+    let h = if flag { yes } else { no }
+    h()
+}
+
+-- @case callable_promise_checked_on_reverse_branch_merge compile-fail E0628
+fn bad(yes: fn() @no(panic) -> int, no: fn() -> int, flag: bool) @no(panic) -> int {
+    let h = if flag { no } else { yes }
+    h()
+}
+
+-- @case callable_promise_accepts_proved_values_and_weakening compile-pass
+type nom Safe(fn() @no(panic) -> int)
+type sum Action { Run(fn() @no(panic) -> int) }
+type Rec = .{ run: fn() @no(panic) -> int }
+fn boxed() -> Safe { Safe::(\-> 7) }
+fn record() -> Rec { .{ run: \-> 9 } }
+fn variant() -> Action { Action::Run(\-> 8) }
+fn pair() -> (fn() @no(panic) -> int, int) { (\-> 5, 1) }
+fn weaker(r: Rec) -> .{ run: fn() -> int } { r }
+fn weaker_ctl(k: Ctl<fn() @no(panic) -> int>) -> Ctl<fn() -> int> { k }
+fn guarded_ctl(k: Ctl<fn() @no(panic) -> int>) @no(panic) -> int { Ctl::resume(k) }

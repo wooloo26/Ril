@@ -1838,10 +1838,14 @@ impl Checker<'_> {
     pub(crate) fn join(&mut self, env: &Env, span: Span, one: Ty, two: Ty) -> Ty {
         if matches!(one, Ty::Never) {
             two
-        } else if matches!(two, Ty::Never) || self.fits(env, &two, &one) {
+        } else if matches!(two, Ty::Never) {
             self.normalize(&one)
+        } else if self.fits(env, &two, &one) {
+            self.normalize(&one)
+                .join_callable_promises(&self.normalize(&two))
         } else if self.fits(env, &one, &two) {
             self.normalize(&two)
+                .join_callable_promises(&self.normalize(&one))
         } else if env.ctx.phase != Phase::Runtime
             && matches!((&one, &two), (Ty::TypeValue(_), Ty::TypeValue(_)))
         {

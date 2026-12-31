@@ -20,6 +20,28 @@ impl<'a> Collector<'a> {
     ) {
         let node = self.ast(ctx.file).expr(expr_id);
         let span = node.span;
+        // Fresh composites and joins check each supplied expression against
+        // its contextual type. Existing values must already carry every nested
+        // promise, including the callable inside an escaped continuation.
+        if let Some(expected) = self.program.callable_expectations.get(&span) {
+            self.check_callable_coercion(ctx, expr_id, expected, "expected callable type");
+            if !matches!(
+                &node.value,
+                Expr::Block { .. }
+                    | Expr::If { .. }
+                    | Expr::Match { .. }
+                    | Expr::GuardMatch { .. }
+                    | Expr::Record { .. }
+                    | Expr::Array(_)
+                    | Expr::Tuple(_)
+                    | Expr::Map(_)
+                    | Expr::Wrap { .. }
+                    | Expr::Closure { .. }
+            ) && let Some(actual) = self.program.types.get(&span)
+            {
+                self.check_nested_contract(span, actual, expected);
+            }
+        }
         match &node.value {
             Expr::Literal(lit) => {
                 if lit.kind == lang_syntax::syntax::LiteralKind::Int
@@ -476,10 +498,13 @@ impl<'a> Collector<'a> {
                 for field in fields {
                     if let Some(v) = field.value {
                         self.walk_expr(ctx, v, all_fns);
+                    } else {
+                        self.check_field_shorthand(ctx, field.name.span);
                     }
                 }
                 if let Some(spread_id) = spread {
                     self.walk_expr(ctx, *spread_id, all_fns);
+                    self.check_record_spread(ctx, span, *spread_id, fields);
                 }
                 ctx.may_produce_stack_composite = true;
                 let ty = self.program.types.get(&span);
@@ -1128,6 +1153,43 @@ impl<'a> Collector<'a> {
             }
         }
         map
+    }
+
+    fn check_record_spread(
+        &mut self,
+        ctx: &WalkCtx,
+        span: Span,
+        source: ExprId,
+        fields: &[lang_syntax::syntax::ValueField],
+    ) {
+        let source_span = self.ast(ctx.file).expr(source).span;
+        let Some(Ty::Record(expected, _)) = self.program.types.get(&span).map(Ty::base_ty) else {
+            return;
+        };
+        let Some(source_ty) = self.program.types.get(&source_span) else {
+            return;
+        };
+        let layout;
+        let actual = if let Ty::Adt(adt) = source_ty.base_ty() {
+            layout = self.program.nominal_layout(adt);
+            layout.as_ref().unwrap_or(source_ty)
+        } else {
+            source_ty
+        };
+        let Ty::Record(stored, _) = actual.base_ty() else {
+            return;
+        };
+        let inherited = expected
+            .iter()
+            .filter(|(name, ty)| {
+                !fields.iter().any(|f| f.name.value == **name)
+                    && stored.get(*name).is_some_and(|member| member.ty != ty.ty)
+            })
+            .map(|(name, member)| (name.clone(), member.clone()))
+            .collect::<BTreeMap<_, _>>();
+        if !inherited.is_empty() {
+            self.check_nested_contract(source_span, actual, &Ty::Record(inherited, true));
+        }
     }
 
     pub(super) fn resolve_record_expr_fields(

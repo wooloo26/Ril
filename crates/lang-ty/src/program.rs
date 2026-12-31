@@ -559,6 +559,8 @@ pub struct TypedProgram {
     pub rest_pattern_skipped: HashMap<Span, Vec<Ty>>,
     pub receptions: HashMap<Span, Vec<reception::Adjustment>>,
     pub via_callable_coercions: HashMap<Span, Vec<Mode>>,
+    /// Contextual callable contracts to discharge after collecting behavior facts.
+    pub callable_expectations: HashMap<Span, Ty>,
     pub slice_view_coercions: HashMap<Span, SliceViewKind>,
     pub closure_consumed_linear: HashMap<Span, Vec<DefinitionId>>,
     pub interrupt_fns: BTreeMap<DefinitionId, String>,
@@ -668,6 +670,7 @@ impl TypedProgram {
             rest_pattern_skipped: HashMap::new(),
             receptions: HashMap::new(),
             via_callable_coercions: HashMap::new(),
+            callable_expectations: HashMap::new(),
             slice_view_coercions: HashMap::new(),
             closure_consumed_linear: HashMap::new(),
             interrupt_fns: BTreeMap::new(),

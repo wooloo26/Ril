@@ -1,3 +1,4 @@
+mod behavior;
 mod decls;
 mod subtyping;
 
@@ -299,6 +300,7 @@ fn check_impl(
         packed_tuple_patterns,
         receptions,
         via_callable_coercions,
+        callable_expectations,
         slice_view_coercions,
         closure_consumed_linear,
         interrupt_fns,
@@ -338,6 +340,7 @@ fn check_impl(
         rest_pattern_skipped,
         receptions,
         via_callable_coercions,
+        callable_expectations,
         slice_view_coercions,
         closure_consumed_linear,
         interrupt_fns,
@@ -782,6 +785,7 @@ pub(super) struct Checker<'a> {
     pub(super) rest_pattern_skipped: CowMap<'a, Span, Vec<Ty>>,
     pub(super) receptions: HashMap<Span, Vec<super::reception::Adjustment>>,
     pub(super) via_callable_coercions: HashMap<Span, Vec<Mode>>,
+    pub(super) callable_expectations: HashMap<Span, Ty>,
     pub(super) slice_view_coercions: HashMap<Span, super::SliceViewKind>,
     pub(super) closure_consumed_linear: HashMap<Span, Vec<DefinitionId>>,
     pub(super) hole_infos: HashMap<Span, super::HoleTypeInfo>,
@@ -838,6 +842,7 @@ impl<'a> Checker<'a> {
             rest_pattern_skipped: CowMap::new(),
             receptions: HashMap::new(),
             via_callable_coercions: HashMap::new(),
+            callable_expectations: HashMap::new(),
             slice_view_coercions: HashMap::new(),
             closure_consumed_linear: HashMap::new(),
             hole_infos: HashMap::new(),
@@ -1184,6 +1189,7 @@ impl<'a> Checker<'a> {
             rest_pattern_skipped: CowMap::borrowed(&program.rest_pattern_skipped),
             receptions: HashMap::new(),
             via_callable_coercions: HashMap::new(),
+            callable_expectations: HashMap::new(),
             slice_view_coercions: HashMap::new(),
             closure_consumed_linear: HashMap::new(),
             hole_infos: HashMap::new(),

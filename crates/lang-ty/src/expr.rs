@@ -43,6 +43,25 @@ impl Checker<'_> {
         found
     }
 
+    pub(crate) fn note_callable_expectation(
+        &mut self,
+        env: &Env,
+        span: Span,
+        actual: &Ty,
+        expected: Option<&Ty>,
+    ) {
+        if !env.flags.shadow
+            && env.ctx.phase == Phase::Runtime
+            && let Some(expected) = expected
+            && !matches!(actual, Ty::Never | Ty::Unknown)
+            && expected != actual
+            && (expected.any_nested_callable(&Callable::has_any_forbid)
+                || actual.any_nested_callable(&Callable::has_any_forbid))
+        {
+            self.callable_expectations.insert(span, expected.clone());
+        }
+    }
+
     pub(super) fn expr(&mut self, env: &mut Env, id: ExprId, expected: Option<&Ty>) -> Ty {
         let check_tail = std::mem::replace(&mut env.flags.checking_fn_tail, false);
         let node = self.ast(env.ctx.file).expr(id);
@@ -57,6 +76,7 @@ impl Checker<'_> {
         };
         if let Some((base, steps)) = self.ast(env.ctx.file).navigation_chain(id) {
             let ty = self.navigation(env, base, &steps);
+            self.note_callable_expectation(env, span, &ty, expected);
             self.types.insert(span, ty.clone());
             if check_tail {
                 self.verify_fn_return_proofs(env, Some(id), span);
@@ -694,6 +714,7 @@ impl Checker<'_> {
             }
         };
         let ty = self.apply_refinement(env, id, ty);
+        self.note_callable_expectation(env, span, &ty, expected);
         self.types.insert(span, ty.clone());
         if !env.flags.shadow
             && env.ctx.phase == Phase::Runtime

@@ -1247,7 +1247,18 @@ impl<'a> Collector<'a> {
         let expr_span = self.ast(ctx.file).expr(expr_id).span;
         let cb_owner = self.callable_owner(ctx, expr_id);
         let actual_ty = self.program.types.get(&expr_span);
-        for behavior in forbids {
+        self.check_callable_value(expr_span, actual_ty, expected_cb, cb_owner, context);
+    }
+
+    fn check_callable_value(
+        &mut self,
+        expr_span: Span,
+        actual_ty: Option<&Ty>,
+        expected_cb: &lang_ty::Callable,
+        cb_owner: Option<Owner>,
+        context: &str,
+    ) {
+        for behavior in expected_cb.effective_forbid_behaviors() {
             if behavior == lang_syntax::syntax::ForbiddenBehavior::Ctl {
                 continue;
             }
@@ -1268,6 +1279,48 @@ impl<'a> Collector<'a> {
                 ),
                 is_coercion: true,
             });
+        }
+    }
+
+    fn check_nested_contract(&mut self, span: Span, actual: &Ty, expected: &Ty) {
+        for behavior in actual.missing_nested_behaviors(expected) {
+            self.forbid_checks.push(super::ForbidCheck {
+                span,
+                behavior,
+                target: super::ForbidTarget::OpaqueMissing,
+                message: format!(
+                    "stored callable does not establish `@no({})` required by the destination type",
+                    behavior.as_str()
+                ),
+                is_coercion: true,
+            });
+        }
+    }
+
+    fn check_field_shorthand(&mut self, ctx: &WalkCtx, span: Span) {
+        let Some(expected) = self.program.callable_expectations.get(&span) else {
+            return;
+        };
+        let Some(def) = self.resolve_def(span) else {
+            return;
+        };
+        let actual = self.program.bindings.get(&def);
+        if let Ty::Callable(cb) = expected.base_ty() {
+            let owner = ctx
+                .local_closures
+                .get(&def)
+                .copied()
+                .map(Owner::Closure)
+                .or_else(|| {
+                    self.program
+                        .callables
+                        .contains_key(&def)
+                        .then_some(Owner::Fn(def))
+                });
+            self.check_callable_value(span, actual, cb, owner, "record field");
+        }
+        if let Some(actual) = actual {
+            self.check_nested_contract(span, actual, expected);
         }
     }
 }

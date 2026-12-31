@@ -1526,8 +1526,17 @@ impl<'a> Collector<'a> {
             }
             return;
         }
+        // Projected callbacks retain their declared guarantees when passed
+        // through another function, just as they do on direct invocation.
+        let arg_span = self.ast(ctx.file).expr(arg_expr).span;
+        let forbids = |behavior| {
+            matches!(self.program.types.get(&arg_span).map(lang_ty::Ty::base_ty),
+            Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(behavior))
+        };
+        let no_panic = forbids(lang_syntax::syntax::ForbiddenBehavior::Panic);
+        let no_diverge = forbids(lang_syntax::syntax::ForbiddenBehavior::Diverge);
         // Otherwise opaque dynamic callable passed into HOF.
-        if !skip_panic {
+        if !skip_panic && !no_panic {
             self.seed_in_ctx(
                 ctx,
                 BKind::Panic,
@@ -1539,6 +1548,9 @@ impl<'a> Collector<'a> {
                     follow_premise: None,
                 },
             );
+        }
+        if no_diverge {
+            return;
         }
         self.seed_in_ctx(
             ctx,

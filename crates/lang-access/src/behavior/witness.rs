@@ -501,6 +501,11 @@ impl<'a> Collector<'a> {
             }
         }
 
+        // A leaf may have both a contextual and an explicit contract
+        // (for example, a function argument inside a typed array).
+        let mut reported = BTreeSet::new();
+        out.forbid_violations
+            .retain(|v| !v.is_coercion || reported.insert((v.span, v.behavior)));
         out
     }
 }
