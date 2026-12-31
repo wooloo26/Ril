@@ -336,15 +336,22 @@ impl Checker<'_> {
 
     pub(crate) fn seed_fn_param_proofs(&mut self, env: &mut Env, fun: &syntax::Function) {
         for p in &fun.signature.params {
-            if p.is_meta {
-                continue;
-            }
             let Some(name) = &p.name else { continue };
             let Some(param_id) = self.resolve(name.span) else {
                 continue;
             };
+            let param_place = Place::local(param_id);
+            if p.is_meta {
+                if let Some(domain) = self
+                    .bindings
+                    .get(&param_id)
+                    .and_then(Ty::static_integer_domain)
+                {
+                    self.seed_ty_refinements(env, &param_place, &domain);
+                }
+                continue;
+            }
             if let Some(param_ty) = self.bindings.get(&param_id).cloned() {
-                let param_place = Place::local(param_id);
                 self.seed_ty_refinements(env, &param_place, &param_ty);
             }
             for (tf_id, extra, _) in self.param_static_proofs(env.ctx.file, p) {

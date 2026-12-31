@@ -377,7 +377,14 @@ fn check_impl(
         tir: std::sync::OnceLock::new(),
     };
     if let Err(spec_diags) = program.validate_specializations() {
-        diagnostics.extend(spec_diags);
+        for diagnostic in spec_diags {
+            if !diagnostics
+                .iter()
+                .any(|other| other.code == diagnostic.code && other.primary == diagnostic.primary)
+            {
+                diagnostics.push(diagnostic);
+            }
+        }
     }
     if !partial && !diagnostics.is_empty() {
         return (program, diagnostics);
@@ -451,6 +458,7 @@ pub(super) struct CheckerStagingTables<'a> {
     pub(super) static_values: CowMap<'a, Span, Value>,
     pub(super) meta_calls: HashMap<Span, super::staging::MetaCall>,
     pub(super) static_folds: HashMap<Span, super::staging::StaticFold>,
+    pub(super) static_type_checks: Vec<(Span, super::staging::StaticTypeCheck)>,
     pub(super) static_conditions: HashMap<Span, super::staging::StaticCondition>,
     pub(super) static_matches: HashMap<Span, super::staging::StaticMatch>,
     pub(super) static_mapped: HashMap<Span, super::staging::StaticMapped>,
@@ -519,6 +527,7 @@ impl<'a> CheckerStagingTables<'a> {
             static_values: self.static_values.into_owned(),
             meta_calls: self.meta_calls,
             static_folds: self.static_folds,
+            static_type_checks: self.static_type_checks,
             static_conditions: self.static_conditions,
             static_matches: self.static_matches,
             static_mapped: self.static_mapped,
@@ -1830,7 +1839,7 @@ impl<'a> Checker<'a> {
                 None
             }
             Ty::Infer(id) if self.infer.float_infers.contains(id) => Some(false),
-            Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => None,
             Ty::Domain(members) => {
                 let (head, rest) = members.split_first()?;
                 let first = self.carries_inherent_live_authority_ty(env, head)?;
@@ -2213,7 +2222,7 @@ impl<'a> Checker<'a> {
                 None
             }
             Ty::Infer(id) if self.infer.float_infers.contains(id) => Some(false),
-            Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => None,
             Ty::Domain(members) => {
                 let (head, rest) = members.split_first()?;
                 let first = self.is_writable_ty(env, head)?;
@@ -2395,7 +2404,7 @@ impl<'a> Checker<'a> {
                 None
             }
             Ty::Infer(id) if self.infer.float_infers.contains(id) => Some(false),
-            Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => None,
             Ty::Domain(members) => {
                 let (head, rest) = members.split_first()?;
                 let first = self.is_composite_ty(env, head)?;
@@ -2415,7 +2424,11 @@ impl<'a> Checker<'a> {
                     match &underlying {
                         Ty::Literal(_) => Some(false),
                         Ty::Refined(base, _) => self.is_composite_ty(env, base),
-                        Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+                        Ty::Param(_)
+                        | Ty::Infer(_)
+                        | Ty::Projection(..)
+                        | Ty::Computed(_)
+                        | Ty::Unknown => None,
                         Ty::Record(..) | Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
                         Ty::Tuple(items) => Some(!items.is_empty()),
                         Ty::Adt(inner) if inner.kind == super::AdtKind::Sum => {
@@ -2739,7 +2752,7 @@ impl<'a> Checker<'a> {
                 }
             }
             Ty::Infer(id) if self.infer.float_infers.contains(id) => Some(false),
-            Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => None,
             Ty::Unit
             | Ty::Never
             | Ty::Bool
@@ -2941,9 +2954,12 @@ impl<'a> Checker<'a> {
             cur = self.normalize(&rep);
         }
         match &cur {
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => {
-                Ok(None)
-            }
+            Ty::Param(_)
+            | Ty::Infer(_)
+            | Ty::Projection(..)
+            | Ty::Computed(_)
+            | Ty::Unknown
+            | Ty::Domain(_) => Ok(None),
             Ty::Record(fields, false) => {
                 if fields.values().any(|m| {
                     matches!(
@@ -3041,7 +3057,12 @@ impl<'a> Checker<'a> {
     ) -> Option<Option<(u64, u64)>> {
         let target = self.normalize(ty);
         match &target {
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => None,
+            Ty::Param(_)
+            | Ty::Infer(_)
+            | Ty::Projection(..)
+            | Ty::Computed(_)
+            | Ty::Unknown
+            | Ty::Domain(_) => None,
             Ty::Unit | Ty::Never => Some(Some((0, 1))),
             Ty::Bool => Some(Some((1, 1))),
             Ty::F32 => Some(Some((4, 4))),
@@ -3733,6 +3754,7 @@ impl<'a> Checker<'a> {
             | Ty::Domain(_)
             | Ty::Infer(_)
             | Ty::Projection(..)
+            | Ty::Computed(_)
             | Ty::TypeValue(_)
             | Ty::SumSpec(_)
             | Ty::Entity(_)

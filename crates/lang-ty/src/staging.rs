@@ -52,6 +52,7 @@ pub(super) struct StaticMatch {
 }
 
 pub(super) struct StaticBinding {
+    pub domain: Option<Ty>,
     pub name: Option<DefinitionId>,
     pub guards: Vec<lang_syntax::syntax::Path>,
     pub input: StaticInput,
@@ -68,6 +69,30 @@ pub(super) struct MetaCall {
 pub(super) struct StaticFold {
     pub caller: StagingEnv,
     pub expr: ExprId,
+}
+
+/// A type comparison under the same lexical bindings and branch gates as
+/// its expression. Checked separately for each reachable specialization.
+pub(super) struct StaticTypeCheck {
+    pub caller: StagingEnv,
+    pub refinements: crate::narrowing::Refinements,
+    pub obligation: StaticObligation,
+}
+
+pub(super) enum StaticObligation {
+    Assignable {
+        actual: Ty,
+        expected: Ty,
+    },
+    Refined {
+        expr: ExprId,
+        expected: Ty,
+    },
+    Predicate {
+        id: DefinitionId,
+        args: Vec<crate::proofs::ProofArgVal>,
+        guard: Span,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -172,6 +197,7 @@ struct StaticContext {
 enum Site<'a> {
     Bind(&'a MetaCall),
     Fold(&'a StaticFold),
+    TypeCheck(&'a StaticTypeCheck),
     MetaCondition(&'a StaticCondition),
     MetaMatch(&'a StaticMatch),
     Mapped(&'a StaticMapped),
@@ -185,6 +211,7 @@ impl Site<'_> {
         match self {
             Self::Bind(plan) => &plan.caller,
             Self::Fold(plan) => &plan.caller,
+            Self::TypeCheck(plan) => &plan.caller,
             Self::MetaCondition(plan) => &plan.caller,
             Self::MetaMatch(plan) => &plan.caller,
             Self::Mapped(plan) => &plan.caller,
@@ -845,6 +872,86 @@ impl TypedProgram {
         StaticContext { values, types }
     }
 
+    fn validate_static_type_check(
+        &self,
+        plan: &StaticTypeCheck,
+        span: Span,
+        context: &StaticContext,
+    ) -> Result<(), Diagnostic> {
+        use crate::solver::{Atom, Place};
+        use num_traits::ToPrimitive;
+
+        let mut caller = realize(&plan.caller, &context.values, &context.types);
+        caller.flow.refinements = plan.refinements.clone();
+        for (&id, input) in &context.values {
+            if let Value::Int(n) = input
+                && let Some(c) = n.to_i128()
+            {
+                caller
+                    .flow
+                    .refinements
+                    .dbm
+                    .add_eq(Atom::Val(Place::local(id)), Atom::Zero, c);
+            }
+        }
+        let mut checker = self.static_checker();
+        let specialize = |ty: &Ty| self.specialize_ty(ty, &context.values, &context.types);
+        match &plan.obligation {
+            StaticObligation::Assignable { actual, expected } => {
+                let actual = specialize(actual);
+                let expected = specialize(expected);
+                if actual.has_computed_type() || expected.has_computed_type() {
+                    checker.error(
+                        Code::E0814,
+                        span,
+                        "static type argument requires concrete inputs",
+                    );
+                } else {
+                    checker.require(&caller, span, &actual, &expected);
+                }
+            }
+            StaticObligation::Refined { expr, expected } => {
+                let expected =
+                    checker.resolve_meta_bounds(specialize(expected), &caller.generics.values);
+                if expected.has_computed_type() {
+                    checker.error(
+                        Code::E0814,
+                        span,
+                        "static type argument requires concrete inputs",
+                    );
+                } else {
+                    checker.verify_ty_refinements(
+                        &mut caller,
+                        *expr,
+                        &expected,
+                        span,
+                        "value does not satisfy specialized refinement",
+                    );
+                }
+            }
+            StaticObligation::Predicate { id, args, guard } => {
+                let mut scratch = caller.flow.refinements.dbm.clone();
+                checker.verify_proof_obligation_with_scratch_code(
+                    &mut caller,
+                    &mut scratch,
+                    *id,
+                    args,
+                    crate::proofs::ProofReport {
+                        report_span: span,
+                        guard_span: *guard,
+                        msg_prefix: "argument does not satisfy static proof",
+                        failure_code: Code::E0364,
+                    },
+                );
+            }
+        }
+        checker
+            .diagnostics
+            .into_iter()
+            .find(|d| d.severity == lang_source::diag::Severity::Error)
+            .map_or(Ok(()), Err)
+    }
+
     pub(super) fn validate_specializations(&self) -> Result<(), Vec<Diagnostic>> {
         let mut sites = BTreeMap::<_, Vec<_>>::new();
         let calls = self
@@ -857,6 +964,11 @@ impl TypedProgram {
             .static_folds
             .iter()
             .map(|(&span, plan)| (span, Site::Fold(plan)));
+        let type_checks = self
+            .staging
+            .static_type_checks
+            .iter()
+            .map(|(span, plan)| (*span, Site::TypeCheck(plan)));
         let conds = self
             .staging
             .static_conditions
@@ -890,6 +1002,7 @@ impl TypedProgram {
             .map(|(&span, plan)| (span, Site::MatchRecur(plan)));
         for (span, site) in calls
             .chain(folds)
+            .chain(type_checks)
             .chain(conds)
             .chain(matches)
             .chain(mapped)
@@ -915,6 +1028,9 @@ impl TypedProgram {
                     continue;
                 };
                 let result = match site {
+                    Site::TypeCheck(plan) => {
+                        self.validate_static_type_check(plan, span, &site_context)
+                    }
                     Site::Fold(_) => {
                         match self.static_value(span, &site_context.values, &site_context.types) {
                             Ok(_) => Ok(()),
@@ -1223,6 +1339,20 @@ impl TypedProgram {
 }
 
 impl Checker<'_> {
+    pub(crate) fn stage_type_check(&mut self, env: &Env, span: Span, obligation: StaticObligation) {
+        if env.flags.shadow {
+            return;
+        }
+        self.staging.static_type_checks.push((
+            span,
+            StaticTypeCheck {
+                caller: StagingEnv::from_env(env),
+                refinements: env.flow.refinements.clone(),
+                obligation,
+            },
+        ));
+    }
+
     pub(super) fn stage_condition(
         &mut self,
         caller: &Env,
@@ -1329,6 +1459,9 @@ impl Checker<'_> {
                     .insert(id, GenericValue::Data(input.clone()));
                 values.insert(id, input.clone());
             }
+            if let Some(ty) = &binding.domain {
+                self.check_static_int_domain(ty, &input, span);
+            }
             if !binding.guards.is_empty() {
                 guards.push((&binding.guards, input));
             }
@@ -1340,6 +1473,32 @@ impl Checker<'_> {
             return Err(diagnostic.clone());
         }
         Ok(values)
+    }
+
+    /// Compare arbitrary-precision inputs without narrowing them to the
+    /// solver's finite coefficient type.
+    pub(crate) fn check_static_int_domain(&mut self, ty: &Ty, value: &Value, span: Span) {
+        use crate::{BoundExpr::Const, TypeRefinement::IntRange};
+        let Value::Int(n) = value else { return };
+        let Ty::Refined(_, refs) = ty else { return };
+        for r in refs {
+            let IntRange { lo, hi, inclusive } = r else {
+                continue;
+            };
+            if matches!(lo, Some(Const(c)) if *n < (*c).into())
+                || matches!(hi, Some(Const(c)) if *n > (*c).into() || (!inclusive && *n == (*c).into()))
+            {
+                self.error(
+                    Code::E0364,
+                    span,
+                    format!(
+                        "static argument does not satisfy '{}'",
+                        ty.display(self.hir)
+                    ),
+                );
+                break;
+            }
+        }
     }
 
     pub(super) fn check_meta_input(

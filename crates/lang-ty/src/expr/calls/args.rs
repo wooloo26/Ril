@@ -176,6 +176,14 @@ impl Checker<'_> {
                     );
                     param_ty = checker.specialize_projections(&mut proj_env, &param_ty, arg_span);
                 }
+                // The remaining meta arguments may appear later in source
+                // order. Supply structural context here, then check every
+                // dependent slot against the completed binding environment.
+                if param_ty.has_computed_type() {
+                    param_ty = crate::check::transform(&param_ty, &mut |ty| {
+                        matches!(ty, Ty::Computed(_)).then(|| checker.fresh())
+                    });
+                }
                 if matches!(arg.mode, Mode::Mut | Mode::Shared)
                     && let Expr::Raw { base, safe: false } =
                         &checker.ast(env.ctx.file).expr(arg.value).value

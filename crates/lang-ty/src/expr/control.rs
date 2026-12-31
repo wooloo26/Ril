@@ -477,8 +477,19 @@ impl Checker<'_> {
             Ty::Unit
         };
         if let Some(exp) = expected {
-            yes = self.reabstract_refined_ty(env, &yes_env, &yes, exp);
-            no = self.reabstract_refined_ty(env, &no_env, &no, exp);
+            if is_meta && exp.has_computed_type() {
+                self.require(&yes_env, span, &yes, exp);
+                self.require(&no_env, span, &no, exp);
+                if yes != Ty::Never {
+                    yes = exp.clone();
+                }
+                if no != Ty::Never {
+                    no = exp.clone();
+                }
+            } else {
+                yes = self.reabstract_refined_ty(env, &yes_env, &yes, exp);
+                no = self.reabstract_refined_ty(env, &no_env, &no, exp);
+            }
         } else {
             yes = self.reabstract_refined_ty(env, &yes_env, &yes, &no);
             no = self.reabstract_refined_ty(env, &no_env, &no, &yes);

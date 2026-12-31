@@ -118,11 +118,24 @@ impl Checker<'_> {
         if args.len() > params.len() {
             self.error(Code::E0340, span, "too many generic arguments");
         }
-        let is_type_fn = def.stmt.is_some_and(|stmt| {
-            matches!(
-                &self.ast(def.name.span.file).stmt(stmt).value.kind,
-                StmtKind::Type(decl) if matches!(decl.definition, TypeDefinition::Function(_, _, _))
-            )
+        let declaration =
+            def.stmt.and_then(
+                |stmt| match &self.ast(def.name.span.file).stmt(stmt).value.kind {
+                    StmtKind::Type(decl) => Some(decl),
+                    _ => None,
+                },
+            );
+        let is_type_fn =
+            declaration.is_some_and(|decl| matches!(decl.definition, TypeDefinition::Function(..)));
+        let transparent = declaration.is_some_and(|decl| {
+            decl.kind == syntax::TypeKind::Alias
+                && matches!(decl.definition, TypeDefinition::Data(_))
+        });
+        let creates_identity = declaration.is_some_and(|decl| {
+            decl.is_nominal_type_fn()
+                || decl.is_sum_type_fn()
+                || (decl.kind != syntax::TypeKind::Alias
+                    && matches!(decl.definition, TypeDefinition::Data(_)))
         });
         let prev_domain = env.flags.allow_domain;
         let prev_phase = env.ctx.phase;
@@ -139,7 +152,14 @@ impl Checker<'_> {
         for (index, param) in params.iter().enumerate() {
             let mut is_symbolic = false;
             let value = if let Some(arg) = args.get(index) {
-                if is_type_fn && let Some(sym) = self.try_symbolic_value_argument(env, param, arg) {
+                let sym = if is_type_fn {
+                    self.try_symbolic_value_argument(env, param, arg)
+                } else if transparent && super::is_value_generic_param(param) {
+                    self.meta_bound_argument(env, &mut local, param, arg)
+                } else {
+                    None
+                };
+                if let Some(sym) = sym {
                     is_symbolic = true;
                     if let Some(param_id) = self.resolve(param.name.span) {
                         local
@@ -166,6 +186,15 @@ impl Checker<'_> {
                 GenericValue::Type(Ty::Unknown)
             };
             if !is_symbolic {
+                if creates_identity
+                    && matches!(&value, GenericValue::Data(v) if v.contains_closure())
+                {
+                    self.error(
+                        Code::E0816,
+                        span,
+                        "a static closure cannot determine nominal identity",
+                    );
+                }
                 if let Some(param_id) = self.resolve(param.name.span) {
                     self.record_generic_argument(env, param_id, &value, span);
                     local.generics_mut().values.insert(param_id, value.clone());
@@ -183,6 +212,43 @@ impl Checker<'_> {
         env.flags.allow_symbolic_type_arg = prev_sym;
         env.flags.allow_bare_type = prev_bare;
         (values, local)
+    }
+
+    /// An alias has no nominal identity. Its integer parameter may stand
+    /// for an expression over pending meta inputs in an erased length/range.
+    fn meta_bound_argument(
+        &mut self,
+        env: &Env,
+        local: &mut Env,
+        param: &GenericParam,
+        arg: &GenericArg,
+    ) -> Option<crate::env::SymVal> {
+        let GenericArg::Value(expr) = arg else {
+            return None;
+        };
+        let ast = self.ast(env.ctx.file);
+        if !matches!(
+            ast.expr(*expr).value,
+            syntax::Expr::Block { .. } | syntax::Expr::Path(_)
+        ) {
+            return None;
+        }
+        let free = self.static_free_values(env.ctx.file, *expr);
+        if !free.iter().any(|id| {
+            self.staging.meta_parameters.contains(id) && !env.generics.values.contains_key(id)
+        }) || free.iter().any(|id| {
+            !self.staging.meta_parameters.contains(id) && !env.generics.values.contains_key(id)
+        }) {
+            return None;
+        }
+        let expected = self.value_generic_param_type(local, param)?;
+        if !matches!(expected.base_ty(), Ty::Int) {
+            return None;
+        }
+        let mut check = self.static_block_env(env, &expected);
+        check.flags.static_boundary = Some(ast.expr(*expr).span);
+        self.expect(&mut check, *expr, &expected);
+        Some(crate::env::SymVal::Bound(self.lower_bound_expr(env, *expr)))
     }
 
     fn try_symbolic_value_argument(
@@ -466,6 +532,9 @@ impl Checker<'_> {
                         // A predicate is consumed only by the static evaluator,
                         // never by the runtime constant table.
                         let value = self.evaluate_static(&local, *expr);
+                        if let Ok(v) = &value {
+                            self.check_static_int_domain(&expected, v, arg.span);
+                        }
                         if matches!(expected, Ty::TypeFn { .. }) {
                             match value {
                                 Ok(v @ Value::Closure(_)) => Some(v),
@@ -634,6 +703,12 @@ impl Checker<'_> {
         env: &Env,
         expr: lang_syntax::syntax::ExprId,
     ) -> Option<Ty> {
+        if matches!(
+            self.ast(env.ctx.file).expr(expr).value,
+            syntax::Expr::Block { .. }
+        ) {
+            return self.type_block(env, expr);
+        }
         let mut local = env.clone();
         local.ctx.phase = Phase::TypeEval;
         if let Some(Value::Type(ty)) = self.eval_root(&local, expr, false) {
@@ -1772,7 +1847,7 @@ impl Checker<'_> {
                 && let Some(id) = name
                 && let syntax::Expr::Path(path) = &self.ast(caller.ctx.file).expr(*expr).value
                 && let Some(source) = self.resolve(path.span)
-                && caller.generics.meta_keys.contains_key(&source)
+                && self.staging.meta_parameters.contains(&source)
             {
                 aliases.insert(id, source);
             }
@@ -1783,6 +1858,10 @@ impl Checker<'_> {
                 .cloned()
                 .collect();
             bindings.push(StaticBinding {
+                domain: parameter
+                    .ty
+                    .and_then(|ty| self.types.get(&self.ast(local.ctx.file).ty(ty).span))
+                    .and_then(Ty::static_integer_domain),
                 name,
                 guards: param_guards,
                 input,
@@ -1799,6 +1878,9 @@ impl Checker<'_> {
         if !needs_specialization {
             for binding in &bindings {
                 if let StaticInput::Ready(value) = &binding.input {
+                    if let Some(ty) = &binding.domain {
+                        self.check_static_int_domain(ty, value, span);
+                    }
                     self.check_meta_input(&mut local, &binding.guards, value, span);
                 }
             }
@@ -1831,7 +1913,10 @@ impl Checker<'_> {
             env: mut local,
             aliases,
         } = context;
-        let result = self.specialize_projections(&mut local, &self.normalize(result), span);
+        let mut result = self.specialize_projections(&mut local, &self.normalize(result), span);
+        if result.has_computed_type() {
+            result = self.reduce_computed_types(&result, &local.generics.values, &aliases, span);
+        }
         crate::check::transform(&result, &mut |ty| match ty {
             Ty::Projection(base, key) => aliases
                 .get(key)

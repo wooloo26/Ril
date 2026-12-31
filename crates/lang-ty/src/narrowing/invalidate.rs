@@ -1115,7 +1115,7 @@ impl Checker<'_> {
         let leaf = cur.erased_base();
         if matches!(
             leaf,
-            Ty::Infer(_) | Ty::Unknown | Ty::Callable(_) | Ty::Projection(..)
+            Ty::Infer(_) | Ty::Unknown | Ty::Callable(_) | Ty::Projection(..) | Ty::Computed(_)
         ) {
             return None;
         }

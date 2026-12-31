@@ -103,6 +103,18 @@ impl Checker<'_> {
             }
         };
         let satisfied = goal.as_ref().is_some_and(|g| scratch.entails_mut(g));
+        // A closed subject may need a forwarded meta input before it
+        // becomes decidable. Keep symbolic runtime obligations at the
+        // definition site, where the caller's real proof facts are known.
+        if !satisfied && self.needs_meta_proof_inputs(env, arg_vals) {
+            let check = crate::staging::StaticObligation::Predicate {
+                id: tf_id,
+                args: arg_vals.to_vec(),
+                guard: guard_span,
+            };
+            self.stage_type_check(env, report_span, check);
+            return true;
+        }
         if satisfied && let Some(ref g) = goal {
             self.record_via_len_reliance_for_pred(env, scratch, g);
         }
@@ -122,6 +134,31 @@ impl Checker<'_> {
             self.diagnostics.push(diag);
         }
         satisfied
+    }
+
+    fn needs_meta_proof_inputs(&self, env: &Env, args: &[ProofArgVal]) -> bool {
+        if env.flags.require_concrete_types || env.frame.staging_owner.is_none() {
+            return false;
+        }
+        let Some(ProofArgVal::Expr(subject)) = args.first() else {
+            return false;
+        };
+        if !self.static_free_values(env.ctx.file, *subject).is_empty() {
+            return false;
+        }
+        args.iter().any(|arg| {
+            let ProofArgVal::Scoped(_, _, captures) = arg else {
+                return false;
+            };
+            captures.iter().any(|(_, input)| {
+                let ProofArgVal::Expr(e) = input else {
+                    return false;
+                };
+                self.static_free_values(env.ctx.file, *e)
+                    .iter()
+                    .any(|id| self.staging.meta_parameters.contains(id))
+            })
+        })
     }
 
     pub(super) fn try_const_proof_args(

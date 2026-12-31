@@ -2043,3 +2043,35 @@ pub fn before_last(xs: []int, i |> InSpan<0, { Len<xs> - 1 }>) -> int { xs[i + 1
         ],
     )
 }
+
+#[test]
+fn specialized_blocks_have_the_same_types_and_lengths_across_interfaces() -> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub type Box<T> = .{ value: T }
+pub type Store<n: Nat> = [n]int
+pub fn make(meta binary: bool = true) -> Box<{ if binary { <bytes> } else { <str> } }> {
+    meta if binary { .{ value: bytes"yes" } } else { .{ value: "no" } }
+}
+pub fn count(meta n: Nat, xs: Store<{ n * 2 }>) -> int { len(xs) }
+"#,
+        &[
+            (
+                "fn valid() -> str { let a: bytes = Lib::make().value; Lib::make(false).value }",
+                None,
+            ),
+            (
+                "fn invalid() -> str { Lib::make(true).value }",
+                Some("E0301"),
+            ),
+            (
+                "fn valid() -> int { Lib::count(xs: [1,2,3,4], n: 2) }",
+                None,
+            ),
+            (
+                "fn invalid() -> int { Lib::count(2, [1,2,3]) }",
+                Some("E0364"),
+            ),
+        ],
+    )
+}

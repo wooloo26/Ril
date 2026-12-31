@@ -172,6 +172,17 @@ pub enum TypeRefinement {
     Pred(lang_solver::ProofPred<RefinementAtom>),
 }
 
+/// An anonymous type-valued block waiting for its lexical meta inputs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComputedType {
+    pub(crate) file: lang_source::span::FileId,
+    pub(crate) scope: ScopeId,
+    pub(crate) expr: lang_syntax::syntax::ExprId,
+    pub(crate) inputs: BTreeMap<DefinitionId, DefinitionId>,
+    pub(crate) application: Option<Span>,
+    pub(crate) captured: BTreeMap<DefinitionId, GenericValue>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Ty {
     Unit,
@@ -186,6 +197,7 @@ pub enum Ty {
     Unknown,
     Param(DefinitionId),
     Projection(Box<Ty>, DefinitionId),
+    Computed(Arc<ComputedType>),
     Adt(Arc<Adt>),
     Tuple(Vec<Member>),
     Record(BTreeMap<String, Member>, bool),
@@ -644,9 +656,42 @@ impl Ty {
         self.as_set(hir).is_some()
     }
 
+    /// Only unconditional integer intervals are both checked at a meta call
+    /// and available as symbolic facts while checking the function body.
+    pub(crate) fn static_integer_domain(&self) -> Option<Ty> {
+        let Ty::Refined(base, refs) = self else {
+            return None;
+        };
+        if !matches!(**base, Ty::Int) {
+            return None;
+        }
+        let intervals: Vec<_> = refs
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r,
+                    TypeRefinement::IntRange {
+                        lo: None | Some(BoundExpr::Const(_)),
+                        hi: None | Some(BoundExpr::Const(_)),
+                        ..
+                    }
+                )
+            })
+            .cloned()
+            .collect();
+        (!intervals.is_empty()).then(|| Ty::Refined(base.clone(), intervals))
+    }
+
+    pub(crate) fn has_computed_type(&self) -> bool {
+        check::any_ty(self, &mut |ty| matches!(ty, Self::Computed(_)))
+    }
+
     pub(crate) fn has_unresolved_static_type(&self) -> bool {
         check::any_ty(self, &mut |ty| {
-            matches!(ty, Self::Param(_) | Self::Projection(..) | Self::Infer(_))
+            matches!(
+                ty,
+                Self::Param(_) | Self::Projection(..) | Self::Computed(_) | Self::Infer(_)
+            )
         })
     }
 

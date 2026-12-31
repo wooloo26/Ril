@@ -257,7 +257,7 @@ impl Checker<'_> {
                         .any(|ty| self.nonclonable(env, ty, root, proof))
                 })
             }
-            Ty::Projection(..) => true,
+            Ty::Projection(..) | Ty::Computed(_) => true,
             Ty::Infer(_) => {
                 proof.unresolved = true;
                 false

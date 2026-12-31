@@ -91,7 +91,10 @@ impl Checker<'_> {
                 }
                 Ok(true)
             }
-            (_, Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown) => {
+            (
+                _,
+                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown,
+            ) => {
                 if strict_eval {
                     Err(crate::eval::Signal::Dependent(pattern_span))
                 } else {

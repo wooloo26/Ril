@@ -641,7 +641,11 @@ impl Checker<'_> {
             (ReflectTypeKind, [Value::Type(ty)]) => {
                 let target = self.normalize(ty).erased_base();
                 let tag = match &target {
-                    Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+                    Ty::Param(_)
+                    | Ty::Infer(_)
+                    | Ty::Projection(..)
+                    | Ty::Computed(_)
+                    | Ty::Unknown => {
                         return Err(Signal::Dependent(span));
                     }
                     Ty::Bool
@@ -689,9 +693,11 @@ impl Checker<'_> {
             (ReflectIsLinear, [Value::Type(ty)]) => {
                 let target = self.normalize(ty);
                 match &target {
-                    Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
-                        Err(Signal::Dependent(span))
-                    }
+                    Ty::Param(_)
+                    | Ty::Infer(_)
+                    | Ty::Projection(..)
+                    | Ty::Computed(_)
+                    | Ty::Unknown => Err(Signal::Dependent(span)),
                     _ => Ok(Value::Bool(self.is_must_consume_ty(env, &target))),
                 }
             }
@@ -748,9 +754,11 @@ impl Checker<'_> {
                 }
             }
             (SumCases, [Value::Type(ty)]) => match self.normalize(ty) {
-                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
-                    Err(Signal::Dependent(span))
-                }
+                Ty::Param(_)
+                | Ty::Infer(_)
+                | Ty::Projection(..)
+                | Ty::Computed(_)
+                | Ty::Unknown => Err(Signal::Dependent(span)),
                 Ty::Adt(adt) => {
                     if adt.kind != AdtKind::Sum {
                         return Err(Signal::Error(
@@ -1141,7 +1149,7 @@ impl Checker<'_> {
         let base_ty = self.normalize(&raw_base);
         if matches!(
             base_ty,
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown
         ) {
             return Err(Signal::Dependent(span));
         }
@@ -1261,7 +1269,7 @@ impl Checker<'_> {
         let (original, cur) = self.unwrap_accessible_target(env, ty, span)?;
         let defaults = self.record_defaults(&Some(original));
         match &cur {
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => {
                 Err(Signal::Dependent(span))
             }
             Ty::Record(fields, _) => Ok(Value::Array(
@@ -1283,7 +1291,7 @@ impl Checker<'_> {
     fn eval_tuple_len(&mut self, env: &Env, ty: &Ty, span: Span) -> Eval {
         let (_, cur) = self.unwrap_accessible_target(env, ty, span)?;
         match &cur {
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => {
                 Err(Signal::Dependent(span))
             }
             Ty::Tuple(items) => Ok(integer(items.len())),

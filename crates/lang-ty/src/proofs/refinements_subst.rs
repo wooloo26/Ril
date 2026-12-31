@@ -13,6 +13,80 @@ use crate::{
 use super::{CallReturnProof, CallerArgRef, LinExpr, ProofArgVal, ReturnAtom};
 
 impl Checker<'_> {
+    pub(super) fn static_bound_substitutions(
+        &self,
+        bindings: &HashMap<DefinitionId, crate::GenericValue>,
+    ) -> HashMap<DefinitionId, crate::BoundExpr> {
+        bindings
+            .iter()
+            .filter_map(|(&id, value)| {
+                if let crate::GenericValue::Data(Value::Int(n)) = value {
+                    Some((id, crate::BoundExpr::Const(n.to_i128()?)))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// A nonlinear expression can be evaluated once all its lexical meta
+    /// inputs are supplied. Never look it up in the caller's syntax tree.
+    pub(crate) fn resolve_meta_bounds(
+        &mut self,
+        ty: Ty,
+        bindings: &HashMap<DefinitionId, crate::GenericValue>,
+    ) -> Ty {
+        if bindings.is_empty()
+            || !bindings
+                .values()
+                .any(|v| matches!(v, crate::GenericValue::Data(_)))
+        {
+            return ty;
+        }
+        crate::check::transform(&ty, &mut |candidate| {
+            let Ty::Refined(base, refs) = candidate else {
+                return None;
+            };
+            let mut refs = refs.clone();
+            for r in &mut refs {
+                let (crate::TypeRefinement::ArrayLen { lo, hi, .. }
+                | crate::TypeRefinement::IntRange { lo, hi, .. }) = r
+                else {
+                    continue;
+                };
+                for b in lo.iter_mut().chain(hi) {
+                    let crate::BoundExpr::Expr(file, expr) = *b else {
+                        continue;
+                    };
+                    if !self
+                        .hir
+                        .references_within(self.ast(file).expr(expr).span)
+                        .any(|(_, id)| bindings.contains_key(&id))
+                    {
+                        continue;
+                    }
+                    let mut local = Env::new(file, self.hir.module_scope(file));
+                    local.ctx.phase = crate::check::Phase::TypeEval;
+                    local.generics_mut().values = bindings.clone();
+                    match self.evaluate_static(&local, expr) {
+                        Ok(Value::Int(n)) if let Some(c) = n.to_i128() => {
+                            *b = crate::BoundExpr::Const(c);
+                        }
+                        Err(
+                            error @ (crate::eval::Signal::CompileError { .. }
+                            | crate::eval::Signal::Error(lang_source::diag::Code::E0811, ..)),
+                        ) => {
+                            self.error_diag(error.diagnostic(self.ast(file).expr(expr).span));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let base = self.resolve_meta_bounds((**base).clone(), bindings);
+            Some(Ty::Refined(Box::new(base), refs))
+        })
+    }
+
     pub(crate) fn caller_expr_to_bound(&self, env: &Env, expr: ExprId) -> Option<crate::BoundExpr> {
         if let Some(c) = self.const_int_in_dbm(env.dbm_ctx(), &env.flow.refinements.dbm, expr) {
             return Some(crate::BoundExpr::Const(c));

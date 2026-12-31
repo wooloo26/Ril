@@ -13,7 +13,7 @@ use crate::{
 
 fn ty_needs_reeval(ty: &Ty) -> bool {
     match ty {
-        Ty::Unknown | Ty::Infer(_) | Ty::Projection(..) => true,
+        Ty::Unknown | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) => true,
         Ty::Array(m) => ty_needs_reeval(&m.ty),
         Ty::Tuple(items) => items.iter().any(|m| ty_needs_reeval(&m.ty)),
         Ty::Record(fields, _) => fields.values().any(|m| ty_needs_reeval(&m.ty)),

@@ -24,7 +24,11 @@ impl Instance {
                 crate::subst::any_ty(ty, &mut |t| {
                     matches!(
                         t,
-                        Ty::Param(_) | Ty::Infer(_) | Ty::Unknown | Ty::Projection(..)
+                        Ty::Param(_)
+                            | Ty::Infer(_)
+                            | Ty::Unknown
+                            | Ty::Projection(..)
+                            | Ty::Computed(_)
                     )
                 })
             };

@@ -280,7 +280,11 @@ impl Checker<'_> {
                                 let norm = self.normalize(&ty);
                                 if matches!(
                                     norm,
-                                    Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown
+                                    Ty::Param(_)
+                                        | Ty::Infer(_)
+                                        | Ty::Projection(..)
+                                        | Ty::Computed(_)
+                                        | Ty::Unknown
                                 ) {
                                     return Err(Signal::Dependent(span));
                                 }

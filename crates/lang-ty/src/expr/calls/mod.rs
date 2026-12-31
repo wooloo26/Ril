@@ -861,6 +861,32 @@ impl Checker<'_> {
         let proof_bindings = specialization
             .as_ref()
             .map_or(&generics, |context| &context.env.generics.values);
+        if has_meta && let Some(context) = &specialization {
+            for (p, actual) in call.parameters.iter().zip(&bound.arg_by_formal) {
+                if !p.ty.has_computed_type() {
+                    continue;
+                }
+                let Some(actual) = actual else { continue };
+                let arg_span = self.ast(env.ctx.file).expr(*actual).span;
+                let Some(found) = self.types.get(&arg_span).cloned() else {
+                    continue;
+                };
+                let expected = self.substitute_ty(&p.ty, proof_bindings);
+                let expected =
+                    self.reduce_computed_types(&expected, proof_bindings, &context.aliases, span);
+                if self.require(env, arg_span, &found, &expected)
+                    && Self::ty_contains_refinement(&expected)
+                {
+                    self.verify_ty_refinements(
+                        env,
+                        *actual,
+                        &expected,
+                        arg_span,
+                        "argument does not satisfy specialized type",
+                    );
+                }
+            }
+        }
         // 1. Check static parameter proofs on pre-call DBM (mapped by formal index!).
         self.check_call_preconditions(
             env,

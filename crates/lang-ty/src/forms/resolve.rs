@@ -2040,19 +2040,27 @@ impl Checker<'_> {
         check_env.ctx.phase = Phase::TypeEval;
         check_env.flags.shadow = true;
         let _ = self.expect(&mut check_env, expr, &Ty::Int);
-        let expr_span = self.ast(env.ctx.file).expr(expr).span;
-        if !self.staging.static_values.contains_key(&expr_span)
-            && !matches!(
-                self.ast(env.ctx.file).expr(expr).value,
-                syntax::Expr::Literal(_)
-            )
-        {
+        let node = self.ast(env.ctx.file).expr(expr);
+        if !matches!(node.value, syntax::Expr::Literal(_)) {
             let mut eval_env = env.clone();
             eval_env.ctx.phase = Phase::TypeEval;
             eval_env.flags.shadow = false;
             eval_env.flags.require_concrete_types = true;
             if let Ok(Value::Int(n)) = self.evaluate_static(&eval_env, expr) {
-                self.staging.static_values.insert(expr_span, Value::Int(n));
+                // A source span is shared by all instantiations of an alias.
+                // Never publish a specialization's bound as a file constant.
+                if !self
+                    .hir
+                    .references_within(node.span)
+                    .any(|(_, id)| env.generics.values.contains_key(&id))
+                {
+                    self.staging
+                        .static_values
+                        .insert(node.span, Value::Int(n.clone()));
+                }
+                if let Some(n) = num_traits::ToPrimitive::to_i128(&n) {
+                    return BoundExpr::Const(n);
+                }
             }
         }
         self.lower_bound_expr(env, expr)
@@ -2064,10 +2072,22 @@ impl Checker<'_> {
         let node = ast.expr(expr);
         if let Some(Value::Int(n)) = self.staging.static_values.get(&node.span)
             && let Some(c) = n.to_i128()
+            && !self.hir.references_within(node.span).any(|(_, id)| {
+                env.generics.values.contains_key(&id) || env.generics.sym_values.contains_key(&id)
+            })
         {
             return BoundExpr::Const(c);
         }
         match &node.value {
+            syntax::Expr::Block {
+                statements,
+                helpers,
+            } if helpers.is_empty()
+                && let [only] = statements.as_slice()
+                && let StmtKind::Expr(tail) = ast.stmt(*only).value.kind =>
+            {
+                return self.lower_bound_expr(env, tail);
+            }
             syntax::Expr::Literal(lit) => {
                 if let Ok(Value::Int(n)) = super::super::literal(lit)
                     && let Some(c) = n.to_i128()
@@ -3103,6 +3123,16 @@ impl Checker<'_> {
         expr: syntax::ExprId,
     ) -> Option<crate::env::SymVal> {
         let ast = self.ast(env.ctx.file);
+        if let syntax::Expr::Block {
+            statements,
+            helpers,
+        } = &ast.expr(expr).value
+            && helpers.is_empty()
+            && let [only] = statements.as_slice()
+            && let StmtKind::Expr(tail) = ast.stmt(*only).value.kind
+        {
+            return self.lower_sym_val(env, tail);
+        }
         if let syntax::Expr::Binary { op, .. } = &ast.expr(expr).value
             && op.value == "*"
         {

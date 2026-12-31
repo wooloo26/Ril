@@ -281,7 +281,7 @@ fn can_supply_callback(
             result
         }
         Ty::Adt(_) => true,
-        Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => true,
+        Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => true,
         _ => false,
     }
 }

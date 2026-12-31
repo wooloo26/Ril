@@ -348,7 +348,8 @@ impl Checker<'_> {
                             "bare '..' is not a valid range in static proof",
                         );
                     }
-                    syntax::Expr::Call { callee, .. } => {
+                    syntax::Expr::Call { callee, .. }
+                    | syntax::Expr::Pipeline { target: callee, .. } => {
                         let callee = ast.expr(*callee);
                         if let syntax::Expr::Path(path) = &callee.value
                             && let Some(id) = self.0.resolve(path.span)

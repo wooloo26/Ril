@@ -1,3 +1,4 @@
+mod computed;
 mod instantiate;
 mod predicates;
 mod projection;

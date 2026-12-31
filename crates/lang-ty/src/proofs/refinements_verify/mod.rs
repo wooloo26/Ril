@@ -15,6 +15,15 @@ use lang_syntax::syntax::{Expr, ExprId};
 use super::{LinExpr, ProofArgVal};
 
 impl Checker<'_> {
+    fn depends_on_meta(&self, bound: &crate::BoundExpr) -> bool {
+        let crate::BoundExpr::Expr(file, expr) = bound else {
+            return false;
+        };
+        self.hir
+            .references_within(self.ast(*file).expr(*expr).span)
+            .any(|(_, id)| self.staging.meta_parameters.contains(&id))
+    }
+
     fn record_dependencies(&mut self, ty: &Ty) -> Vec<super::ExportProof> {
         let mut proofs = Vec::new();
         let subject = crate::solver::ProofPlace {
@@ -116,6 +125,11 @@ impl Checker<'_> {
         }
         let norm = self.normalize(expected_ty);
         match &norm {
+            Ty::Computed(_) if env.frame.staging_owner.is_some() && !env.flags.require_concrete_types => {
+                self.stage_type_check(env, report_span, crate::staging::StaticObligation::Refined {
+                    expr, expected: norm,
+                });
+            }
             Ty::Literal(expected_val) => {
                 let expr_span = self.ast(env.ctx.file).expr(expr).span;
                 if let Some(actual_val) = self.staging.static_values.get(&expr_span) {
@@ -299,9 +313,26 @@ impl Checker<'_> {
                             {
                                 goals.push(p);
                             }
-                            if !goals.is_empty() {
+                            let complete = goals.len()
+                                == usize::from(lo.is_some()) + usize::from(hi.is_some());
+                            // Losing an endpoint cannot make a proof succeed.
+                            // A pending meta computation can be retried when
+                            // the selected call has concrete inputs.
+                            if !complete
+                                && env.frame.staging_owner.is_some()
+                                && !env.flags.require_concrete_types
+                                && lo.iter().chain(hi).any(|b| self.depends_on_meta(b))
+                            {
+                                let check = crate::staging::StaticObligation::Refined {
+                                    expr,
+                                    expected: norm.clone(),
+                                };
+                                self.stage_type_check(env, report_span, check);
+                                continue;
+                            }
+                            if !complete || !goals.is_empty() {
                                 let goal = ProofPred::and(goals);
-                                if !scratch.entails_mut(&goal) {
+                                if !complete || !scratch.entails_mut(&goal) {
                                     let mut diag = Diagnostic::error(
                                         failure_code,
                                         report_span,

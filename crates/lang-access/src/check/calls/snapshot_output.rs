@@ -582,7 +582,9 @@ fn carries_callable_at(
         (Ty::Array(item) | Ty::Map(_, item), _) => {
             carries_callable_at(program, &item.ty, rest, seen)
         }
-        (Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown, _) => true,
+        (Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown, _) => {
+            true
+        }
         _ => false,
     }
 }

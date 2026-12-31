@@ -1438,6 +1438,29 @@ impl Checker<'_> {
     }
 
     pub(crate) fn require(&mut self, env: &Env, span: Span, actual: &Ty, expected: &Ty) -> bool {
+        if env.frame.staging_owner.is_some()
+            && !env.flags.require_concrete_types
+            && env.ctx.phase == Phase::Runtime
+            && actual != expected
+            && (actual.has_computed_type() || expected.has_computed_type())
+        {
+            let erase_pending = |ty: &Ty| {
+                crate::check::transform(ty, &mut |candidate| {
+                    matches!(candidate, Ty::Computed(_)).then_some(Ty::Unknown)
+                })
+            };
+            if self.fits(env, &erase_pending(actual), &erase_pending(expected)) {
+                self.stage_type_check(
+                    env,
+                    span,
+                    crate::staging::StaticObligation::Assignable {
+                        actual: self.normalize(actual),
+                        expected: self.normalize(expected),
+                    },
+                );
+                return true;
+            }
+        }
         if self.fits(env, actual, expected) {
             if !env.flags.shadow {
                 let norm_actual = self.normalize(actual);

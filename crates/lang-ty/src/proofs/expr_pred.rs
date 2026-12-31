@@ -509,6 +509,16 @@ impl Checker<'_> {
                 let r = self.lower_proof_expr_to_lin(dctx, dbm, *right)?;
                 if op.value == "+" { l.add(r) } else { l.sub(r) }
             }
+            Expr::Binary { op, .. }
+                if op.value == "*"
+                    && self
+                        .hir
+                        .references_within(span)
+                        .any(|(_, id)| self.staging.meta_parameters.contains(&id)) =>
+            {
+                let atom = self.expr_to_atom(dctx, dbm, expr);
+                Some(LinExpr::Pos { atom, offset: 0 })
+            }
             _ => None,
         }
     }

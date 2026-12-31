@@ -433,7 +433,7 @@ impl Checker<'_> {
         }
         // Check first-class `Ty::Refined` / `Ty::Literal` on parameters & `RefinementPred::Expr` in `where`.
         if let Some(call_sig) = self.callables.get(&callee_id).cloned() {
-            let mut param_bound_subst: HashMap<DefinitionId, crate::BoundExpr> = HashMap::new();
+            let mut param_bound_subst = self.static_bound_substitutions(generics);
             // 1. Bind formal parameters to caller expressions/places.
             for (&fid, &caller_expr) in &formal_to_caller {
                 if let Some(b) = self.caller_expr_to_bound(env, caller_expr) {
@@ -468,6 +468,7 @@ impl Checker<'_> {
                 };
                 let inst_param = crate::subst::substitute(&param.ty, generics);
                 let norm_param = self.normalize(&inst_param);
+                let norm_param = self.resolve_meta_bounds(norm_param, generics);
                 let remaining_param = if checked_param_guards.is_empty() {
                     norm_param
                 } else {
@@ -1146,7 +1147,8 @@ impl Checker<'_> {
         let call_sig = self.callables.get(&callee_id).cloned();
         let ret_ty = call_sig
             .as_ref()
-            .map(|c| self.normalize(&crate::subst::substitute(&c.result, generics)));
+            .map(|c| self.normalize(&crate::subst::substitute(&c.result, generics)))
+            .map(|ty| self.resolve_meta_bounds(ty, generics));
         let ret_has_refinement = ret_ty.as_ref().is_some_and(Self::ty_contains_refinement);
         // Mark recursion if calling any function currently on the private summary stack.
         if let Some(pos) = self
@@ -1197,7 +1199,7 @@ impl Checker<'_> {
             && let Some(ref norm_ret) = ret_ty
             && ret_has_refinement
         {
-            let mut param_bound_subst: HashMap<DefinitionId, crate::BoundExpr> = HashMap::new();
+            let mut param_bound_subst = self.static_bound_substitutions(generics);
             for (&fid, &caller_expr) in &formal_to_caller {
                 if let Some(b) = self.caller_expr_to_bound(env, caller_expr) {
                     param_bound_subst.insert(fid, b);
@@ -1232,7 +1234,7 @@ impl Checker<'_> {
                 self.relate(env, caller_arg_expr, true);
                 continue;
             }
-            let mut param_bound_subst: HashMap<DefinitionId, crate::BoundExpr> = HashMap::new();
+            let mut param_bound_subst = self.static_bound_substitutions(generics);
             for (&fid, &caller_expr) in &formal_to_caller {
                 if let Some(b) = self.caller_expr_to_bound(env, caller_expr) {
                     param_bound_subst.insert(fid, b);

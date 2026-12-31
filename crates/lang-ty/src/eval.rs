@@ -372,7 +372,7 @@ impl Checker<'_> {
                     if origin != span && !self.hir.is_stdlib_file(origin.file) {
                         diagnostic = diagnostic.with_label(origin, "compile_error triggered here");
                     }
-                    self.diagnostics.push(diagnostic);
+                    self.error_diag(diagnostic);
                 }
                 None
             }

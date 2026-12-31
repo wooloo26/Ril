@@ -1273,7 +1273,9 @@ impl Checker<'_> {
                     Ty::Entity(None)
                 }
             }
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => Ty::Entity(None),
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => {
+                Ty::Entity(None)
+            }
             _ => {
                 self.error(
                     Code::E0818,
@@ -1325,7 +1327,12 @@ impl Checker<'_> {
                     let base = self.normalize(&inner);
                     if !matches!(
                         base,
-                        Ty::Adt(_) | Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown
+                        Ty::Adt(_)
+                            | Ty::Param(_)
+                            | Ty::Infer(_)
+                            | Ty::Projection(..)
+                            | Ty::Computed(_)
+                            | Ty::Unknown
                     ) {
                         self.error(
                             Code::E0818,

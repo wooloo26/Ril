@@ -138,6 +138,38 @@ impl Checker<'_> {
         }
     }
 
+    /// Builtins that accept static callbacks share the surrounding budget.
+    fn eval_builtin_type_fn(
+        &mut self,
+        env: &mut Env,
+        intrinsic: lang_hir::Intrinsic,
+        values: Vec<Value>,
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        if intrinsic == lang_hir::Intrinsic::All {
+            let [Value::Array(items), predicate] = values.as_slice() else {
+                return Err(nonstatic(span));
+            };
+            for item in items {
+                fuel.step(span)?;
+                match self.apply_static_type_fn_value(
+                    env,
+                    predicate,
+                    std::slice::from_ref(item),
+                    span,
+                    fuel,
+                )? {
+                    Value::Bool(true) => {}
+                    Value::Bool(false) => return Ok(Value::Bool(false)),
+                    _ => return Err(nonstatic(span)),
+                }
+            }
+            return Ok(Value::Bool(true));
+        }
+        self.eval_primitive(env, intrinsic, values, span)
+    }
+
     pub(super) fn eval_value_type_fn_with_values(
         &mut self,
         env: &mut Env,
@@ -202,7 +234,7 @@ impl Checker<'_> {
             syntax::TypeDefinition::BuiltinFunction(_, _)
         ) {
             let intrinsic = self.hir.intrinsic(id).ok_or_else(|| nonstatic(span))?;
-            return self.eval_primitive(env, intrinsic, values.to_vec(), span);
+            return self.eval_builtin_type_fn(env, intrinsic, values.to_vec(), span, fuel);
         }
         let syntax::TypeDefinition::Function(tf_params, _, tf_body) = &decl.definition else {
             return Err(nonstatic(span));
@@ -395,11 +427,17 @@ impl Checker<'_> {
                     {
                         vals.push(self.eval_value_type_fn(env, slots, sub_id, &sub_path, fuel)?);
                     }
+                    syntax::GenericArg::Type(ty_id)
+                        if let Some((sub_id, _)) =
+                            self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
+                    {
+                        vals.push(Value::TypeFnRef(sub_id));
+                    }
                     _ => {}
                 }
             }
             let intrinsic = self.hir.intrinsic(id).ok_or_else(|| nonstatic(path.span))?;
-            return self.eval_primitive(env, intrinsic, vals, path.span);
+            return self.eval_builtin_type_fn(env, intrinsic, vals, path.span, fuel);
         }
         let syntax::TypeDefinition::Function(tf_params, _, tf_body) = &decl.definition else {
             return Err(nonstatic(path.span));

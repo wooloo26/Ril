@@ -2282,3 +2282,148 @@ fn need(x: Buf<{ helper() }>) -> () {}
 type fn Next<n: int> -> int { Next<{ n + 1 }> }
 -- ^ E0811
 meta(Meta::assert(Next<1> == 0))
+
+-- @case static_types_use_each_call_site_and_reach_the_backend run-pass backend=both
+type Box<T> = .{ value: T }
+type nom Offset(int)
+fn make(meta binary: bool) -> Box<{ if binary { <bytes> } else { <str> } }> {
+    meta if binary { .{ value: bytes"yes" } } else { .{ value: "no" } }
+}
+fn relay(meta flag: bool = true) -> Box<{ if flag { <bytes> } else { <str> } }> {
+    make(flag)
+}
+fn generic<T>(meta enabled: bool, item: T) -> Box<{ if enabled { <T> } else { <str> } }> {
+    meta if enabled { .{ value: item } } else { .{ value: "none" } }
+}
+fn offset() -> Box<{ <Offset> }> { .{ value: Offset::(42) } }
+fn main() -> () {
+    assert(relay().value == bytes"yes")
+    assert(make(false).value == "no")
+    assert(relay(false).value == "no")
+    assert(generic(true, 42).value == 42)
+    assert(generic(false, 42).value == "none")
+    assert(offset().value._ == 42)
+}
+
+-- @case static_types_reject_runtime_layout_selection compile-fail E0814
+type Box<T> = .{ value: T }
+fn bad(flag: bool, x: Box<{ if flag { <int> } else { <str> } }>) -> () {}
+-- ^ E0814
+
+-- @case static_types_check_only_the_selected_static_branch compile-pass
+type Box<T> = .{ value: T }
+fn make(meta flag: bool) -> Box<{ if flag { <int> } else { Meta::compile_error("disabled") } }> {
+    .{ value: 4 }
+}
+fn test() -> int { make(true).value }
+
+-- @case static_types_do_not_mask_static_errors compile-fail E0832
+type Box<T> = .{ value: T }
+fn make(meta flag: bool) -> Box<{ if flag { <int> } else { Meta::compile_error("disabled") } }> {
+    .{ value: 4 }
+}
+fn test() -> int { make(false).value }
+-- ^ E0832
+
+-- @case static_types_resolve_later_named_input compile-fail E0301
+type Box<T> = .{ value: T }
+fn take(meta binary: bool, x: Box<{ if binary { <bytes> } else { <str> } }>) -> () {}
+fn bad() -> () { take(x: .{ value: "text" }, binary: true) }
+-- ^ E0301
+
+-- @case static_types_reject_mismatched_body compile-fail E0301
+type Box<T> = .{ value: T }
+fn make(meta binary: bool) -> Box<{ if binary { <bytes> } else { <str> } }> {
+    meta if binary { .{ value: "wrong" } } else { .{ value: "no" } }
+    -- ^ E0301
+}
+fn test() -> bytes { make(true).value }
+
+-- @case static_types_preserve_selected_singleton compile-fail E0364
+type Box<T> = .{ value: T }
+fn make(meta flag: bool) -> Box<{ if flag { <1> } else { <2> } }> {
+    .{ value: 2 }
+    -- ^ E0364
+}
+fn bad() -> 1 { make(true).value }
+
+-- @case static_types_reject_wrong_result_in_caller compile-fail E0301
+type Box<T> = .{ value: T }
+fn make(meta binary: bool) -> Box<{ if binary { <bytes> } else { <str> } }> {
+    meta if binary { .{ value: bytes"yes" } } else { .{ value: "no" } }
+}
+fn test() -> str { make(true).value }
+-- ^ E0301
+
+-- @case static_types_check_an_expression_forwarded_as_meta_input compile-fail E0301
+type Box<T> = .{ value: T }
+fn make(meta binary: bool) -> Box<{ if binary { <bytes> } else { <str> } }> {
+    meta if binary { .{ value: bytes"yes" } } else { .{ value: "no" } }
+}
+fn relay(meta flag: bool) -> Box<{ if flag { <bytes> } else { <str> } }> {
+-- ^ E0301
+    make(!flag)
+}
+fn test() -> bytes { relay(true).value }
+
+-- @case captured_lengths_are_instantiated_independently run-pass backend=both
+type Store<n: Nat> = [n]int
+fn zeros(meta n: Nat) -> new Store<{ n + 1 }> { [per 0..(n + 1) -> 0] }
+fn same(meta n: Nat, xs: Store<{ n * 2 }>) -> Store<{ n * 2 }> { xs }
+fn main() -> () {
+    let a = same(2, [1, 2, 3, 4])
+    let b = same(xs: [1, 2, 3, 4, 5, 6], n: 3)
+    assert(a[3] + b[5] == 10)
+    assert(zeros(3)[3] == 0)
+}
+
+-- @case captured_lengths_reject_short_argument compile-fail E0364
+type Store<n: Nat> = [n]int
+fn check(meta n: Nat, xs: Store<{ n * 2 }>) -> int { len(xs) }
+fn invalid() -> int { check(2, [1, 2, 3]) }
+-- ^ E0364
+
+-- @case captured_lengths_require_actual_length_proof compile-fail E0364
+type Store<n: Nat> = [n]int
+fn bad(meta n: Nat) -> new Store<{ n * 2 }> { [1] }
+-- ^ E0364
+
+-- @case captured_lengths_reject_negative_meta_inputs compile-fail E0364
+type Store<n: Nat> = [n]int
+fn zeros(meta n: Nat) -> new Store<{ n + 1 }> { [per 0..(n + 1) -> 0] }
+fn bad() -> new []int { zeros(-1) }
+-- ^ E0364
+
+-- @case closed_arguments_wait_for_the_forwarded_static_limit compile-fail E0364
+use std/core::All
+fn count(xs: []int |> All<{\n: int -> n < limit}>, meta limit: int = 8) -> int { len(xs) }
+fn fit(meta limit: int) -> int { count([4], limit) }
+-- ^ E0364
+fn test() -> int { fit(8) + fit(4) }
+
+-- @case static_all_preserves_predicate_and_value_kinds compile-pass
+use std/core::(All, And)
+type fn Choose<p: type fn(int) -> bool> -> type {
+    if p<4> { <str> } else { <bytes> }
+}
+fn selected() -> Choose<{\n: int -> n < 5}> { "ok" }
+meta(Meta::assert(All<{ [1, 2] }, Positive>))
+meta(Meta::assert(All<{ [1, 2] }, {\n: int -> n > 0}>))
+meta(Meta::assert(!All<{ [1, 0] }, {\n: int -> n > 0}>))
+meta(Meta::assert(And<2, Positive, {\n: int -> n < 3}>))
+
+-- @case static_predicate_cannot_supply_a_new_nominal_identity compile-fail E0816
+type fn Tagged<p: type fn(int) -> bool> -> type nom { <int> }
+fn bad(v: Tagged<{\n: int -> n > 0}>) -> () {}
+-- ^ E0816
+
+-- @case static_length_blocks_defer_unselected_failure compile-pass
+type F<n: Nat> = [n]int
+fn make(meta flag: bool) -> new F<{ if flag { 1 } else { Meta::compile_error("disabled") } }> { [1] }
+fn test() -> new [1]int { make(true) }
+
+-- @case static_length_blocks_propagate_selected_failure compile-fail E0832
+type F<n: Nat> = [n]int
+fn make(meta flag: bool) -> new F<{ if flag { 1 } else { Meta::compile_error("disabled") } }> { [1] }
+-- ^ E0832
+fn test() -> new [1]int { make(false) }

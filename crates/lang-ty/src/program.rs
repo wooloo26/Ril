@@ -143,6 +143,7 @@ pub struct StagingTables {
     pub static_values: HashMap<Span, Value>,
     pub(crate) meta_calls: HashMap<Span, staging::MetaCall>,
     pub(crate) static_folds: HashMap<Span, staging::StaticFold>,
+    pub(crate) static_type_checks: Vec<(Span, staging::StaticTypeCheck)>,
     pub(crate) static_conditions: HashMap<Span, staging::StaticCondition>,
     pub(crate) static_matches: HashMap<Span, staging::StaticMatch>,
     pub(crate) static_mapped: HashMap<Span, staging::StaticMapped>,
@@ -657,6 +658,32 @@ impl TypedProgram {
             return substituted;
         }
         check::transform(&substituted, &mut |candidate| match candidate {
+            Ty::Computed(block) => {
+                let mut checker = check::Checker::for_static_evaluation(self);
+                let mut inputs: HashMap<_, _> = statics
+                    .iter()
+                    .map(|(&id, v)| (id, crate::GenericValue::Data(v.clone())))
+                    .chain(
+                        types
+                            .iter()
+                            .map(|(&id, ty)| (id, crate::GenericValue::Type(ty.clone()))),
+                    )
+                    .collect();
+                if let Some(site) = block.application {
+                    // Forwarded expressions and dependent defaults are evaluated
+                    // in the precise call environment, including renamed inputs.
+                    let Ok(values) = self.static_arguments(site, statics, types) else {
+                        return None;
+                    };
+                    inputs.extend(
+                        values
+                            .into_iter()
+                            .map(|(id, value)| (id, crate::GenericValue::Data(value))),
+                    );
+                }
+                let span = checker.ast(block.file).expr(block.expr).span;
+                Some(checker.reduce_computed_type(block, &inputs, &BTreeMap::new(), span))
+            }
             Ty::Projection(base, key_id) => {
                 let reduced_base = self.specialize_ty(base, statics, types);
                 if let Some(key_val) = statics.get(key_id)
@@ -904,7 +931,9 @@ impl TypedProgram {
             | Ty::TypeValue(_)
             | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => {
+                None
+            }
             Ty::Domain(members) => {
                 let (head, rest) = members.split_first()?;
                 let first = self.carries_inherent_live_authority_inner(head, active)?;
@@ -1150,7 +1179,9 @@ impl TypedProgram {
             | Ty::TypeValue(_)
             | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => {
+                None
+            }
             Ty::Domain(members) => {
                 let (head, rest) = members.split_first()?;
                 let first = self.is_writable_inner(head, active)?;
@@ -1292,7 +1323,11 @@ impl TypedProgram {
                 | Ty::TypeValue(_)
                 | Ty::SumSpec(_)
                 | Ty::Entity(_) => return Some(false),
-                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => return None,
+                Ty::Param(_)
+                | Ty::Infer(_)
+                | Ty::Projection(..)
+                | Ty::Computed(_)
+                | Ty::Unknown => return None,
                 Ty::Domain(members) => {
                     let (head, rest) = members.split_first()?;
                     let first = self.is_composite(head)?;
@@ -1370,6 +1405,7 @@ impl TypedProgram {
             Ty::Param(_) => allow_params,
             Ty::Infer(_)
             | Ty::Projection(..)
+            | Ty::Computed(_)
             | Ty::Unknown
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
@@ -1607,7 +1643,9 @@ impl TypedProgram {
         active: &mut Vec<(DefinitionId, Vec<GenericValue>)>,
     ) -> Option<bool> {
         match ty {
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Computed(_) | Ty::Unknown => {
+                None
+            }
             Ty::Unit | Ty::Never | Ty::Bool | Ty::Int | Ty::F32 | Ty::F64 | Ty::Str | Ty::Bytes => {
                 Some(false)
             }
@@ -2427,9 +2465,12 @@ impl TypedProgram {
 
     fn ty_may_carry_callable(&self, ty: &Ty, visited: &mut HashSet<DefinitionId>) -> bool {
         match ty {
-            Ty::Callable(_) | Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
-                true
-            }
+            Ty::Callable(_)
+            | Ty::Param(_)
+            | Ty::Infer(_)
+            | Ty::Projection(..)
+            | Ty::Computed(_)
+            | Ty::Unknown => true,
             Ty::Record(fs, open) => {
                 *open
                     || fs

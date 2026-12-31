@@ -159,7 +159,7 @@ impl Checker<'_> {
 
     pub(crate) fn ty_contains_refinement(ty: &Ty) -> bool {
         match ty {
-            Ty::Refined(..) | Ty::Literal(_) => true,
+            Ty::Refined(..) | Ty::Literal(_) | Ty::Computed(_) => true,
             Ty::Tuple(items) => items.iter().any(|m| Self::ty_contains_refinement(&m.ty)),
             Ty::Record(fields, _) => fields.values().any(|m| Self::ty_contains_refinement(&m.ty)),
             Ty::Array(item) => Self::ty_contains_refinement(&item.ty),

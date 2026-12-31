@@ -32,6 +32,16 @@ impl fmt::Display for Display<'_> {
             Ty::Never => f.write_str("never"),
             Ty::Infer(_) | Ty::Unknown => f.write_str("_"),
             Ty::Param(id) => f.write_str(&self.hir.definition(*id).name.value),
+            Ty::Computed(block) => {
+                f.write_str("{ ")?;
+                for (idx, &id) in block.inputs.values().enumerate() {
+                    if idx > 0 {
+                        f.write_str(", ")?;
+                    }
+                    f.write_str(&self.hir.definition(id).name.value)?;
+                }
+                f.write_str(" -> type }")
+            }
             Ty::Projection(base, key) => write!(
                 f,
                 "{}.({})",
