@@ -58,7 +58,7 @@ fn format_gc_suffix(gc: ?Common::GcReport) -> str {
 fn run_one(
     cfg: BenchCfg,
     entry: Common::BenchEntry,
-) @Fs::Read @Time::Clock @Process::Runner -> !<BenchResult, str> {
+) @Fs::Read @Time::MonotonicClock @Process::Runner -> !<BenchResult, str> {
     let exe = Path::join(cfg._.tmp_root, "{entry._.suite}_{entry._.stem}.bin")
     let run_cfg = Common::RilRunConfig::(.{
         ril_bin: cfg._.ril_bin,
@@ -112,7 +112,7 @@ fn results_to_json(results: []BenchResult) -> !<str, Json::Error> {
 pkg fn run_bench_cli(
     argv: []str,
     tmp_root: str,
-) @Fs::FileSystem @Time::Clock @Process::Runner @Io::Output @Env::Environment -> int {
+) @Fs::FileSystem @Time::MonotonicClock @Process::Runner @Io::Output @Env::Environment -> int {
     let spec = Cli::Spec::(.{
         flags: ["help", "h", "gc-stats"],
         options: [

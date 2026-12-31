@@ -148,7 +148,7 @@ fn effects_opt_in_lints_cover_ambient_io_mixed_computation_too_many_effects_and_
         "    Io::println(\"hi\")\n",
         "}\n",
         "\n",
-        "pub fn many_effects() @Io::Console @Fs::Read @Env::Environment @Time::Clock @Process::Runner -> () {\n",
+        "pub fn many_effects() @Io::Console @Fs::Read @Env::Environment @Time::MonotonicClock @Process::Runner -> () {\n",
         "    let _ = Env::args()\n",
         "    let _ = Fs::exists(\".\")\n",
         "    let _ = Time::now_ms()\n",

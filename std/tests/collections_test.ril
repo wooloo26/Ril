@@ -279,18 +279,18 @@ fn f32_literals_math_endian_packed_and_meta_eval() -> () {
 
 meta[Case]
 fn array_map_set_deque_heap_and_copysign_additions() -> () {
-    -- Array: retain, dedup, dedup_by, swap_remove, binary_search, chunks, windows, min/max/is_sorted
+    -- Array: retain, dedup_adjacent, dedup_adjacent_by, swap_remove, binary_search, chunks, windows, min/max/is_sorted
     let mut xs = [1, 2, 3, 4, 5, 6]
     Array::retain(mut xs, \x -> x % 2 == 0)
     assert_eq(ref xs, [2, 4, 6])
 
     let mut dups = [1, 1, 2, 2, 2, 3, 1, 1]
-    Array::dedup(mut dups)
+    Array::dedup_adjacent(mut dups)
     assert_eq(ref dups, [1, 2, 3, 1])
 
-    let mut words = ["a", "b", "cc", "dd", "eee"]
-    Array::dedup_by(mut words, \a, b -> len(a) == len(b))
-    assert_eq(ref words, ["a", "cc", "eee"])
+    let mut words = ["a", "b", "cc", "dd", "eee", "f", "g"]
+    Array::dedup_adjacent_by(mut words, \a, b -> len(a) == len(b))
+    assert_eq(ref words, ["a", "cc", "eee", "f"])
 
     let mut sw = [10, 20, 30, 40]
     assert_eq(Array::swap_remove(mut sw, 1), 20)

@@ -252,7 +252,7 @@ pkg fn run_timed_cmd(
     warmup: Nat,
     runs: 1..,
     label: str,
-) @Time::Clock @Process::Runner -> !<SampleStats, str> {
+) @Time::MonotonicClock @Process::Runner -> !<SampleStats, str> {
     per 0..warmup {
         let warm_out = Result::map_error(
             Process::run(Process::Command::(.{ program, args })),
@@ -296,7 +296,7 @@ pkg fn build_ril_bench(
     build_flags: []str,
     bench_file: str,
     exe: str,
-) @Time::Clock @Process::Runner -> !<f64, str> {
+) @Time::MonotonicClock @Process::Runner -> !<f64, str> {
     let frozen_args: []str = {
         let mut args: []str = ["build"]
         Array::extend(mut args, build_flags |> Array::filter(\flag -> flag != ""))
@@ -322,7 +322,7 @@ pkg fn run_ril_entry(
     cfg: RilRunConfig,
     exe: str,
     entry: BenchEntry,
-) @Fs::Read @Time::Clock @Process::Runner -> !<RilRunMetrics, str> {
+) @Fs::Read @Time::MonotonicClock @Process::Runner -> !<RilRunMetrics, str> {
     let flags = build_flags_for_suite(cfg._.build_flags, entry._.suite)
     let compile_ms = build_ril_bench(cfg._.ril_bin, flags, entry._.path, exe)?
     let bin_kb = binary_size_kb(exe)

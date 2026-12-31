@@ -613,7 +613,7 @@ fn control_step(cmd |> I32) @MotorBus @no(gc, panic, abort, diverge) -> U62 {
     MotorBus::stamp(cmd)
 }
 
-fn hw_stamp(cmd |> I32) @Time::Clock @no(gc, panic, abort, diverge) -> U62 {
+fn hw_stamp(cmd |> I32) @Time::MonotonicClock @no(gc, panic, abort, diverge) -> U62 {
     let t0 = Time::now_ns()
     let dt = Time::elapsed_ns(t0)
     if cmd > 0 && dt <= 1000000000000 { dt + 42 } else { 0 }
@@ -621,7 +621,7 @@ fn hw_stamp(cmd |> I32) @Time::Clock @no(gc, panic, abort, diverge) -> U62 {
 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
     let res = {
-        with Time::clock_host()
+        with Time::monotonic_clock_host()
         with MotorBus::stamp = \cmd -> hw_stamp(cmd)
         control_step(1)
     }
@@ -969,7 +969,7 @@ int main(void) {
     let os_source = r#"
 use std/time
 pub fn bad_tick() @io @no(gc, panic, abort, diverge) -> U62 {
-    with Time::clock_host()
+    with Time::monotonic_clock_host()
     Time::now_ns()
 }
 "#;
@@ -980,7 +980,7 @@ pub fn bad_tick() @io @no(gc, panic, abort, diverge) -> U62 {
     let os_res = Compiler::default().build_c_to_dir(&os_pkg, dir.path(), None, &opts);
     assert!(
         os_res.is_err(),
-        "freestanding C11 must reject OS Time::clock_host"
+        "freestanding C11 must reject OS Time::monotonic_clock_host"
     );
     Ok(())
 }
@@ -3864,11 +3864,11 @@ fn main() @io -> () {{
         Err(_) -> Sys::exit_immediate(2)
     }}
     defer Fd::close(fd)
-    match Fd::sync(ref fd) {{
+    match Fd::sync_all(ref fd) {{
         Ok() -> ()
         Err(_) -> Sys::exit_immediate(3)
     }}
-    match Fd::datasync(ref fd) {{
+    match Fd::sync_data(ref fd) {{
         Ok() -> ()
         Err(_) -> Sys::exit_immediate(4)
     }}

@@ -101,7 +101,7 @@ fn runner_cli_audits_in_memory_repo_without_io() -> () {
     ]
     let (code_txt, out_txt) = {
         with Fs::memory(files) as ref _mem
-        with Time::clock_fake(0, 1000000)
+        with Time::monotonic_clock_fake(0, 1000000)
         with Io::capture(bytes"") as ref cap
         let code = Runner::run_cli(["--root", "/repo"])
         (code, Io::Capture::finish(ref cap))
@@ -113,7 +113,7 @@ fn runner_cli_audits_in_memory_repo_without_io() -> () {
 
     let (code_json, out_json) = {
         with Fs::memory(files) as ref _mem
-        with Time::clock_fake(0, 1000000)
+        with Time::monotonic_clock_fake(0, 1000000)
         with Io::capture(bytes"") as ref cap
         let code = Runner::run_cli(["--root", "/repo", "--json"])
         (code, Io::Capture::finish(ref cap))
@@ -129,7 +129,7 @@ fn runner_cli_audits_in_memory_repo_without_io() -> () {
     ]
     let (code_bad, out_bad) = {
         with Fs::memory(bad_files) as ref _mem
-        with Time::clock_fake(0, 1000000)
+        with Time::monotonic_clock_fake(0, 1000000)
         with Io::capture(bytes"") as ref cap
         let code = Runner::run_cli(["--root", "/repo"])
         (code, Io::Capture::finish(ref cap))

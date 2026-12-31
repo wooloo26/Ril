@@ -126,7 +126,7 @@ fn run_audit(
     Ok(len(ref all_errors) == 0)
 }
 
-pkg fn run_cli(argv: []str) @Fs::Read @Time::Clock @Io::Output -> int {
+pkg fn run_cli(argv: []str) @Fs::Read @Time::MonotonicClock @Io::Output -> int {
     let t0 = Time::now_ms()
     let spec = Cli::Spec::(.{
         flags: ["json", "no-std-docs", "help", "h"],

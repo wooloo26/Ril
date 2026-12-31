@@ -213,36 +213,35 @@ fn set_mode_host(path: str, mode: U32) @io @gc -> !<(), Error> {
     Result::map_error(set_mode_raw(path, mode), decode_error)
 }
 
-fn file_open_read_host(path: str) @io @gc -> !<U64, Error> {
+fn open_read_host(path: str) @io @gc -> !<U64, Error> {
     Result::map_error(file_open_raw(path, 1), decode_error)
 }
 
-fn file_open_write_host(path: str, options: WriteOptions) @io @gc -> !<U64, Error> {
+fn open_write_host(path: str, options: WriteOptions) @io @gc -> !<U64, Error> {
     Result::map_error(file_open_raw(path, encode_write_flags(options)), decode_error)
 }
 
-fn file_open_rw_host(path: str, options: OpenOptions) @io @gc -> !<U64, Error> {
+fn open_read_write_host(path: str, options: OpenOptions) @io @gc -> !<U64, Error> {
     Result::map_error(file_open_raw(path, encode_open_flags(options)), decode_error)
 }
 
-fn file_read_chunk_host(handle: U64, max_bytes: U62) @io @gc -> !<bytes, Error> {
+fn read_chunk_host(handle: U64, max_bytes: U62) @io @gc -> !<bytes, Error> {
     Result::map_error(file_read_chunk_raw(handle, max_bytes), decode_error)
 }
 
-fn file_read_bytes_at_host(handle: U64, file_offset: U62, max_bytes: U62)
-    @io @gc -> !<bytes, Error> {
+fn read_bytes_at_host(handle: U64, file_offset: U62, max_bytes: U62) @io @gc -> !<bytes, Error> {
     Result::map_error(file_read_at_raw(handle, file_offset, max_bytes), decode_error)
 }
 
-fn file_write_chunk_host(handle: U64, data: bytes) @io @gc -> !<U62, Error> {
+fn write_chunk_host(handle: U64, data: bytes) @io @gc -> !<U62, Error> {
     Result::map_error(file_write_chunk_raw(handle, data), decode_error)
 }
 
-fn file_write_at_host(handle: U64, file_offset: U62, data: bytes) @io @gc -> !<U62, Error> {
+fn write_bytes_at_host(handle: U64, file_offset: U62, data: bytes) @io @gc -> !<U62, Error> {
     Result::map_error(file_write_at_raw(handle, file_offset, data), decode_error)
 }
 
-fn file_seek_host(handle: U64, pos: SeekFrom) @io @gc -> !<U62, Error> {
+fn seek_host(handle: U64, pos: SeekFrom) @io @gc -> !<U62, Error> {
     let raw = match pos {
         SeekFrom::Start(off) -> file_seek_raw(handle, 0, off)
         SeekFrom::Current(off) -> file_seek_raw(handle, 1, off)
@@ -251,19 +250,19 @@ fn file_seek_host(handle: U64, pos: SeekFrom) @io @gc -> !<U62, Error> {
     Result::map_error(raw, decode_error)
 }
 
-fn file_set_len_host(handle: U64, size: U62) @io @gc -> !<(), Error> {
+fn set_len_host(handle: U64, size: U62) @io @gc -> !<(), Error> {
     Result::map_error(file_set_len_raw(handle, size), decode_error)
 }
 
-fn file_flush_host(handle: U64) @io @gc -> !<(), Error> {
+fn flush_host(handle: U64) @io @gc -> !<(), Error> {
     Result::map_error(file_flush_raw(handle), decode_error)
 }
 
-fn file_sync_host(handle: U64) @io @gc -> !<(), Error> {
+fn sync_handle_host(handle: U64) @io @gc -> !<(), Error> {
     Result::map_error(file_sync_raw(handle), decode_error)
 }
 
-fn file_metadata_host(handle: U64) @io @gc -> !<Metadata, Error> {
+fn handle_metadata_host(handle: U64) @io @gc -> !<Metadata, Error> {
     let (tag, size, read_only, modified_ms) = Result::map_error(
         file_metadata_raw(handle),
         decode_error,
@@ -271,7 +270,7 @@ fn file_metadata_host(handle: U64) @io @gc -> !<Metadata, Error> {
     Ok(Metadata::(.{ kind: decode_kind(tag), size, read_only, modified_ms }))
 }
 
-fn file_close_host(handle: U64) @io @gc -> () {
+fn close_host(handle: U64) @io @gc -> () {
     file_close_raw(handle)
 }
 
@@ -283,12 +282,12 @@ pub eff Read {
     fn symlink_metadata(path: str) -> !<Metadata, Error>
     fn canonicalize(path: str) -> !<str, Error>
     fn read_link(path: str) -> !<str, Error>
-    fn file_open_read(path: str) -> !<U64, Error>
-    fn file_read_chunk(handle: U64, max_bytes: U62) -> !<bytes, Error>
-    fn file_read_bytes_at(handle: U64, file_offset: U62, max_bytes: U62) -> !<bytes, Error>
-    fn file_seek_read(handle: U64, pos: SeekFrom) -> !<U62, Error>
-    fn file_metadata(handle: U64) -> !<Metadata, Error>
-    fn file_close_read(handle: U64) -> ()
+    fn open_read(path: str) -> !<U64, Error>
+    fn read_chunk(handle: U64, max_bytes: U62) -> !<bytes, Error>
+    fn read_bytes_at(handle: U64, file_offset: U62, max_bytes: U62) -> !<bytes, Error>
+    fn seek_reader(handle: U64, pos: SeekFrom) -> !<U62, Error>
+    fn handle_metadata(handle: U64) -> !<Metadata, Error>
+    fn close_reader(handle: U64) -> ()
 }
 
 -- Mutating filesystem capability effect.
@@ -301,15 +300,15 @@ pub eff Write {
     fn symlink(target: str, link: str) -> !<(), Error>
     fn sync(path: str) -> !<(), Error>
     fn set_mode(path: str, mode: U32) -> !<(), Error>
-    fn file_open_write(path: str, options: WriteOptions) -> !<U64, Error>
-    fn file_open_rw(path: str, options: OpenOptions) -> !<U64, Error>
-    fn file_write_chunk(handle: U64, data: bytes) -> !<U62, Error>
-    fn file_write_at(handle: U64, file_offset: U62, data: bytes) -> !<U62, Error>
-    fn file_seek(handle: U64, pos: SeekFrom) -> !<U62, Error>
-    fn file_set_len(handle: U64, size: U62) -> !<(), Error>
-    fn file_flush(handle: U64) -> !<(), Error>
-    fn file_sync(handle: U64) -> !<(), Error>
-    fn file_close(handle: U64) -> ()
+    fn open_write(path: str, options: WriteOptions) -> !<U64, Error>
+    fn open_read_write(path: str, options: OpenOptions) -> !<U64, Error>
+    fn write_chunk(handle: U64, data: bytes) -> !<U62, Error>
+    fn write_bytes_at(handle: U64, file_offset: U62, data: bytes) -> !<U62, Error>
+    fn seek(handle: U64, pos: SeekFrom) -> !<U62, Error>
+    fn set_len(handle: U64, size: U62) -> !<(), Error>
+    fn flush(handle: U64) -> !<(), Error>
+    fn sync_handle(handle: U64) -> !<(), Error>
+    fn close(handle: U64) -> ()
 }
 
 -- Composite read/write filesystem capability effect.
@@ -356,7 +355,7 @@ pub sub ReadFile {
 
     -- Opens `path` for streaming and random-access reads under `@Fs::Read`.
     pub fn open(path: str) @Super::Read @gc -> !<ReadFile, Super::Error> {
-        let h = Super::Read::file_open_read(path)?
+        let h = Super::Read::open_read(path)?
         Ok(ReadFile::(h))
     }
 
@@ -377,7 +376,7 @@ pub sub ReadFile {
         if take == 0 {
             return Ok(0)
         }
-        let chunk = Super::Read::file_read_chunk(f._, take)?
+        let chunk = Super::Read::read_chunk(f._, take)?
         Super::copy_chunk_into(chunk, mut dst, offset, take)
     }
 
@@ -399,13 +398,13 @@ pub sub ReadFile {
         if take == 0 {
             return Ok(0)
         }
-        let chunk = Super::Read::file_read_bytes_at(f._, file_offset, take)?
+        let chunk = Super::Read::read_bytes_at(f._, file_offset, take)?
         Super::copy_chunk_into(chunk, mut dst, offset, take)
     }
 
     -- Reads up to `max_bytes` bytes from `f` at its current cursor, returning empty `bytes` on EOF.
     pub ref fn read_bytes(ref f: ReadFile, max_bytes: U62) @Super::Read -> !<bytes, Super::Error> {
-        Super::Read::file_read_chunk(f._, max_bytes)
+        Super::Read::read_chunk(f._, max_bytes)
     }
 
     -- Reads up to `max_bytes` bytes from `f` at `file_offset` without moving the cursor.
@@ -414,23 +413,23 @@ pub sub ReadFile {
         file_offset: U62,
         max_bytes: U62,
     ) @Super::Read -> !<bytes, Super::Error> {
-        Super::Read::file_read_bytes_at(f._, file_offset, max_bytes)
+        Super::Read::read_bytes_at(f._, file_offset, max_bytes)
     }
 
     -- Repositions the streaming cursor of `f` and returns the new byte offset from start of file.
     pub ref fn seek(ref f: ReadFile, pos: Super::SeekFrom) @Super::Read -> !<U62, Super::Error> {
-        Super::Read::file_seek_read(f._, pos)
+        Super::Read::seek_reader(f._, pos)
     }
 
     -- Returns metadata for the open file backing `f`.
     pub ref fn metadata(ref f: ReadFile) @Super::Read -> !<Super::Metadata, Super::Error> {
-        Super::Read::file_metadata(f._)
+        Super::Read::handle_metadata(f._)
     }
 
     -- Closes and consumes `f`.
     pub fn close(f: ReadFile) @Super::Read -> () {
         let ReadFile::(h) = f
-        Super::Read::file_close_read(h)
+        Super::Read::close_reader(h)
     }
 
     -- Closes and consumes `f` for `defer` cleanup.
@@ -458,7 +457,7 @@ pub sub File {
         path: str,
         options: Super::WriteOptions = Super::WriteOptions::(.{}),
     ) @Super::Write @gc -> !<File, Super::Error> {
-        let h = Super::Write::file_open_write(path, options)?
+        let h = Super::Write::open_write(path, options)?
         Ok(File::(h))
     }
 
@@ -471,9 +470,9 @@ pub sub File {
             !options._.create_new &&
             !options._.truncate &&
             !options._.append {
-            Super::Read::file_open_read(path)?
+            Super::Read::open_read(path)?
         } else {
-            Super::Write::file_open_rw(path, options)?
+            Super::Write::open_read_write(path, options)?
         }
         Ok(File::(h))
     }
@@ -495,7 +494,7 @@ pub sub File {
         if take == 0 {
             return Ok(0)
         }
-        let chunk = Super::Read::file_read_chunk(f._, take)?
+        let chunk = Super::Read::read_chunk(f._, take)?
         Super::copy_chunk_into(chunk, mut dst, offset, take)
     }
 
@@ -517,13 +516,13 @@ pub sub File {
         if take == 0 {
             return Ok(0)
         }
-        let chunk = Super::Read::file_read_bytes_at(f._, file_offset, take)?
+        let chunk = Super::Read::read_bytes_at(f._, file_offset, take)?
         Super::copy_chunk_into(chunk, mut dst, offset, take)
     }
 
     -- Reads up to `max_bytes` bytes from `f` at its current cursor, returning empty `bytes` on EOF.
     pub ref fn read_bytes(ref f: File, max_bytes: U62) @Super::Read -> !<bytes, Super::Error> {
-        Super::Read::file_read_chunk(f._, max_bytes)
+        Super::Read::read_chunk(f._, max_bytes)
     }
 
     -- Reads up to `max_bytes` bytes from `f` at `file_offset` without moving the cursor.
@@ -532,7 +531,7 @@ pub sub File {
         file_offset: U62,
         max_bytes: U62,
     ) @Super::Read -> !<bytes, Super::Error> {
-        Super::Read::file_read_bytes_at(f._, file_offset, max_bytes)
+        Super::Read::read_bytes_at(f._, file_offset, max_bytes)
     }
 
     -- Writes up to `count` bytes from `src[offset..]` to `f` at its current cursor.
@@ -552,7 +551,7 @@ pub sub File {
             return Ok(0)
         }
         let slice = Bytes::from_slice(ref src, offset, take)
-        Super::Write::file_write_chunk(f._, slice)
+        Super::Write::write_chunk(f._, slice)
     }
 
     -- Writes all `count` bytes from `src[offset..]` to `f`, looping over short writes.
@@ -604,7 +603,7 @@ pub sub File {
             return Ok(0)
         }
         let slice = Bytes::from_slice(ref src, offset, take)
-        Super::Write::file_write_at(f._, file_offset, slice)
+        Super::Write::write_bytes_at(f._, file_offset, slice)
     }
 
     -- Writes all `count` bytes from `src[offset..]` to `f` at `file_offset` without moving the cursor.
@@ -641,33 +640,33 @@ pub sub File {
 
     -- Repositions the streaming cursor of `f` and returns the new byte offset from start of file.
     pub ref fn seek(ref f: File, pos: Super::SeekFrom) @Super::Write -> !<U62, Super::Error> {
-        Super::Write::file_seek(f._, pos)
+        Super::Write::seek(f._, pos)
     }
 
     -- Truncates or zero-extends `f` to `size` bytes.
     pub ref fn set_len(ref f: File, size: U62) @Super::Write -> !<(), Super::Error> {
-        Super::Write::file_set_len(f._, size)
+        Super::Write::set_len(f._, size)
     }
 
     -- Flushes any buffered output for `f`.
     pub ref fn flush(ref f: File) @Super::Write -> !<(), Super::Error> {
-        Super::Write::file_flush(f._)
+        Super::Write::flush(f._)
     }
 
     -- Synchronizes data and metadata of `f` to durable storage.
     pub ref fn sync(ref f: File) @Super::Write -> !<(), Super::Error> {
-        Super::Write::file_sync(f._)
+        Super::Write::sync_handle(f._)
     }
 
     -- Returns metadata for the open file backing `f`.
     pub ref fn metadata(ref f: File) @Super::Read -> !<Super::Metadata, Super::Error> {
-        Super::Read::file_metadata(f._)
+        Super::Read::handle_metadata(f._)
     }
 
     -- Closes and consumes `f`.
     pub fn close(f: File) @Super::Write -> () {
         let File::(h) = f
-        Super::Write::file_close(h)
+        Super::Write::close(h)
     }
 
     -- Closes and consumes `f` for `defer` cleanup.
@@ -889,12 +888,12 @@ pub with fn read_host() @io @with(Read) -> () {
         Read::symlink_metadata = symlink_metadata_host
         Read::canonicalize = canonicalize_host
         Read::read_link = read_link_host
-        Read::file_open_read = file_open_read_host
-        Read::file_read_chunk = file_read_chunk_host
-        Read::file_read_bytes_at = file_read_bytes_at_host
-        Read::file_seek_read = file_seek_host
-        Read::file_metadata = file_metadata_host
-        Read::file_close_read = file_close_host
+        Read::open_read = open_read_host
+        Read::read_chunk = read_chunk_host
+        Read::read_bytes_at = read_bytes_at_host
+        Read::seek_reader = seek_host
+        Read::handle_metadata = handle_metadata_host
+        Read::close_reader = close_host
     }
 }
 
@@ -911,15 +910,15 @@ pub with fn host() @io @with(FileSystem) -> () {
         Write::symlink = symlink_host
         Write::sync = sync_host
         Write::set_mode = set_mode_host
-        Write::file_open_write = file_open_write_host
-        Write::file_open_rw = file_open_rw_host
-        Write::file_write_chunk = file_write_chunk_host
-        Write::file_write_at = file_write_at_host
-        Write::file_seek = file_seek_host
-        Write::file_set_len = file_set_len_host
-        Write::file_flush = file_flush_host
-        Write::file_sync = file_sync_host
-        Write::file_close = file_close_host
+        Write::open_write = open_write_host
+        Write::open_read_write = open_read_write_host
+        Write::write_chunk = write_chunk_host
+        Write::write_bytes_at = write_bytes_at_host
+        Write::seek = seek_host
+        Write::set_len = set_len_host
+        Write::flush = flush_host
+        Write::sync_handle = sync_handle_host
+        Write::close = close_host
     }
 }
 
@@ -1126,12 +1125,12 @@ pub with fn memory(
         Read::symlink_metadata = ^mut mem_symlink_metadata
         Read::canonicalize = ^mut mem_canonicalize
         Read::read_link = ^mut mem_read_link
-        Read::file_open_read = ^mut mem_file_open_read
-        Read::file_read_chunk = ^mut mem_file_read_chunk
-        Read::file_read_bytes_at = ^mut mem_file_read_bytes_at
-        Read::file_seek_read = ^mut mem_file_seek
-        Read::file_metadata = ^mut mem_file_metadata
-        Read::file_close_read = ^mut mem_file_close
+        Read::open_read = ^mut mem_open_read
+        Read::read_chunk = ^mut mem_read_chunk
+        Read::read_bytes_at = ^mut mem_read_bytes_at
+        Read::seek_reader = ^mut mem_seek
+        Read::handle_metadata = ^mut mem_handle_metadata
+        Read::close_reader = ^mut mem_close
         Write::write_bytes = ^mut mem_write_bytes
         Write::create_dir_all = \_ -> Ok()
         Write::remove_file = ^mut mem_remove_file
@@ -1140,15 +1139,15 @@ pub with fn memory(
         Write::symlink = ^mut mem_symlink
         Write::sync = ^mut mem_sync
         Write::set_mode = ^mut mem_set_mode
-        Write::file_open_write = ^mut mem_file_open_write
-        Write::file_open_rw = ^mut mem_file_open_rw
-        Write::file_write_chunk = ^mut mem_file_write_chunk
-        Write::file_write_at = ^mut mem_file_write_at
-        Write::file_seek = ^mut mem_file_seek
-        Write::file_set_len = ^mut mem_file_set_len
-        Write::file_flush = ^mut mem_file_flush
-        Write::file_sync = ^mut mem_file_flush
-        Write::file_close = ^mut mem_file_close
+        Write::open_write = ^mut mem_open_write
+        Write::open_read_write = ^mut mem_open_read_write
+        Write::write_chunk = ^mut mem_write_chunk
+        Write::write_bytes_at = ^mut mem_write_bytes_at
+        Write::seek = ^mut mem_seek
+        Write::set_len = ^mut mem_set_len
+        Write::flush = ^mut mem_flush
+        Write::sync_handle = ^mut mem_flush
+        Write::close = ^mut mem_close
     }
     state
 where
@@ -1293,15 +1292,15 @@ where
         Memory::open(mut state, ino, flags)
     }
 
-    fn mem_file_open_read(p: str) @gc -> !<U64, Error> {
+    fn mem_open_read(p: str) @gc -> !<U64, Error> {
         mem_open_flags(p, 1)
     }
 
-    fn mem_file_open_write(p: str, options: WriteOptions) @gc -> !<U64, Error> {
+    fn mem_open_write(p: str, options: WriteOptions) @gc -> !<U64, Error> {
         mem_open_flags(p, encode_write_flags(options))
     }
 
-    fn mem_file_open_rw(p: str, options: OpenOptions) @gc -> !<U64, Error> {
+    fn mem_open_read_write(p: str, options: OpenOptions) @gc -> !<U64, Error> {
         mem_open_flags(p, encode_open_flags(options))
     }
 
@@ -1313,17 +1312,17 @@ where
         Ok(state._.handles[handle].inode)
     }
 
-    mut fn mem_file_read_chunk(handle: U64, max_bytes: U62) @gc &up(mut state) -> !<bytes, Error> {
+    mut fn mem_read_chunk(handle: U64, max_bytes: U62) @gc &up(mut state) -> !<bytes, Error> {
         if !in(handle, ref state._.handles) { return Err(Error::InvalidInput) }
         let pos = state._.handles[handle].position
-        let chunk = mem_file_read_bytes_at(handle, pos, max_bytes)?
+        let chunk = mem_read_bytes_at(handle, pos, max_bytes)?
         if pos <= U62_MAX - len(chunk) && in(handle, ref state._.handles) {
             state._.handles[handle].position = pos + len(chunk)
         }
         Ok(chunk)
     }
 
-    ref fn mem_file_read_bytes_at(
+    ref fn mem_read_bytes_at(
         handle: U64,
         file_offset: U62,
         max_bytes: U62,
@@ -1333,7 +1332,7 @@ where
         Ok(slice_bytes_clamped(state._.inodes[ino].data, file_offset, max_bytes))
     }
 
-    mut fn mem_file_write_chunk(handle: U64, patch: bytes) @gc &up(mut state) -> !<U62, Error> {
+    mut fn mem_write_chunk(handle: U64, patch: bytes) @gc &up(mut state) -> !<U62, Error> {
         let ino = checked_inode(handle, 2)?
         if !in(handle, ref state._.handles) { return Err(Error::InvalidInput) }
         if !in(ino, ref state._.inodes) { return Err(Error::NotFound) }
@@ -1342,14 +1341,14 @@ where
         } else {
             state._.handles[handle].position
         }
-        let written = mem_file_write_at(handle, pos, patch)?
+        let written = mem_write_bytes_at(handle, pos, patch)?
         if pos <= U62_MAX - written && in(handle, ref state._.handles) {
             state._.handles[handle].position = pos + written
         }
         Ok(written)
     }
 
-    mut fn mem_file_write_at(
+    mut fn mem_write_bytes_at(
         handle: U64,
         file_offset: U62,
         patch: bytes,
@@ -1362,7 +1361,7 @@ where
         Ok(len(patch))
     }
 
-    mut fn mem_file_seek(handle: U64, pos: SeekFrom) @gc &up(mut state) -> !<U62, Error> {
+    mut fn mem_seek(handle: U64, pos: SeekFrom) @gc &up(mut state) -> !<U62, Error> {
         if !in(handle, ref state._.handles) { return Err(Error::InvalidInput) }
         let ino = state._.handles[handle].inode
         if !in(ino, ref state._.inodes) { return Err(Error::NotFound) }
@@ -1376,22 +1375,22 @@ where
         Ok(target)
     }
 
-    mut fn mem_file_set_len(handle: U64, size: U62) @gc &up(mut state) -> !<(), Error> {
+    mut fn mem_set_len(handle: U64, size: U62) @gc &up(mut state) -> !<(), Error> {
         let ino = checked_inode(handle, 2)?
         if !in(ino, ref state._.inodes) { return Err(Error::NotFound) }
         let next = resize_bytes(state._.inodes[ino].data, size)
         store(ino, next)
     }
 
-    ref fn mem_file_flush(handle: U64) @gc &up(ref state) -> !<(), Error> {
+    ref fn mem_flush(handle: U64) @gc &up(ref state) -> !<(), Error> {
         if in(handle, ref state._.handles) { Ok() } else { Err(Error::InvalidInput) }
     }
 
-    ref fn mem_file_metadata(handle: U64) @gc &up(ref state) -> !<Metadata, Error> {
+    ref fn mem_handle_metadata(handle: U64) @gc &up(ref state) -> !<Metadata, Error> {
         Memory::metadata(ref state, checked_inode(handle, 0)?)
     }
 
-    mut fn mem_file_close(handle: U64) @gc &up(mut state) -> () {
+    mut fn mem_close(handle: U64) @gc &up(mut state) -> () {
         Memory::close(mut state, handle)
     }
 

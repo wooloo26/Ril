@@ -41,7 +41,7 @@ use std/time
 meta let REFERENCE_SECONDS: int = 1700000000
 
 -- Pure helper using stdlib capability effects directly (ZERO `@io`).
-fn render_banner() @Io::Console @Env::Environment @Time::Clock -> str {
+fn render_banner() @Io::Console @Env::Environment @Time::MonotonicClock -> str {
     let who = Env::get("TEST_USER") ?? "guest"
     let t0 = Time::now_ns()
     let t1 = Time::now_ns()
@@ -55,7 +55,7 @@ fn pure_effect_mocks_run_without_io() -> () {
     let vars: [str: str] = ["TEST_USER": "ada"]
     let (res, captured) = Io::captured \-> {
         with Env::fake(Env::FakeConfig::(.{ args: ["prog", "--flag"], vars, cwd: "/virtual" }))
-        with Time::clock_fake(1000, 250)
+        with Time::monotonic_clock_fake(1000, 250)
         render_banner()
     }
     assert_eq(res, "hello ada dt=250")
@@ -89,7 +89,7 @@ fn with_fn_handlers_compose_flat_without_nesting() -> () {
     with Io::capture(bytes"") as ref cap
     with Env::fake(Env::FakeConfig::(.{ args: ["prog"], vars, cwd: "/virtual" }))
     with Fs::memory(initial) as ref mem
-    with Time::clock_fake(5000, 100)
+    with Time::monotonic_clock_fake(5000, 100)
     let res = render_banner()
     let raw = expect_ok(Fs::read_bytes("/cfg/name.txt"))
     expect_ok(Fs::write_bytes("/cfg/out.txt", raw))
@@ -259,20 +259,20 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     assert_eq(Result::map_error(Fs::read_link(cur), Fs::message)?, v2)
     assert_eq(Result::map_error(Fs::read_bytes(cur), Fs::message)?, bytes"RELEASE_2")
 
-    -- 2. Host `Fd::{sync, datasync}`, `Sys::Mmap::{map, read_into, write_from, unmap}`.
+    -- 2. Host `Fd::{sync_all, sync_data}`, `Sys::Mmap::{map, read_into, write_from, unmap}`.
     let mmap_file = Path::join(root, "frame.bin")
     Result::map_error(Fs::write_bytes(mmap_file, bytes"0123456789ABCDEF"), Fs::message)?
     let Ok(fd) = Fd::open(String::encode_utf8(mmap_file), Fd::O_RDWR, 0) else {
         return Err("open mmap_file failed")
     }
     defer Fd::close(fd)
-    match Fd::sync(ref fd) {
+    match Fd::sync_all(ref fd) {
         Ok() -> ()
-        Err(_) -> return Err("sync failed")
+        Err(_) -> return Err("sync_all failed")
     }
-    match Fd::datasync(ref fd) {
+    match Fd::sync_data(ref fd) {
         Ok() -> ()
-        Err(_) -> return Err("datasync failed")
+        Err(_) -> return Err("sync_data failed")
     }
     -- `Fd::ioctl_bytes`: query Linux `FIONREAD` (`0x541B`) on 16-byte regular file.
     let mut fionread_buf: [4]U8 = [0, 0, 0, 0]
@@ -581,7 +581,7 @@ fn io_env_time_random_and_test_helpers_coverage() -> () {
         assert_eq(expect_ok(Env::current_dir()), "/workspace/demo")
     }
 
-    -- Time constants + elapsed_ms / elapsed_ns / measure_ms / measure_ns under clock_fake
+    -- Time constants + elapsed_ms / elapsed_ns / measure_ms / measure_ns under monotonic_clock_fake
     assert_eq(Time::MS_PER_SECOND, 1000)
     assert_eq(Time::NS_PER_MS, 1000000)
     assert_eq(Time::NS_PER_SECOND, 1000000000)
@@ -589,7 +589,7 @@ fn io_env_time_random_and_test_helpers_coverage() -> () {
     assert_eq(Time::SECONDS_PER_HOUR, 3600)
     assert_eq(Time::SECONDS_PER_DAY, 86400)
     {
-        with Time::clock_fake(10000000, 2000000)
+        with Time::monotonic_clock_fake(10000000, 2000000)
         let t0_ns = Time::now_ns()
         assert_eq(Time::elapsed_ns(t0_ns), 2000000)
         let t0_ms = Time::now_ms()

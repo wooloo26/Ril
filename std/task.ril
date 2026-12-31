@@ -244,8 +244,8 @@ pub sub Watch {
 fn run_runtime_effects<T, @E>(action: fn() @Task @Time::Timer @E &.. -> via T)
     @E @gc -> via(action) T {
     with {
-        Time::Clock::now_ms = \-> clock_ms_raw()
-        Time::Clock::now_ns = \-> clock_ns_raw()
+        Time::MonotonicClock::now_ms = \-> clock_ms_raw()
+        Time::MonotonicClock::now_ns = \-> clock_ns_raw()
         @ctl Time::Sleep::sleep_ms = \ms, k -> {
             defer(k) Ctl::unwind(k)
             sleep_ms_raw(ms)

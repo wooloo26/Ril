@@ -122,7 +122,7 @@ where -> Len<xs> <= Len<Pre<xs>> {
 }
 
 -- Removes consecutive duplicate elements from `xs` in place using `same_bucket(a, b)`.
-pub mut fn dedup_by<T>(mut xs: [via]T, same_bucket: fn(via T, via T) @& -> bool) -> ()
+pub mut fn dedup_adjacent_by<T>(mut xs: [via]T, same_bucket: fn(via T, via T) @& -> bool) -> ()
 where -> Len<xs> <= Len<Pre<xs>> {
     let n = len(ref xs)
     if n <= 1 {
@@ -145,8 +145,8 @@ where -> Len<xs> <= Len<Pre<xs>> {
 }
 
 -- Removes consecutive equal elements from `xs` in place.
-pub mut fn dedup<T>(mut xs: [via]T) -> () where -> Len<xs> <= Len<Pre<xs>> {
-    dedup_by(mut xs, \via a, via b -> a == b)
+pub mut fn dedup_adjacent<T>(mut xs: [via]T) -> () where -> Len<xs> <= Len<Pre<xs>> {
+    dedup_adjacent_by(mut xs, \via a, via b -> a == b)
 }
 
 -- Returns the first element of `xs`, or `None` if empty.

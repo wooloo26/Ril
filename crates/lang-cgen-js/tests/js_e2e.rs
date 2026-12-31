@@ -291,7 +291,7 @@ use std/platform
 
 fn main() @io -> () {
     with Io::output_host()
-    with Time::clock_host()
+    with Time::monotonic_clock_host()
     with Fs::memory() as ref _mem
     let res = match Fs::write_text("hello.txt", "from_browser_mem") {
         Ok() -> Fs::read_text("hello.txt")

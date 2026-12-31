@@ -133,8 +133,8 @@ pub use Native::(
     poll,
     poll_many,
     set_nonblocking,
-    sync,
-    datasync,
+    sync_all,
+    sync_data,
     ioctl_int,
     ioctl_bytes,
     seek,
@@ -366,13 +366,13 @@ sub Native {
     }
 
     -- Flushes all buffered data and metadata for `fd` to durable storage (`fsync`).
-    pub ref fn sync(ref fd: Fd) @io -> !<(), Error> {
+    pub ref fn sync_all(ref fd: Fd) @io -> !<(), Error> {
         let rc = fd_sync_raw(fd._)
         if rc >= 0 { Ok() } else { Err(decode_error(rc)) }
     }
 
     -- Flushes buffered data for `fd` to durable storage (`fdatasync`).
-    pub ref fn datasync(ref fd: Fd) @io -> !<(), Error> {
+    pub ref fn sync_data(ref fd: Fd) @io -> !<(), Error> {
         let rc = fd_datasync_raw(fd._)
         if rc >= 0 { Ok() } else { Err(decode_error(rc)) }
     }

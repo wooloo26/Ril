@@ -53,8 +53,8 @@ fn test_load_baseline_both_schemas() -> () {
         with Fs::memory(files) as ref _mem
         (Common::load_baseline("/base_compare.json"), Common::load_baseline("/base_default.json"))
     }
-    Test::assert_eq(b1?["nbody"], Some((10.0, 18.0)))
-    Test::assert_eq(b2?["sieve"], Some((5.0, 9.5)))
+    Test::assert_eq(b1?["nbody"], Some(10.0, 18.0))
+    Test::assert_eq(b2?["sieve"], Some(5.0, 9.5))
 }
 
 meta[Test::Case]
@@ -69,7 +69,7 @@ fn test_compare_end_to_end_with_fakes() -> () {
             #"{"benchmarks": [{"name": "gc/nbody", "ril_median_ms": 20.0}]}"#
         ),
     ]
-    with Time::clock_fake(1000000, 5000000)
+    with Time::monotonic_clock_fake(1000000, 5000000)
     with Fs::memory(init_files) as ref mem
     with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
     with Process::fake(fake_run)
@@ -140,7 +140,7 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
     let mut invoked: []str = []
     with Io::capture(bytes"") as ref cap
     let code = {
-        with Time::clock_fake(0, 2000000)
+        with Time::monotonic_clock_fake(0, 2000000)
         with Fs::memory(init_files) as ref _mem
         with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
         with Process::Runner::run = fake_run
@@ -190,7 +190,7 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
             #"[{"name": "gc/fib", "compile_ms": 5.0, "median_ms": 10.0}]"#
         ),
     ]
-    with Time::clock_fake(0, 5000000)
+    with Time::monotonic_clock_fake(0, 5000000)
     with Fs::memory(init_files) as ref mem
     with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
     with Process::fake(fake_run)
@@ -248,7 +248,7 @@ where
 meta[Test::Case]
 fn test_bench_and_compare_reject_invalid_int_options() -> () {
     let init_files: [str: bytes] = ["/repo/target/release/ril": bytes"bin"]
-    with Time::clock_fake(0, 1000000)
+    with Time::monotonic_clock_fake(0, 1000000)
     with Fs::memory(init_files) as ref _mem
     with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
     with Process::fake(\_ -> Err(Process::Error::NotFound))
@@ -289,7 +289,7 @@ fn test_fail_on_regression_detects_slowdown_and_allows_within_budget() -> () {
     })
     -- Simulated run takes 5.0ms vs 4.0ms baseline (+25.0% regression).
     let (fail_code, fail_cap) = {
-        with Time::clock_fake(0, 5000000)
+        with Time::monotonic_clock_fake(0, 5000000)
         with Fs::memory(init_files) as ref _mem
         with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
         with Process::fake(\_ -> Ok(ok_out))
@@ -315,7 +315,7 @@ fn test_fail_on_regression_detects_slowdown_and_allows_within_budget() -> () {
     Test::assert_contains(fail_cap._.stderr, "REGRESSION gc/fib")
 
     let (pass_code, pass_cap) = {
-        with Time::clock_fake(0, 5000000)
+        with Time::monotonic_clock_fake(0, 5000000)
         with Fs::memory(init_files) as ref _mem
         with Env::fake(Env::FakeConfig::(.{ cwd: "/repo" }))
         with Process::fake(\_ -> Ok(ok_out))
