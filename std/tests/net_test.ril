@@ -5,6 +5,7 @@
 use std/fs
 use std/net
 use std/path
+use std/platform
 use std/sys
 use std/task
 use std/test
@@ -166,6 +167,7 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
     }
 }
 
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 meta[Test::Case, Test::tag("io")]
 fn test_net_host_loopback_tcp_and_udp() @io -> () {
     with Net::host()
@@ -282,6 +284,7 @@ fn test_net_sim_unix_tcp_options_and_into_fd_rejects_sim() -> () {
     })
 }
 
+meta[Platform::Targets::(["native"])]
 meta[Test::Case, Test::tag("io")]
 fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
     -- Verify simulated handles are rejected by `tcp_into_fd` / `unix_into_fd` via host bit-60 tag!
@@ -426,6 +429,7 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
     })
 }
 
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 meta[Test::Case, Test::tag("io")]
 fn test_net_standalone_host_handlers_and_error_paths() @io -> () {
     -- Net::message across error variants
@@ -724,6 +728,7 @@ fn test_net_sim_split_full_duplex_reunite_shutdown_eof_and_read_buffer() -> () {
     })
 }
 
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 meta[Test::Case, Test::tag("io")]
 fn test_net_host_split_full_duplex_reunite_shutdown_keepalive_and_read_buffer() @io -> () {
     Task::host(\-> {

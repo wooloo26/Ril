@@ -7,6 +7,7 @@ use std/fs
 use std/io
 use std/os
 use std/path
+use std/platform
 use std/process
 use std/random
 use std/sys
@@ -160,6 +161,7 @@ fn skipped_test_is_not_run_by_default() -> () {
     fail("skipped test should not execute unless --include-skipped is passed")
 }
 
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 meta[Case, tag("os")]
 fn temp_dir_and_process_io_integration() @io -> !<(), str> {
     let td = Result::map_error(Fs::TempDir::create("std_fs_test_"), Fs::message)?
@@ -227,6 +229,7 @@ fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> () {
     assert_eq(u1, u2)
 }
 
+meta[Platform::Targets::(["native"])]
 meta[Case, tag("os")]
 fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     let td = Result::map_error(Fs::TempDir::create("ril_os_temp_"), Fs::message)?
@@ -518,6 +521,7 @@ fn new_math_system_clock_collections_format_and_structured_errors() -> () {
     assert_eq(Process::message(Process::Error::NotFound), "not found")
 }
 
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 meta[Case, tag("os")]
 fn host_system_clock_and_env_dirs_and_structured_errors() @io -> () {
     with Os::host()

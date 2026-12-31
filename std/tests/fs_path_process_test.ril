@@ -2,6 +2,7 @@
 
 use std/fs
 use std/path
+use std/platform
 use std/process
 use std/task
 use std/test
@@ -92,6 +93,7 @@ fn fs_memory_tree_copy_walk_remove_and_symlink_loop() -> () {
     Test::assert(snap?["proj/src/a.ril"] == Some(bytes"alpha"))
 }
 
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 meta[Test::Case, Test::tag("os")]
 fn fs_host_tempdir_keep_remove_read_host_and_copy_walk() @io -> () {
     with Fs::host()
@@ -140,6 +142,7 @@ fn fs_host_tempdir_keep_remove_read_host_and_copy_walk() @io -> () {
     Test::assert(len(Fs::message(err)) > 0)
 }
 
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 meta[Test::Case, Test::tag("os")]
 fn process_host_env_cwd_stdin_stderr_and_child_lifecycle() @io -> () {
     with Process::host()
@@ -304,6 +307,7 @@ fn fs_memory_streaming_random_handles_inodes_and_symlinks() -> () {
     Test::assert_eq(snap?["/work/cfg.json"], Some(bytes"{\"ok\":true}"))
 }
 
+meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 meta[Test::Case, Test::tag("os")]
 fn fs_host_streaming_random_handles_read_host_and_blocking() @io -> () {
     with Fs::host()
@@ -392,4 +396,39 @@ fn fs_host_streaming_random_handles_read_host_and_blocking() @io -> () {
             bytes"shared-file-table",
         )
     })
+}
+
+meta[Test::Case]
+fn fs_memory_clock_follows_inodes_and_leaves_cursors_independent() -> () {
+    with Fs::memory(["/a": bytes"abc"], start_ms: 1000, step_ms: 7) as ref mem
+    let r = Test::expect_ok(Fs::ReadFile::open("/a"))
+    defer Fs::ReadFile::cleanup(r)
+    let rw = Test::expect_ok(Fs::File::open("/a", Fs::OpenOptions::(.{ write: true })))
+    defer Fs::File::cleanup(rw)
+    Test::assert_eq(Test::expect_ok(Fs::metadata("/a"))._.modified_ms, 1000)
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::read_bytes(ref r, 1)), bytes"a")
+    Test::assert_eq(Test::expect_ok(Fs::File::write_at(ref rw, 1, bytes"Z")), 1)
+    Test::assert_eq(Test::expect_ok(Fs::File::seek(ref rw, Fs::SeekFrom::Current(0))), 0)
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::read_bytes(ref r, 1)), bytes"Z")
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::metadata(ref r))._.modified_ms, 1007)
+    Test::expect_ok(Fs::rename("/a", "/renamed"))
+    Test::assert_eq(Test::expect_ok(Fs::metadata("/renamed"))._.modified_ms, 1007)
+    Test::expect_ok(Fs::set_mode("/renamed", 0o444))
+    Test::assert(Test::expect_ok(Fs::ReadFile::metadata(ref r))._.read_only)
+    Test::expect_ok(Fs::remove_file("/renamed"))
+    Test::expect_ok(Fs::File::set_len(ref rw, 2))
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::metadata(ref r))._.modified_ms, 1014)
+    Test::expect_ok(Fs::write_bytes("/renamed", bytes"new"))
+    Test::assert_eq(Test::expect_ok(Fs::metadata("/renamed"))._.modified_ms, 1021)
+    Test::assert_eq(Test::expect_ok(Fs::ReadFile::read_bytes_at(ref r, 0, 3)), bytes"aZ")
+    Test::assert_eq(Fs::Memory::snapshot(ref mem), ["/renamed": bytes"new"])
+}
+
+meta[Test::Case]
+fn fs_memory_default_clock_and_normalized_initial_paths() -> () {
+    with Fs::memory(["/a": bytes"x", "/./a": bytes"y"]) as ref mem
+    Test::assert_eq(Test::expect_ok(Fs::metadata("/a"))._.modified_ms, 0)
+    Test::expect_ok(Fs::write_bytes("/a", bytes"done"))
+    Test::assert_eq(Test::expect_ok(Fs::metadata("/a"))._.modified_ms, 0)
+    Test::assert_eq(Fs::Memory::snapshot(ref mem), ["/a": bytes"done"])
 }
