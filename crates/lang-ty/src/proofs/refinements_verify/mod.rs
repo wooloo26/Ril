@@ -15,6 +15,50 @@ use lang_syntax::syntax::{Expr, ExprId};
 use super::{LinExpr, ProofArgVal};
 
 impl Checker<'_> {
+    fn record_dependencies(&mut self, ty: &Ty) -> Vec<super::ExportProof> {
+        let mut proofs = Vec::new();
+        let subject = crate::solver::ProofPlace {
+            param_idx: 0,
+            path: Vec::new(),
+            is_entry: false,
+        };
+        self.export_ty_refinements(ty, &subject, &Default::default(), false, &mut proofs);
+        proofs
+    }
+
+    // Check the whole record so a field referring to a sibling uses the
+    // sibling supplied by this literal, spread or argument. Checking each
+    // field in isolation loses the upper bound in e.g. 0..=Len<data>.
+    pub(crate) fn verify_record_dependencies(
+        &mut self,
+        env: &Env,
+        expr: ExprId,
+        expected: &Ty,
+        span: Span,
+        code: Code,
+    ) -> bool {
+        if env.flags.shadow || env.flow.refinements.dbm.unsat || !expected.is_sigma_record() {
+            return true;
+        }
+        let proofs = self.record_dependencies(expected);
+        for proof in proofs {
+            let mut scratch = env.flow.refinements.dbm.clone();
+            let goal = proof.pred.as_ref().and_then(|pred| {
+                self.instantiate_proof_pred(env, &mut scratch, pred, &[ProofArgVal::Expr(expr)])
+            });
+            if !goal.as_ref().is_some_and(|g| scratch.entails(g)) {
+                let mut diag =
+                    Diagnostic::error(code, span, "dependent record field bounds are not proved");
+                if let Some(g) = goal {
+                    self.attach_proof_failure_notes(Some(&env.frame), &mut diag, &scratch, &g);
+                }
+                self.diagnostics.push(diag);
+                return false;
+            }
+        }
+        true
+    }
+
     pub(crate) fn verify_expr_predicate(
         &mut self,
         env: &mut Env,
@@ -824,6 +868,16 @@ impl Checker<'_> {
                 }
             }
             Ty::Record(expected_fields, _) => {
+                // A structurally compatible record can have weaker bounds.
+                if norm.is_sigma_record() {
+                    let span = self.ast(env.ctx.file).expr(expr).span;
+                    let actual = self.types.get(&span).cloned();
+                    if !actual.as_ref().is_some_and(|ty| self.equiv(env, ty, &norm))
+                        && !self.verify_record_dependencies(env, expr, &norm, report_span, failure_code)
+                    {
+                        return;
+                    }
+                }
                 if let Expr::Record { fields, .. } = self.ast(env.ctx.file).expr(expr).value.clone()
                 {
                     for field in &fields {
@@ -950,6 +1004,13 @@ impl Checker<'_> {
                     if let Some(ep) = expected_payload
                         && Self::ty_contains_refinement(ep)
                     {
+                        // Use the constructor diagnostic for the same obligation
+                        // encountered again at an enclosing return or binding.
+                        let msg_prefix = if failure_code == Code::E0364 {
+                            super::VARIANT_PAYLOAD_PROOF
+                        } else {
+                            msg_prefix
+                        };
                         if let [arg] = args.as_slice() {
                             let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
                             self.verify_ty_refinements_with_code(

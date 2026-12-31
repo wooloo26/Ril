@@ -321,7 +321,11 @@ impl Checker<'_> {
                 name,
                 fields,
                 spread,
-            } => self.record(env, name.as_ref(), fields, *spread, expected, span),
+            } => {
+                let ty = self.record(env, name.as_ref(), fields, *spread, expected, span);
+                self.verify_record_dependencies(env, id, &ty, span, Code::E0364);
+                ty
+            }
             Expr::MappedRecord {
                 name,
                 storage,

@@ -309,3 +309,29 @@ fn main() -> () {
 
     Ok(())
 }
+
+#[test]
+fn refined_payloads_report_each_failure_once_across_constructor_and_return_checks() {
+    let mut pkg = VirtualPackage::new(Unit::Lib);
+    pkg.insert(
+        pkg.entry.clone(),
+        br#"
+use std/random
+pub with fn invalid() @with(Random::Entropy) -> () {
+    with Random::Entropy::next_bytes = \_ -> Ok(bytes"")
+}
+pub fn invalid_pair() -> ?(U8, U8) { Some(256, 257) }
+"#
+        .to_vec(),
+    );
+    let checked = Driver.check(&pkg, Stage::Type);
+    let diagnostics = &checked.result.diagnostics;
+    assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+    assert!(
+        diagnostics.iter().all(|d| d.code == Some(Code::E0364)),
+        "{diagnostics:?}"
+    );
+    let spans: std::collections::HashSet<_> =
+        diagnostics.iter().filter_map(|d| d.primary).collect();
+    assert_eq!(spans.len(), 3, "{diagnostics:?}");
+}

@@ -5777,3 +5777,128 @@ fn good(x: f64) -> Field {
     if x < 0.0 { return make(0) }
     Field::Pair((1, 255))
 }
+
+-- @case dependent_payload_rebinds_renamed_fields compile-pass
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+fn last(result: !<Chunk, int>) -> ?U8 {
+    match result {
+        Ok(.{ count: n, data: buf }) -> if n > 0 { Some(buf[n - 1]) } else { None }
+        Err(_) -> None
+    }
+}
+
+-- @case dependent_payload_bound_as_record compile-pass
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+fn last(result: ?Chunk) -> ?U8 {
+    match result {
+        Some(chunk) -> {
+            let .{ count, data } = chunk
+            if count > 0 { Some(data[count - 1]) } else { None }
+        }
+        None -> None
+    }
+}
+
+-- @case dependent_payload_ignoring_a_field_does_not_bind_a_namesake compile-fail E0362
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+fn last(result: !<Chunk, int>, data: bytes) -> ?U8 {
+    let Ok(.{ count, .. }) = result else { return None }
+    if count > 0 { Some(data[count - 1]) } else { None }
+}
+
+-- @case dependent_payload_excludes_the_first_byte_beyond_the_end compile-fail E0362
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+fn past(result: ?Chunk) -> ?U8 {
+    let Some(.{count: n, data: buf}) = result else { return None }
+    Some(buf[n])
+}
+
+-- @case io_completion_carries_buffer_bounds_through_result compile-pass
+use std/async_io
+use std/sys
+fn first(result: !<AsyncIo::Completion, int>) -> ?U8 {
+    match result {
+        Ok(.{ count: n, buffer: buf }) -> {
+            defer Sys::Buffer::free(buf)
+            if n > 0 { Some(buf[n - 1]) } else { None }
+        }
+        Err(_) -> None
+    }
+}
+
+-- @case io_completion_must_not_overstate_transferred_bytes compile-fail E0364
+use std/async_io
+use std/sys
+fn bad(buffer: Sys::Buffer<U8>) -> AsyncIo::Completion {
+    AsyncIo::Completion.{ count: len(ref buffer) + 1, buffer }
+}
+
+-- @case record_bound_checked_before_returning_a_local compile-fail E0364
+type Chunk = .{ data: bytes, count: U62 |> ..=Len<data> }
+fn bad(data: bytes, count: U62) -> Chunk {
+    let raw = .{data, count}
+    raw
+}
+
+-- @case record_bound_on_anonymous_constructor_argument compile-fail E0364
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+type sum Item { Payload(Chunk) }
+fn bad(data: bytes, count: U62) -> Item {
+    let raw = .{data, count}
+    Item::Payload(raw)
+}
+
+-- @case dependent_record_call_expression_requires_all_bounds compile-fail E0364
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+fn empty() -> bytes { bytes"" }
+fn bad() -> Chunk { Chunk.{data: empty(), count: 1} }
+
+-- @case dependent_record_spread_rechecks_changed_length compile-fail E0364
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+fn bad(c: Chunk) -> Chunk { Chunk.{data: bytes"", ..c} }
+
+-- @case dependent_record_spread_keeps_proven_lengths compile-pass
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+fn good(c: Chunk) -> Chunk { Chunk.{..c} }
+
+-- @case returning_a_weaker_result_payload_is_not_a_proof compile-fail E0364
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+type Raw = .{ data: bytes, count: U62 }
+fn bad(raw: !<Raw, int>) -> !<Chunk, int> { raw }
+
+-- @case weaker_call_result_cannot_supply_a_stronger_payload compile-fail E0364
+type Chunk = .{ data: bytes, count: 0..Len<data> }
+type Raw = .{ data: bytes, count: 0..=Len<data> }
+fn source(x: Raw) -> !<Raw,int> { Ok(x) }
+fn bad(x: Raw) -> !<Chunk,int> { source(x) }
+
+-- @case constructor_alias_retains_record_predicate compile-fail E0364
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+type Raw = .{ data: bytes, count: U62 }
+type sum Item { Payload(Chunk) }
+fn raw(data:bytes, count: U62) -> Raw { Raw.{data, count} }
+fn bad(data:bytes, count: U62) -> Item {
+    let make = Item::Payload
+    make(raw(data, count))
+}
+
+-- @case constructor_variance_checks_record_dependencies compile-fail E0534
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+type Raw = .{ data: bytes, count: U62 }
+type sum Item { Payload(Chunk) }
+fn call(f: fn(Raw) -> Item, raw:Raw) -> Item { f(raw) }
+fn bad(x: Raw) -> Item { call(Item::Payload, x) }
+
+-- @case dependent_record_accepts_proved_arguments_and_results compile-pass
+type Chunk = .{ data: bytes, count: 0..=Len<data> }
+type Raw = .{ data: bytes, count: U62 }
+type sum Item { Payload(Chunk) }
+fn convert(data:bytes, count: U62) -> ?Item {
+    if count > len(data) { return None }
+    let checked = .{data, count}
+    Some(Item::Payload(checked))
+}
+fn accept(raw: Raw) -> ?Chunk {
+    if raw.count > len(raw.data) { return None }
+    Some(raw)
+}

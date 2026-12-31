@@ -29,6 +29,8 @@ use super::{
     },
 };
 
+pub(crate) const VARIANT_PAYLOAD_PROOF: &str = "variant payload does not satisfy refined type";
+
 /// Canonical static proof recorded in `.rili` function exports for ABI hashing and variance checking.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExportProof {

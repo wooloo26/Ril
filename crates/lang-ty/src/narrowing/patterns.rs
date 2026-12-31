@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use lang_hir::{DefinitionId, Intrinsic};
 use lang_syntax::syntax::{Condition, Expr, ExprId, Pattern, PatternId, StmtId, StmtKind};
@@ -26,6 +26,54 @@ impl Checker<'_> {
     ) {
         let Some(expr) = value else { return };
         self.seed_pattern_proofs(env, pattern, expr);
+    }
+
+    // A variant payload can be destructured without ever naming its
+    // record. Instantiate field dependencies using the actual bindings,
+    // independent of pattern order, aliases or skipped fields.
+    fn seed_record_payload(&mut self, env: &mut Env, pattern: PatternId) {
+        let ast = self.ast(env.ctx.file);
+        let node = ast.pattern(pattern);
+        let Some(ty) = self.types.get(&node.span) else {
+            return;
+        };
+        if !matches!(ty.base_ty(), Ty::Record(..)) || !ty.is_sigma_record() {
+            return;
+        }
+        if let Pattern::Binding(_, name) = &node.value
+            && let Some(id) = self.resolve(name.span)
+        {
+            self.seed_type_invariants(env, &Place::local(id), &ty.clone());
+            return;
+        }
+        let Pattern::Record { fields, .. } = &node.value else {
+            return;
+        };
+        let mut values = HashMap::new();
+        let mut lengths = HashMap::new();
+        for field in fields {
+            let binding = match field.pattern.map(|id| &ast.pattern(id).value) {
+                Some(Pattern::Binding(_, name)) => name,
+                None => &field.name,
+                _ => continue,
+            };
+            if let Some(id) = self.resolve(binding.span) {
+                let place = Place::local(id);
+                values.insert(
+                    field.name.value.clone(),
+                    crate::BoundExpr::Place(place.clone(), 0),
+                );
+                lengths.insert(field.name.value.clone(), crate::BoundExpr::Len(place, 0));
+            }
+        }
+        let instantiated = ty.instantiate_self_fields_map(&values, &lengths);
+        if let Ty::Record(members, _) = instantiated.base_ty() {
+            for (name, member) in members {
+                if let Some(crate::BoundExpr::Place(place, _)) = values.get(name) {
+                    self.seed_ty_refinements(env, place, &member.ty);
+                }
+            }
+        }
     }
 
     pub(crate) fn seed_pattern_proofs(
@@ -124,6 +172,11 @@ impl Checker<'_> {
                 );
             }
             Pattern::Constructor(path, items_opt) => {
+                if let Some(items) = items_opt {
+                    for &item in items {
+                        self.seed_record_payload(env, item);
+                    }
+                }
                 if items_opt.is_none() && self.subset_tags.contains_key(&ast.pattern(pattern).span)
                 {
                     return;
@@ -222,7 +275,10 @@ impl Checker<'_> {
                     }
                 }
             }
-            Pattern::DynamicConstructor { .. } => {
+            Pattern::DynamicConstructor { payload, .. } => {
+                if let Some(item) = payload {
+                    self.seed_record_payload(env, *item);
+                }
                 if let Some(tag) = self
                     .staging
                     .concrete_dynamic_tags
@@ -236,6 +292,9 @@ impl Checker<'_> {
                 }
             }
             Pattern::Wrap(path, items) => {
+                for &item in items {
+                    self.seed_record_payload(env, item);
+                }
                 let tag_name = path.segments.last().map(|s| s.name.value.as_str());
                 if let Some(tag) = tag_name
                     && self.resolve(path.span).is_some_and(|id| {

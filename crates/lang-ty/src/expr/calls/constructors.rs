@@ -582,10 +582,26 @@ impl Checker<'_> {
                     },
                     arg_node.span,
                 );
+                self.verify_record_dependencies(
+                    env,
+                    arg.value,
+                    &inner_ty,
+                    arg_node.span,
+                    Code::E0364,
+                );
                 self.types.insert(arg_node.span, inner_ty);
             } else {
                 let rep_ty = Ty::Record(required, open);
                 self.expect(env, arg.value, &rep_ty);
+                if rep_ty.is_sigma_record() {
+                    self.verify_ty_refinements(
+                        env,
+                        arg.value,
+                        &rep_ty,
+                        arg_node.span,
+                        "nominal payload does not satisfy refined type",
+                    );
+                }
             }
             let norm_ty = finalize_inferred(self, env, &ty);
             if had_inferred_generics
@@ -835,7 +851,7 @@ impl Checker<'_> {
                 expr,
                 expected,
                 self.ast(env.ctx.file).expr(expr).span,
-                "variant payload does not satisfy refined type",
+                crate::proofs::VARIANT_PAYLOAD_PROOF,
             );
         }
     }
@@ -910,7 +926,7 @@ impl Checker<'_> {
                     arg.value,
                     &m.ty,
                     arg_span,
-                    "tuple element does not satisfy refined type",
+                    crate::proofs::VARIANT_PAYLOAD_PROOF,
                 );
             }
             members.push(Member::plain(ty));

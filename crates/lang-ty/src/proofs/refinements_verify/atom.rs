@@ -335,6 +335,19 @@ impl Checker<'_> {
         if self.equiv(env, &norm_actual, &norm_expected) || norm_actual == Ty::Never {
             return;
         }
+        if norm_expected.is_sigma_record()
+            && !crate::proofs::export_proofs_entail(
+                &self.record_dependencies(&norm_actual),
+                &self.record_dependencies(&norm_expected),
+            )
+        {
+            self.error(
+                failure_code,
+                report_span,
+                format!("{msg_prefix} '{}'", norm_expected.display(self.hir)),
+            );
+            return;
+        }
         let mut scratch = env.flow.refinements.dbm.clone();
         let sym = scratch.fresh_temp();
         self.constrain_atom_from_ty(env.dbm_ctx(), &mut scratch, &sym, &norm_actual);

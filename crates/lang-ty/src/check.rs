@@ -98,6 +98,23 @@ fn check_impl(
     }
     ck.check_resource_privacy();
     let mut diagnostics = std::mem::take(&mut ck.diagnostics);
+    // A refined payload can be checked both at construction and on the
+    // return edge. Keep both checks, coalescing only identical diagnostics
+    // after all proof consumers have observed each failure.
+    if diagnostics.len() > 1 {
+        let mut reported: HashMap<Span, Vec<Diagnostic>> = HashMap::new();
+        diagnostics.retain(|diag| {
+            let (Some(Code::E0364), Some(span)) = (diag.code, diag.primary) else {
+                return true;
+            };
+            let at_span = reported.entry(span).or_default();
+            if at_span.contains(diag) {
+                return false;
+            }
+            at_span.push(diag.clone());
+            true
+        });
+    }
     let hole_infos: HashMap<Span, super::HoleTypeInfo> = std::mem::take(&mut ck.hole_infos)
         .into_iter()
         .map(|(span, mut info)| {

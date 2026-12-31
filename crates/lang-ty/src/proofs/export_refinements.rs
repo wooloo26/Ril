@@ -6,7 +6,7 @@ use num_traits::ToPrimitive;
 use crate::{
     Ty, Value,
     check::Checker,
-    solver::{KeyConst, ProofAtom, ProofPlace, ProofPred},
+    solver::{KeyConst, PathStep, ProofAtom, ProofPlace, ProofPred},
 };
 
 use super::{ExportProof, LinExpr, TfLocal};
@@ -14,6 +14,7 @@ use super::{ExportProof, LinExpr, TfLocal};
 impl Checker<'_> {
     pub(super) fn export_bound_to_lin(
         bound: &crate::BoundExpr,
+        subject: &ProofPlace,
         locals: &HashMap<DefinitionId, TfLocal>,
     ) -> Option<LinExpr<ProofAtom>> {
         match bound {
@@ -40,6 +41,18 @@ impl Checker<'_> {
                     offset: *off,
                 })
             }
+            crate::BoundExpr::SelfField(name, off) | crate::BoundExpr::SelfFieldLen(name, off) => {
+                let mut sibling = subject.clone();
+                let step @ PathStep::Field(_) = sibling.path.last_mut()? else {
+                    return None;
+                };
+                *step = PathStep::field(name);
+                let atom = match bound {
+                    crate::BoundExpr::SelfField(..) => ProofAtom::Val(sibling),
+                    _ => ProofAtom::Len(sibling),
+                };
+                Some(LinExpr::Pos { atom, offset: *off })
+            }
             _ => None,
         }
     }
@@ -54,6 +67,15 @@ impl Checker<'_> {
     ) {
         let norm = self.normalize(ty);
         match norm {
+            Ty::Record(ref fields, _) if norm.is_sigma_record() => {
+                for (name, member) in fields {
+                    if member.ty.mentions_self_fields() {
+                        let mut projected = subject.clone();
+                        projected.path.push(PathStep::field(name));
+                        self.export_ty_refinements(&member.ty, &projected, locals, is_payload, out);
+                    }
+                }
+            }
             Ty::Adt(ref adt)
                 if !is_payload && (norm.is_option(self.hir) || norm.is_result(self.hir)) =>
             {
@@ -96,13 +118,15 @@ impl Checker<'_> {
                         crate::TypeRefinement::IntRange { lo, hi, inclusive } => {
                             let mut parts = Vec::new();
                             if let Some(lo_b) = lo
-                                && let Some(lo_lin) = Self::export_bound_to_lin(lo_b, locals)
+                                && let Some(lo_lin) =
+                                    Self::export_bound_to_lin(lo_b, subject, locals)
                                 && let Some(p) = LinExpr::compare("<=", lo_lin, subj_val.clone())
                             {
                                 parts.push(p);
                             }
                             if let Some(hi_b) = hi
-                                && let Some(hi_lin) = Self::export_bound_to_lin(hi_b, locals)
+                                && let Some(hi_lin) =
+                                    Self::export_bound_to_lin(hi_b, subject, locals)
                                 && let Some(p) = LinExpr::compare(
                                     if *inclusive { "<=" } else { "<" },
                                     subj_val.clone(),
@@ -176,13 +200,15 @@ impl Checker<'_> {
                         crate::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
                             let mut parts = Vec::new();
                             if let Some(lo_b) = lo
-                                && let Some(lo_lin) = Self::export_bound_to_lin(lo_b, locals)
+                                && let Some(lo_lin) =
+                                    Self::export_bound_to_lin(lo_b, subject, locals)
                                 && let Some(p) = LinExpr::compare("<=", lo_lin, subj_len.clone())
                             {
                                 parts.push(p);
                             }
                             if let Some(hi_b) = hi
-                                && let Some(hi_lin) = Self::export_bound_to_lin(hi_b, locals)
+                                && let Some(hi_lin) =
+                                    Self::export_bound_to_lin(hi_b, subject, locals)
                                 && let Some(p) = LinExpr::compare(
                                     if *inclusive { "<=" } else { "<" },
                                     subj_len.clone(),
@@ -200,7 +226,7 @@ impl Checker<'_> {
                             }
                         }
                         crate::TypeRefinement::SingletonExpr(b) => {
-                            if let Some(rhs) = Self::export_bound_to_lin(b, locals)
+                            if let Some(rhs) = Self::export_bound_to_lin(b, subject, locals)
                                 && let Some(p) = LinExpr::compare("==", subj_val.clone(), rhs)
                             {
                                 out.push(ExportProof {
@@ -229,7 +255,7 @@ impl Checker<'_> {
                                         let mut parts = Vec::new();
                                         if let Some(lo_b) = lo
                                             && let Some(lo_lin) =
-                                                Self::export_bound_to_lin(lo_b, locals)
+                                                Self::export_bound_to_lin(lo_b, subject, locals)
                                             && let Some(p) =
                                                 LinExpr::compare("<=", lo_lin, subj_val.clone())
                                         {
@@ -237,7 +263,7 @@ impl Checker<'_> {
                                         }
                                         if let Some(hi_b) = hi
                                             && let Some(hi_lin) =
-                                                Self::export_bound_to_lin(hi_b, locals)
+                                                Self::export_bound_to_lin(hi_b, subject, locals)
                                             && let Some(p) = LinExpr::compare(
                                                 if *inclusive { "<=" } else { "<" },
                                                 subj_val.clone(),

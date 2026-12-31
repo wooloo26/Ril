@@ -1192,6 +1192,21 @@ impl Checker<'_> {
         if env.flags.shadow || call.preconditions.is_empty() {
             return;
         }
+        for (param, arg) in call.parameters.iter().zip(arg_by_formal) {
+            if let Some(expr) = arg
+                && param.ty.is_sigma_record()
+            {
+                let span = self.ast(env.ctx.file).expr(*expr).span;
+                let actual = self.types.get(&span).cloned();
+                if !actual
+                    .as_ref()
+                    .is_some_and(|ty| self.equiv(env, ty, &param.ty))
+                    && !self.verify_record_dependencies(env, *expr, &param.ty, span, Code::E0364)
+                {
+                    return;
+                }
+            }
+        }
         let arg_vals: Vec<ProofArgVal> = arg_by_formal
             .iter()
             .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))

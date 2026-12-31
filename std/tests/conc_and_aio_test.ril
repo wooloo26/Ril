@@ -422,9 +422,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
         match Ring<Simulated>::finish(op) {
             Ok(.{ count: n, buffer: out_buf }) -> {
                 defer Sys::Buffer::free(out_buf)
-                Test::assert_eq(n, 8)
-                Test::assert_eq(out_buf?[0], Some(114))
-                Test::assert_eq(out_buf?[7], Some(97))
+                Test::assert_eq(Bytes::from_slice(ref out_buf, 0, n), bytes"ring_dma")
             }
             Err(.{ buffer: err_buf, .. }) -> {
                 Sys::Buffer::free(err_buf)
@@ -528,9 +526,7 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
         match Ring<Host>::finish(rop) {
             Ok(.{ count: n, buffer: buf }) -> {
                 defer Sys::Buffer::free(buf)
-                Test::assert_eq(n, 8)
-                Test::assert_eq(buf?[0], Some(82))
-                Test::assert_eq(buf?[7], Some(33))
+                Test::assert_eq(Bytes::from_slice(ref buf, 0, n), bytes"RING_OK!")
             }
             Err(.{ buffer: buf, .. }) -> {
                 Sys::Buffer::free(buf)

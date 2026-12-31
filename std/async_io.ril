@@ -14,7 +14,7 @@ pub type nom Host
 pub type nom Simulated
 
 -- The buffer returned on success, with the number of bytes transferred.
-pub type Completion = .{ count: U62, buffer: Sys::Buffer<U8> }
+pub type Completion = .{ buffer: Sys::Buffer<U8>, count: U62 |> ..=Len<buffer> }
 
 -- Failed submission or completion. The caller recovers its original buffer.
 pub type Failure = .{ error: Error, buffer: Sys::Buffer<U8> }
@@ -93,6 +93,10 @@ pub with fn host() @io @with(Ring<Host>) -> () {
     }
 }
 
+fn ready(buffer: Sys::Buffer<U8>, count |> WithinLen<buffer>) -> Operation<Simulated> {
+    Operation::(State::Ready(Completion.{ buffer, count }))
+}
+
 -- Runs action with Ring<Simulated> using a scripted read payload and wait latency.
 pub fn simulate<T, @E>(
     latency_ms: U62 = 0,
@@ -107,14 +111,11 @@ pub fn simulate<T, @E>(
             for 0..count as i {
                 dst[i] = payload[i]
             }
-            -- End the mutable view before storing the linear buffer in the operation.
-            let Sys::Buffer::(handle) = dst
-            let done = Completion.{ count, buffer: Sys::Buffer::(handle) }
-            Ok(Operation::(State::Ready(done)))
+            Ok(ready(dst, count))
         }
         Ring<Simulated>::submit_write = \ref _fd, buffer -> {
             let count = len(ref buffer)
-            Ok(Operation::(State::Ready(Completion.{ count, buffer })))
+            Ok(ready(buffer, count))
         }
         @ctl Ring<Simulated>::wait = \ref _op, k -> {
             defer(k) Ctl::unwind(k)

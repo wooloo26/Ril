@@ -692,11 +692,23 @@ impl Checker<'_> {
         let (first_seg, rest_path) = path.split_first()?;
         let ast = self.ast(env.ctx.file);
         match &ast.expr(expr).value {
-            Expr::Record { fields, .. } => {
+            Expr::Record { fields, spread, .. } => {
                 let PathStep::Field(name) = first_seg else {
                     return None;
                 };
-                let field = fields.iter().find(|f| f.name.value == name.as_str())?;
+                let Some(field) = fields.iter().find(|f| f.name.value == name.as_str()) else {
+                    let source = (*spread)?;
+                    if self
+                        .types
+                        .get(&ast.expr(source).span)
+                        .is_some_and(|ty| matches!(ty.base_ty(), crate::Ty::Adt(_)))
+                    {
+                        let mut inner_path = vec![PathStep::Inner];
+                        inner_path.extend_from_slice(path);
+                        return self.project_expr_to_place(env, source, &inner_path);
+                    }
+                    return self.project_expr_to_place(env, source, path);
+                };
                 if let Some(val) = field.value {
                     self.project_expr_to_place(env, val, rest_path)
                 } else {
@@ -779,12 +791,17 @@ impl Checker<'_> {
                     }
                     return None;
                 }
-                Expr::Record { fields, .. } => {
+                Expr::Record { fields, spread, .. } => {
                     let PathStep::Field(name) = seg else {
                         return None;
                     };
-                    let field = fields.iter().find(|f| f.name.value == name.as_str())?;
-                    expr = field.value?;
+                    expr = if let Some(field) =
+                        fields.iter().find(|f| f.name.value == name.as_str())
+                    {
+                        field.value?
+                    } else {
+                        self.project_expr_path(env, (*spread)?, std::slice::from_ref(seg))?
+                    };
                 }
                 Expr::Tuple(items) => {
                     let PathStep::Tuple(idx) = seg else {
