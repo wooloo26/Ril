@@ -22,10 +22,10 @@ pub fn message(error: Error) -> str {
     }
 }
 
-mut fn fill_raw(mut dst: [n]U8) @io -> I32 where -> Len<dst> == Len<Pre<dst>>
+mut fn fill_raw(mut dst: [n]U8) @io -> I32
 
 -- Fills `dst` with cryptographically secure random bytes from the host OS.
-pub mut fn fill(mut dst: [n]U8) @io -> !<(), Error> where -> Len<dst> == Len<Pre<dst>> {
+pub mut fn fill(mut dst: [n]U8) @io -> !<(), Error> {
     let raw = fill_raw(mut dst)
     match {
         raw >= 0 -> Ok()
@@ -374,7 +374,7 @@ pub sub Rng {
     }
 
     -- Fills `dst` with deterministic random bytes from `rng` (`@no(gc)`).
-    pub mut fn fill(mut rng: Rng, mut dst: [n]U8) -> () where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn fill(mut rng: Rng, mut dst: [n]U8) -> () {
         let total = len(ref dst)
         loop 0 as offset {
             if offset >= total {

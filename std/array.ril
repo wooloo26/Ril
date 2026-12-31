@@ -9,13 +9,12 @@ fn min_int(a: int, b: int) -> ..=a |> ..=b {
 
 -- Swaps elements `i` and `j` of `xs` in place.
 pub mut fn swap<T>(mut xs: [via; n]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
-where -> Len<xs> == Len<Pre<xs>>
 
 -- Reverses `xs` in place, supporting linear elements.
-pub mut fn reverse<T>(mut xs: [via; n]T) -> () where -> Len<xs> == Len<Pre<xs>>
+pub mut fn reverse<T>(mut xs: [via; n]T) -> ()
 
 -- Sorts `xs` in ascending order in place (stable O(n log n); `NaN` sorts last).
-pub mut fn sort<T: Orderable>(mut xs: [n]T) -> () where -> Len<xs> == Len<Pre<xs>>
+pub mut fn sort<T: Orderable>(mut xs: [n]T) -> ()
 
 -- Reports whether `xs` contains an element equal to `target`.
 pub ref fn contains<T>(ref xs: [via]T, ref target: T) -> bool {
@@ -37,7 +36,6 @@ pub mut fn split_mut<T, R, @E>(
         mut []T |> LenEquals<Len<xs> - mid>,
     ) @E @no(ctl) &.. -> via R,
 ) @E @no(ctl) -> via(body) R
-where -> Len<xs> == Len<Pre<xs>>
 
 -- Creates an empty array pre-allocated for at least `capacity` elements.
 pub fn with_capacity<T>(capacity: Nat) @gc -> new []T

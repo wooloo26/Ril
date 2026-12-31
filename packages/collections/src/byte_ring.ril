@@ -72,8 +72,7 @@ sub Fixed {
     }
 
     -- Appends one byte into `buf` via `r`, returning `false` if full.
-    pub mut fn push(mut r: Ring, mut buf: [n]U8, byte: U8) -> bool
-    where -> Len<buf> == Len<Pre<buf>> {
+    pub mut fn push(mut r: Ring, mut buf: [n]U8, byte: U8) -> bool {
         let cap = len(ref buf)
         let c = r._.count
         if c >= cap || cap == 0 {
@@ -117,8 +116,7 @@ sub Fixed {
         ref src: []U8,
         offset: U62,
         count: U62,
-    ) -> U62
-    where -> Len<buf> == Len<Pre<buf>> {
+    ) -> U62 {
         let src_len = len(ref src)
         if offset >= src_len {
             return 0
@@ -143,8 +141,7 @@ sub Fixed {
         mut dst: [n]U8,
         offset: U62,
         count: U62,
-    ) -> U62
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> U62 {
         let dst_len = len(ref dst)
         if offset >= dst_len {
             return 0

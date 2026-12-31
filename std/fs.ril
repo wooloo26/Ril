@@ -331,8 +331,7 @@ mut fn copy_chunk_into(
     mut dst: [n]U8,
     offset: U62,
     take: U62,
-) @gc -> !<U62, Error>
-where -> Len<dst> == Len<Pre<dst>> {
+) @gc -> !<U62, Error> {
     let total = len(ref dst)
     let got = len(chunk)
     let copied = if got < take { got } else { take }
@@ -365,8 +364,7 @@ pub sub ReadFile {
         mut dst: [n]U8,
         offset: U62 = 0,
         count: U62 = U62_MAX,
-    ) @Super::Read @gc -> !<U62, Super::Error>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) @Super::Read @gc -> !<U62, Super::Error> {
         let total = len(ref dst)
         if offset > total {
             return Err(Super::Error::InvalidInput)
@@ -387,8 +385,7 @@ pub sub ReadFile {
         mut dst: [n]U8,
         offset: U62 = 0,
         count: U62 = U62_MAX,
-    ) @Super::Read @gc -> !<U62, Super::Error>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) @Super::Read @gc -> !<U62, Super::Error> {
         let total = len(ref dst)
         if offset > total {
             return Err(Super::Error::InvalidInput)
@@ -483,8 +480,7 @@ pub sub File {
         mut dst: [n]U8,
         offset: U62 = 0,
         count: U62 = U62_MAX,
-    ) @Super::Read @gc -> !<U62, Super::Error>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) @Super::Read @gc -> !<U62, Super::Error> {
         let total = len(ref dst)
         if offset > total {
             return Err(Super::Error::InvalidInput)
@@ -505,8 +501,7 @@ pub sub File {
         mut dst: [n]U8,
         offset: U62 = 0,
         count: U62 = U62_MAX,
-    ) @Super::Read @gc -> !<U62, Super::Error>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) @Super::Read @gc -> !<U62, Super::Error> {
         let total = len(ref dst)
         if offset > total {
             return Err(Super::Error::InvalidInput)

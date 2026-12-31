@@ -40,14 +40,14 @@ pub ref fn constant_time_eq(ref a: []U8, ref b: []U8) -> bool {
 }
 
 -- Overwrites every byte of `buf` with `0` (`@no(gc)`).
-pub mut fn zeroize(mut buf: [n]U8) -> () where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn zeroize(mut buf: [n]U8) -> () {
     per 0..len(ref buf) as i {
         buf[i] = 0
     }
 }
 
 -- Overwrites every `U32` word of `buf` with `0` (`@no(gc)`).
-pub mut fn zeroize_u32(mut buf: [n]U32) -> () where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn zeroize_u32(mut buf: [n]U32) -> () {
     per 0..len(ref buf) as i {
         buf[i] = 0
     }
@@ -91,8 +91,7 @@ pub sub SecretBytes {
     pub mut fn copy_out(
         ref secret: SecretBytes,
         mut dst: [n]U8,
-    ) -> !<U62, Super::Error>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<U62, Super::Error> {
         match ref secret {
             SecretBytes::(buf) -> {
                 let sz = len(ref buf)

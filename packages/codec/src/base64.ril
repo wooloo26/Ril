@@ -71,8 +71,7 @@ pub mut fn encode_into(
     mut dst: [n]U8,
     alphabet: Alphabet = Alphabet::Standard,
     padded: bool = true,
-) -> !<U62 |> WithinLen<dst>, Codec::Error>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62 |> WithinLen<dst>, Codec::Error> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)
     let full = src_len / 3
@@ -139,8 +138,7 @@ pub mut fn decode_into(
     mut dst: [n]U8,
     alphabet: Alphabet = Alphabet::Standard,
     padded: bool = true,
-) -> !<U62 |> WithinLen<dst>, Codec::Error>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62 |> WithinLen<dst>, Codec::Error> {
     let raw_len = len(ref src)
     let dst_len = len(ref dst)
     if raw_len == 0 {

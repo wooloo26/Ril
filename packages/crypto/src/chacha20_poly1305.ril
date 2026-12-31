@@ -31,8 +31,7 @@ pub mut fn chacha20_block(
     ref nonce: []U8,
     mut out: [n]U8,
     offset: U62 = 0,
-) -> !<U62, Crypto::Error>
-where -> Len<out> == Len<Pre<out>> {
+) -> !<U62, Crypto::Error> {
     if len(ref key) != 32 {
         return Err(Crypto::Error::InvalidKeyLength)
     }
@@ -102,8 +101,7 @@ pub mut fn chacha20_xor_into(
     ref nonce: []U8,
     ref src: []U8,
     mut dst: [n]U8,
-) -> !<U62, Crypto::Error>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62, Crypto::Error> {
     if len(ref key) != 32 {
         return Err(Crypto::Error::InvalidKeyLength)
     }
@@ -338,8 +336,7 @@ pub sub Poly1305 {
         mut st: Poly1305,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62, Crypto::Error>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<U62, Crypto::Error> {
         if offset > len(ref dst) || 16 > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
         }
@@ -441,8 +438,7 @@ mut fn compute_aead_tag_len(
     ref ciphertext: []U8,
     ct_len: U62,
     mut tag_out: [n]U8,
-) -> !<U62, Crypto::Error>
-where -> Len<tag_out> == Len<Pre<tag_out>> {
+) -> !<U62, Crypto::Error> {
     let mut otk_block: [64]U8 = [per 0..64 -> 0]
     chacha20_block(ref key, 0, ref nonce, mut otk_block, offset: 0)?
     let mut otk: [32]U8 = [per 0..32 -> 0]
@@ -518,8 +514,7 @@ pub mut fn seal_into(
     ref plaintext: []U8,
     mut ciphertext_out: [m]U8,
     mut tag_out: [k]U8,
-) -> !<U62, Crypto::Error>
-where -> Len<ciphertext_out> == Len<Pre<ciphertext_out>> && Len<tag_out> == Len<Pre<tag_out>> {
+) -> !<U62, Crypto::Error> {
     if len(ref key) != 32 {
         return Err(Crypto::Error::InvalidKeyLength)
     }
@@ -554,8 +549,7 @@ pub mut fn open_into(
     ref ciphertext: []U8,
     ref tag: []U8,
     mut plaintext_out: [n]U8,
-) -> !<U62, Crypto::Error>
-where -> Len<plaintext_out> == Len<Pre<plaintext_out>> {
+) -> !<U62, Crypto::Error> {
     if len(ref key) != 32 {
         return Err(Crypto::Error::InvalidKeyLength)
     }

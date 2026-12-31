@@ -144,7 +144,6 @@ pub mut fn copy_slice(
 where
     dst_offset + count <= Len<dst>
     src_offset + count <= Len<src>
-    -> Len<dst> == Len<Pre<dst>>
 
 -- A caller-owned destination cannot hold the complete encoding.
 pub type sum WriteError {
@@ -170,8 +169,7 @@ pkg fn hex_digit(nibble: 0..=15) -> U8 {
 pub mut fn copy_into(
     mut dst: [n]U8,
     ref src: []U8,
-) -> !<U62 |> WithinLen<dst>, WriteError>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62 |> WithinLen<dst>, WriteError> {
     let count = len(ref src)
     if count > len(ref dst) { return Err(WriteError::BufferTooSmall) }
     copy_slice(mut dst, 0, ref src, 0, count)
@@ -183,8 +181,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 pub mut fn encode_hex_into(
     mut dst: [n]U8,
     ref src: []U8,
-) -> !<U62 |> WithinLen<dst>, WriteError>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62 |> WithinLen<dst>, WriteError> {
     let count = len(ref src)
     let capacity = len(ref dst)
     if count > capacity || count > capacity - count {

@@ -225,7 +225,6 @@ sub Native {
         off: U62,
         count: U62,
     ) @io -> Super::RawIoResult
-    where -> Len<buf> == Len<Pre<buf>>
 
     -- Reads up to `count` bytes from `fd` into `buf[offset..]`, returning `Ok(0)` on EOF.
     pub mut fn read(
@@ -233,8 +232,7 @@ sub Native {
         mut buf: [n]U8,
         offset: U62,
         count: U62,
-    ) @io -> !<U62 |> ..=count, Error>
-    where -> Len<buf> == Len<Pre<buf>> {
+    ) @io -> !<U62 |> ..=count, Error> {
         let rc = read_bytes_raw(fd._, mut buf, offset, count)
         transferred(rc, count)
     }
@@ -245,8 +243,7 @@ sub Native {
         mut buf: [n]U8,
         offset: U62,
         count: U62,
-    ) @io -> !<(), Error>
-    where -> Len<buf> == Len<Pre<buf>> {
+    ) @io -> !<(), Error> {
         let total = len(ref buf)
         if offset > total || count > total - offset {
             return Err(Error::InvalidInput)
@@ -331,8 +328,7 @@ sub Native {
         mut buf: [n]U8,
         offset: U62 = 0,
         count: U62 = U62_MAX,
-    ) @io -> !<U62 |> ..=count, Error>
-    where -> Len<buf> == Len<Pre<buf>> {
+    ) @io -> !<U62 |> ..=count, Error> {
         let total = len(ref buf)
         if offset > total {
             return Err(Error::InvalidInput)
@@ -383,15 +379,13 @@ sub Native {
     }
 
     mut fn fd_ioctl_bytes_raw(fd: I32, request: U64, mut buf: [n]U8) @io -> I32
-    where -> Len<buf> == Len<Pre<buf>>
 
     -- Performs a buffer `ioctl(fd, request, buf)` call allowing the driver to mutate `buf` in place.
     pub mut fn ioctl_bytes(
         ref fd: Fd,
         request: U64,
         mut buf: [n]U8,
-    ) @io -> !<I32, Error>
-    where -> Len<buf> == Len<Pre<buf>> {
+    ) @io -> !<I32, Error> {
         let rc = fd_ioctl_bytes_raw(fd._, request, mut buf)
         if rc >= 0 { Ok(rc) } else { Err(decode_error(rc)) }
     }
@@ -433,7 +427,6 @@ sub Native {
         count: U62,
         file_offset: U62,
     ) @io -> Super::RawIoResult
-    where -> Len<buf> == Len<Pre<buf>>
 
     -- Reads up to `count` bytes from `fd` at `file_offset` into `buf[offset..]` without moving the cursor.
     pub mut fn read_at(
@@ -442,8 +435,7 @@ sub Native {
         offset: U62,
         count: U62,
         file_offset: U62,
-    ) @io -> !<U62 |> ..=count, Error>
-    where -> Len<buf> == Len<Pre<buf>> {
+    ) @io -> !<U62 |> ..=count, Error> {
         let rc = fd_read_at_raw(fd._, mut buf, offset, count, file_offset)
         transferred(rc, count)
     }

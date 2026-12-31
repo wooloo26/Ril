@@ -128,8 +128,7 @@ sub Wire {
         w._.pos
     }
 
-    mut fn write_byte(mut w: Writer, mut dst: [n]U8, b: U8) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    mut fn write_byte(mut w: Writer, mut dst: [n]U8, b: U8) -> !<(), WireError> {
         let p = w._.pos
         let cap = len(ref dst)
         if p >= cap {
@@ -178,8 +177,7 @@ sub Wire {
         mut dst: [n]U8,
         major: U8,
         arg: U64,
-    ) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<(), WireError> {
         let mut raw: [9]U8 = [per 0..9 -> 0]
         let count = encode_head(mut raw, major, arg)
         per 0..count as i {
@@ -189,26 +187,22 @@ sub Wire {
     }
 
     -- Writes an unsigned 64-bit CBOR integer (major type 0).
-    pub mut fn write_uint(mut w: Writer, mut dst: [n]U8, val: U64) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn write_uint(mut w: Writer, mut dst: [n]U8, val: U64) -> !<(), WireError> {
         write_head(mut w, mut dst, MAJOR_UINT, val)
     }
 
     -- Writes a negative CBOR integer representing `-1 - arg` (major type 1).
-    pub mut fn write_nint(mut w: Writer, mut dst: [n]U8, arg: U64) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn write_nint(mut w: Writer, mut dst: [n]U8, arg: U64) -> !<(), WireError> {
         write_head(mut w, mut dst, MAJOR_NINT, arg)
     }
 
     -- Writes a signed 32-bit CBOR integer using the shortest representation.
-    pub mut fn write_i32(mut w: Writer, mut dst: [n]U8, val: I32) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn write_i32(mut w: Writer, mut dst: [n]U8, val: I32) -> !<(), WireError> {
         write_i64(mut w, mut dst, val)
     }
 
     -- Writes a signed 64-bit CBOR integer using the shortest representation.
-    pub mut fn write_i64(mut w: Writer, mut dst: [n]U8, val: I64) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn write_i64(mut w: Writer, mut dst: [n]U8, val: I64) -> !<(), WireError> {
         if val >= 0 {
             write_head(mut w, mut dst, MAJOR_UINT, val)
         } else {
@@ -218,20 +212,17 @@ sub Wire {
     }
 
     -- Writes a CBOR boolean (`0xF4` false, `0xF5` true).
-    pub mut fn write_bool(mut w: Writer, mut dst: [n]U8, val: bool) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn write_bool(mut w: Writer, mut dst: [n]U8, val: bool) -> !<(), WireError> {
         write_byte(mut w, mut dst, if val { 0xF5 } else { 0xF4 })
     }
 
     -- Writes a CBOR null (`0xF6`).
-    pub mut fn write_null(mut w: Writer, mut dst: [n]U8) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn write_null(mut w: Writer, mut dst: [n]U8) -> !<(), WireError> {
         write_byte(mut w, mut dst, 0xF6)
     }
 
     -- Writes the exact bits of an IEEE-754 single-precision number.
-    pub mut fn write_f32(mut w: Writer, mut dst: [n]U8, val: f32) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn write_f32(mut w: Writer, mut dst: [n]U8, val: f32) -> !<(), WireError> {
         let mut raw: [4]U8 = [per 0..4 -> 0]
         Endian::write_f32_be(mut raw, 0, val)
         write_byte(mut w, mut dst, 0xFA)?
@@ -252,8 +243,7 @@ sub Wire {
     }
 
     -- Writes an IEEE-754 double-precision number with a canonical quiet NaN.
-    pub mut fn write_f64(mut w: Writer, mut dst: [n]U8, val: f64) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn write_f64(mut w: Writer, mut dst: [n]U8, val: f64) -> !<(), WireError> {
         let mut raw: [9]U8 = [per 0..9 -> 0]
         encode_f64(mut raw, val)
         per 0..9 as i {
@@ -269,8 +259,7 @@ sub Wire {
         ref src: []U8,
         offset: U62,
         count: U62,
-    ) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<(), WireError> {
         let slen = len(ref src)
         if offset > slen || count > slen - offset {
             return Err(WireError::BufferTooSmall)
@@ -287,8 +276,7 @@ sub Wire {
         mut w: Writer,
         mut dst: [n]U8,
         count: U62,
-    ) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<(), WireError> {
         write_head(mut w, mut dst, MAJOR_ARRAY, count)
     }
 
@@ -297,8 +285,7 @@ sub Wire {
         mut w: Writer,
         mut dst: [n]U8,
         count: U62,
-    ) -> !<(), WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<(), WireError> {
         write_head(mut w, mut dst, MAJOR_MAP, count)
     }
 

@@ -45,8 +45,8 @@ sub Block {
         (mixed >> 24) & 0xFF
     }
 
-    mut fn write_ext_len(mut dst: [n]U8, start_pos: U62, count: U62) -> !<U62, Compress::WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    mut fn write_ext_len(mut dst: [n]U8, start_pos: U62, count: U62)
+        -> !<U62, Compress::WireError> {
         let cap = len(ref dst)
         var dp = start_pos
         var rem = count
@@ -75,8 +75,7 @@ sub Block {
         lit_len: U62,
         mut dst: [n]U8,
         start_dp: U62,
-    ) -> !<U62, Compress::WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<U62, Compress::WireError> {
         let cap = len(ref dst)
         let slen = len(ref src)
         if start_dp >= cap {
@@ -106,8 +105,7 @@ sub Block {
     }
 
     -- Compresses `src` into standard LZ4 block format inside `dst`, returning the bytes written.
-    pub mut fn compress_block_slice(ref src: []U8, mut dst: [n]U8) -> !<U62, Compress::WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn compress_block_slice(ref src: []U8, mut dst: [n]U8) -> !<U62, Compress::WireError> {
         let slen = len(ref src)
         let cap = len(ref dst)
         if slen == 0 {
@@ -231,8 +229,7 @@ sub Block {
         offset: U62,
         count: U62,
         mut dst: [n]U8,
-    ) -> !<U62, Compress::WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<U62, Compress::WireError> {
         let total = len(ref src)
         if offset > total || count > total - offset {
             return Err(Compress::WireError::TruncatedInput)
@@ -344,8 +341,8 @@ sub Block {
     }
 
     -- Decompresses standard LZ4 block bytes from `src` into `dst`, returning the bytes written.
-    pub mut fn decompress_block_slice(ref src: []U8, mut dst: [n]U8) -> !<U62, Compress::WireError>
-    where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn decompress_block_slice(ref src: []U8, mut dst: [n]U8)
+        -> !<U62, Compress::WireError> {
         decompress_block_range(ref src, 0, len(ref src), mut dst)
     }
 }

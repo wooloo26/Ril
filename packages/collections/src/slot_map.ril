@@ -135,11 +135,7 @@ mut fn release<V>(
     mut values: [n]?V,
     mut free_list: []U32,
     idx: U32 |> InBounds<values>,
-) -> ()
-where
-    -> Len<generations> == Len<Pre<generations>>
-    -> Len<values> == Len<Pre<values>>
-{
+) -> () {
     values[idx] = None
     let gen = generations[idx]
     if gen < U32_MAX {
@@ -190,10 +186,7 @@ mut fn update<V, R, @E>(
     k2: Key,
     body: fn(V, V) @E &.. -> (V, V, R),
 ) @E -> !<R, Collections::Error>
-where
-    -> Len<values> == Len<Pre<values>>
-    -> Len<values> == Len<generations>
-{
+where -> Len<values> == Len<generations> {
     let i1 = k1._.index
     let i2 = k2._.index
     if i1 == i2 { return Err(Collections::Error::DuplicateKey) }

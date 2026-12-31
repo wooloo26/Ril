@@ -268,8 +268,7 @@ pub sub HmacSha256 {
         ref mac: HmacSha256,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<U62 |> WithinLen<dst>, Crypto::Error> {
         if offset > len(ref dst) || Sha256Mod::DIGEST_LEN > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
         }
@@ -278,10 +277,7 @@ pub sub HmacSha256 {
     }
 
     pkg mut fn write_tag(ref mac: HmacSha256, mut dst: [n]U8, offset: U62) -> ()
-    where
-        offset + Sha256Mod::DIGEST_LEN <= Len<dst>
-        -> Len<dst> == Len<Pre<dst>>
-    {
+    where offset + Sha256Mod::DIGEST_LEN <= Len<dst> {
         let mut h: [8]U32 = [
             mac._.h0,
             mac._.h1,
@@ -359,8 +355,7 @@ pub mut fn sha256_into(
     ref data: []U8,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62 |> WithinLen<dst>, Crypto::Error> {
     let mut m = HmacSha256::create(ref key)
     HmacSha256::update(mut m, ref data)
     HmacSha256::finish_into(ref m, mut dst, offset: offset)
@@ -719,8 +714,7 @@ pub sub HmacSha512 {
         ref mac: HmacSha512,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<U62 |> WithinLen<dst>, Crypto::Error> {
         if offset > len(ref dst) || Sha512Mod::DIGEST_LEN > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
         }
@@ -729,10 +723,7 @@ pub sub HmacSha512 {
     }
 
     pkg mut fn write_tag(ref mac: HmacSha512, mut dst: [n]U8, offset: U62) -> ()
-    where
-        offset + Sha512Mod::DIGEST_LEN <= Len<dst>
-        -> Len<dst> == Len<Pre<dst>>
-    {
+    where offset + Sha512Mod::DIGEST_LEN <= Len<dst> {
         let mut h_lo: [8]U32 = [
             mac._.lo0,
             mac._.lo1,
@@ -832,8 +823,7 @@ pub mut fn sha512_into(
     ref data: []U8,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62 |> WithinLen<dst>, Crypto::Error> {
     let mut m = HmacSha512::create(ref key)
     HmacSha512::update(mut m, ref data)
     HmacSha512::finish_into(ref m, mut dst, offset: offset)

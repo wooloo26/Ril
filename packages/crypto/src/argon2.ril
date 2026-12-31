@@ -538,8 +538,7 @@ mut fn blake2b_update_u32_le(mut st: Blake2b, v: U32) -> () {
     blake2b_update(mut st, ref tmp)
 }
 
-mut fn blake2b_finish_into(mut st: Blake2b, mut dst: [n]U8, offset: U62) -> ()
-where -> Len<dst> == Len<Pre<dst>> {
+mut fn blake2b_finish_into(mut st: Blake2b, mut dst: [n]U8, offset: U62) -> () {
     let bl = st._.buf_len
     let t = blake2b_add_total(mut st, bl)
     let mut tmp: [128]U8 = [per 0..128 -> 0]
@@ -582,8 +581,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 }
 
 -- RFC 9106 variable-length hash `H'(out_len, seed)` into `dst[0..out_len]`.
-mut fn h_prime_into(ref seed: []U8, out_len: U32, mut dst: [n]U8) -> ()
-where -> Len<dst> == Len<Pre<dst>> {
+mut fn h_prime_into(ref seed: []U8, out_len: U32, mut dst: [n]U8) -> () {
     if out_len == 0 {
         return
     }
@@ -769,8 +767,7 @@ pub mut fn hash_with_ad_into(
     ref associated_data: []U8,
     params: Params,
     mut out: [n]U8,
-) -> !<U62, Crypto::Error>
-where -> Len<out> == Len<Pre<out>> {
+) -> !<U62, Crypto::Error> {
     let p = params._.parallelism
     let t_cost = params._.iterations
     let m_cost = params._.memory_kib
@@ -995,8 +992,7 @@ pub mut fn hash_into(
     ref salt: []U8,
     params: Params,
     mut out: [n]U8,
-) -> !<U62, Crypto::Error>
-where -> Len<out> == Len<Pre<out>> {
+) -> !<U62, Crypto::Error> {
     let empty: [0]U8 = []
     hash_with_ad_into(ref password, ref salt, empty, empty, params, mut out)
 }

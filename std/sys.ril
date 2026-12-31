@@ -208,19 +208,19 @@ fn signed_word(value: I64) -> U64 {
     Bits::wrapping_sub_u64(0, magnitude)
 }
 
-mut fn put_byte(mut dst: [k]U8, offset: U62, value: U8) -> () where -> Len<dst> == Len<Pre<dst>> {
+mut fn put_byte(mut dst: [k]U8, offset: U62, value: U8) -> () {
     if offset < len(ref dst) { dst[offset] = value }
 }
 
-mut fn put_u16(mut dst: [k]U8, offset: U62, value: U16) -> () where -> Len<dst> == Len<Pre<dst>> {
+mut fn put_u16(mut dst: [k]U8, offset: U62, value: U16) -> () {
     if offset <= len(ref dst) - 2 { Endian::write_u16_le(mut dst, offset, value) }
 }
 
-mut fn put_u32(mut dst: [k]U8, offset: U62, value: U32) -> () where -> Len<dst> == Len<Pre<dst>> {
+mut fn put_u32(mut dst: [k]U8, offset: U62, value: U32) -> () {
     if offset <= len(ref dst) - 4 { Endian::write_u32_le(mut dst, offset, value) }
 }
 
-mut fn put_u64(mut dst: [k]U8, offset: U62, value: U64) -> () where -> Len<dst> == Len<Pre<dst>> {
+mut fn put_u64(mut dst: [k]U8, offset: U62, value: U64) -> () {
     if offset <= len(ref dst) - 8 { Endian::write_u64_le(mut dst, offset, value) }
 }
 
@@ -228,8 +228,7 @@ mut fn write_scalar<T |> Meta::Flat>(
     val: T,
     mut dst: [k]U8,
     offset: U62,
-) -> ()
-where -> Len<dst> == Len<Pre<dst>> {
+) -> () {
     meta match <T> {
         <bool> -> put_byte(mut dst, offset, if val { 1 } else { 0 })
         <U8> -> put_byte(mut dst, offset, val)
@@ -251,8 +250,7 @@ mut fn write_inner<T |> Meta::Flat>(
     val: T,
     mut dst: [k]U8,
     offset: U62,
-) -> ()
-where -> Len<dst> == Len<Pre<dst>> {
+) -> () {
     let total = len(ref dst)
     meta match <T> {
         <()> -> ()
@@ -315,8 +313,7 @@ pub mut fn write_flat<T |> Meta::Flat>(
     value: T,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62, Bytes::WriteError>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62, Bytes::WriteError> {
     let total = len(ref dst)
     let sz = meta Meta::size_of(<T>)
     if sz < 0 || offset > total || sz > total - offset {
@@ -458,7 +455,6 @@ pub sub Mmap {
         mut dst: [n]U8,
         count: U62,
     ) @io -> Fd::RawIoResult
-    where -> Len<dst> == Len<Pre<dst>>
 
     -- Copies `count` volatile bytes from `m[offset..]` into `dst[0..count]`.
     pub mut fn read_into(
@@ -466,8 +462,7 @@ pub sub Mmap {
         offset: U62,
         mut dst: [n]U8,
         count: U62,
-    ) @io -> !<U62, Fd::Error>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) @io -> !<U62, Fd::Error> {
         let raw = read_into_raw(m._, offset, mut dst, count)
         if raw >= 0 { Ok(raw) } else { Err(Fd::decode_error(raw)) }
     }

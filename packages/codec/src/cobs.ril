@@ -13,8 +13,7 @@ pub fn max_encoded_len(input_len: U62) -> U64 {
 }
 
 -- Encodes `src` with COBS into `dst` (output contains no `0x00` bytes), returning bytes written.
-pub mut fn encode_into(ref src: []U8, mut dst: [n]U8) -> !<U62 |> WithinLen<dst>, Codec::Error>
-where -> Len<dst> == Len<Pre<dst>> {
+pub mut fn encode_into(ref src: []U8, mut dst: [n]U8) -> !<U62 |> WithinLen<dst>, Codec::Error> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)
     if dst_len == 0 {
@@ -61,8 +60,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 }
 
 -- Decodes a COBS frame `src` (without trailing `0x00` delimiter) into `dst`, returning bytes written.
-pub mut fn decode_into(ref src: []U8, mut dst: [n]U8) -> !<U62 |> WithinLen<dst>, Codec::Error>
-where -> Len<dst> == Len<Pre<dst>> {
+pub mut fn decode_into(ref src: []U8, mut dst: [n]U8) -> !<U62 |> WithinLen<dst>, Codec::Error> {
     let src_len = len(ref src)
     let dst_len = len(ref dst)
     if src_len == 0 {

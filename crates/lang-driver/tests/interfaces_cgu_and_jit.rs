@@ -1959,3 +1959,48 @@ pub fn bind<@E>(f:fn() @E -> ()) -> fn(bool) @E -> () {
         ],
     )
 }
+
+#[test]
+fn fixed_mutable_views_preserve_length_without_postconditions_across_interfaces()
+-> Result<(), String> {
+    check_imported_cases(
+        r#"
+pub mut fn paint(mut dst: [n]U8) -> () {
+    if len(ref dst) > 0 { dst[0] = 42 }
+}
+pub mut fn copy_first(mut dst: [n]U8, ref src: [n]U8) -> () {
+    if len(ref dst) > 0 { dst[0] = src[0] }
+}
+"#,
+        &[
+            (
+                "mut fn forward(mut xs: []U8) -> () where -> Len<xs> == Len<Pre<xs>> { Lib::paint(mut xs) }",
+                None,
+            ),
+            (
+                "mut fn same(mut xs: [n]U8, ref src: [n]U8) -> () { Lib::copy_first(src: ref src, dst: mut xs) }",
+                None,
+            ),
+            (
+                "mut fn empty(mut xs: [0]U8) -> () { Lib::paint(mut xs) }",
+                None,
+            ),
+            (
+                "mut fn changed(mut xs: []U8) -> () where -> Len<xs> == Len<Pre<xs>> + 1 { Lib::paint(mut xs) }",
+                Some("E0364"),
+            ),
+            (
+                "mut fn short(mut xs: [2]U8, ref src: [1]U8) -> () { Lib::copy_first(mut xs, ref src) }",
+                Some("E0364"),
+            ),
+            (
+                "mut fn long(mut xs: [2]U8, ref src: [3]U8) -> () { Lib::copy_first(src: ref src, dst: mut xs) }",
+                Some("E0364"),
+            ),
+            (
+                "mut fn invalid(mut xs: [1]U8) -> () { Lib::paint(mut xs); xs[1] = 42 }",
+                Some("E0362"),
+            ),
+        ],
+    )
+}

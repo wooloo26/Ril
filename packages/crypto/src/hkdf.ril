@@ -13,8 +13,7 @@ pub mut fn extract_into(
     ref salt: []U8,
     ref ikm: []U8,
     mut prk_out: [n]U8,
-) -> !<U62 |> WithinLen<prk_out>, Crypto::Error>
-where -> Len<prk_out> == Len<Pre<prk_out>> {
+) -> !<U62 |> WithinLen<prk_out>, Crypto::Error> {
     if len(ref prk_out) < DIGEST_LEN {
         return Err(Crypto::Error::BufferTooSmall)
     }
@@ -22,11 +21,7 @@ where -> Len<prk_out> == Len<Pre<prk_out>> {
     Ok(DIGEST_LEN)
 }
 
-mut fn write_prk(ref salt: []U8, ref ikm: []U8, mut dst: [n]U8) -> ()
-where
-    DIGEST_LEN <= Len<dst>
-    -> Len<dst> == Len<Pre<dst>>
-{
+mut fn write_prk(ref salt: []U8, ref ikm: []U8, mut dst: [n]U8) -> () where DIGEST_LEN <= Len<dst> {
     let mut mac = if len(ref salt) == 0 {
         let zeros: [DIGEST_LEN]U8 = [per 0..DIGEST_LEN -> 0]
         HmacMod::HmacSha256::create(zeros)
@@ -43,8 +38,7 @@ pub mut fn expand_into(
     ref info: []U8,
     out_len: U62,
     mut okm_out: [n]U8,
-) -> !<U62 |> WithinLen<okm_out>, Crypto::Error>
-where -> Len<okm_out> == Len<Pre<okm_out>> {
+) -> !<U62 |> WithinLen<okm_out>, Crypto::Error> {
     if len(ref prk) < DIGEST_LEN {
         return Err(Crypto::Error::InvalidKeyLength)
     }
@@ -91,8 +85,7 @@ pub mut fn derive_key_into(
     ref info: []U8,
     out_len: U62,
     mut okm_out: [n]U8,
-) -> !<U62 |> WithinLen<okm_out>, Crypto::Error>
-where -> Len<okm_out> == Len<Pre<okm_out>> {
+) -> !<U62 |> WithinLen<okm_out>, Crypto::Error> {
     let mut prk: [DIGEST_LEN]U8 = [per 0..DIGEST_LEN -> 0]
     write_prk(ref salt, ref ikm, mut prk)
     defer Crypto::zeroize(mut prk)

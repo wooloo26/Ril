@@ -32,6 +32,8 @@ A package named `p` starts at `src/p.ril`. Omit `[package].entry` for libraries.
 
 Validate input once and keep the proof in a sealed field, a refined result or a `where` clause. `InBounds<xs>` permits reading an element. `WithinLen<xs>` also permits the end. Use `SameLen<xs>` for a second container and `LenEquals<n>` for a number.
 
+A fixed-length parameter such as `mut dst: [n]U8` already guarantees that writes preserve its length. Keep the contract for the number of elements actually written, such as `U62 |> WithinLen<dst>`. When using a resizable `mut []T` or a buffer handle, spell out any length guarantees the caller relies on.
+
 Use `Nat` for unbounded counts. Check capacity where storage requires it. Explain protocol limits at their definition. Never patch a missing proof with a cap, default, assertion or panic. Test the limit and the first value outside it. See [proof checks](TOOLCHAIN.md#reviewing-integer-bounds).
 
 `*_into` names the destination. Fixed-buffer writers share `Bytes::WriteError`. Check allocation separately. Follow [std lint policy](../std/ril.toml) for `@gc` and `@alloc`. Packages normally infer them. `@no(gc)` permits manual allocation. `@no(alloc)` excludes both. Put shared exclusions after the imports in a `sub`.

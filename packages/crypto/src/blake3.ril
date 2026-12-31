@@ -181,10 +181,7 @@ fn output_chaining_value(node: OutputNode) -> Flat::ImmWords8 {
 }
 
 mut fn output_root_bytes(node: OutputNode, mut dst: [n]U8, offset: U62, out_len: U62) -> ()
-where
-    offset + out_len <= Len<dst>
-    -> Len<dst> == Len<Pre<dst>>
-{
+where offset + out_len <= Len<dst> {
     let mut full: [16]U32 = [per 0..16 -> 0]
     let mut blk_bytes: [64]U8 = [per 0..64 -> 0]
     var written: U62 = 0
@@ -496,8 +493,7 @@ mut fn compress_oneshot_with_key(
     mut dst: [n]U8,
     offset: U62,
     out_len: U62,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62 |> WithinLen<dst>, Crypto::Error> {
     let dst_len = len(ref dst)
     if offset > dst_len || out_len > dst_len - offset {
         return Err(Crypto::Error::BufferTooSmall)
@@ -710,8 +706,7 @@ pub sub Hasher {
         mut dst: [n]U8,
         offset: U62 = 0,
         out_len: U62 = 32,
-    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<U62 |> WithinLen<dst>, Crypto::Error> {
         if offset > len(ref dst) || out_len > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
         }
@@ -720,10 +715,7 @@ pub sub Hasher {
     }
 
     mut fn write_output(ref h: Hasher, mut dst: [n]U8, offset: U62, out_len: U62) -> ()
-    where
-        offset + out_len <= Len<dst>
-        -> Len<dst> == Len<Pre<dst>>
-    {
+    where offset + out_len <= Len<dst> {
         var out_node = Super::chunk_output(ref h._.chunk)
         let stack_entries = len(ref h._.cv_stack) / 8
         per 0..stack_entries as step {
@@ -770,8 +762,7 @@ pub mut fn hash_into(
     mut dst: [n]U8,
     offset: U62 = 0,
     out_len: U62 = 32,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62 |> WithinLen<dst>, Crypto::Error> {
     compress_oneshot_with_key(iv_imm(), 0, ref data, mut dst, offset, out_len)
 }
 
@@ -782,8 +773,7 @@ pub mut fn keyed_hash_into(
     mut dst: [n]U8,
     offset: U62 = 0,
     out_len: U62 = 32,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62 |> WithinLen<dst>, Crypto::Error> {
     let kw = key_from_bytes32(ref key)?
     compress_oneshot_with_key(kw, FLAG_KEYED_HASH, ref data, mut dst, offset, out_len)
 }

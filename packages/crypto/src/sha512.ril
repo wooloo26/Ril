@@ -475,8 +475,7 @@ sub State {
         ref state: Sha512,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
-    where -> Len<dst> == Len<Pre<dst>> {
+    ) -> !<U62 |> WithinLen<dst>, Crypto::Error> {
         if offset > len(ref dst) || Super::DIGEST_LEN > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
         }
@@ -485,10 +484,7 @@ sub State {
     }
 
     pkg mut fn write_digest(ref state: Sha512, mut dst: [n]U8, offset: U62) -> ()
-    where
-        offset + Super::DIGEST_LEN <= Len<dst>
-        -> Len<dst> == Len<Pre<dst>>
-    {
+    where offset + Super::DIGEST_LEN <= Len<dst> {
         let mut h_lo: [8]U32 = [
             state._.lo0,
             state._.lo1,
@@ -554,8 +550,7 @@ pub mut fn digest_into(
     ref data: []U8,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62 |> WithinLen<dst>, Crypto::Error>
-where -> Len<dst> == Len<Pre<dst>> {
+) -> !<U62 |> WithinLen<dst>, Crypto::Error> {
     let mut h = create()
     update(mut h, ref data)
     finish_into(ref h, mut dst, offset: offset)

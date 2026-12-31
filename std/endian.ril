@@ -42,22 +42,19 @@ pub ref fn read_u64_le(ref buf: []U8, offset: 0..=(Len<buf> - 8)) -> U64 {
 }
 
 -- Writes a big-endian `U16` into `buf[offset..offset + 2]`.
-pub mut fn write_u16_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 2), value: U16) -> ()
-where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn write_u16_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 2), value: U16) -> () {
     buf[offset] = (value >> 8) & U8_MAX
     buf[offset + 1] = value & U8_MAX
 }
 
 -- Writes a little-endian `U16` into `buf[offset..offset + 2]`.
-pub mut fn write_u16_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 2), value: U16) -> ()
-where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn write_u16_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 2), value: U16) -> () {
     buf[offset] = value & U8_MAX
     buf[offset + 1] = (value >> 8) & U8_MAX
 }
 
 -- Writes a big-endian `U32` into `buf[offset..offset + 4]`.
-pub mut fn write_u32_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 4), value: U32) -> ()
-where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn write_u32_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 4), value: U32) -> () {
     buf[offset] = (value >> 24) & U8_MAX
     buf[offset + 1] = (value >> 16) & U8_MAX
     buf[offset + 2] = (value >> 8) & U8_MAX
@@ -65,8 +62,7 @@ where -> Len<buf> == Len<Pre<buf>> {
 }
 
 -- Writes a little-endian `U32` into `buf[offset..offset + 4]`.
-pub mut fn write_u32_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 4), value: U32) -> ()
-where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn write_u32_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 4), value: U32) -> () {
     buf[offset] = value & U8_MAX
     buf[offset + 1] = (value >> 8) & U8_MAX
     buf[offset + 2] = (value >> 16) & U8_MAX
@@ -74,8 +70,7 @@ where -> Len<buf> == Len<Pre<buf>> {
 }
 
 -- Writes a big-endian `U64` into `buf[offset..offset + 8]`.
-pub mut fn write_u64_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 8), value: U64) -> ()
-where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn write_u64_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 8), value: U64) -> () {
     buf[offset] = (value >> 56) & U8_MAX
     buf[offset + 1] = (value >> 48) & U8_MAX
     buf[offset + 2] = (value >> 40) & U8_MAX
@@ -87,8 +82,7 @@ where -> Len<buf> == Len<Pre<buf>> {
 }
 
 -- Writes a little-endian `U64` into `buf[offset..offset + 8]`.
-pub mut fn write_u64_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 8), value: U64) -> ()
-where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn write_u64_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 8), value: U64) -> () {
     buf[offset] = value & U8_MAX
     buf[offset + 1] = (value >> 8) & U8_MAX
     buf[offset + 2] = (value >> 16) & U8_MAX
@@ -120,25 +114,21 @@ pub ref fn read_f64_le(ref buf: []U8, offset: 0..=(Len<buf> - 8)) -> f64 {
 }
 
 -- Writes a big-endian IEEE-754 `f32` into `buf[offset..offset + 4]`.
-pub mut fn write_f32_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 4), value: f32) -> ()
-where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn write_f32_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 4), value: f32) -> () {
     write_u32_be(mut buf, offset, Float::to_bits_u32(value))
 }
 
 -- Writes a little-endian IEEE-754 `f32` into `buf[offset..offset + 4]`.
-pub mut fn write_f32_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 4), value: f32) -> ()
-where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn write_f32_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 4), value: f32) -> () {
     write_u32_le(mut buf, offset, Float::to_bits_u32(value))
 }
 
 -- Writes a big-endian IEEE-754 `f64` into `buf[offset..offset + 8]`.
-pub mut fn write_f64_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 8), value: f64) -> ()
-where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn write_f64_be(mut buf: [n]U8, offset: 0..=(Len<buf> - 8), value: f64) -> () {
     write_u64_be(mut buf, offset, Float::to_bits_u64(value))
 }
 
 -- Writes a little-endian IEEE-754 `f64` into `buf[offset..offset + 8]`.
-pub mut fn write_f64_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 8), value: f64) -> ()
-where -> Len<buf> == Len<Pre<buf>> {
+pub mut fn write_f64_le(mut buf: [n]U8, offset: 0..=(Len<buf> - 8), value: f64) -> () {
     write_u64_le(mut buf, offset, Float::to_bits_u64(value))
 }
