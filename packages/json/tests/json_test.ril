@@ -215,3 +215,24 @@ fn json_deep_array_roundtrip_and_truncation() -> () {
     assert_eq(Json::encode(value), wire)
     let _ = expect_err(Json::parse("{prefix}true"))
 }
+
+type sum Fields {
+    Pair(int, str)
+    Group((int, str))
+    Mixed(f64, bool, str)
+    Wide(int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int)
+}
+
+meta[Case]
+fn json_canonical_sum_payloads_have_no_arity_table() -> () {
+    let pair = Fields::Pair(3, "three")
+    let group = Fields::Group((3, "three"))
+    let mixed = Fields::Mixed(1.25, true, "mixed")
+    let wide = Fields::Wide(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+    for [pair, group, mixed, wide] as value {
+        let wire = Json::encode(value)
+        let decoded = expect_ok(Json::decode<Fields>(wire))
+        assert_eq(decoded, value)
+    }
+    let _ = expect_err(Json::decode<Fields>("{{\"Wide\":[1,2]}}"))
+}
