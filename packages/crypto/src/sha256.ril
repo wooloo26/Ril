@@ -376,11 +376,20 @@ pub sub Sha256 {
         ref state: Sha256,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62, Crypto::Error>
+    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
     where -> Len<dst> == Len<Pre<dst>> {
-        if offset > len(ref dst) || 32 > len(ref dst) - offset {
+        if offset > len(ref dst) || Super::DIGEST_LEN > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
         }
+        write_digest(ref state, mut dst, offset)
+        Ok(Super::DIGEST_LEN)
+    }
+
+    pkg mut fn write_digest(ref state: Sha256, mut dst: [n]U8, offset: U62) -> ()
+    where
+        offset + Super::DIGEST_LEN <= Len<dst>
+        -> Len<dst> == Len<Pre<dst>>
+    {
         let mut h: [8]U32 = [
             state._.h0,
             state._.h1,
@@ -414,16 +423,13 @@ pub sub Sha256 {
         for 0..8 as i {
             Endian::write_u32_be(mut dst, offset + i * 4, h[i])
         }
-        Ok(32)
     }
 
     -- Finalizes `state` and returns the 32-byte digest as immutable `bytes`.
-    pub ref fn finish(ref state: Sha256) -> bytes {
-        let mut out: []U8 = Array::repeat<U8>(0, 32)
-        match finish_into(ref state, mut out, offset: 0) {
-            Ok(_) -> Bytes::from_slice(ref out, 0, 32)
-            Err(_) -> bytes""
-        }
+    pub ref fn finish(ref state: Sha256) -> bytes |> LenEq<Super::DIGEST_LEN> {
+        let mut out: [Super::DIGEST_LEN]U8 = [for 0..Super::DIGEST_LEN -> 0]
+        write_digest(ref state, mut out, 0)
+        Bytes::from_u8(ref out)
     }
 }
 
@@ -434,7 +440,7 @@ pub mut fn digest_into(
     ref data: []U8,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62, Crypto::Error>
+) -> !<U62 |> WithinLen<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let mut h = Sha256::create()
     Sha256::update(mut h, ref data)
@@ -442,7 +448,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 }
 
 -- Computes one-shot SHA-256 of `data`, returning a 32-byte `bytes` digest.
-pub fn digest(data: bytes) -> bytes {
+pub fn digest(data: bytes) -> bytes |> LenEq<DIGEST_LEN> {
     let mut h = Sha256::create()
     Sha256::update(mut h, data)
     Sha256::finish(ref h)

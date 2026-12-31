@@ -1,0 +1,64 @@
+use std/test
+use crypto
+use crypto/blake3
+use crypto/hkdf
+use crypto/hmac
+use crypto/sha256
+use crypto/sha512
+
+meta[Test::Case]
+fn fixed_width_results_carry_their_lengths_to_callers() -> () {
+    let data = bytes"payload"
+    let key = bytes"key"
+    -- These are checked assignments, including across the package boundary.
+    let a: bytes |> LenEq<32> = Sha256::digest(data)
+    let b: bytes |> LenEq<64> = Sha512::digest(data)
+    let c: bytes |> LenEq<32> = Hmac::sha256(key, data)
+    let d: bytes |> LenEq<64> = Hmac::sha512(key, data)
+    let e: bytes |> LenEq<32> = Hkdf::extract(key, data)
+    let f: bytes |> LenEq<32> = Blake3::hash(data)
+    Test::assert_eq([len(a), len(b), len(c), len(d), len(e), len(f)], [32, 64, 32, 64, 32, 32])
+    let h = Blake3::Hasher::create()
+    let lengths: []U62 = [0, 1, 31, 32, 33, 64, 65]
+    for lengths as n {
+        let bytes_out: bytes |> LenEq<n> = Blake3::Hasher::finalize_xof(h, n)
+        Test::assert_eq(len(bytes_out), n)
+    }
+}
+
+meta[Test::Case]
+fn short_destinations_return_an_error_before_writing() @no(gc) -> () {
+    let input: [1]U8 = [1]
+    let mut out: [32]U8 = [for 0..32 -> 42]
+    Test::assert(
+        Sha256::digest_into(input, mut out, offset: 1) == Err(Crypto::Error::BufferTooSmall)
+    )
+    Test::assert(Sha512::digest_into(input, mut out) == Err(Crypto::Error::BufferTooSmall))
+    Test::assert(
+        Hmac::sha256_into(input, input, mut out, offset: 1) == Err(Crypto::Error::BufferTooSmall)
+    )
+    Test::assert(Hmac::sha512_into(input, input, mut out) == Err(Crypto::Error::BufferTooSmall))
+    Test::assert(Array::all(ref out, \byte -> byte == 42))
+    let Ok(n) = Sha256::digest_into(input, mut out) else {
+        Test::fail("exactly sized SHA-256 destination rejected")
+    }
+    Test::assert(n == Sha256::DIGEST_LEN)
+}
+
+meta[Test::Case]
+fn variable_output_uses_the_requested_capacity() -> () {
+    let h = Blake3::Hasher::create()
+    let mut buf: [4]U8 = [1, 2, 3, 4]
+    let short = Blake3::Hasher::finalize_into(h, mut buf, offset: 2, out_len: 3)
+    Test::assert_eq(Test::expect_err(short), Crypto::Error::BufferTooSmall)
+    Test::assert_eq(ref buf, [1, 2, 3, 4])
+    let empty = Blake3::Hasher::finalize_into(h, mut buf, offset: 4, out_len: 0)
+    Test::assert_eq(Test::expect_ok(empty), 0)
+    Test::assert_eq(ref buf, [1, 2, 3, 4])
+    let derived = Hkdf::derive_key(bytes"", bytes"input", bytes"", Hkdf::MAX_OUTPUT_LEN + 1)
+    Test::assert_eq(Test::expect_err(derived), Crypto::Error::InvalidParameter)
+    Test::assert_eq(
+        Test::expect_err(Hkdf::expand(bytes"", bytes"", 0)),
+        Crypto::Error::InvalidKeyLength,
+    )
+}

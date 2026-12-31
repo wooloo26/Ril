@@ -181,11 +181,10 @@ fn output_chaining_value(node: OutputNode) -> Flat::ImmWords8 {
 }
 
 mut fn output_root_bytes(node: OutputNode, mut dst: [n]U8, offset: U62, out_len: U62) -> ()
-where -> Len<dst> == Len<Pre<dst>> {
-    let dst_len = len(ref dst)
-    if offset > dst_len || out_len > dst_len - offset {
-        return
-    }
+where
+    offset + out_len <= Len<dst>
+    -> Len<dst> == Len<Pre<dst>>
+{
     let mut full: [16]U32 = [for 0..16 -> 0]
     let mut blk_bytes: [64]U8 = [for 0..64 -> 0]
     var written: U62 = 0
@@ -470,10 +469,14 @@ ref fn chunk_output(ref cs: ChunkState) -> OutputNode {
 }
 
 ref fn key_from_bytes32(ref key: []U8) -> !<Flat::ImmWords8, Crypto::Error> {
-    if len(ref key) != 32 {
+    if len(ref key) != KEY_LEN {
         return Err(Crypto::Error::InvalidKeyLength)
     }
-    Ok(Flat::imm8_from(
+    Ok(read_key(ref key))
+}
+
+ref fn read_key(ref key: [KEY_LEN]U8) -> Flat::ImmWords8 {
+    Flat::imm8_from(
         Endian::read_u32_le(ref key, 0),
         Endian::read_u32_le(ref key, 4),
         Endian::read_u32_le(ref key, 8),
@@ -482,7 +485,7 @@ ref fn key_from_bytes32(ref key: []U8) -> !<Flat::ImmWords8, Crypto::Error> {
         Endian::read_u32_le(ref key, 20),
         Endian::read_u32_le(ref key, 24),
         Endian::read_u32_le(ref key, 28),
-    ))
+    )
 }
 
 -- lint: allow(too_many_arguments) -- the output region is passed as a writable buffer, offset and count
@@ -493,7 +496,7 @@ mut fn compress_oneshot_with_key(
     mut dst: [n]U8,
     offset: U62,
     out_len: U62,
-) -> !<U62, Crypto::Error>
+) -> !<U62 |> WithinLen<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let dst_len = len(ref dst)
     if offset > dst_len || out_len > dst_len - offset {
@@ -633,12 +636,9 @@ pub sub Hasher {
     pub fn create_derive_key(context: str) -> new Hasher {
         let mut ctx_h = create_internal(Super::iv_imm(), Super::FLAG_DERIVE_KEY_CONTEXT)
         update(mut ctx_h, String::encode_utf8(context))
-        let mut ctx_key_bytes: [32]U8 = [for 0..32 -> 0]
-        match finalize_into(ref ctx_h, mut ctx_key_bytes, offset: 0, out_len: 32) {
-            Ok(_) -> ()
-            Err(_) -> ()
-        }
-        let kw = Result::to_option(Super::key_from_bytes32(ref ctx_key_bytes)) ?? Super::iv_imm()
+        let mut ctx_key_bytes: [Super::KEY_LEN]U8 = [for 0..Super::KEY_LEN -> 0]
+        write_output(ref ctx_h, mut ctx_key_bytes, 0, Super::KEY_LEN)
+        let kw = Super::read_key(ref ctx_key_bytes)
         create_internal(kw, Super::FLAG_DERIVE_KEY_MATERIAL)
     }
 
@@ -710,11 +710,20 @@ pub sub Hasher {
         mut dst: [n]U8,
         offset: U62 = 0,
         out_len: U62 = 32,
-    ) -> !<U62, Crypto::Error>
+    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
     where -> Len<dst> == Len<Pre<dst>> {
         if offset > len(ref dst) || out_len > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
         }
+        write_output(ref h, mut dst, offset, out_len)
+        Ok(out_len)
+    }
+
+    mut fn write_output(ref h: Hasher, mut dst: [n]U8, offset: U62, out_len: U62) -> ()
+    where
+        offset + out_len <= Len<dst>
+        -> Len<dst> == Len<Pre<dst>>
+    {
         var out_node = Super::chunk_output(ref h._.chunk)
         let stack_entries = len(ref h._.cv_stack) / 8
         for 0..stack_entries as step {
@@ -736,24 +745,20 @@ pub sub Hasher {
             }
         }
         Super::output_root_bytes(out_node, mut dst, offset, out_len)
-        Ok(out_len)
     }
 
     -- Finalizes `h` into a 32-byte `bytes` digest.
-    pub ref fn finalize(ref h: Hasher) -> bytes {
-        finalize_xof(ref h, 32)
+    pub ref fn finalize(ref h: Hasher) -> bytes |> LenEq<Super::OUT_LEN> {
+        let mut buf: [Super::OUT_LEN]U8 = [for 0..Super::OUT_LEN -> 0]
+        write_output(ref h, mut buf, 0, Super::OUT_LEN)
+        Bytes::from_u8(ref buf)
     }
 
     -- Finalizes `h` into an extendable-output `bytes` value of length `out_len`.
-    pub ref fn finalize_xof(ref h: Hasher, out_len: U62) -> bytes {
-        if out_len == 0 {
-            return bytes""
-        }
-        let mut buf: []U8 = Array::repeat<U8>(0, out_len)
-        match finalize_into(ref h, mut buf, offset: 0, out_len: out_len) {
-            Ok(_) -> Bytes::from_slice(ref buf, 0, out_len)
-            Err(_) -> bytes""
-        }
+    pub ref fn finalize_xof(ref h: Hasher, out_len: U62) -> bytes |> LenEq<out_len> {
+        let mut buf = Array::repeat<U8>(0, out_len)
+        write_output(ref h, mut buf, 0, out_len)
+        Bytes::from_u8(ref buf)
     }
 }
 
@@ -765,7 +770,7 @@ pub mut fn hash_into(
     mut dst: [n]U8,
     offset: U62 = 0,
     out_len: U62 = 32,
-) -> !<U62, Crypto::Error>
+) -> !<U62 |> WithinLen<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     compress_oneshot_with_key(iv_imm(), 0, ref data, mut dst, offset, out_len)
 }
@@ -777,28 +782,28 @@ pub mut fn keyed_hash_into(
     mut dst: [n]U8,
     offset: U62 = 0,
     out_len: U62 = 32,
-) -> !<U62, Crypto::Error>
+) -> !<U62 |> WithinLen<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let kw = key_from_bytes32(ref key)?
     compress_oneshot_with_key(kw, FLAG_KEYED_HASH, ref data, mut dst, offset, out_len)
 }
 
 -- Computes one-shot BLAKE3 32-byte digest of `data`.
-pub fn hash(data: bytes) -> bytes {
+pub fn hash(data: bytes) -> bytes |> LenEq<OUT_LEN> {
     let mut h = Hasher::create()
     Hasher::update(mut h, data)
     Hasher::finalize(ref h)
 }
 
 -- Computes one-shot keyed BLAKE3 32-byte MAC of `data` with 32-byte `key`.
-pub fn keyed_hash(key: bytes, data: bytes) -> !<bytes, Crypto::Error> {
+pub fn keyed_hash(key: bytes, data: bytes) -> !<bytes |> LenEq<OUT_LEN>, Crypto::Error> {
     let mut h = Hasher::create_keyed(key)?
     Hasher::update(mut h, data)
     Ok(Hasher::finalize(ref h))
 }
 
 -- Derives a 32-byte subkey from `context` and `key_material` using BLAKE3 KDF mode.
-pub fn derive_key(context: str, key_material: bytes) -> bytes {
+pub fn derive_key(context: str, key_material: bytes) -> bytes |> LenEq<OUT_LEN> {
     let mut h = Hasher::create_derive_key(context)
     Hasher::update(mut h, key_material)
     Hasher::finalize(ref h)

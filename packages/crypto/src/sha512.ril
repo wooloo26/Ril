@@ -475,11 +475,20 @@ pub sub Sha512 {
         ref state: Sha512,
         mut dst: [n]U8,
         offset: U62 = 0,
-    ) -> !<U62, Crypto::Error>
+    ) -> !<U62 |> WithinLen<dst>, Crypto::Error>
     where -> Len<dst> == Len<Pre<dst>> {
-        if offset > len(ref dst) || 64 > len(ref dst) - offset {
+        if offset > len(ref dst) || Super::DIGEST_LEN > len(ref dst) - offset {
             return Err(Crypto::Error::BufferTooSmall)
         }
+        write_digest(ref state, mut dst, offset)
+        Ok(Super::DIGEST_LEN)
+    }
+
+    pkg mut fn write_digest(ref state: Sha512, mut dst: [n]U8, offset: U62) -> ()
+    where
+        offset + Super::DIGEST_LEN <= Len<dst>
+        -> Len<dst> == Len<Pre<dst>>
+    {
         let mut h_lo: [8]U32 = [
             state._.lo0,
             state._.lo1,
@@ -527,16 +536,13 @@ pub sub Sha512 {
             Endian::write_u32_be(mut dst, offset + i * 8, h_hi[i])
             Endian::write_u32_be(mut dst, offset + i * 8 + 4, h_lo[i])
         }
-        Ok(64)
     }
 
     -- Finalizes `state` and returns the 64-byte digest as immutable `bytes`.
-    pub ref fn finish(ref state: Sha512) -> bytes {
-        let mut out: []U8 = Array::repeat<U8>(0, 64)
-        match finish_into(ref state, mut out, offset: 0) {
-            Ok(_) -> Bytes::from_slice(ref out, 0, 64)
-            Err(_) -> bytes""
-        }
+    pub ref fn finish(ref state: Sha512) -> bytes |> LenEq<Super::DIGEST_LEN> {
+        let mut out: [Super::DIGEST_LEN]U8 = [for 0..Super::DIGEST_LEN -> 0]
+        write_digest(ref state, mut out, 0)
+        Bytes::from_u8(ref out)
     }
 }
 
@@ -547,7 +553,7 @@ pub mut fn digest_into(
     ref data: []U8,
     mut dst: [n]U8,
     offset: U62 = 0,
-) -> !<U62, Crypto::Error>
+) -> !<U62 |> WithinLen<dst>, Crypto::Error>
 where -> Len<dst> == Len<Pre<dst>> {
     let mut h = Sha512::create()
     Sha512::update(mut h, ref data)
@@ -555,7 +561,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 }
 
 -- Computes one-shot SHA-512 of `data`, returning a 64-byte `bytes` digest.
-pub fn digest(data: bytes) -> bytes {
+pub fn digest(data: bytes) -> bytes |> LenEq<DIGEST_LEN> {
     let mut h = Sha512::create()
     Sha512::update(mut h, data)
     Sha512::finish(ref h)
