@@ -7414,3 +7414,39 @@ fn cleanup<@E>(k: Ctl<fn() @E -> ()>) @E @no(Mixed) -> () { Ctl::unwind(k) }
 -- @case resume_effect_variable_keeps_control_only_labels compile-fail E0628
 eff Pause { fn wait() @ctl -> () }
 fn resume<@E>(k: Ctl<fn() @E -> ()>) @E @no(Pause) -> () { Ctl::resume(k) }
+
+-- @case named_postcondition_uses_pre_call_length compile-pass
+use std/core::PopPost
+mut fn last(mut xs: []int) @gc -> ?int |> PopPost<xs> {
+    Array::pop(mut xs)
+}
+mut fn valid(mut xs: []int) -> int where Len<xs> == 2 {
+    let popped = last(mut xs)
+    match popped { Some(n) -> xs[0] + n }
+}
+
+-- @case named_postcondition_does_not_prove_out_of_bounds compile-fail E0362
+mut fn bad(mut xs: []int) -> int where Len<xs> == 1 {
+    let popped = Array::pop(mut xs)
+    xs[0]
+}
+
+-- @case named_postcondition_cannot_verify_invalid_return compile-fail E0364
+mut fn bad(mut xs: []int) -> 0 where Len<xs> > 0 {
+    let popped = Array::pop(mut xs)
+    10
+}
+
+-- @case named_postcondition_keeps_callback_reachable compile-fail E0628
+fn run(f: fn() -> ()) @no(panic) -> () {
+    let mut queue = [f]
+    let next = Array::remove(mut queue, 0)
+    next()
+}
+
+-- @case named_postcondition_keeps_effect_reachable compile-fail E0628
+eff Notice { fn post() -> () }
+mut fn consume(mut xs: []int) @no(Notice) -> () where Len<xs> > 0 {
+    let popped = Array::pop(mut xs)
+    match popped { Some(_) -> Notice::post() }
+}

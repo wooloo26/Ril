@@ -408,6 +408,11 @@ fn instantiate_return_proof_pred(
         extra_resolved: &[Option<CallerArgRef>],
     ) -> Option<ReturnAtom> {
         match atom {
+            // This path resolves only post-call places. Entry references
+            // are instantiated by apply_callable_postconditions using the
+            // snapshots taken before mutation. Replacing an entry length
+            // by the current length can make a real branch inconsistent.
+            ProofAtom::Val(pp) | ProofAtom::Len(pp) if pp.is_entry => None,
             ProofAtom::Val(pp) if pp.param_idx == 0 => {
                 Some(ReturnAtom::SubjectVal(pp.path.clone()))
             }
